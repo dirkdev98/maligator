@@ -1,61 +1,28 @@
-import { existsSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/graph.ts";
+import { moduleFile } from "../../bench/poc/scaling/graph.ts";
 import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
-import { decodeRecord, Store } from "../../src/store/store.ts";
+import { buildCleanControl } from "./control-testing.ts";
+import { editBody, expectClean, succeed, wide } from "./graph-record-testing.ts";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
-	executableDigest,
-	exited,
-	expectControlBytes,
-	flipByte,
 	graphFile,
 	matchesNode,
 	preparedPack,
-	project,
-	recordFiles,
-	removeProjects,
 	save,
 	sourceProject,
-	startBuild,
-	stopped,
 	withRebuilds,
+	removeProjects,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
 afterAll(removeProjects);
 
 const MODES = ["restart", "watch"] as const;
-
-/** Makes the private function of module `index` return something else, by its `revision`. */
-function editBody(target: Project, index: number, revision = 1): string {
-	const file = moduleFile(index);
-	const leaf = target.graph.leaves.find((entry) => entry.file === file)!;
-	const [first, ...rest] = leafConstants(target.options, leaf);
-	editLeaf(target.graph, leaf, [first! + revision, ...rest]);
-	return path.join(target.graph.root, file);
-}
-
-/** One private function in each of `modules` modules, which the entry imports. */
-const wide = (modules: number) => project({ leaves: modules, modules });
-
-function succeed(target: Project, pack: string): TraceDocument {
-	const { status, stderr, trace } = build(target, pack);
-	expect(status, stderr).toBe(0);
-	return trace!;
-}
-
-/** The product is the control's, and the stored head the one a build without a history stores. */
-function expectClean(target: Project, pack: string, step?: string): void {
-	expectControlBytes(target, pack, step);
-	const clean = cleanCopy(target);
-	succeed(clean, pack);
-	expect(storedHead(target.store).head, step).toEqual(storedHead(clean.store).head);
-}
 
 /** Constants that `reader.js` and `other.js` read, among modules that neither concern. */
 function constantReaders(): Project {
@@ -113,7 +80,7 @@ describe.skipIf(!buildsNative)("the stored module graph", () => {
 					expect(counters).toMatchObject({ moduleVisits: 0, graphBytesWritten: 0 });
 					written.push(counters.headBytesWritten! + counters.graphBytesWritten!);
 				});
-				expectClean(target, pack);
+				await expectClean(target, pack);
 			}
 			expect(Math.min(...written)).toBeGreaterThan(0);
 			expect(Math.max(...written)).toBeLessThan(Math.min(...written) * 1.1);
@@ -155,7 +122,7 @@ new Worker(new URL("./child.js", import.meta.url))
 				}
 			});
 			expect(matchesNode(target)).toBe(true);
-			expectClean(target, pack);
+			await expectClean(target, pack);
 		},
 	);
 
@@ -174,7 +141,7 @@ new Worker(new URL("./child.js", import.meta.url))
 					expect(counters.graphBytesWritten).toBe(0);
 				}
 			});
-			expectClean(target, pack);
+			await expectClean(target, pack);
 			const unchanged = succeed(target, pack);
 			expect(unchanged.mode).toBe("unchanged");
 			expect(unchanged.counters).toMatchObject({ moduleVisits: 0, bodyOpens: 0 });
@@ -185,7 +152,7 @@ new Worker(new URL("./child.js", import.meta.url))
 				moduleVisits: 0,
 			});
 			expect(matchesNode(target)).toBe(true);
-			expectClean(target, pack);
+			await expectClean(target, pack);
 		},
 	);
 
@@ -202,7 +169,7 @@ new Worker(new URL("./child.js", import.meta.url))
 				const change = async (file: string, text: string) => {
 					const trace = await rebuild(() => save(target, { [file]: text }));
 					expect(trace.counters.graphBytesWritten).toBe(0);
-					expectClean(target, pack, `${file}: ${text}`);
+					await expectClean(target, pack, `${file}: ${text}`);
 					return emitted(trace);
 				};
 				await change("reader.js", reader("3"));
@@ -218,7 +185,7 @@ new Worker(new URL("./child.js", import.meta.url))
 		},
 	);
 
-	test("an input that an edit no longer needs leaves the stored graph", () => {
+	test("an input that an edit no longer needs leaves the stored graph", async () => {
 		const target = sourceProject({
 			"main.js": 'import "./gone.js"\nconsole.log("kept")\n',
 			"gone.js": 'console.log("gone")\n',
@@ -233,7 +200,7 @@ new Worker(new URL("./child.js", import.meta.url))
 		save(target, { "main.js": '\nconsole.log("kept")\n' });
 		succeed(target, pack);
 		expect(observed()).not.toContain("gone.js");
-		expectClean(target, pack);
+		await expectClean(target, pack);
 	});
 
 	test.each(MODES)(
@@ -259,7 +226,7 @@ new Worker(new URL("./child.js", import.meta.url))
 			});
 			await withRebuilds(mode, target, pack, async (rebuild) => {
 				await rebuild(() => save(target, { "main.js": `import "./other.js"\n` }));
-				expectClean(target, pack, "without queries");
+				await expectClean(target, pack, "without queries");
 				save(target, manifest("alone", 2));
 				const main = `import "./other.js"\nconsole.log("edited")\n`;
 				const edited = await rebuild(() => save(target, { "main.js": main }));
@@ -269,7 +236,7 @@ new Worker(new URL("./child.js", import.meta.url))
 					path.join(target.graph.root, "node_modules/shared/package.json"),
 				]);
 			});
-			expectClean(target, pack);
+			await expectClean(target, pack);
 			save(target, manifest("alone", 3));
 			expect(succeed(target, pack).mode).toBe("unchanged");
 		},
@@ -290,13 +257,13 @@ new Worker(new URL("./child.js", import.meta.url))
 				expect(graphBytesWritten).toBeGreaterThan(0);
 				expect(headBytesWritten).toBeLessThan(edits[0]!.headBytesWritten!);
 				expect(edits.at(-2)!.headBytesWritten).toBeLessThan(graphBytesWritten! / 3);
-				expectClean(target, pack, "stored again");
+				await expectClean(target, pack, "stored again");
 
 				const next = (await rebuild(() => editBody(target, 15))).counters;
 				expect(next.graphBytesWritten).toBe(0);
 				expect(next.headBytesWritten).toBeLessThan(edits[1]!.headBytesWritten!);
 			});
-			expectClean(target, pack);
+			await expectClean(target, pack);
 		},
 	);
 
@@ -313,13 +280,13 @@ new Worker(new URL("./child.js", import.meta.url))
 						return save(target, edits);
 					});
 					expect(details.rediscoverBecause, step).toBeDefined();
-					expectClean(target, pack, step);
+					await expectClean(target, pack, step);
 					return counters.graphBytesWritten;
 				};
 				expect(await discover("a reader less", { "reader.js": reader("5") })).toBe(0);
 				const edited = await rebuild(() => save(target, { "reader.js": reader("6") }));
 				expect(edited.counters).toMatchObject({ moduleVisits: 0, graphBytesWritten: 0 });
-				expectClean(target, pack, "an edit after it");
+				await expectClean(target, pack, "an edit after it");
 				const again = { "reader.js": reader("VALUE") };
 				expect(await discover("the reader again", again)).toBe(0);
 				const main = readFileSync(target.graph.entry, "utf8").replace(
@@ -331,7 +298,7 @@ new Worker(new URL("./child.js", import.meta.url))
 		},
 	);
 
-	test("an edit that asks for another package stores the graph again, and the next edit is small", () => {
+	test("an edit that asks for another package stores the graph again, and the next edit is small", async () => {
 		const target = wide(16);
 		succeed(target, pack);
 		const file = path.join(target.graph.root, moduleFile(3));
@@ -347,14 +314,14 @@ new Worker(new URL("./child.js", import.meta.url))
 		const asked = succeed(target, pack).counters;
 		expect(asked.moduleVisits).toBe(0);
 		expect(asked.graphBytesWritten).toBeGreaterThan(0);
-		expectClean(target, pack);
+		await expectClean(target, pack);
 
 		editBody(target, 9);
 		expect(succeed(target, pack).counters.graphBytesWritten).toBe(0);
-		expectClean(target, pack);
+		await expectClean(target, pack);
 	});
 
-	test("two products of one program share a stored graph, and an edit of one leaves the other's alone", () => {
+	test("two products of one program share a stored graph, and an edit of one leaves the other's alone", async () => {
 		const target = wide(16);
 		const second = { ...target, output: path.join(target.root, "out", "second", "app") };
 		expect(succeed(target, pack).counters.graphBytesWritten).toBeGreaterThan(0);
@@ -370,8 +337,9 @@ new Worker(new URL("./child.js", import.meta.url))
 			graphBytesWritten: 0,
 			moduleVisits: 0,
 		});
-		expectControlBytes(target, pack);
-		expectControlBytes(second, pack);
+		const { executable } = await buildCleanControl(target, pack);
+		expect(readFileSync(target.output).equals(executable)).toBe(true);
+		expect(readFileSync(second.output).equals(executable)).toBe(true);
 	});
 
 	test("measuring the records of a build counts the graph that it would store", () => {
@@ -385,219 +353,5 @@ new Worker(new URL("./child.js", import.meta.url))
 		expect(measured.details.encodedRecordBytes).toBeGreaterThan(
 			written - counters.graphBytesWritten!,
 		);
-	});
-
-	const DAMAGE: Record<string, (target: Project) => void> = {
-		"a missing graph": ({ store }) => rmSync(graphFile(store)),
-		"a graph that is cut short": ({ store }) => truncateSync(graphFile(store), 1000),
-		"a graph with a flipped byte": ({ store }) => flipByte(graphFile(store)),
-		"a product record with a flipped byte": ({ store }) =>
-			flipByte(recordFiles(store, "product")[0]!.file),
-	};
-
-	describe.each(Object.entries(DAMAGE))("after %s", (_name, damage) => {
-		/** A program whose head has changes besides its graph. */
-		const edited = () => {
-			const target = wide(16);
-			succeed(target, pack);
-			editBody(target, 5);
-			succeed(target, pack);
-			damage(target);
-			return target;
-		};
-
-		test("an unchanged program is discovered again, and the build after it does nothing", () => {
-			const target = edited();
-			const { counters } = succeed(target, pack);
-			expect(counters.moduleVisits).toBeGreaterThan(0);
-			expect(counters.emissions).toBe(0);
-			expectClean(target, pack);
-			expect(succeed(target, pack).mode).toBe("unchanged");
-		});
-
-		test("an edited program is discovered again, and the edit after it is small", () => {
-			const target = edited();
-			editBody(target, 9);
-			expect(succeed(target, pack).counters.moduleVisits).toBeGreaterThan(0);
-			expectClean(target, pack);
-			editBody(target, 2);
-			expect(succeed(target, pack).counters).toMatchObject({
-				moduleVisits: 0,
-				graphBytesWritten: 0,
-			});
-			expectClean(target, pack);
-		});
-
-		test("a running session builds the next edit right, and so does a new process after it", async () => {
-			const target = wide(16);
-			await withRebuilds("watch", target, pack, async (rebuild) => {
-				await rebuild(() => editBody(target, 5));
-				damage(target);
-				expect((await rebuild(() => editBody(target, 9))).counters.moduleVisits).toBe(0);
-				expectControlBytes(target, pack);
-			});
-			editBody(target, 2);
-			succeed(target, pack);
-			expectClean(target, pack);
-		});
-	});
-
-	test.each(["a missing graph", "a graph that is cut short"])(
-		"a running session stores the graph again after %s, so a new process starts from it",
-		async (damage) => {
-			const target = wide(16);
-			await withRebuilds("watch", target, pack, async (rebuild) => {
-				await rebuild(() => editBody(target, 5));
-				DAMAGE[damage]!(target);
-				const { counters } = await rebuild(() => editBody(target, 9));
-				expect(counters.graphBytesWritten).toBeGreaterThan(0);
-			});
-			expectClean(target, pack);
-			expect(succeed(target, pack).mode).toBe("unchanged");
-		},
-	);
-
-	interface Changes {
-		modules: Array<[number, unknown]>;
-		readers: Record<string, Array<[Array<number>, Array<string>]>>;
-		constantReaders: Record<string, Array<string>>;
-		observations: Array<[number, unknown]>;
-	}
-	test.each<[string, (changes: Changes) => void]>([
-		[
-			"a module at a position the graph doesn't have",
-			({ modules }) => (modules[0]![0] = 1000),
-		],
-		["another module's position", ({ modules }) => (modules[0]![0] -= 1)],
-		[
-			"a reader the graph doesn't have",
-			({ readers }) => (readers["a.js"] = [[[1000], ["xa"]]]),
-		],
-		["the last reader of a module without any", ({ readers }) => (readers["a.js"] = [])],
-		[
-			"the last constant to read one that none read",
-			({ constantReaders }) => (constantReaders["a.js#A"] = []),
-		],
-		[
-			"an input the graph doesn't have",
-			({ observations }) => (observations[0]![0] = 1000),
-		],
-		[
-			"the first input into another",
-			({ observations }) => observations.push([0, observations[0]![1]]),
-		],
-	])("a head that changes %s is discovered again", (_name, change) => {
-		const target = wide(16);
-		succeed(target, pack);
-		editBody(target, 5);
-		succeed(target, pack);
-		const { key, value } = decodeRecord<{ changes: Changes }>(
-			readFileSync(recordFiles(target.store, "product")[0]!.file),
-		)!;
-		change(value.changes);
-		new Store(target.store).putRecord("product", key, value);
-		editBody(target, 0);
-		expect(succeed(target, pack).counters.moduleVisits).toBeGreaterThan(0);
-		expectClean(target, pack);
-	});
-
-	test.each(["product record", "graph"])(
-		"a %s of another schema is discovered again",
-		(which) => {
-			const target = wide(16);
-			succeed(target, pack);
-			const store = new Store(target.store);
-			const { key, value } = decodeRecord<{ schema: number; graph: string }>(
-				readFileSync(recordFiles(target.store, "product")[0]!.file),
-			)!;
-			if (which === "graph") {
-				const graph = JSON.parse(readFileSync(graphFile(target.store), "utf8")) as {
-					schema: number;
-				};
-				const older = { ...graph, schema: graph.schema - 1 };
-				value.graph = store.putBlob(
-					new TextEncoder().encode(JSON.stringify(older)),
-				).digest;
-			} else value.schema -= 1;
-			store.putRecord("product", key, value);
-			editBody(target, 9);
-			expect(succeed(target, pack).counters.moduleVisits).toBeGreaterThan(0);
-			expectClean(target, pack);
-		},
-	);
-
-	describe.each([
-		["stores the graph", true],
-		["changes the stored graph", false],
-	])("a build that %s and", (_name, stores) => {
-		/**
-		 * A program back at its first sources after an edit. Every module record of those is
-		 * there, so the build's first blob is the graph and its first record the product's.
-		 */
-		const reverted = () => {
-			const target = wide(16);
-			const file = moduleFile(5);
-			const source = path.join(target.graph.root, file);
-			const first = readFileSync(source, "utf8");
-			succeed(target, pack);
-			const graph = graphFile(target.store);
-			editBody(target, 5);
-			// Another import makes the next build discover the graph, whatever it was before.
-			if (stores)
-				writeFileSync(source, `import "./m02.js"\n${readFileSync(source, "utf8")}`);
-			succeed(target, pack);
-			if (stores) rmSync(graph);
-			save(target, { [file]: first });
-			return { target, graph, before: executableDigest(target) };
-		};
-
-		const recovers = (target: Project) => {
-			succeed(target, pack);
-			expectClean(target, pack);
-			expect(succeed(target, pack).mode).toBe("unchanged");
-			editBody(target, 9);
-			expect(succeed(target, pack).counters.moduleVisits).toBe(0);
-			expectClean(target, pack);
-		};
-
-		test.each([...(stores ? ["fail-blob-write"] : []), "fail-record-write"])(
-			"finds the disk full keeps the executable and recovers (%s)",
-			(fault) => {
-				const { target, graph, before } = reverted();
-				const record = recordFiles(target.store, "product");
-				const failed = build(target, pack, ["--fault", fault]);
-				expect(failed.status).toBe(1);
-				expect(failed.stderr).toContain("is full");
-				expect(executableDigest(target)).toBe(before);
-				expect(recordFiles(target.store, "product")).toEqual(record);
-				if (stores) expect(existsSync(graph)).toBe(fault !== "fail-blob-write");
-				recovers(target);
-			},
-		);
-
-		test("is killed before the product's record is in place keeps the executable and recovers", async () => {
-			const { target, graph, before } = reverted();
-			const record = recordFiles(target.store, "product");
-			const { child } = startBuild(target, pack, ["--fault", "stop-in-record-write"]);
-			try {
-				await stopped(child, 20_000);
-				expect(existsSync(graph)).toBe(true);
-			} finally {
-				child.kill("SIGKILL");
-				await exited(child);
-			}
-			expect(executableDigest(target)).toBe(before);
-			expect(recordFiles(target.store, "product")).toEqual(record);
-			recovers(target);
-		});
-
-		test("is killed before the executable is in place keeps the last one and recovers", () => {
-			const { target, before } = reverted();
-			const record = recordFiles(target.store, "product");
-			expect(build(target, pack, ["--fault", "kill-before-publish"]).status).toBeNull();
-			expect(executableDigest(target)).toBe(before);
-			expect(recordFiles(target.store, "product")).not.toEqual(record);
-			recovers(target);
-		});
 	});
 });
