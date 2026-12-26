@@ -143,22 +143,6 @@ pub type Matches<'r, 't> = exec::Matches<backends::DefaultExecutor<'r, 't>>;
 /// only.
 pub type AsciiMatches<'r, 't> = exec::Matches<backends::DefaultAsciiExecutor<'r, 't>>;
 
-impl<'r, 't> AsciiMatches<'r, 't> {
-    /// Consume an obsolete owned result as storage for this execution's captures.
-    pub fn next_reusing(&mut self, previous: Option<Match>) -> Option<Match> {
-        self.producer_mut().recycle_match(previous);
-        self.next()
-    }
-
-    /// Discard this subject and retain only empty scratch within the caller's byte limit.
-    pub fn into_scratch(self, maximum: usize) -> AsciiScratch {
-        AsciiScratch::from_bound(self.into_producer().into_scratch(), maximum)
-    }
-    pub fn retained_scratch_bytes(&self) -> usize {
-        self.producer().retained_scratch_bytes()
-    }
-}
-
 /// A Match represents a portion of a string which was found to match a Regex.
 #[derive(Debug, Clone)]
 pub struct Match {
@@ -539,87 +523,81 @@ impl Regex {
         backends::find(self, text, start)
     }
 
-    /// Retain byte-subject scratch; `at_start_only` attempts only the supplied position.
-    pub fn find_from_ascii_with_scratch<'r, 't>(
-        &'r self,
-        text: &'t str,
-        start: usize,
-        scratch: AsciiScratch,
-        at_start_only: bool,
-    ) -> AsciiMatches<'r, 't> {
-        use crate::indexing::InputIndexer;
-        let input = indexing::AsciiInput::new(text, self.cr.flags.unicode);
-        exec::Matches::new(
-            classicalbacktrack::BacktrackExecutor::new(
-                input,
-                classicalbacktrack::MatchAttempter::with_scratch(
-                    &self.cr,
-                    input.left_end(),
-                    scratch.bind(),
-                ),
-                at_start_only,
-            ),
-            start,
-        )
+    /// The number of capture groups, without the whole match.
+    pub fn group_count(&self) -> usize {
+        self.cr.groups as usize
     }
 
-    /// Retain Unicode scratch; `at_start_only` preserves the full subject for assertions.
-    #[cfg(feature = "utf16")]
-    pub fn find_first_utf16_with_scratch(
+    /// Search ASCII `text` from `start`, attempting only that position with
+    /// `at_start_only`. A match writes its range and each group's into `slots` as
+    /// pairs of offsets, -1 for a group that did not participate. `scratch` keeps at
+    /// most `maximum` bytes of capacity for the next search.
+    pub fn search_ascii(
         &self,
-        text: &[u16],
+        text: &str,
         start: usize,
-        scratch: &mut WideScratch,
-        maximum: usize,
-        previous: Option<Match>,
         at_start_only: bool,
-    ) -> Option<Match> {
-        let input = Utf16Input::new(text, self.cr.flags.unicode);
-        let mut matches = exec::Matches::new(
-            classicalbacktrack::BacktrackExecutor::new(
-                input,
-                MatchAttempter::with_scratch(
-                    &self.cr,
-                    input.left_end(),
-                    core::mem::take(scratch).bind(),
-                ),
-                at_start_only,
-            ),
-            start,
+        scratch: &mut AsciiScratch,
+        maximum: usize,
+        slots: &mut [i32],
+    ) -> bool {
+        use crate::indexing::InputIndexer;
+        let input = indexing::AsciiInput::new(text, self.cr.flags.unicode);
+        let matcher = MatchAttempter::with_scratch(
+            &self.cr,
+            input.left_end(),
+            core::mem::take(scratch).bind(),
         );
-        matches.producer_mut().recycle_match(previous);
-        let found = matches.next();
-        *scratch = WideScratch::from_bound(matches.into_producer().into_scratch(), maximum);
+        let mut executor =
+            classicalbacktrack::BacktrackExecutor::new(input, matcher, at_start_only);
+        let found = executor.search_into(start, slots);
+        *scratch = AsciiScratch::from_bound(executor.into_scratch(), maximum);
         found
     }
 
-    /// Retain code-unit scratch; `at_start_only` preserves the full subject for assertions.
+    /// `search_ascii` for UTF-16 code units, read as code points in Unicode mode.
     #[cfg(feature = "utf16")]
-    pub fn find_first_ucs2_with_scratch(
+    pub fn search_utf16(
         &self,
         text: &[u16],
         start: usize,
+        at_start_only: bool,
         scratch: &mut WideScratch,
         maximum: usize,
-        previous: Option<Match>,
+        slots: &mut [i32],
+    ) -> bool {
+        let unicode = self.cr.flags.unicode;
+        if unicode {
+            let input = Utf16Input::new(text, unicode);
+            self.search_wide(input, start, at_start_only, scratch, maximum, slots)
+        } else {
+            let input = Ucs2Input::new(text, unicode);
+            self.search_wide(input, start, at_start_only, scratch, maximum, slots)
+        }
+    }
+
+    #[cfg(feature = "utf16")]
+    fn search_wide<'t, Input>(
+        &self,
+        input: Input,
+        start: usize,
         at_start_only: bool,
-    ) -> Option<Match> {
-        let input = Ucs2Input::new(text, self.cr.flags.unicode);
-        let mut matches = exec::Matches::new(
-            classicalbacktrack::BacktrackExecutor::new(
-                input,
-                MatchAttempter::with_scratch(
-                    &self.cr,
-                    input.left_end(),
-                    core::mem::take(scratch).bind(),
-                ),
-                at_start_only,
-            ),
-            start,
+        scratch: &mut WideScratch,
+        maximum: usize,
+        slots: &mut [i32],
+    ) -> bool
+    where
+        Input: indexing::InputIndexer<Position = crate::position::IndexPosition<'t>>,
+    {
+        let matcher = MatchAttempter::with_scratch(
+            &self.cr,
+            input.left_end(),
+            core::mem::take(scratch).bind(),
         );
-        matches.producer_mut().recycle_match(previous);
-        let found = matches.next();
-        *scratch = WideScratch::from_bound(matches.into_producer().into_scratch(), maximum);
+        let mut executor =
+            classicalbacktrack::BacktrackExecutor::new(input, matcher, at_start_only);
+        let found = executor.search_into(start, slots);
+        *scratch = WideScratch::from_bound(executor.into_scratch(), maximum);
         found
     }
 

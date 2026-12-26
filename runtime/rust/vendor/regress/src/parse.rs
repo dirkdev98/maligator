@@ -1116,11 +1116,9 @@ where
             0x28 /* ( */ | 0x29 /* ) */ | 0x7B /* { */ | 0x7D /* } */ | 0x2F /* / */
             | 0x2D /* - */ | 0x7C /* | */ | 0x5B /* [ */ | 0x5D /* ] */ => error("Invalid character in character class"),
             _ => {
-                if Self::is_class_set_reserved_double_punctuator(cp)
-                    && let Some(cp) = self.peek()
-                        && Self::is_class_set_reserved_double_punctuator(cp) {
-                            return error("Invalid set operation in character class");
-                        }
+                if Self::is_class_set_reserved_double_punctuator(cp) && self.peek() == Some(cp) {
+                    return error("Invalid set operation in character class");
+                }
                 Ok(cp)
             }
         }

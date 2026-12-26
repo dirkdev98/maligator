@@ -1,6 +1,7 @@
+use crate::bytesearch::ByteSet;
 use crate::cursor::Direction;
 use crate::indexing::{ElementType, InputIndexer};
-use crate::types::BracketContents;
+use crate::insn::Bracket;
 use crate::unicodetables::nonascii_folds_to_ascii_word_char;
 use crate::{cursor, unicode};
 
@@ -31,15 +32,15 @@ pub trait CharProperties {
         matches!(c.as_u32(), 0x000A | 0x000D | 0x2028 | 0x2029)
     }
 
-    /// \return whether the bracket \p bc matches the given character \p c,
+    /// \return whether the bracket matches the given character \p cp,
     /// respecting case. Respects 'invert'.
     #[inline(always)]
-    fn bracket(bc: &BracketContents, cp: Self::Element) -> bool {
+    fn bracket(bracket: &Bracket, cp: Self::Element) -> bool {
         let cp = cp.into();
-        if bc.cps.contains(cp) {
-            return !bc.invert;
+        if cp < 128 {
+            return bracket.ascii.contains(cp as u8);
         }
-        bc.invert
+        bracket.contents.cps.contains(cp) != bracket.contents.invert
     }
 }
 

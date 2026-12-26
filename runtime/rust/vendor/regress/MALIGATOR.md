@@ -58,23 +58,16 @@ apart.
 
 # Matcher allocation ownership
 
-The local backtracking backend can return empty stack, loop and capture-state
-capacity to a caller-owned scratch object. Rebinding clears every initialized
+A search borrows empty stack, loop and capture-state capacity from a caller-owned
+scratch object and returns it when it ends. Rebinding clears every initialized
 subject position before changing its lifetime. The runtime bounds retained
 capacity separately for byte and UTF-16 execution and accounts it to the owning
-VM. A live byte iterator still resumes consecutive matches over the same
-immutable subject; discarded iterators return only empty capacity.
+VM. A search writes the offsets of its match and groups into slots the caller owns,
+so it allocates nothing for a result. The iterators in `api.rs` still return owned
+matches.
 
-Compiled named-group strings are shared with successful matches. Match ranges
-remain independently owned so a later execution cannot mutate an earlier result.
-The compiled regex also exposes capture names with their numeric indices in source
-order, including duplicates. Result construction can select the numeric capture
-directly, preserving named-index identity without requiring an owned engine match.
-
-The runtime returns the preceding result's capture-range vector to the next
-execution only after its C consumer has finished. The matcher transfers that
-vector into the new owned result or drops it before returning without a match.
-Previously materialized JavaScript results retain their own strings and indices.
+The compiled regex exposes capture names with their numeric indices in source order,
+including duplicates, so result construction can select the numeric capture directly.
 
 # Start positions
 
@@ -103,6 +96,29 @@ matched, and an unmatched group's backreference matches empty, so the
 concatenation matches that group's text. The alternation let an earlier, unmatched
 group's empty match win.
 
+# References to an open group
+
+A backreference inside the group it names emits nothing. The group has captured
+nothing yet at that point, so the reference matches empty, but the matcher's group data
+can hold the end of an attempt it has backtracked out of. Upstream then matches that
+text.
+
+# Repetition counts of nested loops
+
+Entering a loop again from an iteration of an outer loop pushes an undo entry for its
+count. Upstream resets the count without one, so an alternative left inside the earlier
+pass continues with the count of the later one and can exceed the loop's maximum.
+
+# Names of groups in a lookbehind
+
+Group names are stored by group number. A lookbehind is emitted from right to left, and
+upstream stores names in that order, which gives its groups each other's names.
+
+# Class sets with neighbouring punctuators
+
+In a `v` class only a doubled punctuator, such as `&&`, is reserved. Upstream refuses any
+two reserved punctuators next to each other, such as `[.,]`.
+
 # Lazy single-character repetition
 
 Upstream finds how far a lazy single-character loop such as `[^]*?` or `.*?` could
@@ -125,26 +141,55 @@ the enclosing match. Returning from the assertion discards its alternatives.
 A successful positive assertion gives the enclosing match undo entries for
 its captures, so backtracking past the assertion still restores them.
 
+A forward lookahead without captures that is not inside a lookbehind runs in the
+enclosing match's loop instead of a nested one. It pushes a barrier that holds its
+instruction and position. Its goal drops every entry down to the barrier and continues
+at the position the barrier holds. Backtracking that reaches the barrier means that the
+body has failed, after which a negative lookahead continues and a positive one keeps
+backtracking.
+
 # Quick checks
 
 The backtracker uses quick checks generated after emission to reject
-alternatives, lookaheads and loop exits. A check contains up to eight prefixes,
+lookaheads and loop exits. A check contains up to eight prefixes,
 each with a class for the next character and another for the character after
-it. An alternative, a loop body or exit, a lookahead body and the continuation
+it. A loop body or exit, a lookahead body and the continuation
 of a single-character loop test their check before the matcher pushes or runs
 them. A greedy single-character loop retreats to the last position its
 continuation admits, and a lazy one advances to the first. When the body and
-continuation of a greedy single-character loop start with disjoint classes,
-the backtracker can try the continuation once at the end of the run.
+continuation of a greedy single-character loop start with disjoint classes, or
+the continuation always matches, the backtracker tries the continuation once at
+the end of the run.
 
-A loop can scan a run of consecutive ASCII characters when its primary
-alternative consumes one character without changing captures and each scanned
-character rules out the secondary alternative and the exit. It leaves one undo
-entry for the run and resumes ordinary matching at the next possible branch or
-repetition limit. Byte inputs scan bytes. UTF-16 and UCS-2 inputs scan code
-units below 0x80, each a whole character in both modes, and end the run at the
-first other unit, whose class membership the analysis does not decide, so
-mostly-ASCII text in two-byte strings takes the same path as byte subjects.
+A chain of alternatives that reads forwards becomes one switch. It holds the prefixes
+of all its branches, each a bit in source order, so one lookup of the next two
+characters gives the branches worth trying. The first one runs, and one backtrack entry
+holds the rest. When the prefixes do not fit in the switch, the branches with the most
+prefixes merge theirs, which admits more but never rejects a possible match. A longer
+chain continues in the switch that its last branch starts with.
+
+Byte inputs run a single-character loop without decoding when its body is every
+character, all but one to three ASCII characters, or a class with an ASCII bitmap. A
+lazy loop over such a body walks to the next position its continuation admits in one
+scan.
+
+A loop over alternatives can scan a run of consecutive ASCII characters that are each a
+whole iteration for one alternative and with which neither another alternative nor the
+code after the loop can start, such as the unescaped characters of a string literal. An
+alternative may first refuse characters with a negative lookahead. When an iteration
+clears captures, the scan leaves the last character to an ordinary iteration. The exit
+does not count for a greedy loop that ends the pattern, because the last place to leave
+it always matches. The scan leaves one undo entry for the run and resumes ordinary
+matching at the next possible branch or repetition limit. Byte inputs scan bytes. UTF-16
+and UCS-2 inputs scan code units below 0x80, each a whole character in both modes, and
+end the run at the first other unit, whose class membership the analysis does not decide,
+so mostly-ASCII text in two-byte strings takes the same path as byte subjects.
+
+When a match that opens with an unbounded single-character loop fails, it also fails from
+every later start in the same run: the loop could have reached each place where the later
+one leaves it. The search continues after the run, which keeps patterns such as
+`\s+(?:\n|$)` linear on long runs. A backreference can depend on where the match started,
+so patterns with one try every start.
 
 The analysis follows the instructions, so a class is as case-aware as the matcher
 that emitted it. Classes are exact for ASCII, and every other character is one

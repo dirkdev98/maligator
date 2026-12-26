@@ -36,6 +36,13 @@ MalValue mal_regexp_create(MalVm *vm, MalString *pattern, MalString *flags);
 MalValue mal_regexp_create_optional(MalVm *vm, MalString *pattern, MalString *flags);
 
 /**
+ * RegExpCreate for an object that no JavaScript code receives and whose `lastIndex` no
+ * use depends on or leaves to a later one: the pair's one object while it has a template.
+ */
+MalValue mal_regexp_shared(MalVm *vm, MalString *pattern, MalString *flags);
+MalValue mal_regexp_shared_optional(MalVm *vm, MalString *pattern, MalString *flags);
+
+/**
  * Invoke an unmodified built-in RegExp String-protocol method without generic
  * property/call dispatch. Returns false when any observable customization means
  * the caller must use the ordinary protocol path.

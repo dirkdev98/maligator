@@ -190,6 +190,7 @@ const PLAIN_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"objectSpread",
 	"regexpExecCall",
 	"regexpLiteral",
+	"regexpShared",
 	"regexpTestCall",
 	"requireDestructurable",
 	"sloppyThis",

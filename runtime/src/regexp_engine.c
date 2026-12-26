@@ -16,6 +16,7 @@ static const MalRegExpEngine regexp_engine = {
     .capture_name = mal_regexp_capture_name,
     .install_intrinsics = mal_builtin_regexp_install,
     .create = mal_regexp_create,
+    .shared = mal_regexp_shared,
     .exact_string_dispatch = mal_regexp_try_exact_string_dispatch,
     .canonical_match_all = mal_regexp_try_canonical_match_all,
     .exact_iterator_step = mal_regexp_try_exact_iterator_step,

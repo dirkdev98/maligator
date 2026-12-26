@@ -1,6 +1,6 @@
-use crate::bytesearch;
+use crate::bytesearch::{self, ByteSet};
 use crate::cursor::Direction;
-use crate::insn::InnerLiteral;
+use crate::insn::{AsciiScan, InnerLiteral};
 use crate::matchers::{self, CharProperties};
 #[cfg(feature = "utf16")]
 use crate::position::IndexPosition;
@@ -57,6 +57,12 @@ where
     /// Whether we have bytes as code units. This can optimize some operations.
     /// This is true for ASCII and UTF8, but not for UCS2 or UTF16.
     const CODE_UNITS_ARE_BYTES: bool;
+
+    /// The text from `pos`, when every character of this input is ASCII.
+    #[inline(always)]
+    fn ascii_text_from(&self, _pos: Self::Position) -> Option<&[u8]> {
+        None
+    }
 
     /// \return whether we are using unicode for case-folding.
     fn unicode(&self) -> bool;
@@ -121,11 +127,10 @@ where
         search: &Search,
     ) -> Option<Self::Position>;
 
-    /// Count consecutive ASCII characters before a stop byte, a non-ASCII
-    /// character or the limit. Only indexers whose ASCII characters each take one
-    /// position provide a bulk scan.
+    /// The length of the run of ASCII characters of `scan` from `pos`, at most `limit`.
+    /// Only indexers whose ASCII characters each take one position provide a bulk scan.
     #[inline(always)]
-    fn ascii_run_before(&self, _pos: Self::Position, _limit: usize, _stops: [u8; 3]) -> usize {
+    fn ascii_run_from(&self, _pos: Self::Position, _limit: usize, _scan: &AsciiScan) -> usize {
         0
     }
 
@@ -666,6 +671,11 @@ impl<'a> InputIndexer for AsciiInput<'a> {
     const CODE_UNITS_ARE_BYTES: bool = true;
 
     #[inline(always)]
+    fn ascii_text_from(&self, pos: Self::Position) -> Option<&[u8]> {
+        Some(self.slice(pos, self.right_end()))
+    }
+
+    #[inline(always)]
     fn unicode(&self) -> bool {
         self.unicode
     }
@@ -800,11 +810,8 @@ impl<'a> InputIndexer for AsciiInput<'a> {
     }
 
     #[inline(always)]
-    fn ascii_run_before(&self, pos: Self::Position, limit: usize, stops: [u8; 3]) -> usize {
-        use bytesearch::ByteSearcher;
-        let end = pos + limit.min(self.right_end() - pos);
-        let bytes = self.slice(pos, end);
-        stops.find_in(bytes).unwrap_or(bytes.len())
+    fn ascii_run_from(&self, pos: Self::Position, limit: usize, scan: &AsciiScan) -> usize {
+        scan.run(self.slice(pos, self.right_end()), limit)
     }
 
     fn searches_inner_literal(&self, literal: &InnerLiteral) -> bool {
@@ -892,12 +899,24 @@ impl<'a> InputIndexer for AsciiInput<'a> {
     }
 }
 
-/// The length of the run of ASCII code units at the start of `units` that
-/// contains none of `stops`. A UTF-16 unit below 0x80 is a whole character in
-/// both code-unit and Unicode mode, so the run is also a run of characters.
+/// The length of the run of ASCII characters of `scan` at the start of `units`. A UTF-16
+/// unit below 0x80 is a whole character in both code-unit and Unicode mode, so the run is
+/// also a run of characters.
 #[cfg(feature = "utf16")]
-fn ascii_unit_run(units: &[u16], stops: [u8; 3]) -> usize {
+fn ascii_unit_run(units: &[u16], scan: &AsciiScan) -> usize {
     const BLOCK: usize = 32;
+    let stops = match scan {
+        // No ASCII character.
+        AsciiScan::All => [0x80; 3],
+        AsciiScan::Stops(stops) => *stops,
+        AsciiScan::Class(class) => {
+            let member = |&unit: &u16| unit <= 0x7f && class.contains(unit as u8);
+            return units
+                .iter()
+                .position(|unit| !member(unit))
+                .unwrap_or(units.len());
+        }
+    };
     let [first, second, third] = stops.map(u16::from);
     let ends = |unit: u16| (unit > 0x7f) | (unit == first) | (unit == second) | (unit == third);
     let mut run = 0;
@@ -1147,10 +1166,10 @@ impl<'a> InputIndexer for Utf16Input<'a> {
     }
 
     #[inline(always)]
-    fn ascii_run_before(&self, pos: Self::Position, limit: usize, stops: [u8; 3]) -> usize {
+    fn ascii_run_from(&self, pos: Self::Position, limit: usize, scan: &AsciiScan) -> usize {
         let start = self.pos_to_offset(pos);
         let end = start + limit.min(self.input.len() - start);
-        ascii_unit_run(&self.input[start..end], stops)
+        ascii_unit_run(&self.input[start..end], scan)
     }
 
     fn subrange_eq<Dir: Direction>(
@@ -1327,10 +1346,10 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
     }
 
     #[inline(always)]
-    fn ascii_run_before(&self, pos: Self::Position, limit: usize, stops: [u8; 3]) -> usize {
+    fn ascii_run_from(&self, pos: Self::Position, limit: usize, scan: &AsciiScan) -> usize {
         let start = self.pos_to_offset(pos);
         let end = start + limit.min(self.input.len() - start);
-        ascii_unit_run(&self.input[start..end], stops)
+        ascii_unit_run(&self.input[start..end], scan)
     }
 
     fn find_inner_literal(&self, from: usize, literal: &InnerLiteral) -> Option<usize> {

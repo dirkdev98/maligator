@@ -2344,6 +2344,15 @@ MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver,
     return result == MAL_VALUE_EMPTY ? mal_poc_call_single_argument(vm, callee, receiver, argument) : result;
 }
 
+MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalString *source = mal_value_to_string(pattern);
+    MalString *flag_units = mal_value_to_string(flags);
+    return mal_value_is_string(receiver) ? mal_regexp_shared_optional(vm, source, flag_units)
+        : mal_regexp_create_optional(vm, source, flag_units);
+}
+
 MalValue mal_poc_lookup_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue key) {
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;

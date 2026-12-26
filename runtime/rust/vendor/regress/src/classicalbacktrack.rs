@@ -1,17 +1,17 @@
 //! Classical backtracking execution engine
 
 use crate::api::Match;
-use crate::bytesearch;
+use crate::bytesearch::{self, ByteSet};
 use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
 use crate::indexing::{AsciiInput, ElementType, InputIndexer, Utf8Input};
-use crate::insn::{CompiledRegex, Insn, LoopFields};
+use crate::insn::{AsciiScan, CompiledRegex, Insn, LoopFields};
 use crate::insn::{InnerLiteral, StartPredicate};
 use crate::matchers;
 use crate::matchers::CharProperties;
 use crate::position::PositionType;
-use crate::quickcheck::{NO_QUICK_CHECK, QuickCheck, QuickCheckId};
+use crate::quickcheck::{QuickCheck, QuickCheckId, NO_QUICK_CHECK};
 use crate::scm;
 use crate::scm::SingleCharMatcher;
 use crate::types::{CaptureGroupID, GroupData, LoopData, LoopID, IP, MAX_CAPTURE_GROUPS};
@@ -60,6 +60,13 @@ enum BacktrackInsn<Position: PositionType> {
         pos: Position,
         remaining: usize,
     },
+
+    /// The branches of the switch at `ip` that are still to be tried, as prefixes.
+    Branches { ip: IP, pos: Position, viable: u16 },
+
+    /// Below the alternatives of a lookahead body that runs in the enclosing
+    /// match's loop. Backtracking reaches it when the body has failed.
+    LookaheadBarrier { ip: IP, pos: Position },
 }
 
 #[derive(Debug, Default)]
@@ -366,8 +373,13 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             return None;
         }
         if Dir::FORWARD {
-            if let Some(stops) = loop_fields.ascii_stops {
-                let count = input.ascii_run_before(*pos, loop_fields.max_iters - iteration, stops);
+            if let Some(scan) = &loop_fields.ascii_run {
+                let limit = loop_fields.max_iters - iteration;
+                let mut count = input.ascii_run_from(*pos, limit, scan);
+                // The last iteration clears the captures for all of them.
+                if loop_fields.clears_captures {
+                    count = count.saturating_sub(1);
+                }
                 if count != 0 {
                     Self::prepare_to_enter_loop(
                         &mut self.bts,
@@ -503,14 +515,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         op: Op,
     ) -> Op::Output {
         match re.insns.iat(ip) {
-            &Insn::Char(c) => match <<Input as InputIndexer>::Element as ElementType>::try_from(c) {
-                Some(c) => op.run(input, dir, scm::Char { c }),
-                // A loop over a character the input cannot hold still matches zero times.
-                None => op.run(input, dir, scm::Nothing),
-            },
+            &Insn::Char(c) => {
+                match <<Input as InputIndexer>::Element as ElementType>::try_from(c) {
+                    Some(c) => op.run(input, dir, scm::Char { c }),
+                    // A loop over a character the input cannot hold still matches zero times.
+                    None => op.run(input, dir, scm::Nothing),
+                }
+            }
             &Insn::Bracket(idx) => {
-                let bc = &re.brackets[idx];
-                op.run(input, dir, scm::Bracket { bc })
+                let bracket = &re.brackets[idx];
+                op.run(input, dir, scm::Bracket { bracket })
             }
             Insn::AsciiBracket(bitmap) => op.run(input, dir, scm::MatchByteSet { bytes: bitmap }),
             Insn::MatchAny => op.run(input, dir, scm::MatchAny::new()),
@@ -549,6 +563,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         ip: IP,
         greedy: bool,
         disjoint_exit: bool,
+        ascii_scan: Option<&AsciiScan>,
     ) -> Option<IP> {
         let continuation = ip + 2;
         let check = if Dir::FORWARD {
@@ -557,8 +572,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             None
         };
         if greedy {
-            let (min_pos, mut max_pos) =
-                Self::with_scm_loop_impl(self.re, input, *pos, min, max, dir, ip)?;
+            let (min_pos, mut max_pos) = match (ascii_scan, input.ascii_text_from(*pos)) {
+                (Some(scan), Some(text)) => {
+                    let run = scan.run(text, max);
+                    if run < min {
+                        return None;
+                    }
+                    (*pos + min, *pos + run)
+                }
+                _ => Self::with_scm_loop_impl(self.re, input, *pos, min, max, dir, ip)?,
+            };
             if disjoint_exit {
                 if check.is_some_and(|check| !check.admits(input, max_pos)) {
                     return None;
@@ -580,16 +603,14 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         } else {
             // The continuation may succeed close to the start of a long subject.
             // Test each optional character only if the continuation fails.
-            let (mut next, _) = Self::with_scm_loop_impl(self.re, input, *pos, min, min, dir, ip)?;
+            let mut next = *pos;
+            if min != 0 {
+                (next, _) = Self::with_scm_loop_impl(self.re, input, *pos, min, min, dir, ip)?;
+            }
             let mut remaining = max - min;
             if let Some(check) = check {
-                let advance = AdvanceLazyScmLoop {
-                    pos: next,
-                    remaining,
-                    check,
-                    step_first: false,
-                };
-                (next, remaining) = Self::with_scm(self.re, input, dir, ip + 1, advance)?;
+                (next, remaining) =
+                    Self::advance_lazy(self.re, input, dir, ip, next, remaining, check, false)?;
             }
             if remaining > 0 {
                 self.bts.push(BacktrackInsn::NonGreedyLoop1Char {
@@ -601,6 +622,46 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             *pos = next;
         }
         Some(continuation)
+    }
+
+    /// The next position of the lazy single-character loop at `ip` that its
+    /// continuation's check admits, with the iterations left there.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn advance_lazy<Dir: Direction>(
+        re: &CompiledRegex,
+        input: &Input,
+        dir: Dir,
+        ip: IP,
+        pos: Input::Position,
+        remaining: usize,
+        check: &QuickCheck,
+        step_first: bool,
+    ) -> Option<(Input::Position, usize)> {
+        let scan = match re.insns.iat(ip) {
+            Insn::Loop1CharBody { ascii_scan, .. } => ascii_scan.as_ref(),
+            _ => rs_unreachable!("Expected a single-character loop"),
+        };
+        let (Some(scan), Some(text)) = (scan, input.ascii_text_from(pos)) else {
+            let advance = AdvanceLazyScmLoop {
+                pos,
+                remaining,
+                check,
+                step_first,
+            };
+            return Self::with_scm(re, input, dir, ip + 1, advance);
+        };
+        let member = |c: u8| match scan {
+            AsciiScan::All => true,
+            AsciiScan::Stops(stops) => !stops.contains(&c),
+            AsciiScan::Class(class) => class.contains(c),
+        };
+        let from = usize::from(step_first);
+        if step_first && (remaining == 0 || !text.first().is_some_and(|&c| member(c))) {
+            return None;
+        }
+        let advanced = check.find_through_ascii(text, from, remaining, member)?;
+        Some((pos + advanced, remaining - advanced))
     }
 
     /// The last position from `max` back to `min` that `check` admits, or None.
@@ -688,9 +749,48 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     self.pop_backtrack();
                     return true;
                 }
+                BacktrackInsn::Branches {
+                    ip: switch_ip,
+                    pos: saved_pos,
+                    viable,
+                } => {
+                    let switch = match self.re.insns.iat(*switch_ip) {
+                        Insn::Switch { index, .. } => self.re.switches.iat(*index as usize),
+                        _ => rs_unreachable!("Branches must point at a switch"),
+                    };
+                    let (branch, rest) = switch.pick(*viable);
+                    *ip = branch;
+                    *pos = *saved_pos;
+                    if rest != 0 {
+                        *viable = rest;
+                    } else {
+                        self.pop_backtrack();
+                    }
+                    return true;
+                }
                 BacktrackInsn::SetLoopData { id, data } => {
                     *self.s.loops.mat(*id as usize) = *data;
                     self.pop_backtrack();
+                }
+                BacktrackInsn::LookaheadBarrier {
+                    ip: lookahead,
+                    pos: saved_pos,
+                } => {
+                    let (negate, continuation) = match self.re.insns.iat(*lookahead) {
+                        Insn::Lookahead {
+                            negate,
+                            continuation,
+                            ..
+                        } => (*negate, *continuation),
+                        _ => rs_unreachable!("A barrier must point at its lookahead"),
+                    };
+                    let saved_pos = *saved_pos;
+                    self.pop_backtrack();
+                    if negate {
+                        *ip = continuation as IP;
+                        *pos = saved_pos;
+                        return true;
+                    }
                 }
                 BacktrackInsn::SetCaptureGroup { id, data } => {
                     *self.s.groups.mat(*id as usize) = *data;
@@ -782,15 +882,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         None
                     };
                     let advanced = match check {
-                        Some(check) => {
-                            let advance = AdvanceLazyScmLoop {
-                                pos: *loop_pos,
-                                remaining: *remaining,
-                                check,
-                                step_first: true,
-                            };
-                            Self::with_scm(self.re, input, dir, loop_ip + 1, advance)
-                        }
+                        Some(check) => Self::advance_lazy(
+                            self.re, input, dir, loop_ip, *loop_pos, *remaining, check, true,
+                        ),
                         None if *remaining != 0 => {
                             Self::with_scm_loop_impl(self.re, input, *loop_pos, 1, 1, dir, loop_ip)
                                 .map(|(next, _)| (next, *remaining - 1))
@@ -920,7 +1014,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     &Insn::Bracket(idx) => {
                         next_or_bt!(scm::Bracket {
-                            bc: &self.re.brackets[idx]
+                            bracket: &self.re.brackets[idx]
                         }
                         .matches(input, dir, &mut pos))
                     }
@@ -1061,9 +1155,15 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         end_group,
                         continuation,
                         body_check,
+                        inline,
                     } => {
                         // The body always runs forwards, whatever this assertion's direction.
                         let holds = if check_admits(re, body_check, input, pos) {
+                            if inline {
+                                self.bts.push(BacktrackInsn::LookaheadBarrier { ip, pos });
+                                ip += 1;
+                                continue 'nextinsn;
+                            }
                             self.run_lookaround::<Forward>(
                                 input,
                                 ip + 1,
@@ -1104,29 +1204,44 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         }
                     }
 
-                    &Insn::Alt {
-                        secondary,
-                        primary_check,
-                        secondary_check,
-                    } => {
-                        // A branch whose quick check rejects this position would
-                        // fail at once: skip it, or leave no alternative for it.
-                        if Dir::FORWARD && !check_admits(re, primary_check, input, pos) {
-                            ip = secondary as IP;
-                            continue 'nextinsn;
-                        }
-                        if !Dir::FORWARD || check_admits(re, secondary_check, input, pos) {
-                            self.push_backtrack(BacktrackInsn::SetPosition {
-                                ip: secondary as IP,
-                                pos,
-                            });
-                        }
+                    &Insn::Alt { secondary } => {
+                        self.push_backtrack(BacktrackInsn::SetPosition {
+                            ip: secondary as IP,
+                            pos,
+                        });
                         next_or_bt!(true);
                     }
 
+                    &Insn::Switch { index, .. } => {
+                        let switch = re.switches.iat(index as usize);
+                        let viable = switch.viable(input, pos);
+                        if viable == 0 {
+                            break 'backtrack;
+                        }
+                        let (branch, rest) = switch.pick(viable);
+                        if rest != 0 {
+                            self.push_backtrack(BacktrackInsn::Branches {
+                                ip,
+                                pos,
+                                viable: rest,
+                            });
+                        }
+                        ip = branch;
+                        continue 'nextinsn;
+                    }
+
                     Insn::EnterLoop(fields) => {
-                        // Entering a loop, not re-entering it.
-                        self.s.loops.mat(fields.loop_id as usize).iters = 0;
+                        // Entering a loop, not re-entering it. An alternative inside an
+                        // earlier pass, from an iteration of an outer loop, counts on
+                        // from the state that pass left.
+                        let loop_data = self.s.loops.mat(fields.loop_id as usize);
+                        if loop_data.iters != 0 {
+                            self.bts.push(BacktrackInsn::SetLoopData {
+                                id: fields.loop_id,
+                                data: *loop_data,
+                            });
+                            loop_data.iters = 0;
+                        }
                         match self.run_loop::<Dir>(input, fields, &mut pos, ip) {
                             Some(next_ip) => {
                                 ip = next_ip;
@@ -1159,6 +1274,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         max_iters,
                         greedy,
                         disjoint_exit,
+                        ref ascii_scan,
                         ..
                     } => {
                         if let Some(next_ip) = self.run_scm_loop(
@@ -1170,6 +1286,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                             ip,
                             greedy,
                             disjoint_exit,
+                            ascii_scan.as_ref(),
                         ) {
                             ip = next_ip;
                             continue 'nextinsn;
@@ -1181,6 +1298,29 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     Insn::Goal => {
                         self.bts.truncate(stack_start);
                         return Some(pos);
+                    }
+
+                    Insn::LookaheadGoal => {
+                        // An assertion is atomic, so its alternatives go. Bodies
+                        // nest, so the newest barrier is this body's.
+                        let (lookahead, saved_pos) = loop {
+                            match self.bts.pop() {
+                                Some(BacktrackInsn::LookaheadBarrier { ip, pos }) => {
+                                    break (ip, pos);
+                                }
+                                Some(_) => {}
+                                None => rs_unreachable!("A lookahead body runs above its barrier"),
+                            }
+                        };
+                        match *re.insns.iat(lookahead) {
+                            Insn::Lookahead { negate: true, .. } => break 'backtrack,
+                            Insn::Lookahead { continuation, .. } => {
+                                ip = continuation as IP;
+                                pos = saved_pos;
+                                continue 'nextinsn;
+                            }
+                            _ => rs_unreachable!("A barrier must point at its lookahead"),
+                        }
                     }
 
                     Insn::JustFail => {
@@ -1214,7 +1354,6 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 pub struct BacktrackExecutor<'r, Input: InputIndexer> {
     input: Input,
     matcher: MatchAttempter<'r, Input>,
-    capture_buffer: Vec<Option<Range<usize>>>,
     at_start_only: bool,
 }
 
@@ -1227,46 +1366,47 @@ impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
         Self {
             input,
             matcher,
-            capture_buffer: Vec::new(),
             at_start_only,
         }
     }
 }
 
 impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
-    pub(crate) fn recycle_match(&mut self, previous: Option<Match>) {
-        if let Some(previous) = previous {
-            self.capture_buffer = previous.captures;
-            self.capture_buffer.clear();
-        }
-    }
     pub(crate) fn into_scratch(self) -> Scratch<Input::Position> {
         self.matcher.into_scratch()
     }
-    pub(crate) fn retained_scratch_bytes(&self) -> usize {
-        self.matcher
-            .bts
-            .capacity()
-            .saturating_mul(core::mem::size_of::<BacktrackInsn<Input::Position>>())
-            .saturating_add(
-                self.matcher
-                    .s
-                    .loops
-                    .capacity()
-                    .saturating_mul(core::mem::size_of::<LoopData<Input::Position>>()),
-            )
-            .saturating_add(
-                self.matcher
-                    .s
-                    .groups
-                    .capacity()
-                    .saturating_mul(core::mem::size_of::<GroupData<Input::Position>>()),
-            )
+
+    /// Search from offset `start` and write the match's range and then each group's
+    /// into `slots` as pairs of offsets, -1 for a group that did not participate.
+    /// \return whether there is a match.
+    pub(crate) fn search_into(&mut self, start: usize, slots: &mut [i32]) -> bool {
+        let found = self
+            .input
+            .try_move_right(self.input.left_end(), start)
+            .and_then(|pos| self.search(pos));
+        let Some(range) = found else {
+            return false;
+        };
+        let groups = self.matcher.s.groups.iter().map(GroupData::as_range);
+        for (pair, range) in slots
+            .chunks_exact_mut(2)
+            .zip(core::iter::once(Some(range)).chain(groups))
+        {
+            (pair[0], pair[1]) = match range {
+                Some(range) => (
+                    self.input.pos_to_offset(range.start) as i32,
+                    self.input.pos_to_offset(range.end) as i32,
+                ),
+                None => (-1, -1),
+            };
+        }
+        true
     }
-    fn successful_match(&mut self, start: Input::Position, end: Input::Position) -> Match {
+
+    fn successful_match(&mut self, range: Range<Input::Position>) -> Match {
         // We want to simultaneously map our groups to offsets, and clear the groups.
         // A for loop is the easiest way to do this while satisfying the borrow checker.
-        let mut captures = core::mem::take(&mut self.capture_buffer);
+        let mut captures = Vec::new();
         captures.reserve_exact(self.matcher.s.groups.len());
         for gd in self.matcher.s.groups.iter_mut() {
             captures.push(match gd.as_range() {
@@ -1280,43 +1420,40 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             gd.end = None;
         }
         Match {
-            range: self.input.pos_to_offset(start)..self.input.pos_to_offset(end),
+            range: self.input.pos_to_offset(range.start)..self.input.pos_to_offset(range.end),
             captures,
             group_names: self.matcher.re.group_names.clone(),
         }
     }
 
-    /// \return the next match for an anchored regex that only matches at the start.
-    /// This avoids any string searching and only tries matching at the given position.
-    fn next_match_anchored(
-        &mut self,
-        pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
-    ) -> Option<Match> {
-        let inp = self.input;
-        // For anchored regexes, only try matching at the current position
-        if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-            // If we matched the empty string, we have to increment.
-            if end != pos {
-                *next_start = Some(end)
-            } else {
-                *next_start = inp.next_right_pos(end);
+    /// \return the range of a match that starts at \p pos.
+    #[inline(always)]
+    fn match_at(&mut self, pos: Input::Position) -> Option<Range<Input::Position>> {
+        let end = self
+            .matcher
+            .try_at_pos(self.input, 0, pos, Forward::new())?;
+        Some(pos..end)
+    }
+
+    /// The next position to try after no match starts at `failed`.
+    #[inline(always)]
+    fn next_start(&self, failed: Input::Position) -> Option<Input::Position> {
+        if let Some(scan) = &self.matcher.re.start_run {
+            let run = self.input.ascii_run_from(failed, usize::MAX, scan);
+            if run > 1 {
+                return Some(failed + run);
             }
-            Some(self.successful_match(pos, end))
-        } else {
-            // Anchored regex failed to match at this position, no more matches
-            None
         }
+        self.input.next_right_pos(failed)
     }
 
     /// \return the next match, searching the remaining bytes using the given
     /// prefix searcher to quickly find the first potential match location.
-    fn next_match_with_prefix_search<PrefixSearch: bytesearch::ByteSearcher>(
+    fn search_with_prefix_search<PrefixSearch: bytesearch::ByteSearcher>(
         &mut self,
         mut pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
         prefix_search: &PrefixSearch,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         let inp = self.input;
         loop {
             // Find the next start location, or None if none.
@@ -1325,26 +1462,18 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             if Input::CODE_UNITS_ARE_BYTES {
                 pos = inp.find_bytes(pos, prefix_search)?;
             }
-            if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-                // If we matched the empty string, we have to increment.
-                if end != pos {
-                    *next_start = Some(end)
-                } else {
-                    *next_start = inp.next_right_pos(end);
-                }
-                return Some(self.successful_match(pos, end));
+            if let Some(found) = self.match_at(pos) {
+                return Some(found);
             }
-            // Didn't find it at this position, try the next one.
-            pos = inp.next_right_pos(pos)?;
+            pos = self.next_start(pos)?;
         }
     }
 
-    fn next_match_with_scalar_predicate<const ASCII_ONLY: bool>(
+    fn search_with_scalar_predicate<const ASCII_ONLY: bool>(
         &mut self,
         mut pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
         bitmap: bytesearch::ByteBitmap,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         let inp = self.input;
         let mut unskipped_attempts = 0u8;
         loop {
@@ -1356,23 +1485,15 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 bitmap.contains(crate::util::utf8_first_byte(candidate))
             };
             if admitted {
-                if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-                    *next_start = if end != pos {
-                        Some(end)
-                    } else {
-                        inp.next_right_pos(end)
-                    };
-                    return Some(self.successful_match(pos, end));
+                if let Some(found) = self.match_at(pos) {
+                    return Some(found);
                 }
+                next = self.next_start(pos)?;
                 unskipped_attempts += 1;
                 // A coarse predicate can admit every position in a subject. Bound
                 // its overhead before returning to the ordinary ordered search.
                 if unskipped_attempts == 8 {
-                    return self.next_match_with_prefix_search(
-                        next,
-                        next_start,
-                        &bytesearch::EmptyString {},
-                    );
+                    return self.search_with_prefix_search(next, &bytesearch::EmptyString {});
                 }
             } else {
                 unskipped_attempts = 0;
@@ -1386,12 +1507,11 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     /// before that range would need an earlier occurrence, and a start after it a
     /// later one, which the next search finds. Each start is tried at most once.
     #[inline(never)]
-    fn next_match_with_inner_literal(
+    fn search_with_inner_literal(
         &mut self,
         mut pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
         literal: &InnerLiteral,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         let inp = self.input;
         let mut unskipped_searches = 0u8;
         loop {
@@ -1404,49 +1524,37 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 // A literal at nearly every position skips nothing. Bound the
                 // search overhead before returning to the ordinary ordered search.
                 if unskipped_searches == 8 {
-                    return self.next_match_with_prefix_search(
-                        pos,
-                        next_start,
-                        &bytesearch::EmptyString {},
-                    );
+                    return self.search_with_prefix_search(pos, &bytesearch::EmptyString {});
                 }
             } else {
                 unskipped_searches = 0;
             }
             let mut candidate = inp.try_move_right(pos, first - from)?;
             loop {
-                if let Some(end) = self.matcher.try_at_pos(inp, 0, candidate, Forward::new()) {
-                    *next_start = if end != candidate {
-                        Some(end)
-                    } else {
-                        inp.next_right_pos(end)
-                    };
-                    return Some(self.successful_match(candidate, end));
+                if let Some(found) = self.match_at(candidate) {
+                    return Some(found);
                 }
-                if inp.pos_to_offset(candidate) >= last {
+                candidate = self.next_start(candidate)?;
+                if inp.pos_to_offset(candidate) > last {
                     break;
                 }
-                candidate = inp.next_right_pos(candidate)?;
             }
-            pos = inp.next_right_pos(candidate)?;
+            pos = candidate;
         }
     }
 
     // Keep bitmap setup out of the common unpredicated dispatcher.
     #[inline(never)]
-    fn next_match_with_wide_predicate(
+    fn search_with_wide_predicate(
         &mut self,
         pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         match self.matcher.re.start_pred.first_byte_bitmap() {
             Some(bitmap) if bitmap.is_ascii() => {
-                self.next_match_with_scalar_predicate::<true>(pos, next_start, bitmap)
+                self.search_with_scalar_predicate::<true>(pos, bitmap)
             }
-            Some(bitmap) => self.next_match_with_scalar_predicate::<false>(pos, next_start, bitmap),
-            None => {
-                self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
-            }
+            Some(bitmap) => self.search_with_scalar_predicate::<false>(pos, bitmap),
+            None => self.search_with_prefix_search(pos, &bytesearch::EmptyString {}),
         }
     }
 }
@@ -1463,27 +1571,39 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
         pos: Input::Position,
         next_start: &mut Option<Input::Position>,
     ) -> Option<Match> {
+        let found = self.search(pos)?;
+        // An empty match would be found again where it ends.
+        *next_start = if found.end != found.start {
+            Some(found.end)
+        } else {
+            self.input.next_right_pos(found.end)
+        };
+        Some(self.successful_match(found))
+    }
+}
+
+impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
+    /// \return the range of the first match at or after \p pos.
+    fn search(&mut self, pos: Input::Position) -> Option<Range<Input::Position>> {
         if self.at_start_only {
-            return self.next_match_anchored(pos, next_start);
+            return self.match_at(pos);
         }
         // Map decoded scalars through the same first-byte mapping as the predicate
         // builder. InputIndexer preserves Unicode pairs and raw UCS-2 positions.
         match &self.matcher.re.start_pred {
-            StartPredicate::StartAnchored => self.next_match_anchored(pos, next_start),
+            StartPredicate::StartAnchored => self.match_at(pos),
             StartPredicate::Arbitrary => {
-                self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
+                self.search_with_prefix_search(pos, &bytesearch::EmptyString {})
             }
             StartPredicate::InnerLiteral(literal) => {
                 if self.input.searches_inner_literal(literal) {
-                    self.next_match_with_inner_literal(pos, next_start, literal)
+                    self.search_with_inner_literal(pos, literal)
                 } else {
-                    self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
+                    self.search_with_prefix_search(pos, &bytesearch::EmptyString {})
                 }
             }
-            _ if !Input::CODE_UNITS_ARE_BYTES => {
-                self.next_match_with_wide_predicate(pos, next_start)
-            }
-            _ => self.next_match_with_byte_predicate(pos, next_start),
+            _ if !Input::CODE_UNITS_ARE_BYTES => self.search_with_wide_predicate(pos),
+            _ => self.search_with_byte_predicate(pos),
         }
     }
 }
@@ -1492,31 +1612,20 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     // Out of line so the unpredicated dispatch above stays small enough to inline
     // into match iteration.
     #[inline(never)]
-    fn next_match_with_byte_predicate(
+    fn search_with_byte_predicate(
         &mut self,
         pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         match &self.matcher.re.start_pred {
-            StartPredicate::ByteSet1(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes)
-            }
-            StartPredicate::ByteSet2(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes)
-            }
-            StartPredicate::ByteSet3(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes)
-            }
-            StartPredicate::ByteSeq(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes.as_ref())
-            }
-            StartPredicate::ByteBracket(bitmap) => {
-                self.next_match_with_prefix_search(pos, next_start, bitmap)
-            }
+            StartPredicate::ByteSet1(bytes) => self.search_with_prefix_search(pos, bytes),
+            StartPredicate::ByteSet2(bytes) => self.search_with_prefix_search(pos, bytes),
+            StartPredicate::ByteSet3(bytes) => self.search_with_prefix_search(pos, bytes),
+            StartPredicate::ByteSeq(bytes) => self.search_with_prefix_search(pos, bytes.as_ref()),
+            StartPredicate::ByteBracket(bitmap) => self.search_with_prefix_search(pos, bitmap),
             StartPredicate::Arbitrary
             | StartPredicate::StartAnchored
             | StartPredicate::InnerLiteral(_) => {
-                self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
+                self.search_with_prefix_search(pos, &bytesearch::EmptyString {})
             }
         }
     }
@@ -1530,7 +1639,6 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, Utf8Input<'t>> {
         Self {
             input,
             matcher: MatchAttempter::new(re, input.left_end()),
-            capture_buffer: Vec::new(),
             at_start_only: false,
         }
     }
@@ -1544,7 +1652,6 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
         Self {
             input,
             matcher: MatchAttempter::new(re, input.left_end()),
-            capture_buffer: Vec::new(),
             at_start_only: false,
         }
     }

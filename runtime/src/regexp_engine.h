@@ -22,6 +22,7 @@ typedef struct MalRegExpEngine {
     typeof(&mal_regexp_capture_name) capture_name;
     typeof(&mal_builtin_regexp_install) install_intrinsics;
     typeof(&mal_regexp_create) create;
+    typeof(&mal_regexp_shared) shared;
     typeof(&mal_regexp_try_exact_string_dispatch) exact_string_dispatch;
     typeof(&mal_regexp_try_canonical_match_all) canonical_match_all;
     typeof(&mal_regexp_try_exact_iterator_step) exact_iterator_step;

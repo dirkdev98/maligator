@@ -486,6 +486,23 @@ const OPERATIONS = [
 	{ name: "arrayAppendHoles", operands: exactly(2), paths: dispatched(Type.undefined) },
 	{ name: "stringCodeUnits", operands: exactly(1), paths: dispatched(Type.string) },
 	{ name: "regexpLiteral", operands: exactly(2), paths: dispatched(Type.object) },
+	/**
+	 * A RegExp literal that no program code can get hold of, when its last operand is a
+	 * string: every evaluation then gives one object. Otherwise as `regexpLiteral`.
+	 */
+	{
+		name: "regexpShared",
+		operands: exactly(3),
+		paths: [
+			{
+				...ANYTHING,
+				by: "regexpShared",
+				passes: "arguments",
+				returns: Type.object,
+				effects: RAISES,
+			},
+		],
+	},
 	{ name: "forInKeys", operands: exactly(1), paths: dispatched(Type.object) },
 	{ name: "forInHas", operands: exactly(3), paths: direct("forInHas", Type.boolean) },
 	{ name: "templateObject", operands: exactly(2), paths: dispatched(Type.object) },

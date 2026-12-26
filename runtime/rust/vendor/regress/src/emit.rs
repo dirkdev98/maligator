@@ -1,7 +1,9 @@
 //! Regex compiler back-end: transforms IR into a CompiledRegex
 
 use crate::bytesearch::{AsciiBitmap, ByteArraySet};
-use crate::insn::{CompiledRegex, Insn, LoopFields, MAX_BYTE_SEQ_LENGTH, MAX_CHAR_SET_LENGTH};
+use crate::insn::{
+    Bracket, CompiledRegex, Insn, LoopFields, MAX_BYTE_SEQ_LENGTH, MAX_CHAR_SET_LENGTH,
+};
 use crate::ir;
 use crate::ir::Node;
 #[cfg(not(feature = "utf16"))]
@@ -56,6 +58,9 @@ struct Emitter {
 
     // Whether the current node is within a lookbehind.
     in_lookbehind: bool,
+
+    // The capture groups the current node is within.
+    open_groups: Vec<CaptureGroupID>,
 }
 
 impl Emitter {
@@ -150,18 +155,14 @@ impl Emitter {
         // Iterate over all alternatives but the last.
         for cps in priors.iter() {
             // Start with an alt jumping to the next string.
-            let alt_idx = self.emit_insn_offset(Insn::Alt {
-                secondary: 0,
-                primary_check: NO_QUICK_CHECK,
-                secondary_check: NO_QUICK_CHECK,
-            });
+            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0 });
             self.emit_code_point_sequence(cps, icase);
             // On success, jump past the remaining alternatives.
             // On failure, the Alt resumes at the next alternative.
             jump_fixups.push(self.emit_insn_offset(Insn::Jump { target: 0 }));
             let next = self.next_offset(); // where the next alternative starts
             match self.get_insn(alt_idx) {
-                Insn::Alt { secondary, .. } => *secondary = next,
+                Insn::Alt { secondary } => *secondary = next,
                 _ => unreachable!("Instruction should be Alt"),
             }
         }
@@ -210,6 +211,7 @@ impl Emitter {
             NodeLookaroundAssertionFinish {
                 lookaround_instruction_index: u32,
                 prev_in_lookbehind: bool,
+                inline: bool,
             },
             NodeAltMiddle {
                 alt_instruction_index: u32,
@@ -245,8 +247,13 @@ impl Emitter {
                 Emitter::NodeLookaroundAssertionFinish {
                     lookaround_instruction_index,
                     prev_in_lookbehind,
+                    inline,
                 } => {
-                    self.emit_insn(Insn::Goal);
+                    self.emit_insn(if inline {
+                        Insn::LookaheadGoal
+                    } else {
+                        Insn::Goal
+                    });
                     // Fix up the continuation.
                     let next_insn = self.next_offset();
                     match self.get_insn(lookaround_instruction_index) {
@@ -277,7 +284,7 @@ impl Emitter {
                     let exit = self.next_offset();
                     // Fix up our jump targets.
                     match self.get_insn(alt_instruction_index) {
-                        Insn::Alt { secondary, .. } => *secondary = right_branch_index,
+                        Insn::Alt { secondary } => *secondary = right_branch_index,
                         _ => panic!("Should be an Alt instruction"),
                     }
                     match self.get_insn(jump_instruction_index) {
@@ -285,7 +292,10 @@ impl Emitter {
                         _ => panic!("Should be a Jump instruction"),
                     }
                 }
-                Emitter::EndCaptureGroup { group } => self.emit_insn(Insn::EndCaptureGroup(group)),
+                Emitter::EndCaptureGroup { group } => {
+                    self.open_groups.pop();
+                    self.emit_insn(Insn::EndCaptureGroup(group));
+                }
                 Emitter::Node(node) => match node {
                     Node::Empty => {}
                     Node::Goal => self.emit_insn(Insn::Goal),
@@ -298,23 +308,24 @@ impl Emitter {
                     Node::Alt(left, right) => {
                         // Alternation is followed by the primary branch and has a jump to secondary
                         // branch. After primary branch, jump to the continuation.
-                        let alt_insn = self.emit_insn_offset(Insn::Alt {
-                            secondary: 0,
-                            primary_check: NO_QUICK_CHECK,
-                            secondary_check: NO_QUICK_CHECK,
-                        });
+                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0 });
                         stack.push(Emitter::NodeAltMiddle {
                             alt_instruction_index: alt_insn,
                             right_node: right,
                         });
                         stack.push(Emitter::Node(left));
                     }
+                    Node::Bracket(contents)
+                        if !contents.invert && contents.cps.contains_all_codepoints() =>
+                    {
+                        self.emit_insn(Insn::MatchAny)
+                    }
                     Node::Bracket(contents) => {
                         if let Some(ascii_contents) = bracket_as_ascii(contents) {
                             self.emit_insn(Insn::AsciiBracket(ascii_contents))
                         } else {
                             let idx = self.result.brackets.len();
-                            self.result.brackets.push(contents.clone());
+                            self.result.brackets.push(Bracket::new(contents.clone()));
                             self.emit_insn(Insn::Bracket(idx))
                         }
                     }
@@ -347,7 +358,8 @@ impl Emitter {
                             exit: 0,
                             body_check: NO_QUICK_CHECK,
                             exit_check: NO_QUICK_CHECK,
-                            ascii_stops: None,
+                            ascii_run: None,
+                            clears_captures: false,
                         }));
                         self.result.loops += 1;
                         // Emit a sequence of ResetCaptureGroup for any contained groups.
@@ -366,14 +378,22 @@ impl Emitter {
                             greedy: quant.greedy,
                             continuation_check: NO_QUICK_CHECK,
                             disjoint_exit: false,
+                            ascii_scan: None,
                         });
                         stack.push(Emitter::Node(loopee));
                     }
                     Node::CaptureGroup { id, contents, name } => {
                         let group = *id;
                         self.result.groups += 1;
-                        self.group_names.push(name.as_deref().unwrap_or("").into());
+                        // A lookbehind is emitted from right to left, so its
+                        // groups don't come in the order of their numbers.
+                        let index = group as usize;
+                        if self.group_names.len() <= index {
+                            self.group_names.resize(index + 1, "".into());
+                        }
+                        self.group_names[index] = name.as_deref().unwrap_or("").into();
                         self.emit_insn(Insn::BeginCaptureGroup(group));
+                        self.open_groups.push(group);
                         stack.push(Emitter::EndCaptureGroup { group });
                         stack.push(Emitter::Node(contents));
                     }
@@ -384,6 +404,8 @@ impl Emitter {
                         end_group,
                         contents,
                     } => {
+                        let prev_in_lookbehind = self.in_lookbehind;
+                        let inline = !*backwards && !prev_in_lookbehind && start_group == end_group;
                         let lookaround = if *backwards {
                             self.emit_insn_offset(Insn::Lookbehind {
                                 negate: *negate,
@@ -398,13 +420,14 @@ impl Emitter {
                                 end_group: *end_group,
                                 continuation: 0,
                                 body_check: NO_QUICK_CHECK,
+                                inline,
                             })
                         };
-                        let prev_in_lookbehind = self.in_lookbehind;
                         self.in_lookbehind = *backwards;
                         stack.push(Emitter::NodeLookaroundAssertionFinish {
                             lookaround_instruction_index: lookaround,
                             prev_in_lookbehind,
+                            inline,
                         });
                         stack.push(Emitter::Node(contents));
                     }
@@ -418,6 +441,11 @@ impl Emitter {
                             self.emit_insn(Insn::WordBoundary { invert })
                         }
                     }
+                    // A group captures nothing before it closes, so a reference to it
+                    // from inside matches the empty string. The matcher's group data can
+                    // still hold the end of an attempt it has backtracked out of.
+                    &Node::BackRef { group, .. }
+                        if self.open_groups.contains(&((group - 1) as CaptureGroupID)) => {}
                     &Node::BackRef { group, icase } => {
                         debug_assert!(group >= 1, "Group should not be zero");
                         // -1 because \1 matches the first capture group, which has index 0.
@@ -470,6 +498,7 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
         next_loop_id: 0,
         group_names: Vec::new(),
         in_lookbehind: false,
+        open_groups: Vec::new(),
         result: CompiledRegex {
             insns: Vec::new(),
             brackets: Vec::new(),
@@ -478,7 +507,9 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             group_names: None,
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
+            start_run: None,
             quick_checks: Vec::new(),
+            switches: Vec::new(),
             start_check: NO_QUICK_CHECK,
         },
     };

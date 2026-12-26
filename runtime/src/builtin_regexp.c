@@ -477,6 +477,8 @@ typedef struct RegexpTemplate {
     const MalString *flags;
     void *matcher;
     MalRegExpFirstUnits *first_units;
+    // The object `mal_regexp_shared` gives, or null. `regexp_mark_shared` roots it.
+    MalRegExpObject *shared;
     u32 bits;
 } RegexpTemplate;
 
@@ -910,6 +912,34 @@ MalValue mal_regexp_create(MalVm *vm, MalString *pattern, MalString *flags) {
         return mal_value_new_undefined();
     }
     return mal_value_from_regexp_object(re);
+}
+
+static void regexp_mark_shared(MalVm *vm, void *data) {
+    (void) data;
+    const struct MalRegExpTemplates *templates = vm->regexp_templates;
+    if (templates == nullptr) return;
+    for (usize i = 0; i < templates->capacity; i++) {
+        MalRegExpObject *shared = templates->entries[i].shared;
+        if (shared != nullptr) mal_gc_mark_value(mal_value_from_regexp_object(shared));
+    }
+}
+
+MalValue mal_regexp_shared(MalVm *vm, MalString *pattern, MalString *flags) {
+    // An object holds the prototype of its realm.
+    if (MAL_REALMS || !regexp_template_has_identity(pattern, flags)) {
+        return mal_regexp_create(vm, pattern, flags);
+    }
+    RegexpTemplate *template = regexp_template_slot(vm, pattern, flags);
+    if (template != nullptr && template->shared != nullptr) {
+        return mal_value_from_regexp_object(template->shared);
+    }
+    MalValue created = mal_regexp_create(vm, pattern, flags);
+    // Without an error the template now has its matcher, unless the table is full.
+    if (template != nullptr && template->matcher != nullptr) {
+        template->shared = mal_value_to_regexp_object(created);
+        mal_gc_register_root_source(regexp_mark_shared, nullptr);
+    }
+    return created;
 }
 
 // ---------------------------------------------------------------------------

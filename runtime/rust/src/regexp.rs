@@ -23,7 +23,7 @@ use core::cell::RefCell;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 
-use regress::{AsciiMatches, AsciiScratch, Flags, Match, Regex, WideScratch};
+use regress::{AsciiScratch, Flags, Regex, WideScratch};
 
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
@@ -60,13 +60,29 @@ const _: () = assert!(FAST_CAPTURE_SLOTS == 64);
 struct FastClass {
     low: [u64; 4],
     high: Box<[(u16, u16)]>,
+    /// The units below 256 that are not in the set when there are one to three, the
+    /// last one repeated. A loop over byte subjects can then search for them.
+    stops: Option<[u8; 3]>,
 }
 
 impl FastClass {
     fn empty() -> Self {
+        Self::new([0; 4], Vec::new())
+    }
+
+    fn new(low: [u64; 4], high: Vec<(u16, u16)>) -> Self {
+        let missing = low.iter().map(|word| word.count_zeros()).sum::<u32>();
+        let stops = (1..=3).contains(&missing).then(|| {
+            let mut units =
+                (0..=255u8).filter(|unit| low[usize::from(unit >> 6)] >> (unit & 63) & 1 == 0);
+            let first = units.next().expect("a unit is missing");
+            let second = units.next().unwrap_or(first);
+            [first, second, units.next().unwrap_or(second)]
+        });
         Self {
-            low: [0; 4],
-            high: Box::new([]),
+            low,
+            high: high.into(),
+            stops,
         }
     }
 
@@ -105,10 +121,7 @@ impl FastClass {
                 high.push((first.max(256), last));
             }
         }
-        Self {
-            low,
-            high: high.into(),
-        }
+        Self::new(low, high)
     }
 
     fn unit(unit: u16) -> Self {
@@ -145,10 +158,7 @@ impl FastClass {
         if next <= 0xffff {
             high.push((next as u16, 0xffff));
         }
-        Self {
-            low: self.low.map(|word| !word),
-            high: high.into(),
-        }
+        Self::new(self.low.map(|word| !word), high)
     }
 
     fn is_empty(&self) -> bool {
@@ -202,10 +212,7 @@ impl FastClass {
         let mut high = self.high.to_vec();
         high.extend_from_slice(&other.high);
         let merged = Self::from_ranges(high, false);
-        Self {
-            low,
-            high: merged.high,
-        }
+        Self::new(low, merged.high.into())
     }
 
     fn single_range(&self) -> Option<(u16, u16)> {
@@ -251,7 +258,7 @@ enum FastNode {
     },
     /// Ordered alternatives whose first success can commit without retrying the continuation.
     Alternation {
-        alternatives: Box<[(Box<[FastNode]>, core::ops::Range<usize>)]>,
+        alternatives: Box<[FastAlternative]>,
     },
     /// A quantified group without captures whose body always consumes.
     Loop {
@@ -262,6 +269,35 @@ enum FastNode {
     End,
     /// Terminal `(?=$|class)`: observes the next unit without consuming it.
     EndOrClass(FastClass),
+}
+
+#[derive(Debug)]
+struct FastAlternative {
+    body: Box<[FastNode]>,
+    /// Capture indices inside the body, cleared when it fails.
+    inner: core::ops::Range<usize>,
+    /// Units the body can begin with, when it always consumes one first.
+    first: Option<FastClass>,
+}
+
+impl FastAlternative {
+    fn new(body: Box<[FastNode]>, inner: core::ops::Range<usize>) -> Self {
+        let first = match fast_first(&body) {
+            (first, FastFirstEnd::Consumes) => Some(first),
+            _ => None,
+        };
+        Self { body, inner, first }
+    }
+
+    /// Whether the body can match where the subject continues with `next`.
+    #[inline(always)]
+    fn admits(&self, next: Option<u16>) -> bool {
+        match (&self.first, next) {
+            (Some(first), Some(unit)) => first.contains(unit),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -305,6 +341,10 @@ struct FastPattern {
     capture_count: usize,
     /// Units a match can begin with, when every match consumes one.
     first: Option<FastClass>,
+    /// The class of the unbounded run that opens the plan. The run always ends at the
+    /// same place and the plan never comes back to it, so a match that fails from the
+    /// start of a run fails from every start inside it.
+    leading_run: Option<FastClass>,
     /// Units every match begins with, which a search confined to one position
     /// tests before preparing captures or entering the plan.
     prefix: Box<[FastPrefixUnit]>,
@@ -364,16 +404,33 @@ trait SubjectUnit: Copy {
     fn code_unit(self) -> u16;
     fn find_unit(subject: &[Self], from: usize, needle: u16) -> Option<usize>;
 
+    /// The end of the run of `class` members at the start of `subject`.
+    #[inline(always)]
+    fn run_length(class: &FastClass, subject: &[Self]) -> usize {
+        subject
+            .iter()
+            .position(|unit| !class.contains(unit.code_unit()))
+            .unwrap_or(subject.len())
+    }
+
     #[inline(always)]
     fn prefix_word(_subject: &[Self]) -> Option<u64> {
         None
     }
+
+    /// Whether `re`'s entry check rules out the only position the search would try.
+    fn engine_rejects(re: &Regex, subject: &[Self], start: usize, sticky: bool) -> bool;
 }
 
 impl SubjectUnit for u16 {
     #[inline]
     fn code_unit(self) -> u16 {
         self
+    }
+
+    #[inline(always)]
+    fn engine_rejects(re: &Regex, subject: &[u16], start: usize, sticky: bool) -> bool {
+        re.rejects_search_utf16(subject, start, sticky)
     }
 
     fn find_unit(subject: &[u16], from: usize, needle: u16) -> Option<usize> {
@@ -405,10 +462,54 @@ impl SubjectUnit for u16 {
     }
 }
 
+/// The index of the first byte of `subject` that is one of `stops`, or its length.
+fn find_stop(stops: [u8; 3], subject: &[u8]) -> usize {
+    const LANE_ONES: u64 = 0x0101_0101_0101_0101;
+    const LANE_HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+
+    let repeated = stops.map(|stop| u64::from(stop) * LANE_ONES);
+    let mut chunks = subject.chunks_exact(8);
+    let mut position = 0;
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().expect("chunks hold eight bytes"));
+        // A borrow only flags lanes above a real match, so the lowest flag is exact.
+        let found = repeated.iter().fold(0, |found, stop| {
+            let difference = word ^ stop;
+            found | (difference.wrapping_sub(LANE_ONES) & !difference)
+        }) & LANE_HIGH_BITS;
+        if found != 0 {
+            return position + found.trailing_zeros() as usize / 8;
+        }
+        position += 8;
+    }
+    let rest = chunks.remainder();
+    position
+        + rest
+            .iter()
+            .position(|byte| stops.contains(byte))
+            .unwrap_or(rest.len())
+}
+
 impl SubjectUnit for u8 {
+    #[inline(always)]
+    fn run_length(class: &FastClass, subject: &[u8]) -> usize {
+        match class.stops {
+            Some(stops) => find_stop(stops, subject),
+            None => subject
+                .iter()
+                .position(|unit| !class.contains(u16::from(*unit)))
+                .unwrap_or(subject.len()),
+        }
+    }
+
     #[inline]
     fn code_unit(self) -> u16 {
         u16::from(self)
+    }
+
+    #[inline(always)]
+    fn engine_rejects(re: &Regex, subject: &[u8], start: usize, sticky: bool) -> bool {
+        re.rejects_search_latin1(subject, start, sticky)
     }
 
     #[inline(always)]
@@ -474,11 +575,8 @@ impl FastPattern {
         position: usize,
     ) -> Option<usize> {
         let limit = subject.len().min(position.saturating_add(max as usize));
-        let mut end = position;
-        while end < limit && class.contains(subject[end].code_unit()) {
-            end += 1;
-        }
-        (end - position >= min as usize).then_some(end)
+        let length = U::run_length(class, &subject[position..limit]);
+        (length >= min as usize).then_some(position + length)
     }
 
     // A leaf executor keeps the recursive tree interpreter's frame and dispatch
@@ -614,12 +712,20 @@ impl FastPattern {
                 },
                 FastNode::Alternation { alternatives } => {
                     let mut matched = None;
-                    for (body, inner) in alternatives.iter() {
-                        matched = Self::match_nodes(body, subject, position, captures);
+                    let next = subject.get(position).map(|unit| unit.code_unit());
+                    for alternative in alternatives.iter() {
+                        if !alternative.admits(next) {
+                            continue;
+                        }
+                        matched = Self::match_nodes(&alternative.body, subject, position, captures);
                         if matched.is_some() {
                             break;
                         }
-                        captures[inner.start * 2..inner.end * 2].fill(-1);
+                        // A fill of variable length calls memset even when it is empty.
+                        let inner = &alternative.inner;
+                        if !inner.is_empty() {
+                            captures[inner.start * 2..inner.end * 2].fill(-1);
+                        }
                     }
                     position = matched?;
                 }
@@ -822,7 +928,11 @@ impl FastPattern {
             if self.match_at(subject, candidate, slots) {
                 return true;
             }
-            candidate += 1;
+            let run = self
+                .leading_run
+                .as_ref()
+                .map_or(0, |class| U::run_length(class, &subject[candidate..]));
+            candidate += run.max(1);
         }
         false
     }
@@ -864,7 +974,7 @@ fn fast_first(nodes: &[FastNode]) -> (FastClass, FastFirstEnd) {
             FastNode::Alternation { alternatives } => {
                 let mut first = FastClass::empty();
                 let mut end = FastFirstEnd::Consumes;
-                for (body, _) in alternatives.iter() {
+                for FastAlternative { body, .. } in alternatives.iter() {
                     let (body_first, body_end) = fast_first(body);
                     first = first.union(&body_first);
                     end = match (end, body_end) {
@@ -1029,7 +1139,7 @@ fn fast_infallible(nodes: &[FastNode], mut next: Option<FastClass>) -> Option<Op
                 let mut covered = FastClass::empty();
                 let mut ends = false;
                 let mut always = false;
-                for (body, _) in alternatives.iter() {
+                for FastAlternative { body, .. } in alternatives.iter() {
                     match body.as_ref() {
                         [FastNode::Literal(literal)] if literal.len() == 1 => {
                             covered = covered.union(&FastClass::unit(literal[0]));
@@ -1216,7 +1326,7 @@ fn fast_nodes_are_greedy_safe<'a>(
             }
             FastNode::Alternation { alternatives } => {
                 let mut seen = FastClass::empty();
-                for (index, (body, _)) in alternatives.iter().enumerate() {
+                for (index, FastAlternative { body, .. }) in alternatives.iter().enumerate() {
                     let (first, end) = fast_first(body);
                     if !ends_match {
                         if end == FastFirstEnd::Nullable {
@@ -1225,10 +1335,12 @@ fn fast_nodes_are_greedy_safe<'a>(
                         // Limit the number of branch pairs examined during compilation.
                         if first.intersects(&seen)
                             && (alternatives.len() > 8
-                                || !alternatives[..index].iter().all(|(prior, _)| {
-                                    !first.intersects(&fast_first(prior).0)
-                                        || longer_branch_commits(prior, body, &follow)
-                                }))
+                                || !alternatives[..index].iter().all(
+                                    |FastAlternative { body: prior, .. }| {
+                                        !first.intersects(&fast_first(prior).0)
+                                            || longer_branch_commits(prior, body, &follow)
+                                    },
+                                ))
                         {
                             return false;
                         }
@@ -1915,7 +2027,10 @@ impl FastParser<'_> {
         loop {
             let inner_start = self.capture_count;
             let body = self.sequence()?;
-            alternatives.push((body.into_boxed_slice(), inner_start..self.capture_count));
+            alternatives.push(FastAlternative::new(
+                body.into_boxed_slice(),
+                inner_start..self.capture_count,
+            ));
             if self.peek() != Some(u16::from(b'|')) {
                 break;
             }
@@ -1930,7 +2045,7 @@ impl FastParser<'_> {
             }
         }
         if alternatives.len() == 1 {
-            return alternatives.pop().map(|(body, _)| body.into_vec());
+            return alternatives.pop().map(|only| only.body.into_vec());
         }
         Some(vec![FastNode::Alternation {
             alternatives: alternatives.into(),
@@ -2153,8 +2268,11 @@ fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
                         let group = core::mem::replace(node, FastNode::End);
                         *node = FastNode::Alternation {
                             alternatives: Box::new([
-                                (Box::new([group]), captures),
-                                (Box::new([FastNode::EndOrClass(first.complement())]), 0..0),
+                                FastAlternative::new(Box::new([group]), captures),
+                                FastAlternative::new(
+                                    Box::new([FastNode::EndOrClass(first.complement())]),
+                                    0..0,
+                                ),
                             ]),
                         };
                     }
@@ -2165,7 +2283,7 @@ fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
             FastNode::Alternation { alternatives } => {
                 let mut later = FastClass::empty();
                 let mut nullable = false;
-                for (body, _) in alternatives.iter_mut().rev() {
+                for FastAlternative { body, .. } in alternatives.iter_mut().rev() {
                     let (first, end) = fast_first(body);
                     if !exact(body) {
                         // An uncertain earlier branch must never be skipped for a
@@ -2188,6 +2306,22 @@ fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
         }
     }
     Some(())
+}
+
+fn fast_leading_run(nodes: &[FastNode]) -> Option<&FastClass> {
+    match nodes.first()? {
+        FastNode::Repeat {
+            class,
+            max: u32::MAX,
+            ..
+        } => Some(class),
+        FastNode::Group {
+            body,
+            optional: false,
+            ..
+        } => fast_leading_run(body),
+        _ => None,
+    }
 }
 
 fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
@@ -2250,7 +2384,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         let ends_at_input = |body: &[FastNode]| matches!(body.last(), Some(FastNode::End));
         let anchored_end = match nodes.as_slice() {
             [FastNode::Alternation { alternatives }] => {
-                alternatives.iter().all(|(body, _)| ends_at_input(body))
+                alternatives.iter().all(|only| ends_at_input(&only.body))
             }
             _ => ends_at_input(&nodes),
         };
@@ -2267,6 +2401,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
             capture_count: parser.capture_count,
             program: FastProgram::Tree(nodes.into()),
             first: None,
+            leading_run: None,
             prefix: Box::new([]),
             byte_prefix: FastBytePrefix::default(),
             plan_offset: 0,
@@ -2275,6 +2410,12 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     let first = match fast_first(&nodes) {
         (first, FastFirstEnd::Consumes) => Some(first),
         _ => None,
+    };
+    // A lookbehind before the run does tell its starts apart.
+    let leading_run = if behind.is_empty() {
+        fast_leading_run(&nodes).cloned()
+    } else {
+        None
     };
     let mut prefix = Vec::new();
     fast_prefix(&nodes, &mut prefix);
@@ -2298,6 +2439,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         program,
         capture_count: parser.capture_count,
         first,
+        leading_run,
         byte_prefix: FastBytePrefix::new(&prefix),
         prefix: prefix.into(),
         plan_offset,
@@ -2325,10 +2467,9 @@ crate::thread_local! {
 
 /// A compiled pattern plus its most recent match. The C runtime drives one exec
 /// at a time on a single thread and fully consumes each result before issuing the
-/// next exec, so caching `last` here lets wide capture buffers be copied without
-/// re-running the matcher. A `Match`
-/// owns all of its data (it does not borrow the subject), so it is safe to
-/// retain past the exec call. That same discipline lets RegExp objects of one
+/// next exec, so retaining the last captures here lets wide capture buffers be
+/// copied without re-running the matcher. They are offsets and do not borrow the
+/// subject, so they are safe to retain past the exec call. That same discipline lets RegExp objects of one
 /// source and flags share a handle: every cache below is a pure function of the
 /// pattern, subject and start position.
 struct CompiledPattern {
@@ -2356,15 +2497,21 @@ struct CompiledPattern {
     accounted_scratch_bytes: usize,
     subject_cache: Option<SubjectCache>,
     result_memo: Option<ResultMemo>,
-    latin1_ascii_range: Option<Latin1AsciiRange>,
-    last: Option<Match>,
-    fast_last_groups: i32,
-    fast_last_captures: [i32; FAST_CAPTURE_SLOTS],
+    /// The backing ranges last found to be ASCII, the latest used first. Two, because
+    /// a tokenizer goes back and forth between a document and the texts nested in it.
+    latin1_ascii_ranges: [Option<Latin1AsciiRange>; 2],
+    /// Groups of the retained match, the whole match included; 0 without one.
+    last_groups: i32,
+    /// Offset pairs per group, with room for every group and for any plan's slots.
+    last_captures: Box<[i32]>,
 }
 
 const SCRATCH_LIMIT_PER_ENCODING: usize = 32 * 1024;
 const RESULT_MEMO_SUBJECT_BYTES: usize = 256;
 const RESULT_MEMO_STARTS: usize = 8;
+/// Below this an admitted plan searches a subject in less time than the memo takes
+/// to compare and copy it.
+const FAST_MISS_MEMO_SUBJECT_BYTES: usize = 32;
 
 /// Short Latin-1 subjects such as header values recur from request to request
 /// in fresh strings, so a pattern keeps the matches it found in the last one.
@@ -2373,31 +2520,70 @@ struct ResultMemo {
     subject: Vec<u8>,
     /// EXEC_ASCII or EXEC_NON_ASCII: the matcher a hit stands in for.
     subject_class: u32,
-    results: Vec<(usize, Option<Match>)>,
+    /// The start of each remembered search and whether it found a match, whose
+    /// captures are the entry's row in `captures`.
+    entries: Vec<(usize, bool)>,
+    /// The entry the next search replaces once all are in use.
+    oldest: usize,
+    captures: Vec<i32>,
 }
 
 impl ResultMemo {
-    fn lookup(&self, subject: &[u8], start: usize) -> Option<&Option<Match>> {
+    fn new() -> Self {
+        Self {
+            subject: Vec::new(),
+            subject_class: 0,
+            entries: Vec::new(),
+            oldest: 0,
+            captures: Vec::new(),
+        }
+    }
+
+    /// The captures of the remembered search, or None inside for one without a match.
+    #[inline]
+    fn lookup(&self, subject: &[u8], start: usize, stride: usize) -> Option<Option<&[i32]>> {
         if self.subject.as_slice() != subject {
             return None;
         }
-        self.results
+        let row = self
+            .entries
             .iter()
-            .find(|(memo_start, _)| *memo_start == start)
-            .map(|(_, found)| found)
+            .position(|&(memo_start, _)| memo_start == start)?;
+        let found = self.entries[row].1;
+        Some(found.then(|| &self.captures[row * stride..][..stride]))
     }
 
-    fn record(&mut self, subject: &[u8], subject_class: u32, start: usize, found: &Option<Match>) {
+    fn record(
+        &mut self,
+        subject: &[u8],
+        subject_class: u32,
+        start: usize,
+        found: bool,
+        captures: &[i32],
+    ) {
         if self.subject.as_slice() != subject {
             self.subject.clear();
             self.subject.extend_from_slice(subject);
-            self.results.clear();
+            self.entries.clear();
+            self.oldest = 0;
         }
         self.subject_class = subject_class;
-        if self.results.len() == RESULT_MEMO_STARTS {
-            self.results.remove(0);
+        let row = if self.entries.len() < RESULT_MEMO_STARTS {
+            self.entries.push((start, found));
+            self.entries.len() - 1
+        } else {
+            let row = self.oldest;
+            self.oldest = (row + 1) % RESULT_MEMO_STARTS;
+            self.entries[row] = (start, found);
+            row
+        };
+        if found {
+            let end = (row + 1) * captures.len();
+            if self.captures.len() < end {
+                self.captures.resize(end, -1);
+            }
+            self.captures[row * captures.len()..end].copy_from_slice(captures);
         }
-        self.results.push((start, found.clone()));
     }
 }
 
@@ -2414,6 +2600,7 @@ impl CompiledPattern {
         } else {
             (fast, None)
         };
+        let slots = (2 * (re.group_count() + 1)).max(FAST_CAPTURE_SLOTS);
         Self {
             refs: 1,
             preferred,
@@ -2427,10 +2614,9 @@ impl CompiledPattern {
             accounted_scratch_bytes: 0,
             subject_cache: None,
             result_memo: None,
-            latin1_ascii_range: None,
-            last: None,
-            fast_last_groups: 0,
-            fast_last_captures: [-1; FAST_CAPTURE_SLOTS],
+            latin1_ascii_ranges: [None, None],
+            last_groups: 0,
+            last_captures: vec![-1; slots].into(),
         }
     }
 }
@@ -2442,6 +2628,30 @@ struct Latin1AsciiRange {
     backing_identity: usize,
     start: usize,
     end: usize,
+}
+
+impl Latin1AsciiRange {
+    fn holds(&self, other: &Self) -> bool {
+        self.heap_identity == other.heap_identity
+            && self.heap_epoch == other.heap_epoch
+            && self.backing_identity == other.backing_identity
+            && self.start <= other.start
+            && self.end >= other.end
+    }
+}
+
+/// Whether `ranges` show that `range` is ASCII, moving the one that does to the front.
+#[inline(always)]
+fn known_ascii(ranges: &mut [Option<Latin1AsciiRange>; 2], range: &Latin1AsciiRange) -> bool {
+    let holds = |known: &Option<Latin1AsciiRange>| known.as_ref().is_some_and(|k| k.holds(range));
+    if holds(&ranges[0]) {
+        return true;
+    }
+    let second = holds(&ranges[1]);
+    if second {
+        ranges.swap(0, 1);
+    }
+    second
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2468,21 +2678,6 @@ struct SubjectCache {
     latin1_ascii: bool,
     /// Widened Latin-1 code units for executions that need UTF-16 input.
     wide: Option<Vec<u16>>,
-    continuation: Option<AsciiContinuation>,
-}
-
-/// A loop of `exec` calls over one ASCII subject resumes a
-/// single match iterator, whose backtracking stack keeps its capacity between
-/// matches instead of growing from empty on every call.
-struct AsciiContinuation {
-    // Declared first so it is dropped before the regex and text it borrows.
-    matches: AsciiMatches<'static, 'static>,
-    /// The position the iterator searches from next; only an `exec` starting
-    /// exactly here may resume it.
-    next_start: usize,
-    text: *const u8,
-    len: usize,
-    _re: Arc<Regex>,
 }
 
 impl SubjectCache {
@@ -2676,60 +2871,19 @@ pub unsafe extern "C" fn mal_regexp_scratch_delta(handle: *mut core::ffi::c_void
         return 0;
     }
     let pattern = unsafe { &mut *(handle as *mut CompiledPattern) };
-    let bytes = pattern.ascii_scratch.retained_bytes()
-        + pattern.wide_scratch.retained_bytes()
-        + pattern
-            .subject_cache
-            .as_ref()
-            .and_then(|cache| cache.continuation.as_ref())
-            .map_or(0, |continuation| {
-                continuation.matches.retained_scratch_bytes()
-            });
+    let bytes = pattern.ascii_scratch.retained_bytes() + pattern.wide_scratch.retained_bytes();
     let delta = bytes as i64 - pattern.accounted_scratch_bytes as i64;
     pattern.accounted_scratch_bytes = bytes;
     delta
 }
 
-/// Write a match's group ranges into `out` as (start, end) i32 pairs (pair 0 is
-/// the whole match; an unmatched group is (-1, -1)). At most `cap` slots are
-/// written; the return is the full group count.
-fn write_captures(m: &Match, out: *mut i32, cap: i32) -> i32 {
-    let ngroups = m.captures.len() + 1;
-    let cap = cap.max(0) as usize;
-
-    let put = |pair: usize, range: &Option<core::ops::Range<usize>>| {
-        let (s, e) = match range {
-            Some(r) => (r.start as i32, r.end as i32),
-            None => (-1, -1),
-        };
-        let base = pair * 2;
-        if !out.is_null() {
-            if base < cap {
-                unsafe { *out.add(base) = s };
-            }
-            if base + 1 < cap {
-                unsafe { *out.add(base + 1) = e };
-            }
-        }
-    };
-
-    put(0, &Some(m.range.clone()));
-    for (i, capture) in m.captures.iter().enumerate() {
-        put(i + 1, capture);
-    }
-    ngroups as i32
-}
-
-unsafe fn copy_cached_captures(
-    cached: &[i32; FAST_CAPTURE_SLOTS],
-    groups: i32,
-    out: *mut i32,
-    cap: i32,
-) -> i32 {
+/// Copies the first `groups` pairs of the retained slots `cached` into `out`, at most
+/// `cap` slots of them, and returns `groups`.
+unsafe fn copy_cached_captures(cached: &[i32], groups: i32, out: *mut i32, cap: i32) -> i32 {
     let slots = ((groups.max(0) as usize) * 2).min(cap.max(0) as usize);
     if !out.is_null() && slots > 0 {
         // Slots past the groups are scratch the caller never reads; copying a fixed
-        // count avoids a memcpy call.
+        // count avoids a memcpy call. The retained slots always number at least that.
         if slots == 2 {
             unsafe { core::ptr::copy_nonoverlapping(cached.as_ptr(), out, 2) };
         } else if slots <= 16 && cap >= 16 {
@@ -2743,8 +2897,9 @@ unsafe fn copy_cached_captures(
 }
 
 /// Answers a search that `^` or stickiness confines to one position when it fails
-/// on the plan's prefix. Such misses are most of a router's execs, so the exec
-/// entries test this before the plan's frame and slot preparation.
+/// on the plan's prefix, or without one on the engine's entry check. Such misses are
+/// most of a router's or a tokenizer's execs, so the exec entries test this before
+/// the plan's frame and slot preparation.
 #[inline(always)]
 fn fast_rejects_one_position<U: SubjectUnit>(
     cp: &mut CompiledPattern,
@@ -2752,14 +2907,20 @@ fn fast_rejects_one_position<U: SubjectUnit>(
     start: usize,
 ) -> bool {
     let fast = cp.fast.as_ref().expect("fast plan exists");
-    if !fast.rejects_single_position(subject, start, cp.sticky) {
-        return false;
+    let rejected = fast.rejects_single_position(subject, start, cp.sticky)
+        || (fast.prefix.is_empty() && U::engine_rejects(&cp.re, subject, start, cp.sticky));
+    if rejected {
+        cp.last_groups = 0;
     }
-    // Only the general executor sets `last`, and a pattern with a fast plan never
-    // reaches it. Not assigning it keeps its drop, and so a frame, off this path.
-    debug_assert!(cp.last.is_none());
-    cp.fast_last_groups = 0;
-    true
+    rejected
+}
+
+/// The slots a plan writes, which `CompiledPattern::fresh` allots at least.
+#[inline(always)]
+fn plan_slots(captures: &mut [i32]) -> &mut [i32; FAST_CAPTURE_SLOTS] {
+    captures
+        .first_chunk_mut()
+        .expect("retained slots hold any plan's")
 }
 
 /// Runs the allocation-free plan for a search `fast_rejects_one_position` has
@@ -2774,12 +2935,9 @@ fn fast_exec<U: SubjectUnit>(
     caps_out: *mut i32,
     caps_cap: i32,
 ) -> i32 {
-    // As in `fast_rejects_one_position`: a pattern with a fast plan reaches the
-    // general executor only past the subject's end, which leaves `last` empty.
-    debug_assert!(cp.last.is_none());
     let fast = cp.fast.as_ref().expect("fast plan exists");
     if !caps_out.is_null() && caps_cap >= FAST_CAPTURE_SLOTS as i32 {
-        cp.fast_last_groups = 0;
+        cp.last_groups = 0;
         let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
         return if fast.find_admitted(subject, start, slots, cp.sticky) {
             (fast.capture_count + 1) as i32
@@ -2787,13 +2945,13 @@ fn fast_exec<U: SubjectUnit>(
             0
         };
     }
-    if !fast.find_admitted(subject, start, &mut cp.fast_last_captures, cp.sticky) {
-        cp.fast_last_groups = 0;
+    if !fast.find_admitted(subject, start, plan_slots(&mut cp.last_captures), cp.sticky) {
+        cp.last_groups = 0;
         return 0;
     }
     let groups = (fast.capture_count + 1) as i32;
-    cp.fast_last_groups = groups;
-    unsafe { copy_cached_captures(&cp.fast_last_captures, groups, caps_out, caps_cap) }
+    cp.last_groups = groups;
+    unsafe { copy_cached_captures(&cp.last_captures, groups, caps_out, caps_cap) }
 }
 
 fn starts_surrogate_pair<U: SubjectUnit>(subject: &[U], index: usize) -> bool {
@@ -2833,17 +2991,16 @@ fn collect_fast<U: SubjectUnit>(
     let mut slots = 0;
     let mut attempts = 0;
     while start <= subject.len() && output.len() - slots >= stride {
-        cp.last = None;
         attempts += 1;
-        if !fast.find(subject, start, &mut cp.fast_last_captures, cp.sticky) {
-            cp.fast_last_groups = 0;
+        if !fast.find(subject, start, plan_slots(&mut cp.last_captures), cp.sticky) {
+            cp.last_groups = 0;
             return (slots, subject.len() + 1, attempts);
         }
-        cp.fast_last_groups = groups as i32;
-        output[slots..slots + stride].copy_from_slice(&cp.fast_last_captures[..stride]);
+        cp.last_groups = groups as i32;
+        output[slots..slots + stride].copy_from_slice(&cp.last_captures[..stride]);
         slots += stride;
-        let begin = cp.fast_last_captures[0] as usize;
-        let end = cp.fast_last_captures[1] as usize;
+        let begin = cp.last_captures[0] as usize;
+        let end = cp.last_captures[1] as usize;
         start = if end != begin {
             end
         } else if unicode_mode && starts_surrogate_pair(subject, end) {
@@ -2920,12 +3077,8 @@ fn remember_fast_miss(cp: &mut CompiledPattern, subject: &[u8], start: usize) {
         return;
     }
     cp.result_memo
-        .get_or_insert_with(|| ResultMemo {
-            subject: Vec::new(),
-            subject_class: 0,
-            results: Vec::new(),
-        })
-        .record(subject, 0, start, &None);
+        .get_or_insert_with(ResultMemo::new)
+        .record(subject, 0, start, false, &[]);
 }
 
 // The exec entries reach the plan through out-of-line calls, so one that rejects
@@ -2953,130 +3106,36 @@ fn fast_exec_latin1(
     // the general executor's bounded content memo without allocating on matches.
     // A search confined to one position makes a single attempt, which never
     // backtracks and so costs no more than the memo's subject comparison and copy.
-    let one_position = cp.sticky || cp.fast.as_ref().is_some_and(|fast| fast.anchored_start);
-    if !one_position
+    let memoized = subject.len() >= FAST_MISS_MEMO_SUBJECT_BYTES
+        && !cp.sticky
+        && !cp.fast.as_ref().is_some_and(|fast| fast.anchored_start);
+    if memoized
         && cp
             .result_memo
             .as_ref()
-            .is_some_and(|memo| matches!(memo.lookup(subject, start), Some(None)))
+            .is_some_and(|memo| matches!(memo.lookup(subject, start, 0), Some(None)))
     {
-        cp.last = None;
-        cp.fast_last_groups = 0;
+        cp.last_groups = 0;
         return 0;
     }
     let groups = fast_exec(cp, subject, start, caps_out, caps_cap);
-    if groups == 0 && !one_position && start < subject.len() {
+    if groups == 0 && memoized && start < subject.len() {
         remember_fast_miss(cp, subject, start);
     }
     groups
 }
 
-fn reclaim_ascii(cache: &mut SubjectCache, scratch: &mut AsciiScratch) {
-    if let Some(continuation) = cache.continuation.take() {
-        *scratch = continuation
-            .matches
-            .into_scratch(SCRATCH_LIMIT_PER_ENCODING);
+/// Publishes a general search whose captures, if it found a match, are in the
+/// retained slots.
+#[inline(always)]
+fn finish_exec(cp: &mut CompiledPattern, found: bool, caps_out: *mut i32, caps_cap: i32) -> i32 {
+    if !found {
+        cp.last_groups = 0;
+        return 0;
     }
-}
-
-/// The next match at or after `start`, resuming the cached iterator when the
-/// previous `exec` over this same subject ended exactly at `start`.
-fn next_ascii_match(
-    cache: &mut SubjectCache,
-    scratch: &mut AsciiScratch,
-    re: &Arc<Regex>,
-    text: &str,
-    start: usize,
-    previous: Option<Match>,
-    sticky: bool,
-) -> Option<Match> {
-    let resumable = cache.continuation.as_ref().is_some_and(|continuation| {
-        continuation.next_start == start
-            && continuation.text == text.as_ptr()
-            && continuation.len == text.len()
-    });
-    if !resumable {
-        reclaim_ascii(cache, scratch);
-        let matches =
-            re.find_from_ascii_with_scratch(text, start, core::mem::take(scratch), sticky);
-        // SAFETY: the continuation owns a clone of the regex Arc, and the text is
-        // the subject's immutable bytes. The cache entry holding it is keyed by
-        // heap epoch and string identity, and every sweep that can free the
-        // subject bumps the epoch, so a stale entry is replaced before reuse.
-        let matches = unsafe {
-            core::mem::transmute::<AsciiMatches<'_, '_>, AsciiMatches<'static, 'static>>(matches)
-        };
-        cache.continuation = Some(AsciiContinuation {
-            matches,
-            next_start: start,
-            text: text.as_ptr(),
-            len: text.len(),
-            _re: Arc::clone(re),
-        });
-    }
-    let continuation = cache.continuation.as_mut().expect("continuation present");
-    let found = continuation.matches.next_reusing(previous);
-    match &found {
-        // After an empty match the iterator steps past it, which `exec` does not.
-        Some(m) if m.end() > m.start() => continuation.next_start = m.end(),
-        _ => reclaim_ascii(cache, scratch),
-    }
-    if cache.continuation.as_ref().is_some_and(|continuation| {
-        continuation.matches.retained_scratch_bytes() > SCRATCH_LIMIT_PER_ENCODING
-    }) {
-        reclaim_ascii(cache, scratch);
-    }
-    found
-}
-
-fn finish_exec(
-    cp: &mut CompiledPattern,
-    found: Option<Match>,
-    caps_out: *mut i32,
-    caps_cap: i32,
-) -> i32 {
-    cp.fast_last_groups = 0;
-    match found {
-        Some(m) => {
-            let n = write_captures(&m, caps_out, caps_cap);
-            cp.last = Some(m);
-            n
-        }
-        None => {
-            cp.last = None;
-            0
-        }
-    }
-}
-
-fn find_wide(
-    re: &Regex,
-    scratch: &mut WideScratch,
-    unicode_mode: bool,
-    subject: &[u16],
-    start: usize,
-    previous: Option<Match>,
-    sticky: bool,
-) -> Option<Match> {
-    if unicode_mode {
-        re.find_first_utf16_with_scratch(
-            subject,
-            start,
-            scratch,
-            SCRATCH_LIMIT_PER_ENCODING,
-            previous,
-            sticky,
-        )
-    } else {
-        re.find_first_ucs2_with_scratch(
-            subject,
-            start,
-            scratch,
-            SCRATCH_LIMIT_PER_ENCODING,
-            previous,
-            sticky,
-        )
-    }
+    let groups = (cp.re.group_count() + 1) as i32;
+    cp.last_groups = groups;
+    unsafe { copy_cached_captures(&cp.last_captures, groups, caps_out, caps_cap) }
 }
 
 /// What the fast exec entries return for a pattern without an allocation-free plan.
@@ -3096,8 +3155,7 @@ fn preferred_exec<U: SubjectUnit>(
         return EXEC_NO_FAST_PLAN;
     }
     if start != 0 {
-        cp.last = None;
-        cp.fast_last_groups = 0;
+        cp.last_groups = 0;
         return 0;
     }
     let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
@@ -3112,16 +3170,14 @@ fn preferred_exec<U: SubjectUnit>(
     };
     range[0] = 0;
     range[1] = end as i32;
-    cp.last = None;
-    cp.fast_last_groups = 0;
+    cp.last_groups = 0;
     (plan.capture_count + 1) as i32
 }
 
 /// A general search that `Regex::rejects_search_*` ruled out finds no match. Like
 /// a general execution without one, it leaves no match to copy captures from.
 fn general_search_rejected(cp: &mut CompiledPattern) -> i32 {
-    cp.last = None;
-    cp.fast_last_groups = 0;
+    cp.last_groups = 0;
     0
 }
 
@@ -3259,17 +3315,16 @@ unsafe fn exec_general(
     let cp = unsafe { &mut *(handle as *mut CompiledPattern) };
 
     if start > subject_len {
-        cp.last = None;
-        cp.fast_last_groups = 0;
+        cp.last_groups = 0;
         return 0;
     }
     // regress receives the original code units so non-Unicode mode can match
     // lone surrogates and Unicode mode can apply its own pair handling.
     let subj = unsafe { nullable_u16_slice(subject, subject_len) };
 
-    let previous = cp.last.take();
     let mut execution_flags = 0;
-    let found = if cp.ascii_eligible {
+    let mut ascii = None;
+    if cp.ascii_eligible {
         let string_identity = subject_identity as usize;
         let cache_hit = cp.subject_cache.as_ref().is_some_and(|cache| {
             cache.matches(
@@ -3279,32 +3334,7 @@ unsafe fn exec_general(
                 SubjectEncoding::Utf16,
             )
         });
-        if !cache_hit {
-            if let Some(cache) = cp.subject_cache.as_mut() {
-                reclaim_ascii(cache, &mut cp.ascii_scratch);
-            }
-            cp.subject_cache = Some(SubjectCache {
-                heap_identity,
-                heap_epoch,
-                string_identity,
-                encoding: SubjectEncoding::Utf16,
-                classified: false,
-                ascii: None,
-                latin1_ascii: false,
-                wide: None,
-                continuation: None,
-            });
-            execution_flags |= EXEC_CACHE_FILL;
-            find_wide(
-                &cp.re,
-                &mut cp.wide_scratch,
-                cp.unicode_mode,
-                subj,
-                start,
-                previous,
-                cp.sticky,
-            )
-        } else {
+        if cache_hit {
             let cache = cp.subject_cache.as_mut().expect("cache key matched");
             if !cache.classified {
                 cache.ascii = if subj.len() <= ASCII_SUBJECT_CACHE_MAX_BYTES
@@ -3320,44 +3350,43 @@ unsafe fn exec_general(
             } else {
                 execution_flags |= EXEC_CACHE_HIT;
             }
-
-            if let Some(ascii) = cache.ascii.as_ref() {
-                execution_flags |= EXEC_ASCII;
-                // SAFETY: the copy is never modified after classification and the
-                // continuation is the only field the call below updates.
-                let text = unsafe { &*(ascii.as_str() as *const str) };
-                next_ascii_match(
-                    cache,
-                    &mut cp.ascii_scratch,
-                    &cp.re,
-                    text,
-                    start,
-                    previous,
-                    cp.sticky,
-                )
+            ascii = cache.ascii.as_deref();
+            execution_flags |= if ascii.is_some() {
+                EXEC_ASCII
             } else {
-                execution_flags |= EXEC_NON_ASCII;
-                find_wide(
-                    &cp.re,
-                    &mut cp.wide_scratch,
-                    cp.unicode_mode,
-                    subj,
-                    start,
-                    previous,
-                    cp.sticky,
-                )
-            }
+                EXEC_NON_ASCII
+            };
+        } else {
+            cp.subject_cache = Some(SubjectCache {
+                heap_identity,
+                heap_epoch,
+                string_identity,
+                encoding: SubjectEncoding::Utf16,
+                classified: false,
+                ascii: None,
+                latin1_ascii: false,
+                wide: None,
+            });
+            execution_flags |= EXEC_CACHE_FILL;
         }
-    } else {
-        find_wide(
-            &cp.re,
-            &mut cp.wide_scratch,
-            cp.unicode_mode,
+    }
+    let found = match ascii {
+        Some(text) => cp.re.search_ascii(
+            text,
+            start,
+            cp.sticky,
+            &mut cp.ascii_scratch,
+            SCRATCH_LIMIT_PER_ENCODING,
+            &mut cp.last_captures,
+        ),
+        None => cp.re.search_utf16(
             subj,
             start,
-            previous,
             cp.sticky,
-        )
+            &mut cp.wide_scratch,
+            SCRATCH_LIMIT_PER_ENCODING,
+            &mut cp.last_captures,
+        ),
     };
     if !execution_flags_out.is_null() {
         unsafe { *execution_flags_out = execution_flags };
@@ -3438,26 +3467,53 @@ unsafe fn exec_latin1_general(
     let cp = unsafe { &mut *(handle as *mut CompiledPattern) };
 
     if start > subject_len {
-        cp.last = None;
-        cp.fast_last_groups = 0;
+        cp.last_groups = 0;
         return 0;
     }
     let subj = unsafe { nullable_slice(subject, subject_len) };
 
     let memoized = subject_len <= RESULT_MEMO_SUBJECT_BYTES;
+    let slots = 2 * (cp.re.group_count() + 1);
     if memoized {
-        if let Some((found, subject_class)) = cp.result_memo.as_ref().and_then(|memo| {
-            memo.lookup(subj, start)
-                .map(|found| (found.clone(), memo.subject_class))
-        }) {
+        let remembered = cp
+            .result_memo
+            .as_ref()
+            .and_then(|memo| Some((memo.lookup(subj, start, slots)?, memo.subject_class)));
+        if let Some((captures, subject_class)) = remembered {
             if !execution_flags_out.is_null() {
                 unsafe { *execution_flags_out = EXEC_LATIN1 | EXEC_CACHE_HIT | subject_class };
             }
+            let found = captures.is_some();
+            if let Some(captures) = captures {
+                cp.last_captures[..slots].copy_from_slice(captures);
+            }
+            return finish_exec(cp, found, caps_out, caps_cap);
+        }
+        // Classifying so few bytes again costs less than replacing the subject cache.
+        if cp.ascii_eligible && subj.is_ascii() {
+            let text = unsafe { core::str::from_utf8_unchecked(subj) };
+            let found = cp.re.search_ascii(
+                text,
+                start,
+                cp.sticky,
+                &mut cp.ascii_scratch,
+                SCRATCH_LIMIT_PER_ENCODING,
+                &mut cp.last_captures,
+            );
+            if !execution_flags_out.is_null() {
+                unsafe { *execution_flags_out = EXEC_LATIN1 | EXEC_ASCII | EXEC_CACHE_FILL };
+            }
+            cp.result_memo.get_or_insert_with(ResultMemo::new).record(
+                subj,
+                EXEC_ASCII,
+                start,
+                found,
+                &cp.last_captures[..slots],
+            );
             return finish_exec(cp, found, caps_out, caps_cap);
         }
     }
 
-    let previous = cp.last.take();
     let string_identity = subject_identity as usize;
     let mut execution_flags = EXEC_LATIN1;
     let cache_hit = cp.subject_cache.as_ref().is_some_and(|cache| {
@@ -3473,10 +3529,10 @@ unsafe fn exec_latin1_general(
     } else {
         // Keep one widening buffer per pattern so loops over many short
         // subjects do not allocate for every line.
-        let mut wide = cp.subject_cache.take().and_then(|mut cache| {
-            reclaim_ascii(&mut cache, &mut cp.ascii_scratch);
-            cache.wide
-        });
+        let mut wide = cp
+            .subject_cache
+            .as_mut()
+            .and_then(|cache| cache.wide.take());
         if let Some(buffer) = wide.as_mut() {
             buffer.clear();
         }
@@ -3486,25 +3542,19 @@ unsafe fn exec_latin1_general(
         }) {
             wide = None;
         }
-        let backing_identity = backing_identity as usize;
-        let backing_end = backing_offset + subject_len;
+        let range = Latin1AsciiRange {
+            heap_identity,
+            heap_epoch,
+            backing_identity: backing_identity as usize,
+            start: backing_offset,
+            end: backing_offset + subject_len,
+        };
         let ascii = cp.ascii_eligible
-            && (cp.latin1_ascii_range.as_ref().is_some_and(|range| {
-                range.heap_identity == heap_identity
-                    && range.heap_epoch == heap_epoch
-                    && range.backing_identity == backing_identity
-                    && range.start <= backing_offset
-                    && range.end >= backing_end
-            }) || {
+            && (known_ascii(&mut cp.latin1_ascii_ranges, &range) || {
                 let ascii = subj.is_ascii();
                 if ascii && !memoized {
-                    cp.latin1_ascii_range = Some(Latin1AsciiRange {
-                        heap_identity,
-                        heap_epoch,
-                        backing_identity,
-                        start: backing_offset,
-                        end: backing_end,
-                    });
+                    cp.latin1_ascii_ranges.swap(0, 1);
+                    cp.latin1_ascii_ranges[0] = Some(range);
                 }
                 ascii
             });
@@ -3517,7 +3567,6 @@ unsafe fn exec_latin1_general(
             ascii: None,
             latin1_ascii: ascii,
             wide,
-            continuation: None,
         });
         execution_flags |= EXEC_CACHE_FILL;
     }
@@ -3526,14 +3575,13 @@ unsafe fn exec_latin1_general(
     let found = if cache.latin1_ascii {
         execution_flags |= EXEC_ASCII;
         let text = unsafe { core::str::from_utf8_unchecked(subj) };
-        next_ascii_match(
-            cache,
-            &mut cp.ascii_scratch,
-            &cp.re,
+        cp.re.search_ascii(
             text,
             start,
-            previous,
             cp.sticky,
+            &mut cp.ascii_scratch,
+            SCRATCH_LIMIT_PER_ENCODING,
+            &mut cp.last_captures,
         )
     } else {
         execution_flags |= EXEC_NON_ASCII;
@@ -3543,32 +3591,26 @@ unsafe fn exec_latin1_general(
         if wide.is_empty() {
             wide.extend(subj.iter().map(|unit| u16::from(*unit)));
         }
-        find_wide(
-            &cp.re,
-            &mut cp.wide_scratch,
-            cp.unicode_mode,
+        cp.re.search_utf16(
             wide,
             start,
-            previous,
             cp.sticky,
+            &mut cp.wide_scratch,
+            SCRATCH_LIMIT_PER_ENCODING,
+            &mut cp.last_captures,
         )
     };
     if !execution_flags_out.is_null() {
         unsafe { *execution_flags_out = execution_flags };
     }
     if memoized {
-        cp.result_memo
-            .get_or_insert_with(|| ResultMemo {
-                subject: Vec::new(),
-                subject_class: 0,
-                results: Vec::new(),
-            })
-            .record(
-                subj,
-                execution_flags & (EXEC_ASCII | EXEC_NON_ASCII),
-                start,
-                &found,
-            );
+        cp.result_memo.get_or_insert_with(ResultMemo::new).record(
+            subj,
+            execution_flags & (EXEC_ASCII | EXEC_NON_ASCII),
+            start,
+            found,
+            &cp.last_captures[..slots],
+        );
     }
     finish_exec(cp, found, caps_out, caps_cap)
 }
@@ -3585,20 +3627,7 @@ pub unsafe extern "C" fn mal_regexp_copy_captures(
         return -1;
     }
     let cp = unsafe { &*(handle as *const CompiledPattern) };
-    if cp.fast_last_groups > 0 {
-        return unsafe {
-            copy_cached_captures(
-                &cp.fast_last_captures,
-                cp.fast_last_groups,
-                caps_out,
-                caps_cap,
-            )
-        };
-    }
-    match &cp.last {
-        Some(m) => write_captures(m, caps_out, caps_cap),
-        None => 0,
-    }
+    unsafe { copy_cached_captures(&cp.last_captures, cp.last_groups, caps_out, caps_cap) }
 }
 
 /// Named captures in the compiled pattern, including duplicate names.
@@ -4030,8 +4059,8 @@ mod tests {
         let first_pattern = unsafe { &*(first as *const CompiledPattern) };
         let second_pattern = unsafe { &*(second as *const CompiledPattern) };
         assert!(Arc::ptr_eq(&first_pattern.re, &second_pattern.re));
-        assert!(first_pattern.last.is_none());
-        assert!(second_pattern.last.is_none());
+        assert_eq!(first_pattern.last_groups, 0);
+        assert_eq!(second_pattern.last_groups, 0);
 
         unsafe {
             mal_regexp_release(first);
@@ -4545,6 +4574,21 @@ mod tests {
         };
         assert_eq!(&captures[..slots], &[0, 0, 2, 3, 3, 3]);
         unsafe { mal_regexp_release(compiled) };
+    }
+
+    // Trying every start of the run would take longer than anyone waits for this test.
+    #[test]
+    fn searches_that_open_with_a_run_try_it_once() {
+        let digits = utf16(&"1".repeat(1 << 21));
+        for pattern in [r"\d+$x", r"(\d+)-", r"\d+(?=px)", r"\d+?(?=p|q)", r"\d{2,}(?!1|$)"] {
+            let units = utf16(pattern);
+            let parts = compile_pattern(&units, 0).unwrap();
+            let mut slots = [0i32; FAST_CAPTURE_SLOTS];
+            if let Some(fast) = &parts.fast {
+                assert!(!fast.find(digits.as_slice(), 0, &mut slots, false));
+            }
+            assert!(parts.re.find_from_utf16(&digits, 0).next().is_none(), "{pattern}");
+        }
     }
 
     #[test]
@@ -5223,12 +5267,14 @@ mod tests {
         assert!(unsafe { &*(compiled as *const CompiledPattern) }
             .fast
             .is_none());
-        let wide = utf16("abba");
+        // Subjects this long do not take the memo's route past the cache either.
+        let subject = format!("abba{}", "-".repeat(RESULT_MEMO_SUBJECT_BYTES));
+        let wide = utf16(&subject);
         let mut caps = [-1; 2];
         let mut flags = 0;
 
         assert_eq!(
-            unsafe { exec_latin1(compiled, b"abba", 5, 7, &mut caps, &mut flags) },
+            unsafe { exec_latin1(compiled, subject.as_bytes(), 5, 7, &mut caps, &mut flags) },
             1
         );
         assert_eq!(flags, EXEC_LATIN1 | EXEC_ASCII | EXEC_CACHE_FILL);

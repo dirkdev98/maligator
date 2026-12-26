@@ -7,9 +7,9 @@
 //! admits the position. A check only ever rejects positions where the code it
 //! guards would fail, so matching never depends on it.
 
-use crate::bytesearch::{ByteBitmap, ByteSet};
+use crate::bytesearch::{AsciiBitmap, ByteBitmap, ByteSet};
 use crate::indexing::{ElementType, InputIndexer};
-use crate::insn::{CompiledRegex, Insn, StartPredicate};
+use crate::insn::{AsciiScan, CompiledRegex, Insn, LoopFields, StartPredicate};
 use crate::types::{BracketContents, IP};
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
@@ -75,6 +75,37 @@ impl QuickCheck {
         })
     }
 
+    /// The first index from `from` at which a match may start in ASCII text whose
+    /// index `limit` is the last a loop may reach, or None when the loop's `member`
+    /// characters end first.
+    #[inline(always)]
+    pub(crate) fn find_through_ascii(
+        &self,
+        text: &[u8],
+        from: usize,
+        limit: usize,
+        member: impl Fn(u8) -> bool,
+    ) -> Option<usize> {
+        let mut at = from;
+        while let Some(&c) = text.get(at) {
+            let first = self.first.ascii[usize::from(c & 0x7F)];
+            if first != 0 {
+                let second = match text.get(at + 1) {
+                    Some(&c) => self.second.ascii[usize::from(c & 0x7F)],
+                    None => self.second.end,
+                };
+                if first & (second | self.second_any) != 0 {
+                    return Some(at);
+                }
+            }
+            if at >= limit || !member(c) {
+                return None;
+            }
+            at += 1;
+        }
+        (self.first.end != 0).then_some(at)
+    }
+
     /// Whether a match may start with the characters `first` and `second()`, where
     /// None is the end of the subject. `second` is read only when needed.
     #[inline(always)]
@@ -98,6 +129,120 @@ impl QuickCheck {
             None => self.second.end,
         };
         first & second != 0
+    }
+}
+
+/// The branches a switch may choose between. A longer chain continues in the switch
+/// that its last branch starts with.
+const MAX_BRANCHES: usize = 16;
+
+/// The masks of a switch's prefixes for one position, as `PositionMasks`.
+#[derive(Debug, Clone)]
+struct SwitchMasks {
+    ascii: [u16; 128],
+    other: u16,
+    end: u16,
+}
+
+impl SwitchMasks {
+    const NONE: SwitchMasks = SwitchMasks {
+        ascii: [0; 128],
+        other: 0,
+        end: 0,
+    };
+
+    #[inline(always)]
+    fn of(&self, c: Option<u32>) -> u16 {
+        match c {
+            Some(c) if c < 128 => self.ascii[c as usize],
+            Some(_) => self.other,
+            None => self.end,
+        }
+    }
+
+    fn admit(&mut self, class: Class, bit: u16) {
+        for (c, mask) in self.ascii.iter_mut().enumerate() {
+            if class.ascii & (1 << c) != 0 {
+                *mask |= bit;
+            }
+        }
+        if class.other {
+            self.other |= bit;
+        }
+        if class.end {
+            self.end |= bit;
+        }
+    }
+}
+
+/// Picks the branches of a chain of alternatives that the next two characters admit
+/// with one lookup, instead of testing a quick check per branch. Every prefix of
+/// every branch has a bit, and earlier branches have lower bits.
+#[derive(Debug, Clone)]
+pub struct Switch {
+    first: SwitchMasks,
+    second: SwitchMasks,
+    /// Where the branch of each prefix starts.
+    targets: [u32; MAX_BRANCHES],
+    /// The prefixes of the branches after each prefix's own.
+    later: [u16; MAX_BRANCHES],
+}
+
+impl Switch {
+    /// The prefixes a match may start with at `pos`, read forwards.
+    #[inline(always)]
+    pub(crate) fn viable<Input: InputIndexer>(
+        &self,
+        input: &Input,
+        mut pos: Input::Position,
+    ) -> u16 {
+        let first = input.next_right(&mut pos).map(ElementType::as_u32);
+        let viable = self.first.of(first);
+        if viable == 0 || first.is_none() {
+            return viable;
+        }
+        viable
+            & self
+                .second
+                .of(input.next_right(&mut pos).map(ElementType::as_u32))
+    }
+
+    /// The first branch of the nonempty set `viable` and the prefixes of the rest.
+    #[inline(always)]
+    pub(crate) fn pick(&self, viable: u16) -> (IP, u16) {
+        let prefix = viable.trailing_zeros() as usize & (MAX_BRANCHES - 1);
+        (self.targets[prefix] as IP, viable & self.later[prefix])
+    }
+
+    fn new(mut branches: Vec<(IP, Vec<Prefix>)>) -> Self {
+        debug_assert!(branches.len() <= MAX_BRANCHES);
+        // Give up the detail of the branches with the most prefixes until all fit.
+        while branches.iter().map(|(_, p)| p.len()).sum::<usize>() > MAX_BRANCHES {
+            let (_, widest) = branches
+                .iter_mut()
+                .max_by_key(|(_, prefixes)| prefixes.len())
+                .expect("a switch has branches");
+            *widest = vec![fold(widest)];
+        }
+        let mut switch = Switch {
+            first: SwitchMasks::NONE,
+            second: SwitchMasks::NONE,
+            targets: [0; MAX_BRANCHES],
+            later: [0; MAX_BRANCHES],
+        };
+        let mut next = 0;
+        for (target, prefixes) in &branches {
+            let after = next + prefixes.len();
+            for prefix in prefixes {
+                let bit = 1u16 << next;
+                switch.first.admit(prefix.first, bit);
+                switch.second.admit(prefix.second, bit);
+                switch.targets[next] = *target as u32;
+                switch.later[next] = (!0u32 << after) as u16;
+                next += 1;
+            }
+        }
+        switch
     }
 }
 
@@ -213,6 +358,20 @@ impl Prefix {
     }
 }
 
+/// One prefix that admits everything `prefixes` do.
+fn fold(prefixes: &[Prefix]) -> Prefix {
+    prefixes.iter().fold(
+        Prefix {
+            first: Class::NONE,
+            second: Class::NONE,
+        },
+        |all, p| Prefix {
+            first: all.first.union(p.first),
+            second: all.second.union(p.second),
+        },
+    )
+}
+
 /// Merge prefixes that share a class, then fold the rest into one prefix if
 /// they still exceed the mask width. Both steps only admit more.
 fn normalize(prefixes: &mut Vec<Prefix>) {
@@ -228,16 +387,7 @@ fn normalize(prefixes: &mut Vec<Prefix>) {
         }
     }
     if merged.len() > MAX_PREFIXES {
-        let all = merged.iter().fold(
-            Prefix {
-                first: Class::NONE,
-                second: Class::NONE,
-            },
-            |acc, p| Prefix {
-                first: acc.first.union(p.first),
-                second: acc.second.union(p.second),
-            },
-        );
+        let all = fold(&merged);
         merged.clear();
         merged.push(all);
     }
@@ -262,7 +412,7 @@ impl Analyzer<'_> {
             Insn::CharSet(chars) => chars
                 .iter()
                 .fold(Class::NONE, |acc, &c| acc.union(Class::code_point(c))),
-            &Insn::Bracket(idx) => Class::bracket(&self.re.brackets[idx]),
+            &Insn::Bracket(idx) => Class::bracket(&self.re.brackets[idx].contents),
             Insn::AsciiBracket(bitmap) => {
                 let mut ascii = 0u128;
                 for c in 0..128u8 {
@@ -348,10 +498,10 @@ impl Analyzer<'_> {
         }
         path.push(ip);
         let result = match *insn {
-            Insn::Goal | Insn::BackRef { .. } => Class::ANY,
+            Insn::Goal | Insn::LookaheadGoal | Insn::BackRef { .. } => Class::ANY,
             Insn::JustFail => Class::NONE,
             Insn::Jump { target } => self.first(target as IP, path),
-            Insn::Alt { secondary, .. } => {
+            Insn::Alt { secondary } | Insn::Switch { secondary, .. } => {
                 let primary = self.first(ip + 1, path);
                 primary.union(self.first(secondary as IP, path))
             }
@@ -447,10 +597,10 @@ impl Analyzer<'_> {
         }
         path.push(ip);
         let mut result = match *insn {
-            Insn::Goal | Insn::BackRef { .. } => vec![Prefix::ANY],
+            Insn::Goal | Insn::LookaheadGoal | Insn::BackRef { .. } => vec![Prefix::ANY],
             Insn::JustFail => Vec::new(),
             Insn::Jump { target } => self.prefixes(target as IP, path),
-            Insn::Alt { secondary, .. } => {
+            Insn::Alt { secondary } | Insn::Switch { secondary, .. } => {
                 let mut prefixes = self.prefixes(ip + 1, path);
                 prefixes.extend(self.prefixes(secondary as IP, path));
                 prefixes
@@ -617,37 +767,141 @@ fn compile(prefixes: &[Prefix]) -> Option<QuickCheck> {
     Some(check)
 }
 
-/// A run of the primary arm can be consumed without backtracking when each
-/// ASCII character matches the whole arm and rules out both the secondary arm
-/// and the loop exit at that position.
-fn ascii_loop_stops(re: &CompiledRegex, ip: IP, exit: IP) -> Option<[u8; 3]> {
-    let [Insn::Alt { secondary, .. }, body, Insn::Jump { target }, .., Insn::LoopAgain { begin }] =
-        &re.insns[ip + 1..exit]
-    else {
-        return None;
-    };
-    if *secondary as IP != ip + 4 || *target as IP != exit - 1 || *begin as IP != ip {
-        return None;
+/// The ASCII characters that start an iteration of a loop, by what else they allow.
+#[derive(Clone, Copy)]
+struct IterationStarts {
+    /// Characters that an alternative takes as a whole iteration.
+    whole: u128,
+    /// Characters that an alternative may take, or refuse, in any other way.
+    other: u128,
+}
+
+impl Analyzer<'_> {
+    /// How the alternatives from `ip` start in the loop at `begin`.
+    fn iteration_starts(&mut self, begin: IP, ip: IP) -> IterationStarts {
+        if !self.spend() {
+            return IterationStarts {
+                whole: 0,
+                other: !0,
+            };
+        }
+        match self.re.insns[ip] {
+            Insn::Alt { secondary } | Insn::Switch { secondary, .. } => {
+                let primary = self.iteration_starts(begin, ip + 1);
+                let rest = self.iteration_starts(begin, secondary as IP);
+                IterationStarts {
+                    whole: primary.whole | rest.whole,
+                    other: primary.other | rest.other,
+                }
+            }
+            // The rest runs where the body cannot even start.
+            Insn::Lookahead {
+                negate: true,
+                continuation,
+                ..
+            } => {
+                let refused = self.first(ip + 1, &mut Vec::new()).ascii;
+                let rest = self.iteration_starts(begin, continuation as IP);
+                IterationStarts {
+                    whole: rest.whole,
+                    other: rest.other | refused,
+                }
+            }
+            ref insn => {
+                let Some(class) = self.single_char_class(insn) else {
+                    return IterationStarts {
+                        whole: 0,
+                        other: self.first(ip, &mut Vec::new()).ascii,
+                    };
+                };
+                let mut next = ip + 1;
+                while let Insn::Jump { target } = self.re.insns[next] {
+                    next = target as IP;
+                }
+                match self.re.insns[next] {
+                    Insn::LoopAgain { begin: again } if again as IP == begin => IterationStarts {
+                        whole: class.ascii,
+                        other: 0,
+                    },
+                    _ => IterationStarts {
+                        whole: 0,
+                        other: class.ascii,
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Whether the code from `ip` matches everywhere. Nothing before it is tried again then.
+fn always_matches(re: &CompiledRegex, mut ip: IP) -> bool {
+    loop {
+        ip = match re.insns[ip] {
+            Insn::Goal | Insn::LookaheadGoal => return true,
+            Insn::EndCaptureGroup(_) => ip + 1,
+            Insn::Jump { target } => target as IP,
+            _ => return false,
+        }
+    }
+}
+
+/// The characters that the loop at `ip` can take in one scan, and whether its
+/// iterations clear captures. A character that is a whole iteration, and that neither
+/// another alternative nor the code after the loop can start with, leaves nothing to
+/// come back to. Neither does any place to leave a greedy loop but the last, when the
+/// code after it always matches.
+fn ascii_loop_run(re: &CompiledRegex, ip: IP, fields: &LoopFields) -> (Option<AsciiScan>, bool) {
+    let mut body = ip + 1;
+    while let Insn::ResetCaptureGroup(_) = re.insns[body] {
+        body += 1;
     }
     let mut analyzer = Analyzer {
         re,
         fuel: ANALYSIS_FUEL,
     };
-    let body = analyzer.single_char_class(body)?;
-    let alternatives = analyzer.first(*secondary as IP, &mut Vec::new());
-    let exit = analyzer.first(exit, &mut Vec::new());
-    let mut stops = !body.ascii | alternatives.ascii | exit.ascii;
-    if !(1..=3).contains(&stops.count_ones()) {
-        return None;
+    let starts = analyzer.iteration_starts(ip, body);
+    let exit = fields.exit as IP;
+    let mut ascii = starts.whole & !starts.other;
+    if !(fields.greedy && always_matches(re, exit)) {
+        ascii &= !analyzer.first(exit, &mut Vec::new()).ascii;
     }
-    let mut bytes = [stops.trailing_zeros() as u8; 3];
-    for byte in &mut bytes {
-        if stops != 0 {
-            *byte = stops.trailing_zeros() as u8;
-            stops &= stops - 1;
+    let run = Class {
+        ascii,
+        ..Class::NONE
+    };
+    ((ascii != 0).then(|| ascii_scan(run)), body != ip + 1)
+}
+
+/// The ASCII scan of a loop over the characters of `class`.
+fn ascii_scan(class: Class) -> AsciiScan {
+    let stops = !class.ascii;
+    match stops.count_ones() {
+        0 => AsciiScan::All,
+        1..=3 => AsciiScan::Stops(stop_bytes(stops)),
+        _ => {
+            let mut bitmap = AsciiBitmap::default();
+            for c in 0..128u8 {
+                if class.ascii & (1 << c) != 0 {
+                    bitmap.set(c);
+                }
+            }
+            AsciiScan::Class(bitmap)
         }
     }
-    Some(bytes)
+}
+
+/// One to three set bits as bytes, repeating the last to fill the array.
+fn stop_bytes(mut stops: u128) -> [u8; 3] {
+    let mut bytes = [0; 3];
+    let mut last = 0;
+    for byte in &mut bytes {
+        if stops != 0 {
+            last = stops.trailing_zeros() as u8;
+            stops &= stops - 1;
+        }
+        *byte = last;
+    }
+    bytes
 }
 
 /// Add quick checks to the program entry, alternations, lookaheads and loops of
@@ -688,6 +942,9 @@ pub(crate) fn annotate(re: &mut CompiledRegex) {
     };
 
     re.start_check = check_for(re, 0);
+    let mut switches = Vec::new();
+    // The `Alt`s that an earlier one's switch has taken over and nothing else enters.
+    let mut chained = vec![false; re.insns.len()];
     for ip in 0..re.insns.len() {
         // A lookahead's body always runs forwards, whatever direction the
         // assertion itself sits in.
@@ -702,28 +959,47 @@ pub(crate) fn annotate(re: &mut CompiledRegex) {
             continue;
         }
         match re.insns[ip] {
-            Insn::Alt { secondary, .. } => {
-                let primary = check_for(re, ip + 1);
-                let secondary = check_for(re, secondary as IP);
-                if let Insn::Alt {
-                    primary_check,
-                    secondary_check,
-                    ..
-                } = &mut re.insns[ip]
-                {
-                    *primary_check = primary;
-                    *secondary_check = secondary;
+            Insn::Alt { secondary } => {
+                if chained[ip] {
+                    continue;
                 }
+                let mut starts = vec![ip + 1];
+                let mut last = secondary as IP;
+                while starts.len() < MAX_BRANCHES - 1 {
+                    let Insn::Alt { secondary } = re.insns[last] else {
+                        break;
+                    };
+                    chained[last] = true;
+                    starts.push(last + 1);
+                    last = secondary as IP;
+                }
+                starts.push(last);
+                let branches = starts
+                    .into_iter()
+                    .map(|start| {
+                        let mut analyzer = Analyzer {
+                            re,
+                            fuel: ANALYSIS_FUEL,
+                        };
+                        (start, analyzer.prefixes(start, &mut Vec::new()))
+                    })
+                    .collect();
+                re.insns[ip] = Insn::Switch {
+                    secondary,
+                    index: switches.len() as u32,
+                };
+                switches.push(Switch::new(branches));
             }
             Insn::EnterLoop(ref fields) => {
                 let exit = fields.exit as IP;
-                let ascii_stops = ascii_loop_stops(re, ip, exit);
+                let (ascii_run, clears_captures) = ascii_loop_run(re, ip, fields);
                 let body = check_for(re, ip + 1);
                 let exit = check_for(re, exit);
                 if let Insn::EnterLoop(fields) = &mut re.insns[ip] {
                     fields.body_check = body;
                     fields.exit_check = exit;
-                    fields.ascii_stops = ascii_stops;
+                    fields.ascii_run = ascii_run;
+                    fields.clears_captures = clears_captures;
                 }
             }
             Insn::Loop1CharBody { greedy, .. } => {
@@ -732,21 +1008,25 @@ pub(crate) fn annotate(re: &mut CompiledRegex) {
                     re,
                     fuel: ANALYSIS_FUEL,
                 };
+                let body = analyzer
+                    .single_char_class(&re.insns[ip + 1])
+                    .expect("Loop1CharBody must precede a single-character instruction");
+                let scan = ascii_scan(body);
                 let disjoint = greedy
-                    && analyzer
-                        .single_char_class(&re.insns[ip + 1])
-                        .is_some_and(|body| {
-                            body.intersect(analyzer.first(ip + 2, &mut Vec::new()))
-                                .is_empty()
-                        });
+                    && (always_matches(re, ip + 2)
+                        || body
+                            .intersect(analyzer.first(ip + 2, &mut Vec::new()))
+                            .is_empty());
                 if let Insn::Loop1CharBody {
                     continuation_check,
                     disjoint_exit,
+                    ascii_scan,
                     ..
                 } = &mut re.insns[ip]
                 {
                     *continuation_check = id;
                     *disjoint_exit = disjoint;
+                    *ascii_scan = Some(scan);
                 }
             }
             _ => {}
@@ -758,7 +1038,35 @@ pub(crate) fn annotate(re: &mut CompiledRegex) {
             re.start_pred = StartPredicate::ByteBracket(bitmap);
         }
     }
+    re.start_run = start_run(re);
     re.quick_checks = checks;
+    re.switches = switches;
+}
+
+/// The run at the start of the program whose starts all fail together, if any.
+fn start_run(re: &CompiledRegex) -> Option<AsciiScan> {
+    let analyzer = Analyzer { re, fuel: 0 };
+    // The optimizer puts the required iterations of a loop before it.
+    let mut required = Vec::new();
+    let mut insns = re.insns.iter();
+    let (scan, body) = loop {
+        match insns.next()? {
+            Insn::BeginCaptureGroup(_) => {}
+            Insn::Loop1CharBody {
+                max_iters: usize::MAX,
+                ascii_scan,
+                ..
+            } => break ((*ascii_scan)?, analyzer.single_char_class(insns.next()?)?),
+            insn => required.push(analyzer.single_char_class(insn)?),
+        }
+    };
+    // Classes tell non-ASCII characters apart only by having any, and the second required
+    // iteration can already reach the character after the run.
+    let exact = required.len() <= 1 || !body.other;
+    // A backreference sees where the match began through a capture.
+    let backreference = |insn: &Insn| matches!(insn, Insn::BackRef { .. });
+    (exact && required.iter().all(|class| *class == body) && !re.insns.iter().any(backreference))
+        .then_some(scan)
 }
 
 /// The UTF-8 first bytes of every match's first character, for a start

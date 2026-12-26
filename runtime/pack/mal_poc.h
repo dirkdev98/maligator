@@ -651,6 +651,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ARRAY_APPEND_HOLES,
     MAL_POC_RUNTIME_STRING_CODE_UNITS,
     MAL_POC_RUNTIME_REGEXP_LITERAL,
+    MAL_POC_RUNTIME_REGEXP_SHARED,
     MAL_POC_RUNTIME_FOR_IN_KEYS,
     MAL_POC_RUNTIME_FOR_IN_HAS,
     MAL_POC_RUNTIME_TEMPLATE_OBJECT,
@@ -1046,6 +1047,11 @@ MalValue mal_poc_call_method(
 );
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+/**
+ * A RegExp literal whose object only built-in methods see when `receiver` is a string. It
+ * is then the same object at every evaluation of the pattern and flags, else a new one.
+ */
+MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver);
 /** A call with one argument of a method named `get` or `has`, which a collection answers directly. */
 MalValue mal_poc_lookup_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue key);
 /** `callee` is MAL_POC_EMPTY where the receiver is a string whose method nothing can replace. */

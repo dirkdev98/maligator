@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 108;
+export const PACK_ABI_VERSION = 109;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -49,6 +49,7 @@ export const HELPERS = {
 	callMethod: "_mal_poc_call_method",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
+	regexpShared: "_mal_poc_regexp_shared",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
 	countedCall: "_mal_poc_counted_call",
 	argumentsElement: "_mal_poc_arguments_element",

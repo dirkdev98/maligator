@@ -3152,7 +3152,10 @@ export function analyzeModule(
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "newDisposeCapability") {
 				// Declarations use the stack's GC hooks even without a constructor read.
 				useGlobal("DisposableStack", false, index);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "regexpLiteral") {
+			} else if (
+				op === Op.Runtime &&
+				(RUNTIME[a]?.name === "regexpLiteral" || RUNTIME[a]?.name === "regexpShared")
+			) {
 				useGlobal("RegExp", false, index);
 			} else if (op === Op.MathCall) {
 				useGlobal("Math", false, index);
@@ -5160,6 +5163,8 @@ class FamilyLowering {
 	#arrows = 0;
 	#strict = true;
 	#withDepth: number;
+	/** The RegExp literal evaluated next, if program code never gets hold of its object. */
+	#hidden: { literal: ESTree.Node; receiver?: number } | undefined;
 	/**
 	 * Eval code's completion value: what the last expression statement produced.
 	 * Statements whose result UpdateEmpty completes with undefined reset it first, so
@@ -7978,11 +7983,17 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		switch (node.type) {
 			case "Literal":
-				if ("regex" in node)
-					return this.#runtime("regexpLiteral", position, [
-						this.#string(node, node.regex.pattern),
-						this.#string(node, node.regex.flags),
-					]);
+				if ("regex" in node) {
+					const pattern = this.#string(node, node.regex.pattern);
+					const flags = this.#string(node, node.regex.flags);
+					// The pattern is a string itself, which makes the operation share.
+					const receiver =
+						node === this.#hidden?.literal && (this.#hidden.receiver ?? pattern);
+					this.#hidden = undefined;
+					return typeof receiver === "number"
+						? this.#runtime("regexpShared", position, [pattern, flags, receiver])
+						: this.#runtime("regexpLiteral", position, [pattern, flags]);
+				}
 				if (typeof node.value === "bigint")
 					return this.#runtime("bigintLiteral", position, [
 						this.#string(node, node.value.toString()),
@@ -10212,9 +10223,13 @@ class FamilyLowering {
 		if (callee.type === "MemberExpression") {
 			// The callee is read from its object before the arguments are evaluated, and
 			// the object is the receiver.
+			const hidden = this.#context.mutablePrimordials ? undefined : hiddenRegExp(node);
+			if (hidden === callee.object) this.#hidden = { literal: hidden };
 			const member = this.#member(callee);
 			if (!member) return builder.emit(Op.Undefined, position);
 			const method = this.#get(member, this.#positionOf(callee));
+			if (hidden !== undefined && hidden !== callee.object)
+				this.#hidden = { literal: hidden, receiver: member.object };
 			if (node.optional) this.#skipNullish(method, position);
 			if (
 				member.kind === "named" &&
@@ -11483,6 +11498,43 @@ function expectedArgumentCount(params: ReadonlyArray<ESTree.Parameter>): number 
 		(param) => param.type === "AssignmentPattern" || param.type === "RestElement",
 	);
 	return first === -1 ? params.length : first;
+}
+
+/** The methods of a string that hand a RegExp to code of the runtime alone. */
+const STRING_REGEXP_METHODS: ReadonlySet<string> = new Set([
+	"match",
+	"replace",
+	"replaceAll",
+	"search",
+	"split",
+]);
+
+/**
+ * The RegExp literal in a call that only the built-in methods of locked primordials see:
+ * as the receiver of `test` or `exec`, or as the first argument of a method that is
+ * another one unless the receiver is a string. Those methods leave no trace in the object
+ * for a later call, which rules out the flags that make them start at its `lastIndex`.
+ */
+function hiddenRegExp({ callee, arguments: args }: ESTree.CallExpression) {
+	if (
+		callee.type !== "MemberExpression" ||
+		callee.computed ||
+		callee.property.type !== "Identifier"
+	)
+		return undefined;
+	const { name } = callee.property;
+	const { object } = callee;
+	if (object.type === "Literal" && "regex" in object)
+		return (name === "test" || name === "exec") && !/[gy]/.test(object.regex.flags)
+			? object
+			: undefined;
+	const [first] = args;
+	return first?.type === "Literal" &&
+		"regex" in first &&
+		STRING_REGEXP_METHODS.has(name) &&
+		!first.regex.flags.includes("y")
+		? first
+		: undefined;
 }
 
 /** `null`: a regular expression the host cannot construct also has a null value. */

@@ -119,7 +119,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
         };
     }
     match &re.insns[s.ip] {
-        Insn::Goal => StateMatch::Complete,
+        Insn::Goal | Insn::LookaheadGoal => StateMatch::Complete,
         Insn::JustFail => StateMatch::Fail,
         &Insn::Char(c) => match cursor::next(input, dir, &mut s.pos) {
             Some(c2) => nextinsn_or_fail!(c == c2.as_u32()),
@@ -183,7 +183,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             StateMatch::Continue
         }
 
-        &Insn::Alt { secondary, .. } => {
+        &Insn::Alt { secondary } | &Insn::Switch { secondary, .. } => {
             let mut left = s.clone();
             left.ip += 1;
             s.ip = secondary as usize;

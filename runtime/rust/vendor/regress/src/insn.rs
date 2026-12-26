@@ -4,8 +4,8 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::api;
-use crate::bytesearch::{AsciiBitmap, ByteArraySet, ByteBitmap};
-use crate::quickcheck::{QuickCheck, QuickCheckId};
+use crate::bytesearch::{AsciiBitmap, ByteArraySet, ByteBitmap, ByteSearcher, ByteSet};
+use crate::quickcheck::{QuickCheck, QuickCheckId, Switch};
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
 extern crate memchr;
 use memchr::memmem;
@@ -31,9 +31,59 @@ pub struct LoopFields {
     pub body_check: QuickCheckId,
     /// Admits the positions where the loop may be left.
     pub exit_check: QuickCheckId,
-    /// ASCII characters at which a deterministic single-character iteration may
-    /// stop or branch.
-    pub ascii_stops: Option<[u8; 3]>,
+    /// The ASCII characters that are an iteration of their own and leave no other way
+    /// to match: one alternative of the body takes them, and nothing else in the body
+    /// or after the loop starts with them.
+    pub ascii_run: Option<AsciiScan>,
+    /// An iteration starts by clearing the captures of the body.
+    pub clears_captures: bool,
+}
+
+/// How a single-character loop finds the end of its run in ASCII text.
+#[derive(Debug, Clone, Copy)]
+pub enum AsciiScan {
+    /// Every ASCII character belongs to the run.
+    All,
+    /// Every ASCII character but these, repeated to fill the array, belongs to it.
+    Stops([u8; 3]),
+    /// The ASCII characters that belong to it.
+    Class(AsciiBitmap),
+}
+
+impl AsciiScan {
+    /// The length of the run at the start of ASCII `text`, at most `max`.
+    #[inline(always)]
+    pub(crate) fn run(&self, text: &[u8], max: usize) -> usize {
+        let text = &text[..text.len().min(max)];
+        match self {
+            AsciiScan::All => text.len(),
+            AsciiScan::Stops(stops) => stops.find_in(text).unwrap_or(text.len()),
+            AsciiScan::Class(class) => text
+                .iter()
+                .position(|&c| !class.contains(c))
+                .unwrap_or(text.len()),
+        }
+    }
+}
+
+/// A bracket with its answers for ASCII, inversion applied, which spare most
+/// characters the search through the intervals.
+#[derive(Debug, Clone)]
+pub struct Bracket {
+    pub ascii: AsciiBitmap,
+    pub contents: BracketContents,
+}
+
+impl Bracket {
+    pub fn new(contents: BracketContents) -> Self {
+        let mut ascii = AsciiBitmap::default();
+        for c in 0..128u8 {
+            if contents.cps.contains(u32::from(c)) != contents.invert {
+                ascii.set(c);
+            }
+        }
+        Self { ascii, contents }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +91,9 @@ pub struct LoopFields {
 pub enum Insn {
     /// The match was successful.
     Goal,
+
+    /// The body of an inline `Lookahead` was successful.
+    LookaheadGoal,
 
     /// Match a single char.
     Char(u32),
@@ -80,6 +133,8 @@ pub enum Insn {
         continuation_check: QuickCheckId,
         /// Earlier exits cannot match because the body and continuation start disjointly.
         disjoint_exit: bool,
+        /// The body's ASCII characters, for loops that read forwards.
+        ascii_scan: Option<AsciiScan>,
     },
 
     /// Set the IP to a new value.
@@ -91,8 +146,13 @@ pub enum Insn {
     /// If it fails to match, jump to secondary.
     Alt {
         secondary: JumpTarget,
-        primary_check: QuickCheckId,
-        secondary_check: QuickCheckId,
+    },
+
+    /// An `Alt` that reads forwards, with the later `Alt`s its secondary branches
+    /// form a chain with. The switch at `index` picks the branches worth trying.
+    Switch {
+        secondary: JumpTarget,
+        index: u32,
     },
 
     /// Enter a capture group.
@@ -125,6 +185,9 @@ pub enum Insn {
         continuation: JumpTarget,
         /// Admits the positions where the body may match.
         body_check: QuickCheckId,
+        /// The body has no captures to restore and the assertion itself runs forwards,
+        /// so the body can run in the enclosing match's loop, ending at `LookaheadGoal`.
+        inline: bool,
     },
 
     /// Perform a lookbehind assertion.
@@ -240,10 +303,15 @@ pub struct CompiledRegex {
     pub insns: Vec<Insn>,
 
     // The bracket contents, indexed by the value of the `Bracket` instruction.
-    pub brackets: Vec<BracketContents>,
+    pub brackets: Vec<Bracket>,
 
     // Predicate to rapidly find the first potential match.
     pub start_pred: StartPredicate,
+
+    // The ASCII characters of an unbounded loop that opens the program. A match that
+    // fails from the start of a run of them fails from every start inside it, because
+    // the loop could have reached every place where the later one leaves it.
+    pub start_run: Option<AsciiScan>,
 
     // Number of loops, used to populate loop data.
     pub loops: u32,
@@ -262,6 +330,9 @@ pub struct CompiledRegex {
 
     // Quick checks, indexed by the instructions that carry them.
     pub quick_checks: Vec<QuickCheck>,
+
+    // The switches, indexed by the instructions that carry them.
+    pub switches: Vec<Switch>,
 
     // The quick check of the program entry, for searches that try one position.
     pub start_check: QuickCheckId,

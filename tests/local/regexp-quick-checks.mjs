@@ -3,6 +3,7 @@ function run(re, subject, lastIndex = 0) {
 	const match = re.exec(subject);
 	return {
 		captures: match && [...match],
+		groups: match?.groups,
 		index: match?.index,
 		lastIndex: re.lastIndex,
 	};
@@ -26,6 +27,33 @@ const inlineText =
 // marked's GFM setext heading rule: a lazy loop whose body is not one character.
 const setextHeading =
 	/^(?! {0,3}(?:[*+-]|\d{1,9}[.)]) |(?: {4}| {0,3}\t)| {0,3}(?:`{3,}|~{3,})| {0,3}>| {0,3}#{1,6}(?:\s|$))((?:.|\n(?!\s*?\n| {0,3}(?:[*+-]|\d{1,9}[.)]) | {0,3}(?:`{3,}|~{3,})| {0,3}>| {0,3}#{1,6}(?:\s|$)))+?)\n {0,3}(=+|-+)[ \t]*(?:\n+|$)/;
+
+// Subjects of every length around a machine word, with the first `stop` at every place
+// in them.
+const withStopAtEachPlace = (stop) =>
+	Array.from({ length: 20 }, (_, length) =>
+		Array.from(
+			{ length },
+			(_, at) => "x".repeat(at) + stop + "é" + stop.repeat(length - at),
+		),
+	).flat();
+const matchLengths = (re, subjects) => subjects.map((s) => re.exec(s)?.[0].length);
+
+const quoted = [
+	'""',
+	'"plain words, long enough to scan"',
+	'"an \\" escape"',
+	'"ends in one \\\\"',
+	'"never ends \\"',
+	'"line\nfeed"',
+	'"caf\u00e9 \\\u00e9"',
+];
+
+const letters = "abcdefghijklmnopqrst";
+// More alternatives than one dispatch table holds; the last two share their first letter.
+const manyAlternatives = [...letters.slice(0, 18)].map((c) => `${c}(${c})1`);
+const longChain = backtracking(new RegExp(`^(?:${manyAlternatives.join("|")}|rr2|)-`));
+const manyGroups = backtracking(new RegExp(`${"(a)|".repeat(39)}(b)(c)?`));
 
 const results = {
 	"inline text stops before emphasis": run(inlineText, "plain words then *strong*"),
@@ -115,6 +143,82 @@ const results = {
 	"backreference to an unmatched group matches empty": run(/(?:(a)|b)\1c/, "bc"),
 	"backreference to a matched group": run(/(a|b)\1/, "abb"),
 
+	"backreference inside its own group matches empty after a retry": run(
+		/(\D\1??)(?<!K)[^ab\n]/g,
+		"-12aaaa \n-",
+		1,
+	),
+	"backreference inside its own group matches empty in a loop": run(
+		backtracking(/^(?:(a\1?|b)c?)+$/),
+		"aacb",
+	),
+
+	"earlier alternatives win over longer ones": run(backtracking(/^(?:a|ab|abc)/), "abc"),
+	"later alternatives are tried after an admitted one fails": run(
+		backtracking(/^(?:(ab)x|(a)by|(abc)|a(b))d/),
+		"abcd",
+	),
+	"alternatives that need different second characters": [..."abcde"].map((c) =>
+		run(backtracking(/^(?:x(a)|x(b)|x(c)|xd|y)/), `x${c}`),
+	),
+	"every branch of a long chain": [...letters].map((c) => run(longChain, `${c}${c}1-`)),
+	"the last branches of a long chain": ["rr2-", "-", "é-", "", "r"].map((subject) =>
+		run(longChain, subject),
+	),
+	"alternatives at the end of the subject": run(backtracking(/^a(?:b|c|$|d)/), "a"),
+	"alternatives over a surrogate pair": run(backtracking(/^(?:a|😀b|😀|.)c/u), "😀c"),
+	"more groups than a fixed capture buffer holds": run(manyGroups, "xbc"),
+
+	"negative lookahead in a loop over the subject": run(/^(?:(?!ab|cd)[^])*/, "a-c-b-cd"),
+	"lookahead in a loop keeps the captures around it": run(
+		/^(?:(\w)(?=\w|-\w)-?)+(.*)/,
+		"ab-c-!",
+	),
+	"nested lookaheads of both kinds": ["ab1", "ab2", "ac1", "b"].map((subject) =>
+		run(/^(?!(?=a(?!c)\w)\w+1)\w/, subject),
+	),
+	"lookahead with a loop inside retries the match around it": run(
+		/(?:a|ab)(?=c*d)(?:c|cc)d/,
+		"abccd",
+	),
+	"alternatives before a failed lookahead are still tried": run(
+		/^(?:a+|a+b)(?!b|c)(\w?)/,
+		"aabd",
+	),
+	"lookahead inside a lookbehind and the reverse": run(
+		/(?<=(?=ab)a(?!c))b(?=(?<=ab)c)/,
+		"abbabc",
+	),
+
+	"run up to one excluded unit": matchLengths(/^[^\n]*/, withStopAtEachPlace("\n")),
+	"run up to the first of three excluded units": matchLengths(
+		/^[^"\\\xff]*/,
+		withStopAtEachPlace("\xff"),
+	),
+	"run up to the first of four excluded units": matchLengths(
+		/^[^"'\\\xff]*/,
+		withStopAtEachPlace("\xff"),
+	),
+	"run over two-byte units": matchLengths(/^[^\n]*/, withStopAtEachPlace("\u{1f600}\n")),
+	"run over neighbours of the excluded unit": run(/^[^b]*/, "acacacac\x00\xffab"),
+	"bounded run stops at its limit": run(/^[^\n]{2,9}/, "x".repeat(12)),
+	"bounded run is too short": run(/^[^\n]{3,9}/, "xx\nxxxxxxxx"),
+	"lazy run in the engine up to an excluded unit": matchLengths(
+		backtracking(/^[^\n]*?(?=\n)/),
+		withStopAtEachPlace("\n"),
+	),
+	"repeated misses on short and long subjects": [4, 40, 400].map((length) =>
+		[0, 0, 1, length].map((start) => run(/[^x]y/g, "x".repeat(length), start)),
+	),
+	"repeated searches remember the match of their own start": [
+		0, 2, 0, 5, 2, 9, 1, 3, 4, 6, 7, 8, 0, 2, 5, 9, 1, 3,
+	].map((start) => run(backtracking(/(a)|(b)/g), "abcabcabc", start)),
+	"empty alternative at the end of the subject": ["x", "xab", "xa"].map((subject) =>
+		run(/^x(?:ab|cd|)$/, subject),
+	),
+	"end anchor as an alternative": ["x", "xab", "xa", "xc\u0101"].map((subject) =>
+		run(/x(ab|c\u0101|$)/, subject),
+	),
 	"greedy loop retreats to its continuation": run(backtracking(/^a+ab/), "aaab"),
 	"greedy loop with no admitted position fails over": run(backtracking(/a*b/), "aaac b"),
 	"greedy loop before the end": run(backtracking(/x*$/), "axx"),
@@ -129,6 +233,90 @@ const results = {
 		backtracking(/(?:ab|c)+d/),
 		"abcabd",
 	),
+
+	"string literals with escapes": quoted.map((text) =>
+		runAll(/"(?:\\.|[^"\\])*"/g, `${text} ${text}`),
+	),
+	"string literals in two-byte text": quoted.map((text) =>
+		runAll(/"(?:[^"\\]|\\.)*"/g, `\u0101${text} "\u0101b"`),
+	),
+	"loop over a class in two-byte text": run(/^(?:[a-z]|-\d)*(?=\u0161)/, "ab-1c\u0161d"),
+	"loop body with a class between other alternatives": run(
+		/^(?:<\w+>|[\w ]|&\w+;)*(.*)/,
+		"some words <b>and &amp; more <",
+	),
+	"another alternative starts inside the class": [
+		run(/^(?:[a-z]|q(\d))*!/, "abq1cq!"),
+		run(/^(?:q(\d)|[a-z])*$/, "abq1q2cq"),
+		run(/^(?:[a-z]|q\d)*!/, "abq1cq!"),
+	],
+	"the code after the loop starts inside the class": [
+		run(/^(?:[a-z]|\d-)*yz/, "xxyzyzy"),
+		run(/^(?:[a-z]|\d-)*?yz/, "xxyzyz"),
+	],
+	"a character that only starts an iteration": run(/^(?:ab|[xy]|-)*(.*)/, "xyabxaxb"),
+	"loop at the end of the pattern": [
+		run(/a(?:[^b]|b(?=c))*/, "xaxxbcxxbxx"),
+		run(/a(?:[^b]|b(?=c))*?/, "xaxxbcxxbxx"),
+		run(/(a(?:[^b]|b(?=c))+)/, "xaxxbcxxbxx"),
+	],
+	"bounded loop with a class alternative": [
+		run(/^(?:[a-z]|-\d){2,5}(.*)/, "abcdefgh"),
+		run(/^(?:[a-z]|-\d){2,5}?!/, "abcde!"),
+		run(/^(?:[a-z]|-\d){2,5}!/, "abcdef!"),
+		run(/^(?:[a-z]|-\d){7,}!/, "abcdef!"),
+	],
+	"class iterations clear the captures of the body": [
+		run(/^(?:-(\d)|[a-z])*;/, "ab-1cde;"),
+		run(/^(?:-(\d)|[a-z])*;/, "ab-1;"),
+		run(/^(?:-(\d)|[a-z])*(?:\1x|(.))/, "a-1bc1x"),
+	],
+	"loop that a negative lookahead ends": [
+		run(/<!--((?:(?!-->)[^])*)-->/, "a <!-- b - c -- d --> e -->"),
+		run(/^(?:(?!ab)[a-z])*/, "xaxbab"),
+		run(/^(?:(?!$)[a-z])*/, "xyz"),
+	],
+	"lookahead after the class does not end the iteration": run(
+		/^(?:[a-z](?=[a-z])|\d)*/,
+		"abc1d2ef",
+	),
+	"bounded loop inside a loop counts on after a retry": [
+		run(/(?:(?:\S|b+){1,4}?\*){1,2}$/, "b*b*b*b*b*b*"),
+		run(/^(?:(?:\w|a-){1,2},){2}$/, "aaa,a-a,"),
+		run(/(?:(?:\w|a-){2,3}?,)+$/, "abcd,a-bc,abc,"),
+	],
+
+	"search that opens with a run": [
+		run(/\s+$/, "a   b    c  "),
+		run(/\d+(?=px)/, "1234 56em 78px"),
+		run(/\d+(?=px)/, "\u0101 1234 56em 78px"),
+		run(/(\w+)\s*=/, "some words, then name  = 1"),
+		runAll(/(\d+)-(\d+)/g, "12 34-56 78- 9-10"),
+	],
+	"later start in a run after a failed one": [
+		run(/(?<!a)b+c/, "abbbc"),
+		run(/(\w+)-\1!/, "xab-ab!"),
+		run(/\d{1,3}px/, "12345px"),
+		run(/\d{1,3}(?=px)/, "12345px"),
+		run(/[aé][aé][aß]*(?=x)/, "aaéx"),
+		run(/(?:\d+a|\d+(?=b))/, "12345b"),
+	],
+
+	"named groups in a lookbehind": run(
+		/(?<=(?<first>\w)(?<second>\w))-(?<third>\w)/g,
+		"ab-c",
+	),
+	"class sets with neighbouring punctuators": [
+		run(/[.,;!?]+/v, "ab?!;c"),
+		run(/[^*`&~]+/v, "`ab c*"),
+		["[**]", "[a&&&b]", "[a!!]"].map((source) => {
+			try {
+				return new RegExp(source, "v").source;
+			} catch (error) {
+				return error.name;
+			}
+		}),
+	],
 };
 
 console.log(JSON.stringify(results));

@@ -13,13 +13,21 @@ _Atomic(const MalRegExpEngine *) mal_regexp_engine;
     abort();
 }
 
+static bool regexp_policy_refuses(MalVm *vm) {
+    if ((vm->engine_policy & MAL_ENGINE_POLICY_NO_REGEXP) == 0) return false;
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "RegExp is disabled (engine.regexp is false)");
+    return true;
+}
+
 MalValue mal_regexp_create_optional(MalVm *vm, MalString *pattern, MalString *flags) {
-    if ((vm->engine_policy & MAL_ENGINE_POLICY_NO_REGEXP) != 0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "RegExp is disabled (engine.regexp is false)");
-        return mal_value_new_undefined();
-    }
+    if (regexp_policy_refuses(vm)) return mal_value_new_undefined();
     return mal_regexp_require_engine()->create(vm, pattern, flags);
+}
+
+MalValue mal_regexp_shared_optional(MalVm *vm, MalString *pattern, MalString *flags) {
+    if (regexp_policy_refuses(vm)) return mal_value_new_undefined();
+    return mal_regexp_require_engine()->shared(vm, pattern, flags);
 }
 
 usize mal_regexp_release_matcher(void *matcher) {

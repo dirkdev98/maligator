@@ -16,6 +16,8 @@ const patterns = [
 	["(?<!a)b", "gu"],
 	["(?<=é)x", "g"],
 	["(?<=\\ud83d)\\ude80", "g"],
+	["(?<=(?<first>a)(?<second>2))b", "g"],
+	["(?<=(a)(?<digit>\\d))(?<letter>b)|(?<=(?<space> )(?<other>\\w))2", ""],
 ];
 const subjects = [
 	"a2b\u{1F680}b",
