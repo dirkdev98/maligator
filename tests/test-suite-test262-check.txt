@@ -47,6 +47,8 @@ test/built-ins/ArrayBuffer/prototype/resize/this-is-detached.js
 test/built-ins/ArrayIteratorPrototype/next/args-mapped-expansion-before-exhaustion.js
 test/built-ins/Atomics/or/non-shared-int-views-throws.js
 test/built-ins/Boolean/prototype/S15.6.3.1_A3.js
+test/built-ins/DataView/prototype/byteLength/detached-buffer.js
+test/built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js
 test/built-ins/DataView/prototype/getUint32/index-is-out-of-range.js
 test/built-ins/Error/prototype/stack/getter-error-prototype.js
 test/built-ins/FinalizationRegistry/prototype/register/return-undefined-register-object.js
@@ -219,8 +221,10 @@ test/language/module-code/top-level-await/module-graphs-does-not-hang.js
 # Explicit resource management (5)
 test/built-ins/AsyncDisposableStack/prototype/disposeAsync/explicit-await-for-null.js
 test/language/statements/await-using/await-using-does-not-imply-await-if-not-evaluated.js
+test/language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js
 test/language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-each-iteration-of-forofstatement.js
 test/language/statements/using/initializer-disposed-at-end-of-forstatement.js
+test/language/statements/using/initializer-disposed-at-end-of-module.js
 test/language/statements/using/throws-suppressederror-if-multiple-errors-during-disposal.js
 
 # Binding, coercion, and eval environments

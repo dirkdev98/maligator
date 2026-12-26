@@ -3042,7 +3042,10 @@ export function analyzeModule(
 	/** Turns the declarators of a `var` or `let` that nothing can tell from a `const` into one. */
 	function withConstants(statement: (typeof statements)[number]): typeof statements {
 		const declared = declarationOf(statement);
-		if (declared?.type !== "VariableDeclaration" || declared.kind === "const")
+		if (
+			declared?.type !== "VariableDeclaration" ||
+			(declared.kind !== "var" && declared.kind !== "let")
+		)
 			return [statement];
 		const isConstant = ({ id }: ESTree.VariableDeclarator) =>
 			boundNames(id).every(isFilled);
