@@ -84,6 +84,9 @@ const contexts = "tests/local/node-vm-contexts.mjs";
 /** Forms that Node supports and this runtime refuses. */
 const REFUSED_LINES: Record<string, string> = {
 	"createContext refuses DONT_CONTEXTIFY": JSON.stringify("ERR_INVALID_ARG_TYPE"),
+	"Script.createCachedData produces compiled data": JSON.stringify("ERR_NOT_IMPLEMENTED"),
+	"Script accepts cachedData and reports rejection for invalid data":
+		JSON.stringify("ERR_NOT_IMPLEMENTED"),
 };
 
 const contextCases = [

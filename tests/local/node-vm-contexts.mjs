@@ -46,6 +46,20 @@ const alternate = async (load) => [
 const IMPORT = 'import("node:path")';
 
 const cases = {
+	"Script.createCachedData produces compiled data": () => {
+		try {
+			return new vm.Script("42").createCachedData().length > 0;
+		} catch (error) {
+			return error.code;
+		}
+	},
+	"Script accepts cachedData and reports rejection for invalid data": () => {
+		try {
+			return new vm.Script("42", { cachedData: new Uint8Array(8) }).cachedDataRejected;
+		} catch (error) {
+			return error.code;
+		}
+	},
 	"compileFunction reads the current value of its parsing context": () => {
 		const context = vm.createContext({ rate: 5 });
 		const next = vm.compileFunction("return rate+1", [], parsingContext(context));

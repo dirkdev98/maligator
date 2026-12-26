@@ -10,7 +10,6 @@
 #include "gc.h"
 #include "heap_symbol.h"
 #include "intrinsics.h"
-#include "node_buffer.h"
 #include "node_module.h"
 #include "node_vm_context.h"
 #include "object.h"
@@ -430,6 +429,16 @@ static MalValue node_vm_script_constructor(
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     MalScriptLoader loader;
+    if (mal_value_is_object(roots[3])) {
+        MalValue cached_data;
+        if (!mal_vm_get_property(vm, roots[3], mal_intrinsic_string_key(vm, "cachedData"), &cached_data))
+            goto done;
+        if (!mal_value_is_undefined(cached_data)) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Script cached data consumption is not implemented", "ERR_NOT_IMPLEMENTED");
+            goto done;
+        }
+    }
     if (!vm_script_loader(vm, roots[3], callee, &loader)) goto done;
     roots[3] = mal_value_from_i32(loader);
     if (!vm_compile_code(vm, &roots[2], true)) goto done;
@@ -513,7 +522,9 @@ static MalValue node_vm_script_create_cached_data(
     if (mal_value_is_undefined(vm_script_of(vm, receiver, callee, "createCachedData", &loader))) {
         return mal_value_new_undefined();
     }
-    return mal_node_buffer_from_owned_bytes(vm, nullptr, 0);
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "Script cached data production is not implemented", "ERR_NOT_IMPLEMENTED");
+    return mal_value_new_undefined();
 }
 
 static MalValue node_vm_create_script(
