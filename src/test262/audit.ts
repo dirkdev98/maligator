@@ -166,10 +166,13 @@ function auditReport(
 				...where,
 			});
 		const required = planned?.expected ?? row.expected;
-		if (row.verdict === "PASSED" && !test262PassEvidence(required, row.actual))
+		if (
+			row.verdict === "PASSED" &&
+			!test262PassEvidence(required, row.actual, row.exitCode)
+		)
 			fail({
 				fault: "wrong-diagnostic",
-				message: `${row.key} passed with ${JSON.stringify(row.actual ?? null)}, but the test requires ${JSON.stringify(required)}`,
+				message: `${row.key} passed with ${JSON.stringify(row.actual ?? null)}${row.exitCode === undefined ? "" : ` (exit ${row.exitCode})`}, but the test requires ${JSON.stringify(required)}`,
 				...where,
 			});
 		const earlier = reference.get(variantKey(row.path, row.strictness));

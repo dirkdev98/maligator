@@ -288,7 +288,8 @@ function reportRow(
 					row.actual.async === "failed" ||
 					row.actual.async === "missing"))) &&
 		(row.skipReason === undefined || typeof row.skipReason === "string") &&
-		(row.reason === undefined || typeof row.reason === "string")
+		(row.reason === undefined || typeof row.reason === "string") &&
+		(row.exitCode === undefined || Number.isInteger(row.exitCode))
 	);
 }
 

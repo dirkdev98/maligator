@@ -191,6 +191,16 @@ function changed(path: string, strictness: Test262Variant, fields: Partial<Test2
 	);
 }
 
+function legacyPass(fields: Partial<Test262Row>) {
+	return runRows((rows) =>
+		rows.map((entry) =>
+			entry.path === "test/legacy.js"
+				? row(entry.path, entry.strictness, "PASSED", fields)
+				: entry,
+		),
+	);
+}
+
 describe("Test262 reports", () => {
 	it("folds variants per file and lists transitions apart from legacy failures", () => {
 		const { report: combined } = report(
@@ -330,6 +340,19 @@ describe("Test262 audit", () => {
 				}),
 			).toContain("wrong-diagnostic");
 	});
+
+	it.each([
+		{ actual: { phase: "completion", error: "TypeError" } },
+		{ exitCode: 1 },
+		{ actual: { phase: "completion", async: "failed" } },
+	] satisfies ReadonlyArray<Partial<Test262Row>>)(
+		"rejects an improvement with contradictory completion evidence %j",
+		(fields) => {
+			expect(faults({ reports: [report(legacyPass(fields))] })).toEqual(
+				new Set(["wrong-diagnostic"]),
+			);
+		},
+	);
 
 	it("rejects a timeout, even of a test the baseline records as failing", () => {
 		expect(
@@ -592,6 +615,9 @@ describe("Test262 audit", () => {
 		);
 		expect(invalid.status).toBe(1);
 		expect(invalid.stderr).toContain("bad-verdict.jsonl:1: invalid inventory row");
+		const failedExit = audit("failed-exit", legacyPass({ exitCode: 1 }));
+		expect(failedExit.status).toBe(1);
+		expect(failedExit.stdout).toMatch(/wrong-diagnostic: .*test\/legacy\.js.*\(exit 1\)/);
 	});
 });
 

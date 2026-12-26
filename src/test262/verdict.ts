@@ -408,11 +408,19 @@ function creditedExecution(
 export function test262PassEvidence(
 	expected: Test262Expectation,
 	actual: Test262Actual | undefined,
+	exitCode?: number,
 ): boolean {
 	if (actual === undefined || expected.missingHostFeature !== undefined) return false;
 	if (expected.phase === "completion")
 		return (
-			actual.phase === "completion" && (!expected.async || actual.async === "complete")
+			actual.phase === "completion" &&
+			actual.error === undefined &&
+			actual.async === (expected.async ? "complete" : undefined) &&
+			(exitCode === undefined || exitCode === 0)
 		);
-	return actual.phase === expected.phase && actual.error === expected.error;
+	return (
+		actual.phase === expected.phase &&
+		actual.error === expected.error &&
+		(expected.phase !== "runtime" || exitCode !== 0)
+	);
 }
