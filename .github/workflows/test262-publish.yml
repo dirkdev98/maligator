@@ -96,12 +96,13 @@ jobs:
           name: test262-report-${{ needs.eligible.outputs.test262 }}
           path: .cache/test262-publish
 
-      - name: Verify the report names the tested revision
+      - name: Verify the audit and tested revision
         id: summary
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.eligible.outputs.test262 }}
         run: |
           report=.cache/test262-publish/report-compiled-normal-combined.json
+          jq -e '.passed == true' .cache/test262-publish/audit.json > /dev/null
           test "$(jq -r .baseline.commit "$report")" = "$(git rev-parse HEAD)"
           node scripts/test262-ci.ts "$report" "$RUNNER_TEMP/test262-issue.md" "$RUN_URL" > "$RUNNER_TEMP/test262-summary.json"
           echo "regressions=$(jq -r .regressions "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
