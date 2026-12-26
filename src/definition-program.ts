@@ -161,6 +161,7 @@ export async function runDefinitionProgram(
 	label: string,
 	host: DefinitionHost,
 ): Promise<unknown> {
+	host.signal?.throwIfAborted();
 	const target = await hostTarget();
 	const defaults = resolveBuildConfig({});
 	const pack = await locatePack(host, target, defaults.engine, {
@@ -236,6 +237,7 @@ export async function runDefinitionProgram(
 			code: number | null;
 			signal: NodeJS.Signals | null;
 		}>((resolve, reject) => {
+			host.signal?.throwIfAborted();
 			const child = spawn(program, [resultFile], {
 				cwd: host.projectRoot,
 				env: host.environment,
@@ -243,13 +245,14 @@ export async function runDefinitionProgram(
 			});
 			const stop = () => child.kill();
 			const ended = atProcessEnd(stop);
-			host.signal?.addEventListener("abort", stop);
+			host.signal?.addEventListener("abort", stop, { once: true });
 			child.once("error", reject);
 			child.once("exit", (code, signal) => resolve({ code, signal }));
 			child.once("close", () => {
 				ended();
 				host.signal?.removeEventListener("abort", stop);
 			});
+			if (host.signal?.aborted) stop();
 		});
 		let text: string | undefined;
 		try {
