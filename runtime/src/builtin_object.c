@@ -540,8 +540,14 @@ static bool mal_builtin_object_define_properties_impl(
         MalPropertyDescriptorParse parsed;
     } *descriptors = nullptr;
     if (ok && own_keys.count != 0) {
-        descriptors = calloc(own_keys.count, sizeof(*descriptors));
-        if (descriptors == nullptr) abort();
+        usize bytes;
+        if (mal_checked_size_multiply(own_keys.count, sizeof(*descriptors), SIZE_MAX, &bytes)) {
+            descriptors = malloc(bytes);
+        }
+        if (descriptors == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            ok = false;
+        }
     }
     usize descriptor_count = 0;
     for (usize i = 0; ok && i < own_keys.count; i++) {
@@ -568,9 +574,13 @@ static bool mal_builtin_object_define_properties_impl(
             break;
         }
         // Later descriptor getters and proxy traps can collect.
-        mal_rooted_value_list_append(&descriptor_roots, parsed.desc.value);
-        mal_rooted_value_list_append(&descriptor_roots, parsed.desc.getter);
-        mal_rooted_value_list_append(&descriptor_roots, parsed.desc.setter);
+        if (!mal_rooted_value_list_try_append(&descriptor_roots, parsed.desc.value) ||
+            !mal_rooted_value_list_try_append(&descriptor_roots, parsed.desc.getter) ||
+            !mal_rooted_value_list_try_append(&descriptor_roots, parsed.desc.setter)) {
+            mal_vm_throw_allocation_error(vm);
+            ok = false;
+            break;
+        }
         descriptors[descriptor_count].key_index = i;
         descriptors[descriptor_count].parsed = parsed;
         descriptor_count++;
