@@ -24,6 +24,8 @@ import type {
  * read there, and a loop header stays unsealed until its back edges are known.
  * Trivial phis, whose inputs are one value besides themselves, collapse when the
  * family is finished, so a variable that a loop never reassigns needs no join.
+ * A read skips the joins since the last write to its variable, as `Regions` has it, or
+ * a variable that many branches come after would get a phi in each of them.
  *
  * While a handler is set, every operation that may throw ends its block with a
  * `Check` whose exceptional edge enters the handler, which stays unsealed until the
@@ -36,6 +38,7 @@ export class SsaBuilder {
 	readonly #sealed: Array<boolean> = [];
 	readonly #incomplete: Array<Map<number, number>> = [];
 	readonly #forward: Array<number> = [];
+	readonly #regions = new Regions();
 	/** Per block: how many phis it starts with. */
 	readonly #phiCounts: Array<number> = [];
 	readonly #phiBlock = new Map<number, number>();
@@ -55,6 +58,7 @@ export class SsaBuilder {
 		this.#graph = emptyGraph(header);
 		this.#current = this.newBlock();
 		this.seal(this.#current);
+		this.#regions.start(this.#current);
 	}
 
 	get name(): string {
@@ -94,6 +98,7 @@ export class SsaBuilder {
 	/** Continues in `block`. Code after a terminator goes to a fresh block without predecessors. */
 	switchTo(block: number): void {
 		this.#current = block;
+		this.#regions.enter(block);
 	}
 
 	/**
@@ -105,6 +110,7 @@ export class SsaBuilder {
 		if (this.terminated) this.switchTo(this.#unreachableBlock());
 		const header = this.newBlock();
 		this.jump(header, position);
+		this.#regions.loop(header, this.#current);
 		this.switchTo(header);
 		return header;
 	}
@@ -120,6 +126,7 @@ export class SsaBuilder {
 			this.#addPhiInputs(variable, phi);
 		this.#incomplete[block]!.clear();
 		this.#sealed[block] = true;
+		this.#regions.seal(block, this.#graph.edges[block]!);
 	}
 
 	emit(op: OpCode, position: number, a = 0, b = 0, c = 0): number {
@@ -156,6 +163,7 @@ export class SsaBuilder {
 		this.#forward.push(index);
 		graph.edges[next]!.push({ from: this.#current, slot: 0 });
 		graph.edges[handler]!.push({ from: this.#current, slot: 1 });
+		this.#regions.leave(this.#current, next, handler);
 		this.seal(next);
 		this.switchTo(next);
 	}
@@ -251,12 +259,14 @@ export class SsaBuilder {
 		if (this.terminated) return;
 		this.emit(Op.Jump, position, target);
 		this.#graph.edges[target]!.push({ from: this.#current, slot: 0 });
+		this.#regions.leave(this.#current, target);
 	}
 
 	branch(condition: number, then: number, otherwise: number, position: number): void {
 		this.emit(Op.Branch, position, condition, then, otherwise);
 		this.#graph.edges[then]!.push({ from: this.#current, slot: 0 });
 		this.#graph.edges[otherwise]!.push({ from: this.#current, slot: 1 });
+		this.#regions.leave(this.#current, then, otherwise);
 	}
 
 	write(variable: number, value: number): void {
@@ -264,6 +274,7 @@ export class SsaBuilder {
 		// may not change the values that it passed on.
 		if (this.terminated) this.switchTo(this.#unreachableBlock());
 		this.#definitions[this.#current]!.set(variable, value);
+		this.#regions.write(variable, this.#current);
 	}
 
 	/**
@@ -288,10 +299,11 @@ export class SsaBuilder {
 	 * Resolves `variable` at the end of `block`, then hands the value to the blocks
 	 * waiting for it. Every operation that may throw in a protected body ends a block,
 	 * so a long body is a chain of as many blocks; the walk keeps its own stack rather
-	 * than recursing per block. A block with one predecessor waits for the value at
-	 * that predecessor's end, and a join waits for its phi's inputs one edge at a
-	 * time. Reads, phis and collapses happen in the order of Braun et al.'s recursive
-	 * formulation, so the family comes out as that formulation builds it.
+	 * than recursing per block. A block waits for the value at the end of the one it has it
+	 * from: its only predecessor, or the block that everything since the last write comes
+	 * after. Any other join waits for its phi's inputs one edge at a time. Reads, phis and
+	 * collapses happen in the order of Braun et al.'s recursive formulation, so the family
+	 * comes out as that formulation builds it.
 	 */
 	#walk(variable: number, block: number, position: number): number {
 		const definitions = this.#definitions;
@@ -306,6 +318,13 @@ export class SsaBuilder {
 				this.#incomplete[at]!.set(variable, value);
 				definitions[at]!.set(variable, value);
 			} else {
+				const same = this.#regions.unwrittenSince(variable, at);
+				if (same !== at) {
+					// Keeping it in each block on the way would take as much as the phis did.
+					if (at === block) chain.push(at);
+					at = same;
+					continue;
+				}
 				const edges = this.#graph.edges[at]!;
 				if (edges.length === 1) {
 					chain.push(at);
@@ -443,6 +462,155 @@ export class SsaBuilder {
 		}
 		return compact(graph, (value) => this.#find(value));
 	}
+}
+
+/** No block, for one whose dominator is not known. */
+const NOWHERE = -1;
+
+/**
+ * Knows since which block a variable can't have been written on the way to another one,
+ * from the dominators of the sealed blocks and the order in which the lowering got to
+ * everything.
+ *
+ * The lowering fills a block once something enters it, so what lies between a block and its
+ * dominator is filled after the dominator ends and before the block is sealed. Without a
+ * write in that time none of them has one. The exception is a block among them that wasn't
+ * sealed by then, such as the start of a loop: what enters it later comes in between too, so
+ * nothing looks past it from there. What was filled before anything entered it doesn't fit
+ * that order either, so nothing skips the variables written there.
+ */
+class Regions {
+	/** Counts what the lowering does, for its order. */
+	#now = 0;
+	/** Per variable: when it was written, in order. */
+	readonly #writes: Array<Array<number>> = [];
+	readonly #unordered = new Set<number>();
+	/** Per block: when its last operation passed control on. */
+	readonly #ended: Array<number> = [];
+	/** Per block: when all that enters it was known. */
+	readonly #sealed: Array<number> = [];
+	/** Per block: since when the last one that wasn't sealed by then was being filled. */
+	readonly #within: Array<number> = [];
+	readonly #isEntered: Array<boolean> = [];
+	readonly #isDead: Array<boolean> = [];
+	/** Per block: its immediate dominator. */
+	readonly #parents: Array<number> = [];
+	/** Per block: some dominator further up, chosen so that a climb takes few steps. */
+	readonly #jumps: Array<number> = [];
+	readonly #depths: Array<number> = [];
+	/** The blocks that were filled before all that enters them was known, oldest first. */
+	readonly #open: Array<{ readonly block: number; readonly since: number }> = [];
+
+	start(entry: number): void {
+		this.#isEntered[entry] = true;
+		this.#isDead[entry] = false;
+	}
+
+	/** The lowering goes on in `block`. */
+	enter(block: number): void {
+		if (this.#sealed[block] !== undefined) return;
+		if (!this.#open.some((open) => open.block === block))
+			this.#open.push({ block, since: ++this.#now });
+	}
+
+	/** Ends `block`, which passes control on to `targets`. */
+	leave(block: number, ...targets: ReadonlyArray<number>): void {
+		this.#ended[block] = ++this.#now;
+		if (this.#isEntered[block])
+			for (const target of targets) this.#isEntered[target] = true;
+	}
+
+	write(variable: number, block: number): void {
+		(this.#writes[variable] ??= []).push(++this.#now);
+		if (!this.#isEntered[block] && !this.#isDead[block]) this.#unordered.add(variable);
+	}
+
+	/** Only the block before a loop enters it from outside. */
+	loop(header: number, before: number): void {
+		this.#place(header, before);
+	}
+
+	/** Everything that enters `block` is known. */
+	seal(block: number, edges: ReadonlyArray<{ readonly from: number }>): void {
+		this.#sealed[block] = ++this.#now;
+		this.#isDead[block] = edges.every(({ from }) => this.#isDead[from] === true);
+		const open = this.#open.findIndex((one) => one.block === block);
+		if (open >= 0) this.#open.splice(open, 1);
+		this.#within[block] = this.#open.at(-1)?.since ?? 0;
+		if (this.#parents[block] !== undefined) return;
+		let dominator = edges.length === 0 ? NOWHERE : edges[0]!.from;
+		for (const { from } of edges) dominator = this.#commonOf(dominator, from);
+		this.#place(block, dominator);
+	}
+
+	/**
+	 * The first block on the way to `block` at whose end `variable` already had the value it
+	 * has at the end of `block`, which is sealed and doesn't write it itself.
+	 */
+	unwrittenSince(variable: number, block: number): number {
+		if (this.#unordered.has(variable)) return block;
+		const written = lastBefore(this.#writes[variable] ?? [], this.#sealed[block]!);
+		const since = Math.max(this.#within[block]!, written);
+		return this.#climb(block, (at) => this.#ended[at]! >= since);
+	}
+
+	#place(block: number, dominator: number): void {
+		this.#parents[block] = dominator;
+		if (dominator === NOWHERE) {
+			this.#jumps[block] = NOWHERE;
+			this.#depths[block] = 0;
+			return;
+		}
+		// Two jumps of one length become one of twice that, as in a skew binary number.
+		const jump = this.#jumpOf(dominator);
+		const next = this.#jumpOf(jump);
+		const [depth, middle] = [this.#depthOf(dominator), this.#depthOf(jump)];
+		const isTwice = jump !== NOWHERE && depth - middle === middle - this.#depthOf(next);
+		this.#jumps[block] = isTwice ? next : dominator;
+		this.#depths[block] = depth + 1;
+	}
+
+	#depthOf(block: number): number {
+		return this.#depths[block] ?? 0;
+	}
+
+	#jumpOf(block: number): number {
+		return this.#jumps[block] ?? NOWHERE;
+	}
+
+	/** The last dominator going up from `block` that `holds`, as all before it have to. */
+	#climb(block: number, holds: (dominator: number) => boolean): number {
+		for (;;) {
+			const [jump, parent] = [this.#jumpOf(block), this.#parents[block] ?? NOWHERE];
+			if (jump !== NOWHERE && holds(jump)) block = jump;
+			else if (parent !== NOWHERE && holds(parent)) block = parent;
+			else return block;
+		}
+	}
+
+	/** The nearest block that dominates both, if that is known. */
+	#commonOf(one: number, other: number): number {
+		while (one !== other) {
+			if (one === NOWHERE || other === NOWHERE) return NOWHERE;
+			// A dominator ends before what it dominates.
+			if (this.#ended[one]! < this.#ended[other]!) [one, other] = [other, one];
+			const end = this.#ended[other]!;
+			one = this.#climb(one, (at) => this.#ended[at]! > end);
+			one = this.#parents[one] ?? NOWHERE;
+		}
+		return one;
+	}
+}
+
+/** The last of ascending `times` before `end`, or 0. */
+function lastBefore(times: ReadonlyArray<number>, end: number): number {
+	let [low, high] = [0, times.length];
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (times[middle]! < end) low = middle + 1;
+		else high = middle;
+	}
+	return low === 0 ? 0 : times[low - 1]!;
 }
 
 /**

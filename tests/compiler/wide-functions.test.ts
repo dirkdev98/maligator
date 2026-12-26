@@ -47,13 +47,14 @@ const WALKS = [
 
 type Sized = { readonly length?: number };
 
-/** What `run` reads of the lists it watches, walks of any array, and adds to any set. */
+/** What `run` reads of the lists it watches, walks of any array, and adds to any set or map. */
 function countLooks(
 	run: (watch: <Column extends object>(column: Column) => Column) => void,
 ) {
 	let looks = 0;
 	const lists: object = Array.prototype;
 	const sets: object = Set.prototype;
+	const maps: object = Map.prototype;
 	const replaced = [
 		...WALKS.map((name) => ({
 			holder: lists,
@@ -63,6 +64,7 @@ function countLooks(
 				(name === "slice" ? (result as Sized) : list).length!,
 		})),
 		{ holder: sets, name: "add", looksOf: () => 1 },
+		{ holder: maps, name: "set", looksOf: () => 1 },
 	].map(({ holder, name, looksOf }) => {
 		const property = Object.getOwnPropertyDescriptor(holder, name)!;
 		return { holder, name, looksOf, property };
@@ -120,6 +122,38 @@ type Source = (count: number) => string;
 function expectProportional(looksPer: (count: number) => number): void {
 	expect(looksPer(160)).toBeLessThan(1.25 * looksPer(40));
 }
+
+describe("lowering looks for the value of a variable in a few blocks", () => {
+	const names = (count: number) => many(count, (at) => `v${at}`, ", ");
+	const starts = (count: number) => many(count, (at) => `let v${at} = g(${at});`);
+	test.each<readonly [name: string, source: Source]>([
+		[
+			"after branches that leave it alone",
+			(count) =>
+				`export function use(g) { ${starts(count)} ${many(count, (at) => `if (g(${at})) g();`)} return [${names(count)}] }`,
+		],
+		[
+			"after protected blocks that leave it alone",
+			(count) =>
+				`export function use(g) { ${starts(count)} ${many(count, () => `try { g() } catch { g() } finally { g() }`)} return [${names(count)}] }`,
+		],
+		[
+			"between the defaults of other parameters",
+			(count) =>
+				`export function use(${many(count, (at) => `v${at} = ${at}`, ", ")}) { return [${names(count)}] }`,
+		],
+		[
+			"after loops that leave it alone",
+			(count) =>
+				`export function use(g) { ${starts(count)} ${many(count, () => `while (g()) if (g()) break;`)} return [${names(count)}] }`,
+		],
+	])("%s", (_, source) => {
+		expectProportional((count) => {
+			const text = source(count);
+			return countLooks(() => void lowered(text)) / count;
+		});
+	});
+});
 
 describe("propagating constants looks at each input of a phi a few times", () => {
 	test.each<readonly [name: string, source: Source]>([
