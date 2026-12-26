@@ -112,7 +112,8 @@ for (const options of JSON.parse(readFileSync(0, "utf8"))) {
   }
 }
 `;
-	const built = spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
+	// File-backed compiler helpers inherit flags and reject an explicit eval input mode.
+	const built = spawnSync(process.execPath, ["--eval", source], {
 		encoding: "utf8",
 		input: JSON.stringify(builds),
 	});
