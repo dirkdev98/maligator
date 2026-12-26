@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { isCompileError } from "../../src/compiler/diagnostics.ts";
 import { build, BuildSession } from "../../src/driver/build.ts";
@@ -49,7 +50,13 @@ describe.skipIf(!buildsNative)("module aliases", () => {
 
 	/** What the program prints, one JSON value per line. */
 	function printed(files: Files, aliases: Files, entry = "src/main.mjs"): Array<unknown> {
-		const root = projectWith({ ...files, "maligator.build.ts": config(aliases) });
+		return printedProject(
+			projectWith({ ...files, "maligator.build.ts": config(aliases) }),
+			entry,
+		);
+	}
+
+	function printedProject(root: string, entry: string): Array<unknown> {
 		const { status, stdout, stderr } = maligator(root, ["run", entry]);
 		expect(status, stderr).toBe(0);
 		return stdout
@@ -64,17 +71,18 @@ describe.skipIf(!buildsNative)("module aliases", () => {
 				{
 					"src/main.mjs": `import { name } from "app-store";
 import { nested } from "./deep/nested.mjs";
-export { name as again } from "app-store";
+import { again } from "./re-export.mjs";
 const { name: dynamic } = await import("app-store");
-console.log(JSON.stringify([name, nested, dynamic]));
+console.log(JSON.stringify([name, nested, dynamic, again]));
 `,
+					"src/re-export.mjs": 'export { name as again } from "app-store";\n',
 					"src/deep/nested.mjs":
 						'import * as store from "app-store";\nexport const nested = store.name;\n',
 					"src/store.mjs": 'export const name = "store";\n',
 				},
 				{ "app-store": "./src/store.mjs" },
 			),
-		).toEqual([["store", "store", "store"]]);
+		).toEqual([["store", "store", "store", "store"]]);
 	});
 
 	test("only the exact specifier is replaced, once", () => {
@@ -213,9 +221,8 @@ console.log(JSON.stringify([
 	});
 
 	test("import.meta.resolve, data modules, workers and embedded files follow aliases", () => {
-		const [resolved, ...rest] = printed(
-			{
-				"src/main.mjs": `import { once } from "node:events";
+		const root = projectWith({
+			"src/main.mjs": `import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { embedDirectory, embedFile } from "our-assets";
 import settings from "app-settings" with { type: "json" };
@@ -235,16 +242,15 @@ console.log(JSON.stringify([
 	embedDirectory("app-pages").files().map((file) => file.path),
 ]));
 `,
-				"src/store.mjs": 'export const name = "store";\n',
-				"src/real-job.mjs": `import { parentPort } from "node:worker_threads";
+			"src/store.mjs": 'export const name = "store";\n',
+			"src/real-job.mjs": `import { parentPort } from "node:worker_threads";
 import { name } from "app-store";
 parentPort.postMessage(name);
 `,
-				"settings.json": '{ "size": 3 }',
-				"content/notes.txt": "notes",
-				"content/pages/home.html": "home",
-			},
-			{
+			"settings.json": '{ "size": 3 }',
+			"content/notes.txt": "notes",
+			"content/pages/home.html": "home",
+			"maligator.build.ts": config({
 				"app-store": "./src/store.mjs",
 				"app-settings": "./settings.json",
 				"./job.mjs": "./src/real-job.mjs",
@@ -253,11 +259,12 @@ parentPort.postMessage(name);
 				"our-assets": "maligator:assets",
 				"generated:notes": "./content/notes.txt",
 				"app-pages": "./content/pages",
-			},
-		);
-		expect(
-			(resolved as Array<string>).map((url) => url.replace(/.*\/app\//, "")),
-		).toEqual(["src/store.mjs", "src/real-job.mjs", "src/store.mjs", "node:path"]);
+			}),
+		});
+		const [resolved, ...rest] = printedProject(root, "src/main.mjs");
+		const store = pathToFileURL(path.join(root, "src/store.mjs")).href;
+		const worker = pathToFileURL(path.join(root, "src/real-job.mjs")).href;
+		expect(resolved).toEqual([store, worker, store, "node:path"]);
 		expect(rest).toEqual([{ size: 3 }, "store", ["notes", ["home.html"]]]);
 	});
 

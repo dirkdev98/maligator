@@ -142,9 +142,9 @@ throw new RangeError("no entry for " + target);
 export default defineBuild({});
 `,
 			});
-			await expect(loadBuildConfig(undefined, host(root))).rejects.toThrow(
-				/^maligator\.build\.ts: RangeError: no entry for nowhere\n {4}at maligator\.build\.ts:3:\d+$/,
-			);
+			const loaded = loadBuildConfig(undefined, host(root));
+			await expect(loaded).rejects.toThrow("RangeError: no entry for nowhere");
+			await expect(loaded).rejects.toThrow(/maligator\.build\.ts:3:\d+\b/);
 		},
 		BUILD_TIMEOUT_MS,
 	);

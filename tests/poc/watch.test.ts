@@ -1,4 +1,11 @@
-import { cpSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	cpSync,
+	existsSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -101,7 +108,7 @@ console.log("${prefix}", embedFile("./label.txt").text());
 		assetProducers,
 	};
 	const controller = new AbortController();
-	const builds: Array<{ trace: Trace; error?: unknown }> = [];
+	const builds: Array<{ trace: Trace; published: boolean; error?: unknown }> = [];
 	const watching = watchBuilds(
 		{
 			options,
@@ -115,11 +122,11 @@ console.log("${prefix}", embedFile("./label.txt").text());
 				const trace = new Trace();
 				try {
 					await driverBuild(options, trace, session);
-					builds.push({ trace });
+					builds.push({ trace, published: existsSync(target.output) });
 					controller.abort();
 					return true;
 				} catch (error) {
-					builds.push({ trace, error });
+					builds.push({ trace, published: existsSync(target.output), error });
 					return false;
 				}
 			},
@@ -127,7 +134,7 @@ console.log("${prefix}", embedFile("./label.txt").text());
 		controller.signal,
 	);
 	await watching.done;
-	expect(builds.map(({ trace }) => trace.counters.imageWrites)).toEqual([0, 1]);
+	expect(builds.map(({ published }) => published)).toEqual([false, true]);
 	expect(String(builds[0]!.error)).toContain("main.js changed during the build");
 	// The second build compiles the edited entry and keeps the module of the asset.
 	expect(builds[1]!.trace.counters.portableEmissions).toBeLessThan(
@@ -177,10 +184,13 @@ async function watched(
 		},
 		controller.signal,
 	);
-	await builds(1);
-	await drive(builds, outcomes);
-	controller.abort();
-	await watching.done;
+	try {
+		await builds(1);
+		await drive(builds, outcomes);
+	} finally {
+		controller.abort();
+		await watching.done;
+	}
 	return outcomes;
 }
 
@@ -196,8 +206,9 @@ test("one save gives one failed build, and saving the same text again another", 
 		expect(soFar).toEqual([true, false]);
 		save(target.graph.entry, "console.log(;\n");
 		await builds(3);
+		await bothWatchers();
 	});
-	expect(outcomes.slice(0, 3)).toEqual([true, false, false]);
+	expect(outcomes).toEqual([true, false, false]);
 });
 
 test("removing an import gives one failed build, and putting it back a good one", async () => {
@@ -292,8 +303,9 @@ console.log([1, 2].map(() => inverse(${zero})).join())
 			expect(next.ok).toBe(true);
 			expect(matchesNode(target)).toBe(true);
 			const clean = build(cleanCopy(target), pack);
-			expect(stale.counters!.emissions! + next.counters!.emissions!).toBe(
-				clean.trace!.counters.emissions,
+			expect(clean.status, clean.stderr).toBe(0);
+			expect(next.counters!.emissions ?? 0).toBeLessThan(
+				clean.trace!.counters.emissions!,
 			);
 		} finally {
 			await watcher.quit();

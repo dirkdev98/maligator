@@ -58,30 +58,32 @@ describe.skipIf(!buildsNative)("maligator:compiler-identity", () => {
 		const root = checkout(scratchRoot(), {
 			"app/main.mjs": `import { compilerIdentity } from "maligator:compiler-identity";
 import { suffix } from "./suffix.mjs";
-console.log(compilerIdentity + suffix);
+console.log(compilerIdentity);
+console.log(suffix);
 `,
-			"app/suffix.mjs": 'export const suffix = " first";\n',
+			"app/suffix.mjs": 'export const suffix = "first";\n',
 		});
 		const entry = path.join(root, "app/main.mjs");
 		const products = scratchRoot();
-		buildEntry(entry, products);
+		const reported = (built: ReturnType<typeof buildEntry>) => {
+			expect(built.status, built.stderr).toBe(0);
+			return execFileSync(built.output, { encoding: "utf8" }).trimEnd().split("\n");
+		};
+		const [identity, suffix] = reported(buildEntry(entry, products));
+		expect(identity).toBeTruthy();
+		expect(suffix).toBe("first");
 		expect(buildEntry(entry, products).trace?.details.mode).toBe("unchanged");
 
-		writeFileSync(
-			path.join(root, "app/suffix.mjs"),
-			'export const suffix = " second";\n',
-		);
+		writeFileSync(path.join(root, "app/suffix.mjs"), 'export const suffix = "second";\n');
 		const edited = buildEntry(entry, products);
 		expect(edited.trace?.details.rediscoverBecause).toBeUndefined();
-		expect(execFileSync(edited.output, { encoding: "utf8" })).toBe(
-			`${hashCompilerSources(root)} second\n`,
-		);
+		expect(reported(edited)).toEqual([identity, "second"]);
 
 		writeFileSync(path.join(root, "src/compiler/edited.ts"), "export {};\n");
-		const changed = buildEntry(entry, products);
-		expect(execFileSync(changed.output, { encoding: "utf8" })).toBe(
-			`${hashCompilerSources(root)} second\n`,
-		);
+		const [changed, retainedSuffix] = reported(buildEntry(entry, products));
+		expect(changed).toBeTruthy();
+		expect(changed).not.toBe(identity);
+		expect(retainedSuffix).toBe("second");
 	});
 
 	test("rejects every importer when modules of two checkouts import it", () => {

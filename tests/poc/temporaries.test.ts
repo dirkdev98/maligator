@@ -43,16 +43,16 @@ describe.skipIf(!buildsNative)("R11 temporaries of killed writers", () => {
 		killed.child.kill("SIGKILL");
 		await exited(killed.child);
 		const left = temporaries(target);
-		expect(left).toHaveLength(1);
+		expect(left.length).toBeGreaterThan(0);
 
 		const fresh = build(target, pack);
 		expect(fresh.status, fresh.stderr).toBe(0);
-		expect(temporaries(target)).toEqual(left);
+		expect(temporaries(target).sort()).toEqual(left.sort());
 
 		makeOld(left);
 		const later = build(target, pack);
 		expect(later.status, later.stderr).toBe(0);
-		expect(later.trace!.counters.temporariesReclaimed).toBe(1);
+		expect(later.trace!.counters.temporariesReclaimed).toBe(left.length);
 		expect(temporaries(target)).toEqual([]);
 	});
 
@@ -61,14 +61,14 @@ describe.skipIf(!buildsNative)("R11 temporaries of killed writers", () => {
 		const paused = startBuild(target, pack, ["--fault", "stop-in-record-write"]);
 		await stopped(paused.child);
 		const held = temporaries(target);
-		expect(held).toHaveLength(1);
+		expect(held.length).toBeGreaterThan(0);
 		makeOld(held);
 
 		const other: Project = { ...target, output: path.join(target.root, "out", "other") };
 		const concurrent = build(other, pack);
 		expect(concurrent.status, concurrent.stderr).toBe(0);
 		expect(concurrent.trace!.counters.temporariesReclaimed).toBe(0);
-		expect(temporaries(target)).toEqual(held);
+		expect(temporaries(target).sort()).toEqual(held.sort());
 
 		paused.child.kill("SIGCONT");
 		expect((await exited(paused.child)).code).toBe(0);

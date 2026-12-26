@@ -65,14 +65,11 @@ describe.skipIf(!buildsNative)("R11 record integrity", () => {
 			hook,
 			`import { registerHooks } from "node:module";
 registerHooks({
-	load(url, context, nextLoad) {
-		const entry = nextLoad(url, context);
-		if (!url.endsWith("/driver/embedded-node.ts")) return entry;
-		const source = String(entry.source).replace(
-			/(embeddedCompilerIdentity: string \\| undefined = )undefined/,
-			'$1"another compiler"',
-		);
-		return { ...entry, source };
+	resolve(specifier, context, nextResolve) {
+		if (specifier !== "#driver/embedded" || !context.parentURL?.endsWith("/driver/identity.ts"))
+			return nextResolve(specifier, context);
+		const source = 'export const embeddedCompilerIdentity = "another compiler";';
+		return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
 	},
 });`,
 		);
