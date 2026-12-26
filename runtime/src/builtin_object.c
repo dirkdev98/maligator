@@ -1,6 +1,8 @@
 #include "builtin_members.h"
 #include "builtin_object.h"
 
+#include <stdlib.h>
+
 #include "array_object.h"
 #include "builtin_error.h"
 #include "builtin_reflect.h"
@@ -496,9 +498,7 @@ bool mal_builtin_object_define_own_property_parsed(
 }
 
 /**
- * Object.defineProperty / .defineProperties / .create define path: like
- * mal_builtin_object_try_define but a plain rejection (rather than a
- * ToPropertyDescriptor throw) raises a TypeError.
+ * Object.defineProperty raises a TypeError when the target refuses the descriptor.
  */
 static void mal_builtin_object_define_from_value(MalVm *vm, MalObject *target, MalKey key, MalValue descriptor_value) {
     if (mal_builtin_object_try_define(vm, target, key, descriptor_value) == MAL_DEFINE_OWN_REJECTED &&
@@ -530,13 +530,20 @@ static bool mal_builtin_object_define_properties_impl(
     mal_gc_root(&object_span, object_roots, 2);
 
     MalRootedKeySnapshot own_keys;
-    MalRootedKeySnapshot define_keys;
-    MalRootedValueList descriptors;
+    MalRootedValueList descriptor_roots;
     mal_rooted_key_snapshot_init(&own_keys);
-    mal_rooted_key_snapshot_init(&define_keys);
-    mal_rooted_value_list_init(&descriptors);
+    mal_rooted_value_list_init(&descriptor_roots);
 
     bool ok = mal_rooted_key_snapshot_own_keys(vm, object_roots[1], &own_keys);
+    struct {
+        usize key_index;
+        MalPropertyDescriptorParse parsed;
+    } *descriptors = nullptr;
+    if (ok && own_keys.count != 0) {
+        descriptors = calloc(own_keys.count, sizeof(*descriptors));
+        if (descriptors == nullptr) abort();
+    }
+    usize descriptor_count = 0;
     for (usize i = 0; ok && i < own_keys.count; i++) {
         bool present;
         MalPropertyDesc property_desc;
@@ -560,24 +567,24 @@ static bool mal_builtin_object_define_properties_impl(
             ok = false;
             break;
         }
-        MalValue parsed_roots[3] = {
-            parsed.desc.value, parsed.desc.getter, parsed.desc.setter,
-        };
-        MalRootSpan parsed_span;
-        mal_gc_root(&parsed_span, parsed_roots, 3);
-        MalValue normalized = mal_builtin_object_parsed_descriptor_object(vm, &parsed);
-        mal_rooted_key_snapshot_append(&define_keys, own_keys.keys[i]);
-        mal_rooted_value_list_append(&descriptors, normalized);
-        mal_gc_unroot(&parsed_span);
+        // Later descriptor getters and proxy traps can collect.
+        mal_rooted_value_list_append(&descriptor_roots, parsed.desc.value);
+        mal_rooted_value_list_append(&descriptor_roots, parsed.desc.getter);
+        mal_rooted_value_list_append(&descriptor_roots, parsed.desc.setter);
+        descriptors[descriptor_count].key_index = i;
+        descriptors[descriptor_count].parsed = parsed;
+        descriptor_count++;
     }
 
-    for (usize i = 0; ok && i < define_keys.count; i++) {
-        ok = mal_builtin_object_define_value(
-            vm, object_roots[0], define_keys.keys[i], descriptors.values[i]);
+    for (usize i = 0; ok && i < descriptor_count; i++) {
+        MalKey key = own_keys.keys[descriptors[i].key_index];
+        ok = mal_builtin_object_define_own_property_parsed(
+            vm, object_roots[0], key, &descriptors[i].parsed);
+        if (!ok) mal_error_throw_refused(vm, object_roots[0], key, MAL_REFUSED_DEFINE);
     }
 
-    mal_rooted_value_list_dispose(&descriptors);
-    mal_rooted_key_snapshot_dispose(&define_keys);
+    free(descriptors);
+    mal_rooted_value_list_dispose(&descriptor_roots);
     mal_rooted_key_snapshot_dispose(&own_keys);
     mal_gc_unroot(&object_span);
     return ok;
