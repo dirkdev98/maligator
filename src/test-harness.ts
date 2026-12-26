@@ -7,6 +7,7 @@ import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { sanitizerMode } from "./build-flags.ts";
 import { supportsRuntimeCompiler } from "./driver/pack.ts";
+import { FIXTURE_PRIMORDIALS } from "./test-harness-defaults.ts";
 import type {
 	FixtureBuildMeasurement,
 	FixtureBuildResponse,
@@ -157,7 +158,7 @@ function fixtureBuild(
 		options.config ??
 		resolveBuildConfig({
 			engine: {
-				primordials: "mutable",
+				primordials: FIXTURE_PRIMORDIALS,
 				eval: options.evalEnabled,
 				realms: options.realmsEnabled,
 				regexp: options.regexpEnabled,
