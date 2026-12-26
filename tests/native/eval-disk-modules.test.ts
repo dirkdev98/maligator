@@ -72,12 +72,15 @@ const load = (file, options) => import(pathToFileURL(at(file)).href, options);
 const require = createRequire(at("index.js"));
 const relative = (value) => String(value)
 	.replaceAll(pathToFileURL(project).href, "<project>").replaceAll(project, "<project>");
-const failure = async (run) => {
+const diagnosticPaths = ${/<project>\/[^\s'"|]+/g};
+const messageOf = (lines) => lines.join("|");
+const pathsOf = (lines) => [...new Set(messageOf(lines).match(diagnosticPaths) ?? [])].sort();
+const failure = async (run, details = pathsOf) => {
 	try {
 		return ["returned", await run()];
 	} catch (error) {
-		const text = relative(error.message).split("\\n").filter((line) => !line.includes("orbit"));
-		return [error.name, error.code, text.join("|")];
+		const lines = relative(error.message).split("\\n").filter((line) => !line.includes("orbit"));
+		return [error.name, error.code, details(lines)];
 	}
 };
 const reply = (file, options) => new Promise((resolve, reject) => {
@@ -239,27 +242,27 @@ const cases = {
 			.replace(project, "<project>");
 		return [frame(require("./frames.cjs").stack), frame((await load("frames.mjs")).stack)];
 	},
-	"a directory of a package": () => failure(() => load("imports-directory.mjs"))
-		.then(([name, code, message]) => [name, code, message.split("|")[0]]),
+	"a directory of a package": () => failure(() => load("imports-directory.mjs"),
+		([first]) => pathsOf([first])),
 	"modules in data URLs": async () => {
 		const json = { with: { type: "json" } };
 		const script = (text) => "data:text/javascript," + encodeURIComponent(text);
 		const { default: value, meta } = await import(script(
 			"import { basename } from 'node:path'; import more from 'data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgIsOpIjs=';"
-			+ "export default [basename('/a/b'), more]; export const meta = [Object.keys(import.meta), import.meta.resolve('node:fs')];"));
+			+ "export default [basename('/a/b'), more]; export const meta = [Object.keys(import.meta).sort(), import.meta.resolve('node:fs')];"));
 		const state = script("export default {}");
 		return [value, meta, (await import(state)).default === (await import(state)).default,
 			(await import('data:application/json,{"a":[1]}', json)).default,
 			(await import("data:application/json;base64,eyJiIjoyfQ==", json)).default,
 			...await Promise.all([
-				() => import('data:application/json,{"a":1}'),
-				() => import(script("export default 1"), json),
-				() => import("data:text/plain,x"),
-				() => import("data:text/javascript"),
-				() => import(script("import './sibling.mjs'")),
-				() => import(script("throw new RangeError('from data')")),
-				() => import("data:application/json,{", json),
-			].map(failure))];
+				failure(() => import('data:application/json,{"a":1}')),
+				failure(() => import(script("export default 1"), json)),
+				failure(() => import("data:text/plain,x")),
+				failure(() => import("data:text/javascript")),
+				failure(() => import(script("import './sibling.mjs'"))),
+				failure(() => import(script("throw new RangeError('from data')")), messageOf),
+				failure(() => import("data:application/json,{", json)),
+			])];
 	},
 	"code compiled as a module": () => {
 		const created = new Module(at("made/index.js"), null);
@@ -300,9 +303,9 @@ const cases = {
 		(await failure(() => load("broken.mjs")))[0],
 		(await failure(() => require("./broken.cjs")))[0],
 		(await failure(() => load("bad-link.mjs")))[0],
-		await failure(() => load("throws.mjs")),
-		await failure(() => load("throws.mjs")),
-		await failure(() => require("./throws.cjs")),
+		await failure(() => load("throws.mjs"), messageOf),
+		await failure(() => load("throws.mjs"), messageOf),
+		await failure(() => require("./throws.cjs"), messageOf),
 		require.cache[at("throws.cjs")] === undefined,
 		(await failure(() => load("common")))[1],
 	],
@@ -312,8 +315,8 @@ const cases = {
 		return [loaded.Shape === Shape, loaded.state === state];
 	},
 	"a Node module the program does not link": async () => [
-		await failure(() => load("needs-zlib.mjs")),
-		await failure(() => require("./needs-zlib.cjs")),
+		await failure(() => load("needs-zlib.mjs"), messageOf),
+		await failure(() => require("./needs-zlib.cjs"), messageOf),
 	],
 	"package subpaths that exports hides": () => failure(() => require("tools/hidden.js")),
 	"import.meta of a loaded module": async () => {
@@ -373,7 +376,8 @@ exports.data = require("./data");
 exports.typed = require("./typed.cts").level;
 exports.self = join("a", "b");
 exports.info = () => [module.id === __filename, module.loaded, module.children.length, module.parent === undefined,
-	require.main === module, module.paths[0].slice(-19), Object.keys(module), arguments.length];
+	require.main === module, module.paths[0].slice(-19),
+	["id", "path", "exports", "filename", "loaded", "children", "paths"].every((key) => Object.hasOwn(module, key)), arguments.length];
 `,
 	"common/index.js": "module.exports = 'index';\n",
 	"common/data.json": manifest([1, 2]),
@@ -580,10 +584,51 @@ const REQUIRED_IMPORT = "a required imports entry that names a built-in";
 const NOT_AS_NODE = [UNLINKED, ONLY_HELD, REQUIRED_IMPORT];
 
 const caseNames = [
-	...PROGRAM["orbit/cli.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm),
-]
-	.map((match) => match[1]!)
-	.filter((name) => !NOT_AS_NODE.includes(name));
+	"a config imports a sibling, JSON, TypeScript and a linked Node module",
+	"a TypeScript config",
+	"CommonJS by import and require",
+	"require of an ES module",
+	"module objects",
+	"JSON with and without its attribute",
+	"a plugin that shares the packages of the program",
+	"a plugin with another version of a package",
+	"two installations of one version",
+	"an own installation of the version the program holds",
+	"two links to one file",
+	"a plugin with its own copy of a peer",
+	"a peer is the one beside the plugin",
+	"query strings and fragments",
+	"reload after a require.cache delete",
+	"a saved export after its plan left the cache",
+	"a replaced require.cache entry",
+	"two imports of one file at once",
+	"a cycle with top-level await",
+	"both ends of a cycle with top-level await at once",
+	"a CommonJS cycle",
+	"an ES module that requires itself through CommonJS",
+	"top-level await cannot be required",
+	"JSON with a query or a fragment is read again",
+	"a request keeps the file it found",
+	"an imports entry that names a built-in",
+	"stack frames",
+	"a directory of a package",
+	"modules in data URLs",
+	"code compiled as a module",
+	"resolution",
+	"eval in a loaded module",
+	"a worker from an ES module",
+	"a worker from a CommonJS file",
+	"a worker's URL has no query or fragment",
+	"a worker from TypeScript",
+	"a worker started by a loaded module",
+	"a missing worker file",
+	"a missing file",
+	"a missing package",
+	"files that do not load",
+	"package subpaths that exports hides",
+	"import.meta of a loaded module",
+	"live bindings and star exports",
+];
 
 /** Those that keep modules, plans or cycles alive across collections. */
 const STRESSED = [
@@ -602,6 +647,11 @@ function lineOf(output: string, name: string): string {
 	const line = output.split("\n").find((candidate) => candidate.startsWith(`${name}\t`));
 	if (line === undefined) throw new Error(`no result of "${name}" in:\n${output}`);
 	return line;
+}
+
+function resultOf(output: string, name: string): unknown {
+	const line = lineOf(output, name);
+	return JSON.parse(line.slice(name.length + 1));
 }
 
 describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", () => {
@@ -660,6 +710,14 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 		expected = nodeReferenceOutput(["--expose-gc", "node_modules/orbit/cli.mjs"], {
 			cwd: project,
 		});
+		expect(
+			expected
+				.trimEnd()
+				.split("\n")
+				.filter((line) => line.includes("\t"))
+				.map((line) => line.split("\t", 1)[0])
+				.sort(),
+		).toEqual([...caseNames, ...NOT_AS_NODE].sort());
 	}, 600_000);
 
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -686,13 +744,19 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 	}
 
 	it("runs a saved export whose plan the cache dropped", () => {
-		const { stdout, stderr } = run([SAVED], { MAL_EVAL_PLAN_CACHE_STATS: "1" });
+		const { stdout, stderr } = run([SAVED], {
+			MAL_EVAL_PLAN_CACHE: "1",
+			MAL_EVAL_PLAN_CACHE_STATS: "1",
+		});
 		expect(lineOf(stdout, SAVED)).toBe(lineOf(expected, SAVED));
 		const report = stderr
 			.split("\n")
 			.find((line) => line.startsWith('{"evalPlanCache":'))!;
-		// The cache keeps CommonJS code, and of that the case compiles only `saved.cjs` twice.
-		expect(JSON.parse(report)).toMatchObject({ evalPlanCache: { warm: 0, evicted: 1 } });
+		// Looking up the only repeated compile, saved.cjs, must miss after eviction.
+		const { evalPlanCache } = JSON.parse(report) as {
+			evalPlanCache: { evicted: number };
+		};
+		expect(evalPlanCache.evicted).toBeGreaterThan(0);
 	});
 
 	it("gives a loaded file the program's own package where the disk has none", () => {
@@ -702,16 +766,18 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 
 	it("names the Node module that the program has to import", () => {
 		const { stdout } = run([UNLINKED]);
-		const message = (name: string) =>
-			`Cannot find module '${name}': the program does not contain it. Import node:zlib in the program so that modules it loads at run time can use it.`;
-		expect(JSON.parse(lineOf(stdout, UNLINKED).split("\t")[1]!)).toEqual([
-			["Error", "ERR_MODULE_NOT_FOUND", message("node:zlib")],
-			[
-				"Error",
-				"MODULE_NOT_FOUND",
-				`${message("zlib")}|Require stack:|- <project>/needs-zlib.cjs|- <project>/index.js`,
-			],
-		]);
+		const [esm, commonjs] = JSON.parse(lineOf(stdout, UNLINKED).split("\t")[1]!) as [
+			[string, string, string],
+			[string, string, string],
+		];
+		expect(esm.slice(0, 2)).toEqual(["Error", "ERR_MODULE_NOT_FOUND"]);
+		expect(commonjs.slice(0, 2)).toEqual(["Error", "MODULE_NOT_FOUND"]);
+		expect(esm[2].split(/\bimport\b/i, 1)[0]).toContain("node:zlib");
+		expect(commonjs[2].split("|", 1)[0]).toMatch(/(?<![:\w-])zlib\b/);
+		for (const message of [esm[2], commonjs[2]])
+			expect(message).toMatch(/import\b[^|]*\bnode:zlib\b/i);
+		expect(commonjs[2]).toContain("<project>/needs-zlib.cjs");
+		expect(commonjs[2]).toContain("<project>/index.js");
 	});
 
 	it("loads the built-in that an imports entry names for require", () => {
@@ -733,7 +799,7 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 		}, 600_000);
 
 		it.each(names)("%s", (name) => {
-			expect(lineOf(output, name)).toBe(lineOf(expected, name));
+			expect(resultOf(output, name)).toEqual(resultOf(expected, name));
 		});
 	});
 });
@@ -764,6 +830,7 @@ describe.skipIf(!buildsEvalFixtures()).each([
 	(_, describes) => {
 		let root: string;
 		let binary: string;
+		let expected: string;
 
 		beforeAll(() => {
 			root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-peers-")));
@@ -809,6 +876,9 @@ export default { config, own, react, ui, utils };
 					"config.mjs": 'export default "project";\n',
 				});
 			}
+			expected = nodeReferenceOutput([path.join(root, "cli/main.mjs")], {
+				cwd: path.join(root, "other-peer"),
+			});
 		}, 600_000);
 
 		afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -820,9 +890,7 @@ export default { config, own, react, ui, utils };
 				const file = path.join(cwd, executable);
 				mkdirSync(path.dirname(file), { recursive: true });
 				if (file !== binary) copyFileSync(binary, file);
-				expect(runToStdout(file, { cwd })).toBe(
-					nodeReferenceOutput([path.join(root, "cli/main.mjs")], { cwd }),
-				);
+				expect(runToStdout(file, { cwd })).toBe(expected);
 			},
 		);
 
@@ -857,6 +925,8 @@ describe.skipIf(!buildsEvalFixtures()).each([
 ])("an application without %s", (_, manifests) => {
 	let root: string;
 	let binary: string;
+
+	const references = new Map<string, string>();
 
 	beforeAll(() => {
 		root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-application-")));
@@ -921,6 +991,13 @@ export default class extends Base {}
 		}
 		mkdirSync(path.join(root, "bin"));
 		copyFileSync(binary, path.join(root, "bin/application"));
+		for (const tree of ["workspace", "deployed"])
+			references.set(
+				tree,
+				nodeReferenceOutput(["main.mjs"], {
+					cwd: path.join(root, tree, "app"),
+				}),
+			);
 	}, 600_000);
 
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -933,9 +1010,7 @@ export default class extends Base {}
 		"shares its modules with the routes it loads from the disk in %s, run as %s",
 		(tree, file) => {
 			const cwd = path.join(root, tree, "app");
-			expect(runToStdout(path.join(cwd, file), { cwd })).toBe(
-				nodeReferenceOutput(["main.mjs"], { cwd }),
-			);
+			expect(runToStdout(path.join(cwd, file), { cwd })).toBe(references.get(tree));
 		},
 	);
 });

@@ -15,6 +15,8 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-copied-closure-captures-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const commonjsFixture = join(outDir, "copied-closure-captures.cjs");
 writeFileSync(commonjsFixture, readFileSync(fixture, "utf8"));
+const references = new Map<string, string>();
+
 describe.each(["conservative", "precise"] as const)(
 	"%s capture roots",
 	(nativeStackRoots) => {
@@ -49,9 +51,13 @@ describe.each(["conservative", "precise"] as const)(
 				},
 			] as const)("$behavior", ({ scenario }) => {
 				const env = { COPIED_CAPTURE_CASE: scenario };
-				const expected = nodeReferenceOutput([fixture], {
-					env: { ...process.env, ...env },
-				});
+				const key = JSON.stringify([fixture, scenario]);
+				const expected =
+					references.get(key) ??
+					nodeReferenceOutput([fixture], {
+						env: { ...process.env, ...env },
+					});
+				references.set(key, expected);
 				for (const binary of [pair.compiled, pair.interpreted]) {
 					expect(runToStdout(binary, { env })).toBe(expected);
 					expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);

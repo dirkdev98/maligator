@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -15,6 +15,10 @@ const fixture = "tests/local/closure-creation.js";
 const SPARSE_STRESS_ENV = { ...STRESS_ENV, MAL_GC_STRESS: "41" };
 const outDir = mkdtempSync(join(tmpdir(), "mal-closure-creation-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
+});
 
 // A closed image gives each definition a capture layout; eval keeps lexical chains.
 // Frame copies need a production image, since relocatable overlays cannot carry them.
@@ -23,7 +27,6 @@ describe.each([
 	{ image: "dynamic", evalEnabled: true, production: false },
 ])("$image image", ({ image, evalEnabled, production }) => {
 	it("creates closures with spec function properties across collections", () => {
-		const expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: `closure-creation-${image}`,

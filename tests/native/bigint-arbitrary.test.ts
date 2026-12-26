@@ -15,6 +15,8 @@ const fixture = "tests/local/bigint-arbitrary.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-bigint-arbitrary-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
+const evalEnv = { BIGINT_EVAL: "1", MAL_HOST_GC: "1" };
+let expectedEval: string;
 let expected: string;
 
 it("constructs BigInts through a DataView accessor in a closed application", () => {
@@ -38,6 +40,10 @@ it("constructs BigInts through a DataView accessor in a closed application", () 
 });
 
 beforeAll(() => {
+	expectedEval = nodeReferenceOutput(["--expose-gc", fixture], {
+		timeout: 15000,
+		env: { ...process.env, ...evalEnv },
+	});
 	expected = nodeReferenceOutput(["--expose-gc", fixture], { timeout: 15000 });
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
@@ -71,11 +77,8 @@ it.each(["compiled", "interpreted"] as const)(
 it.each(["compiled", "interpreted"] as const)(
 	"retains complete BigInt constants after eval image adoption and collection with %s execution",
 	(backend) => {
-		const env = { BIGINT_EVAL: "1", MAL_HOST_GC: "1" };
-		const expectedEval = nodeReferenceOutput(["--expose-gc", fixture], {
-			timeout: 15000,
-			env: { ...process.env, ...env },
-		});
-		expect(runToStdout(pair[backend], { env, timeoutMs: 60000 })).toBe(expectedEval);
+		expect(runToStdout(pair[backend], { env: evalEnv, timeoutMs: 60000 })).toBe(
+			expectedEval,
+		);
 	},
 );

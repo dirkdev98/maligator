@@ -24,6 +24,8 @@ function runNode(fixture: string, script: boolean): string {
 		: nodeReferenceOutput([fixture]);
 }
 
+const references = new Map<string, string>();
+
 /** Builds a fixture for both backends and checks each against Node, also under GC stress. */
 function describeBoundBindings(
 	fixture: string,
@@ -43,7 +45,10 @@ function describeBoundBindings(
 				config: resolveBuildConfig({ engine: { primordials } }),
 				...(options.script ? { entryGoal: "script" as const, entryStrict: false } : {}),
 			}));
-			expected = runNode(fixture, options.script === true);
+			const referenceKey = JSON.stringify([fixture, options.script === true]);
+			expected =
+				references.get(referenceKey) ?? runNode(fixture, options.script === true);
+			references.set(referenceKey, expected);
 		}, 600_000);
 
 		for (const mode of ["compiled", "interpreted"] as const) {

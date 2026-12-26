@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -39,10 +39,30 @@ function observe(
 	).toBe(expected);
 }
 describe("rooted collection constructor callback contracts", () => {
+	const fixture = "tests/local/collection-constructor-callback.js";
+	const realmFixture = "tests/local/collection-constructor-realms.js";
+	const kinds = [
+		"map",
+		"weakMap",
+		"set",
+		"weakSet",
+		"pairs",
+		"abrupt",
+		"fallbacks",
+		"outer",
+		"acquisition",
+	] as const;
+	const references = new Map<(typeof kinds)[number], string>();
+	let realmReference: string;
+	beforeAll(() => {
+		for (const kind of kinds)
+			references.set(kind, oracle(fixture, { CONSTRUCTOR_KIND: kind }));
+		realmReference = oracle(realmFixture, {}, true);
+	});
+
 	it.each(["mutable", "locked"] as const)(
 		"preserves acquisition, close and captured adders under %s primordials",
 		(primordials) => {
-			const fixture = "tests/local/collection-constructor-callback.js";
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				entryGoal: "script",
@@ -54,19 +74,9 @@ describe("rooted collection constructor callback contracts", () => {
 					engine: { primordials, eval: false, realms: true },
 				}),
 			});
-			for (const kind of [
-				"map",
-				"weakMap",
-				"set",
-				"weakSet",
-				"pairs",
-				"abrupt",
-				"fallbacks",
-				"outer",
-				"acquisition",
-			] as const) {
+			for (const kind of kinds) {
 				const env = { CONSTRUCTOR_KIND: kind };
-				const expected = oracle(fixture, env);
+				const expected = references.get(kind)!;
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
@@ -80,11 +90,9 @@ describe("rooted collection constructor callback contracts", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves captured adder and iterator realms under %s primordials",
 		(primordials) => {
-			const fixture = "tests/local/collection-constructor-realms.js";
-			const expected = oracle(fixture, {}, true);
 			for (const compiled of [true, false]) {
 				const built = buildNativeBinaryResult({
-					fixture,
+					fixture: realmFixture,
 					entryGoal: "script",
 					entryStrict: false,
 					name: `collection-constructor-realms-${primordials}-${compiled}`,
@@ -97,7 +105,7 @@ describe("rooted collection constructor callback contracts", () => {
 				});
 				observe(
 					built.binaryPath,
-					expected,
+					realmReference,
 					{ MAL_TEST262: "1" },
 					`realms ${primordials} compiled=${compiled}`,
 				);

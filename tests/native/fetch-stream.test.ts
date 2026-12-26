@@ -1,17 +1,21 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildNativeBinary,
 	HOST_MAIN,
 	STRESS_ENV,
+	waitForPort,
 	withServer,
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-stream-"));
+
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 interface RawConnection {
 	write(data: string | Buffer): void;
@@ -20,7 +24,7 @@ interface RawConnection {
 	/** Resolves with everything received once `predicate` holds for it. */
 	waitFor(predicate: (received: string) => boolean): Promise<string>;
 	/** Resolves with everything received once the server closes the connection. */
-	closed: Promise<string>;
+	closed(): Promise<string>;
 }
 
 /**
@@ -64,7 +68,26 @@ function openRaw(base: string): Promise<RawConnection> {
 						waiters.add(check);
 						check();
 					}),
-				closed,
+				async closed() {
+					let timer: NodeJS.Timeout | undefined;
+					try {
+						return await Promise.race([
+							closed,
+							new Promise<never>((_, fail) => {
+								timer = setTimeout(() => {
+									socket.destroy();
+									fail(
+										new Error(
+											`connection stayed open; received ${JSON.stringify(received)}`,
+										),
+									);
+								}, 10_000);
+							}),
+						]);
+					} finally {
+						clearTimeout(timer);
+					}
+				},
 			});
 		});
 		socket.once("error", reject);
@@ -86,7 +109,8 @@ function decodeChunked(body: string): { data: string; terminated: boolean } {
 		if (lineEnd < 0) return { data, terminated: false };
 		const size = Number.parseInt(body.slice(offset, lineEnd), 16);
 		if (size === 0) return { data, terminated: body.startsWith("\r\n", lineEnd + 2) };
-		if (body.length < lineEnd + 2 + size) return { data, terminated: false };
+		if (!Number.isFinite(size) || size < 0 || body.length < lineEnd + 2 + size)
+			return { data, terminated: false };
 		data += body.slice(lineEnd + 2, lineEnd + 2 + size);
 		offset = lineEnd + 2 + size + 2;
 	}
@@ -131,20 +155,36 @@ describe("maligator:http streamed bodies", () => {
 		});
 	});
 
-	it("sends a response chunk before its stream ends", async () => {
-		await withServer(bin, {}, async (base) => {
+	describe("on a shared server", () => {
+		let child: ReturnType<typeof spawn> | undefined;
+		let base: string;
+		beforeAll(async () => {
+			child = spawn(bin, { stdio: ["ignore", "pipe", "pipe"] });
+			let stderr = "";
+			child.stderr?.on("data", (data: Buffer) => {
+				stderr += data.toString();
+			});
+			try {
+				base = `http://127.0.0.1:${await waitForPort(child)}`;
+			} catch (error) {
+				throw new Error(`server did not start: ${String(error)}\n${stderr}`, {
+					cause: error,
+				});
+			}
+		});
+		afterAll(() => {
+			child?.kill("SIGKILL");
+		});
+
+		it("sends a response chunk before its stream ends", async () => {
 			expect(await readFirstChunkThenRelease(base)).toEqual(["first;", "second"]);
 		});
-	});
 
-	it("hands the handler request chunks while the upload continues", async () => {
-		await withServer(bin, {}, async (base) => {
+		it("hands the handler request chunks while the upload continues", async () => {
 			expect(await echoBeforeUploadEnds(base)).toBe("alphabeta");
 		});
-	});
 
-	it("echoes a multi-megabyte upload intact", async () => {
-		await withServer(bin, {}, async (base) => {
+		it("echoes a multi-megabyte upload intact", async () => {
 			const upload = randomBytes(6 * 1024 * 1024 + 7);
 			const response = await fetch(`${base}/echo`, { method: "POST", body: upload });
 			const echoed = Buffer.from(await response.arrayBuffer());
@@ -152,12 +192,29 @@ describe("maligator:http streamed bodies", () => {
 			expect(echoed.length).toBe(upload.length);
 			expect(digest(echoed)).toBe(digest(upload));
 		});
-	});
 
-	it("reads a cloned streamed request twice", async () => {
-		await withServer(bin, {}, async (base) => {
+		it("reads a cloned streamed request twice", async () => {
 			const response = await fetch(`${base}/clone`, { method: "POST", body: "twin" });
 			expect(await response.text()).toBe("twin|twin");
+		});
+
+		it("frames a streamed response with its declared Content-Length", async () => {
+			const raw = await openRaw(base);
+			raw.write("GET /declared HTTP/1.1\r\nHost: x\r\n\r\n");
+			const received = await raw.waitFor((text) => text.endsWith("0123456789"));
+			const { head, body } = splitResponse(received);
+			expect(head.toLowerCase()).toContain("content-length: 10");
+			expect(head.toLowerCase()).not.toContain("transfer-encoding");
+			expect(body).toBe("0123456789");
+		});
+
+		it("delimits a streamed response by connection close for HTTP/1.0", async () => {
+			const raw = await openRaw(base);
+			raw.write("GET /stream HTTP/1.0\r\nHost: x\r\n\r\n");
+			const received = await raw.closed();
+			const { head, body } = splitResponse(received);
+			expect(head.toLowerCase()).not.toContain("transfer-encoding");
+			expect(body).toBe("abcd");
 		});
 	});
 
@@ -215,27 +272,17 @@ describe("maligator:http streamed bodies", () => {
 		});
 	});
 
-	it("frames a streamed response with its declared Content-Length", async () => {
-		await withServer(bin, {}, async (base) => {
-			const raw = await openRaw(base);
-			raw.write("GET /declared HTTP/1.1\r\nHost: x\r\n\r\n");
-			const received = await raw.waitFor((text) => text.endsWith("0123456789"));
-			const { head, body } = splitResponse(received);
-			expect(head.toLowerCase()).toContain("content-length: 10");
-			expect(head.toLowerCase()).not.toContain("transfer-encoding");
-			expect(body).toBe("0123456789");
-		});
-	});
-
 	it("closes the connection when a stream falls short of its declared length", async () => {
 		await withServer(bin, {}, async (base) => {
 			const raw = await openRaw(base);
 			raw.write(
 				"GET /short HTTP/1.1\r\nHost: x\r\n\r\nGET /stream HTTP/1.1\r\nHost: x\r\n\r\n",
 			);
-			const received = await raw.closed;
-			expect(received.split("HTTP/1.1 ").length - 1).toBeLessThanOrEqual(1);
-			expect(splitResponse(received).body.length).toBeLessThan(10);
+			const received = await raw.closed();
+			const { head, body } = splitResponse(received);
+			expect(head).toMatch(/^HTTP\/1\.1 200(?: |\r\n)/);
+			expect(head).toMatch(/\r\ncontent-length: 10(?:\r\n|$)/i);
+			expect(body).toBe("0123");
 		});
 	});
 
@@ -243,19 +290,11 @@ describe("maligator:http streamed bodies", () => {
 		await withServer(bin, {}, async (base) => {
 			const raw = await openRaw(base);
 			raw.write("GET /broken HTTP/1.1\r\nHost: x\r\n\r\n");
-			const received = await raw.closed;
-			expect(decodeChunked(splitResponse(received).body).terminated).toBe(false);
-		});
-	});
-
-	it("delimits a streamed response by connection close for HTTP/1.0", async () => {
-		await withServer(bin, {}, async (base) => {
-			const raw = await openRaw(base);
-			raw.write("GET /stream HTTP/1.0\r\nHost: x\r\n\r\n");
-			const received = await raw.closed;
+			const received = await raw.closed();
 			const { head, body } = splitResponse(received);
-			expect(head.toLowerCase()).not.toContain("transfer-encoding");
-			expect(body).toBe("abcd");
+			expect(head).toMatch(/^HTTP\/1\.1 200(?: |\r\n)/);
+			expect(head).toMatch(/\r\ntransfer-encoding: chunked(?:\r\n|$)/i);
+			expect(decodeChunked(body)).toEqual({ data: "partial", terminated: false });
 		});
 	});
 
@@ -267,7 +306,7 @@ describe("maligator:http streamed bodies", () => {
 			const raw = await openRaw(`http://127.0.0.1:${capped}`);
 			raw.write("PUT /len HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n");
 			raw.write(`400\r\n${"a".repeat(1024)}\r\n1\r\nb\r\n0\r\n\r\n`);
-			await raw.closed;
+			await raw.closed();
 			const deadline = Date.now() + 5_000;
 			let failure = "";
 			while (failure === "" && Date.now() < deadline) {

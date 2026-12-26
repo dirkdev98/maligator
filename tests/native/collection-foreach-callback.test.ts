@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -17,10 +17,22 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-collection-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("Map and Set forEach callbacks", () => {
+	const familyFixture = "tests/local/collection-foreach-family.js";
+	const families = ["map", "set", "array", "typed", "array-object", "controls"] as const;
+	const references = new Map<(typeof families)[number], string>();
+	beforeAll(() => {
+		for (const kind of families)
+			references.set(
+				kind,
+				nodeReferenceOutput([familyFixture], {
+					env: { ...process.env, COLLECTION_FAMILY_KIND: kind, MAL_HOST_GC: "1" },
+				}),
+			);
+	});
+
 	it.each(["mutable", "locked"] as const)(
 		"shares forEach callbacks through helper parameters and loops with %s primordials",
 		(primordials) => {
-			const familyFixture = "tests/local/collection-foreach-family.js";
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture: familyFixture,
 				name: `collection-family-${primordials}`,
@@ -30,11 +42,9 @@ describe("Map and Set forEach callbacks", () => {
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			for (const kind of ["map", "set", "array", "typed", "array-object", "controls"]) {
+			for (const kind of families) {
 				const env = { COLLECTION_FAMILY_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = nodeReferenceOutput([familyFixture], {
-					env: { ...process.env, ...env },
-				});
+				const expected = references.get(kind);
 				for (const binary of [pair.compiled, pair.interpreted])
 					for (const stress of [{}, STRESS_ENV])
 						expect(

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
+	buildNativeBinary,
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
 	runToStdout,
@@ -19,7 +20,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("number loops over dense Arrays", () => {
 	it("updates a bounded int32 window and preserves observable fallbacks", () => {
 		const fixture = "tests/local/int32-array-window.mjs";
-		const pair = buildBackendPairFromOneProgramImage({
+		const binary = buildNativeBinary({
 			fixture,
 			name: "int32-array-window",
 			outDir,
@@ -28,7 +29,7 @@ describe("number loops over dense Arrays", () => {
 			config: resolveBuildConfig({}),
 		});
 		const expected = nodeReferenceOutput([fixture, "13"]);
-		const result = spawnSync(pair.compiled, ["13"], {
+		const result = spawnSync(binary, ["13"], {
 			env: { ...process.env, ...STRESS_ENV },
 			encoding: "utf8",
 			timeout: 60000,

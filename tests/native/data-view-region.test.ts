@@ -14,14 +14,17 @@ const fixture = "tests/local/data-view-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-data-view-region-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
+});
+
 describe.each(["locked", "mutable"] as const)(
 	"DataView accessor loops with %s primordials",
 	(primordials) => {
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
-		let expected: string;
 
 		beforeAll(() => {
-			expected = nodeReferenceOutput([fixture]);
 			pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `data-view-region-${primordials}`,

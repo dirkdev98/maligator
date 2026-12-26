@@ -9,11 +9,14 @@ const fixture = "tests/local/data-view-constructor-read.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-data-view-constructor-read-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
+});
+
 describe.each([true, false])("temporary DataView reads (compiled: %s)", (compiled) => {
-	let expected: string;
 	let outputs: Array<string>;
 	beforeAll(() => {
-		expected = nodeReferenceOutput([fixture]);
 		const binary = buildNativeBinary({
 			fixture,
 			compiled,

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildNativeBinaryResult,
@@ -18,6 +18,10 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-collecting-exits-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 const PROGRAM = "tests/local/collecting-exits.js";
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([PROGRAM]);
+});
 
 /** Where the program makes garbage that has to be collected before it goes on. */
 const COLLECTED = [
@@ -87,8 +91,6 @@ test.each(["conservative", "precise"] as const)(
 			const timeout = scaledNativeRunTimeoutMs(120_000, env);
 			return spawnSync(executable, args, { encoding: "utf8", env, timeout });
 		};
-		// The program numbers its effects.
-		const expected = nodeReferenceOutput([PROGRAM]);
 		const plain = run({});
 		// The runtime counts its collections only for its statistics.
 		const stressed = run({ ...STRESS_ENV, MAL_GC_STATS: "1" });

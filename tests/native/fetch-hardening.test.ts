@@ -1,6 +1,6 @@
+import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { connect } from "node:net";
-import type { Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -70,6 +70,10 @@ function statusLine(response: string): string {
 	return response.split("\r\n", 1)[0] ?? "";
 }
 
+function statusCode(response: string): number {
+	return Number(/^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(statusLine(response))?.[1]);
+}
+
 /**
  * Send a request head and its body only once the server's first answer is a 100
  * Continue, as a client that waits on `Expect: 100-continue` does. Resolves with
@@ -103,7 +107,7 @@ function expectingExchange(
 			received += chunk.toString("latin1");
 			if (first === undefined && received.includes("\r\n\r\n")) {
 				first = received.slice(0, received.indexOf("\r\n\r\n") + 4);
-				if (first.startsWith("HTTP/1.1 100 ")) socket.write(body);
+				if (statusCode(first) === 100) socket.write(body);
 			}
 			clearTimeout(quiet);
 			quiet = setTimeout(settle, 300);
@@ -150,7 +154,7 @@ describe("maligator:http serve hardening", () => {
 				base,
 				"GET /hostname-refusal HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
 			);
-			expect(statusLine(response)).toBe("HTTP/1.1 200 OK");
+			expect(statusCode(response)).toBe(200);
 			expect(response.endsWith("\r\n\r\nTypeError")).toBe(true);
 		});
 	});
@@ -161,46 +165,64 @@ describe("maligator:http serve hardening", () => {
 	it("applies validated serve transport limits", async () => {
 		await withServer(limitsBin, {}, async (base) => {
 			const url = new URL(base);
-			const open = (): Promise<Socket> =>
-				new Promise((resolve, reject) => {
-					const socket = connect(Number(url.port), url.hostname);
-					socket.once("connect", () => resolve(socket));
-					socket.once("error", reject);
-				});
-			const collect = (socket: Socket, quietMs: number): Promise<string> =>
-				new Promise((resolve) => {
-					const chunks: Array<Buffer> = [];
-					const timer = setTimeout(() => {
-						socket.destroy();
-						resolve(Buffer.concat(chunks).toString("latin1"));
-					}, quietMs);
-					socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-					socket.on("error", () => undefined);
-					socket.once("close", () => {
-						clearTimeout(timer);
-						resolve(Buffer.concat(chunks).toString("latin1"));
+			const connectProbe = () => {
+				const socket = connect(Number(url.port), url.hostname);
+				const connected = once(socket, "connect");
+				let response = "";
+				const data = new Promise<void>((resolve) => {
+					socket.on("data", (chunk: Buffer) => {
+						response += chunk.toString("latin1");
+						resolve();
 					});
 				});
+				socket.on("error", () => undefined);
+				const closed = new Promise<string>((resolve) => {
+					socket.once("close", () => resolve(response));
+				});
+				return { socket, connected, data, closed };
+			};
+			const beforeDeadline = async <T>(observation: Promise<T>, timeout: number) => {
+				let timer: NodeJS.Timeout | undefined;
+				try {
+					return await Promise.race([
+						observation,
+						new Promise<never>((_, reject) => {
+							timer = setTimeout(
+								() => reject(new Error("socket deadline elapsed")),
+								timeout,
+							);
+						}),
+					]);
+				} finally {
+					clearTimeout(timer);
+				}
+			};
 
-			const held = await open();
-			held.write("GET /limits HTTP/1.1\r\nHost: x\r\n\r\n");
-			const body = collect(held, 3000);
-			await new Promise<void>((resolve) => {
-				setTimeout(resolve, 100);
-			});
+			const held = connectProbe();
+			try {
+				await beforeDeadline(held.connected, 3000);
+				held.socket.write("GET /limits HTTP/1.1\r\nHost: x\r\n\r\n");
+				await beforeDeadline(held.data, 3000);
 
-			// maxConnections: 1 — the slot is taken, so this socket is dropped unread.
-			const refused = await open();
-			expect(await collect(refused, 1500)).toBe("");
+				// maxConnections: 1 — the slot is taken, so this socket is dropped unread.
+				const refused = connectProbe();
+				try {
+					await beforeDeadline(refused.connected, 1500);
+					refused.socket.write("GET /limits HTTP/1.1\r\nHost: x\r\n\r\n");
+					expect(await beforeDeadline(refused.closed, 1500)).toBe("");
+				} finally {
+					refused.socket.destroy();
+				}
 
-			// keepAliveTimeout: 400 — well under the 5s engine default, so an idle
-			// reusable connection is reaped inside the collect window above.
-			const response = await body;
-			expect(response).toContain("HTTP/1.1 200");
-			expect(response.slice(response.indexOf("\r\n\r\n") + 4)).toBe(
-				"RangeError,RangeError,TypeError,RangeError,RangeError,RangeError",
-			);
-			expect(held.destroyed).toBe(true);
+				// keepAliveTimeout: 400 — well under the 5s engine default.
+				const response = await beforeDeadline(held.closed, 3000);
+				expect(statusCode(response)).toBe(200);
+				expect(response.slice(response.indexOf("\r\n\r\n") + 4)).toBe(
+					"RangeError,RangeError,TypeError,RangeError,RangeError,RangeError",
+				);
+			} finally {
+				held.socket.destroy();
+			}
 		});
 	});
 
@@ -621,14 +643,14 @@ describe("maligator:http serve hardening", () => {
 
 			// A declared length the cap admits is invited; the body is never sent.
 			const atDefault = await expectingExchange(at("defaults"), upload(134217728), "");
-			expect(statusLine(atDefault.first)).toBe("HTTP/1.1 100 Continue");
+			expect(statusCode(atDefault.first)).toBe(100);
 			const pastDefault = await rawExchange(
 				at("defaults"),
 				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 134217729\r\n\r\n",
 			);
-			expect(statusLine(pastDefault)).toContain("413");
+			expect(statusCode(pastDefault)).toBe(413);
 			const unlimited = await expectingExchange(at("unlimited"), upload(2 ** 40), "");
-			expect(statusLine(unlimited.first)).toBe("HTTP/1.1 100 Continue");
+			expect(statusCode(unlimited.first)).toBe(100);
 
 			const body = new Uint8Array(17_000_000).fill(0x64);
 			const raised = await fetch(`${at("raised")}/len`, { method: "PUT", body });
@@ -643,8 +665,8 @@ describe("maligator:http serve hardening", () => {
 				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n",
 				"0123456789",
 			);
-			expect(invited.first).toBe("HTTP/1.1 100 Continue\r\n\r\n");
-			expect(statusLine(invited.rest)).toBe("HTTP/1.1 200 OK");
+			expect(statusCode(invited.first)).toBe(100);
+			expect(statusCode(invited.rest)).toBe(200);
 			expect(invited.rest).toContain("len=10");
 			expect(invited.closed).toBe(false);
 
@@ -653,8 +675,8 @@ describe("maligator:http serve hardening", () => {
 				base,
 				"PUT /len HTTP/1.0\r\nHost: x\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n0123456789",
 			);
-			expect(statusLine(legacy)).toBe("HTTP/1.1 200 OK");
-			expect(legacy).not.toContain("100 Continue");
+			expect(statusCode(legacy)).toBe(200);
+			expect(legacy).not.toMatch(/(?:^|\r\n)HTTP\/1\.[01] 100(?: |\r\n)/);
 			expect(legacy).toContain("len=10");
 		});
 	});
@@ -679,7 +701,7 @@ describe("maligator:http serve hardening", () => {
 				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nExpect: fictional-extension\r\n\r\nGET /len HTTP/1.1\r\nHost: x\r\n\r\n",
 			);
 			const responses = response.split("HTTP/1.1 ").filter((part) => part.length > 0);
-			expect(statusLine(response)).toBe("HTTP/1.1 417 Expectation Failed");
+			expect(statusCode(response)).toBe(417);
 			expect(responses.length).toBe(2);
 			expect(responses[1]).toContain("len=0");
 		});

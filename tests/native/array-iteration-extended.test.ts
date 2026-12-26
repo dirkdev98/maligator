@@ -13,6 +13,10 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/array-iteration-extended.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-extended-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
+});
 
 describe.each([
 	{ name: "locked", config: resolveBuildConfig({}) },
@@ -31,7 +35,6 @@ describe.each([
 		});
 	});
 	it("matches traversal, seeding and flattening behavior", () => {
-		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [binaries.compiled, binaries.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

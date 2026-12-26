@@ -43,15 +43,8 @@ const NUMBERS = ["reduce", "reduceRight", "sort", "toSorted"];
 const threeRegisters = process.arch === "arm64";
 
 /** How C called each function of a program that has an underscore in its name. */
-function selections(
-	fixture: string,
-	primordials: "mutable" | "locked",
-	env: Readonly<Record<string, string>> = {},
-): {
-	entries: Map<string, string>;
-	printed: string;
-} {
-	const { binaryPath } = buildNativeBinaryResult({
+function buildSelection(fixture: string, primordials: "mutable" | "locked"): string {
+	return buildNativeBinaryResult({
 		fixture,
 		name: `${basename(fixture, ".js")}-${primordials}`,
 		outDir,
@@ -59,8 +52,17 @@ function selections(
 		config: resolveBuildConfig({
 			engine: { primordials, eval: false, realms: false },
 		}),
-	});
-	const lines = runToStdout(binaryPath, { env }).trimEnd().split("\n");
+	}).binaryPath;
+}
+
+function selections(
+	binary: string,
+	env: Readonly<Record<string, string>> = {},
+): {
+	entries: Map<string, string>;
+	printed: string;
+} {
+	const lines = runToStdout(binary, { env }).trimEnd().split("\n");
 	const noted = lines.filter((line) => /^\w+_\w+: /.test(line));
 	return {
 		entries: new Map(noted.map((line) => line.split(": ") as [string, string])),
@@ -74,7 +76,7 @@ describe.each(["mutable", "locked"] as const)(
 		let entries: Map<string, string>;
 		let printed: string;
 		beforeAll(() => {
-			({ entries, printed } = selections(SELECTION, primordials));
+			({ entries, printed } = selections(buildSelection(SELECTION, primordials)));
 		});
 
 		test.each(VISITS)("%s passes its arguments in registers", (method) => {
@@ -133,22 +135,49 @@ describe.each(["mutable", "locked"] as const)(
 	},
 );
 
-test("the functions of the Numbers program are called with Numbers", () => {
-	const { entries } = selections(NUMBERS_BEHAVIOR, "mutable");
-	// Its entry takes one Number, for calls that no builtin makes.
-	expect(entries.get("add_partly")).toBe("registers");
-	entries.delete("add_partly");
-	expect(entries.size).toBeGreaterThan(0);
-	for (const [name, entry] of entries) expect(entry, name).toMatch(/^numbers/);
-});
-
 /** Has a program pass each callback behind a Proxy, which only the ordinary call enters. */
 const ORDINARY_CALLS = { MAL_ORDINARY_CALLS: "1" };
 
-test("and by the ordinary call once it passes a Proxy of each", () => {
-	const { entries } = selections(NUMBERS_BEHAVIOR, "mutable", ORDINARY_CALLS);
-	expect(entries.size).toBeGreaterThan(0);
-	for (const [name, entry] of entries) expect(entry, name).toBe("ordinary");
+const NUMERIC_CALLBACKS = [
+	"add_plain",
+	"add_weighed",
+	"add_captured",
+	"add_checked",
+	"add_removing",
+	"add_shrinking",
+	"add_replacing",
+	"add_collecting",
+	"add_nested",
+	"add_received",
+	"add_partly",
+	"order_plain",
+	"order_kinds",
+	"order_captured",
+	"order_checked",
+	"order_changing",
+	"order_collecting",
+	"order_nested",
+];
+
+describe("entry selection for numeric callbacks", () => {
+	let binary: string;
+	beforeAll(() => {
+		binary = buildSelection(NUMBERS_BEHAVIOR, "mutable");
+	});
+
+	test("calls each numeric callback through its resolved entry", () => {
+		const { entries } = selections(binary);
+		expect([...entries.keys()].sort()).toEqual([...NUMERIC_CALLBACKS].sort());
+		for (const [name, entry] of entries)
+			if (name === "add_partly") expect(entry, name).toBe("registers");
+			else expect(entry, name).toMatch(/^numbers/);
+	});
+
+	test("calls each numeric callback through ordinary dispatch behind a Proxy", () => {
+		const { entries } = selections(binary, ORDINARY_CALLS);
+		expect([...entries.keys()].sort()).toEqual([...NUMERIC_CALLBACKS].sort());
+		for (const [name, entry] of entries) expect(entry, name).toBe("ordinary");
+	});
 });
 
 describe("Array callbacks behave as in Node, through any entry and the ordinary call", () => {
