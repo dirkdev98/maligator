@@ -121,7 +121,7 @@ export interface CompileRequest {
 
 /**
  * Emits families of a module resident on the same participant: ones a compile
- * request left pending, or ones the coordinator chose after reading the outline.
+ * request left out, or ones the coordinator chose after reading the outline.
  */
 interface EmitRequest {
 	readonly type: "emit";
@@ -244,7 +244,6 @@ export type JobReply =
 			readonly emitted: ReadonlyArray<FamilyOutput>;
 			/** The segment holding the emitted objects, as the job wrote or compared it. */
 			readonly segment?: { readonly digest: string; readonly identity: FileIdentity };
-			readonly pending: ReadonlyArray<string>;
 			readonly stats: JobStats;
 	  }
 	| {

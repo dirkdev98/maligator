@@ -218,8 +218,8 @@ typedef struct MalHeap {
     bool black_alloc;
     /** The mark byte of a fresh block cell. */
     u8 alloc_mark;
-    /** Something watches or fails allocations, so compiled code may not take cells itself.
-     * Changed only through mal_heap_watch_cells. */
+    /** Something watches allocations, so compiled code may not take cells itself.
+     * Changed only through mal_heap_set_cells_watched. */
     bool cells_watched;
     /** `alloc_mark` where a cell's header word has it, for compiled code that takes a cell
      * from its class's cursor. Zero while it has to call the runtime for one; see
@@ -750,9 +750,14 @@ static inline void mal_heap_header_init(
  * cell bitmaps or changes how fresh cells are marked runs this first. */
 void mal_heap_retire_cursors(MalHeap *heap);
 
+/** Leave one cell at the cursor of each class in use, for compiled code to take. The next
+ * allocation of the class then calls the runtime again. */
+void mal_heap_offer_cells(MalHeap *heap);
+
 /** Settle whether compiled code may take cells itself, and how it marks them. Runs after
  * any change to what it reads: a cell that helpers may be reading needs the fence of
- * mal_heap_header_init, and an injected failure has to meet the allocation it is for. */
+ * mal_heap_header_init, and an injected failure has to meet the allocation it is for. A
+ * runtime that counts or samples allocations has to see them all. */
 static inline void mal_heap_update_fresh_mark(MalHeap *heap) {
 #if MAL_PROFILE || MAL_PERF_STATS
     heap->fresh_mark = 0;
@@ -773,9 +778,9 @@ static inline void mal_heap_set_fail_next_cell(MalHeap *heap, bool fail) {
     mal_heap_update_fresh_mark(heap);
 }
 
-/** From now on every allocation of compiled code calls the runtime. */
-static inline void mal_heap_watch_cells(MalHeap *heap) {
-    heap->cells_watched = true;
+/** Settle whether every allocation of compiled code calls the runtime. */
+static inline void mal_heap_set_cells_watched(MalHeap *heap, bool watched) {
+    heap->cells_watched = watched;
     mal_heap_update_fresh_mark(heap);
 }
 

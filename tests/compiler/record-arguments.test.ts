@@ -6,6 +6,7 @@ import { EntryContradiction } from "../../src/compiler/entries.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import {
 	readMachO,
 	relocationsOf,
@@ -378,7 +379,7 @@ export const use = (a, b) => sides({ x: a | 0, y: +b })`).map(nameOf);
 
 	test("so a function and its caller do what they do for plain Numbers, on each target", () => {
 		const program = (parameters: string, x: string, y: string, passed: string) =>
-			`function area(${parameters}, k) { let t = 0; for (let i = 0; i < k; i++) t += (${x} - ${y}) * (i & 3) - ${x}; return t > 9 ? t : ${y} }
+			`function area(${parameters}, k) { let t = 0; for (let i = 0; i < k; i++) t += (${x} - ${y}) * (i & 3) - ${x}${" * i + t".repeat(LIMITS.standard.copy / 2)}; return t > 9 ? t : ${y} }
 export const use = (a, b) => area(${passed}, 9) - 1
 export const again = (a, b) => area(${passed}, 8) - 2
 export const more = (a, b) => area(${passed}, 7) - 3`;

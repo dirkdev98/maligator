@@ -104,13 +104,16 @@ export interface Growth {
 }
 
 /**
- * What copies of other functions and guards in front of runtime calls may add to a family
- * together: a share of it as it was lowered, in operations and in their code, or a few
- * operations of the usual size. All operations count, also those that leave no code, and
- * so does what stays behind a guard.
+ * What copies of other functions, the loops of callbacks and guards in front of runtime
+ * calls may add to a family together: a share of it as it was lowered, in operations and
+ * in their code, or a few operations of the usual size. All operations count, also those
+ * that leave no code, and so does what stays behind a guard.
  */
-export function growthLimit(ir: FamilyIr, { growth }: LimitsProfile): Growth {
-	const loops = hasLoop(ir);
+export function growthLimit(
+	ir: FamilyIr,
+	{ growth }: LimitsProfile,
+	loops = hasLoop(ir),
+): Growth {
 	return {
 		operations: shareOf(growth, ir.length, loops),
 		bytes: Math.max(
@@ -118,4 +121,17 @@ export function growthLimit(ir: FamilyIr, { growth }: LimitsProfile): Growth {
 			Math.floor((familyBytes(ir) * growth.percent) / 100),
 		),
 	};
+}
+
+/** What is left of the growth of a family after each `[before, after]` of a pass that adds code. */
+export function growthLeft(
+	{ operations, bytes }: Growth,
+	passes: ReadonlyArray<readonly [before: FamilyIr, after: FamilyIr]>,
+): Growth {
+	for (const [before, after] of passes) {
+		if (before === after) continue;
+		operations -= Math.max(0, after.length - before.length);
+		bytes -= Math.max(0, familyBytes(after) - familyBytes(before));
+	}
+	return { operations: Math.max(0, operations), bytes: Math.max(0, bytes) };
 }

@@ -4,9 +4,12 @@ import {
 	observeAnalyses,
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
+import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import type { DeclaredFamily } from "../../src/compiler/calls.ts";
+import { privateEntries } from "../../src/compiler/entries.ts";
 import {
+	calleesWithin,
 	familyInputs,
 	programScope,
 	resolveExport,
@@ -17,6 +20,7 @@ import { familySymbol, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
@@ -50,20 +54,24 @@ const WALKS = [
 
 type Sized = { readonly length?: number };
 
-/** What `run` reads of the lists it watches, walks of any array, and adds to any set. */
+/** What `run` reads of the lists it watches, walks of any array, and adds to any set or map. */
 function countLooks(
 	run: (watch: <Column extends object>(column: Column) => Column) => void,
 ) {
 	let looks = 0;
 	const lists: object = Array.prototype;
 	const sets: object = Set.prototype;
+	const maps: object = Map.prototype;
 	const replaced = [
 		...WALKS.map((name) => ({
 			holder: lists,
 			name,
-			looksOf: (list: Sized) => list.length!,
+			// A slice only reads what it gives.
+			looksOf: (list: Sized, result: unknown) =>
+				(name === "slice" ? (result as Sized) : list).length!,
 		})),
 		{ holder: sets, name: "add", looksOf: () => 1 },
+		{ holder: maps, name: "set", looksOf: () => 1 },
 	].map(({ holder, name, looksOf }) => {
 		const property = Object.getOwnPropertyDescriptor(holder, name)!;
 		return { holder, name, looksOf, property };
@@ -74,8 +82,9 @@ function countLooks(
 		Object.defineProperty(holder, name, {
 			...property,
 			value: function (this: Sized, ...given: Array<unknown>) {
-				looks += looksOf(this);
-				return Reflect.apply(original, this, given);
+				const result: unknown = Reflect.apply(original, this, given);
+				looks += looksOf(this, result);
+				return result;
 			},
 		});
 	}
@@ -111,6 +120,7 @@ const lowered = (source: string) =>
 	loweredAll(source).find(({ name }) => name === "use")!;
 
 const ample = () => new OptionalRevisits(1_000_000);
+const AMPLE = { operations: 1_000_000, bytes: 1_000_000 };
 const sizeOf = (ir: FamilyIr) => ir.length + ir.operands.length;
 
 type Source = (count: number) => string;
@@ -119,6 +129,38 @@ type Source = (count: number) => string;
 function expectProportional(looksPer: (count: number) => number): void {
 	expect(looksPer(160)).toBeLessThan(1.25 * looksPer(40));
 }
+
+describe("lowering looks for the value of a variable in a few blocks", () => {
+	const names = (count: number) => many(count, (at) => `v${at}`, ", ");
+	const starts = (count: number) => many(count, (at) => `let v${at} = g(${at});`);
+	test.each<readonly [name: string, source: Source]>([
+		[
+			"after branches that leave it alone",
+			(count) =>
+				`export function use(g) { ${starts(count)} ${many(count, (at) => `if (g(${at})) g();`)} return [${names(count)}] }`,
+		],
+		[
+			"after protected blocks that leave it alone",
+			(count) =>
+				`export function use(g) { ${starts(count)} ${many(count, () => `try { g() } catch { g() } finally { g() }`)} return [${names(count)}] }`,
+		],
+		[
+			"between the defaults of other parameters",
+			(count) =>
+				`export function use(${many(count, (at) => `v${at} = ${at}`, ", ")}) { return [${names(count)}] }`,
+		],
+		[
+			"after loops that leave it alone",
+			(count) =>
+				`export function use(g) { ${starts(count)} ${many(count, () => `while (g()) if (g()) break;`)} return [${names(count)}] }`,
+		],
+	])("%s", (_, source) => {
+		expectProportional((count) => {
+			const text = source(count);
+			return countLooks(() => void lowered(text)) / count;
+		});
+	});
+});
 
 describe("propagating constants looks at each input of a phi a few times", () => {
 	test.each<readonly [name: string, source: Source]>([
@@ -177,10 +219,12 @@ describe("making objects late looks at each operand a few times", () => {
 	])("%s", (_, source) => {
 		expectProportional((count) => {
 			const ir = lowered(source(count));
-			const growth = { operations: 1_000_000, bytes: 1_000_000 };
 			let late = ir;
 			const looks = countLooks((watch) => {
-				late = makeObjectsLate(watchedIr(ir, watch), { revisits: ample(), growth });
+				late = makeObjectsLate(watchedIr(ir, watch), {
+					revisits: ample(),
+					growth: AMPLE,
+				});
 			});
 			const paths = countPaths(late, {
 				calls: (at) => late.op[at] === Op.CallValue,
@@ -195,6 +239,25 @@ describe("making objects late looks at each operand a few times", () => {
 			);
 			return looks / sizeOf(ir);
 		});
+	});
+});
+
+test("running callbacks in their caller looks at each value a few times", () => {
+	expectProportional((count) => {
+		const irs = loweredAll(
+			`export function use(list, g) { ${many(count, (at) => `const v${at} = g(${at}); list.forEach((item) => { g(item, v${at}) });`)} }`,
+		);
+		const bodies = new Map(irs.map((ir) => [ir.name, { ir, callbacks: new Map() }]));
+		const { ir } = bodies.get("use")!;
+		const looks = countLooks((watch) => {
+			const inlined = inlineCallbacks(watchedIr(ir, watch), (name) => bodies.get(name), {
+				callback: 12,
+				growth: AMPLE,
+				revisits: ample(),
+			});
+			expect(inlined!.callbacks.size).toBeGreaterThanOrEqual(count);
+		});
+		return looks / sizeOf(ir);
 	});
 });
 
@@ -338,5 +401,60 @@ describe("names that a module imports are looked up without going through the ot
 			);
 			return looks / count;
 		});
+	});
+});
+
+describe("analyzing a module looks at each of its names a few times", () => {
+	const objects = (count: number) =>
+		many(count, (at) => `export const o${at} = { value: ${at} };`);
+	test.each<readonly [name: string, source: Source]>([
+		["when it exports constant objects", objects],
+		[
+			"when it exports them under second names",
+			(count) =>
+				`${objects(count)} ${many(count, (at) => `const a${at} = o${at};`)} export { ${many(count, (at) => `a${at},`)} }`,
+		],
+		[
+			"when it has constants of its own next to its exports",
+			(count) =>
+				`${many(count, (at) => `const c${at} = ${at};`)} ${many(count, (at) => `export function f${at}() { return c${at} }`)}`,
+		],
+	])("%s", (_, source) => {
+		expectProportional((count) => {
+			const files = new Map([["main.js", source(count)]]);
+			return countLooks(() => void analyzeProgram(files, "main.js")) / count;
+		});
+	});
+});
+
+test("the constants of an object are read without going through the others", () => {
+	expectProportional((count) => {
+		const source = `const table = { ${many(count, (at) => `k${at}: ${at},`)} };\nexport function use() { return [${many(count, (at) => `table.k${at},`)}] }`;
+		const modules = analyzeProgram(new Map([["main.js", source]]), "main.js");
+		const main = modules.get("main.js")!;
+		const outlines = new Map([["main.js", main.outline]]);
+		const scope = programScope(solveProgram("main.js", outlines, resolveSpecifier));
+		const summary = main.outline.families.find(({ name }) => name === "use")!;
+		const looks = countLooks(() => {
+			const { inputs } = familyInputs(main.outline, summary, false, scope)!;
+			expect(inputs.objects?.[0]?.fields).toHaveLength(count);
+			planFamily(main, "use", inputs);
+		});
+		return looks / count;
+	});
+});
+
+test("choosing entries looks once at the functions that return what another one made", () => {
+	expectProportional((count) => {
+		const source = `${many(count, (at) => `function f${at}(a) { return a > ${at} ? { x: a } : f${at + 1}(a) }`)} function f${count}(a) { return { x: a } } export function use(a) { return f0(a).x }`;
+		const { outline } = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+			"main.js",
+		)!;
+		const written = outline.families.filter(({ entry }) => entry === undefined);
+		const looks = countLooks(() => {
+			const chosen = privateEntries(written, calleesWithin(outline), LIMITS.standard);
+			expect(chosen).toHaveLength(count + 1);
+		});
+		return looks / count;
 	});
 });

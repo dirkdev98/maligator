@@ -133,7 +133,7 @@ import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
-import type { NamedUse, ValueFlow } from "./value-flow.ts";
+import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
 import { ANY, Type } from "./value-types.ts";
 import { verifySsa } from "./verify-ssa.ts";
 
@@ -171,8 +171,11 @@ export interface AnalyzeOptions {
 	readonly sourceBuiltin?: string;
 	/** The aliased requests that the text may spell. */
 	readonly aliases?: RequestAliases;
-	/** Digests a family's canonical bytes; the host owns hashing. */
-	readonly digest: (bytes: Uint8Array) => string;
+	/**
+	 * Digests what later builds recognize parts of the module by; the host owns hashing.
+	 * Source compiled while a program runs goes without, since nothing looks it up again.
+	 */
+	readonly digest?: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
 	readonly mutablePrimordials?: boolean;
 	readonly evalPolicy?: Exclude<EvalPolicy, false>;
@@ -384,6 +387,8 @@ export interface AnalyzedModule {
 	/** Of a module read at run time: the body's cell for the namespace of each request. */
 	readonly requestCells?: ReadonlyMap<string, number>;
 	readonly text: string;
+	/** The `copy` of its `LimitsProfile`. */
+	readonly largestCopy: number;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
 	 * summaries were reused is lowered on first use and must reproduce them. A private
@@ -523,6 +528,9 @@ interface ScriptDeclarations {
 
 /** A family summary as lowering produces it, before the outline places it in the file. */
 type LoweredSummary = Omit<FamilySummary, "origin">;
+
+const NO_CALLS: ReturnType<typeof describeCalls> = new Map();
+const NO_FLOW: DescribedFlow = { flow: undefined, global: [], intl: [], methods: [] };
 
 /** A top-level declaration and everything its lowering produces. */
 interface LoweringUnit {
@@ -1653,7 +1661,11 @@ export function analyzeModule(
 		);
 	/** Names that stand for the value of another one, each with that name. */
 	const sameAs = new Map<string, string>();
+	const exportedBindings = new Map(exportedLocals);
 	if (isAlone) statements = statements.filter(withoutSecondNames);
+	if (sameAs.size > 0)
+		for (const [exported, local] of exportedLocals)
+			exportedLocals.set(exported, sameAs.get(local) ?? local);
 	const staticNames = new Set<string>();
 	for (const statement of statements) {
 		const declaration = declarationOf(statement);
@@ -1834,25 +1846,25 @@ export function analyzeModule(
 		}),
 	);
 	const objects = constantObjects();
-	const definitions = constants.some((constant) =>
-		[...exportedLocals.values()].includes(constant.name),
-	)
-		? options.digest(
-				new TextEncoder().encode(
-					JSON.stringify(
-						constants.map(
-							({ line: _line, column: _column, ...definition }) => definition,
-						),
-					),
-				),
+	const objectNames = new Set(objects.map(({ name }) => name));
+	const exportedNames = new Set(exportedLocals.values());
+	const definitions = constants.some(({ name }) => exportedNames.has(name))
+		? digestOf(() =>
+				constants.map(({ line: _line, column: _column, ...definition }) => definition),
 			)
 		: "";
 	for (const [exported, local] of exportedLocals) {
 		const binding = scope.get(local);
+		const declared = exportedBindings.get(exported)!;
+		const secondName = declared === local ? {} : { binding: declared };
 		let entry: ExportInterface;
 		switch (binding?.kind) {
 			case "function":
-				entry = { kind: "function", symbol: familySymbol(id, role, binding.family) };
+				entry = {
+					kind: "function",
+					symbol: familySymbol(id, role, binding.family),
+					...secondName,
+				};
 				loaded?.exports.push({ family: binding.family });
 				break;
 			case "constant":
@@ -1888,10 +1900,9 @@ export function analyzeModule(
 							: binding,
 					),
 					local,
+					...secondName,
 					...(constantNames.has(local) ? { definitions } : {}),
-					...(objects.some(({ name }) => name === local)
-						? { object: true as const }
-						: {}),
+					...(objectNames.has(local) ? { object: true as const } : {}),
 				};
 				break;
 			default:
@@ -2204,19 +2215,15 @@ export function analyzeModule(
 			name,
 			symbol: familySymbol(id, role, name),
 			exported: false,
-			body: options.digest(
-				new TextEncoder().encode(
-					JSON.stringify([
-						base.body,
-						entry.fields,
-						entry.signature,
-						entry.takes,
-						entry.kinds,
-						entry.whole,
-						entry.iterated,
-					]),
-				),
-			),
+			body: digestOf(() => [
+				base.body,
+				entry.fields,
+				entry.signature,
+				entry.takes,
+				entry.kinds,
+				entry.whole,
+				entry.iterated,
+			]),
 			...(calls?.requests === undefined
 				? {}
 				: { calls: { requests: requestsWithin(calls, entry) } }),
@@ -2230,6 +2237,7 @@ export function analyzeModule(
 		outline,
 		...(loaded ? { requestCells: loaded.namespaces } : {}),
 		text: input,
+		largestCopy: limits.copy,
 		work,
 		family,
 		positions(name: string): PositionTable {
@@ -2274,6 +2282,10 @@ export function analyzeModule(
 		return unit.lowered!.get(bodyOf(name))!;
 	}
 
+	function digestOf(value: () => unknown): string {
+		return options.digest?.(encoder.encode(JSON.stringify(value()))) ?? "";
+	}
+
 	/**
 	 * What lowering a declaration reads: its source text and export, and the module
 	 * binding of every name it mentions, a name with no module binding included, since
@@ -2288,45 +2300,44 @@ export function analyzeModule(
 		/** What the unit's summaries depend on beyond its syntax and bindings. */
 		facts: ReadonlyArray<unknown> = [],
 	): LoweringUnit {
-		const names = new Set<string>();
-		const slices = nodes.map((node) => {
-			if (node.start === undefined || node.end === undefined)
-				throw new Error(`${id}: ${node.type} has no source range`);
-			const scanned = namesOf.get(node);
-			if (scanned) for (const bound of scanned) names.add(bound);
-			else collectNames(node, names);
-			return text.slice(node.start, node.end);
-		});
-		const seesModule =
-			dynamicSites !== undefined && nodes.some((node) => dynamicSites.contains.has(node));
-		const bindings = seesModule
-			? [...scope]
-			: [...names].sort().map((bound) => [bound, scope.get(bound) ?? null]);
 		const start = nodes[0]?.start ?? 0;
 		const origin = locate(lines, start);
-		// Positions count from the first statement, so where the later statements of a
-		// unit start relative to it is part of what its lowering reads.
-		const layout = nodes.slice(1).map((node) => relativePosition(origin, node.start!));
-		const identity = options.digest(
-			encoder.encode(
-				JSON.stringify([
-					id,
-					role,
-					kind,
-					name,
-					exported,
-					strict,
-					slices,
-					layout,
-					bindings,
-					...(siteLayout === undefined ? [] : [siteLayout]),
-					...(kind === "module"
-						? [moduleCells, ...(commonJS ? [commonJS.exports] : [])]
-						: []),
-					...facts,
-				]),
-			),
-		);
+		const identity = digestOf(() => {
+			const names = new Set<string>();
+			const slices = nodes.map((node) => {
+				if (node.start === undefined || node.end === undefined)
+					throw new Error(`${id}: ${node.type} has no source range`);
+				const scanned = namesOf.get(node);
+				if (scanned) for (const bound of scanned) names.add(bound);
+				else collectNames(node, names);
+				return text.slice(node.start, node.end);
+			});
+			const seesModule =
+				dynamicSites !== undefined &&
+				nodes.some((node) => dynamicSites.contains.has(node));
+			const bindings = seesModule
+				? [...scope]
+				: [...names].sort().map((bound) => [bound, scope.get(bound) ?? null]);
+			// Positions count from the first statement, so where the later statements of a
+			// unit start relative to it is part of what its lowering reads.
+			const layout = nodes.slice(1).map((node) => relativePosition(origin, node.start!));
+			return [
+				id,
+				role,
+				kind,
+				name,
+				exported,
+				strict,
+				slices,
+				layout,
+				bindings,
+				...(siteLayout === undefined ? [] : [siteLayout]),
+				...(kind === "module"
+					? [moduleCells, ...(commonJS ? [commonJS.exports] : [])]
+					: []),
+				...facts,
+			];
+		});
 		return {
 			name,
 			identity,
@@ -2462,8 +2473,14 @@ export function analyzeModule(
 		});
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		lap("ssa");
+		// A script without functions calls none whose description could change its code.
+		const describesCalls =
+			!runtimeSource ||
+			contexts.some(({ lowered }) =>
+				[...lowered.values()].some(({ ir }) => ir.kind !== "module"),
+			);
 		batch.forEach((unit, index) => {
-			const optimized = optimizeUnit(contexts[index]!, unit, lap);
+			const optimized = optimizeUnit(contexts[index]!, unit, describesCalls, lap);
 			unit.summaries = optimized.summaries;
 			unit.lowered = optimized.lowered;
 			unit.positions = optimized.positions;
@@ -2481,6 +2498,7 @@ export function analyzeModule(
 	function optimizeUnit(
 		context: ModuleContext,
 		unit: LoweringUnit,
+		describesCalls: boolean,
 		lap: (stage: string) => void,
 	): {
 		summaries: Array<LoweredSummary>;
@@ -2529,11 +2547,16 @@ export function analyzeModule(
 					const ir = optimized.get(family);
 					return ir && { ir, callbacks: callbacks.get(family) ?? new Map() };
 				},
-				limits.callback,
-				optional.get(name)!,
+				{
+					callback: limits.callback,
+					// A function that runs a callback itself has the loop of the method.
+					growth: growthLimit(context.lowered.get(name)!.ir, limits, true),
+					revisits: optional.get(name)!,
+				},
 			);
+			if (inlined === undefined) continue;
 			callbacks.set(name, inlined.callbacks);
-			if (inlined.ir === optimized.get(name)) continue;
+			growth.set(name, inlined.growth);
 			verifySsa(inlined.ir);
 			optimized.set(name, inlined.ir);
 		}
@@ -2545,10 +2568,14 @@ export function analyzeModule(
 			if (ir.kind === "closure" && !created.has(name)) continue;
 			kept.set(name, { ir, owner: lowering.owner, revisits: optional.get(name)! });
 		}
-		const described = describeCalls(kept);
+		const described = describesCalls ? describeCalls(kept) : NO_CALLS;
 		const place = (position: number) =>
 			relativePosition(unit.origin, sourceOffsetOf(position));
-		const objects = describeFlow(kept, place, options.mutablePrimordials === true);
+		// What a program does with the global object and `Intl` selects its installers. A
+		// running program has them already.
+		const objects = runtimeSource
+			? NO_FLOW
+			: describeFlow(kept, place, options.mutablePrimordials === true);
 		const [standing] = kept.keys();
 
 		const summaries: Array<LoweredSummary> = [];
@@ -2571,7 +2598,12 @@ export function analyzeModule(
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
-			const copy = copyableBody(ir, table, (family) => familySymbol(id, role, family));
+			const copy = copyableBody(
+				ir,
+				table,
+				(family) => familySymbol(id, role, family),
+				limits.copy,
+			);
 			summaries.push(
 				summarize(
 					ir,
@@ -3112,8 +3144,6 @@ export function analyzeModule(
 			return false;
 		});
 		if (own.length === declaration.declarations.length) return true;
-		for (const [exported, local] of exportedLocals)
-			exportedLocals.set(exported, sameAs.get(local) ?? local);
 		if (own.length === 0) return false;
 		declaration.declarations = own;
 		collectDeclarators(declaration);
@@ -3618,15 +3648,16 @@ export function analyzeModule(
 			...(ir.name === ENTRY_LAUNCHER && initializesImports
 				? { initializesImports: true }
 				: {}),
-			body: options.digest(
-				codeInputs(
-					ir,
-					positions,
-					callSites,
-					left,
-					ir.kind === "module" ? moduleCells : 0,
-				),
-			),
+			body:
+				options.digest?.(
+					codeInputs(
+						ir,
+						positions,
+						callSites,
+						left,
+						ir.kind === "module" ? moduleCells : 0,
+					),
+				) ?? "",
 			declaration,
 			consumes,
 			reads,
@@ -3635,10 +3666,12 @@ export function analyzeModule(
 			globals: [...globals]
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
 				.map(([name, use]) => ({ name, ...use })),
-			languageMembers: languageMembers(ir, objects).map(({ name, index, why }) => ({
-				name,
-				...useAt(index, why),
-			})),
+			languageMembers: runtimeSource
+				? []
+				: languageMembers(ir, objects).map(({ name, index, why }) => ({
+						name,
+						...useAt(index, why),
+					})),
 			...(objects.flow === undefined ? {} : { flow: objects.flow }),
 			...(calls === undefined ? {} : { calls }),
 			operations: ir.length,

@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { callTargets, canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import {
 	build,
 	buildsNative,
@@ -76,7 +77,9 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 	test.skipIf(!decodesCalls)(
 		"every call between compiled families lands on its callee",
 		() => {
-			const target = project({ variant: "cycle" });
+			// The linker drops a family whose calls all became copies, and `callTargets` looks up
+			// every family. With a term per operation a copy may have, no leaf is copied.
+			const target = project({ variant: "cycle", terms: LIMITS.standard.copy });
 			const { status, trace } = build(target, pack, ["--workers", "0"], driver);
 			expect(status).toBe(0);
 			const { calls, wrong } = callTargets(target.store, trace!, target.output);

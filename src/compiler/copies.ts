@@ -45,7 +45,8 @@ import { Type } from "./value-types.ts";
 /**
  * Copies the body of a resolved callee to the place of a call. A copy saves what a direct
  * call costs, so only bodies that come down to a few operations are worth one: functions
- * that call nothing themselves, with what their arguments decide taken out.
+ * that call nothing themselves, with what their arguments decide taken out. The `copy` of
+ * the `LimitsProfile` says how many.
  *
  * A function offers its body in its summary. Resolving a call puts that offer in the
  * caller's inputs, so the caller's record key covers what it copies, and any worker can
@@ -97,6 +98,8 @@ export interface CopyableBody extends Size {
 	/** Per operation: the parameters that have to be Numbers for its value to be one. */
 	readonly numberWith: ReadonlyArray<ParameterSet>;
 	readonly blockStart: ReadonlyArray<number>;
+	/** Whether it is short enough for every call, whatever that passes. */
+	readonly short?: true;
 	/**
 	 * Per block: the operations that finding out what is left of the body visits. Constants
 	 * aren't among them, so that walk has nothing to look at that it doesn't pay for.
@@ -132,10 +135,10 @@ export type CopyRejection =
 	| "recursion"
 	/** The body calls or constructs something, which costs more than the call it sits in. */
 	| "call"
-	/** The body, or what the arguments leave of it, is worth more than a call. */
+	/** The body, or what the arguments leave of it, is longer than a copy may be. */
 	| "size"
 	/**
-	 * The body is worth more than a call and nothing about the arguments shortens it, it
+	 * The body is longer than a copy may be and nothing about the arguments shortens it, it
 	 * returns one of several records, which only a private entry takes apart, or the call
 	 * runs once, which never pays for compiling the copy.
 	 */
@@ -162,13 +165,8 @@ export type CopyRejection =
 	 */
 	| "builtin";
 
-/**
- * What a direct call costs, in operations: moving the arguments, both frame records, the
- * entry check and unwinding take as many instructions as this many operations.
- */
-const CALL_OPERATIONS = 10;
-/** A longer body never comes down to `CALL_OPERATIONS`, whatever its arguments are. */
-const OFFERED_OPERATIONS = 32;
+/** How many times as long as a copy a body can be that its arguments may shorten to one. */
+const SHORTENED = 2;
 /** Bounds the scan of a function that offers nothing. */
 const OFFERED_LENGTH = 96;
 /** The parameters that have a bit in a set. */
@@ -429,10 +427,8 @@ function operationsWith({ operations, converts }: Size, numbers: ParameterSet): 
 /** Which calls can take a copy of a body: all of them, or those that decide one of its branches. */
 export type CopyTerms = "always" | ReadonlyArray<ParameterSet>;
 
-export function copyTerms(body: Size | undefined): CopyTerms | undefined {
-	return body !== undefined && body.operations <= CALL_OPERATIONS
-		? "always"
-		: body?.decides;
+export function copyTerms(body: CopyableBody | undefined): CopyTerms | undefined {
+	return body?.short ? "always" : body?.decides;
 }
 
 /**
@@ -476,12 +472,14 @@ function tableOf(
 
 /**
  * The body a function offers its callers, or undefined when no call of it can gain by a
- * copy. A parameter past the thirtieth has no bit, so such a function offers nothing.
+ * copy of at most `largest` operations. A parameter past the thirtieth has no bit, so such
+ * a function offers nothing.
  */
 export function copyableBody(
 	ir: FamilyIr,
 	positions: PositionTable,
 	symbolOf: (family: string) => string,
+	largest: number,
 ): CopyableBody | undefined {
 	const keep = (reason: CopyRejection) => {
 		observer?.body?.(symbolOf(ir.name), reason);
@@ -500,8 +498,8 @@ export function copyableBody(
 	const head = ir.op.findIndex((op) => op !== Op.Param && op !== Op.This);
 	const size = sizeOf(ir, head, vector);
 	if (
-		size.operations > OFFERED_OPERATIONS ||
-		(size.operations > CALL_OPERATIONS && size.decides.length === 0)
+		size.operations > SHORTENED * largest ||
+		(size.operations > largest && size.decides.length === 0)
 	)
 		return keep("size");
 	const a: Array<number> = [];
@@ -570,6 +568,7 @@ export function copyableBody(
 		c,
 		row,
 		blockStart: Array.from(ir.blockStart),
+		...(size.operations <= largest ? { short: true as const } : {}),
 		visited,
 		operands: Array.from(ir.operands),
 		constants: tables.constants.entries,
@@ -636,7 +635,7 @@ export function observeCopies(observe: CopyObserver | undefined): void {
 
 /**
  * Decides which resolved calls of a family get a copy: the ones whose copy comes down to
- * less than the call, the smallest first, until the family has grown by its share.
+ * `largest` operations, the smallest first, until the family has grown by its share.
  *
  * A frame of a private entry names the public function, so the runtime looks its
  * positions up in that function's table. The choice therefore reads nothing that only one
@@ -650,6 +649,7 @@ export function chooseCopies(
 		isGuarded,
 		calleeOf,
 		callbacks,
+		largest,
 		growth: limit,
 	}: {
 		readonly isGuarded: (target: ResolvedCall, at: number) => boolean;
@@ -657,6 +657,8 @@ export function chooseCopies(
 		readonly calleeOf: (index: number) => string;
 		/** The functions that the family passes to builtins, and the calls that do. */
 		readonly callbacks: () => ReadonlyArray<readonly [symbol: string, at: number]>;
+		/** How many operations of a body a copy may have. */
+		readonly largest: number;
 		/** What the copies may add to the family together. */
 		readonly growth: Growth;
 	},
@@ -721,19 +723,16 @@ export function chooseCopies(
 	): Placed | CopyRejection => {
 		const { numbers, constants, passed } = given;
 		const operations = operationsWith(body, numbers);
-		if (operations <= CALL_OPERATIONS && body.arguments === undefined) {
+		if (operations <= largest && body.arguments === undefined) {
 			const comparesUnit = [...constants.values()].some((constant) =>
 				isUnit(constantValue(...constant)),
 			);
 			return wholeBody(body, numbers, comparesUnit);
 		}
-		if (
-			operations > CALL_OPERATIONS &&
-			!decidesBranch(body.decides, varyingArguments(ir, at))
-		)
+		if (operations > largest && !decidesBranch(body.decides, varyingArguments(ir, at)))
 			return operations < operationsWith(body, 0) ? "size" : "no gain";
 		const key = JSON.stringify([symbol, numbers, passed, [...constants]]);
-		const left = measured.get(key) ?? measure(body, given, revisits);
+		const left = measured.get(key) ?? measure(body, given, largest, revisits);
 		measured.set(key, left);
 		return left;
 	};
@@ -934,7 +933,7 @@ function growthOf(
 
 /**
  * What is left of a body with the branches gone that its constant arguments decide, or
- * why a call of it stays one: more is left than the call costs, or no revisits are.
+ * why a call of it stays one: more than `largest` operations are left, or no revisits.
  *
  * One walk in layout order over the blocks that those constants leave, which ends as soon
  * as the answer is known. Where it differs from what `optimize` leaves of the body it says
@@ -944,6 +943,7 @@ function growthOf(
 function measure(
 	body: CopyableBody,
 	{ numbers, constants, passed: count }: Given,
+	largest: number,
 	revisits: OptionalRevisits,
 ): Placed | "size" | "work" | "arguments" {
 	const known = new Map<number, ConstantValue>();
@@ -1075,7 +1075,7 @@ function measure(
 					}
 			if (op === Op.ModuleAssign) operands.splice(1, 1);
 			operands.forEach(read);
-			if (operations > CALL_OPERATIONS) return "size";
+			if (operations > largest) return "size";
 		}
 	}
 	return { operations: placed, bytes };
