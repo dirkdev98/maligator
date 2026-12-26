@@ -35,11 +35,10 @@ test("native fixture sizing rejects a failed compile and removes its intermediat
 			},
 		).catch((error: unknown) => error);
 		assert(failure instanceof AggregateError);
-		expect(failure.message).toBe(
-			"native compilation or inspection failed for 1 of 1 units",
-		);
+		expect(failure.errors).toHaveLength(1);
 		const cause: unknown = failure.errors[0];
 		assert(cause instanceof Error);
+		expect(cause.message).toContain("fixture-unit");
 		expect(cause.message).toContain("controlled compile failure");
 		expect(readdirSync(directory)).toEqual(["compiler"]);
 	} finally {
@@ -74,6 +73,7 @@ test("native attribution rejects an incomplete object listing even when it print
 		expect(sizeTextSymbols("sample.o", valid)).toEqual({
 			text: 16,
 			symbols: new Map([["_example", 16]]),
+			unnamed: 0,
 		});
 		const failed = tools(
 			directory,
@@ -85,3 +85,56 @@ test("native attribution rejects an incomplete object listing even when it print
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+
+test.each(["", "unrecognized output", "bad-address (__TEXT,__text) external _example"])(
+	"native attribution rejects an unreadable zero-exit listing for nonempty text %j",
+	(listing) => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-native-inspect-"));
+		try {
+			const fixture = tools(
+				directory,
+				`echo '${listing}'`,
+				"echo 'Section (__TEXT, __text): 16 (addr 0x0, offset 32)'",
+			);
+			expect(() => sizeTextSymbols("sample.o", fixture)).toThrow(
+				/nm row|empty nm listing/,
+			);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+);
+
+test.each([
+	{ size: 0, listing: "", named: 0, unnamed: 0 },
+	{
+		size: 16,
+		listing: "00000000 (__TEXT,__text) non-external ltmp0",
+		named: 0,
+		unnamed: 16,
+	},
+	{
+		size: 16,
+		listing: "00000004 (__TEXT,__text) external _example",
+		named: 12,
+		unnamed: 4,
+	},
+])(
+	"native attribution accounts for text without a named symbol %j",
+	({ size, listing, named, unnamed }) => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-native-inspect-"));
+		try {
+			const fixture = tools(
+				directory,
+				`echo '${listing}'`,
+				`echo 'Section (__TEXT, __text): ${size} (addr 0x0, offset 32)'`,
+			);
+			const result = sizeTextSymbols("sample.o", fixture);
+			expect(result.text).toBe(size);
+			expect(result.unnamed).toBe(unnamed);
+			expect(result.symbols.get("_example") ?? 0).toBe(named);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+);

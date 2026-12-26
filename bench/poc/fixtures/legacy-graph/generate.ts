@@ -522,6 +522,7 @@ async function measureNativeBytes() {
 		{ directory, jobs, compiler: toolchain.tools.cc.path, flags },
 		(sized) => {
 			textBytes += sized.text;
+			unattributed += sized.unnamed;
 			for (const [symbol, bytes] of sized.symbols) {
 				const stem = /^_mal_(?:compiled|direct)_([0-9a-f]{16})/.exec(symbol)?.[1];
 				const runtime = stem === undefined ? undefined : runtimeByStem.get(stem);

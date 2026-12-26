@@ -45,22 +45,50 @@ export function sizeTextSymbols(
 	);
 	if (text === null) throw new Error(`${object} has no readable __TEXT,__text section`);
 	const textSize = Number(text[1]);
-	const textEnd = Number.parseInt(text[2]!, 16) + textSize;
-	const starts = listing
-		.split("\n")
-		.map((line) =>
-			/^([0-9a-f]+) \(__TEXT,__text\) (?:non-)?external (?:\[[^\]]+\] )?(\S+)/i.exec(
-				line,
-			),
-		)
-		.filter((match) => match !== null && !match[2]!.startsWith("ltmp"))
-		.map((match) => ({ address: Number.parseInt(match![1]!, 16), symbol: match![2]! }));
+	const textStart = Number.parseInt(text[2]!, 16);
+	const textEnd = textStart + textSize;
+	const starts: Array<{ address: number; symbol: string }> = [];
+	let listed = false;
+	let previousAddress = textStart;
+	for (const line of listing.split("\n")) {
+		const row = line.trim();
+		if (row === "") continue;
+		const section =
+			/^(?:[0-9a-f]+\s+)?\((?:[^,()]+,[^,()]+|undefined|absolute|common|indirect)\)\s+\S/i.exec(
+				row,
+			);
+		const textSymbol =
+			/^([0-9a-f]+)\s+\(__TEXT,\s*__text\)\s+(?:(?:weak|private)\s+)*(?:non-)?external\s+(?:(?:\[[^\]]+\]|\(was a private external\))\s+)*([^\s()]+)/i.exec(
+				row,
+			);
+		if (!section || (/\(__TEXT,\s*__text\)/.test(row) && !textSymbol)) {
+			throw new Error(`${object} has an unreadable nm row: ${row}`);
+		}
+		listed = true;
+		if (textSymbol === null) continue;
+		const address = Number.parseInt(textSymbol[1]!, 16);
+		const symbol = textSymbol[2]!;
+		if (address < previousAddress || address > textEnd) {
+			throw new Error(
+				`${object} has an out-of-order or out-of-section text symbol: ${row}`,
+			);
+		}
+		previousAddress = address;
+		if (!symbol.startsWith("ltmp")) starts.push({ address, symbol });
+	}
+	if (!listed && textSize > 0)
+		throw new Error(`${object} has an empty nm listing for nonempty text`);
+
 	const symbols = new Map<string, number>();
 	starts.forEach(({ address, symbol }, index) => {
 		const end = starts[index + 1]?.address ?? textEnd;
-		symbols.set(symbol, (symbols.get(symbol) ?? 0) + Math.max(0, end - address));
+		symbols.set(symbol, (symbols.get(symbol) ?? 0) + end - address);
 	});
-	return { text: textSize, symbols };
+	return {
+		text: textSize,
+		symbols,
+		unnamed: (starts[0]?.address ?? textEnd) - textStart,
+	};
 }
 
 const compile = promisify(execFile);
