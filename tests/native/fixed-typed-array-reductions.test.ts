@@ -9,8 +9,16 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
 const fixture = "tests/local/fixed-typed-array-reductions.js";
+const referenceOutput = cacheNodeReference((mode: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, TYPED_REDUCTION_KIND: mode, MAL_HOST_GC: "1" },
+		timeout: 15000,
+	}),
+);
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-reductions-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("read-only and larger TypedArray loops", () => {
@@ -35,10 +43,7 @@ describe("read-only and larger TypedArray loops", () => {
 				const expected =
 					mode === "immutable"
 						? '["immutable",["immutable PASS"]]\n'
-						: nodeReferenceOutput(["--expose-gc", fixture], {
-								env: { ...process.env, ...env },
-								timeout: 15000,
-							});
+						: referenceOutput(mode);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

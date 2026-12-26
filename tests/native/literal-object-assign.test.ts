@@ -8,18 +8,20 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
 const fixture = "tests/local/literal-object-assign.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-literal-assign-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const commonjsFixture = join(outDir, "literal-object-assign.cjs");
 writeFileSync(commonjsFixture, readFileSync(fixture, "utf8"));
-function expected(scenario: string, fixture: string) {
-	return nodeReferenceOutput([fixture], {
-		env: { ...process.env, LITERAL_ASSIGN_CASE: scenario },
-	});
-}
 describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixture) => {
+	const expected = cacheNodeReference((scenario: string) =>
+		nodeReferenceOutput([fixture], {
+			env: { ...process.env, LITERAL_ASSIGN_CASE: scenario },
+		}),
+	);
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let mutable: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {
@@ -60,7 +62,7 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 		["sharedPrototype", "reaches objects that inherit from the target"],
 	] as const;
 	it.each(scenarios)("%s: %s", (scenario) => {
-		const oracle = expected(scenario, fixture);
+		const oracle = expected(scenario);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: { LITERAL_ASSIGN_CASE: scenario } })).toBe(
 				oracle,
@@ -93,7 +95,7 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 		["objectPrototypeReadonly", "throws for a key Object.prototype made nonwritable"],
 		["objectPrototypeField", "shadows a writable field added to Object.prototype"],
 	] as const)("%s with mutable primordials: %s", (scenario) => {
-		const oracle = expected(scenario, fixture);
+		const oracle = expected(scenario);
 		for (const binary of [mutable.compiled, mutable.interpreted]) {
 			expect(runToStdout(binary, { env: { LITERAL_ASSIGN_CASE: scenario } })).toBe(
 				oracle,
@@ -106,7 +108,7 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 	it.each(["setters", "throw", "proxy", "objects", "specialValues", "freshCopies"])(
 		"roots %s values across collecting stores",
 		(scenario) => {
-			const oracle = expected(scenario, fixture);
+			const oracle = expected(scenario);
 			for (const binary of [pair.compiled, pair.interpreted])
 				expect(
 					runToStdout(binary, { env: { ...STRESS_ENV, LITERAL_ASSIGN_CASE: scenario } }),
@@ -116,7 +118,7 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 	it("calls a mutable assign override", () => {
 		for (const binary of [mutable.compiled, mutable.interpreted])
 			expect(runToStdout(binary, { env: { LITERAL_ASSIGN_CASE: "mutable" } })).toBe(
-				expected("mutable", fixture),
+				expected("mutable"),
 			);
 	});
 });

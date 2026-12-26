@@ -16,6 +16,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 // The product default: locked primordials and one realm, with the run-time compiler.
 const config = resolveBuildConfig({ engine: { eval: true } });
+const dynamicFixture = "tests/local/global-dynamic-code.mjs";
 
 function expectNodeOutput(
 	fixture: string,
@@ -23,6 +24,14 @@ function expectNodeOutput(
 	env: NodeJS.ProcessEnv = {},
 ): void {
 	const pair = buildBackendPairFromOneProgramImage({ fixture, name, outDir, config });
+	compareWithNode(fixture, pair, env);
+}
+
+function compareWithNode(
+	fixture: string,
+	pair: ReturnType<typeof buildBackendPairFromOneProgramImage>,
+	env: NodeJS.ProcessEnv,
+): void {
 	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const binary of [pair.compiled, pair.interpreted]) {
 		expect(runToStdout(binary, { env })).toBe(expected);
@@ -33,6 +42,15 @@ function expectNodeOutput(
 }
 
 describe("run-time code and compiled source scopes", () => {
+	let dynamicPair: ReturnType<typeof buildBackendPairFromOneProgramImage> | undefined;
+	function buildDynamicFixture() {
+		return (dynamicPair ??= buildBackendPairFromOneProgramImage({
+			fixture: dynamicFixture,
+			name: "global-dynamic-code",
+			outDir,
+			config,
+		}));
+	}
 	it(
 		"keeps mapped arguments attached to parameters across sloppy eval scopes",
 		() =>
@@ -53,20 +71,16 @@ describe("run-time code and compiled source scopes", () => {
 	);
 	it(
 		"sees only the global object and the values the program hands it",
-		() => expectNodeOutput("tests/local/global-dynamic-code.mjs", "global-dynamic-code"),
+		() => compareWithNode(dynamicFixture, buildDynamicFixture(), {}),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 
 	it(
 		"requires function constructor parameters and bodies to be valid on their own",
 		() =>
-			expectNodeOutput(
-				"tests/local/global-dynamic-code.mjs",
-				"dynamic-function-boundaries",
-				{
-					MAL_FIXTURE_DYNAMIC_FUNCTION_BOUNDARIES: "1",
-				},
-			),
+			compareWithNode(dynamicFixture, buildDynamicFixture(), {
+				MAL_FIXTURE_DYNAMIC_FUNCTION_BOUNDARIES: "1",
+			}),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildNativeBinary,
@@ -11,13 +11,17 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
+const fixture = resolve("tests/local/native-entry-retention.mjs");
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput(["--expose-gc", fixture]);
+});
+
 it.each([false, true])(
 	"retains canonical fallbacks and remapped entry ABIs with profiling %s",
 	(profile) => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-entry-retention-"));
 		try {
-			const fixture = resolve("tests/local/native-entry-retention.mjs");
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials: "locked",

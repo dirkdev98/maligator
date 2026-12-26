@@ -7,6 +7,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	resolveHarnessExecutionInvocation,
 	runToStdout,
+	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -34,13 +35,15 @@ describe("JSON text across Latin-1, BMP, astral and unpaired code units", () => 
 		const staged = spawnSync(invocation.executable, invocation.args, {
 			env: { ...environment, ...env },
 			encoding: "utf8",
+			timeout: scaledNativeRunTimeoutMs(undefined, { ...environment, ...env }),
 		});
+		if (staged.error !== undefined) throw staged.error;
 		expect(staged.status, staged.stderr).toBe(0);
 		expect(staged.stdout).toBe(expected);
 		// Small records take the staged flat-record path; the rest exercise its fallbacks.
 		expect(Number(/\bflat_records=(\d+)/.exec(staged.stderr)?.[1])).toBeGreaterThan(0);
+		expect(runToStdout(pair.interpreted, { env })).toBe(expected);
 		for (const binary of [pair.compiled, pair.interpreted]) {
-			expect(runToStdout(binary, { env })).toBe(expected);
 			expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
 		}
 	});

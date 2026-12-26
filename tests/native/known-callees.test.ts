@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
@@ -15,11 +15,14 @@ describe.each([
 	["stores in the bindings of a module", "module-counters"],
 	["calls of values with every kind of callee", "dispatched-calls"],
 ])("%s", (_, name) => {
+	const fixture = `tests/local/${name}.mjs`;
+	let expected: string;
+	beforeAll(() => {
+		expected = nodeReferenceOutput(["--expose-gc", fixture]);
+	});
 	it.each(["conservative", "precise"] as const)(
 		"do what they do in Node with %s stack roots",
 		(nativeStackRoots) => {
-			const fixture = `tests/local/${name}.mjs`;
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const outDir = mkdtempSync(join(tmpdir(), `mal-${name}-`));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({

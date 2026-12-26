@@ -12,7 +12,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = "tests/local/from-async-callback.js";
+const referenceOutput = cacheNodeReference((kind: string) =>
+	oracle(fixture, { FROM_ASYNC_KIND: kind }),
+);
 const outDir = mkdtempSync(join(tmpdir(), "mal-from-async-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
@@ -46,7 +52,6 @@ describe("retained Array.fromAsync callback contracts", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves mapper state across awaits and setup collection under %s primordials",
 		(primordials) => {
-			const fixture = "tests/local/from-async-callback.js";
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				entryGoal: "script",
@@ -83,7 +88,7 @@ describe("retained Array.fromAsync callback contracts", () => {
 								? "closeAbrupt 6 3 1\n"
 								: kind === "closeOrder"
 									? "closeOrder 3\n"
-									: oracle(fixture, env);
+									: referenceOutput(kind);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

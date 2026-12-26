@@ -9,9 +9,20 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/finite-numeric-sort.mjs";
+const referenceOutput = cacheNodeReference(
+	(scenario: "default" | "default-window" | "fallback") =>
+		nodeReferenceOutput([fixture], {
+			env: {
+				...process.env,
+				...(scenario === "fallback" ? STRESS_ENV : {}),
+				...(scenario === "default" ? {} : { FINITE_SORT_CASE: scenario }),
+			},
+		}),
+);
 
 describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
@@ -31,7 +42,7 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 	});
 
 	it("sorts typed arrays like Node and copies only from toSorted", () => {
-		const expected = nodeReferenceOutput([fixture]).trim();
+		const expected = referenceOutput("default").trim();
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary).trim()).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV }).trim()).toBe(expected);
@@ -40,15 +51,13 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 
 	it("sorts BigInt subarrays without touching the elements around them", () => {
 		const env = { ...process.env, FINITE_SORT_CASE: "default-window" };
-		const expected = nodeReferenceOutput([fixture], { env });
+		const expected = referenceOutput("default-window");
 		expect(runToStdout(pair.compiled, { env })).toBe(expected);
 	});
 
 	it("retains NaN, BigInt, replacement and throwing comparator behavior", () => {
 		const env = { ...STRESS_ENV, FINITE_SORT_CASE: "fallback" };
-		const expected = nodeReferenceOutput([fixture], {
-			env: { ...process.env, ...env },
-		}).trim();
+		const expected = referenceOutput("fallback").trim();
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env }).trim()).toBe(expected);
 	});

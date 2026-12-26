@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -10,6 +10,12 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
+const fixture = "tests/local/known-operations.mjs";
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
+});
+
 it.each([
 	["locked", false],
 	["mutable", false],
@@ -17,8 +23,6 @@ it.each([
 ] as const)(
 	"preserves known-operation semantics with %s primordials and profiling %s",
 	(primordials, profileEnabled) => {
-		const fixture = "tests/local/known-operations.mjs";
-		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-known-operations-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
