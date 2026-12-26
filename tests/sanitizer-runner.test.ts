@@ -87,6 +87,37 @@ describe("sanitizer runner", () => {
 		).toMatchObject({ MAL_BUILD_JOBS: "3", MAL_SANITIZER_WORKERS: "4" });
 	});
 
+	it("allocates one worker per selected sanitizer file when its pack is supplied", () => {
+		const files = [
+			"tests/native/example.test.ts",
+			"tests/native/other-example.test.ts",
+			"tests/native/third-example.test.ts",
+		];
+		const plan = JSON.parse(
+			execFileSync(
+				process.execPath,
+				["scripts/test-sanitize.ts", "--plan=json", ...files],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						GITHUB_ACTIONS: undefined,
+						MALIGATOR_RUNTIME_PACK: "sanitizer/pack.json",
+						MALIGATOR_WORKERS: "4",
+						MAL_SANITIZER_WORKERS: undefined,
+					},
+				},
+			),
+		) as { environment: NodeJS.ProcessEnv };
+		const workers = String(
+			Math.min(files.length, Number(plan.environment.MALIGATOR_WORKERS)),
+		);
+		expect(plan.environment).toMatchObject({
+			MAL_TEST_WORKERS: workers,
+			MAL_SANITIZER_WORKERS: workers,
+		});
+	});
+
 	it("caps sanitizer pools at the queue budget even with larger ambient counts", () => {
 		expect(
 			sanitizerEnvironment(

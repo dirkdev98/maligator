@@ -42,6 +42,12 @@ Cargo the rest through a jobserver it shares with rustc and the build scripts' C
 compiles. When the C compile finishes, Cargo receives its jobs, up to
 `CARGO_BUILD_JOBS`.
 
+Native test fixtures compile each product in a Node process with the coordinator
+doing the compiler work. A prepared base pack can leave fixture-specific runtimes
+to build within the fixture's 240-second compiler deadline. Cold sanitizer jobs
+reserve more build jobs, and a serial allocation gives one fixture the entire
+budget. See [Worker budgets](testing.md#worker-budgets).
+
 The C toolchain probe requires the C23 keywords, `#embed` and `__builtin_assume`
 used by the runtime.
 
