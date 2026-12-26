@@ -96,6 +96,9 @@ one-shot commands: `npm test` and `npm run test:unit` run once by default, so pa
 | Format the files you changed               | `npx oxfmt <files>`                     |
 | CI result of a pushed commit               | `npm run ci:status -- <sha>`            |
 
+TypeScript's incremental state lives under `.cache/type-check/` so repeated checks
+can reuse it after a build-guest sync.
+
 Documentation-only changes need formatting, links, and command checks; website
 changes also need relevant generation, routes, and behavior. Do not rebuild the
 runtime for prose edits.

@@ -160,6 +160,10 @@ for the pushed checkpoint instead of running the gate locally. Without push auth
 report which focused lanes ran and what remains for CI. Focused full-tier fixtures
 still run when relevant; a check pass does not replace them.
 
+`npm run type-check` uses the pinned native TypeScript compiler. It stores incremental
+state in `.cache/type-check/` so the build guest can reuse it across source syncs.
+`npm run lint:ci` checks generated outputs, lint rules, and formatting.
+
 A raw Test262 file may require harness includes; reproduce it through
 `scripts/test262.ts --filter <path> --variant strict --policy bail` instead of assuming
 it can be built as a standalone program. Select the intended dimensions with explicit
