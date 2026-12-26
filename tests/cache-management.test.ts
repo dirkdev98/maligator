@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -562,6 +563,22 @@ describe("Maligator cache management", () => {
 		lease.release();
 	});
 
+	it.skipIf(process.getuid?.() === 0)(
+		"reports when maintenance cannot create a lock",
+		() => {
+			const root = cacheRoot();
+			chmodSync(root, 0o500);
+			try {
+				expect(() =>
+					maintainMaligatorCache({ cacheRoot: root, freeBytes: 500 * GIB }),
+				).toThrow(/EACCES/);
+			} finally {
+				chmodSync(root, 0o700);
+				rmSync(root, { recursive: true });
+			}
+		},
+	);
+
 	it("takes over a prune lock that an interrupted earlier release left without an owner", () => {
 		const root = cacheRoot();
 		const lock = abandonedPruneLock(root);
@@ -810,6 +827,7 @@ describe("Maligator cache management", () => {
 		try {
 			const alive = lockOf(process.ppid);
 			expect(() => createCacheLease("build", root)).toThrow("cache clear is active");
+			expect(maintainMaligatorCache({ cacheRoot: root })).toBeUndefined();
 			expect(() => clearAllMaligatorCaches(base)).toThrow("already active");
 			rmSync(alive, { recursive: true });
 

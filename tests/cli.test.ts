@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -601,6 +602,26 @@ describe("C library setup", () => {
 		}
 	});
 });
+
+it.skipIf(process.getuid?.() === 0)(
+	"cache maintain reports a failure when it cannot acquire its lock",
+	() => {
+		const dir = tmpdir();
+		const root = path.join(dir, "v1");
+		mkdirSync(root, { mode: 0o500 });
+		try {
+			const result = invokeCli(["cache", "maintain"], repoRoot, {
+				...process.env,
+				MALIGATOR_CACHE_DIR: dir,
+			});
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stderr).toMatch(/EACCES/);
+		} finally {
+			chmodSync(root, 0o700);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);
 
 describe("maligator init", () => {
 	it.each([
