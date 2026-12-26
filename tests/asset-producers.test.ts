@@ -95,8 +95,10 @@ describe("asset producer processes", () => {
 		const [retry] = tasks;
 		const watchers = new WatchProducers(() => {});
 		try {
-			const missing = expect(watchers.ensure(tasks)).rejects.toThrow(BuildConfigError);
-			await missing;
+			await expect(watchers.ensure(tasks)).rejects.toMatchObject({
+				name: "BuildConfigError",
+				message: expect.stringContaining(`(in ${root})`),
+			});
 			await expect(watchers.ensure([retry!])).rejects.toThrow(cwd);
 			mkdirSync(cwd);
 			await watchers.ensure([retry!]);
