@@ -10,7 +10,12 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const fixture = "tests/local/object-indexed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-indexed-enumeration-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -29,10 +34,12 @@ describe("enumeration snapshots over indexed records and arrays", () => {
 			});
 			for (const mode of ["keys", "values", "entries", "count", "fallback"]) {
 				const env = { ENUM_INDEXED_KIND: mode, MAL_HOST_GC: "1" };
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					env: { ...process.env, ...env },
-					timeout: 15000,
-				});
+				const expected = nodeReference(mode, () =>
+					nodeReferenceOutput(["--expose-gc", fixture], {
+						env: { ...process.env, ...env },
+						timeout: 15000,
+					}),
+				);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

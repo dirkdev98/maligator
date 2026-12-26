@@ -53,3 +53,15 @@ export function nodeReferenceOutput(
 		);
 	}
 }
+
+/** Shares successful reference results across product rows in one fixture suite. */
+export function createNodeReferenceCache<Result = string>() {
+	const results = new Map<string, { value: Result }>();
+	return (scenario: string, run: () => Result): Result => {
+		const cached = results.get(scenario);
+		if (cached !== undefined) return cached.value;
+		const value = run();
+		results.set(scenario, { value });
+		return value;
+	};
+}

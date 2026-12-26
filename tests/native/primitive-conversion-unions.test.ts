@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 it.each([false, true])(
 	"preserves primitive union conversions and collecting fallbacks with profiling %s",
@@ -17,7 +22,9 @@ it.each([false, true])(
 		const directory = mkdtempSync(join(tmpdir(), "mal-primitive-unions-"));
 		try {
 			const fixture = resolve("tests/local/primitive-conversion-unions.mjs");
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
+			const expected = nodeReference(fixture, () =>
+				nodeReferenceOutput(["--expose-gc", fixture]),
+			);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials: "locked",

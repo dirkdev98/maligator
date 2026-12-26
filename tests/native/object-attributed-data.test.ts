@@ -7,7 +7,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/object-attributed-data.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-object-attributed-data-"));
@@ -45,9 +50,11 @@ describe.each(["compiled", "interpreted"] as const)(
 			["reentry", "observes descriptor side effects before choosing storage"],
 		] as const)("%s: %s", (scenario, _behavior) => {
 			const env = { ATTRIBUTED_DATA_CASE: scenario, MAL_HOST_GC: "1" };
-			const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-				env: { ...process.env, ...env },
-			});
+			const expected = nodeReference(scenario, () =>
+				nodeReferenceOutput(["--expose-gc", fixture], {
+					env: { ...process.env, ...env },
+				}),
+			);
 			for (const gc of environments)
 				expect(runToStdout(binaries[backend], { env: { ...env, ...gc } })).toBe(expected);
 		});

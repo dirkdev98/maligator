@@ -8,9 +8,20 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/record-sort-callback.mjs";
+const expectedOutput = (scenario: string) =>
+	nodeReference(scenario, () =>
+		nodeReferenceOutput([fixture], {
+			env: { ...process.env, RECORD_SORT_CASE: scenario },
+		}),
+	);
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-sort-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -92,7 +103,7 @@ describe("record sort callbacks", () => {
 		{ scenario: "stringProxies", behavior: "retains String proxy access" },
 	])("$behavior", ({ scenario }) => {
 		const env = { RECORD_SORT_CASE: scenario };
-		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+		const expected = expectedOutput(scenario);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env })).toBe(expected);
 	});
@@ -111,9 +122,7 @@ describe("record sort callbacks", () => {
 		"stringGetters",
 	])("keeps records rooted through %s collection and sorting", (scenario) => {
 		const env = { ...STRESS_ENV, RECORD_SORT_CASE: scenario };
-		const expected = nodeReferenceOutput([fixture], {
-			env: { ...process.env, RECORD_SORT_CASE: scenario },
-		});
+		const expected = expectedOutput(scenario);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env })).toBe(expected);
 	});

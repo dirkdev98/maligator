@@ -10,7 +10,12 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const fixture = "tests/local/number-predicate-regions.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-number-predicates-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -44,10 +49,14 @@ describe("Number predicates over typed array and record fields", () => {
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
 				};
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					env: { ...process.env, ...env },
-					timeout: 15000,
-				});
+				const expected = nodeReference(
+					mode === "effects" ? `${mode}:${primordials}` : mode,
+					() =>
+						nodeReferenceOutput(["--expose-gc", fixture], {
+							env: { ...process.env, ...env },
+							timeout: 15000,
+						}),
+				);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

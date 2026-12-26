@@ -1,15 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
+	assertExactLines,
 	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([
 	{ primordials: "locked", profile: false },
@@ -40,9 +40,10 @@ it.each([
 				nativeStackRoots: "precise",
 				mainFile: HOST_MAIN,
 			});
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			for (const env of [{ MAL_HOST_GC: "1" }, { ...STRESS_ENV, MAL_HOST_GC: "1" }])
-				expect(runToStdout(binary, { env, timeoutMs: 120000 })).toBe(expected);
+				assertExactLines(runToStdout(binary, { env, timeoutMs: 120000 }), [
+					"switch-selector-facts PASS",
+				]);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
