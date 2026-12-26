@@ -3384,59 +3384,6 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
     return vm->inherited_property_stub;
 }
 
-/**
- * The intrinsic prototype a receiver's lookup starts at, when everything above its
- * own properties is a builtin chain and it has no own property the key could name.
- * Strings own only `length` and indices, and typed arrays only their elements, which
- * a recorded key never names: it is never a canonical numeric index string.
- */
-static i32 mal_vm_builtin_chain_slot(const MalVm *vm, MalValue receiver) {
-    if (mal_value_is_string(receiver)) return MAL_INTRINSIC_STRING_PROTOTYPE;
-    if (mal_ops_is_number(receiver)) return MAL_INTRINSIC_NUMBER_PROTOTYPE;
-    if (mal_value_is_boolean(receiver)) return MAL_INTRINSIC_BOOLEAN_PROTOTYPE;
-    MalIntrinsic slot;
-    bool typed_array = false;
-    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
-        slot = MAL_INTRINSIC_ARRAY_PROTOTYPE;
-    } else if (mal_value_is_heap_type(receiver, MAL_HEAP_ITERATOR_OBJECT)) {
-        const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
-        slot = mal_vm_iterator_prototype_slot(iterator->kind);
-    } else if (mal_value_is_typed_array_object(receiver)) {
-        const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-        slot = (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
-        typed_array = true;
-    } else {
-        return -1;
-    }
-    const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
-    MalObject *prototype = mal_object_prototype(object);
-    if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr ||
-        prototype == nullptr) {
-        return -1;
-    }
-    MalValue prototype_value = mal_value_from_object(prototype);
-    // A Buffer is a Uint8Array whose chain starts at Buffer.prototype.
-    if (typed_array && prototype_value == vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE]) {
-        slot = MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE;
-    }
-    return prototype_value == vm->intrinsics[slot] ? slot : -1;
-}
-
-static inline u32 mal_vm_builtin_missing_hash(i32 slot, MalValue key) {
-    u64 bits = (u64) key ^ ((u64) (u32) slot * 0x9E3779B97F4A7C15ULL);
-    return (u32) ((bits ^ (bits >> 29)) >> 4) & (MAL_BUILTIN_MISSING_ROW_COUNT - 1);
-}
-
-bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue key) {
-    if (vm->builtin_missing_rows == nullptr) return false;
-    i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
-    if (slot < 0) return false;
-    const MalBuiltinMissingRow *row =
-        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(slot, key)];
-    return row->key == key && row->prototype == vm->intrinsics[slot] &&
-        row->watched_epoch == vm->semantic_epochs.watched_objects;
-}
-
 void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key) {
     if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects) ||
         !mal_ic_key_is_stable_string(key)) {
@@ -3738,43 +3685,6 @@ static inline i64 mal_vm_byte_length_row_read(MalValue receiver, const MalInline
 static bool mal_ic_prototype_epoch_current(const MalInlineCache *ic) {
     u64 epoch = mal_prototype_chain_epoch;
     return epoch != 0 && epoch == mal_ic_unpack_prototype_epoch(ic);
-}
-
-/** An exact-chain missing row without registered dependencies also needs the current epoch. */
-static inline bool mal_vm_missing_row_needs_epoch(const MalInlineCache *ic) {
-    return ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN && ic->poly_count == 0;
-}
-
-/** A missing row's receiver and chain checks, apart from the epoch some rows need. */
-static inline __attribute__((always_inline)) bool mal_vm_missing_row_matches(
-    const MalObject *object, const MalInlineCache *ic
-) {
-    const MalShape *shape = object->shape;
-    if (shape != ic->shape && shape != ic->alternate_missing_shape &&
-        (ic->receiver_type != MAL_IC_MISSING_EXACT_CHAIN ||
-         (shape != ic->exact_missing.shapes[0] && shape != ic->exact_missing.shapes[1]))) {
-        return false;
-    }
-    if (mal_object_overflow_may_hold(object, ic->key)) {
-        return false;
-    }
-    if (ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN) {
-        if (mal_object_prototype(object) != ic->exact_missing.prototype) return false;
-    } else {
-        const MalObject *cursor = object;
-        for (u8 depth = 0; depth < ic->poly_count; depth++) {
-            cursor = mal_object_prototype(cursor);
-            if (cursor == nullptr || cursor->header.type != MAL_HEAP_OBJECT ||
-                cursor->shape != ic->poly_shape[depth] ||
-                mal_object_has_public_overflow(cursor)) {
-                return false;
-            }
-        }
-        if (mal_object_prototype(cursor) != nullptr) {
-            return false;
-        }
-    }
-    return true;
 }
 
 static inline __attribute__((always_inline)) bool mal_vm_missing_row_holds(
@@ -8683,7 +8593,7 @@ static bool mal_ic_try_record_inherited_getter(
     MalValue receiver, MalValue key_value, MalPropertyResolution resolution,
     MalInlineCache *ic
 ) {
-    if (!mal_vm_accessor_row_receiver(receiver) ||
+    if (!(mal_vm_accessor_row_receiver(receiver) || mal_value_is_typed_array_object(receiver)) ||
         !mal_value_is_callable(resolution.desc.getter) ||
         resolution.holder == nullptr ||
         resolution.holder->header.type != MAL_HEAP_OBJECT) {
@@ -8878,6 +8788,9 @@ static void mal_ic_try_record_inherited(
     if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
         return;
     }
+    // A numeric name of a typed array never reaches its prototypes.
+    if (object->header.type == MAL_HEAP_TYPED_ARRAY_OBJECT && key.kind == MAL_KEY_STRING &&
+        mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key.value))) return;
     MalPropertyResolution resolution = mal_object_resolve_property(object, key);
     if (!resolution.found) {
         if (result == mal_value_new_undefined() &&
@@ -9044,32 +8957,6 @@ bool mal_vm_probe_super_home_getter_miss(
 
 static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
     return ic->mode == MAL_IC_MODE_INHERITED_GETTER || ic->mode == MAL_IC_MODE_OWN_GETTER;
-}
-
-/**
- * The shared inherited row holding a script getter for this ordinary receiver's layout.
- * A site keeps one row, so a site that reads an own field from most receivers and an
- * inherited getter from others would refill that row, with its chain registration, on
- * every alternation. The shared row answers the getter receivers and leaves the site's
- * own-slot row in place, as the shared value rows do for inherited data.
- */
-static const MalInlineCache *mal_vm_inherited_getter_stub_row(
-    const MalVm *vm, MalValue object_value, MalValue key_value, MalValue *getter
-) {
-    if (vm->inherited_property_stub == nullptr ||
-        !mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT)) {
-        return nullptr;
-    }
-    const MalObject *object = mal_value_to_object(object_value);
-    const MalInlineCache *row = &vm->inherited_property_stub[mal_inherited_stub_hash(
-        object->shape, mal_object_prototype(object), key_value)];
-    for (int way = 0; way < 2; way++, row += MAL_INHERITED_STUB_CACHE_SET_COUNT) {
-        if (row->mode == MAL_IC_MODE_INHERITED_GETTER &&
-            mal_vm_inherited_accessor_row_holds(object_value, key_value, row, getter)) {
-            return row;
-        }
-    }
-    return nullptr;
 }
 
 /**

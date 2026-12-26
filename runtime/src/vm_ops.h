@@ -509,13 +509,6 @@ bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue 
 bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string);
 
 /**
- * Whether a load of `key`, a stable string, is known to find nothing on the receiver:
- * it owns no named property and an earlier load found its builtin prototype chain
- * without the name. False only means unknown.
- */
-bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue key);
-
-/**
  * Record, after a load of `key` from the receiver found undefined, whether the name is
  * absent from its builtin chain, so `mal_vm_builtin_chain_missing` can answer later
  * loads until a prototype on that chain changes.
@@ -1727,6 +1720,73 @@ typedef struct MalBuiltinMissingRow {
     u32 watched_epoch;
 } MalBuiltinMissingRow;
 
+/** Compares the address, since the tag of an object's value takes its heap type to make. */
+static inline __attribute__((always_inline)) bool mal_vm_is_intrinsic(
+    const MalVm *vm, const MalObject *object, i32 slot
+) {
+    return (const MalObject *) mal_value_to_heap(vm->intrinsics[slot]) == object;
+}
+
+/**
+ * The intrinsic prototype a receiver's lookup starts at, when everything above its
+ * own properties is a builtin chain and it has no own property the key could name.
+ * Strings own only `length` and indices, and typed arrays only their elements, which
+ * a recorded key never names: it is never a canonical numeric index string.
+ */
+static inline __attribute__((always_inline)) i32 mal_vm_builtin_chain_slot(
+    const MalVm *vm, MalValue receiver
+) {
+    if (mal_value_is_string(receiver)) return MAL_INTRINSIC_STRING_PROTOTYPE;
+    if (mal_ops_is_number(receiver)) return MAL_INTRINSIC_NUMBER_PROTOTYPE;
+    if (mal_value_is_boolean(receiver)) return MAL_INTRINSIC_BOOLEAN_PROTOTYPE;
+    MalIntrinsic slot;
+    bool typed_array = false;
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
+        slot = MAL_INTRINSIC_ARRAY_PROTOTYPE;
+    } else if (mal_value_is_heap_type(receiver, MAL_HEAP_ITERATOR_OBJECT)) {
+        const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
+        slot = mal_vm_iterator_prototype_slot(iterator->kind);
+    } else if (mal_value_is_typed_array_object(receiver)) {
+        const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
+        slot = (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
+        typed_array = true;
+    } else {
+        return -1;
+    }
+    const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
+    MalObject *prototype = mal_object_prototype(object);
+    if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr ||
+        prototype == nullptr) {
+        return -1;
+    }
+    if (mal_vm_is_intrinsic(vm, prototype, slot)) return slot;
+    // A Buffer is a Uint8Array whose chain starts at Buffer.prototype.
+    return typed_array && mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE)
+        ? MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE : -1;
+}
+
+static inline __attribute__((always_inline)) u32 mal_vm_builtin_missing_hash(i32 slot, MalValue key) {
+    u64 bits = (u64) key ^ ((u64) (u32) slot * 0x9E3779B97F4A7C15ULL);
+    return (u32) ((bits ^ (bits >> 29)) >> 4) & (MAL_BUILTIN_MISSING_ROW_COUNT - 1);
+}
+
+/**
+ * Whether a load of `key`, a stable string, is known to find nothing on the receiver:
+ * it owns no named property and an earlier load found its builtin prototype chain
+ * without the name. False only means unknown.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_builtin_chain_missing(
+    const MalVm *vm, MalValue receiver, MalValue key
+) {
+    if (vm->builtin_missing_rows == nullptr) return false;
+    i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
+    if (slot < 0) return false;
+    const MalBuiltinMissingRow *row =
+        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(slot, key)];
+    return row->key == key && row->prototype == vm->intrinsics[slot] &&
+        row->watched_epoch == vm->semantic_epochs.watched_objects;
+}
+
 /**
  * Inline dense-array index access for the native backend (render-native-c), so a `obj[i]`
  * read/write of a dense array is a direct vector load/store rather than a nested
@@ -1747,28 +1807,25 @@ static inline MalObject *mal_vm_as_object(MalValue v) {
     return mal_value_is_heap_type(v, MAL_HEAP_OBJECT) ? (MalObject *) mal_value_to_heap(v) : nullptr;
 }
 
-// Named own slots use MalObject storage; indexed and internal properties require their original lookup.
+/** Heap types whose named own slots use MalObject storage; the others need their original lookup. */
+#define MAL_VM_OWN_SLOT_TYPES \
+    (UINT64_C(1) << MAL_HEAP_OBJECT | UINT64_C(1) << MAL_HEAP_ARGUMENTS_OBJECT | \
+     UINT64_C(1) << MAL_HEAP_ARRAY_OBJECT | UINT64_C(1) << MAL_HEAP_TYPED_ARRAY_OBJECT | \
+     UINT64_C(1) << MAL_HEAP_MAP_OBJECT | UINT64_C(1) << MAL_HEAP_SET_OBJECT | \
+     UINT64_C(1) << MAL_HEAP_DATE_OBJECT | UINT64_C(1) << MAL_HEAP_REGEXP_OBJECT | \
+     UINT64_C(1) << MAL_HEAP_PROMISE_OBJECT | UINT64_C(1) << MAL_HEAP_ARRAY_BUFFER_OBJECT | \
+     UINT64_C(1) << MAL_HEAP_DATA_VIEW_OBJECT)
+
+/** Whether an object's named own slots are in its MalObject storage. Every callable's are. */
+static inline __attribute__((always_inline)) bool mal_vm_has_own_slots(MalValue object) {
+    if ((object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) return true;
+    const u32 type = mal_value_heap_type(object);
+    return type < 64 && (MAL_VM_OWN_SLOT_TYPES >> type & 1);
+}
+
 static inline MalObject *mal_vm_as_own_slot_object(MalValue v) {
-    if ((v & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
-        return (MalObject *) mal_value_to_heap(v);
-    }
-    if (!mal_value_is_object(v)) return nullptr;
-    switch (mal_value_heap_type(v)) {
-        case MAL_HEAP_OBJECT:
-        case MAL_HEAP_ARGUMENTS_OBJECT:
-        case MAL_HEAP_ARRAY_OBJECT:
-        case MAL_HEAP_TYPED_ARRAY_OBJECT:
-        case MAL_HEAP_MAP_OBJECT:
-        case MAL_HEAP_SET_OBJECT:
-        case MAL_HEAP_DATE_OBJECT:
-        case MAL_HEAP_REGEXP_OBJECT:
-        case MAL_HEAP_PROMISE_OBJECT:
-        case MAL_HEAP_ARRAY_BUFFER_OBJECT:
-        case MAL_HEAP_DATA_VIEW_OBJECT:
-            return (MalObject *) mal_value_to_heap(v);
-        default:
-            return nullptr;
-    }
+    return mal_value_is_object(v) && mal_vm_has_own_slots(v)
+        ? (MalObject *) mal_value_to_heap(v) : nullptr;
 }
 
 /** Return the exact precompiled literal-shape case for a plain object, or -1. */
@@ -2090,6 +2147,43 @@ static inline MAL_PRESERVE_MOST bool mal_vm_inherited_value_try_load(
     return mal_vm_inherited_value_row_try_load(vm, receiver, ic, out);
 }
 
+/** An exact-chain missing row without registered dependencies also needs the current epoch. */
+static inline bool mal_vm_missing_row_needs_epoch(const MalInlineCache *ic) {
+    return ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN && ic->poly_count == 0;
+}
+
+/** A missing row's receiver and chain checks, apart from the epoch some rows need. */
+static inline __attribute__((always_inline)) bool mal_vm_missing_row_matches(
+    const MalObject *object, const MalInlineCache *ic
+) {
+    const MalShape *shape = object->shape;
+    if (shape != ic->shape && shape != ic->alternate_missing_shape &&
+        (ic->receiver_type != MAL_IC_MISSING_EXACT_CHAIN ||
+         (shape != ic->exact_missing.shapes[0] && shape != ic->exact_missing.shapes[1]))) {
+        return false;
+    }
+    if (mal_object_overflow_may_hold(object, ic->key)) {
+        return false;
+    }
+    if (ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN) {
+        if (mal_object_prototype(object) != ic->exact_missing.prototype) return false;
+    } else {
+        const MalObject *cursor = object;
+        for (u8 depth = 0; depth < ic->poly_count; depth++) {
+            cursor = mal_object_prototype(cursor);
+            if (cursor == nullptr || cursor->header.type != MAL_HEAP_OBJECT ||
+                cursor->shape != ic->poly_shape[depth] ||
+                mal_object_has_public_overflow(cursor)) {
+                return false;
+            }
+        }
+        if (mal_object_prototype(cursor) != nullptr) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool mal_vm_inherited_missing_try_load(
     MalValue receiver, const MalInlineCache *ic, MalValue *out
 );
@@ -2173,6 +2267,47 @@ static inline bool mal_vm_admit_data_view_byte_length(
     }
     *length = view->byte_length;
     return true;
+}
+
+/**
+ * Whether an accessor of %TypedArray%.prototype, such as `length`, answers for this typed
+ * array, of any kind or a Buffer. None of the prototypes in between has one of those names
+ * to begin with, and one that gains such a name ends the protector.
+ */
+static inline bool mal_vm_has_intrinsic_chain(const MalVm *vm, const MalTypedArrayObject *array) {
+    const MalObject *prototype = mal_object_prototype(&array->object);
+    return mal_vm_watched_methods_intact(vm) && prototype != nullptr &&
+        (mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind) ||
+         mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE)) &&
+        array->object.shape->inline_count == 0 && !mal_object_has_public_overflow(&array->object);
+}
+
+/** The current length, whatever happened to the buffer. A buffer without data is detached or empty. */
+static inline u32 mal_vm_typed_array_length(const MalTypedArrayObject *array) {
+    return array->fixed_element_bounds && array->buffer->data != nullptr
+        ? array->length : mal_typed_array_object_length(array);
+}
+
+/** The `byteLength` of a view or buffer of which nothing shadows the intact intrinsic getter. */
+static inline bool mal_vm_admit_byte_length(const MalVm *vm, MalValue receiver, u32 *length) {
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_TYPED_ARRAY_OBJECT)) {
+        const MalTypedArrayObject *array = (const MalTypedArrayObject *) mal_value_to_heap(receiver);
+        if (!mal_vm_has_intrinsic_chain(vm, array)) return false;
+        *length = mal_vm_typed_array_length(array) * mal_typed_array_element_size(array->kind);
+        return true;
+    }
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_BUFFER_OBJECT)) {
+        const MalArrayBufferObject *buffer = (const MalArrayBufferObject *) mal_value_to_heap(receiver);
+        // The getter rejects a SharedArrayBuffer whatever chain reaches it.
+        if (buffer->shared || !mal_vm_watched_methods_intact(vm) ||
+            mal_object_prototype(&buffer->object) == nullptr ||
+            !mal_vm_is_intrinsic(vm, mal_object_prototype(&buffer->object), MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE) ||
+            buffer->object.shape->inline_count != 0 || mal_object_has_public_overflow(&buffer->object))
+            return false;
+        *length = buffer->byte_length;
+        return true;
+    }
+    return mal_vm_admit_data_view_byte_length(vm, receiver, length);
 }
 
 typedef struct MalDataViewSpan {
@@ -2317,33 +2452,6 @@ static inline bool mal_vm_property_try_load(MalVm *vm, MalValue receiver, MalVal
     return (object != nullptr && mal_vm_object_try_load(object, key, ic, out)) ||
         mal_vm_watched_try_load(vm, receiver, key, ic, out) ||
         mal_vm_special_try_load(vm, receiver, key, ic, out);
-}
-
-static inline bool mal_vm_inherited_stub_value_row_holds(
-    const MalInlineCache *row, const MalObject *object, const MalObject *prototype, MalValue key
-) {
-    return row->key == key && row->mode == MAL_IC_MODE_INHERITED_VALUE && row->poly_count > 0 &&
-        row->receiver_type == MAL_HEAP_OBJECT && object->shape == row->shape &&
-        prototype == row->proto_object[0];
-}
-
-/** An ordinary receiver's dependency-registered inherited value in either stub bank. */
-static inline __attribute__((always_inline)) bool mal_vm_inherited_stub_value_try_load(
-    const MalVm *vm, const MalObject *object, MalValue key, MalValue *out
-) {
-    if ((u8) object->header.type != MAL_HEAP_OBJECT || mal_object_overflow_may_hold(object, key)) {
-        return false;
-    }
-    const MalObject *prototype = mal_object_prototype(object);
-    const MalInlineCache *row = &vm->inherited_property_stub[
-        mal_inherited_stub_hash(object->shape, prototype, key)];
-    if (!mal_vm_inherited_stub_value_row_holds(row, object, prototype, key)) {
-        row += MAL_INHERITED_STUB_CACHE_SET_COUNT;
-        if (!mal_vm_inherited_stub_value_row_holds(row, object, prototype, key)) return false;
-    }
-    mal_perf_ic_load_inherited_hit();
-    *out = row->value;
-    return true;
 }
 
 /** Return status and value without exposing the caller's result temporary. */
@@ -4422,6 +4530,32 @@ static inline bool mal_vm_inherited_accessor_row_holds(
         return true;
     }
     return false;
+}
+
+/**
+ * The shared inherited row holding a script getter for this ordinary receiver's layout.
+ * A site keeps one row, so a site that reads an own field from most receivers and an
+ * inherited getter from others would refill that row, with its chain registration, on
+ * every alternation. The shared row answers the getter receivers and leaves the site's
+ * own-slot row in place, as the shared value rows do for inherited data.
+ */
+static inline const MalInlineCache *mal_vm_inherited_getter_stub_row(
+    const MalVm *vm, MalValue object_value, MalValue key_value, MalValue *getter
+) {
+    if (vm->inherited_property_stub == nullptr ||
+        !mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT)) {
+        return nullptr;
+    }
+    const MalObject *object = mal_value_to_object(object_value);
+    const MalInlineCache *row = &vm->inherited_property_stub[mal_inherited_stub_hash(
+        object->shape, mal_object_prototype(object), key_value)];
+    for (int way = 0; way < 2; way++, row += MAL_INHERITED_STUB_CACHE_SET_COUNT) {
+        if (row->mode == MAL_IC_MODE_INHERITED_GETTER &&
+            mal_vm_inherited_accessor_row_holds(object_value, key_value, row, getter)) {
+            return row;
+        }
+    }
+    return nullptr;
 }
 
 // An inherited private getter row retains its backing slot for the primary shape.

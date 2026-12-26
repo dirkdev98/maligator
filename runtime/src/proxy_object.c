@@ -148,8 +148,14 @@ static bool mal_proxy_get_trap_from_handler(
     MalVm *vm, MalValue handler, MalHotIntrinsicKey trap_key, MalValue *out) {
     *out = mal_value_new_undefined();
     MalKey key = mal_intrinsic_hot_string_key(vm, trap_key);
-    MalValue trap;
-    if (!mal_vm_get_property(vm, handler, key, &trap)) {
+    MalValue trap = MAL_VALUE_UNDEFINED;
+    // Most handlers are object literals with a field per trap.
+    const MalObject *ordinary = mal_value_is_heap_type(handler, MAL_HEAP_OBJECT)
+        ? (const MalObject *) mal_value_to_heap(handler) : nullptr;
+    i32 index = ordinary == nullptr ? -1 : mal_shape_find(ordinary->shape, key, MAL_SHAPE_FIND_GET_OWN);
+    if (index >= 0 && !(ordinary->shape->props[index].attrs & MAL_PROPERTY_ACCESSOR)) {
+        trap = mal_object_field_read(ordinary, ordinary->shape->props[index].slot);
+    } else if (!mal_vm_get_property(vm, handler, key, &trap)) {
         return false;
     }
     if (mal_value_is_nil(trap)) {
@@ -181,6 +187,18 @@ static bool mal_proxy_target_get_own(MalVm *vm, MalValue target, MalKey key, boo
     return mal_vm_get_own_property(vm, target, key, present, desc);
 }
 
+/**
+ * Whether the target can restrict what a trap answers for `key`, which only a property that
+ * isn't configurable does. False for an ordinary target that is known to have none.
+ */
+static bool mal_proxy_target_may_restrict(MalValue target, MalKey key) {
+    if (key.kind != MAL_KEY_STRING || !mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) return true;
+    const MalObject *object = (const MalObject *) mal_value_to_heap(target);
+    i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
+    if (index >= 0) return !(object->shape->props[index].attrs & MAL_PROPERTY_CONFIGURABLE);
+    return mal_object_overflow(object) != nullptr;
+}
+
 // ---- get ------------------------------------------------------------------
 
 static bool mal_proxy_get_snapshot(
@@ -204,6 +222,10 @@ static bool mal_proxy_get_snapshot(
         return false;
     }
     roots[4] = completion.value;
+    if (!mal_proxy_target_may_restrict(roots[0], key)) {
+        *out = roots[4];
+        return true;
+    }
 
     // Invariant: a non-configurable, non-writable data property must report its
     // exact value; a non-configurable accessor with no getter must report

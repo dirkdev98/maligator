@@ -1997,24 +1997,28 @@ static __attribute__((noinline)) MalValue mal_poc_get_from_builtin(
     return value;
 }
 
+static __attribute__((noinline)) MalValue mal_poc_get_from_proxy(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    MalValue text = mal_poc_name_key(vm, name, &site->key);
+    MalValue value = MAL_VALUE_UNDEFINED;
+    MalKey key;
+    if (text == 0 || !mal_vm_value_to_property_key(vm, text, &key)) return value;
+    bool found = mal_proxy_traps.get(vm, mal_value_to_proxy_object(object), key, object, &value);
+    return found ? value : MAL_VALUE_UNDEFINED;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_slow(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
 ) {
     if (mal_poc_is_count(object)) return mal_value_from_u32((u32) object);
+    if (mal_value_is_proxy_object(object)) return mal_poc_get_from_proxy(vm, object, name, site);
     MalInlineCache *cache = mal_poc_cache(site);
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
     const MalObject *own = mal_vm_as_object(object);
-    const bool ordinary = own != nullptr && own->header.type == MAL_HEAP_OBJECT;
-    if (!ordinary && mal_vm_builtin_chain_missing(vm, object, site->key)) return MAL_VALUE_UNDEFINED;
     MalValue value;
     if (cache->mode == MAL_IC_MODE_OWN_GETTER &&
         mal_vm_getter_row_try_load(vm, object, cache->key, cache, &value)) return value;
-    MalValue inherited;
-    // A polymorphic method site often misses its local row. The registered
-    // alternatives still guard prototype identity and own-property shadowing.
-    if (cache->mode == MAL_IC_MODE_INHERITED_VALUE && own != nullptr &&
-        cache->poly_count > 0 && vm->inherited_property_stub != nullptr &&
-        mal_vm_inherited_stub_value_try_load(vm, own, cache->key, &inherited)) return inherited;
     MalStaticPropertyProbeResult result =
         mal_vm_property_try_load_static_remaining(vm, object, own, cache);
     if (result.hit) return result.value;
@@ -2022,10 +2026,116 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     if (key == 0) return MAL_VALUE_UNDEFINED;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
     if (row != nullptr) return row->payload.value;
-    if (!ordinary) return mal_poc_get_from_builtin(vm, object, key, cache);
+    if (own == nullptr || own->header.type != MAL_HEAP_OBJECT)
+        return mal_poc_get_from_builtin(vm, object, key, cache);
     value = mal_vm_op_load_property_ic(vm, object, key, cache);
     mal_poc_note_cached_field(site);
     return value;
+}
+
+/*
+ * What follows answers a read from what the site or the isolate knows. Every function
+ * leaves for the next one through a tail call, so an answer sets up no frame.
+ */
+
+static __attribute__((noinline)) MalValue mal_poc_get_from_iterator(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    if (mal_vm_builtin_chain_missing(vm, object, site->key)) return MAL_VALUE_UNDEFINED;
+    return mal_poc_get_slow(vm, object, name, site);
+}
+
+/** A receiver that isn't an ordinary object: a syntax tree's strings and arrays lack most names. */
+static __attribute__((noinline)) MalValue mal_poc_get_lacking(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    // Only an iterator's prototype takes a call to find.
+    if (mal_value_is_heap_type(object, MAL_HEAP_ITERATOR_OBJECT))
+        MAL_TAIL_RETURN mal_poc_get_from_iterator(vm, object, name, site);
+    if (mal_vm_builtin_chain_missing(vm, object, site->key)) return MAL_VALUE_UNDEFINED;
+    MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+}
+
+/** The getter that the isolate's rows hold for an ordinary object, called apart from their other answers. */
+static __attribute__((noinline)) MalValue mal_poc_get_shared_getter(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    MalValue getter;
+    if (mal_vm_inherited_getter_stub_row(vm, object, site->key, &getter) != nullptr)
+        return mal_poc_call_script(vm, getter, object, nullptr, 0);
+    return mal_poc_get_slow(vm, object, name, site);
+}
+
+/**
+ * The isolate's rows for a layout that the site holds none for. A site that can still take
+ * the layout in goes on to do so, since its own rows answer sooner. That leaves own fields of a
+ * site with too many layouts, and inherited and missing names, for which a site has one row.
+ */
+static __attribute__((noinline)) MalValue mal_poc_get_shared(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalObject *own = (const MalObject *) mal_value_to_heap(object);
+    if (own->header.type != MAL_HEAP_OBJECT) MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    const MalInlineCache *cache = mal_poc_cache(site);
+    const MalValue key = site->key;
+    const MalShape *shape = own->shape;
+    if (cache->mode == MAL_IC_MODE_SHAPE) {
+        // An empty site fills first.
+        if (cache->shape == nullptr) MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+        if (cache->megamorphic && vm->property_stub != nullptr) {
+            const MalPropertyStubEntry *entry = &vm->property_stub[mal_stub_hash(shape, key)];
+            if (entry->shape == shape && entry->key == key) {
+                MAL_PERF_COUNT(ic_load_mega_hits);
+                mal_poc_note_own_field(site, shape, entry->slot);
+                return mal_object_field_load_shaped(own, entry->slot);
+            }
+        }
+    }
+    if (vm->inherited_property_stub == nullptr || mal_object_has_public_overflow(own))
+        MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+    const MalObject *prototype = mal_object_prototype(own);
+    const MalInlineCache *row =
+        &vm->inherited_property_stub[mal_inherited_stub_hash(shape, prototype, key)];
+    for (int way = 0; way < 2; way++, row += MAL_INHERITED_STUB_CACHE_SET_COUNT) {
+        // A row without a count holds only for an epoch, which is not checked here.
+        if (row->key != key || row->shape != shape || row->proto_object[0] != prototype ||
+            row->poly_count == 0) continue;
+        if (row->mode == MAL_IC_MODE_INHERITED_VALUE && row->receiver_type == MAL_HEAP_OBJECT) {
+            mal_perf_ic_load_inherited_hit();
+            return row->value;
+        }
+        if (row->mode == MAL_IC_MODE_MISSING && row->receiver_type == MAL_IC_MISSING_EXACT_CHAIN) {
+            MAL_PERF_COUNT(ic_load_missing_hits);
+            return MAL_VALUE_UNDEFINED;
+        }
+        if (row->mode == MAL_IC_MODE_INHERITED_GETTER && row->receiver_type == MAL_HEAP_OBJECT &&
+            mal_value_is_function_object(row->value))
+            MAL_TAIL_RETURN mal_poc_get_shared_getter(vm, object, name, site);
+    }
+    MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+}
+
+/**
+ * What a site's row for arrays of one layout says of an array of another, which a named
+ * property gives it. The isolate keeps rows for ordinary objects only.
+ */
+static __attribute__((noinline)) MalValue mal_poc_get_array_method(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    if (!mal_value_is_array_object(object)) {
+        if (mal_value_is_object(object)) MAL_TAIL_RETURN mal_poc_get_shared(vm, object, name, site);
+        MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    }
+    // An array's `length` never comes from its prototype, so no row is for that name.
+    const MalObject *own = (const MalObject *) mal_value_to_heap(object);
+    const MalObject *prototype = cache->poly_count > 0 ? cache->proto_object[0]
+        : mal_vm_watched_row_current(vm, cache->watched_epoch) ? cache->obj : nullptr;
+    if (prototype != nullptr && mal_object_prototype(own) == prototype &&
+        !mal_object_has_public_overflow(own) &&
+        mal_shape_find(own->shape, mal_key_from_value(cache->key), MAL_SHAPE_FIND_LOAD_IC) < 0)
+        return cache->value;
+    return mal_poc_get_lacking(vm, object, name, site);
 }
 
 static __attribute__((noinline)) MalValue mal_poc_get_inherited_other(
@@ -2033,9 +2143,20 @@ static __attribute__((noinline)) MalValue mal_poc_get_inherited_other(
 ) {
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue getter;
-    if (mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter) &&
-        mal_value_is_function_object(getter))
+    bool held = mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter);
+    const bool view = mal_value_is_heap_type(object, MAL_HEAP_TYPED_ARRAY_OBJECT);
+    if (!held && view &&
+        mal_vm_is_intrinsic(vm, cache->proto_object[1], MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE) &&
+        mal_vm_has_intrinsic_chain(vm, (const MalTypedArrayObject *) mal_value_to_heap(object))) {
+        // The kinds share their accessors, such as `buffer`, so the row of one goes for all.
+        getter = cache->value;
+        held = true;
+    }
+    // Any other native getter has a row that answers sooner than a call.
+    if (held && (view || mal_value_is_function_object(getter)))
         return mal_poc_call_script(vm, getter, object, nullptr, 0);
+    if (!held && !view && mal_value_is_object(object))
+        return mal_poc_get_shared(vm, object, name, site);
     return mal_poc_get_slow(vm, object, name, site);
 }
 
@@ -2055,70 +2176,136 @@ static __attribute__((noinline)) MalValue mal_poc_get_inherited(
     return mal_poc_call_script(vm, cache->value, object, nullptr, 0);
 }
 
-MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+static __attribute__((noinline)) MalValue mal_poc_get_missing_other(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    if (mal_vm_missing_row_needs_epoch(cache) ||
+        !mal_vm_missing_row_matches(mal_value_to_object(object), cache))
+        return mal_poc_get_shared(vm, object, name, site);
+    MAL_PERF_COUNT(ic_load_missing_hits);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_missing(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    const MalObject *own = mal_vm_as_object(object);
+    if (own == nullptr) MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    // A chain that ends in Object.prototype has a table, so its row names the first prototype.
+    if (own->storage_kind == MAL_OBJECT_COMPACT && cache->receiver_type == MAL_IC_MISSING_EXACT_CHAIN &&
+        cache->poly_count > 0 && mal_object_prototype(own) == cache->exact_missing.prototype) {
+        const MalShape *shape = own->shape;
+        if (shape == cache->shape || shape == cache->alternate_missing_shape ||
+            shape == cache->exact_missing.shapes[0] || shape == cache->exact_missing.shapes[1]) {
+            MAL_PERF_COUNT(ic_load_missing_hits);
+            return MAL_VALUE_UNDEFINED;
+        }
+    }
+    MAL_TAIL_RETURN mal_poc_get_missing_other(vm, object, name, site);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_own_table(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const bool callable = (object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE;
+    const MalObject *own = callable ? (const MalObject *) mal_value_to_heap(object)
+                                    : mal_vm_as_object(object);
+    MalValue out;
+    if (own != nullptr && mal_vm_own_table_row_try_load(own, mal_poc_cache(site), true, &out)) return out;
+    return mal_poc_get_lacking(vm, object, name, site);
+}
+
+/** An accessor of the object itself, such as `enabled` of a logger function. */
+static __attribute__((noinline)) MalValue mal_poc_get_own_getter(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    const MalObject *own = mal_vm_as_own_slot_object(object);
+    MalValue getter;
+    // The keys of the table don't repeat those of the shape only while that has none.
+    if (own != nullptr && own->shape->inline_count == 0 && mal_object_overflow(own) != nullptr &&
+        mal_property_read_getter_hint(mal_object_overflow(own), cache->entry, cache->key, &getter) &&
+        mal_value_is_function_object(getter)) {
+        MAL_PERF_COUNT(ic_load_own_getter_hits);
+        return mal_poc_call_script(vm, getter, object, nullptr, 0);
+    }
+    return mal_poc_get_slow(vm, object, name, site);
+}
+
+/**
+ * How often a site answers for a typed array that isn't its row's. Compiled loops read the
+ * row, but to fill it costs far more than an answer from here.
+ */
+#define MAL_POC_VIEW_PATIENCE UINT8_MAX
+
+/** `length` of a site that has a row for a string, an array or a typed array. */
+static __attribute__((noinline)) MalValue mal_poc_get_length(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    if (mal_value_is_string(object)) {
+        mal_perf_ic_load_string_length_hit();
+        return mal_value_from_i32((i32) mal_value_to_string(object)->length);
+    }
+    if (mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT)) {
+        mal_perf_ic_load_array_length_hit();
+        return mal_value_from_u32(((const MalArrayObject *) mal_value_to_heap(object))->length);
+    }
+    if (mal_value_is_heap_type(object, MAL_HEAP_TYPED_ARRAY_OBJECT)) {
+        const MalTypedArrayObject *array = (const MalTypedArrayObject *) mal_value_to_heap(object);
+        const bool held = cache->mode == MAL_IC_MODE_TYPED_ARRAY_LENGTH &&
+            array->object.shape == cache->shape && !mal_object_has_public_overflow(&array->object) &&
+            mal_object_prototype(&array->object) == cache->proto_object[0];
+        if (held || (mal_vm_has_intrinsic_chain(vm, array) &&
+                     cache->poly_data[0]++ < MAL_POC_VIEW_PATIENCE))
+            return mal_value_from_u32(mal_vm_typed_array_length(array));
+    }
+    MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_byte_length(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    u32 length;
+    if (mal_vm_admit_byte_length(vm, object, &length)) {
+        MAL_PERF_COUNT(ic_load_byte_length_hits);
+        return mal_value_from_u32(length);
+    }
+    return mal_poc_get_lacking(vm, object, name, site);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_size(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    usize size;
+    if (mal_vm_admit_collection_size(vm, object, &size)) return mal_value_from_i32((i32) size);
+    return mal_poc_get_lacking(vm, object, name, site);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_other(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
     switch (cache->mode) {
-        case MAL_IC_MODE_SHAPE: {
-            if (!mal_value_is_object(object)) break;
-            const MalObject *own = (const MalObject *) mal_value_to_heap(object);
-            const u32 slot = cache->slot;
-            const bool same = own->shape == cache->shape;
-            if (!same && (cache->prim_kind != 0 || !mal_shape_slot_holds_data_key(own->shape, slot, cache->key)))
-                break;
-            // Compact storage says that the object is an ordinary one or a callable.
-            if (own->storage_kind != MAL_OBJECT_COMPACT) {
-                const MalHeapType type = own->header.type;
-                if (type != MAL_HEAP_OBJECT && type != MAL_HEAP_ARGUMENTS_OBJECT &&
-                    type != MAL_HEAP_REGEXP_OBJECT &&
-                    (object & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE)
-                    break;
-            }
-#if MAL_PERF_STATS
-            if (same) mal_perf_ic_load_mono_hit();
-            else MAL_PERF_COUNT(ic_load_slot_key_hits);
-            if ((object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE)
-                MAL_PERF_COUNT(ic_load_callable_shape_hits);
-#endif
-            mal_poc_note_own_field(site, own->shape, slot);
-            return mal_object_field_load_shaped(own, slot);
-        }
+        case MAL_IC_MODE_OWN_GETTER:
+            MAL_TAIL_RETURN mal_poc_get_own_getter(vm, object, name, site);
+        case MAL_IC_MODE_OWN_TABLE:
+            MAL_TAIL_RETURN mal_poc_get_own_table(vm, object, name, site);
         case MAL_IC_MODE_STRING_LENGTH:
-            if (mal_value_is_string(object)) {
-                mal_perf_ic_load_string_length_hit();
-                return mal_value_from_i32((i32) mal_value_to_string(object)->length);
-            }
-            break;
         case MAL_IC_MODE_ARRAY_LENGTH:
-            if (mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT)) {
-                mal_perf_ic_load_array_length_hit();
-                return mal_value_from_u32(((const MalArrayObject *) mal_value_to_heap(object))->length);
-            }
-            break;
-        case MAL_IC_MODE_TYPED_ARRAY_LENGTH: {
-            MalTypedArrayObject *array;
-            u32 length;
-            if (mal_vm_try_typed_array_length(object, cache, &array, &length)) {
-                return mal_value_from_u32(length);
-            }
-            break;
-        }
-        case MAL_IC_MODE_OWN_TABLE: {
-            const bool callable = (object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE;
-            const MalObject *own = callable ? (const MalObject *) mal_value_to_heap(object)
-                                            : mal_vm_as_object(object);
-            if (own != nullptr && mal_vm_own_table_row_try_load(own, cache, true, &out)) {
-                return out;
-            }
-            break;
-        }
-        case MAL_IC_MODE_INHERITED_GETTER:
-            MAL_TAIL_RETURN mal_poc_get_inherited(vm, object, name, site);
+        case MAL_IC_MODE_TYPED_ARRAY_LENGTH:
+            MAL_TAIL_RETURN mal_poc_get_length(vm, object, name, site);
+        case MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH:
+        case MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH:
+        case MAL_IC_MODE_DATA_VIEW_BYTE_LENGTH:
+            MAL_TAIL_RETURN mal_poc_get_byte_length(vm, object, name, site);
+        case MAL_IC_MODE_COLLECTION_SIZE:
+            MAL_TAIL_RETURN mal_poc_get_size(vm, object, name, site);
         case MAL_IC_MODE_PRIMITIVE_VALUE:
             if (mal_vm_primitive_value_row_try_load(vm, object, cache, &out)) return out;
-            break;
-        case MAL_IC_MODE_INHERITED_VALUE:
-            if (mal_vm_inherited_value_row_try_load(vm, object, cache, &out)) return out;
             break;
         case MAL_IC_MODE_WATCHED_VALUE:
             if (mal_vm_watched_own_value_try_load_static(vm, object, cache, &out)) return out;
@@ -2129,12 +2316,70 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
         case MAL_IC_MODE_GLOBAL_DATA: {
             MalTableEntry *row = mal_poc_global_data_row(object, cache);
             if (row != nullptr) return row->payload.value;
-            break;
+            // Its key is the receiver, so nothing else can ask with it.
+            MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
         }
         default:
             break;
     }
-    MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+    MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+}
+
+/**
+ * A site whose row isn't for own fields. Nearly all such rows are for a name on the prototype
+ * chain or one that is nowhere, so those are told apart before the others' jump table.
+ */
+static __attribute__((noinline)) MalValue mal_poc_get_inheriting(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    MalValue out;
+    if (cache->mode == MAL_IC_MODE_INHERITED_VALUE) {
+        if (mal_vm_inherited_value_row_try_load(vm, object, cache, &out)) return out;
+        if (cache->receiver_type == MAL_HEAP_ARRAY_OBJECT)
+            MAL_TAIL_RETURN mal_poc_get_array_method(vm, object, name, site);
+        if (mal_value_is_object(object)) MAL_TAIL_RETURN mal_poc_get_shared(vm, object, name, site);
+        MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    }
+    if (cache->mode == MAL_IC_MODE_INHERITED_GETTER)
+        MAL_TAIL_RETURN mal_poc_get_inherited(vm, object, name, site);
+    if (cache->mode == MAL_IC_MODE_MISSING)
+        MAL_TAIL_RETURN mal_poc_get_missing(vm, object, name, site);
+    MAL_TAIL_RETURN mal_poc_get_other(vm, object, name, site);
+}
+
+MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    if (__builtin_expect(cache->mode != MAL_IC_MODE_SHAPE, 0))
+        MAL_TAIL_RETURN mal_poc_get_inheriting(vm, object, name, site);
+    if (__builtin_expect(!mal_value_is_object(object), 0))
+        MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    const MalObject *own = (const MalObject *) mal_value_to_heap(object);
+    const MalShape *shape = own->shape;
+    u32 slot = cache->slot;
+    if (shape != cache->shape) {
+        for (u32 row = 0; row < cache->poly_count; row++) {
+            if (shape != cache->poly_shape[row]) continue;
+            MAL_PERF_COUNT(ic_load_poly_hits);
+            slot = mal_ic_poly_slot(cache, row);
+            goto found;
+        }
+        if (!mal_shape_slot_holds_data_key(shape, slot, cache->key))
+            MAL_TAIL_RETURN mal_poc_get_shared(vm, object, name, site);
+        MAL_PERF_COUNT(ic_load_slot_key_hits);
+    } else mal_perf_ic_load_mono_hit();
+found:
+#if MAL_PERF_STATS
+    if ((object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) MAL_PERF_COUNT(ic_load_callable_shape_hits);
+#endif
+    // Compact storage says that the object is an ordinary one or a callable.
+    if (__builtin_expect(own->storage_kind == MAL_OBJECT_COMPACT, 1)) {
+        mal_poc_note_own_field(site, shape, slot);
+        return ((const MalValue *) own)[site->own_field];
+    }
+    if (!mal_vm_has_own_slots(object)) MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+    mal_poc_note_own_field(site, shape, slot);
+    return mal_object_field_load_shaped(own, slot);
 }
 
 static inline void mal_poc_store_named(
