@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, vi } from "vitest";
+import { pinnedLinker } from "#driver/linker";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph.ts";
 import {
@@ -34,11 +35,14 @@ import {
 	WatchProcess,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts";
+import { artifactFileDigest, withArtifactFileLock } from "../../src/artifact-store.ts";
 import { sanitizerMode } from "../../src/build-flags.ts";
-import { maligatorCacheDirectory } from "../../src/cache-root.ts";
+import { compilerStoreDirectory, maligatorCacheDirectory } from "../../src/cache-root.ts";
+import { hashCompilerSources } from "../../src/driver/identity.ts";
 import {
 	isLinuxPackTarget,
 	PACK_TARGETS,
+	readVerifiedPack,
 	supportsRuntimeCompiler,
 } from "../../src/driver/pack.ts";
 import type { LinuxPackTarget, PrimordialPolicy } from "../../src/driver/pack.ts";
@@ -206,7 +210,7 @@ const roots: Array<string> = [];
 
 export function removeProjects(): void {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-	compiledDriver = undefined;
+	compiledDrivers.clear();
 }
 
 /**
@@ -217,16 +221,55 @@ export function removeProjects(): void {
 export const DRIVER_HOSTS = ["node", "native"] as const;
 export type DriverHost = (typeof DRIVER_HOSTS)[number];
 
-let compiledDriver: string | undefined;
+const compiledDrivers = new Map<
+	string,
+	{ executable: string; changedFile: () => string | undefined }
+>();
 
-/**
- * The executable that runs the driver on `host`, or undefined for Node. The native
- * driver is compiled by the Node-hosted one against `pack`, once per test file.
+/** Builds the Node-hosted reference for a test that compares fresh driver builds. */
+export function buildTestDriver(pack: string): string {
+	return compileTestDriver(pack, scratchRoot(), "off");
+}
+
+/** The executable that runs the driver on `host`, or undefined for Node. Each
+ * invocation shares a build store so the driver can verify and reuse its product.
  */
 export function driverFor(host: DriverHost, pack: string): string | undefined {
 	if (host === "node") return undefined;
-	if (compiledDriver !== undefined) return compiledDriver;
-	const root = scratchRoot();
+	const manifest = path.resolve(pack);
+	const identity = sha256(
+		JSON.stringify([
+			hashCompilerSources(),
+			manifest,
+			artifactFileDigest(manifest),
+			pinnedLinker().digest,
+		]),
+	);
+	const compiled = compiledDrivers.get(identity);
+	if (compiled !== undefined && compiled.changedFile() === undefined)
+		return compiled.executable;
+	const { changedFile } = readVerifiedPack(manifest, {
+		store: new Store(compilerStoreDirectory()),
+	});
+	const temporary = process.env.MAL_TEST_CACHE_ROOT;
+	const driver =
+		temporary === undefined
+			? buildTestDriver(pack)
+			: withArtifactFileLock(path.join(temporary, "drivers", `${identity}.lock`), () =>
+					compileTestDriver(pack, path.join(temporary, "drivers", identity), "full"),
+				);
+	const changed = changedFile();
+	if (changed !== undefined)
+		throw new Error(`the driver pack changed during compilation: ${changed}`);
+	compiledDrivers.set(identity, { executable: driver, changedFile });
+	return driver;
+}
+
+function compileTestDriver(
+	pack: string,
+	root: string,
+	persistence: "off" | "full",
+): string {
 	const output = driverPath(root, "maligator-driver");
 	const result = spawnSync(
 		process.execPath,
@@ -241,13 +284,12 @@ export function driverFor(host: DriverHost, pack: string): string | undefined {
 			"--store",
 			path.join(root, "store"),
 			"--persist",
-			"off",
+			persistence,
 		],
 		{ encoding: "utf8" },
 	);
 	if (result.status !== 0)
 		throw new Error(`compiling the driver failed (${result.status}):\n${result.stderr}`);
-	compiledDriver = output;
 	return output;
 }
 

@@ -6,7 +6,7 @@ import { cli } from "../../bench/poc/scaling/harness.ts";
 import { sha256 } from "../../src/store/store.ts";
 import {
 	buildsNative,
-	driverFor,
+	buildTestDriver,
 	preparedPack,
 	removeProjects,
 	scratchRoot,
@@ -19,7 +19,7 @@ describe.skipIf(!buildsNative)("self-build", () => {
 	let driver = "";
 	beforeAll(() => {
 		pack = preparedPack();
-		driver = driverFor("native", pack)!;
+		driver = buildTestDriver(pack);
 	}, 30 * 60_000);
 
 	test(

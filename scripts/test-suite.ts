@@ -95,7 +95,8 @@ interface StageWorkers {
 const root = path.resolve(import.meta.dirname, "..");
 const NOMINAL_SMOKE_WORKERS = 4;
 const WARM_SMOKE_FUSE_MS = 20_000;
-// Cold CI builds both the development runtime and the eval-enabled Test262 runtime.
+// The native smoke fixture needs the host pack, and Test262 can prepare its corpus
+// and an eval-enabled pack on the same cold run.
 const COLD_SMOKE_FUSE_MS = 900_000;
 
 function smokeBudgetForWorkers(workers: number): { warmMs: number; coldMs: number } {
@@ -1043,57 +1044,66 @@ function finish(complete: boolean): void {
 }
 persistSuiteReport(false);
 console.log(`[test-suite] report: ${suiteReportPath}`);
-const smokeIdentity = hashDirectoryTreesCached(
-	{
-		root,
-		directories: [path.join(root, "src"), path.join(root, "runtime")],
-		include: (entry) => /\.(?:c|h|rs|ts|mts|json|toml)$/.test(entry.name),
-		prefix: [
-			process.platform,
-			process.arch,
-			process.version,
-			readFileSync(path.join(root, "package-lock.json"), "utf8"),
-			readFileSync(import.meta.filename, "utf8"),
-		],
-	},
-	path.join(
-		sharedCache,
-		"source-digests",
-		`test-suite-${hash("sha256", root, "hex").slice(0, 16)}.json`,
-	),
-	"test-suite-smoke-v1",
-).digest;
-const smokeStampPath = path.join(sharedCache, "test-suite-smoke.json");
-let previousSmokeIdentity: string | undefined;
-try {
-	const stamp = JSON.parse(readFileSync(smokeStampPath, "utf8")) as {
-		identity?: unknown;
+function smokeState() {
+	const smokeIdentity = hashDirectoryTreesCached(
+		{
+			root,
+			directories: [path.join(root, "src"), path.join(root, "runtime")],
+			include: (entry) => /\.(?:c|h|rs|ts|mts|json|toml)$/.test(entry.name),
+			prefix: [
+				process.platform,
+				process.arch,
+				process.version,
+				readFileSync(path.join(root, "package-lock.json"), "utf8"),
+				readFileSync(import.meta.filename, "utf8"),
+			],
+		},
+		path.join(
+			sharedCache,
+			"source-digests",
+			`test-suite-${hash("sha256", root, "hex").slice(0, 16)}.json`,
+		),
+		"test-suite-smoke-v1",
+	).digest;
+	const smokeStampPath = path.join(sharedCache, "test-suite-smoke.json");
+	let previousSmokeIdentity: string | undefined;
+	try {
+		const stamp = JSON.parse(readFileSync(smokeStampPath, "utf8")) as {
+			identity?: unknown;
+		};
+		if (typeof stamp.identity === "string") previousSmokeIdentity = stamp.identity;
+	} catch {
+		// A missing or damaged stamp is conservatively cold.
+	}
+	const coldSmokeRun =
+		previousSmokeIdentity !== smokeIdentity ||
+		[
+			path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
+			path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
+			path.join(TEST262_METADATA.path, ".git"),
+			path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
+		].some((entry) => !existsSync(entry));
+	// Cumulative gates must finish when earlier benchmark work evicts an exact artifact
+	// while leaving the coarse cache roots that the standalone warm probe can inspect.
+	const useColdSmokeBudget = coldSmokeRun || tier !== "smoke";
+	const smokeBudget = smokeBudgetForWorkers(workers);
+	const fuseMs = useColdSmokeBudget ? smokeBudget.coldMs : smokeBudget.warmMs;
+	return {
+		identity: smokeIdentity,
+		stamp: smokeStampPath,
+		fuseMs,
+		budget: coldSmokeRun ? "cold" : useColdSmokeBudget ? "completion" : "warm",
 	};
-	if (typeof stamp.identity === "string") previousSmokeIdentity = stamp.identity;
-} catch {
-	// A missing or damaged stamp is conservatively cold.
 }
-const coldSmokeRun =
-	previousSmokeIdentity !== smokeIdentity ||
-	[
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
-		path.join(TEST262_METADATA.path, ".git"),
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
-	].some((entry) => !existsSync(entry));
-// Cumulative gates must finish when earlier benchmark work evicts an exact artifact
-// while leaving the coarse cache roots that the standalone warm probe can inspect.
-const useColdSmokeBudget = coldSmokeRun || tier !== "smoke";
-const smokeBudget = smokeBudgetForWorkers(workers);
-const smokeFuseMs = useColdSmokeBudget ? smokeBudget.coldMs : smokeBudget.warmMs;
 
-if (smokeCommands.length > 0 && coldSmokeRun) {
+const smoke = smokeCommands.length === 0 ? undefined : smokeState();
+if (smoke?.budget === "cold") {
 	console.log(
-		`[test-suite] cold caches detected; smoke fuse extended to ${formatCommandDuration(smokeFuseMs)}`,
+		`[test-suite] cold caches detected; smoke fuse extended to ${formatCommandDuration(smoke.fuseMs)}`,
 	);
-} else if (smokeCommands.length > 0 && tier !== "smoke") {
+} else if (smoke?.budget === "completion") {
 	console.log(
-		`[test-suite] cumulative gate uses ${formatCommandDuration(smokeFuseMs)} smoke completion budget`,
+		`[test-suite] cumulative gate uses ${formatCommandDuration(smoke.fuseMs)} smoke completion budget`,
 	);
 }
 
@@ -1101,46 +1111,48 @@ const smokeStarted = Date.now();
 const commands = [...smokeCommands, ...laterCommands];
 const progress = new CommandProgress("test-suite");
 progress.start(
-	`${tier} ${scope.coversEntireTier ? "gate" : "selected stages"} · ${commands.length} stages${smokeCommands.length === 0 ? "" : ` · ${coldSmokeRun ? "cold" : useColdSmokeBudget ? "completion" : "warm"} smoke budget ${formatCommandDuration(smokeFuseMs)}`}`,
+	`${tier} ${scope.coversEntireTier ? "gate" : "selected stages"} · ${commands.length} stages${smoke === undefined ? "" : ` · ${smoke.budget} smoke budget ${formatCommandDuration(smoke.fuseMs)}`}`,
 );
 let stageIndex = 0;
-for (const command of smokeCommands) {
-	stageIndex++;
-	if (policy === "bail" && Date.now() - smokeStarted >= smokeFuseMs) {
-		console.error("[test-suite] smoke fuse expired before all stages started");
-		finish(false);
-		process.exit(1);
+if (smoke !== undefined) {
+	for (const command of smokeCommands) {
+		stageIndex++;
+		if (policy === "bail" && Date.now() - smokeStarted >= smoke.fuseMs) {
+			console.error("[test-suite] smoke fuse expired before all stages started");
+			finish(false);
+			process.exit(1);
+		}
+		const stage = runCommand(
+			command,
+			progress,
+			stageIndex,
+			commands.length,
+			path.join(telemetryRoot, String(stageIndex).padStart(2, "0")),
+		);
+		stageReports.push(stage);
+		persistSuiteReport(false);
+		if (stage.status !== 0) {
+			failures++;
+			if (policy === "bail") {
+				finish(false);
+				process.exit(1);
+			}
+		}
 	}
-	const stage = runCommand(
-		command,
-		progress,
-		stageIndex,
-		commands.length,
-		path.join(telemetryRoot, String(stageIndex).padStart(2, "0")),
-	);
-	stageReports.push(stage);
-	persistSuiteReport(false);
-	if (stage.status !== 0) {
+
+	if (Date.now() - smokeStarted > smoke.fuseMs) {
+		console.error(`[test-suite] smoke fuse exceeded ${smoke.fuseMs / 1000}s`);
 		failures++;
 		if (policy === "bail") {
 			finish(false);
 			process.exit(1);
 		}
 	}
-}
 
-if (Date.now() - smokeStarted > smokeFuseMs) {
-	console.error(`[test-suite] smoke fuse exceeded ${smokeFuseMs / 1000}s`);
-	failures++;
-	if (policy === "bail") {
-		finish(false);
-		process.exit(1);
+	if (failures === 0 && smokeCommands.length === allSmokeCommands.length) {
+		mkdirSync(path.dirname(smoke.stamp), { recursive: true });
+		writeFileSync(smoke.stamp, `${JSON.stringify({ identity: smoke.identity })}\n`);
 	}
-}
-
-if (failures === 0 && smokeCommands.length === allSmokeCommands.length) {
-	mkdirSync(path.dirname(smokeStampPath), { recursive: true });
-	writeFileSync(smokeStampPath, `${JSON.stringify({ identity: smokeIdentity })}\n`);
 }
 
 for (const command of laterCommands) {

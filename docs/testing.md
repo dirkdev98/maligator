@@ -196,8 +196,8 @@ selected and stay fixed above four workers. The cumulative check and full gates 
 use the scaled cold smoke completion budget because preceding benchmark work can evict
 an exact artifact while leaving the coarse cache roots intact. The fuse does not kill a
 native build in progress because terminating an npm wrapper can orphan compiler
-descendants. Both budgets include cache population rather than silently excluding it
-from the measurement.
+descendants. Both budgets include cache population. A lane without smoke stages skips
+the smoke cache fingerprint and fuse.
 
 Smoke and check compile their standards selections and run them on the target's runtime
 pack. Full reruns the complete Test262 corpus and curated WPT set through the
@@ -388,10 +388,14 @@ npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   #
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
 `src/runtime-pack/prepare.ts` and exports its manifest as `MALIGATOR_DRIVER_PACK`. On Linux
-it also installs the pinned Zig and Rust's target of the pack, which
-`tests/linux-pack.test.ts` needs to run instead of skipping. Most driver tests build Mach-O executables and skip on Linux,
-where the lane exercises the Linux pack and its build of the two-function fixture. On
-macOS the action also prepares the UBSan pack that the runtime-boundary test builds.
+it also installs the pinned Zig and Rust target so the lane can prepare Linux packs and
+link ELF executables. The lane runs driver behavior on each supported host. Tests for
+Mach-O placement and patching run on macOS, where the action also prepares the UBSan pack
+for the runtime-boundary test.
+
+During one invocation, tests that use the native driver share its executable and
+build store by compiler, linker and pack identity. The self-build test makes a fresh
+Node-hosted reference so it can compare two independent driver builds.
 
 `Linux check` combines the check tier only, so it neither waits for the driver jobs
 nor reads their reports, and their artifacts are named apart from its
@@ -464,7 +468,9 @@ forks write process-local JSONL while running, so telemetry does not serialize t
 native suite; reports count the contributing processes explicitly. Test verdicts and
 program output are recomputed. Test262 keeps the pack and its runner in the shared
 cache. Each invocation uses a temporary compiler store shared by its workers and removes
-the store and generated products when it finishes.
+the store and generated products when it finishes. Each case imports its harness files
+as separate global scripts, so the compiler reads their bodies as it resolves the
+imports.
 
 ## Policies
 
