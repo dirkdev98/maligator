@@ -76,8 +76,9 @@ Use `npm run test:help` for tier policy and
 `npm run test:check -- --list` (or another tier) to inspect exact stage commands
 without executing them. `--plan=json` adds machine-readable CPU, approval, sandbox,
 and user/npm/Cargo cache requirements. `npm run env:check -- --json` probes those
-paths and loopback binding, then reports current CPU and active Maligator commands;
-heavy work may be deferred when busy, without an execution lock. `-h`/`--help` is
+paths and loopback binding, then reports current CPU and active Maligator commands
+from their leases. Use `node ./src/index.ts cache status` for artifact inventory or sizes.
+Heavy work may be deferred when busy, without an execution lock. `-h`/`--help` is
 also side-effect-free on the Test262 and WPT runners.
 
 ## Node test suites

@@ -62,9 +62,10 @@ for documentation generation and previews.
 ## Environment and coordination
 
 Run `npm run env:check -- --json` before builds, tests, or benchmarks. It probes
-workspace, temporary, Maligator/npm/Cargo cache writes and loopback `listen(0)`;
-unit and quality wrappers also need cache leases. Read-only inspection needs none
-of these capabilities. Network access and Git writes are separate permissions.
+workspace, temporary, Maligator/npm/Cargo cache writes and loopback `listen(0)`,
+and reads live command leases for its activity report. Unit and quality wrappers
+also need cache leases. Read-only inspection needs none of these capabilities.
+Network access and Git writes are separate permissions.
 
 If the probe confirms an `EPERM` or `EACCES` capability failure, correct the sandbox
 and rerun the exact command before diagnosing product code. Before heavy work,
