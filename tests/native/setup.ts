@@ -36,12 +36,12 @@ export function setup(_project?: TestProject): void {
 	const label = `${target} runtime pack (${sanitizer})`;
 	progress.stage(1, 1, label);
 	try {
-		const { packJson } =
+		const { packJson, hit } =
 			target === "aarch64-apple-darwin"
 				? preparePack({ environment, sanitizer })
 				: prepareLinuxPack({ environment, target, sanitizer });
 		process.env[RUNTIME_PACK_OVERRIDE] = packJson;
-		progress.stagePassed(1, 1, label);
+		progress.stagePassed(1, 1, label, hit ? "cache hit" : "prepared");
 		progress.complete();
 	} catch (error) {
 		progress.stageFailed(1, 1, label);

@@ -124,8 +124,10 @@ the contract, such as a handcrafted cache probe sequence. Semantic output checks
 verify loop results.
 
 Native global setup resolves the driver's runtime pack before timed hooks. CI provides
-the manifest, and local Vitest runs prepare or reuse a pack for the host. A fixture
-compiles inside its own test or hook so its diagnostics reach that file. Darwin arm64
+the manifest. Local Vitest checks the pack identity against the current sources,
+target, toolchain and build options. A matching pack uses its own verified files
+without opening the original runtime archives. A fixture compiles inside its own
+test or hook so its diagnostics reach that file. Darwin arm64
 uses a UBSan pack and Linux x86-64 uses an ASan+UBSan pack. The packs instrument runtime
 C. Both native and portable programs execute against that runtime. Fixtures that opt
 into compile-time performance counters use their own pack variant. Compiled code relies
@@ -138,6 +140,11 @@ failure reports.
 Do not guess when a regression plausibly belongs in more than one lane, such as
 Test262 versus native or WPT versus native. Ask the user which acceptance boundary
 they want before adding the test.
+
+When you supply a prepared pack through `MALIGATOR_DRIVER_PACK` or
+`MALIGATOR_RUNTIME_PACK` and name several normal native fixtures, the runner uses
+the worker budget for concurrent test processes. One fixture can still use the full
+budget for its own native preparation.
 
 ## Focused compiler verification
 

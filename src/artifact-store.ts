@@ -340,14 +340,10 @@ function readActionManifest(file: string): Partial<ArtifactActionManifest> | und
 	}
 }
 
-/**
- * Restores an action whose manifest and blobs all check out, and otherwise reports a
- * miss. A blob is content-addressed and shared by every action and installation that
- * produced the same bytes, so a reader never removes or rewrites what it rejects: a wrong
- * size in one damaged manifest, or a read that fails only this once, would otherwise take
- * a healthy blob from every other reader. `publishArtifactAction` replaces damaged blobs.
+/** Reads the expected outputs of an action for identity lookups. The output files
+ * themselves need validation with `readArtifactAction` before use.
  */
-export function readArtifactAction(
+export function readArtifactActionMetadata(
 	root: string,
 	stage: string,
 	producer: string,
@@ -373,14 +369,33 @@ export function readArtifactAction(
 		)
 			return undefined;
 		const blob = artifactBlobPath(root, output.digest);
-		if (!pinCacheArtifact(root, blob) || !validBlob(blob, output.digest, output.size))
-			return undefined;
 		const { name, digest, size, mode } = output;
 		outputs.push({ name, digest, size, mode, path: blob });
 	}
-	// Recency only orders pruning, so a cache this process may not touch still hits.
-	touchCacheEntry(manifestPath);
 	return { stage, producer, action, outputs };
+}
+
+/**
+ * Restores an action whose manifest and blobs all check out, and otherwise reports a
+ * miss. A blob is content-addressed and shared by every action and installation that
+ * produced the same bytes, so a reader never removes or rewrites what it rejects: a wrong
+ * size in one damaged manifest, or a read that fails only this once, would otherwise take
+ * a healthy blob from every other reader. `publishArtifactAction` replaces damaged blobs.
+ */
+export function readArtifactAction(
+	root: string,
+	stage: string,
+	producer: string,
+	action: string,
+): ArtifactAction | undefined {
+	const found = readArtifactActionMetadata(root, stage, producer, action);
+	if (found === undefined) return undefined;
+	for (const { path: file, digest, size } of found.outputs) {
+		if (!pinCacheArtifact(root, file) || !validBlob(file, digest, size)) return undefined;
+	}
+	// Recency only orders pruning, so a cache this process may not touch still hits.
+	touchCacheEntry(actionManifestPath(root, stage, producer, action));
+	return found;
 }
 
 export function publishArtifactAction(
