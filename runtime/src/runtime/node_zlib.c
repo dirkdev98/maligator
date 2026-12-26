@@ -699,8 +699,8 @@ static bool zlib_input(MalVm *vm, MalValue value, const byte **bytes, usize *len
     return true;
 }
 
-static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen *open, MalValue options,
-    MalValue prototype);
+static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibOptions *options,
+    MalZlibStream *handle, i32 high_water_mark, MalValue prototype);
 
 static MalValue zlib_sync(
     MalVm *vm, const MalValue *args, i32 argc, MalValue callee, ZlibOpen *open) {
@@ -709,6 +709,12 @@ static MalValue zlib_sync(
     MalValue option_value = argc > 1 ? args[1] : mal_value_new_undefined();
     ZlibOptions options;
     if (!zlib_parse_options(vm, kind, option_value, &options)) return mal_value_new_undefined();
+    f64 high_water_mark = 0;
+    if (options.info && !zlib_option_range(vm, option_value, "readableHighWaterMark",
+            "options.readableHighWaterMark", 1, INT32_MAX, options.chunk_size, &high_water_mark)) {
+        zlib_options_release(&options);
+        return mal_value_new_undefined();
+    }
     // Node constructs the engine before it checks the input.
     MalZlibStream *codec = nullptr;
     i32 opened = open(kind, &options, &codec);
@@ -722,22 +728,23 @@ static MalValue zlib_sync(
         return mal_value_new_undefined();
     }
     byte *output = nullptr;
-    usize produced = 0;
+    usize produced = 0, consumed = 0;
     i32 status = zlib_run(codec, bytes, length, options.finish_flush,
         zlib_strict_finish(kind, options.finish_flush), options.reject_garbage, options.max_output,
-        kind->encode, &output, &produced, nullptr);
+        kind->encode, &output, &produced, &consumed);
     mal_zlib_free(&codec);
     free(owned);
     if (status < 0) { zlib_throw_status(vm, status, options.max_output); return mal_value_new_undefined(); }
     MalValue result = mal_node_buffer_from_owned_bytes(vm, output, produced);
     if (!options.info || vm->completion.kind == MAL_COMPLETION_THROW) return result;
-    MalValue roots[] = {result, mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
+    MalValue roots[] = {result, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    zlib_set(vm, roots[1], "buffer", roots[0]);
-    roots[2] = zlib_create_transform(vm, kind, open, option_value, zlib_slot(callee, 1));
+    roots[2] = zlib_wrap_transform(vm, kind, &options, nullptr, (i32) high_water_mark, zlib_slot(callee, 1));
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        zlib_set(vm, roots[2], "bytesWritten", mal_value_from_f64((f64) length));
+        zlib_set(vm, roots[2], "bytesWritten", mal_value_from_f64((f64) consumed));
+        roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        zlib_set(vm, roots[1], "buffer", roots[0]);
         zlib_set(vm, roots[1], "engine", roots[2]);
     }
     mal_gc_unroot(&root);
@@ -1116,10 +1123,7 @@ static MalValue zlib_native(MalVm *vm, const char *name, MalNativeFunctionCallba
 
 static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen *open, MalValue option_value,
     MalValue prototype) {
-    mal_host_install_node_stream(vm, nullptr, 0, nullptr);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     ZlibOptions options;
-    usize high_water_mark;
     if (!zlib_parse_options(vm, kind, option_value, &options)) return mal_value_new_undefined();
     f64 mark;
     MalZlibStream *handle = nullptr;
@@ -1129,8 +1133,16 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen 
     zlib_options_release(&options);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     if (opened < 0) { zlib_throw_init(vm, kind, opened); return mal_value_new_undefined(); }
-    high_water_mark = (usize) mark;
+    return zlib_wrap_transform(vm, kind, &options, handle, (i32) mark, prototype);
+}
 
+static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibOptions *options,
+    MalZlibStream *handle, i32 high_water_mark, MalValue prototype) {
+    mal_host_install_node_stream(vm, nullptr, 0, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_zlib_free(&handle);
+        return mal_value_new_undefined();
+    }
     MalValue roots[5] = {
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), prototype,
@@ -1146,18 +1158,18 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen 
     state->input = mal_value_new_undefined();
     state->callback = mal_value_new_undefined();
     state->marker = mal_value_new_undefined();
-    state->chunk_size = options.chunk_size;
+    state->chunk_size = options->chunk_size;
     state->input_offset = 0;
     state->bytes_written = 0;
     state->format = kind->format;
     state->encode = kind->encode;
-    state->flush = options.flush;
-    state->finish_flush = options.finish_flush;
-    state->chunk_flush = options.flush;
-    state->marker_flush = options.flush;
-    state->pending_level = options.level;
+    state->flush = options->flush;
+    state->finish_flush = options->finish_flush;
+    state->chunk_flush = options->flush;
+    state->marker_flush = options->flush;
+    state->pending_level = options->level;
     state->has_pending_level = false;
-    state->reject_garbage = options.reject_garbage;
+    state->reject_garbage = options->reject_garbage;
     state->finishing = false;
     state->pumping = false;
     state->process_chunk = false;
@@ -1170,7 +1182,7 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen 
     zlib_set(vm, roots[1], "transform", roots[2]);
     roots[2] = zlib_native(vm, "zlibFlush", zlib_flush, roots, 1);
     zlib_set(vm, roots[1], "flush", roots[2]);
-    zlib_set(vm, roots[1], "highWaterMark", mal_value_from_i32((i32) high_water_mark));
+    zlib_set(vm, roots[1], "highWaterMark", mal_value_from_i32(high_water_mark));
     roots[2] = zlib_native(vm, "zlibRead", zlib_read, roots, 1);
     zlib_set(vm, roots[1], "read", roots[2]);
     roots[2] = zlib_native(vm, "zlibDestroy", zlib_destroy, roots, 1);
@@ -1181,17 +1193,19 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen 
     if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_object(roots[3])) {
         if (mal_value_is_object(roots[4]))
             mal_object_set_prototype_pointer(mal_value_to_object(roots[3]), mal_value_to_object(roots[4]));
-        zlib_set(vm, roots[3], "_handle", roots[0]);
+        zlib_set(vm, roots[3], "_handle", handle == nullptr ? mal_value_new_null() : roots[0]);
         zlib_set(vm, roots[3], "bytesWritten", mal_value_from_i32(0));
         if (kind->format != MAL_ZLIB_FORMAT_ZSTD) {
-            zlib_set(vm, roots[3], "_level", mal_value_from_i32(options.level));
+            zlib_set(vm, roots[3], "_level", mal_value_from_i32(options->level));
             zlib_set(vm, roots[3], "_strategy", mal_value_from_i32(0));
         }
-        zlib_set(vm, roots[3], "_chunkSize", mal_value_from_f64((f64) options.chunk_size));
-        zlib_set(vm, roots[3], "_defaultFlushFlag", mal_value_from_i32(options.flush));
-        zlib_set(vm, roots[3], "_finishFlushFlag", mal_value_from_i32(options.finish_flush));
+        zlib_set(vm, roots[3], "_chunkSize", mal_value_from_f64((f64) options->chunk_size));
+        zlib_set(vm, roots[3], "_defaultFlushFlag", mal_value_from_i32(options->flush));
+        zlib_set(vm, roots[3], "_finishFlushFlag", mal_value_from_i32(options->finish_flush));
         zlib_set(vm, roots[3], "_defaultFullFlushFlag", mal_value_from_i32(zlib_full_flush(kind->format)));
-        zlib_set(vm, roots[3], "_maxOutputLength", mal_value_from_f64((f64) options.max_output));
+        zlib_set(vm, roots[3], "_maxOutputLength", mal_value_from_f64((f64) options->max_output));
+    } else {
+        mal_zlib_free(&state->handle);
     }
     MalValue result = roots[3];
     mal_gc_unroot(&root);

@@ -77,8 +77,43 @@ console.log(
 	"sync finishFlush",
 	zlib.gunzipSync(partial, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).length > 0,
 );
-const info = zlib.deflateSync("abc", { info: true });
-console.log("info", Buffer.isBuffer(info.buffer), typeof info.engine);
+let levelReads = 0;
+const infoOptions = Object.defineProperty({ info: true }, "level", {
+	get() {
+		if (++levelReads > 1) throw new Error("level was read again");
+		return 6;
+	},
+});
+const info = zlib.deflateSync("abc", infoOptions);
+console.log(
+	"info",
+	Buffer.isBuffer(info.buffer),
+	info.engine instanceof zlib.Deflate,
+	info.engine.bytesWritten,
+	info.engine._closed,
+	levelReads,
+);
+const inflatedInfo = zlib.inflateSync(
+	Buffer.concat([info.buffer, Buffer.from("trailer")]),
+	{ info: true },
+);
+console.log(
+	"info after partial consumption",
+	inflatedInfo.buffer.toString(),
+	inflatedInfo.engine.bytesWritten === info.buffer.length,
+	inflatedInfo.engine._closed,
+);
+const badOption = new Error("level could not be read");
+try {
+	zlib.deflateSync(42, {
+		info: true,
+		get level() {
+			throw badOption;
+		},
+	});
+} catch (error) {
+	console.log("options are read before validating input", error === badOption);
+}
 
 console.log(
 	"crc32",
