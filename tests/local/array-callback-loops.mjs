@@ -498,6 +498,38 @@ async function inAsync(a) {
 		return "s" + e;
 	}
 }
+function tellsWhere(a, b, call) {
+	let at = "start",
+		kept;
+	try {
+		at = "first";
+		a.forEach((x) => {
+			if (x === 2) throw x;
+		});
+		at = "between";
+		kept = b.map((x) => {
+			if (x === 0) throw "none";
+			return call(x);
+		});
+		at = "after";
+		b.forEach((x) => {
+			if (x === 9) throw x;
+		});
+		at = "end";
+		call(at);
+	} catch (e) {
+		return [at, kept, e];
+	}
+	return [at, kept];
+}
+const same = (x) => x,
+	fails = () => {
+		throw "failed";
+	},
+	failsAtEnd = (x) => {
+		if (x === "end") throw "last";
+		return x;
+	};
 const A = [1, 2, 3],
 	P = new Proxy(A, {});
 for (const a of [A, P]) {
@@ -516,6 +548,12 @@ for (const a of [A, P]) {
 	}
 	note(throwsOrFails(a), throwsOrFails([2]), throwsOrFails([3]));
 	note(sharesHandler(a, 2), sharesHandler(a, [0, 1]), sharesHandler(a, [0]));
+	note(tellsWhere(a, [1], same), tellsWhere([1], a, same), tellsWhere([1], [1, 0], same));
+	note(
+		tellsWhere([1], a, fails),
+		tellsWhere([1], [1, 9], same),
+		tellsWhere([], a, failsAtEnd),
+	);
 	catchesInside(a);
 	note([...inGenerator(a)], [...inGenerator([1])]);
 	note(await inAsync(a), await inAsync([1]));

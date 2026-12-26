@@ -65,6 +65,21 @@ describe("a callback written at the call runs in a loop of its caller", () => {
 }`),
 		).toBe(1);
 	});
+
+	test("around those that throw inside a try whose handler reads what it changed", () => {
+		expect(
+			loopsOf(`export function use(list, other) {
+	let at = "first"
+	try {
+		list.forEach((item) => { if (item) throw item })
+		at = "second"
+		other.forEach((item) => { if (item) throw item })
+		at = "end"
+		other()
+	} catch (error) { return [at, error] }
+}`),
+		).toBe(2);
+	});
 });
 
 describe("the method keeps calling", () => {

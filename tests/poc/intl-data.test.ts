@@ -454,7 +454,7 @@ console.log(new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR" 
 	test("reports the locales that the project names and the program leaves out", () => {
 		const target = sourceProject({
 			"main.js": `import "dependency";
-const tag = ["fr", "FR"].join("-");
+const tag = ["fr", process.argv[2]].join("-");
 console.log(new Intl.NumberFormat("de-DE").format(1), (2).toLocaleString("nl"));
 console.log("a".localeCompare("b", "sv"), new Intl.NumberFormat("en-AU").format(3));
 console.log(new Intl.NumberFormat(tag).format(4), new Intl.NumberFormat("de-u-nu-latn").format(5));

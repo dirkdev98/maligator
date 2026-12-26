@@ -467,7 +467,7 @@ class LoopWriter {
 		for (let at = 0; at < from.length; at++) {
 			const index = from[at]!;
 			if (op[index] === Op.Throw) {
-				from[at] = this.jump(this.#takes(handler), position[index]!, [a[index]!]);
+				from[at] = this.#throws(handler, position[index]!, a[index]!);
 				return;
 			}
 			if (!mayThrow(op[index]!)) continue;
@@ -483,10 +483,23 @@ class LoopWriter {
 		}
 	}
 
+	/** The jump that a `throw` of `value` becomes when `handler` surrounds the call. */
+	#throws(handler: number, position: number, value: number): number {
+		const { a, b, blocks, c, op, operands } = this.#graph;
+		const first = blocks[handler]![0]!;
+		if (op[first] !== Op.Jump) return this.jump(this.#takes(handler), position, [value]);
+		// The values that differ per place the handler is entered from come through a block
+		// that only passes them on.
+		const start = b[first]!;
+		const passed = operands.slice(start, start + c[first]!);
+		return this.jump(this.#takes(a[first]!), position, [value, ...passed]);
+	}
+
 	/**
-	 * Where a handler goes on with what it caught. A handler starts by taking the exception
-	 * that a failed operation left, and a `throw` in the loop leaves none: it passes its
-	 * value, as one in the function itself does.
+	 * Where a handler goes on with what it caught, followed by the values its own phis
+	 * give. A handler starts by taking the exception that a failed operation left, and a
+	 * `throw` in the loop leaves none: it passes its value, as one in the function itself
+	 * does.
 	 */
 	#takes(handler: number): number {
 		const known = this.#caught.get(handler);
@@ -496,10 +509,16 @@ class LoopWriter {
 		const body = blocks[handler]!;
 		const at = body.findIndex((index) => op[index] === Op.Exception);
 		const exception = body[at]!;
+		const phis = body.slice(0, at);
+		const entered = phis.map((phi) => this.#operation(Op.Phi, position[phi]!));
 		const taken = this.#operation(Op.Exception, position[exception]!);
 		op[exception] = Op.Phi;
-		blocks[target] = [exception, ...body.slice(0, at), ...body.slice(at + 1)];
-		blocks[handler] = [taken, this.jump(target, position[exception]!, [taken])];
+		blocks[target] = [exception, ...phis, ...body.slice(at + 1)];
+		blocks[handler] = [
+			...entered,
+			taken,
+			this.jump(target, position[exception]!, [taken, ...entered]),
+		];
 		this.#caught.set(handler, target);
 		return target;
 	}
