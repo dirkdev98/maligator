@@ -209,7 +209,12 @@ describe("GitHub Actions", () => {
 	});
 
 	it("shares the Linux pack lane across push consumers of its architecture", () => {
-		type Step = { uses?: string; run?: string; with?: Record<string, string> };
+		type Step = {
+			id?: string;
+			uses?: string;
+			run?: string;
+			with?: Record<string, string>;
+		};
 		type Job = {
 			if?: string;
 			uses?: string;
@@ -291,13 +296,11 @@ describe("GitHub Actions", () => {
 		const upload = prepare?.steps?.find(({ uses }) =>
 			uses?.startsWith("actions/upload-artifact@"),
 		);
-		expect(upload?.with?.name).toContain(
-			"linux-fixture-packs-${{ inputs.os }}-${{ inputs.lane }}-",
+		expect(upload?.with?.name).toBe("${{ steps.artifact.outputs.name }}");
+		expect(upload?.with?.path).toBe("${{ runner.temp }}/maligator-fixture-export");
+		expect(prepare?.steps?.find(({ id }) => id === "artifact")?.run).toContain(
+			"$RUNNER_TEMP/maligator-fixture-export/$ARTIFACT",
 		);
-		expect(upload?.with?.path?.trim().split("\n")).toEqual([
-			"${{ runner.temp }}/maligator-pack-export/packs",
-			"${{ runner.temp }}/maligator-pack-export/pack-identities",
-		]);
 		const shard = jobs(path.basename(remainder)).remainder;
 		expect(shard).toMatchObject({
 			uses: "./.github/workflows/native-remainder-shard.yml",
@@ -320,6 +323,40 @@ describe("GitHub Actions", () => {
 		expect(actionInput(ci["linux-driver"])).toContain(
 			"linux-fixture-packs-{0}-native-base",
 		);
+	});
+
+	it("downloads fixture pack artifacts into one root with their archived directories", () => {
+		type DownloadStep = {
+			uses?: string;
+			with?: {
+				name?: string;
+				pattern?: string;
+				path?: string;
+				"merge-multiple"?: boolean;
+			};
+		};
+		let downloads = 0;
+		for (const file of yamlFiles(githubRoot)) {
+			const document = parse(readFileSync(file, "utf8")) as {
+				runs?: { steps?: Array<DownloadStep> };
+				jobs?: Record<string, { steps?: Array<DownloadStep> }>;
+			};
+			const steps = [
+				...(document.runs?.steps ?? []),
+				...Object.values(document.jobs ?? {}).flatMap(({ steps }) => steps ?? []),
+			];
+			for (const step of steps) {
+				if (!step.uses?.startsWith("actions/download-artifact@") || !step.with) continue;
+				const location = [step.with.name, step.with.pattern, step.with.path].join(" ");
+				if (!/fixture-(?:artifacts|packs)/.test(location)) continue;
+				downloads++;
+				expect(step.with, path.relative(githubRoot, file)).toMatchObject({
+					path: "${{ env.TMPDIR }}/maligator-fixture-packs",
+					"merge-multiple": true,
+				});
+			}
+		}
+		expect(downloads).toBeGreaterThan(0);
 	});
 
 	it("does not use runner-local contexts in job-level environment expressions", () => {

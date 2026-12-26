@@ -152,6 +152,8 @@ runs:
       with:
         pattern: ${{ inputs.fixture-artifacts }}
         path: ${{ env.TMPDIR }}/maligator-fixture-packs
+        # Each archive already contains its own named directory.
+        merge-multiple: true
 
     - name: Install this run's prepared fixture packs
       if: inputs.fixture-artifacts != ''

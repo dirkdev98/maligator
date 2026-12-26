@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 } from "node:fs";
 import * as path from "node:path";
 import { NATIVE_FIXTURE_PACKS } from "../src/application-build.ts";
@@ -23,7 +24,21 @@ if (!download || !target || !sanitizer || !GITHUB_ENV || !GITHUB_OUTPUT)
 
 const cache = maligatorCacheDirectory();
 const store = path.join(cache, "runtime-packs");
-const snapshots = readdirSync(download).map((name) => path.join(download, name));
+if (!existsSync(download)) throw new Error("No prepared fixture packs were downloaded");
+const snapshots = readdirSync(download, { withFileTypes: true }).map((entry) => {
+	const directory = path.join(download, entry.name);
+	if (
+		!entry.isDirectory() ||
+		!statSync(path.join(directory, "packs"), { throwIfNoEntry: false })?.isDirectory() ||
+		!statSync(path.join(directory, "pack-identities"), {
+			throwIfNoEntry: false,
+		})?.isDirectory()
+	)
+		throw new Error(
+			`Expected an artifact directory containing packs and pack-identities: ${directory}`,
+		);
+	return directory;
+});
 const packs = new Map<string, string>();
 const bases: Array<string> = [];
 for (const snapshot of snapshots) {
@@ -40,6 +55,10 @@ for (const snapshot of snapshots) {
 		if (!/^[0-9a-f]{64}$/.test(identity))
 			throw new Error(`Invalid fixture pack identity: ${identity}`);
 		const manifest = readPackManifest(path.join(directory, "pack.json"));
+		if (manifest.identity !== identity)
+			throw new Error(
+				`${directory} does not match fixture pack identity ${manifest.identity}`,
+			);
 		if (manifest.target !== target || (manifest.sanitizer ?? "none") !== sanitizer)
 			throw new Error(
 				`${directory} does not provide a ${target} ${sanitizer} fixture pack`,
