@@ -994,7 +994,7 @@ static void timeout_prototype_install(MalVm *vm) {
     mal_gc_unroot(&root);
 }
 
-static MalValue mal_host_schedule_handle(
+MalValue mal_host_schedule_timer_handle(
     MalVm *vm, const MalValue *args, i32 argc, bool repeat) {
     MalHostTimer *timer = mal_host_schedule_native(vm, args, argc, repeat);
     if (timer == nullptr) return MAL_VALUE_UNDEFINED;
@@ -1026,13 +1026,18 @@ static MalValue mal_host_schedule_handle(
 static MalValue mal_host_set_timeout_native(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
-    return mal_host_schedule_handle(vm, args, argc, false);
+    return mal_host_schedule_timer_handle(vm, args, argc, false);
 }
 
 static MalValue mal_host_set_interval_native(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
-    return mal_host_schedule_handle(vm, args, argc, true);
+    return mal_host_schedule_timer_handle(vm, args, argc, true);
+}
+
+void mal_host_clear_timer_handle(MalVm *vm, MalValue handle) {
+    i64 id = timeout_id(vm, handle);
+    if (id != 0) timeout_clear_handle(vm, handle, id);
 }
 
 /* clearTimeout accepts a Timeout handle or its numeric id. */

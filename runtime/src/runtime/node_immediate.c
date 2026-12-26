@@ -261,6 +261,21 @@ static MalValue node_set_immediate(
     return immediate_schedule(vm, mal_value_to_object(immediate_prototype), args[0], args + 1, argc - 1);
 }
 
+static void immediate_clear(MalVm *vm, i64 id) {
+    for (MalNodeImmediate *immediate = node_immediates; immediate != nullptr;
+         immediate = immediate->next) {
+        if (immediate->vm != vm || immediate->id != id) continue;
+        node_immediate_unlink(immediate);
+        free(immediate);
+        break;
+    }
+}
+
+void mal_node_clear_immediate_handle(MalVm *vm, MalValue handle) {
+    i64 id = immediate_id(vm, handle);
+    if (id != 0) immediate_clear(vm, id);
+}
+
 static MalValue node_clear_immediate(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -275,13 +290,7 @@ static MalValue node_clear_immediate(
         if (!isfinite(number) || trunc(number) != number) return mal_value_new_undefined();
         id = (i64) number;
     }
-    for (MalNodeImmediate *immediate = node_immediates; immediate != nullptr;
-         immediate = immediate->next) {
-        if (immediate->vm != vm || immediate->id != id) continue;
-        node_immediate_unlink(immediate);
-        free(immediate);
-        break;
-    }
+    immediate_clear(vm, id);
     return mal_value_new_undefined();
 }
 
@@ -300,10 +309,13 @@ static bool ensure_node_immediates(MalVm *vm) {
     return true;
 }
 
+MalValue mal_node_schedule_immediate_handle(MalVm *vm, MalValue callback) {
+    if (!ensure_node_immediates(vm)) return mal_value_new_undefined();
+    return immediate_schedule(vm, mal_value_to_object(immediate_prototype), callback, nullptr, 0);
+}
+
 bool mal_node_schedule_immediate(MalVm *vm, MalValue callback) {
-    if (!ensure_node_immediates(vm)) return false;
-    return !mal_value_is_undefined(immediate_schedule(vm,
-        mal_value_to_object(immediate_prototype), callback, nullptr, 0));
+    return !mal_value_is_undefined(mal_node_schedule_immediate_handle(vm, callback));
 }
 
 void mal_node_immediates_install(MalVm *vm, MalObject *global_this) {

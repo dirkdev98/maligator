@@ -95,6 +95,10 @@ i64 mal_host_set_interval(MalVm *vm, MalValue callback, i64 period_ms, MalValue 
 void mal_host_clear_timeout(MalVm *vm, i64 id);
 void mal_host_timer_set_referenced(MalVm *vm, i64 id, bool referenced);
 
+/* Handle-based timers share the scheduler and async resources used by the globals. */
+MalValue mal_host_schedule_timer_handle(MalVm *vm, const MalValue *args, i32 argc, bool repeat);
+void mal_host_clear_timer_handle(MalVm *vm, MalValue handle);
+
 /* Drive the event loop until the isolate is idle (no timers, fd ops, or
  * microtasks). Runs after the top-level program's synchronous phase. */
 void mal_host_run_event_loop(MalVm *vm);

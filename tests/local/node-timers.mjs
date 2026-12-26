@@ -54,6 +54,45 @@ show("aborted interval", await iterator.next().catch((error) => error.name));
 const badInterval = setInterval(1, "x", { ref: "no" });
 show("bad interval options", await badInterval.next().catch(errorShape));
 show("returned interval", await setInterval(1).return("done"));
+
+const globalTimerNames = [
+	"setTimeout",
+	"clearTimeout",
+	"setImmediate",
+	"clearImmediate",
+	"setInterval",
+	"clearInterval",
+];
+const originalTimers = globalTimerNames.map((name) => globalThis[name]);
+let watchdog;
+try {
+	for (const name of globalTimerNames) globalThis[name] = undefined;
+	const interval = setInterval(1, "tick");
+	const abort = new AbortController();
+	const cancelled = setTimeout(60_000, "late", { signal: abort.signal });
+	abort.abort();
+	const result = await Promise.race([
+		Promise.all([
+			setTimeout(1, "timeout"),
+			setImmediate("immediate"),
+			scheduler.wait(1),
+			scheduler.yield(),
+			interval.next(),
+			cancelled.catch((error) => error.code),
+		]),
+		new Promise((resolve) => {
+			watchdog = originalTimers[0](resolve, 1000, "timer did not settle");
+		}),
+	]);
+	await interval.return();
+	show("promises with overwritten globals", result);
+} finally {
+	originalTimers[1](watchdog);
+	for (const [index, name] of globalTimerNames.entries()) {
+		globalThis[name] = originalTimers[index];
+	}
+}
+
 const warnings = [];
 process.on("warning", (warning) => {
 	warnings.push([warning instanceof Error, warning.name, warning.message]);

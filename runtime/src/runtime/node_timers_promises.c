@@ -7,6 +7,7 @@
 #include "gc.h"
 #include "intrinsics.h"
 #include "iterator_object.h"
+#include "node_immediate.h"
 #include "node_module.h"
 #include "object.h"
 #include "promise_object.h"
@@ -53,17 +54,6 @@ static MalValue tp_global(MalVm *vm, const char *name) {
     mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
         mal_intrinsic_string_key(vm, (const byte *) name), &value);
     return value;
-}
-
-static MalValue tp_call_global(MalVm *vm, const char *name, const MalValue *args, i32 argc) {
-    MalValue function = tp_global(vm, name);
-    if (!mal_value_is_callable(function)) return mal_value_new_undefined();
-    MalCompletion completion = mal_vm_call_value(vm, function, mal_value_new_undefined(), args, argc);
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        vm->completion = completion;
-        return mal_value_new_undefined();
-    }
-    return completion.value;
 }
 
 static void tp_call_method(MalVm *vm, MalValue target, const char *name, const MalValue *args, i32 argc) {
@@ -202,7 +192,8 @@ static MalValue tp_pending_abort(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     TpTimerKind kind = (TpTimerKind) mal_value_to_i32(mal_native_function_object_get_slot(self, TP_PENDING_KIND));
-    tp_call_global(vm, kind == TP_IMMEDIATE ? "clearImmediate" : "clearTimeout", &roots[1], 1);
+    if (kind == TP_IMMEDIATE) mal_node_clear_immediate_handle(vm, roots[1]);
+    else mal_host_clear_timer_handle(vm, roots[1]);
     roots[3] = mal_node_abort_error(vm, tp_signal_reason(vm, roots[2]));
     tp_settle(vm, roots[0], true, roots[3]);
     mal_gc_unroot(&root);
@@ -236,8 +227,9 @@ static MalValue tp_schedule(MalVm *vm, TpTimerKind kind, MalValue delay, MalValu
     roots[TP_PENDING_SLOTS] = tp_function(vm, kind == TP_IMMEDIATE ? "immediate" : "timeout", 0,
         tp_pending_fire, &roots[TP_PENDING_LISTENER], 1);
     MalValue schedule_args[] = {roots[TP_PENDING_SLOTS], mal_value_is_undefined(delay) ? mal_value_from_i32(1) : delay};
-    roots[TP_PENDING_HANDLE] = tp_call_global(vm, kind == TP_IMMEDIATE ? "setImmediate" : "setTimeout",
-        schedule_args, kind == TP_IMMEDIATE ? 1 : 2);
+    roots[TP_PENDING_HANDLE] = kind == TP_IMMEDIATE
+        ? mal_node_schedule_immediate_handle(vm, schedule_args[0])
+        : mal_host_schedule_timer_handle(vm, schedule_args, countof(schedule_args), false);
     mal_native_function_object_set_slot(state, TP_PENDING_HANDLE, roots[TP_PENDING_HANDLE]);
     if (!ref && mal_value_is_object(roots[TP_PENDING_HANDLE])) tp_call_method(vm, roots[TP_PENDING_HANDLE], "unref", nullptr, 0);
     if (mal_value_is_object(signal) && vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -294,7 +286,7 @@ static void tp_interval_stop(MalVm *vm, MalNativeFunctionObject *state) {
         mal_native_function_object_get_slot(state, TP_INTERVAL_LISTENER)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (!mal_value_is_undefined(roots[0])) tp_call_global(vm, "clearInterval", &roots[0], 1);
+    mal_host_clear_timer_handle(vm, roots[0]);
     tp_remove_listener(vm, roots[1], roots[2]);
     mal_gc_unroot(&root);
 }
@@ -429,7 +421,7 @@ static MalValue tp_set_interval(
     if (valid && !(mal_value_is_object(signal) && mal_abort_signal_is_aborted(signal))) {
         roots[FUNCTION] = tp_function(vm, "tick", 0, tp_interval_tick, &roots[STATE], 1);
         MalValue interval_args[] = {roots[FUNCTION], mal_value_is_undefined(delay) ? mal_value_from_i32(1) : delay};
-        MalValue handle = tp_call_global(vm, "setInterval", interval_args, 2);
+        MalValue handle = mal_host_schedule_timer_handle(vm, interval_args, countof(interval_args), true);
         mal_native_function_object_set_slot(state, TP_INTERVAL_HANDLE, handle);
         if (!ref && mal_value_is_object(handle)) tp_call_method(vm, handle, "unref", nullptr, 0);
         if (mal_value_is_object(signal) && vm->completion.kind != MAL_COMPLETION_THROW) {
