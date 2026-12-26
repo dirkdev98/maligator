@@ -52,8 +52,6 @@ typedef enum NodeDnsKind {
     NODE_DNS_LOOKUP,
     NODE_DNS_LOOKUP_SERVICE,
     NODE_DNS_REVERSE,
-    NODE_DNS_RESOLVE,
-    // A DNS query for one record type other than A/AAAA, sent with res_nsend.
     NODE_DNS_QUERY,
 } NodeDnsKind;
 
@@ -104,7 +102,6 @@ typedef struct NodeDnsPending {
     bool all;
     bool ttl;
     NodeDnsOrder order;
-    int family;
     char *syscall;
     char *host;
     MalValue callback;
@@ -522,8 +519,12 @@ static int dns_exchange_udp(const struct sockaddr *server, socklen_t length, con
     for (;;) {
         struct pollfd poller = {.fd = fd, .events = POLLIN};
         int ready = poll(&poller, 1, DNS_ATTEMPT_TIMEOUT_MS);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0) break;
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            result = -1;
+            break;
+        }
+        if (ready == 0) break;
         ssize_t received = recv(fd, answer, DNS_ANSWER_CAPACITY, 0);
         if (received < 0) {
             if (errno == EINTR) continue;
@@ -608,6 +609,7 @@ static void dns_job_query(NodeDnsJob *job) {
         job->server_count = 1;
     }
     bool refused = false, failed_rcode = false, malformed = false;
+    int transport_error = 0;
     for (int attempt = 0; attempt < DNS_TRIES; attempt++) {
         bool timed_out = false;
         for (usize i = 0; i < job->server_count; i++) {
@@ -619,7 +621,10 @@ static void dns_job_query(NodeDnsJob *job) {
             }
             if (length == 0) timed_out = true;
             if (length == NODE_DNS_MALFORMED) malformed = true;
-            else if (length < 0) refused = refused || errno == ECONNREFUSED;
+            else if (length < 0) {
+                if (errno == ECONNREFUSED) refused = true;
+                else if (transport_error == 0) transport_error = errno;
+            }
             if (length <= 0) continue;
             int rcode = job->answer[3] & 0x0F;
             job->answer_length = length;
@@ -630,12 +635,15 @@ static void dns_job_query(NodeDnsJob *job) {
     }
     if (failed_rcode) return;
     job->answer_length = 0;
-    job->query_error = refused ? "ECONNREFUSED" : malformed ? "EBADRESP" : "ETIMEOUT";
+    if (refused) job->query_error = "ECONNREFUSED";
+    else if (malformed) job->query_error = "EBADRESP";
+    else if (transport_error != 0) job->system_errno = transport_error;
+    else job->query_error = "ETIMEOUT";
 }
 
 static void dns_job_run(void *data) {
     NodeDnsJob *job = data;
-    if (job->kind == NODE_DNS_LOOKUP || job->kind == NODE_DNS_RESOLVE) dns_job_getaddrinfo(job);
+    if (job->kind == NODE_DNS_LOOKUP) dns_job_getaddrinfo(job);
     else if (job->kind == NODE_DNS_QUERY) dns_job_query(job);
     else dns_job_getnameinfo(job);
 }
@@ -656,13 +664,12 @@ static void dns_pending_free(NodeDnsPending *state) {
     free(state);
 }
 
-static MalValue dns_address_object(MalVm *vm, const NodeDnsAddress *address, bool ttl) {
+static MalValue dns_address_object(MalVm *vm, const NodeDnsAddress *address) {
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm))};
     MalRootSpan root;
     mal_gc_root(&root, roots, 1);
     dns_set(vm, roots[0], "address", dns_string(vm, address->text));
-    if (ttl) dns_set(vm, roots[0], "ttl", mal_value_from_i32(0));
-    else dns_set(vm, roots[0], "family", mal_value_from_i32(address->family));
+    dns_set(vm, roots[0], "family", mal_value_from_i32(address->family));
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -705,20 +712,16 @@ static i32 dns_success_values(MalVm *vm, NodeDnsPending *state, NodeDnsJob *job,
     }
     MalArrayObject *list = mal_intrinsic_new_dense_array(vm, 0);
     out[0] = mal_value_from_array_object(list);
-    u32 index = 0;
     for (usize i = 0; i < job->address_count; i++) {
-        if (state->kind == NODE_DNS_RESOLVE && job->addresses[i].family != state->family) continue;
-        MalValue item = state->kind == NODE_DNS_RESOLVE && !state->ttl
-            ? dns_string(vm, job->addresses[i].text)
-            : dns_address_object(vm, &job->addresses[i], state->kind == NODE_DNS_RESOLVE);
-        mal_array_object_store(list, mal_key_index(index++), item);
+        MalValue item = dns_address_object(vm, &job->addresses[i]);
+        mal_array_object_store(list, mal_key_index((u32) i), item);
     }
     return 1;
 }
 
 enum {
-    DNS_T_NS = 2, DNS_T_CNAME = 5, DNS_T_SOA = 6, DNS_T_PTR = 12, DNS_T_MX = 15, DNS_T_TXT = 16,
-    DNS_T_SRV = 33, DNS_T_NAPTR = 35, DNS_T_TLSA = 52, DNS_T_CAA = 257,
+    DNS_T_A = 1, DNS_T_NS = 2, DNS_T_CNAME = 5, DNS_T_SOA = 6, DNS_T_PTR = 12, DNS_T_MX = 15,
+    DNS_T_TXT = 16, DNS_T_AAAA = 28, DNS_T_SRV = 33, DNS_T_NAPTR = 35, DNS_T_TLSA = 52, DNS_T_CAA = 257,
 };
 #define DNS_NAME_CAPACITY 1280
 
@@ -727,6 +730,7 @@ static int dns_query_type(MalString *rrtype) {
         const char *name;
         int type;
     } types[] = {
+        {"A", DNS_T_A}, {"AAAA", DNS_T_AAAA},
         {"CAA", DNS_T_CAA}, {"CNAME", DNS_T_CNAME}, {"MX", DNS_T_MX}, {"NAPTR", DNS_T_NAPTR},
         {"NS", DNS_T_NS}, {"PTR", DNS_T_PTR}, {"SOA", DNS_T_SOA}, {"SRV", DNS_T_SRV},
         {"TLSA", DNS_T_TLSA}, {"TXT", DNS_T_TXT},
@@ -927,7 +931,7 @@ static bool dns_record_value(MalVm *vm, const u8 *message, usize length, usize r
 }
 
 /* Parses a query response into the callback value, or names its c-ares error code. */
-static i32 dns_query_values(MalVm *vm, NodeDnsJob *job, MalValue *out, const char **code) {
+static i32 dns_query_values(MalVm *vm, NodeDnsJob *job, bool with_ttl, MalValue *out, const char **code) {
     const u8 *message = job->answer;
     usize length = (usize) job->answer_length;
     *code = "EBADRESP";
@@ -962,6 +966,7 @@ static i32 dns_query_values(MalVm *vm, NodeDnsJob *job, MalValue *out, const cha
         }
         int type = dns_u16(message + offset);
         int klass = dns_u16(message + offset + 2);
+        u32 ttl = dns_u32(message + offset + 4);
         u16 rdlength = dns_u16(message + offset + 8);
         offset += 10;
         if (offset + rdlength > length) {
@@ -969,7 +974,20 @@ static i32 dns_query_values(MalVm *vm, NodeDnsJob *job, MalValue *out, const cha
             break;
         }
         if (type == job->rrtype && klass == 1) {
-            ok = dns_record_value(vm, message, length, offset, rdlength, type, &roots[1]);
+            if (type == DNS_T_A || type == DNS_T_AAAA) {
+                char text[INET6_ADDRSTRLEN];
+                ok = rdlength == (type == DNS_T_A ? 4 : 16)
+                    && inet_ntop(type == DNS_T_A ? AF_INET : AF_INET6, message + offset, text, sizeof text) != nullptr;
+                if (ok && with_ttl) {
+                    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+                    dns_set(vm, roots[1], "address", dns_string(vm, text));
+                    dns_set(vm, roots[1], "ttl", mal_value_from_f64((f64) ttl));
+                } else if (ok) {
+                    roots[1] = dns_string(vm, text);
+                }
+            } else {
+                ok = dns_record_value(vm, message, length, offset, rdlength, type, &roots[1]);
+            }
             if (ok && vm->completion.kind != MAL_COMPLETION_THROW) {
                 mal_array_object_store(mal_value_to_array_object(roots[0]), mal_key_index(found++), roots[1]);
             }
@@ -1040,10 +1058,14 @@ static bool dns_drain(MalVm *vm) {
     i32 count = 0;
     if (state->kind == NODE_DNS_QUERY && task.result != MAL_HOST_TERMINAL_CANCELLED && job != nullptr) {
         const char *code = job->query_error;
-        if (code == nullptr) count = dns_query_values(vm, job, roots + 3, &code);
-        if (code != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
-            count = 0;
-            roots[2] = dns_exception(vm, state->syscall, code, 0, state->host);
+        if (job->system_errno != 0) {
+            roots[2] = mal_node_dns_system_error(vm, state->syscall, EAI_SYSTEM, job->system_errno, state->host);
+        } else {
+            if (code == nullptr) count = dns_query_values(vm, job, state->ttl, roots + 3, &code);
+            if (code != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
+                count = 0;
+                roots[2] = dns_exception(vm, state->syscall, code, 0, state->host);
+            }
         }
     } else if (task.result == MAL_HOST_TERMINAL_CANCELLED || job == nullptr || job->status != 0) {
         roots[2] = mal_node_dns_system_error(vm, state->syscall, job == nullptr ? EAI_FAIL : job->status,
@@ -1474,8 +1496,7 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
     if (mal_value_is_object(options) && !dns_boolean_option(vm, options, "ttl", &ttl, &present)) {
         return mal_value_new_undefined();
     }
-    int family = mal_string_equals_ascii(rrtype, "A") ? 4 : mal_string_equals_ascii(rrtype, "AAAA") ? 6 : 0;
-    int query_type = family == 0 ? dns_query_type(rrtype) : 0;
+    int query_type = dns_query_type(rrtype);
     usize host_length;
     char *host = dns_c_string(vm, hostname, &host_length);
     if (host == nullptr) return mal_value_new_undefined();
@@ -1499,14 +1520,13 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    state->kind = query_type != 0 ? NODE_DNS_QUERY : NODE_DNS_RESOLVE;
-    state->family = family;
+    state->kind = NODE_DNS_QUERY;
     state->ttl = ttl;
     state->callback = promise ? mal_value_new_undefined() : callback;
     // ANY is not queried: most servers refuse it (RFC 8482). A name holding U+0000 is no DNS
     // name the transport can encode, and querying the prefix before it would answer for another.
     bool null_byte = strlen(host) != host_length;
-    if ((family == 0 && query_type == 0) || null_byte) {
+    if (query_type == 0 || null_byte) {
         MalValue roots[] = {callback, mal_value_new_undefined(), mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
@@ -1544,7 +1564,6 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
     }
     job->kind = state->kind;
     job->host = host;
-    job->family = family;
     job->rrtype = query_type;
     if (!dns_load_servers(vm)) {
         dns_job_free(job);

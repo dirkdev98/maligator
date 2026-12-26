@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,3 +42,38 @@ for (const compiled of [true, false]) {
 		}, 300_000);
 	});
 }
+
+test.runIf(process.platform === "linux")(
+	"reports poll errors without retrying as a timeout",
+	() => {
+		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dns-poll-error-"));
+		try {
+			const interposer = path.join(outDir, "poll-error.so");
+			execFileSync("cc", [
+				"-shared",
+				"-fPIC",
+				"-o",
+				interposer,
+				"tests/local/node-dns-poll-error.c",
+				"-ldl",
+			]);
+			const binary = buildNativeBinary({
+				fixture: "tests/local/node-dns-poll-error.mjs",
+				name: "node-dns-poll-error",
+				outDir,
+			});
+			const invocation = resolveHarnessExecutionInvocation(binary);
+			const result = spawnSync(invocation.executable, invocation.args, {
+				encoding: "utf8",
+				env: { ...process.env, LD_PRELOAD: interposer },
+				timeout: scaledNativeRunTimeoutMs(5000),
+			});
+			if (result.error !== undefined) throw result.error;
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stdout).toBe("callback EIO -5\npromise EIO -5\n");
+			expect(result.stderr).toBe("DNS poll failed\nDNS poll failed\n");
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	},
+);

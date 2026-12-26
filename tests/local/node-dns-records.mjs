@@ -42,12 +42,14 @@ function characterStrings(...texts) {
 }
 
 const TYPES = {
+	A: 1,
 	NS: 2,
 	CNAME: 5,
 	SOA: 6,
 	PTR: 12,
 	MX: 15,
 	TXT: 16,
+	AAAA: 28,
 	SRV: 33,
 	NAPTR: 35,
 	TLSA: 52,
@@ -56,6 +58,14 @@ const TYPES = {
 
 // Record data served for each type; every answer's owner name points back at the question.
 const ANSWERS = {
+	[TYPES.A]: [
+		[192, 0, 2, 10],
+		[192, 0, 2, 20],
+	],
+	[TYPES.AAAA]: [
+		[0x20, 1, 0x0d, 0xb8, ...Array(11).fill(0), 0x10],
+		[0x20, 1, 0x0d, 0xb8, ...Array(11).fill(0), 0x20],
+	],
 	[TYPES.SRV]: [
 		[...u16(0), ...u16(5), ...u16(27017), ...encodeName("a.cluster.test")],
 		[...u16(1), ...u16(0), ...u16(27018), ...encodeName("b.cluster.test")],
@@ -121,12 +131,12 @@ function respond(query, forcedRcode) {
 		0,
 		0,
 	];
-	const answers = records.flatMap((rdata) => [
+	const answers = records.flatMap((rdata, index) => [
 		0xc0,
 		0x0c,
 		...u16(type),
 		...u16(1),
-		...u32(60),
+		...u32(60 + index),
 		...u16(rdata.length),
 		...rdata,
 	]);
@@ -197,9 +207,9 @@ check(
 	`getServers keeps the final port: ${dns.getServers()}`,
 );
 
-const callbackResolve = (method, name) =>
+const callbackResolve = (method, name, ...options) =>
 	new Promise((resolve) =>
-		dns[method](name, (error, result) => resolve(error ?? result)),
+		dns[method](name, ...options, (error, result) => resolve(error ?? result)),
 	);
 
 const expected = {
@@ -281,9 +291,54 @@ for (const [method, name, shape] of errors) {
 }
 
 const resolver = new dns.Resolver();
+const promiseResolver = new dnsPromises.Resolver();
+resolver.setServers([address]);
+promiseResolver.setServers([address]);
+for (const [type, method, addresses] of [
+	["A", "resolve4", ["192.0.2.10", "192.0.2.20"]],
+	["AAAA", "resolve6", ["2001:db8::10", "2001:db8::20"]],
+]) {
+	const hostname = "records.test";
+	const ttl = { ttl: true };
+	const withTtl = addresses.map((ip, index) => ({ address: ip, ttl: 60 + index }));
+	check(
+		plain(await callbackResolve(method, hostname, ttl)) === plain(withTtl),
+		`callback ${type} TTL`,
+	);
+	check(
+		plain(await dnsPromises[method](hostname, ttl)) === plain(withTtl),
+		`promise ${type} TTL`,
+	);
+	check(
+		plain(
+			await new Promise((resolve) =>
+				resolver.resolve(hostname, type, (error, result) => resolve(error ?? result)),
+			),
+		) === plain(addresses),
+		`Resolver ${type}`,
+	);
+	check(
+		plain(await promiseResolver.resolve(hostname, type)) === plain(addresses),
+		`promise Resolver ${type}`,
+	);
+}
+check(
+	plain(await callbackResolve("resolve", "records.test")) ===
+		'["192.0.2.10","192.0.2.20"]',
+	"callback resolve defaults to A",
+);
+check(
+	(await dnsPromises.resolve4("nxdomain.test").catch((error) => error.code)) ===
+		"ENOTFOUND",
+	"A preserves the DNS result code",
+);
+check(
+	(await dnsPromises.resolve6("nodata.test").catch((error) => error.code)) === "ENODATA",
+	"AAAA distinguishes an empty answer",
+);
 check(
 	typeof resolver.resolveSrv === "function" &&
-		typeof new dnsPromises.Resolver().resolveCaa === "function",
+		typeof promiseResolver.resolveCaa === "function",
 	"Resolver methods",
 );
 
