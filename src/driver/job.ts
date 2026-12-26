@@ -136,13 +136,9 @@ export class JobHandler {
 			const deferAll =
 				names === null && wanted.some(({ inputs }) => inputs === undefined);
 			const families: Array<{ output: UnplacedOutput; object: Uint8Array }> = [];
-			const pending: Array<string> = [];
 			const started = performance.now();
 			for (const { name, inputs } of wanted) {
-				if (deferAll || inputs === undefined) {
-					pending.push(name);
-					continue;
-				}
+				if (deferAll || inputs === undefined) continue;
 				families.push(this.#emit(module, name, inputs, request.output, stats));
 			}
 			// One segment per job: a file per object costs more than emitting it.
@@ -173,7 +169,6 @@ export class JobHandler {
 				...(stored?.identity === undefined
 					? {}
 					: { segment: { digest: stored.segment, identity: stored.identity } }),
-				pending,
 				stats,
 			};
 		} catch (error) {
