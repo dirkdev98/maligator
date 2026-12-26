@@ -198,12 +198,12 @@ export class WatchProducers {
 
 	/** Wait for each watcher to spawn and any configured `url` to answer. */
 	async ensure(tasks: ReadonlyArray<ProducerTask>): Promise<void> {
-		const pending: Array<Promise<void>> = [];
-		for (const task of tasks) {
-			if (task.mode !== "watch") continue;
-			const key = JSON.stringify(task.producer);
-			let watcher = this.#running.get(key);
-			if (watcher === undefined) {
+		await Promise.all(
+			tasks.map(async (task) => {
+				if (task.mode !== "watch") return;
+				const key = JSON.stringify(task.producer);
+				const watcher = this.#running.get(key);
+				if (watcher !== undefined) return watcher.ready;
 				const started = this.#start(task);
 				this.#running.set(key, started);
 				// One that stopped, before or after its server answered, starts again for
@@ -212,21 +212,28 @@ export class WatchProducers {
 				void started.exited.then(() => {
 					if (this.#running.get(key) === started) this.#running.delete(key);
 				});
-				watcher = started;
-			}
-			pending.push(watcher.ready);
-		}
-		await Promise.all(pending);
+				return started.ready;
+			}),
+		);
 	}
 
 	#start(task: ProducerTask): RunningWatcher {
 		const [executable, ...args] = task.producer.command;
 		this.#log(`Watching ${task.outputs.join(", ")}: ${describe(task.producer)}`);
-		const child = spawn(executable!, args, {
-			cwd: task.producer.cwd,
-			detached: process.platform !== "win32",
-			stdio: ["ignore", "inherit", "inherit"],
-		});
+		const startError = (error: unknown) =>
+			new BuildConfigError(
+				`cannot run ${describe(task.producer)}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		let child: ChildProcess;
+		try {
+			child = spawn(executable!, args, {
+				cwd: task.producer.cwd,
+				detached: process.platform !== "win32",
+				stdio: ["ignore", "inherit", "inherit"],
+			});
+		} catch (error) {
+			throw startError(error);
+		}
 		const exited = new Promise<string>((resolve) => {
 			child.once("error", (error) => resolve(error.message));
 			child.once("exit", (code, signal) =>
@@ -236,11 +243,7 @@ export class WatchProducers {
 		void exited.then(atProcessEnd(() => signalGroup(child, "SIGTERM")));
 		const spawned = new Promise<void>((resolve, reject) => {
 			child.once("spawn", resolve);
-			child.once("error", (error) =>
-				reject(
-					new BuildConfigError(`cannot run ${describe(task.producer)}: ${error.message}`),
-				),
-			);
+			child.once("error", (error) => reject(startError(error)));
 		});
 		const url = task.producer.url;
 		return {

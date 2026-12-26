@@ -78,6 +78,34 @@ describe("asset producer selection", () => {
 });
 
 describe("asset producer processes", () => {
+	it("handles a synchronous spawn failure beside a failing watcher and can retry", async () => {
+		const cwd = path.join(root, "batch-watcher");
+		const tasks = producerTasks(
+			[
+				declare("retry", {
+					watch: {
+						command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+						cwd: "batch-watcher",
+					},
+				}),
+				declare("invalid", { watch: { command: [process.execPath, "\0"] } }),
+			],
+			"dev",
+		);
+		const [retry] = tasks;
+		const watchers = new WatchProducers(() => {});
+		try {
+			const missing = expect(watchers.ensure(tasks)).rejects.toThrow(BuildConfigError);
+			await missing;
+			await expect(watchers.ensure([retry!])).rejects.toThrow(cwd);
+			mkdirSync(cwd);
+			await watchers.ensure([retry!]);
+			expect(watchers.running).toBe(true);
+		} finally {
+			await watchers.close();
+		}
+	});
+
 	it("reports a missing URL-free watcher to concurrent callers and can start it later", async () => {
 		const directory = path.join(root, "late-watcher");
 		const command = [process.execPath, "-e", "setInterval(() => {}, 1000)"];
