@@ -1077,6 +1077,7 @@ export async function build(
 		const durable = persist === "full" ? (store = makeStore()) : undefined;
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const producer = trace.stage("identity", compilerIdentity);
+		trace.details.producer = producer;
 		const product = productOf(options, trace, durable);
 		if (product.kind === "native")
 			active.keepsRuntime(options.pack!, product.pack.identity);
