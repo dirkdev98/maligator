@@ -10,11 +10,13 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PerformanceProcessInterruptedError } from "../scripts/performance-process.ts";
 import { loadRuntimeGapCatalog } from "../scripts/runtime-gap-catalog.ts";
-import type { RuntimeGapCaseDescriptor } from "../scripts/runtime-gap-catalog.ts";
-import { RUNTIME_GAP_EXPERIMENTS } from "../scripts/runtime-gap-experiment.ts";
+import {
+	RUNTIME_GAP_EXPERIMENTS,
+	runExperimentCommand,
+} from "../scripts/runtime-gap-experiment.ts";
 import {
 	assertRuntimeGapParity,
 	calibrationScaleTimeoutCap,
@@ -29,9 +31,23 @@ import type {
 	KernelOutput,
 } from "../scripts/runtime-gap.ts";
 
+const catalog = loadRuntimeGapCatalog();
 const fixturePaths = new Map(
-	loadRuntimeGapCatalog().cases.map(({ id, fixturePath }) => [id, fixturePath]),
+	catalog.cases.map(({ id, fixturePath }) => [id, fixturePath]),
 );
+
+async function experimentPlan(...args: Array<string>): Promise<unknown> {
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+	try {
+		await runExperimentCommand([...args, "--plan=json"]);
+		expect(log).toHaveBeenCalledTimes(1);
+		const output: unknown = log.mock.calls[0]?.[0];
+		if (typeof output !== "string") throw new Error("expected a JSON plan");
+		return JSON.parse(output);
+	} finally {
+		log.mockRestore();
+	}
+}
 
 function fixtureOutput(id: string): {
 	readonly id: string;
@@ -132,7 +148,6 @@ describe("runtime-gap case catalog", () => {
 					readonly suite: string;
 				}>;
 			};
-			const catalog = loadRuntimeGapCatalog();
 			expect(plan).toMatchObject({
 				preset: "quick",
 				samples: 3,
@@ -148,7 +163,6 @@ describe("runtime-gap case catalog", () => {
 	});
 
 	it("plans an owner selection without implicitly restricting it to the quick preset", () => {
-		const catalog = loadRuntimeGapCatalog();
 		const owner = catalog.cases.find((entry) => entry.suite === "compiler")!.owner;
 		const plan = JSON.parse(
 			execFileSync(
@@ -211,9 +225,7 @@ describe("runtime-gap case catalog", () => {
 	});
 
 	it("records a configurable sequence of warmup blocks", () => {
-		const descriptor = loadRuntimeGapCatalog().cases.find(
-			({ id }) => id === "pair-indexed-control",
-		)!;
+		const descriptor = catalog.cases.find(({ id }) => id === "pair-indexed-control")!;
 		const output = JSON.parse(
 			execFileSync(process.execPath, [descriptor.fixturePath, "1", "5"], {
 				encoding: "utf8",
@@ -477,14 +489,12 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 		).toThrow(RuntimeGapParityError);
 	});
 
-	it("scaffolds an ignored experiment and plans only its declared closure", () => {
+	it("scaffolds an ignored experiment and plans only its declared closure", async () => {
 		const id = `unit-experiment-${process.pid}`;
 		const directory = path.join(RUNTIME_GAP_EXPERIMENTS, id);
 		rmSync(directory, { recursive: true, force: true });
 		try {
-			execFileSync(process.execPath, [
-				"scripts/performance.ts",
-				"experiment",
+			await runExperimentCommand([
 				"new",
 				id,
 				"--from",
@@ -492,21 +502,9 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 				"--control",
 				"predictable-branches",
 			]);
-			const plan = JSON.parse(
-				execFileSync(
-					process.execPath,
-					[
-						"scripts/performance.ts",
-						"experiment",
-						"run",
-						id,
-						"--preset",
-						"smoke",
-						"--plan=json",
-					],
-					{ encoding: "utf8" },
-				),
-			) as { readonly cases: ReadonlyArray<{ readonly id: string }> };
+			const plan = (await experimentPlan("run", id, "--preset", "smoke")) as {
+				readonly cases: ReadonlyArray<{ readonly id: string }>;
+			};
 			expect(plan.cases.map(({ id: caseId }) => caseId).sort()).toEqual(
 				[id, "predictable-branches"].sort(),
 			);
@@ -526,27 +524,14 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 		["intl-number-reuse", false],
 	] as const)(
 		"clones %s with runnable work and its required features",
-		(sourceId, regexp) => {
+		async (sourceId, regexp) => {
 			const id = `unit-clone-${sourceId}-${process.pid}`;
 			const directory = path.join(RUNTIME_GAP_EXPERIMENTS, id);
-			const original = loadRuntimeGapCatalog().cases.find(({ id }) => id === sourceId)!;
+			const original = catalog.cases.find(({ id }) => id === sourceId)!;
 			try {
-				execFileSync(process.execPath, [
-					"scripts/performance.ts",
-					"experiment",
-					"new",
-					id,
-					"--from",
-					sourceId,
-				]);
-				const plan = JSON.parse(
-					execFileSync(
-						process.execPath,
-						["scripts/performance.ts", "experiment", "run", id, "--plan=json"],
-						{ encoding: "utf8" },
-					),
-				) as {
-					readonly cases: ReadonlyArray<RuntimeGapCaseDescriptor>;
+				await runExperimentCommand(["new", id, "--from", sourceId]);
+				const plan = (await experimentPlan("run", id)) as {
+					readonly cases: ReadonlyArray<(typeof catalog.cases)[number]>;
 					readonly buildsByCase: Readonly<Record<string, { readonly engine: unknown }>>;
 				};
 				expect(plan.cases).toHaveLength(1);
@@ -575,37 +560,29 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 		},
 	);
 
-	it("rejects scratch dependencies outside the transported two-file closure", () => {
+	it("rejects scratch dependencies outside the transported two-file closure", async () => {
 		const id = `unit-experiment-dependency-${process.pid}`;
 		const directory = path.join(RUNTIME_GAP_EXPERIMENTS, id);
 		rmSync(directory, { recursive: true, force: true });
 		try {
-			execFileSync(process.execPath, ["scripts/performance.ts", "experiment", "new", id]);
+			await runExperimentCommand(["new", id]);
 			writeFileSync(path.join(directory, "helper.mjs"), "export const value = 1;\n");
 			writeFileSync(
 				path.join(directory, "case.mjs"),
 				'import { value } from "./helper.mjs"; console.log(value);\n',
 			);
-			expect(() =>
-				execFileSync(process.execPath, [
-					"scripts/performance.ts",
-					"experiment",
-					"run",
-					id,
-					"--plan=json",
-				]),
-			).toThrow(/only one source file|self-contained/);
+			await expect(runExperimentCommand(["run", id, "--plan=json"])).rejects.toThrow(
+				/only one source file|self-contained/,
+			);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
 	});
 
-	it("refuses to promote over an existing catalog case", () => {
+	it("refuses to promote over an existing catalog case", async () => {
 		const id = "numeric-scalar-loops";
 		const directory = path.join(RUNTIME_GAP_EXPERIMENTS, id);
-		const catalogCase = loadRuntimeGapCatalog().cases.find(
-			(candidate) => candidate.id === id,
-		)!;
+		const catalogCase = catalog.cases.find((candidate) => candidate.id === id)!;
 		const destination = catalogCase.fixturePath;
 		const original = readFileSync(destination, "utf8");
 		rmSync(directory, { recursive: true, force: true });
@@ -621,14 +598,9 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 			}),
 		);
 		try {
-			expect(() =>
-				execFileSync(process.execPath, [
-					"scripts/performance.ts",
-					"experiment",
-					"promote",
-					id,
-				]),
-			).toThrow(/promotion target already exists/);
+			await expect(runExperimentCommand(["promote", id])).rejects.toThrow(
+				/promotion target already exists/,
+			);
 			expect(readFileSync(destination, "utf8")).toBe(original);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
