@@ -17,6 +17,7 @@ import {
 	artifactProducer,
 	publishArtifactAction,
 	readArtifactAction,
+	readArtifactActionMetadata,
 	tryArtifactActionLock,
 	withArtifactActionLock,
 } from "./artifact-store.ts";
@@ -377,6 +378,20 @@ function resolvedRustArtifacts(
 			...platformLinkArgs(platform, context.toolchain.cross === true),
 		],
 	};
+}
+
+/** Names the runtime library and its components for a pack identity check. */
+export function readRustArtifactMetadata(
+	context: NativeBuildContext,
+): RustArtifacts | undefined {
+	const plan = resolveRustArtifacts(context);
+	const action = readArtifactActionMetadata(
+		context.cacheDirectory,
+		"rust-library",
+		RUST_PRODUCER,
+		plan.cacheKey,
+	);
+	return action === undefined ? undefined : resolvedRustArtifacts(context, action, plan);
 }
 
 function cachedRustArtifacts(
