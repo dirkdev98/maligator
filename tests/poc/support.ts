@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -324,15 +324,23 @@ export function sourceProject(files: Readonly<Record<string, string>>): Project 
 	};
 }
 
-/** Stdout of the product and of Node for the same arguments. */
+/** Successful stdout for the same arguments. Run Node only when requested. */
 export function outputs(
 	target: Project,
 	args: ReadonlyArray<string> = [],
 ): { product: string; node: string } {
+	let reference: string | undefined;
 	return {
-		product: spawnSync(target.output, args, { encoding: "utf8" }).stdout,
-		node: spawnSync(process.execPath, [target.graph.entry, ...args], { encoding: "utf8" })
-			.stdout,
+		product: execFileSync(target.output, args, { encoding: "utf8" }),
+		get node() {
+			return (reference ??= execFileSync(
+				process.execPath,
+				[target.graph.entry, ...args],
+				{
+					encoding: "utf8",
+				},
+			));
+		},
 	};
 }
 
