@@ -10,6 +10,7 @@ import {
 	repositoryRoot,
 	writeResult,
 } from "../manifest.ts";
+import { sameColumnCompiler } from "./evidence.ts";
 import { accesses, columnSource, columnTypes, operations } from "./kernel.ts";
 
 const { values } = parseArgs({
@@ -346,10 +347,7 @@ try {
 		return { id, build: target.build, samples, parity };
 	});
 	const afterBuild = captureRunManifest("selfhost");
-	const sameCompiler =
-		afterBuild.compiler === manifest.compiler &&
-		manifest.compiler !== "unknown" &&
-		afterBuild.revision === manifest.revision;
+	const sameCompiler = sameColumnCompiler(manifest, afterBuild);
 
 	const columns = [];
 	for (const type of columnTypes) {
