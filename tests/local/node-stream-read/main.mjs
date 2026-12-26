@@ -102,6 +102,24 @@ console.log(
 zero.push(null);
 console.log(String(zero.read(10)), zero.read());
 
+const sized = new Readable({ read() {} });
+sized.push(Buffer.from("abcd"));
+let sizeCoercions = 0;
+const size = {
+	toString() {
+		sizeCoercions++;
+		return "\u20031";
+	},
+};
+console.log(
+	"decimal size prefixes",
+	String(sized.read(size)),
+	sizeCoercions,
+	String(sized.read("1e3")),
+	sized.read("0x10"),
+	String(sized.read()),
+);
+
 const initialFlow = [];
 let initialReads = 0;
 const initial = new Readable({

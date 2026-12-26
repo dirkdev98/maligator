@@ -10,6 +10,7 @@
 #include "builtin_async_generator.h"
 #include "builtin_data_view.h"
 #include "builtin_iterator.h"
+#include "builtin_number.h"
 #include "builtin_promise.h"
 #include "error_text.h"
 #include "function_object.h"
@@ -6693,22 +6694,9 @@ static MalValue stream_read_core(MalVm *vm, MalValue receiver, MalValue n_value,
         if (mal_ops_is_number(n_value) && mal_ops_number_as_f64(n_value) == trunc(mal_ops_number_as_f64(n_value))) {
             n = mal_ops_number_as_f64(n_value);
         } else {
-            // Number.parseInt(n, 10)
             MalString *text;
             if (!mal_vm_to_string(vm, n_value, &text)) goto done;
-            // Base 10 only: "1e3" reads 1 and "0x10" reads 0, unlike strtod.
-            const c16 *units = mal_string_code_units(text);
-            usize length = mal_string_length(text), at = 0;
-            while (at < length && (units[at] == ' ' || (units[at] >= '\t' && units[at] <= '\r') ||
-                       units[at] == 0xa0 || units[at] == 0xfeff)) {
-                at++;
-            }
-            bool negative = at < length && units[at] == '-';
-            if (at < length && (units[at] == '-' || units[at] == '+')) at++;
-            usize start = at;
-            f64 value = 0;
-            while (at < length && units[at] >= '0' && units[at] <= '9') value = value * 10 + (units[at++] - '0');
-            n = at == start ? NAN : (negative ? -value : value);
+            n = mal_builtin_parse_int_string(mal_value_from_string(text), 10);
         }
     }
     f64 n_orig = n;
