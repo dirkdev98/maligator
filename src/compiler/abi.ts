@@ -116,6 +116,22 @@ export const MATH_CALLBACKS = {
 	trunc: "_mal_builtin_math_trunc",
 } as const;
 
+/** Method identities consumed by the array iteration guard. */
+export const ArrayIterationMethod = {
+	forEach: 0,
+	some: 1,
+	every: 2,
+	find: 3,
+	findIndex: 4,
+	map: 5,
+	filter: 6,
+	reduce: 7,
+	reduceRight: 8,
+	findLast: 9,
+	findLastIndex: 10,
+	flatMap: 11,
+} as const;
+
 /** The callbacks of the `DataView` accessors that generated code performs itself. */
 export const DATA_VIEW_CALLBACKS = {
 	getInt8: "_mal_dv_get_int8",
