@@ -386,7 +386,7 @@ static bool dgram_drain(MalVm *vm) {
     return true;
 }
 
-static bool dgram_ascii_string(MalVm *vm, MalValue value, char *out, usize capacity) {
+static bool dgram_address_text(MalVm *vm, MalValue value, char *out, usize capacity, usize *utf8_length) {
     MalString *text = nullptr;
     if (mal_value_is_string(value)) text = mal_value_to_string(value);
     else if (!mal_vm_to_string(vm, value, &text)) return false;
@@ -396,6 +396,7 @@ static bool dgram_ascii_string(MalVm *vm, MalValue value, char *out, usize capac
         mal_vm_throw_allocation_error(vm);
         return false;
     }
+    if (utf8_length != nullptr) *utf8_length = length;
     if (length >= capacity) length = capacity - 1;
     memcpy(out, bytes, length);
     out[length] = '\0';
@@ -506,7 +507,7 @@ static bool dgram_port(MalVm *vm, MalValue value, bool allow_zero, u16 *out) {
     return true;
 }
 
-static int dgram_open(MalDgramSocket *state, const struct sockaddr_storage *address, socklen_t length) {
+static int dgram_open(MalDgramSocket *state) {
     int fd = socket(state->family, SOCK_DGRAM, 0);
     if (fd < 0) return errno;
     int one = 1;
@@ -525,11 +526,6 @@ static int dgram_open(MalDgramSocket *state, const struct sockaddr_storage *addr
         int only = state->ipv6_only ? 1 : 0;
         (void) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof(only));
     }
-    if (bind(fd, (const struct sockaddr *) address, length) != 0) {
-        int error = errno;
-        close(fd);
-        return error;
-    }
     if (state->recv_buffer_size > 0) {
         (void) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &state->recv_buffer_size, sizeof(int));
     }
@@ -538,6 +534,23 @@ static int dgram_open(MalDgramSocket *state, const struct sockaddr_storage *addr
     }
     state->fd = fd;
     return 0;
+}
+
+static void dgram_close_fd(MalDgramSocket *state) {
+    if (state->fd < 0) return;
+    close(state->fd);
+    state->fd = -1;
+}
+
+static int dgram_bind_fd(MalDgramSocket *state, const MalNodeNetAddress *endpoint) {
+    if (state->fd < 0) {
+        int error = dgram_open(state);
+        if (error != 0) return error;
+    }
+    if (bind(state->fd, (const struct sockaddr *) &endpoint->storage, endpoint->length) == 0) return 0;
+    int error = errno;
+    dgram_close_fd(state);
+    return error;
 }
 
 static bool dgram_start(MalVm *vm, MalDgramSocket *state) {
@@ -557,8 +570,7 @@ static bool dgram_start(MalVm *vm, MalDgramSocket *state) {
 
 static int dgram_activate_bound(MalVm *vm, MalDgramSocket *state) {
     if (!dgram_start(vm, state)) {
-        close(state->fd);
-        state->fd = -1;
+        dgram_close_fd(state);
         return EIO;
     }
     state->bound = true;
@@ -566,7 +578,7 @@ static int dgram_activate_bound(MalVm *vm, MalDgramSocket *state) {
 }
 
 static int dgram_bind_endpoint(MalVm *vm, MalDgramSocket *state, const MalNodeNetAddress *endpoint) {
-    int error = dgram_open(state, &endpoint->storage, endpoint->length);
+    int error = dgram_bind_fd(state, endpoint);
     return error == 0 ? dgram_activate_bound(vm, state) : error;
 }
 
@@ -590,6 +602,7 @@ static MalValue dgram_bind_done(
             error = dgram_bind_endpoint(vm, state, &endpoint);
         if (error) roots[0] = dgram_address_error(vm, error, "bind", ip, port);
     }
+    if (!state->bound) dgram_close_fd(state);
     if (state->bound) {
         MalValue event = dgram_ascii(vm, "listening");
         dgram_call_method(vm, socket, "emit", &event, 1);
@@ -1159,6 +1172,7 @@ static void dgram_close_handle(MalVm *vm, MalDgramSocket *state) {
     state->closed = true;
     state->connected = false;
     if (state->operation == 0) {
+        dgram_close_fd(state);
         dgram_unlink(state);
         free(state);
         return;
@@ -1175,8 +1189,7 @@ static void dgram_close_handle(MalVm *vm, MalDgramSocket *state) {
     state->send_queue_count = 0;
     mal_host_operation_unbind(&state->host->tasks, state->operation, state);
     (void) mal_host_operation_complete(&state->host->tasks, state->operation, MAL_HOST_TERMINAL_OK, nullptr, nullptr);
-    close(state->fd);
-    state->fd = -1;
+    dgram_close_fd(state);
     (void) vm;
 }
 
@@ -1346,7 +1359,7 @@ static MalValue dgram_set_multicast_interface(
     MalDgramSocket *state = dgram_find(receiver);
     if (!dgram_healthy(vm, state)) return mal_value_new_undefined();
     char text[MAL_NET_ADDRESS_MAX];
-    if (!dgram_ascii_string(vm, value, text, sizeof(text))) return mal_value_new_undefined();
+    if (!dgram_address_text(vm, value, text, sizeof(text), nullptr)) return mal_value_new_undefined();
     int result = -1;
     errno = EINVAL;
     if (state->family == AF_INET) {
@@ -1400,22 +1413,24 @@ static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *a
         return undefined;
     }
     char group_text[MAL_NET_ADDRESS_MAX];
-    if (!dgram_ascii_string(vm, group, group_text, sizeof(group_text))) return undefined;
+    if (!dgram_address_text(vm, group, group_text, sizeof(group_text), nullptr)) return undefined;
+    state = dgram_find(receiver);
+    if (!dgram_healthy(vm, state)) return undefined;
     struct ip_mreq ipv4 = {0};
     struct ipv6_mreq ipv6 = {0};
-    bool v4 = state->family == AF_INET;
-    if (inet_pton(state->family, group_text,
+    int family = state->family;
+    bool v4 = family == AF_INET;
+    if (inet_pton(family, group_text,
             v4 ? (void *) &ipv4.imr_multiaddr : (void *) &ipv6.ipv6mr_multiaddr) != 1) {
         dgram_throw_system(vm, EINVAL, syscall);
         return undefined;
     }
     if (!mal_value_is_nil(interface)) {
-        MalString *text;
-        if (!mal_vm_to_string(vm, interface, &text)) return undefined;
         char selector[INET6_ADDRSTRLEN + IF_NAMESIZE];
-        if (!dgram_ascii_string(vm, mal_value_from_string(text), selector, sizeof selector)) return undefined;
-        if (strlen(selector) != mal_string_length(text)
-            || !dgram_membership_interface(selector, state->family, &ipv4.imr_interface, &ipv6.ipv6mr_interface)) {
+        usize length;
+        if (!dgram_address_text(vm, interface, selector, sizeof selector, &length)) return undefined;
+        if (length >= sizeof selector || strlen(selector) != length
+            || !dgram_membership_interface(selector, family, &ipv4.imr_interface, &ipv6.ipv6mr_interface)) {
             dgram_throw_system(vm, EINVAL, syscall);
             return undefined;
         }
@@ -1423,28 +1438,30 @@ static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *a
     state = dgram_find(receiver);
     if (!dgram_healthy(vm, state)) return undefined;
     bool implicit_bind = add && !state->bound && !state->binding;
+    bool open_for_bind = add && state->binding && state->fd < 0;
+    int error = 0;
     if (implicit_bind) {
         MalNodeNetAddress endpoint;
-        int error = EINVAL;
-        if (mal_node_dns_ip_literal(dgram_default_address(vm, state, undefined, true), state->family, 0, &endpoint))
-            error = dgram_open(state, &endpoint.storage, endpoint.length);
-        if (error != 0) {
-            dgram_throw_system(vm, error, syscall);
-            return undefined;
-        }
+        error = EINVAL;
+        if (mal_node_dns_ip_literal(dgram_default_address(vm, state, undefined, true), family, 0, &endpoint))
+            error = dgram_bind_fd(state, &endpoint);
+    } else if (open_for_bind) {
+        // Join on the descriptor that the pending bind will use once lookup completes.
+        error = dgram_open(state);
+    }
+    if (error != 0) {
+        dgram_throw_system(vm, error, syscall);
+        return undefined;
     }
     int result = v4
         ? setsockopt(state->fd, IPPROTO_IP, add ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &ipv4, sizeof ipv4)
         : setsockopt(state->fd, IPPROTO_IPV6, add ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &ipv6, sizeof ipv6);
-    int error = result == 0 ? 0 : errno;
+    error = result == 0 ? 0 : errno;
     if (implicit_bind) {
         // A failed join must not publish the socket or start a referenced read.
         if (error == 0) error = dgram_activate_bound(vm, state);
-        else {
-            close(state->fd);
-            state->fd = -1;
-        }
-    }
+        else dgram_close_fd(state);
+    } else if (open_for_bind && error != 0) dgram_close_fd(state);
     if (error != 0) dgram_throw_system(vm, error, syscall);
     return undefined;
 }

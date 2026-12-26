@@ -7,7 +7,7 @@
 unsigned int if_nametoindex(const char *name) {
     unsigned int (*next)(const char *) = dlsym(RTLD_NEXT, "if_nametoindex");
     // Give loopback a test alias without changing the guest's interfaces.
-    return next(strcmp(name, "test_loopback") == 0 ? "lo" : name);
+    return next(strcmp(name, "test_lo_é") == 0 ? "lo" : name);
 }
 
 int main(int argc, char **argv) {
