@@ -1251,22 +1251,15 @@ static inline void mal_poc_stress_effect(MalVm *vm) {
 
 static const MalNativeFunctionCallback known_builtins[] = {MAL_POC_BUILTINS};
 static_assert(countof(known_builtins) == MAL_POC_BUILTIN_COUNT);
-
-static MalValue mal_poc_call_known(
-    MalVm *vm, MalNativeFunctionCallback callback, MalValue receiver, const MalValue *args, i32 count) {
-    MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(vm, &roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
-    mal_poc_stress_effect(vm);
-    vm->gc_native_frames++;
-    MalValue result = callback(vm, receiver, args, count, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
-    vm->gc_native_frames--;
-    mal_gc_callee_roots_end(vm, &roots);
-    return result;
-}
+static const MalStringLeaf known_leaves[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTIN_LEAVES};
 
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count) {
-    return mal_poc_call_known(vm, known_builtins[builtin], receiver, args, count);
+    MalNativeFunctionCallback callback = known_builtins[builtin];
+    MalStringLeaf leaf = known_leaves[builtin];
+    // A leaf reaches no safepoint, so a stressed collector takes the other way.
+    if (leaf != nullptr && !vm->gc_stress_enabled) return leaf(vm, callback, receiver, args, count);
+    return mal_vm_call_known_native(vm, callback, receiver, args, count);
 }
 
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
@@ -1276,6 +1269,13 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     }
     if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
         return mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right));
+    }
+    MalValue text;
+    if (op == MAL_POC_ADD && mal_ops_try_add_string_int32(&vm->heap, left, right, &text)) return text;
+    if (op >= MAL_POC_LT && op <= MAL_POC_GE && mal_value_is_string(left) && mal_value_is_string(right)) {
+        i32 order = mal_string_compare(mal_value_to_string(left), mal_value_to_string(right));
+        return mal_value_new_boolean(op == MAL_POC_LT ? order < 0 : op == MAL_POC_LE ? order <= 0
+            : op == MAL_POC_GT ? order > 0 : order >= 0);
     }
     if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
     MalBinaryOp binary = binary_ops[op];
@@ -2754,7 +2754,7 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
         return mal_builtin_string_char_code_at_number(receiver, mal_ops_number_as_f64(argument));
     }
     if (known)
-        return mal_poc_call_known(
+        return mal_vm_call_known_native(
             vm, mal_builtin_string_char_code_at_callback, receiver, &argument, 1);
     return mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
@@ -6823,13 +6823,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_TEMPLATE_LENGTH:
         if (count != 3 || !mal_value_is_int32(operands[2])) abort();
         return mal_vm_string_concat_length(vm, operands[0], operands[1], (u32) mal_value_to_i32(operands[2]));
-    case MAL_POC_RUNTIME_TEMPLATE_CONCAT: {
-        if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS) abort();
-        MalValue parts[MAL_STRING_CONCAT_MAX_INPUTS];
-        // The slow helper roots and may replace temporary operands during formatting.
-        memcpy(parts, operands, (usize) count * sizeof(*parts));
-        return mal_vm_concat_strings(vm, parts, count, true);
-    }
+    case MAL_POC_RUNTIME_TEMPLATE_CONCAT:
+        return mal_vm_concat_strings(vm, operands, count, true);
     MAL_POC_RUNTIME_ELSEWHERE
     case MAL_POC_RUNTIME_FUNCTION_COUNT:
         break;

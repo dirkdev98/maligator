@@ -1,4 +1,5 @@
 import * as abi from "../compiler/abi.ts";
+import type { BuiltinName } from "../compiler/builtins.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import { Effect, RUNTIME } from "../compiler/runtime-operations.ts";
@@ -33,7 +34,39 @@ function builtinCallback(
 ): string {
 	if (owner === GLOBAL_FUNCTIONS)
 		return `[${index}] = mal_known_native_mal_builtin_${name.toLowerCase()}_constructor,`;
-	return `[${index}] = mal_known_native_mal_builtin_${owner.toLowerCase().replace(".", "_")}_${upperSnake(name.replace("NaN", "Nan")).toLowerCase()},`;
+	return `[${index}] = mal_known_native_mal_builtin_${builtinSymbol(owner, name)},`;
+}
+
+/** What the runtime calls the built-in function `owner.name` in its symbols. */
+function builtinSymbol(owner: string, name: string): string {
+	return `${owner.toLowerCase().replace(".", "_")}_${upperSnake(name.replace("NaN", "Nan")).toLowerCase()}`;
+}
+
+/** The methods of strings that have a `MalStringLeaf` in `builtin_string.h`. */
+const LEAF_METHODS: ReadonlySet<BuiltinName> = new Set([
+	"at",
+	"charAt",
+	"charCodeAt",
+	"codePointAt",
+	"endsWith",
+	"includes",
+	"indexOf",
+	"padEnd",
+	"padStart",
+	"repeat",
+	"slice",
+	"startsWith",
+	"substring",
+	"trim",
+	"trimEnd",
+	"trimStart",
+]);
+
+/** The entry of a built-in function in a C array of leaves, or nothing when it has none. */
+function builtinLeaf({ owner, name }: (typeof BUILTINS)[number], index: number): string {
+	return LEAF_METHODS.has(name)
+		? `[${index}] = mal_builtin_${builtinSymbol(owner, name)}_leaf,`
+		: "";
 }
 
 /** Members the header names with `prefix`, spelled its own way where `spellings` says so. */
@@ -332,6 +365,7 @@ export function compilerAbiAssertions(header: string): string {
 		...realms,
 		"#endif",
 		`#define MAL_POC_BUILTINS ${BUILTINS.map(builtinCallback).join(" ")}`,
+		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SLOT_ACCESSES ${runtimeCases(RUNTIME.filter(accessesSlot))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
 		"",

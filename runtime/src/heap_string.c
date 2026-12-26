@@ -48,10 +48,11 @@ static MalString *mal_string_new_cell(MalHeap *heap, usize length, bool latin1) 
         return nullptr;
     }
     // A constant size lets the allocator fold the size class for the common short string.
+    // Nothing traces the units of such a string, so what the cell held before is harmless.
     MalString *string =
         length <= (latin1 ? MAL_STRING_INLINE_LATIN1_CODE_UNITS : MAL_STRING_INLINE_CODE_UNITS)
-        ? mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING)
-        : mal_heap_alloc(heap,
+        ? mal_heap_alloc_uninitialized(heap, sizeof(MalString), MAL_HEAP_STRING)
+        : mal_heap_alloc_uninitialized(heap,
             latin1 ? mal_string_inline_latin1_bytes(length) : mal_string_inline_utf16_bytes(length),
             MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, latin1, length);
@@ -784,6 +785,11 @@ static void mal_string_copy_narrow_contents(const MalString *string, u8 *destina
 
 void mal_string_copy_latin1_to(const MalString *string, u8 *destination) {
     if (!string->latin1) abort();
+    const u8 *units = mal_string_contiguous_latin1(string);
+    if (units != nullptr && string->length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+        mal_string_copy_inline_latin1(destination, units, string->length);
+        return;
+    }
     mal_string_copy_narrow_contents(string, destination);
 }
 
@@ -1045,7 +1051,7 @@ static MalString *mal_string_new_dependent_resolved(
     if (parent->storage == MAL_STRING_STORAGE_CONS ||
         parent->storage == MAL_STRING_STORAGE_DEPENDENT) abort();
     MAL_PERF_COUNT(string_allocations);
-    MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
+    MalString *string = mal_heap_alloc_uninitialized(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_DEPENDENT, parent->latin1, length);
     string->parent = parent;
     string->slice_offset = (u32) offset;
@@ -1392,6 +1398,18 @@ bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right,
     if (!mal_checked_size_add(left->length, right->length, MAL_STRING_MAX_CODE_UNITS, &length)) {
         return false;
     }
+    // A loop that builds a string mostly appends a short piece to a buffer with room for it.
+    if (left->storage == MAL_STRING_STORAGE_DEPENDENT && right->length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
+        left->parent->latin1 && mal_string_appends(left, right) && length <= left->parent->hash) {
+        MalString *buffer = left->parent;
+        const u8 *units = mal_string_contiguous_latin1(right);
+        if (units != nullptr) {
+            mal_string_copy_inline_latin1((u8 *) buffer->latin1_units + buffer->length, units, right->length);
+            buffer->length = (u32) length;
+            *out = mal_string_new_dependent_resolved(heap, buffer, 0, length);
+            return true;
+        }
+    }
     if (length > 4 && length <= MAL_STRING_SHORT_CONCAT_MAX &&
         left->latin1 && right->latin1 &&
         left->storage < MAL_STRING_STORAGE_DEPENDENT && right->storage < MAL_STRING_STORAGE_DEPENDENT) {
@@ -1449,7 +1467,7 @@ static MalString *mal_string_new_latin1(
 
 MalString *mal_string_new_inline_latin1(MalHeap *heap, const u8 *units, usize length) {
     if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS) abort();
-    MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
+    MalString *string = mal_heap_alloc_uninitialized(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
     mal_string_copy_inline_latin1(mal_string_inline_latin1(string), units, length);
     MAL_PERF_COUNT(string_allocations);
@@ -2005,43 +2023,6 @@ static MalStringRopeEquality mal_string_rope_equals_segment(
     }
 }
 
-/**
- * Equal-length Latin-1 runs of 1 to 16 units, compared as a head and a tail word that
- * overlap for lengths between the word sizes. Every read stays inside the run.
- */
-static inline bool mal_string_short_latin1_equal(const u8 *left, const u8 *right, usize length) {
-    if (length >= 8) {
-        u64 left_head, right_head, left_tail, right_tail;
-        memcpy(&left_head, left, sizeof(left_head));
-        memcpy(&right_head, right, sizeof(right_head));
-        memcpy(&left_tail, left + length - sizeof(left_tail), sizeof(left_tail));
-        memcpy(&right_tail, right + length - sizeof(right_tail), sizeof(right_tail));
-        return ((left_head ^ right_head) | (left_tail ^ right_tail)) == 0;
-    }
-    if (length >= 4) {
-        u32 left_head, right_head, left_tail, right_tail;
-        memcpy(&left_head, left, sizeof(left_head));
-        memcpy(&right_head, right, sizeof(right_head));
-        memcpy(&left_tail, left + length - sizeof(left_tail), sizeof(left_tail));
-        memcpy(&right_tail, right + length - sizeof(right_tail), sizeof(right_tail));
-        return ((left_head ^ right_head) | (left_tail ^ right_tail)) == 0;
-    }
-    if (length >= 2) {
-        u16 left_head, right_head, left_tail, right_tail;
-        memcpy(&left_head, left, sizeof(left_head));
-        memcpy(&right_head, right, sizeof(right_head));
-        memcpy(&left_tail, left + length - sizeof(left_tail), sizeof(left_tail));
-        memcpy(&right_tail, right + length - sizeof(right_tail), sizeof(right_tail));
-        return ((left_head ^ right_head) | (left_tail ^ right_tail)) == 0;
-    }
-    return left[0] == right[0];
-}
-
-static inline const u8 *mal_string_flat_latin1_units(const MalString *string) {
-    return string->storage == MAL_STRING_STORAGE_INLINE
-        ? mal_string_inline_latin1(string) : string->latin1_units;
-}
-
 bool mal_string_equals_same_length(const MalString *left, const MalString *right) {
     // Computing a missing hash adds an unnecessary full pass before comparison.
     if (left->hash_valid && right->hash_valid && left->hash != right->hash) {
@@ -2085,6 +2066,19 @@ bool mal_string_equals_same_length(const MalString *left, const MalString *right
 i32 mal_string_compare(const MalString *left, const MalString *right) {
     if (left == right) return 0;
     usize min_length = left->length < right->length ? left->length : right->length;
+    const u8 *left_units = mal_string_contiguous_latin1(left);
+    const u8 *right_units = left_units == nullptr ? nullptr : mal_string_contiguous_latin1(right);
+    if (right_units != nullptr) {
+        // Words mostly differ in their first units, before a libc call pays for itself.
+        usize inline_end = min_length < 8 ? min_length : 8;
+        for (usize i = 0; i < inline_end; i++) {
+            if (left_units[i] != right_units[i]) return left_units[i] < right_units[i] ? -1 : 1;
+        }
+        i32 order = min_length == inline_end ? 0
+            : memcmp(left_units + inline_end, right_units + inline_end, min_length - inline_end);
+        if (order != 0) return order < 0 ? -1 : 1;
+        return left->length < right->length ? -1 : left->length > right->length;
+    }
     i32 structural_result;
     if (mal_string_compare_structural(left, right, &structural_result, false)) {
         return structural_result;

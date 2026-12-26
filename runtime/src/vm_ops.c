@@ -218,23 +218,23 @@ static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 coun
     return built ? result : nullptr;
 }
 
-MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count, bool template) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || parts == nullptr) abort();
+// Keeps the rooted copy of the operands, which conversions replace, off the short case's frame.
+static __attribute__((noinline)) MalValue mal_vm_concat_strings_rooted(
+    MalVm *vm, const MalValue *operands, i32 count, bool template
+) {
+    MalString *result = nullptr;
+    MalValue parts[MAL_STRING_CONCAT_MAX_INPUTS];
+    memcpy(parts, operands, (usize) count * sizeof(*parts));
     MalRootSpan span;
     mal_gc_root(&span, parts, count);
     MalString *strings[MAL_STRING_CONCAT_MAX_INPUTS];
-    MalString *result = nullptr;
     for (i32 i = 0; i < count; i++) {
         if (mal_value_is_string(parts[i])) {
             strings[i] = mal_value_to_string(parts[i]);
             continue;
         }
-        if (mal_value_is_int32(parts[i]))
-            result = mal_ops_try_concat_int32_parts(&vm->heap, parts, count, template);
-        if (result == nullptr && mal_ops_is_number(parts[i]))
-            result = mal_ops_try_concat_number_parts(&vm->heap, parts, count,
-                template ? MAL_STRING_SHORT_CONCAT_MAX : MAL_STRING_CELL_LATIN1_CODE_UNITS);
+        if (mal_ops_is_number(parts[i]))
+            result = mal_ops_try_concat_number_parts(&vm->heap, parts, count);
         if (result != nullptr) break;
         result = mal_vm_concat_mixed_parts(vm, parts, count, template);
         if (result == nullptr) goto overflow;
@@ -251,6 +251,15 @@ overflow:
     mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
     mal_gc_unroot(&span);
     return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count, bool template) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || operands == nullptr) abort();
+    // Allocation runs no collection, so a result that takes one copy needs no roots.
+    MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, operands, count, template);
+    if (flat != nullptr) return mal_value_from_string(flat);
+    return mal_vm_concat_strings_rooted(vm, operands, count, template);
 }
 
 static bool mal_local_string_builder_copy(MalLocalStringBuilder *builder, MalString *string) {

@@ -186,12 +186,8 @@ static bool mal_builtin_string_segments_equal(
     // Search needles are mostly a few units long, where a libc memcmp call costs more
     // than the comparison itself.
     if (left->latin1 && right->latin1 && length <= 16) {
-        const u8 *a = left->latin1_units + left_offset;
-        const u8 *b = right->latin1_units + right_offset;
-        for (usize i = 0; i < length; i++) {
-            if (a[i] != b[i]) return false;
-        }
-        return true;
+        return length == 0 || mal_string_short_latin1_equal(
+            left->latin1_units + left_offset, right->latin1_units + right_offset, length);
     }
     if (left->latin1 == right->latin1) {
         const void *a = left->latin1
@@ -218,6 +214,13 @@ static bool mal_builtin_string_matches_at(const MalString *string, const MalStri
         return true;
     }
 
+    const u8 *units = mal_string_contiguous_latin1(string);
+    const u8 *needle_units = mal_string_contiguous_latin1(search);
+    if (units != nullptr && needle_units != nullptr) {
+        return search_length <= 16
+            ? mal_string_short_latin1_equal(units + position, needle_units, search_length)
+            : memcmp(units + position, needle_units, search_length) == 0;
+    }
     MalStringSegment left, right;
     if (mal_string_try_get_segment(string, position, search_length, &left) &&
         mal_string_try_get_segment(search, 0, search_length, &right)) {
@@ -595,12 +598,50 @@ static c16 mal_builtin_string_copy_cursor_read(MalBuiltinStringCopyCursor *curso
     return mal_string_segment_code_unit_at(&cursor->segment, cursor->local++);
 }
 
-static i64 mal_builtin_string_find(const MalString *string, const MalString *search, usize from, usize length) {
-    usize search_length = mal_string_length(search);
-    if (search_length > length || from > length - search_length) return -1;
-    if (search_length == 0) return (i64) from;
-    if (string == search) return 0;
+/**
+ * Finds a needle of fewer than `MAL_STRING_SEARCH_INLINE_UNITS` units that starts at or after
+ * `from`, where it still fits. Comparing the first and the last unit of eight starts at a time
+ * leaves few to verify, however common the first unit is.
+ */
+static i64 mal_builtin_string_find_latin1(
+    const u8 *units, usize from, usize length, const u8 *needle, usize needle_length
+) {
+    const u64 ones = UINT64_C(0x0101010101010101), tops = UINT64_C(0x8080808080808080);
+    const u64 first = ones * needle[0], last = ones * needle[needle_length - 1];
+    const u8 *ends = units + needle_length - 1;
+    usize starts = length - needle_length + 1;
+    usize position = from;
+    if (needle_length == 1 && starts - from > 32) {
+        const u8 *match = memchr(units + from, needle[0], starts - from);
+        return match == nullptr ? -1 : match - units;
+    }
+    while (position < starts && starts - from >= 8) {
+        // The last word looks at some starts again, which didn't match, and at none before `from`.
+        if (position + 8 > starts) position = starts - 8;
+        u64 head, tail;
+        memcpy(&head, units + position, sizeof(head));
+        memcpy(&tail, ends + position, sizeof(tail));
+        u64 difference = (head ^ first) | (tail ^ last);
+        // A borrow can flag a unit above a real match, so each one is verified in full.
+        for (u64 found = (difference - ones) & ~difference & tops; found != 0; found &= found - 1) {
+            usize start = position + ((usize) __builtin_ctzll(found) >> 3);
+            if (needle_length <= 16 ? mal_string_short_latin1_equal(units + start, needle, needle_length)
+                    : memcmp(units + start, needle, needle_length) == 0) return (i64) start;
+        }
+        position += 8;
+    }
+    for (; position < starts; position++) {
+        if (units[position] == needle[0] && ends[position] == needle[needle_length - 1] &&
+            memcmp(units + position, needle, needle_length) == 0) return (i64) position;
+    }
+    return -1;
+}
 
+// A nonempty needle that fits, where either string is UTF-16, a rope, or a long needle.
+static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
+    const MalString *string, const MalString *search, usize from, usize length
+) {
+    usize search_length = mal_string_length(search);
     if (search_length == 1 && string->storage != MAL_STRING_STORAGE_CONS) {
         MalStringSegment segment = mal_string_flat_segment((MalString *) string);
         segment.length = length;
@@ -673,6 +714,21 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
 done:
     if (!contiguous) mal_string_iterator_dispose(&iterator);
     return result;
+}
+
+static i64 mal_builtin_string_find(const MalString *string, const MalString *search, usize from, usize length) {
+    usize search_length = mal_string_length(search);
+    if (search_length > length || from > length - search_length) return -1;
+    if (search_length == 0) return (i64) from;
+    if (string == search) return 0;
+    if (search_length < MAL_STRING_SEARCH_INLINE_UNITS) {
+        const u8 *units = mal_string_contiguous_latin1(string);
+        const u8 *needle_units = mal_string_contiguous_latin1(search);
+        if (units != nullptr && needle_units != nullptr) {
+            return mal_builtin_string_find_latin1(units, from, length, needle_units, search_length);
+        }
+    }
+    return mal_builtin_string_find_leaves(string, search, from, length);
 }
 
 static i64 mal_builtin_string_reverse_find(
@@ -5333,6 +5389,198 @@ bool mal_builtin_string_trim_span_length_direct(
         mal_builtin_string_trim_span_length_locked(subject_value, start, end, out);
 }
 
+/*
+ * The calls that `mal_string_leaf_*` answers have a string receiver and arguments that need no
+ * conversion. They reach no safepoint, so compiled code enters them without roots or a native
+ * frame. `MAL_VALUE_EMPTY` stands for any other call, which goes to the method itself.
+ */
+
+/** The index at `args[at]` within a string of `length` units, or false when it isn't an int32. */
+static inline bool mal_string_leaf_index(
+    const MalValue *args, i32 count, i32 at, usize missing, usize length, usize *index
+) {
+    if (count <= at || mal_value_is_undefined(args[at])) {
+        *index = missing;
+        return true;
+    }
+    if (!mal_value_is_int32(args[at])) return false;
+    i32 given = mal_value_to_i32(args[at]);
+    *index = given < 0 ? 0 : (usize) given < length ? (usize) given : length;
+    return true;
+}
+
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_search(
+    MalValue receiver, const MalValue *args, i32 count, MalStringSearchOp operation
+) {
+    if (count < 1 || !mal_value_is_string(receiver) || !mal_value_is_string(args[0])) return MAL_VALUE_EMPTY;
+    const MalString *string = mal_value_to_string(receiver), *search = mal_value_to_string(args[0]);
+    usize length = string->length, search_length = search->length, position;
+    if (!mal_string_leaf_index(args, count, 1, operation == MAL_STRING_SEARCH_ENDS_WITH ? length : 0,
+            length, &position)) return MAL_VALUE_EMPTY;
+    if (operation == MAL_STRING_SEARCH_STARTS_WITH)
+        return mal_value_new_boolean(mal_builtin_string_matches_at(string, search, position));
+    if (operation == MAL_STRING_SEARCH_ENDS_WITH)
+        return mal_value_new_boolean(search_length <= position &&
+            mal_builtin_string_matches_at(string, search, position - search_length));
+    i64 found = mal_builtin_string_find(string, search, position, length);
+    return operation == MAL_STRING_SEARCH_INCLUDES ? mal_value_new_boolean(found >= 0) : mal_value_from_i32((i32) found);
+}
+
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_character(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalStringCharacterOp operation
+) {
+    if (count < 1 || !mal_builtin_string_is_flat_value(receiver) || !mal_value_is_int32(args[0])) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver);
+    i64 index = mal_value_to_i32(args[0]);
+    if (operation == MAL_STRING_CHARACTER_AT && index < 0) index += string->length;
+    if (index < 0 || index >= string->length) {
+        return operation == MAL_STRING_CHARACTER_CHAR_AT ? mal_builtin_string_empty(vm)
+            : operation == MAL_STRING_CHARACTER_CHAR_CODE_AT ? mal_value_new_nan() : MAL_VALUE_UNDEFINED;
+    }
+    if (operation == MAL_STRING_CHARACTER_CODE_POINT_AT)
+        return mal_value_from_i32((i32) mal_builtin_string_code_point_in_range(string, (usize) index, string->length));
+    c16 unit = mal_string_code_unit_at(string, (usize) index);
+    return operation == MAL_STRING_CHARACTER_CHAR_CODE_AT ? mal_value_from_i32(unit)
+        : mal_value_from_string(mal_intrinsic_code_unit(vm, unit));
+}
+
+/** `offset` to `offset + length` of `string`, without a second look at a short flat range. */
+static MalValue mal_string_leaf_slice(MalVm *vm, MalString *string, usize offset, usize length) {
+    if (length > 1 && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS && length != string->length) {
+        const u8 *units = mal_string_contiguous_latin1(string);
+        if (units != nullptr)
+            return mal_value_from_string(mal_string_new_inline_latin1(&vm->heap, units + offset, length));
+    }
+    return mal_builtin_string_slice(vm, string, offset, length);
+}
+
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_range(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalStringRangeOp operation
+) {
+    if (count < 1 || !mal_value_is_string(receiver) || !mal_value_is_int32(args[0])) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver);
+    i64 length = string->length, start = mal_value_to_i32(args[0]), end = length;
+    if (count > 1 && !mal_value_is_undefined(args[1])) {
+        if (!mal_value_is_int32(args[1])) return MAL_VALUE_EMPTY;
+        end = mal_value_to_i32(args[1]);
+    }
+    if (operation == MAL_STRING_RANGE_SLICE) {
+        if (start < 0) start += length;
+        if (end < 0) end += length;
+    }
+    start = start < 0 ? 0 : start < length ? start : length;
+    end = end < 0 ? 0 : end < length ? end : length;
+    if (end < start) {
+        if (operation == MAL_STRING_RANGE_SLICE) return mal_builtin_string_empty(vm);
+        i64 swap = start;
+        start = end;
+        end = swap;
+    }
+    return mal_string_leaf_slice(vm, string, (usize) start, (usize) (end - start));
+}
+
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_trim(
+    MalVm *vm, MalValue receiver, bool trim_start, bool trim_end
+) {
+    if (!mal_value_is_string(receiver)) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver);
+    const u8 *units = mal_string_contiguous_latin1(string);
+    if (units == nullptr) return MAL_VALUE_EMPTY;
+    usize start = 0, end = string->length;
+    while (trim_start && start < end && mal_ecma_is_string_whitespace(units[start])) start++;
+    while (trim_end && start < end && mal_ecma_is_string_whitespace(units[end - 1])) end--;
+    return mal_string_leaf_slice(vm, string, start, end - start);
+}
+
+/** Repeats or pads with a single Latin-1 unit, which covers indentation and alignment. */
+static inline MalValue mal_string_leaf_fill(
+    MalVm *vm, MalString *text, usize target, u8 unit, bool pad_start
+) {
+    usize length = text == nullptr ? 0 : text->length;
+    const u8 *units = length == 0 ? nullptr : mal_string_contiguous_latin1(text);
+    if (target > MAL_STRING_CELL_LATIN1_CODE_UNITS || (length != 0 && units == nullptr)) return MAL_VALUE_EMPTY;
+    MalString *result = mal_string_new_latin1_cell(&vm->heap, target);
+    u8 *write = mal_string_inline_latin1(result);
+    memset(pad_start ? write : write + length, unit, target - length);
+    if (length != 0) memcpy(pad_start ? write + target - length : write, units, length);
+    return mal_value_from_string(result);
+}
+
+static MalValue mal_string_leaf_repeat(MalVm *vm, MalValue receiver, const MalValue *args, i32 count) {
+    if (count < 1 || !mal_value_is_string(receiver) || !mal_value_is_int32(args[0])) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver);
+    i32 times = mal_value_to_i32(args[0]);
+    const u8 *units = mal_string_contiguous_latin1(string);
+    usize length = string->length;
+    if (times < 0 || units == nullptr || length > MAL_STRING_INLINE_LATIN1_CODE_UNITS) return MAL_VALUE_EMPTY;
+    if (times == 0) return mal_builtin_string_empty(vm);
+    if (times == 1) return receiver;
+    if (length == 1) return mal_string_leaf_fill(vm, nullptr, (usize) times, units[0], false);
+    if (times * length > MAL_STRING_CELL_LATIN1_CODE_UNITS) return MAL_VALUE_EMPTY;
+    MalString *result = mal_string_new_latin1_cell(&vm->heap, times * length);
+    for (usize i = 0; i < (usize) times; i++)
+        mal_string_copy_inline_latin1(mal_string_inline_latin1(result) + i * length, units, length);
+    return mal_value_from_string(result);
+}
+
+static MalValue mal_string_leaf_pad(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, bool pad_start
+) {
+    if (count < 1 || !mal_value_is_string(receiver) || !mal_value_is_int32(args[0])) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver);
+    i32 target = mal_value_to_i32(args[0]);
+    if (target <= (i64) string->length) return receiver;
+    c16 unit = ' ';
+    if (count > 1 && !mal_value_is_undefined(args[1])) {
+        if (!mal_value_is_string(args[1]) || mal_value_to_string(args[1])->length != 1) return MAL_VALUE_EMPTY;
+        unit = mal_string_code_unit_at(mal_value_to_string(args[1]), 0);
+    }
+    return unit > UINT8_MAX ? MAL_VALUE_EMPTY
+        : mal_string_leaf_fill(vm, string, (usize) target, (u8) unit, pad_start);
+}
+
+// Each method's leaf, and what a call of an unknown function enters for it.
+#define MAL_STRING_LEAVES(X) \
+    X(at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_AT)) \
+    X(char_at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_CHAR_AT)) \
+    X(char_code_at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_CHAR_CODE_AT)) \
+    X(code_point_at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_CODE_POINT_AT)) \
+    X(ends_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_ENDS_WITH)) \
+    X(includes, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INCLUDES)) \
+    X(index_of, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INDEX_OF)) \
+    X(pad_end, mal_string_leaf_pad(vm, receiver, args, count, false)) \
+    X(pad_start, mal_string_leaf_pad(vm, receiver, args, count, true)) \
+    X(repeat, mal_string_leaf_repeat(vm, receiver, args, count)) \
+    X(slice, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SLICE)) \
+    X(starts_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_STARTS_WITH)) \
+    X(substring, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SUBSTRING)) \
+    X(trim, mal_string_leaf_trim(vm, receiver, true, true)) \
+    X(trim_end, mal_string_leaf_trim(vm, receiver, false, true)) \
+    X(trim_start, mal_string_leaf_trim(vm, receiver, true, false))
+#define MAL_STRING_LEAF(name, answer) \
+    static inline MalValue mal_string_answer_##name( \
+        MalVm *vm, MalValue receiver, const MalValue *args, i32 count) { \
+        (void) vm; \
+        return answer; \
+    } \
+    MalValue mal_builtin_string_prototype_##name##_leaf( \
+        MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count) { \
+        MalValue result = mal_string_answer_##name(vm, receiver, args, count); \
+        if (result != MAL_VALUE_EMPTY) return result; \
+        return mal_vm_call_known_native(vm, method, receiver, args, count); \
+    } \
+    [[maybe_unused]] static MalValue mal_string_direct_##name(MAL_NATIVE_DIRECT_PARAMETERS) { \
+        if (count < 0) { \
+            MalValue values[2] = {first, second}; \
+            MalValue result = mal_string_answer_##name(vm, receiver, values, ~count); \
+            if (result != MAL_VALUE_EMPTY) return result; \
+        } \
+        MAL_NATIVE_DECLINE(); \
+    }
+MAL_STRING_LEAVES(MAL_STRING_LEAF)
+#undef MAL_STRING_LEAF
+#undef MAL_STRING_LEAVES
+
 #define MAL_STRING_MEMBERS_1(X) \
     X(string_members_1_fromCharCode, "fromCharCode", 1, mal_builtin_string_from_char_code) \
     X(string_members_1_fromCodePoint, "fromCodePoint", 1, mal_builtin_string_from_code_point) \
@@ -5341,17 +5589,17 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_1, MAL_STRING_MEMBERS_1)
 #undef MAL_STRING_MEMBERS_1
 
 #define MAL_STRING_MEMBERS_2(X) \
-    X(string_members_2_charAt, "charAt", 1, mal_builtin_string_prototype_char_at) \
-    X(string_members_2_charCodeAt, "charCodeAt", 1, mal_builtin_string_prototype_char_code_at) \
-    X(string_members_2_codePointAt, "codePointAt", 1, mal_builtin_string_prototype_code_point_at) \
-    X(string_members_2_at, "at", 1, mal_builtin_string_prototype_at) \
-    X(string_members_2_indexOf, "indexOf", 1, mal_builtin_string_prototype_index_of) \
+    X(string_members_2_charAt, "charAt", 1, mal_builtin_string_prototype_char_at, mal_string_direct_char_at) \
+    X(string_members_2_charCodeAt, "charCodeAt", 1, mal_builtin_string_prototype_char_code_at, mal_string_direct_char_code_at) \
+    X(string_members_2_codePointAt, "codePointAt", 1, mal_builtin_string_prototype_code_point_at, mal_string_direct_code_point_at) \
+    X(string_members_2_at, "at", 1, mal_builtin_string_prototype_at, mal_string_direct_at) \
+    X(string_members_2_indexOf, "indexOf", 1, mal_builtin_string_prototype_index_of, mal_string_direct_index_of) \
     X(string_members_2_lastIndexOf, "lastIndexOf", 1, mal_builtin_string_prototype_last_index_of) \
-    X(string_members_2_includes, "includes", 1, mal_builtin_string_prototype_includes) \
-    X(string_members_2_startsWith, "startsWith", 1, mal_builtin_string_prototype_starts_with) \
-    X(string_members_2_endsWith, "endsWith", 1, mal_builtin_string_prototype_ends_with) \
-    X(string_members_2_slice, "slice", 2, mal_builtin_string_prototype_slice) \
-    X(string_members_2_substring, "substring", 2, mal_builtin_string_prototype_substring) \
+    X(string_members_2_includes, "includes", 1, mal_builtin_string_prototype_includes, mal_string_direct_includes) \
+    X(string_members_2_startsWith, "startsWith", 1, mal_builtin_string_prototype_starts_with, mal_string_direct_starts_with) \
+    X(string_members_2_endsWith, "endsWith", 1, mal_builtin_string_prototype_ends_with, mal_string_direct_ends_with) \
+    X(string_members_2_slice, "slice", 2, mal_builtin_string_prototype_slice, mal_string_direct_slice) \
+    X(string_members_2_substring, "substring", 2, mal_builtin_string_prototype_substring, mal_string_direct_substring) \
     X(string_members_2_substr, "substr", 2, mal_builtin_string_prototype_substr) \
     X(string_members_2_anchor, "anchor", 1, mal_builtin_string_prototype_anchor) \
     X(string_members_2_big, "big", 0, mal_builtin_string_prototype_big) \
@@ -5369,8 +5617,8 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_1, MAL_STRING_MEMBERS_1)
     X(string_members_2_concat, "concat", 1, mal_builtin_string_prototype_concat) \
     X(string_members_2_localeCompare, "localeCompare", 1, mal_builtin_string_prototype_locale_compare) \
     X(string_members_2_normalize, "normalize", 0, mal_builtin_string_prototype_normalize) \
-    X(string_members_2_repeat, "repeat", 1, mal_builtin_string_prototype_repeat) \
-    X(string_members_2_trim, "trim", 0, mal_builtin_string_prototype_trim)
+    X(string_members_2_repeat, "repeat", 1, mal_builtin_string_prototype_repeat, mal_string_direct_repeat) \
+    X(string_members_2_trim, "trim", 0, mal_builtin_string_prototype_trim, mal_string_direct_trim)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_2, MAL_STRING_MEMBERS_2)
 #undef MAL_STRING_MEMBERS_2
 
@@ -5391,8 +5639,8 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_3, MAL_STRING_MEMBERS_3)
     X(string_members_4_split, "split", 2, mal_builtin_string_prototype_split) \
     X(string_members_4_replace, "replace", 2, mal_builtin_string_prototype_replace) \
     X(string_members_4_replaceAll, "replaceAll", 2, mal_builtin_string_prototype_replace_all) \
-    X(string_members_4_padStart, "padStart", 1, mal_builtin_string_prototype_pad_start) \
-    X(string_members_4_padEnd, "padEnd", 1, mal_builtin_string_prototype_pad_end) \
+    X(string_members_4_padStart, "padStart", 1, mal_builtin_string_prototype_pad_start, mal_string_direct_pad_start) \
+    X(string_members_4_padEnd, "padEnd", 1, mal_builtin_string_prototype_pad_end, mal_string_direct_pad_end) \
     X(string_members_4_toString, "toString", 0, mal_builtin_string_prototype_to_string) \
     X(string_members_4_valueOf, "valueOf", 0, mal_builtin_string_prototype_to_string)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_4, MAL_STRING_MEMBERS_4)

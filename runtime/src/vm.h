@@ -3739,6 +3739,10 @@ MalCompletion mal_vm_call_value(
     i32 arg_count
 );
 
+/** Calls the method `callback` implements for a caller that has no function object of it. */
+MalValue mal_vm_call_known_native(
+    MalVm *vm, MalNativeFunctionCallback callback, MalValue receiver, const MalValue *args, i32 count);
+
 /**
  * Enter an already resolved native function for [[Call]]. The caller excludes
  * pending throws. The VM owns the callee roots, realm and native frame.

@@ -5834,6 +5834,19 @@ __attribute__((noinline)) MalValue mal_vm_call_native_result(
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
 }
 
+__attribute__((noinline)) MalValue mal_vm_call_known_native(
+    MalVm *vm, MalNativeFunctionCallback callback, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalCalleeRoots roots;
+    mal_gc_callee_roots_begin(vm, &roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
+    if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
+    vm->gc_native_frames++;
+    MalValue result = callback(vm, receiver, args, count, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    vm->gc_native_frames--;
+    mal_gc_callee_roots_end(vm, &roots);
+    return result;
+}
+
 __attribute__((noinline)) MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {
     (void) env;
     (void) entry_state;

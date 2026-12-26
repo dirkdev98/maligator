@@ -442,6 +442,59 @@ static inline MalStringStorage mal_string_storage(const MalString *string) {
     return string->storage;
 }
 
+/**
+ * Equal-length Latin-1 runs of 1 to 16 units, compared as a head and a tail word that
+ * overlap for lengths between the word sizes. Every read stays inside the run.
+ */
+static inline bool mal_string_short_latin1_equal(const u8 *left, const u8 *right, usize length) {
+    if (length >= 8) {
+        u64 left_head, right_head, left_tail, right_tail;
+        memcpy(&left_head, left, sizeof(left_head));
+        memcpy(&right_head, right, sizeof(right_head));
+        memcpy(&left_tail, left + length - sizeof(left_tail), sizeof(left_tail));
+        memcpy(&right_tail, right + length - sizeof(right_tail), sizeof(right_tail));
+        return ((left_head ^ right_head) | (left_tail ^ right_tail)) == 0;
+    }
+    if (length >= 4) {
+        u32 left_head, right_head, left_tail, right_tail;
+        memcpy(&left_head, left, sizeof(left_head));
+        memcpy(&right_head, right, sizeof(right_head));
+        memcpy(&left_tail, left + length - sizeof(left_tail), sizeof(left_tail));
+        memcpy(&right_tail, right + length - sizeof(right_tail), sizeof(right_tail));
+        return ((left_head ^ right_head) | (left_tail ^ right_tail)) == 0;
+    }
+    if (length >= 2) {
+        u16 left_head, right_head, left_tail, right_tail;
+        memcpy(&left_head, left, sizeof(left_head));
+        memcpy(&right_head, right, sizeof(right_head));
+        memcpy(&left_tail, left + length - sizeof(left_tail), sizeof(left_tail));
+        memcpy(&right_tail, right + length - sizeof(right_tail), sizeof(right_tail));
+        return ((left_head ^ right_head) | (left_tail ^ right_tail)) == 0;
+    }
+    return left[0] == right[0];
+}
+
+static inline const u8 *mal_string_flat_latin1_units(const MalString *string) {
+    return string->storage == MAL_STRING_STORAGE_INLINE
+        ? mal_string_inline_latin1(string) : string->latin1_units;
+}
+
+/**
+ * The units of a nonempty Latin-1 string that lie in one leaf, which are those of every
+ * flat one and of its slices, or nullptr for any other string. They stay valid as long as
+ * those of a `MalStringSegment`.
+ */
+static inline __attribute__((always_inline)) const u8 *mal_string_contiguous_latin1(const MalString *string) {
+    usize offset = 0;
+    if (string->storage >= MAL_STRING_STORAGE_DEPENDENT) {
+        if (string->storage != MAL_STRING_STORAGE_DEPENDENT) return nullptr;
+        offset = string->slice_offset;
+        string = string->parent;
+    }
+    if (!string->latin1 || string->length == 0) return nullptr;
+    return mal_string_flat_latin1_units(string) + offset;
+}
+
 bool mal_string_equals_same_length(const MalString *left, const MalString *right);
 
 // The caller proves right_length, including when different strings reach the same operand.

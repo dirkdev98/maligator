@@ -552,3 +552,26 @@ MalValue mal_builtin_string_locale_compare_prepared_tag(MalVm *vm, MalValue rece
 
 bool mal_builtin_string_span_locale_compare(MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end, MalValue that, MalValue locales, MalValue options, MalValue *out);
 bool mal_builtin_string_span_locale_compare_prepared(MalVm *vm, MalValue subject, usize start, usize end, MalValue that, const byte *locale, usize locale_length, u8 options, MalValue *out);
+
+/**
+ * What enters a method of strings that nothing can replace. It answers the calls that need no
+ * conversion and reach no safepoint, which need no roots, and passes others on to `method`.
+ */
+typedef MalValue (*MalStringLeaf)(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_char_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_char_code_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_code_point_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_ends_with_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_includes_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_index_of_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_pad_end_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_pad_start_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_repeat_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_slice_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_starts_with_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_substring_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_trim_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_trim_end_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_trim_start_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);

@@ -37,3 +37,17 @@ describe("String case mapping, replacement, splitting, trimming and search", () 
 		expect(runToStdout(pair.compiled, { env: STRESS_ENV })).toBe(expected);
 	});
 });
+
+describe("Methods, comparisons and concatenations of short strings", () => {
+	it("match Node at every position, for both kinds of argument", () => {
+		const shortCalls = "tests/local/string-short-calls.js";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture: shortCalls,
+			name: "string-short-calls",
+			outDir,
+		});
+		const expected = nodeReferenceOutput([shortCalls]);
+		expect(runToStdout(pair.compiled)).toBe(expected);
+		expect(runToStdout(pair.interpreted)).toBe(expected);
+	});
+});

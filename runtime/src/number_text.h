@@ -5,10 +5,8 @@
 static inline usize mal_number_int32_decimal_length(i32 value) {
     usize length = value < 0 ? 1 : 0;
     u32 magnitude = value < 0 ? (u32) -(i64) value : (u32) value;
-    do {
-        length++;
-        magnitude /= 10;
-    } while (magnitude != 0);
+    length++;
+    for (u64 bound = 10; magnitude >= bound; bound *= 10) length++;
     return length;
 }
 
