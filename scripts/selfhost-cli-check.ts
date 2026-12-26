@@ -917,6 +917,39 @@ test("hangs", () => {
 	assert.equal(alive(hanging), false, "a hanging test outlived `maligator test --watch`");
 }
 
+async function checkGroupedTestWatch(): Promise<void> {
+	const directory = project("grouped test watch", {
+		"first.test.mts": `test("first", () => { console.log("FIRST"); expect(1).toBe(2); });`,
+		"passing.test.mts": `test("passing", () => console.log("PASSING"));`,
+		"terminates.test.mts": `test("terminates", () => { console.log("TERMINATES"); process.exit(0); });`,
+	});
+	await resident(
+		directory,
+		["test", "--watch", "--watch-failed", "--status"],
+		async (session) => {
+			const failedRuns = () =>
+				session.stderr.match(/^Test watch generation \d+: failed$/gm)?.length ?? 0;
+			await until(
+				"the first failed generation",
+				() => session.output,
+				() => failedRuns() === 1,
+			);
+			assert.match(session.stdout, /^PASSING$/m);
+			const before = session.stdout.length;
+			process.kill(session.pid!, "SIGHUP");
+			await until(
+				"the second failed generation",
+				() => session.output,
+				() => failedRuns() === 2,
+			);
+			const rerun = session.stdout.slice(before);
+			assert.match(rerun, /^FIRST$/m);
+			assert.match(rerun, /^TERMINATES$/m);
+			assert.doesNotMatch(rerun, /^PASSING$/m);
+		},
+	);
+}
+
 async function checkTestWatchWithoutTests(): Promise<void> {
 	const directory = project("watch without tests", {
 		"only.test.mts": `import { test } from "maligator:test";
@@ -1033,6 +1066,7 @@ const checks: ReadonlyArray<NamedCheck> = [
 	["reloads a config in dev when its own files change", checkDevelopmentConfig],
 	["reports passing, failing and unloadable test files", checkTestReports],
 	["reruns failed, changed and fresh tests in watch mode", checkTestWatch],
+	["reruns failed files after a grouped test exits", checkGroupedTestWatch],
 	[
 		"fails without test files in watch mode, until one is back",
 		checkTestWatchWithoutTests,
