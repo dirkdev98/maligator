@@ -108,6 +108,19 @@ interface Run {
 	readonly status: number | null;
 	readonly signal: string | null;
 	readonly stdout: string;
+	readonly error?: string;
+}
+
+export function nodeOracleOutcome(
+	runs: ReadonlyArray<Pick<Run, "status" | "signal">>,
+): "accepted" | "rejected" | "unavailable" | "inconsistent" {
+	if (
+		runs.length === 0 ||
+		runs.some(({ status, signal }) => signal !== null || (status !== 0 && status !== 1))
+	)
+		return "unavailable";
+	if (runs.every(({ status }) => status === 1)) return "rejected";
+	return runs.every(({ status }) => status === 0) ? "accepted" : "inconsistent";
 }
 
 type Outcome = "built" | "rejected" | "crashed" | "none";
@@ -408,7 +421,12 @@ function run(
 	frameBase: string,
 ): Promise<Run> {
 	if (!existsSync(command))
-		return Promise.resolve({ status: null, signal: "missing", stdout: "" });
+		return Promise.resolve({
+			status: null,
+			signal: null,
+			stdout: "",
+			error: "executable missing",
+		});
 	return new Promise((resolve) => {
 		execFile(
 			command,
@@ -420,6 +438,7 @@ function run(
 					status: error ? (typeof code === "number" ? code : null) : 0,
 					signal: error?.signal ?? null,
 					stdout: normalizeOutput(stdout, frameBase),
+					...(error !== null && typeof code !== "number" ? { error: error.message } : {}),
 				});
 			},
 		);
@@ -832,7 +851,8 @@ class Lane {
 			this.#runs(space.arms.restart.output),
 			this.#runs(space.arms.fresh.output),
 		]);
-		const nodeRejects = node.every((result) => result.status !== 0);
+		const nodeOutcome = nodeOracleOutcome(node);
+		const nodeRejects = nodeOutcome === "rejected";
 		const results = {
 			watch: watchResult(watcher.messages.slice(watchFrom), editAt, watchFailure),
 			restart,
@@ -840,7 +860,14 @@ class Lane {
 		};
 
 		let checked: Checked;
-		if (nodeRejects !== plan.nodeFails || node.some((result) => result.status !== 0)) {
+		if (nodeOutcome === "unavailable") {
+			checked = {
+				divergences: [
+					{ arm: "node", reason: "Node oracle could not complete", actual: node },
+				],
+				notes: [],
+			};
+		} else if (nodeRejects !== plan.nodeFails || nodeOutcome !== "accepted") {
 			checked =
 				nodeRejects && plan.nodeFails
 					? { divergences: this.#checkRejected(results, previous), notes: [] }
