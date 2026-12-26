@@ -96,7 +96,7 @@ export function summarizeTest262Report(
 	const baseline = report.baseline.commit ?? report.baseline.digest.slice(0, 12);
 	const lines = [
 		"<!-- maligator-test262-regressions -->",
-		"This issue is maintained by the Test262 workflow that runs after CI on each push to main.",
+		"This issue is maintained after CI and the Test262 report pass for the same push to main.",
 		"",
 		`Latest run: [GitHub Actions](${runUrl})`,
 		`Baseline: \`${escapeHtml(baseline)}\``,

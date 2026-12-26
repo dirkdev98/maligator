@@ -206,7 +206,8 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 		expect(execFileSync(target.output, ["7"], { encoding: "utf8" })).toBe("8 14\n");
 	});
 
-	test("is replaced by the next preparation, which the build then links against", () => {
+	test("replaces a previously verified pack whose image archive was damaged", () => {
+		expect(prepareHostPack({ store }).hit).toBe(true);
 		truncateSync(path.join(path.dirname(packJson), "lib", "libmal_poc_image.a"), 0);
 		const prepared = prepareHostPack({ store });
 		expect({ hit: prepared.hit, packJson: prepared.packJson }).toEqual({

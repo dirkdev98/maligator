@@ -12,6 +12,9 @@ inputs:
     description: Restore and publish the pack preparation caches.
     required: false
     default: "true"
+  kind:
+    description: Prepare the ordinary driver pack or the host's compiled Test262 pack.
+    default: driver
   sanitizer:
     description: Instrumentation for the pack the job uses.
     required: false
@@ -31,18 +34,19 @@ outputs:
 runs:
   using: composite
   steps:
-    # The runtime libraries are content-addressed like the native cache lines: the key
-    # names the host image and target, and the artifact identities decide what a
-    # restored snapshot still provides.
+    # Keep normal, sanitizer and multi-variant snapshots in disjoint cache lines.
+    # Preparation still recomputes the identity and verifies every restored pack file.
     - name: Select the pack cache line
       id: line
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
+        SANITIZERS: ${{ inputs.sanitizers }}
       run: |
-        if [[ "$SANITIZER" != none ]]; then TARGET="$TARGET-$SANITIZER"; fi
-        echo "prefix=maligator-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-" >> "$GITHUB_OUTPUT"
+        variants=$(printf '%s\n' "$KIND $SANITIZER $SANITIZERS" | shasum -a 256 | cut -c1-16)
+        echo "prefix=maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-$variants-" >> "$GITHUB_OUTPUT"
 
     # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
     # builds for the pack's glibc link. Without it each preparation rebuilds them.
@@ -82,7 +86,8 @@ runs:
         echo "$(dirname "$zig")" >> "$GITHUB_PATH"
         rustup target add "$TARGET"
 
-    - name: Restore the pack's runtime libraries
+    - name: Restore prepared packs and their runtime libraries
+      id: restore-pack
       if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -91,28 +96,67 @@ runs:
         key: ${{ steps.line.outputs.prefix }}${{ github.run_id }}
         restore-keys: ${{ steps.line.outputs.prefix }}
 
-    - name: Import the pack's runtime libraries
-      if: inputs.cache == 'true'
+    - name: Import cached packs and runtime libraries
+      if: steps.restore-pack.outputs.cache-matched-key != ''
       shell: bash
       run: |
-        node scripts/ci-native-cache.ts import "$RUNNER_TEMP/maligator-pack-export" --shared
-        rm -rf "$RUNNER_TEMP/maligator-pack-export"
+        snapshot="$RUNNER_TEMP/maligator-pack-export"
+        node scripts/ci-native-cache.ts import "$snapshot" --shared
+        store="$(node --input-type=module -e 'import { maligatorCacheDirectory } from "./src/cache-root.ts"; console.log(maligatorCacheDirectory())')/runtime-packs"
+        mkdir -p "$store"
+        for pack in "$snapshot"/packs/*/pack.json; do
+          if [[ -f "$pack" ]]; then
+            directory=$(dirname "$pack")
+            if [[ ! -e "$store/$(basename "$directory")" ]]; then
+              mv "$directory" "$store/"
+            fi
+          fi
+        done
+        rm -rf "$snapshot"
 
     - name: Prepare the runtime pack
       id: prepare
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
       run: |
-        pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+        case "$KIND" in
+          driver)
+            pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+            ;;
+          test262)
+            test "$SANITIZER" = none
+            test -z "$SANITIZERS"
+            pack_json="$(node --input-type=module -e '
+              import { prepareTest262Product } from "./src/test262/pack.ts";
+              // The native backend prepares the same pack without building the
+              // portable runner. The shard builds that runner with its own inputs.
+              const { packJson, packHit, packMs, target } = prepareTest262Product("native");
+              if (target !== process.env.TARGET) throw new Error("unexpected Test262 pack target");
+              process.stderr.write(JSON.stringify({ packHit, packMs }) + "\n");
+              console.log(packJson);
+            ')"
+            ;;
+          *) echo "Unknown runtime pack kind: $KIND" >&2; exit 1 ;;
+        esac
         pack_json="${pack_json##*$'\n'}"
         test -f "$pack_json"
+        packs=("$(dirname "$pack_json")")
         for sanitizer in $SANITIZERS; do
-          node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report
+          extra="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report)"
+          extra="${extra##*$'\n'}"
+          test -f "$extra"
+          packs+=("$(dirname "$extra")")
         done
-        echo "pack-json=$pack_json" >> "$GITHUB_OUTPUT"
+        {
+          echo "pack-json=$pack_json"
+          echo 'pack-dirs<<PACK_DIRS'
+          printf '%s\n' "${packs[@]}"
+          echo PACK_DIRS
+        } >> "$GITHUB_OUTPUT"
         echo "MALIGATOR_DRIVER_PACK=$pack_json" >> "$GITHUB_ENV"
 
     - name: Save the pinned Zig and its library builds
@@ -124,19 +168,40 @@ runs:
           ${{ runner.temp }}/maligator-cache/v1/zig/global
         key: ${{ steps.restore-zig.outputs.cache-primary-key }}
 
-    # Every variant the job needs is prepared at this point, so the snapshot keeps only
-    # what preparation read or built and drops libraries of earlier runtime revisions.
+    # Resize the snapshot to the prepared identities and the libraries used this run.
+    # Cache paths are portable; prepare resolves and verifies them on the new host.
     - name: Export the pack's runtime libraries
       if: inputs.cache == 'true'
-      id: export
+      id: export-libraries
       shell: bash
       env:
         MALIGATOR_NATIVE_CACHE_JOB_STATUS: success
       run: node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-pack-export" --shared
 
+    - name: Export the prepared packs
+      if: inputs.cache == 'true'
+      id: export
+      shell: bash
+      env:
+        INPUT_DIGEST: ${{ steps.export-libraries.outputs.digest }}
+        PACK_DIRS: ${{ steps.prepare.outputs.pack-dirs }}
+        MATCHED_KEY: ${{ steps.restore-pack.outputs.cache-matched-key }}
+        PREFIX: ${{ steps.line.outputs.prefix }}
+      run: |
+        packs="$RUNNER_TEMP/maligator-pack-export/packs"
+        digest=$(printf '%s\n' "$INPUT_DIGEST" "$PACK_DIRS" | sed 's@.*/@@' | shasum -a 256 | cut -d ' ' -f1)
+        if [[ "$MATCHED_KEY" == "$PREFIX$digest" ]]; then
+          exit 0
+        fi
+        mkdir -p "$packs"
+        while IFS= read -r pack; do
+          cp -R "$pack" "$packs/"
+        done <<< "$PACK_DIRS"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
     - name: Save the pack's runtime libraries
       id: save
-      if: steps.export.outputs.digest != '' && steps.export.outputs.digest != env.MALIGATOR_NATIVE_SHARED_RESTORED
+      if: steps.export.outputs.digest != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/maligator-pack-export

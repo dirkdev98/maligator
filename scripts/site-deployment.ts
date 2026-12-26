@@ -22,6 +22,8 @@ export const SITE_INPUTS = [
 	".oxfmtrc.json",
 	"LICENSE",
 	"bench/baseline.json",
+	"tests/corpus/known-differences.json",
+	"tests/local/intl-date-matrix.differences.json",
 	"tests/wpt/curated.json",
 	"tests/wpt/expectations.json",
 	".github/workflows/website-build.yml",

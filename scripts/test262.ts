@@ -54,6 +54,7 @@ interface Test262Arguments {
 	canonical: boolean;
 	corpus?: string;
 	check: boolean;
+	deferRegressionCheck: boolean;
 	updateBaseline: boolean;
 	fromReport?: string;
 	acceptRegressions: Array<string>;
@@ -83,6 +84,7 @@ Options:
   --filter <substring>         run matching test paths
   --variant strict|sloppy      run one language variant for diagnostics
   --check                      compare without updating the baseline (default)
+  --defer-regression-check     let the complete shard merge apply the regression verdict
   --baseline <file>            compare against an explicit baseline instead of HEAD
   --update-baseline            replace scripts/test262.json after a full canonical run
   --from-report <file>         import a complete report with --update-baseline
@@ -91,7 +93,7 @@ Options:
                                cases after the first regression and record the rest
                                as NOT_RUN in an incomplete report
   --random                     run a non-baseline random sample
-  --shard INDEX/COUNT          run every COUNT-th selected test starting at INDEX
+  --shard INDEX/COUNT          run one shard of the deterministic test partition
   --shuffle <seed>             execute keys in a seeded random order
   --report-dir <dir>           write reports there instead of ${TEST262_METADATA.reportPath}
   --measure                    record each execution's peak RSS (Darwin)
@@ -101,6 +103,7 @@ function parseArguments(): Test262Arguments {
 	const result: Test262Arguments = {
 		canonical: false,
 		check: false,
+		deferRegressionCheck: false,
 		updateBaseline: false,
 		acceptRegressions: [],
 		excludeManifests: [],
@@ -136,6 +139,7 @@ function parseArguments(): Test262Arguments {
 		seen.add(option);
 		if (option === "--canonical") result.canonical = true;
 		else if (option === "--check") result.check = true;
+		else if (option === "--defer-regression-check") result.deferRegressionCheck = true;
 		else if (option === "--update-baseline") result.updateBaseline = true;
 		else if (option === "--random") result.random = true;
 		else if (option === "--measure") result.measure = true;
@@ -237,6 +241,12 @@ const checkMode = !arguments_.updateBaseline;
 const policy = parseTest262Policy(arguments_.policy);
 if (policy === "bail" && !checkMode) {
 	throw new Error("--policy bail requires --check");
+}
+if (
+	arguments_.deferRegressionCheck &&
+	(!checkMode || policy !== "complete" || arguments_.shard === undefined)
+) {
+	throw new Error("--defer-regression-check requires a complete, read-only shard");
 }
 const filter = arguments_.filter;
 const manifestPaths = arguments_.manifests;
@@ -706,7 +716,8 @@ if (!combined.complete) {
 	const regressions = (combined.regressions ?? []).filter(
 		(path) => onlyVariant === undefined || combined.results[path] === "FAILED",
 	);
-	if (checkMode && regressions.length > 0) process.exitCode = 1;
+	if (checkMode && !arguments_.deferRegressionCheck && regressions.length > 0)
+		process.exitCode = 1;
 	// A failed audit means some verdict is not trustworthy, so it must not become the baseline.
 	if (!checkMode && audit.length > 0)
 		test262Log("Baseline not updated: the audit failed.");

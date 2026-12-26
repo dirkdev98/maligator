@@ -15,9 +15,15 @@ on:
       shards:
         type: number
         required: true
-      weights:
+      darwin:
+        type: boolean
+        default: false
+      revision:
         type: string
         default: ""
+      cold:
+        type: boolean
+        default: false
       owner:
         type: boolean
         default: false
@@ -32,17 +38,16 @@ jobs:
       actions: write
     env:
       # Hosted Linux runners have four CPUs; macOS ARM runners have three.
-      REMAINDER_WORKERS: ${{ startsWith(inputs.os, 'macos') && '3' || '4' }}
+      REMAINDER_WORKERS: ${{ inputs.darwin && '3' || '4' }}
       REMAINDER_LANE: ${{ inputs.lane }}
       REMAINDER_SHARD: ${{ format('{0}/{1}', inputs.shard, inputs.shards) }}
-      REMAINDER_WEIGHTS: ${{ inputs.weights }}
       # The weekly run stays cold so cache-identity defects still surface.
       NATIVE_CACHE: >-
-        ${{ github.event_name != 'schedule' && format('{0}-remaining-{1}-{2}',
-        startsWith(inputs.os, 'macos') && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
+        ${{ !inputs.cold && format('{0}-remaining-{1}-{2}',
+        inputs.darwin && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
     steps:
       - name: Require the main branch
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main'
         run: exit 1
 
       - name: Report disk space before setup
@@ -55,6 +60,7 @@ jobs:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
 
       - name: Set up Linux
@@ -82,17 +88,24 @@ jobs:
             format('{0}-unknown-linux-gnu', runner.arch == 'ARM64' && 'aarch64' || 'x86_64') }}
           sanitizer: >-
             ${{ inputs.lane == 'sanitizer' && (runner.os == 'Linux' && 'asan' || 'ubsan') || 'none' }}
-          cache: ${{ github.event_name != 'schedule' && 'true' || 'false' }}
+          cache: ${{ !inputs.cold && 'true' || 'false' }}
+
+      - name: Prepare the Darwin UBSan pack
+        id: ubsan-pack
+        if: inputs.darwin && inputs.lane == 'remainder'
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: aarch64-apple-darwin
+          sanitizer: ubsan
+          cache: ${{ !inputs.cold && 'true' || 'false' }}
 
       - name: Identify selected integration prerequisites
         id: prerequisites
         shell: bash
         run: |
-          weights=()
-          if [[ -n "$REMAINDER_WEIGHTS" ]]; then weights=(--shard-weights "$REMAINDER_WEIGHTS"); fi
           files=$(node scripts/test-suite.ts full --native-remainder --policy complete \
             --workers "$REMAINDER_WORKERS" --lane "$REMAINDER_LANE" \
-            --shard "$REMAINDER_SHARD" "${weights[@]}" --plan=json |
+            --shard "$REMAINDER_SHARD" --plan=json |
             jq -c '[.stages[].files[]?]')
           {
             jq -r '"libuv=\(index("tests/native/ffi-close-callback.test.ts") != null)"' <<< "$files"
@@ -145,13 +158,12 @@ jobs:
       - name: Run the remaining native dimension
         env:
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
+          MALIGATOR_SANITIZER_RUNTIME_PACK: ${{ steps.ubsan-pack.outputs.pack-json || steps.runtime-pack.outputs.pack-json }}
         shell: bash
         run: |
-          weights=()
-          if [[ -n "$REMAINDER_WEIGHTS" ]]; then weights=(--shard-weights "$REMAINDER_WEIGHTS"); fi
           npm run test:native:remainder -- --workers "$REMAINDER_WORKERS" --lane "$REMAINDER_LANE" \
-            --shard "$REMAINDER_SHARD" "${weights[@]}" \
-            ${{ runner.os == 'macOS' && inputs.lane == 'sanitizer' &&
+            --shard "$REMAINDER_SHARD" \
+            ${{ inputs.darwin && (inputs.lane == 'sanitizer' || inputs.lane == 'remainder') &&
             env.MALIGATOR_NATIVE_CACHE_RESTORED == '' && env.MALIGATOR_NATIVE_SHARED_RESTORED == '' &&
             '--sanitizer-workers 1' || '' }}
 
