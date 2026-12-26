@@ -1526,12 +1526,13 @@ static MalValue sqlite_database_location(
             return mal_value_new_undefined();
         }
         usize length;
-        if (mal_string_to_utf8_c_string(
-                mal_value_to_string(args[0]), &name, &length)
-            != MAL_UTF8_C_STRING_OK) {
-            free(name);
-            return mal_value_new_null();
+        MalUtf8CStringResult converted =
+            mal_string_to_utf8_c_string(mal_value_to_string(args[0]), &name, &length);
+        if (converted == MAL_UTF8_C_STRING_ALLOCATION_FAILED) {
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_undefined();
         }
+        if (converted == MAL_UTF8_C_STRING_EMBEDDED_NUL) return mal_value_new_null();
     }
     const char *location = mal_sqlite_database_filename(
         database->database, name == nullptr ? "main" : name);
