@@ -1,11 +1,17 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { fixturePackCache } from "../scripts/ci-fixture-pack-cache.ts";
 import { nativeTestPackVariants } from "../scripts/native-test-pack-selection.ts";
 import {
 	nativeTestPackEnvironment,
 	planNativeTestPackVariants,
 	plannedNativeTestWorkload,
 } from "../scripts/native-test-pack.ts";
+import { artifactIdentity } from "../src/artifact-store.ts";
+import { PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
 
 const command = "scripts/native-test-pack.ts";
 const fixedArrays = "tests/native/fixed-typed-array-region.test.ts";
@@ -19,6 +25,47 @@ const environment = {
 };
 
 describe("native test pack cache input", () => {
+	it("treats a pack cache from an older manifest generation as a build miss", async ({
+		onTestFinished,
+	}) => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-fixture-cache-"));
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+			rmSync(directory, { recursive: true, force: true });
+		});
+		vi.stubEnv("RUNNER_TEMP", directory);
+		vi.stubEnv("ImageOS", "fixture-os");
+		vi.stubEnv("MALIGATOR_CACHE_DIR", path.join(directory, "cache"));
+		const target = "x86_64-unknown-linux-gnu";
+		const legacyKey = `maligator-fixture-pack-v1-fixture-os-${target}-none-${artifactIdentity("locked/0/0/0/0")}-${"a".repeat(64)}`;
+		const service = {
+			restoreCache(
+				[archive]: Array<string>,
+				key: string,
+				restoreKeys: Array<string> = [],
+			) {
+				if (
+					legacyKey !== key &&
+					!restoreKeys.some((prefix) => legacyKey.startsWith(prefix))
+				)
+					return Promise.resolve(undefined);
+				const pack = path.join(archive!, "pack");
+				mkdirSync(pack, { recursive: true });
+				writeFileSync(
+					path.join(pack, "pack.json"),
+					JSON.stringify({ schema: PACK_MANIFEST_SCHEMA - 1 }),
+				);
+				return Promise.resolve(legacyKey);
+			},
+			saveCache() {
+				return Promise.reject(new Error("a lookup alone must not publish a cache entry"));
+			},
+		};
+		await expect(
+			fixturePackCache(target, "none", service).restore({ primordials: "locked" }),
+		).resolves.toBeUndefined();
+	});
+
 	it("lists the same variants for either order of the selected files", async () => {
 		const listed = await nativeTestPackVariants([fixedArrays, stringSpans]);
 		expect(listed).toEqual(await nativeTestPackVariants([stringSpans, fixedArrays]));

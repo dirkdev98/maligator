@@ -5,7 +5,13 @@ import { artifactIdentity } from "../src/artifact-store.ts";
 import type { SanitizerMode } from "../src/build-flags.ts";
 import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
-import { readPackManifest } from "../src/driver/pack.ts";
+import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
+import {
+	linuxPackBaseline,
+	PACK_HOST_IMPORT_SLOTS,
+	PACK_MANIFEST_SCHEMA,
+	readPackManifest,
+} from "../src/driver/pack.ts";
 import type { LinuxPackTarget } from "../src/driver/pack.ts";
 import { copyPackIdentities } from "./ci-native-cache.ts";
 import { nativeTestPackKey } from "./native-test-pack-selection.ts";
@@ -24,8 +30,15 @@ export function fixturePackCache(
 	const cache = maligatorCacheDirectory();
 	const store = path.join(cache, "runtime-packs");
 	const libraryStore = path.join(cache, ARTIFACT_STORE_DIRECTORY);
+	// Restore only manifests the current driver can read. The identity still changes with the pack inputs.
+	const generation = artifactIdentity({
+		schema: PACK_MANIFEST_SCHEMA,
+		abiVersion: PACK_ABI_VERSION,
+		hostImportSlots: PACK_HOST_IMPORT_SLOTS,
+		...linuxPackBaseline(target),
+	});
 	const prefix = (variant: NativeTestPackVariant) =>
-		`maligator-fixture-pack-v1-${ImageOS}-${target}-${sanitizer}-${artifactIdentity(nativeTestPackKey(variant))}-`;
+		`maligator-fixture-pack-v1-${ImageOS}-${target}-${sanitizer}-${generation}-${artifactIdentity(nativeTestPackKey(variant))}-`;
 
 	return {
 		async restore(variant: NativeTestPackVariant): Promise<string | undefined> {
