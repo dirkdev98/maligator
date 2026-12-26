@@ -68,7 +68,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 97;
+export const PORTABLE_IMAGE_VERSION = 98;
 
 const IMAGE_MAGIC = "MALIMAGE";
 

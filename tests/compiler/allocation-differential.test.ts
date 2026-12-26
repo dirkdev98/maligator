@@ -662,6 +662,14 @@ for (const [index, take] of functions.entries())
 		agreeWithNode(readFileSync(path.join(repositoryRoot, file), "utf8"), undefined, [[]]);
 	});
 
+	test.each([
+		["elements of every kind of view", "typed-array-element-kinds"],
+		["private members of objects that may not have them", "private-brands"],
+	])("%s agree", (_, name) => {
+		const file = path.join(repositoryRoot, `tests/local/${name}.mjs`);
+		agreeWithNode(readFileSync(file, "utf8"), undefined, [[]]);
+	});
+
 	test("private accessors share one brand and use the original receiver", () => {
 		agreeWithNode(
 			`

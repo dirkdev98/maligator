@@ -91,6 +91,7 @@ static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape), "mal_po
 static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
 static_assert(
     MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET == sizeof(MalObject) + sizeof(void *), "mal_poc.h compact fields");
+static_assert(MAL_POC_SYMBOL_PRIVATE_SHAPE_OFFSET == offsetof(MalSymbol, private_shape), "mal_poc.h private name");
 static_assert(MAL_POC_SHAPE_COUNT_OFFSET == offsetof(MalShape, inline_count), "mal_poc.h shape count");
 static_assert(MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET == offsetof(MalShape, for_in_keys), "mal_poc.h shape for-in keys");
 static_assert(MAL_POC_SHAPE_PROPERTIES_OFFSET == offsetof(MalShape, props), "mal_poc.h shape properties");
@@ -137,11 +138,9 @@ static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROXY == MAL_HEAP_PROXY_OBJECT, "m
 static_assert(MAL_POC_TYPEOF_ANSWERS == MAL_TYPEOF_RESULT_COUNT, "mal_poc.h typeof answers");
 static_assert(MAL_POC_PROXY_CALLABLE_OFFSET == offsetof(MalProxyObject, callable), "mal_poc.h callable proxy");
 static_assert(MAL_POC_TYPED_ARRAY_BUFFER_OFFSET == offsetof(MalTypedArrayObject, buffer), "mal_poc.h typed_array_buffer_offset");
-static_assert(MAL_POC_TYPED_ARRAY_KIND_OFFSET == offsetof(MalTypedArrayObject, kind), "mal_poc.h typed_array_kind_offset");
 static_assert(MAL_POC_TYPED_ARRAY_BYTE_OFFSET == offsetof(MalTypedArrayObject, byte_offset), "mal_poc.h typed_array_byte_offset");
 static_assert(MAL_POC_TYPED_ARRAY_LENGTH_OFFSET == offsetof(MalTypedArrayObject, length), "mal_poc.h typed_array_length_offset");
 static_assert(MAL_POC_TYPED_ARRAY_FIXED_BOUNDS_OFFSET == offsetof(MalTypedArrayObject, fixed_element_bounds), "mal_poc.h typed_array_fixed_bounds_offset");
-static_assert(MAL_POC_ARRAY_BUFFER_SHARED_MEMORY_OFFSET == offsetof(MalArrayBufferObject, shared_memory), "mal_poc.h array_buffer_shared_memory_offset");
 static_assert(MAL_POC_ARRAY_BUFFER_DATA_OFFSET == offsetof(MalArrayBufferObject, data), "mal_poc.h array_buffer_data_offset");
 static_assert(MAL_POC_ARRAY_BUFFER_STATE_OFFSET == offsetof(MalArrayBufferObject, resizable) &&
     offsetof(MalArrayBufferObject, detached) == offsetof(MalArrayBufferObject, resizable) + 1 &&
@@ -151,6 +150,7 @@ static_assert(MAL_POC_ARRAY_BUFFER_STATE_OFFSET == offsetof(MalArrayBufferObject
 static_assert(MAL_POC_DATA_VIEW_BUFFER_OFFSET == offsetof(MalDataViewObject, buffer), "mal_poc.h data view buffer");
 static_assert(MAL_POC_DATA_VIEW_BYTE_OFFSET == offsetof(MalDataViewObject, byte_offset), "mal_poc.h data view byte offset");
 static_assert(MAL_POC_DATA_VIEW_LENGTH_OFFSET == offsetof(MalDataViewObject, byte_length), "mal_poc.h data view length");
+static_assert(MAL_POC_TYPED_ARRAY_INLINE_KIND_OFFSET == offsetof(MalTypedArrayObject, inline_kind), "mal_poc.h typed_array_inline_kind_offset");
 static_assert(MAL_POC_TA_INT8 == MAL_TA_INT8, "mal_poc.h ta_int8");
 static_assert(MAL_POC_TA_UINT8 == MAL_TA_UINT8, "mal_poc.h ta_uint8");
 static_assert(MAL_POC_TA_UINT8_CLAMPED == MAL_TA_UINT8_CLAMPED, "mal_poc.h ta_uint8_clamped");
@@ -161,7 +161,7 @@ static_assert(MAL_POC_TA_UINT32 == MAL_TA_UINT32, "mal_poc.h ta_uint32");
 static_assert(MAL_POC_TA_FLOAT32 == MAL_TA_FLOAT32, "mal_poc.h ta_float32");
 static_assert(MAL_POC_TA_FLOAT64 == MAL_TA_FLOAT64, "mal_poc.h ta_float64");
 static_assert(MAL_POC_TA_FLOAT16 == MAL_TA_FLOAT16, "mal_poc.h ta_float16");
-static_assert(sizeof(((MalTypedArrayObject *) nullptr)->kind) == 4, "mal_poc.h typed array kind size");
+static_assert(MAL_POC_TA_NONE == MAL_TA_KIND_NONE, "mal_poc.h ta_none");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->byte_offset) == 4, "mal_poc.h typed array byte_offset size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->length) == 4, "mal_poc.h typed array length size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->fixed_element_bounds) == 1, "mal_poc.h typed array fixed_element_bounds size");

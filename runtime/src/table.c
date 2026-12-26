@@ -388,7 +388,7 @@ bool mal_table_get_private_value(const MalTable *table, MalSymbol *symbol, MalVa
     if (mal_table_private_hint_read(table, key, symbol->private_entry_hint, value)) return true;
     MalTableLookup lookup = mal_table_lookup(table, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = key});
     if (!lookup.present) return false;
-    symbol->private_entry_hint = (u32) (uptr) lookup.entry;
+    mal_symbol_set_private_hint(symbol, nullptr, (u32) (uptr) lookup.entry);
     *value = table->entries[mal_table_handle_index(lookup.entry)].payload.value;
     return true;
 }
@@ -401,7 +401,7 @@ MalValue *mal_table_private_value_slot(MalTable *table, MalSymbol *symbol) {
         (entry->key & MAL_TABLE_IDENTITY_MASK) != (MAL_TABLE_SYMBOL | (key & MAKS_PTR))) {
         MalTableLookup lookup = mal_table_lookup(table, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = key});
         if (!lookup.present) return nullptr;
-        symbol->private_entry_hint = (u32) (uptr) lookup.entry;
+        mal_symbol_set_private_hint(symbol, nullptr, (u32) (uptr) lookup.entry);
         entry = &table->entries[mal_table_handle_index(lookup.entry)];
     }
     return (entry->key & MAL_TABLE_OWNS_DATA) != 0 ? nullptr : &entry->payload.value;

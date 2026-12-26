@@ -164,6 +164,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET 32
 #define MAL_POC_SYMBOL_FLAGS_OFFSET 4
 #define MAL_POC_SYMBOL_HINT_SHIFT 5
+#define MAL_POC_SYMBOL_PRIVATE_SHAPE_OFFSET 8
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
 #define MAL_POC_OBJECT_STORAGE_OFFSET 16
 #define MAL_POC_STORAGE_PROTOTYPE_OFFSET 0
@@ -210,11 +211,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_HEAP_TYPE_PROXY 22
 #define MAL_POC_PROXY_CALLABLE_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_BUFFER_OFFSET 40
-#define MAL_POC_TYPED_ARRAY_KIND_OFFSET 48
 #define MAL_POC_TYPED_ARRAY_BYTE_OFFSET 52
 #define MAL_POC_TYPED_ARRAY_LENGTH_OFFSET 56
 #define MAL_POC_TYPED_ARRAY_FIXED_BOUNDS_OFFSET 62
-#define MAL_POC_ARRAY_BUFFER_SHARED_MEMORY_OFFSET 24
+#define MAL_POC_TYPED_ARRAY_INLINE_KIND_OFFSET 63
 #define MAL_POC_ARRAY_BUFFER_DATA_OFFSET 32
 /* The four flag bytes from `resizable` on. */
 #define MAL_POC_ARRAY_BUFFER_STATE_OFFSET 52
@@ -231,6 +231,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_TA_FLOAT32 7
 #define MAL_POC_TA_FLOAT64 8
 #define MAL_POC_TA_FLOAT16 11
+#define MAL_POC_TA_NONE 255
 
 /* The words of a MalPocSite, and the fields of the runtime's inline cache inside it. */
 #define MAL_POC_SITE_OWN_SHAPE_OFFSET 0

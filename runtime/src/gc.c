@@ -2085,6 +2085,11 @@ MAL_GC_RACY_READER static inline MalValue mal_gc_racy_value(const MalValue *addr
     return *(const volatile MalValue *) address;
 }
 
+/** The flag never changes, but the mutator can write the hint of a private name beside it. */
+MAL_GC_RACY_READER static inline MalString *mal_gc_racy_symbol_description(const MalSymbol *symbol) {
+    return symbol->is_private ? nullptr : symbol->description;
+}
+
 /* A child allocated during the batch is born marked. Acquire the allocator's mark
  * before inspecting any other header bytes, including an immortal cell's storage. */
 MAL_GC_RACY_READER static void mal_gc_shade_racy(MalGcThreadContext *ctx, MalValue value) {
@@ -2257,7 +2262,7 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
         case MAL_HEAP_BIGINT:
             return; // leaves (code_units / digits are non-pointer payload)
         case MAL_HEAP_SYMBOL:
-            mal_gc_mark_string_in(ctx, ((MalSymbol *) cell)->description);
+            mal_gc_mark_string_in(ctx, mal_gc_racy_symbol_description((const MalSymbol *) cell));
             return;
         case MAL_HEAP_ENV: {
             // Not a MalObject: trace the parent env and this env's captured slots

@@ -39,7 +39,6 @@ import {
 	DATA_VIEW_BYTE_OFFSET,
 	DATA_VIEW_LENGTH_OFFSET,
 	AwaitWord,
-	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
 	ARRAY_DENSE_COUNT_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
 	ARRAY_FLAGS_OFFSET,
@@ -88,6 +87,7 @@ import {
 	SHAPE_PROPERTY_SIZE,
 	SYMBOL_FLAGS_OFFSET,
 	SYMBOL_HINT_SHIFT,
+	SYMBOL_PRIVATE_SHAPE_OFFSET,
 	OBJECT_STORAGE_MASK,
 	OBJECT_STORAGE_RECORD,
 	STORAGE_PROTOTYPE_OFFSET,
@@ -127,7 +127,7 @@ import {
 	TYPED_ARRAY_BUFFER_OFFSET,
 	TYPED_ARRAY_BYTE_OFFSET,
 	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
-	TYPED_ARRAY_KIND_OFFSET,
+	TYPED_ARRAY_INLINE_KIND_OFFSET,
 	TYPED_ARRAY_LENGTH_OFFSET,
 	TypedArrayKind,
 	Value,
@@ -347,10 +347,11 @@ const USUAL_RECEIVERS: ReadonlyMap<string, "function" | "regexp"> = new Map([
 ]);
 const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
-/** What looks for a private name in the shape of an object first. */
-const PRIVATE_READS = new Uint8Array(RUNTIME.length);
-for (const name of ["hasPrivate", "loadPrivate", "requirePrivate"] as const)
-	PRIVATE_READS[runtime(name)] = 1;
+const STORE_PRIVATE = runtime("storePrivate");
+/** The accesses of a private name that compare the object's shape in line when they get a guard. */
+const PRIVATE_ACCESSES = new Uint8Array(RUNTIME.length);
+for (const code of [runtime("hasPrivate"), LOAD_PRIVATE, REQUIRE_PRIVATE, STORE_PRIVATE])
+	PRIVATE_ACCESSES[code] = 1;
 const GET_ITERATOR = runtime("getIterator");
 /** The runtime operations that call their first operand. */
 const CALLS_FIRST: ReadonlySet<number> = new Set([
@@ -525,7 +526,7 @@ interface Body {
 	/** `RegClass.general` for each value that needs a location, else `RegClass.none`. */
 	readonly located: Uint8Array;
 	/** The private reads, in runs that are each in the order of the source, as blocks mostly are. */
-	readonly privateReads: ReadonlyArray<ReadonlyArray<number>>;
+	readonly privateAccesses: ReadonlyArray<ReadonlyArray<number>>;
 	/**
 	 * The operations whose iterator record is in the frame. No operation that steps or
 	 * closes a record keeps it, so only one that is live across a suspension, which a
@@ -611,7 +612,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const numericUse = alloc.uint8(ir.length);
 	const fused = alloc.uint8(ir.length);
 	const located = alloc.uint8(ir.length);
-	const privateReads: Array<Array<number>> = [];
+	const privateAccesses: Array<Array<number>> = [];
 	const iterators = new Set<number>();
 	const patterns: Array<number> = [];
 	const cellNames = new Set<number>();
@@ -672,11 +673,11 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			}
 		}
 		if (op === Op.Destructure) patterns.push(index);
-		if (op === Op.Runtime && PRIVATE_READS[ir.a[index]!] === 1) {
-			const run = privateReads.at(-1);
+		if (op === Op.Runtime && PRIVATE_ACCESSES[ir.a[index]!] === 1) {
+			const run = privateAccesses.at(-1);
 			if (run !== undefined && ir.position[run.at(-1)!]! <= ir.position[index]!)
 				run.push(index);
-			else privateReads.push([index]);
+			else privateAccesses.push([index]);
 		}
 	}
 	const entries = new Map<number, number>();
@@ -710,7 +711,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		numericUse,
 		fused,
 		located,
-		privateReads,
+		privateAccesses,
 		iterators,
 		entries,
 		cellNames,
@@ -1061,8 +1062,8 @@ function mayCallAt(
  * of some run, and `revisits` pay for the look at each head. When they run out, the other
  * reads get none.
  */
-function firstPrivateReads(
-	runs: Body["privateReads"],
+function firstPrivateAccesses(
+	runs: Body["privateAccesses"],
 	position: Int32Array,
 	count: number,
 	revisits: OptionalRevisits,
@@ -1486,10 +1487,10 @@ function encode<Relocation>(
 	/** Whether the private read at `index` gets a guard. A version gets what earlier ones left. */
 	const takesGuard = (index: number): boolean => {
 		guards ??= Math.max(0, inputs.guards());
-		guarded ??= firstPrivateReads(
+		guarded ??= firstPrivateAccesses(
 			emittedBlocks === undefined
-				? body.privateReads
-				: body.privateReads.map((run) =>
+				? body.privateAccesses
+				: body.privateAccesses.map((run) =>
 						run.filter((read) => emittedBlocks![analysis.blockOf[read]!] === 1),
 					),
 			ir.position,
@@ -1673,6 +1674,8 @@ function encode<Relocation>(
 	 * `named` and `string` call the runtime for a miss, where `exitIsShared` lets the
 	 * site: it passes its row, position and operands and gets the result in RET. `named`
 	 * leaves for the exception exit itself. A hit never gets here.
+	 * `viewElement` reads the elements that a site finds of a less common kind.
+	 * `privateShape` looks for a private name in a shape other than the one it remembers.
 	 */
 	const sharedBody = (helper: string) => ({
 		helper,
@@ -1687,6 +1690,8 @@ function encode<Relocation>(
 	};
 	type SharedBody = typeof shared.named;
 	const dispatch = { label: asm.label(), used: false };
+	const viewElement = { label: asm.label(), used: false };
+	const privateShape = { label: asm.label(), used: false };
 	/** Whether enough sites came before this code, which runs behind the blocks. */
 	const isShared = ({ helper, sites }: SharedBody) =>
 		sites >= SHARED_SITES &&
@@ -1769,8 +1774,88 @@ function encode<Relocation>(
 		asm.bind(done);
 		asm.returnFromShared();
 	};
+	/**
+	 * LOADED = the boxed element at LOADED from WORD, whose kind is in ROW, or `empty` when
+	 * that is no kind that gives a Number. Sites read the most common kinds themselves. The
+	 * argument registers stay as they are, since a miss still passes the operands there.
+	 */
+	const emitViewElement = () => {
+		requireAnswered();
+		asm.bind(viewElement.label);
+		asm.beginShared();
+		const boxed = asm.label();
+		const done = asm.label();
+		const unboxed = asm.label();
+		const large = asm.label();
+		const integers = [
+			[TypedArrayKind.uint32, "i32"],
+			[TypedArrayKind.uint16, "u16"],
+			[TypedArrayKind.int16, "i16"],
+			[TypedArrayKind.clamped, "u8"],
+			[TypedArrayKind.int8, "i8"],
+		] as const;
+		const floats: Array<readonly [number, 2 | 4]> = [[TypedArrayKind.float32, 4]];
+		if (target.float16) floats.push([TypedArrayKind.float16, 2]);
+		for (const [kind, load] of integers) {
+			const next = asm.label();
+			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
+			asm.loadInteger(load, LOADED, WORD, LOADED);
+			// This half of uint32 cannot be represented by an int32 tag.
+			if (kind === TypedArrayKind.uint32)
+				asm.branchBit(LOADED, 31, true, asm.near(large));
+			asm.jump(boxed);
+			asm.bind(next);
+		}
+		for (const [kind, bytes] of floats) {
+			const next = asm.label();
+			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
+			asm.loadFloat(bytes, D0, WORD, LOADED);
+			asm.jump(unboxed);
+			asm.bind(next);
+		}
+		asm.constant64(LOADED, Value.empty);
+		asm.jump(done);
+		asm.bind(large);
+		asm.uint32ToDouble(D0, LOADED);
+		asm.doubleToBits(LOADED, D0);
+		asm.jump(done);
+		asm.bind(unboxed);
+		asm.box(LOADED, D0);
+		asm.jump(done);
+		asm.bind(boxed);
+		asm.tagInt32(LOADED);
+		asm.bind(done);
+		asm.returnFromShared();
+	};
+	/**
+	 * Makes the private name in ROW remember the shape in T0 when its hint, which any instance
+	 * may have set, is where that shape has it. Leaves CELL and LOADED alone.
+	 */
+	const emitPrivateShape = () => {
+		requireAnswered();
+		asm.bind(privateShape.label);
+		asm.beginShared();
+		const done = asm.label();
+		asm.load32(WORD, ROW, SYMBOL_FLAGS_OFFSET);
+		asm.shiftRight64(WORD, WORD, SYMBOL_HINT_SHIFT);
+		asm.sub32Immediate(WORD, WORD, 1);
+		asm.load16(TAG, T0, SHAPE_COUNT_OFFSET);
+		asm.branch32("hs", WORD, TAG, asm.near(done));
+		asm.move32(TAG, WORD);
+		asm.load64(WORD, T0, SHAPE_PROPERTIES_OFFSET);
+		asm.add64Shifted(WORD, WORD, TAG, Math.log2(SHAPE_PROPERTY_SIZE));
+		asm.load64(WORD, WORD, 0);
+		asm.payload(WORD, WORD);
+		asm.branch64("ne", WORD, ROW, asm.near(done));
+		// Shapes live as long as the heap, so the collector need not know of this.
+		asm.store64(T0, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET);
+		asm.bind(done);
+		asm.returnFromShared();
+	};
 	const emitSharedBodies = () => {
 		if (dispatch.used) emitDispatch();
+		if (viewElement.used) emitViewElement();
+		if (privateShape.used) emitPrivateShape();
 		if (shared.named.used)
 			// In: ARG1 the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
@@ -4296,18 +4381,6 @@ function encode<Relocation>(
 		asm.load64(CELL, CELL, STORAGE_FIELDS_OFFSET);
 		asm.sub64Immediate(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
 	};
-	/** Does so when that is where they are. */
-	const fieldBase = () => {
-		const stored = asm.label();
-		const fields = asm.label();
-		asm.branchTest32(TAG, OBJECT_STORAGE_MASK, true, stored);
-		asm.bind(fields);
-		later(() => {
-			asm.bind(stored);
-			storedFields();
-			asm.jump(fields);
-		});
-	};
 	/**
 	 * CELL = the object in `object`, LOADED its first word, which ends in its flags, and
 	 * T0 its shape; otherwise branches to `miss`.
@@ -4426,6 +4499,44 @@ function encode<Relocation>(
 		return 0;
 	};
 	/**
+	 * Moves the CELL of `openObject` for an object whose fields aren't in it, so that a field
+	 * is where its index says. Branches to `differ` unless `a` equals `b` and the object has
+	 * none of the flags `observed`, and to `miss` when only the runtime can find its fields.
+	 * The half that moves CELL is out of line and ends in `moved` if that returns true.
+	 */
+	const fieldsInCell = (
+		a: General,
+		b: General,
+		observed: number,
+		miss: number,
+		differ = miss,
+		moved = () => false,
+	) => {
+		const elsewhere = asm.label();
+		const found = asm.label();
+		asm.branchUnlessMatch(
+			LOADED,
+			flagsInHeader(OBJECT_STORAGE_MASK | observed),
+			a,
+			b,
+			elsewhere,
+		);
+		asm.bind(found);
+		later(() => {
+			asm.bind(elsewhere);
+			if (observed === 0) asm.branch64("ne", a, b, differ);
+			else asm.branchUnlessMatch(LOADED, flagsInHeader(observed), a, b, differ);
+			const ordinary = asm.label();
+			asm.lowBits32(TAG, LOADED, 8);
+			asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
+			asm.branch32Immediate("ne", TAG, heapType.function, miss);
+			asm.bind(ordinary);
+			asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
+			storedFields();
+			if (!moved()) asm.jump(found);
+		});
+	};
+	/**
 	 * ROW = the index, in words from CELL, of the own data field that a named access's site
 	 * keeps for the shape of the object that `openObject` opened; otherwise branches to
 	 * `miss`. A shape says all about its fields but where an object has them, and only
@@ -4444,32 +4555,46 @@ function encode<Relocation>(
 		store: boolean,
 		moved: () => boolean,
 	) => {
-		const elsewhere = asm.label();
-		const found = asm.label();
 		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
 		asm.loadPair64(WORD, ROW, ROW, at);
-		const observed = store ? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS : 0;
-		asm.branchUnlessMatch(
-			LOADED,
-			flagsInHeader(OBJECT_STORAGE_MASK | observed),
+		fieldsInCell(
 			T0,
 			WORD,
-			elsewhere,
+			store ? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS : 0,
+			miss,
+			miss,
+			moved,
 		);
-		asm.bind(found);
-		later(() => {
-			asm.bind(elsewhere);
-			if (store) asm.branchUnlessMatch(LOADED, flagsInHeader(observed), T0, WORD, miss);
-			else asm.branch64("ne", T0, WORD, miss);
-			const ordinary = asm.label();
-			asm.lowBits32(TAG, LOADED, 8);
-			asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
-			asm.branch32Immediate("ne", TAG, heapType.function, miss);
-			asm.bind(ordinary);
-			asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
-			storedFields();
-			if (!moved()) asm.jump(found);
-		});
+	};
+	/**
+	 * What the store of `value`, which is in `from`, in a field of `object` owes the collector:
+	 * all of it at `barrier`, and at `old`, for an old object, only what that finds needed.
+	 * Goes on where it ends or at `done`. The store left the field at ROW from CELL.
+	 */
+	const rememberStore = (
+		object: General,
+		from: General,
+		value: number,
+		barrier: number,
+		old: number,
+		done: number,
+	) => {
+		if (mayBeHeap(value)) {
+			asm.bind(old);
+			loadHeapLow();
+			asm.branch64("lo", from, TAG, done);
+			asm.payload(TAG, from);
+			asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
+			asm.branchTest32(TAG, HEAP_OLD, true, done);
+			asm.payload(TAG, object);
+			asm.load8(TAG, TAG, HEAP_DIRTY_OFFSET);
+			asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, done);
+		}
+		asm.bind(barrier);
+		asm.add64Shifted(ARG2, CELL, ROW, 3);
+		asm.move64(ARG1, object);
+		asm.move64(ARG3, from);
+		callHelper(HELPERS.storeField);
 	};
 	/**
 	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
@@ -4547,23 +4672,33 @@ function encode<Relocation>(
 		asm.store64(ROW, CELL, OBJECT_SHAPE_OFFSET);
 	};
 	/**
-	 * ROW = the index of the own field of the object in CELL that a private name's hint points at. The
-	 * hint is a one-based index into the shape's properties that any instance may have
-	 * set, so the property there has to carry the name itself. A miss, which leaves for
-	 * `miss`, says nothing yet about whether the object has the field.
+	 * Finds the own field of a private name, which remembers where it is in the shape that it
+	 * was last found in. Branches to `miss` for an object that may not have it. With `access`
+	 * ROW = the index of the field in words from CELL, as `ownField` leaves it, and LOADED =
+	 * the first word of the object.
 	 */
-	const requireHinted = (key: General, miss: number) => {
-		asm.payload(ROW, key);
-		asm.load32(ROW, ROW, SYMBOL_FLAGS_OFFSET);
-		asm.shiftRight64(ROW, ROW, SYMBOL_HINT_SHIFT);
-		asm.sub32Immediate(ROW, ROW, 1);
-		asm.load64(WORD, CELL, OBJECT_SHAPE_OFFSET);
-		asm.load16(TAG, WORD, SHAPE_COUNT_OFFSET);
-		asm.branch32("hs", ROW, TAG, miss);
-		asm.load64(WORD, WORD, SHAPE_PROPERTIES_OFFSET);
-		asm.add64Shifted(WORD, WORD, ROW, Math.log2(SHAPE_PROPERTY_SIZE));
-		asm.load64(WORD, WORD, 0);
-		asm.branch64("ne", WORD, key, miss);
+	const privateField = (object: General, name: number, miss: number, access: boolean) => {
+		const again = asm.label();
+		const differ = asm.label();
+		openObject(object, miss);
+		asm.bind(again);
+		asm.payload(ROW, readBoxed(name, ROW));
+		asm.loadPair64(WORD, ROW, ROW, 0);
+		if (access) {
+			fieldsInCell(T0, ROW, 0, miss, differ);
+			asm.shiftRight64(ROW, WORD, 8 * SYMBOL_FLAGS_OFFSET + SYMBOL_HINT_SHIFT);
+			// The hint counts from one.
+			asm.add32Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / 8 - 1);
+		} else asm.branch64("ne", T0, ROW, differ);
+		later(() => {
+			asm.bind(differ);
+			asm.payload(ROW, readBoxed(name, ROW));
+			privateShape.used = true;
+			asm.callLocal(privateShape.label);
+			asm.load64(WORD, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET);
+			asm.branch64("eq", T0, WORD, again);
+			asm.jump(miss);
+		});
 	};
 	/**
 	 * A register whose low word holds an element access's key as an array index, when
@@ -4840,34 +4975,31 @@ function encode<Relocation>(
 		});
 	};
 
-	/**
-	 * ROW = the buffer of the typed array in CELL when its extent is fixed and its
-	 * memory writable and unshared; otherwise branches to `miss`.
-	 */
-	const requireFixedView = (miss: number) => {
-		// The runtime sets this bit only for views whose extent cannot resize.
-		asm.load8(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET);
-		asm.branch32Immediate("eq", TAG, 0, miss);
-		asm.load64(ROW, CELL, TYPED_ARRAY_BUFFER_OFFSET);
-		asm.load64(WORD, ROW, ARRAY_BUFFER_SHARED_MEMORY_OFFSET);
-		asm.branch64Immediate("ne", WORD, 0, miss);
+	/** WORD = the current base of the view in CELL when it has an element at `index`. */
+	const elementBase = (index: General, miss: number) => {
+		asm.load32(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+		asm.branch32("hs", index, TAG, miss);
+		viewBase(miss);
+	};
+	/** WORD = the current base of the view in CELL, which has at least one element. */
+	const viewBase = (miss: number) => {
+		asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
+		asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
+		// Detach clears data, including for buffers backed by their own inline bytes.
+		asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
+		asm.branchZero64(WORD, true, miss);
+		asm.add64Index(WORD, WORD, LOADED);
 	};
 	/**
-	 * WORD = the current base of a fixed, writable, unshared view, with kind
-	 * in ROW. Keep the boxed receiver in its original location for the slow
-	 * path. Only leaf instructions may run between checking and using the bytes.
+	 * WORD = the current base of the view in CELL, with its heap type in TAG, and ROW = the
+	 * kind of its elements, which is `none` when code may not access them. Keep the boxed
+	 * receiver in its original location for the slow path. Only leaf instructions may run
+	 * between checking and using the bytes.
 	 */
 	const fixedTypedElement = (index: General, miss: number) => {
 		asm.branch32Immediate("ne", TAG, heapType.typedArray, miss);
-		requireFixedView(miss);
-		asm.load32(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET);
-		asm.branch32("hs", index, TAG, miss);
-		// Detach clears data, including for buffers backed by their own inline bytes.
-		asm.load64(WORD, ROW, ARRAY_BUFFER_DATA_OFFSET);
-		asm.branch64Immediate("eq", WORD, 0, miss);
-		asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
-		asm.load32(ROW, CELL, TYPED_ARRAY_KIND_OFFSET);
-		asm.add64Index(WORD, WORD, LOADED);
+		elementBase(index, miss);
+		asm.load8(ROW, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
 	};
 
 	/**
@@ -4889,8 +5021,8 @@ function encode<Relocation>(
 			const failed = asm.label();
 			const done = asm.label();
 			requireCell(CELL, readBoxed(receiver, ARG1), heapType.typedArray, failed);
-			requireFixedView(failed);
-			asm.load32(ROW, CELL, TYPED_ARRAY_KIND_OFFSET);
+			asm.load8(ROW, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
+			asm.branch32Immediate("eq", ROW, TypedArrayKind.none, failed);
 			for (let proof = leader; proof < loopChecks.count; proof++) {
 				if (!isSame(proof)) continue;
 				const word = proofBase + proof * 8;
@@ -4920,15 +5052,8 @@ function encode<Relocation>(
 	};
 	/** WORD = the current base of the view in CELL, about which the loop's `proof` holds. */
 	const provenElement = (proof: number, index: General, miss: number) => {
-		if (loopChecks.limit[proof]! < 0) {
-			asm.load32(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET);
-			asm.branch32("hs", index, TAG, miss);
-		}
-		asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
-		asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
-		asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
-		asm.branchZero64(WORD, true, miss);
-		asm.add64Index(WORD, WORD, LOADED);
+		if (loopChecks.limit[proof]! < 0) elementBase(index, miss);
+		else viewBase(miss);
 	};
 	/**
 	 * `fixedTypedElement` for the access at `access`, which leaves out what a proof of
@@ -5499,57 +5624,34 @@ function encode<Relocation>(
 		done: number,
 	) => {
 		typedElement(access, object, key, miss);
-		const intResult = asm.label();
-		const uint32 = asm.label();
-		const floats = [
-			[TypedArrayKind.float64, 8],
-			[TypedArrayKind.float32, 4],
-		] as Array<readonly [number, 2 | 4 | 8]>;
-		if (target.float16) floats.push([TypedArrayKind.float16, 2]);
-		const integerLoads = [
-			[TypedArrayKind.uint8, "u8"],
-			[TypedArrayKind.int32, "i32"],
-			[TypedArrayKind.int8, "i8"],
-			[TypedArrayKind.int16, "i16"],
-			[TypedArrayKind.uint16, "u16"],
-		] as const;
-		const integerLabels = integerLoads.map(() => asm.label());
-		const floatLabels = floats.map(() => asm.label());
-		const kindIs = (kind: number, label: number) => {
-			asm.branch32Immediate("eq", ROW, kind, asm.near(label));
-		};
-		kindIs(TypedArrayKind.uint8, integerLabels[0]!);
-		kindIs(TypedArrayKind.int32, integerLabels[1]!);
-		kindIs(TypedArrayKind.float64, floatLabels[0]!);
-		kindIs(TypedArrayKind.clamped, integerLabels[0]!);
-		kindIs(TypedArrayKind.uint32, uint32);
-		for (let n = 2; n < integerLoads.length; n++)
-			kindIs(integerLoads[n]![0], integerLabels[n]!);
-		for (let n = 1; n < floats.length; n++) kindIs(floats[n]![0], floatLabels[n]!);
-		asm.jump(miss);
-		for (let n = 0; n < integerLoads.length; n++) {
-			asm.bind(integerLabels[n]!);
-			asm.loadInteger(integerLoads[n]![1], LOADED, WORD, key);
-			asm.jump(intResult);
-		}
-		asm.bind(uint32);
-		asm.loadInteger("i32", LOADED, WORD, key);
-		asm.branchBit(LOADED, 31, false, asm.near(intResult));
-		// This half of uint32 cannot be represented by an int32 tag.
-		asm.uint32ToDouble(D0, LOADED);
-		asm.doubleToBits(LOADED, D0);
+		// Nothing after the load can miss, so it may overwrite an operand.
+		const to = defGeneral(access);
+		const uint8 = asm.label();
+		const int32 = asm.label();
+		const float64 = asm.label();
+		asm.branch32Immediate("eq", ROW, TypedArrayKind.uint8, asm.near(uint8));
+		asm.branch32Immediate("eq", ROW, TypedArrayKind.int32, asm.near(int32));
+		asm.branch32Immediate("eq", ROW, TypedArrayKind.float64, asm.near(float64));
+		asm.move32(LOADED, key);
+		viewElement.used = true;
+		asm.callLocal(viewElement.label);
+		asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 		commitGeneral(access, LOADED);
 		asm.jump(done);
-		asm.bind(intResult);
-		asm.boxInt32(LOADED, LOADED);
-		commitGeneral(access, LOADED);
+		asm.bind(uint8);
+		asm.loadInteger("u8", to, WORD, key);
+		asm.tagInt32(to);
+		commitGeneral(access, to);
 		asm.jump(done);
-		for (let n = 0; n < floats.length; n++) {
-			asm.bind(floatLabels[n]!);
-			asm.loadFloat(floats[n]![1], D0, WORD, key);
-			resultDouble(access, D0);
-			asm.jump(done);
-		}
+		asm.bind(int32);
+		asm.loadInteger("i32", to, WORD, key);
+		asm.tagInt32(to);
+		commitGeneral(access, to);
+		asm.jump(done);
+		asm.bind(float64);
+		asm.loadFloat(8, D0, WORD, key);
+		resultDouble(access, D0);
+		asm.jump(done);
 	};
 
 	const storeTypedElement = (
@@ -6354,25 +6456,33 @@ function encode<Relocation>(
 					});
 					return;
 				}
-				if (PRIVATE_READS[a] === 1 && takesGuard(index)) {
+				if (PRIVATE_ACCESSES[a] === 1 && takesGuard(index)) {
 					const miss = asm.label();
 					const done = asm.label();
-					const object = readBoxed(ir.operands[b]!, T0);
-					if (a === LOAD_PRIVATE) requireCell(CELL, object, heapType.object, miss);
-					else {
-						asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-						asm.branch64("lo", object, TAG, miss);
-						asm.payload(CELL, object);
+					const stored = a === STORE_PRIVATE ? ir.operands[b + 2]! : -1;
+					const object = readBoxed(ir.operands[b]!, ARG1);
+					const value = stored < 0 ? ARG3 : readBoxed(stored, ARG3);
+					const access = a === LOAD_PRIVATE || a === STORE_PRIVATE;
+					privateField(object, ir.operands[b + 1]!, miss, access);
+					if (stored >= 0) {
+						// Only the mutator changes the marking flag and the generation of a cell,
+						// and only inside a call.
+						const barrier = asm.label();
+						const old = asm.label();
+						requireNoMarking(barrier);
+						asm.storeIndexed64(value, CELL, ROW);
+						if (mayBeHeap(stored))
+							asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, old);
+						later(() => {
+							rememberStore(object, value, stored, barrier, old, done);
+							asm.jump(done);
+						});
 					}
-					requireHinted(readBoxed(ir.operands[b + 1]!, T1), miss);
 					if (a === LOAD_PRIVATE) {
-						asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
-						fieldBase();
-						asm.add64Shifted(CELL, CELL, ROW, 3);
-						asm.load64(LOADED, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+						asm.loadIndexed64(LOADED, CELL, ROW);
 						resultBoxed(index, LOADED);
 					} else if (locationOf(index) !== NO_LOCATION) {
-						asm.constant64(LOADED, a === REQUIRE_PRIVATE ? Value.undefined : Value.true);
+						asm.constant64(LOADED, name === "hasPrivate" ? Value.true : Value.undefined);
 						resultBoxed(index, LOADED);
 					}
 					asm.bind(done);
@@ -6792,22 +6902,7 @@ function encode<Relocation>(
 					opened = leaves;
 				}
 				later(() => {
-					if (mayBeHeap(c)) {
-						asm.bind(old);
-						loadHeapLow();
-						asm.branch64("lo", value, TAG, done);
-						asm.payload(TAG, value);
-						asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
-						asm.branchTest32(TAG, HEAP_OLD, true, done);
-						asm.payload(TAG, object);
-						asm.load8(TAG, TAG, HEAP_DIRTY_OFFSET);
-						asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, done);
-					}
-					asm.bind(barrier);
-					asm.add64Shifted(ARG2, CELL, ROW, 3);
-					asm.move64(ARG1, object);
-					asm.move64(ARG3, value);
-					callHelper(HELPERS.storeField);
+					rememberStore(object, value, c, barrier, old, done);
 					if (leaves.used) reopen(a, done);
 					else asm.jump(done);
 					asm.bind(miss);

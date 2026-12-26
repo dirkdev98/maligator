@@ -1447,16 +1447,15 @@ static bool read_element(MalValue object, MalValue key, MalValue *out) {
         *out = elements[index];
         return true;
     }
-    if (type != MAL_POC_HEAP_TYPE_TYPED_ARRAY || cell[MAL_POC_TYPED_ARRAY_FIXED_BOUNDS_OFFSET] == 0 ||
+    if (type != MAL_POC_HEAP_TYPE_TYPED_ARRAY ||
         index >= CELL_FIELD(uint32_t, cell, MAL_POC_TYPED_ARRAY_LENGTH_OFFSET))
         return false;
     const uint8_t *buffer = CELL_FIELD(const uint8_t *, cell, MAL_POC_TYPED_ARRAY_BUFFER_OFFSET);
     // Detaching clears the data, also of a buffer that keeps its bytes inline.
     const uint8_t *data = CELL_FIELD(const uint8_t *, buffer, MAL_POC_ARRAY_BUFFER_DATA_OFFSET);
-    if (data == nullptr || CELL_FIELD(const void *, buffer, MAL_POC_ARRAY_BUFFER_SHARED_MEMORY_OFFSET) != nullptr)
-        return false;
+    if (data == nullptr) return false;
     data += CELL_FIELD(uint32_t, cell, MAL_POC_TYPED_ARRAY_BYTE_OFFSET);
-    switch (CELL_FIELD(int32_t, cell, MAL_POC_TYPED_ARRAY_KIND_OFFSET)) {
+    switch (cell[MAL_POC_TYPED_ARRAY_INLINE_KIND_OFFSET]) {
     case MAL_POC_TA_INT8: *out = mal_poc_int32(((const int8_t *) data)[index]); return true;
     case MAL_POC_TA_UINT8:
     case MAL_POC_TA_UINT8_CLAMPED: *out = mal_poc_int32(data[index]); return true;

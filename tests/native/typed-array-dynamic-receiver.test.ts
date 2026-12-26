@@ -10,21 +10,24 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-const fixture = "tests/local/typed-array-dynamic-receiver.js";
-describe("typed array element access through receivers of unproven kind", () => {
+describe.each([
+	["through receivers of unproven kind", "typed-array-dynamic-receiver.js"],
+	["of every kind in every kind of buffer", "typed-array-element-kinds.mjs"],
+])("typed array element access %s", (_, file) => {
+	const fixture = `tests/local/${file}`;
 	let outDir: string;
 	let compiled: string;
 	let interpreted: string;
 	let expected: string;
 
 	beforeAll(() => {
-		outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-array-dynamic-receiver-"));
+		outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-array-elements-"));
 		expected = nodeReferenceOutput([fixture]);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
-			name: "typed-array-dynamic-receiver",
+			name: path.parse(file).name,
 			outDir,
-			// The fixture shadows an index on Int32Array.prototype.
+			// A fixture shadows an index on Int32Array.prototype.
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 		}));
 	}, 600_000);

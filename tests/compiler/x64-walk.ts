@@ -165,6 +165,35 @@ const leaveBody = (state: AbstractState) => {
 		if (value === `kept ${register}`) state.registers.set(register, OWN);
 };
 
+/**
+ * The registers that the body at `start` writes when it calls nothing and is one piece, so
+ * that its caller keeps the others and has a result in any it likes.
+ */
+const leafWrites = (
+	instructions: Disassembly["instructions"],
+	start: number,
+): ReadonlySet<string> | undefined => {
+	const end = instructions.findIndex(
+		({ mnemonic }, index) => index >= start && mnemonic === "ret",
+	);
+	const body = instructions.slice(start, end);
+	const isWithin = (target: number) =>
+		target >= body[0]!.offset && target <= instructions[end]!.offset;
+	const leaves = body.some(
+		({ mnemonic, target }) =>
+			mnemonic === "call" || (target !== undefined && !isWithin(target)),
+	);
+	if (leaves) return undefined;
+	const written = new Set<string>();
+	for (const { mnemonic, operands } of body) {
+		const register = REGISTER.get(operands[0] ?? "");
+		if (register !== undefined && !COMPARES.has(mnemonic)) written.add(register);
+		if (operands.length <= 1)
+			IMPLICIT[mnemonic]?.writes.forEach((name) => written.add(name));
+	}
+	return written;
+};
+
 const wordOf = (offset: number) => offset - (((offset % 8) + 8) % 8);
 
 /**
@@ -320,8 +349,10 @@ export function walkPaths(read: Disassembly) {
 					if (state.registers.get(register) === OWN)
 						body.registers.set(register, `kept ${register}`);
 				flow(instruction.target, body);
-				LOST_IN_CALLS.forEach((register) => state.registers.set(register, LOST));
-				for (const register of RETURNED) state.registers.set(register, OWN);
+				const written = leafWrites(instructions, indexOf.get(instruction.target)!);
+				if (written === undefined)
+					LOST_IN_CALLS.forEach((register) => state.registers.set(register, LOST));
+				for (const register of written ?? RETURNED) state.registers.set(register, OWN);
 			} else if (mnemonic === "call") {
 				if (instruction.target === undefined) readOperand(first);
 				calls.set(offset, state.rsp);

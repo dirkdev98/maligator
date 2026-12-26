@@ -878,6 +878,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	boxInt32(to: General, from: General): void {
 		this.emit(movW(to, from));
+		this.tagInt32(to);
+	}
+
+	tagInt32(to: General): void {
 		this.emit(movk(to, 0xfff8, 3));
 	}
 

@@ -337,6 +337,8 @@ export interface Machine<Relocation = unknown> {
 	branchUnlessIndex(a: General, to: Label): void;
 	/** Clobbers TAG. */
 	boxInt32(to: General, from: General): void;
+	/** Boxes the int32 in `to`, which the 32-bit operation before it wrote. */
+	tagInt32(to: General): void;
 	/** The runtime's one form of a Number: an int32 where it fits and isn't -0, and one NaN. Clobbers TAG. */
 	box(to: General, from: Double): void;
 	/** A boxed int32 or double as a double. Clobbers TAG. */

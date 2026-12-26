@@ -43,7 +43,17 @@ typedef struct MalSymbol {
     // A truncated 1-based shape slot or table entry index, validated against each receiver.
     u32 private_entry_hint : 27;
 
-    MalString *description;
+    union {
+        /** Of a symbol that is no private name. */
+        MalString *description;
+
+        /**
+         * Of a private name: a shape whose property `private_entry_hint - 1` it keys, or null.
+         * Whoever sets the hint sets this with it, and machine code goes by the pair. A
+         * shape lives as long as its heap.
+         */
+        const struct MalShape *private_shape;
+    };
 } MalSymbol;
 
 static_assert(sizeof(MalSymbol) <= 16, "MalSymbol outgrew its 16-byte size class");
@@ -63,6 +73,14 @@ MalString *mal_symbol_description(const MalSymbol *symbol);
  * reflection). Each call yields a distinct identity.
  */
 MalSymbol *mal_symbol_new_private(MalHeap *heap);
+
+/** Remembers where a private name was found: in `shape`, or in a table without one. */
+static inline void mal_symbol_set_private_hint(
+    MalSymbol *symbol, const struct MalShape *shape, u32 hint
+) {
+    symbol->private_entry_hint = hint;
+    symbol->private_shape = shape;
+}
 
 /**
  * Return whether the symbol backs a private class member.

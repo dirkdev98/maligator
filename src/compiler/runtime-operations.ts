@@ -446,7 +446,14 @@ const OPERATIONS = [
 	{
 		name: "storePrivate",
 		operands: exactly(3),
-		paths: privateField("storePrivate", Type.undefined, Effect.writes),
+		paths: [
+			inline("the object has a slot for the name", Type.undefined, Effect.writes),
+			{
+				...inline("a store that marks", Type.undefined, Effect.writes),
+				by: "storeField",
+			},
+			...privateField("storePrivate", Type.undefined, Effect.writes),
+		],
 	},
 	{
 		name: "hasPrivate",

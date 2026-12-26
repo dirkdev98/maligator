@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 128;
+export const PACK_ABI_VERSION = 129;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -374,6 +374,8 @@ export const SHAPE_FOR_IN_KEYS_OFFSET = 32;
 /** `MalSymbol`'s flag word; its high bits are the one-based property hint of a private name. */
 export const SYMBOL_FLAGS_OFFSET = 4;
 export const SYMBOL_HINT_SHIFT = 5;
+/** The shape that the hint of a private name was last found in. */
+export const SYMBOL_PRIVATE_SHAPE_OFFSET = 8;
 /** A compact object's first field, after the object and its prototype word. */
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
 /**
@@ -467,11 +469,11 @@ export const ARRAY_SHIFTED_FLAG = 1 << 10;
 
 /** Fixed-view fields from `MalTypedArrayObject` and its `MalArrayBufferObject`. */
 export const TYPED_ARRAY_BUFFER_OFFSET = 40;
-export const TYPED_ARRAY_KIND_OFFSET = 48;
 export const TYPED_ARRAY_BYTE_OFFSET = 52;
 export const TYPED_ARRAY_LENGTH_OFFSET = 56;
 export const TYPED_ARRAY_FIXED_BOUNDS_OFFSET = 62;
-export const ARRAY_BUFFER_SHARED_MEMORY_OFFSET = 24;
+/** The `TypedArrayKind` of a view whose elements code may access inline, else `none`. */
+export const TYPED_ARRAY_INLINE_KIND_OFFSET = 63;
 export const ARRAY_BUFFER_DATA_OFFSET = 32;
 /**
  * Four flag bytes that are all zero for a buffer whose memory stays as it is: it can't
@@ -495,6 +497,7 @@ export const TypedArrayKind = {
 	float32: 7,
 	float64: 8,
 	float16: 11,
+	none: 255,
 } as const;
 
 /**

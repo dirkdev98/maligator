@@ -26,6 +26,10 @@ typedef struct MalTypedArrayObject {
     bool is_buffer;
     // The view was made in bounds over writable storage that cannot resize.
     bool fixed_element_bounds;
+    // `kind` when those bytes are also this isolate's alone, so that compiled code may
+    // access an element once it knows the length and that the buffer still has data.
+    // `MAL_TA_KIND_NONE` otherwise.
+    u8 inline_kind;
     // Stateless internal compiler buffers memoize their already-spliced runtime entry.
     i32 runtime_image_entry;
 } MalTypedArrayObject;

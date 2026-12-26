@@ -13,7 +13,7 @@ MalSymbol *mal_symbol_new(MalHeap *heap, MalString *description) {
 }
 
 MalString *mal_symbol_description(const MalSymbol *symbol) {
-    return symbol->description;
+    return symbol->is_private ? nullptr : symbol->description;
 }
 
 MalSymbol *mal_symbol_new_private(MalHeap *heap) {

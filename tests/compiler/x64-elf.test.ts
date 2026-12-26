@@ -9,7 +9,7 @@ import {
 	FRAMES_SYMBOL,
 	HELPERS,
 	SITE_SYMBOL,
-	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
+	TYPED_ARRAY_INLINE_KIND_OFFSET,
 	TYPED_ARRAY_LENGTH_OFFSET,
 } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
@@ -386,8 +386,8 @@ function instructionAt(read: Disassembly, offset: number): Instruction | undefin
 }
 
 /**
- * What the loops of `read` ask of a typed array on every round: its length, and whether
- * its extent is fixed. Leaves out the code behind a failed proof, whose word is negative.
+ * What the loops of `read` ask of a typed array on every round: its length, and the kind
+ * of its elements. Leaves out the code behind a failed proof, whose word is negative.
  */
 function repeatedViewChecks(read: Disassembly): Array<string> {
 	const { instructions } = read;
@@ -414,7 +414,7 @@ function repeatedViewChecks(read: Disassembly): Array<string> {
 		new RegExp(`^${width} ptr \\[r(?!sp|bp)\\w+ \\+ 0x${offset.toString(16)}\\]$`);
 	const checks = [
 		["length", field("dword", TYPED_ARRAY_LENGTH_OFFSET)],
-		["fixed extent", field("byte", TYPED_ARRAY_FIXED_BOUNDS_OFFSET)],
+		["kind", field("byte", TYPED_ARRAY_INLINE_KIND_OFFSET)],
 	] as const;
 	return checks.flatMap(([name, pattern]) =>
 		instructions.some(
@@ -688,7 +688,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		[
 			"both where the view changes in the loop",
 			"i < n; i++, view = other",
-			["length", "fixed extent"],
+			["length", "kind"],
 		],
 	])("a loop over a typed array checks %s", (_, rest, checks) => {
 		const files = {

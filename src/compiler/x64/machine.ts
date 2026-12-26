@@ -787,6 +787,10 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	boxInt32(to: number, from: number): void {
 		this.move32(to, from);
+		this.tagInt32(to);
+	}
+
+	tagInt32(to: number): void {
 		this.constant64(TAG, Value.int32Tag);
 		this.#asm.alu("or", 64, to, TAG);
 	}

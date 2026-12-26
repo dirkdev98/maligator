@@ -336,7 +336,7 @@ MalValue *mal_object_private_value_slot(MalObject *object, MalSymbol *symbol) {
     i32 index = mal_shape_find(
         object->shape, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = key}, MAL_SHAPE_FIND_GET_OWN);
     if (index >= 0) {
-        symbol->private_entry_hint = (u32) index + 1;
+        mal_symbol_set_private_hint(symbol, object->shape, (u32) index + 1);
         return &((MalValue *) mal_object_fields_nonempty(object))[index];
     }
     return mal_table_private_value_slot(mal_object_overflow(object), symbol);
@@ -372,7 +372,7 @@ bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
             child = mal_shape_add_property(object->shape, key, (u8) MAL_PROPERTY_WRITABLE);
         }
         mal_object_append_shaped_field(object, child, value);
-        mal_value_to_symbol(key.value)->private_entry_hint = child->inline_count;
+        mal_symbol_set_private_hint(mal_value_to_symbol(key.value), child, child->inline_count);
         return true;
     }
     bool private_only = !mal_object_has_public_overflow(object);

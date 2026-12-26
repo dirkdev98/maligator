@@ -12274,7 +12274,7 @@ static bool mal_vm_append_private_elements(
                 MalValue value = values == nullptr ? MAL_VALUE_UNDEFINED : values[i];
                 fields[base + i] = value;
                 mal_gc_card(&object->header, value);
-                mal_value_to_symbol(keys[i])->private_entry_hint = base + i + 1;
+                mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), final, base + i + 1);
             }
             object->shape = final;
             return true;

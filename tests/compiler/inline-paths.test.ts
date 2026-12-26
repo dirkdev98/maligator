@@ -206,6 +206,44 @@ export function run(mode, n) {
 	runs: guarded("getNamed"),
 }));
 
+const privateHits = {
+	loadPrivate: noSlowPath,
+	requirePrivate: noSlowPath,
+	storePrivate: noSlowPath,
+	storeField: noSlowPath,
+};
+const privateMembers: PathRow = {
+	name: "private fields and methods by the objects that have them",
+	source: `
+class Tally {
+  #count = 1;
+  #step() { return 2; }
+  static probe(n, one, other) {
+    let rejected = 0;
+    for (let i = 0; i < n; i++) {
+      const tally = i & 1 ? one : other;
+      try { tally.#count = tally.#count + 1; } catch { rejected++; }
+      try { rejected += tally.#step(); } catch { rejected += 100; }
+    }
+    return [rejected, one.#count];
+  }
+}
+class Named extends Tally { name = "named"; }
+export function run(mode, n) {
+  const wide = new Tally();
+  if (mode === "wide") for (let i = 0; i < 12; i++) wide["field" + i] = i;
+  return Tally.probe(n, wide,
+    mode === "subclass" ? new Named() : mode === "foreign" ? new Proxy(wide, {}) : new Tally());
+}`,
+	runs: [
+		...["hit", "subclass", "wide"].map((mode) => ({ mode, calls: privateHits })),
+		{
+			mode: "foreign",
+			calls: { loadPrivate: afterChange, requirePrivate: afterChange },
+		},
+	],
+};
+
 const typedKinds = [
 	"Int8Array",
 	"Uint8Array",
@@ -2080,6 +2118,7 @@ const rows = [
 	...numericEdges,
 	...fields,
 	...lengths,
+	privateMembers,
 	...caches,
 	...collectionPaths,
 	typed,

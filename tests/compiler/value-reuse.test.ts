@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { OP_NAMES } from "../../src/compiler/ir.ts";
-import type { FamilyIr, Op } from "../../src/compiler/ir.ts";
+import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
+import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
@@ -788,5 +789,55 @@ describe("a condition branches on its parts, without a value for the whole", () 
 	test("a condition that is also a value keeps it", () => {
 		const ir = optimized("export function f(a, b) { const c = a && b; if (c) return c }");
 		expect(count(ir, "Phi")).toBe(1);
+	});
+});
+
+describe("a private member", () => {
+	/** How many of `operation` are left in a method that takes other objects of its class. */
+	const accesses = (operation: RuntimeName, body: string) => {
+		const ir = optimized(
+			`export class Box { #value = 1; #twice() { return this.#value * 2 }
+	f(box, g) { ${body} } }`,
+			"f",
+		);
+		return ir.op.filter(
+			(code, index) => code === Op.Runtime && ir.a[index] === runtime(operation),
+		).length;
+	};
+	test.each<readonly [string, RuntimeName, string, number]>([
+		["is read once", "loadPrivate", "return this.#value + this.#value", 1],
+		["keeps what was stored", "loadPrivate", "this.#value = g; return this.#value", 0],
+		[
+			"is read again after a store in what may be the same object",
+			"loadPrivate",
+			"const a = this.#value; box.#value = 2; return a + this.#value",
+			2,
+		],
+		[
+			"is read again after a call",
+			"loadPrivate",
+			"const a = this.#value; g(); return a + this.#value",
+			2,
+		],
+		[
+			"is looked for once, whatever ran since",
+			"requirePrivate",
+			"const a = this.#twice(); g(); return a + this.#twice()",
+			1,
+		],
+		[
+			"is looked for in each object",
+			"requirePrivate",
+			"return this.#twice() + box.#twice()",
+			2,
+		],
+		[
+			"is looked for in each of two branches",
+			"requirePrivate",
+			"return g ? this.#twice() : this.#twice() + 1",
+			2,
+		],
+	])("%s: %s in %s", (_, operation, body, left) => {
+		expect(accesses(operation, body)).toBe(left);
 	});
 });

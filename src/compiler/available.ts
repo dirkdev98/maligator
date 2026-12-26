@@ -48,8 +48,11 @@ const Key = {
 	slot: 242,
 	/** a: an object, b: a private name. That the object has it. */
 	private: 243,
+	/** a: an object, b: a private name. What the field of that name holds. */
+	field: 244,
 } as const;
 
+const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
 /** The runtime operations after which their first operand has the private name in the second. */
 const GIVES_PRIVATE = new Uint8Array(RUNTIME.length);
@@ -104,7 +107,8 @@ function accessesName(op: number): boolean {
  * - An own data property ends with its layout at the first operation that may run
  *   other code. A proven write to the same name through any reference ends only its
  *   value, since the reference may be the same object.
- * - A private name never leaves an object that has it.
+ * - A private field ends like such a value, but a private name never leaves an object
+ *   that has it.
  *
  * Every change takes the next tick. A block whose predecessors ended with different
  * ticks, or that a later block enters again, counts as a change of its own, so a fact
@@ -351,13 +355,30 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		return true;
 	};
 
-	/** Whether the object of operation `index` has its private name already. It does afterwards. */
-	const hadPrivate = (index: number, block: number): boolean => {
+	/** Per key of a private name, when the family last stored a field of that name. */
+	let stored: Map<number, number> | undefined;
+	/** Whether operation `index` on a private name does nothing that isn't known already. */
+	const accessPrivate = (index: number, block: number): boolean => {
 		const start = graph.b[index]!;
 		const object = keyOf(graph.operands[start]!);
-		const key = intern(Key.private, object, keyOf(graph.operands[start + 1]!));
-		if (known(key, block, 0) !== 0) return true;
-		learn(key, index, homeOf(analysis, index, block));
+		const name = keyOf(graph.operands[start + 1]!);
+		const home = homeOf(analysis, index, block);
+		const has = intern(Key.private, object, name);
+		const had = known(has, block, 0) !== 0;
+		if (!had) learn(has, index, home);
+		if (graph.a[index] === REQUIRE_PRIVATE) return had;
+		const field = intern(Key.field, object, name);
+		if (graph.a[index] === LOAD_PRIVATE) {
+			const fact = known(field, block, Math.max(memory, stored?.get(name) ?? 0));
+			if (fact === 0) {
+				learn(field, index, home);
+				return false;
+			}
+			rewriting.replace(index, factValue[fact]!);
+			return true;
+		}
+		(stored ??= new Map()).set(name, ++tick);
+		learn(field, find(graph.operands[start + 2]!), home);
 		return false;
 	};
 
@@ -509,8 +530,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			else if (
 				op === Op.Runtime &&
 				GIVES_PRIVATE[graph.a[index]!] === 1 &&
-				hadPrivate(index, block) &&
-				graph.a[index] === REQUIRE_PRIVATE
+				accessPrivate(index, block)
 			) {
 				effects[index] = 0;
 				continue;

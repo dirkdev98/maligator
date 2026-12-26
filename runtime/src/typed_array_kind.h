@@ -22,6 +22,9 @@ typedef enum MalTypedArrayKind {
     MAL_TA_KIND_COUNT,
 } MalTypedArrayKind;
 
+/** Outside the enum, so that a `switch` over the kinds stays complete. */
+#define MAL_TA_KIND_NONE 255
+
 static inline u32 mal_typed_array_element_size(MalTypedArrayKind kind) {
     static const u8 sizes[MAL_TA_KIND_COUNT] = {
         [MAL_TA_INT8] = 1,
