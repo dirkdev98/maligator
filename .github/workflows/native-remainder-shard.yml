@@ -41,7 +41,7 @@ jobs:
         inputs.darwin && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
     steps:
       - name: Require the main branch
-        if: github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/perf/faster-github-actions-ci'
+        if: github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main'
         run: exit 1
 
       - name: Report disk space before setup
