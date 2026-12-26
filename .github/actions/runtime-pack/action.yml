@@ -47,6 +47,7 @@ runs:
       run: |
         variants=$(printf '%s\n' "$KIND $SANITIZER $SANITIZERS" | shasum -a 256 | cut -c1-16)
         echo "prefix=maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-$variants-" >> "$GITHUB_OUTPUT"
+        echo "used-since=$(node -p 'Date.now()')" >> "$GITHUB_OUTPUT"
 
     # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
     # builds for the pack's glibc link. Without it each preparation rebuilds them.
@@ -101,7 +102,8 @@ runs:
       shell: bash
       run: |
         snapshot="$RUNNER_TEMP/maligator-pack-export"
-        node scripts/ci-native-cache.ts import "$snapshot" --shared
+        # The pack snapshot is separate from the lane's own shared native cache.
+        GITHUB_ENV= node scripts/ci-native-cache.ts import "$snapshot" --shared
         store="$(node --input-type=module -e 'import { maligatorCacheDirectory } from "./src/cache-root.ts"; console.log(maligatorCacheDirectory())')/runtime-packs"
         mkdir -p "$store"
         for pack in "$snapshot"/packs/*/pack.json; do
@@ -176,6 +178,7 @@ runs:
       shell: bash
       env:
         MALIGATOR_NATIVE_CACHE_JOB_STATUS: success
+        MALIGATOR_NATIVE_CACHE_IMPORTED_AT: ${{ steps.line.outputs.used-since }}
       run: node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-pack-export" --shared
 
     - name: Export the prepared packs

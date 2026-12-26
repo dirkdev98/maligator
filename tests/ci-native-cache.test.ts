@@ -17,6 +17,12 @@ import {
 	importSnapshot,
 	snapshotContents,
 } from "../scripts/ci-native-cache.ts";
+import {
+	artifactDigest,
+	publishArtifactAction,
+	readArtifactAction,
+	readArtifactActionMetadata,
+} from "../src/artifact-store.ts";
 import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -187,6 +193,45 @@ describe("CI native cache snapshots", () => {
 		});
 
 		expect(snapshotContents(shared)).toEqual(new Set([archive]));
+	});
+
+	it("retains libraries used only to look up a prepared pack", () => {
+		const root = path.join(directory, "cache");
+		const library = path.join(directory, "library.a");
+		writeFileSync(library, "runtime library");
+		const stage = "runtime-archive";
+		const producer = artifactDigest("test producer");
+		const action = artifactDigest("test recipe");
+		publishArtifactAction(root, stage, producer, action, [
+			{ name: "library.a", file: library },
+		]);
+		const manifest = path.join(
+			root,
+			ARTIFACT_STORE_DIRECTORY,
+			"actions",
+			stage,
+			producer,
+			`${action}.json`,
+		);
+		const now = Date.now();
+		const lastJob = new Date(now - DAY_MS);
+		utimesSync(manifest, lastJob, lastJob);
+		expect(
+			readArtifactActionMetadata(root, stage, producer, action)?.outputs[0]?.digest,
+		).toBe(artifactDigest("runtime library"));
+
+		const snapshot = path.join(directory, "snapshot");
+		exportSnapshot(snapshot, root, {
+			part: "shared",
+			usedSinceMs: now - 1000,
+			complete: true,
+		});
+		const restored = path.join(directory, "restored");
+		importSnapshot(snapshot, restored, "shared");
+
+		expect(
+			readArtifactAction(restored, stage, producer, action)?.outputs[0]?.digest,
+		).toBe(artifactDigest("runtime library"));
 	});
 
 	it("hands the saving job's import time to the next job that restores its line", () => {
