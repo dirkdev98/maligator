@@ -215,8 +215,13 @@ function normalizeId(segments: ReadonlyArray<string>): string {
  */
 export function familySymbol(moduleId: string, role: ModuleRole, family: string): string {
 	if (family === ENTRY_LAUNCHER && isEntryRole(role)) return ENTRY_SYMBOL;
-	return `_mal$${escapeSymbolPart(moduleId)}$${escapeSymbolPart(family)}`;
+	if (prefix.id !== moduleId)
+		prefix = { id: moduleId, text: `_mal$${escapeSymbolPart(moduleId)}$` };
+	return prefix.text + escapeSymbolPart(family);
 }
+
+/** What the symbols of the module asked for last begin with; most calls ask for it again. */
+let prefix = { id: "", text: "_mal$$" };
 
 const encoder = new TextEncoder();
 
@@ -232,11 +237,10 @@ function escapeSymbolPart(text: string): string {
 		)
 			continue;
 		out += text.slice(start, at);
-		if (code === 0x5f) out += "__";
-		else if (code < 0x80) out += escapedByte(code);
+		if (code < 0x80) out += ESCAPED_BYTES[code]!;
 		else {
 			const character = String.fromCodePoint(text.codePointAt(at)!);
-			for (const byte of encoder.encode(character)) out += escapedByte(byte);
+			for (const byte of encoder.encode(character)) out += ESCAPED_BYTES[byte]!;
 			at += character.length - 1;
 		}
 		start = at + 1;
@@ -244,6 +248,6 @@ function escapeSymbolPart(text: string): string {
 	return start === 0 ? text : out + text.slice(start);
 }
 
-function escapedByte(byte: number): string {
-	return `_${byte.toString(16).padStart(2, "0")}`;
-}
+const ESCAPED_BYTES: ReadonlyArray<string> = Array.from({ length: 256 }, (_, byte) =>
+	byte === 0x5f ? "__" : `_${byte.toString(16).padStart(2, "0")}`,
+);

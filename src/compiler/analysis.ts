@@ -214,72 +214,97 @@ const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 let waiting = new WeakMap<FamilyIr, Waiting>();
 let waitingBytes = 0;
 
-/** `answers` with what `int32` and `uint8` make of each column, the bytes after the words. */
+/**
+ * `answers` with what `int32` and `uint8` make of each column, the bytes after the words.
+ * Those that are in `taken` as well stay as they are.
+ */
 function mapColumns(
 	answers: Answers,
+	taken: Answers,
 	int32: (view: Int32Array) => Int32Array,
 	uint8: (view: Uint8Array) => Uint8Array,
 ): Answers {
 	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
 	const { types, speculativeTypes, repeats } = answers;
 	return {
-		phis: phis && {
-			phiStart: int32(phis.phiStart),
-			phiValues: int32(phis.phiValues),
-			phiJumps: int32(phis.phiJumps),
-		},
-		uses: uses && { userStart: int32(uses.userStart), users: int32(uses.users) },
-		takers: takers && {
-			takerStart: int32(takers.takerStart),
-			takers: int32(takers.takers),
-			takerJumps: int32(takers.takerJumps),
-		},
-		blocks: blocks && int32(blocks),
-		predecessors: predecessors && {
-			predecessorStart: int32(predecessors.predecessorStart),
-			predecessors: int32(predecessors.predecessors),
-		},
-		dominators: dominators && {
-			reachable: dominators.reachable,
-			start: int32(dominators.start),
-			end: int32(dominators.end),
-		},
-		loopChecks: loopChecks && {
-			count: loopChecks.count,
-			proofOf: int32(loopChecks.proofOf),
-			header: int32(loopChecks.header),
-			receiver: int32(loopChecks.receiver),
-			limit: int32(loopChecks.limit),
-			extra: int32(loopChecks.extra),
-			steps: loopChecks.steps,
-		},
-		types: types && { kinds: uint8(types.kinds), revisits: types.revisits },
-		speculativeTypes: speculativeTypes && {
-			kinds: uint8(speculativeTypes.kinds),
-			revisits: speculativeTypes.revisits,
-		},
-		repeats: repeats && uint8(repeats),
+		phis:
+			phis === taken.phis
+				? phis
+				: phis && {
+						phiStart: int32(phis.phiStart),
+						phiValues: int32(phis.phiValues),
+						phiJumps: int32(phis.phiJumps),
+					},
+		uses:
+			uses === taken.uses
+				? uses
+				: uses && { userStart: int32(uses.userStart), users: int32(uses.users) },
+		takers:
+			takers === taken.takers
+				? takers
+				: takers && {
+						takerStart: int32(takers.takerStart),
+						takers: int32(takers.takers),
+						takerJumps: int32(takers.takerJumps),
+					},
+		blocks: blocks === taken.blocks ? blocks : blocks && int32(blocks),
+		predecessors:
+			predecessors === taken.predecessors
+				? predecessors
+				: predecessors && {
+						predecessorStart: int32(predecessors.predecessorStart),
+						predecessors: int32(predecessors.predecessors),
+					},
+		dominators:
+			dominators === taken.dominators
+				? dominators
+				: dominators && {
+						reachable: dominators.reachable,
+						start: int32(dominators.start),
+						end: int32(dominators.end),
+					},
+		loopChecks:
+			loopChecks === taken.loopChecks
+				? loopChecks
+				: loopChecks && {
+						count: loopChecks.count,
+						proofOf: int32(loopChecks.proofOf),
+						header: int32(loopChecks.header),
+						receiver: int32(loopChecks.receiver),
+						limit: int32(loopChecks.limit),
+						extra: int32(loopChecks.extra),
+						steps: loopChecks.steps,
+					},
+		types:
+			types === taken.types
+				? types
+				: types && { kinds: uint8(types.kinds), revisits: types.revisits },
+		speculativeTypes:
+			speculativeTypes === taken.speculativeTypes
+				? speculativeTypes
+				: speculativeTypes && {
+						kinds: uint8(speculativeTypes.kinds),
+						revisits: speculativeTypes.revisits,
+					},
+		repeats: repeats === taken.repeats ? repeats : repeats && uint8(repeats),
 	};
 }
 
 /**
- * Keeps `answers` for the next consumer of `ir`. Each column in the worker's buffer is
- * copied into one new buffer of exactly their size, since thousands of small columns wait at
- * once and an allocation of its own would cost more than its copy. No two revisions share a
+ * Keeps `answers` for the next consumer of `ir`. What is in `taken`, which an earlier
+ * consumer handed over, is off the worker's buffer already. Each other column is copied
+ * into one new buffer of exactly their size, since thousands of small columns wait at once
+ * and an allocation of its own would cost more than its copy. No two revisions share a
  * buffer, so taking the answers of one gives back all that they were charged for.
  */
-function wait(ir: FamilyIr, answers: Answers): void {
+function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
 	let copied = 0;
-	// What an earlier consumer handed over is off the buffer already.
-	const held = new Set<ArrayBufferLike>();
 	const measure = <Column extends Int32Array | Uint8Array>(view: Column): Column => {
-		if (buffer.owns(view)) copied += view.byteLength;
-		else held.add(view.buffer);
+		copied += view.byteLength;
 		return view;
 	};
-	mapColumns(answers, measure, measure);
-	let bytes = copied;
-	for (const { byteLength } of held) bytes += byteLength;
+	mapColumns(answers, taken.answers, measure, measure);
+	const bytes = copied + taken.bytes;
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		waiting = new WeakMap();
@@ -289,15 +314,14 @@ function wait(ir: FamilyIr, answers: Answers): void {
 	let used = 0;
 	const kept = mapColumns(
 		answers,
+		taken.answers,
 		(view) => {
-			if (!buffer.owns(view)) return view;
 			const copy = new Int32Array(copies, used, view.length);
 			copy.set(view);
 			used += view.byteLength;
 			return copy;
 		},
 		(view) => {
-			if (!buffer.owns(view)) return view;
 			const copy = new Uint8Array(copies, used, view.length);
 			copy.set(view);
 			used += view.byteLength;
@@ -414,10 +438,9 @@ export class FamilyAnalysis {
 	readonly #consumer: AnalysisConsumer;
 	readonly #diary: Diary | undefined;
 	readonly #revisits: OptionalRevisits | undefined;
+	/** What an earlier consumer left, whose types this one pays for when it asks for them. */
+	#taken: Waiting;
 	#answers: Answers;
-	#takenBytes: number;
-	/** The types that an earlier consumer left, until this one asks for them. */
-	readonly #left: Pick<Answers, TypeQuestion>;
 	readonly #tooWide: Array<TypeQuestion> = [];
 	#hasHandlers: boolean | undefined;
 
@@ -431,12 +454,8 @@ export class FamilyAnalysis {
 		this.ir = ir;
 		this.#consumer = consumer;
 		this.#revisits = revisits;
-		const { answers } = taken;
-		this.#left = { types: answers.types, speculativeTypes: answers.speculativeTypes };
-		answers.types = undefined;
-		answers.speculativeTypes = undefined;
-		this.#answers = answers;
-		this.#takenBytes = taken.bytes;
+		this.#taken = taken;
+		this.#answers = { ...taken.answers, types: undefined, speculativeTypes: undefined };
 		if (observer !== undefined)
 			this.#diary = openDiary(
 				observer,
@@ -469,14 +488,15 @@ export class FamilyAnalysis {
 	 * but may compute something else from what they read, or no longer read all of it.
 	 */
 	static relink(from: FamilyIr, to: FamilyIr): void {
-		const { answers } = takeWaiting(from);
+		const taken = takeWaiting(from);
+		const { answers } = taken;
 		answers.types = undefined;
 		answers.speculativeTypes = undefined;
 		if (!readsTheSame(from, to)) {
 			answers.uses = undefined;
 			answers.loopChecks = undefined;
 		}
-		wait(to, answers);
+		wait(to, answers, taken);
 	}
 
 	/**
@@ -506,10 +526,9 @@ export class FamilyAnalysis {
 	}
 
 	static #leavePhis(ir: FamilyIr, consumer: AnalysisConsumer): PhiIndex {
-		const { answers } = takeWaiting(ir);
+		const taken = takeWaiting(ir);
 		const phis = indexPhis(ir);
-		answers.phis = phis;
-		wait(ir, answers);
+		wait(ir, { ...taken.answers, phis }, taken);
 		if (observer === undefined) return phis;
 		const diary = openDiary(observer, losses.get(ir));
 		const because = diary.lost.get("phis");
@@ -526,7 +545,7 @@ export class FamilyAnalysis {
 			questions: diary.questions,
 			ended: "handed over",
 			liveBytes:
-				buffer.bytes + (live === undefined ? 0 : live.#takenBytes) + waitingBytes,
+				buffer.bytes + (live === undefined ? 0 : live.#taken.bytes) + waitingBytes,
 			...(because === undefined ? {} : { rebuilt: { question: "phis", because } }),
 		});
 		return phis;
@@ -556,13 +575,14 @@ export class FamilyAnalysis {
 		this.#assertLive();
 		for (const question of this.#tooWide) {
 			this.#answers[question] = undefined;
-			if (this.#left[question] === undefined) this.#diary?.lost.set(question, "too wide");
+			if (this.#taken.answers[question] === undefined)
+				this.#diary?.lost.set(question, "too wide");
 		}
-		this.#answers.types ??= this.#left.types;
-		this.#answers.speculativeTypes ??= this.#left.speculativeTypes;
-		wait(this.ir, this.#answers);
+		this.#answers.types ??= this.#taken.answers.types;
+		this.#answers.speculativeTypes ??= this.#taken.answers.speculativeTypes;
+		wait(this.ir, this.#answers, this.#taken);
 		// What this consumer took over waits again.
-		this.#takenBytes = 0;
+		this.#taken = nothingWaited();
 		this.#end("handed over");
 	}
 
@@ -714,7 +734,7 @@ export class FamilyAnalysis {
 
 	#solve(question: TypeQuestion, speculate: boolean): SolvedTypes {
 		this.#assertLive();
-		const left = this.#left[question];
+		const left = this.#taken.answers[question];
 		if (left !== undefined && this.#revisits?.spend(left.revisits) !== false) return left;
 		this.#begin(question);
 		const work = noWork();
@@ -756,9 +776,9 @@ export class FamilyAnalysis {
 		this.#assertLive();
 		live = undefined;
 		const answers = this.#answers;
-		const left: Partial<Answers> = this.#left;
+		const left = this.#taken.answers;
 		this.#answers = noAnswers();
-		const liveBytes = buffer.bytes + this.#takenBytes + waitingBytes;
+		const liveBytes = buffer.bytes + this.#taken.bytes + waitingBytes;
 		buffer.reset();
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;

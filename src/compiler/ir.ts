@@ -521,14 +521,15 @@ export function sourceOffsetOf(position: number): number {
 
 /** The row of the position table at a source offset, or -1 when the table has none. */
 export function positionRow(table: PositionTable, offset: number): number {
+	const { offsets } = table;
 	let low = 0;
-	let high = table.offsets.length;
+	let high = offsets.length;
 	while (low < high) {
 		const middle = (low + high) >>> 1;
-		if (table.offsets[middle]! < offset) low = middle + 1;
+		if (offsets[middle]! < offset) low = middle + 1;
 		else high = middle;
 	}
-	return table.offsets[low] === offset ? low : -1;
+	return offsets[low] === offset ? low : -1;
 }
 
 /** The runtime operations that leave the name for their TypeError to the position table. */
@@ -568,15 +569,61 @@ export function namedKind(
 	return op === Op.Destructure ? PositionName.iterated : undefined;
 }
 
+/** What the passes ask about nearly every operation, as bits per operation. */
+const Trait = { terminator: 1, throws: 2, value: 4 } as const;
+
+const TRAITS = (() => {
+	const traits = new Uint8Array(LAST_OP + 1).fill(Trait.throws | Trait.value);
+	for (const op of [Op.Return, Op.Jump, Op.Branch, Op.Check, Op.Throw, Op.Suspend])
+		traits[op] = Trait.terminator;
+	for (const op of [
+		// Strict equality compares without running code or allocating.
+		Op.StrictEq,
+		Op.StrictNe,
+		Op.UnitEq,
+		Op.UnitNe,
+		Op.Param,
+		Op.Phi,
+		Op.Number,
+		Op.Undefined,
+		Op.Boolean,
+		Op.Not,
+		Op.TypeOf,
+		Op.CaptureRead,
+		Op.Element,
+		Op.This,
+		Op.Invocation,
+		Op.Exception,
+		Op.String,
+		Op.FunctionValue,
+		Op.IsEmpty,
+		Op.Null,
+		Op.IsNullish,
+		Op.Resuming,
+		Op.Resume,
+		Op.ResumeMode,
+		Op.Restore,
+		Op.CodeUnit,
+		Op.IsCallee,
+		Op.TypeofIs,
+		Op.ModuleInitialize,
+		Op.Int32Of,
+	])
+		traits[op] = Trait.value;
+	for (const op of [
+		Op.SetGlobal,
+		Op.SetNamed,
+		Op.SetNamedSloppy,
+		Op.SetElement,
+		Op.SetElementSloppy,
+	])
+		traits[op] = Trait.throws;
+	traits[Op.CaptureStore] = 0;
+	return traits;
+})();
+
 export function isTerminator(op: number): boolean {
-	return (
-		op === Op.Return ||
-		op === Op.Jump ||
-		op === Op.Branch ||
-		op === Op.Check ||
-		op === Op.Throw ||
-		op === Op.Suspend
-	);
+	return (TRAITS[op]! & Trait.terminator) !== 0;
 }
 
 /**
@@ -586,44 +633,7 @@ export function isTerminator(op: number): boolean {
  * operation whose code tests for a pending exception.
  */
 export function mayThrow(op: number): boolean {
-	switch (op) {
-		// Strict equality compares without running code or allocating.
-		case Op.StrictEq:
-		case Op.StrictNe:
-		case Op.UnitEq:
-		case Op.UnitNe:
-			return false;
-		case Op.Param:
-		case Op.Phi:
-		case Op.Number:
-		case Op.Undefined:
-		case Op.Boolean:
-		case Op.Not:
-		case Op.TypeOf:
-		case Op.CaptureRead:
-		case Op.CaptureStore:
-		case Op.Element:
-		case Op.This:
-		case Op.Invocation:
-		case Op.Exception:
-		case Op.String:
-		case Op.FunctionValue:
-		case Op.IsEmpty:
-		case Op.Null:
-		case Op.IsNullish:
-		case Op.Resuming:
-		case Op.Resume:
-		case Op.ResumeMode:
-		case Op.Restore:
-		case Op.CodeUnit:
-		case Op.IsCallee:
-		case Op.TypeofIs:
-		case Op.ModuleInitialize:
-		case Op.Int32Of:
-			return false;
-		default:
-			return !isTerminator(op);
-	}
+	return (TRAITS[op]! & Trait.throws) !== 0;
 }
 
 /** How many fields a `Call` receives after the first, in its argument vector. */
@@ -704,15 +714,7 @@ export function returnedFields(ir: FamilyIr): number {
 
 /** Whether an operation defines a value that other operations may read. */
 export function definesValue(op: number): boolean {
-	return (
-		!isTerminator(op) &&
-		op !== Op.CaptureStore &&
-		op !== Op.SetGlobal &&
-		op !== Op.SetNamed &&
-		op !== Op.SetNamedSloppy &&
-		op !== Op.SetElement &&
-		op !== Op.SetElementSloppy
-	);
+	return (TRAITS[op]! & Trait.value) !== 0;
 }
 
 export function isModuleBinding(op: number): boolean {
@@ -1109,12 +1111,13 @@ export function indexPredecessors(
 	ir: FamilyIr,
 	alloc: Allocator = fresh,
 ): PredecessorIndex {
-	const { op, a, b, c, blocks } = ir;
+	const { op, a, b, c, blocks, blockStart } = ir;
 	const predecessorStart = alloc.int32(blocks + 2);
 	for (let block = 0; block < blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (op[last] === Op.Jump) predecessorStart[a[last]! + 2]!++;
-		else if (op[last] === Op.Branch || op[last] === Op.Check) {
+		const last = blockStart[block + 1]! - 1;
+		const code = op[last];
+		if (code === Op.Jump) predecessorStart[a[last]! + 2]!++;
+		else if (code === Op.Branch || code === Op.Check) {
 			predecessorStart[b[last]! + 2]!++;
 			predecessorStart[c[last]! + 2]!++;
 		}
@@ -1123,9 +1126,10 @@ export function indexPredecessors(
 		predecessorStart[block] = predecessorStart[block]! + predecessorStart[block - 1]!;
 	const predecessors = alloc.int32(predecessorStart[blocks + 1]!);
 	for (let block = 0; block < blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (op[last] === Op.Jump) predecessors[predecessorStart[a[last]! + 1]!++] = block;
-		else if (op[last] === Op.Branch || op[last] === Op.Check) {
+		const last = blockStart[block + 1]! - 1;
+		const code = op[last];
+		if (code === Op.Jump) predecessors[predecessorStart[a[last]! + 1]!++] = block;
+		else if (code === Op.Branch || code === Op.Check) {
 			predecessors[predecessorStart[b[last]! + 1]!++] = block;
 			predecessors[predecessorStart[c[last]! + 1]!++] = block;
 		}
@@ -1538,8 +1542,9 @@ function sameIntegers<Column extends Int32Array | Uint8Array>(
 	one: Column,
 	other: Column,
 ): boolean {
-	if (one.length !== other.length) return false;
-	for (let index = 0; index < one.length; index++)
+	const { length } = one;
+	if (length !== other.length) return false;
+	for (let index = 0; index < length; index++)
 		if (one[index] !== other[index]) return false;
 	return true;
 }
@@ -1591,38 +1596,36 @@ export class Forwarding {
 }
 
 /**
- * A column as an array that can grow. Every pass copies all columns of a family, and a
- * loop does that some ten times faster than `Array.from`, which iterates a typed array.
+ * Adds `column` to `to`, which can grow. Every pass copies all columns of a family, and a
+ * loop does that some ten times faster than spreading or `Array.from`, which iterate a
+ * typed array.
  */
-function entriesOf(column: ArrayLike<number>): Array<number> {
-	const entries: Array<number> = [];
-	for (let index = 0; index < column.length; index++) entries.push(column[index]!);
-	return entries;
+function addAll<Entry>(to: Array<Entry>, column: ArrayLike<Entry>): void {
+	const { length } = column;
+	for (let index = 0; index < length; index++) to.push(column[index]!);
 }
 
 /** A graph holding the operations of a compact family, for rewriting passes. */
 export function toGraph(ir: FamilyIr): Graph {
-	const graph: Graph = {
-		...emptyGraph(ir),
-		op: entriesOf(ir.op),
-		a: entriesOf(ir.a),
-		b: entriesOf(ir.b),
-		c: entriesOf(ir.c),
-		position: entriesOf(ir.position),
-		operands: entriesOf(ir.operands),
-		constants: entriesOf(ir.constants),
-		callees: [...ir.callees],
-		bindings: [...ir.bindings],
-		closures: [...ir.closures],
-		vectors: [...ir.vectors],
-		constantRefs: [...ir.constantRefs],
-		names: [...ir.names],
-		literals: [...ir.literals],
-	};
+	const graph = emptyGraph(ir);
+	addAll(graph.op, ir.op);
+	addAll(graph.a, ir.a);
+	addAll(graph.b, ir.b);
+	addAll(graph.c, ir.c);
+	addAll(graph.position, ir.position);
+	addAll(graph.operands, ir.operands);
+	addAll(graph.constants, ir.constants);
+	addAll(graph.callees, ir.callees);
+	addAll(graph.bindings, ir.bindings);
+	addAll(graph.closures, ir.closures);
+	addAll(graph.vectors, ir.vectors);
+	addAll(graph.constantRefs, ir.constantRefs);
+	addAll(graph.names, ir.names);
+	addAll(graph.literals, ir.literals);
 	for (let block = 0; block < ir.blocks; block++) {
 		const body: Array<number> = [];
-		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
-			body.push(index);
+		const end = ir.blockStart[block + 1]!;
+		for (let index = ir.blockStart[block]!; index < end; index++) body.push(index);
 		graph.blocks.push(body);
 		graph.edges.push([]);
 	}

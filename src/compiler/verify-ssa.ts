@@ -3,7 +3,6 @@ import { dominates, dominatorTree } from "./dominators.ts";
 import {
 	isConstant,
 	definesValue,
-	forEachValueOperand,
 	GlobalRead,
 	guardedPrefix,
 	hasOperandList,
@@ -11,6 +10,8 @@ import {
 	LAST_OP,
 	mayThrow,
 	Op,
+	OPERAND_SHAPE,
+	OperandColumn,
 	Suspension,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -46,9 +47,7 @@ const scratch = new Scratch();
  * exceptional edges alone lead, and side-table indices are in range.
  */
 export function verifySsa(ir: FamilyIr): void {
-	const fail = (message: string): never => {
-		throw new VerificationError(ir.name, message);
-	};
+	const fail = (message: string): never => failure(ir, message);
 	const columns = [ir.op, ir.a, ir.b, ir.c, ir.position];
 	if (columns.some((column) => column.length !== ir.length))
 		fail("column lengths differ");
@@ -59,6 +58,28 @@ export function verifySsa(ir: FamilyIr): void {
 	scratch.reset();
 	const operationBlock = scratch.int32(ir.length);
 	const phiCount = scratch.int32(ir.blocks);
+	verifyBlocks(ir, operationBlock, phiCount);
+	verifyOperations(ir, phiCount);
+	verifyExceptions(ir, phiCount);
+	verifyOperands(ir, operationBlock);
+}
+
+function failure(ir: FamilyIr, message: string): never {
+	throw new VerificationError(ir.name, message);
+}
+
+// The columns can hold nothing but integers.
+function inRange(value: number, size: number): boolean {
+	return value >= 0 && value < size;
+}
+
+/** Fills in the block of each operation and how many phis each block has. */
+function verifyBlocks(
+	ir: FamilyIr,
+	operationBlock: Int32Array,
+	phiCount: Int32Array,
+): void {
+	const fail = (message: string): never => failure(ir, message);
 	for (let blockIndex = 0; blockIndex < ir.blocks; blockIndex++) {
 		const start = ir.blockStart[blockIndex]!;
 		const end = ir.blockStart[blockIndex + 1]!;
@@ -76,9 +97,78 @@ export function verifySsa(ir: FamilyIr): void {
 				fail(`block ${blockIndex} must end in exactly one terminator (v${index})`);
 		}
 	}
+}
 
-	const inRange = (value: number, size: number) =>
-		Number.isInteger(value) && value >= 0 && value < size;
+/** The tables of a family that operations name an entry of, by what an entry is. */
+const TABLES = [
+	"entry",
+	"parameter",
+	"constant",
+	"callee",
+	"name",
+	"constant ref",
+	"vector",
+	"binding",
+	"closure",
+	"literal",
+] as const;
+
+function tableSizes(ir: FamilyIr): ReadonlyArray<number> {
+	return [
+		0,
+		ir.params,
+		ir.constants.length,
+		ir.callees.length,
+		ir.names.length,
+		ir.constantRefs.length,
+		ir.vectors.length,
+		ir.bindings.length,
+		ir.closures.length,
+		ir.literals.length,
+	];
+}
+
+/** Per operation: the index in `TABLES` of the one that `a` names an entry of, or 0. */
+const TABLE_OF_A = tableColumn([
+	["parameter", [Op.Param]],
+	["constant", [Op.Number]],
+	[
+		"callee",
+		[
+			Op.Call,
+			Op.IsCallee,
+			Op.FunctionValue,
+			Op.GuardedCallValue,
+			Op.GuardedCallMethod,
+			Op.ModuleRead,
+			Op.ModuleInitialize,
+			Op.ModuleAssign,
+		],
+	],
+	["name", [Op.String, Op.Global, Op.SetGlobal]],
+	["constant ref", [Op.ConstantRead]],
+	["vector", [Op.Captures]],
+	["binding", [Op.CaptureRead, Op.CaptureStore]],
+	["closure", [Op.Closure]],
+	["literal", [Op.Object]],
+]);
+/** The same for `b`. */
+const TABLE_OF_B = tableColumn([["name", [Op.GetNamed, Op.SetNamed, Op.SetNamedSloppy]]]);
+
+function tableColumn(
+	named: ReadonlyArray<
+		readonly [table: (typeof TABLES)[number], ops: ReadonlyArray<number>]
+	>,
+): Uint8Array {
+	const column = new Uint8Array(LAST_OP + 1);
+	for (const [table, ops] of named)
+		for (const op of ops) column[op] = TABLES.indexOf(table);
+	return column;
+}
+
+/** Checks each operation against what its kind allows in its columns and tables. */
+function verifyOperations(ir: FamilyIr, phiCount: Int32Array): void {
+	const fail = (message: string): never => failure(ir, message);
 	// A resumable family's entry block only tells a call from a resumption, and the
 	// call continues at the block that reads the parameters.
 	const resumable = ir.op[0] === Op.Resuming;
@@ -105,14 +195,23 @@ export function verifySsa(ir: FamilyIr): void {
 		count >= 0 && start >= 0 && start + count <= ir.operands.length;
 	const isVector = (value: number) =>
 		inRange(value, ir.length) && ir.op[value] === Op.Captures;
+	const sizes = tableSizes(ir);
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
+		if (op < Op.Param || op > LAST_OP) fail(`v${index}: unknown operation ${op}`);
+		const tableA = TABLE_OF_A[op]!;
+		if (tableA !== 0 && !inRange(a, sizes[tableA]!))
+			fail(`v${index}: ${TABLES[tableA]} ${a} out of range`);
+		const tableB = TABLE_OF_B[op]!;
+		if (tableB !== 0 && !inRange(b, sizes[tableB]!))
+			fail(`v${index}: ${TABLES[tableB]} ${b} out of range`);
+		if (hasOperandList(op) && !listInRange(b, c))
+			fail(`v${index}: operand list ${b}+${c} out of range`);
 		switch (op) {
 			case Op.Param:
-				if (!inRange(a, ir.params)) fail(`v${index}: parameter ${a} out of range`);
 				if (
 					index < ir.blockStart[parameterBlock]! ||
 					index >= ir.blockStart[parameterBlock + 1]!
@@ -122,10 +221,6 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.ToNumber:
 				if (b !== 0 && b !== 1) fail(`v${index}: invalid numeric conversion`);
 				break;
-			case Op.Number:
-				if (!inRange(a, ir.constants.length))
-					fail(`v${index}: constant ${a} out of range`);
-				break;
 			case Op.Boolean:
 				if (a !== 0 && a !== 1) fail(`v${index}: boolean ${a}`);
 				break;
@@ -133,28 +228,18 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.GuardedCallMethod:
 				if (c < guardedPrefix(op))
 					fail(`v${index}: guarded call without its function or receiver`);
-				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
 			case Op.IsCallee:
 				if (c !== 0 && c !== 1) fail(`v${index}: callee test ${c}`);
-				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
-				break;
-			case Op.Call:
-			case Op.FunctionValue:
-				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
 			case Op.ModuleRead:
-				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				if (b === -1 ? c >= 0 : !inRange(b, ir.names.length))
 					fail(`v${index}: module read without the name its error gives`);
 				break;
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
-				if (!inRange(a, ir.callees.length) || c !== (op === Op.ModuleAssign ? 3 : 2))
+				if (c !== (op === Op.ModuleAssign ? 3 : 2))
 					fail(`v${index}: invalid module state operation`);
-				break;
-			case Op.String:
-				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
 				break;
 			case Op.Invocation:
 				if (ir.kind === "module" || (a !== 0 && a !== 1))
@@ -215,24 +300,14 @@ export function verifySsa(ir: FamilyIr): void {
 					fail(`v${index}: runtime operation ${operation?.name ?? a} with ${c} operands`);
 				break;
 			}
-			case Op.ConstantRead:
-				if (!inRange(a, ir.constantRefs.length))
-					fail(`v${index}: constant ref ${a} out of range`);
-				break;
-			case Op.Captures:
-				if (!inRange(a, ir.vectors.length)) fail(`v${index}: vector ${a} out of range`);
-				break;
 			case Op.CaptureRead:
 				if (b < 0) fail(`v${index}: capture read of slot ${b}`);
 				if (ir.kind !== "closure") fail(`v${index}: capture read outside a closure`);
-				if (!inRange(a, ir.bindings.length)) fail(`v${index}: binding ${a} out of range`);
 				break;
 			case Op.CaptureStore:
-				if (!inRange(a, ir.bindings.length)) fail(`v${index}: binding ${a} out of range`);
 				if (!isVector(c)) fail(`v${index}: capture store into v${c}`);
 				break;
 			case Op.Closure:
-				if (!inRange(a, ir.closures.length)) fail(`v${index}: closure ${a} out of range`);
 				if (!isVector(b)) fail(`v${index}: closure over v${b}`);
 				break;
 			case Op.Element:
@@ -256,20 +331,11 @@ export function verifySsa(ir: FamilyIr): void {
 				if (ir.kind === "module") fail(`v${index}: \`this\` in a module body`);
 				break;
 			case Op.Global:
-				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
 				if (b !== GlobalRead.strict && b !== GlobalRead.typeof)
 					fail(`v${index}: global read mode ${b} is unknown`);
 				break;
-			case Op.SetGlobal:
-				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
-				break;
-			case Op.GetNamed:
-			case Op.SetNamed:
-			case Op.SetNamedSloppy:
-				if (!inRange(b, ir.names.length)) fail(`v${index}: name ${b} out of range`);
-				break;
 			case Op.Object:
-				if (!inRange(a, ir.literals.length) || ir.literals[a]!.length !== c)
+				if (ir.literals[a]!.length !== c)
 					fail(`v${index}: literal ${a} does not describe ${c} values`);
 				break;
 			case Op.CallMethod:
@@ -296,11 +362,12 @@ export function verifySsa(ir: FamilyIr): void {
 			default:
 				break;
 		}
-		if (hasOperandList(op) && !listInRange(b, c))
-			fail(`v${index}: operand list ${b}+${c} out of range`);
-		if (op < Op.Param || op > LAST_OP) fail(`v${index}: unknown operation ${op}`);
 	}
+}
 
+/** Checks where a block may throw, and that only a handler takes an exception. */
+function verifyExceptions(ir: FamilyIr, phiCount: Int32Array): void {
+	const fail = (message: string): never => failure(ir, message);
 	// Number each terminator's two possible edges. A predecessor list links edge
 	// IDs so duplicate targets and arbitrary block numbering need no special case.
 	const firstPredecessor = scratch.int32(ir.blocks);
@@ -368,29 +435,40 @@ export function verifySsa(ir: FamilyIr): void {
 			if (!entered) fail(`v${index}: exception taken in a block nothing enters`);
 		}
 	}
+}
 
+/** Checks that every block is reachable and every operand dominates its use. */
+function verifyOperands(ir: FamilyIr, operationBlock: Int32Array): void {
+	const fail = (message: string): never => failure(ir, message);
 	const tree = dominatorTree(ir, scratch);
 	if (tree.reachable !== ir.blocks) fail("unreachable blocks");
 
-	let index = 0;
-	let use = 0;
-	const checkOperand = (value: number) => {
+	const { op, a, b, c, operands, blockStart } = ir;
+	const checkOperand = (value: number, index: number, use: number) => {
 		if (!inRange(value, ir.length)) fail(`v${index}: operand v${value} out of range`);
-		if (!definesValue(ir.op[value]!))
-			fail(`v${index}: operand v${value} defines no value`);
+		if (!definesValue(op[value]!)) fail(`v${index}: operand v${value} defines no value`);
 		let home = operationBlock[value]!;
 		if (home === use) {
 			if (value < index) return;
 		} else {
 			// A handler does not get the value of the operation that threw.
-			const end = ir.blockStart[home + 1]! - 1;
-			if (ir.op[end] === Op.Check && mayThrow(ir.op[value]!)) home = ir.b[end]!;
+			const end = blockStart[home + 1]! - 1;
+			if (op[end] === Op.Check && mayThrow(op[value]!)) home = b[end]!;
 			if (dominates(tree, home, use)) return;
 		}
 		fail(`v${index}: operand v${value} does not dominate its use`);
 	};
-	for (; use < ir.blocks; use++) {
-		const end = ir.blockStart[use + 1]!;
-		for (; index < end; index++) forEachValueOperand(ir, index, checkOperand);
+	for (let use = 0, index = 0; use < ir.blocks; use++) {
+		const end = blockStart[use + 1]!;
+		for (; index < end; index++) {
+			const shape = OPERAND_SHAPE[op[index]!]!;
+			if ((shape & OperandColumn.a) !== 0) checkOperand(a[index]!, index, use);
+			if ((shape & OperandColumn.b) !== 0) checkOperand(b[index]!, index, use);
+			if ((shape & OperandColumn.c) !== 0) checkOperand(c[index]!, index, use);
+			if ((shape & OperandColumn.list) === 0) continue;
+			const last = b[index]! + c[index]!;
+			for (let entry = b[index]!; entry < last; entry++)
+				checkOperand(operands[entry]!, index, use);
+		}
 	}
 }

@@ -7,7 +7,12 @@ import { familyInputs, programScope, solveProgram } from "../../src/compiler/fac
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
+import {
+	readMachO,
+	relocationsOf,
+	RelocationType,
+	writeObject,
+} from "../../src/compiler/macho.ts";
 import { exactRootCandidates } from "../../src/compiler/root-map.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
 import type { AnalyzedModule } from "../../src/compiler/source.ts";
@@ -363,6 +368,55 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 				frameSize: family.frameSize,
 			}),
 		).toThrow(`relocation at ${text.size} is outside the code`);
+	});
+
+	test("a section takes its relocations by increasing offset only", () => {
+		const object = (...offsets: ReadonlyArray<number>) =>
+			writeObject({
+				text: {
+					segment: "__TEXT",
+					name: "__text",
+					bytes: new Uint8Array(12),
+					relocations: offsets.map((offset) => ({
+						offset,
+						symbol: `_at${offset}`,
+						kind: "branch26",
+					})),
+				},
+				symbols: [],
+				minimumOs: "15.0",
+				sdk: "15.0",
+			}).bytes;
+		const image = readMachO(object(0, 4, 8));
+		expect(relocationsOf(image, image.sections[0]!).map(({ symbol }) => symbol)).toEqual([
+			"_at8",
+			"_at4",
+			"_at0",
+		]);
+		expect(() => object(0, 8, 4)).toThrow("out of order");
+	});
+
+	test("half an address computation without the other half is rejected", () => {
+		const family = compile(pair("a + c")).emit("pair.js", "pair");
+		const object = family.object.slice();
+		const image = readMachO(object);
+		const text = image.sections[0]!;
+		const page = relocationsOf(image, text).findIndex(
+			({ type }) => type === RelocationType.page21,
+		);
+		expect(page).toBeGreaterThan(0);
+		// The entry before it has the offset within that page. Its symbol becomes another one.
+		const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
+		const entry = text.relocationOffset + (page - 1) * 8 + 4;
+		view.setUint32(entry, view.getUint32(entry, true) ^ 1, true);
+		expect(() =>
+			verifyObject(object, {
+				symbol: family.symbol,
+				definition: definitionSymbol(family.symbol),
+				references: new Set(image.symbols.map(({ name }) => name)),
+				frameSize: family.frameSize,
+			}),
+		).toThrow("has no matching PAGEOFF12");
 	});
 
 	test("a local branch aimed past the last instruction is rejected", () => {

@@ -44,8 +44,7 @@ function register(value: Register): number {
 }
 
 function unsigned(value: number, bits: number, what: string): number {
-	if (!(Number.isInteger(value) && value >= 0 && value < 2 ** bits))
-		fail(`${what} ${value}`);
+	if (value >>> 0 !== value || value >>> bits !== 0) fail(`${what} ${value}`);
 	return value;
 }
 
@@ -461,9 +460,21 @@ export function cmpLsr(n: Register, m: Register, amount: number): number {
 	);
 }
 
+const maskImmediates = new Map<bigint, number | undefined>();
+
+/** `logicalImmediate` for a mask in an instruction, which is one of a few in a program. */
+function maskImmediate(bitmask: bigint): number | undefined {
+	let encoded = maskImmediates.get(bitmask);
+	if (encoded === undefined) {
+		encoded = logicalImmediate(bitmask);
+		maskImmediates.set(bitmask, encoded);
+	}
+	return encoded;
+}
+
 /** AND x<d>, x<n>, #bitmask */
 export function andImm(d: Register, n: Register, bitmask: bigint): number {
-	const encoded = logicalImmediate(bitmask);
+	const encoded = maskImmediate(bitmask);
 	if (encoded === undefined) fail(`and immediate ${bitmask.toString(16)}`);
 	return (0x92000000 | (encoded << 10) | (register(n) << 5) | register(d)) >>> 0;
 }
@@ -471,7 +482,7 @@ export function andImm(d: Register, n: Register, bitmask: bigint): number {
 /** TST w<n>, #bitmask */
 export function tstWImm(n: Register, bitmask: number): number {
 	const pattern = BigInt(bitmask >>> 0);
-	const encoded = logicalImmediate(pattern | (pattern << 32n));
+	const encoded = maskImmediate(pattern | (pattern << 32n));
 	if (encoded === undefined) fail(`tst immediate ${bitmask.toString(16)}`);
 	return (0x7200001f | (encoded << 10) | (register(n) << 5)) >>> 0;
 }
@@ -1065,6 +1076,8 @@ const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export class Assembler {
 	#words = new Uint32Array(256);
+	/** How many words fit, apart from the array since every instruction asks. */
+	#capacity = 256;
 	#size = 0;
 	#labels: Array<number> = [];
 	// Operation index, target label and displacement width for each local branch.
@@ -1076,12 +1089,15 @@ export class Assembler {
 	}
 
 	emit(word: number): void {
-		if (this.#size === this.#words.length) {
-			const grown = new Uint32Array(2 * this.#words.length);
+		const at = this.#size;
+		if (at === this.#capacity) {
+			this.#capacity = 2 * at;
+			const grown = new Uint32Array(this.#capacity);
 			grown.set(this.#words);
 			this.#words = grown;
 		}
-		this.#words[this.#size++] = word;
+		this.#words[at] = word;
+		this.#size = at + 1;
 	}
 
 	label(): number {
@@ -1198,11 +1214,14 @@ export class Assembler {
 	}
 
 	finish(): { code: Uint8Array; relocations: ReadonlyArray<Relocation> } {
-		for (let index = 0; index < this.#fixups.length; index += 3) {
-			const at = this.#fixups[index]!;
-			const label = this.#fixups[index + 1]!;
-			const width = this.#fixups[index + 2]!;
-			const target = this.#labels[label];
+		const fixups = this.#fixups;
+		const labels = this.#labels;
+		const words = this.#words;
+		for (let index = 0; index < fixups.length; index += 3) {
+			const at = fixups[index]!;
+			const label = fixups[index + 1]!;
+			const width = fixups[index + 2]!;
+			const target = labels[label];
 			if (target === undefined || target < 0) fail(`unbound label ${label}`);
 			const delta = target - at;
 			const limit = 1 << (width - 1);
@@ -1210,15 +1229,15 @@ export class Assembler {
 				throw new BranchRange(`arm64: branch displacement ${delta}`);
 			const shift = width === 26 ? 0 : 5;
 			const mask = (limit * 2 - 1) << shift;
-			this.#words[at] = (this.#words[at]! & ~mask) | ((delta << shift) & mask);
+			words[at] = (words[at]! & ~mask) | ((delta << shift) & mask);
 		}
 
 		// The words become the code in place; the assembler is done with them.
-		const code = new Uint8Array(this.#words.buffer, 0, this.#size * 4);
+		const code = new Uint8Array(words.buffer, 0, this.#size * 4);
 		if (!LITTLE_ENDIAN) {
 			const view = new DataView(code.buffer);
 			for (let index = 0; index < this.#size; index++)
-				view.setUint32(index * 4, this.#words[index]!, true);
+				view.setUint32(index * 4, words[index]!, true);
 		}
 		return { code, relocations: this.#relocations };
 	}

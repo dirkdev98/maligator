@@ -503,3 +503,19 @@ describe("calls are followed in proportion to their number", () => {
 		expect(lookups(400)).toBeLessThan(4.4 * lookups(100));
 	});
 });
+
+test("a built-in function is called directly only with the arguments it needs", () => {
+	const direct = [
+		"Array.isArray(a)",
+		"Array.isArray()",
+		"Math.sqrt(a)",
+		"Math.sqrt()",
+		"Math.imul(a, 3, a)",
+		"Math.imul(a)",
+	].filter((call) =>
+		planUse({
+			"main.js": `function use(a) { return ${call} }\nconsole.log(use(2), use(3))\n`,
+		}).ir.op.some((op) => op === Op.BuiltinCall || op === Op.MathCall),
+	);
+	expect(direct).toEqual(["Array.isArray(a)", "Math.sqrt(a)", "Math.imul(a, 3, a)"]);
+});

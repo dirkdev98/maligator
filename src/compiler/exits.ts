@@ -224,6 +224,8 @@ export function exitOf(
 	return HELPER_EXITS.get(symbol) ?? ANYTHING;
 }
 
+const OPERATION_NAMES: ReadonlySet<string> = new Set(RUNTIME.map(({ name }) => name));
+
 /** How a path says that its exceptions are answered. */
 const ANSWERS = { never: "none", possible: "test", always: "leave" } as const;
 
@@ -239,7 +241,7 @@ function requirePath(where: string, operation: number, symbol: string, exit: Exi
 	if (path === undefined) throw new Error(`${call}, which has no such path`);
 	// The dispatcher does what the row says.
 	if (path.by === "runtime") return;
-	if (path.by !== name && RUNTIME.some((other) => other.name === path.by))
+	if (path.by !== name && OPERATION_NAMES.has(path.by))
 		throw new Error(`${call}, but it performs ${path.by}`);
 	const { collects, reenters } = effectsOfPath(path);
 	const differs =

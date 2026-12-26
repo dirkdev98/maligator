@@ -84,7 +84,7 @@ function machO(minimumOs: string, sdk: string): Format {
 				definition,
 				rows,
 				...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
-				references: new Set([...references, symbol]),
+				references,
 				referencedRows,
 				frameSize: code.frameSize,
 			});

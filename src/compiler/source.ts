@@ -1804,7 +1804,8 @@ export function analyzeModule(
 			);
 		sourceBuiltin = { id: options.sourceBuiltin, commonJSExport };
 	}
-	const topLevelAwait = body.some(awaitsOutsideFunctions);
+	// A keyword can't be spelled with an escape.
+	const topLevelAwait = text.includes("await") && body.some(awaitsOutsideFunctions);
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
@@ -2239,22 +2240,25 @@ export function analyzeModule(
 		texts: ModuleContext["names"],
 		callbacks: CallbackPositions | undefined,
 	): PositionTable {
-		const offsets = new Set<number>();
-		const named = texts.map(() => new Set<number>());
-		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.add(ir.entry);
+		const offsets: Array<number> = [];
+		const named: Array<Set<number> | undefined> = [];
+		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.push(ir.entry);
 		for (let index = 0; index < ir.length; index++) {
 			const offset = ir.position[index]!;
 			const source = sourceOffsetOf(offset);
 			if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end)
-				offsets.add(offset);
+				offsets.push(offset);
 			const kind = namedKind(ir, index);
-			if (kind !== undefined) named[kind]!.add(offset);
+			if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
 		}
 		const kept: Array<number> = [];
 		const rows: Array<number> = [];
 		const names: Array<PositionTable["names"][number]> = [];
 		const copied: Array<{ symbol: string; call: number }> = [];
-		for (const position of [...offsets].sort((left, right) => left - right)) {
+		let previous = -1;
+		for (const position of Int32Array.from(offsets).sort()) {
+			if (position === previous) continue;
+			previous = position;
 			const offset = sourceOffsetOf(position);
 			const [line, column] = relativePosition(unit.origin, offset);
 			if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
@@ -2265,7 +2269,7 @@ export function analyzeModule(
 			// The runtime looks up what a callback calls in the callback's own table.
 			texts.forEach((byOffset, kind) => {
 				if (callback !== undefined) return;
-				const text = named[kind]!.has(position) ? byOffset.get(offset) : undefined;
+				const text = named[kind]?.has(position) ? byOffset.get(offset) : undefined;
 				if (text !== undefined) names.push({ row: kept.length, kind, text });
 			});
 			if (callback !== undefined)
@@ -3715,9 +3719,10 @@ function isLineTerminator(code: number): boolean {
 /** Where each line of `text` starts, by ECMAScript's line terminators, as V8 counts lines. */
 function lineStarts(text: string): Int32Array {
 	const starts = [0];
-	for (let at = 0; at < text.length; at++) {
+	const { length } = text;
+	for (let at = 0; at < length; at++) {
 		const code = text.charCodeAt(at);
-		if (!isLineTerminator(code)) continue;
+		if ((code > 0x0d && code < 0x2028) || !isLineTerminator(code)) continue;
 		if (code === 0x0d && text.charCodeAt(at + 1) === 0x0a) at++;
 		starts.push(at + 1);
 	}
@@ -4628,11 +4633,12 @@ function walkSyntax(
 	moduleOnly = false,
 	ancestors?: Array<ESTree.Node>,
 ): void {
+	if (node === null || typeof node !== "object") return;
 	if (Array.isArray(node)) {
-		for (const child of node) walkSyntax(child, visit, moduleOnly, ancestors);
+		for (let index = 0; index < node.length; index++)
+			walkSyntax(node[index], visit, moduleOnly, ancestors);
 		return;
 	}
-	if (node === null || typeof node !== "object" || !("type" in node)) return;
 	const syntax = node as ESTree.Node;
 	if (
 		moduleOnly &&
@@ -4648,8 +4654,7 @@ function walkSyntax(
 	const fields = syntax as unknown as Record<string, unknown>;
 	for (const key of childFields(syntax)) {
 		const child = fields[key];
-		if (child !== null && typeof child === "object")
-			walkSyntax(child, visit, moduleOnly, ancestors);
+		if (child) walkSyntax(child, visit, moduleOnly, ancestors);
 	}
 	ancestors?.pop();
 }
@@ -12096,6 +12101,14 @@ function literalKind(node: ESTree.Literal): string {
  * share a name with another module record of their file.
  */
 export function moduleFile(id: string): string {
+	if (id !== lastModule.id) lastModule = { id, file: urlPath(id) };
+	return lastModule.file;
+}
+
+/** The last answer of `moduleFile`, which every family of a module asks for. */
+let lastModule = { id: "", file: "" };
+
+function urlPath(id: string): string {
 	const file = loadedFile(id);
 	if (file !== id) return id.slice(0, id.length - file.length) + moduleFile(file);
 	const climb = /^(?:\.\.\/)*/.exec(id)![0];

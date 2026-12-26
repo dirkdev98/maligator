@@ -5653,6 +5653,16 @@ function encode<Relocation>(
 			current.int32[value] === 1 || (current.types[value]! & ~PRIMITIVE) === 0,
 		mayBeString: (value) => (current.types[value]! & Type.string) !== 0,
 	};
+	/** Takes what a helper returned as the value of the current operation. */
+	const helperResult = () => {
+		resultBoxed(site, RET);
+		checkException();
+	};
+	/**
+	 * Emits one operation. The switch goes on in `emitProperty` and `emitControl`: a compiler
+	 * optimizes a function as a whole, and a JIT throws all of it away when a case turns up
+	 * that it hadn't seen.
+	 */
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -5665,10 +5675,6 @@ function encode<Relocation>(
 			(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0
 		)
 			return;
-		const helperResult = () => {
-			resultBoxed(index, RET);
-			checkException();
-		};
 		switch (op) {
 			case Op.Phi:
 			case Op.Number:
@@ -6252,6 +6258,17 @@ function encode<Relocation>(
 				checkException();
 				return;
 			}
+			default:
+				emitProperty(block, index);
+		}
+	};
+	/** Emits an operation on the properties of an object. */
+	const emitProperty = (block: number, index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const c = ir.c[index]!;
+		switch (op) {
 			case Op.GetNamed: {
 				const siteOffset = sites.offsets.get(index)!;
 				const stateOffset = sites.state.get(index)!;
@@ -6680,6 +6697,17 @@ function encode<Relocation>(
 			case Op.GuardedCallMethod:
 				emitGuardedCall(index);
 				return;
+			default:
+				emitControl(block, index);
+		}
+	};
+	/** Emits an operation that ends a block, or suspends or resumes the function. */
+	const emitControl = (block: number, index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const c = ir.c[index]!;
+		switch (op) {
 			case Op.Return: {
 				if (ir.generator) {
 					readInto(ARG2, a);

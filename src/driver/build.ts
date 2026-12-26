@@ -6792,10 +6792,10 @@ const PACK_TEXT_ALLOWANCE = 4 * 2 ** 20;
  * one takes up to ten times as long as a byte of the other.
  */
 function estimateCompileUs(source: Uint8Array): number {
+	const { length } = source;
 	let parentheses = 0;
-	for (let index = 0; index < source.length; index++)
-		if (source[index] === 0x28) parentheses++;
-	return 100 * parentheses + source.length / 20;
+	for (let index = 0; index < length; index++) if (source[index] === 0x28) parentheses++;
+	return 100 * parentheses + length / 20;
 }
 
 /** How much of a module's compile time goes to emitting its families, about. */

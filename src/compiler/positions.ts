@@ -52,23 +52,29 @@ export function encodePositions({ rows, names }: PositionTable): Uint8Array {
 		while (shared > 0 && !known.has(name.slice(0, shared)))
 			do shared--;
 			while (shared > 0 && !".([?".includes(name[shared]!));
-		const added: Array<number> = [];
-		for (const byte of encoder.encode(name.slice(shared))) {
-			if (byte > 0x7f) added.push(NameEscape.high, byte & 0x7f);
-			else if (byte === NameEscape.high || byte === NameEscape.control)
-				added.push(NameEscape.control, byte);
-			else added.push(byte);
-		}
+		const added = encoder.encode(name.slice(shared));
+		const { length } = added;
+		let escapes = 0;
+		for (let at = 0; at < length; at++) if (isEscaped(added[at]!)) escapes++;
 		number((row - previous) * 4 + kind);
 		number(known.get(name.slice(0, shared)) ?? 0);
-		number(added.length);
-		bytes.push(...added);
+		number(length + escapes);
+		for (let at = 0; at < length; at++) {
+			const byte = added[at]!;
+			if (isEscaped(byte)) bytes.push(byte > 0x7f ? NameEscape.high : NameEscape.control);
+			bytes.push(byte & 0x7f);
+		}
 		previous = row;
 		if (!known.has(name)) known.set(name, index + 1);
 	});
 	bytes.push(POSITIONS_END);
 	while (bytes.length % ALIGNMENT !== 0) bytes.push(0);
 	return Uint8Array.from(bytes);
+}
+
+/** Whether another byte precedes this one of a name. */
+function isEscaped(byte: number): boolean {
+	return byte > 0x7f || byte === NameEscape.high || byte === NameEscape.control;
 }
 
 /**
@@ -80,7 +86,9 @@ export function verifyPositions(
 	count: number,
 	fail: (message: string) => never,
 ): void {
-	if (bytes.some((byte) => byte > 0x7f)) fail("a position table word can look like code");
+	const { length: size } = bytes;
+	for (let index = 0; index < size; index++)
+		if (bytes[index]! > 0x7f) fail("a position table word can look like code");
 	let at = 0;
 	const number = () => {
 		let value = 0;

@@ -104,10 +104,12 @@ export const STRING_BUILTINS: ReadonlyMap<string, number> = new Map(
 	),
 );
 
+const BUILTIN_INDEX: ReadonlyMap<string, number> = new Map(
+	BUILTINS.map(({ owner, name }, index) => [`${owner}.${name}`, index]),
+);
+
 /** The index of `owner.name` in `BUILTINS` when a call with `count` arguments can use it, or -1. */
 export function builtinOf(owner: string, name: string, count: number): number {
-	return BUILTINS.findIndex(
-		(builtin) =>
-			builtin.name === name && builtin.owner === owner && count >= builtin.arity,
-	);
+	const index = BUILTIN_INDEX.get(`${owner}.${name}`);
+	return index !== undefined && count >= BUILTINS[index]!.arity ? index : -1;
 }

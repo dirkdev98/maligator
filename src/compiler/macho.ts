@@ -43,6 +43,7 @@ export interface SectionSpec {
 	readonly segment: string;
 	readonly name: string;
 	readonly bytes: Uint8Array;
+	/** In increasing order of their offsets, as code is assembled and rows are laid out. */
 	readonly relocations: ReadonlyArray<Relocation>;
 }
 
@@ -106,15 +107,11 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 	const definedNames = new Set(defined.map((symbol) => symbol.name));
 	// A reference to a symbol the object defines, such as a recursive call, stays
 	// external so the linker resolves it like any other.
-	const undefinedNames = [
-		...new Set(
-			sections.flatMap((section) =>
-				section.relocations.map((relocation) => relocation.symbol),
-			),
-		),
-	]
-		.filter((name) => !definedNames.has(name))
-		.sort(compare);
+	const referenced = new Set<string>();
+	for (const { relocations } of sections)
+		for (const { symbol } of relocations)
+			if (!definedNames.has(symbol)) referenced.add(symbol);
+	const undefinedNames = [...referenced].sort(compare);
 	const names = [...defined.map((symbol) => symbol.name), ...undefinedNames];
 	const symbolIndex = new Map(names.map((name, index) => [name, index]));
 	const stringIndex: Array<number> = [];
@@ -152,7 +149,10 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		for (let index = 0; index < values.length; index++)
 			view.setUint32(at + index * 4, values[index]!, true);
 	};
-	const u64 = (at: number, value: number) => u32(at, value, value / 2 ** 32);
+	const u64 = (at: number, value: number) => {
+		view.setUint32(at, value, true);
+		view.setUint32(at + 4, value / 2 ** 32, true);
+	};
 	const name16 = (at: number, text: string) => {
 		for (let index = 0; index < text.length; index++)
 			bytes[at + index] = text.charCodeAt(index);
@@ -196,14 +196,14 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		);
 		bytes.set(section.bytes, contentOffset + addresses[index]!);
 		// Descending addresses, as Apple's assembler writes them.
-		const relocations = [...section.relocations].sort(
-			(left, right) => right.offset - left.offset,
-		);
-		const start = relocationOffsets[index]!;
-		const count = relocations.length;
-		for (let entry = 0; entry < count; entry++) {
-			const offset = start + entry * 8;
+		const { relocations } = section;
+		let offset = relocationOffsets[index]!;
+		let after = Infinity;
+		for (let entry = relocations.length - 1; entry >= 0; entry--, offset += 8) {
 			const relocation = relocations[entry]!;
+			if (relocation.offset > after)
+				throw new Error(`relocations of ${section.name} are out of order`);
+			after = relocation.offset;
 			const form = RELOCATION_FORMS[relocation.kind];
 			view.setUint32(offset, relocation.offset, true);
 			// r_symbolnum:24, r_pcrel:1, r_length:2, r_extern:1, r_type:4
@@ -244,9 +244,9 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		undefinedNames.length,
 	);
 
-	names.forEach((_, index) => {
+	for (let index = 0; index < names.length; index++) {
 		const entry = symbolOffset + index * 16;
-		u32(entry, stringIndex[index]!);
+		view.setUint32(entry, stringIndex[index]!, true);
 		const symbol = index < defined.length ? defined[index]! : undefined;
 		if (symbol) {
 			const section = sectionIndex(symbol.section);
@@ -256,7 +256,7 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		} else {
 			bytes[entry + 4] = N_EXT;
 		}
-	});
+	}
 	bytes.set(strings, stringOffset);
 	const data = roles.indexOf("data");
 	return {

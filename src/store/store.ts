@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { hash, randomBytes } from "node:crypto";
 import {
 	closeSync,
 	fstatSync,
@@ -44,7 +44,7 @@ export { bootSession } from "./process.ts";
  */
 
 export function sha256(data: Uint8Array | string): string {
-	return createHash("sha256").update(data).digest("hex");
+	return hash("sha256", data);
 }
 
 type RecordArea = "records" | "local";

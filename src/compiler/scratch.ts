@@ -33,13 +33,10 @@ const MAX_BUFFER = 16 * 1024 * 1024;
 export class Scratch implements Allocator {
 	#buffer = new ArrayBuffer(64 * 1024);
 	#bytes = new Uint8Array(this.#buffer);
+	/** The size of the buffer, apart from it since every array asks. */
+	#size = this.#buffer.byteLength;
 	#used = 0;
 	#needed = 0;
-
-	/** Whether a reset zeroes `view`; a plain array it handed out stays as it is. */
-	owns(view: ArrayBufferView): boolean {
-		return view.buffer === this.#buffer;
-	}
 
 	/** Bytes handed out since the last reset, those that did not fit the buffer included. */
 	get bytes(): number {
@@ -47,10 +44,9 @@ export class Scratch implements Allocator {
 	}
 
 	reset(): void {
-		if (this.#needed > this.#buffer.byteLength && this.#buffer.byteLength < MAX_BUFFER) {
-			let size = this.#buffer.byteLength;
-			while (size < this.#needed && size < MAX_BUFFER) size *= 2;
-			this.#buffer = new ArrayBuffer(size);
+		if (this.#needed > this.#size && this.#size < MAX_BUFFER) {
+			while (this.#size < this.#needed && this.#size < MAX_BUFFER) this.#size *= 2;
+			this.#buffer = new ArrayBuffer(this.#size);
 			this.#bytes = new Uint8Array(this.#buffer);
 		} else this.#bytes.fill(0, 0, this.#used);
 		this.#used = 0;
@@ -61,7 +57,7 @@ export class Scratch implements Allocator {
 	#take(bytes: number): number {
 		const aligned = (bytes + 7) & ~7;
 		this.#needed += aligned;
-		if (this.#used + aligned > this.#buffer.byteLength) return -1;
+		if (this.#used + aligned > this.#size) return -1;
 		const offset = this.#used;
 		this.#used += aligned;
 		return offset;

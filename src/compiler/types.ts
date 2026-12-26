@@ -7,6 +7,7 @@ import {
 	isBitwise,
 	isComparison,
 	isGuardedCall,
+	LAST_OP,
 	Op,
 	savedOperands,
 	savedValue,
@@ -1229,6 +1230,88 @@ export function guessesResults(ir: FamilyIr): boolean {
 
 const NO_TYPES = new Uint8Array();
 
+/**
+ * Per operation: the kinds it always gives, which settles most values with one read, or 0
+ * when `typeOf` has to look at what it reads or names.
+ */
+const RESULT_KINDS = (() => {
+	const kinds = new Uint8Array(LAST_OP + 1).fill(ANY);
+	for (const [given, ops] of [
+		[
+			0,
+			[
+				Op.Phi,
+				Op.Runtime,
+				Op.Neg,
+				Op.BitNot,
+				Op.Add,
+				Op.Sub,
+				Op.Mul,
+				Op.Div,
+				Op.Mod,
+				Op.Pow,
+				Op.BitAnd,
+				Op.BitOr,
+				Op.BitXor,
+				Op.ShiftLeft,
+				Op.ShiftRight,
+				Op.ConstantRead,
+				Op.MathCall,
+				Op.BuiltinCall,
+				Op.Call,
+				Op.Param,
+				Op.Element,
+				Op.GuardedCallValue,
+				Op.GuardedCallMethod,
+				Op.GetNamed,
+				Op.GetElement,
+				Op.CallMethod,
+				Op.ModuleRead,
+			],
+		],
+		[
+			NUMBER,
+			[
+				Op.Number,
+				Op.ToNumber,
+				Op.Resume,
+				Op.ResumeMode,
+				Op.CodeUnit,
+				Op.Int32Of,
+				Op.ShiftRightUnsigned,
+			],
+		],
+		[
+			Type.boolean,
+			[
+				Op.Boolean,
+				Op.Not,
+				Op.Resuming,
+				Op.IsEmpty,
+				Op.IsNullish,
+				Op.Lt,
+				Op.Le,
+				Op.Gt,
+				Op.Ge,
+				Op.Eq,
+				Op.Ne,
+				Op.StrictEq,
+				Op.StrictNe,
+				Op.UnitEq,
+				Op.UnitNe,
+				Op.IsCallee,
+				Op.TypeofIs,
+			],
+		],
+		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],
+		[Type.null, [Op.Null]],
+		[Type.object, [Op.Array, Op.Object, Op.Closure, Op.Rest, Op.FunctionValue]],
+		[Type.string, [Op.String, Op.ToString, Op.TypeOf]],
+	] as const)
+		for (const op of ops) kinds[op] = given;
+	return kinds;
+})();
+
 /** Whether the kinds of a value depend on those of the values its operation reads. */
 function readsKinds(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index]!;
@@ -1247,6 +1330,8 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 
 /** The kinds of a value when its operation decides them whatever it reads. */
 export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
+	const kinds = RESULT_KINDS[ir.op[index]!]!;
+	if (kinds !== 0) return kinds;
 	return readsKinds(ir, index) ? undefined : typeOf(ir, index, NO_TYPES, false);
 }
 
@@ -1258,49 +1343,11 @@ export function typeOf(
 	speculate: boolean,
 ): number {
 	const op = ir.op[index]!;
+	const kinds = RESULT_KINDS[op]!;
+	if (kinds !== 0) return kinds;
 	const left = types[ir.a[index]!]!;
 	const right = types[ir.b[index]!]!;
 	switch (op) {
-		case Op.Number:
-		case Op.ToNumber:
-		case Op.Resume:
-		case Op.ResumeMode:
-		case Op.CodeUnit:
-		case Op.Int32Of:
-			return NUMBER;
-		case Op.Boolean:
-		case Op.Not:
-		case Op.Resuming:
-		case Op.IsEmpty:
-		case Op.IsNullish:
-		case Op.Lt:
-		case Op.Le:
-		case Op.Gt:
-		case Op.Ge:
-		case Op.Eq:
-		case Op.Ne:
-		case Op.StrictEq:
-		case Op.StrictNe:
-		case Op.UnitEq:
-		case Op.UnitNe:
-		case Op.IsCallee:
-		case Op.TypeofIs:
-			return Type.boolean;
-		case Op.Undefined:
-		case Op.ModuleInitialize:
-		case Op.ModuleAssign:
-			return Type.undefined;
-		case Op.Null:
-			return Type.null;
-		case Op.Array:
-		case Op.Object:
-		case Op.Closure:
-		case Op.Rest:
-		case Op.FunctionValue:
-			return Type.object;
-		case Op.String:
-		case Op.ToString:
-			return Type.string;
 		case Op.Runtime: {
 			const result = runtimeResults[ir.a[index]!]!;
 			return typeof result === "number"
@@ -1310,10 +1357,6 @@ export function typeOf(
 		case Op.Neg:
 		case Op.BitNot:
 			return (left & ~NOT_NUMERIC_BIGINT) === 0 ? NUMBER : NUMBER | Type.bigint;
-		case Op.ShiftRightUnsigned:
-			return NUMBER;
-		case Op.TypeOf:
-			return Type.string;
 		case Op.Add:
 			if ((left & ~NUMBER_LIKE) === 0 && (right & ~NUMBER_LIKE) === 0) return NUMBER;
 			// A string on either side makes `+` concatenate whatever the other converts to.

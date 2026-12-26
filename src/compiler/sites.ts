@@ -73,7 +73,11 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 	const names: Array<{ row: number; name: string }> = [];
 	let size = 0;
 	let siteCount = 0;
+	// The state of each kind follows that of the one before it, so these wait their turn.
 	const elements: Array<number> = [];
+	const objects: Array<number> = [];
+	const texts: Array<number> = [];
+	const reads: Array<number> = [];
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const named = op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy;
@@ -93,6 +97,12 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 			definesConstantName(ir, index)
 		)
 			elements.push(index);
+		else if (op === Op.Object) objects.push(index);
+		else if (op === Op.String) {
+			if (!cellNames.has(index)) texts.push(index);
+		}
+		// Compiled code passes the name of an empty cell to the runtime, which caches no key.
+		else if (cellName(ir, index) >= 0) reads.push(index);
 		else if (op === Op.MathCall) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);
@@ -108,8 +118,7 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 	const keyBase = siteCount * SITE_SIZE;
 	let keyCount = 0;
 	const literals: Array<{ row: number; index: number }> = [];
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.Object) continue;
+	for (const index of objects) {
 		offsets.set(index, size);
 		state.set(index, keyBase + keyCount * KEY_SIZE);
 		literals.push({ row: size, index });
@@ -128,8 +137,7 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 	// every operation producing that text may share.
 	const strings = new Map<string, { row: number; key: number }>();
 	const firstString = { offset: size, state: keyBase + keyCount * KEY_SIZE };
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.String || cellNames.has(index)) continue;
+	for (const index of texts) {
 		const text = ir.names[ir.a[index]!]!;
 		let string = strings.get(text);
 		if (string === undefined) {
@@ -142,12 +150,9 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 		offsets.set(index, string.row);
 		state.set(index, string.key);
 	}
-	// Compiled code passes the name of an empty cell to the runtime, which caches no key.
 	const cells = new Map<string, number>();
-	for (let index = 0; index < ir.length; index++) {
-		const at = cellName(ir, index);
-		if (at < 0) continue;
-		const name = ir.names[at]!;
+	for (const index of reads) {
+		const name = ir.names[cellName(ir, index)]!;
 		let row = strings.get(name)?.row ?? cells.get(name);
 		if (row === undefined) {
 			row = size;

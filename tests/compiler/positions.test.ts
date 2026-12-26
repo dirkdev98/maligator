@@ -5,7 +5,9 @@ import {
 	PositionName,
 } from "../../src/compiler/abi.ts";
 import { encodePositions, verifyPositions } from "../../src/compiler/positions.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
 import { isAdrp, isBl } from "../../src/driver/image/arm64.ts";
+import { sha256 } from "./program.ts";
 
 type Row = readonly [line: number, column: number];
 
@@ -54,4 +56,14 @@ test("a table without names doesn't end in a zero word, wherever its rows end", 
 		const rows = Array.from({ length: count }, (_, row): Row => [0, row + 1]);
 		expect(wordsOf(rows).at(-1), `${count} rows`).not.toBe(0);
 	}
+});
+
+test("a function's line counts every ECMAScript line terminator before it", () => {
+	const module = analyzeModule(
+		"main.js",
+		"entry",
+		"\r\n\r\u2028\u2029\n function f() { return g(); }\nf();",
+		{ digest: sha256 },
+	);
+	expect(module.origin("f")).toEqual({ line: 6, column: 1 });
 });

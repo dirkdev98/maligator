@@ -157,9 +157,10 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
 
-	// Collect page offsets before checking instructions. The matching PAGEOFF12
-	// can appear on either side of its PAGE21 in the relocation table.
-	let pageOffsets: Map<number, string> | undefined;
+	// The matching PAGEOFF12 can appear on either side of its PAGE21 in the relocation
+	// table, so the pairs are checked once it has been read.
+	const pages: Array<{ readonly address: number; readonly symbol: string }> = [];
+	const pageOffsets = new Map<number, string>();
 	forEachRelocation(image, text!, view, (address, symbol, info) => {
 		if (address % 4 !== 0 || address < 0 || address >= size)
 			fail(`relocation at ${address} is outside the code`);
@@ -173,11 +174,6 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 				expected.referencedRows?.has(symbol) === true)
 		)
 			fail(`branch into data at ${address}`);
-		if (type === RelocationType.pageoff12)
-			(pageOffsets ??= new Map()).set(address, symbol);
-	});
-	forEachRelocation(image, text!, view, (address, symbol, info) => {
-		const type = info >>> 28;
 		const instruction = word(address);
 		switch (type) {
 			case RelocationType.branch26:
@@ -186,16 +182,19 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 				break;
 			case RelocationType.page21:
 				if (!isAdrp(instruction)) fail(`PAGE21 at ${address} is not an ADRP`);
-				if (pageOffsets?.get(address + 4) !== symbol)
-					fail(`PAGE21 at ${address} has no matching PAGEOFF12`);
+				pages.push({ address, symbol });
 				break;
 			case RelocationType.pageoff12:
 				if (!isAddImm(instruction)) fail(`PAGEOFF12 at ${address} is not an ADD`);
+				pageOffsets.set(address, symbol);
 				break;
 			default:
 				fail(`relocation type ${type} in code`);
 		}
 	});
+	for (const { address, symbol } of pages)
+		if (pageOffsets.get(address + 4) !== symbol)
+			fail(`PAGE21 at ${address} has no matching PAGEOFF12`);
 
 	verifyDefinitionRow(field, data!.size, fail);
 	// Mach-O lists the relocations of a section from its end.
@@ -381,29 +380,17 @@ function verifyInstructions(
 	frame: number,
 	fail: (message: string) => never,
 ): void {
-	// Archived objects may begin at an unaligned byte offset in their buffer.
-	const codeOffset = view.byteOffset + textOffset;
-	const code =
-		littleEndian && codeOffset % 4 === 0 && textOffset + size <= view.byteLength
-			? new Uint32Array(view.buffer, codeOffset, size / 4)
-			: undefined;
-	const word = (offset: number) => view.getUint32(textOffset + offset, true);
+	const code = wordsOf(view, textOffset, size);
 	// A body that several places of the function enter by a local call has one return, the
 	// first after its start. It is a leaf or saves its return address around its one call.
 	const bodies = new Set<number>();
 	let lastReturn = -1;
 	let lastCall = -1;
-	const isBodyReturn = (offset: number) => {
-		let body = -1;
-		for (const start of bodies) if (start <= offset && start > body) body = start;
-		if (body <= lastReturn) return false;
-		if (lastCall < body) return true;
-		return word(lastCall - 4) === STP_FRAME && word(lastCall + 4) === LDP_FRAME;
-	};
-	let base: number | undefined;
+	/** What x17 adds to SP, or -1 when it is no base of the frame. */
+	let base = -1;
 	for (let index = start / 4; index < end / 4; index++) {
 		const offset = index * 4;
-		const instruction = code ? code[index]! : word(offset);
+		const instruction = code[index]!;
 		const rd = instruction & 0x1f;
 		// Code addresses only its frame record through the frame pointer, which keeps
 		// the saved frame pointer and return address above it out of reach.
@@ -418,11 +405,10 @@ function verifyInstructions(
 				if ((instruction & 0x00800000) === 0) {
 					const rn = (instruction >>> 5) & 0x1f;
 					if (rn === 31 || rn === SCRATCH_BASE) {
+						if (rn === SCRATCH_BASE && base < 0)
+							fail(`x17 used at ${offset} without a frame base`);
 						const at =
-							((instruction >>> 10) & 0xfff) * 8 +
-							(rn === SCRATCH_BASE
-								? (base ?? fail(`x17 used at ${offset} without a frame base`))
-								: 0);
+							((instruction >>> 10) & 0xfff) * 8 + (rn === SCRATCH_BASE ? base : 0);
 						if (at + 8 > frame)
 							fail(
 								`SP-relative access at ${offset} reaches ${at + 8} of a ${frame}-byte frame`,
@@ -453,7 +439,7 @@ function verifyInstructions(
 				const target = offset + words * 4;
 				if (target < start || target >= end)
 					fail(`call at ${offset} leaves the function`);
-				const before = word(target - 4);
+				const before = code[target / 4 - 1]!;
 				if (before !== RET && (before & 0xfc000000) !== 0x14000000)
 					fail(`call at ${offset} enters code at ${target} that other code runs into`);
 				bodies.add(target);
@@ -464,7 +450,7 @@ function verifyInstructions(
 				// there, so no access to the frame sees the moved stack pointer.
 				if (
 					instruction === STP_FRAME &&
-					(offset + 8 >= end || !isBl(word(offset + 4)) || word(offset + 8) !== LDP_FRAME)
+					(offset + 8 >= end || !isBl(code[index + 1]!) || code[index + 2] !== LDP_FRAME)
 				)
 					fail(`return address saved at ${offset} for more than a call`);
 				// Saved registers go in pairs, at an offset from SP that has a sign.
@@ -477,25 +463,20 @@ function verifyInstructions(
 				break;
 			case instructionClass.return:
 				if (instruction !== RET) break;
-				if (isBodyReturn(offset)) {
+				if (isBodyReturn(code, bodies, offset, lastReturn, lastCall)) {
 					lastReturn = offset;
 					break;
 				}
 				lastReturn = offset;
-				if (
-					offset < 8 ||
-					word(offset - 4) !== LDP_FRAME ||
-					word(offset - 8) !== MOV_SP_FP
-				)
+				if (offset < 8 || code[index - 1] !== LDP_FRAME || code[index - 2] !== MOV_SP_FP)
 					fail(`return at ${offset} without the epilogue`);
 				// Past the prologue a frame record exists, and a stale one could later pass
 				// for a C frame at the same address. The epilogue clears it, then restores
 				// the saved registers.
 				if (frame > 0) {
-					let back = offset - 12;
-					while (back >= start && isRestore(code ? code[back / 4]! : word(back)))
-						back -= 4;
-					if (back < start || (code ? code[back / 4]! : word(back)) !== CLEAR_RECORD)
+					let back = index - 3;
+					while (back >= start / 4 && isRestore(code[back]!)) back--;
+					if (back < start / 4 || code[back] !== CLEAR_RECORD)
 						fail(`return at ${offset} leaves its frame record`);
 				}
 				break;
@@ -508,9 +489,35 @@ function verifyInstructions(
 			base =
 				(instruction & 0xffc003ff) >>> 0 === (0x914003f1 & 0xffc003ff) >>> 0
 					? ((instruction >>> 10) & 0xfff) << 12
-					: undefined;
+					: -1;
 		}
 	}
+}
+
+/** The `size` bytes of code from `offset` as instructions. */
+function wordsOf(view: DataView, offset: number, size: number): Uint32Array {
+	const at = view.byteOffset + offset;
+	// Archived objects may begin at an unaligned byte offset in their buffer.
+	if (littleEndian && at % 4 === 0) return new Uint32Array(view.buffer, at, size / 4);
+	const words = new Uint32Array(size / 4);
+	for (let index = 0; index < words.length; index++)
+		words[index] = view.getUint32(offset + 4 * index, true);
+	return words;
+}
+
+/** Whether the return at `offset` is the one of a shared body, after the last one before it. */
+function isBodyReturn(
+	code: Uint32Array,
+	bodies: ReadonlySet<number>,
+	offset: number,
+	lastReturn: number,
+	lastCall: number,
+): boolean {
+	let body = -1;
+	for (const start of bodies) if (start <= offset && start > body) body = start;
+	if (body <= lastReturn) return false;
+	if (lastCall < body) return true;
+	return code[lastCall / 4 - 1] === STP_FRAME && code[lastCall / 4 + 1] === LDP_FRAME;
 }
 
 /**

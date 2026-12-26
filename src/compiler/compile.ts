@@ -120,6 +120,7 @@ export function emitFamily(
 
 	const emit = <Relocation>(format: Target<Relocation>): EmittedFamily => {
 		const lap = stageTimer(profile);
+		// By the names the object format gives them.
 		const references = new Set<string>();
 		const definitions = ir.closures.map((closure) =>
 			definitionSymbol(familySymbol(id, role, closure)),
@@ -127,8 +128,9 @@ export function emitFamily(
 		const definition = definitionSymbol(symbol);
 		const referencedRows = new Set<string>();
 		const referenceRow = (row: string): string => {
-			references.add(row);
-			referencedRows.add(row);
+			const named = format.symbol(row);
+			references.add(named);
+			referencedRows.add(named);
 			return row;
 		};
 		const reported = referenceRow(definitionSymbol(plan.reported));
@@ -142,7 +144,7 @@ export function emitFamily(
 					positions,
 					callee: (index) => {
 						const called = calledSymbol(plan, index);
-						references.add(called);
+						references.add(format.symbol(called));
 						return called;
 					},
 					definition: (index) => referenceRow(definitions[index]!),
@@ -159,11 +161,11 @@ export function emitFamily(
 			throw error;
 		}
 		const { copied, numbers } = rowTargets(plan, (target) => {
-			references.add(target);
+			references.add(format.symbol(target));
 			return referenceRow(definitionSymbol(target));
 		});
-		references.delete(symbol);
-		references.delete(definition);
+		references.delete(format.symbol(symbol));
+		references.delete(format.symbol(definition));
 		lap("encode");
 
 		// Every family carries its definition row, which the pack turns into a runtime
@@ -185,8 +187,8 @@ export function emitFamily(
 		const names: FamilySymbols = {
 			symbol: format.symbol(symbol),
 			definition: format.symbol(definition),
-			references: new Set([...references].map(format.symbol)),
-			referencedRows: new Set([...referencedRows].map(format.symbol)),
+			references,
+			referencedRows,
 			rows: {
 				copied: copied.map(format.symbol),
 				numbers: numbers === undefined ? undefined : format.symbol(numbers),
