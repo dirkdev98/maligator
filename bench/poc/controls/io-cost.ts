@@ -11,11 +11,11 @@
  * stays warm across rounds, as in the first Linux run.
  */
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { captureRunManifest, writeResult } from "../manifest.ts";
 import { integerFlag, median, runCommand, scratchRoot } from "./command.ts";
+import { digest, verifyIoPublication, type IoMethod } from "./io-publication.ts";
 
 const rounds = integerFlag("rounds", 11);
 const warmups = integerFlag("warmups", 2);
@@ -27,16 +27,12 @@ const packedRecords = 64;
 const patchOffset = 64 * 1024 * 1024;
 const packedFiles = Math.ceil(recordCount / packedRecords);
 
-const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-
 fs.mkdirSync(scratchRoot, { recursive: true });
 const directory = fs.mkdtempSync(path.join(scratchRoot, "io-cost-"));
 const file = (name: string) => path.join(directory, name);
 const source = file("base");
 const staged = file("stage");
 const live = file("live");
-
-type Method = "write" | "copy" | "clone" | "spawn";
 
 // libuv implements COPYFILE_FICLONE_FORCE only through Linux's FICLONE ioctl and returns
 // ENOSYS on macOS, so APFS clones go through clonefile(2) in `cp -c`.
@@ -100,7 +96,7 @@ try {
 		}
 		return digest(Buffer.concat(parts));
 	};
-	const publish: Record<Method, () => void> = {
+	const publish: Record<IoMethod, () => void> = {
 		write: () => {
 			fs.writeFileSync(staged, base, { flush: true });
 			fs.renameSync(staged, live);
@@ -119,7 +115,7 @@ try {
 			if (launched.status !== 0) throw new Error("spawn baseline failed");
 		},
 	};
-	const methods: Array<Method> =
+	const methods: Array<IoMethod> =
 		process.platform === "darwin"
 			? ["write", "copy", "clone", "spawn"]
 			: ["write", "copy", "clone"];
@@ -153,8 +149,7 @@ try {
 				if (keep) failures.push({ row: `publish by ${method}`, error: String(error) });
 				continue;
 			}
-			if (digest(fs.readFileSync(live)) !== expected)
-				throw new Error(`${method} published wrong bytes`);
+			verifyIoPublication(method, live, expected);
 		}
 	}
 	if (digest(fs.readFileSync(source)) !== original) throw new Error("base image changed");
