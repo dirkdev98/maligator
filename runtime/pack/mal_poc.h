@@ -259,6 +259,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_OFFSET 67
 #define MAL_POC_CACHE_VALUE_OFFSET 16
 #define MAL_POC_CACHE_OBJECT_OFFSET 24
+#define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 12
+#define MAL_POC_LAYOUT_ATTEMPTS 32
 #define MAL_POC_CACHE_PROTO_OFFSET 32
 #define MAL_POC_CACHE_WATCHED_EPOCH_OFFSET 32
 #define MAL_POC_CACHE_POLY_COUNT_OFFSET 66
@@ -542,6 +544,21 @@ typedef struct MalPocSite {
     MalValue key;
     uint64_t cache[9];
 } MalPocSite;
+
+/*
+ * What the object of a constructor is like after its first stores, in one isolate. It holds
+ * for the prototype in the runtime's cache, which is cleared when anything changes about that.
+ * It has the size of a site and lies among those.
+ */
+typedef struct MalPocLayout {
+    const void *shape;
+    uint16_t slots;
+    uint16_t size_class;
+    /* Up to MAL_POC_LAYOUT_ATTEMPTS, after which code no longer asks. */
+    uint32_t attempts;
+    uint64_t reserved;
+    uint64_t cache[9];
+} MalPocLayout;
 
 typedef enum MalPocLiteralKind {
     MAL_POC_LITERAL_DATA,
@@ -1018,6 +1035,21 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
 MalValue mal_poc_new_context(MalVm *vm, MalValue count);
 /* The object that `new constructor` starts with, for a constructor that has settled its size. */
 MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor);
+/*
+ * That object with the shape it has once the constructor made its first stores, whose values
+ * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY, with nothing
+ * done, when `layout` doesn't know the constructor's prototype, or no cell is at hand.
+ */
+MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, const MalPocLayout *layout);
+/*
+ * After such a miss: has `layout` remember what the first stores lead to, once their sites say
+ * that each of them only adds or replaces a field. The sites of the definitions start at
+ * `defined` and those of the assignments after them at `assigned`. The high half of `counts`
+ * is how many of the former there are, the low half of the latter.
+ */
+void mal_poc_learn_instance(
+    MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
+    const MalPocSite *assigned, int32_t counts);
 MalValue mal_poc_copy_context(MalVm *vm, MalValue context);
 /*
  * Per-isolate state of code that makes closures: the words that they all have before their

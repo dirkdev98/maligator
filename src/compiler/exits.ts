@@ -126,6 +126,9 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.newContext, { ...CREATES, returns: Type.object }],
 	[HELPERS.copyContext, { ...CREATES, returns: Type.object }],
 	[HELPERS.newReceiver, { ...CREATES, returns: Type.object }],
+	// Without a cell at hand it leaves the collection to `newReceiver`.
+	[HELPERS.newInstance, { ...LEAF, returns: Type.object }],
+	[HELPERS.learnInstance, { ...LEAF, returns: Type.object }],
 	[HELPERS.binary, POLLS],
 	[HELPERS.negate, POLLS],
 	[HELPERS.unary, POLLS],

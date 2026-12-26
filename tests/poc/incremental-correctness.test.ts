@@ -2523,7 +2523,7 @@ export function other(s) { return s + 1 }
 				{
 					change: "another value of the member",
 					files: { "token.js": member('next = "a"') },
-					emitted: ["token.js#<module>/<class Token>"],
+					emitted: ["token.js#<module>/<class Token>", "token.js#token"],
 				},
 				{
 					change: "a getter in place of the member",
@@ -2535,6 +2535,7 @@ export function other(s) { return s + 1 }
 						"token.js#<module>",
 						"token.js#<module>/<class Token>",
 						"token.js#<module>/<get next>",
+						"token.js#token",
 					],
 				},
 				{
@@ -2611,12 +2612,16 @@ export function other(at) { return at + 1 }
 				{
 					change: "a value of the same kind",
 					files: { "place.js": place("at - 1 | 0") },
-					emitted: ["place.js#<module>/<class Place>"],
+					emitted: ["place.js#<module>/<class Place>", "place.js#place"],
 				},
 				{
 					change: "a string writer",
 					files: { "place.js": place("`${at}`") },
-					emitted: ["place.js#<module>/<class Place>", "readers.js#line"],
+					emitted: [
+						"place.js#<module>/<class Place>",
+						"place.js#place",
+						"readers.js#line",
+					],
 				},
 				{
 					change: "a second class that disagrees on the other field",

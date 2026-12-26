@@ -198,6 +198,7 @@ const PLAIN_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"arrayAppendHoles",
 	"bigintLiteral",
 	"cloneObject",
+	"defineField",
 	"deleteProperty",
 	"globalObject",
 	"hasProperty",

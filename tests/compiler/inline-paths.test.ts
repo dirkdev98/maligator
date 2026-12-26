@@ -2301,6 +2301,98 @@ export function run(mode, n) {
 	},
 ];
 
+/** The slow path of a site that gets a cell from the collector now and then, and learns first. */
+const seldom = [0, iterations / 10] as const;
+const nearlyAlways = [iterations - iterations / 10, iterations] as const;
+
+/** Instances of a copied constructor, whose first fields go into the cell as it is made. */
+function instances(
+	name: string,
+	definition: string,
+	runs: ReadonlyArray<Run>,
+	seen = "Object.entries(made)",
+	given = '"last"',
+): PathRow {
+	return {
+		name,
+		source: `
+const log = [];
+${definition}
+function probe(n, cut, change) {
+  let made;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    made = new Made(i, ${given});
+    log[i & 7] = made;
+  }
+  return made;
+}
+export function run(mode, n) {
+  const change = () => {
+    if (mode === "frozen") Object.defineProperty(Made.prototype, "second", { value: 1, writable: false });
+    else if (mode === "parent") Object.setPrototypeOf(Made.prototype, { set second(value) { log[9] = value; } });
+    else Object.defineProperty(Made.prototype, "second", { set(value) { log[9] = [Object.keys(this), value]; } });
+  };
+  let made;
+  try { made = probe(n, mode === "hit" ? -1 : mode === "miss" ? 0 : n / 2, change); }
+  catch (error) { return [error.name, log.length]; }
+  return [${seen}, log.slice(0, 8).map((one) => Object.keys(one)), log[9]];
+}`,
+		runs,
+	};
+}
+
+const instanceRows: ReadonlyArray<PathRow> = [
+	instances(
+		"fields that a constructor assigns",
+		"class Made { constructor(a, b) { this.first = a; this.second = b; this.third = 0.5; } }",
+		[
+			{ mode: "hit", calls: { newReceiver: seldom, setNamed: seldom } },
+			{ mode: "miss", calls: { newReceiver: nearlyAlways } },
+			{ mode: "change", calls: { newReceiver: [half, half + iterations / 10] } },
+			{ mode: "parent", calls: { newReceiver: [half, half + iterations / 10] } },
+			{ mode: "frozen", calls: { newReceiver: seldom } },
+		],
+	),
+	instances(
+		"class fields, one of them assigned again, next to a fresh array and a string",
+		'class Made { first = 0; list = null; constructor(a, b) { this.first = a; this.items = [a, b]; this.kind = "made"; this.second = b; } }',
+		[
+			{
+				mode: "hit",
+				calls: { newReceiver: seldom, setNamed: seldom, define: [0, 2 * seldom[1]] },
+			},
+			{ mode: "change", calls: { newReceiver: [half, half + iterations / 10] } },
+		],
+	),
+	instances(
+		"an inherited setter that runs before the getter behind it",
+		'let order = ""; const from = { get value() { order += "get "; return 3; } }; class Made { set second(value) { order += "set "; } constructor(a, b) { this.third = a; this.second = b; this.first = b.value; } }',
+		[{ mode: "hit", calls: { newReceiver: nearlyAlways } }],
+		"Object.entries(made), order.slice(-8)",
+		"from",
+	),
+	instances(
+		"an inherited setter that writes the binding read behind it",
+		"let order = 0; class Made { set second(value) { order++; } constructor(a, b) { this.third = a; this.second = b; this.first = order; } }",
+		[{ mode: "hit", calls: { newReceiver: nearlyAlways } }],
+	),
+	instances(
+		"a value read from an object, whose getter runs before the store",
+		'const from = { get value() { log[8] = "read"; return 3; } }; class Made { constructor(a, b) { this.first = from.value; this.second = b; } }',
+		[
+			{ mode: "hit", calls: { newReceiver: nearlyAlways } },
+			{ mode: "change", calls: { newReceiver: nearlyAlways } },
+		],
+	),
+	instances(
+		"an instance that refers to itself",
+		"class Made { constructor(a, b) { this.first = a; this.self = this; this.second = b; } }",
+		[{ mode: "hit", calls: { newReceiver: seldom } }],
+		"made.self === made, made.first, made.second",
+	),
+];
+
 const rows = [
 	...creations,
 	...argumentPaths,
@@ -2323,6 +2415,7 @@ const rows = [
 	...builtinMethods,
 	...binaryData,
 	...copies,
+	...instanceRows,
 ];
 function execute(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
 	const { error, status, stdout, stderr } = spawnSync(command, args, {

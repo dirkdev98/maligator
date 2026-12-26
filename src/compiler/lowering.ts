@@ -108,6 +108,8 @@ import {
 	OBJECT_STORAGE_OFFSET,
 	SEMANTIC_EPOCH_INITIAL,
 	NAME_SIZE,
+	LAYOUT_ATTEMPTS,
+	LAYOUT_ATTEMPTS_OFFSET,
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
@@ -180,6 +182,8 @@ import {
 	publishesRoots,
 } from "./exits.ts";
 import type { Exit, ExitSite, TakenExit } from "./exits.ts";
+import { firstStoresOf } from "./first-stores.ts";
+import type { FirstStores } from "./first-stores.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -1192,6 +1196,8 @@ function planFunction(
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
+	/** Per receiver of a copied constructor: the stores that `emitInstance` does at once. */
+	const instances = new Map<number, FirstStores>();
 	/** The named reads whose value a call calls. */
 	const calledMembers = new Set<number>();
 	/** Accesses of a module's cells that another access of them follows in the block. */
@@ -1219,6 +1225,10 @@ function planFunction(
 		if (op === Op.Call || op === Op.MathCall || dispatched) callsCompiled = true;
 		// Where the shared dispatch writes arguments that came to it in registers.
 		if (dispatched) vectorBytes = Math.max(vectorBytes, REGISTER_ARGUMENTS * 8);
+		if (op === Op.Runtime && ir.a[index] === NEW_RECEIVER) {
+			const stores = firstStoresOf(ir, index, analysis.predecessors.predecessorStart);
+			if (stores !== undefined) instances.set(index, stores);
+		}
 		if (
 			op === Op.Call ||
 			op === Op.Array ||
@@ -1367,6 +1377,7 @@ function planFunction(
 		once,
 		stateful,
 		regions,
+		instances,
 		calledMembers,
 		callsCompiled,
 		vectorBase,
@@ -1470,6 +1481,7 @@ function encode<Relocation>(
 		once,
 		stateful,
 		regions,
+		instances,
 		calledMembers,
 		callsCompiled,
 		vectorBase,
@@ -1565,6 +1577,8 @@ function encode<Relocation>(
 	 * see `openObject`. It lasts until some instruction follows that isn't known to keep them.
 	 */
 	let opened: Opened | undefined;
+	/** Where code goes on that has made an instance with its fields: behind the `last` store. */
+	let instance: { readonly last: number; readonly made: Label } | undefined;
 	/** The same per block that is only entered from a branch right after an access. */
 	const openedIn = new Map<number, Opened>();
 
@@ -4359,6 +4373,11 @@ function encode<Relocation>(
 				}
 				emitOperation(block, index);
 				requireAnswered();
+				if (instance?.last === index) {
+					asm.bind(instance.made);
+					opened = undefined;
+					instance = undefined;
+				}
 				if (mayCollect(ir, index)) {
 					const code = ir.op[index] === Op.Runtime ? ir.a[index] : -1;
 					const environment =
@@ -6276,6 +6295,48 @@ function encode<Relocation>(
 		checkException();
 	};
 	/**
+	 * Makes the receiver of a copied constructor with the fields that its first stores give it,
+	 * and goes on behind the last of them. While their sites don't know those fields, the code
+	 * from here on makes the receiver and stores them one by one.
+	 */
+	const emitInstance = (index: number, stores: FirstStores) => {
+		const { defined, assigned, fields, last } = stores;
+		if (emittedBlocks !== undefined && emittedBlocks[analysis.blockOf[last]!] === 0)
+			return;
+		const other = asm.label();
+		const separate = asm.label();
+		const made = asm.label();
+		const constructor = ir.operands[ir.b[index]!]!;
+		const layout = sites.state.get(index)!;
+		stateAddress(ARG2, layout);
+		asm.load64(TAG, ARG2, SITE_CACHE_OFFSET + CACHE_OBJECT_OFFSET);
+		asm.branchZero64(TAG, true, other);
+		readInto(ARG1, constructor);
+		callHelper(HELPERS.newInstance);
+		asm.branch64Constant("eq", RET, Value.empty, TAG, other);
+		asm.payload(CELL, RET);
+		// A value may pass through the register that has the result.
+		resultBoxed(index, RET);
+		// Nothing can collect before all fields are there.
+		for (const [entry, value] of fields.entries())
+			asm.store64(readBoxed(value, T0), CELL, OBJECT_COMPACT_FIELDS_OFFSET + entry * 8);
+		asm.jump(made);
+		asm.bind(separate);
+		later(() => {
+			asm.bind(other);
+			stateAddress(ARG2, layout);
+			asm.load32(TAG, ARG2, LAYOUT_ATTEMPTS_OFFSET);
+			asm.branch32Immediate("eq", TAG, LAYOUT_ATTEMPTS, separate);
+			readInto(ARG1, constructor);
+			stateAddress(ARG3, sites.state.get(defined[0] ?? last)!);
+			stateAddress(ARG4, sites.state.get(assigned[0] ?? last)!);
+			asm.constant32(ARG5, defined.length * 2 ** 16 + assigned.length);
+			callHelper(HELPERS.learnInstance);
+			asm.jump(separate);
+		});
+		instance = { last, made };
+	};
+	/**
 	 * Emits one operation. The switch goes on in `emitProperty` and `emitControl`: a compiler
 	 * optimizes a function as a whole, and a JIT throws all of it away when a case turns up
 	 * that it hadn't seen.
@@ -6624,6 +6685,8 @@ function encode<Relocation>(
 					});
 					return;
 				}
+				const stores = instances.get(index);
+				if (stores !== undefined) emitInstance(index, stores);
 				const spread = argumentsIn.calls.get(index);
 				if (spread !== undefined) {
 					emitRestCall(index, spread);

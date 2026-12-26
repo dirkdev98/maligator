@@ -525,7 +525,18 @@ const OPERATIONS = [
 	{
 		name: "newReceiver",
 		operands: exactly(1),
-		paths: allocated("newReceiver", Effect.collects),
+		paths: [
+			...(["newInstance", "learnInstance"] as const).map((by): OperationPath => ({
+				by,
+				when: "the constructor goes on to store fields that its sites know",
+				engine: "native",
+				returns: Type.object,
+				effects: 0,
+				exception: "never",
+				polls: false,
+			})),
+			...allocated("newReceiver", Effect.collects),
+		],
 	},
 	{ name: "bigintLiteral", operands: exactly(1), paths: dispatched(Type.bigint) },
 	/** Defines a property of an object literal: the object, a key, a value and the kind, 0 for plain data. */

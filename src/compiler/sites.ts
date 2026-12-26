@@ -16,6 +16,7 @@ import { runtime } from "./runtime-operations.ts";
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
 const INSTANCE_OF = runtime("instanceOf");
+const NEW_RECEIVER = runtime("newReceiver");
 
 /** Whether an operation defines plain data under a constant name, which `HELPERS.define` caches. */
 export function definesConstantName(ir: FamilyIr, index: number): boolean {
@@ -100,7 +101,8 @@ export function layoutSites(
 		} else if (
 			op === Op.GetElement ||
 			op === Op.UnitElement ||
-			(op === Op.Runtime && ir.a[index] === INSTANCE_OF) ||
+			(op === Op.Runtime &&
+				(ir.a[index] === INSTANCE_OF || ir.a[index] === NEW_RECEIVER)) ||
 			definesConstantName(ir, index)
 		)
 			elements.push(index);

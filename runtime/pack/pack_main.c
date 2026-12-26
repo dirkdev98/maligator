@@ -209,6 +209,9 @@ static_assert(MAL_POC_CACHE_RECEIVER_TYPE_OFFSET == offsetof(MalInlineCache, rec
 static_assert(MAL_POC_CACHE_MODE_INHERITED_VALUE == MAL_IC_MODE_INHERITED_VALUE, "mal_poc.h cache_mode_inherited_value");
 static_assert(MAL_POC_CACHE_MODE_TRANSITION == MAL_IC_MODE_TRANSITION, "mal_poc.h cache_mode_transition");
 static_assert(MAL_POC_CACHE_PROTOTYPES_OFFSET == offsetof(MalInlineCache, proto_object[1]), "mal_poc.h cache_prototypes_offset");
+static_assert(sizeof(MalPocLayout) == sizeof(MalPocSite), "a layout takes the place of a site");
+static_assert(offsetof(MalPocLayout, cache) == offsetof(MalPocSite, cache), "a layout has the cache of a site");
+static_assert(MAL_POC_LAYOUT_ATTEMPTS_OFFSET == offsetof(MalPocLayout, attempts), "mal_poc.h layout_attempts_offset");
 static_assert(MAL_POC_CACHE_CHILD_OFFSET == offsetof(MalInlineCache, poly_shape[0]), "mal_poc.h cache_child_offset");
 static_assert(MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET == offsetof(MalObject, slot_capacity), "mal_poc.h object_slot_capacity_offset");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
@@ -6426,6 +6429,65 @@ static inline __attribute__((always_inline)) MalValue mal_poc_receiver_of(
 MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor) {
     mal_poc_stress_effect(vm);
     return mal_poc_receiver_of(vm, mal_value_to_function_object(constructor));
+}
+
+MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, const MalPocLayout *layout) {
+    const MalFunctionObject *target = mal_value_to_function_object(constructor);
+    MalObject *prototype;
+    if (!mal_vm_try_constructor_prototype_object(vm, constructor, &prototype) ||
+        ((const MalInlineCache *) layout->cache)->obj != prototype ||
+        layout->slots != target->construct_slack.slots || vm->heap.fail_next_cell_allocation) return MAL_VALUE_EMPTY;
+    MalHeapHeader *cell = mal_heap_cell_take_class(&vm->heap, layout->size_class, MAL_HEAP_OBJECT, false);
+    if (__builtin_expect(cell == nullptr, 0)) return MAL_VALUE_EMPTY;
+    MalObject *object = (MalObject *) cell;
+    mal_heap_copy_payload(object, &(MalObject) {
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_COMPACT,
+        .slot_capacity = (u8) layout->slots,
+        .shape = (MalShape *) layout->shape,
+    }, sizeof(MalObject));
+    memcpy(object + 1, &prototype, sizeof(prototype));
+    vm->isolate->object_slot_coallocations++;
+    return mal_value_from_ordinary_object(object);
+}
+
+/* The shape that a store leaves an object of `shape` in when it only touches its fields. */
+static const MalShape *mal_poc_shape_after(
+    const MalPocSite *site, const MalShape *shape, const MalObject *prototype
+) {
+    const MalInlineCache *cache = (const MalInlineCache *) site->cache;
+    if (cache->mode == MAL_IC_MODE_TRANSITION && cache->shape == shape &&
+        (prototype == nullptr || mal_ic_transition_serves(cache, prototype))) return cache->poly_shape[0];
+    bool present = site->own_shape == shape || (cache->mode == MAL_IC_MODE_SHAPE && cache->shape == shape);
+    return present ? shape : nullptr;
+}
+
+void mal_poc_learn_instance(
+    MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
+    const MalPocSite *assigned, int32_t counts
+) {
+    u8 slots = mal_value_to_function_object(constructor)->construct_slack.slots;
+    MalObject *prototype;
+    MalInlineCache *known = (MalInlineCache *) layout->cache;
+    bool ordinary = mal_vm_try_constructor_prototype_object(vm, constructor, &prototype);
+    // It is here for want of a cell.
+    if (ordinary && known->obj == prototype && layout->slots == slots) return;
+    // Prototypes that have a setter, or keep changing, cost more than this saves.
+    layout->attempts++;
+    if (!ordinary) return;
+    const MalShape *shape = mal_shape_root(&vm->heap);
+    // A definition asks nothing of the prototypes.
+    for (i32 index = 0; shape != nullptr && index < counts >> 16; index++)
+        shape = mal_poc_shape_after(&defined[index], shape, nullptr);
+    for (i32 index = 0; shape != nullptr && index < (counts & 0xffff); index++)
+        shape = mal_poc_shape_after(&assigned[index], shape, prototype);
+    if (shape == nullptr || shape->inline_count > slots) return;
+    if (!mal_object_register_prototype_cache(prototype, nullptr, known, true)) return;
+    // Like the rows of the stores, it is cleared when anything about the prototypes changes.
+    *known = (MalInlineCache) {.shape = shape, .obj = prototype, .mode = MAL_IC_MODE_TRANSITION};
+    layout->shape = shape;
+    layout->slots = slots;
+    layout->size_class = (u16) mal_heap_size_class(sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * slots);
 }
 
 /*

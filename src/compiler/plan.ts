@@ -29,6 +29,7 @@ import {
 	familyNamed,
 } from "./facts.ts";
 import type { EncodedConstant, FamilyInputs, ResolvedCall } from "./facts.ts";
+import { gatherFirstStores } from "./first-stores.ts";
 import {
 	CommonJSParameter,
 	COMMONJS_WRAPPER,
@@ -229,7 +230,7 @@ export function planFamily(
 		growth: growthLeft(module.growth(name), [[linked, called]]),
 	});
 	const late = ir;
-	ir = makeBirthsLate(ir);
+	ir = gatherFirstStores(makeBirthsLate(ir));
 	if (ir !== together) {
 		lap("optimize");
 		verifySsa(ir);

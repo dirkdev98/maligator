@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 130;
+export const PACK_ABI_VERSION = 131;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -95,6 +95,8 @@ export const HELPERS = {
 	newContext: "_mal_poc_new_context",
 	copyContext: "_mal_poc_copy_context",
 	newReceiver: "_mal_poc_new_receiver",
+	newInstance: "_mal_poc_new_instance",
+	learnInstance: "_mal_poc_learn_instance",
 	construct: "_mal_poc_construct",
 	superConstruct: "_mal_poc_super_construct",
 	assetHandle: "_mal_poc_asset_handle",
@@ -429,6 +431,9 @@ export const CACHE_SHAPE_OFFSET = 0;
 export const CACHE_MODE_OFFSET = 67;
 export const CACHE_VALUE_OFFSET = 16;
 export const CACHE_OBJECT_OFFSET = 24;
+/** How often a `MalPocLayout`, which has a site's cache, was asked to learn, and when it stops. */
+export const LAYOUT_ATTEMPTS_OFFSET = 12;
+export const LAYOUT_ATTEMPTS = 32;
 export const CACHE_PROTO_OFFSET = 32;
 export const CACHE_WATCHED_EPOCH_OFFSET = 32;
 export const CACHE_POLY_COUNT_OFFSET = 66;
