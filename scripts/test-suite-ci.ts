@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { createTestSuitePlan } from "./test-suite-planning.ts";
+import { createTestSuitePlan, testCoverageInvocation } from "./test-suite-planning.ts";
 import { captureVerificationSource } from "./verification-source.ts";
 import type {
 	captureVerificationEnvironment,
@@ -63,8 +63,18 @@ function assertPassedStages(
 	if (
 		selection.length === 0 ||
 		!Array.isArray(report.stages) ||
-		!isDeepStrictEqual(report.selection, selection) ||
-		report.stages.length !== selection.length
+		!Array.isArray(report.selection) ||
+		report.stages.length !== selection.length ||
+		report.selection.length !== selection.length ||
+		!selection.every(({ name, invocation, lane }, index) => {
+			const recorded = report.selection[index];
+			return (
+				recorded?.name === name &&
+				recorded.lane === lane &&
+				typeof recorded.invocation === "string" &&
+				testCoverageInvocation(recorded.invocation) === testCoverageInvocation(invocation)
+			);
+		})
 	) {
 		throw new Error(`selection mismatch: ${report.runId}`);
 	}
@@ -72,8 +82,8 @@ function assertPassedStages(
 		if (
 			stage.status !== 0 ||
 			stage.signal !== null ||
-			stage.name !== selection[index]?.name ||
-			stage.invocation !== selection[index]?.invocation
+			stage.name !== report.selection[index]?.name ||
+			stage.invocation !== report.selection[index]?.invocation
 		) {
 			throw new Error(`failed, duplicate or unexpected stage: ${stage.name}`);
 		}

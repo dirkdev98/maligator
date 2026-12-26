@@ -241,6 +241,38 @@ describe("CI check coverage aggregation", () => {
 		expect(sanitizer?.shards).toHaveLength(3);
 	});
 
+	it("accepts a prepared sanitizer shard when the collector plans a different worker budget", () => {
+		const lane = "sanitizer";
+		const file = "tests/native/fixture.test.ts";
+		const command = `npm run test:sanitize -- ${file}`;
+		const stage = {
+			name: "check: sanitizer fixture",
+			lane,
+			invocation: `MAL_BUILD_JOBS=2 MAL_TEST_WORKERS=2 ${command}`,
+			files: [file],
+		};
+		const shardStage = {
+			...stage,
+			name: `${stage.name} · shard 1/1`,
+			parent: stage.name,
+		};
+		const invocation = `MAL_BUILD_JOBS=1 MAL_TEST_WORKERS=4 ${command}`;
+		const report = {
+			...reports().find((entry) => entry.lane === lane)!,
+			shard: { index: 1, count: 1 },
+			selection: [{ name: shardStage.name, lane, invocation }],
+			stages: [{ name: shardStage.name, invocation, status: 0, signal: null }],
+		};
+		const combined = combineCheckReports(
+			[report],
+			{ stages: [stage] },
+			source,
+			environment,
+			() => [shardStage],
+		);
+		expect(combined.stages[0]?.shards?.[0]?.invocation).toBe(invocation);
+	});
+
 	it("rejects a lane missing one of its shards", () => {
 		const all = reports(source, environment, { sanitizer: 3 }).filter(
 			(report) => report.runId !== "sanitizer-2",

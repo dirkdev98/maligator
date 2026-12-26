@@ -247,6 +247,15 @@ function shellArgument(value: string): string {
 	return /^[\w./:=+-]+$/.test(value) ? value : JSON.stringify(value);
 }
 
+const budgetAssignments = new RegExp(
+	`^(?:(?:${[...Object.keys(workerEnvironment(1)), "MAL_TEST_WORKERS", "MAL_PREPARATION_BUILD_JOBS"].join("|")})=\\d+ )+`,
+);
+
+/** The coverage command preserves stage overrides and arguments after the worker budget. */
+export function testCoverageInvocation(invocation: string): string {
+	return invocation.replace(budgetAssignments, "");
+}
+
 function median(values: Iterable<ShardSeconds>): ShardSeconds {
 	const recorded = [...values];
 	const middle = (state: keyof ShardSeconds) =>
