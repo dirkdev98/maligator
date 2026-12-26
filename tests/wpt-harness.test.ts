@@ -525,9 +525,9 @@ promise_test(() => {
 		],
 	])("reports %s as a failed subtest", (_label, assertion, message) => {
 		const parsed = runProgram(`test(function() { ${assertion} }, 'assertion');`);
-		expect(parsed.subtests).toMatchObject([
-			{ status: "FAIL", message: expect.stringContaining(message) },
-		]);
+		expect(parsed.subtests).toHaveLength(1);
+		expect(parsed.subtests[0]?.status).toBe("FAIL");
+		expect(parsed.subtests[0]?.message).toContain(message);
 	});
 
 	it("supports global timeouts, object assertions, and test cleanup", () => {

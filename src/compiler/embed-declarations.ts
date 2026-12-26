@@ -307,7 +307,7 @@ function literalOptions(
 		}
 	}
 	for (const [command, choice] of Object.entries(options.use ?? {}))
-		if (choice !== "existing" && options[choice as "build" | "watch"] === undefined)
+		if (choice !== "existing" && options[choice] === undefined)
 			fail(
 				useNode!,
 				`${kind} option 'use.${command}' selects '${choice}', which the declaration does not define`,

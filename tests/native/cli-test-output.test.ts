@@ -103,7 +103,7 @@ it("reports a containment failure for a different object with equal properties",
 			'test("contains the stored item", () => expect([{ id: 1 }]).toContain({ id: 1 }));\n',
 	});
 	expect(status, stderr).toBe(1);
-	expect(stdout).toMatch(/contains the stored item\n  AssertionError:/);
+	expect(stdout).toMatch(/contains the stored item\n {2}AssertionError:/);
 }, 300_000);
 
 it("fails when no test has the name that was asked for", () => {

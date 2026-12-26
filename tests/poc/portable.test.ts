@@ -310,7 +310,7 @@ test.skipIf(!buildsNative)(
 			});
 			expect(result.status, result.stderr).toBe(1);
 			expect(result.stdout).toMatch(
-				/DIVERGENCE\n  compiled: SIGKILL, interpreter: SIGKILL/,
+				/DIVERGENCE\n {2}compiled: SIGKILL, interpreter: SIGKILL/,
 			);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });

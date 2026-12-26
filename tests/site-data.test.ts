@@ -47,10 +47,11 @@ test("the node surface merge preserves its output when the probe omits a module"
 		}
 		const reference = path.join(root, "reference.json");
 		const probe = path.join(root, "probe.json");
-		const snapshots = Object.fromEntries([
-			...NATIVE_NODE_MODULES.map(({ id }) => [id, []]),
-			...[...SOURCE_NODE_MODULES.keys()].map((id) => [id, []]),
-		]);
+		const ids = [
+			...NATIVE_NODE_MODULES.map(({ id }) => id),
+			...SOURCE_NODE_MODULES.keys(),
+		];
+		const snapshots = Object.fromEntries<Array<unknown>>(ids.map((id) => [id, []]));
 		writeFileSync(reference, JSON.stringify(snapshots));
 		const merge = () =>
 			spawnSync(
