@@ -501,6 +501,10 @@ it.each(scenarioKinds)(
 				return { rows, own };
 			};
 			const expected = observed(plain).rows;
+			for (const stream of expected)
+				expect(stream.map((row) => row.split("=")[0]).sort()).toEqual(
+					[...plain.labels].sort(),
+				);
 			for (let index = 1; index < table.length; index++) {
 				const shaped = withForm(index);
 				const { rows, own } = observed(shaped);
@@ -515,19 +519,22 @@ it("repeats a clock read's consumed and carried checksums across runs", () => {
 	const consumerDimension = shapeTables.indexOf(resultConsumers);
 	const valueReaders = [
 		{
+			label: "consumed",
 			slot: (p: Program) => p.shapeChoices![consumerDimension]!,
 			index: resultConsumers.findIndex((c) => c.name === "typeof-dispatch"),
 		},
 		{
+			label: "expression",
 			slot: (p: Program) => carriedSlot(p, 0),
 			index: expressionForms.findIndex((f) => f.name === "ternary-logic"),
 		},
 		{
+			label: "state",
 			slot: (p: Program) => carriedSlot(p, 1),
 			index: stateForms.findIndex((f) => f.name === "threaded-result"),
 		},
 	];
-	for (const { slot, index } of valueReaders) {
+	for (const { label, slot, index } of valueReaders) {
 		const entry = generatedCases(131_072).find(
 			({ program }) =>
 				program.operation === "Date.now" && program.choices[slot(program)]! >= index,
@@ -539,6 +546,9 @@ it("repeats a clock read's consumed and carried checksums across runs", () => {
 		const program = generate(entry.seed, recipe);
 		const run = () => {
 			const { stdout, stderr } = execute(program, ["measure", "64", "128"]);
+			expect(stderr.split("\n")).toContainEqual(
+				expect.stringMatching(new RegExp(`^after\\.${label}=number:-?\\d+$`)),
+			);
 			return [stdout, stderr.replaceAll(/^fuzz-time .*$/gm, "")];
 		};
 		expect(run(), program.shape).toEqual(run());
@@ -591,87 +601,100 @@ it.each([
 	{
 		name: "recursive-helper",
 		behavior: "adds the depth of each recursive frame",
-		next: (work: number) => (work + 2 + 1) | 0,
+		before: 24,
+		after: 39,
 	},
 	{
 		name: "deferred-closure",
 		behavior: "reads the captured binding after it changed",
-		next: (work: number, i: number) => (((work * 3) | 0) + (i & 7) + 2) | 0,
+		before: 8196,
+		after: 1991928,
 	},
 	{
 		name: "static-private",
 		behavior: "passes the index through the private static method",
-		next: (work: number, i: number) => (work + (i & 3)) | 0,
+		before: 12,
+		after: 18,
 	},
 	{
-		// Warmups and the before phase run multiples of four reads, so the after phase's
-		// i-th read is the getter's (i + 1)-th modulo four.
 		name: "carried-getter",
 		behavior: "continues the getter's own read count across phases",
-		next: (work: number, i: number) => (work + ((i + 1) & 3)) | 0,
+		before: 12,
+		after: 19,
 	},
 	{
 		name: "handler-table",
 		behavior: "picks the odd handler for odd indices",
-		next: (work: number, i: number) => (i & 1 ? (work + 5) | 0 : work),
+		before: 20,
+		after: 30,
 	},
 	{
 		name: "constructed-box",
 		behavior: "passes the index to the constructor of each box",
-		next: (work: number, i: number) => (work + (i & 3)) | 0,
+		before: 12,
+		after: 18,
 	},
 	{
 		// The before phase runs eight reads, so the after phase first calls the closures
 		// its last two reads stored.
 		name: "closure-ring",
 		behavior: "calls the closure stored two reads earlier",
-		next: (work: number, i: number) => (work + ((i + 6) & 7)) | 0,
+		before: 16,
+		after: 32,
 	},
 	{
 		name: "default-initializer",
 		behavior: "takes the default for an explicit undefined",
-		next: (work: number, i: number) => (work + (i & 1 ? i & 3 : 4)) | 0,
+		before: 24,
+		after: 40,
 	},
 	{
 		name: "mutual-recursion",
 		behavior: "alternates the reading helper with the index",
-		next: (work: number, i: number) =>
-			i & 1 ? (((work + 2) | 0) * 3 + 1) | 0 : (work + 1) | 0,
+		before: 400,
+		after: 3641,
 	},
 	{
 		name: "destructured-default",
 		behavior: "adds the index destructured beside the defaulted value",
-		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+		before: 20,
+		after: 31,
 	},
 	{
 		name: "computed-method",
 		behavior: "reaches the even computed method from the odd one",
-		next: (work: number, i: number) => (work + (i & 1 ? 5 : 0) + (i & 3)) | 0,
+		before: 32,
+		after: 48,
 	},
 	{
 		name: "middle-getter",
 		behavior: "reads the leaf's step through the inherited middle getter",
-		next: (work: number) => (work + 2) | 0,
+		before: 16,
+		after: 26,
 	},
 	{
 		name: "brand-check",
 		behavior: "reaches the private method only for branded holders",
-		next: (work: number, i: number) =>
-			i & 1 ? (work + 3 + (i & 3)) | 0 : (work * 3 + 1) | 0,
+		before: 220,
+		after: 6007,
 	},
 	{
 		name: "relayed-closure",
 		behavior: "reads the changed capture through the relayed closure",
-		next: (work: number, i: number) =>
-			i & 1 ? (((work * 3) | 0) + (((i + 1) & 7) ^ 1)) | 0 : (work + ((i & 7) ^ 1)) | 0,
+		before: 376,
+		after: 3421,
 	},
 	{
 		name: "two-helpers",
 		behavior: "alternates the guarded and the scanning helper",
-		next: (work: number, i: number) => (work + (i & 1 ? 5 : i & 3)) | 0,
+		before: 24,
+		after: 36,
 	},
-])("$behavior on every read called via $name", ({ name, next }) => {
-	const { seed, program } = caseDrawingLastOf(1, completesEveryRead);
+])("$behavior on every read called via $name", ({ name, before, after }) => {
+	const { seed, program } = caseDrawingLastOf(
+		1,
+		(p) => completesEveryRead(p) && !warmsUp(p),
+	);
 	const index = callPaths.findIndex((path) => path.name === name);
 	const rows = execute(reshaped(seed, program, onlyShape(1, index)), [
 		"measure",
@@ -680,20 +703,12 @@ it.each([
 	]).stderr;
 	const work = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.work=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
-	let expected = work("before");
-	for (let i = 0; i < 5; i++) expected = next(expected, i);
-	expect(work("after")).toBe(expected);
+	expect([work("before"), work("after")]).toEqual([before, after]);
 });
 
 it("takes the detour after a read whose result and index sum to an odd number", () => {
-	// An odd result after the transition makes the route differ from the index's parity.
-	const { seed, program } = caseDrawingLastOf(
-		1,
-		(p) =>
-			completesEveryRead(p) &&
-			p.operation === "value * -1" &&
-			p.transition === "value = 2147483647;",
-	);
+	const seed = 739185654;
+	const program = generate(seed);
 	const index = callPaths.findIndex((path) => path.name === "result-routed");
 	const rows = execute(reshaped(seed, program, onlyShape(1, index)), [
 		"measure",
@@ -702,83 +717,64 @@ it("takes the detour after a read whose result and index sum to an odd number", 
 	]).stderr;
 	const observed = (row: string) =>
 		Number(new RegExp(`^${row}=number:(\\S+)$`, "m").exec(rows)?.[1]);
-	// An integer operation returns the same number on every read of a phase.
-	const [before, after] = [observed("before.result"), observed("after.result")];
-	let detour = (before + 7) & 1;
-	let expected = observed("before.work");
-	for (let i = 0; i < 5; i++) {
-		if (detour) expected = (expected + (i & 7) + 1) | 0;
-		detour = (after + i) & 1;
-	}
-	expect(observed("after.work")).toBe(expected);
+	expect([observed("before.result"), observed("after.result")]).toEqual([
+		-1, -2147483647,
+	]);
+	// The last before read leaves the direct route. After reads 0 and 2 choose
+	// the detour for indices 1 and 3, which add 2 and 4 respectively.
+	expect(observed("after.work") - observed("before.work")).toBe(6);
 });
 
 it.each([
 	{
 		name: "labeled-block",
 		behavior: "counts the reads that stay in the labeled block",
-		count: (reads: number) => Math.ceil(reads / 2),
+		before: 4,
+		after: 7,
 	},
 	{
 		name: "counted-rethrow",
 		behavior: "counts the signals the inner handler swallows or rethrows",
-		count: (reads: number) => {
-			let counted = 0;
-			for (let turn = 0; turn < reads; turn += 3) counted += turn & 1 ? 4 : 1;
-			return counted;
-		},
+		before: 6,
+		after: 11,
 	},
 	{
 		name: "spin-break",
 		behavior: "counts the passes before the nested break",
-		count: (reads: number) => {
-			let spun = 0;
-			for (let turn = 0; turn < reads; turn++) spun += turn % 3;
-			return spun;
-		},
+		before: 7,
+		after: 12,
 	},
 	{
 		name: "shadowed-capture",
 		behavior: "reads the changed outer and middle bindings through their closures",
-		count: (reads: number) => {
-			let shadowed = 0;
-			for (let turn = 0; turn < reads; turn++) shadowed += ((turn & 3) ^ 1) * 8 + 5;
-			return shadowed;
-		},
+		before: 136,
+		after: 217,
 	},
 	{
 		name: "catch-destructure",
 		behavior: "counts the turns destructured from the thrown records",
-		count: (reads: number) => {
-			let caught = 0;
-			for (let turn = 1; turn < reads; turn += 2) caught += ((turn + 1) & 3) + 1;
-			return caught;
-		},
+		before: 8,
+		after: 12,
 	},
 	{
 		name: "switch-break",
 		behavior: "counts the switch cases passed before the labeled break",
-		count: (reads: number) => {
-			let scanned = 0;
-			for (let turn = 0; turn < reads; turn++) scanned += [0, 2, 3][turn % 3]!;
-			return scanned;
-		},
+		before: 12,
+		after: 20,
 	},
 	{
 		name: "else-if-chain",
 		behavior: "takes each branch of the else-if chain in turn",
-		count: (reads: number) => {
-			let branch = 0;
-			for (let turn = 0; turn < reads; turn++) branch += [1, 3, 11, 5, 7][turn % 5]!;
-			return branch;
-		},
+		before: 42,
+		after: 69,
 	},
 	{
 		name: "block-class",
 		behavior: "declares a new class on every read",
-		count: (reads: number) => reads,
+		before: 8,
+		after: 13,
 	},
-])("$behavior across both phases of a $name context", ({ name, count }) => {
+])("$behavior across both phases of a $name context", ({ name, before, after }) => {
 	const { seed, program } = caseDrawingLastOf(
 		0,
 		(p) => completesEveryRead(p) && !warmsUp(p),
@@ -791,7 +787,7 @@ it.each([
 	]).stderr;
 	const context = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.context=number:(\\d+)$`, "m").exec(rows)?.[1]);
-	expect([context("before"), context("after")]).toEqual([count(8), count(13)]);
+	expect([context("before"), context("after")]).toEqual([before, after]);
 });
 
 // The later choices come in this order, each replacing the option of an earlier shape
@@ -863,69 +859,77 @@ it.each([
 	{
 		name: "rest-parameters",
 		behavior: "counts the extra arguments gathered into the rest array",
-		next: (work: number, i: number) => (work + (i & 1 ? 8 + (i & 7) : i & 3)) | 0,
+		before: 52,
+		after: 74,
 	},
 	{
 		name: "constructor-fields",
 		behavior: "adds the weight each constructed task derives from the index",
-		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+		before: 20,
+		after: 31,
 	},
 	{
 		name: "block-function-helper",
 		behavior: "calls the block's function before its declaration",
-		next: (work: number, i: number) => (work + (i & 1) * 2 + 1) | 0,
+		before: 16,
+		after: 25,
 	},
 	{
 		name: "named-expression-helper",
 		behavior: "recurses through the function expression's own name",
-		next: (work: number, i: number) => (work + (i & 1 ? 3 : 1)) | 0,
+		before: 16,
+		after: 25,
 	},
 	{
 		name: "constructor-method",
 		behavior: "adds the index each constructed job's method reads back",
-		next: (work: number, i: number) => (work + (i & 7)) | 0,
+		before: 28,
+		after: 38,
 	},
 	{
 		name: "initialized-fields",
 		behavior: "adds the index to the weight its field initializer defaults",
-		next: (work: number, i: number) => (work + 1 + (i & 3)) | 0,
+		before: 20,
+		after: 31,
 	},
 	{
 		name: "held-local",
 		behavior: "adds the index bits the held job's field and method read",
-		next: (work: number, i: number) => (work + (i & 1) + (i & 7)) | 0,
+		before: 32,
+		after: 44,
 	},
 	{
 		name: "static-field",
 		behavior: "scales the index by the class's static field",
-		next: (work: number, i: number) => (work + 2 * (i & 7)) | 0,
+		before: 56,
+		after: 76,
 	},
 	{
 		name: "derived-constructor",
 		behavior: "adds the weight the base constructor assigns under each derived order",
-		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+		before: 20,
+		after: 31,
 	},
 	{
 		name: "derived-prefix",
 		behavior: "counts odd indices before super and adds the weight after it",
-		next: (work: number, i: number) => (work + (i & 1) + (i & 3) + 1) | 0,
+		before: 24,
+		after: 37,
 	},
 	{
 		name: "derived-method",
 		behavior: "adds the weight each derived item's inherited method reads back",
-		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+		before: 20,
+		after: 31,
 	},
-])("$behavior on every read called via a later $name path", ({ name, next }) => {
-	const rows = execute(laterShaped(1, name, completesEveryRead), [
-		"measure",
-		"8",
-		"5",
-	]).stderr;
+])("$behavior on every read called via a later $name path", ({ name, before, after }) => {
+	const rows = execute(
+		laterShaped(1, name, (p) => completesEveryRead(p) && !warmsUp(p)),
+		["measure", "8", "5"],
+	).stderr;
 	const work = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.work=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
-	let expected = work("before");
-	for (let i = 0; i < 5; i++) expected = next(expected, i);
-	expect(work("after")).toBe(expected);
+	expect([work("before"), work("after")]).toEqual([before, after]);
 });
 
 it("carries the gauge's private level across reads and phases of a later private-accessor path", () => {
@@ -937,16 +941,8 @@ it("carries the gauge's private level across reads and phases of a later private
 	const rows = execute(program, ["measure", "8", "5"]).stderr;
 	const work = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.work=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
-	let level = 0;
-	let expected = 0;
-	const gauged = (reads: number) => {
-		for (let i = 0; i < reads; i++) {
-			level = ((level + 1) & 15) + (i & 1);
-			expected = (expected + level) | 0;
-		}
-		return expected;
-	};
-	expect([work("before"), work("after")]).toEqual([gauged(8), gauged(5)]);
+	// The first eight reads end at level 12. The next five read 13, 15, 0, 2 and 3.
+	expect([work("before"), work("after")]).toEqual([52, 85]);
 });
 
 it("folds the tally of each result type through its keys and restarts a large count", () => {
@@ -954,19 +950,8 @@ it("folds the tally of each result type through its keys and restarts a large co
 	const rows = execute(program, ["measure", "40", "17"]).stderr;
 	const consumed = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.consumed=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
-	// Integer reads return numbers, so the tally keeps one key whose count restarts past 31.
-	const tallied = (reads: number) => {
-		let sum = 0;
-		let count = 0;
-		for (let read = 0; read < reads; read++) {
-			count++;
-			if ((count & 7) !== 0) continue;
-			sum = (sum * 3 + count) | 0;
-			if (count > 31) count = 0;
-		}
-		return sum;
-	};
-	expect([consumed("before"), consumed("after")]).toEqual([tallied(40), tallied(17)]);
+	// The before phase folds 8, 16, 24, 32, then 8 after the reset. The after phase folds 8 and 16.
+	expect([consumed("before"), consumed("after")]).toEqual([1400, 40]);
 });
 
 it("records in the finally block how far each phase's try-wrapped loop got", () => {
@@ -1084,9 +1069,13 @@ it("keeps independent counters and evaluates the operation once through three ne
 	expect(nested.shape).toBe(`read in ${names.join(" inside ")}`);
 	const args = ["measure", "8", "12"];
 	const rows = execute(nested, args).stderr.split("\n");
-	for (const row of execute(plain, args).stderr.split("\n")) {
-		if (plain.labels.includes(row.split("=")[0]!)) expect(rows).toContain(row);
-	}
+	const expected = execute(plain, args)
+		.stderr.split("\n")
+		.filter((row) => plain.labels.includes(row.split("=")[0]!));
+	expect(expected.map((row) => row.split("=")[0]).sort()).toEqual(
+		[...plain.labels].sort(),
+	);
+	for (const row of expected) expect(rows).toContain(row);
 	for (const [phase, count] of [
 		["before", 8],
 		["after", 20],
@@ -1170,8 +1159,7 @@ it("reduces a surrogate pair disagreement while retaining its observation on rep
 		"surrogate-pair",
 		(p) => p.caseParts?.[0]?.setup.includes("const slot = 1;") === true,
 	);
-	const planted = (program: Program) => {
-		const output = runNode(program);
+	const planted = (program: Program, output = runNode(program)) => {
 		const pair = "after.result=utf16:d83dde80\n";
 		const changed = output.includes(pair)
 			? output.replace(pair, "after.result=utf16:fffd\n")
@@ -1185,8 +1173,9 @@ it("reduces a surrogate pair disagreement while retaining its observation on rep
 	expect(reduced.program.source.length).toBeLessThan(original.source.length);
 	expect(reduced.result.observation).toBe("after.result");
 	const replay = generate(seed, reduced.program.choices);
-	expect(runNode(replay)).toContain("after.result=utf16:d83dde80\n");
-	expect(planted(replay).signature).toBe(reduced.result.signature);
+	const replayed = runNode(replay);
+	expect(replayed).toContain("after.result=utf16:d83dde80\n");
+	expect(planted(replay, replayed).signature).toBe(reduced.result.signature);
 });
 
 it("preserves the original map observations while timing both phases on the same map", () => {
@@ -1203,14 +1192,19 @@ it("preserves the original map observations while timing both phases on the same
 });
 
 it("restores the original push after a timed scenario", () => {
-	const program = findCase("builtin", "append()", "replace-push").program;
+	const program = findCase(
+		"builtin",
+		"append()",
+		"replace-push",
+		(p) => p.transition?.includes("original.call(this, 5)") === true,
+	).program;
 	const measured = measure({
 		...program,
 		source: `const originalPush = Array.prototype.push;\n${program.source}\nconsole.log(Array.prototype.push === originalPush);`,
 	});
 	expect(measured.stdout).toContain("before.first=number:1\n");
-	const element = /original.call\(this, (\d+)\)/.exec(program.transition!)?.[1];
-	expect(measured.stdout).toContain(`after.first=number:${element}\n`);
+	expect(measured.stdout).toContain("after.first=number:5\n");
+	expect(measured.stderr).toContain("after.first=number:5\n");
 	expect(measured.stdout.trimEnd().split("\n").at(-1)).toBe("true");
 	expect(measured.stderr).toContain("before.first=number:1\n");
 });
@@ -1351,17 +1345,19 @@ it("observes descriptor conversion order before any property is installed", () =
 });
 
 it.each([
-	["catch", 0, "try,catch,finally", "undefined:undefined"],
-	["rethrow", 0, "try,catch,finally,outer", "boolean:true"],
-	["replace", 1, "try,catch,finally,outer", "boolean:false"],
+	["catch", 5, "try,catch,finally", "undefined:undefined"],
+	["rethrow", 5, "try,catch,finally,outer", "boolean:true"],
+	["replace", 6, "try,catch,finally,outer", "boolean:false"],
 ] as const)(
 	"preserves the completion and error identity through finally in %s mode",
-	(mode, replacement, trace, sameError) => {
-		const { program } = findCase("control", `handle("${mode}")`, "normal-to-throw");
-		const code = Number(
-			/throw new CaseError\((\d+)\)/.exec(program.caseParts![0]!.setup)?.[1],
+	(mode, result, trace, sameError) => {
+		const { program } = findCase(
+			"control",
+			`handle("${mode}")`,
+			"normal-to-throw",
+			(p) =>
+				p.caseParts?.[0]?.setup.includes("if (failing) throw new CaseError(5);") === true,
 		);
-		const result = code + replacement;
 		const sample = measure(program);
 		expect(sample.stderr).toContain("after.caught=number:128\n");
 		for (const output of [sample.stdout, sample.stderr]) {
@@ -1375,15 +1371,18 @@ it.each([
 );
 
 it.each([
-	[2, "sumFields()", 3, 1],
-	[4, "sumFields()", 10, 1],
-	[8, "sumMethods()", 80, 2],
+	[2, "sumFields()", 3, 6],
+	[4, "sumFields()", 10, 13],
+	[8, "sumMethods()", 80, 86],
 ] as const)(
 	"reads %i receiver layouts after a field moves to the end of its key order",
-	(width, operation, before, factor) => {
-		const { program } = findCase("shape", operation, `reinsert-field-${width}-layouts`);
-		const increment = Number(/saved \+ (\d+)/.exec(program.transition!)?.[1]);
-		const after = before + increment * factor;
+	(width, operation, before, after) => {
+		const { program } = findCase(
+			"shape",
+			operation,
+			`reinsert-field-${width}-layouts`,
+			(p) => p.transition?.endsWith("first.value = saved + 3;") === true,
+		);
 		const sample = measure(program);
 		for (const output of [sample.stdout, sample.stderr]) {
 			expect(output).toContain(`before.records=number:${width}\n`);
@@ -1465,46 +1464,50 @@ it.each([
 		"routeBatch()",
 		"mixed-requests",
 		"number:30",
-		(p: Program) => `number:${30 + Number(/\/item\/(\d+)/.exec(p.transition!)?.[1])}`,
+		"number:37",
+		'path: "/item/7"',
 	],
-	["middleware", "handleRequest()", "denied-request", "number:3", () => "number:0"],
+	[
+		"middleware",
+		"handleRequest()",
+		"denied-request",
+		"number:3",
+		"number:0",
+		"amount: 5",
+	],
 	[
 		"template-renderer",
 		"render()",
 		"accessor-field",
 		`utf16:${utf16("fir/1/fir")}`,
-		(p: Program) => {
-			const name = /return "([^"]+)"/.exec(p.transition!)?.[1];
-			return `utf16:${utf16(`${name}/0/${name}`)}`;
-		},
+		`utf16:${utf16("elm/0/elm")}`,
+		'return "elm"',
 	],
 	[
 		"json-pipeline",
 		"transformRows()",
 		"nested-records",
 		`utf16:${utf16('[{"id":1,"value":2}]')}`,
-		(p: Program) => {
-			const n = Number(/"value":(\d+)/.exec(p.transition!)?.[1]);
-			return `utf16:${utf16(
-				JSON.stringify([
-					{ id: 2, value: n },
-					{ id: 4, value: 0 },
-				]),
-			)}`;
-		},
+		`utf16:${utf16('[{"id":2,"value":7},{"id":4,"value":0}]')}`,
+		'"value":7',
 	],
 	[
 		"event-machine",
 		"runEvents()",
 		"stopped-state",
 		"number:1",
-		(p: Program) => `number:${/data: \{ n: (\d+)/.exec(p.transition!)?.[1]}`,
+		"number:5",
+		"data: { n: 5 }",
 	],
 ] as const)(
 	"changes the %s result when the input changes shape",
-	(family, operation, transition, before, expectedAfter) => {
-		const { program } = findCase(family, operation, transition);
-		const after = expectedAfter(program);
+	(family, operation, transition, before, after, input) => {
+		const { program } = findCase(
+			family,
+			operation,
+			transition,
+			(p) => p.transition?.includes(input) === true,
+		);
 		const sample = measure(program);
 		for (const output of [sample.stdout, sample.stderr]) {
 			expect(output).toContain(`before.result=${before}\n`);
@@ -1555,20 +1558,14 @@ it("observes the same DataView word written in opposite byte orders", () => {
 		"buffer-view",
 		"data.setUint32(0, word, little)",
 		"reverse-endian",
+		(p) =>
+			p.caseParts?.[0]?.setup.includes("const word = 16909060;") === true &&
+			p.caseParts[0].setup.includes("little = false;"),
 	);
-	const setup = program.caseParts![0]!.setup;
-	const word = Number(/const word = (\d+)/.exec(setup)?.[1]);
-	const little = setup.includes("little = true");
-	const bytes = (order: "LE" | "BE") => {
-		const buffer = Buffer.alloc(8);
-		if (order === "LE") buffer.writeUInt32LE(word, 1);
-		else buffer.writeUInt32BE(word, 1);
-		return utf16(buffer.join(","));
-	};
 	const sample = measure(program);
 	for (const output of [sample.stdout, sample.stderr]) {
-		expect(output).toContain(`before.bytes=utf16:${bytes(little ? "LE" : "BE")}\n`);
-		expect(output).toContain(`after.bytes=utf16:${bytes(little ? "BE" : "LE")}\n`);
+		expect(output).toContain(`before.bytes=utf16:${utf16("0,1,2,3,4,0,0,0")}\n`);
+		expect(output).toContain(`after.bytes=utf16:${utf16("0,4,3,2,1,0,0,0")}\n`);
 	}
 });
 
@@ -1669,22 +1666,23 @@ it.each([
 );
 
 it.each([
-	["syncFiles()", "utf8-text", "café"],
-	["promiseFiles()", "buffer-content", "a\0b"],
+	["syncFiles()", "utf8-text", "café🚀", 9, "🚀"],
+	["promiseFiles()", "buffer-content", "a\0bé", 5, "é"],
 ] as const)(
 	"reads the renamed file and removes its temporary directory using %s",
-	(operation, transition, prefix) => {
-		const { program } = findCase("filesystem", operation, transition);
-		const suffix = JSON.parse(
-			/suffix = (".*");/.exec(program.transition!)![1]!,
-		) as string;
-		const content = prefix + suffix;
+	(operation, transition, content, bytes, suffix) => {
+		const { program } = findCase(
+			"filesystem",
+			operation,
+			transition,
+			(p) => p.transition?.endsWith(`suffix = ${JSON.stringify(suffix)};`) === true,
+		);
 		const temporaryRoot = mkdtempSync(join(tmpdir(), "mal-fuzz-files-test-"));
 		try {
 			const sample = execute(program, ["measure", "2", "3"], temporaryRoot);
 			for (const output of [sample.stdout, sample.stderr]) {
 				expect(output).toContain(`after.result=utf16:${utf16(content)}\n`);
-				expect(output).toContain(`after.size=number:${Buffer.byteLength(content)}\n`);
+				expect(output).toContain(`after.size=number:${bytes}\n`);
 				expect(output).toContain(`before.names=utf16:${utf16("middle,z-last")}\n`);
 				expect(output).toContain(`after.names=utf16:${utf16("a-first,middle")}\n`);
 				expect(output).toContain(`after.remaining=utf16:${utf16("middle")}\n`);

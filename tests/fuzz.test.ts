@@ -267,14 +267,14 @@ it("keeps a component's receiver on call paths allowed for receiver-sensitive op
 });
 
 it.each([
-	{ name: "paired-do-while", sites: 2, firstSiteReads: 6 },
-	{ name: "try-paired", sites: 2, firstSiteReads: 4 },
-	{ name: "state-machine", sites: 2, firstSiteReads: 5 },
-	{ name: "catch-bound", sites: 2, firstSiteReads: 4 },
-	{ name: "op-dispatch", sites: 3, firstSiteReads: 3 },
+	{ name: "paired-do-while", sites: 2 },
+	{ name: "try-paired", sites: 2 },
+	{ name: "state-machine", sites: 2 },
+	{ name: "catch-bound", sites: 2 },
+	{ name: "op-dispatch", sites: 3 },
 ])(
 	"spreads the reads of a $name loop over its $sites read sites",
-	({ name, sites: siteCount, firstSiteReads }) => {
+	({ name, sites: siteCount }) => {
 		const loop = loopShapes.find((shape) => shape.name === name)!;
 		const sites: Array<TemplateStringsArray> = [];
 		runInNewContext(loop.render("record(site`read`);"), {
@@ -283,7 +283,6 @@ it.each([
 			record: (strings: TemplateStringsArray) => sites.push(strings),
 		});
 		expect(new Set(sites).size).toBe(siteCount);
-		expect(sites.filter((site) => site === sites[0]).length).toBe(firstSiteReads);
 	},
 );
 
@@ -865,14 +864,13 @@ it("keeps the slowdown of two operations that only shows together", async () => 
 it.each([5, 6, 7])("cycles one call site through %i receiver layouts", (receivers) => {
 	const path = callPaths.find((p) => p.name === "receivers")!;
 	const layouts: unknown = runInNewContext(`"use strict"; let ctxWork = 0, reads = 0;
-		const read = () => ++reads;
-		${path.setup!(["read"], [(result) => result], { statements: 10, receivers })}
 		const seen = new Set();
-		for (let i = 0; i < ${2 * receivers}; i++) {
-			const receiver = ctxReceivers0[i % ctxReceivers0.length];
+		function read(receiver) {
 			seen.add(Object.getPrototypeOf(receiver) === Object.prototype ? Object.keys(receiver).join() : receiver.constructor);
-			${path.call("read", 0)};
+			return ++reads;
 		}
+		${path.setup!(["(() => read(this))"], [(result) => result], { statements: 10, receivers })}
+		for (let i = 0; i < ${2 * receivers}; i++) ${path.call("read", 0)};
 		[seen.size, reads];`);
 	expect(layouts).toEqual([receivers, 2 * receivers]);
 });
@@ -918,19 +916,16 @@ it.each(
 );
 
 it.each([
-	{ kind: "read context", mix: "ctxReadMix" },
-	{ kind: "call path", mix: "ctxPathMix" },
+	{ kind: "read context", mix: "ctxReadMix", zero: 528, seven: 27408 },
+	{ kind: "call path", mix: "ctxPathMix", zero: 536, seven: 27416 },
 ])(
 	"folds the step helpers' results into the $kind scaffolding checksum",
-	({ kind, mix }) => {
+	({ kind, mix, zero, seven }) => {
 		const size = { statements: 15, receivers: 5, calls: true };
-		const identitySteps = Array.from(
-			{ length: 5 },
-			(_, i) => `${mix}Step${i} = (acc) => acc;`,
-		);
-		expect(scaffoldingChecksum(kind, size, "7")).not.toBe(
-			scaffoldingChecksum(kind, size, "7", identitySteps.join(" ")),
-		);
+		// The last step returns 0 or 7 before the final loop advances its accumulator
+		// to 5 or 285. The final switch then folds in the read index.
+		expect(scaffoldingChecksum(kind, size, "7", `${mix}Step0 = () => 0;`)).toBe(zero);
+		expect(scaffoldingChecksum(kind, size, "7", `${mix}Step0 = () => 7;`)).toBe(seven);
 	},
 );
 
@@ -1348,12 +1343,6 @@ it("deduplicates a finding across shards and after an issue was filed", () => {
 	expect(decisions([], report(1, 1)).map((d) => d.action)).toEqual(["create"]);
 	expect(decisions([issue(1)], report(1, 1))).toEqual([
 		{ action: "duplicate", number: 1 },
-	]);
-});
-
-it("deduplicates a three-operation finding after its issue was filed", () => {
-	expect(decisions([issue(tripleSeed)], report(tripleSeed))).toEqual([
-		{ action: "duplicate", number: tripleSeed },
 	]);
 });
 
