@@ -43,6 +43,12 @@ typedef enum MalObjectEnumerationKind {
 } MalObjectEnumerationKind;
 
 // Counts without allocation or user code; a decline leaves the original call untouched.
+/**
+ * What the call `callee(target)` gives when that is `Object.keys` of an object whose shape
+ * has the answer: a list that others have too, for iterating at once and nothing else.
+ */
+MalArrayObject *mal_builtin_object_keys_shared(MalVm *vm, MalValue callee, MalValue target);
+
 bool mal_builtin_object_enumeration_count(MalValue callee, MalValue target, bool locked, MalObjectEnumerationKind kind, u32 *count_out);
 
 // Caller-owned roots retain eager values; true may carry a pending getter throw, false has no effects.

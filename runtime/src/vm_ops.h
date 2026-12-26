@@ -1600,6 +1600,7 @@ static inline MalIntrinsic mal_vm_primitive_method_proto_slot(u8 kind) {
 // just re-resolves and overwrites, so a stale/absent entry is only a perf miss.
 #define MAL_STUB_CACHE_BITS 14
 #define MAL_STUB_CACHE_SIZE (1u << MAL_STUB_CACHE_BITS)
+#define MAL_SHAPE_SIZE_BITS 6
 
 // Each registered row owns its dependencies; a second bank preserves the first probe.
 #define MAL_INHERITED_STUB_CACHE_BITS 12
@@ -1608,25 +1609,39 @@ static inline MalIntrinsic mal_vm_primitive_method_proto_slot(u8 kind) {
 
 typedef struct MalPropertyStubEntry {
     const struct MalShape *shape;
+    /** The name, plus a `MalStubAnswer` where the shape lacks it. */
     MalValue key;
-    u32 slot;
+    /** What a receiver without the name inherits from, as the answer holds for no other. */
+    const struct MalObject *prototype;
+    union {
+        /** The field of an own property. */
+        u32 slot;
+        /** The prototype-chain epoch the other answers were proven under. */
+        u32 epoch;
+    };
     u8 attrs;
 } MalPropertyStubEntry;
 
-static_assert(sizeof(MalPropertyStubEntry) == 24,
-              "property stub entry must stay in three words");
+/** What a stub row says of its name. A heap reference leaves the low bits of a key free. */
+typedef enum MalStubAnswer : i32 {
+    MAL_STUB_UNKNOWN = -1,
+    MAL_STUB_OWN,
+    MAL_STUB_ABSENT,
+    MAL_STUB_INHERITED,
+} MalStubAnswer;
+
+static_assert(sizeof(MalPropertyStubEntry) == 32,
+              "compiled code finds a stub entry with a shift");
 
 /** Direct-mapped index for (shape, key) in the stub cache. */
 static inline u32 mal_stub_hash(const struct MalShape *shape, MalValue key) {
-    // Heap size classes make nearby shapes share many low address bits, so the row comes
-    // from the product's high bits, which every input bit reaches. Shapes and key atoms
-    // are both allocated in runs with small strides, so a plain sum of the two addresses
-    // repeats across different (shape, key) pairs, and those pairs would evict each other
-    // on every probe of a record loop. Multiplying the key first spreads its differences
-    // over the whole word, where nearby shape addresses cannot cancel them.
-    u64 h = ((u64) (uptr) shape ^ ((u64) key * UINT64_C(0xff51afd7ed558ccd))) *
-        UINT64_C(0x9e3779b97f4a7c15);
-    return (u32) (h >> (64 - MAL_STUB_CACHE_BITS));
+    // Shapes are cells of one size, so the bits above that size already tell nearby ones
+    // apart. Key atoms come in runs too: the product's high bits spread those over the
+    // table, where a small step from one shape to the next can't undo the step between keys.
+    // The low half of a key is enough, as heaps are far smaller than what it addresses.
+    const u32 spread = (u32) key * UINT32_C(0x9e3779b1);
+    return ((u32) ((uptr) shape >> MAL_SHAPE_SIZE_BITS) & (MAL_STUB_CACHE_SIZE - 1)) ^
+        (spread >> (32 - MAL_STUB_CACHE_BITS));
 }
 
 /** Set index for an exact inherited receiver family. */
@@ -1669,6 +1684,10 @@ MalValue mal_vm_op_load_property_ic_static_miss(
     MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic);
 
 void mal_vm_op_store_property_ic(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic);
+
+/** `object[key] = value` for a plain object and a string key, at a site without a cache. */
+void mal_vm_op_store_property_named(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict);
 
 typedef struct MalPropertyCachePool {
     MalInlineCache *sites;
@@ -4609,6 +4628,12 @@ bool mal_vm_op_with_set(
     MalVm *vm, MalEnv *env, i32 name_string_index, MalValue value, bool strict);
 
 /**
+ * The names `Object.keys` gives of an object with this shape and no other properties, in
+ * one array for all of them. Only code that keeps it from JavaScript may have it.
+ */
+MalArrayObject *mal_vm_shape_key_list(MalVm *vm, MalShape *shape);
+
+/**
  * Resolve (creating if absent) a function's `.prototype` object — the parent of
  * instances built by [[Construct]]. Exposed for mal_vm_construct_value.
  */
@@ -4641,50 +4666,48 @@ void mal_op_for_in_has(MalCallable *callable, const MalInstruction *instruction)
 bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key);
 
 /**
- * Whether `key` names an own property in a plain object's shape. Shape keys are
- * atoms, so a key that is not one answers false without a lookup; false is not a
- * miss, since overflow tables and the prototype chain are not consulted.
+ * What the shared stub knows of `key` on a plain object. A row that says the shape lacks the
+ * name speaks for its prototype only, and until any prototype changes. A stale one just
+ * misses: shapes and atoms live as long as the VM, and the collection of a prototype
+ * advances the epoch.
  */
-static inline bool mal_vm_shape_has_own_key(const MalVm *vm, MalValue object, MalValue key) {
-    if (!mal_value_is_heap_type(object, MAL_HEAP_OBJECT)) return false;
-    const MalShape *shape = ((const MalObject *) mal_value_to_heap(object))->shape;
-    if (shape->inline_count <= 8) {
-        for (u32 i = 0; i < shape->inline_count; i++) {
-            if (shape->props[i].key == key) return true;
-        }
-        return false;
-    }
-    if (vm->property_stub == nullptr) return false;
-    const MalPropertyStubEntry *entry = &vm->property_stub[mal_stub_hash(shape, key)];
-    return entry->shape == shape && entry->key == key;
-}
-
-static inline MalHasCacheRow *mal_vm_has_cache_row(MalVm *vm, const MalShape *shape, MalValue key) {
-    uptr hash = ((uptr) shape >> 4) ^ ((uptr) key >> 3) * 0x9e3779b1u;
-    return &vm->has_cache[(hash ^ hash >> 9) % MAL_HAS_CACHE_ROWS];
-}
-
-/** A cached `key in object` answer for a plain object: 1 or 0, or -1 when unknown. */
-static inline i32 mal_vm_has_cached(MalVm *vm, MalValue object_value, MalValue key) {
-    if (!mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT)) return -1;
-    const MalObject *object = (const MalObject *) mal_value_to_heap(object_value);
-    const MalHasCacheRow *row = mal_vm_has_cache_row(vm, object->shape, key);
-    if (row->shape != object->shape || row->key != key ||
-        row->prototype != mal_object_prototype(object) ||
+static inline __attribute__((always_inline)) MalStubAnswer mal_vm_stub_answer(
+    const MalVm *vm, const MalObject *object, MalValue key, const MalPropertyStubEntry *row
+) {
+    if (row->shape != object->shape) return MAL_STUB_UNKNOWN;
+    if (row->key == key) return MAL_STUB_OWN;
+    const MalValue answer = row->key - key;
+    if ((answer != MAL_STUB_ABSENT && answer != MAL_STUB_INHERITED) ||
         row->epoch != vm->isolate->prototype_chain_epoch ||
-        mal_object_overflow_may_hold(object, key)) {
-        return -1;
-    }
-    MAL_PERF_COUNT(has_cache_hits);
-    return row->present;
+        row->prototype != mal_object_prototype(object) ||
+        mal_object_overflow_may_hold(object, key)) return MAL_STUB_UNKNOWN;
+    return (MalStubAnswer) answer;
 }
 
-/** The `in` operator: a TypeError for a non-object right operand, else HasProperty. */
+/** As `mal_vm_stub_answer`, for any receiver. */
+static inline MalStubAnswer mal_vm_stub_find(const MalVm *vm, MalValue object_value, MalValue key) {
+    if (vm->property_stub == nullptr || !mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT))
+        return MAL_STUB_UNKNOWN;
+    const MalObject *object = (const MalObject *) mal_value_to_heap(object_value);
+    return mal_vm_stub_answer(
+        vm, object, key, &vm->property_stub[mal_stub_hash(object->shape, key)]);
+}
+
+/** The data property `key` of a plain object that keeps all its properties in a table. */
+bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out);
+
+/** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
+void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key);
+
+/**
+ * The `in` operator: a TypeError for a non-object right operand, else HasProperty. Its
+ * callers ask the shared stub first, to which this adds the answer.
+ */
 MalValue mal_vm_in_operator(MalVm *vm, MalValue key, MalValue object);
 
 /**
  * `key in object` when the answer needs no user code or allocation: a present dense
- * Array element, a key in a plain object's shape, or a cached answer. Holes, other
+ * Array element, or a name that the shared stub knows. Holes, other
  * receivers and keys that need conversion return false for `mal_vm_in_operator`.
  */
 static inline bool mal_vm_try_binary_in_fast(
@@ -4695,9 +4718,10 @@ static inline bool mal_vm_try_binary_in_fast(
         *out = MAL_VALUE_TRUE;
         return true;
     }
-    i32 present = mal_vm_shape_has_own_key(vm, object, key) ? 1 : mal_vm_has_cached(vm, object, key);
-    if (present < 0) return false;
-    *out = mal_value_new_boolean(present != 0);
+    MalStubAnswer answer = mal_vm_stub_find(vm, object, key);
+    if (answer == MAL_STUB_UNKNOWN) return false;
+    MAL_PERF_COUNT(has_cache_hits);
+    *out = mal_value_new_boolean(answer != MAL_STUB_ABSENT);
     return true;
 }
 
@@ -4722,7 +4746,8 @@ static inline bool mal_for_in_snapshot_holds(MalValue source, MalValue keys) {
  * prototype can throw, which sets vm->completion (caller checks).
  */
 static inline bool mal_for_in_has(MalVm *vm, MalValue source, MalValue key) {
-    return mal_vm_shape_has_own_key(vm, source, key) || mal_for_in_has_slow(vm, source, key);
+    const MalStubAnswer answer = mal_vm_stub_find(vm, source, key);
+    return answer == MAL_STUB_UNKNOWN ? mal_for_in_has_slow(vm, source, key) : answer != MAL_STUB_ABSENT;
 }
 
 void mal_op_delete_property(MalCallable *callable, const MalInstruction *instruction);

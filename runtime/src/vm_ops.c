@@ -3366,6 +3366,15 @@ MalPropertyStubEntry *mal_vm_property_stub_cache(MalVm *vm) {
     return vm->property_stub;
 }
 
+/** Tells the shared stub where objects of `shape` hold the stable name `key`. */
+static void mal_vm_stub_note_own(
+    MalVm *vm, const MalShape *shape, MalValue key, const MalShapeProp *prop
+) {
+    mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key)] = (MalPropertyStubEntry) {
+        .shape = shape, .key = key, .slot = prop->slot, .attrs = prop->attrs,
+    };
+}
+
 MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
     if (vm->inherited_property_stub == nullptr) {
         vm->inherited_property_stub = calloc(
@@ -6165,24 +6174,41 @@ static MalValue mal_vm_binary_dispatch(MalVm *vm, MalBinaryOp op, MalValue left,
 }
 
 /**
- * Whether a later `key in object_value` may reuse this answer: an atom string key over a
- * plain object whose whole chain is plain, so the lookup runs no user code and depends
- * only on the receiver's shape, its prototype, and the prototype-chain epoch.
+ * What a plain object without the own property `key` gets from its prototypes, or unknown
+ * when one of them can answer with code or by the index a name stands for.
  */
-static bool mal_vm_has_cacheable(MalValue object_value, MalValue key_value, MalKey key) {
-    if (key.kind != MAL_KEY_STRING || key.value != key_value ||
-        !mal_value_to_string(key_value)->property_atom ||
-        !mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) ||
-        mal_prototype_chain_epoch == 0) {
-        return false;
-    }
-    const MalObject *object = mal_value_to_object(object_value);
-    if (object->is_arguments || mal_object_has_public_overflow(object)) return false;
+static MalStubAnswer mal_vm_plain_chain_answer(const MalObject *object, MalKey key) {
+    if (object->is_arguments || mal_object_has_public_overflow(object)) return MAL_STUB_UNKNOWN;
+    MalStubAnswer answer = MAL_STUB_ABSENT;
     for (const MalObject *cursor = mal_object_prototype(object); cursor != nullptr;
          cursor = mal_object_prototype(cursor)) {
-        if (cursor->header.type != MAL_HEAP_OBJECT || cursor->is_arguments) return false;
+        if (cursor->header.type != MAL_HEAP_OBJECT || cursor->is_arguments) return MAL_STUB_UNKNOWN;
+        if (answer == MAL_STUB_ABSENT && mal_object_get_own(cursor, key).present)
+            answer = MAL_STUB_INHERITED;
     }
-    return true;
+    return answer;
+}
+
+__attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key_value) {
+    if (object->header.type != MAL_HEAP_OBJECT || !mal_ic_key_is_stable_string(key_value) ||
+        !mal_value_to_string(key_value)->property_atom) return;
+    MalKey key;
+    if (!mal_vm_string_to_property_key(vm, key_value, &key) || key.value != key_value) return;
+    const MalShape *shape = object->shape;
+    i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
+    if (index >= 0) {
+        if (!(shape->props[index].attrs & MAL_PROPERTY_ACCESSOR))
+            mal_vm_stub_note_own(vm, shape, key_value, &shape->props[index]);
+        return;
+    }
+    const u64 epoch = mal_prototype_chain_epoch;
+    if (!mal_vm_epoch_row_fillable(epoch)) return;
+    MalStubAnswer answer = mal_vm_plain_chain_answer(object, key);
+    if (answer == MAL_STUB_UNKNOWN) return;
+    mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key_value)] = (MalPropertyStubEntry) {
+        .shape = shape, .key = key_value + answer, .prototype = mal_object_prototype(object),
+        .epoch = (u32) epoch,
+    };
 }
 
 MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
@@ -6190,29 +6216,16 @@ MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
         mal_error_throw_in(vm, left, right);
         return mal_value_new_undefined();
     }
-    i32 cached = mal_vm_has_cached(vm, right, left);
-    if (cached >= 0) return mal_value_new_boolean(cached != 0);
-
     MalValue roots[] = {right, left};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     MalKey key;
     bool present = false;
-    // Key conversion can run user code, so admission follows it and precedes the lookup.
     if (mal_vm_to_property_query(vm, left, &key)) {
         roots[1] = key.value;
-        bool cacheable = mal_vm_has_cacheable(right, left, key);
         present = mal_vm_has_property(vm, right, key);
-        if (cacheable) {
-            const MalObject *object = mal_value_to_object(right);
-            *mal_vm_has_cache_row(vm, object->shape, left) = (MalHasCacheRow) {
-                .shape = object->shape,
-                .key = left,
-                .prototype = mal_object_prototype(object),
-                .epoch = mal_prototype_chain_epoch,
-                .present = present,
-            };
-        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_stub_note(vm, mal_value_to_object(right), left);
     }
     mal_gc_unroot(&span);
     return mal_value_new_boolean(present);
@@ -9282,13 +9295,7 @@ static MalValue mal_vm_op_load_property_ic_keyed(
                     mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
                     // Warm the shared stub cache so a megamorphic site's next access to
                     // this (shape,key) is an O(1) probe rather than another shape search.
-                    MalPropertyStubEntry *stub =
-                        &mal_vm_property_stub_cache(vm)[
-                            mal_stub_hash(object->shape, key_value)];
-                    stub->shape = object->shape;
-                    stub->key = key_value;
-                    stub->slot = prop->slot;
-                    stub->attrs = prop->attrs;
+                    mal_vm_stub_note_own(vm, object->shape, key_value, prop);
                 }
                 return mal_object_field_load(object, prop->slot);
             }
@@ -9490,6 +9497,17 @@ static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValu
         ? mal_object_overflow(object) : nullptr;
 }
 
+bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out) {
+    MalTable *table = mal_vm_dictionary_receiver_table(object_value, key_value);
+    if (table == nullptr) return false;
+    MalPropertyRead read = mal_property_read(
+        table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
+    if (read.kind != MAL_PROPERTY_READ_DATA) return false;
+    MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
+    *out = read.value;
+    return true;
+}
+
 // Out of line with the rooted slow path, which would otherwise give the stub hits a frame.
 static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
     MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
@@ -9498,15 +9516,8 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
     // own-table row; keys the site cannot cache, or one varying past its row, probe directly.
     bool cacheable = mal_ic_key_is_stable_string(key_value) &&
         (ic->mode != MAL_IC_MODE_OWN_TABLE || ic->key == key_value);
-    MalTable *table = cacheable ? nullptr : mal_vm_dictionary_receiver_table(object_value, key_value);
-    if (table != nullptr) {
-        MalPropertyRead read = mal_property_read(
-            table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
-        if (read.kind == MAL_PROPERTY_READ_DATA) {
-            MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
-            return read.value;
-        }
-    }
+    MalValue entry;
+    if (!cacheable && mal_vm_dictionary_try_read(object_value, key_value, &entry)) return entry;
     const MalObject *object = mal_vm_as_object(object_value);
     if (object != nullptr && mal_ic_key_is_stable_string(key_value) &&
         (ic->mode != MAL_IC_MODE_SHAPE || ic->shape != nullptr)) {
@@ -9723,7 +9734,8 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_static_miss
 }
 
 /*
- * Overwrite an existing plain writable data property of a dictionary receiver.
+ * Overwrite an existing plain writable data property of a dictionary receiver. A caller
+ * without a row passes null.
  * Prototypes, watched or locked primordials and the global object keep the
  * generic path because their stores carry cache invalidation duties.
  */
@@ -9740,7 +9752,7 @@ static bool mal_vm_dictionary_try_overwrite(
     void *entry = nullptr;
     u8 flags;
     if (table->process_environment) {
-        if (!mal_value_is_string(value)) return false;
+        if (ic == nullptr || !mal_value_is_string(value)) return false;
         MalValue previous;
         if (ic->mode == MAL_IC_MODE_OWN_TABLE && ic->key == key_value &&
             mal_table_named_hint_read(table, ic->entry, key_value, &previous, &flags)) {
@@ -9790,6 +9802,36 @@ static inline bool mal_vm_store_ic_receiver(MalValue value) {
         default:
             return false;
     }
+}
+
+/**
+ * Adds the property `key`, which the object's shape lacks, where an assignment only
+ * appends a field: the new shape, or null with nothing done when it can do more.
+ */
+static MalShape *mal_vm_try_add_shaped(MalObject *object, MalKey key, MalValue value) {
+    // A shape symbol is added here only where define_own would shape it: an
+    // ordinary object without a public table, which can hold no older symbol.
+    // A locked built-in's additions need define_own to accept them.
+    if (!object->extensible || object->primordial_locked ||
+        !(key.kind == MAL_KEY_SYMBOL
+            ? object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
+                !object->watched_method_proto &&
+                !mal_object_has_public_overflow(object) &&
+                object->shape != mal_shape_dictionary_empty()
+            : !mal_object_has_public_overflow(object) ||
+                (mal_object_strings_shaped(object) &&
+                 object->shape != mal_shape_dictionary_empty())) ||
+        !mal_object_can_add_shaped_property(object) ||
+        !mal_ic_key_is_stable_name(key.value) ||
+        !mal_ic_can_apply_transition_store(object, key)) return nullptr;
+    MalShape *child = mal_shape_add_property(
+        object->shape, key,
+        (u8) (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
+              MAL_PROPERTY_CONFIGURABLE));
+    if (object->watched_method_proto) mal_invalidate_watched_key(object, key);
+    mal_object_note_prototype_mutation(object);
+    mal_object_append_shaped_field(object, child, value);
+    return child;
 }
 
 static void mal_vm_op_store_object_property_ic(
@@ -9869,43 +9911,16 @@ static void mal_vm_op_store_object_property_ic(
             // Accumulate alternate shapes (polymorphic sites) like the load path.
             if (mal_ic_key_is_stable_name(key_value)) {
                 mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
-                MalPropertyStubEntry *stub =
-                    &mal_vm_property_stub_cache(vm)[
-                        mal_stub_hash(object->shape, key_value)];
-                stub->shape = object->shape;
-                stub->key = key_value;
-                stub->slot = prop->slot;
-                stub->attrs = prop->attrs;
+                mal_vm_stub_note_own(vm, object->shape, key_value, prop);
             }
             mal_object_note_prototype_mutation(object);
             mal_object_field_store(object, prop->slot, value);
             return;
         }
-        // A shape symbol is added here only where define_own would shape it: an
-        // ordinary object without a public table, which can hold no older symbol.
-        // A locked built-in's additions need define_own to accept them.
-        if (idx < 0 && object->extensible && !object->primordial_locked &&
-            (shape_symbol
-                ? object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
-                    !object->watched_method_proto &&
-                    !mal_object_has_public_overflow(object) &&
-                    object->shape != mal_shape_dictionary_empty()
-                : !mal_object_has_public_overflow(object) ||
-                    (mal_object_strings_shaped(object) &&
-                     object->shape != mal_shape_dictionary_empty())) &&
-            mal_object_can_add_shaped_property(object) &&
-            mal_ic_key_is_stable_name(key_value) &&
-            mal_ic_can_apply_transition_store(object, key)) {
-            MalShape *source = object->shape;
-            MalShape *child = mal_shape_add_property(
-                object->shape, key,
-                (u8) (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
-                      MAL_PROPERTY_CONFIGURABLE));
-            if (object->watched_method_proto) {
-                mal_invalidate_watched_key(object, key);
-            }
-            mal_object_note_prototype_mutation(object);
-            mal_object_append_shaped_field(object, child, value);
+        MalShape *source = object->shape;
+        MalShape *child = idx < 0 && mal_ic_key_is_stable_name(key_value)
+            ? mal_vm_try_add_shaped(object, key, value) : nullptr;
+        if (child != nullptr) {
             // Only sites already serving another key or shape read the table, and
             // every symbol site, since it fills no transition row.
             if (ic->shape != nullptr || shape_symbol) {
@@ -10105,6 +10120,58 @@ __attribute__((noinline)) void mal_vm_op_store_property_ic(
         }
     }
     mal_vm_op_store_property_ic_slow(vm, object_value, key_value, value, strict, ic);
+}
+
+static __attribute__((noinline)) void mal_vm_op_store_property_named_slow(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict
+) {
+    MalObject *object = mal_value_to_object(object_value);
+    if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, nullptr)) return;
+    MalKey key;
+    if (!mal_vm_string_to_property_key(vm, key_value, &key)) return;
+    if (key.kind == MAL_KEY_STRING && !object->is_arguments && !object->primordial_locked &&
+        object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
+        MalShape *shape = object->shape;
+        i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_STORE_IC);
+        if (index >= 0 && mal_vm_can_overwrite_data(shape->props[index].attrs)) {
+            const MalShapeProp *prop = &shape->props[index];
+            if (mal_ic_key_is_stable_string(key.value)) mal_vm_stub_note_own(vm, shape, key.value, prop);
+            mal_object_note_prototype_mutation(object);
+            mal_object_field_store(object, prop->slot, value);
+            return;
+        }
+        if (index < 0 && mal_vm_try_add_shaped(object, key, value) != nullptr) {
+            mal_object_note_added_property(object, shape, key);
+            return;
+        }
+    }
+    mal_vm_op_store_property_keyed(vm, object_value, key, value, strict);
+}
+
+/*
+ * The keys of a computed store vary, so it asks the tables that all sites share instead of
+ * keeping a row. Objects whose stores have more to do than change a field take the slow path.
+ */
+void mal_vm_op_store_property_named(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict
+) {
+    MalObject *object = mal_value_to_object(object_value);
+    if (vm->property_stub != nullptr && !object->is_prototype && !object->watched_method_proto &&
+        !object->primordial_locked && object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
+        const MalPropertyStubEntry *own =
+            &vm->property_stub[mal_stub_hash(object->shape, key_value)];
+        if (own->shape == object->shape && own->key == key_value &&
+            mal_vm_can_overwrite_data(own->attrs)) {
+            mal_object_field_store_shaped(object, own->slot, value);
+            return;
+        }
+        MalShape *child = mal_object_cached_string_add_shape(vm->isolate, object, key_value);
+        if (child != nullptr) {
+            mal_object_append_shaped_field(object, child, value);
+            return;
+        }
+    }
+    mal_vm_op_store_property_named_slow(vm, object_value, key_value, value, strict);
 }
 
 void mal_op_load_property(MalCallable *callable, const MalInstruction *instruction) {
@@ -10565,30 +10632,68 @@ static bool mal_for_in_own_keys_suffice(MalHeap *heap, MalObject *object) {
     return true;
 }
 
+MalArrayObject *mal_vm_shape_key_list(MalVm *vm, MalShape *shape) {
+    if (shape->for_in_keys != nullptr) return shape->for_in_keys;
+    MalValue keys[MAL_SHAPE_MAX_INLINE_SLOTS];
+    u32 count = 0;
+    for (u32 i = 0; i < shape->inline_count; i++) {
+        const MalShapeProp *prop = &shape->props[i];
+        if ((prop->attrs & MAL_PROPERTY_ENUMERABLE) && mal_value_is_string(prop->key)) {
+            keys[count++] = prop->key;
+        }
+    }
+    MalArrayObject *array = mal_array_object_new_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+        keys, count);
+    if (shape != mal_shape_dictionary_empty()) mal_shape_retain_for_in_keys(shape, array);
+    return array;
+}
+
+/**
+ * The keys a proxy gives through its ownKeys and getOwnPropertyDescriptor traps, and its
+ * prototype for the walk to go on from. A prototype that is itself a proxy ends the walk,
+ * which is a pragmatic gap. False when a trap throws.
+ */
+static bool mal_for_in_proxy_keys(
+    MalVm *vm, MalProxyObject *proxy, MalArrayObject *result, MalObject *seen, u32 *count,
+    MalValue *proto
+) {
+    // The traps run JavaScript, which may collect what only this walk holds.
+    MalValue live[] = {
+        mal_value_from_array_object(result), mal_value_from_object(seen), MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED,
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, live, countof(live));
+    const MalPropertyDesc marker = mal_intrinsic_data_desc(mal_value_new_undefined(), 0);
+    bool ok = mal_proxy_traps.own_property_keys(vm, proxy, &live[2]);
+    const u32 key_count = ok ? mal_array_object_length(mal_value_to_array_object(live[2])) : 0;
+    for (u32 i = 0; ok && i < key_count; i++) {
+        MalKey key;
+        ok = mal_vm_get_property(vm, live[2], mal_key_index(i), &live[3]);
+        if (!ok || !mal_value_is_string(live[3])) continue;
+        ok = mal_vm_value_to_property_key(vm, live[3], &key);
+        if (!ok || mal_object_get_own(seen, key).present) continue;
+        mal_object_define_own(seen, key, &marker);
+        bool present;
+        MalPropertyDesc desc;
+        ok = mal_proxy_traps.get_own_property_descriptor(vm, proxy, key, &present, &desc);
+        if (ok && present && (desc.flags & MAL_PROPERTY_ENUMERABLE))
+            mal_array_object_store(result, mal_key_index((*count)++), live[3]);
+    }
+    ok = ok && mal_proxy_traps.get_prototype_of(vm, proxy, proto);
+    mal_gc_unroot(&span);
+    return ok;
+}
+
 MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
     // Shaped storage holds string and symbol keys only, in insertion order, so a
     // plain object without overflow has its whole for-in result in its shape.
     if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
         mal_object_overflow(mal_value_to_object(source)) == nullptr &&
         mal_for_in_own_keys_suffice(&vm->heap, mal_value_to_object(source))) {
-        MalShape *shape = mal_value_to_object(source)->shape;
-        // Key arrays never reach JavaScript, so one immutable array serves every loop.
-        if (shape->for_in_keys != nullptr) {
-            return mal_value_from_array_object(shape->for_in_keys);
-        }
-        MalValue keys[MAL_SHAPE_MAX_INLINE_SLOTS];
-        u32 count = 0;
-        for (u32 i = 0; i < shape->inline_count; i++) {
-            const MalShapeProp *prop = &shape->props[i];
-            if ((prop->attrs & MAL_PROPERTY_ENUMERABLE) && mal_value_is_string(prop->key)) {
-                keys[count++] = prop->key;
-            }
-        }
-        MalArrayObject *array = mal_array_object_new_from_values(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
-            keys, count);
-        if (shape != mal_shape_dictionary_empty()) mal_shape_retain_for_in_keys(shape, array);
-        return mal_value_from_array_object(array);
+        return mal_value_from_array_object(
+            mal_vm_shape_key_list(vm, mal_value_to_object(source)->shape));
     }
     MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
     u32 count = 0;
@@ -10661,54 +10766,14 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
     MalObject *seen = mal_intrinsic_new_object(vm);
     MalPropertyDesc marker = mal_intrinsic_data_desc(mal_value_new_undefined(), 0);
 
-    // A proxy source enumerates through its ownKeys + getOwnPropertyDescriptor
-    // traps. The remaining-chain walk continues from the proxy's [[GetPrototypeOf]]
-    // (which may itself be a proxy, but the ordinary walk below handles only plain
-    // objects; a proxy-in-the-middle prototype is a pragmatic gap).
     if (mal_value_is_proxy_object(source)) {
-        MalProxyObject *proxy = mal_value_to_proxy_object(source);
-        MalValue keys_value;
-        if (!mal_proxy_traps.own_property_keys(vm, proxy, &keys_value)) {
-            return mal_value_from_array_object(result);
-        }
-        MalArrayObject *keys = mal_value_to_array_object(keys_value);
-        u32 key_count = mal_array_object_length(keys);
-        for (u32 i = 0; i < key_count; i++) {
-            MalValue key_value;
-            if (!mal_vm_get_property(vm, keys_value, mal_key_index(i), &key_value)) {
-                return mal_value_from_array_object(result);
-            }
-            if (!mal_value_is_string(key_value)) {
-                continue;
-            }
-            MalKey key;
-            if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
-                return mal_value_from_array_object(result);
-            }
-            if (mal_object_get_own(seen, key).present) {
-                continue;
-            }
-            mal_object_define_own(seen, key, &marker);
-            bool present;
-            MalPropertyDesc desc;
-            if (!mal_proxy_traps.get_own_property_descriptor(vm, proxy, key, &present, &desc)) {
-                return mal_value_from_array_object(result);
-            }
-            if (!present || !(desc.flags & MAL_PROPERTY_ENUMERABLE)) {
-                continue;
-            }
-            mal_array_object_store(result, mal_key_index(count), key_value);
-            count++;
-        }
         MalValue proto;
-        if (!mal_proxy_traps.get_prototype_of(vm, proxy, &proto)) {
-            return mal_value_from_array_object(result);
-        }
-        if (!mal_value_is_object(proto) || mal_value_is_proxy_object(proto)) {
+        if (!mal_for_in_proxy_keys(
+                vm, mal_value_to_proxy_object(source), result, seen, &count, &proto) ||
+            !mal_value_is_object(proto) || mal_value_is_proxy_object(proto)) {
             return mal_value_from_array_object(result);
         }
         source = proto;
-        // fall through to walk the (plain-object) prototype chain
     }
 
     for (MalObject *current = mal_value_to_object(source); current != nullptr;

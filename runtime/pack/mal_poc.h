@@ -161,6 +161,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SHAPE_COUNT_OFFSET 4
 #define MAL_POC_SHAPE_PROPERTIES_OFFSET 8
 #define MAL_POC_SHAPE_PROPERTY_SIZE 16
+#define MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET 32
 #define MAL_POC_SYMBOL_FLAGS_OFFSET 4
 #define MAL_POC_SYMBOL_HINT_SHIFT 5
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
@@ -731,6 +732,7 @@ typedef enum MalPocRuntimeFunction {
     /* Steps the record past a value nobody reads: MAL_POC_EMPTY once its iterator is done, else undefined. */
     MAL_POC_RUNTIME_ITERATOR_SKIP,
     MAL_POC_RUNTIME_COUNTED_CALL,
+    MAL_POC_RUNTIME_ITERATED_CALL,
     MAL_POC_RUNTIME_CLONE_OBJECT,
     MAL_POC_RUNTIME_ITERATOR_REST,
     MAL_POC_RUNTIME_ENTRIES_ITERATOR,
@@ -1090,6 +1092,8 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
  * as a value only mal_poc_get reads, or whatever the call returns.
  */
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+/** A call with one argument whose result the next operation iterates and nothing else sees. */
+MalValue mal_poc_iterated_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /** The arguments a function got, as its frame keeps them. */
 typedef struct MalPocArguments {
     const MalValue *values;

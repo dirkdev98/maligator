@@ -66,10 +66,12 @@ static_assert(sizeof(MalShapeProp) <= 16, "MalShapeProp outgrew 16 bytes (one pe
 struct MalShape {
     MalHeapHeader header;
     u16 inline_count;
+    /** Whether `Object.keys` made a list for this shape already, so the next one keeps it. */
+    bool keys_listed;
     MalShapeProp *props;
     MalShapeTransitionIndex *transition_index;
     MalShapeTransition *transitions;
-    /** Immutable for-in keys of a plain object that owns all of its enumerable keys here. */
+    /** The enumerable names in order. JavaScript never gets this array itself, so nothing changes it. */
     struct MalArrayObject *for_in_keys;
     /** The empty shape this one's transition tree grows from; null for the dictionary sentinel. */
     MalShape *tree_root;

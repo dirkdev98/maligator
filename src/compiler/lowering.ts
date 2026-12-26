@@ -81,6 +81,7 @@ import {
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
 	SHAPE_COUNT_OFFSET,
+	SHAPE_FOR_IN_KEYS_OFFSET,
 	SHAPE_PROPERTIES_OFFSET,
 	SHAPE_PROPERTY_SIZE,
 	SYMBOL_FLAGS_OFFSET,
@@ -6032,6 +6033,27 @@ function encode<Relocation>(
 					asm.bind(done);
 					later(() => {
 						asm.bind(materialized);
+						callRuntime(index, a, b, c);
+						asm.jump(done);
+					});
+					return;
+				}
+				if (name === "forInHas") {
+					// While the object has the shape whose own names the loop goes over, all of
+					// them are there. The runtime hands those out for plain objects only, so
+					// this needs no test of what else has a shape.
+					const missing = asm.label();
+					const done = asm.label();
+					openObject(readBoxed(ir.operands[b]!, ARG1), missing);
+					asm.load64(WORD, T0, SHAPE_FOR_IN_KEYS_OFFSET);
+					asm.payload(TAG, readBoxed(ir.operands[b + 1]!, ARG2));
+					asm.branch64("ne", WORD, TAG, missing);
+					const to = defGeneral(index);
+					asm.constant64(to, Value.true);
+					commitGeneral(index, to);
+					asm.bind(done);
+					later(() => {
+						asm.bind(missing);
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});

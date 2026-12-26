@@ -721,6 +721,11 @@ const OPERATIONS = [
 	 */
 	{ name: "countedCall", operands: exactly(3), paths: direct("countedCall", ANY) },
 	/**
+	 * The call of a member with one argument, for a result that the next operation takes an
+	 * iterator of and nothing else reads. `Object.keys` gives a list it shares between calls.
+	 */
+	{ name: "iteratedCall", operands: exactly(3), paths: direct("iteratedCall", ANY) },
+	/**
 	 * An object literal that starts with a spread: the source, then how many properties
 	 * the literal goes on with, for which the copy leaves room.
 	 */

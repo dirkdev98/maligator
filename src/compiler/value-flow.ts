@@ -174,6 +174,7 @@ const Runtime = {
 	hasProperty: runtime("hasProperty"),
 	initializeContext: runtime("initializeContext"),
 	instanceOf: runtime("instanceOf"),
+	iteratedCall: runtime("iteratedCall"),
 	iteratorStep: runtime("iteratorStep"),
 	key: runtime("key"),
 	newContext: runtime("newContext"),
@@ -1686,6 +1687,7 @@ class FlowReader {
 				return;
 			case Runtime.construct:
 			case Runtime.countedCall:
+			case Runtime.iteratedCall:
 				if (position >= 2)
 					this.#passed(
 						this.#originOf(operand(0)),

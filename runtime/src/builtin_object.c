@@ -1275,16 +1275,16 @@ static MalValue mal_builtin_object_keys(MalVm *vm, MalValue this_value, const Ma
     MalValue target = mal_builtin_object_arg(args, arg_count, 0);
     if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
         const MalObject *object = mal_value_to_object(target);
-        const MalShape *shape = object->shape;
-        if (shape->inline_count == 1 && !mal_object_has_public_overflow(object)) {
-            const MalShapeProp *prop = shape->props;
-            if (mal_value_is_string(prop->key) && (prop->attrs & MAL_PROPERTY_ENUMERABLE)) {
-                // The immutable shape supplies the whole key list directly, even for an accessor.
-                MalObject *prototype =
-                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+        MalShape *shape = object->shape;
+        if (shape->inline_count > 0 && !mal_object_has_public_overflow(object)) {
+            // Most shapes are asked once, for which a list to copy from is a waste.
+            if (shape->for_in_keys != nullptr || shape->keys_listed) {
+                const MalArrayObject *keys = mal_vm_shape_key_list(vm, shape);
                 return mal_value_from_array_object(mal_array_object_new_from_values(
-                    &vm->heap, prototype, &prop->key, 1));
+                    &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+                    keys->elements, keys->length));
             }
+            shape->keys_listed = true;
         }
     }
     return mal_builtin_object_collect(
@@ -1319,6 +1319,22 @@ static bool mal_builtin_object_enumeration_callee_matches(MalValue callee, bool 
     }
     return locked || (mal_value_is_native_function_object(callee) &&
         mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == expected);
+}
+
+MalArrayObject *mal_builtin_object_keys_shared(MalVm *vm, MalValue callee, MalValue target) {
+    if (!mal_builtin_object_enumeration_callee_matches(callee, false, MAL_OBJECT_ENUMERATION_KEYS) ||
+        !mal_value_is_heap_type(target, MAL_HEAP_OBJECT) ||
+        !mal_vm_array_iteration_intact(vm)) return nullptr;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return nullptr;
+#endif
+    const MalObject *object = mal_value_to_object(target);
+    if (mal_object_has_public_overflow(object)) return nullptr;
+    MalArrayObject *keys = mal_vm_shape_key_list(vm, object->shape);
+    // The list is of the realm that first asked for it, and is iterated by what that realm says.
+    return mal_object_prototype(&keys->object) ==
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])
+        ? keys : nullptr;
 }
 
 static bool mal_builtin_object_enumeration_key_matches(MalObjectEnumerationKind kind, MalKey key, u32 attrs) {
@@ -2145,6 +2161,9 @@ static MalValue mal_builtin_object_has_own_resolved(MalVm *vm, MalValue object, 
 }
 
 static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
+    MalStubAnswer known = mal_vm_stub_find(vm, mal_value_from_object((MalObject *) object), name);
+    if (known != MAL_STUB_UNKNOWN) return mal_value_new_boolean(known == MAL_STUB_OWN);
+    mal_vm_stub_note(vm, object, name);
     MalKey key = {.kind = MAL_KEY_STRING, .value = name};
     // Shapes compare names by content and never store array indices. Only an
     // overflow lookup can need the indexed representation of a string key.

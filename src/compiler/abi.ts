@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 113;
+export const PACK_ABI_VERSION = 114;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -72,6 +72,7 @@ export const HELPERS = {
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
 	getIterator: "_mal_poc_get_iterator",
+	iteratedCall: "_mal_poc_iterated_call",
 	openIterator: "_mal_poc_open_iterator",
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorStepEntry: "_mal_poc_iterator_step_entry",
@@ -359,6 +360,8 @@ export const OBJECT_SHAPE_OFFSET = 8;
 export const SHAPE_COUNT_OFFSET = 4;
 export const SHAPE_PROPERTIES_OFFSET = 8;
 export const SHAPE_PROPERTY_SIZE = 16;
+/** The Array of names that every `for…in` over an object of the shape reads. */
+export const SHAPE_FOR_IN_KEYS_OFFSET = 32;
 /** `MalSymbol`'s flag word; its high bits are the one-based property hint of a private name. */
 export const SYMBOL_FLAGS_OFFSET = 4;
 export const SYMBOL_HINT_SHIFT = 5;

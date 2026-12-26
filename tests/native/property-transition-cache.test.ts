@@ -77,7 +77,7 @@ describe("ordinary property transition inline cache", () => {
 		},
 	);
 
-	it("caches rooted dynamic-key misses without retaining lookup scans", () => {
+	it("answers an absent dynamic key again without looking for it in the shape", () => {
 		const result = spawnSync(negativeCache, [], {
 			env: {
 				...process.env,
@@ -94,7 +94,8 @@ describe("ordinary property transition inline cache", () => {
 			.find((candidate) => candidate.startsWith("[perf-shape-stats] caller=get_own "));
 		expect(line).toBeDefined();
 		const stats = line ?? "";
-		expect(field(stats, "misses")).toBeGreaterThanOrEqual(512);
+		// The fixture asks 512 times.
+		expect(field(stats, "misses")).toBeLessThan(64);
 		expect(field(stats, "comparisons")).toBeLessThanOrEqual(field(stats, "calls") * 2);
 
 		const stressed = spawnSync(negativeCache, [], {

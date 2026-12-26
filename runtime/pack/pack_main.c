@@ -91,6 +91,7 @@ static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeo
 static_assert(
     MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET == sizeof(MalObject) + sizeof(void *), "mal_poc.h compact fields");
 static_assert(MAL_POC_SHAPE_COUNT_OFFSET == offsetof(MalShape, inline_count), "mal_poc.h shape count");
+static_assert(MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET == offsetof(MalShape, for_in_keys), "mal_poc.h shape for-in keys");
 static_assert(MAL_POC_SHAPE_PROPERTIES_OFFSET == offsetof(MalShape, props), "mal_poc.h shape properties");
 static_assert(MAL_POC_SHAPE_PROPERTY_SIZE == sizeof(MalShapeProp) && offsetof(MalShapeProp, key) == 0,
     "mal_poc.h shape property");
@@ -2157,7 +2158,21 @@ void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalP
     mal_poc_store_named(vm, object, name, site, value, false);
 }
 
-MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
+/* A name on a plain object that the shared stub has no answer for. */
+static __attribute__((noinline)) MalValue mal_poc_get_computed(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
+) {
+    MalValue value;
+    if (mal_vm_dictionary_try_read(object, key, &value)) return value;
+    value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_vm_stub_note(vm, mal_value_to_object(object), key);
+    return value;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_other_element(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
+) {
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
     if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
@@ -2172,6 +2187,26 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
     // so converting them and looking up the result happen within the same rooted operation.
     if (mal_value_is_string(key)) return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
     return mal_vm_op_load_property(vm, object, key);
+}
+
+// The keys of a computed read vary, so it asks the stub before the site's own row. All else
+// leaves through a tail call, which spares a hit the frame.
+MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
+    if (!mal_value_is_string(key) || !mal_value_is_heap_type(object, MAL_HEAP_OBJECT))
+        MAL_TAIL_RETURN mal_poc_get_other_element(vm, object, key, site);
+    const MalPropertyStubEntry *stub = vm->property_stub;
+    if (__builtin_expect(stub != nullptr, 1)) {
+        const MalObject *own = (const MalObject *) mal_value_to_heap(object);
+        const MalPropertyStubEntry *row = &stub[mal_stub_hash(own->shape, key)];
+        if (row->shape == own->shape && row->key == key) {
+            MAL_PERF_COUNT(ic_load_mega_hits);
+            return mal_object_field_load_shaped(own, row->slot);
+        }
+        // Any other property is outside the shape, where only a compact object has none.
+        if (own->storage_kind == MAL_OBJECT_COMPACT &&
+            mal_vm_stub_answer(vm, own, key, row) == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
+    }
+    MAL_TAIL_RETURN mal_poc_get_computed(vm, object, key, site);
 }
 
 MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int32_t reads) {
@@ -2200,6 +2235,10 @@ static inline void mal_poc_store_element(
 ) {
     MalArrayObject *array = mal_vm_as_array(object);
     if (array != nullptr && mal_vm_array_try_store_value_index(array, key, value)) return;
+    if (mal_value_is_string(key) && mal_value_is_heap_type(object, MAL_HEAP_OBJECT)) {
+        mal_vm_op_store_property_named(vm, object, key, value, strict);
+        return;
+    }
     mal_vm_op_store_property(vm, object, key, value, strict);
 }
 
@@ -2446,6 +2485,14 @@ MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, Mal
         mal_builtin_object_enumeration_count(callee, argument, false, MAL_OBJECT_ENUMERATION_VALUES, &count))
         return MAL_POC_COUNT | count;
     return mal_poc_call_single_argument(vm, callee, receiver, argument);
+}
+
+MalValue mal_poc_iterated_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalArrayObject *keys = mal_builtin_object_keys_shared(vm, callee, argument);
+    return keys != nullptr ? mal_value_from_array_object(keys)
+                           : mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
 
 static_assert(sizeof(MalPocArguments) == 16 && offsetof(MalPocArguments, count) == 8);
@@ -5730,7 +5777,11 @@ MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalVal
 
 MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object) {
     mal_poc_stress_effect(vm);
-    return mal_vm_in_operator(vm, key, object);
+    const MalStubAnswer answer = mal_vm_stub_find(vm, object, key);
+    if (__builtin_expect(answer == MAL_STUB_UNKNOWN, 0))
+        MAL_TAIL_RETURN mal_vm_in_operator(vm, key, object);
+    MAL_PERF_COUNT(has_cache_hits);
+    return mal_value_new_boolean(answer != MAL_STUB_ABSENT);
 }
 
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key) {

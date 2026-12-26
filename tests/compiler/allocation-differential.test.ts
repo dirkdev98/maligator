@@ -281,6 +281,21 @@ console.log(Number("7"));
 	});
 });
 
+/** Uses of an object by a name that the compiled code only has as a value. */
+const BY_NAME = `const n = +process.argv[2]
+const read = (object, name) => object[name]
+const has = (object, name) => name in object
+const owns = (object, name) => Object.hasOwn(object, name)
+const write = (object, name, value) => { object[name] = value; return object }
+const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+const listed = (object) => { const seen = []; for (const name of Object.keys(object)) seen.push(name, object[name]); return seen }
+const walked = (object) => { const seen = []; for (const name in object) seen.push(name, object[name]); return seen }
+const named = (object) => { const seen = []; for (const name in object) if (Object.hasOwn(object, name)) seen.push(name); return seen }
+const twice = (run) => { run(); run(); return run() }
+const about = (object, name) => twice(() => [read(object, name), has(object, name), owns(object, name)])
+const all = (object) => twice(() => [listed(object), walked(object), named(object), Object.keys(object), Object.entries(object)])
+`;
+
 describe.skipIf(!buildsNative)("mutable primordials", () => {
 	let mutablePack: string;
 	let mutableRunners: ReturnType<typeof prepareRunner>;
@@ -356,6 +371,63 @@ describe.skipIf(!buildsNative)("mutable primordials", () => {
 			Array.prototype[3] = "inherited"
 			const missing = () => { const p = [1, 2]; const [, , , last] = [1, 2, 3, , 5]; return p[3] + last }
 			console.log(missing())
+		`,
+		],
+		[
+			"finds names that Object.prototype gained and lost",
+			`${BY_NAME}
+			const plain = { x: 1 }, table = Object.fromEntries(Array.from({ length: 400 }, (_, at) => ["n" + at, at]))
+			const report = () => console.log([plain, table].map((object) => about(object, "later")), listed(plain), walked(plain), named(plain))
+			report()
+			Object.prototype.later = 2; report()
+			delete Object.prototype.later; report()
+			console.log(Object.keys(write({}, "later", 3)))
+			Object.defineProperty(Object.prototype, "later", { configurable: true, get() { return Object.keys(this).length }, set(value) { console.log("set", value) } })
+			report()
+			console.log(Object.keys(write({}, "later", 4)))
+			delete Object.prototype.later; report()
+			console.log(Object.keys(write({}, "later", 5)))
+		`,
+		],
+		[
+			"keeps the shape's own list of names from what the program puts in the way",
+			`${BY_NAME}
+			const object = { a: 1, b: 2 }
+			const original = Object.keys, iterate = Array.prototype[Symbol.iterator], caught = []
+			console.log(all(object))
+			Object.keys = (value) => original(value).reverse()
+			console.log(listed(object))
+			Object.keys = original
+			Array.prototype[Symbol.iterator] = function () { caught.push(this); this.push("more"); return iterate.call(this) }
+			console.log(listed(object), listed(object))
+			Array.prototype[Symbol.iterator] = iterate
+			console.log(caught, caught[0] === caught[1], all(object))
+			const steps = Object.getPrototypeOf([].values()), next = steps.next
+			steps.next = function () { const step = next.call(this); return step.done ? step : { done: false, value: step.value + "!" } }
+			console.log(listed(object))
+			steps.next = next
+			console.log(all(object))
+		`,
+		],
+		[
+			"iterates a list of names as the code after its call left iterating",
+			`${BY_NAME}
+			const object = { a: 1, b: 2 }, iterate = Array.prototype[Symbol.iterator]
+			const spoil = () => { Array.prototype[Symbol.iterator] = function () { this.reverse(); return iterate.call(this) } }
+			const late = (object) => { const list = Object.keys(object); spoil(); let seen = ""; for (const name of list) seen += name; return seen }
+			const seen = [late(object), late(object), late(object)]
+			Array.prototype[Symbol.iterator] = iterate
+			console.log(seen, all(object))
+		`,
+		],
+		[
+			"keeps a list of names that more than the loop reads, and leaves out names that went",
+			`
+			const own = (object) => { let list, seen = ""; for (const name of (list = Object.keys(object))) seen += name; list.push("extra"); return seen + list.length }
+			const left = (object) => { const seen = []; for (const name in object) { seen.push(name); if (name === "a") delete object.b } return seen.join() }
+			const other = (object, next) => { const seen = []; for (const name in object) { if (name === "b") object = next; if (Object.hasOwn(object, name)) seen.push(name) } return seen.join() }
+			const make = (at) => at % 2 ? { a: 1, b: 2, c: 3 } : { a: 1, b: 2, c: 3, d: 4 }
+			for (let at = 0; at < 6; at++) console.log(own(make(at)), left(make(at)), other(make(at), { b: 1 }))
 		`,
 		],
 		[
@@ -8689,5 +8761,212 @@ describe.skipIf(!buildsNative)("portable runner handoff", () => {
 			if (platform() === process.platform) process.kill(process.pid, "SIGKILL");
 		`);
 		expect(run(runners.runner, [image])).toEqual(run(process.execPath, [space.entry]));
+	});
+});
+
+describe.skipIf(!buildsNative)("names only known when the program runs", () => {
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const cases: ReadonlyArray<readonly [name: string, source: string]> = [
+		[
+			"objects of many shapes",
+			`
+const letters = [..."abcdefghijkl"]
+const objects = letters.map((_, at) => Object.fromEntries(letters.slice(at % 7, at + 2).map((name, i) => [name, i * n])))
+for (const object of [...objects, ...objects]) console.log(letters.map((name) => about(object, name)).join(), listed(object).join(), walked(object).join())
+const copy = (from) => { const to = {}; for (const name of Object.keys(from)) to[name] = from[name]; return to }
+for (const object of [...objects, ...objects]) console.log(Object.keys(copy(object)).join())`,
+		],
+		[
+			"names that are numbers, symbols, objects and spelled index-like",
+			`
+const mark = Symbol("mark")
+const odd = [0, "0", 12, "12", -1, "-1", 1.5, "1.5", "01", -0, NaN, "NaN", null, undefined, true, "", mark, Symbol.iterator, { toString: () => "a" }, 4294967294, "4294967295"]
+for (const make of [() => ({}), () => ({ a: 1 }), () => [7, 8], () => Object.create(null)]) {
+  const object = make()
+  console.log(odd.map((name) => about(object, name).join()))
+  for (const name of odd) twice(() => write(object, name, n))
+  console.log(odd.map((name) => about(object, name).join()), all(object), Object.getOwnPropertySymbols(object))
+}`,
+		],
+		[
+			"__proto__ and constructor",
+			`
+const parent = { inherited: n }
+for (const name of ["__proto__", "constructor", "hasOwnProperty"]) {
+  const object = write({ a: 1 }, name, parent)
+  console.log(name, Object.getPrototypeOf(object) === parent, all(object), about(object, "inherited"), owns(object, name), read(object, name) === parent)
+  const own = JSON.parse('{ "' + name + '": 5, "b": 1 }')
+  console.log(about(own, name), all(own), all(write(own, name, null)))
+  const bare = write(Object.create(null), name, parent)
+  console.log(about(bare, name)[1], Object.keys(bare))
+}
+console.log(attempt(() => write({}, "__proto__", 3)), attempt(() => { const a = {}; write(write({}, "__proto__", a), "x", 1); return write(a, "__proto__", write({}, "__proto__", a)) }))`,
+		],
+		[
+			"getters, setters and read-only names, on the object and its prototypes",
+			`
+let calls = 0
+const base = { get got() { calls++; return this.x }, set got(value) { calls++; this.kept = value }, get only() { return calls } }
+Object.defineProperty(base, "fixed", { value: 1, writable: false })
+const own = { x: 1, get got() { return calls++ } }
+for (const make of [() => Object.create(base), () => ({ __proto__: base, x: n }), () => ({ ...own }), () => own]) {
+  const object = make()
+  for (const name of ["got", "only", "fixed", "x"]) console.log(name, about(object, name), attempt(() => twice(() => write(object, name, n))) === object, about(object, name), calls)
+  console.log(all(object), attempt(() => write(object, "only", 1)), attempt(() => write(object, "fixed", 1)))
+}
+const bare = { a: 1 }, getting = { a: 1, get b() { return n } }
+for (const object of [bare, getting, bare, getting]) console.log(about(object, "b"))`,
+		],
+		[
+			"a prototype that gains, loses and replaces names",
+			`
+class Base { method() {} }
+class Derived extends Base { x = 1; y = 2 }
+const one = new Derived(), plain = { x: 1 }
+const names = ["x", "method", "later", "toString"]
+const report = () => console.log(names.map((name) => [one, plain].map((object) => [typeof read(object, name), has(object, name), owns(object, name)].join())))
+report(); report()
+Base.prototype.later = 1; report(); report()
+delete Base.prototype.method; report()
+delete Base.prototype.later; report()
+Object.setPrototypeOf(Base.prototype, { later: 3 }); report()
+Object.setPrototypeOf(one, null); report()
+const above = { shared: 1 }, below = Object.create(above), fixed = (object) => object.shared
+console.log(twice(() => [read(below, "shared"), fixed(below), has(below, "gained"), read(below, "gained")]))
+write(above, "shared", n)
+console.log(read(below, "shared"), fixed(below))
+for (let i = 0; i < 4; i++) console.log(twice(() => [read(below, "shared"), fixed(below)]), write(above, "shared", i) === above, read(below, "shared"), fixed(below))
+write(above, "gained", n)
+console.log(about(below, "gained"), about(below, "shared"), fixed(below), walked(below))
+twice(() => write({ shared: 1, gained: 1 }, "last", 1))
+console.log(about(below, "last")[1])
+write(above, "last", n)
+console.log(about(below, "last"))`,
+		],
+		[
+			"an object that changes inside its loop",
+			`
+const changes = {
+  adds: (object, name) => { object[name + "+"] = 1 },
+  removes: (object) => { delete object.c },
+  moves: (object) => { delete object.b; object.b = "again" },
+  writes: (object, name) => { object[name] = name + n },
+  hides: (object) => { Object.defineProperty(object, "c", { enumerable: false }) },
+  freezes: (object) => { Object.freeze(object) },
+  reparents: (object) => { Object.setPrototypeOf(object, { c: "above", d: 1 }) },
+}
+for (const [kind, change] of Object.entries(changes))
+  for (const loop of ["keys", "in"]) {
+    const object = { a: 1, b: 2, c: 3 }, seen = []
+    if (loop === "in") for (const name in object) { seen.push(name, read(object, name), has(object, name)); change(object, name) }
+    else for (const name of Object.keys(object)) { seen.push(name, read(object, name), has(object, name)); change(object, name) }
+    console.log(kind, loop, seen, all(object))
+  }`,
+		],
+		[
+			"frozen, sealed and closed objects, hidden names and constant ones",
+			`
+for (const close of [Object.freeze, Object.seal, Object.preventExtensions]) {
+  const object = close({ a: 1, b: 2 })
+  console.log(about(object, "a"), about(object, "c"))
+  console.log(twice(() => ["a", "c"].map((name) => attempt(() => read(write(object, name, n), name)))), about(object, "a"), about(object, "c"), all(object))
+  const child = Object.create(object)
+  console.log(attempt(() => read(write(child, "a", n), "a")), attempt(() => read(write(child, "c", n), "c")), all(child))
+}
+const hidden = () => Object.defineProperty({ a: 1 }, "b", { value: 2, writable: true, configurable: true })
+for (const object of [hidden(), hidden(), write(hidden(), "c", 3)]) console.log(about(object, "b"), all(object))
+const constant = () => Object.defineProperty({ a: 1 }, "b", { value: 2, enumerable: true })
+for (const object of [constant(), constant()]) console.log(about(object, "b"), attempt(() => write(object, "b", n)), about(object, "b"))
+const grown = (closed) => { const object = {}; if (closed) Object.preventExtensions(object); return attempt(() => Object.keys(write(object, "a", 1))) }
+console.log(grown(false), grown(false), grown(true), grown(false))`,
+		],
+		[
+			"proxies, functions, arguments, strings, wrappers and typed arrays",
+			`
+const log = []
+const proxy = new Proxy({ a: 1, b: 2 }, new Proxy({}, { get: (_, trap) => (...rest) => { log.push(trap + ":" + String(typeof rest[1] === "string" ? rest[1] : "")); return Reflect[trap](...rest) } }))
+console.log(about(proxy, "a"), about(proxy, "c"), all(proxy), Object.keys(write(proxy, "c", n)), log.length)
+const own = (function () { return arguments })(1, 2)
+const wrapped = new String("ab"), typed = new Uint8Array(2), list = [1, , 3], called = Object.assign(() => 1, { a: 1 })
+list.a = 1
+for (const object of [own, wrapped, typed, list, called, new Map(), new Date(0), /x/g])
+  console.log(["a", "length", "0", "1", "2", "size", "zz"].map((name) => about(object, name).slice(1)), Object.keys(object), walked(object).length, attempt(() => read(write(object, "a", n), "a")), attempt(() => read(write(object, "0", n), "0")), Object.keys(object))
+for (const parent of [own, wrapped, list, called, proxy])
+  console.log(["length", "0", "7", "a", "zz"].map((name) => about(Object.create(parent), name)))
+console.log(["0", "7", "a"].map((name) => about(Object.create(typed), name)))
+console.log(twice(() => [has(own, "callee"), owns(own, "callee"), attempt(() => read(own, "callee"))]))
+for (const value of ["text", n, true, 5n, Symbol.iterator]) console.log(read(value, "length"), attempt(() => has(value, "length")), owns(value, "length"), Object.keys(value), attempt(() => listed(value)), attempt(() => write(value, "x", 1) === value))
+for (const value of [null, undefined]) console.log([read, has, owns, write, listed, walked].map((ask) => attempt(() => ask(value, "a", 1))))`,
+		],
+		[
+			"names that were put together",
+			`
+const long = "a rather long name of a field ", parts = "one,two,three," + long + n
+const object = {}
+for (const part of parts.split(",")) twice(() => write(object, part, part.length))
+write(object, long + "x" + n, "rope")
+write(object, parts.slice(4, 7) + "s", "slice")
+console.log(all(object), about(object, "t" + "wo"), about(object, parts.slice(0, 3)), about(object, long + "x" + String(n)), about(object, long + "y" + n), "three" in object, about(object, parts.slice(3)))`,
+		],
+		[
+			"a dictionary whose names come and go",
+			`
+const table = {}
+for (let i = 0; i < 400; i++) table["name" + i] = i
+const ask = (name) => [read(table, name), has(table, name), owns(table, name)]
+let sum = 0
+for (let i = 0; i < 420; i++) { const [value, there, own] = ask("name" + i); sum += (value ?? 7) + there * 2 + own * 3 }
+for (let i = 0; i < 400; i += 3) delete table["name" + i]
+for (let i = 0; i < 400; i++) { const [value, there, own] = ask("name" + i); sum += (value ?? 7) + there * 2 + own * 3 }
+table.name3 = "again"
+console.log(sum, ask("name3"), ask("name6"), ask("toString").slice(1), Object.keys(table).at(-1), named(table).length, listed(table).length)
+for (const name of Object.keys(table)) delete table[name]
+console.log(all(table), Object.keys(write(table, "first", 1)))
+const emptied = (name) => { const object = { a: 1, b: 2, c: 3 }; delete object.b; delete object.a; delete object.c; return write(object, name, n) }
+const left = emptied("left"), right = emptied("right")
+for (const name of ["left", "right", "left"]) console.log(about(left, name), about(right, name))`,
+		],
+		[
+			"a list of names that the program keeps and changes",
+			`
+const object = { a: 1, b: 2, c: 3 }
+twice(() => listed(object)); twice(() => walked(object))
+const mine = Object.keys(object), yours = Object.keys({ a: 0, b: 0, c: 0 })
+mine.push("mine"); mine[0] = "changed"; yours.length = 1
+console.log(mine, yours, mine === yours, Object.keys(object), all(object))
+const after = (object) => { const list = Object.keys(object); let seen = ""; for (const name of list) seen += name; list.push(seen); return list }
+const during = (object) => { const list = Object.keys(object); for (const name of list) if (list.length < 9) list.push(name + name); return list }
+console.log(twice(() => [after(object), during(object)]), all(object))
+const kept = []
+for (const list of [Object.keys(object)]) kept.push(list)
+kept[0].reverse()
+const [first, ...rest] = Object.keys(object)
+rest.push(first)
+console.log(kept, rest, all(object), [...Object.keys(object), "end"])`,
+		],
+	];
+
+	test.each(cases)("%s", (_, source) => {
+		agreeWithNode(BY_NAME + source, undefined, [["7"], ["abc"]]);
+		agreeWithNode(BY_NAME + source, stress, [["7"]], undefined, true);
+	});
+
+	test("the queues of a stream, which exist once something reads them", () => {
+		const source = `${BY_NAME}import { Readable } from "node:stream"
+for (let i = 0; i < 3; i++) {
+  const state = new Readable({ read() {} })._readableState
+  for (const name of ["buffer", "pipes", "length", "awaitDrainWriters"])
+    console.log(twice(() => [has(state, name), Array.isArray(read(state, name)), typeof read(state, name)]))
+}`;
+		agreeWithNode(source, undefined, [["7"]]);
+	});
+
+	test("a module namespace", () => {
+		const files = {
+			"main.js": `${BY_NAME}import * as space from "./other.js"
+console.log(["b", "a", "zz", "default"].map((name) => about(space, name)), all(space), attempt(() => write(space, "a", 1)))`,
+			"other.js": "export let b = 2; export const a = 1; export default 3",
+		};
+		agreeWithNode(files, undefined, [["7"]]);
 	});
 });

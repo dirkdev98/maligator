@@ -212,6 +212,7 @@ const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"construct",
 	"constructSpread",
 	"countedCall",
+	"iteratedCall",
 	"superConstruct",
 	"superConstructSpread",
 ]);

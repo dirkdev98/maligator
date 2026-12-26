@@ -759,11 +759,14 @@ function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
 }
 
 const COUNTED_CALL = runtime("countedCall");
+const ITERATED_CALL = runtime("iteratedCall");
+const GET_ITERATOR = runtime("getIterator");
 
 /**
  * Lets `Object.keys(value)` and `Object.values(value)` count when nothing asks more of
- * the array than its length. The reads of `Object`, its member and the length stay where
- * they are, so the call can still be of any function and return anything.
+ * the array than its length, and a loop over `Object.keys(value)` do without an array of
+ * its own. The reads of `Object`, its member and the length stay where they are, so the
+ * call can still be of any function and return anything.
  */
 function countEnumerations(
 	analysis: FamilyAnalysis,
@@ -772,14 +775,15 @@ function countEnumerations(
 	const { ir } = analysis;
 	const { names } = ir;
 	const object = names.indexOf("Object");
-	if (
-		object < 0 ||
-		!names.includes("length") ||
-		!(names.includes("keys") || names.includes("values"))
-	)
-		return ir;
+	if (object < 0 || !(names.includes("keys") || names.includes("values"))) return ir;
+	// Code that runs between the call and the iterator could change what iterating does.
+	const iteratedAtOnce = (call: number) =>
+		ir.op[call + 1] === Op.Runtime &&
+		ir.a[call + 1] === GET_ITERATOR &&
+		ir.operands[ir.b[call + 1]!] === call &&
+		analysis.uses.userStart[call + 1]! - analysis.uses.userStart[call]! === 1;
 	const demands = new Demands(analysis, revisits);
-	const counted: Array<number> = [];
+	const changed: Array<readonly [call: number, operation: number]> = [];
 	for (let call = 0; call < ir.length; call++) {
 		if (ir.op[call] !== Op.CallMethod || ir.c[call] !== 2) continue;
 		const member = ir.a[call]!;
@@ -793,19 +797,25 @@ function countEnumerations(
 			continue;
 		const name = names[ir.b[member]!];
 		if (name !== "keys" && name !== "values") continue;
+		if (name === "keys" && iteratedAtOnce(call)) {
+			changed.push([call, ITERATED_CALL]);
+			continue;
+		}
+		if (!names.includes("length")) continue;
 		const demanded = demands.of(call);
-		if (demanded?.length === 1 && demanded[0] === "length") counted.push(call);
+		if (demanded?.length === 1 && demanded[0] === "length")
+			changed.push([call, COUNTED_CALL]);
 	}
-	if (counted.length === 0) return ir;
+	if (changed.length === 0) return ir;
 	const op = ir.op.slice();
 	const a = ir.a.slice();
 	const b = ir.b.slice();
 	const c = ir.c.slice();
 	const operands = [...ir.operands];
-	for (const call of counted) {
+	for (const [call, operation] of changed) {
 		const start = ir.b[call]!;
 		op[call] = Op.Runtime;
-		a[call] = COUNTED_CALL;
+		a[call] = operation;
 		b[call] = operands.length;
 		c[call] = 3;
 		operands.push(ir.a[call]!, ir.operands[start]!, ir.operands[start + 1]!);
