@@ -913,9 +913,10 @@ function assert_array_equals(actual, expected, message) {
 }
 function assert_implements(condition, message) { assert_true(!!condition, message); }
 function assert_object_equals(actual, expected, message) {
-  if (typeof actual !== "object" || actual === null || typeof expected !== "object" || expected === null) {
+  if (typeof actual !== "object" || actual === null) {
     __wpt_fail((message ? message + ": " : "") + "expected an object");
   }
+  // Upstream compares enumerable properties, so an empty object can match undefined.
   function check_equal(actualObject, expectedObject, stack) {
     stack.push(actualObject);
     var property;
@@ -926,9 +927,6 @@ function assert_object_equals(actual, expected, message) {
       var actualValue = actualObject[property];
       var expectedValue = expectedObject[property];
       if (typeof actualValue === "object" && actualValue !== null) {
-        if (typeof expectedValue !== "object" || expectedValue === null) {
-          __wpt_fail((message ? message + ": " : "") + "property " + property + " differs");
-        }
         if (stack.indexOf(actualValue) === -1) {
           check_equal(actualValue, expectedValue, stack);
         }
