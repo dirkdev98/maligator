@@ -415,7 +415,7 @@ bool mal_typed_array_coerce_element_bits(
 }
 
 usize mal_typed_array_object_store_number_prefix(
-    MalVm *vm, MalTypedArrayObject *array, const MalValue *values, usize count) {
+    MalVm *vm, MalTypedArrayObject *array, u32 start, const MalValue *values, usize count) {
     if (count == 0 ||
         mal_typed_array_is_bigint(array->kind) ||
         array->buffer->immutable ||
@@ -424,9 +424,11 @@ usize mal_typed_array_object_store_number_prefix(
         return 0;
     }
     MalTypedArraySpan span;
-    if (!mal_typed_array_object_span(array, &span) || count > span.length) {
+    if (!mal_typed_array_object_span(array, &span) || start > span.length ||
+        count > span.length - start) {
         return 0;
     }
+    span.data += (usize) start * mal_typed_array_element_size(array->kind);
     usize index = 0;
     if (array->kind == MAL_TA_INT32 || array->kind == MAL_TA_UINT32) {
         while (index < count && mal_value_is_int32(values[index])) {

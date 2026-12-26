@@ -61,6 +61,7 @@ import {
 	HEAP_REMEMBERED_RANGE,
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
+	DISPATCHED_ARGUMENTS,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
@@ -144,7 +145,7 @@ import {
 	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
-import { BUILTINS, STRING_BUILTINS } from "./builtins.ts";
+import { BUILTINS, GLOBAL_FUNCTIONS, STRING_BUILTINS } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import {
@@ -511,9 +512,11 @@ interface Body {
 	readonly analysis: FamilyAnalysis;
 }
 
-/** Whether an operation is a call of `Array.isArray`, which a branch can take the answer of. */
-function isArrayTest(ir: FamilyIr, index: number): boolean {
-	return ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.name === "isArray";
+/** Whether an operation is a call of a built-in that a branch can take the answer of. */
+function isBuiltinTest(ir: FamilyIr, index: number): boolean {
+	return (
+		ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.returns === Type.boolean
+	);
 }
 
 /**
@@ -607,7 +610,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		const op = ir.op[index]!;
 		if (
 			(isComparison(op) ||
-				isArrayTest(ir, index) ||
+				isBuiltinTest(ir, index) ||
 				op === Op.UnitEq ||
 				op === Op.UnitNe ||
 				op === Op.IsCallee ||
@@ -1002,9 +1005,16 @@ function mayCallAt(
 		case Op.ToNumber:
 			return !number(a);
 		case Op.BuiltinCall:
-			return (
-				isArrayTest(ir, index) || !ir.operands.subarray(b, b + ir.c[index]!).every(number)
-			);
+			switch (BUILTINS[a]!.owner) {
+				case "Array":
+					return true;
+				case "Number":
+					return false;
+				case GLOBAL_FUNCTIONS:
+					return types[ir.operands[b]!] !== Type.string;
+				default:
+					return !ir.operands.subarray(b, b + ir.c[index]!).every(number);
+			}
 		default:
 			return true;
 	}
@@ -1679,8 +1689,8 @@ function encode<Relocation>(
 	};
 	/**
 	 * Finds what a call of the function in CALLEE enters: its own code, whose captures go in
-	 * ARG5, or the runtime for anything else. The site passed the arguments already, and
-	 * only code that this compiler made takes them in registers. T0 gets the address, which
+	 * ARG5, or the runtime for anything else. The site passed the arguments already, and only
+	 * code that this compiler made takes all of them in registers. T0 gets the address, which
 	 * the site calls itself, so that a processor predicts each site's target on its own.
 	 */
 	const emitDispatch = () => {
@@ -1705,13 +1715,13 @@ function encode<Relocation>(
 		asm.loadIndexed64(T0, T0, TAG);
 		asm.branchZero64(T0, false, asm.near(hit));
 		asm.bind(miss);
-		asm.branch32Immediate("ge", ARG3, 0, asm.near(passed));
+		asm.branch32Immediate("ge", ARG3, ~DISPATCHED_ARGUMENTS, asm.near(passed));
 		for (let at = 0; at < REGISTER_ARGUMENTS; at++)
 			asm.storeFrame(ENTRY[at]!, vectorWord(at));
 		asm.frameAddress(ARG2, vectorBase);
 		asm.not32(ARG3, ARG3);
 		asm.bind(passed);
-		asm.symbolAddress(T0, HELPERS.callMethod);
+		asm.symbolAddress(T0, HELPERS.callDispatched);
 		asm.jump(done);
 		asm.bind(hit);
 		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
@@ -2772,6 +2782,46 @@ function encode<Relocation>(
 			asm.bind(done);
 			return;
 		}
+		if (op === Op.BuiltinCall && BUILTINS[a]!.owner === "Number") {
+			const no = targets?.falsy ?? asm.label();
+			const x = readNumber(ir.operands[b]!, D0, no, T0);
+			let left: Double = D1;
+			let right: Double = D1;
+			// What a Number leaves of itself is 0, except that infinities and NaN leave NaN.
+			switch (BUILTINS[a]!.name) {
+				case "isNaN":
+					left = right = x;
+					break;
+				case "isFinite":
+					asm.subDouble(D1, x, x);
+					break;
+				default:
+					asm.round("trunc", D1, x);
+					asm.subDouble(D1, x, D1);
+					asm.constantDouble(D2, 0);
+					right = D2;
+			}
+			const negated = BUILTINS[a]!.name === "isNaN";
+			finish(
+				(holds, to) =>
+					asm.branchDouble(
+						{ relation: "eq", negated: holds === negated },
+						left,
+						right,
+						to,
+					),
+				(to) => asm.booleanDouble(to, { relation: "eq", negated }, left, right, TAG),
+				true,
+			);
+			if (targets || isNumber(ir.operands[b]!)) return;
+			asm.bind(done);
+			later(() => {
+				asm.bind(no);
+				constantResult(false);
+				asm.jump(done);
+			});
+			return;
+		}
 		if (op === Op.BuiltinCall) {
 			// `Array.isArray`. An Array has a value class of its own, and only a Proxy needs more.
 			const yes = targets?.truthy ?? asm.label();
@@ -3361,13 +3411,20 @@ function encode<Relocation>(
 	/** A call of a built-in function that nothing can replace. */
 	const emitBuiltinCall = (index: number) => {
 		const { name } = BUILTINS[ir.a[index]!]!;
-		if (name === "isArray") {
+		if (isBuiltinTest(ir, index)) {
 			if (body.fused[index] === 0) emitComparison(index);
 			return;
 		}
 		const slow = asm.label();
 		const done = asm.label();
-		computeMath(index, name, slow);
+		if (name === "String") {
+			const value = ir.operands[ir.b[index]!]!;
+			const from = readBoxed(value, T0);
+			const isString = current.types[value] === Type.string;
+			if (!isString) asm.branchClass(from, STRING_CLASS, false, slow);
+			resultBoxed(index, from);
+			if (isString) return;
+		} else computeMath(index, name, slow);
 		asm.bind(done);
 		later(() => {
 			asm.bind(slow);
@@ -6640,14 +6697,6 @@ function encode<Relocation>(
 				}
 				const name = ir.op[a] === Op.GetNamed ? ir.names[ir.b[a]!] : undefined;
 				const emitCall = () => {
-					if ((name === "get" || name === "has") && c === 2) {
-						readInto(ARG1, a);
-						readInto(ARG2, receiver);
-						readInto(ARG3, ir.operands[b + 1]!);
-						callHelper(HELPERS.lookupCall);
-						helperResult();
-						return;
-					}
 					const called = asm.label();
 					const builtin = stringReads.get(a);
 					if (builtin !== undefined && mayBeString(receiver)) {

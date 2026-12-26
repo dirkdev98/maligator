@@ -112,7 +112,7 @@ console.log(child.kind, child.measure(), child instanceof Base)
 `,
 	},
 	"a method called on its class's instance": {
-		"main.js": `class Box { measure(by) { return String(this.size * by) } }
+		"main.js": `class Box { measure(by) { return parseInt(this.size * by) } }
 const box = new Box()
 box.size = Number(process.argv[2])
 function report(by) { return box.measure(by) }
@@ -489,11 +489,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		]);
 		expect(found.slice(guard + 2)).toContainEqual([
 			"R_X86_64_PC32",
-			elfName(HELPERS.callMethod),
+			elfName(HELPERS.callDispatched),
 		]);
 		// A second class makes the receiver's method unknown.
 		const either = references("a method called on either of two classes", "report");
-		expect(either).toContainEqual(["R_X86_64_PC32", elfName(HELPERS.callMethod)]);
+		expect(either).toContainEqual(["R_X86_64_PC32", elfName(HELPERS.callDispatched)]);
 		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
 	});
 
@@ -516,7 +516,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 						relocation.symbol === SITES ||
 						relocation.symbol === FRAMES ||
 						// The dispatch hands a call that it has no entry for to the runtime.
-						relocation.symbol === elfName(HELPERS.callMethod) ||
+						relocation.symbol === elfName(HELPERS.callDispatched) ||
 						definitions.has(relocation.symbol)
 					)
 				)

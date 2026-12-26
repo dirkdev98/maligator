@@ -276,28 +276,28 @@ const math = [...mathNames, "sign", "imul"].map((name) =>
 		[
 			{
 				mode: "hit",
-				calls: { builtin: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callDispatched: noSlowPath },
 			},
 			{
 				mode: "zeros",
-				calls: { builtin: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callDispatched: noSlowPath },
 			},
 			{
 				mode: "large",
-				calls: { builtin: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callDispatched: noSlowPath },
 			},
 			{
 				mode: "nan",
-				calls: { builtin: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callDispatched: noSlowPath },
 			},
 			...(name === "round"
 				? ["near-tie", "negative-tie", "infinite"].map((mode) => ({
 						mode,
-						calls: { builtin: noSlowPath, callMethod: noSlowPath },
+						calls: { builtin: noSlowPath, callDispatched: noSlowPath },
 					}))
 				: []),
-			{ mode: "miss", calls: { builtin: everyTime, callMethod: noSlowPath } },
-			{ mode: "change", calls: { builtin: afterChange, callMethod: noSlowPath } },
+			{ mode: "miss", calls: { builtin: everyTime, callDispatched: noSlowPath } },
+			{ mode: "change", calls: { builtin: afterChange, callDispatched: noSlowPath } },
 		],
 	),
 );
@@ -577,9 +577,9 @@ export function run(mode, n) {
   return [probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, items, change), items.join()];
 }`,
 		runs: [
-			{ mode: "hit", calls: { callMethod: noSlowPath, getNamed: noSlowPath } },
-			{ mode: "miss", calls: { callMethod: noSlowPath } },
-			{ mode: "change", calls: { callMethod: noSlowPath } },
+			{ mode: "hit", calls: { callDispatched: noSlowPath, getNamed: noSlowPath } },
+			{ mode: "miss", calls: { callDispatched: noSlowPath } },
+			{ mode: "change", calls: { callDispatched: noSlowPath } },
 		],
 	})),
 	...[
@@ -768,7 +768,7 @@ export function run(mode, n) {
 		// A replacement that is compiled too is entered without the runtime.
 		runs: ["hit", "miss", "change"].map((mode) => ({
 			mode,
-			calls: { callMethod: noSlowPath },
+			calls: { callDispatched: noSlowPath },
 		})),
 	},
 	{
@@ -791,7 +791,7 @@ export function run(mode, n) {
   const change = () => Object.defineProperty(Good.prototype, "method", { value: Math.trunc });
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
 }`,
-		runs: guarded("callMethod"),
+		runs: guarded("callDispatched"),
 	},
 	{
 		name: "direct calls to a private entry with mixed arguments",
@@ -815,7 +815,7 @@ export function run(mode, n) {
 			{
 				mode: "hit",
 				calls: {
-					callMethod: noSlowPath,
+					callDispatched: noSlowPath,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},
@@ -848,7 +848,7 @@ export function run(mode, n) {
 			{
 				mode: "hit",
 				calls: {
-					callMethod: noSlowPath,
+					callDispatched: noSlowPath,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},
@@ -1610,9 +1610,39 @@ const settled: ReadonlyArray<PathRow> = [
   })[mode]`,
 		),
 		runs: [
-			{ mode: "hit", calls: { builtin: [0, 0], callMethod: noSlowPath } },
+			{ mode: "hit", calls: { builtin: [0, 0], callDispatched: noSlowPath } },
 			{ mode: "miss", calls: { builtin: [iterations, 4 * iterations] } },
 		],
+	},
+	...["isInteger", "isFinite", "isNaN"].map((name): PathRow => ({
+		name: `Number.${name}`,
+		source: asking(
+			`Number.${name}(x)`,
+			`!Number.${name}(x)`,
+			`Object.values(anyKind).flat()`,
+		).replace(/^/, anyKind),
+		runs: [{ mode: "hit", calls: { builtin: noSlowPath, callDispatched: noSlowPath } }],
+	})),
+	{
+		name: "Boolean",
+		source: asking("Boolean(x)", "!Boolean(x)", "Object.values(anyKind).flat()").replace(
+			/^/,
+			anyKind,
+		),
+		runs: [{ mode: "hit", calls: { builtin: noSlowPath, callDispatched: noSlowPath } }],
+	},
+	{
+		name: "String",
+		source: `
+function probe(n, cut, text, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) total += String(i < cut ? text : other).length;
+  return total;
+}
+export function run(mode, n) {
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, "abc", Symbol("s"));
+}`,
+		runs: guarded("builtin"),
 	},
 	{
 		name: "a unit of a string",
@@ -1654,7 +1684,7 @@ function probe(n, cut, text, other) {
 export function run(mode, n) {
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, "abc", ["b"]);
 }`,
-		runs: guarded("callMethod"),
+		runs: guarded("callDispatched"),
 	},
 	{
 		name: "a rest array that is only applied",
@@ -1845,10 +1875,10 @@ export function run(mode, n) {
     (target) => { target.get${kind} = target.getInt8; });
 }`,
 		runs: [
-			{ mode: "hit", calls: { callMethod: noSlowPath, getNamed: noSlowPath } },
-			{ mode: "miss", calls: { callMethod: everyTime } },
-			{ mode: "edge", calls: { callMethod: [1, 2 * iterations] } },
-			{ mode: "change", calls: { callMethod: afterChange } },
+			{ mode: "hit", calls: { callDispatched: noSlowPath, getNamed: noSlowPath } },
+			{ mode: "miss", calls: { callDispatched: everyTime } },
+			{ mode: "edge", calls: { callDispatched: [1, 2 * iterations] } },
+			{ mode: "change", calls: { callDispatched: afterChange } },
 		],
 	})),
 	{

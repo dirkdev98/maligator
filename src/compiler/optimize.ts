@@ -892,8 +892,11 @@ function settledByKinds(ir: FamilyIr, index: number): boolean | undefined {
 			return ir.c[index] === 1 ? negated(settled) : settled;
 		}
 		case Op.BuiltinCall: {
-			if (BUILTINS[a]!.name !== "isArray") return undefined;
+			const { name, owner } = BUILTINS[a]!;
 			const value = ir.operands[ir.b[index]!]!;
+			if (owner === "Number")
+				return (kindsOf(ir, value) & Type.number) === 0 ? false : undefined;
+			if (name !== "isArray") return undefined;
 			const given = ir.op[value]!;
 			if (given === Op.Array || given === Op.Rest) return true;
 			// No other operation that makes an object of its own makes an Array or a Proxy.
@@ -983,8 +986,21 @@ function foldBuiltin(
 	builtin: (typeof BUILTINS)[number],
 	values: ReadonlyArray<ConstantValue>,
 ): ConstantValue {
-	// `Array.isArray`, as no constant is an Array.
-	if (builtin.owner !== "Math") return false;
+	const [first] = values;
+	switch (builtin.name) {
+		case "isArray":
+			// No constant is an Array.
+			return false;
+		case "isFinite":
+			return Number.isFinite(first);
+		case "isInteger":
+			return Number.isInteger(first);
+		case "isNaN":
+			return Number.isNaN(first);
+		case "String":
+			return String(first);
+	}
+	if (builtin.owner !== "Math") throw new Error(`cannot fold ${builtin.name}`);
 	return FOLDED_MATH[builtin.name](...values.map((value) => Number(value)));
 }
 

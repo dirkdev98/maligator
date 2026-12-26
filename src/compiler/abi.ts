@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 114;
+export const PACK_ABI_VERSION = 115;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -51,6 +51,7 @@ export const HELPERS = {
 	object: "_mal_poc_object_new",
 	define: "_mal_poc_define",
 	instanceOf: "_mal_poc_instance_of",
+	callDispatched: "_mal_poc_call_dispatched",
 	callMethod: "_mal_poc_call_method",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
@@ -60,7 +61,6 @@ export const HELPERS = {
 	argumentsElement: "_mal_poc_arguments_element",
 	applyArguments: "_mal_poc_apply_arguments",
 	applyRest: "_mal_poc_apply_rest",
-	lookupCall: "_mal_poc_lookup_call",
 	callWithArguments: "_mal_poc_call_with_arguments",
 	throw: "_mal_poc_throw",
 	catch: "_mal_poc_catch",
@@ -339,6 +339,8 @@ export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
+/** How many arguments `callDispatched` takes in registers. A longer list comes as a vector. */
+export const DISPATCHED_ARGUMENTS = 2;
 /** `MalObject`'s flag halfword. */
 export const OBJECT_FLAGS_OFFSET = 4;
 export const OBJECT_PROTOTYPE_FLAG = 1 << 5;

@@ -1006,6 +1006,50 @@ static MalValue mal_builtin_collection_constructor_size(
     return size;
 }
 
+// What compiled code enters, which only answers for a Map and the arguments that the method reads.
+static MalValue mal_builtin_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_map_object_get_hinted(mal_value_to_map_object(receiver), first);
+}
+
+static MalValue mal_builtin_map_set_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~2 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
+    mal_map_object_set_hinted(mal_value_to_map_object(receiver), first, second);
+    return receiver;
+}
+
+static MalValue mal_builtin_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_map_object_find_hinted(mal_value_to_map_object(receiver), first) != 0);
+}
+
+static MalValue mal_builtin_map_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_map_object_delete(mal_value_to_map_object(receiver), first));
+}
+
+static MalValue mal_builtin_weak_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_weak_map_object_get(mal_value_to_weak_map_object(receiver), first);
+}
+
+static MalValue mal_builtin_weak_map_set_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~2 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
+    if (!mal_weak_key_can_be_held(first)) MAL_NATIVE_DECLINE();
+    mal_weak_map_object_set(mal_value_to_weak_map_object(receiver), first, second);
+    return receiver;
+}
+
+static MalValue mal_builtin_weak_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_weak_map_object_has(mal_value_to_weak_map_object(receiver), first));
+}
+
+static MalValue mal_builtin_weak_map_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_weak_map_object_delete(mal_value_to_weak_map_object(receiver), first));
+}
+
 void mal_builtin_map_install(MalVm *vm) {
     MalObject *prototype = mal_builtin_map_scaffold(
         vm,
@@ -1019,14 +1063,18 @@ void mal_builtin_map_install(MalVm *vm) {
     mal_builtin_members_define(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR]), MAL_BUILTIN_MEMBER_map_members_1);
 
     vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET] =
-        mal_intrinsic_define_method_n(vm, prototype, "get", 1, mal_builtin_map_prototype_get);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "get", 1, mal_builtin_map_prototype_get, mal_builtin_map_get_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_map_members_2);
     vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_SET] =
-        mal_intrinsic_define_method_n(vm, prototype, "set", 2, mal_builtin_map_prototype_set);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "set", 2, mal_builtin_map_prototype_set, mal_builtin_map_set_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS] =
-        mal_intrinsic_define_method_n(vm, prototype, "has", 1, mal_builtin_map_prototype_has);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "has", 1, mal_builtin_map_prototype_has, mal_builtin_map_has_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_method_n(vm, prototype, "delete", 1, mal_builtin_map_prototype_delete);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "delete", 1, mal_builtin_map_prototype_delete, mal_builtin_map_delete_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_map_members_3);
     MalValue entries = mal_intrinsic_define_method_n(vm, prototype, "entries", 0, mal_builtin_map_prototype_entries);
 
@@ -1056,14 +1104,18 @@ void mal_builtin_map_install(MalVm *vm) {
     );
 
     vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "get", 1, mal_builtin_weak_map_prototype_get);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "get", 1, mal_builtin_weak_map_prototype_get, mal_builtin_weak_map_get_direct_entry);
     mal_builtin_members_define(vm, weak_prototype, MAL_BUILTIN_MEMBER_map_members_4);
     vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "set", 2, mal_builtin_weak_map_prototype_set);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "set", 2, mal_builtin_weak_map_prototype_set, mal_builtin_weak_map_set_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "has", 1, mal_builtin_weak_map_prototype_has);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "has", 1, mal_builtin_weak_map_prototype_has, mal_builtin_weak_map_has_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "delete", 1, mal_builtin_weak_map_prototype_delete);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "delete", 1, mal_builtin_weak_map_prototype_delete, mal_builtin_weak_map_delete_direct_entry);
 }
 
 #include "generated/known_native_builtin_map_c.inc"

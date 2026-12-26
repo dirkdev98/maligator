@@ -127,6 +127,23 @@ typedef MalValue (*MalNativeFunctionCallback)(
     MalValue callee
 );
 
+/**
+ * What a built-in function enters from compiled code when it can answer without reaching a
+ * safepoint, so nothing it is given needs a root or a native frame. It takes the registers of
+ * a compiled function's entry: `count` is the complement of how many arguments there are when
+ * `first` and `second` hold them, which is at most two, and otherwise `first` is the address
+ * of a vector. Before it has changed anything, it passes on whatever it doesn't answer, such
+ * as another kind of receiver or an error, with `MAL_NATIVE_DECLINE`.
+ */
+#define MAL_NATIVE_DIRECT_PARAMETERS \
+    MalVm *vm, MalValue receiver, MalValue first, i32 count, MalValue second, MalEnv *env, \
+    MalValue callee, void *entry_state
+typedef MalValue (*MalNativeDirect)(MAL_NATIVE_DIRECT_PARAMETERS);
+MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS);
+#define MAL_NATIVE_DECLINE() \
+    MAL_TAIL_RETURN mal_vm_call_native_declined( \
+        vm, receiver, first, count, second, env, callee, entry_state)
+
 /** A getter's result when it can be read without calling JavaScript or collecting. */
 typedef bool (*MalNativeGetterLeaf)(const MalNativeFunctionObject *getter, MalValue receiver, MalValue *out);
 
@@ -144,7 +161,8 @@ typedef struct MalNativeFunctionObject {
      */
     MalValue *slots;
     i32 slot_count;
-    bool slots_inline;
+    /** Whether `trailing` starts with a `MalNativeDirect`. Generated code reads both. */
+    bool has_direct;
 
     /**
      * Whether this native function implements [[Construct]]. Most built-ins
@@ -164,6 +182,7 @@ typedef struct MalNativeFunctionObject {
 
     bool is_async : 1;
     bool has_getter_leaf : 1;
+    bool slots_inline : 1;
 
 
 #if MAL_REALMS
@@ -309,6 +328,12 @@ MalNativeFunctionObject *mal_native_function_object_new_with_slots_arity(
     MalNativeFunctionCallback callback,
     const MalValue *slots,
     i32 slot_count
+);
+
+/** Allocate a named function that compiled code may enter through `direct`. */
+MalNativeFunctionObject *mal_native_function_object_new_direct(
+    MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
+    MalNativeFunctionCallback callback, MalNativeDirect direct
 );
 
 /** Allocate a getter with a noncollecting read for admitted receivers. */

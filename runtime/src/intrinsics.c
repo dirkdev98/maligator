@@ -547,6 +547,23 @@ MalValue mal_intrinsic_define_method_n(MalVm *vm, MalObject *object, const byte 
     return value;
 }
 
+MalValue mal_intrinsic_define_direct_method(
+    MalVm *vm, MalObject *object, const byte *name, i32 length,
+    MalNativeFunctionCallback callback, MalNativeDirect direct
+) {
+#if MAL_PERF_STATS
+    // Only the general way counts a call under the name of its function.
+    (void) direct;
+    return mal_intrinsic_define_method_n(vm, object, name, length, callback);
+#else
+    MalValue value = mal_value_from_native_function_object(mal_native_function_object_new_direct(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, name), length, callback, direct));
+    mal_intrinsic_define_data(vm, object, name, value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    return value;
+#endif
+}
+
 MalValue mal_intrinsic_define_visible_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback) {
     MalValue value = mal_value_from_native_function_object(mal_native_function_object_new_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),

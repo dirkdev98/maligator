@@ -95,8 +95,8 @@ describe("optimization", () => {
 	test("an imported constant that guards a branch removes the branch's code", () => {
 		const helpersOf = (debug: boolean) =>
 			undefinedSymbols(compile(debugProgram(debug)).emit("lib.js", "step").object);
-		expect(helpersOf(true)).toContain("_mal_poc_call_method");
-		expect(helpersOf(false)).not.toContain("_mal_poc_call_method");
+		expect(helpersOf(true)).toContain("_mal_poc_call_dispatched");
+		expect(helpersOf(false)).not.toContain("_mal_poc_call_dispatched");
 	});
 });
 

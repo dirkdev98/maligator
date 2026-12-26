@@ -928,7 +928,7 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
 MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
-#define MAL_POC_BUILTIN_COUNT 40
+#define MAL_POC_BUILTIN_COUNT 44
 /** Calls the function that the compiler's `BUILTINS` has at `builtin`, and roots its operands. */
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);
@@ -1060,12 +1060,25 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
  */
 MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
+/** How many arguments `mal_poc_call_dispatched` takes in registers. */
+#define MAL_POC_DISPATCHED_ARGUMENTS 2
 /**
- * `callee(...args)` with `receiver` as `this`. It takes the registers of a compiled
- * function, so a call whose callee is no function that compiled code may enter itself
- * only changes its target. `new_target` and `environment` hold
- * nothing.
+ * A call of whatever `callee` is, with `receiver` as `this`. It takes the registers of a
+ * compiled function, so a call whose callee is no function that compiled code may enter itself
+ * only changes its target. `count` is the complement of how many arguments there are when
+ * `first` and `second` hold them, and otherwise `first` is the address of a vector.
  */
+MalValue mal_poc_call_dispatched(
+    MalVm *vm,
+    MalValue receiver,
+    MalValue first,
+    int32_t count,
+    MalValue second,
+    MalEnv *environment,
+    MalValue callee,
+    void *entry_state
+);
+/** `callee(...args)` with `receiver` as `this`. `new_target` and `environment` hold nothing. */
 MalValue mal_poc_call_method(
     MalVm *vm,
     MalValue receiver,
@@ -1082,8 +1095,6 @@ MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver,
  * is then the same object at every evaluation of the pattern and flags, else a new one.
  */
 MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver);
-/** A call with one argument of a method named `get` or `has`, which a collection answers directly. */
-MalValue mal_poc_lookup_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue key);
 /** `callee` is MAL_POC_EMPTY where the receiver is a string whose method nothing can replace. */
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /*

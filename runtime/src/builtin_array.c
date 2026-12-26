@@ -581,6 +581,32 @@ static u32 mal_builtin_array_find_word(
     return UINT32_MAX;
 }
 
+/** The first index from `start` of what strictly equals `search`, which is no Number, or UINT32_MAX. */
+static u32 mal_builtin_array_dense_find_other(
+    const MalArrayObject *array, MalValue search, u32 start
+) {
+    u32 end = array->dense_count < array->length ? array->dense_count : array->length;
+    if (start >= end) return UINT32_MAX;
+    const MalValue *elements = array->elements;
+    if (mal_value_is_string(search)) {
+        const MalString *text = mal_value_to_string(search);
+        u32 length = text->length;
+        for (u32 index = start; index < end; index++) {
+            MalValue element = elements[index];
+            if (element == search || (mal_value_is_string(element) &&
+                mal_string_equals_constant_length(mal_value_to_string(element), text, length)))
+                return index;
+        }
+        return UINT32_MAX;
+    }
+    if (mal_value_is_bigint(search)) {
+        for (u32 index = start; index < end; index++)
+            if (mal_ops_strict_equal_bool(elements[index], search)) return index;
+        return UINT32_MAX;
+    }
+    return mal_builtin_array_find_word(elements, start, end, search, search);
+}
+
 // Searches elements [0, last] from `last` down.
 static u32 mal_builtin_array_find_word_reverse(
     const MalValue *elements, u32 last, MalValue first, MalValue second
@@ -921,10 +947,19 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         return mal_value_new_undefined();
     }
 
-    // Always perform GetMethod(items, @@iterator): an own getter or non-callable
-    // override is observable. The exact builtin Array iterator can then be elided
-    // for a clean dense Array with no mapper/custom constructor; its allocation is
-    // unobservable and no user-code seam remains while copying.
+    // Nothing can observe the iteration of such an Array, which gives undefined for a hole.
+    MalDeferredValuesCursor cursor;
+    MalArrayObject *source_array = plain_mode && mal_value_is_undefined(map_fn)
+        ? mal_builtin_array_clean_dense(vm, source) : nullptr;
+    if (source_array != nullptr && mal_vm_deferred_array_values_begin(vm, source, &cursor)) {
+        MalArrayObject *copy = mal_intrinsic_new_dense_array(vm, source_array->length);
+        if (mal_array_object_dense_build_range(
+                copy, 0, source_array, 0, source_array->length, false, true)) {
+            return mal_value_from_array_object(copy);
+        }
+    }
+
+    // GetMethod(items, @@iterator): an own getter or non-callable override is observable.
     MalValue method;
     if (!mal_vm_get_iterator_method(vm, source, &method)) {
         return mal_value_new_undefined();
@@ -935,20 +970,9 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
             "when exists, be a function");
         return mal_value_new_undefined();
     }
-    bool direct_array_copy = plain_mode && mal_value_is_undefined(map_fn) &&
-        mal_builtin_array_clean_dense(vm, source) != nullptr &&
-        mal_value_is_native_function_object(method) &&
-        mal_native_function_object_callback(
-            mal_value_to_native_function_object(method)) ==
-            mal_array_values_callback &&
-        mal_builtin_array_iterator_protocol_guard(vm);
-#if MAL_REALMS
-    direct_array_copy = direct_array_copy &&
-        mal_value_to_native_function_object(method)->realm == vm->current_realm;
-#endif
     MalPreparedCallback mapper;
 
-    if (mal_value_is_callable(method) && !direct_array_copy) {
+    if (mal_value_is_callable(method)) {
         MalRootSpan method_span;
         mal_gc_root(&method_span, &method, 1);
         MalValue a;
@@ -1077,21 +1101,6 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
             return mal_value_new_undefined();
         }
         a = c.value;
-    }
-
-    // The exact Array values iterator materializes holes as undefined. Once its
-    // identity and the source's index-clean state have been revalidated, copy
-    // the private result in one native builder pass instead of performing a
-    // Has/Get/CreateDataProperty round trip per element.
-    if (direct_array_copy && plain_mode) {
-        MalArrayObject *source_array = mal_builtin_array_clean_dense(vm, source);
-        MalArrayObject *result_array = mal_value_to_array_object(a);
-        if (source_array != nullptr &&
-            source_array->length == (u32) length &&
-            mal_array_object_dense_build_range(
-                result_array, 0, source_array, 0, (u32) length, false, true)) {
-            return a;
-        }
     }
 
     // The array-like index Get may invoke a getter and the mapfn re-enters JS;
@@ -2019,14 +2028,8 @@ static MalValue mal_builtin_array_index_of(MalVm *vm, MalValue this_value, const
             return mal_builtin_array_dense_numeric_index_of(
                 dense, search, (u32) start);
         }
-        for (u32 index = (u32) start; index < dense->length; index++) {
-            MalValue element;
-            if (mal_array_object_dense_get(dense, index, &element) &&
-                mal_ops_strict_equal_bool(element, search)) {
-                return mal_value_from_u32(index);
-            }
-        }
-        return mal_value_from_i32(-1);
+        u32 found = mal_builtin_array_dense_find_other(dense, search, (u32) start);
+        return found == UINT32_MAX ? mal_value_from_i32(-1) : mal_value_from_u32(found);
     }
 
     for (f64 index = start; index < length; index++) {
@@ -2180,15 +2183,11 @@ static MalValue mal_builtin_array_includes(MalVm *vm, MalValue this_value, const
                 mal_builtin_array_dense_numeric_includes(
                     dense, search, (u32) start));
         }
-        for (u32 index = (u32) start; index < dense->length; index++) {
-            MalValue element;
-            if (!mal_array_object_dense_get(dense, index, &element)) {
-                element = mal_value_new_undefined();
-            }
-            if (mal_builtin_array_same_value_zero(element, search)) {
-                return mal_value_new_boolean(true);
-            }
-        }
+        if (mal_builtin_array_dense_find_other(dense, search, (u32) start) != UINT32_MAX)
+            return mal_value_new_boolean(true);
+        // A hole counts as undefined, also one behind the elements that are there.
+        for (u32 index = (u32) start; mal_value_is_undefined(search) && index < dense->length; index++)
+            if (!mal_array_object_dense_has(dense, index)) return mal_value_new_boolean(true);
         return mal_value_new_boolean(false);
     }
 
@@ -3476,12 +3475,11 @@ static MalValue mal_builtin_array_fill(MalVm *vm, MalValue this_value, const Mal
     MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
     if (dense != nullptr && dense->dense_elements_writable &&
         length == (f64) dense->length &&
-        dense->dense_count == dense->length &&
         (dense->object.extensible ||
             mal_builtin_array_dense_range_present(
-                dense, (u32) start, (u32) end))) {
+                dense, (u32) start, (u32) end)) &&
         mal_array_object_dense_fill(
-            dense, (u32) start, (u32) end, value);
+            dense, (u32) start, (u32) end, value)) {
         return this_value;
     }
 
@@ -5983,6 +5981,45 @@ static MalValue mal_builtin_array_flat_map_append_intrinsic(MalVm *vm, MalValue 
     return mal_value_new_undefined();
 }
 
+// What compiled code enters, which only answers for an Array whose elements are all it has to read.
+static MalValue mal_builtin_array_push_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    if (array == nullptr) MAL_NATIVE_DECLINE();
+    MalValue values[2] = {first, second};
+    if (!mal_array_object_dense_append_many(
+            array, count < 0 ? values : (const MalValue *) (uptr) first, (u32) (count < 0 ? ~count : count)))
+        MAL_NATIVE_DECLINE();
+    return mal_value_from_u32(array->length);
+}
+
+static MalValue mal_builtin_array_at_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    if (count != ~1 || array == nullptr || !mal_value_is_int32(first)) MAL_NATIVE_DECLINE();
+    i64 index = mal_value_to_i32(first);
+    if (index < 0) index += array->length;
+    if (index < 0 || index >= array->length) return MAL_VALUE_UNDEFINED;
+    MalValue element;
+    if (!mal_array_object_dense_get(array, (u32) index, &element)) MAL_NATIVE_DECLINE();
+    return element;
+}
+
+static MalValue mal_builtin_array_index_of_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    if (count != ~1 || array == nullptr) MAL_NATIVE_DECLINE();
+    if (mal_ops_is_number(first)) return mal_builtin_array_dense_numeric_index_of(array, first, 0);
+    u32 found = mal_builtin_array_dense_find_other(array, first, 0);
+    return found == UINT32_MAX ? mal_value_from_i32(-1) : mal_value_from_u32(found);
+}
+
+static MalValue mal_builtin_array_includes_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    // A hole counts as undefined.
+    if (count != ~1 || array == nullptr || mal_value_is_undefined(first)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_ops_is_number(first)
+        ? mal_builtin_array_dense_numeric_includes(array, first, 0)
+        : mal_builtin_array_dense_find_other(array, first, 0) != UINT32_MAX);
+}
+
 #define MAL_ARRAY_CONSTRUCTOR_MEMBERS(X) \
     X(array_constructor_isArray, "isArray", 1, mal_builtin_array_is_array) \
     X(array_constructor_of, "of", 0, mal_builtin_array_of) \
@@ -6016,7 +6053,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_iteration, MAL_ARRAY_ITERATION_MEMBERS)
     X(array_methods_join, "join", 1, mal_builtin_array_join) \
     X(array_methods_reverse, "reverse", 0, mal_builtin_array_reverse) \
     X(array_methods_fill, "fill", 1, mal_builtin_array_fill) \
-    X(array_methods_at, "at", 1, mal_builtin_array_at) \
+    X(array_methods_at, "at", 1, mal_builtin_array_at, mal_builtin_array_at_direct_entry) \
     X(array_methods_sort, "sort", 1, mal_builtin_array_sort) \
     X(array_methods_splice, "splice", 2, mal_builtin_array_splice) \
     X(array_methods_copyWithin, "copyWithin", 2, mal_builtin_array_copy_within) \
@@ -6109,13 +6146,16 @@ void mal_builtin_array_install(MalVm *vm) {
     );
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_iteration);
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INDEX_OF] =
-        mal_intrinsic_define_method_n(vm, prototype, "indexOf", 1, mal_builtin_array_index_of);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "indexOf", 1, mal_builtin_array_index_of, mal_builtin_array_index_of_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_LAST_INDEX_OF] =
         mal_intrinsic_define_method_n(vm, prototype, "lastIndexOf", 1, mal_builtin_array_last_index_of);
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INCLUDES] =
-        mal_intrinsic_define_method_n(vm, prototype, "includes", 1, mal_builtin_array_includes);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "includes", 1, mal_builtin_array_includes, mal_builtin_array_includes_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH] =
-        mal_intrinsic_define_method_n(vm, prototype, "push", 1, mal_builtin_array_push);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "push", 1, mal_builtin_array_push, mal_builtin_array_push_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_methods);
     MalPropertyLookup pop = mal_object_get_own(prototype, mal_intrinsic_string_key(vm, MAL_LOCAL_MEMBER_KEY("pop")));
     if (pop.present) vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] = pop.desc.value;

@@ -11,7 +11,7 @@ import {
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
-import { builtinOf } from "./builtins.ts";
+import { GLOBAL_FUNCTIONS, builtinOf } from "./builtins.ts";
 import { inlineCallbacks } from "./callback-loops.ts";
 import type { CallbackPositions } from "./callback-loops.ts";
 import { describeCalls } from "./calls.ts";
@@ -10601,13 +10601,22 @@ class FamilyLowering {
 			if (
 				!this.#context.mutablePrimordials &&
 				binding === undefined &&
-				this.#isGlobal(callee.name) &&
-				callee.name === "Number"
+				this.#isGlobal(callee.name)
 			) {
-				const [first] = this.#values(node.arguments);
-				return first === undefined
-					? builder.number(0, position)
-					: builder.emit(Op.ToNumber, position, first, 1);
+				if (callee.name === "Number") {
+					const [first] = this.#values(node.arguments);
+					return first === undefined
+						? builder.number(0, position)
+						: builder.emit(Op.ToNumber, position, first, 1);
+				}
+				if (callee.name === "Boolean") {
+					const [first] = this.#values(node.arguments);
+					return first === undefined
+						? builder.emit(Op.Boolean, position, 0)
+						: builder.emit(Op.Not, position, builder.emit(Op.Not, position, first));
+				}
+				const builtin = builtinOf(GLOBAL_FUNCTIONS, callee.name, node.arguments.length);
+				if (builtin >= 0) return call(Op.BuiltinCall, builtin);
 			}
 		}
 		const searched = plain ? this.#literalMethod(node, position) : undefined;

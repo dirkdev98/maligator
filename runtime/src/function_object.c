@@ -82,6 +82,7 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
     function->handles_new_target_prototype = false;
     function->is_async = false;
     function->has_getter_leaf = false;
+    function->has_direct = false;
     function->slots = nullptr;
     function->slot_count = 0;
     function->slots_inline = false;
@@ -226,6 +227,22 @@ MalNativeFunctionObject *mal_native_function_object_new_shaped(
         mal_object_field_initialize(&function->object, shape, i, extra_fields[i - metadata_count]);
     }
     mal_native_function_init_slots(heap, function, slots, slot_count, inline_slots);
+    return function;
+}
+
+MalNativeFunctionObject *mal_native_function_object_new_direct(
+    MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
+    MalNativeFunctionCallback callback, MalNativeDirect direct
+) {
+    MalKey length_key;
+    MalKey name_key;
+    mal_native_function_metadata_keys(heap, true, &length_key, &name_key);
+    MalShape *shape = mal_function_object_metadata_shape(heap, length_key, name_key, true);
+    static_assert(sizeof direct <= sizeof(MalValue));
+    MalNativeFunctionObject *function =
+        mal_native_function_alloc(heap, prototype, name, length, callback, shape, 2, 1);
+    memcpy(function->trailing, &direct, sizeof direct);
+    function->has_direct = true;
     return function;
 }
 

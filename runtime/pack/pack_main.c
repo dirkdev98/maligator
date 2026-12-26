@@ -2411,6 +2411,29 @@ MalValue mal_poc_call_method(
     return mal_poc_call_script(vm, callee, receiver, args, count);
 }
 
+// Keeps the vector out of the frame of `mal_poc_call_dispatched`, which needs none.
+static __attribute__((noinline)) MalValue mal_poc_call_undirected(MAL_NATIVE_DIRECT_PARAMETERS) {
+    (void) env;
+    (void) entry_state;
+    MalValue values[MAL_POC_DISPATCHED_ARGUMENTS] = {first, second};
+    const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
+    return mal_poc_call_resolved(
+        vm, receiver, args, count < 0 ? ~count : count, MAL_VALUE_UNDEFINED, nullptr, callee);
+}
+
+MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
+    // A direct entry reaches no safepoint, so a stressed collector takes the other way.
+    if (mal_value_is_native_function_object(callee) && !vm->gc_stress_enabled) {
+        const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
+        if (native->has_direct) {
+            MalNativeDirect direct;
+            memcpy(&direct, native->trailing, sizeof(direct));
+            MAL_TAIL_RETURN direct(vm, receiver, first, count, second, env, callee, entry_state);
+        }
+    }
+    MAL_TAIL_RETURN mal_poc_call_undirected(vm, receiver, first, count, second, env, callee, entry_state);
+}
+
 // Keep the ordinary call's argument vector out of the guarded entries' frames.
 static __attribute__((noinline)) MalValue mal_poc_call_single_argument(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
@@ -2439,25 +2462,6 @@ MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalV
     MalString *flag_units = mal_value_to_string(flags);
     return mal_value_is_string(receiver) ? mal_regexp_shared_optional(vm, source, flag_units)
         : mal_regexp_create_optional(vm, source, flag_units);
-}
-
-MalValue mal_poc_lookup_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue key) {
-    mal_poc_stress_effect(vm);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    // A lookup makes nothing and runs no code of the program, so it needs neither roots nor
-    // the bookkeeping of a native call.
-    const MalValue *intrinsics = vm->intrinsics;
-    if (mal_value_is_map_object(receiver)) {
-        MalMapObject *map = mal_value_to_map_object(receiver);
-        if (callee == intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET])
-            return mal_map_object_get_hinted(map, key);
-        if (callee == intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS])
-            return mal_value_new_boolean(mal_map_object_find_hinted(map, key) != 0);
-    } else if (mal_value_is_set_object(receiver)) {
-        if (callee == intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS])
-            return mal_value_new_boolean(mal_set_object_has(mal_value_to_set_object(receiver), key));
-    }
-    return mal_poc_call_single_argument(vm, callee, receiver, key);
 }
 
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {

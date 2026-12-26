@@ -326,7 +326,9 @@ bool mal_array_object_dense_unshift_many(
     MalArrayObject *array, const MalValue *values, u32 count
 );
 void mal_array_object_dense_reverse(MalArrayObject *array);
-void mal_array_object_dense_fill(
+/** The range may start at the end of the dense elements and cover the holes after them, which
+ * takes room for it: without that it does nothing and returns false. */
+bool mal_array_object_dense_fill(
     MalArrayObject *array, u32 start, u32 end, MalValue value
 );
 void mal_array_object_dense_copy_within(

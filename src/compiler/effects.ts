@@ -170,7 +170,7 @@ export function effectsOf(
 		const start = ir.b[index]!;
 		for (let entry = start; entry < start + ir.c[index]!; entry++)
 			if (!facts.isPrimitive(ir.operands[entry]!)) return BUILTINS[a]!.effects;
-		return Effect.collects;
+		return BUILTINS[a]!.effects & Effect.collects;
 	}
 	// The inline cache of an own data property may still be cold, and filling it allocates.
 	if (op === Op.GetNamed)

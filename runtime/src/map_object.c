@@ -972,29 +972,33 @@ static __attribute__((noinline)) void mal_map_object_set_hinted_general(
 }
 
 /*
- * set on small storage without dead entries, which would need compaction first. A key
- * other than a string or BigInt is equal only to a key with its canonical bits, so one
- * scan either finds its entry or proves it absent, without the general upsert's hint,
+ * set on small storage without dead entries, which would need compaction first. One scan
+ * either finds the key's entry or proves it absent, without the general upsert's hint,
  * compaction and domain planning. Insertion still joins the domain on the way in.
  */
 static inline __attribute__((always_inline)) bool mal_map_object_set_small(
     MalMapObject *map, MalValue key, MalValue value
 ) {
     MalMapStorage *storage = map->entries;
-    if ((storage != nullptr && (storage->payload != nullptr || storage->count != storage->size)) ||
-        mal_value_is_string(key) || mal_value_is_bigint(key)) {
+    if (storage != nullptr && (storage->payload != nullptr || storage->count != storage->size)) {
         return false;
     }
-    u32 index = storage == nullptr ? 0
-        : mal_collection_small_find_bits(storage->small, storage->count, key);
+    // Comparing a string costs more than looking at the hint.
+    u32 hint = mal_value_is_string(key) ? mal_map_storage_counted_hint(storage, key) : 0;
+    u32 index = hint != 0 ? hint - 1 : storage == nullptr ? 0
+        : mal_collection_small_find(storage->small, storage->count, key);
     if (storage == nullptr || index == storage->count) {
-        if (index == MAL_MAP_SMALL_CAPACITY) return false;
         storage = mal_map_object_storage(map);
         index = mal_map_insert_canonical(map, storage, key, mal_map_key_domain(key), false, 0, 0) - 1;
-        storage->small_values[index] = value;
-    } else {
+        *mal_map_value_slot(storage, index) = value;
+    } else if (storage->small[index] == key) {
         mal_gc_write_barrier(storage->small_values[index]);
         storage->small_values[index] = value;
+    } else {
+        // An equal string can be the more compact one to keep.
+        mal_map_object_update_entry(map, index + 1, key, value);
+        mal_map_storage_remember_entry(storage, index + 1);
+        return true;
     }
     storage->hint_key = key;
     storage->entry_hint = index + 1;

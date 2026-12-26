@@ -5831,6 +5831,14 @@ __attribute__((noinline)) MalValue mal_vm_call_native_result(
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
 }
 
+__attribute__((noinline)) MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {
+    (void) env;
+    (void) entry_state;
+    MalValue values[2] = {first, second};
+    const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
+    return mal_vm_call_native_result(vm, callee, receiver, args, count < 0 ? ~count : count);
+}
+
 __attribute__((noinline)) MalCompletion mal_vm_call_value(
     MalVm *vm,
     MalValue callee,

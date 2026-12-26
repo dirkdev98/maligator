@@ -7,8 +7,8 @@
 
 extern const MalRuntimeImage mal_runtime_image;
 
-static MalObject *targets[7];
-static u32 finalized[7];
+static MalObject *targets[9];
+static u32 finalized[9];
 
 static void count_finalized(MalHeapHeader *cell) {
     for (usize i = 0; i < countof(targets); i++) {
@@ -22,8 +22,8 @@ int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
-    MalArrayObject *arrays[5];
-    MalValue roots[5];
+    MalArrayObject *arrays[7];
+    MalValue roots[7];
     for (usize i = 0; i < countof(arrays); i++) {
         arrays[i] = mal_array_object_new(&vm.heap, nullptr);
         roots[i] = mal_value_from_array_object(arrays[i]);
@@ -32,13 +32,19 @@ int main(void) {
                 arrays[i], mal_value_from_i32((i32) index))) return 1;
         }
     }
+    // An array that already holds an object takes another way to its card than one of Numbers.
+    for (usize i = 5; i < countof(arrays); i++) {
+        if (!mal_array_object_fresh_dense_append(
+            arrays[i], mal_value_from_object(mal_object_new(&vm.heap, nullptr)))) return 1;
+    }
     MalRootSpan span;
     mal_gc_root(&span, roots, (i32) countof(roots));
     mal_gc_collect(&vm);
     for (usize i = 0; i < countof(arrays); i++) {
         if (!mal_heap_mark_is_old(arrays[i]->object.header.mark)) return 2;
     }
-    if (arrays[2]->object.header.dirty || arrays[3]->object.header.dirty) return 2;
+    if (arrays[2]->object.header.dirty || arrays[3]->object.header.dirty ||
+        arrays[5]->object.header.dirty || arrays[6]->object.header.dirty) return 2;
     // A minor that traces the array through its card moves its scan frontier to the end,
     // so the next young append records a range starting there.
     if (!mal_array_object_fresh_dense_append(
@@ -70,10 +76,14 @@ int main(void) {
         !mal_array_object_dense_splice(arrays[3], 5, 1, nullptr, 0)) return 4;
     if (!mal_array_object_fresh_dense_append(arrays[4], mal_value_from_object(targets[6]))) return 4;
     mal_array_object_dense_reverse(arrays[4]);
+    MalValue unshifted_object = mal_value_from_object(targets[7]);
+    MalValue spliced_object = mal_value_from_object(targets[8]);
+    if (!mal_array_object_dense_unshift_many(arrays[5], &unshifted_object, 1) ||
+        !mal_array_object_dense_splice(arrays[6], 1, 1, &spliced_object, 1)) return 4;
     MalArrayObject *owners[] = {
-        arrays[0], arrays[1], arrays[2], arrays[2], arrays[3], arrays[3], arrays[4],
+        arrays[0], arrays[1], arrays[2], arrays[2], arrays[3], arrays[3], arrays[4], arrays[5], arrays[6],
     };
-    const u32 positions[] = {0, 0, 1, 2, 2, 3, 0};
+    const u32 positions[] = {0, 0, 1, 2, 2, 3, 0, 0, 1};
     for (usize i = 0; i < countof(targets); i++) {
         if (owners[i]->elements[positions[i]] != mal_value_from_object(targets[i])) return 5;
     }

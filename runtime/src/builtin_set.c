@@ -1376,6 +1376,39 @@ static void mal_builtin_set_define_size(MalVm *vm, MalObject *prototype, MalNati
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(set_methods, MAL_SET_METHODS)
 #undef MAL_SET_METHODS
 
+// What compiled code enters, which only answers for a Set and the argument that the method reads.
+static MalValue mal_builtin_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_set_object(receiver)) MAL_NATIVE_DECLINE();
+    mal_set_object_add(mal_value_to_set_object(receiver), first);
+    return receiver;
+}
+
+static MalValue mal_builtin_set_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_set_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_set_object_has(mal_value_to_set_object(receiver), first));
+}
+
+static MalValue mal_builtin_set_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_set_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_set_object_delete(mal_value_to_set_object(receiver), first));
+}
+
+static MalValue mal_builtin_weak_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
+    if (!mal_weak_key_can_be_held(first)) MAL_NATIVE_DECLINE();
+    return mal_builtin_weak_set_add_key(vm, receiver, first);
+}
+
+static MalValue mal_builtin_weak_set_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_weak_set_object_has(mal_value_to_weak_set_object(receiver), first));
+}
+
+static MalValue mal_builtin_weak_set_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_weak_set_object_delete(mal_value_to_weak_set_object(receiver), first));
+}
+
 void mal_builtin_set_install(MalVm *vm) {
     MalObject *prototype = mal_builtin_set_scaffold(
         vm,
@@ -1387,11 +1420,14 @@ void mal_builtin_set_install(MalVm *vm) {
     );
 
     vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_ADD] =
-        mal_intrinsic_define_method_n(vm, prototype, "add", 1, mal_builtin_set_prototype_add);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "add", 1, mal_builtin_set_prototype_add, mal_builtin_set_add_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS] =
-        mal_intrinsic_define_method_n(vm, prototype, "has", 1, mal_builtin_set_prototype_has);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "has", 1, mal_builtin_set_prototype_has, mal_builtin_set_has_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_method_n(vm, prototype, "delete", 1, mal_builtin_set_prototype_delete);
+        mal_intrinsic_define_direct_method(
+            vm, prototype, "delete", 1, mal_builtin_set_prototype_delete, mal_builtin_set_delete_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_set_methods);
     MalValue values = mal_intrinsic_define_method_n(
         vm, prototype, "values", 0, mal_builtin_set_prototype_values);
@@ -1416,11 +1452,14 @@ void mal_builtin_set_install(MalVm *vm) {
     );
 
     vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "add", 1, mal_builtin_weak_set_prototype_add);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "add", 1, mal_builtin_weak_set_prototype_add, mal_builtin_weak_set_add_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "has", 1, mal_builtin_weak_set_prototype_has);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "has", 1, mal_builtin_weak_set_prototype_has, mal_builtin_weak_set_has_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_method_n(vm, weak_prototype, "delete", 1, mal_builtin_weak_set_prototype_delete);
+        mal_intrinsic_define_direct_method(
+            vm, weak_prototype, "delete", 1, mal_builtin_weak_set_prototype_delete, mal_builtin_weak_set_delete_direct_entry);
 }
 
 #include "generated/known_native_builtin_set_c.inc"

@@ -1,5 +1,5 @@
 import * as abi from "../compiler/abi.ts";
-import { BUILTINS } from "../compiler/builtins.ts";
+import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import { Effect, RUNTIME } from "../compiler/runtime-operations.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
@@ -31,7 +31,9 @@ function builtinCallback(
 	{ owner, name }: (typeof BUILTINS)[number],
 	index: number,
 ): string {
-	return `[${index}] = mal_known_native_mal_builtin_${owner.toLowerCase().replace(".", "_")}_${upperSnake(name).toLowerCase()},`;
+	if (owner === GLOBAL_FUNCTIONS)
+		return `[${index}] = mal_known_native_mal_builtin_${name.toLowerCase()}_constructor,`;
+	return `[${index}] = mal_known_native_mal_builtin_${owner.toLowerCase().replace(".", "_")}_${upperSnake(name.replace("NaN", "Nan")).toLowerCase()},`;
 }
 
 /** Members the header names with `prefix`, spelled its own way where `spellings` says so. */

@@ -4,6 +4,9 @@ import { ANY, Type } from "./value-types.ts";
 /** The `owner` of the methods of strings. */
 const STRING_METHODS = "String.prototype";
 
+/** The `owner` of the functions that the global object holds. */
+export const GLOBAL_FUNCTIONS = "globalThis";
+
 /**
  * The built-in functions that code calls without reading them. A method of strings gets the
  * string as its receiver, and no other function in here uses the one it is called with.
@@ -27,6 +30,17 @@ export const BUILTINS = [
 		returns: Type.boolean,
 		// A revoked Proxy throws, and no other object runs code.
 		effects: Effect.reads | Effect.throws | Effect.collects,
+	},
+	numberTest("isFinite"),
+	numberTest("isInteger"),
+	numberTest("isNaN"),
+	{
+		owner: GLOBAL_FUNCTIONS,
+		name: "String",
+		arity: 1,
+		converts: true,
+		returns: Type.string,
+		effects: UNKNOWN,
 	},
 	method("at"),
 	method("charAt"),
@@ -60,12 +74,12 @@ export const BUILTINS = [
 ] as const satisfies ReadonlyArray<Builtin>;
 
 export interface Builtin {
-	/** The global object that holds it, or a path from one. */
+	/** The global object that holds it, a path from one, or `GLOBAL_FUNCTIONS`. */
 	readonly owner: string;
 	readonly name: string;
 	/** How many arguments a call has at least. It ignores the ones after those, unless this is 0. */
 	readonly arity: number;
-	/** Whether it converts its arguments to Numbers, in order. */
+	/** Whether it converts its arguments, in order. */
 	readonly converts: boolean;
 	/** The `Type` bits of its result. */
 	readonly returns: number;
@@ -83,6 +97,18 @@ function number<Name extends string>(name: Name, arity = 0) {
 		converts: true,
 		returns: Type.number,
 		effects: UNKNOWN,
+	} as const;
+}
+
+/** Tells something about a Number, and gives false for any other value. */
+function numberTest<Name extends string>(name: Name) {
+	return {
+		owner: "Number",
+		name,
+		arity: 1,
+		converts: false,
+		returns: Type.boolean,
+		effects: 0,
 	} as const;
 }
 

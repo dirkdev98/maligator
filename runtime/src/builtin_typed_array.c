@@ -361,6 +361,23 @@ static void mal_ta_set_from_same_buffer(
     }
 }
 
+/*
+ * A copy of an Array whose elements are all Numbers of its own, on the kind's prototype, or null.
+ * The caller has established that iterating the Array runs no code.
+ */
+static MalTypedArrayObject *mal_ta_from_number_array(MalVm *vm, MalTypedArrayKind kind, MalValue source) {
+    MalArrayObject *array = mal_value_to_array_object(source);
+    u32 length = array->length;
+    if (array->dense_deopted || array->dense_count != length || length == 0 ||
+        !mal_ops_is_number(array->elements[0]) ||
+        (u64) length * mal_typed_array_element_size(kind) > UINT32_MAX) {
+        return nullptr;
+    }
+    MalTypedArrayObject *result = mal_value_to_typed_array_object(mal_ta_create_uninitialized(vm, kind, length));
+    return mal_typed_array_object_store_number_prefix(vm, result, 0, array->elements, length) == length
+        ? result : nullptr;
+}
+
 static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     if (mal_value_is_undefined(new_target)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Constructor TypedArray requires 'new'");
@@ -471,6 +488,11 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             if (!deferred && !mal_vm_get_iterator_from_method(vm, arg, iterator_method, &record)) {
                 return mal_value_new_undefined();
             }
+            MalTypedArrayObject *copied = deferred ? mal_ta_from_number_array(vm, kind, arg) : nullptr;
+            if (copied != nullptr) {
+                mal_object_set_prototype(&copied->object, prototype);
+                return mal_value_from_typed_array_object(copied);
+            }
             // Collect the iterated values, then build a view of that length.
             MalValue inline_values[16];
             MalValue *values = inline_values;
@@ -516,7 +538,7 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             result = mal_ta_create(vm, kind, (u32) count);
             MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
             mal_object_set_prototype(&array->object, prototype);
-            for (usize i = mal_typed_array_object_store_number_prefix(vm, array, values, count);
+            for (usize i = mal_typed_array_object_store_number_prefix(vm, array, 0, values, count);
                  i < count; i++) {
                 mal_typed_array_object_set(vm, array, (u32) i, values[i]);
                 if (vm->completion.kind != MAL_COMPLETION_NORMAL) {
@@ -883,6 +905,21 @@ static bool mal_ta_uniform_fill_byte(u64 bits, u32 element_size, u8 *fill_byte) 
     }
 }
 
+static void mal_ta_fill_span(const MalTypedArraySpan *span, u64 bits, u32 start, u32 end) {
+    if (start >= end) return;
+    u8 fill_byte;
+    bool uniform_bytes = mal_ta_uniform_fill_byte(bits, span->element_size, &fill_byte);
+    byte *data = span->data + (usize) start * span->element_size;
+    if (span->shared) {
+        // Keep multi-byte stores element-sized; memset would change write granularity.
+        if (span->element_size == 1) mal_shared_bytes_fill(data, fill_byte, end - start);
+        else for (u32 i = start; i < end; i++) mal_typed_array_span_store_bits(span, i, bits);
+    } else if (uniform_bytes) memset(data, fill_byte, (usize) (end - start) * span->element_size);
+    else if (span->element_size == 2) for (u32 i = 0; i < end - start; i++) mal_scalar_store_native_u16(data + (usize) i * 2, (u16) bits);
+    else if (span->element_size == 4) for (u32 i = 0; i < end - start; i++) mal_scalar_store_native_u32(data + (usize) i * 4, (u32) bits);
+    else for (u32 i = 0; i < end - start; i++) mal_scalar_store_native_u64(data + (usize) i * 8, bits);
+}
+
 static MalValue mal_ta_fill(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     MalTypedArrayObject *array = mal_ta_this_writable(vm, this_value);
@@ -921,21 +958,30 @@ static MalValue mal_ta_fill(MalVm *vm, MalValue this_value, const MalValue *args
     if (end > current) {
         end = current;
     }
-    u8 fill_byte;
-    bool uniform_bytes = mal_ta_uniform_fill_byte(bits, span.element_size, &fill_byte);
-    // Keep shared multi-byte stores element-sized; memset would change write granularity.
-    bool can_memset = uniform_bytes && (span.element_size == 1 || !span.shared);
-    if (start < end && can_memset && span.shared) {
-        mal_shared_bytes_fill(span.data + start, fill_byte, end - start);
-    } else if (start < end && can_memset) {
-        memset(span.data + (usize) start * span.element_size, fill_byte,
-            (usize) (end - start) * span.element_size);
-    } else {
-        for (u32 i = start; i < end; i++) {
-            mal_typed_array_span_store_bits(&span, i, bits);
-        }
-    }
+    mal_ta_fill_span(&span, bits, start, end);
     return this_value;
+}
+
+/** What compiled code enters, which only answers when every argument is a Number. */
+static MalValue mal_ta_fill_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalValue values[3] = {first, count == ~2 ? second : MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    if (count == 3) memcpy(values, (const MalValue *) (uptr) first, sizeof values);
+    else if (count != ~1 && count != ~2) MAL_NATIVE_DECLINE();
+    if (!mal_value_is_typed_array_object(receiver) || !mal_ops_is_number(values[0]) ||
+        !(mal_value_is_undefined(values[1]) || mal_ops_is_number(values[1])) ||
+        !(mal_value_is_undefined(values[2]) || mal_ops_is_number(values[2]))) MAL_NATIVE_DECLINE();
+    const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
+    MalTypedArraySpan span;
+    if (array->buffer->immutable || mal_typed_array_is_bigint(array->kind) ||
+        !mal_typed_array_object_span(array, &span)) MAL_NATIVE_DECLINE();
+    u64 bits;
+    u32 start;
+    u32 end;
+    (void) mal_typed_array_coerce_element_bits(vm, span.kind, values[0], &bits);
+    (void) mal_ta_relative(vm, values[1], span.length, 0, &start);
+    (void) mal_ta_relative(vm, values[2], span.length, span.length, &end);
+    mal_ta_fill_span(&span, bits, start, end);
+    return receiver;
 }
 
 static MalValue mal_ta_set(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1015,7 +1061,16 @@ static MalValue mal_ta_set(MalVm *vm, MalValue this_value, const MalValue *args,
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Source is too large");
         return mal_value_new_undefined();
     }
-    for (u32 i = 0; i < src_length; i++) {
+    u32 stored = 0;
+    if (mal_value_is_array_object(source)) {
+        // Reading an Array's own Numbers and storing them runs no code.
+        MalArrayObject *numbers = mal_value_to_array_object(source);
+        if (!numbers->dense_deopted) {
+            stored = (u32) mal_typed_array_object_store_number_prefix(vm, array, offset, numbers->elements,
+                src_length < numbers->dense_count ? src_length : numbers->dense_count);
+        }
+    }
+    for (u32 i = stored; i < src_length; i++) {
         MalValue element;
         if (!mal_vm_get_property(vm, source, mal_key_index(i), &element)) {
             return mal_value_new_undefined();
@@ -2261,6 +2316,15 @@ static MalValue mal_ta_entries(MalVm *vm, MalValue this_value, const MalValue *a
 
 // ---- statics -------------------------------------------------------------
 
+// Which of the realm's own typed array constructors this is, or -1.
+static i32 mal_ta_kind_of_constructor(MalVm *vm, MalValue constructor) {
+    if (!mal_value_is_native_function_object(constructor)) return -1;
+    for (i32 index = 0; index < MAL_TA_KIND_COUNT; index++) {
+        if (constructor == vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_CONSTRUCTOR_BASE + index]) return index;
+    }
+    return -1;
+}
+
 // TypedArrayCreate(constructor, «length»): Construct(constructor, [length]) and
 // require the result to be a TypedArray with at least `length` elements. The
 // receiver `this_value` is the (possibly user-supplied) constructor, so of/from
@@ -2272,16 +2336,10 @@ static bool mal_ta_create_from_constructor(MalVm *vm, MalValue constructor, u32 
         return false;
     }
     if (vm->completion.kind == MAL_COMPLETION_NORMAL &&
-        mal_vm_watched_methods_intact(vm) && length <= INT32_MAX &&
-        mal_value_is_native_function_object(constructor)) {
-        for (i32 index = 0; index < MAL_TA_KIND_COUNT; index++) {
-            if (constructor != vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_CONSTRUCTOR_BASE + index]) {
-                continue;
-            }
-            MalTypedArrayKind kind = (MalTypedArrayKind) index;
-            if ((u64) length * mal_typed_array_element_size(kind) > UINT32_MAX) {
-                break;
-            }
+        mal_vm_watched_methods_intact(vm) && length <= INT32_MAX) {
+        i32 index = mal_ta_kind_of_constructor(vm, constructor);
+        MalTypedArrayKind kind = (MalTypedArrayKind) index;
+        if (index >= 0 && (u64) length * mal_typed_array_element_size(kind) <= UINT32_MAX) {
             vm->gc_native_frames++;
             *out = mal_ta_create(vm, kind, length);
             vm->gc_native_frames--;
@@ -2351,6 +2409,14 @@ static MalValue mal_ta_from(MalVm *vm, MalValue this_value, const MalValue *args
         return mal_value_new_undefined();
     }
     MalValue this_arg = arg_count >= 3 ? args[2] : mal_value_new_undefined();
+
+    MalDeferredValuesCursor cursor;
+    i32 own_kind = mal_value_is_undefined(map_fn) && mal_vm_watched_methods_intact(vm)
+        ? mal_ta_kind_of_constructor(vm, this_value) : -1;
+    if (own_kind >= 0 && mal_vm_deferred_array_values_begin(vm, source, &cursor)) {
+        MalTypedArrayObject *copied = mal_ta_from_number_array(vm, (MalTypedArrayKind) own_kind, source);
+        if (copied != nullptr) return mal_value_from_typed_array_object(copied);
+    }
 
     // Collect source elements (iterable preferred, array-like fallback).
     MalValue *values = nullptr;
@@ -2504,7 +2570,7 @@ static MalValue mal_ta_from(MalVm *vm, MalValue this_value, const MalValue *args
     }
     MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
     usize i = mal_value_is_undefined(map_fn)
-        ? mal_typed_array_object_store_number_prefix(vm, array, values, count)
+        ? mal_typed_array_object_store_number_prefix(vm, array, 0, values, count)
         : 0;
     for (; i < count; i++) {
         MalValue element = values[i];
@@ -3123,7 +3189,7 @@ static void mal_ta_define_getter(MalVm *vm, MalObject *object, MalKey key, const
 
 #define MAL_TYPED_ARRAY_MEMBERS_1(X) \
     X(typed_array_members_1_at, "at", 1, mal_ta_at) \
-    X(typed_array_members_1_fill, "fill", 1, mal_ta_fill) \
+    X(typed_array_members_1_fill, "fill", 1, mal_ta_fill, mal_ta_fill_direct_entry) \
     X(typed_array_members_1_set, "set", 1, mal_ta_set) \
     X(typed_array_members_1_subarray, "subarray", 2, mal_ta_subarray) \
     X(typed_array_members_1_slice, "slice", 2, mal_ta_slice) \
