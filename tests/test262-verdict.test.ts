@@ -190,16 +190,12 @@ describe("Test262 build verdicts", () => {
 	});
 
 	it("blames a missing linker on the infrastructure, not the compiler", () => {
-		expect(
-			test262BuildFailureObservation(file(), {
-				kind: "linker-unavailable",
-				message: "the linker is missing",
-			}),
-		).toMatchObject({
-			verdict: "HARNESS_ERROR",
-			layer: "link",
-			reason: "linker unavailable: the linker is missing",
+		const observation = test262BuildFailureObservation(file(), {
+			kind: "linker-unavailable",
+			message: "the linker is missing",
 		});
+		expect(observation).toMatchObject({ verdict: "HARNESS_ERROR", layer: "link" });
+		expect(observation.reason).toContain("the linker is missing");
 	});
 
 	it("attributes a rejected runner input to the harness, not the language", () => {

@@ -113,14 +113,14 @@ import type { DiskFile, FileStat } from "maligator:fs";
 import { createPool, createWorkerUrl, transfer, Worker } from "maligator:workers";
 import type { TaskContext, TransferResult } from "maligator:workers";
 // @ts-expect-error Internal modules are reserved for platform sources.
-import { fetch } from "maligator:internal/fetch";
+import { fetch as internalFetch } from "maligator:internal/fetch";
 // @ts-expect-error Internal modules are reserved for platform sources.
 import { read } from "maligator:internal/fs";
 // @ts-expect-error Internal modules are reserved for platform sources.
 import { listen } from "maligator:internal/http";
 // @ts-expect-error Internal modules are reserved for platform sources.
 import { parentPort } from "maligator:internal/workers";
-void [fetch, listen, parentPort, read];
+void [internalFetch, listen, parentPort, read];
 
 const timeout: NodeJS.Timeout = setTimeout(() => undefined, 20);
 timeout.unref();

@@ -485,11 +485,11 @@ describe("Maligator cache management", () => {
 		expect(startCacheMaintenanceIfDue(root, plenty)).toBe(true);
 		expect(startCacheMaintenanceIfDue(root, plenty)).toBe(false);
 
-		rmSync(path.join(root, ".maintenance-started"));
 		maintainMaligatorCache({ cacheRoot: root, ...plenty });
-		expect(startCacheMaintenanceIfDue(root, plenty)).toBe(false);
+		const afterRetry = { ...plenty, nowMs: Date.now() + 10 * 60_000 };
+		expect(startCacheMaintenanceIfDue(root, afterRetry)).toBe(false);
 		recordCacheGrowth(root, 101 * GIB);
-		expect(startCacheMaintenanceIfDue(root, plenty)).toBe(true);
+		expect(startCacheMaintenanceIfDue(root, afterRetry)).toBe(true);
 	});
 
 	it("starts maintenance while a process publishes, before any command ends", async () => {

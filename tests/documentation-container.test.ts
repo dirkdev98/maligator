@@ -53,7 +53,12 @@ it("prepares container-only search and highlighting without changing sources or 
 			const original = readFileSync(path.join(plain, asset.file), "utf8");
 			const processed = readFileSync(path.join(output, asset.file), "utf8");
 			if (asset.file.endsWith(".html")) {
-				expect(original).not.toContain('class="shiki');
+				if (asset.url === "/guides/build-configuration") {
+					const firstCodeBlock = (html: string) =>
+						html.match(/<pre\b[^>]*>[\s\S]*?<\/pre>/)?.[0];
+					expect(firstCodeBlock(original)).not.toMatch(/<span\b[^>]*>import<\/span>/);
+					expect(firstCodeBlock(processed)).toMatch(/<span\b[^>]*>import<\/span>/);
+				}
 				expect(processed).toContain('data-search-ready="true"');
 				expect(decodedCode(processed), asset.url).toEqual(decodedCode(original));
 			} else expect(processed, asset.url).toBe(original);

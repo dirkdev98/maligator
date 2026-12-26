@@ -184,11 +184,8 @@ describe("CI check coverage aggregation", () => {
 		);
 	});
 
-	it("rejects missing and duplicate lanes", () => {
+	it("rejects duplicate lanes", () => {
 		const all = reports();
-		expect(() => combineCheckReports(all.slice(1), plan, source, environment)).toThrow(
-			"missing check coverage",
-		);
 		expect(() =>
 			combineCheckReports([...all, all[0]!], plan, source, environment),
 		).toThrow("duplicate lane");

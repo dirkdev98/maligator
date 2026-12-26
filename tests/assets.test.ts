@@ -129,9 +129,9 @@ describe("embedded asset collection", () => {
 		() => {
 			const root = fixture();
 			symlinkSync(path.join(root, "empty.bin"), path.join(root, "tree", "linked.txt"));
-			expect(() => collectEmbeddedAssets([directory(root)])).toThrow(
-				"'linked.txt' is not a regular file",
-			);
+			const collect = () => collectEmbeddedAssets([directory(root)]);
+			expect(collect).toThrow(BuildConfigError);
+			expect(collect).toThrow("linked.txt");
 			expect(paths(directory(root, { exclude: ["linked.txt"] }))).not.toContain(
 				"linked.txt",
 			);

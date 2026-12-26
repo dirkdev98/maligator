@@ -557,8 +557,8 @@ struct ShapesAbi shapes_layout(struct ShapesAbi value);
 		const text = cli(directory, ["check"]);
 		expect(text.status).toBe(1);
 		expect(text.stdout).toContain("ShapesPoint");
-		expect(text.stdout).toContain('"double"');
-		expect(text.stdout).toContain('"float"');
+		expect(text.stdout).toMatch(/\bdouble\b/);
+		expect(text.stdout).toMatch(/\bfloat\b/);
 	});
 
 	it("ignores source locations, comments, and unrelated declarations", () => {

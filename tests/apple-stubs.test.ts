@@ -64,10 +64,10 @@ test("a written stub describes the same libraries for arm64 alone", () => {
 
 test("rejects a file in another version of the format", () => {
 	expect(() => readStub("--- !tapi-tbd-v3\narchs: [ arm64 ]\n...\n", "old.tbd")).toThrow(
-		"old.tbd: not a text-based library stub",
+		/(?=.*old\.tbd)(?=.*\bstub\b)/i,
 	);
 	expect(() => readStub("--- !tapi-tbd\ntbd-version: 5\n...\n", "new.tbd")).toThrow(
-		"new.tbd: only version 4 of the stub format is supported",
+		/(?=.*new\.tbd)(?=.*\bversion\b)/i,
 	);
 });
 

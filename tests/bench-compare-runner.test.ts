@@ -20,9 +20,14 @@ function comparisonFixture() {
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const repository = path.join(root, "repository");
 	mkdirSync(path.join(repository, "scripts"), { recursive: true });
-	copyFileSync(
-		"tests/fixtures/bench-comparison/runner.mts",
+	const runner = readFileSync("tests/fixtures/bench-comparison/runner.mts", "utf8");
+	writeFileSync(
 		path.join(repository, "scripts/bench.ts"),
+		runner.replace(
+			'const base = label.endsWith("base");',
+			`const base = label.endsWith("base");
+writeFileSync(path.join(controlDirectory, base ? "base-cwd" : "head-cwd"), process.cwd());`,
+		),
 	);
 	writeFileSync(path.join(repository, "package-lock.json"), "{}");
 	writeFileSync(path.join(repository, ".gitignore"), ".cache/\nnode_modules/\n");
@@ -102,7 +107,9 @@ test("failed comparisons preserve complete snapshots and resume without replayin
 		.map((line) => JSON.parse(line) as string);
 	expect(calls.filter((label) => label === "pair-0-head")).toHaveLength(1);
 	expect(calls.filter((label) => label === "pair-1-head")).toHaveLength(2);
-	expect(existsSync(path.join(directory, "base"))).toBe(false);
+	expect(existsSync(readFileSync(path.join(fixture.root, "base-cwd"), "utf8"))).toBe(
+		false,
+	);
 });
 
 test("a budget stops the benchmark process group and leaves its snapshots resumable", async () => {
@@ -230,7 +237,9 @@ if (!base) {
 		resumeAllowed: false,
 	});
 	expect(readFileSync(path.join(repository, "candidate-value.json"), "utf8")).toBe("999");
-	expect(existsSync(path.join(path.dirname(result.reportPath), "head"))).toBe(false);
+	expect(existsSync(readFileSync(path.join(fixture.root, "head-cwd"), "utf8"))).toBe(
+		false,
+	);
 });
 
 test.each(["javascript", "javascript-v2"])(
@@ -245,11 +254,11 @@ test.each(["javascript", "javascript-v2"])(
 			maxPairs: 1,
 		});
 		expect(result.exitCode).toBe(2);
-		expect(JSON.parse(readFileSync(result.reportPath, "utf8"))).toMatchObject({
-			status: "failed",
-			completedPairs: 0,
-			error: "base/head JavaScript workload or checksums differ",
-		});
+		const report = JSON.parse(readFileSync(result.reportPath, "utf8")) as {
+			error: string;
+		};
+		expect(report).toMatchObject({ status: "failed", completedPairs: 0 });
+		expect(report.error).toMatch(/\b(?:workload|checksums?)\b/i);
 		expect(result.metrics).toEqual([]);
 	},
 );

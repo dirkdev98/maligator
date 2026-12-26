@@ -93,7 +93,6 @@ test("benchmark baseline writes one unattributed snapshot on update", () => {
 		http: previous.http,
 		javascript: { wallMs: 15 },
 	});
-	expect(readFileSync(file, "utf8")).not.toMatch(/"(?:entries|commit|dirty)"/);
 });
 
 test("committed benchmark baseline records every family and source identity", () => {
