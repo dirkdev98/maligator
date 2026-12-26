@@ -26,7 +26,7 @@ import { copyTerms, mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
-import { satisfies } from "./entries.ts";
+import { givenBy, satisfies } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import {
 	COMMONJS_WRAPPER,
@@ -1888,9 +1888,8 @@ function resolveRequest(
 	const copy = kept || keepCalls ? undefined : offeredCopy(resolver, target, varying);
 	const entry = entryFor(resolver, target, request, (made) => {
 		const maker = resolver.exactFunctionOf(module, others[made]!.callee[0]!);
-		return (
-			(maker && resolver.ask(maker.module, Question.entry, maker.family))?.fields ?? []
-		);
+		const found = maker && resolver.ask(maker.module, Question.entry, maker.family);
+		return found === undefined ? [] : givenBy(found);
 	});
 	const result =
 		consumes === undefined || !(consumes.kinds || consumes.fields)
@@ -1957,7 +1956,8 @@ function entryFor(
 		...(takes === undefined ? {} : { takes }),
 	};
 	if (fields.length === 0) return { ...shared, fields: [] };
-	if (consumes?.demand?.every((name) => fields.includes(name)) !== true) return undefined;
+	const given = givenBy(found);
+	if (consumes?.demand?.every((name) => given.includes(name)) !== true) return undefined;
 	if (consumes.whole && found.whole === undefined) return undefined;
 	return {
 		...shared,

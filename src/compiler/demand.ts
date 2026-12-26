@@ -1,5 +1,14 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
+import {
+	accessedField,
+	carriedFields,
+	isLiteral,
+	ITERATED,
+	iteratedFields,
+	literalNames,
+	writesProperty,
+} from "./fields.ts";
 import { forEachValueOperand, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
@@ -9,7 +18,8 @@ import { ANY, NULLISH, Type } from "./value-types.ts";
 /**
  * What a family asks of a value: the names of the properties that are all it reads of
  * it. A value without a demand may have to be itself, since something compares, keeps,
- * changes or hands it on. A demand for `length` alone asks for a count.
+ * changes or hands it on. A demand for `length` alone asks for a count, and an array pattern
+ * demands `ITERATED` next to the elements it takes.
  *
  * Both the caller that reads a result and the function that makes it act on this one
  * answer: a record whose every maker and every use are known is taken apart into the
@@ -121,10 +131,11 @@ export class Demands {
 	 * replace. Finding the group took a revisit per input, which is the price of one field.
 	 */
 	#pay({ names, reads, inputs, hands }: PhiGroup): boolean {
-		const accesses = reads + hands.length * names.size;
+		const fields = names.size - (names.has(ITERATED) ? 1 : 0);
+		const accesses = reads + hands.length * fields;
 		return (
-			inputs * names.size * MOVE_BYTES <= accesses * operationBytes(Op.GetNamed, false) &&
-			this.#revisits.spend(inputs * Math.max(0, names.size - 1))
+			inputs * fields * MOVE_BYTES <= accesses * operationBytes(Op.GetNamed, false) &&
+			this.#revisits.spend(inputs * Math.max(0, fields - 1))
 		);
 	}
 
@@ -145,7 +156,7 @@ export class Demands {
 				for (const name of group.names) names.add(name);
 				hands.push(...group.hands);
 			}
-		return names.size > MAX_FIELDS
+		return carriedFields(names).length > MAX_FIELDS
 			? undefined
 			: { names: [...names].sort(), hands, groups };
 	}
@@ -174,7 +185,7 @@ export class Demands {
 			if (this.#groups.has(phi)) return undefined;
 			if (!this.#revisits.spend()) return undefined;
 			const reads = this.#readsOf(phi, group.names, group.hands);
-			if (reads === undefined || group.names.size > MAX_FIELDS) return undefined;
+			if (reads === undefined || group.names.size > MAX_FIELDS + 1) return undefined;
 			// Most searches end at the first use, so the other inputs are paid for after it.
 			const inputs = phiStart[phi + 1]! - phiStart[phi]!;
 			if (!this.#revisits.spend(inputs - 1)) return undefined;
@@ -203,9 +214,21 @@ export class Demands {
 			const user = uses.users[at]!;
 			switch (ir.op[user]) {
 				case Op.GetNamed:
-					names.add(ir.names[ir.b[user]!]!);
+				case Op.GetElement: {
+					const name = accessedField(ir, user);
+					if (name === undefined) return undefined;
+					names.add(name);
 					count++;
 					break;
+				}
+				case Op.Destructure: {
+					const elements = iteratedFields(ir, user);
+					if (elements === undefined) return undefined;
+					names.add(ITERATED);
+					for (const name of elements) names.add(name);
+					count += elements.length;
+					break;
+				}
 				// A destructuring pattern first requires a value that is neither null nor
 				// undefined, which every object satisfies.
 				case Op.Runtime:
@@ -236,6 +259,44 @@ export class Demands {
 	}
 }
 
+/** The most elements of an array that functions tell each other about. */
+const TOLD_ELEMENTS = 16;
+
+/**
+ * The fields that the object of a literal has from the start, `length` and `ITERATED` of an
+ * array included. Undefined when other code can answer for one, or for too many to tell.
+ */
+export function definedNames(
+	ir: FamilyIr,
+	literal: number,
+): ReadonlyArray<string> | undefined {
+	if (ir.op[literal] !== Op.Array) return literalNames(ir, literal);
+	if (ir.c[literal]! > TOLD_ELEMENTS) return undefined;
+	return [...literalNames(ir, literal)!, "length", ITERATED];
+}
+
+/**
+ * Whether the values of these fields can take the place of their object. Nothing that iterates
+ * an array made of some elements can ask it for the length of the one it stands for.
+ */
+export function canPass(names: ReadonlySet<string>): boolean {
+	return !names.has(ITERATED) || !names.has("length");
+}
+
+/** What an array pattern asks of the object it reads. */
+function iteratedNames(ir: FamilyIr, index: number): ReadonlyArray<string> | undefined {
+	const elements = iteratedFields(ir, index);
+	return elements && [...elements, ITERATED];
+}
+
+/** Whether a record has all of these fields. One that nobody follows any more passes. */
+function defines(
+	record: ReadonlySet<string> | undefined,
+	names: ReadonlyArray<string>,
+): boolean {
+	return record === undefined || names.every((name) => record.has(name));
+}
+
 /** How a function uses records, as its callers need to know to do without them. */
 export interface RecordUse {
 	/** Per parameter: the fields that are all it uses, or null when it needs the object. */
@@ -261,25 +322,27 @@ export function recordUse(ir: FamilyIr): RecordUse {
 	const returned = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.Object) {
-			const properties = ir.literals[ir.a[index]!]!;
-			if (properties.every(({ kind }) => kind === "data"))
-				literals.set(index, new Set(properties.map(({ name }) => name)));
+		if (isLiteral(op)) {
+			const names = definedNames(ir, index);
+			if (names !== undefined) literals.set(index, new Set(names));
 		} else if (op === Op.Return) returned.add(ir.a[index]!);
-		const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
-		const name = isWrite || op === Op.GetNamed ? ir.names[ir.b[index]!]! : undefined;
+		const isWrite = writesProperty(op);
+		const name = accessedField(ir, index);
+		const names = name === undefined ? iteratedNames(ir, index) : [name];
+		const shortens = isWrite && name === "length" && ir.op[ir.a[index]!] === Op.Array;
 		forEachValueOperand(ir, index, (value, slot) => {
-			const isField = name !== undefined && slot === "a";
+			const isField = names !== undefined && slot === "a";
 			const isPrivate = isField || onlyRefusesNullish(ir, index);
 			if (ir.op[value] === Op.Param) {
 				const parameter = ir.a[value]!;
 				const use = parameters[parameter];
 				if (!isPrivate) parameters[parameter] = null;
-				else if (use && isField) {
-					use.names.add(name);
-					if (isWrite) use.written.add(name);
-				}
-			} else if (isField ? literals.get(value)?.has(name) === false : !isPrivate)
+				else if (use && isField)
+					for (const field of names) {
+						use.names.add(field);
+						if (isWrite) use.written.add(field);
+					}
+			} else if (isField ? shortens || !defines(literals.get(value), names) : !isPrivate)
 				if (op !== Op.Return) literals.delete(value);
 		});
 	}
@@ -290,7 +353,11 @@ export function recordUse(ir: FamilyIr): RecordUse {
 	return {
 		...(first !== undefined && others.every(isAlike) ? { alike: true } : {}),
 		parameters: parameters.map(
-			(use) => use && { names: [...use.names].sort(), written: [...use.written].sort() },
+			(use) =>
+				use &&
+				(canPass(use.names)
+					? { names: [...use.names].sort(), written: [...use.written].sort() }
+					: null),
 		),
 		returns:
 			first === undefined || others.includes(undefined)
@@ -347,13 +414,23 @@ export function argumentUse(
 			const c = ir.c[user]!;
 			switch (ir.op[user]) {
 				case Op.GetNamed:
-					reads.add(ir.names[b]!);
-					break;
+				case Op.GetElement:
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:
-					if (c === value) return undefined;
-					writes.add(ir.names[b]!);
+				case Op.SetElement:
+				case Op.SetElementSloppy: {
+					const name = accessedField(ir, user);
+					const isWrite = writesProperty(ir.op[user]);
+					if (name === undefined || (isWrite && c === value)) return undefined;
+					(isWrite ? writes : reads).add(name);
 					break;
+				}
+				case Op.Destructure: {
+					const names = iteratedNames(ir, user);
+					if (names === undefined) return undefined;
+					for (const name of names) reads.add(name);
+					break;
+				}
 				case Op.Runtime:
 					if (!onlyRefusesNullish(ir, user)) return undefined;
 					break;
@@ -401,11 +478,12 @@ export function argumentUse(
 			const phi = takers[at]!;
 			names.add(phi);
 			analysis.visitPhi(phi, (input) => {
-				joins ||= !names.has(input) && ir.op[input] !== Op.Object;
+				joins ||= !names.has(input) && !isLiteral(ir.op[input]!);
 				return !joins;
 			});
 		}
 	}
+	if (!canPass(reads)) return undefined;
 	return {
 		reads: [...reads].sort(),
 		...(writes.size === 0 ? {} : { writes: [...writes].sort() }),

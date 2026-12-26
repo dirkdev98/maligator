@@ -165,6 +165,11 @@ describe("making objects late looks at each operand a few times", () => {
 			(count) =>
 				`export function use(f, x) { ${many(count, (at) => `const p${at} = { x: x + ${at} };`)} if (f) f(${many(count, (at) => `p${at},`)}); return [${many(count, (at) => `p${at}.x,`)}] }`,
 		],
+		[
+			"another array for each argument of a call",
+			(count) =>
+				`export function use(f, x) { ${many(count, (at) => `const p${at} = [x + ${at}];`)} if (f) f(${many(count, (at) => `p${at},`)}); return [${many(count, (at) => `p${at}[0],`)}] }`,
+		],
 	])("%s", (_, source) => {
 		expectProportional((count) => {
 			const ir = lowered(source(count));
@@ -179,7 +184,7 @@ describe("making objects late looks at each operand a few times", () => {
 });
 
 describe("describing the calls of a function looks at each value a few times", () => {
-	const read = "function read(p) { return p.x }\n";
+	const read = "function read(p) { return p.x }\nfunction first(p) { return p[0] }\n";
 	test.each<readonly [name: string, source: Source]>([
 		[
 			"two records that the arms of a switch pick from",
@@ -190,6 +195,11 @@ describe("describing the calls of a function looks at each value a few times", (
 			"two records with many writes that many joins pick from",
 			(count) =>
 				`${read}export function use(k) { const a = { x: 1 }, b = { x: 2 }; ${many(count, (at) => `a.x = k + ${at};`)} return [${many(count, (at) => `read(k === ${at} ? a : b),`)}] }`,
+		],
+		[
+			"two arrays with many writes that many joins pick from",
+			(count) =>
+				`${read}export function use(k) { const a = [1], b = [2]; ${many(count, (at) => `a[0] = k + ${at};`)} return [${many(count, (at) => `first(k === ${at} ? a : b),`)}] }`,
 		],
 		[
 			"a result with many fields that are all converted",

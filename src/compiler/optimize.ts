@@ -3,6 +3,7 @@ import { reuseAvailableValues, Taken } from "./available.ts";
 import { BUILTINS, builtinOf } from "./builtins.ts";
 import { Demands, onlyRefusesNullish } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
+import { isLiteral } from "./fields.ts";
 import {
 	compact,
 	definesValue,
@@ -472,7 +473,7 @@ function rewrite(
 	// What kept the object of a record may be in a block that no longer runs.
 	const folds = executable.includes(0) || taken.some((edge) => edge !== Taken.either);
 	const records =
-		folds && ir.op.includes(Op.Object)
+		folds && ir.op.some(isLiteral)
 			? takeFoldedApart(
 					analysis,
 					graph,
@@ -481,7 +482,8 @@ function rewrite(
 				)
 			: undefined;
 	const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
-	for (const phi of fieldPhis.keys()) forward[phi] = phi;
+	const fieldConstants = records?.constants ?? [];
+	for (const value of [...fieldPhis.keys(), ...fieldConstants]) forward[value] = value;
 	for (const index of records?.removed ?? []) effects[index] = 0;
 	for (const [read, by] of records?.reads ?? []) forward[read] = by;
 
@@ -574,6 +576,7 @@ function rewrite(
 		executable,
 		[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
 	);
+	graph.blocks[0]!.unshift(...fieldConstants.filter((value) => live[value] === 1));
 	// Judged by the result: laying a graph out again can move blocks and drop table entries
 	// even when nothing above changed an operation.
 	const rebuilt = compact(graph, find);
@@ -857,7 +860,7 @@ function negated(answer: boolean | undefined): boolean | undefined {
 
 /** Whether `typeof` of a value gives `answer`, when the kinds of the value settle that. */
 function answersTypeof(ir: FamilyIr, value: number, answer: string): boolean | undefined {
-	if (ir.op[value] === Op.Object) return answer === "object";
+	if (isLiteral(ir.op[value]!)) return answer === "object";
 	const kinds = kindsOf(ir, value);
 	const answers = TYPEOF_ANSWERS.filter(({ types }) => (kinds & types) !== 0);
 	if (answers.every((given) => given.answer !== answer)) return false;

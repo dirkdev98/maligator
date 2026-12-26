@@ -348,7 +348,13 @@ const COPY_CONTEXT = runtime("copyContext");
 /** The operations on an iterator record that take its address in the frame as well. */
 const ITERATOR_STEPS: ReadonlySet<number> = new Set(
 	(
-		["iteratorStep", "iteratorSkip", "iteratorClose", "iteratorCloseQuietly"] as const
+		[
+			"iteratorStep",
+			"iteratorSkip",
+			"iteratorRest",
+			"iteratorClose",
+			"iteratorCloseQuietly",
+		] as const
 	).map((name) => runtime(name)),
 );
 /** Position of the vector that a private entry leaves its further fields in. */
@@ -5992,7 +5998,11 @@ function encode<Relocation>(
 					emitIteratorStep(index, a, b, c);
 					return;
 				}
-				if (name === "iteratorClose" || name === "iteratorCloseQuietly") {
+				if (
+					name === "iteratorRest" ||
+					name === "iteratorClose" ||
+					name === "iteratorCloseQuietly"
+				) {
 					const record = ir.operands[b]!;
 					const inFrame = body.iterators.has(record);
 					if (inFrame && name === "iteratorClose") emitIteratorClose(index, a, b, c);

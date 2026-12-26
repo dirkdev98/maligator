@@ -369,6 +369,9 @@ static i32 linked_row_count;
 static i32 definition_row_count;
 static i32 *commonjs_ids;
 
+/* Room for the entries of an object that a loop over them doesn't build one by one. */
+enum { MAL_POC_ENTRY_CELLS = 64 };
+
 /* The VM globals past the host slots: the pack's own state for one isolate. */
 enum {
     MAL_POC_NAMESPACES_GLOBAL = MAL_POC_TOTAL_HOST_SLOTS,
@@ -2708,6 +2711,8 @@ enum {
     MAL_POC_DEFERRED_STRING = 8,
     MAL_POC_DEFERRED_COLLECTION = 16,
     MAL_POC_DEFERRED_PINNED = 32,
+    /* The array holds the key and the value of each entry, one after the other. */
+    MAL_POC_DEFERRED_ENTRIES = 64,
 };
 
 static MalEnv *mal_poc_record_env(MalValue record) {
@@ -2976,6 +2981,22 @@ static bool mal_poc_pinned_map_step(MalValue *words, MalValue *entry) {
     return true;
 }
 
+/*
+ * The cells of the next entry of a record of entries, and null once there is none. No code
+ * ever gets the array that holds them.
+ */
+static const MalValue *mal_poc_entries_step(MalValue record) {
+    const MalArrayObject *cells = mal_value_to_array_object(mal_poc_record_load(record, 0));
+    u32 index = (u32) mal_value_to_i32(mal_poc_record_load(record, 1));
+    if (index >= cells->length) return nullptr;
+    mal_poc_record_store(record, 1, mal_poc_cursor_index((u64) index + 2));
+    return &cells->elements[index];
+}
+
+static bool mal_poc_record_of_entries(MalValue record) {
+    return mal_poc_record_load(record, 2) == MAL_POC_DEFERRED_ENTRIES;
+}
+
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
     mal_poc_stress_effect(vm);
     if (mal_poc_record_deferred(record_value)) {
@@ -2987,6 +3008,11 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
             if (parts == MAL_POC_ENTRY_PARTS) return MAL_VALUE_EMPTY;
             mal_poc_record_store(record_value, 2, MAL_POC_ENTRY_CURSOR + (u64) parts + 1);
             return mal_poc_record_load(record_value, parts);
+        }
+        if (mal_poc_record_of_entries(record_value)) {
+            const MalValue *entry = mal_poc_entries_step(record_value);
+            return entry == nullptr ? MAL_VALUE_EMPTY
+                : mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, entry[0], entry[1]));
         }
         MalDeferredValuesCursor cursor = mal_poc_cursor_of(record_value);
         bool pinned = cursor.pinned;
@@ -3025,6 +3051,13 @@ MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record_value, MalValue 
         bool done = false;
         bool taken;
         if (mal_poc_record_deferred(record_value)) {
+            if (mal_poc_record_of_entries(record_value)) {
+                const MalValue *cells = mal_poc_entries_step(record_value);
+                if (cells == nullptr) return MAL_VALUE_EMPTY;
+                entry[0] = cells[0];
+                entry[1] = cells[1];
+                return MAL_POC_ENTRY_APART;
+            }
             MalDeferredValuesCursor cursor = mal_poc_cursor_of(record_value);
             taken = cursor.collection && mal_vm_deferred_values_entry_pair_step(
                 vm, mal_poc_record_load(record_value, 0), &cursor, &first, &second, &done);
@@ -3058,6 +3091,78 @@ MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
     bool stepped = mal_vm_iterator_skip(vm, &record, &done);
     mal_gc_unroot(&span);
     return stepped && done ? MAL_VALUE_EMPTY : MAL_VALUE_UNDEFINED;
+}
+
+/* The array of what an array cursor has left when all of it is there to copy, or null. */
+static MalArrayObject *mal_poc_dense_rest(MalVm *vm, MalValue record) {
+    if (mal_poc_record_load(record, 2) != MAL_POC_ACTIVE_ARRAY_CURSOR) return nullptr;
+    MalValue source = mal_poc_record_load(record, 0);
+    MalDeferredValuesCursor cursor = mal_poc_cursor_of(record);
+    if (!mal_value_is_array_object(source)) return nullptr;
+    const MalArrayObject *array = mal_value_to_array_object(source);
+    if (array->dense_count != array->length || cursor.index > array->length) return nullptr;
+    for (u32 index = (u32) cursor.index; index < array->length; index++)
+        if (mal_value_is_array_hole(array->elements[index])) return nullptr;
+    MalArrayObject *rest = mal_array_object_new_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+        array->elements + cursor.index, array->length - (u32) cursor.index);
+    mal_poc_record_store(record, 2, MAL_POC_DEFERRED_DONE);
+    return rest;
+}
+
+MalValue mal_poc_iterator_rest(MalVm *vm, MalValue record_value) {
+    mal_poc_stress_effect(vm);
+    MalValue roots[2] = {record_value, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalArrayObject *rest = mal_poc_dense_rest(vm, record_value);
+    if (rest != nullptr) {
+        mal_gc_unroot(&span);
+        return mal_value_from_array_object(rest);
+    }
+    roots[1] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+    for (;;) {
+        MalValue value = mal_poc_iterator_step(vm, record_value);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            roots[1] = MAL_VALUE_UNDEFINED;
+            break;
+        }
+        if (value == MAL_VALUE_EMPTY) break;
+        mal_poc_append(vm, roots[1], value);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+    }
+    mal_gc_unroot(&span);
+    return roots[1];
+}
+
+/*
+ * No code can tell whether the entries exist before the loop gets to them: an object's
+ * values are read ahead either way, and nothing else has the array that would hold them.
+ */
+MalValue mal_poc_entries_iterator(MalVm *vm, MalValue object) {
+    mal_poc_stress_effect(vm);
+    MalValue cells[MAL_POC_ENTRY_CELLS];
+    for (i32 cell = 0; cell < MAL_POC_ENTRY_CELLS; cell++) cells[cell] = MAL_VALUE_UNDEFINED;
+    MalRootSpan span;
+    mal_gc_root(&span, cells, MAL_POC_ENTRY_CELLS);
+    MalValue words[MAL_POC_ITERATOR_RECORD_WORDS] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_EMPTY};
+    u32 count;
+    bool found;
+    if (mal_builtin_object_enumeration_snapshot(
+            vm, MAL_VALUE_UNDEFINED, object, true, MAL_OBJECT_ENUMERATION_ENTRIES, cells, MAL_POC_ENTRY_CELLS, &count)) {
+        found = vm->completion.kind != MAL_COMPLETION_THROW;
+        if (found) {
+            words[0] = mal_value_from_array_object(mal_array_object_new_from_values(
+                &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), cells, count * 2));
+            words[1] = mal_poc_cursor_index(0);
+            words[2] = MAL_POC_DEFERRED_ENTRIES;
+        }
+    } else {
+        cells[0] = mal_builtin_object_enumerable_entries(vm, object);
+        found = vm->completion.kind != MAL_COMPLETION_THROW && mal_poc_acquire_iterator(vm, cells[0], words, false);
+    }
+    mal_gc_unroot(&span);
+    return found ? mal_poc_new_iterator_record(vm, words) : MAL_VALUE_UNDEFINED;
 }
 
 /* IteratorClose for a normal completion, or a quiet one that discards what `return` does. */

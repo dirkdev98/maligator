@@ -183,6 +183,17 @@ export class SsaBuilder {
 		return start;
 	}
 
+	operation(instruction: number): number {
+		return this.#graph.op[instruction]!;
+	}
+
+	/** The operands in the list of `instruction`, whose `b` and `c` hold its range. */
+	operands(instruction: number): Array<number> {
+		const { b, c, operands } = this.#graph;
+		const start = b[instruction]!;
+		return operands.slice(start, start + c[instruction]!);
+	}
+
 	callee(ref: CalleeRef): number {
 		const key =
 			ref.kind === "import"

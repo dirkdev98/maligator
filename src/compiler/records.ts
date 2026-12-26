@@ -1,13 +1,23 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { Taken } from "./available.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
-import { onlyRefusesNullish } from "./demand.ts";
+import { definedNames, onlyRefusesNullish } from "./demand.ts";
 import type { FieldUse, RecordUse } from "./demand.ts";
 import { dominates, dominatorTree, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import { EntryContradiction, passedTo } from "./entries.ts";
 import type { TakenRecord } from "./entries.ts";
+import {
+	accessedField,
+	isIndex,
+	isLiteral,
+	ITERATED,
+	iteratedFields,
+	literalNames,
+	madeOf,
+	writesProperty,
+} from "./fields.ts";
 import {
 	compact,
 	Forwarding,
@@ -82,7 +92,7 @@ export function separableCalls(
 }
 
 /**
- * Keeps the fields of object literals in SSA when only the reads and writes of those
+ * Keeps the fields of object and array literals in SSA when only the reads and writes of those
  * fields can observe the object, so that nothing makes it. A literal with an accessor or a
  * prototype runs other code, and so may a name it does not define itself, which its
  * prototype can answer.
@@ -92,14 +102,9 @@ export function takeLiteralsApart(
 	{ revisits }: { readonly revisits: OptionalRevisits },
 ): FamilyIr {
 	const { ir } = analysis;
-	if (ir.literals.length === 0) return ir;
 	const literals: Array<number> = [];
-	for (
-		let index = ir.op.indexOf(Op.Object);
-		index >= 0;
-		index = ir.op.indexOf(Op.Object, index + 1)
-	)
-		literals.push(index);
+	for (let index = 0; index < ir.length; index++)
+		if (isLiteral(ir.op[index]!)) literals.push(index);
 	if (literals.length === 0) return ir;
 	const fields = new RecordFields(analysis, revisits);
 	// A literal comes after those it holds, and whether they are private depends on it.
@@ -131,6 +136,8 @@ export interface FoldedRecords {
 	readonly reads: ReadonlyMap<number, number>;
 	/** The phis of fields, which are in the graph but in no block yet. */
 	readonly phis: ReadonlyArray<Pick<FieldPhi, "phi" | "block" | "inputs">>;
+	/** Constants that stand for fields, which are in no block either. */
+	readonly constants: ReadonlyArray<number>;
 }
 
 /**
@@ -146,12 +153,9 @@ export function takeFoldedApart(
 ): FoldedRecords | undefined {
 	const { ir, blockOf } = analysis;
 	const fields = new RecordFields(analysis, revisits, { folded });
-	for (
-		let literal = ir.op.lastIndexOf(Op.Object);
-		literal >= 0;
-		literal = literal === 0 ? -1 : ir.op.lastIndexOf(Op.Object, literal - 1)
-	)
-		if (folded.executable[blockOf[literal]!] === 1) fields.add(literal);
+	for (let literal = ir.length - 1; literal >= 0; literal--)
+		if (isLiteral(ir.op[literal]!) && folded.executable[blockOf[literal]!] === 1)
+			fields.add(literal);
 	return fields.follow() ? fields.fold(graph) : undefined;
 }
 
@@ -227,7 +231,7 @@ export function takeApart(
 		const passesOn = values.some((value) => ir.op[value] === Op.Call);
 		for (const value of values)
 			if (ir.op[value] === Op.Call) optional.add(value);
-			else if (ir.op[value] === Op.Object)
+			else if (isLiteral(ir.op[value]!))
 				if (passesOn) optional.add(value);
 				else required.push(value);
 	}
@@ -282,24 +286,61 @@ export function withTakenRecords(
 			return graph.op.push(Op.Param) - 1;
 		});
 		received.push(...values);
-		makeRecord(graph, index, taken.names, values);
+		makeRecord(graph, index, taken, values);
 	}
 	graph.blocks[0]!.unshift(...received);
 	return { ir: compact(graph), moved: received.length };
 }
 
-/** Turns an operation into a literal with the given fields. */
+/**
+ * Turns an operation into a literal with the given fields. An array that is iterated has to be
+ * one, so it gets `undefined` for each element before the last that nothing reads.
+ */
 export function makeRecord(
 	graph: Graph,
 	index: number,
-	names: ReadonlyArray<string>,
+	{ names, iterated }: Pick<TakenRecord, "names" | "iterated">,
 	values: ReadonlyArray<number>,
 ): void {
+	if (iterated) {
+		const elements: Array<number> = [];
+		for (const [at, name] of names.entries()) elements[Number(name)] = values[at]!;
+		let missing: number | undefined;
+		for (let at = 0; at < elements.length; at++)
+			elements[at] ??= missing ??= leadingConstant(graph);
+		graph.op[index] = Op.Array;
+		graph.a[index] = 0;
+		graph.b[index] = graph.operands.length;
+		graph.c[index] = elements.length;
+		graph.operands.push(...elements);
+		return;
+	}
 	graph.op[index] = Op.Object;
 	graph.a[index] = graph.literals.push(names.map((name) => ({ kind: "data", name }))) - 1;
 	graph.b[index] = graph.operands.length;
 	graph.c[index] = values.length;
 	graph.operands.push(...values);
+}
+
+/**
+ * Adds a Number, or `undefined`, ahead of all other operations. Its code is where it is read,
+ * so that keeps nothing alive.
+ */
+function leadingConstant(graph: Graph, value?: number): number {
+	graph.a.push(value === undefined ? 0 : graph.constants.push(value) - 1);
+	graph.b.push(0);
+	graph.c.push(0);
+	graph.position.push(0);
+	const constant = graph.op.push(value === undefined ? Op.Undefined : Op.Number) - 1;
+	graph.blocks[0]!.unshift(constant);
+	return constant;
+}
+
+/** The operation that reads a field of an object, and what it has in `b`. */
+export function readOf(graph: Graph, name: string): readonly [op: number, key: number] {
+	return isIndex(name)
+		? [Op.GetElement, leadingConstant(graph, Number(name))]
+		: [Op.GetNamed, graph.names.push(name) - 1];
 }
 
 /** Why a record keeps its object. */
@@ -310,7 +351,10 @@ export type KeptBecause =
 	| "join"
 	/** A literal has an accessor or a prototype, so an access may run other code. */
 	| "accessor"
-	/** An access names a field that the object doesn't define itself. */
+	/**
+	 * An access names a field that the object doesn't define itself, or the pattern that reads
+	 * it asks for an array and it is none.
+	 */
 	| "field"
 	/** It is written under one name while the family goes on using another one. */
 	| "alias"
@@ -329,7 +373,7 @@ interface Keeper {
 	readonly at: number;
 }
 
-/** What became of one object literal, or of a call that returns a record. */
+/** What became of one literal, or of a call that returns a record. */
 export interface RecordDecision {
 	readonly family: string;
 	/** Its position, as the family has it. */
@@ -376,6 +420,8 @@ interface Group {
 	/** The operations that only refuse a record that is null or undefined. */
 	readonly checks: Array<number>;
 	written: boolean;
+	/** An operation that iterates one of the records, so that all of them have to be arrays. */
+	iteratedAt: number | undefined;
 	/** The last block that asks for a value of a field. */
 	last: number;
 	/** The groups whose records hold one of these, which has to be taken apart with them. */
@@ -412,6 +458,8 @@ interface Access {
 	readonly stored?: number;
 	/** For a call: the argument that is the record. */
 	readonly parameter?: number;
+	/** For a read that is all its operation does: the operation that has its value. */
+	readonly gives?: number;
 	/** What a read finds in the field, once the walk has been there. */
 	found: number;
 }
@@ -489,6 +537,8 @@ class RecordFields {
 	readonly #holdings = new Map<number, ReadonlyMap<number, Array<Access>> | undefined>();
 	/** Per call: the reads of its other fields. */
 	readonly #elements = new Map<number, Array<number>>();
+	/** The constants that stand for a field no operand holds, by value. */
+	readonly #constants = new Map<number | undefined, number>();
 	/** Per block: the inputs its end decides. */
 	readonly #leaving = new Map<number, Array<Input>>();
 	#places: ReadPlaces | undefined;
@@ -576,6 +626,7 @@ class RecordFields {
 			accesses: [],
 			checks: [],
 			written: false,
+			iteratedAt: undefined,
 			last: -1,
 			holders: new Set(),
 			keeper: undefined,
@@ -594,22 +645,26 @@ class RecordFields {
 		const { ir } = this.#analysis;
 		const kept = this.#records.get(maker)?.group;
 		if (kept?.keeper?.because !== "use" || kept.records.length > 1) return;
-		const names = this.#namesOf(maker);
-		if (names === undefined) return;
+		const made = this.#madeOf(maker);
+		if (made === undefined) return;
 		const given: Array<readonly [call: number, parameter: number, name: string]> = [];
+		let isIterated = false;
 		const revisits = isPaid ? undefined : this.#revisits;
 		const use = lateUse(this.#analysis, maker, revisits, (call) => {
 			const passed = this.#passedTo(call, maker);
 			if (typeof passed === "string") return false;
 			if (passed.some(([, { written }]) => written.length > 0)) return false;
 			for (const [parameter, taken] of passed)
-				for (const name of taken.names) given.push([call, parameter, name]);
+				for (const name of taken.names)
+					if (name === ITERATED) isIterated = true;
+					else given.push([call, parameter, name]);
 			return true;
 		});
-		const known = new Set(names);
+		const known = new Set(made.names);
 		if (
 			use === undefined ||
-			(ir.op[maker] === Op.Object && use.calls.size === 0) ||
+			(isIterated && !made.iterated) ||
+			(isLiteral(ir.op[maker]!) && use.calls.size === 0) ||
 			![...use.names, ...given.map(([, , name]) => name)].every((name) => known.has(name))
 		)
 			return;
@@ -619,6 +674,7 @@ class RecordFields {
 			accesses: [],
 			checks: [],
 			written: false,
+			iteratedAt: undefined,
 			last: -1,
 			holders: new Set(),
 			keeper: undefined,
@@ -632,19 +688,21 @@ class RecordFields {
 			group.last = Math.max(group.last, this.#analysis.blockOf[index]!);
 			group.accesses.push({ index, record: record!, name, parameter, found: -1 });
 		}
-		if (ir.op[maker] !== Op.Object)
-			for (const name of names) this.#fieldOf(record!, name, maker);
+		if (!isLiteral(ir.op[maker]!))
+			for (const name of made.names) this.#fieldOf(record!, name, maker);
 		this.#groups.push(group);
 	}
 
-	/** The names of the object that a record would be, in order, when that is always the same. */
-	#namesOf(maker: number): ReadonlyArray<string> | undefined {
+	/** What the object of a record would be made of, when that is always the same. */
+	#madeOf(maker: number): ReturnType<typeof madeOf> | undefined {
 		const { ir } = this.#analysis;
-		if (ir.op[maker] === Op.Object)
-			return ir.literals[ir.a[maker]!]!.map(({ name }) => name);
 		const copied = this.#copied.get(maker);
-		if (copied !== undefined) return copied.alike ? copied.returns : undefined;
-		return this.#calls.get(maker)?.whole;
+		const names = isLiteral(ir.op[maker]!)
+			? definedNames(ir, maker)
+			: copied === undefined
+				? this.#calls.get(maker)?.whole
+				: copied.alike && copied.returns;
+		return names && madeOf(names);
 	}
 
 	#collect(maker: number, group: Group): void {
@@ -656,13 +714,38 @@ class RecordFields {
 		}
 		if (group.accesses.length === 0 && !isPassed && !this.#isSplit(group))
 			keep(group, "unused", maker);
+		else if (group.iteratedAt !== undefined && !this.#areArrays(group))
+			keep(group, "field", group.iteratedAt);
 		else if (group.written && group.records.length > 1) this.#findSecondName(group);
+		const room = group.written ? this.#roomIn(group) : undefined;
 		for (const { index, record, name, stored } of group.accesses) {
 			if (group.keeper !== undefined) return;
 			const field = this.#fieldOf(record, name, index);
+			// Any other write to an array can change its length.
+			const isSafe = room === undefined || (isIndex(name) && Number(name) < room);
+			if (stored !== undefined && !isSafe) keep(group, "field", index);
 			if (stored === undefined)
 				field.lastRead = Math.max(field.lastRead, this.#analysis.blockOf[index]!);
 		}
+	}
+
+	/** Whether iterating any of these records gives its elements. */
+	#areArrays({ records }: Group): boolean {
+		const { ir } = this.#analysis;
+		return records.every(
+			({ value }) =>
+				ir.op[value] !== Op.Object &&
+				this.#copied.get(value)?.returns?.includes(ITERATED) !== false,
+		);
+	}
+
+	/** The fewest elements that any array among these records has, if there is one. */
+	#roomIn({ records }: Group): number | undefined {
+		const { ir } = this.#analysis;
+		let room: number | undefined;
+		for (const { value } of records)
+			if (ir.op[value] === Op.Array) room = Math.min(room ?? Infinity, ir.c[value]!);
+		return room;
 	}
 
 	/** Tells an observer what became of the records of a group. */
@@ -691,11 +774,10 @@ class RecordFields {
 		const { ir } = this.#analysis;
 		switch (ir.op[value]) {
 			case Op.Phi:
+			case Op.Array:
 				return undefined;
 			case Op.Object:
-				return ir.literals[ir.a[value]!]!.every(({ kind }) => kind === "data")
-					? undefined
-					: "accessor";
+				return literalNames(ir, value) === undefined ? "accessor" : undefined;
 		}
 		return this.#calls.has(value) || this.#copied.get(value)?.returns !== undefined
 			? undefined
@@ -756,6 +838,12 @@ class RecordFields {
 		const end = uses.userStart[name + 1]!;
 		const access = (index: number, field: string, stored?: number, parameter?: number) =>
 			group.accesses.push({ index, record, name: field, stored, parameter, found: -1 });
+		const read = (index: number, field: string, gives: number) => {
+			// Nothing asks for what another value stands for already.
+			if (this.#resolve(gives) === gives)
+				group.accesses.push({ index, record, name: field, gives, found: -1 });
+			else group.checks.push(gives);
+		};
 		let isPassed = false;
 		let lastTaken = -1;
 		let doubled = false;
@@ -774,16 +862,35 @@ class RecordFields {
 			switch (ir.op[user]) {
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:
-					// The object that gets the record can be anything, also the record itself.
-					if (ir.c[user] === name || this.#resolve(ir.c[user]!) === record.value)
-						keep(group, "use", user);
-					group.written = true;
-					access(user, ir.names[ir.b[user]!]!, ir.c[user]);
-					break;
+				case Op.SetElement:
+				case Op.SetElementSloppy:
 				case Op.GetNamed:
-					// Nothing asks for what another value stands for already.
-					if (this.#resolve(user) === user) access(user, ir.names[ir.b[user]!]!);
-					else group.checks.push(user);
+				case Op.GetElement: {
+					const field = accessedField(ir, user);
+					const isWrite = writesProperty(ir.op[user]);
+					// The object that gets the record can be anything, also the record itself.
+					const isGiven =
+						isWrite &&
+						(ir.c[user] === name || this.#resolve(ir.c[user]!) === record.value);
+					if (field === undefined || isGiven) keep(group, "use", user);
+					else if (isWrite) {
+						group.written = true;
+						access(user, field, ir.c[user]);
+					} else read(user, field, user);
+					break;
+				}
+				case Op.Destructure:
+					if (iteratedFields(ir, user) === undefined) {
+						keep(group, "use", user);
+						break;
+					}
+					group.iteratedAt ??= user;
+					group.checks.push(user);
+					for (let use = uses.userStart[user]!; use < uses.userStart[user + 1]!; use++) {
+						const element = uses.users[use]!;
+						if (this.#runs(blockOf[element]!))
+							read(user, String(ir.b[element]!), element);
+					}
 					break;
 				case Op.Runtime:
 					if (onlyRefusesNullish(ir, user)) group.checks.push(user);
@@ -798,6 +905,7 @@ class RecordFields {
 					doubled ||= isRepeated;
 					break;
 				case Op.Object:
+				case Op.Array:
 					if (!isRepeated) this.#hold(user, name, group, names);
 					break;
 				case Op.Call:
@@ -811,7 +919,9 @@ class RecordFields {
 					}
 					isPassed = true;
 					for (const [parameter, use] of taken) {
-						for (const field of use.names) access(user, field, undefined, parameter);
+						for (const field of use.names)
+							if (field === ITERATED) group.iteratedAt ??= user;
+							else access(user, field, undefined, parameter);
 						for (const field of use.written)
 							access(user, field, this.#leave(user, group, field, parameter), parameter);
 						group.written ||= use.written.length > 0;
@@ -846,7 +956,6 @@ class RecordFields {
 	 * phi doesn't tell which one a read gets.
 	 */
 	#hold(literal: number, name: number, group: Group, names: Set<number>): void {
-		const { ir } = this.#analysis;
 		const holder = this.#records.get(literal);
 		if (
 			holder === undefined ||
@@ -856,10 +965,9 @@ class RecordFields {
 			return keep(group, "use", literal);
 		const holdings = this.#holdingsOf(literal, holder.group);
 		if (holdings === undefined) return keep(group, "use", literal);
-		for (const { index, stored } of holdings.get(name) ?? [])
-			if (stored !== undefined || ir.op[index] !== Op.GetNamed)
-				return keep(group, "use", index);
-			else names.add(index);
+		for (const { index, gives } of holdings.get(name) ?? [])
+			if (gives === undefined) return keep(group, "use", index);
+			else names.add(gives);
 		group.holders.add(holder.group);
 	}
 
@@ -873,12 +981,12 @@ class RecordFields {
 	): ReadonlyMap<number, ReadonlyArray<Access>> | undefined {
 		if (this.#holdings.has(literal)) return this.#holdings.get(literal);
 		const { ir } = this.#analysis;
-		const properties = ir.literals[ir.a[literal]!]!;
+		const names = literalNames(ir, literal)!;
 		const values = new Map(
-			properties.map(({ name }, at) => [name, ir.operands[ir.b[literal]! + at]!]),
+			names.map((name, at) => [name, ir.operands[ir.b[literal]! + at]!]),
 		);
 		let holdings: Map<number, Array<Access>> | undefined;
-		if (values.size === properties.length) {
+		if (values.size === names.length) {
 			holdings = new Map();
 			for (const access of accesses) {
 				const value = values.get(access.name);
@@ -907,7 +1015,10 @@ class RecordFields {
 			const given = operands.subarray(b[call], b[call]! + c[call]!);
 			const taken = taking.filter(({ parameter }) => given[parameter] === value);
 			return taken.length === given.filter((passed) => passed === value).length
-				? taken.map(({ parameter, names }) => [parameter, { names, written: [] }])
+				? taken.map(({ parameter, names, iterated }) => [
+						parameter,
+						{ names: iterated ? [...names, ITERATED] : names, written: [] },
+					])
 				: "use";
 		}
 		const copied = this.#copied.get(call);
@@ -1022,20 +1133,27 @@ class RecordFields {
 	/** What the maker of a record gives a field, or undefined when it defines no such name. */
 	#madeValue({ value: maker, group }: PrivateRecord, name: string): number | undefined {
 		const { ir } = this.#analysis;
-		const isLiteral = ir.op[maker] === Op.Object;
+		if (ir.op[maker] === Op.Array) {
+			if (name === "length") return this.#constant(ir.c[maker]);
+			if (!isIndex(name)) return undefined;
+			if (Number(name) < ir.c[maker]!) return ir.operands[ir.b[maker]! + Number(name)]!;
+			// A locked prototype has no elements, and nothing can give it one.
+			return ir.fixedBuiltins ? this.#constant(undefined) : undefined;
+		}
+		const isObject = ir.op[maker] === Op.Object;
 		const { returns } = this.#copied.get(maker) ?? {};
 		if (returns !== undefined)
 			return returns.includes(name) ? this.#leave(maker, group, name) : undefined;
 		let entries = this.#entries.get(maker);
 		if (entries === undefined) {
-			const names = isLiteral
+			const names = isObject
 				? ir.literals[ir.a[maker]!]!.map((property) => property.name)
 				: this.#calls.get(maker)!.fields;
 			entries = new Map(names.map((of, entry) => [of, entry]));
 			this.#entries.set(maker, entries);
 		}
 		const entry = entries.get(name);
-		if (isLiteral)
+		if (isObject)
 			return entry === undefined ? undefined : ir.operands[ir.b[maker]! + entry]!;
 		let elements = this.#elements.get(maker);
 		if (elements === undefined) {
@@ -1045,6 +1163,16 @@ class RecordFields {
 			this.#elements.set(maker, elements);
 		}
 		return entry === 0 ? maker : elements[entry! - 1];
+	}
+
+	/** The operation that stands for a Number, or for `undefined`, wherever a field is one. */
+	#constant(value: number | undefined): number {
+		let constant = this.#constants.get(value);
+		if (constant === undefined) {
+			constant = this.#create(value === undefined ? Op.Undefined : Op.Number, 0, value);
+			this.#constants.set(value, constant);
+		}
+		return constant;
 	}
 
 	#decideLeaving(block: number, input: Input): void {
@@ -1185,7 +1313,7 @@ class RecordFields {
 			for (const { stored } of group.accesses)
 				bytes += operationBytes(stored === undefined ? Op.GetNamed : Op.SetNamed, false);
 			for (const { value } of group.records)
-				if (ir.op[value] === Op.Object) bytes += operationBytes(Op.Object, false);
+				if (isLiteral(ir.op[value]!)) bytes += operationBytes(ir.op[value]!, false);
 			if (count * MOVE_BYTES > bytes) keep(group, "size", group.records[0]!.value);
 		}
 	}
@@ -1310,13 +1438,13 @@ class RecordFields {
 			if (keeper !== undefined) continue;
 			for (const { value, home } of records)
 				if (isLate) continue;
-				else if (ir.op[value] === Op.Object) removed.add(value);
+				else if (isLiteral(ir.op[value]!)) removed.add(value);
 				else if (ir.op[value] === Op.Phi) {
 					removed.add(value);
 					joined.add(home);
 				}
 			for (const check of checks) removed.add(check);
-			for (const { index, name, stored, parameter, found } of accesses) {
+			for (const { index, name, stored, parameter, gives, found } of accesses) {
 				if (parameter !== undefined) {
 					if (stored !== undefined) continue;
 					const parameters = given.get(index) ?? new Map<number, Map<string, number>>();
@@ -1324,8 +1452,8 @@ class RecordFields {
 					const values = parameters.get(parameter) ?? new Map<string, number>();
 					parameters.set(parameter, values.set(name, found));
 				} else if (ir.op[index] !== Op.Return) {
-					removed.add(index);
-					if (stored === undefined) forward.set(index, found);
+					removed.add(gives ?? index);
+					if (gives !== undefined) forward.set(gives, found);
 				} else if (!returns.has(index)) {
 					// The first field takes the place of the record, and the others follow it.
 					returns.add(index);
@@ -1355,6 +1483,7 @@ class RecordFields {
 			if (keeper === undefined && isLate) this.#makeObject(graph, records[0]!);
 		for (const block of joined) this.#passFewer(graph, block, removed);
 		this.#placePhis(graph);
+		graph.blocks[0]!.unshift(...this.#constants.values());
 		const copied = new Map<number, CopiedFields>();
 		for (const [call, parameters] of given)
 			copied.set(call, { given: parameters, left: [] });
@@ -1369,8 +1498,8 @@ class RecordFields {
 	/** Has a family make the object of a record itself that a call gives the fields of. */
 	#makeObject(graph: Graph, { value: maker, home, fields }: PrivateRecord): void {
 		const { ir, uses } = this.#analysis;
-		if (ir.op[maker] === Op.Object) return;
-		const names = this.#namesOf(maker)!;
+		if (isLiteral(ir.op[maker]!)) return;
+		const made = this.#madeOf(maker)!;
 		const places = (this.#places ??= new ReadPlaces(ir));
 		graph.a.push(0);
 		graph.b.push(0);
@@ -1388,8 +1517,8 @@ class RecordFields {
 		makeRecord(
 			graph,
 			object,
-			names,
-			names.map((name) => fields.get(name)!.values[0]!),
+			made,
+			made.names.map((name) => fields.get(name)!.values[0]!),
 		);
 		const block = graph.blocks[home]!;
 		const further = this.#elements.get(maker)?.length ?? 0;
@@ -1405,11 +1534,12 @@ class RecordFields {
 			const last = ir.blockStart[block + 1]! - 1;
 			if (ir.op[last] !== Op.Return || returns.has(last)) continue;
 			const reads = names.map((name) => {
+				const [op, key] = readOf(graph, name);
 				graph.a.push(ir.a[last]!);
-				graph.b.push(graph.names.push(name) - 1);
+				graph.b.push(key);
 				graph.c.push(0);
 				graph.position.push(ir.position[last]!);
-				return graph.op.push(Op.GetNamed) - 1;
+				return graph.op.push(op) - 1;
 			});
 			graph.blocks[block]!.splice(-1, 0, ...reads);
 			graph.a[last] = reads[0]!;
@@ -1443,24 +1573,25 @@ class RecordFields {
 		const apart = this.#groups.filter(isApart);
 		return {
 			removed: apart.flatMap(({ accesses, checks }) => [
-				...accesses.map(({ index }) => index),
+				...accesses.map(({ index, gives = index }) => gives),
 				...checks,
 			]),
 			reads: new Map(
 				apart.flatMap(({ accesses }) =>
-					accesses.flatMap(({ index, stored, found }) =>
-						stored === undefined ? [[index, found] as const] : [],
+					accesses.flatMap(({ gives, found }) =>
+						gives === undefined ? [] : [[gives, found] as const],
 					),
 				),
 			),
 			phis: this.#phis.filter(({ field }) => isApart(field.record.group)),
+			constants: [...this.#constants.values()],
 		};
 	}
 
 	#addCreated(graph: Graph): void {
 		for (const { op, position, a, b } of this.#created) {
 			graph.op.push(op);
-			graph.a.push(a);
+			graph.a.push(op === Op.Number ? graph.constants.push(a) - 1 : a);
 			graph.b.push(b);
 			graph.c.push(0);
 			graph.position.push(position);

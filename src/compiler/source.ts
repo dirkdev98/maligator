@@ -591,6 +591,34 @@ interface PatternSource {
 	readonly nested: boolean;
 	/** Where an array pattern gets its iterator. */
 	readonly at: number;
+	/** The expression that just made the value, which nothing but the pattern can reach yet. */
+	readonly literal?: ESTree.Expression | undefined;
+}
+
+/**
+ * The source of a pattern within another. It shares how that one binds names, and nothing that
+ * is known about the value, since it binds from another one.
+ */
+function nestedSource({ assignment }: PatternSource, at: number): PatternSource {
+	return { text: undefined, nested: true, at, ...(assignment ? { assignment } : {}) };
+}
+
+/** An element of an array literal: its value, and the expression that made it. */
+interface LiteralElement {
+	readonly value: number;
+	readonly literal: ESTree.Expression;
+}
+
+/** The longest array literal whose elements a method call on it reads one by one. */
+const READ_ELEMENTS = 8;
+
+/** Whether the kind of an expression says already that it gives neither null nor undefined. */
+function isNeverNullish(node: ESTree.Expression): boolean {
+	return (
+		(node.type === "Literal" && node.value !== null) ||
+		node.type === "TemplateLiteral" ||
+		node.type === "BinaryExpression"
+	);
 }
 
 /** Meriyah's internal phase bits avoid enabling unrelated syntax via `next`. */
@@ -622,6 +650,8 @@ type Protection = CatchProtection | FinallyProtection;
 
 interface CatchProtection {
 	readonly kind: "catch";
+	/** Whether a `try` statement wrote it, so the function goes on with its locals. */
+	readonly written?: true;
 	readonly landing: number;
 	/** The catch clause, entered with the thrown value in variable `thrown`. */
 	readonly entry: number;
@@ -630,6 +660,8 @@ interface CatchProtection {
 
 interface FinallyProtection {
 	readonly kind: "finally";
+	/** Whether a `try` statement wrote it, so the function goes on with its locals. */
+	readonly written?: true;
 	readonly landing: number;
 	/** The finally block, entered with a `Completion` code and, for a return or throw, its value. */
 	readonly entry: number;
@@ -2006,6 +2038,7 @@ export function analyzeModule(
 						entry.takes,
 						entry.kinds,
 						entry.whole,
+						entry.iterated,
 					]),
 				),
 			),
@@ -6792,13 +6825,19 @@ class FamilyLowering {
 		this.#markEvalScope([node.right]);
 		const lexical = kind && lexicalKind(kind);
 		if (lexical) for (const name of boundNames(target)) this.#declare(name, lexical);
-		const iterable = this.#expression(node.right);
+		const listed = node.await ? undefined : this.#entriesOf(node.right);
+		const iterable = this.#expression(listed ?? node.right);
 		this.#scopes.pop();
 		const at = node.right.start ?? position;
-		this.#nameValue("iterated", at, printedValue(node.right));
-		const record = this.#runtime(node.await ? "getAsyncIterator" : "getIterator", at, [
-			iterable,
-		]);
+		let record: number;
+		if (listed)
+			record = this.#runtime("entriesIterator", this.#positionOf(node.right), [iterable]);
+		else {
+			this.#nameValue("iterated", at, printedValue(node.right));
+			record = this.#runtime(node.await ? "getAsyncIterator" : "getIterator", at, [
+				iterable,
+			]);
+		}
 		const header = builder.enterLoop(position);
 		const body = builder.newBlock();
 		const closing = builder.newBlock();
@@ -6895,6 +6934,7 @@ class FamilyLowering {
 		const cleanup: FinallyProtection | undefined = finalizer
 			? {
 					kind: "finally",
+					written: true,
 					landing: builder.newBlock(),
 					entry: builder.newBlock(),
 					completion: builder.newVariable(),
@@ -6906,6 +6946,7 @@ class FamilyLowering {
 		const rescue: CatchProtection | undefined = handler
 			? {
 					kind: "catch",
+					written: true,
 					landing: builder.newBlock(),
 					entry: builder.newBlock(),
 					thrown: builder.newVariable(),
@@ -7274,6 +7315,7 @@ class FamilyLowering {
 					text: renderedValue(init) ?? (literal ? printedLiteral(init) : undefined),
 					nested: false,
 					at,
+					literal: init,
 					...(dynamicVar || scriptVar || functionVar ? { assignment: true } : {}),
 				});
 			} else {
@@ -7303,21 +7345,28 @@ class FamilyLowering {
 			case "ObjectPattern":
 				this.#objectPattern(target, value, source);
 				return;
-			case "ArrayPattern":
-				if (!source.assignment && this.#simpleArrayPattern(target))
+			case "ArrayPattern": {
+				const elements = this.#literalElements(value, source.literal);
+				if (elements) this.#bindElements(target, elements, source);
+				else if (this.#simpleArrayPattern(target, source))
 					this.#destructure(target, value, source);
 				else this.#arrayPattern(target, value, source);
 				return;
+			}
 			default:
 				this.#reject(target, `unsupported binding pattern ${target.type}`);
 		}
 	}
 
-	/** A default, if any, then the binding of one pattern element. */
+	/**
+	 * A default, if any, then the binding of one pattern element. `literal` is the expression
+	 * that just made what `load` gives, if that is known.
+	 */
 	#bindElement(
 		element: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
 		load: () => number,
 		source: PatternSource,
+		literal?: ESTree.Expression,
 	): void {
 		const position = element.start ?? 0;
 		const target = element.type === "AssignmentPattern" ? element.left : element;
@@ -7344,11 +7393,53 @@ class FamilyLowering {
 			this.#writeTarget(target, bound, position, reference);
 		else
 			this.#bind(target, bound, {
-				...source,
-				text: undefined,
-				nested: true,
-				at: position,
+				...nestedSource(source, position),
+				literal: initializer ? undefined : literal,
 			});
+	}
+
+	/**
+	 * The values and expressions of the elements a pattern gets from `value`, when
+	 * `literal` just made that array and iterating it runs no code of the program.
+	 */
+	#literalElements(
+		value: number,
+		literal: ESTree.Expression | undefined,
+	): Array<LiteralElement> | undefined {
+		if (this.#context.mutablePrimordials || literal?.type !== "ArrayExpression")
+			return undefined;
+		const elements = this.#withoutLiteralSpreads(literal.elements);
+		if (elements.some((element) => element === null || element.type === "SpreadElement"))
+			return undefined;
+		return this.builder.operands(value).map((element, index) => ({
+			value: element,
+			literal: elements[index] as ESTree.Expression,
+		}));
+	}
+
+	/** Binds an array pattern to the elements of a new array, without the array. */
+	#bindElements(
+		pattern: ESTree.ArrayPattern,
+		elements: ReadonlyArray<LiteralElement>,
+		source: PatternSource,
+	): void {
+		const { builder } = this;
+		pattern.elements.forEach((element, index) => {
+			if (element === null) return;
+			const position = element.start ?? pattern.start ?? 0;
+			if (element.type !== "RestElement") {
+				const { value, literal } = elements[index] ?? {};
+				const load = () => value ?? builder.emit(Op.Undefined, position);
+				this.#bindElement(element, load, source, literal);
+				return;
+			}
+			const rest = elements.slice(index).map(({ value }) => value);
+			this.#bindElement(
+				element.argument,
+				() => builder.emit(Op.Array, position, 0, builder.operandList(rest), rest.length),
+				source,
+			);
+		});
 	}
 
 	/**
@@ -7467,22 +7558,42 @@ class FamilyLowering {
 	 * Whether `Destructure` binds it, which steps and closes the iterator before it binds
 	 * any name or runs any default, and holds its elisions in the bits of a positive
 	 * int32. The specification binds each name between two steps, so nothing the
-	 * iterator's code does may depend on a name or change a default.
+	 * iterator's code does may depend on a name or change a default. An assignment also
+	 * leaves the names before a step that throws written, for a `try` around it to read.
 	 */
-	#simpleArrayPattern(pattern: ESTree.ArrayPattern): boolean {
+	#simpleArrayPattern(
+		pattern: ESTree.ArrayPattern,
+		{ assignment }: PatternSource,
+	): boolean {
+		if (assignment && this.#protections.some(({ written }) => written)) return false;
 		const position = pattern.start ?? 0;
+		const isPrivate = (target: ESTree.Node) =>
+			target.type === "Identifier" &&
+			(assignment
+				? this.#isPrivateLocal(target)
+				: !this.#reachableBefore(target.name, position));
 		return pattern.elements.every((element, index) => {
 			if (element === null) return index < 31;
-			if (element.type === "Identifier")
-				return !this.#reachableBefore(element.name, position);
+			if (element.type !== "AssignmentPattern") return isPrivate(element);
 			return (
-				element.type === "AssignmentPattern" &&
-				element.left.type === "Identifier" &&
-				!this.#reachableBefore(element.left.name, position) &&
+				isPrivate(element.left) &&
 				element.right !== undefined &&
 				this.#iterationBlind(element.right)
 			);
 		});
+	}
+
+	/** Whether writing `node` cannot fail and no other code can ever read what it holds. */
+	#isPrivateLocal(node: ESTree.Identifier): boolean {
+		const binding = this.#lookup(node.name);
+		return (
+			binding?.initialized === true &&
+			binding.storage === undefined &&
+			binding.kind !== "const" &&
+			!binding.functionName &&
+			!this.#scopes.some((scope) => this.#evalScopes.has(scope)) &&
+			!this.#hasEnvironmentObject(node.name)
+		);
 	}
 
 	/**
@@ -7575,39 +7686,33 @@ class FamilyLowering {
 				source.assignment && element.argument.type === "Identifier"
 					? this.#targetReference(element.argument)
 					: undefined;
-			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
-			const header = builder.enterLoop(where);
-			const body = builder.newBlock();
-			const exit = builder.newBlock();
-			builder.branch(builder.read(done, where), exit, body, where);
-			builder.seal(body);
-			builder.switchTo(body);
-			const next = step(where);
-			const append = builder.newBlock();
-			builder.branch(builder.read(done, where), exit, append, where);
-			builder.seal(append);
-			builder.switchTo(append);
-			builder.emit(
-				Op.Runtime,
-				where,
-				runtime("arrayAppend"),
-				builder.operandList([rest, next]),
-				2,
+			const collected = builder.newVariable();
+			const live = builder.newBlock();
+			const empty = builder.newBlock();
+			const after = builder.newBlock();
+			builder.branch(builder.read(done, where), empty, live, where);
+			builder.seal(live);
+			builder.switchTo(live);
+			builder.write(
+				collected,
+				this.#unprotected(() => this.#runtime("iteratorRest", where, [record])),
 			);
-			builder.jump(header, where);
-			builder.seal(header);
-			builder.seal(exit);
-			builder.switchTo(exit);
+			builder.write(done, builder.emit(Op.Boolean, where, 1));
+			builder.jump(after, where);
+			builder.seal(empty);
+			builder.switchTo(empty);
+			builder.write(
+				collected,
+				builder.emit(Op.Array, where, 0, builder.operandList([]), 0),
+			);
+			builder.jump(after, where);
+			builder.seal(after);
+			builder.switchTo(after);
+			const rest = builder.read(collected, where);
 			if (member) this.#set(member, rest, where);
 			else if (element.argument.type === "Identifier" && reference)
 				this.#writeTarget(element.argument, rest, where, reference);
-			else
-				this.#bind(element.argument, rest, {
-					...source,
-					text: undefined,
-					nested: true,
-					at: where,
-				});
+			else this.#bind(element.argument, rest, nestedSource(source, where));
 		}
 		this.#leaveFinally();
 		const open = builder.newBlock();
@@ -7786,10 +7891,10 @@ class FamilyLowering {
 	#destructure(
 		pattern: ESTree.ArrayPattern,
 		value: number,
-		{ at, text }: PatternSource,
+		{ at, text, assignment }: PatternSource,
 	): void {
 		const names: Array<{
-			name: string;
+			target: ESTree.Identifier;
 			index: number;
 			initializer: ESTree.Expression | undefined;
 		}> = [];
@@ -7813,7 +7918,7 @@ class FamilyLowering {
 				);
 				return;
 			}
-			names.push({ name: target.name, index, initializer });
+			names.push({ target, index, initializer });
 		});
 		const position = pattern.start ?? 0;
 		if (text !== undefined) this.#nameValue("iterated", at, text);
@@ -7824,12 +7929,18 @@ class FamilyLowering {
 			elisions,
 			pattern.elements.length,
 		);
-		for (const { name, index, initializer } of names) {
+		for (const { target, index, initializer } of names) {
 			const element = this.builder.emit(Op.Element, position, result, index);
-			this.#initialize(
-				name,
-				initializer ? this.#withDefault(element, initializer, name, position) : element,
-			);
+			const bound = initializer
+				? this.#withDefault(
+						element,
+						initializer,
+						this.#nameFor(initializer, target),
+						position,
+					)
+				: element;
+			if (assignment) this.#assignIdentifier(target, bound, position);
+			else this.#initialize(target.name, bound);
 		}
 	}
 
@@ -7850,11 +7961,7 @@ class FamilyLowering {
 					!("regex" in node.argument)
 				);
 			case "Identifier": {
-				if (this.#withDepth > 0 || this.#observesEvalVariables) {
-					const objects: Array<{ binding: Binding | number; object: boolean }> = [];
-					this.#collectEnvironmentObjects(node.name, objects);
-					if (objects.length > 0) return false;
-				}
+				if (this.#hasEnvironmentObject(node.name)) return false;
 				const binding = this.#lookup(node.name);
 				return binding === undefined
 					? node.name === "undefined" && this.#isGlobal(node.name)
@@ -8172,7 +8279,7 @@ class FamilyLowering {
 			case "ThisExpression":
 				return this.#this(position);
 			case "ArrayExpression":
-				return this.#array(node.elements, position);
+				return this.#array(this.#withoutLiteralSpreads(node.elements), position);
 			case "ArrowFunctionExpression":
 				return this.#arrow(node, bindingName);
 			case "FunctionExpression":
@@ -8844,6 +8951,14 @@ class FamilyLowering {
 			}
 	}
 
+	/** Whether an object of a `with` or a direct eval may hold `name`. */
+	#hasEnvironmentObject(name: string): boolean {
+		if (this.#withDepth === 0 && !this.#observesEvalVariables) return false;
+		const objects: Array<{ binding: Binding | number; object: boolean }> = [];
+		this.#collectEnvironmentObjects(name, objects);
+		return objects.length > 0;
+	}
+
 	// Save the winning record before evaluating the rest of the expression.
 	#resolveEnvironment(node: ESTree.Identifier): EnvironmentReference | undefined {
 		if (this.#withDepth === 0 && !this.#observesEvalVariables) return undefined;
@@ -9201,6 +9316,7 @@ class FamilyLowering {
 				text: renderedValue(node.right),
 				nested: false,
 				at: tokenAt(this.#context.text, equals + 1, "", false),
+				literal: node.right,
 				assignment: true,
 			});
 			return value;
@@ -10155,7 +10271,9 @@ class FamilyLowering {
 			if (node.optional) this.#skipNullish(value, position);
 			return this.#invoke(value, reference.receiver, node.arguments, position, callee);
 		}
-		const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
+		const args = this.#withoutLiteralSpreads(node.arguments);
+		if (args !== node.arguments) node = { ...node, arguments: args };
+		const spread = args.some((argument) => argument.type === "SpreadElement");
 		const plain = !node.optional && !spread;
 		const call = (op: OpCode, a: number) => {
 			const values = this.#values(node.arguments);
@@ -10218,6 +10336,8 @@ class FamilyLowering {
 					: builder.emit(Op.ToNumber, position, first, 1);
 			}
 		}
+		const searched = plain ? this.#literalMethod(node, position) : undefined;
+		if (searched !== undefined) return searched;
 		const builtin = plain ? this.#lockedBuiltin(node) : -1;
 		if (builtin >= 0) return call(Op.BuiltinCall, builtin);
 		if (callee.type === "MemberExpression") {
@@ -10277,8 +10397,158 @@ class FamilyLowering {
 		return this.#invoke(value, undefined, node.arguments, position, callee);
 	}
 
+	/**
+	 * `elements` with those of each array literal that is spread among them in its place.
+	 * Iterating a new array runs no code that could tell, unless the program can replace how.
+	 */
+	#withoutLiteralSpreads<Element extends ESTree.Expression | ESTree.SpreadElement | null>(
+		elements: Array<Element>,
+	): Array<Element> {
+		if (this.#context.mutablePrimordials) return elements;
+		const spread = (element: Element) =>
+			element?.type === "SpreadElement" &&
+			element.argument.type === "ArrayExpression" &&
+			!element.argument.elements.includes(null)
+				? (element.argument.elements as Array<Element>)
+				: undefined;
+		if (!elements.some(spread)) return elements;
+		return elements.flatMap((element) => {
+			const inner = spread(element);
+			return inner ? this.#withoutLiteralSpreads(inner) : [element];
+		});
+	}
+
+	/**
+	 * A call of a method that only reads the array, on a short array literal: comparisons
+	 * with each element, or the text of them all. The array would live for nothing else.
+	 */
+	#literalMethod(node: ESTree.CallExpression, position: number): number | undefined {
+		const { callee, arguments: args } = node;
+		if (
+			this.#context.mutablePrimordials ||
+			callee.type !== "MemberExpression" ||
+			callee.computed ||
+			callee.optional ||
+			callee.property.type !== "Identifier" ||
+			callee.object.type !== "ArrayExpression"
+		)
+			return undefined;
+		const { name } = callee.property;
+		const elements = this.#withoutLiteralSpreads(callee.object.elements);
+		if (
+			elements.length === 0 ||
+			elements.length > READ_ELEMENTS ||
+			elements.some((element) => element === null || element.type === "SpreadElement")
+		)
+			return undefined;
+		const literals = elements as ReadonlyArray<ESTree.Expression>;
+		const [argument] = args as ReadonlyArray<ESTree.Expression>;
+		if ((name === "includes" || name === "indexOf") && args.length === 1)
+			return this.#searchElements(literals, argument!, name, position);
+		if (name !== "join" || args.length > 1) return undefined;
+		if (argument === undefined) return this.#joinElements(node, literals, ",");
+		return argument.type === "Literal" && typeof argument.value === "string"
+			? this.#joinElements(node, literals, argument.value)
+			: undefined;
+	}
+
+	#searchElements(
+		elements: ReadonlyArray<ESTree.Expression>,
+		argument: ESTree.Expression,
+		name: "includes" | "indexOf",
+		position: number,
+	): number {
+		const { builder } = this;
+		const values = this.#values(elements);
+		const sought = this.#expression(argument);
+		const result = builder.newVariable();
+		const join = builder.newBlock();
+		const isIndex = name === "indexOf";
+		const compare = (equal: number, index: number) => {
+			const found = builder.newBlock();
+			const next = builder.newBlock();
+			builder.branch(equal, found, next, position);
+			builder.seal(found);
+			builder.switchTo(found);
+			builder.write(
+				result,
+				isIndex ? builder.number(index, position) : builder.emit(Op.Boolean, position, 1),
+			);
+			builder.jump(join, position);
+			builder.seal(next);
+			builder.switchTo(next);
+		};
+		for (const [index, value] of values.entries())
+			compare(builder.emit(Op.StrictEq, position, value, sought), index);
+		// Unlike `===`, `includes` finds NaN.
+		const canBeNaN = (node: ESTree.Expression) =>
+			node.type !== "Literal" && node.type !== "TemplateLiteral";
+		const others = values.filter((_, index) => canBeNaN(elements[index]!));
+		const isNaN = (value: number) => builder.emit(Op.StrictNe, position, value, value);
+		if (!isIndex && others.length > 0 && canBeNaN(argument)) {
+			const nans = builder.newBlock();
+			const missing = builder.newBlock();
+			builder.branch(isNaN(sought), nans, missing, position);
+			builder.seal(nans);
+			builder.switchTo(nans);
+			for (const value of others) compare(isNaN(value), 0);
+			builder.jump(missing, position);
+			builder.seal(missing);
+			builder.switchTo(missing);
+		}
+		builder.write(
+			result,
+			isIndex ? builder.number(-1, position) : builder.emit(Op.Boolean, position, 0),
+		);
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
+		return builder.read(result, position);
+	}
+
+	#joinElements(
+		node: ESTree.CallExpression,
+		elements: ReadonlyArray<ESTree.Expression>,
+		separator: string,
+	): number {
+		const { builder } = this;
+		const position = this.#positionOf(node);
+		const values = this.#values(elements);
+		const parts: Array<number> = [];
+		for (const [index, value] of values.entries()) {
+			if (index > 0 && separator !== "") parts.push(this.#string(node, separator));
+			const text = isNeverNullish(elements[index]!)
+				? value
+				: this.#logical("??", value, position, () => this.#string(node, ""));
+			parts.push(this.#runtime("templatePart", position, [text]));
+		}
+		if (parts.length === 1) return builder.emit(Op.ToString, position, parts[0]);
+		return this.#runtime("templateConcat", position, parts);
+	}
+
 	/** The index in `BUILTINS` of what a call names, or -1 when the program could replace that. */
 	#lockedBuiltin({ callee, arguments: args }: ESTree.CallExpression): number {
+		const named = this.#lockedMember(callee);
+		return named ? builtinOf(named.owner, named.name, args.length) : -1;
+	}
+
+	/** The object that a loop goes over the original `Object.entries` of. */
+	#entriesOf(node: ESTree.Expression): ESTree.Expression | undefined {
+		if (node.type !== "CallExpression" || node.optional || node.arguments.length !== 1)
+			return undefined;
+		const [object] = node.arguments;
+		const named = this.#lockedMember(node.callee);
+		return named?.owner === "Object" &&
+			named.name === "entries" &&
+			object!.type !== "SpreadElement"
+			? object
+			: undefined;
+	}
+
+	/** The `owner.name` that a callee reads from a global the program can't replace. */
+	#lockedMember(
+		callee: ESTree.CallExpression["callee"],
+	): { owner: string; name: string } | undefined {
 		if (
 			this.#context.mutablePrimordials ||
 			this.#withDepth > 0 ||
@@ -10286,12 +10556,11 @@ class FamilyLowering {
 			callee.type !== "MemberExpression" ||
 			callee.computed ||
 			callee.object.type !== "Identifier" ||
-			callee.property.type !== "Identifier"
+			callee.property.type !== "Identifier" ||
+			!this.#isGlobal(callee.object.name)
 		)
-			return -1;
-		const { object } = callee;
-		const builtin = builtinOf(object.name, callee.property.name, args.length);
-		return builtin >= 0 && this.#isGlobal(object.name) ? builtin : -1;
+			return undefined;
+		return { owner: callee.object.name, name: callee.property.name };
 	}
 
 	#directEval(
@@ -10901,6 +11170,8 @@ class FamilyLowering {
 	 */
 	#readModifyWrite(member: Member, position: number): Member {
 		if (member.kind === "named" || member.kind === "private") return member;
+		// Converting a Number runs no code, and the read makes the null check itself.
+		if (this.builder.operation(member.key) === Op.Number) return member;
 		const key = this.builder.emit(Op.PropertyKey, position, member.object, member.key);
 		return { ...member, key };
 	}

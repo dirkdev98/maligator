@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { isLiteral } from "../../src/compiler/fields.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
@@ -18,7 +19,7 @@ import { planUse, sha256 } from "./program.ts";
 const pathsOf = (ir: FamilyIr) =>
 	countPaths(ir, {
 		calls: (index) => ir.op[index] === Op.CallValue,
-		objects: (index) => ir.op[index] === Op.Object,
+		objects: (index) => isLiteral(ir.op[index]!),
 	});
 
 function planned(source: string): FamilyIr {
@@ -32,7 +33,7 @@ const lowered = (source: string) =>
 	analyzeModule("main.js", "entry", source, { digest: sha256 }).family("use");
 const AMPLE = { operations: 1_000, bytes: 100_000 };
 
-const objects = ({ op }: FamilyIr) => [...op].filter((code) => code === Op.Object).length;
+const objects = ({ op }: FamilyIr) => [...op].filter(isLiteral).length;
 
 type Case = readonly [name: string, source: string];
 
@@ -57,6 +58,14 @@ describe("only a path that hands a record to unknown code makes its object, once
 		[
 			"with a handler around it",
 			"export function use(a, observe) { const p = { a, seen: 0 }; if (observe) { try { observe(p) } catch { return 0 } } return p.a }",
+		],
+		[
+			"of an array that the others read by index",
+			"export function use(x, y, observe) { const p = [x, y]; p[0] = y; if (observe) observe(p); p[1] = p[0]; return p[0] - p[1] }",
+		],
+		[
+			"of an array that nothing else reads",
+			"export function use(x, debug, observe) { const p = [x, 1]; if (debug) observe(p); return x }",
 		],
 	])("%s", (_, source) => {
 		const paths = pathsOf(planned(source));
@@ -159,6 +168,14 @@ describe("a record stays the one object that its literal makes", () => {
 		[
 			"when asking for it in every round of a loop is more code than a small function may get",
 			"export function use(n, at, observe) { const p = { sum: 0 }; for (let i = 0; i < n; i++) { p.sum += i; if (i === at) observe(p) } return p.sum }",
+		],
+		[
+			"when the length of an array decides the other path",
+			"export function use(a, flag, observe) { const p = [a, 1]; if (flag) observe(p); return p.length }",
+		],
+		[
+			"when a read past the end of an array asks its prototype",
+			"export function use(a, flag, observe) { const p = [a, 1]; if (flag) observe(p); return p[2] }",
 		],
 		[
 			"when a name of run time picks the field on the other path",

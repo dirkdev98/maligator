@@ -314,6 +314,51 @@ describe.skipIf(!buildsNative)("mutable primordials", () => {
 		`,
 		],
 		[
+			"reads what an array inherits for its holes, and asks the iteration of the moment",
+			`
+			const pair = ([a, b]) => a + ":" + b;
+			const loop = (m) => { let s = ""; for (const [k, v] of m) s += k + "=" + v + ";"; return s };
+			const rest = (l) => { const [a, ...r] = l; return JSON.stringify([a, r]) + (1 in r) };
+			Array.prototype[1] = "inherited";
+			console.log("hole", pair(["x", , 3]));
+			console.log("rest", rest([1, 2, , 4]).length);
+			delete Array.prototype[1];
+			Array.prototype[2] = "third";
+			console.log("rest", rest([1, 2, , 4]));
+			delete Array.prototype[2];
+			const map = new Map([[1, 2]]);
+			const original = Array.prototype[Symbol.iterator];
+			Array.prototype[Symbol.iterator] = function* () { yield "own"; yield "iterator" };
+			const seen = loop(map);
+			Array.prototype[Symbol.iterator] = original;
+			console.log("entry", seen);
+		`,
+		],
+		[
+			"iterates array literals and entries as the program says",
+			`
+			const original = Array.prototype[Symbol.iterator]
+			const map = new Map([["k", 1]])
+			const swap = (a, b) => { [a, b] = [b, a]; return a + ":" + b }
+			const named = (p = [1, 2]) => { const q = [p[0], p[1]]; const [x, y] = q; return x + "," + y + "," + q.length }
+			const pairs = (source) => { let out = ""; for (const [k, v] of source) out += k + "=" + v + ";"; return out }
+			const kinds = (k) => [[k, "b"].includes("a"), [k, 2].join("+"), Math.max(...[1, 2])].join("|")
+			const run = () => console.log(swap("a", "b"), named(), pairs(map), pairs([[5, 6]].entries()), kinds("a"))
+			run()
+			let calls = 0
+			Array.prototype[Symbol.iterator] = function () { calls++; const copy = []; for (let i = 0; i < this.length; i++) copy.push(this[i] + "?"); return original.call(copy) }
+			run()
+			console.log(calls > 0)
+			Array.prototype[Symbol.iterator] = original
+			Array.prototype.includes = () => "includes"
+			Array.prototype.join = function () { return "joined" + this.length }
+			run()
+			Array.prototype[3] = "inherited"
+			const missing = () => { const p = [1, 2]; const [, , , last] = [1, 2, 3, , 5]; return p[3] + last }
+			console.log(missing())
+		`,
+		],
+		[
 			"counts what another function in the place of Object.keys returns",
 			`
 			const keys = (value) => Object.keys(value).length
@@ -7575,6 +7620,207 @@ function* turns(start) { const p = { n: start }; while (p.n < 9) p.n += yield p.
 const it = turns(n); show(it.next().value, it.next(1).value, it.next(1).value, it.next(1).done)
 async function slow(times) { const p = { sum: 0, text: "" }; for (let i = 0; i < times; i++) { p.sum += await i; p.text = [p.text, i] } return [p.sum, String(p.text)] }
 slow(4).then((value) => show(value))`,
+		],
+		[
+			"arrays that only carry values swap, join, grow by a round and come up short",
+			`
+const flip = (a, b) => { [a, b] = [b, a]; return [a, b].join() }
+const joined = (flag, a) => { const p = flag ? [1, a] : [a]; const [x, y = "none", z = step("z", 3)] = p; return [x, y, z, p.length, p[1], p[7]].join("|") }
+const rounds = (limit) => { let p = [0, 1]; for (let i = 0; i < limit && i < 9; i++) p = [p[1], p[0] + p[1]]; return p[0] + "/" + p[1] }
+const caught = (act) => { const p = [0, "none"]; try { p[0]++; p[1] = act(1); p[0]++; p[1] = act(2) } catch { return p[0] + ":" + p[1] } return p[1] }
+const nested = (a) => { const [[x, y = step("y", 2)], { z }, ...rest] = [[a], { z: step("in", a) }, 4, 5]; rest[0]++; return [x, y, z, rest, Array.isArray(rest)].join(";") }
+show(flip(n, "b"), joined(n > 1, n), joined(false, null), joined(true), rounds(n), caught((v) => step("c" + v, v)), caught((v) => step("d" + v, v === 2 ? "throw" : v)), nested(n))`,
+		],
+		[
+			"arrays go between functions as elements, and whole where something else sees them",
+			`
+const text = "ab12cd345";
+function scan(from, kept) { let end = from; while (end < text.length && (text[end] < "a") === (text[from] < "a")) end++; if (kept) return kept; if (end === from) return ["end", from, "extra"]; return [text.slice(from, end), end] }
+const all = () => { let at = 0; const seen = []; for (;;) { const [piece, end, more] = scan(at); if (more) return seen.join(); seen.push(piece); at = end } }
+const other = (kept) => { const [a, b, c] = scan(0, kept); return [a, b, c].join() }
+function area(p, twice) { let sum = 0; for (let i = 0; i < (twice ? 2 : 1); i++) sum += p[0] * p[1] + p.length; return sum }
+function total([x, y = step("missing", 5), z]) { let sum = 0; for (let i = 0; i < 2; i++) sum += x * y; return sum + ":" + z }
+const last = []; function keep(p) { last.push(p); return p[0] }
+const wide = (a) => { const p = [a, 2]; const first = keep(p); last[0][1] = 9; return first + p[1] }
+show(all(), other(), other("xy"), other(new Set([1, 2])), other({ *[Symbol.iterator]() { try { yield 1; yield 2; yield 3; yield 4 } finally { step("closed") } } }))
+show(area([n, 2], true), area({ 0: 1, 1: 2, length: "x" }), area("35"), total([n]), total([n, 2, 3]), total("45"), wide(n), last.length)
+try { total({ 0: 1, 1: 2, length: 2 }) } catch (error) { show(error.name) }`,
+		],
+		[
+			"arrays that are changed in every other way are arrays",
+			`
+const longer = (a) => { const p = [a]; p[1] = 2; p[4] = 5; return [p.length, p.join()] }
+const shorter = (a) => { const p = [a, 2, 3]; p.length = 1; const [x, y] = p; return [x, y, p.length] }
+const holes = (a) => { const p = [a, , 3]; const [x, y = "hole", z] = p; return [x, y, z, 1 in p, p.length] }
+const gone = (a) => { const p = [a, 2]; delete p[0]; return [p[0], 0 in p, p.length] }
+const own = (a) => { const p = [a, 2]; p[Symbol.iterator] = function* () { yield "own" }; const [x, y] = p; return [x, y] }
+const same = (a) => { const p = [a]; const q = p; const r = [...p]; q[0] = 7; return [p === q, p === r, p[0], r[0]] }
+const keyed = (key) => { const p = [n, 2]; p[key] = 9; return [p[0], p[1], p.length, p[key]] }
+const frozen = (a) => { const p = Object.freeze([a]); try { p[0] = 1 } catch (error) { return error.name } }
+show(longer(n), shorter(n), holes(n), gone(n), own(n), same(n), keyed("0"), keyed("x"), keyed(3), frozen(n))
+function* turns(limit) { let p = [0, ""]; while (p[0] < limit && p[0] < 3) { const sent = yield p[0]; p = [p[0] + 1, p[1] + sent] } return p.length + p[1] }
+const it = turns(n); show(it.next().value, it.next("a").value, it.next("b").value, it.next("c").value)
+async function slow() { let p = [1, 2], q = 0; for (let i = 0; i < 3; i++) { [p[0], q] = [await q, p[0]]; p = [p[1], p[0]] } return [p, q] }
+slow().then((value) => show(JSON.stringify(value)))`,
+		],
+		[
+			"an assignment pattern leaves what the iterator and its handler can see",
+			`
+const values = (...items) => ({ [Symbol.iterator]: () => { let at = 0; return { next: () => ({ value: step("next" + at, items[at++]), done: at > items.length }), return() { step("return"); return {} } } } });
+const plain = (source) => { let a = "a", b = "b"; [a, b = a] = source; return [a, b].join() }
+const kept = (source) => { let a = "a", b = "b"; try { [a, b] = source } catch { return a + b } return b + a }
+const seen = (make) => { let a = "a", b = "b"; [a, b] = make(() => a + b); return [a, b].join() }
+const fixed = () => { const c = 1; let a = 0; try { [a, c] = values(5, 6) } catch (error) { return a + error.name } }
+const members = (o) => { let i = 0; [o[i++], o[i++]] = [i, step("value", i)]; return JSON.stringify(o) }
+const setter = { set 0(v) { step("set " + v) }, get length() { return 1 } };
+show(plain(values(1, 2, 3)), plain(values(1)), plain([4]), plain("xyz"), kept(values(1, "throw")), kept(values(1, 2)))
+show(seen((read) => values(1, 2, read())), seen((read) => ({ *[Symbol.iterator]() { yield read(); yield read() } })), fixed(), members({}), members(setter))
+for (const bad of [null, undefined, 5, {}]) try { plain(bad) } catch (error) { show(error.name) }
+try { plain(values("throw")) } catch (error) { show(error.message) }`,
+		],
+		[
+			"an array that a write makes longer counts, and an object is no iterable",
+			`
+const longer = (a) => { const p = [a]; p[3] = 5; return p.length + ":" + p[3] }
+const next = (a) => { const p = [a]; p[1] = 5; const [x, y] = p; return x + y + p.length }
+const none = (a) => { const p = { a }; const [] = p; return p.a }
+const either = (flag, a) => { const p = flag ? [a, 1] : { a }; const [x] = p; return x }
+const caught = (act) => { try { return act(n) } catch (error) { return error.name } }
+const copied = (a) => { const p = [...[a, , 3]]; return [p.length, 1 in p, Object.keys(p).join("/")].join() }
+const passed = (...all) => [all.length, 1 in all].join()
+show(longer(n), next(n), caught(none), caught((a) => either(true, a)), caught((a) => either(false, a)), copied(n), passed(...[n, , 3]))`,
+		],
+		[
+			"a record that a function only hands to itself goes without any field",
+			`
+let left = 3;
+function object(at, end) { if (left-- > 0) object(at, end) }
+function array(at, end) { if (left-- > 0) array(at, end) }
+for (let i = 0; i < n; i++) { object({}, 0); left += 9; array([], 0) }
+show(left, object.length)`,
+		],
+		[
+			"a pattern in another one binds from its own value",
+			`
+{ const { 0: [x, y] } = [[7, n]]; show(x, y); }
+{ const { 0: [x, y], length } = [[7, n], 5]; show(x, y, length); }
+{ const { 0: { 0: [x] } } = [[[n]]]; show(x); }
+{ const { length: size, 1: [x, ...r] } = [0, [n, 2, 3]]; show(size, x, r); }
+{ let x, y; ({ 0: [x, y] } = [[7, n]]); show(x, y); }
+{ const list = [[n, 1]]; const [[a, b], ...[[c], d]] = [...list, [3, 4], 5]; show(a, b, c, d); }
+{ const list = [[n, 1]]; const [first, [a, b] = [8, 9]] = [...list]; show(first, a, b); }
+{ const [[a, b], { c: [d] }] = [[1, n], { c: [4, 5] }]; show(a, b, d); }
+{ const [[a] = [6], [b] = [n]] = [undefined, [3]]; show(a, b); }
+const map = () => new Map([["m", [1, n]], ["o", "xy"]]);
+{ const out = []; for (const [k, [a, b]] of map()) out.push(k, a, b); show(out); }
+{ const out = []; for (const [k, { length }] of map()) out.push(k, length); show(out); }
+{ const out = []; for (const [[a], b] of [["pq", n], [[3, 4], 5]]) out.push(a, b); show(out); }
+{ const out = []; for (const [k, ...[v]] of map()) out.push(k, v); show(out); }
+{ const out = []; for (const { 1: [a, b] } of map()) out.push(a, b); show(out); }
+{ const out = []; for (const [k, [a, b]] of Object.entries({ p: [1, n], q: "zw" })) out.push(k, a, b); show(out); }
+{ const out = []; let k, a, b; for ([k, [a, b]] of map()) out.push(k, a, b); show(out); }
+{ const out = [], o = {}; for ([o.k, [o.a]] of map()) out.push(o.k, o.a); show(out); }
+{ const f = ([[a, b], c] = [[1, n], 3]) => [a, b, c]; show(f(), f([[4, 5], 6])); }
+{ try { for (const [k, [a]] of new Map([["m", 5]])) show(k, a); } catch (e) { show(e.name); } }`,
+		],
+		[
+			"methods that only read a short literal find, join and convert as on an array",
+			`
+const has = (a, k) => [a, "b", 3].includes(k); const at = (a, k) => [a, "b", 3, a].indexOf(k)
+const text = (a, b) => [a, b, "c"].join(), glued = (a) => [a].join("+"), dashed = (a, b) => [a, b].join("--")
+const odd = [NaN, 0, -0, undefined, null, "b", 3, 3n, "3", n]
+for (const a of odd) show(odd.map((k) => (has(a, k) ? 1 : 0) + ":" + at(a, k)).join())
+const named = (name) => ({ toString() { return step(name, name) } })
+show(text(null, undefined), text([1, [2, null]], {}), glued(null), glued(n), dashed(named("x"), named("y")), Math.max(...[n, 3], ...[...[9]]))
+for (const act of [() => [step("e1", 1), step("e2", "throw")].includes(step("k", 1)), () => text(Symbol("s")), () => dashed(named("throw"), named("z"))]) try { show(act()) } catch (error) { show(error.message) }`,
+		],
+		[
+			"an array that only some paths hand on is the same one to all that get it",
+			`
+const got = [];
+const place = (x, hand) => { const at = [x, x + 1]; at[0] += 5; if (hand) { got.push(at); hand(at); at[1] = "own" } const sum = at[0] + ":" + at[1]; if (hand) got.push(at); return sum }
+show(place(n), place(n, () => {}), place(n, (at) => { at.length = 0 }), place(n, (at) => { Object.defineProperty(at, 0, { get() { return step("get", "g") } }) }))
+show(got.map((at) => at.join("/")).join(), got[0] === got[1], got[1] === got[2], got.map((at) => at.length).join(), Array.isArray(got[0]))
+const caught = (hand) => { const at = [n, 0]; try { at[1] = 1; if (hand) hand(at); at[1] = 2 } catch { return at.join() } return at[0] + "|" + at[1] }
+show(caught(), caught((at) => { at[1] = 7; throw new Error() }), caught((at) => { at.push(8) }), caught(Object.freeze))
+const rounds = (limit) => { let out = ""; for (let i = 0; i < limit; i++) { const at = [i, i * 2]; if (i % 3 === 1) got.push(at); at[1]++; out += at[0] + at[1] + ","; } return out }
+got.length = 0; show(rounds(8), JSON.stringify(got))`,
+		],
+		[
+			"an array that one function makes for another is whole wherever something keeps it",
+			`
+const kept = [];
+const keep = (p) => { kept.push(p); p[0]++; p.push("k") };
+function span(text, at) { let end = at; while (text(end)) end++; return [at, end] }
+function later(text, at) { let from = at; while (text(-from)) from++; return span(text, from) }
+function either(flag, at) { let end = at; while (end % 4) end++; if (flag) return [at, end]; return [at, end, "more"] }
+function mixed(flag, at) { let end = at; while (end % 4) end++; return flag ? [at, end] : { 0: at, 1: end, length: 2 } }
+function area([x, y], rounds) { let s = 0; for (let i = 0; i < rounds; i++) s += x * y; return s }
+function size(p, rounds) { let s = 0; for (let i = 0; i < rounds; i++) s += p.length + p[1]; return s }
+const cut = (a) => { const p = [a, 2, 3]; p.length = 1; return p };
+const until = (limit) => (at) => at < limit && at >= 0;
+const some = (go, all) => { const p = span(until(9), 1); if (go) keep(p); return p[0] + p[1] + (all ? p.length : 0) };
+const far = (go) => { const p = later(until(6), 2); const [from, to] = p; if (go) { keep(p); return p.join("/") } return from + to };
+const copy = (go) => { const p = cut(n); if (go) keep(p); return p[0] + ":" + p.length };
+for (const go of [false, true]) show(some(go), some(go, true), far(go), copy(go));
+show(area(span(until(5), 2), 3), area(later(until(5), 2), 3), size(span(until(5), 2), 3), size(either(n > 5, 3), 2), area(either(n > 5, 3), 2));
+const joined = (flag) => { const p = flag ? span(until(3), 1) : [n, 4]; const [a, b] = p; return a + "," + b };
+const lengths = (flag) => { const p = either(flag, 1); const [, , c = "none"] = p; if (p.length > 2) keep(p); return p[1] + c };
+show(joined(true), joined(false), lengths(true), lengths(false));
+for (const flag of [true, false]) try { const [a, b] = mixed(flag, 1); show(a, b) } catch (error) { show(error.name) }
+for (const flag of [true, false]) try { show(area(mixed(flag, 1), 2)) } catch (error) { show(error.name) }
+let total = 0; for (let i = 0; i < 9; i++) { const [a, b] = span(until(i), 0); total += a - b } show(total);
+show(JSON.stringify(kept), kept.every(Array.isArray), new Set(kept).size)`,
+		],
+		[
+			"a loop over the entries of an object reads all of them first",
+			`
+const pairs = (object) => { const out = []; for (const [key, value] of Object.entries(object)) out.push(key, value); return JSON.stringify(out) }
+const whole = (object) => { const out = []; for (const entry of Object.entries(object)) { entry.push(9); out.push(entry) } return JSON.stringify(out) }
+const early = (object) => { for (const [key, value] of Object.entries(object)) if (value === n) return key; return "none" }
+function* lazily(object) { for (const [key, value] of Object.entries(object)) yield key + value }
+const wide = Object.fromEntries(Array.from({ length: 70 }, (_, i) => ["w" + i, i]));
+const traps = { ownKeys(t) { step("keys"); return Reflect.ownKeys(t) }, get(t, k) { return step("get " + String(k), t[k]) } };
+for (const object of [{ a: 1, b: n, 3: "x" }, {}, [5, , n], "h\u00e9", 4, wide, { get g() { return step("g", "got") }, h: n }, { [Symbol("s")]: 1, t: 2 }, new Proxy({ a: 1, b: n }, traps)])
+	show(pairs(object), whole(object), early(object), [...lazily(object)].join())
+for (const bad of [null, undefined, { a: 1, get b() { return step("b", "throw") } }]) try { pairs(bad) } catch (error) { show(error.name, error.message) }
+const gone = { get a() { delete gone.b; return 1 }, b: 2, c: 3 }; show(pairs(gone))
+const grown = { a: 1, b: 2 }; const met = []; for (const [k, v] of Object.entries(grown)) { grown.b = 5; grown.c = 6; met.push(k, v) } show(met.join())
+const mixed = []; for (const [k, v, more = "none"] of Object.entries(grown)) mixed.push(k, v, more); for (const [k, ...rest] of Object.entries(grown)) mixed.push(k, rest.length, rest); for (const { 0: k, length } of Object.entries(grown)) mixed.push(k + length); show(mixed.join())
+{ const Object = { entries: (value) => [[value, "own"]] }; const seen = []; for (const [k, v] of Object.entries(n)) seen.push(k, v); show(seen.join()) }`,
+		],
+		[
+			"a rest element gets a new array of all that is left",
+			`
+const rest = (source) => { const [first, ...others] = source; others.push("own"); return [first, others.length, 1 in others, others] }
+const dense = [{ n: 1 }, { n: 2 }, { n: 3 }], cut = [1, 2], shifted = [0, 1, 2, 3]; cut.length = 4; shifted.shift();
+const own = [1, 2, 3]; own[Symbol.iterator] = function* () { yield "a"; yield "b" };
+for (const source of [dense, [1], [], [1, , 3], cut, shifted, own, "a\u00e9\u{1f600}z", new Map([[1, 2], [3, 4]]), new Set([1, 2, 3]), new Uint8Array([1, 2, 3]), (function* () { yield 1; yield 2; yield 3 })()]) show(JSON.stringify(rest(source)))
+show(dense.length, rest(dense)[3][0] === dense[1])
+const steps = (last) => ({ [Symbol.iterator]: () => { let i = 0; return { next() { step("next"); if (i === 2) return last(); return { value: i++, done: false } }, return() { step("return"); return {} } } } });
+for (const last of [() => ({ done: true }), () => step("last", "throw"), () => 5]) try { show(JSON.stringify(rest(steps(last)))) } catch (error) { show(error.name, error.message) }
+const past = () => { const [a, b, c, ...others] = steps(() => ({ done: true })); return [a, b, c, others.length].join() }; show(past())
+const nested = () => { const [a, ...[b, ...c]] = new Set([1, 2, 3, 4]); const o = {}; let x; [x, ...o.rest] = new Set([1, 2, 3]); return JSON.stringify([a, b, c, x, o]) }; show(nested())`,
+		],
+		[
+			"loops over entries get both values, whatever makes the entries",
+			`
+const map = new Map([["a", n], ["b", 2], ["c", 3]]), set = new Set([4, "five"]);
+const pairs = (source) => { let out = ""; for (const [k, v] of source) out += k + "=" + v + ";"; return out }
+const parts = (source) => { let out = ""; for (const [, v, more = "none"] of source) out += v + more; for (const [k] of source) out += k; for (const [] of source) out += "."; return out }
+const assigned = (source) => { let k, v; for ([k, v] of source) if (v === 2) break; return k + v }
+const closures = (source) => { const all = []; for (const [k, v] of source) all.push(() => k + v); return all.map((read) => read()).join() }
+const within = () => { let out = ""; for (const [k, v] of map) for (const [i, x] of [k, v].entries()) { for (const [s] of set.entries()) out += s; out += i + x } return out }
+const holed = [1, , 3]; const typed = new Uint8Array([7, 8]);
+show(pairs(map), pairs(set.entries()), pairs(holed.entries()), pairs(typed.entries()), pairs(Object.entries({ x: 1, y: n })), pairs(["ab", [1, 2], new Set([5, 6])]))
+show(parts(map), parts([...map]), assigned(map), assigned([[1, 2], [3, 4]]), closures(map), within())
+const grown = new Map([[1, 1]]); let turns = 0; for (const [k, v] of grown) { if (turns++ < 5) grown.set(k + 1, v * 2); grown.delete(k) } show(turns, grown.size)
+const it = map.entries(); it.next(); show(pairs(it), pairs(it))
+function* lazy() { try { for (const [k, v] of map) yield k + v } finally { step("end") } } const g = lazy(); show(g.next().value, g.next().value, g.return(5).value)
+class Own extends Map { *[Symbol.iterator]() { yield ["own", 1] } } show(pairs(new Own([[1, 2]])))
+for (const bad of [[1], [[1, 2], null], 5]) try { pairs(bad) } catch (error) { show(error.message) }
+const slow = async () => { let out = ""; for (const [k, v] of map) { await null; out += k + v } for await (const [k, v] of map) out += v + k; return out }
+slow().then((value) => show(value))`,
 		],
 	])("%s", (_, source) => {
 		agreeWithNode(prelude + source, undefined, [["7"], ["0"], ["abc"]]);

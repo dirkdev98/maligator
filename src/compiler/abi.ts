@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 110;
+export const PACK_ABI_VERSION = 111;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -72,6 +72,8 @@ export const HELPERS = {
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorStepEntry: "_mal_poc_iterator_step_entry",
 	iteratorSkip: "_mal_poc_iterator_skip",
+	iteratorRest: "_mal_poc_iterator_rest",
+	entriesIterator: "_mal_poc_entries_iterator",
 	iteratorClose: "_mal_poc_iterator_close",
 	iteratorCloseQuietly: "_mal_poc_iterator_close_quietly",
 	loadPrivate: "_mal_poc_load_private",

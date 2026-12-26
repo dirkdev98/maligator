@@ -4,6 +4,7 @@ import { familyBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { onlyRefusesNullish } from "./demand.ts";
 import { dominates } from "./dominators.ts";
+import { accessedField, isLiteral, literalNames, writesProperty } from "./fields.ts";
 import {
 	compact,
 	ReadPlaces,
@@ -25,13 +26,14 @@ import { makeRecord, takeLiteralsApart } from "./records.ts";
  * then leaves out. A use that needs the object makes it from the fields as they are there,
  * and leaves it in one more field for the uses after it. All of them have to get the same
  * object, and to read and write its fields instead, since code that got it may have changed
- * those or put accessors in their place.
+ * those or put accessors in their place. The record of an array has its indices as names.
  */
 export function makeObjectsLate(
 	ir: FamilyIr,
 	{ revisits, growth }: { readonly revisits: OptionalRevisits; readonly growth: Growth },
 ): FamilyIr {
-	if (!ir.op.includes(Op.Object)) return ir;
+	// The object has to be left out on one path and made on another.
+	if (ir.blocks === 1 || !ir.op.some(isLiteral)) return ir;
 	let analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
 	const late = findLateRecords(analysis, revisits);
 	if (late.length === 0) {
@@ -59,12 +61,16 @@ export function makeObjectsLate(
 	return result;
 }
 
+/** The longest array literal that becomes a record. */
+const MAX_ELEMENTS = 16;
+
 /** Whether the object of a record is there: on no path, on some or on all of them. */
 const Made = { no: 0, maybe: 1, yes: 2 } as const;
 
 /** A literal whose object only some paths need. */
 interface LateRecord {
 	readonly literal: number;
+	readonly isArray: boolean;
 	/** The names of its fields, in the order that the object gets them. */
 	readonly names: ReadonlyArray<string>;
 	/** The operations that only read or write a field. */
@@ -83,7 +89,7 @@ function findLateRecords(
 ): Array<LateRecord> {
 	const { ir } = analysis;
 	const found: Array<LateRecord> = [];
-	const first = ir.op.indexOf(Op.Object);
+	const first = ir.op.findIndex(isLiteral);
 	if (first < 0) return found;
 	const places = new ReadPlaces(ir);
 	// Each question looks at a block once. More records may have it look again.
@@ -97,19 +103,18 @@ function findLateRecords(
 	};
 	const asked = payer();
 	const followed = payer();
-	for (
-		let literal = first;
-		literal >= 0;
-		literal = ir.op.indexOf(Op.Object, literal + 1)
-	) {
-		const properties = ir.literals[ir.a[literal]!]!;
-		if (properties.some(({ kind }) => kind !== "data")) continue;
-		const names = [...new Set(properties.map(({ name }) => name))];
+	for (let literal = first; literal < ir.length; literal++) {
+		if (!isLiteral(ir.op[literal]!)) continue;
+		const isArray = ir.op[literal] === Op.Array;
+		if (isArray && ir.c[literal]! > MAX_ELEMENTS) continue;
+		const properties = literalNames(ir, literal);
+		if (properties === undefined) continue;
+		const names = [...new Set(properties)];
 		const uses = usesOf(analysis, literal, new Set(names), places);
 		if (uses === undefined || !isWorthwhile(analysis, literal, uses.needing, asked))
 			continue;
 		const made = followObject(analysis, literal, uses.needing, followed);
-		if (made !== undefined) found.push({ literal, names, ...uses, made });
+		if (made !== undefined) found.push({ literal, isArray, names, ...uses, made });
 	}
 	return found;
 }
@@ -174,14 +179,14 @@ export function lateUse(
 	const needing = new Set<number>();
 	for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
 		const user = uses.users[at]!;
-		const op = ir.op[user];
+		const op = ir.op[user]!;
 		if (op === Op.Jump) return undefined;
-		if (op === Op.GetNamed) names.add(ir.names[ir.b[user]!]!);
+		const name = accessedField(ir, user);
+		if (name !== undefined && !writesProperty(op)) names.add(name);
 		else if (onlyRefusesNullish(ir, user)) continue;
 		else if (op === Op.Call && (calls.has(user) || takes(user))) calls.add(user);
 		else if (
-			op === Op.SetNamed ||
-			op === Op.SetNamedSloppy ||
+			writesProperty(op) ||
 			blockOf[user] === blockOf[value] ||
 			!canMakeBefore(analysis, user, blockOf[user]!)
 		)
@@ -207,13 +212,8 @@ function accessesField(
 	literal: number,
 	names: ReadonlySet<string>,
 ): boolean {
-	const op = ir.op[user]!;
-	const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
-	return (
-		(isWrite || op === Op.GetNamed) &&
-		ir.a[user] === literal &&
-		names.has(ir.names[ir.b[user]!]!)
-	);
+	const name = accessedField(ir, user);
+	return name !== undefined && ir.a[user] === literal && names.has(name);
 }
 
 /**
@@ -347,12 +347,15 @@ class LateObjects {
 			}
 			const first = ir.b[literal]!;
 			const values = [...ir.operands.subarray(first, first + ir.c[literal]!)];
-			const properties = [...ir.literals[ir.a[literal]!]!];
+			const properties: Array<LiteralProperty> = record.isArray
+				? record.names.map((name) => ({ kind: "data", name }))
+				: [...ir.literals[ir.a[literal]!]!];
 			if (this.#asked.has(record)) {
 				properties.push({ kind: "data", name });
 				values.push(none);
 			}
 			records.add(properties);
+			graph.op[literal] = Op.Object;
 			graph.a[literal] = graph.literals.push(properties) - 1;
 			graph.b[literal] = graph.operands.length;
 			graph.c[literal] = values.length;
@@ -425,13 +428,17 @@ class LateObjects {
 	}
 
 	/** Makes the object of a record from its fields. */
-	#make(block: number, { literal, names }: LateRecord, position: number): number {
+	#make(
+		block: number,
+		{ literal, isArray, names }: LateRecord,
+		position: number,
+	): number {
 		const graph = this.#graph;
 		const values = names.map((name) =>
 			this.#read(block, literal, this.#nameOf(name), position),
 		);
 		const object = this.#operation(Op.Object, position);
-		makeRecord(graph, object, names, values);
+		makeRecord(graph, object, isArray ? { names, iterated: true } : { names }, values);
 		graph.blocks[block]!.push(object);
 		return object;
 	}
@@ -466,11 +473,24 @@ class LateObjects {
 		return { object, without, having };
 	}
 
+	/** Has an access of a record by an index use the name that its field has. */
+	#useName(access: number, original = access): void {
+		const { ir } = this.#analysis;
+		const graph = this.#graph;
+		const op = graph.op[access]!;
+		if (op === Op.GetElement) graph.op[access] = Op.GetNamed;
+		else if (op === Op.SetElement) graph.op[access] = Op.SetNamed;
+		else if (op === Op.SetElementSloppy) graph.op[access] = Op.SetNamedSloppy;
+		else return;
+		graph.b[access] = this.#nameOf(accessedField(ir, original)!);
+	}
+
 	/** Adds the accesses of `run` to a block. Gives the values of its reads. */
 	#copyRun(
 		run: ReadonlyArray<number>,
 		block: number,
 		target: number,
+		isRecord: boolean,
 	): ReadonlyArray<number> {
 		const { op, b, c, position, blocks } = this.#graph;
 		const copies = new Map<number, number>();
@@ -480,7 +500,8 @@ class LateObjects {
 			const copy = this.#operation(op[at]!, position[at]!, target, b[at], stored);
 			copies.set(at, copy);
 			blocks[block]!.push(copy);
-			if (op[at] === Op.GetNamed) values.push(copy);
+			if (isRecord) this.#useName(copy, at);
+			if (!writesProperty(op[at]!)) values.push(copy);
 		}
 		return values;
 	}
@@ -546,6 +567,7 @@ class LateObjects {
 			if (accessed === undefined || madeOf(accessed) !== Made.maybe) {
 				if (accessed !== undefined && madeOf(accessed) === Made.yes)
 					graph.a[index] = this.#read(block, accessed.literal, this.#object, position);
+				else if (accessed !== undefined) this.#useName(index);
 				graph.blocks[block]!.push(index);
 				continue;
 			}
@@ -556,11 +578,11 @@ class LateObjects {
 				if (accessed.needs.has(pending[next]!)) break;
 				run.push(pending[next++]!);
 			}
-			const reads = run.filter((at) => graph.op[at] === Op.GetNamed);
+			const reads = run.filter((at) => !writesProperty(graph.op[at]!));
 			if (block !== first || !this.#readAhead(accessed, first, run, phis)) {
 				const test = this.#test(block, accessed, position);
-				const fields = this.#copyRun(run, test.without, accessed.literal);
-				const values = this.#copyRun(run, test.having, test.object);
+				const fields = this.#copyRun(run, test.without, accessed.literal, true);
+				const values = this.#copyRun(run, test.having, test.object, false);
 				const having = this.#check(test.having, handler, position);
 				block = this.#newBlock();
 				graph.blocks[block]!.push(...reads);
@@ -618,7 +640,7 @@ class LateObjects {
 		const isDue = (edge: number) => this.#needing.has(edge) && !this.#ends.has(edge);
 		if (
 			isChecked(ir, block) ||
-			run.some((at) => graph.op[at] !== Op.GetNamed && phis.has(graph.c[at]!)) ||
+			run.some((at) => writesProperty(graph.op[at]!) && phis.has(graph.c[at]!)) ||
 			from
 				.subarray(predecessorStart[block], predecessorStart[block + 1])
 				.some((edge) => isDue(edge) || madeAfter(edge) === Made.maybe)
@@ -627,14 +649,14 @@ class LateObjects {
 		const position = graph.position[run[0]!]!;
 		for (const [edge, last] of this.#entriesOf(block)) {
 			const jump = graph.blocks[last]!.pop()!;
-			const object =
-				madeAfter(edge) === Made.no
-					? record.literal
-					: this.#read(last, record.literal, this.#object, position);
-			this.#passMore(jump, this.#copyRun(run, last, object));
+			const isRecord = madeAfter(edge) === Made.no;
+			const object = isRecord
+				? record.literal
+				: this.#read(last, record.literal, this.#object, position);
+			this.#passMore(jump, this.#copyRun(run, last, object, isRecord));
 			graph.blocks[last]!.push(jump);
 		}
-		body.push(...run.filter((at) => graph.op[at] === Op.GetNamed));
+		body.push(...run.filter((at) => !writesProperty(graph.op[at]!)));
 		return true;
 	}
 

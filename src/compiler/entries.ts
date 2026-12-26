@@ -18,7 +18,8 @@ import {
 	SIGNATURE_PARAMETERS,
 } from "./calls.ts";
 import { MEAN_BYTES } from "./code-size.ts";
-import { MAX_FIELDS } from "./demand.ts";
+import { canPass, MAX_FIELDS } from "./demand.ts";
+import { carriedFields, ITERATED, madeOf } from "./fields.ts";
 import type { Signature } from "./ir.ts";
 import type { LimitsProfile } from "./limits.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -42,6 +43,8 @@ export interface PrivateEntry {
 	 * make that object on the paths that need it.
 	 */
 	readonly whole?: ReadonlyArray<string>;
+	/** The object of `fields` is an array each time, so a caller can iterate it. */
+	readonly iterated?: true;
 	/** What each of `fields` is when its callers keep to its signature. Left out for no fields. */
 	readonly kinds?: ReadonlyArray<number>;
 	/** The parameters that it gets the fields of, as arguments in the place of the object. */
@@ -59,6 +62,8 @@ export interface PrivateEntry {
 export interface TakenRecord {
 	readonly parameter: number;
 	readonly names: ReadonlyArray<string>;
+	/** Its object has to be an array, with elements for its fields, since the entry iterates it. */
+	readonly iterated?: true;
 }
 
 /** What an entry gets as each of its arguments: one of its function, or a field of that. */
@@ -84,11 +89,19 @@ export function fieldOrder({
 }): string {
 	return JSON.stringify([
 		fields,
-		takes.map(({ parameter, names }) => [parameter, names]),
+		takes.map(({ parameter, names, iterated }) => [parameter, names, iterated === true]),
 	]);
 }
 
-/** The fields that the entry gives which answers a request of the same family. */
+/** All that callers of an entry can ask of the object it makes. */
+export function givenBy({
+	fields,
+	iterated,
+}: Pick<PrivateEntry, "fields" | "iterated">): ReadonlyArray<string> {
+	return iterated ? [...fields, ITERATED] : fields;
+}
+
+/** What `givenBy` says of the entry that answers a request of the same family. */
 type FieldsGiven = (request: number) => ReadonlyArray<string>;
 
 /** Whether a call passes a record for every parameter that an entry gets the fields of. */
@@ -97,14 +110,15 @@ function passesRecords(
 	takes: ReadonlyArray<TakenRecord>,
 	fieldsGiven: FieldsGiven,
 ): boolean {
-	return takes.every(({ parameter, names }) => {
+	return takes.every(({ parameter, names, iterated }) => {
 		const record = records?.[parameter];
+		const needed = iterated ? [...names, ITERATED] : names;
 		return record && "made" in record
 			? record.made.every((request) => {
 					const given = fieldsGiven(request);
-					return names.every((name) => given.includes(name));
+					return needed.every((name) => given.includes(name));
 				})
-			: defines(record, names);
+			: defines(record, needed);
 	});
 }
 
@@ -156,7 +170,7 @@ export function privateEntries(
 	const passed = passedNumbers(families, shapes);
 	const numbers = numericEntries(families, shapes, passed, calleeOf, limits);
 	const entries = families.flatMap(({ name, calls }): Array<PrivateEntry> => {
-		const { fields, takes, whole } = shapes.get(name) ?? WHOLE;
+		const { fields, takes, whole, iterated } = shapes.get(name) ?? WHOLE;
 		const numeric = numbers.get(name);
 		if (fields.length === 0 && takes.length === 0 && numeric === undefined) return [];
 		if (fields.length === 0 && takes.length === 0)
@@ -175,6 +189,7 @@ export function privateEntries(
 			fields,
 			...(fields.length === 0 ? {} : { kinds }),
 			...(whole === undefined ? {} : { whole }),
+			...(iterated === undefined ? {} : { iterated }),
 			...(takes.length === 0 ? {} : { takes }),
 		};
 		// Any others come in a vector, like the arguments of any function.
@@ -208,7 +223,7 @@ export function privateEntries(
 
 /** The records that an entry does without. */
 type Shape = Required<Pick<PrivateEntry, "fields" | "takes">> &
-	Pick<PrivateEntry, "whole">;
+	Pick<PrivateEntry, "whole" | "iterated">;
 
 const WHOLE: Shape = { fields: [], takes: [] };
 
@@ -239,7 +254,7 @@ interface Sharer {
 	splits: boolean;
 	/** The names that its callers may ask for. Only grows. */
 	readonly wanted: Set<string>;
-	/** How many requests do with those. */
+	/** How many calls do with those, by `weightOf`. */
 	answers: number;
 }
 
@@ -437,7 +452,10 @@ function neededOf({ from, to, request, hands }: SharedCall): Set<string> | undef
 	if (returned === true) return from?.splits === true ? new Set(from.wanted) : undefined;
 	if (demand === undefined) return undefined;
 	if (whole === true && !to.isAlike) return undefined;
-	const needed = new Set([...demand, ...(whole === true ? to.defined : [])]);
+	const needed = new Set([
+		...demand,
+		...(whole === true ? madeOf(to.defined).names : []),
+	]);
 	for (const [taker, argument] of hands) {
 		if (taker === undefined) return undefined;
 		if (argument >= taker.parameters) continue;
@@ -503,17 +521,32 @@ function shapesOf(publicCalls: ReadonlyArray<SharedCall>): Map<string, Shape> {
 	return new Map(
 		[...reached].flatMap(([sharer, fields]) => {
 			const takes = takesOf(sharer);
-			if (fields.size + takes.length === 0) return [];
+			const given = carriedFields(fields).sort();
+			if (given.length + takes.length === 0) return [];
 			const { name, defined, isAlike } = sharer;
-			const whole =
-				isAlike && fields.size === defined.size ? { whole: [...defined] } : {};
-			return [[name, { fields: [...fields].sort(), ...whole, takes }]];
+			const isWhole = isAlike && madeOf(defined).names.every((of) => fields.has(of));
+			const isIterated = given.length > 0 && defined.has(ITERATED);
+			return [
+				[
+					name,
+					{
+						fields: given,
+						...(isWhole ? { whole: [...defined] } : {}),
+						...(isIterated ? { iterated: true } : {}),
+						takes,
+					},
+				],
+			];
 		}),
 	);
 }
 
 function takesOf({ names }: Sharer): Array<TakenRecord> {
-	return [...names].map(([parameter, of]) => ({ parameter, names: [...of].sort() }));
+	return [...names].map(([parameter, of]) => ({
+		parameter,
+		names: carriedFields(of).sort(),
+		...(of.has(ITERATED) ? { iterated: true } : {}),
+	}));
 }
 
 /**
@@ -527,11 +560,20 @@ function followHands({ names, hands }: Sharer): boolean {
 		if (own === undefined) continue;
 		const needed = to.names.get(argument);
 		const before = own.size;
-		if (needed === undefined) names.delete(parameter);
-		else for (const name of needed) own.add(name);
-		changed ||= needed === undefined || own.size > before;
+		if (needed !== undefined) for (const name of needed) own.add(name);
+		const isLost = needed === undefined || !canPass(own);
+		if (isLost) names.delete(parameter);
+		changed ||= isLost || own.size > before;
 	}
 	return changed;
+}
+
+/** How many calls one in a loop counts as: each time around makes one small object less. */
+const REPEATED_CALLS = 3;
+
+/** How many calls a call counts as. */
+function weightOf({ request }: SharedCall): number {
+	return request.consumes?.repeats ? REPEATED_CALLS : 1;
 }
 
 /**
@@ -546,11 +588,11 @@ function settleMade(sharer: Sharer, limits: LimitsProfile): boolean {
 	for (const call of calls) {
 		const needed = neededOf(call);
 		if (needed === undefined) continue;
-		sharer.answers++;
+		sharer.answers += weightOf(call);
 		for (const name of needed) wanted.add(name);
 	}
 	sharer.splits =
-		wanted.size <= MAX_FIELDS &&
+		carriedFields(wanted).length <= MAX_FIELDS &&
 		operations <= limits.record * sharer.answers &&
 		makerBytes <= limits.record * MEAN_BYTES * sharer.answers &&
 		makers.every(({ splits }) => splits);
@@ -577,7 +619,7 @@ function settleTaken(taker: Sharer, limits: LimitsProfile): boolean {
 		for (const [parameter, needed] of names)
 			if (passesRecord(call, parameter, needed)) taken |= 1 << parameter;
 		const vote = 2 * taken + (neededOf(call) === undefined ? 0 : 1);
-		if (taken !== 0) votes.set(vote, (votes.get(vote) ?? 0) + 1);
+		if (taken !== 0) votes.set(vote, (votes.get(vote) ?? 0) + weightOf(call));
 	}
 	let best = 0;
 	let most = taker.answers;
@@ -585,7 +627,7 @@ function settleTaken(taker: Sharer, limits: LimitsProfile): boolean {
 		const taken = offer >> 1;
 		let passed = parameters - sizeOf(taken);
 		for (const [parameter, needed] of names)
-			if ((taken & (1 << parameter)) !== 0) passed += needed.size;
+			if ((taken & (1 << parameter)) !== 0) passed += carriedFields(needed).length;
 		if (passed > PASSED_FIELDS) continue;
 		let served = 0;
 		for (const [vote, count] of votes) if ((offer & ~vote) === 0) served += count;
@@ -706,7 +748,7 @@ function passedNumbers(
 		others: ReadonlyArray<CallRequest>,
 		from: FieldTaker | undefined,
 		fieldsGiven: FieldsGiven = (made) =>
-			shapes.get(calledFunction(others[made]!))?.fields ?? [],
+			givenBy(shapes.get(calledFunction(others[made]!)) ?? WHOLE),
 	): boolean => {
 		const shape = exact === true ? shapes.get(calledFunction({ callee })) : undefined;
 		return (
@@ -741,7 +783,7 @@ function passedNumbers(
 		return mayReach(request, others, from, (made) => {
 			const maker = others[made]!;
 			return isAnswered(maker, others, from, answered, asked)
-				? (shapes.get(calledFunction(maker))?.fields ?? [])
+				? givenBy(shapes.get(calledFunction(maker)) ?? WHOLE)
 				: [];
 		});
 	};
@@ -1272,7 +1314,8 @@ function recordWithin(
 	if ("names" in record) return { names: record.names };
 	if ("made" in record) return record;
 	const taken = takes.find(({ parameter }) => parameter === record.parameter);
-	return taken === undefined ? null : { names: taken.names };
+	if (taken === undefined) return null;
+	return { names: taken.iterated ? [...taken.names, ITERATED] : taken.names };
 }
 
 /** The arguments that an entry takes as Numbers. */

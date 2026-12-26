@@ -161,6 +161,15 @@ describe("functions that call each other start with every entry", () => {
 	});
 });
 
+test("a call in a loop makes an entry for fields pay sooner", () => {
+	const place = `function place(n) { ${"n = n * 3 - 1; ".repeat(45)}return { at: n } }\n`;
+	const once = "export const use = (list) => place(list.length).at";
+	const repeated =
+		"export const use = (n) => { while (n < 9) n = place(n).at; return n }";
+	expect(entries(place + once)).toEqual([]);
+	expect(entries(place + repeated)).toEqual(["place"]);
+});
+
 describe("every limit follows the profile of the build", () => {
 	const many = Array.from({ length: 100 }, (_, at) => at);
 	/** How much of something a module gets under a profile, which its limit decides. */

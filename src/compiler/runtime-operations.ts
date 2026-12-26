@@ -698,6 +698,18 @@ const OPERATIONS = [
 	 * the literal goes on with, for which the copy leaves room.
 	 */
 	{ name: "cloneObject", operands: exactly(2), paths: dispatched(Type.object) },
+	/** An array of all values that the iterator of a record has left. */
+	{
+		name: "iteratorRest",
+		operands: exactly(1),
+		paths: direct("iteratorRest", Type.object),
+	},
+	/** `getIterator` of what the original `Object.entries` gives for its operand. */
+	{
+		name: "entriesIterator",
+		operands: exactly(1),
+		paths: direct("entriesIterator", Type.object),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

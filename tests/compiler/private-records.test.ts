@@ -422,6 +422,18 @@ describe("finding out about many records or fields looks at each of them a few t
 			none,
 		],
 		[
+			"records that one array holds",
+			(count) =>
+				`function f(a) { const all = [${many(count, () => "{ n: a }")}]; return [${many(count, (at) => `all[${at}].n`)}] }`,
+			none,
+		],
+		[
+			"arrays that meet at one join and are written there",
+			(count) =>
+				`function f(go) { let p; switch (go()) { ${many(count, (at) => `case ${at}: p = [go(), 1]; break`, "; ")}; default: p = [0, 1] } ${many(count, (at) => `p[1] = ${at}`, "; ")}; return p[0] - p[1] }`,
+			none,
+		],
+		[
 			"a record that a literal holds under many names",
 			(count) =>
 				`function f(a) { const p = { n: a }, all = { ${many(count, (at) => `k${at}: p`)} }; return [${many(count, (at) => `all.k${at}.n`)}] }`,

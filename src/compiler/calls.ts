@@ -3,9 +3,18 @@ import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { argumentUse, Demands, onlyRefusesNullish } from "./demand.ts";
+import { argumentUse, definedNames, Demands, onlyRefusesNullish } from "./demand.ts";
 import type { ArgumentUse, CarriedDemand, Demand, Hand } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
+import {
+	accessedField,
+	carriedFields,
+	isLiteral,
+	ITERATED,
+	iteratedFields,
+	literalNames,
+	writesProperty,
+} from "./fields.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot, isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -138,6 +147,8 @@ export interface ConsumedResult {
 	 * there can read a second field that an entry returns.
 	 */
 	readonly handled?: true;
+	/** A loop of the family makes the call that has a `demand` again. */
+	readonly repeats?: true;
 }
 
 /** The calls of a family that ask the same: one callee, and one use of its result. */
@@ -162,7 +173,7 @@ export interface CallRequest {
 }
 
 /**
- * An argument that a caller can pass by its fields: an object literal of data properties
+ * An argument that a caller can pass by its fields: a literal of data properties
  * with those names, which the caller itself only reads, writes and passes to such calls, one
  * of its own parameters when that comes by its fields, or the result of a call. That is one
  * when its function makes a record and all the other calls that get it take fields.
@@ -1280,9 +1291,8 @@ class NumberNeeds {
 			const a = ir.a[item]!;
 			const b = ir.b[item]!;
 			if (op === Op.Param) needs |= 1 << a;
-			else if (op === Op.GetNamed && ir.op[a] === Op.Param) {
-				this.#fields ??= readFields(this.#uses);
-				const field = this.#fields.get(fieldKey(ir.a[a]!, ir.names[b]!));
+			else if (op === Op.GetNamed || op === Op.GetElement || op === Op.Element) {
+				const field = this.#fieldOf(item);
 				if (field === undefined) return NEVER;
 				needs |= field;
 			} else if (op === Op.Phi) {
@@ -1302,6 +1312,20 @@ class NumberNeeds {
 			} else if (!isNumber(item)) return NEVER;
 		}
 		return needs;
+	}
+
+	/** The bit of the field that a value reads of a parameter. */
+	#fieldOf(value: number): ParameterSet | undefined {
+		const { ir } = this.#analysis;
+		const isElement = ir.op[value] === Op.Element;
+		const from = ir.a[value]!;
+		const parameter = isElement && iteratedFields(ir, from) ? ir.a[from]! : from;
+		if (ir.op[parameter] !== Op.Param) return undefined;
+		const name = isElement ? String(ir.b[value]!) : accessedField(ir, value);
+		this.#fields ??= readFields(this.#uses);
+		return name === undefined
+			? undefined
+			: this.#fields.get(fieldKey(ir.a[parameter]!, name));
 	}
 }
 
@@ -1333,7 +1357,7 @@ function numbersPassed(
 	return passed;
 }
 
-/** The most names of a literal that are worth telling the functions it is passed to. */
+/** The most names of an object literal that are worth telling the functions it is passed to. */
 const PASSED_NAMES = 16;
 
 /** The records among the arguments of a call; undefined when there are none. */
@@ -1423,10 +1447,10 @@ class PrivateRecords {
 	/** What a literal holds that gets its object late: its own fields, since nothing stores to it. */
 	#heldUntilMade(value: number): ReadonlyArray<HeldFields> | undefined {
 		const { ir } = this.#analysis;
-		const fields = ir.op[value] === Op.Object ? definedFields(ir, value) : undefined;
+		const fields = isLiteral(ir.op[value]!) ? definedFields(ir, value) : undefined;
 		if (fields === undefined) return undefined;
 		const isHeld = this.#late.of(value)?.names.every((name) => fields.has(name));
-		return isHeld === true ? [heldFields(fields, false)] : undefined;
+		return isHeld === true ? [heldFields(fields, countsIn(fields), false)] : undefined;
 	}
 
 	#passed(held: ReadonlyArray<HeldFields>): PassedRecord {
@@ -1451,29 +1475,35 @@ class PrivateRecords {
 	/** What a record can hold: that of each literal it may be, and what its join stores last. */
 	#heldBy(value: number): ReadonlyArray<HeldFields> | undefined {
 		const { ir, phis } = this.#analysis;
-		if (ir.op[value] === Op.Object) {
+		if (isLiteral(ir.op[value]!)) {
 			const literal = this.#literalAt(value);
 			return literal === undefined || literal.isJoined ? undefined : [literal];
 		}
 		if (ir.op[value] !== Op.Phi) return undefined;
 		const first = phis.phiValues[phis.phiStart[value]!]!;
-		if (ir.op[first] !== Op.Object || !this.#revisits.spend()) return undefined;
+		if (!isLiteral(ir.op[first]!) || !this.#revisits.spend()) return undefined;
 		const literals = new Map<number, HeldFields>();
+		const counts = new Set<string>();
 		let names: ReadonlyArray<string> = [];
 		let isPrivate = true;
 		this.#analysis.visitPhi(value, (input) => {
 			if (literals.has(input)) return true;
-			const literal = ir.op[input] === Op.Object ? this.#literalAt(input) : undefined;
+			const literal = isLiteral(ir.op[input]!) ? this.#literalAt(input) : undefined;
 			if (literal === undefined) return (isPrivate = false);
 			names =
 				literals.size === 0
 					? [...literal.fields.keys()]
 					: names.filter((name) => literal.fields.has(name));
+			for (const name of literal.counts) counts.add(name);
 			literals.set(input, literal);
 			return true;
 		});
 		if (!isPrivate) return undefined;
-		const stored = this.#withStores(value, new Map(names.map((name) => [name, []])));
+		const stored = this.#withStores(
+			value,
+			new Map(names.map((name) => [name, []])),
+			counts,
+		);
 		return stored === undefined || stored.isJoined
 			? undefined
 			: [...literals.values(), stored];
@@ -1482,7 +1512,10 @@ class PrivateRecords {
 	#literalAt(literal: number): HeldFields | undefined {
 		if (!this.#literals.has(literal)) {
 			const fields = definedFields(this.#analysis.ir, literal);
-			this.#literals.set(literal, fields && this.#withStores(literal, fields));
+			this.#literals.set(
+				literal,
+				fields && this.#withStores(literal, fields, countsIn(fields)),
+			);
 		}
 		return this.#literals.get(literal);
 	}
@@ -1491,21 +1524,31 @@ class PrivateRecords {
 	 * Adds what the family stores to the fields, if nothing keeps it from passing them. A
 	 * store through another join goes unseen, but the record of one stays an object.
 	 */
-	#withStores(value: number, fields: LiteralFields): HeldFields | undefined {
+	#withStores(
+		value: number,
+		fields: LiteralFields,
+		counts: ReadonlySet<string>,
+	): HeldFields | undefined {
 		const { ir, uses } = this.#analysis;
 		let isJoined = false;
 		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
 			const user = uses.users[at]!;
-			const op = ir.op[user];
-			const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
-			if (op === Op.GetNamed || (isWrite && ir.c[user] !== value)) {
-				const stored = fields.get(ir.names[ir.b[user]!]!);
-				if (stored === undefined) return undefined;
+			const op = ir.op[user]!;
+			const isWrite = writesProperty(op);
+			const name = accessedField(ir, user);
+			const elements = iteratedFields(ir, user);
+			if (elements !== undefined) {
+				if (![...elements, ITERATED].every((element) => fields.has(element)))
+					return undefined;
+			} else if (name !== undefined && !(isWrite && ir.c[user] === value)) {
+				const stored = fields.get(name);
+				// A count can't be passed on once a write changed it.
+				if (stored === undefined || (isWrite && counts.has(name))) return undefined;
 				if (isWrite) stored.push(ir.c[user]!);
 			} else if (op === Op.Jump) isJoined = true;
 			else if (op !== Op.Call && !onlyRefusesNullish(ir, user)) return undefined;
 		}
-		return heldFields(fields, isJoined);
+		return heldFields(fields, counts, isJoined);
 	}
 }
 
@@ -1558,26 +1601,44 @@ interface HeldField {
 
 interface HeldFields {
 	readonly fields: ReadonlyMap<string, HeldField>;
+	/** The names that no operand of the literal holds. */
+	readonly counts: ReadonlySet<string>;
 	/** Whether a phi takes the record. */
 	readonly isJoined: boolean;
 }
 
-function heldFields(fields: LiteralFields, isJoined: boolean): HeldFields {
+function heldFields(
+	fields: LiteralFields,
+	counts: ReadonlySet<string>,
+	isJoined: boolean,
+): HeldFields {
 	return {
 		fields: new Map([...fields].map(([name, values]) => [name, { values }])),
+		counts,
 		isJoined,
 	};
 }
 
-/** The fields of a literal that defines all of them as plain data. */
+/** The fields of a literal that none of its operands is the value of. */
+function countsIn(fields: LiteralFields): ReadonlySet<string> {
+	return new Set([...fields.keys()].filter((name) => fields.get(name)!.length === 0));
+}
+
+/**
+ * The fields of a literal that defines all of them as plain data. What an array has besides
+ * its elements is none of its operands, so nothing is listed for it.
+ */
 function definedFields(ir: FamilyIr, literal: number): LiteralFields | undefined {
-	const properties = ir.literals[ir.a[literal]!]!;
-	const fields: LiteralFields = new Map();
-	for (const [at, { kind, name }] of properties.entries()) {
-		if (kind !== "data") return undefined;
-		fields.set(name, [ir.operands[ir.b[literal]! + at]!]);
-	}
-	return fields.size > PASSED_NAMES ? undefined : fields;
+	const names = definedNames(ir, literal);
+	if (names === undefined) return undefined;
+	const count = ir.c[literal]!;
+	const fields: LiteralFields = new Map(
+		names.map((name, at) => [
+			name,
+			at < count ? [ir.operands[ir.b[literal]! + at]!] : [],
+		]),
+	);
+	return ir.op[literal] === Op.Object && fields.size > PASSED_NAMES ? undefined : fields;
 }
 
 /** Whether a value is a Number once some parameters are, whatever the family returns. */
@@ -1831,6 +1892,9 @@ function consumedResult(
 			? {}
 			: { hands: demanded.hands.map(([to, at]) => [calledFamily(ir, to)!, at]) }),
 		...(carried === demanded ? {} : { whole: true }),
+		...(demanded !== undefined && analysis.repeats[analysis.blockOf[call]!] === 1
+			? { repeats: true }
+			: {}),
 	};
 }
 
@@ -1959,8 +2023,9 @@ function resultOf(
 	for (const value of values) {
 		const kinds = kindsOf(analysis, value);
 		if (kinds === ANY) return undefined;
-		const fields =
-			ir.op[value] === Op.Object ? literalFields(analysis, returns, value) : undefined;
+		const fields = isLiteral(ir.op[value]!)
+			? literalFields(analysis, returns, value)
+			: undefined;
 		record &&= fields !== undefined && isUnwritten(analysis, value);
 		known = joinResults(known, { kinds, ...(fields === undefined ? {} : { fields }) });
 	}
@@ -1969,7 +2034,7 @@ function resultOf(
 		return undefined;
 	// An entry that returns the fields looks at each input of a phi once per field, which
 	// is paid here, since a chosen entry has to finish.
-	const carried = joined * Object.keys(known.fields ?? {}).length;
+	const carried = joined * carriedFields(Object.keys(known.fields ?? {})).length;
 	record &&=
 		(known.kinds === Type.object || values.length === 0) && revisits.spend(carried);
 	return {
@@ -1991,9 +2056,7 @@ function resultOf(
 }
 
 function areAlike(ir: FamilyIr, literals: ReadonlyArray<number>): boolean {
-	const shapes = literals.map((literal) =>
-		JSON.stringify(ir.literals[ir.a[literal]!]!.map(({ name }) => name)),
-	);
+	const shapes = literals.map((literal) => JSON.stringify(definedNames(ir, literal)));
 	return shapes.every((shape) => shape === shapes[0]);
 }
 
@@ -2005,7 +2068,7 @@ function numbersMade(
 ): Pick<MadeRecord, "numbers"> {
 	const needed = new Map<string, ParameterSet>();
 	for (const literal of literals)
-		for (const [at, { name }] of ir.literals[ir.a[literal]!]!.entries()) {
+		for (const [at, name] of literalNames(ir, literal)!.entries()) {
 			const needs = numbersIn.of(ir.operands[ir.b[literal]! + at]!);
 			const known = needed.get(name) ?? 0;
 			needed.set(name, passesOn(needs) ? union(known, needs) : NEVER);
@@ -2018,7 +2081,14 @@ function numbersMade(
 function isUnwritten({ ir, uses }: FamilyAnalysis, literal: number): boolean {
 	for (let at = uses.userStart[literal]!; at < uses.userStart[literal + 1]!; at++) {
 		const op = ir.op[uses.users[at]!]!;
-		if (op !== Op.Return && op !== Op.GetNamed && op !== Op.Jump) return false;
+		if (
+			op !== Op.Return &&
+			op !== Op.GetNamed &&
+			op !== Op.GetElement &&
+			op !== Op.Destructure &&
+			op !== Op.Jump
+		)
+			return false;
 	}
 	return true;
 }
@@ -2077,7 +2147,7 @@ class Returns {
 }
 
 /**
- * The kinds of an object literal's own fields when the family returns it, or
+ * The kinds of a literal's own fields when the family returns it, or
  * undefined when other code may have changed them: the object is handed on, or it
  * defines a member whose code runs when the object is read or written.
  */
@@ -2087,12 +2157,16 @@ function literalFields(
 	literal: number,
 ): Record<string, number> | undefined {
 	const { ir } = analysis;
+	const names = definedNames(ir, literal);
+	if (names === undefined) return undefined;
 	const fields: Record<string, number> = {};
-	const properties = ir.literals[ir.a[literal]!]!;
-	for (const [entry, { kind, name }] of properties.entries()) {
-		if (kind !== "data") return undefined;
-		fields[name] = kindsOf(analysis, ir.operands[ir.b[literal]! + entry]!);
-	}
+	for (const [entry, name] of names.entries())
+		fields[name] =
+			entry < ir.c[literal]!
+				? kindsOf(analysis, ir.operands[ir.b[literal]! + entry]!)
+				: name === ITERATED
+					? Type.undefined
+					: Type.number;
 	return fieldsAfterStores(analysis, returns, [literal], fields);
 }
 
@@ -2116,12 +2190,26 @@ function fieldsAfterStores(
 				case Op.Return:
 					break;
 				case Op.GetNamed:
-					if (!Object.hasOwn(fields, ir.names[ir.b[user]!]!)) return undefined;
+				case Op.GetElement: {
+					const name = accessedField(ir, user);
+					if (name === undefined || !Object.hasOwn(fields, name)) return undefined;
+					break;
+				}
+				case Op.Destructure:
+					if (iteratedFields(ir, user) === undefined) return undefined;
 					break;
 				case Op.SetNamed:
-				case Op.SetNamedSloppy: {
-					const name = ir.names[ir.b[user]!]!;
-					if (ir.c[user] === object || !Object.hasOwn(fields, name)) return undefined;
+				case Op.SetNamedSloppy:
+				case Op.SetElement:
+				case Op.SetElementSloppy: {
+					const name = accessedField(ir, user);
+					if (
+						name === undefined ||
+						ir.c[user] === object ||
+						!Object.hasOwn(fields, name) ||
+						(name === "length" && Object.hasOwn(fields, ITERATED))
+					)
+						return undefined;
 					fields[name]! |= analysis.types[ir.c[user]!]!;
 					break;
 				}

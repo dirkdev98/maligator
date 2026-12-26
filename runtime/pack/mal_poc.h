@@ -728,6 +728,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ITERATOR_SKIP,
     MAL_POC_RUNTIME_COUNTED_CALL,
     MAL_POC_RUNTIME_CLONE_OBJECT,
+    MAL_POC_RUNTIME_ITERATOR_REST,
+    MAL_POC_RUNTIME_ENTRIES_ITERATOR,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1175,6 +1177,10 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
  */
 MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record, MalValue *entry);
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);
+/* An array of all values that are left. */
+MalValue mal_poc_iterator_rest(MalVm *vm, MalValue record);
+/* The record of an iterator over `Object.entries(object)`. */
+MalValue mal_poc_entries_iterator(MalVm *vm, MalValue object);
 MalValue mal_poc_iterator_close(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record);
 MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key);

@@ -7,6 +7,7 @@ import { recordUse } from "./demand.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import type { ResolvedCall } from "./facts.ts";
+import { isLiteral, ITERATED } from "./fields.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
 	compact,
@@ -29,7 +30,7 @@ import {
 import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
 import { foldBinary, foldTypeofIs, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
-import { makeRecord } from "./records.ts";
+import { makeRecord, readOf } from "./records.ts";
 import type { CopiedFields, RecordEdit } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
@@ -266,19 +267,23 @@ function returnsNothing(ir: FamilyIr): boolean {
 }
 
 /**
- * Whether a function returns a phi that may be a literal it made. A caller cannot take
- * the record of a copy apart behind that phi, so a private entry is the better call.
+ * Whether a function returns a phi of literals it made, or of objects it made and something
+ * else. A caller cannot take the record of a copy apart behind that phi, so a private entry
+ * is the better call. No entry hands over the elements of what is not always an array.
  */
 function returnsJoinedRecord(ir: FamilyIr): boolean {
-	let joins = false;
-	let records = false;
 	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] === Op.Return) joins ||= ir.op[ir.a[index]!] === Op.Phi;
-		else if (ir.op[index] === Op.Jump)
-			for (const value of ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!))
-				records ||= ir.op[value] === Op.Object;
+		if (ir.op[index] !== Op.Return || ir.op[ir.a[index]!] !== Op.Phi) continue;
+		let objects = false;
+		let onlyLiterals = true;
+		FamilyAnalysis.visitPhi(ir, "calls", ir.a[index]!, (input) => {
+			objects ||= ir.op[input] === Op.Object;
+			onlyLiterals &&= isLiteral(ir.op[input]!);
+			return true;
+		});
+		if (objects || onlyLiterals) return true;
 	}
-	return joins && records;
+	return false;
 }
 
 /** The union of two sets, for a value that depends on both. */
@@ -1058,7 +1063,8 @@ function specialized(
 		});
 		const record = records.get(parameter);
 		if (record === undefined) continue;
-		makeRecord(graph, record, names, values);
+		const iterated = body.records?.parameters[parameter]?.names.includes(ITERATED);
+		makeRecord(graph, record, { names, ...(iterated ? { iterated } : {}) }, values);
 	}
 	for (let index = 0; index < body.head; index++) {
 		const constant = ir.op[index] === Op.Param && constants.get(ir.a[index]!);
@@ -1078,13 +1084,11 @@ function specialized(
 			const end = block.pop()!;
 			if (graph.op[end] === Op.Return) {
 				const returned = graph.a[end]!;
-				const values = left.map(({ parameter, name }) =>
-					operation(
-						Op.GetNamed,
-						parameter === undefined ? returned : records.get(parameter)!,
-						graph.names.push(name) - 1,
-					),
-				);
+				const values = left.map(({ parameter, name }) => {
+					const record = parameter === undefined ? returned : records.get(parameter)!;
+					const [op, key] = readOf(graph, name);
+					return operation(op, record, key);
+				});
 				block.push(...values);
 				// Nothing reads a record that the caller has the fields of.
 				if (left.some(({ parameter }) => parameter === undefined))
@@ -1127,6 +1131,7 @@ export function copiedRecords(
 ): { readonly copied: ReadonlyMap<number, RecordUse>; readonly passed: Set<number> } {
 	const copied = new Map<number, RecordUse>();
 	const passed = new Set<number>();
+	const hasLiterals = copies.size > 0 && ir.op.some(isLiteral);
 	for (const [call, { body, guarded }] of copies) {
 		// The call that a miss makes needs the object.
 		if (body.records === undefined || guarded) continue;
@@ -1137,8 +1142,8 @@ export function copiedRecords(
 		for (const [parameter, use] of body.records.parameters.entries()) {
 			if (first + parameter >= end) break;
 			const value = ir.operands[first + parameter]!;
-			const isRecord = ir.op[value] === Op.Object || ir.op[value] === Op.Phi;
-			if (use !== null && ir.literals.length > 0 && isRecord) passed.add(value);
+			const isRecord = isLiteral(ir.op[value]!) || ir.op[value] === Op.Phi;
+			if (use !== null && hasLiterals && isRecord) passed.add(value);
 		}
 	}
 	return { copied, passed };

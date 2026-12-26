@@ -1482,7 +1482,7 @@ console.log(f(), g(), marker())
 			"scale.js": scale(""),
 			"main.js": `import { scale } from "./scale.js"
 export function use(n) { return [scale(n)] }
-console.log(use(process.argv.length).length)
+console.log(use(process.argv.length))
 `,
 		});
 		const portable = {
@@ -1828,18 +1828,18 @@ export function read(key) { return box.get(key) }
 				},
 				{
 					change: "the body into one that is not copied",
-					files: { "scale.js": copying("[a, b].join()", 2) },
+					files: { "scale.js": copying("[a, b].reverse().join()", 2) },
 					emitted: ["scale.js#scale", "scale.js#use", "use.js#area"],
 				},
 				{
 					change: "a body that is not copied",
-					files: { "scale.js": copying("[b, a].join()", 2) },
+					files: { "scale.js": copying("[b, a].reverse().join()", 2) },
 					emitted: ["scale.js#scale"],
 				},
 				{
 					change: "a copied method",
 					files: {
-						"scale.js": copying("[b, a].join()", 2).replace(
+						"scale.js": copying("[b, a].reverse().join()", 2).replace(
 							"this.of[key]",
 							'this.of["a"]',
 						),

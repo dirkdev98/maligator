@@ -95,6 +95,51 @@ describe("optimization", () => {
 	});
 });
 
+describe("the entry of a loop over pairs needs no array", () => {
+	const leavesEntries = (source: string) =>
+		undefinedSymbols(
+			compile({ "main.js": `${source}\nconsole.log(f)\n` }).emit("main.js", "f").object,
+		).includes("_mal_poc_iterator_step_entry");
+
+	test.each<readonly [name: string, source: string]>([
+		["a declaration", "function f(m, g) { for (const [k, v] of m) g(k, v) }"],
+		["an assignment", "function f(m, g) { let k, v; for ([k, v] of m) g(k, v) }"],
+		[
+			"names a closure keeps",
+			"function f(m, g) { for (const [k, v] of m) g(() => k + v) }",
+		],
+		[
+			"a default that runs code",
+			"function f(m, g) { for (const [k, v = g(k)] of m) g(v) }",
+		],
+		[
+			"a pattern in the pattern",
+			"function f(m, g) { for (const [k, [v]] of m) g(k, v) }",
+		],
+		["a rest element", "function f(m, g) { for (const [k, ...v] of m) g(k, v) }"],
+		["a pattern without names", "function f(m, g) { for (const [] of m) g() }"],
+		[
+			"more names than a pattern reads by itself",
+			"function f(m, g) { for (const [a, b, c, d, e, h, i, j, k, l] of m) g(a, b, l) }",
+		],
+	])("for %s", (_, source) => {
+		expect(leavesEntries(source)).toBe(true);
+	});
+
+	test.each<readonly [name: string, source: string]>([
+		[
+			"the loop names it",
+			"function f(m, g) { for (const e of m) { const [k, v] = e; g(k, v, e) } }",
+		],
+		[
+			"the steps are awaited",
+			"async function f(m, g) { for await (const [k, v] of m) g(k, v) }",
+		],
+	])("unless %s", (_, source) => {
+		expect(leavesEntries(source)).toBe(false);
+	});
+});
+
 describe("misses that share a body", () => {
 	/** How many places of `f` call a helper. */
 	const callsTo = (
