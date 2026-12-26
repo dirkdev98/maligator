@@ -1365,23 +1365,33 @@ static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *a
             "ERR_MISSING_ARGS");
         return undefined;
     }
-    char group_text[MAL_NET_ADDRESS_MAX], interface_text[MAL_NET_ADDRESS_MAX] = {0};
+    char group_text[MAL_NET_ADDRESS_MAX];
     if (!dgram_ascii_string(vm, group, group_text, sizeof(group_text))) return undefined;
-    if (mal_value_is_string(interface) && !dgram_ascii_string(vm, interface, interface_text, sizeof(interface_text))) {
-        return undefined;
+    MalNodeNetAddress selected = {0};
+    if (!mal_value_is_nil(interface)) {
+        MalString *text;
+        if (!mal_vm_to_string(vm, interface, &text)) return undefined;
+        if (mal_node_dns_ip_literal(mal_value_from_string(text), state->family, 0, &selected) == 0
+            || strlen(selected.text) != mal_string_length(text)
+            || (state->family == AF_INET6 && strchr(selected.text, '%') != nullptr
+                && ((struct sockaddr_in6 *) &selected.storage)->sin6_scope_id == 0)) {
+            dgram_throw_system(vm, EINVAL, syscall);
+            return undefined;
+        }
     }
     int result = -1;
     errno = EINVAL;
     if (state->family == AF_INET) {
         struct ip_mreq request = {0};
         if (inet_pton(AF_INET, group_text, &request.imr_multiaddr) == 1) {
-            if (interface_text[0] != '\0') (void) inet_pton(AF_INET, interface_text, &request.imr_interface);
+            request.imr_interface = ((struct sockaddr_in *) &selected.storage)->sin_addr;
             result = setsockopt(state->fd, IPPROTO_IP, add ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &request,
                 sizeof(request));
         }
     } else {
         struct ipv6_mreq request = {0};
         if (inet_pton(AF_INET6, group_text, &request.ipv6mr_multiaddr) == 1) {
+            request.ipv6mr_interface = ((struct sockaddr_in6 *) &selected.storage)->sin6_scope_id;
             result = setsockopt(state->fd, IPPROTO_IPV6, add ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &request,
                 sizeof(request));
         }
