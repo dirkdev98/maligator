@@ -547,13 +547,15 @@ describe.skipIf(!buildsEvalFixtures())(
 	"eval through the runtime compiler component",
 	() => {
 		const packs = {} as Record<PrimordialPolicy, string>;
+		let caseOne: Project | undefined;
+		const buildCaseOne = () => (caseOne ??= evalProgram(packs.locked, "locked", CASE_1));
 		beforeAll(() => {
 			for (const primordials of ["locked", "mutable"] as const)
 				packs[primordials] = prepareHostEvalPack(primordials);
 		}, 30 * 60_000);
 
 		test("case 1 compiles text it builds after launch, in process and without temporary sources", () => {
-			const target = evalProgram(packs.locked, "locked", CASE_1);
+			const target = buildCaseOne();
 			const run = runIsolated(target, CASE_1_ARGS);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("42 true\ntrue\n");
@@ -653,7 +655,7 @@ console.log(f(8), JSON.stringify(f.toString()));`;
 		);
 
 		test("the compiler and the code it emits survive a collection at every allocation", () => {
-			const target = evalProgram(packs.locked, "locked", CASE_1);
+			const target = buildCaseOne();
 			const run = runIsolated(target, CASE_1_ARGS, EVERY_ALLOCATION);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("42 true\ntrue\n");

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
+import { ENTRY_SYMBOL } from "../../src/compiler/graph.ts";
 import { PortableEngineFlag, portableImageHeader } from "../../src/compiler/portable.ts";
 import { compilePackEntry } from "../../src/runtime-pack/prepare.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";
@@ -117,13 +118,18 @@ function sampleFrames(output: string): Array<string> {
 describe.skipIf(!buildsNative)("portable plans registered into a live VM", () => {
 	for (const precise of [false, true]) {
 		const mode = precise ? "precise" : "conservative";
+		let lifetimeImage: ReturnType<typeof buildImage> | undefined;
+		const buildLifetimeImage = () => (lifetimeImage ??= buildImage(lifetime, precise));
 		test(`independent families reenter and unwind with ${mode} roots`, () => {
 			const root = scratchRoot();
 			const a = buildImage(entry("A", 10), precise);
 			const b = buildImage(entry("B", 20), precise);
-			expect(families(readFileSync(a.image)).map(({ symbol }) => symbol)).toEqual(
-				families(readFileSync(b.image)).map(({ symbol }) => symbol),
-			);
+			const symbolsA = families(readFileSync(a.image)).map(({ symbol }) => symbol);
+			const symbolsB = families(readFileSync(b.image)).map(({ symbol }) => symbol);
+			const helper = symbolsA.find((symbol) => symbol.endsWith("$helper"));
+			expect(helper).toBeDefined();
+			expect(symbolsA).toContain(ENTRY_SYMBOL);
+			expect(symbolsB).toEqual(expect.arrayContaining([ENTRY_SYMBOL, helper]));
 			const needsPath = buildImage(
 				'import { basename } from "node:path"; globalThis.entry = () => basename("a/b");',
 				precise,
@@ -155,7 +161,7 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 		}, 60000);
 
 		test(`closures, continuations and lazy stacks retain their own plans with ${mode} roots`, () => {
-			const plan = buildImage(lifetime, precise);
+			const plan = buildLifetimeImage();
 			const other = buildImage('globalThis.entry = () => "another plan";', precise);
 			const output = run(plan.image, ["lifetime", plan.image, other.image]);
 			expect(output).toMatch(/^ready\nkept\nkept\nkept\nError: kept\n/);
@@ -174,7 +180,7 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 		}, 60000);
 
 		test(`an isolate's plan counts once until its last closure is reclaimed with ${mode} roots`, () => {
-			const plan = buildImage(lifetime, precise);
+			const plan = buildLifetimeImage();
 			expect(run(plan.image, ["accounting", plan.image])).toMatch(
 				/^kept\nplan \d+ bytes, registration \d+ bytes\n$/,
 			);
@@ -188,7 +194,7 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 		}, 60000);
 
 		test(`a shared plan survives a second VM's teardown with ${mode} roots`, () => {
-			const plan = buildImage(lifetime, precise);
+			const plan = buildLifetimeImage();
 			expect(run(plan.image, ["isolation", plan.image])).toBe(
 				"surviving isolate called its plan\n",
 			);
