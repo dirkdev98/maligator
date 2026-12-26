@@ -859,9 +859,9 @@ static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_
     slots[MAL_CALLSITE_SLOT_COUNT] = mal_value_from_object(site);
     if (format == MAL_CALL_SITE_RECORD) {
         char script_id[24];
-        i64 id = have_file ? (i64) function->file_index + 1 : 0;
-        if (dynamic && have_file) id += mal_vm_dynamic_code(vm, function_index)->first;
-        usize id_length = (usize) snprintf(script_id, sizeof script_id, "%lld", (long long) id);
+        u64 id = dynamic ? mal_vm_dynamic_code(vm, function_index)->script_id
+            : have_file ? (u64) function->file_index + 1 : 0;
+        usize id_length = (usize) snprintf(script_id, sizeof script_id, "%llu", (unsigned long long) id);
         MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
         MalValue empty = mal_value_from_string(mal_intrinsic_ascii(vm, ""));
         slots[MAL_CALLSITE_SLOT_COUNT + 1] = empty;

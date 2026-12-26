@@ -581,6 +581,7 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->dynamic_functions = nullptr;
     vm->dynamic_function_count = 0;
     vm->dynamic_function_capacity = 0;
+    vm->dynamic_script_count = 0;
     vm->literal_cache_count = 0;
     vm->literal_cache_cursor = 0;
     vm->data_view_accessor_hint = 0;
@@ -1891,6 +1892,8 @@ bool mal_vm_publish_dynamic_code(MalVm *vm, MalDynamicCode *code) {
         vm->dynamic_function_capacity = capacity;
     }
     code->first = MAL_DYNAMIC_FUNCTION_BASE + start;
+    // Static scripts use signed file indices. Slot reuse must preserve distinct script identities.
+    code->script_id = (u64) INT32_MAX + ++vm->dynamic_script_count;
     for (i32 i = start; i < end; i++) vm->dynamic_functions[i] = code;
     if (end > vm->dynamic_function_count) vm->dynamic_function_count = end;
     return true;

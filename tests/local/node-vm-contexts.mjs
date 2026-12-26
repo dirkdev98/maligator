@@ -541,6 +541,19 @@ const cases = {
 			const promise = vm.runInNewContext(IMPORT, {}, { importModuleDynamically });
 			return [await promise.catch((error) => error.name), called];
 		},
+	"call sites share a script ID across functions from the same dynamic script": () => {
+		const compile = (offset) =>
+			vm.runInThisContext(`(function outer(collect) {
+				return (function inner() { return collect(${2 + offset}); })();
+			})`);
+		const first = compile(0)(util.getCallSites);
+		const second = compile(1)(util.getCallSites);
+		return [
+			first.slice(0, 2).map((site) => site.functionName),
+			first[0].scriptId === first[1].scriptId,
+			first[0].scriptId !== second[0].scriptId,
+		];
+	},
 	"createContext refuses DONT_CONTEXTIFY": () => {
 		try {
 			return typeof vm.createContext(vm.constants.DONT_CONTEXTIFY);

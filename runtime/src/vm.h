@@ -2181,6 +2181,7 @@ typedef struct MalJobQueue {
 typedef struct MalDynamicCode {
     MalHeapHeader header;
     i32 first;
+    u64 script_id;
     MalRuntimeImage image;
     MalClosureMetadata *metadata;
     const void *const *definitions;
@@ -2841,6 +2842,7 @@ typedef struct MalVm {
     MalDynamicCode **dynamic_functions;
     i32 dynamic_function_count;
     i32 dynamic_function_capacity;
+    u64 dynamic_script_count;
 #if MAL_REALMS
     const struct MalRuntimeSourceHooks *runtime_source;
     MalRealm *runtime_compiler_realm;
