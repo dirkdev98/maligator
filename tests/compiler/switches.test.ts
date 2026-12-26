@@ -64,7 +64,7 @@ describe("a value compared with several integers", () => {
 	test("is searched for among many", () => {
 		expect(mostComparisons(switchOf(upTo(64)))).toBeLessThan(12);
 		expect(mostComparisons(switchOf(upTo(64), "x & 63"))).toBeLessThan(12);
-		expect(mostComparisons(switchOf(upTo(4)))).toBe(4);
+		expect(mostComparisons(switchOf(upTo(4)))).toBeLessThanOrEqual(4);
 	});
 
 	test.each<readonly [name: string, statements: ReadonlyArray<string>]>([

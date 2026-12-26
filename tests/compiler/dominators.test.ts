@@ -91,14 +91,18 @@ test("a block dominates exactly the blocks the entry reaches only through it", (
 test("every other block that dominates a block dominates its immediate dominator", () => {
 	const next = random(2);
 	for (let round = 0; round < 500; round++) {
-		const tree = dominatorTree(randomGraph(next, 1 + next(12)));
-		immediateDominators(tree).forEach((parent, block) => {
+		const graph = randomGraph(next, 1 + next(12));
+		const tree = dominatorTree(graph);
+		const parents = immediateDominators(tree);
+		expect(parents).toHaveLength(graph.blocks);
+		for (let block = 0; block < graph.blocks; block++) {
+			const parent = parents[block]!;
 			const others = [...tree.start.keys()].filter(
 				(other) => other !== block && dominates(tree, other, block),
 			);
 			expect(others.includes(parent)).toBe(others.length > 0);
 			if (others.length === 0) expect(parent).toBe(-1);
 			expect(others.every((other) => dominates(tree, other, parent))).toBe(true);
-		});
+		}
 	}
 });

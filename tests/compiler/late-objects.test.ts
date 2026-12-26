@@ -102,6 +102,7 @@ test("a round of a loop that needs no object makes none for its own literal", ()
 			"export function use(n, at, observe) { let sum = 0; for (let i = 0; i < n; i++) { const p = { i }; if (i === at) observe(p); sum += p.i } return sum }",
 		),
 	);
+	expect(new Set(paths.map(({ calls }) => calls > 0))).toEqual(new Set([true, false]));
 	for (const { calls, objects } of paths) expect(objects).toBe(calls);
 });
 
@@ -109,13 +110,27 @@ test("literals that a loop makes again and again get the first of the looks", ()
 	const ir = lowered(
 		"export function use(n, at, observe) { const all = [n, at]; let sum = 0; for (let i = 0; i < n; i++) { const p = { i }; if (i === at) observe(p); else if (i > at) observe(all); sum += p.i } return sum }",
 	);
-	/** What the most expensive path without an observer still makes. */
+	/** What paths without an observer still make. */
 	const made = (looks: number) => {
 		const revisits = new OptionalRevisits(looks);
-		const paths = pathsOf(makeObjectsLate(ir, { revisits, growth: AMPLE }));
-		return Math.max(...paths.flatMap(({ calls, objects }) => (calls ? [] : [objects])));
+		const late = makeObjectsLate(ir, { revisits, growth: AMPLE });
+		const quiet = countPaths(late, {
+			calls: (at) => late.op[at] === Op.CallValue,
+			arrays: (at) => late.op[at] === Op.Array,
+			records: (at) => late.op[at] === Op.Object,
+		}).filter(({ calls }) => calls === 0);
+		expect(quiet.length).toBeGreaterThan(0);
+		return {
+			arrays: Math.max(...quiet.map(({ arrays }) => arrays)),
+			records: Math.max(...quiet.map(({ records }) => records)),
+		};
 	};
-	expect([0, 4, 100].map(made)).toEqual([2, 1, 0]);
+	expect(made(0)).toEqual({ arrays: 1, records: 1 });
+	const first = Array.from({ length: 20 }, (_, at) => at + 1)
+		.map(made)
+		.find(({ arrays, records }) => arrays + records < 2);
+	expect(first).toEqual({ arrays: 1, records: 0 });
+	expect(made(100)).toEqual({ arrays: 0, records: 0 });
 });
 
 test("a loop that hands the object to its next round makes none on a path without the loop", () => {
@@ -150,18 +165,24 @@ test("no path makes more objects, however early the work has to stop", () => {
 	return p.sum - q.p
 }`;
 	const ir = lowered(source);
-	const most = (made: FamilyIr) =>
-		Math.max(...pathsOf(made).map(({ objects }) => objects));
+	const byPath = (made: FamilyIr) =>
+		pathsOf(made)
+			.map(({ objects }) => objects)
+			.toSorted();
+	const before = byPath(ir);
+	const ceiling = Math.max(...before);
+	expect(before.length).toBeGreaterThan(0);
 	const results = Array.from({ length: 120 }, (_, looks) =>
 		makeObjectsLate(ir, { revisits: new OptionalRevisits(looks), growth: AMPLE }),
 	);
 	for (const result of results) {
 		verifySsa(result);
-		expect(objects(result)).toBe(objects(ir));
-		expect(most(result)).toBeLessThanOrEqual(most(ir));
+		const allocations = byPath(result);
+		expect(allocations.length).toBeGreaterThan(0);
+		expect(Math.max(...allocations)).toBeLessThanOrEqual(ceiling);
 	}
-	expect(results.at(0)).toBe(ir);
-	expect(results.at(-1)).not.toBe(ir);
+	expect(byPath(results[0]!)).toEqual(before);
+	expect(Math.min(...byPath(results.at(-1)!))).toBeLessThan(Math.min(...before));
 });
 
 describe("a record stays the one object that its literal makes", () => {

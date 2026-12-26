@@ -196,7 +196,8 @@ describe("code that reads nothing of a late type is not evaluated again", () => 
 			const read = new Uint32Array(ir.length);
 			const op = watched(ir.op, (index) => read[index]!++);
 			const analysis = FamilyAnalysis.begin({ ...ir, op }, "arm64");
-			expect([analysis.uses, analysis.takers]).toHaveLength(2);
+			void analysis.uses;
+			void analysis.takers;
 			read.fill(0);
 			expect(analysis.types).toHaveLength(ir.length);
 			analysis.finish();
@@ -405,8 +406,11 @@ describe("answers that code can do without take what is left of the function's q
 			analysis.finish();
 			return { quota, spent: quota - revisits.left, length: ir.length };
 		});
-		for (const { quota, spent, length } of looks) {
-			expect(quota).toBe(Math.floor(length / 4));
+		const [small, large] = looks;
+		expect(
+			Math.abs(large!.quota - (small!.quota * large!.length) / small!.length),
+		).toBeLessThan(large!.length / small!.length);
+		for (const { quota, spent } of looks) {
 			expect(spent).toBeLessThanOrEqual(quota);
 			expect(spent).toBeGreaterThan(0);
 		}

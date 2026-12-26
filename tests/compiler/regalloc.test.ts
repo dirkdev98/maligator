@@ -7,8 +7,8 @@ import type { Liveness } from "../../src/compiler/liveness.ts";
 import {
 	allocate,
 	assignSlots,
+	DOUBLE_BASE,
 	IN_SLOT,
-	lostInCalls,
 } from "../../src/compiler/regalloc.ts";
 import { x64Elf } from "../../src/compiler/x64/target.ts";
 
@@ -139,7 +139,9 @@ describe.each([
 			held
 				.filter(
 					({ at, ranges }) =>
-						lostInCalls(registers, at) &&
+						!(at < DOUBLE_BASE
+							? registers.general.kept.includes(at)
+							: registers.double.kept.includes(at - DOUBLE_BASE)) &&
 						mayCall.some(
 							(calls, index) =>
 								calls === 1 &&

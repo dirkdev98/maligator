@@ -179,22 +179,35 @@ console.log(ordinary("text"));
 	).toBe(false);
 });
 
-test("a strict class eval site does not extend the enclosing sloppy function's variables", () => {
+test("a computed class key gives direct eval a strict layout in a sloppy function", () => {
 	const module = analyzeModule(
 		"entry.js",
 		"entry",
 		`
 function inspect() {
-	class Item { [eval("1")]() {} }
-	return external;
+	class Item { [eval("var introduced = 1; 'key'")]() {} }
+	return typeof introduced;
 }
 `,
 		{ digest: digestText, evalPolicy: true, script: "sloppy" },
 	);
 	const ir = module.family("inspect");
-	const operations = [...ir.op.entries()].flatMap(([index, op]) =>
-		op === Op.Runtime ? [ir.a[index]] : [],
+	const site = ir.op.findIndex(
+		(op, at) => op === Op.Runtime && ir.a[at] === runtime("directEval"),
 	);
-	expect(operations).toContain(runtime("directEval"));
-	expect(operations).not.toContain(runtime("hasProperty"));
+	expect(site).toBeGreaterThanOrEqual(0);
+	const operand = ir.operands[ir.b[site]! + 2]!;
+	expect(ir.op[operand]).toBe(Op.String);
+	const layout = JSON.parse(ir.names[ir.a[operand]!]!) as EvalScopeLayout;
+	expect(layout.strict).toBe(true);
+	const result = compileDynamicSource({
+		text: "var introduced = 1; 'key'",
+		goal: "script",
+		context: "direct-eval",
+		layout,
+		origin: "eval",
+		policy: lockedPolicy,
+	});
+	if (result.kind !== "image") throw new Error(JSON.stringify(result.diagnostics));
+	expect(result.globals).not.toContain("introduced");
 });

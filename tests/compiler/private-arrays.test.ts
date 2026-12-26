@@ -4,6 +4,7 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
+import { countPaths } from "./paths.ts";
 import { planUse, sha256 } from "./program.ts";
 
 /**
@@ -300,7 +301,12 @@ export function use(text, go) { return sum(pair(text, 1), go) }`,
 export function use(text) { const p = pair(text, 1); if (p[1] > 9) text(p); return p[0] }`,
 		});
 		expect(arrays(ir)).toBe(1);
-		expect(ir.op.indexOf(Op.Array)).toBeGreaterThanOrEqual(ir.blockStart[1]!);
+		const paths = countPaths(ir, {
+			calls: (at) => ir.op[at] === Op.CallValue,
+			arrays: (at) => ir.op[at] === Op.Array,
+		});
+		expect(new Set(paths.map(({ calls }) => calls > 0))).toEqual(new Set([true, false]));
+		for (const { calls, arrays } of paths) expect(arrays).toBe(calls > 0 ? 1 : 0);
 	});
 
 	test("but one whose length is written is made, also where it is one of two", () => {
