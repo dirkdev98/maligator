@@ -6361,6 +6361,63 @@ console.log(found.length, found.every((value) => value === 3))`,
 		);
 	});
 
+	test("functions with 70 records, arguments, arms or variables", () => {
+		const each = (text: (at: number) => string, by = "\n") =>
+			Array.from({ length: 70 }, (_, at) => text(at)).join(by);
+		everywhere(
+			`${n}const show = (record) => record.x
+const holding = (a) => {
+	const all = { ${each((at) => `k${at}: { v: a + ${at} }`, ", ")}, twice: undefined }
+	all.k3.v = "written"
+	return [${each((at) => `all.k${at}.v`, ", ")}]
+}
+const late = (see, a) => {
+	${each((at) => `const p${at} = { x: a + ${at} }`)}
+	let kept = a
+	if (see) { kept = 1; see(${each((at) => `p${at}, p${at}`, ", ")}) }
+	${each((at) => `const x${at} = p${at}.x`)}
+	return [kept, ${each((at) => `x${at}`, ", ")}]
+}
+const joined = (k) => {
+	const a = { x: 1, y: k }, b = { x: 2, y: "b" }
+	${each((at) => `a.x = k + ${at}`)}
+	let p
+	switch (k) { ${each((at) => `case ${at}: p = ${at % 2 ? "a" : "b"}; break;`)} default: p = a }
+	if (k > 0) p.x = "joined"
+	return [show(p), show(k === 7 ? b : a), a.x, b.x]
+}
+const constant = (k) => {
+	let s, t = 1
+	switch (k) { ${each((at) => `case ${at}: s = 1; break;`)} case "abc": s = 2; break; default: s = 1 }
+	const off = false
+	if (off) t = k
+	return [s, s + 1, t + 1]
+}
+const handled = (g) => {
+	${each((at) => `let v${at} = 0`)}
+	try { ${each((at) => `v${at} = g(${at})`)} } catch (error) { v0 = error }
+	return [${each((at) => `v${at}`, ", ")}]
+}
+const looped = (rounds) => {
+	${each((at) => `let v${at} = ${at}`)}
+	while (rounds-- > 0) { ${each((at) => `v${at} = v${(at + 1) % 70} + 1`)} }
+	return [${each((at) => `v${at}`, ", ")}]
+}
+const passed = (g) => {
+	const own = (value) => [g.length, value]
+	const all = (...given) => given.map((one, at) => one(at)[1]).join()
+	return [all(${each(() => "own", ", ")}), own(n)]
+}
+const write = (...records) => { for (const record of records) record.x += "!" }
+console.log(holding(n).join())
+console.log(late(undefined, n).join())
+console.log(late(write, n).join())
+console.log(joined(n).join(), joined(6).join(), constant(n).join(), constant(process.argv[2]).join())
+console.log(handled((at) => { if (at === n * 5) throw "thrown"; return at }).join())
+console.log(looped(3).join(), passed(show).join())`,
+		);
+	});
+
 	test("sloppy arguments alias their parameters", () => {
 		everywhere(
 			{

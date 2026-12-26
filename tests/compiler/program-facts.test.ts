@@ -12,7 +12,8 @@ import {
 	solveProgram,
 } from "../../src/compiler/facts.ts";
 import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
-import { analyzeProgram, repositoryRoot } from "./program.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
+import { analyzeProgram, repositoryRoot, sha256 } from "./program.ts";
 
 function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramFacts {
 	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
@@ -167,4 +168,17 @@ describe("program facts", () => {
 			encodeConstant(15),
 		);
 	});
+});
+
+test("each member of the literal that a CommonJS module exports waits under its own name", () => {
+	const text = "module.exports = { list: [], root: globalThis, same: globalThis };";
+	const { outline } = analyzeModule("library.cjs", "dependency", text, {
+		digest: sha256,
+		commonJS: [],
+	});
+	const waiting = outline.families.flatMap(({ flow }) => flow?.global ?? []);
+	expect(waiting.map((use) => typeof use !== "number" && use[1])).toEqual([
+		expect.stringMatching(/\.root$/),
+		expect.stringMatching(/\.same$/),
+	]);
 });

@@ -11,10 +11,10 @@ import type { TakenRecord } from "./entries.ts";
 import {
 	compact,
 	Forwarding,
-	forEachRead,
 	forEachValueOperand,
 	isTerminator,
 	Op,
+	ReadPlaces,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
@@ -485,10 +485,13 @@ class RecordFields {
 	readonly #created: Array<NewOperation> = [];
 	/** Per maker: which of its values has a name, the last one when a literal repeats it. */
 	readonly #entries = new Map<number, ReadonlyMap<string, number>>();
+	/** Per literal that holds records: the accesses of each value's field. */
+	readonly #holdings = new Map<number, ReadonlyMap<number, Array<Access>> | undefined>();
 	/** Per call: the reads of its other fields. */
 	readonly #elements = new Map<number, Array<number>>();
 	/** Per block: the inputs its end decides. */
 	readonly #leaving = new Map<number, Array<Input>>();
+	#places: ReadPlaces | undefined;
 	/** Every definition after a record's own, in the order of the walk. */
 	readonly #definitions: Array<{ readonly field: Field; readonly block: number }> = [];
 	/** Per copied call: the fields it leaves, with the group of the record each belongs to. */
@@ -795,7 +798,7 @@ class RecordFields {
 					doubled ||= isRepeated;
 					break;
 				case Op.Object:
-					this.#hold(user, name, group, names);
+					if (!isRepeated) this.#hold(user, name, group, names);
 					break;
 				case Op.Call:
 				case Op.CallValue:
@@ -845,25 +848,48 @@ class RecordFields {
 	#hold(literal: number, name: number, group: Group, names: Set<number>): void {
 		const { ir } = this.#analysis;
 		const holder = this.#records.get(literal);
-		const properties = ir.literals[ir.a[literal]!]!;
-		const fields = new Set(
-			properties.flatMap(({ name: field }, at) =>
-				ir.operands[ir.b[literal]! + at] === name ? [field] : [],
-			),
-		);
 		if (
 			holder === undefined ||
 			holder.group.keeper !== undefined ||
-			holder.group.records.length > 1 ||
-			new Set(properties.map(({ name: field }) => field)).size < properties.length
+			holder.group.records.length > 1
 		)
 			return keep(group, "use", literal);
-		for (const { index, name: field, stored } of holder.group.accesses)
-			if (!fields.has(field)) continue;
-			else if (stored !== undefined || ir.op[index] !== Op.GetNamed)
+		const holdings = this.#holdingsOf(literal, holder.group);
+		if (holdings === undefined) return keep(group, "use", literal);
+		for (const { index, stored } of holdings.get(name) ?? [])
+			if (stored !== undefined || ir.op[index] !== Op.GetNamed)
 				return keep(group, "use", index);
 			else names.add(index);
 		group.holders.add(holder.group);
+	}
+
+	/**
+	 * The accesses of a literal by the value its field was made with, or undefined when it
+	 * repeats a name. Every record it holds asks, so its fields are gone through once for all.
+	 */
+	#holdingsOf(
+		literal: number,
+		{ accesses }: Group,
+	): ReadonlyMap<number, ReadonlyArray<Access>> | undefined {
+		if (this.#holdings.has(literal)) return this.#holdings.get(literal);
+		const { ir } = this.#analysis;
+		const properties = ir.literals[ir.a[literal]!]!;
+		const values = new Map(
+			properties.map(({ name }, at) => [name, ir.operands[ir.b[literal]! + at]!]),
+		);
+		let holdings: Map<number, Array<Access>> | undefined;
+		if (values.size === properties.length) {
+			holdings = new Map();
+			for (const access of accesses) {
+				const value = values.get(access.name);
+				if (value === undefined) continue;
+				const known = holdings.get(value);
+				if (known === undefined) holdings.set(value, [access]);
+				else known.push(access);
+			}
+		}
+		this.#holdings.set(literal, holdings);
+		return holdings;
 	}
 
 	/**
@@ -1345,6 +1371,7 @@ class RecordFields {
 		const { ir, uses } = this.#analysis;
 		if (ir.op[maker] === Op.Object) return;
 		const names = this.#namesOf(maker)!;
+		const places = (this.#places ??= new ReadPlaces(ir));
 		graph.a.push(0);
 		graph.b.push(0);
 		graph.c.push(0);
@@ -1353,7 +1380,7 @@ class RecordFields {
 		for (let at = uses.userStart[maker]!; at < uses.userStart[maker + 1]!; at++) {
 			const user = uses.users[at]!;
 			// The lists of calls that get fields have moved, and nothing reads the old ones.
-			forEachRead(ir, user, maker, (slot) => {
+			places.forEach(user, maker, (slot) => {
 				if (typeof slot === "object") graph.operands[slot.list] = object;
 				else graph[slot][user] = object;
 			});

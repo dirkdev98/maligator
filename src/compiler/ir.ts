@@ -859,20 +859,51 @@ export function forEachValueOperand(
 	}
 }
 
-/** Calls `visit` with each place where an operation reads `value`. */
-export function forEachRead(
-	{ op, a, b, c, operands }: FamilyIr,
-	index: number,
-	value: number,
-	visit: (slot: OperandSlot) => void,
-): void {
-	const shape = OPERAND_SHAPE[op[index]!] ?? 0;
-	if ((shape & A) !== 0 && a[index] === value) visit("a");
-	if ((shape & B) !== 0 && b[index] === value) visit("b");
-	if ((shape & C) !== 0 && c[index] === value) visit("c");
-	if ((shape & LIST) !== 0)
-		for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
-			if (operands[entry] === value) visit({ list: entry });
+/** A list of operands up to this long is quicker to go through again than to index. */
+export const SHORT_LIST = 16;
+
+/**
+ * Finds the places where the operations of a family read a value. Whoever follows many
+ * values into one operation asks it about each of them, so a long list of operands is
+ * gone through once for all.
+ */
+export class ReadPlaces {
+	readonly #ir: FamilyIr;
+	/** Per operation with a long list: the entries that hold each value. */
+	readonly #entries = new Map<number, ReadonlyMap<number, ReadonlyArray<number>>>();
+
+	constructor(ir: FamilyIr) {
+		this.#ir = ir;
+	}
+
+	/** Calls `visit` with each place where an operation reads `value`. */
+	forEach(index: number, value: number, visit: (slot: OperandSlot) => void): void {
+		const { op, a, b, c, operands } = this.#ir;
+		const shape = OPERAND_SHAPE[op[index]!] ?? 0;
+		if ((shape & A) !== 0 && a[index] === value) visit("a");
+		if ((shape & B) !== 0 && b[index] === value) visit("b");
+		if ((shape & C) !== 0 && c[index] === value) visit("c");
+		if ((shape & LIST) === 0) return;
+		if (c[index]! > SHORT_LIST)
+			for (const entry of this.#entriesOf(index).get(value) ?? []) visit({ list: entry });
+		else
+			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
+				if (operands[entry] === value) visit({ list: entry });
+	}
+
+	#entriesOf(index: number): ReadonlyMap<number, ReadonlyArray<number>> {
+		const known = this.#entries.get(index);
+		if (known !== undefined) return known;
+		const { b, c, operands } = this.#ir;
+		const entries = new Map<number, Array<number>>();
+		for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++) {
+			const same = entries.get(operands[entry]!);
+			if (same === undefined) entries.set(operands[entry]!, [entry]);
+			else same.push(entry);
+		}
+		this.#entries.set(index, entries);
+		return entries;
+	}
 }
 
 // Lookups derived from a family, which passes ask of its `FamilyAnalysis`. Each list
@@ -900,6 +931,8 @@ export interface TakerIndex {
 	 */
 	readonly takerStart: Int32Array;
 	readonly takers: Int32Array;
+	/** The jump that hands it to each, or -1 for a slot. */
+	readonly takerJumps: Int32Array;
 }
 
 export interface PredecessorIndex {
@@ -970,7 +1003,7 @@ export function indexUses(ir: FamilyIr, alloc: Allocator = fresh): UseIndex {
 
 export function indexTakers(
 	ir: FamilyIr,
-	{ phiStart, phiValues }: PhiIndex,
+	{ phiStart, phiValues, phiJumps }: PhiIndex,
 	alloc: Allocator = fresh,
 ): TakerIndex {
 	const count = ir.length;
@@ -983,13 +1016,20 @@ export function indexTakers(
 	for (let value = 2; value <= count + 1; value++)
 		takerStart[value] = takerStart[value]! + takerStart[value - 1]!;
 	const takers = alloc.int32(takerStart[count + 1]!);
+	const takerJumps = alloc.int32(takerStart[count + 1]!);
 	for (let index = 0; index < count; index++) {
-		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-			takers[takerStart[phiValues[entry]! + 1]!++] = index;
-		if (saved !== undefined && ir.op[index] === Op.Restore)
-			takers[takerStart[savedValue(ir, saved, index) + 1]!++] = index;
+		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+			const at = takerStart[phiValues[entry]! + 1]!++;
+			takers[at] = index;
+			takerJumps[at] = phiJumps[entry]!;
+		}
+		if (saved !== undefined && ir.op[index] === Op.Restore) {
+			const at = takerStart[savedValue(ir, saved, index) + 1]!++;
+			takers[at] = index;
+			takerJumps[at] = -1;
+		}
 	}
-	return { takerStart, takers };
+	return { takerStart, takers, takerJumps };
 }
 
 /** Per suspension point of a resumable body: where the operands that it saves start. */

@@ -6,7 +6,7 @@ import { onlyRefusesNullish } from "./demand.ts";
 import { dominates } from "./dominators.ts";
 import {
 	compact,
-	forEachRead,
+	ReadPlaces,
 	isConstant,
 	mayThrow,
 	Op,
@@ -71,6 +71,8 @@ interface LateRecord {
 	readonly accesses: ReadonlySet<number>;
 	/** Those that need the object, with the places where they read it. */
 	readonly needs: ReadonlyMap<number, ReadonlyArray<OperandSlot>>;
+	/** The blocks of those. */
+	readonly needing: ReadonlySet<number>;
 	/** Whether the object is there at the start of a block, for those that may use it. */
 	readonly made: ReadonlyMap<number, number>;
 }
@@ -81,6 +83,9 @@ function findLateRecords(
 ): Array<LateRecord> {
 	const { ir } = analysis;
 	const found: Array<LateRecord> = [];
+	const first = ir.op.indexOf(Op.Object);
+	if (first < 0) return found;
+	const places = new ReadPlaces(ir);
 	// Each question looks at a block once. More records may have it look again.
 	const payer = () => {
 		const seen = new Set<number>();
@@ -93,17 +98,17 @@ function findLateRecords(
 	const asked = payer();
 	const followed = payer();
 	for (
-		let literal = ir.op.indexOf(Op.Object);
+		let literal = first;
 		literal >= 0;
 		literal = ir.op.indexOf(Op.Object, literal + 1)
 	) {
 		const properties = ir.literals[ir.a[literal]!]!;
 		if (properties.some(({ kind }) => kind !== "data")) continue;
 		const names = [...new Set(properties.map(({ name }) => name))];
-		const uses = usesOf(analysis, literal, names);
-		if (uses === undefined || !isWorthwhile(analysis, literal, uses.needs, asked))
+		const uses = usesOf(analysis, literal, new Set(names), places);
+		if (uses === undefined || !isWorthwhile(analysis, literal, uses.needing, asked))
 			continue;
-		const made = followObject(analysis, literal, uses.needs, followed);
+		const made = followObject(analysis, literal, uses.needing, followed);
 		if (made !== undefined) found.push({ literal, names, ...uses, made });
 	}
 	return found;
@@ -114,26 +119,33 @@ function findLateRecords(
  * makes it, as most do, or where nothing else can make it.
  */
 function usesOf(
-	{ ir, uses, blockOf }: FamilyAnalysis,
+	analysis: FamilyAnalysis,
 	literal: number,
-	names: ReadonlyArray<string>,
-): Pick<LateRecord, "accesses" | "needs"> | undefined {
+	names: ReadonlySet<string>,
+	places: ReadPlaces,
+): Pick<LateRecord, "accesses" | "needs" | "needing"> | undefined {
+	const { ir, uses, blockOf } = analysis;
 	const accesses = new Set<number>();
 	const needs = new Map<number, ReadonlyArray<OperandSlot>>();
+	const needing = new Set<number>();
 	for (let at = uses.userStart[literal]!; at < uses.userStart[literal + 1]!; at++) {
 		const user = uses.users[at]!;
+		// The users of a value are in order, once per read.
+		if (needs.has(user)) continue;
 		if (onlyRefusesNullish(ir, user)) continue;
 		if (accessesField(ir, user, literal, names)) {
 			accesses.add(user);
 			continue;
 		}
-		if (blockOf[user] === blockOf[literal] || !canMakeBefore(ir, user, blockOf[user]!))
+		const block = blockOf[user]!;
+		if (block === blockOf[literal] || !canMakeBefore(analysis, user, block))
 			return undefined;
 		const slots: Array<OperandSlot> = [];
-		forEachRead(ir, user, literal, (slot) => slots.push(slot));
+		places.forEach(user, literal, (slot) => slots.push(slot));
 		needs.set(user, slots);
+		needing.add(block);
 	}
-	return needs.size === 0 ? undefined : { accesses, needs };
+	return needs.size === 0 ? undefined : { accesses, needs, needing };
 }
 
 /** What a family does with a record that some paths need the object of. */
@@ -159,7 +171,7 @@ export function lateUse(
 	const { ir, uses, blockOf } = analysis;
 	const names = new Set<string>();
 	const calls = new Set<number>();
-	const needs = new Map<number, ReadonlyArray<OperandSlot>>();
+	const needing = new Set<number>();
 	for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
 		const user = uses.users[at]!;
 		const op = ir.op[user];
@@ -171,18 +183,17 @@ export function lateUse(
 			op === Op.SetNamed ||
 			op === Op.SetNamedSloppy ||
 			blockOf[user] === blockOf[value] ||
-			!canMakeBefore(ir, user, blockOf[user]!)
+			!canMakeBefore(analysis, user, blockOf[user]!)
 		)
 			return undefined;
-		else needs.set(user, []);
+		else needing.add(blockOf[user]!);
 	}
-	if (needs.size === 0 || calls.size + names.size === 0) return undefined;
+	if (needing.size === 0 || calls.size + names.size === 0) return undefined;
 	// Its own block is where most of the uses above are.
 	const pay = (block: number) =>
 		block === blockOf[value] || revisits === undefined || revisits.spend();
-	if (!isWorthwhile(analysis, value, needs, pay)) return undefined;
-	const made = followObject(analysis, value, needs, pay);
-	const needing = new Set([...needs.keys()].map((user) => blockOf[user]!));
+	if (!isWorthwhile(analysis, value, needing, pay)) return undefined;
+	const made = followObject(analysis, value, needing, pay);
 	for (const call of calls) {
 		const block = blockOf[call]!;
 		if (made?.get(block) !== Made.no || needing.has(block)) return undefined;
@@ -194,14 +205,14 @@ function accessesField(
 	ir: FamilyIr,
 	user: number,
 	literal: number,
-	names: ReadonlyArray<string>,
+	names: ReadonlySet<string>,
 ): boolean {
 	const op = ir.op[user]!;
 	const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
 	return (
 		(isWrite || op === Op.GetNamed) &&
 		ir.a[user] === literal &&
-		names.includes(ir.names[ir.b[user]!]!)
+		names.has(ir.names[ir.b[user]!]!)
 	);
 }
 
@@ -210,11 +221,15 @@ function accessesField(
  * operation of a block leads to its handler. A block that leads to none doesn't tell where
  * another one would, unless what it has there may throw as well.
  */
-function canMakeBefore(ir: FamilyIr, user: number, block: number): boolean {
+function canMakeBefore(
+	{ ir, hasHandlers }: FamilyAnalysis,
+	user: number,
+	block: number,
+): boolean {
 	const end = ir.blockStart[block + 1]! - 1;
 	if (ir.op[end] === Op.Check)
 		return ir.op.subarray(user + 1, end).every((op) => isConstant(op));
-	return mayThrow(ir.op[user]!) || !ir.op.includes(Op.Check);
+	return mayThrow(ir.op[user]!) || !hasHandlers;
 }
 
 function isChecked(ir: FamilyIr, block: number): boolean {
@@ -225,11 +240,10 @@ function isChecked(ir: FamilyIr, block: number): boolean {
 function isWorthwhile(
 	{ ir, blockOf }: FamilyAnalysis,
 	literal: number,
-	needs: LateRecord["needs"],
+	needing: LateRecord["needing"],
 	pay: (block: number) => boolean,
 ): boolean {
 	const home = blockOf[literal]!;
-	const needing = new Set([...needs.keys()].map((user) => blockOf[user]!));
 	const reached = new Set([home]);
 	for (const block of reached) {
 		if (!pay(block)) return false;
@@ -247,11 +261,10 @@ function isWorthwhile(
 function followObject(
 	{ ir, blockOf, dominators }: FamilyAnalysis,
 	literal: number,
-	needs: LateRecord["needs"],
+	needing: LateRecord["needing"],
 	pay: (block: number) => boolean,
 ): LateRecord["made"] | undefined {
 	const home = blockOf[literal]!;
-	const needing = new Set([...needs.keys()].map((user) => blockOf[user]!));
 	const made = new Map<number, number>([[home, Made.no]]);
 	const work = [home];
 	for (const block of work) {
@@ -293,6 +306,10 @@ class LateObjects {
 	/** Per block that was split: the one that has its end now. */
 	readonly #ends = new Map<number, number>();
 	readonly #entries = new Map<number, ReadonlyArray<readonly [number, number]>>();
+	/** Per jump: what it passes, once a record adds to that. `edit` writes it back. */
+	readonly #passed = new Map<number, Array<number>>();
+	/** The first place of each name in the graph. */
+	readonly #names = new Map<string, number>();
 
 	/** `records` gets the literals that nothing should make in the end. */
 	constructor(
@@ -311,6 +328,8 @@ class LateObjects {
 		let name = "object";
 		while (taken.includes(name)) name += "'";
 		this.#object = graph.names.push(name) - 1;
+		for (const [at, known] of graph.names.entries())
+			if (!this.#names.has(known)) this.#names.set(known, at);
 		// One for all records, or a join would take them for different values.
 		const none = this.#operation(Op.Undefined, 0);
 		graph.blocks[0]!.unshift(none);
@@ -350,6 +369,12 @@ class LateObjects {
 			...accesses.map((access) => blockOf[access]!),
 		]);
 		for (const block of blocks) this.#splitBlock(block);
+		const { b, c, operands } = this.#graph;
+		for (const [jump, passed] of this.#passed) {
+			b[jump] = operands.length;
+			c[jump] = passed.length;
+			for (const value of passed) operands.push(value);
+		}
 		return compact(this.#graph);
 	}
 
@@ -375,9 +400,22 @@ class LateObjects {
 	}
 
 	#nameOf(name: string): number {
-		const { names } = this.#graph;
-		const known = names.indexOf(name);
-		return known >= 0 ? known : names.push(name) - 1;
+		let known = this.#names.get(name);
+		if (known === undefined)
+			this.#names.set(name, (known = this.#graph.names.push(name) - 1));
+		return known;
+	}
+
+	#passedBy(jump: number): ReadonlyArray<number> {
+		const { b, c, operands } = this.#graph;
+		return this.#passed.get(jump) ?? operands.slice(b[jump], b[jump]! + c[jump]!);
+	}
+
+	/** Has a jump pass more, in a list of its own that all records add to. */
+	#passMore(jump: number, values: ReadonlyArray<number>): void {
+		const known = this.#passed.get(jump);
+		if (known === undefined) this.#passed.set(jump, [...this.#passedBy(jump), ...values]);
+		else known.push(...values);
 	}
 
 	#read(block: number, from: number, name: number, position: number): number {
@@ -408,11 +446,7 @@ class LateObjects {
 		// that hands values to the handler, that would join them ahead of it.
 		if (graph.op[first!] === Op.Jump) {
 			target = this.#newBlock();
-			const passed = graph.operands.slice(
-				graph.b[first!],
-				graph.b[first!]! + graph.c[first!]!,
-			);
-			this.#jump(target, graph.a[first!]!, position, passed);
+			this.#jump(target, graph.a[first!]!, position, this.#passedBy(first!));
 		}
 		const next = this.#newBlock();
 		graph.blocks[block]!.push(this.#operation(Op.Check, position, 0, next, target));
@@ -459,6 +493,7 @@ class LateObjects {
 		const handler = graph.op[end] === Op.Check ? graph.c[end]! : undefined;
 		const made = new Map<LateRecord, number>();
 		const madeOf = (record: LateRecord) => made.get(record) ?? record.made.get(first)!;
+		const phis = new Set<number>();
 		let block = first;
 		graph.blocks[block] = [];
 		// Code has constants where it reads them. Ahead of everything, those of this block
@@ -466,7 +501,8 @@ class LateObjects {
 		const isLeading = (at: number) => isConstant(graph.op[at]!);
 		graph.blocks[0]!.unshift(...source.filter(isLeading));
 		const pending = source.filter((at) => !isLeading(at));
-		for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
+		for (let next = 0; next < pending.length;) {
+			const index = pending[next++]!;
 			const position = graph.position[index]!;
 			const records = this.#usedBy.get(index) ?? [];
 			let accessed: LateRecord | undefined;
@@ -515,13 +551,13 @@ class LateObjects {
 			}
 			const run = [index];
 			for (;;) {
-				const next = this.#usedBy.get(pending[0]!);
-				if (next?.length !== 1 || next[0] !== accessed) break;
-				if (accessed.needs.has(pending[0]!)) break;
-				run.push(pending.shift()!);
+				const following = this.#usedBy.get(pending[next]!);
+				if (following?.length !== 1 || following[0] !== accessed) break;
+				if (accessed.needs.has(pending[next]!)) break;
+				run.push(pending[next++]!);
 			}
 			const reads = run.filter((at) => graph.op[at] === Op.GetNamed);
-			if (block !== first || !this.#readAhead(accessed, first, run)) {
+			if (block !== first || !this.#readAhead(accessed, first, run, phis)) {
 				const test = this.#test(block, accessed, position);
 				const fields = this.#copyRun(run, test.without, accessed.literal);
 				const values = this.#copyRun(run, test.having, test.object);
@@ -559,21 +595,30 @@ class LateObjects {
 
 	/**
 	 * Moves the accesses that a block starts with to the edges into it when each of those knows
-	 * whether the object is there, so that no code has to ask. Returns whether it did.
+	 * whether the object is there, so that no code has to ask. Returns whether it did. `phis`
+	 * are those the block is known to start with.
 	 */
-	#readAhead(record: LateRecord, block: number, run: ReadonlyArray<number>): boolean {
+	#readAhead(
+		record: LateRecord,
+		block: number,
+		run: ReadonlyArray<number>,
+		phis: Set<number>,
+	): boolean {
 		const graph = this.#graph;
-		const { ir, blockOf, predecessors } = this.#analysis;
+		const { ir, predecessors } = this.#analysis;
 		const { predecessorStart, predecessors: from } = predecessors;
 		const body = graph.blocks[block]!;
-		const needing = new Set([...record.needs.keys()].map((user) => blockOf[user]!));
+		while (phis.size < body.length) {
+			const next = body[phis.size]!;
+			if (graph.op[next] !== Op.Phi) return false;
+			phis.add(next);
+		}
 		const madeAfter = (edge: number) =>
-			needing.has(edge) ? Made.yes : record.made.get(edge)!;
+			record.needing.has(edge) ? Made.yes : record.made.get(edge)!;
 		const isDue = (edge: number) => this.#needing.has(edge) && !this.#ends.has(edge);
 		if (
 			isChecked(ir, block) ||
-			body.some((index) => graph.op[index] !== Op.Phi) ||
-			run.some((at) => graph.op[at] !== Op.GetNamed && body.includes(graph.c[at]!)) ||
+			run.some((at) => graph.op[at] !== Op.GetNamed && phis.has(graph.c[at]!)) ||
 			from
 				.subarray(predecessorStart[block], predecessorStart[block + 1])
 				.some((edge) => isDue(edge) || madeAfter(edge) === Made.maybe)
@@ -582,14 +627,12 @@ class LateObjects {
 		const position = graph.position[run[0]!]!;
 		for (const [edge, last] of this.#entriesOf(block)) {
 			const jump = graph.blocks[last]!.pop()!;
-			const first = graph.b[jump]!;
-			const passed = graph.operands.slice(first, first + graph.c[jump]!);
 			const object =
 				madeAfter(edge) === Made.no
 					? record.literal
 					: this.#read(last, record.literal, this.#object, position);
-			passed.push(...this.#copyRun(run, last, object));
-			this.#jump(last, block, graph.position[jump]!, passed);
+			this.#passMore(jump, this.#copyRun(run, last, object));
+			graph.blocks[last]!.push(jump);
 		}
 		body.push(...run.filter((at) => graph.op[at] === Op.GetNamed));
 		return true;

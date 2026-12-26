@@ -21,7 +21,13 @@ import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
-import { calleesWithin, decodeConstant, entryWith, familyNamed } from "./facts.ts";
+import {
+	byName,
+	calleesWithin,
+	decodeConstant,
+	entryWith,
+	familyNamed,
+} from "./facts.ts";
 import type { EncodedConstant, FamilyInputs, ResolvedCall } from "./facts.ts";
 import {
 	CommonJSParameter,
@@ -147,10 +153,7 @@ export function planFamily(
 	const symbolOf = (callee: FamilyIr["callees"][number]): string => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
 		if (callee.kind === "symbol") return callee.symbol;
-		const input = inputs.calls.find(
-			(entry) =>
-				entry.specifier === callee.specifier && entry.imported === callee.imported,
-		);
+		const input = callNamed(inputs.calls, readName(callee.specifier, callee.imported));
 		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
 		return input.symbol;
 	};
@@ -212,9 +215,7 @@ export function planFamily(
 	}
 	if (ir.constantRefs.length > 0) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
-			const input = inputs.constants.find(
-				(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
-			);
+			const input = constantNamed(inputs.constants, readName(ref.specifier, ref.name));
 			if (!input) throw new Error(`${id}#${name}: no input for constant ${ref.name}`);
 			return decodeConstant(input.value);
 		});
@@ -526,10 +527,30 @@ function isGuarded(
 	}
 	if (ir.op[loaded] !== Op.ConstantRead) return true;
 	const { specifier, name: imported } = ir.constantRefs[ir.a[loaded]!]!;
-	return !calls.some(
-		(call) => call.specifier === specifier && call.imported === imported,
-	);
+	return callNamed(calls, readName(specifier, imported)) === undefined;
 }
+
+/** What a read of a module's name is called. A name of the module itself has no specifier. */
+function readName(specifier: string | null, name: string): string {
+	return specifier === null ? name : `${specifier}\0${name}`;
+}
+
+const callNamed = byName(
+	(calls: FamilyInputs["calls"]) => calls,
+	({ specifier, imported }) => readName(specifier, imported),
+);
+const constantNamed = byName(
+	(constants: FamilyInputs["constants"]) => constants,
+	({ specifier, name }) => readName(specifier, name),
+);
+const moduleReadNamed = byName(
+	(reads: NonNullable<FamilyInputs["moduleReads"]>) => reads,
+	({ specifier, name }) => readName(specifier, name),
+);
+const hostReadNamed = byName(
+	(reads: NonNullable<FamilyInputs["hostReads"]>) => reads,
+	({ specifier, name }) => readName(specifier, name),
+);
 
 /**
  * Makes each resolved call of a family direct, and writes down what it returns where the
@@ -811,12 +832,9 @@ function linkInputs(
 			}
 			if (graph.op[index] === Op.ConstantRead) {
 				const ref = graph.constantRefs[graph.a[index]!]!;
-				const call = inputs.calls.find(
-					(entry) => entry.specifier === ref.specifier && entry.imported === ref.name,
-				);
-				const live = inputs.moduleReads?.find(
-					(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
-				);
+				const named = readName(ref.specifier, ref.name);
+				const call = callNamed(inputs.calls, named);
+				const live = inputs.moduleReads && moduleReadNamed(inputs.moduleReads, named);
 				const namespace = inputs.namespaceReads?.find(
 					(entry) =>
 						entry.specifier === ref.specifier &&
@@ -824,9 +842,7 @@ function linkInputs(
 						entry.namespace === ref.namespace &&
 						(!ref.namespace || entry.deferred === ref.deferred),
 				);
-				const host = inputs.hostReads?.find(
-					(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
-				);
+				const host = inputs.hostReads && hostReadNamed(inputs.hostReads, named);
 				if (ref.dynamic) {
 					const imported = inputs.dynamicImports!.find(
 						(entry) => entry.specifier === ref.specifier,

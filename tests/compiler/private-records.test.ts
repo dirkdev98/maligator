@@ -416,6 +416,18 @@ describe("finding out about many records or fields looks at each of them a few t
 			all,
 		],
 		[
+			"records that one literal holds",
+			(count) =>
+				`function f(a) { const all = { ${many(count, (at) => `k${at}: { n: a }`)} }; return [${many(count, (at) => `all.k${at}.n`)}] }`,
+			none,
+		],
+		[
+			"a record that a literal holds under many names",
+			(count) =>
+				`function f(a) { const p = { n: a }, all = { ${many(count, (at) => `k${at}: p`)} }; return [${many(count, (at) => `all.k${at}.n`)}] }`,
+			none,
+		],
+		[
 			"records that each take a field of the one before",
 			(count) =>
 				`function f(a) { const p0 = { n: a }; ${many(count, (at) => `const p${at + 1} = { n: p${at}.n }`, "; ")}; return [${many(count, (at) => `p${at}.n`)}] }`,

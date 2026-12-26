@@ -277,6 +277,16 @@ ${print("typeof globalThis.pick")}`,
 			},
 		},
 		{
+			form: "a variable that several closures capture",
+			named: {
+				"main.js": `const make = (g) => [() => g.answer, () => typeof g.atob];\nconst [first, second] = make(globalThis);\n${print("first(), second()")}`,
+			},
+			prints: "undefined function",
+			unknown: {
+				"main.js": `const make = (g) => [() => g.answer, () => typeof g[process.argv[2]]];\nconst [first, second] = make(globalThis);\nfirst();\n${print("second()")}`,
+			},
+		},
+		{
 			form: "`this` of a sloppy function",
 			named: {
 				"root.cjs":

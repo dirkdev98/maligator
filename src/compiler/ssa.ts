@@ -35,6 +35,8 @@ export class SsaBuilder {
 	readonly #sealed: Array<boolean> = [];
 	readonly #incomplete: Array<Map<number, number>> = [];
 	readonly #forward: Array<number> = [];
+	/** Per block: how many phis it starts with. */
+	readonly #phiCounts: Array<number> = [];
 	readonly #phiBlock = new Map<number, number>();
 	/** Blocks with one predecessor that a walk waits in, innermost last. */
 	readonly #waitingChain: Array<number> = [];
@@ -82,6 +84,7 @@ export class SsaBuilder {
 		this.#graph.blocks.push([]);
 		this.#graph.edges.push([]);
 		this.#definitions.push(new Map());
+		this.#phiCounts.push(0);
 		this.#sealed.push(false);
 		this.#incomplete.push(new Map());
 		return this.#graph.blocks.length - 1;
@@ -339,10 +342,8 @@ export class SsaBuilder {
 		graph.c.push(0);
 		graph.position.push(position);
 		const index = graph.op.length - 1;
-		const body = graph.blocks[block]!;
-		let at = 0;
-		while (at < body.length && graph.op[body[at]!] === Op.Phi) at++;
-		body.splice(at, 0, index);
+		graph.blocks[block]!.splice(this.#phiCounts[block]!, 0, index);
+		if (op === Op.Phi) this.#phiCounts[block]!++;
 		this.#forward.push(index);
 		return index;
 	}

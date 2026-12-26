@@ -467,12 +467,44 @@ export function exportShape({
 			: JSON.stringify(entry);
 }
 
-function explicitExport(
-	entries: ModuleOutline["exports"] | undefined,
-	name: string,
-): ModuleOutline["exports"][number] | undefined {
-	return entries?.find((entry) => entry.interface.kind !== "star" && entry.name === name);
+/**
+ * Looks things of a list up by name, of several the first. The first question about a list
+ * goes through it once for all that follow.
+ */
+export function byName<List extends object, Entry>(
+	entriesOf: (list: List) => ReadonlyArray<Entry>,
+	nameOf: (entry: Entry) => string | undefined,
+): (list: List, name: string) => Entry | undefined {
+	const indexes = new WeakMap<List, ReadonlyMap<string, Entry>>();
+	return (list, name) => {
+		let index = indexes.get(list);
+		if (index === undefined) {
+			const first = new Map<string, Entry>();
+			for (const entry of entriesOf(list)) {
+				const key = nameOf(entry);
+				if (key !== undefined && !first.has(key)) first.set(key, entry);
+			}
+			indexes.set(list, (index = first));
+		}
+		return index.get(name);
+	};
 }
+
+const explicitExport = byName(
+	(entries: ModuleOutline["exports"]) => entries,
+	(entry) => (entry.interface.kind === "star" ? undefined : entry.name),
+);
+
+const constantNamed = byName(
+	({ constants }: ModuleOutline) => constants,
+	({ name }) => name,
+);
+
+/** The family of a module with a symbol. */
+const familyWith = byName(
+	({ families }: ModuleOutline) => families,
+	({ symbol }) => symbol,
+);
 
 function starTarget(
 	scope: ExportScope,
@@ -530,7 +562,7 @@ export function resolveExport(
 		}
 		scope.read?.(id, Question.export + exported);
 		const entries = scope.exportsOf(id);
-		const entry = explicitExport(entries, exported)?.interface;
+		const entry = entries && explicitExport(entries, exported)?.interface;
 		if (entry?.kind === "reexport") {
 			const target = scope.resolve(id, entry.specifier);
 			return target === undefined ? undefined : visit(target, entry.name);
@@ -1175,7 +1207,7 @@ export function familyDiagnostics(
 			family.name !== MODULE_BODY &&
 			// Only entry constants can initialize late, and no module imports the entry.
 			read.specifier === null &&
-			module.constants.some((constant) => constant.name === read.name && !constant.early)
+			!(constantNamed(module, read.name)?.early ?? true)
 		) {
 			found.push({
 				...at(read.specifier),
@@ -1217,9 +1249,7 @@ function previousDefinition(
 	node: string,
 ): { module: ModuleOutline; constant: ModuleConstant } | undefined {
 	const module = previous.outlines.get(bindingModule(node));
-	const constant = module?.constants.find(
-		(entry) => entry.name === node.slice(node.lastIndexOf("#") + 1),
-	);
+	const constant = module && constantNamed(module, node.slice(node.lastIndexOf("#") + 1));
 	return module && constant ? { module, constant } : undefined;
 }
 
@@ -1416,8 +1446,7 @@ const ANSWERS = {
 		const entry = found.interface;
 		return [
 			exportShape(found),
-			entry.kind === "function" &&
-				outline.families.some(({ symbol }) => symbol === entry.symbol),
+			entry.kind === "function" && familyWith(outline, entry.symbol) !== undefined,
 		];
 	},
 	[Question.family]: ({ families }: ModuleCalls, name: string) => {
@@ -1740,7 +1769,7 @@ class Resolver {
 		const target = this.#module(found.module);
 		if (target === undefined) return undefined;
 		if (entry.kind === "state") return { module: target, slot: cellSlot(entry.slot) };
-		const family = target.outline.families.find(({ symbol }) => symbol === entry.symbol);
+		const family = familyWith(target.outline, entry.symbol);
 		return family && { module: target, family: family.name };
 	}
 

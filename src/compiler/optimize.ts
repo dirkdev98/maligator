@@ -16,6 +16,7 @@ import {
 	mayThrow,
 	Op,
 	sameBody,
+	SHORT_LIST,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
@@ -112,42 +113,22 @@ export function propagateConstants(
 		else lower(index, CONSTANT, settled);
 	};
 	const reach = (target: number) => {
-		if (executable[target] === 1) {
-			for (const phi of phisOf(target)) evaluatePhi(phi);
-			return;
-		}
+		if (executable[target] === 1) return;
 		executable[target] = 1;
 		blockWork.push(target);
 	};
-	const evaluatePhi = (phi: number) => {
-		const { phiStart, phiValues, phiJumps } = analysis.phis;
-		let merged = TOP;
-		let mergedValue: ConstantValue;
-		for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++) {
-			if (executable[block[phiJumps[entry]!]!] === 0) continue;
-			const input = phiValues[entry]!;
-			const inputState = state[input]!;
-			if (inputState === TOP) continue;
-			if (inputState === BOTTOM) {
-				merged = BOTTOM;
-				break;
-			}
-			if (merged === TOP) {
-				merged = CONSTANT;
-				mergedValue = value[input];
-			} else if (!sameValue(mergedValue, value[input])) {
-				merged = BOTTOM;
-				break;
-			}
-		}
-		if (merged !== TOP) lower(phi, merged, mergedValue);
+	/**
+	 * Lowers a phi by one input, once its jump can run and whenever the input is lowered
+	 * after that. What the others gave it is in its state, so nothing looks at them again.
+	 */
+	const receive = (phi: number, input: number) => {
+		if (state[input] !== TOP) lower(phi, state[input]!, value[input]);
 	};
 	const evaluate = (index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		switch (op) {
 			case Op.Phi:
-				evaluatePhi(index);
 				return;
 			case Op.Number:
 				lower(index, CONSTANT, ir.constants[a]);
@@ -243,9 +224,13 @@ export function propagateConstants(
 					);
 				return;
 			}
-			case Op.Jump:
-				reach(ir.a[index]!);
+			case Op.Jump: {
+				const first = ir.b[index]!;
+				for (let entry = 0; entry < ir.c[index]!; entry++)
+					receive(ir.blockStart[a]! + entry, ir.operands[first + entry]!);
+				reach(a);
 				return;
+			}
 			case Op.Branch: {
 				if (state[a] === TOP) return;
 				const truthy =
@@ -285,13 +270,19 @@ export function propagateConstants(
 		while (valueWork.length > 0 && blockWork.length === 0) {
 			const changed = valueWork.pop()!;
 			const { userStart, users } = analysis.uses;
+			let isPassed = false;
 			for (let use = userStart[changed]!; use < userStart[changed + 1]!; use++) {
 				const user = users[use]!;
 				if (executable[block[user]!] === 0) continue;
-				if (ir.op[user] === Op.Jump) {
-					for (const phi of phisOf(ir.a[user]!)) evaluatePhi(phi);
-				} else evaluate(user);
+				// A jump that passes much would be gone through again for each of its values.
+				if (ir.op[user] === Op.Jump && ir.c[user]! > SHORT_LIST) isPassed = true;
+				else evaluate(user);
 			}
+			if (!isPassed) continue;
+			const { takerStart, takers, takerJumps } = analysis.takers;
+			for (let entry = takerStart[changed]!; entry < takerStart[changed + 1]!; entry++)
+				if (executable[block[takerJumps[entry]!]!] === 1)
+					receive(takers[entry]!, changed);
 		}
 	}
 

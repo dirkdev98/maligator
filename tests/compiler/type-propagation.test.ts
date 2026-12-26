@@ -15,7 +15,7 @@ import { analyzeModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { analyzeInt32, Hazard, inferInt32 } from "../../src/compiler/types.ts";
 import { Type } from "../../src/compiler/value-types.ts";
-import { sha256, watched } from "./program.ts";
+import { planUse, sha256, watched } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 
 /**
@@ -163,6 +163,22 @@ test.each([
 	expect(solved.revisits).toBe(0);
 	expectFullSolution(ir, solved);
 });
+
+test.each([0, 40])(
+	"a parameter that only code which never runs assigns leaves a variable constant, beside %i others",
+	(count) => {
+		const others = Array.from({ length: count }, (_, at) => `v${at}`);
+		const assign = (value: string) =>
+			others.map((name) => `${name} = ${value};`).join(" ");
+		const { ir } = planUse({
+			"main.js": `export function use(k, g) { const off = false; let t = 1, u = 0; ${others.map((name) => `let ${name} = 0;`).join(" ")}
+if (g) { u = k; ${assign("g()")} } if (off) { t = k; ${assign("g()")} } g(u, ${others.join(", ")}); return t + 1 }`,
+		});
+		const result = ir.a[ir.op.lastIndexOf(Op.Return)]!;
+		expect(ir.op[result]).toBe(Op.Number);
+		expect(ir.constants[ir.a[result]!]).toBe(2);
+	},
+);
 
 describe("code that reads nothing of a late type is not evaluated again", () => {
 	const region = (statements: number) =>

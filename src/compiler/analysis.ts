@@ -232,6 +232,7 @@ function mapColumns(
 		takers: takers && {
 			takerStart: int32(takers.takerStart),
 			takers: int32(takers.takers),
+			takerJumps: int32(takers.takerJumps),
 		},
 		blocks: blocks && int32(blocks),
 		predecessors: predecessors && {
@@ -418,6 +419,7 @@ export class FamilyAnalysis {
 	/** The types that an earlier consumer left, until this one asks for them. */
 	readonly #left: Pick<Answers, TypeQuestion>;
 	readonly #tooWide: Array<TypeQuestion> = [];
+	#hasHandlers: boolean | undefined;
 
 	private constructor(
 		ir: FamilyIr,
@@ -440,6 +442,11 @@ export class FamilyAnalysis {
 				observer,
 				previous?.observe === observer ? previous.lost : losses.get(ir),
 			);
+	}
+
+	/** Whether something in the family catches what its operations throw. */
+	get hasHandlers(): boolean {
+		return (this.#hasHandlers ??= this.ir.op.includes(Op.Check));
 	}
 
 	/**
@@ -607,7 +614,9 @@ export class FamilyAnalysis {
 			this.#computed(
 				"takers",
 				2 * (this.ir.length + phis.phiValues.length),
-				takers.takerStart.byteLength + takers.takers.byteLength,
+				takers.takerStart.byteLength +
+					takers.takers.byteLength +
+					takers.takerJumps.byteLength,
 			);
 		}
 		return this.#answers.takers;
