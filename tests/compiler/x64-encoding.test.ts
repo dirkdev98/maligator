@@ -216,6 +216,9 @@ function cases(): Array<Case> {
 		add(`imul ${name(register, 32)}, ${name(15 - register, 32)}`, (asm) =>
 			asm.imul(32, register, 15 - register),
 		);
+		add(`bsf ${name(register, 64)}, ${name(15 - register, 64)}`, (asm) =>
+			asm.bsf(64, register, 15 - register),
+		);
 		for (const width of [32, 64] as const)
 			for (const value of [-3, 0x7fff_fff1]) {
 				const operands = `${name(register, width)}, ${name(15 - register, width)}`;

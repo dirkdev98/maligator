@@ -1783,7 +1783,8 @@ const MAX_FIXED_COUNT = 0xfff;
  * Finds the rest arrays and arguments objects whose uses can read the incoming vector.
  *
  * A fixed index that is absent has the object built up front, as an inherited getter can
- * retain the receiver and change subsequent reads. A computed index, `f.apply(x, arguments)`
+ * retain the receiver and change subsequent reads. `present` says which reads only run once
+ * a test of the length found their argument, by those of the length. A computed index, `f.apply(x, arguments)`
  * and `slice.call(arguments)` only turn out to need the object when they run, for an index
  * past the end or a method that isn't the original one. A rest array has the first and the
  * second of these uses, and `f(...rest)`, which builds it when Arrays iterate in another way.
@@ -1794,6 +1795,7 @@ const MAX_FIXED_COUNT = 0xfff;
 export function argumentVectors(
 	ir: FamilyIr,
 	{ users, userStart }: UseIndex,
+	present: (lengths: ReadonlyArray<number>, read: number, count: number) => boolean,
 ): ArgumentVectors {
 	const of = new Map<number, ArgumentVector>();
 	const calls = new Map<number, number>();
@@ -1817,7 +1819,8 @@ export function argumentVectors(
 		}
 		const base = ir.a[rest]!;
 		const forwarded: Array<number> = [];
-		let minimum = 0;
+		const lengths: Array<number> = [];
+		const fixed: Array<{ read: number; count: number }> = [];
 		let built = false;
 		const end = userStart[producer + 1]!;
 		let at = userStart[producer]!;
@@ -1831,14 +1834,20 @@ export function argumentVectors(
 				continue;
 			}
 			if (ir.a[use] !== producer) break;
-			if (ir.op[use] === Op.GetNamed && ir.names[key] === "length") continue;
+			if (ir.op[use] === Op.GetNamed && ir.names[key] === "length") {
+				lengths.push(use);
+				continue;
+			}
 			if (ir.op[use] !== Op.GetElement || key === producer) break;
 			const count = fixedCount(ir, key, base);
-			if (count !== undefined) minimum = Math.max(minimum, count);
+			if (count !== undefined) fixed.push({ read: use, count });
 			else if (producer !== rest) built = true;
 			else break;
 		}
 		if (at < end) continue;
+		let minimum = 0;
+		for (const { read, count } of fixed)
+			if (count > minimum && !present(lengths, read, count - base)) minimum = count;
 		const vector: ArgumentVector =
 			producer === rest ? { minimum, built } : { minimum, built, object: { sloppy } };
 		of.set(rest, vector);

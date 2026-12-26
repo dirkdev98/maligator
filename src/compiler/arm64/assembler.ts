@@ -399,6 +399,21 @@ export function cset(d: Register, cond: Condition): number {
 	return (0x1a9f07e0 | ((cond ^ 1) << 12) | register(d)) >>> 0;
 }
 
+/** RBIT x<d>, x<n>: reverses the order of the bits. */
+export function rbit(d: Register, n: Register): number {
+	return (0xdac00000 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** CLZ x<d>, x<n>: how many zeros come before the highest set bit. */
+export function clz(d: Register, n: Register): number {
+	return (0xdac01000 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** AND x<d>, x<n>, x<m> */
+export function and(d: Register, n: Register, m: Register): number {
+	return (0x8a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** LSR x<d>, x<n>, #shift */
 export function lsr(d: Register, n: Register, shift: number): number {
 	unsigned(shift, 6, "lsr shift");

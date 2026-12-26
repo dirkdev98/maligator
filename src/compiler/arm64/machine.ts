@@ -17,6 +17,9 @@ import type {
 import { requireNot } from "../machine.ts";
 import {
 	add,
+	and,
+	clz,
+	rbit,
 	addImm,
 	addImmHigh,
 	addLsl,
@@ -523,6 +526,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	storeRelease64(from: General, base: General, offset: number): void {
+		if (offset === 0) {
+			this.emit(stlr(from, base));
+			return;
+		}
 		if (offset > 0xfff) this.emit(addImmHigh(TAG, base, offset >>> 12));
 		this.emit(addImm(TAG, offset > 0xfff ? TAG : base, offset & 0xfff));
 		this.emit(stlr(from, TAG));
@@ -654,6 +661,13 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	add64Index(to: General, a: General, b: General): void {
 		this.emit(addUxtw(to, a, b));
+	}
+
+	takeLowestBit64(index: General, bits: General): void {
+		this.emit(rbit(index, bits));
+		this.emit(clz(index, index));
+		this.emit(subImm(TAG, bits, 1));
+		this.emit(and(bits, bits, TAG));
 	}
 
 	shiftRight64(to: General, a: General, by: number): void {

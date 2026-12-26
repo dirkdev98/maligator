@@ -875,6 +875,20 @@ function contract(target: Target) {
 						(m) => m.replaceConstant64(a, constant, Value.true),
 					);
 				}
+			if (x !== 0n && a !== tag) {
+				let position = 0;
+				while (((x >> BigInt(position)) & 1n) === 0n) position++;
+				add(
+					`takeLowestBit64 of ${x}`,
+					input,
+					[
+						[dest, BigInt(position)],
+						[a, BigInt.asUintN(64, x) & BigInt.asUintN(64, x - 1n)],
+					],
+					[tag],
+					(m) => m.takeLowestBit64(dest, a),
+				);
+			}
 			add(`zeroUnless64 of ${x}`, input, [[dest, x === 0n ? 0n : 19n]], [], (m) => {
 				m.constant64(dest, 19n);
 				m.zeroUnless64(dest, a);

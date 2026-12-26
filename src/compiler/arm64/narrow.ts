@@ -198,6 +198,11 @@ class NarrowArm64Machine extends Arm64Machine {
 		if (shift > 3) this.#spoilBut(to, [TAG]);
 	}
 
+	override takeLowestBit64(index: General, bits: General): void {
+		super.takeLowestBit64(index, bits);
+		this.#spoil([TAG]);
+	}
+
 	override add64Index(to: General, a: General, b: General): void {
 		super.add64Index(to, a, b);
 		this.#spoil([TAG]);

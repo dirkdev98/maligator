@@ -825,7 +825,8 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
         heap->identity = atomic_fetch_add(&g_next_heap_identity, 1);
     } while (heap->identity == 0);
     heap->epoch = 0;
-	heap->fail_next_cell_allocation = false;
+	heap->cells_watched = false;
+	mal_heap_set_fail_next_cell(heap, false);
 #if MAL_PERF_STATS
     heap->fail_next_raw_allocation = false;
     heap->fail_next_chunk_allocation = false;
@@ -1055,6 +1056,7 @@ void mal_heap_code_release(MalHeap *heap, usize bytes) {
 
 static void mal_heap_update_alloc_mark(MalHeap *heap) {
     heap->alloc_mark = heap->mark_color | (heap->black_alloc ? MAL_MARK_OLD : 0);
+    mal_heap_update_fresh_mark(heap);
 }
 
 void mal_heap_begin_major(MalHeap *heap) {
@@ -1149,7 +1151,7 @@ static MalProfileAllocationFamily mal_profile_family_for_heap_type(MalHeapType t
 
 void *mal_heap_try_alloc_slow(MalHeap *heap, usize alloc_size, MalHeapType type) {
     if (heap->fail_next_cell_allocation) {
-        heap->fail_next_cell_allocation = false;
+        mal_heap_set_fail_next_cell(heap, false);
         return nullptr;
     }
     MalHeapHeader *cell = mal_gc_alloc_cell(heap, alloc_size, type);

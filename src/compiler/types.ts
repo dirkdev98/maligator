@@ -1203,6 +1203,56 @@ export function relations(op: number): [Relation | undefined, Relation | undefin
 	}
 }
 
+/** From `block` on, and in all that it dominates, there are at least `count`. */
+export interface CountFact {
+	readonly block: number;
+	readonly count: number;
+}
+
+/**
+ * What the branches on `length`, a value that is never negative, say about the least it can
+ * be: those on whether it is zero and on how it compares with a constant.
+ */
+export function leastCounts(
+	ir: FamilyIr,
+	{ uses, predecessors }: Pick<FamilyAnalysis, "uses" | "predecessors">,
+	length: number,
+): Array<CountFact> {
+	const { predecessorStart } = predecessors;
+	const { users, userStart } = uses;
+	const facts: Array<CountFact> = [];
+	const add = (block: number, count: number) => {
+		if (
+			count > 0 &&
+			facts.length < FACTS_PER_VALUE &&
+			predecessorStart[block + 1]! - predecessorStart[block]! === 1
+		)
+			facts.push({ block, count });
+	};
+	for (let at = userStart[length]!; at < userStart[length + 1]!; at++) {
+		const test = users[at]!;
+		if (ir.op[test] === Op.Branch) add(ir.b[test]!, 1);
+		if (!isComparison(ir.op[test]!)) continue;
+		const onLeft = ir.a[test] === length;
+		const other = onLeft ? ir.b[test]! : ir.a[test]!;
+		if (ir.op[other] !== Op.Number) continue;
+		const constant = ir.constants[ir.a[other]!]!;
+		if (!Number.isInteger(constant)) continue;
+		const counts = relations(ir.op[test]!).map((relation) => {
+			const own = relation === undefined || onLeft ? relation : mirrored[relation];
+			if (own === Relation.greater) return constant + 1;
+			return own === Relation.greaterEqual || own === Relation.equal ? constant : 0;
+		});
+		for (let next = userStart[test]!; next < userStart[test + 1]!; next++) {
+			const branch = users[next]!;
+			if (ir.op[branch] !== Op.Branch) continue;
+			add(ir.b[branch]!, counts[0]!);
+			add(ir.c[branch]!, counts[1]!);
+		}
+	}
+	return facts;
+}
+
 function returnedKinds(ir: FamilyIr, call: number): number {
 	const callee = ir.callees[ir.a[call]!]!;
 	return (callee.kind === "symbol" ? callee.returns : undefined) ?? ANY;

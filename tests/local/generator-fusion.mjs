@@ -180,8 +180,123 @@ function dynamicArguments() {
 	return events;
 }
 
+function* counting(limit, events) {
+	try {
+		for (let index = 0; index < limit; index++) yield { index, text: `v${index}` };
+		return "result";
+	} finally {
+		events.push("closed");
+	}
+}
+
+/** What a consumer sees when something besides the loop moves or replaces its generator. */
+function sharedIterators() {
+	const consume = (change) => {
+		const events = [];
+		const iterator = counting(6, events);
+		try {
+			for (const { index, text } of iterator) {
+				events.push(text);
+				if (index === 1) change(iterator, events);
+			}
+		} catch (error) {
+			events.push(`${error.name} ${error.message}`);
+		}
+		events.push(iterator.next().done);
+		return events;
+	};
+	return [
+		consume(() => {}),
+		consume((iterator, events) => events.push(iterator.next().value.text)),
+		consume((iterator, events) => events.push(iterator.return("early"))),
+		consume((iterator) => iterator.throw(new RangeError("thrown"))),
+		consume((iterator) => {
+			iterator.next = () => ({ done: true });
+		}),
+		consume((iterator, events) => {
+			iterator.return = () => events.push("own return");
+			throw new RangeError("left");
+		}),
+	];
+}
+
+function ownNext() {
+	const iterator = counting(3, []);
+	let calls = 0;
+	iterator.next = () => ({ value: calls, done: calls++ === 2 });
+	return [...iterator];
+}
+
+function reentered() {
+	const events = [];
+	function* outer() {
+		yield 1;
+		try {
+			for (const value of active) events.push(value);
+		} catch (error) {
+			events.push(error.name);
+		}
+		yield 2;
+	}
+	const active = outer();
+	for (const value of active) events.push(value);
+	return events;
+}
+
+function delegated() {
+	const events = [];
+	const results = {
+		[Symbol.iterator]() {
+			let at = 0;
+			return {
+				next: () => ({
+					get done() {
+						events.push("done");
+						return at === 2;
+					},
+					get value() {
+						events.push("value");
+						return at++;
+					},
+				}),
+				return: () => (events.push("return"), {}),
+			};
+		},
+	};
+	function* outer() {
+		events.push(yield* counting(1, events));
+		yield* results;
+		yield* results;
+	}
+	for (const value of outer()) {
+		events.push(value);
+		if (value === 0 && events.length > 12) break;
+	}
+	return events;
+}
+
+/** Nothing but the suspended body refers to what it reads back, across many collections. */
+function* keeping(rounds) {
+	for (let round = 0; round < rounds; round++) {
+		const kept = { round, list: [round, `r${round}`] };
+		yield Array.from({ length: 8 }, (_, index) => ({ index }));
+		if (kept.list[1] !== `r${round}` || kept.round !== round) throw new Error("lost");
+	}
+}
+
+function suspendedState() {
+	let total = 0;
+	for (const list of keeping(300)) total += list.length + list[7].index;
+	return total;
+}
+
 console.log(
 	JSON.stringify({
+		sharedIterators: sharedIterators(),
+		ownNext: ownNext(),
+		reentered: reentered(),
+		delegated: delegated(),
+		suspendedState: suspendedState(),
 		traversal: traversal(),
 		dynamicArguments: dynamicArguments(),
 		sentValues: sentValues(),

@@ -174,7 +174,22 @@ static_assert(MAL_POC_HEAP_OLD == MAL_MARK_OLD, "mal_poc.h old heap mark");
 static_assert(MAL_POC_HEAP_REMEMBERED == MAL_REMEMBERED_FULL, "mal_poc.h remembered heap state");
 static_assert(MAL_POC_HEAP_REMEMBERED_RANGE == MAL_REMEMBERED_ARRAY_RANGE, "mal_poc.h remembered array range");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
+static_assert(MAL_POC_CAPTURE_PARENT_OFFSET == offsetof(MalEnv, parent), "mal_poc.h capture parent");
+static_assert(MAL_POC_CAPTURE_COUNT_OFFSET == offsetof(MalEnv, function_index) &&
+    MAL_POC_CAPTURE_COUNT_OFFSET + 4 == offsetof(MalEnv, slot_count), "mal_poc.h capture count");
+static_assert(MAL_POC_CELL_CURSOR_SIZE == sizeof(MalHeapCellCursor) && offsetof(MalHeapCellCursor, bits) == 0 &&
+    MAL_POC_CELL_CURSOR_BLOCK_OFFSET == offsetof(MalHeapCellCursor, block) &&
+    MAL_POC_CELL_CURSOR_BLOCK_OFFSET + 8 == offsetof(MalHeapCellCursor, word_offset), "mal_poc.h cell cursor");
+static_assert(1 << MAL_POC_CELL_UNIT_SHIFT == MAL_GC_CELL_ALIGN, "mal_poc.h cell unit");
+static_assert(sizeof(((MalHeap *) nullptr)->fresh_mark) == 4, "mal_poc.h fresh mark size");
+static_assert(MAL_POC_FUNCTION_SIZE == sizeof(MalFunctionObject), "mal_poc.h function size");
+static_assert(MAL_POC_ARRAY_INLINE_ELEMENTS_OFFSET == sizeof(MalArrayObject), "mal_poc.h array inline elements");
 #if !MAL_REALMS
+static_assert(MAL_POC_HEAP_TYPE_ENV == MAL_HEAP_ENV, "mal_poc.h environment heap type");
+static_assert(MAL_POC_VM_CELL_CURSORS_OFFSET == offsetof(MalVm, heap.cell_cursors), "mal_poc.h vm_cell_cursors_offset");
+static_assert(MAL_POC_VM_FRESH_MARK_OFFSET == offsetof(MalVm, heap.fresh_mark), "mal_poc.h vm_fresh_mark_offset");
+static_assert(MAL_POC_VM_SHAPE_ROOT_OFFSET == offsetof(MalVm, heap.shape_root), "mal_poc.h vm_shape_root_offset");
+static_assert(MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), "mal_poc.h vm_object_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
 static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]), "mal_poc.h vm_function_call_offset");
@@ -241,7 +256,7 @@ static_assert(
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
-static_assert(sizeof(MalPocLiteralState) == sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalPocLiteralState) == 2 * sizeof(MalValue), "mal_poc.h literal state size");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
 static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constructor frame tag");
@@ -843,6 +858,7 @@ static void mal_poc_check_bitfields(void) {
     array.dense_deopted = 1;
     array.dense_elements_configurable = 1;
     array.dense_has_head = 1;
+    array.inline_capacity = 5;
     array.minor_scan_start = 5;
     array.dense_pointer_free = 1;
     uint32_t array_flags;
@@ -857,6 +873,11 @@ static void mal_poc_check_bitfields(void) {
     MalSymbol symbol;
     memset(&symbol, 0, sizeof symbol);
     symbol.private_entry_hint = 5;
+    for (usize size = 1; size <= MAL_POC_SMALL_CELL_LIMIT; size++) {
+        if (mal_heap_size_class(size) == (size - 1) >> MAL_POC_CELL_UNIT_SHIFT) continue;
+        fputs("mal_poc.h: size classes changed; rebuild the pack against them\n", stderr);
+        abort();
+    }
     uint32_t symbol_flags;
     memcpy(&symbol_flags, (const byte *) &symbol + MAL_POC_SYMBOL_FLAGS_OFFSET, sizeof symbol_flags);
     if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT ||
@@ -864,6 +885,7 @@ static void mal_poc_check_bitfields(void) {
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
             MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG |
+            5u << MAL_POC_ARRAY_INLINE_CAPACITY_SHIFT |
             5u << MAL_POC_ARRAY_SCAN_START_SHIFT | 1u << MAL_POC_ARRAY_POINTER_FREE_BIT) ||
         string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT) |
             (UINT64_C(1) << MAL_POC_STRING_ATOM_BIT))) {
@@ -1672,11 +1694,32 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
     mal_gc_card(&captures->header, value);
 }
 
-MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures) {
+/* What the closures of `metadata` have in common, for code that makes the next one itself. */
+static void mal_poc_note_closure(const MalFunctionObject *closure, MalPocClosureState *state) {
+#if MAL_REALMS
+    // The metadata belongs to a realm and the state to the isolate.
+    (void) closure;
+    (void) state;
+#else
+    const MalClosureMetadata *metadata = (const MalClosureMetadata *) closure->property_storage;
+    if (metadata->capture_plan != MAL_CLOSURE_CAPTURES_CHAIN) return;
+    static_assert(sizeof *state == offsetof(MalFunctionObject, creation_env));
+    memcpy(state, closure, sizeof *state);
+    const MalHeapHeader header = {.type = MAL_HEAP_FUNCTION_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC};
+    memcpy(state, &header, sizeof header);
+#endif
+}
+
+MalValue mal_poc_closure_new(
+    MalVm *vm, const MalPocDefinition *definition, MalEnv *captures, MalPocClosureState *state
+) {
     mal_poc_stress_effect(vm);
     i32 function = definition->function;
     if (mal_poc_definition_at(vm, function) != definition) abort();
-    return mal_vm_op_create_function(vm, function, captures);
+    MalValue closure = mal_vm_op_create_function(vm, function, captures);
+    if (state != nullptr && state->words[0] == 0)
+        mal_poc_note_closure(mal_value_to_function_object(closure), state);
+    return closure;
 }
 
 const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee) {
@@ -2614,7 +2657,19 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
         shape = mal_shape_add_property(
             shape, key, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    return state->shape = shape;
+    state->shape = shape;
+    // Compiled code makes the next object itself once there is a header, so only when the
+    // shape holds every entry.
+    if ((i32) shape->inline_count != literal->count) return shape;
+    const MalObject object = {
+        .header = {.type = MAL_HEAP_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC},
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_COMPACT,
+        .slot_capacity = (u8) literal->count,
+    };
+    static_assert(offsetof(MalObject, shape) == sizeof(state->header));
+    memcpy(&state->header, &object, sizeof(state->header));
+    return shape;
 }
 
 static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(

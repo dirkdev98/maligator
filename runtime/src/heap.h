@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdatomic.h>
 
 #include <string.h>
@@ -217,6 +218,13 @@ typedef struct MalHeap {
     bool black_alloc;
     /** The mark byte of a fresh block cell. */
     u8 alloc_mark;
+    /** Something watches or fails allocations, so compiled code may not take cells itself.
+     * Changed only through mal_heap_watch_cells. */
+    bool cells_watched;
+    /** `alloc_mark` where a cell's header word has it, for compiled code that takes a cell
+     * from its class's cursor. Zero while it has to call the runtime for one; see
+     * mal_heap_update_fresh_mark. */
+    u32 fresh_mark;
     /** Bytes promoted immediately by allocation during this heap's major cycles. */
     usize black_alloc_bytes;
     /** Heap-lifetime root of this isolate's hidden-class transition tree. */
@@ -741,6 +749,35 @@ static inline void mal_heap_header_init(
 /** Return every cursor's unclaimed cells to their blocks. Anything that reads the
  * cell bitmaps or changes how fresh cells are marked runs this first. */
 void mal_heap_retire_cursors(MalHeap *heap);
+
+/** Settle whether compiled code may take cells itself, and how it marks them. Runs after
+ * any change to what it reads: a cell that helpers may be reading needs the fence of
+ * mal_heap_header_init, and an injected failure has to meet the allocation it is for. */
+static inline void mal_heap_update_fresh_mark(MalHeap *heap) {
+#if MAL_PROFILE || MAL_PERF_STATS
+    heap->fresh_mark = 0;
+#else
+    heap->fresh_mark =
+        heap->cells_watched || heap->layout_readers || heap->fail_next_cell_allocation ? 0
+        : (u32) (heap->alloc_mark | MAL_MARK_BLOCK) << (8 * offsetof(MalHeapHeader, mark));
+#endif
+}
+
+static inline void mal_heap_set_layout_readers(MalHeap *heap, bool readers) {
+    heap->layout_readers = readers;
+    mal_heap_update_fresh_mark(heap);
+}
+
+static inline void mal_heap_set_fail_next_cell(MalHeap *heap, bool fail) {
+    heap->fail_next_cell_allocation = fail;
+    mal_heap_update_fresh_mark(heap);
+}
+
+/** From now on every allocation of compiled code calls the runtime. */
+static inline void mal_heap_watch_cells(MalHeap *heap) {
+    heap->cells_watched = true;
+    mal_heap_update_fresh_mark(heap);
+}
 
 /** Change black allocation; fresh cells are marked old while it is set. */
 void mal_heap_set_black_alloc(MalHeap *heap, bool black_alloc);

@@ -190,6 +190,22 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_SCAN_START_SHIFT 11
 #define MAL_POC_ARRAY_POINTER_FREE_BIT 31
 
+#define MAL_POC_ARRAY_INLINE_CAPACITY_SHIFT 6
+#define MAL_POC_ARRAY_INLINE_ELEMENTS_OFFSET 48
+#define MAL_POC_ARRAY_LEAST_INLINE_CAPACITY 4
+
+#define MAL_POC_VM_CELL_CURSORS_OFFSET 53328
+#define MAL_POC_VM_FRESH_MARK_OFFSET 55316
+#define MAL_POC_CELL_CURSOR_SIZE 24
+#define MAL_POC_CELL_CURSOR_BLOCK_OFFSET 8
+#define MAL_POC_CELL_UNIT_SHIFT 4
+#define MAL_POC_SMALL_CELL_LIMIT 128
+#define MAL_POC_VM_SHAPE_ROOT_OFFSET 55328
+#define MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET 56056
+#define MAL_POC_CAPTURE_COUNT_OFFSET 16
+#define MAL_POC_CAPTURE_PARENT_OFFSET 8
+#define MAL_POC_FUNCTION_SIZE 48
+
 #define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56080
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 56096
 #define MAL_POC_VM_ARRAY_POP_OFFSET 58848
@@ -209,6 +225,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
 #define MAL_POC_HEAP_TYPE_DATA_VIEW 17
 #define MAL_POC_HEAP_TYPE_PROXY 22
+#define MAL_POC_HEAP_TYPE_ENV 28
 #define MAL_POC_PROXY_CALLABLE_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_BUFFER_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_BYTE_OFFSET 52
@@ -554,6 +571,9 @@ typedef struct MalPocLiteral {
 /* Per-isolate state for a nonempty literal. Shapes belong to the same heap. */
 typedef struct MalPocLiteralState {
     struct MalShape *shape;
+    /* The first word of an object of that shape, without its mark. Zero until the shape is
+     * known, and for good when the shape does not hold every entry. */
+    uint64_t header;
     MalValue keys[];
 } MalPocLiteralState;
 
@@ -999,8 +1019,19 @@ MalValue mal_poc_new_context(MalVm *vm, MalValue count);
 /* The object that `new constructor` starts with, for a constructor that has settled its size. */
 MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor);
 MalValue mal_poc_copy_context(MalVm *vm, MalValue context);
-/** A closure of `definition`, whose code reads `captures` as its environment. */
-MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures);
+/*
+ * Per-isolate state of code that makes closures: the words that they all have before their
+ * environment, without the mark in the first. All zero until one was made.
+ */
+typedef struct MalPocClosureState {
+    uint64_t words[4];
+} MalPocClosureState;
+/**
+ * A closure of `definition`, whose code reads `captures` as its environment. Fills `state`,
+ * unless that is null or the closure has more in its cell.
+ */
+MalValue mal_poc_closure_new(
+    MalVm *vm, const MalPocDefinition *definition, MalEnv *captures, MalPocClosureState *state);
 /**
  * The definition row the closure `callee` was created from, or null for any other
  * value, so one entry shared by several definitions finds which one it runs. Never

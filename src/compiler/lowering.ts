@@ -10,6 +10,20 @@ import {
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
 	VM_WATCHED_METHODS_EPOCH_OFFSET,
 	VM_ARRAY_PROTOTYPE_OFFSET,
+	VM_CELL_CURSORS_OFFSET,
+	VM_FRESH_MARK_OFFSET,
+	VM_OBJECT_PROTOTYPE_OFFSET,
+	VM_SHAPE_ROOT_OFFSET,
+	ARRAY_INLINE_CAPACITY_SHIFT,
+	ARRAY_INLINE_ELEMENTS_OFFSET,
+	ARRAY_LEAST_INLINE_CAPACITY,
+	CAPTURE_COUNT_OFFSET,
+	CAPTURE_PARENT_OFFSET,
+	CELL_CURSOR_BLOCK_OFFSET,
+	CELL_CURSOR_SIZE,
+	FUNCTION_SIZE,
+	CELL_UNIT_SHIFT,
+	SMALL_CELL_LIMIT,
 	VM_ARRAY_PUSH_OFFSET,
 	VM_ARRAY_POP_OFFSET,
 	VM_FUNCTION_CALL_OFFSET,
@@ -209,6 +223,7 @@ import type {
 } from "./ir.ts";
 import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
+import { operationsRunOnce } from "./loops.ts";
 import { BranchRange } from "./machine.ts";
 import type {
 	Double,
@@ -239,8 +254,10 @@ import {
 	inferInt32,
 	guessesResults,
 	isInt32Operator,
+	leastCounts,
 	speculatesResult,
 } from "./types.ts";
+import type { CountFact } from "./types.ts";
 import {
 	NO_INT32,
 	NULLISH,
@@ -460,6 +477,12 @@ const INVERSE: Readonly<Record<Relation, Relation>> = {
 	hi: "ls",
 	hs: "lo",
 };
+
+/** The comparison `test` of a length with the integer `other`. */
+interface LengthTest {
+	readonly test: number;
+	readonly other: number;
+}
 
 interface BranchTargets {
 	readonly truthy: number;
@@ -1127,7 +1150,19 @@ function planFunction(
 ) {
 	const { scratch } = analysis;
 	const body = analyzeBody(ir, analysis);
-	const argumentsIn = argumentVectors(ir, analysis.uses);
+	const countFacts = new Map<number, ReadonlyArray<CountFact>>();
+	const argumentsIn = argumentVectors(ir, analysis.uses, (lengths, read, count) =>
+		lengths.some((length) => {
+			let facts = countFacts.get(length);
+			if (facts === undefined)
+				countFacts.set(length, (facts = leastCounts(ir, analysis, length)));
+			return facts.some(
+				(fact) =>
+					fact.count >= count &&
+					dominates(analysis.dominators, fact.block, analysis.blockOf[read]!),
+			);
+		}),
+	);
 	const stringReads = stringMethods(ir, analysis.uses);
 	const builtInPlace = (value: number) => argumentsIn.of.get(value)?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
@@ -1142,7 +1177,8 @@ function planFunction(
 	);
 	const { first, doubles, generic, live } = versions;
 
-	const sites = layoutSites(ir, body.cellNames);
+	const once = ir.kind === "module" ? operationsRunOnce(ir, scratch) : undefined;
+	const sites = layoutSites(ir, body.cellNames, once);
 	const stateful = sites.siteCount + sites.keyCount > 0;
 
 	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
@@ -1328,6 +1364,7 @@ function planFunction(
 		generic,
 		live,
 		sites,
+		once,
 		stateful,
 		regions,
 		calledMembers,
@@ -1430,6 +1467,7 @@ function encode<Relocation>(
 		generic,
 		live,
 		sites,
+		once,
 		stateful,
 		regions,
 		calledMembers,
@@ -2206,17 +2244,33 @@ function encode<Relocation>(
 	});
 
 	/**
-	 * What only compares the length that `index` reads with an integer and branches on that,
-	 * as the test of most loops does: the integer, or -1.
+	 * The comparison with an integer that is all the length that `index` reads is for, when
+	 * the branch on it is next, as for the test of most loops. Undefined for any other use.
 	 */
-	const comparedWithLength = (index: number): number => {
+	const comparisonOfLength = (index: number): LengthTest | undefined => {
 		const { userStart } = analysis.uses;
-		const test = index + 1;
-		if (body.fused[test] !== 1 || !isComparison(ir.op[test]!)) return -1;
-		if (userStart[test]! - userStart[index]! !== 1) return -1;
+		if (userStart[index + 1]! - userStart[index]! !== 1) return undefined;
+		// A constant takes no code where it is.
+		let test = index + 1;
+		while (ir.op[test] === Op.Number) test++;
+		if (body.fused[test] !== 1 || !isComparison(ir.op[test]!)) return undefined;
 		const [a, b] = [ir.a[test]!, ir.b[test]!];
 		const other = a === index ? b : b === index ? a : -1;
-		return other >= 0 && isInt32(other) ? other : -1;
+		return other >= 0 && isInt32(other) ? { test, other } : undefined;
+	};
+
+	/** Branches on `test` for the length in LOADED, in the place of the branch after it. */
+	const branchOnLength = ({ test, other }: LengthTest, targets: BranchTargets) => {
+		const relation = RELATIONS[ir.op[test]!]!;
+		const constant = ir.op[other] === Op.Number ? constantNumber(other) : -1;
+		decide(targets, (holds, to) => {
+			const wanted = holds ? relation : INVERSE[relation];
+			if (ir.a[test] === other) asm.branch32(wanted, readInt(other, T0), LOADED, to);
+			else if (constant >= 0 && constant <= target.immediates)
+				asm.branch32Immediate(wanted, LOADED, constant, to);
+			else asm.branch32(wanted, LOADED, readInt(other, T0), to);
+		});
+		decided = test + 1;
 	};
 
 	/** Branches on ToBoolean of a value, which takes a test per type that it may have. */
@@ -5707,6 +5761,11 @@ function encode<Relocation>(
 		}
 	};
 
+	/** Whether `value` is an arguments object that no use needs, however many arguments come in. */
+	const isNeverBuilt = (value: number) => {
+		const vector = argumentsIn.of.get(value);
+		return vector?.object !== undefined && !vector.built && vector.minimum === 0;
+	};
 	/** The `callee` of the function's arguments object, or undefined when it has none. */
 	const argumentsCallee = ({ sloppy }: ArgumentsObject, to: General) => {
 		if (sloppy) asm.loadFrame(to, invocationSlot + 8);
@@ -5724,6 +5783,12 @@ function encode<Relocation>(
 		object: ArgumentsObject,
 		built: boolean,
 	) => {
+		if (isNeverBuilt(value)) {
+			asm.loadFrame(CELL, argsSlot);
+			asm.load64(LOADED, CELL, constantNumber(key) * 8);
+			commitGeneral(index, LOADED);
+			return;
+		}
 		const miss = asm.label();
 		const done = asm.label();
 		const from = readBoxed(value, ARG1);
@@ -5994,6 +6059,217 @@ function encode<Relocation>(
 			current.int32[value] === 1 || (current.types[value]! & ~PRIMITIVE) === 0,
 		mayBeString: (value) => (current.types[value]! & Type.string) !== 0,
 	};
+	/**
+	 * CELL = a new cell of `bytes`, at most `SMALL_CELL_LIMIT`, and WORD = the header it gets,
+	 * without its type. The cell holds what an earlier one left, so all of it has to be
+	 * written before anything can collect. ROW stays a base for `heapWord`. Goes to `miss`
+	 * without a cell when the class has none at hand, when the runtime has to see the
+	 * allocation, and for one that has to be `young` while cells are born old. Clobbers
+	 * LOADED, T1, T2 and TAG.
+	 */
+	const takeCell = (bytes: number, miss: Label, young = false) => {
+		const cursor =
+			cellCursors + (Math.ceil(bytes / 2 ** CELL_UNIT_SHIFT) - 1) * CELL_CURSOR_SIZE;
+		asm.addOffset64(ROW, VM, heapBase);
+		asm.load64(LOADED, ROW, cursor - heapBase);
+		asm.branchZero64(LOADED, true, miss);
+		asm.load32(WORD, ROW, heapWord(realms ? RealmVm.freshMark : VM_FRESH_MARK_OFFSET));
+		asm.branchZero32(WORD, true, miss);
+		if (young) asm.branchTest32(WORD, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, miss);
+		asm.takeLowestBit64(T1, LOADED);
+		asm.store64(LOADED, ROW, cursor - heapBase);
+		asm.loadPair64(CELL, T2, ROW, cursor + CELL_CURSOR_BLOCK_OFFSET - heapBase);
+		asm.add64(CELL, CELL, T2);
+		asm.add64Shifted(CELL, CELL, T1, CELL_UNIT_SHIFT);
+	};
+	const cellCursors = realms ? RealmVm.cellCursors : VM_CELL_CURSORS_OFFSET;
+	/** A round distance into the VM, which one instruction adds. */
+	const heapBase = cellCursors & ~0xfff;
+	const heapWord = (offset: number) => offset - heapBase;
+	/** `to` = the prototype of a new object. ROW is the base from `takeCell`. */
+	const loadPrototype = (to: General, ofRealm: number, ofVm: number) => {
+		if (realms) {
+			asm.load64(to, ROW, heapWord(RealmVm.intrinsics));
+			asm.load64(to, to, ofRealm);
+		} else asm.load64(to, ROW, heapWord(ofVm));
+		asm.payload(to, to);
+	};
+	/** Stores operands from `start` on in the cell in CELL, from `offset` on. Clobbers T0, T1 and TAG. */
+	const storeInCell = (start: number, count: number, offset: number) => {
+		let entry = 0;
+		for (; entry + 1 < count; entry += 2)
+			asm.storePair64(
+				readBoxed(ir.operands[start + entry]!, T0),
+				readBoxed(ir.operands[start + entry + 1]!, T1),
+				CELL,
+				offset + entry * 8,
+			);
+		if (entry < count)
+			asm.store64(readBoxed(ir.operands[start + entry]!, T0), CELL, offset + entry * 8);
+	};
+	/** The current operation's value is the object in CELL, whose header WORD goes in last. */
+	const finishCell = (valueClass: number) => {
+		asm.storeRelease64(WORD, CELL, 0);
+		asm.constant64(TAG, BigInt.asUintN(64, BigInt(valueClass) << 48n));
+		asm.add64(RET, CELL, TAG);
+		resultBoxed(site, RET);
+	};
+	const emitClosure = (index: number, definition: number, captures: number) => {
+		const state = sites.state.get(index);
+		const call = () => {
+			readInto(ARG2, captures);
+			asm.symbolAddress(ARG1, inputs.definition(definition));
+			if (state === undefined) asm.constant64(ARG3, 0n);
+			else stateAddress(ARG3, state);
+			callHelper(HELPERS.closure);
+			helperResult();
+		};
+		// A realm has closures of its own, which the state of a site can't tell apart.
+		if (state === undefined || realms) {
+			call();
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		stateAddress(ARG1, state);
+		asm.load64(T0, ARG1, 0);
+		asm.branchZero64(T0, true, miss);
+		takeCell(FUNCTION_SIZE, miss);
+		asm.add64(WORD, WORD, T0);
+		asm.loadPair64(T0, T1, ARG1, 8);
+		asm.storePair64(T0, T1, CELL, 8);
+		asm.load64(T0, ARG1, 24);
+		asm.storePair64(T0, readBoxed(captures, T1), CELL, 24);
+		finishCell(CALLABLE_CLASS);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			call();
+			asm.jump(done);
+		});
+	};
+	const emitObject = (index: number, start: number, count: number) => {
+		const call = () => {
+			storeArguments(start, count);
+			siteAddress(ARG1, sites.offsets.get(index)!);
+			stateAddress(ARG2, sites.state.get(index)!);
+			asm.frameAddress(ARG3, vectorBase);
+			asm.constant32(ARG4, count);
+			callHelper(HELPERS.object);
+			helperResult();
+		};
+		const bytes = OBJECT_COMPACT_FIELDS_OFFSET + count * 8;
+		if (count === 0 || bytes > SMALL_CELL_LIMIT || once?.[index] === 1) {
+			call();
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		// A literal with entries that its shape doesn't hold never gets a header.
+		stateAddress(LOADED, sites.state.get(index)!);
+		asm.loadPair64(ARG1, T0, LOADED, 0);
+		asm.branchZero64(T0, true, miss);
+		takeCell(bytes, miss);
+		asm.add64(WORD, WORD, T0);
+		loadPrototype(LOADED, RealmVm.objectPrototype, VM_OBJECT_PROTOTYPE_OFFSET);
+		asm.storePair64(ARG1, LOADED, CELL, OBJECT_SHAPE_OFFSET);
+		storeInCell(start, count, OBJECT_COMPACT_FIELDS_OFFSET);
+		finishCell(OBJECT_CLASS);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			call();
+			asm.jump(done);
+		});
+	};
+	const emitArray = (index: number, start: number, count: number) => {
+		const call = () => {
+			storeArguments(start, count);
+			asm.frameAddress(ARG1, vectorBase);
+			asm.constant32(ARG2, count);
+			callHelper(HELPERS.array);
+			helperResult();
+		};
+		const room = Math.max(ARRAY_LEAST_INLINE_CAPACITY, count + (count & 1));
+		const bytes = ARRAY_INLINE_ELEMENTS_OFFSET + room * 8;
+		if (bytes > SMALL_CELL_LIMIT || once?.[index] === 1) {
+			call();
+			return;
+		}
+		let references = false;
+		for (let entry = 0; entry < count; entry++)
+			references ||= mayBeHeap(ir.operands[start + entry]!);
+		const miss = asm.label();
+		const done = asm.label();
+		// An old Array with a young element has to be remembered.
+		takeCell(bytes, miss, references);
+		const header =
+			(BigInt(OBJECT_EXTENSIBLE_FLAG | OBJECT_EXTERNAL_STORAGE) << 32n) |
+			BigInt(heapType.array);
+		asm.constant64(T0, header);
+		asm.add64(WORD, WORD, T0);
+		asm.load64(T0, ROW, heapWord(realms ? RealmVm.shapeRoot : VM_SHAPE_ROOT_OFFSET));
+		loadPrototype(LOADED, RealmVm.arrayPrototype, VM_ARRAY_PROTOTYPE_OFFSET);
+		asm.storePair64(T0, LOADED, CELL, OBJECT_SHAPE_OFFSET);
+		if (count === 0) asm.zero(T0);
+		else asm.add64Immediate(T0, CELL, ARRAY_INLINE_ELEMENTS_OFFSET);
+		// The length, then the capacity.
+		asm.constant64(T1, BigInt(count) | (BigInt(count === 0 ? 0 : room) << 32n));
+		asm.storePair64(T0, T1, CELL, ARRAY_ELEMENTS_OFFSET);
+		const flags =
+			ARRAY_LENGTH_WRITABLE_FLAG |
+			ARRAY_WRITABLE_FLAG |
+			ARRAY_CONFIGURABLE_FLAG |
+			(room << ARRAY_INLINE_CAPACITY_SHIFT) |
+			(references ? 0 : 1 << ARRAY_POINTER_FREE_BIT);
+		asm.constant64(T0, BigInt(count) | (BigInt(flags >>> 0) << 32n));
+		asm.store64(T0, CELL, ARRAY_DENSE_COUNT_OFFSET);
+		storeInCell(start, count, ARRAY_INLINE_ELEMENTS_OFFSET);
+		// A helper thread may read the spare ones.
+		for (let entry = count; entry < room; entry++)
+			asm.storeZero64(CELL, ARRAY_INLINE_ELEMENTS_OFFSET + entry * 8);
+		finishCell(ARRAY_CLASS);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			call();
+			asm.jump(done);
+		});
+	};
+	const emitCaptures = (index: number, slots: number) => {
+		const call = () => {
+			asm.constant32(ARG1, slots);
+			callHelper(HELPERS.captures);
+			helperResult();
+		};
+		const bytes = CAPTURE_SLOTS_OFFSET + slots * 8;
+		if (bytes > SMALL_CELL_LIMIT || once?.[index] === 1) {
+			call();
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		takeCell(bytes, miss);
+		asm.storeZero64(CELL, CAPTURE_PARENT_OFFSET);
+		// No function owns the vector.
+		asm.constant64(T0, (BigInt(slots) << 32n) | 0xffff_ffffn);
+		asm.store64(T0, CELL, CAPTURE_COUNT_OFFSET);
+		asm.constant64(T0, Value.undefined);
+		for (let entry = 0; entry < slots; entry += 2) {
+			const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
+			if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
+			else asm.store64(T0, CELL, offset);
+		}
+		asm.add64Immediate(WORD, WORD, heapType.env);
+		asm.storeRelease64(WORD, CELL, 0);
+		resultBoxed(index, CELL);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			call();
+			asm.jump(done);
+		});
+	};
 	/** Takes what a helper returned as the value of the current operation. */
 	const helperResult = () => {
 		resultBoxed(site, RET);
@@ -6153,16 +6429,11 @@ function encode<Relocation>(
 					else if (at >= 0) asm.zero(at);
 					return;
 				}
-				asm.constant32(ARG1, slots);
-				callHelper(HELPERS.captures);
-				helperResult();
+				emitCaptures(index, slots);
 				return;
 			}
 			case Op.Closure: {
-				readInto(ARG2, b);
-				asm.symbolAddress(ARG1, inputs.definition(a));
-				callHelper(HELPERS.closure);
-				helperResult();
+				emitClosure(index, a, b);
 				return;
 			}
 			case Op.CaptureRead: {
@@ -6184,11 +6455,7 @@ function encode<Relocation>(
 					`${ir.name}: constant read v${index} reached code generation unresolved`,
 				);
 			case Op.Array:
-				storeArguments(b, c);
-				asm.frameAddress(ARG1, vectorBase);
-				asm.constant32(ARG2, c);
-				callHelper(HELPERS.array);
-				helperResult();
+				emitArray(index, b, c);
 				return;
 			case Op.Destructure: {
 				const region = regionBase + regions.get(index)!;
@@ -6660,6 +6927,18 @@ function encode<Relocation>(
 		const c = ir.c[index]!;
 		switch (op) {
 			case Op.GetNamed: {
+				// Its only named reads are of the length.
+				if (isNeverBuilt(a)) {
+					asm.loadFrame(LOADED, argcSlot);
+					const compared = comparisonOfLength(index);
+					if (compared !== undefined) {
+						branchOnLength(compared, branchTargets(compared.test + 1));
+						return;
+					}
+					asm.boxInt32(LOADED, LOADED);
+					resultBoxed(index, LOADED);
+					return;
+				}
 				const siteOffset = sites.offsets.get(index)!;
 				const stateOffset = sites.state.get(index)!;
 				const held = stillOpen()?.object === a ? opened : undefined;
@@ -6667,6 +6946,7 @@ function encode<Relocation>(
 				const object = readBoxed(a, ARG1);
 				const miss = asm.label();
 				const done = asm.label();
+				let fused = false;
 				const name = ir.names[b]!;
 				if (stringReads.has(index) && mayBeString(a)) {
 					const text = asm.label();
@@ -6764,24 +7044,16 @@ function encode<Relocation>(
 					asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 					asm.bind(measured);
 					asm.branchBit(LOADED, 31, true, miss);
-					const other = comparedWithLength(index);
-					if (other >= 0) {
-						const targets = branchTargets(index + 2);
-						const relation = RELATIONS[ir.op[index + 1]!]!;
-						const constant = ir.op[other] === Op.Number ? constantNumber(other) : -1;
-						decide(targets, (holds, to) => {
-							const wanted = holds ? relation : INVERSE[relation];
-							if (ir.b[index + 1] === index)
-								asm.branch32(wanted, readInt(other, T0), LOADED, to);
-							else if (constant >= 0 && constant <= target.immediates)
-								asm.branch32Immediate(wanted, LOADED, constant, to);
-							else asm.branch32(wanted, LOADED, readInt(other, T0), to);
-						});
-						decided = index + 2;
+					const compared = comparisonOfLength(index);
+					if (compared !== undefined) {
+						const { test } = compared;
+						const targets = branchTargets(test + 1);
+						fused = true;
+						branchOnLength(compared, targets);
 						later(() => {
 							asm.bind(done);
-							site = index + 1;
-							emitComparison(site, { ...targets, next: undefined });
+							site = test;
+							emitComparison(test, { ...targets, next: undefined });
 						});
 					} else {
 						asm.boxInt32(LOADED, LOADED);
@@ -6819,7 +7091,7 @@ function encode<Relocation>(
 					loadOwnField(miss);
 					leavesOpen = !argumentsIn.of.has(a);
 				}
-				if (decided !== index + 2) asm.bind(done);
+				if (!fused) asm.bind(done);
 				if (leavesOpen) {
 					leaves.at = asm.offset;
 					opened = leaves;
@@ -7027,13 +7299,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Object:
-				storeArguments(b, c);
-				siteAddress(ARG1, sites.offsets.get(index)!);
-				stateAddress(ARG2, sites.state.get(index)!);
-				asm.frameAddress(ARG3, vectorBase);
-				asm.constant32(ARG4, c);
-				callHelper(HELPERS.object);
-				helperResult();
+				emitObject(index, b, c);
 				return;
 			case Op.CallMethod: {
 				const receiver = ir.operands[b]!;

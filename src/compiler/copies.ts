@@ -242,7 +242,9 @@ function argumentReads(ir: FamilyIr): ArgumentReads | undefined {
 	const rest = ir.op.indexOf(Op.Rest);
 	if (rest < 0) return undefined;
 	const uses = indexUses(ir);
-	const { of, calls } = argumentVectors(ir, uses);
+	// A copy knows how many arguments its call passes, so no test of the length has to prove
+	// a read.
+	const { of, calls } = argumentVectors(ir, uses, () => false);
 	const vector = of.get(rest);
 	if (vector?.object === undefined || vector.built || calls.size > 0) return undefined;
 	const object = uses.users[uses.userStart[rest]!]!;

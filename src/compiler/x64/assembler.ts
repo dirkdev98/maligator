@@ -195,6 +195,7 @@ const FORMS = {
 	shiftCl: digitForms(SHIFT, (digit) => modrm(0xd3, 0, digit)),
 	bt: modrm(0x0fba, 1, 4, 0, true),
 	imul: modrm(0x0faf),
+	bsf: modrm(0x0fbc),
 	imulImm32: modrm(0x69, 4),
 	imulImm8: modrm(0x6b, 1),
 	movzx8: modrm(0x0fb6),
@@ -543,6 +544,11 @@ export class Assembler {
 
 	testImm(operand: Gpr, imm: number): void {
 		encode(this.#out, FORMS.testImm32, 0, operand, imm);
+	}
+
+	/** dst = the position of the lowest set bit of `src`, which leaves `dst` alone when it is zero. */
+	bsf(width: 32 | 64, dst: Gpr, src: Gpr): void {
+		encode(this.#out, wide(FORMS.bsf, width), dst, src);
 	}
 
 	imul(width: 32 | 64, dst: Gpr, src: Gpr): void {

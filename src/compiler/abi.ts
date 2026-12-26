@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 129;
+export const PACK_ABI_VERSION = 130;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -302,8 +302,12 @@ export const RealmVm = {
 	watchedMethodsEpoch: 74_296,
 	arrayElementsEpoch: 74_280,
 	arrayIterationEpoch: 74_312,
+	cellCursors: 19_504,
+	freshMark: 21_492,
+	shapeRoot: 21_504,
 	intrinsics: 22_232,
 	currentRealm: 22_248,
+	objectPrototype: 8,
 	arrayPrototype: 32,
 	arrayPush: 48,
 	arrayPop: 2_800,
@@ -326,6 +330,7 @@ export const HeapType = {
 	typedArray: 16,
 	dataView: 17,
 	proxy: 22,
+	env: 28,
 } as const;
 export const RealmHeapType = {
 	object: 4,
@@ -335,6 +340,7 @@ export const RealmHeapType = {
 	typedArray: 17,
 	dataView: 18,
 	proxy: 23,
+	env: 29,
 } as const;
 /** Whether a Proxy has a [[Call]] internal method, a byte that never changes. */
 export const PROXY_CALLABLE_OFFSET = 40;
@@ -449,6 +455,37 @@ export const ARRAY_WRITABLE_FLAG = 1 << 4;
 /** `minor_scan_start` fills the bits from here up to `dense_pointer_free`. */
 export const ARRAY_SCAN_START_SHIFT = 11;
 export const ARRAY_POINTER_FREE_BIT = 31;
+
+/** Where `inline_capacity` starts, the number of elements an Array's own cell has room for. */
+export const ARRAY_INLINE_CAPACITY_SHIFT = 6;
+/** `sizeof(MalArrayObject)`: an Array's elements when they are in its own cell. */
+export const ARRAY_INLINE_ELEMENTS_OFFSET = 48;
+/** Room that every small Array has, which keeps literals of any few elements in one size class. */
+export const ARRAY_LEAST_INLINE_CAPACITY = 4;
+
+/**
+ * Taking a cell for a new object. The heap has a `MalHeapCellCursor` per size class: a word
+ * with a bit for each free cell, then the block and an offset in it, which with the bit's
+ * position times `1 << CELL_UNIT_SHIFT` make the cell's address. Size classes up to
+ * `SMALL_CELL_LIMIT` bytes go by the same unit.
+ *
+ * The word at `VM_FRESH_MARK_OFFSET` is what a new cell's header has besides its type. It
+ * is zero while only the runtime may take a cell.
+ */
+export const VM_CELL_CURSORS_OFFSET = 53_328;
+export const VM_FRESH_MARK_OFFSET = 55_316;
+export const CELL_CURSOR_SIZE = 24;
+export const CELL_CURSOR_BLOCK_OFFSET = 8;
+export const CELL_UNIT_SHIFT = 4;
+export const SMALL_CELL_LIMIT = 128;
+/** The shape without properties, which an Array begins with. */
+export const VM_SHAPE_ROOT_OFFSET = 55_328;
+export const VM_OBJECT_PROTOTYPE_OFFSET = 56_056;
+/** The `MalEnv` word with its function index and slot count, below its slots. */
+export const CAPTURE_COUNT_OFFSET = 16;
+export const CAPTURE_PARENT_OFFSET = 8;
+/** `sizeof(MalFunctionObject)`, which every closure of compiled code is. */
+export const FUNCTION_SIZE = 48;
 
 /** State read by dense array mutation guards. */
 export const VM_ARRAY_PROTOTYPE_OFFSET = 56_080;
@@ -727,8 +764,10 @@ export const SITE_SYMBOL = "_mal_poc_sites";
 export const NAME_SIZE = 8;
 /** `MalPocLiteral`'s header: the entry count and padding. */
 export const LITERAL_HEADER_SIZE = 8;
-/** `MalPocLiteralState`'s shape pointer, followed by one key word per entry. */
-export const LITERAL_STATE_SIZE = 8;
+/** `MalPocLiteralState`'s shape pointer and header word, followed by one key word per entry. */
+export const LITERAL_STATE_SIZE = 16;
+/** `MalPocClosureState`: the first words of every closure that a site makes. */
+export const CLOSURE_STATE_SIZE = 32;
 /** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
 export const LITERAL_ENTRY_SIZE = 16;
 /**

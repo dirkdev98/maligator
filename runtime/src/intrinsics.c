@@ -680,6 +680,9 @@ void mal_intrinsics_init(MalVm *vm) {
     // installing them below does not trip the protector.
     object_prototype->fast_elements_proto = true;
     array_prototype->fast_elements_proto = true;
+    // Compiled code makes objects and arrays with these prototypes without looking at them.
+    mal_object_mark_as_prototype(object_prototype);
+    mal_object_mark_as_prototype(array_prototype);
     // A second realm has a different default prototype, so disable the mutator's cache.
 #if MAL_REALMS
     mal_array_prototype_object = vm->current_realm == vm->initial_realm ? array_prototype : nullptr;
@@ -1010,7 +1013,7 @@ static MalValue mal_intrinsic_fail_next_cell_allocation(
     (void) arg_count;
     (void) new_target;
     (void) callee;
-    vm->heap.fail_next_cell_allocation = true;
+    mal_heap_set_fail_next_cell(&vm->heap, true);
     return MAL_VALUE_UNDEFINED;
 }
 

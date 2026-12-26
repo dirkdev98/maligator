@@ -1,4 +1,5 @@
 import {
+	CLOSURE_STATE_SIZE,
 	KEY_SIZE,
 	LITERAL_ENTRY_SIZE,
 	LITERAL_HEADER_SIZE,
@@ -44,7 +45,7 @@ export interface SiteLayout {
 	/**
 	 * The state block offset of each such operation's first site or key: the sites of
 	 * named accesses, whose n-th belongs to the section's n-th row, the other sites, then
-	 * the literal state and interned string keys.
+	 * the literal state, the closures' state and interned string keys.
 	 */
 	readonly state: ReadonlyMap<number, number>;
 	/** The row and key of the first distinct string. The n-th has the n-th after them. */
@@ -65,9 +66,14 @@ function cellName(ir: FamilyIr, index: number): number {
  * Lays out a family's immutable site section and its per-isolate state block side by
  * side, so the code addresses a name through the section and its interned key and
  * inline cache through the block of the isolate it runs in. `cellNames` are the strings
- * that the code never makes a value of.
+ * that the code never makes a value of, and `once` marks the operations that run once at
+ * most, whose closures need no state.
  */
-export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteLayout {
+export function layoutSites(
+	ir: FamilyIr,
+	cellNames: ReadonlySet<number>,
+	once: Uint8Array | undefined,
+): SiteLayout {
 	const offsets = new Map<number, number>();
 	const state = new Map<number, number>();
 	const names: Array<{ row: number; name: string }> = [];
@@ -76,6 +82,7 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 	// The state of each kind follows that of the one before it, so these wait their turn.
 	const elements: Array<number> = [];
 	const objects: Array<number> = [];
+	const closures: Array<number> = [];
 	const texts: Array<number> = [];
 	const reads: Array<number> = [];
 	for (let index = 0; index < ir.length; index++) {
@@ -98,7 +105,9 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 		)
 			elements.push(index);
 		else if (op === Op.Object) objects.push(index);
-		else if (op === Op.String) {
+		else if (op === Op.Closure) {
+			if (once?.[index] !== 1) closures.push(index);
+		} else if (op === Op.String) {
 			if (!cellNames.has(index)) texts.push(index);
 		}
 		// Compiled code passes the name of an empty cell to the runtime, which caches no key.
@@ -132,6 +141,10 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 		});
 		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
 		if (literal.length > 0) keyCount += LITERAL_STATE_SIZE / KEY_SIZE + literal.length;
+	}
+	for (const index of closures) {
+		state.set(index, keyBase + keyCount * KEY_SIZE);
+		keyCount += CLOSURE_STATE_SIZE / KEY_SIZE;
 	}
 	// One row and key per distinct string: the key caches the interned string, which
 	// every operation producing that text may share.

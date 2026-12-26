@@ -2111,7 +2111,199 @@ export function run(mode, n) {
 	},
 ];
 
+/** Compiled code asks the runtime for more cells whenever it has filled those at hand. */
+const inPlace = [0, iterations / 5] as const;
+
+/** Keeps every hundredth value while the others die, so that later ones reuse their cells. */
+function creation(
+	name: string,
+	create: string,
+	check: string,
+	calls: Bounds,
+	setup = "",
+): PathRow {
+	const modes = [
+		{ mode: "plain", calls },
+		{ mode: "collected", calls, env: { MAL_GC_STRESS: "64", MAL_GC_VERIFY: "1" } },
+	];
+	return {
+		name,
+		source: `
+${setup}
+function probe(n, words, kept) {
+  for (let i = 0; i < n; i++) {
+    const word = words[i & 3], cell = { word };
+    const made = ${create};
+    if (i % 100 === 0) kept.push(made);
+    kept[0] = made;
+  }
+}
+export function run(mode, n) {
+  const kept = [];
+  probe(n, ["a", "b", "c", "d"], kept);
+  return kept.map((made) => ${check});
+}`,
+		runs: modes,
+	};
+}
+
+const manyFields = Array.from({ length: 14 }, (_, index) => `f${index}: i`).join(", ");
+const manyElements = Array.from({ length: 11 }, () => "i").join(", ");
+const objectText =
+	"[Object.entries(made), Object.getPrototypeOf(made) === Object.prototype]";
+const arrayText =
+	"[made.length, made.concat(1), (made.push(cellOf), made.length), Object.isExtensible(made)]";
+const cellOf = "const cellOf = 5;";
+
+const creations: ReadonlyArray<PathRow> = [
+	creation("an object literal", "{ i, word, half: i / 2, cell }", objectText, {
+		object: inPlace,
+	}),
+	creation("an object literal with an index key", "{ word, 1: i }", objectText, {
+		object: everyTime,
+	}),
+	creation(
+		"an object literal with a prototype",
+		"{ word, __proto__: cell }",
+		"[Object.keys(made), Object.getPrototypeOf(made).word]",
+		{ object: [iterations, iterations + inPlace[1]] },
+	),
+	creation(
+		"an object literal with a getter",
+		"{ word, get later() { return this.word + i; } }",
+		"[made.later, Object.keys(made)]",
+		{ object: everyTime },
+	),
+	creation(
+		"an object literal with more fields than a small cell holds",
+		`{ ${manyFields} }`,
+		objectText,
+		{ object: everyTime },
+	),
+	creation("an array literal", "[i, word, cell]", arrayText, { array: inPlace }, cellOf),
+	creation(
+		"an array literal of Numbers",
+		"[i, i / 2]",
+		arrayText,
+		{ array: inPlace },
+		cellOf,
+	),
+	creation("an empty array literal", "[]", arrayText, { array: inPlace }, cellOf),
+	creation(
+		"an array literal with more elements than a small cell holds",
+		`[${manyElements}]`,
+		arrayText,
+		{ array: everyTime },
+		cellOf,
+	),
+	creation(
+		"a closure over a changing binding",
+		"((start) => { let at = start; return (by) => (at += by) + word; })(i)",
+		'[made(1), made(2), made.name, made.length, typeof made.prototype, Object.hasOwn(made, "name")]',
+		{ closure: inPlace, captures: inPlace },
+	),
+];
+
+const noArguments = { "runtime.argumentsObject": noSlowPath } as const;
+const builtArguments = { "runtime.argumentsObject": everyTime } as const;
+
+/** What `read` gives for calls with `given` arguments, made by a function that stays a call. */
+function argumentReads(
+	name: string,
+	read: string,
+	runs: PathRow["runs"],
+	extra: Pick<PathRow, "pack"> & { readonly before?: string } = {},
+): PathRow {
+	const { before = "", ...pack } = extra;
+	return {
+		name,
+		...pack,
+		source: `
+function probeArguments() { ${read} }
+function probeCalls(n, given) {
+  let last;
+  for (let i = 0; i < n; i++)
+    last = given === 0 ? probeArguments() : given === 1 ? probeArguments(i) : probeArguments(i, "b", null);
+  return last;
+}
+export function run(mode, n) {
+  ${before}
+  return probeCalls(n, Number(mode));
+}`,
+		runs,
+	};
+}
+const givenCounts = (calls: Bounds) => ["0", "1", "3"].map((mode) => ({ mode, calls }));
+
+const argumentPaths: ReadonlyArray<PathRow> = [
+	...[
+		'return [arguments.length > 0 ? arguments[0] : "none", arguments.length >= 2 ? arguments[1] : "none"];',
+		"return [1 < arguments.length && arguments[1] !== undefined ? arguments[1] : 7, arguments.length];",
+		'if (!arguments.length) return "none"; return arguments[0];',
+		'if (arguments.length === 3) return [arguments[2], arguments[0]]; return "other";',
+		'switch (arguments.length) { case 0: return "none"; case 1: return arguments[0]; default: return arguments[1]; }',
+	].map((read) =>
+		argumentReads(
+			`arguments that a test found: ${read}`,
+			read,
+			givenCounts(read.startsWith("switch") ? {} : noArguments),
+		),
+	),
+	...[
+		'return arguments.length > 0 ? arguments[1] : "none";',
+		'return arguments.length < 2 ? arguments[1] : "many";',
+		'let last = "none"; if (arguments.length > 1 || last) last = arguments[1]; return last;',
+	].map((read) =>
+		argumentReads(`arguments that a test may miss: ${read}`, read, [
+			{ mode: "1", calls: builtArguments },
+			{ mode: "3", calls: noArguments },
+		]),
+	),
+	argumentReads(
+		"arguments that a prototype has",
+		'return [arguments.length > 0 ? arguments[1] : "none", arguments.length > 1 ? arguments[1] : "none"];',
+		[
+			{ mode: "0", calls: {} },
+			{ mode: "1", calls: builtArguments },
+			{ mode: "3", calls: noArguments },
+		],
+		{
+			pack: "mutable",
+			before:
+				'Object.defineProperty(Object.prototype, "1", { configurable: true, get() { return Object.prototype.toString.call(this) + this.length; } });',
+		},
+	),
+	{
+		name: "a length compared with a constant",
+		source: `
+const probes = [
+  function probeMore(input) { return input.length > 2 ? 1 : 0; },
+  function probeAtMost(input) { return 2 >= input.length ? 1 : 0; },
+  function probeEqual(input) { return input.length === 3 ? 1 : 0; },
+  function probeOther(input) { if (input.length !== 0) return 1; return 0; },
+];
+function probe(n, inputs) {
+  return probes.map((test) => {
+    let seen = 0;
+    for (let i = 0; i < n; i++) seen += test(inputs[i % inputs.length]);
+    return seen;
+  });
+}
+export function run(mode, n) {
+  const own = [[1, 2, 3], [], "four", "", [1, 2], "x"];
+  const other = [{ length: 2.5 }, { length: "3" }, {}, { get length() { return NaN; } }, new Uint8Array(3)];
+  return probe(n, mode === "hit" ? own : [...own, ...other]);
+}`,
+		runs: [
+			{ mode: "hit", calls: { binary: noSlowPath, strictEquals: noSlowPath } },
+			{ mode: "other", calls: {} },
+		],
+	},
+];
+
 const rows = [
+	...creations,
+	...argumentPaths,
 	...kinds,
 	...literals,
 	...numeric,

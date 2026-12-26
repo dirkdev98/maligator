@@ -65,6 +65,14 @@ describe.each([
 		},
 		{ scenario: "closing", behavior: "runs generator cleanup on early exit" },
 		{ scenario: "coercion", behavior: "preserves argument coercion order" },
+		{
+			scenario: "sharedIterators",
+			behavior: "sees what else moves, ends or replaces the generator of a loop",
+		},
+		{ scenario: "ownNext", behavior: "calls a next that the generator got itself" },
+		{ scenario: "reentered", behavior: "refuses to resume a running generator" },
+		{ scenario: "delegated", behavior: "reads the results of a delegate in order" },
+		{ scenario: "suspendedState", behavior: "keeps what only a suspended body has" },
 	])("$behavior", ({ scenario }) => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(

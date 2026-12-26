@@ -1774,7 +1774,7 @@ static __attribute__((noinline)) MalValue execute(
             }
             break;
         case MAL_OP_CLOSURE:
-            result = mal_poc_closure_new(vm, binding->rows[operation->definition], vector_of(values[b]));
+            result = mal_poc_closure_new(vm, binding->rows[operation->definition], vector_of(values[b]), nullptr);
             break;
         case MAL_OP_CAPTURE_STORE:
             // A binding no closure reads has no slot, and its stores vanish.

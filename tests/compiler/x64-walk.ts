@@ -26,6 +26,7 @@ const REPLACES = new Set([
 	"mov",
 	"movabs",
 	"movzx",
+	"bsf",
 	"movsx",
 	"lea",
 	"movsd",

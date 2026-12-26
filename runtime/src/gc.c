@@ -1596,6 +1596,10 @@ void mal_gc_configure_heap(MalVm *vm) {
             vm->heap.next_gc_at = 1;
         }
         if (vm->heap.next_gc_at != SIZE_MAX) vm->heap.next_backing_store_gc_at = MAL_GC_MIN_INCREMENT;
+    } else if (g->stress_interval == 1) {
+        // Compiled code collects where it allocates only when it calls for the cell. A longer
+        // interval leaves it the cells that it takes itself, so that those get collected too.
+        mal_heap_watch_cells(&vm->heap);
     }
     // Poisoning dead cells makes a missed root fail before the cell is reused.
     vm->heap.poison_on_free = g->verify_enabled;
@@ -1618,7 +1622,7 @@ void mal_gc_begin_teardown(MalVm *vm) {
     }
     mal_gc_workers_stop(g);
     // No helper runs any more, so buffers they might have read can go.
-    vm->heap.layout_readers = false;
+    mal_heap_set_layout_readers(&vm->heap, false);
     mal_heap_release_retired_raw(&vm->heap);
     g->handback_count = 0;
     mal_gc_process_unregister(g->process);
@@ -3732,7 +3736,7 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
     atomic_store_explicit(&g->worker_stop, false, memory_order_relaxed);
     if (concurrent && g->concurrent_objects) {
         // Published to the helpers by the submissions below.
-        g->vm->heap.layout_readers = true;
+        mal_heap_set_layout_readers(&g->vm->heap, true);
     }
     g->worker_batch_active = true;
     for (usize i = 0; i < g->workers_created; ++i) {
@@ -3871,7 +3875,7 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
     g->worker_batch_drain = false;
     if (g->vm->heap.layout_readers) {
         // Every slot acknowledged under the mutex, so no helper reads these buffers now.
-        g->vm->heap.layout_readers = false;
+        mal_heap_set_layout_readers(&g->vm->heap, false);
         usize bytes = g->vm->heap.retired_raw_bytes;
         usize retired = mal_heap_release_retired_raw(&g->vm->heap);
         g->retired_raw_frees += retired;

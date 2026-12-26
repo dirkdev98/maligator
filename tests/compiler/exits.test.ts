@@ -284,7 +284,7 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 		expect(taken("return count")).toEqual([]);
 		expect(taken("return count", 'import { count } from "./state.js"')).toEqual([]);
 		expect(taken("return count === limit ? count : limit")).toEqual([]);
-		expect(taken("return [count]")).not.toEqual([]);
+		expect(taken("return g(count)")).not.toEqual([]);
 	});
 
 	readsCode(

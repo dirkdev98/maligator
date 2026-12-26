@@ -242,6 +242,11 @@ export interface Machine<Relocation = unknown> {
 	add64Shifted(to: General, a: General, b: General, shift: number): void;
 	/** `a` plus the low 32 bits of `b`, unsigned. Clobbers TAG. */
 	add64Index(to: General, a: General, b: General): void;
+	/**
+	 * `index` = the position of the lowest set bit of `bits`, which isn't zero, and clears that
+	 * bit. `index` isn't `bits`. Clobbers TAG.
+	 */
+	takeLowestBit64(index: General, bits: General): void;
 	/** Shifts zeros in. */
 	shiftRight64(to: General, a: General, by: number): void;
 	and32(to: General, a: General, b: General): void;

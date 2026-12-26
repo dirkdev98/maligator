@@ -97,6 +97,7 @@ function writesReg(opcode: number, prefix: number): boolean {
 		case 0x0faf:
 		case 0x0fb6:
 		case 0x0fb7:
+		case 0x0fbc:
 		case 0x0fbe:
 		case 0x0fbf:
 			return true;

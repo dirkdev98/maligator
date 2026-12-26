@@ -504,6 +504,12 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.add64(to, a, reg);
 	}
 
+	takeLowestBit64(index: number, bits: number): void {
+		this.#asm.bsf(64, index, bits);
+		this.#asm.leaAt(TAG, bits, -1);
+		this.#asm.alu("and", 64, bits, TAG);
+	}
+
 	shiftRight64(to: number, a: number, by: number): void {
 		this.move64(to, a);
 		if (by !== 0) this.#asm.shift("shr", 64, to, by);

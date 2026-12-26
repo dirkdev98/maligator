@@ -158,9 +158,15 @@ class C extends Base {
 	}
 	read() { return eval("super.value() + this.#n"); }
 	nested() { return eval("() => eval('this.#accessor = 6; this.#accessor + this.#method()')"); }
+	static uses(object, source) { try { return String(eval(source)); } catch (e) { return e.name; } }
 }
 const instance = new C(4);
 console.log(instance.read(), instance.nested()());
+for (const source of ["object.#method()", "object.#accessor", "object.#accessor = 1", "object.#method = 1", "#method in object"])
+	console.log(source, C.uses(instance, source), C.uses({}, source));
+let early;
+class Early { #m() { return "early"; } [eval("early = (object) => object.#m(); 'key'")]() {} }
+console.log(early(new Early()));
 Object.setPrototypeOf(C.prototype, { value() { return this.seed * 2; } });
 console.log(instance.read());
 const obj = { __proto__: { value() { return 3 } }, read() { return eval("super.value()") } };
@@ -743,7 +749,7 @@ console.log(JSON.stringify(Function(${JSON.stringify(body)})()));
 			const run = runIsolated(target);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe(
-				"true 7\n9 10\n14\n3\nSyntaxError\nSyntaxError\nSyntaxError\n",
+				"true 7\n9 10\nobject.#method() 4 TypeError\nobject.#accessor 6 TypeError\nobject.#accessor = 1 1 TypeError\nobject.#method = 1 TypeError TypeError\n#method in object true false\nearly\n9\n3\nSyntaxError\nSyntaxError\nSyntaxError\n",
 			);
 			expect(run.stdout).toBe(nodeScript(target));
 		});

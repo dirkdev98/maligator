@@ -1,6 +1,7 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
 import { isComparison, Op } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { mirrored, Relation, relations } from "./types.ts";
@@ -106,6 +107,25 @@ export function repeatedBlocks(
 		if (block <= last) repeats[block] = 1;
 	}
 	return repeats;
+}
+
+/** Per operation of code that runs once: 1 unless the operation is in a loop. */
+export function operationsRunOnce(ir: FamilyIr, alloc: Allocator): Uint8Array {
+	const once = alloc.uint8(ir.length);
+	// In reverse postorder a loop is between its header and the last block that jumps back.
+	let header = ir.blocks;
+	for (let block = ir.blocks - 1; block >= 0; block--) {
+		const end = ir.blockStart[block + 1]!;
+		const last = end - 1;
+		const op = ir.op[last];
+		if (op === Op.Jump)
+			header = Math.min(header, ir.a[last]! <= block ? ir.a[last]! : header);
+		else if (op === Op.Branch || op === Op.Check)
+			for (const to of [ir.b[last]!, ir.c[last]!])
+				if (to <= block) header = Math.min(header, to);
+		if (block < header) once.fill(1, ir.blockStart[block], end);
+	}
+	return once;
 }
 
 /**
