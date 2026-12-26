@@ -41,6 +41,7 @@ import {
 	writeResult,
 } from "../manifest.ts";
 import { storedHead } from "../scaling/harness.ts";
+import { compareAllocations } from "./allocations.ts";
 
 const programs = selectionFlag("programs", ["numeric", "property", "boundary"] as const);
 type Program = (typeof programs)[number];
@@ -381,36 +382,6 @@ function allocationRun(built: Built) {
 			.split("\n")
 			.filter((line) => line.length > 0 && !/^\[(gc-stats|heap-census)\]/.test(line))
 			.length,
-	};
-}
-
-/**
- * Allocation comparison against identical-run noise: a difference inside the
- * larger side's run-to-run spread is noise; one outside it is a change.
- */
-function compareAllocations(
-	legacy: ReadonlyArray<ReturnType<typeof allocationRun>>,
-	poc: ReadonlyArray<ReturnType<typeof allocationRun>>,
-) {
-	const series = (runs: typeof legacy) =>
-		runs.map((run) => run.gc.allocated_bytes ?? Number.NaN);
-	const spread = (values: ReadonlyArray<number>) =>
-		Math.max(...values) - Math.min(...values);
-	const left = series(legacy);
-	const right = series(poc);
-	const noise = Math.max(spread(left), spread(right));
-	const delta = median(right) - median(left);
-	return {
-		legacyMedianBytes: median(left),
-		pocMedianBytes: median(right),
-		deltaBytes: delta,
-		noiseBytes: noise,
-		verdict:
-			Math.abs(delta) <= noise
-				? "within noise"
-				: delta > 0
-					? "poc allocates more"
-					: "poc allocates less",
 	};
 }
 
