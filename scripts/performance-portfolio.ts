@@ -386,6 +386,7 @@ export function classifyPortfolio(
 	const hardRegressions = entries
 		.filter(
 			({ family, primary }) =>
+				primary.medianRegressionPercent !== null &&
 				primary.medianRegressionPercent > family.maxRegressionPercent,
 		)
 		.map(({ family }) => family.id);

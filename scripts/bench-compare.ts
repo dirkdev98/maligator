@@ -127,8 +127,8 @@ export interface MetricResult {
 	path: string;
 	direction: "higher" | "lower";
 	thresholdPercent: number;
-	medianRegressionPercent: number;
-	confidenceInterval: [number, number];
+	medianRegressionPercent: number | null;
+	confidenceInterval: [number, number] | null;
 	status: "improvement" | "regression" | "unchanged" | "inconclusive";
 	samples: Array<MetricSample>;
 }
@@ -211,6 +211,17 @@ function classify(
 ): MetricResult | undefined {
 	const policy = metricPolicy(metricPath);
 	if (policy === undefined || samples.length === 0) return undefined;
+	if (samples.some(({ base, head }) => base === 0 && head !== 0)) {
+		return {
+			path: metricPath,
+			direction: policy.direction,
+			thresholdPercent: policy.thresholdPercent,
+			medianRegressionPercent: null,
+			confidenceInterval: null,
+			status: "inconclusive",
+			samples,
+		};
+	}
 	const changes = samples.map((sample) => regressionPercent(sample, policy.direction));
 	const interval = bootstrapInterval(changes);
 	const absoluteChange = median(
@@ -984,9 +995,11 @@ export async function runBenchmarkComparison(options: ComparisonOptions): Promis
 		}
 		const metrics = comparisonMetrics(samples);
 		for (const metric of metrics) {
-			console.log(
-				`  ${metric.status.padEnd(12)} ${metric.path} ${metric.medianRegressionPercent.toFixed(2)}% [${metric.confidenceInterval[0].toFixed(2)}, ${metric.confidenceInterval[1].toFixed(2)}]`,
-			);
+			const estimate =
+				metric.medianRegressionPercent === null || metric.confidenceInterval === null
+					? "percentage unavailable from a zero baseline"
+					: `${metric.medianRegressionPercent.toFixed(2)}% [${metric.confidenceInterval[0].toFixed(2)}, ${metric.confidenceInterval[1].toFixed(2)}]`;
+			console.log(`  ${metric.status.padEnd(12)} ${metric.path} ${estimate}`);
 		}
 		return {
 			exitCode:

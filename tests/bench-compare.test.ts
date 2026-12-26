@@ -98,8 +98,33 @@ test("small improvements require an interval excluding zero", () => {
 		improvements,
 	);
 	expect(result?.medianRegressionPercent).toBeGreaterThan(-2);
-	expect(result?.confidenceInterval[1]).toBeLessThan(0);
+	expect(result?.confidenceInterval?.[1]).toBeLessThan(0);
 	expect(result?.status).toBe("improvement");
+});
+
+test("a new GC pause cannot be expressed as a percentage of a zero baseline", () => {
+	const transition = { base: 0, head: 10 };
+	for (const pairs of [
+		[transition, transition],
+		[{ base: 5, head: 6 }, transition],
+	]) {
+		expect(classifyMetricSamples("http.bare.runtime.maxPauseMs", pairs)).toMatchObject({
+			status: "inconclusive",
+			medianRegressionPercent: null,
+			confidenceInterval: null,
+			samples: pairs,
+		});
+	}
+});
+
+test("GC pause samples that stay at zero are unchanged", () => {
+	expect(
+		classifyMetricSamples("http.bare.runtime.maxPauseMs", [{ base: 0, head: 0 }]),
+	).toMatchObject({
+		status: "unchanged",
+		medianRegressionPercent: 0,
+		confidenceInterval: [0, 0],
+	});
 });
 
 test("paired comparison treats exact A/A as unchanged and noisy evidence as inconclusive", () => {
