@@ -1835,6 +1835,38 @@ module.exports = module;`,
 		},
 	);
 
+	test("an array nothing else holds is collected once its loop or pattern ended, while the function goes on", () => {
+		const space = workspace(`
+			const buffers = () => Array.from({ length: 8 }, () => new ArrayBuffer(1 << 20));
+			function live() {
+				globalThis.__mal_collect_garbage();
+				return process.memoryUsage().arrayBuffers >> 20;
+			}
+			function finished() {
+				let bytes = 0;
+				for (const buffer of buffers()) bytes += buffer.byteLength;
+				return live();
+			}
+			function left() {
+				for (const buffer of buffers()) if (buffer.byteLength > 0) break;
+				return live();
+			}
+			function pattern() {
+				const [{ byteLength }] = buffers();
+				return live();
+			}
+			console.log([finished(), left(), pattern()].map((count) => count < 3).join());
+		`);
+		const native = path.join(space.root, "app");
+		build(space, native, ["--pack", pack]);
+		// A register may still hold the last buffer that was read.
+		expect(run(native, [], { MAL_HOST_GC: "1" })).toEqual({
+			stdout: "true,true,true\n",
+			status: 0,
+			signal: null,
+		});
+	});
+
 	test("object and array patterns with defaults and rest, and rest parameters, agree", () => {
 		agreeWithNode(PATTERNS);
 	});

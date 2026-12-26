@@ -1283,6 +1283,10 @@ const validateExercise = (
 			"class Box {\n\t[key: string]: unknown\n\tstatic readonly [key: number]: number\n\tseven = 7\n}\nnew Box().seven",
 		],
 		[
+			"labelled tuples in the type arguments of a field's value",
+			"class Box {\n\tpairs = new Map<string, readonly [a: string, b?: number]>()\n\tsingle = new Set<[a: string]>();\n\t[key: string]: unknown\n\tseven = 7\n}\nnew Box().seven",
+		],
+		[
 			"a typed field before a constructor",
 			"class Box {\n\tmap: Map<string, number>\n\tconstructor(seven: number) { this.seven = seven }\n}\nnew Box(7).seven",
 		],

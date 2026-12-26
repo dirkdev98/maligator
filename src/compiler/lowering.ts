@@ -1936,6 +1936,14 @@ function encode<Relocation>(
 	/** The frame offset of a word of an iterator record that is in the frame. */
 	const recordWord = (record: number, word: number) =>
 		regionBase + regions.get(record)! + word * 8;
+	/**
+	 * A loop that ended lets go of what it went over. The conservative scan reads the record
+	 * also after its last use, and would keep the iterable alive for as long as the frame.
+	 */
+	const forgetIterable = (record: number) => {
+		asm.constant64(WORD, Value.undefined);
+		asm.storeFrame(WORD, recordWord(record, 0));
+	};
 	const recordAddress = (to: General, record: number) =>
 		asm.frameAddress(to, recordWord(record, 0));
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
@@ -4465,6 +4473,7 @@ function encode<Relocation>(
 			asm.branch32("lo", T2, WORD, miss);
 			asm.constant64(WORD, BigInt(EXHAUSTED_ARRAY_CURSOR));
 			storeWord(WORD, 2);
+			if (inFrame) forgetIterable(record);
 			asm.constant64(LOADED, Value.empty);
 			resultBoxed(index, LOADED);
 			asm.jump(end ?? done);
@@ -5980,8 +5989,12 @@ function encode<Relocation>(
 					emitIteratorStep(index, a, b, c);
 					return;
 				}
-				if (name === "iteratorClose" && body.iterators.has(ir.operands[b]!)) {
-					emitIteratorClose(index, a, b, c);
+				if (name === "iteratorClose" || name === "iteratorCloseQuietly") {
+					const record = ir.operands[b]!;
+					const inFrame = body.iterators.has(record);
+					if (inFrame && name === "iteratorClose") emitIteratorClose(index, a, b, c);
+					else callRuntime(index, a, b, c);
+					if (inFrame) forgetIterable(record);
 					return;
 				}
 				const read = name === "rawContext" || name === "readContext";

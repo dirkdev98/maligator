@@ -1422,7 +1422,19 @@ function blankClassMembers(
 				}
 			}
 		}
-		if (atMemberLevel && char === "[" && isIndexSignature(source, code, i)) {
+		// A labelled tuple reads the same in the initializer of a field: `new Set<[a: string]>()`.
+		if (
+			atMemberLevel &&
+			char === "[" &&
+			isIndexSignature(source, code, i) &&
+			startsClassMember(
+				source,
+				code,
+				output,
+				bodyOpen,
+				classMemberModifiersStart(source, code, i),
+			)
+		) {
 			const start = classMemberModifiersStart(source, code, i);
 			const close = matching(source, code, i, "[", "]", filePath);
 			const index = new TypeSyntax(source, code, i, close + 1);
