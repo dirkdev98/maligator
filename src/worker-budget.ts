@@ -33,6 +33,7 @@ type TestWorkload = "non-native" | "prepared-native" | "cold-native";
 export function nativeTestWorkload(
 	environment: NodeJS.ProcessEnv,
 	sanitized: boolean,
+	preparesPacks = false,
 ): TestWorkload {
 	// CI can prepare a base sanitizer pack and still need to compile a cold
 	// fixture variant inside the compiler subprocess deadline.
@@ -44,7 +45,8 @@ export function nativeTestWorkload(
 	) {
 		return "cold-native";
 	}
-	return environment.MALIGATOR_RUNTIME_PACK ||
+	return preparesPacks ||
+		environment.MALIGATOR_RUNTIME_PACK ||
 		(!sanitized &&
 			environment.MAL_NATIVE_PREWARM !== "0" &&
 			environment.MALIGATOR_DRIVER_PACK)

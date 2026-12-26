@@ -14,6 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
+import { sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress, formatCommandDuration } from "../src/command-progress.ts";
@@ -26,7 +27,6 @@ import {
 import type { TestTelemetrySummary } from "../src/test-telemetry.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
 import {
-	nativeTestWorkload,
 	nestedTestWorkerAllocation,
 	workerBudget,
 	workerCount,
@@ -38,6 +38,7 @@ import {
 	requirementsForCommand,
 } from "./command-requirements.ts";
 import type { CommandKind, CommandRequirements } from "./command-requirements.ts";
+import { plannedNativeTestWorkload } from "./native-test-pack.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import {
 	DRIVER_ALLOCATION_TEST,
@@ -490,11 +491,16 @@ function stageWorkers(command: Command): StageWorkers {
 		command.kind === "rust" ||
 		command.args.includes("scripts/test262.ts");
 	const sanitized = command.args.includes("test:sanitize");
+	const environment = cleanTestEnvironment(stageOverrides(command));
 	const allocation = nestedTestWorkerAllocation(
 		workers,
 		selectedTestFiles,
 		command.kind === "native"
-			? nativeTestWorkload(cleanTestEnvironment(stageOverrides(command)), sanitized)
+			? plannedNativeTestWorkload(
+					sanitized
+						? sanitizerTestEnvironment(process.platform, environment)
+						: environment,
+				)
 			: "non-native",
 		sanitized ? sanitizerWorkers : undefined,
 	);

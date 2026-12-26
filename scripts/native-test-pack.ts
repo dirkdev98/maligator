@@ -1,0 +1,138 @@
+import { parseArgs } from "node:util";
+import { sanitizerMode, sanitizerTestEnvironment } from "../src/build-flags.ts";
+import { CommandProgress } from "../src/command-progress.ts";
+import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts";
+import { nativeRustTarget } from "../src/toolchain.ts";
+import { nativeTestWorkload } from "../src/worker-budget.ts";
+import { nativeTestPackVariants } from "./native-test-pack-selection.ts";
+import { cleanTestEnvironment } from "./test-environment.ts";
+
+function nativeTestPackTarget(
+	environment: NodeJS.ProcessEnv,
+	platform = process.platform,
+	arch = process.arch,
+) {
+	if (environment.MAL_NATIVE_PREWARM === "0") return undefined;
+	const target = nativeRustTarget(platform, arch);
+	const sanitizer = sanitizerMode(environment);
+	if (sanitizer === "tsan" || !supportsPackSanitizer(target, sanitizer)) return undefined;
+	return target === "aarch64-apple-darwin" || isLinuxPackTarget(target)
+		? target
+		: undefined;
+}
+
+export function plannedNativeTestWorkload(
+	environment: NodeJS.ProcessEnv,
+	platform = process.platform,
+) {
+	const sanitizer = sanitizerMode(environment);
+	if (sanitizer === "tsan") return "cold-native";
+	return nativeTestWorkload(
+		environment,
+		sanitizer !== "none",
+		nativeTestPackTarget(environment, platform) !== undefined,
+	);
+}
+
+/** Prepare fixture packs before Vitest starts its file workers. */
+export async function prepareNativeTestPacks(
+	environment: NodeJS.ProcessEnv,
+	testArguments: ReadonlyArray<string>,
+): Promise<{ packJson: string | undefined; packs: Array<string> }> {
+	const sanitizer = sanitizerMode(environment);
+	const supplied =
+		environment.MALIGATOR_RUNTIME_PACK ||
+		(sanitizer === "none" ? environment.MALIGATOR_DRIVER_PACK : undefined);
+	const target = nativeTestPackTarget(environment);
+	if (
+		target === undefined ||
+		testArguments[0] === "list" ||
+		testArguments.some((argument) =>
+			["--help", "-h", "--version", "-v", "--clearCache", "--listTags"].includes(
+				argument,
+			),
+		)
+	) {
+		const override = environment.MALIGATOR_RUNTIME_PACK;
+		return { packJson: override, packs: override ? [override] : [] };
+	}
+	const variants = await nativeTestPackVariants(testArguments);
+	const { preparePack, prepareLinuxPack } =
+		await import("../src/runtime-pack/prepare.ts");
+	const jobs = environment.MAL_PREPARATION_BUILD_JOBS;
+	const fullBudget = {
+		...environment,
+		MAL_BUILD_JOBS: jobs,
+		CARGO_BUILD_JOBS: jobs,
+		MAL_SHARED_BUILD_JOBS: undefined,
+		MAL_SHARED_BUILD_SLOTS: undefined,
+	};
+	const progress = new CommandProgress("native-prepare", { cacheLease: false });
+	const label = `${target} runtime packs (${sanitizer})`;
+	progress.stage(1, 1, label);
+	let rebuilt = 0;
+	let packJson = supplied;
+	const packs = new Set<string>();
+	try {
+		for (const { perfStats, ...variant } of variants) {
+			const base =
+				variant.primordials === "locked" &&
+				!variant.realmsEnabled &&
+				!variant.profileEnabled &&
+				!perfStats;
+			if (base && supplied) {
+				packs.add(supplied);
+				continue;
+			}
+			const options = {
+				...variant,
+				sanitizer,
+				environment: perfStats ? { ...fullBudget, MAL_PERF_STATS: "1" } : fullBudget,
+			};
+			const prepared =
+				target === "aarch64-apple-darwin"
+					? preparePack(options)
+					: prepareLinuxPack({ ...options, target });
+			if (!prepared.hit) rebuilt++;
+			if (base) packJson = prepared.packJson;
+			packs.add(prepared.packJson);
+		}
+		progress.stagePassed(1, 1, label, rebuilt ? `${rebuilt} prepared` : "cache hit");
+		progress.complete();
+		return { packJson, packs: [...packs] };
+	} catch (error) {
+		progress.stageFailed(1, 1, label);
+		throw error;
+	}
+}
+
+if (import.meta.main) {
+	const { values, positionals } = parseArgs({
+		options: {
+			lane: { type: "string" },
+			list: { type: "boolean" },
+		},
+		allowPositionals: true,
+	});
+	if (values.lane !== "native" && values.lane !== "sanitizer") {
+		throw new Error(
+			"usage: node scripts/native-test-pack.ts --lane native|sanitizer [--list] -- FILE...",
+		);
+	}
+	const testArguments = ["run", ...positionals];
+	if (values.list) {
+		console.log(JSON.stringify(await nativeTestPackVariants(testArguments)));
+	} else {
+		const base = cleanTestEnvironment({
+			MAL_PREPARATION_BUILD_JOBS: process.env.MAL_PREPARATION_BUILD_JOBS,
+		});
+		const environment =
+			values.lane === "sanitizer"
+				? sanitizerTestEnvironment(process.platform, base)
+				: base;
+		const prepared = await prepareNativeTestPacks(environment, testArguments);
+		if (!prepared.packJson)
+			throw new Error("no native test pack available for this host");
+		console.log(JSON.stringify(prepared));
+	}
+}

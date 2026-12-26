@@ -1,0 +1,128 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+
+const command = "scripts/native-test-pack.ts";
+const fixedArrays = "tests/native/fixed-typed-array-region.test.ts";
+const stringSpans = "tests/native/string-span-region.test.ts";
+
+const environment = {
+	...process.env,
+	MALIGATOR_RUNTIME_PACK: undefined,
+	MALIGATOR_DRIVER_PACK: undefined,
+	MAL_NATIVE_PREWARM: undefined,
+};
+
+describe("native test pack cache input", () => {
+	it("lists the same sanitizer variants for either order of the selected files", () => {
+		const list = (...files: Array<string>) =>
+			execFileSync(
+				process.execPath,
+				[command, "--lane", "sanitizer", "--list", "--", ...files],
+				{ encoding: "utf8", env: environment },
+			);
+		const listed = list(fixedArrays, stringSpans);
+		expect(listed).toBe(list(stringSpans, fixedArrays));
+		expect(listed).toBe(list(stringSpans));
+		expect(JSON.parse(listed)).toEqual([
+			{ primordials: "locked" },
+			{ primordials: "mutable" },
+			{ primordials: "mutable", realmsEnabled: true },
+		]);
+	});
+
+	it("lists the recorded profiling variant of a selected fixture", () => {
+		const listed = execFileSync(
+			process.execPath,
+			[
+				command,
+				"--lane",
+				"native",
+				"--list",
+				"--",
+				"tests/native/closure-state-sharing.test.ts",
+			],
+			{ encoding: "utf8", env: environment },
+		);
+		expect(JSON.parse(listed)).toContainEqual({
+			primordials: "locked",
+			profileEnabled: true,
+			perfStats: true,
+		});
+	});
+
+	it("lists the counter-enabled eval variants requested through fixture config", () => {
+		const listed = execFileSync(
+			process.execPath,
+			[
+				command,
+				"--lane",
+				"sanitizer",
+				"--list",
+				"--",
+				"tests/native/arguments-forwarding.test.ts",
+			],
+			{ encoding: "utf8", env: environment },
+		);
+		expect(JSON.parse(listed)).toEqual([
+			{ primordials: "locked" },
+			{
+				primordials: "locked",
+				realmsEnabled: true,
+				runtimeCompiler: true,
+				perfStats: true,
+			},
+			{ primordials: "mutable" },
+			{
+				primordials: "mutable",
+				realmsEnabled: true,
+				runtimeCompiler: true,
+				perfStats: true,
+			},
+		]);
+	});
+
+	it("writes a single JSON document with the primary and prepared manifest paths", () => {
+		const prepare = `
+			export function preparePack({ primordials, realmsEnabled }) {
+				const variant = primordials + (realmsEnabled ? "-realms" : "");
+				return { packJson: "/fictional/" + variant + "/pack.json", hit: true };
+			}
+			export const prepareLinuxPack = preparePack;`;
+		const hook = `
+			import { registerHooks } from "node:module";
+			registerHooks({
+				resolve(specifier, context, nextResolve) {
+					if (specifier !== "../src/runtime-pack/prepare.ts" ||
+						!context.parentURL?.endsWith("/scripts/native-test-pack.ts")) {
+						return nextResolve(specifier, context);
+					}
+					return {
+						url: ${JSON.stringify(`data:text/javascript,${encodeURIComponent(prepare)}`)},
+						shortCircuit: true,
+					};
+				},
+			});`;
+		const run = spawnSync(
+			process.execPath,
+			[
+				"--import",
+				`data:text/javascript,${encodeURIComponent(hook)}`,
+				command,
+				"--lane",
+				"sanitizer",
+				"--",
+				stringSpans,
+			],
+			{ encoding: "utf8", env: environment },
+		);
+		expect(run.status, run.stderr).toBe(0);
+		expect(JSON.parse(run.stdout)).toEqual({
+			packJson: "/fictional/locked/pack.json",
+			packs: [
+				"/fictional/locked/pack.json",
+				"/fictional/mutable/pack.json",
+				"/fictional/mutable-realms/pack.json",
+			],
+		});
+	});
+});
