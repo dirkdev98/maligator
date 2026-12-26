@@ -23,7 +23,7 @@ const stress = process.argv.includes("--stress");
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
 function run(binary: string) {
-	return spawnSync(binary, {
+	const result = spawnSync(binary, {
 		encoding: "utf-8",
 		env: stress
 			? { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }
@@ -31,6 +31,8 @@ function run(binary: string) {
 		timeout: 30_000,
 		killSignal: "SIGKILL",
 	});
+	if (result.stderr) process.stderr.write(result.stderr);
+	return result;
 }
 
 function completion(result: ReturnType<typeof run>): string {
