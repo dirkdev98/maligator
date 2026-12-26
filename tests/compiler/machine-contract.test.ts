@@ -757,6 +757,42 @@ function contract(target: Target) {
 		Value.int32Tag,
 		0x8000_0000_0000_0000n,
 	]) {
+		for (const when of [false, true]) {
+			// The mask is one immediate, or a constant that no instruction holds.
+			for (const mask of [0xc000_0000_0000n, 0x8000_0000_0000_0005n])
+				for (const other of [left, right])
+					branch(
+						`branchUnlessMatch ${mask} ${when} ${other} with ${dest} = ${x}`,
+						[
+							[dest, x],
+							[left, 5n],
+							[right, when ? 5n : 0x1_0000_0005n],
+						],
+						(x & mask) !== 0n || (!when && other === right),
+						[tag],
+						(m, exit) => m.branchUnlessMatch(dest, mask, left, other, exit),
+					);
+			for (const [set, clear] of [
+				[0, 8],
+				[16, 8],
+				[16, 0],
+			] as const) {
+				const flags = Number(BigInt.asUintN(64, x) >> 32n);
+				const index = i32(x) + (when ? 1n : -1n);
+				branch(
+					`branchUnlessCounted ${set} ${clear} ${when} of ${x}`,
+					[
+						[dest, x],
+						[left, index],
+					],
+					BigInt.asUintN(32, x) <= BigInt.asUintN(32, index) ||
+						(flags & set) !== set ||
+						(flags & clear) !== 0,
+					[tag],
+					(m, exit) => m.branchUnlessCounted(dest, left, set, clear, exit),
+				);
+			}
+		}
 		for (const a of [left, tag]) {
 			const input: Values = [[a, x]];
 			for (const when of [false, true]) {
@@ -794,40 +830,6 @@ function contract(target: Target) {
 						[],
 						(m, exit) => m.branchBit(a, bit, when, exit),
 					);
-				// The mask is one immediate, or a constant that no instruction holds.
-				for (const mask of [0xc000_0000_0000n, 0x8000_0000_0000_0005n])
-					for (const other of [left, right])
-						branch(
-							`branchUnlessMatch ${mask} ${when} ${other} with ${a} = ${x}`,
-							[
-								[dest, x],
-								[left, 5n],
-								[right, when ? 5n : 0x1_0000_0005n],
-							],
-							(x & mask) !== 0n || (!when && other === right),
-							[tag],
-							(m, exit) => m.branchUnlessMatch(dest, mask, left, other, exit),
-						);
-				for (const [set, clear] of [
-					[0, 8],
-					[16, 8],
-					[16, 0],
-				] as const) {
-					const flags = Number(BigInt.asUintN(64, x) >> 32n);
-					const index = i32(x) + (when ? 1n : -1n);
-					branch(
-						`branchUnlessCounted ${set} ${clear} ${when} of ${x}`,
-						[
-							[dest, x],
-							[left, index],
-						],
-						BigInt.asUintN(32, x) <= BigInt.asUintN(32, index) ||
-							(flags & set) !== set ||
-							(flags & clear) !== 0,
-						[tag],
-						(m, exit) => m.branchUnlessCounted(dest, left, set, clear, exit),
-					);
-				}
 				branch(
 					`branchTest32 ${when} of ${x}`,
 					input,
@@ -867,14 +869,16 @@ function contract(target: Target) {
 							},
 							(m, exit) => m.branch64Constant(relation, a, constant, temp, exit),
 						);
-					add(
-						`replaceConstant64 ${constant} with ${a} = ${x}`,
-						input,
-						[[a, x === constant ? Value.true : x]],
-						[tag],
-						(m) => m.replaceConstant64(a, constant, Value.true),
-					);
 				}
+			for (const constant of new Set([x, x ^ 1n, 0n, -1n])) {
+				add(
+					`replaceConstant64 ${constant} with ${a} = ${x}`,
+					input,
+					[[a, x === constant ? Value.true : x]],
+					[tag],
+					(m) => m.replaceConstant64(a, constant, Value.true),
+				);
+			}
 			if (x !== 0n && a !== tag) {
 				let position = 0;
 				while (((x >> BigInt(position)) & 1n) === 0n) position++;

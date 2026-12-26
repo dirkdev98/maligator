@@ -353,30 +353,37 @@ describe("C global accessor contracts", () => {
 			["writeMode", "set"],
 		]);
 	});
-	it.each(["globals_resource", "globals_resource_holder", "globals_resources"])(
-		"rejects persistent copies of a resource handle in %s",
-		(name) => {
-			const directory = mkdtempSync(path.join(tmpdir(), "mal-global-resource-"));
-			try {
-				const compiler = resolvePathExecutable(process.env.CC ?? "clang");
-				const version = spawnSync(compiler, ["--version"], { encoding: "utf8" });
-				expect(version.status, version.stderr).toBe(0);
-				writeFileSync(
-					path.join(directory, "resource.h"),
-					`typedef struct Resource { int descriptor; } Resource;
+	describe("resource handle storage", () => {
+		let directory: string;
+		let extracted: CModel;
+		beforeAll(() => {
+			directory = mkdtempSync(path.join(tmpdir(), "mal-global-resource-"));
+			const compiler = resolvePathExecutable(process.env.CC ?? "clang");
+			const version = spawnSync(compiler, ["--version"], { encoding: "utf8" });
+			expect(version.status, version.stderr).toBe(0);
+			writeFileSync(
+				path.join(directory, "resource.h"),
+				`typedef struct Resource { int descriptor; } Resource;
 typedef struct Holder { Resource resource; } Holder;
 extern Resource globals_resource;
 extern Holder globals_resource_holder;
 extern Resource globals_resources[2];
 void release_resource(Resource resource);
 `,
-				);
-				const extracted = extractCModel({
-					compiler: { path: compiler, version: version.stdout.split("\n")[0]! },
-					environment: process.env,
-					headers: ["resource.h"],
-					compileArguments: ["-I", directory],
-				});
+			);
+			extracted = extractCModel({
+				compiler: { path: compiler, version: version.stdout.split("\n")[0]! },
+				environment: process.env,
+				headers: ["resource.h"],
+				compileArguments: ["-I", directory],
+			});
+		});
+		afterAll(() => {
+			if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+		});
+		it.each(["globals_resource", "globals_resource_holder", "globals_resources"])(
+			"rejects persistent copies of a resource handle in %s",
+			(name) => {
 				expect(() =>
 					planBindings(extracted, {
 						types: { Resource: { handle: { destroy: "release_resource" } } },
@@ -384,11 +391,9 @@ void release_resource(Resource resource);
 						globals: { [name]: { set: "setResource" } },
 					}),
 				).toThrow("assignable");
-			} finally {
-				rmSync(directory, { recursive: true, force: true });
-			}
-		},
-	);
+			},
+		);
+	});
 	it("watches hidden sizeof dependencies in nested global callable facts", () => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-global-sizeof-"));
 		try {
@@ -517,9 +522,18 @@ void release_resource(Resource resource);
 				ts: "() => number",
 			});
 			expect(getter).not.toHaveProperty("variantOf");
-			expect(
-				inspection.functions.some(({ name }) => name.startsWith("mal_ffi_global_")),
-			).toBe(false);
+			const expectedAccessors = Object.entries<MaligatorFfiGlobalFacts>(
+				globalContract.globals,
+			).flatMap(([symbol, facts]) =>
+				(["get", "set"] as const).flatMap((access) => {
+					const name = facts[access];
+					return name === undefined ? [] : [[name, symbol, access].join(" ")];
+				}),
+			);
+			const accessors = inspection.functions.flatMap(({ name, global }) =>
+				global === undefined ? [] : [[name, global.name, global.access].join(" ")],
+			);
+			expect(accessors.sort()).toEqual(expectedAccessors.sort());
 			expect(inspection.suggestions.functions).not.toHaveProperty("getMode");
 			const accepted = cli(["check", "globals", "--update"]);
 			expect(accepted.status, accepted.stderr || accepted.stdout).toBe(0);

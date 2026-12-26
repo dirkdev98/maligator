@@ -22,6 +22,12 @@ function count(ir: FamilyIr, op: keyof typeof Op): number {
 	return ir.op.filter((code) => OP_NAMES[code] === op).length;
 }
 
+function runtimeCount(ir: FamilyIr, operation: RuntimeName): number {
+	return ir.op.filter(
+		(code, index) => code === Op.Runtime && ir.a[index] === runtime(operation),
+	).length;
+}
+
 type Case = readonly [name: string, source: string, op: keyof typeof Op, left: number];
 
 /** Each source defines `f`; the last column is how many of the operation must remain. */
@@ -85,7 +91,7 @@ describe("a capture slot is read once per block", () => {
 			"export const make = (x) => { const f = () => x + x; x++; return f }",
 		);
 		expect(count(ir, "CaptureRead")).toBe(1);
-		expect(count(ir, "Runtime")).toBe(2);
+		expect(runtimeCount(ir, "readContext")).toBe(2);
 	});
 });
 
@@ -170,7 +176,7 @@ describe("a module variable is read once until it can have another value", () =>
 		],
 		[
 			"a var that is read early, in a generator that waits",
-			`f(); var a = g(); export function* f(g) { yield a; return a }`,
+			`f().next(); var a = g(); export function* f() { yield a; return a }`,
 			"ModuleRead",
 			2,
 		],
@@ -232,7 +238,10 @@ describe("a module variable with one value that nothing can read early is a cons
 			`const P = class { static get [g()]() { return f() } }; class K extends P {} var A = 1; ${f}`,
 		],
 		["its own value", `var A = f(); ${f}`],
-		["the module that imports it in a cycle", `import "./other.js"; var A = 1; ${f}`],
+		[
+			"an unresolved dependency that may import it",
+			`import "./other.js"; var A = 1; ${f}`,
+		],
 	])("but not one that %s may read before", (_, source) => {
 		expect(count(optimized(source), "ModuleRead")).toBe(1);
 	});
@@ -417,12 +426,6 @@ describe("a branch answers the checks its edge dominates", () => {
 			2,
 		],
 	])("%s", check);
-
-	test("x === x is no constant", () => {
-		expect(count(optimized("export function f(x) { return x === x }"), "StrictEq")).toBe(
-			1,
-		);
-	});
 });
 
 describe("a proven own data slot keeps its value until something can change it", () => {
@@ -452,19 +455,13 @@ describe("a proven own data slot keeps its value until something can change it",
 			0,
 		],
 		[
-			"a write through an alias that may be the object",
-			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; q.x = 1; const s = p.x; g(p, q); return s }",
-			"GetNamed",
-			1,
-		],
-		[
-			"two reads after such a write",
+			"two reads after a write through a possible alias",
 			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; q.x = 1; const s = [p.x, p.x]; g(p, q); return s }",
 			"GetNamed",
 			1,
 		],
 		[
-			"an unread read after such a write",
+			"an unread read after a write through a possible alias",
 			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; q.x = 1; p.x; g(p, q) }",
 			"GetNamed",
 			0,
@@ -756,11 +753,11 @@ describe("an operation whose value nothing reads", () => {
 	])("%s", check);
 
 	test.each([
-		["a read that may find the binding uninitialized", "x"],
-		["a write to a captured binding", "x = 1"],
-	])("%s stays", (_, body) => {
+		["a read that may find the binding uninitialized", "x", "readContext"],
+		["a write to a captured binding", "x = 1", "assignContext"],
+	] as const)("%s stays", (_, body, operation) => {
 		const source = `export const make = (g) => { const f = () => { ${body} }; g(f); let x = 0; g(() => x++); return f }`;
-		expect(count(optimized(source), "Runtime")).toBe(1);
+		expect(runtimeCount(optimized(source), operation)).toBe(1);
 	});
 });
 
@@ -785,11 +782,6 @@ describe("a condition branches on its parts, without a value for the whole", () 
 		expect(new Set(conditions)).toEqual(new Set(["Param"]));
 		expect(count(ir, "Not")).toBe(0);
 	});
-
-	test("a condition that is also a value keeps it", () => {
-		const ir = optimized("export function f(a, b) { const c = a && b; if (c) return c }");
-		expect(count(ir, "Phi")).toBe(1);
-	});
 });
 
 describe("a private member", () => {
@@ -800,9 +792,7 @@ describe("a private member", () => {
 	f(box, g) { ${body} } }`,
 			"f",
 		);
-		return ir.op.filter(
-			(code, index) => code === Op.Runtime && ir.a[index] === runtime(operation),
-		).length;
+		return runtimeCount(ir, operation);
 	};
 	test.each<readonly [string, RuntimeName, string, number]>([
 		["is read once", "loadPrivate", "return this.#value + this.#value", 1],

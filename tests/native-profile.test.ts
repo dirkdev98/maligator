@@ -2,7 +2,15 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+} from "vitest";
 import {
 	formatProfile,
 	INSTRUMENTATION_ARGUMENTS,
@@ -36,17 +44,24 @@ int lamp(int level) { return level < 0 ? 0 : dim(level); }
 int spare(int level) { while (level > 9) level -= 9; return level; }
 `;
 
-function compile(source: string, args: ReadonlyArray<string>): string {
-	const file = path.join(directory, "lamp.c");
-	const output = path.join(directory, "lamp.out");
+function compile(
+	source: string,
+	args: ReadonlyArray<string>,
+	outputDirectory = directory,
+): string {
+	const file = path.join(outputDirectory, "lamp.c");
+	const output = path.join(outputDirectory, "lamp.out");
 	writeFileSync(file, source);
 	execFileSync(clang, ["-O2", ...args, file, "-o", output]);
 	return output;
 }
 
-function compiledFunctions(source: string): Array<ProfiledFunction> {
+function compiledFunctions(
+	source: string,
+	outputDirectory = directory,
+): Array<ProfiledFunction> {
 	return instrumentedFunctions(
-		readFileSync(compile(source, INSTRUMENTATION_ARGUMENTS), "utf8"),
+		readFileSync(compile(source, INSTRUMENTATION_ARGUMENTS, outputDirectory), "utf8"),
 	);
 }
 
@@ -88,20 +103,12 @@ test.runIf(buildsPacks)(
 	},
 );
 
-test.runIf(buildsPacks)("names the functions whose control flow changed", () => {
-	const profile = reach(compiledFunctions(LAMP));
-	const changed = compiledFunctions(
-		LAMP.replace("return level > 3 ? 3 : level;", "return level;"),
-	);
-	expect(profileFit(changed, profile)).toEqual({
-		trained: 2,
-		unreached: 0,
-		stale: ["lamp.c:dim"],
-	});
-});
-
-test.runIf(buildsPacks)("a function no training reached is not stale", () => {
-	const functions = compiledFunctions(LAMP);
+test("a function no training reached is not stale", () => {
+	const functions = [
+		{ name: "lamp.c:dim", hash: "10", counters: ["0", "0"] },
+		{ name: "lamp", hash: "11", counters: ["0", "0"] },
+		{ name: "spare", hash: "12", counters: ["0", "0"] },
+	];
 	const trained = reach(named(functions, "lamp"));
 	const profile = withoutUnreachedFunctions(withUnreachedFunctions(trained, functions));
 
@@ -113,12 +120,30 @@ test.runIf(buildsPacks)("a function no training reached is not stale", () => {
 	});
 });
 
-test.runIf(buildsPacks)(
-	"a shape that only another target reached is not stale, while a new one is",
-	() => {
-		const body = "return level > 3 ? 3 : level;";
-		const here = compiledFunctions(LAMP);
-		const there = compiledFunctions(LAMP.replace(body, "return level;"));
+describe.runIf(buildsPacks)("profile fit across control-flow shapes", () => {
+	const body = "return level > 3 ? 3 : level;";
+	let scratch: string;
+	let here: Array<ProfiledFunction>;
+	let there: Array<ProfiledFunction>;
+
+	beforeAll(() => {
+		scratch = mkdtempSync(path.join(os.tmpdir(), "maligator-profile-shapes-"));
+		here = compiledFunctions(LAMP, scratch);
+		there = compiledFunctions(LAMP.replace(body, "return level;"), scratch);
+	});
+	afterAll(() => {
+		if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+	});
+
+	test("names the functions whose control flow changed", () => {
+		expect(profileFit(there, reach(here))).toEqual({
+			trained: 2,
+			unreached: 0,
+			stale: ["lamp.c:dim"],
+		});
+	});
+
+	test("a shape that only another target reached is not stale, while a new one is", () => {
 		const profile = withoutUnreachedFunctions([
 			...withUnreachedFunctions([], here),
 			...withUnreachedFunctions(reach(named(there, "lamp.c:dim")), []),
@@ -129,8 +154,8 @@ test.runIf(buildsPacks)(
 			profileFit(compiledFunctions(LAMP.replace(body, "while (level) level--;")), profile)
 				.stale,
 		).toEqual(["lamp.c:dim"]);
-	},
-);
+	});
+});
 
 test("reads back the profile it writes", () => {
 	const functions = [

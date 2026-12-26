@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runHttpGcDiagnostic, runHttpSnapshot } from "../scripts/bench-http-ordinary.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -56,7 +56,7 @@ if (process.env.TEST_MODE === "exit-before-ready") {
   process.exitCode = 9;
   return;
 }
-fs.writeFileSync(process.env.TEST_ENV_LOG, JSON.stringify({ gc: process.env.MAL_GC_STATS, control: process.env.MAL_GC_CONTROL, perf: process.env.MAL_PERF_STATS }));
+fs.writeFileSync(${JSON.stringify(path.join(directory, `${kind}-environment.json`))}, JSON.stringify({ gc: process.env.MAL_GC_STATS, control: process.env.MAL_GC_CONTROL, perf: process.env.MAL_PERF_STATS }));
 let statsCount = 0;
 let requestCount = 0;
 if (process.env.TEST_DIAGNOSTIC_MODE) {
@@ -97,6 +97,20 @@ server.listen(0, "127.0.0.1", () => {
 	return { binaries, directory, reference };
 }
 
+function useWarmupOha(directory: string): void {
+	const command = path.join(directory, "oha");
+	const metrics = {
+		summary: { total: 1, requestsPerSec: 1 },
+		latencyPercentiles: { p99: 0.001 },
+		statusCodeDistribution: { 200: 1 },
+		errorDistribution: {},
+	};
+	writeFileSync(command, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(metrics)}'\n`, {
+		mode: 0o755,
+	});
+	vi.stubEnv("PATH", [directory, process.env.PATH].join(path.delimiter));
+}
+
 async function expectStopped(directory: string, listener: string): Promise<void> {
 	const port = readFileSync(path.join(directory, `${listener}.port`), "utf8");
 	await expect(
@@ -106,9 +120,10 @@ async function expectStopped(directory: string, listener: string): Promise<void>
 
 afterEach(() => {
 	delete process.env.TEST_MODE;
-	delete process.env.TEST_ENV_LOG;
+	vi.unstubAllEnvs();
 	delete process.env.TEST_DIAGNOSTIC_MODE;
 	delete process.env.MAL_GC_STATS;
+	delete process.env.MAL_GC_CONTROL;
 	delete process.env.MAL_PERF_STATS;
 	for (const directory of directories.splice(0))
 		rmSync(directory, { recursive: true, force: true });
@@ -119,8 +134,8 @@ describe("ordinary HTTP comparison process", () => {
 		"checks real child responses with GC instrumentation absent",
 		async () => {
 			const { binaries, directory, reference } = makeServers();
-			process.env.TEST_ENV_LOG = path.join(directory, "environment.json");
 			process.env.MAL_GC_STATS = "1";
+			process.env.MAL_GC_CONTROL = "1";
 			process.env.MAL_PERF_STATS = "1";
 			const result = (await runHttpSnapshot(
 				binaries,
@@ -146,7 +161,13 @@ describe("ordinary HTTP comparison process", () => {
 			if (process.platform === "linux") {
 				expect(Number.isFinite(result.http.bare.malCpuPerCompletedRequestMs)).toBe(true);
 			}
-			expect(JSON.parse(readFileSync(process.env.TEST_ENV_LOG, "utf8"))).toEqual({});
+			for (const kind of ["bare", "express"])
+				expect(
+					JSON.parse(
+						readFileSync(path.join(directory, `${kind}-environment.json`), "utf8"),
+					),
+					kind,
+				).toEqual({});
 		},
 		100_000,
 	);
@@ -155,7 +176,6 @@ describe("ordinary HTTP comparison process", () => {
 		"records split, acknowledged GC snapshots only in a fresh diagnostic child",
 		async () => {
 			const { binaries, directory, reference } = makeServers();
-			process.env.TEST_ENV_LOG = path.join(directory, "environment.json");
 			process.env.TEST_DIAGNOSTIC_MODE = "ack";
 			const result = (await runHttpGcDiagnostic(
 				binaries.express,
@@ -177,7 +197,11 @@ describe("ordinary HTTP comparison process", () => {
 			expect(result.gc.delta.max_pause_ms).toBeUndefined();
 			expect(result.gc.before.raw).toMatch(/^\[gc-stats\].*\n?$/);
 			expect(result.gc.after.raw).toMatch(/^\[gc-stats\].*\n?$/);
-			expect(JSON.parse(readFileSync(process.env.TEST_ENV_LOG, "utf8"))).toEqual({
+			expect(
+				JSON.parse(
+					readFileSync(path.join(directory, "express-environment.json"), "utf8"),
+				),
+			).toEqual({
 				gc: "1",
 				control: "1",
 			});
@@ -185,11 +209,11 @@ describe("ordinary HTTP comparison process", () => {
 		40_000,
 	);
 
-	it.skipIf(!ohaAvailable)(
+	it.skipIf(process.platform === "win32")(
 		"fails a missing GC snapshot acknowledgment and stops the diagnostic child",
 		async () => {
 			const { binaries, directory, reference } = makeServers();
-			process.env.TEST_ENV_LOG = path.join(directory, "environment.json");
+			useWarmupOha(directory);
 			process.env.TEST_DIAGNOSTIC_MODE = "no-ack";
 			await expect(
 				runHttpGcDiagnostic(
@@ -204,11 +228,11 @@ describe("ordinary HTTP comparison process", () => {
 		},
 	);
 
-	it.skipIf(!ohaAvailable)(
+	it.skipIf(process.platform === "win32")(
 		"fails promptly when the diagnostic child exits before acknowledging a snapshot",
 		async () => {
 			const { binaries, directory, reference } = makeServers();
-			process.env.TEST_ENV_LOG = path.join(directory, "environment.json");
+			useWarmupOha(directory);
 			process.env.TEST_DIAGNOSTIC_MODE = "exit";
 			await expect(
 				runHttpGcDiagnostic(
@@ -227,7 +251,6 @@ describe("ordinary HTTP comparison process", () => {
 		"rejects a successful status with the wrong body and stops the child",
 		async () => {
 			const { binaries, directory, reference } = makeServers();
-			process.env.TEST_ENV_LOG = path.join(directory, "environment.json");
 			process.env.TEST_MODE = "wrong-body";
 			await expect(
 				runHttpSnapshot(

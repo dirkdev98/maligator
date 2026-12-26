@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
+	cpSync,
 	mkdtempSync,
 	mkdirSync,
 	rmSync,
@@ -9,22 +10,34 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	captureVerificationEnvironment,
 	captureVerificationSource,
 } from "../scripts/verification-source.ts";
 
+let stagedRepository: string;
+
+beforeAll(() => {
+	stagedRepository = mkdtempSync(path.join(os.tmpdir(), "maligator-verification-seed-"));
+	execFileSync("git", ["init", "--quiet"], { cwd: stagedRepository });
+	writeFileSync(path.join(stagedRepository, ".gitignore"), ".cache/\n");
+	writeFileSync(
+		path.join(stagedRepository, "entry with spaces.ts"),
+		"export const answer = 1;\n",
+	);
+	execFileSync("git", ["add", "."], { cwd: stagedRepository });
+});
+
+afterAll(() => {
+	if (stagedRepository !== undefined)
+		rmSync(stagedRepository, { recursive: true, force: true });
+});
+
 function withRepository(run: (directory: string) => void): void {
 	const directory = mkdtempSync(path.join(os.tmpdir(), "maligator-verification-source-"));
 	try {
-		execFileSync("git", ["init", "--quiet"], { cwd: directory });
-		writeFileSync(path.join(directory, ".gitignore"), ".cache/\n");
-		writeFileSync(
-			path.join(directory, "entry with spaces.ts"),
-			"export const answer = 1;\n",
-		);
-		execFileSync("git", ["add", "."], { cwd: directory });
+		cpSync(stagedRepository, directory, { recursive: true });
 		run(directory);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
@@ -86,7 +99,11 @@ describe("verification source identity", () => {
 				{ cwd: directory },
 			);
 			const committed = captureVerificationSource(directory);
-			expect(committed.revision).toMatch(/^[a-f0-9]{40}$/);
+			const revision = execFileSync("git", ["log", "-1", "--format=%H"], {
+				cwd: directory,
+				encoding: "utf8",
+			}).trim();
+			expect(committed.revision).toBe(revision);
 			expect(committed.dirty).toBe(false);
 			expect(committed.digest).toBe(staged.digest);
 		});

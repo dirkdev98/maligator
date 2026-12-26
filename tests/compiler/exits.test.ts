@@ -592,14 +592,16 @@ console.log(await f({}))
 				"main.js":
 					'function f(o, g) { g(typeof o, "a", o === g); try { return o.a } catch { return o.b } }\nconsole.log(f({}, () => {}))\n',
 			};
-			const summary = (precise: boolean) =>
-				exitsOf(arch, files, precise).map(({ helper, positioned, handler }) => ({
+			const conservative = exitsOf(arch, files, false);
+			const precise = exitsOf(arch, files, true);
+			const summary = (exits: typeof conservative) =>
+				exits.map(({ helper, positioned, handler }) => ({
 					helper,
 					positioned,
 					tested: handler !== undefined,
 				}));
-			expect(exitsOf(arch, files, false).some(({ rooted }) => rooted)).toBe(false);
-			expect(summary(false)).toEqual(summary(true));
+			expect(conservative.some(({ rooted }) => rooted)).toBe(false);
+			expect(summary(conservative)).toEqual(summary(precise));
 		},
 	);
 });
@@ -818,6 +820,18 @@ describe("a call that does more than its operation may", () => {
 		return () => compiler.emitFamily(module, "f", inputs, TARGETS[arch]);
 	};
 
+	const stringsNeverCollect = (effects: Effects) => ({
+		mayCollect: ((ir, index) =>
+			ir.op[index] !== Op.String &&
+			effects.mayCollect(ir, index)) satisfies Effects["mayCollect"],
+	});
+	test.each(["arm64", "x86-64"] as const)(
+		"compiles numeric calls on %s when strings cannot collect",
+		async (arch) => {
+			expect(await emitting(arch, "g(1); g(2)", stringsNeverCollect)).not.toThrow();
+		},
+	);
+
 	test.each([
 		["arm64", "of its own", "g('a')"],
 		["arm64", "that sites share", "g('a'); g('b'); g('c'); g('d'); g('e')"],
@@ -826,13 +840,7 @@ describe("a call that does more than its operation may", () => {
 	] as const)(
 		"stops the build on %s, also with conservative roots: a call %s",
 		async (arch, _, body) => {
-			const stringsNeverCollect = (effects: Effects) => ({
-				mayCollect: ((ir, index) =>
-					ir.op[index] !== Op.String &&
-					effects.mayCollect(ir, index)) satisfies Effects["mayCollect"],
-			});
 			expect(await emitting(arch, body, stringsNeverCollect)).toThrow("may collect");
-			expect(await emitting(arch, "g(1); g(2)", stringsNeverCollect)).not.toThrow();
 		},
 	);
 
@@ -852,7 +860,13 @@ describe("a call that does more than its operation may", () => {
 	const PART = ["return `${g}!`", "templatePart"] as const;
 	const CAPTURED = ["for (let i = 0; i < 3; g(() => i)) i++", "readContext"] as const;
 
-	describe.each(["arm64", "x86-64"] as const)("stops the build on %s", (arch) => {
+	describe.each(["arm64", "x86-64"] as const)("runtime operation paths on %s", (arch) => {
+		test.each([CHAR_CODE, PART, CAPTURED])(
+			"compiles %s under its declared effects",
+			async (body) => {
+				expect(await emittingAsMocked(arch, body)).not.toThrow();
+			},
+		);
 		test.each<
 			[
 				string,
@@ -899,10 +913,9 @@ describe("a call that does more than its operation may", () => {
 				"it performs countedCall",
 			],
 		])(
-			"when the row of a runtime operation says that a path %s",
+			"stops the build when the row of a runtime operation says that a path %s",
 			async (_, [body, name], by, change, refusal) => {
 				expect(await emittingWithPath(arch, body, name, by, change)).toThrow(refusal);
-				expect(await emittingWithPath(arch, body, name, by, {})).not.toThrow();
 			},
 		);
 	});
@@ -927,10 +940,12 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 		);
 	};
 	/** How many private reads of the method call the runtime without looking themselves. */
-	const unguarded = (reads: number, body?: string) =>
-		arm64Exits(method(reads, body)).filter(
+	const unguardedCalls = (object: ReturnType<typeof method>) =>
+		arm64Exits(object).filter(
 			({ helper, outOfLine }) => helper === HELPERS.loadPrivate && !outOfLine,
 		).length;
+
+	const unguarded = (reads: number, body?: string) => unguardedCalls(method(reads, body));
 
 	test("add no more code than the share of the function they are in", () => {
 		expect(unguarded(4)).toBe(0);
@@ -1052,9 +1067,10 @@ console.log(Box.hidden(new Box()), Box.shown(new Box()))
 	});
 
 	test("take no more code than the limit counts for one", () => {
-		const size = (reads: number) => readMachO(method(reads)).sections[0]!.size;
+		const objects = new Map([1, 2, 3, 4, 19, 20].map((reads) => [reads, method(reads)]));
+		const size = (reads: number) => readMachO(objects.get(reads)!).sections[0]!.size;
 		const added = (reads: number) => size(reads) - size(reads - 1);
-		expect(unguarded(20) - unguarded(19)).toBe(1);
+		expect(unguardedCalls(objects.get(20)!) - unguardedCalls(objects.get(19)!)).toBe(1);
 		for (const reads of [2, 3, 4])
 			expect(added(reads) - added(20)).toBeLessThanOrEqual(GUARDED_READ_BYTES);
 	});

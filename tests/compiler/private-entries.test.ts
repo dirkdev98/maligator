@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { parseModule } from "meriyah";
 import { describe, expect, test } from "vitest";
 import { EntryContradiction, privateEntries } from "../../src/compiler/entries.ts";
 import { Op } from "../../src/compiler/ir.ts";
@@ -104,10 +105,20 @@ describe("functions that call each other start with every entry", () => {
 			repositoryRoot,
 			"tests/local/recursive-fast-entry-cycle.mjs",
 		);
-		const [comment, ...parts] = readFileSync(fixture, "utf8").split(/^(?=function )/mu);
-		expect(parts).toHaveLength(2);
-		for (const order of [parts, parts.toReversed()])
-			expect(entries([comment, ...order].join("\n"))).toEqual(["nearest"]);
+		const source = readFileSync(fixture, "utf8");
+		const declarations = parseModule(source, { ranges: true }).body.filter(
+			({ type }) => type === "FunctionDeclaration",
+		);
+		expect(declarations).toHaveLength(2);
+		const [firstStart, firstEnd] = declarations[0]!.range!;
+		const [secondStart, secondEnd] = declarations[1]!.range!;
+		const reordered =
+			source.slice(0, firstStart) +
+			source.slice(secondStart, secondEnd) +
+			source.slice(firstEnd, secondStart) +
+			source.slice(firstStart, firstEnd) +
+			source.slice(secondEnd);
+		for (const order of [source, reordered]) expect(entries(order)).toEqual(["nearest"]);
 	});
 
 	test.each([
@@ -238,8 +249,9 @@ export const use = (list) => [${many.map((at) => `part(list, ${at})`).join(", ")
 	test.each(gets)("%s", (_, amount) => {
 		const standard = amount("standard");
 		expect(standard).toBeGreaterThan(0);
-		expect(amount("wide")).toBeGreaterThan(1.5 * standard);
-		expect(amount("wide")).toBeLessThan(2.5 * standard);
+		const wide = amount("wide");
+		expect(wide).toBeGreaterThan(1.5 * standard);
+		expect(wide).toBeLessThan(2.5 * standard);
 	});
 });
 

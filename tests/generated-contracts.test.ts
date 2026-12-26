@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 
 const generateAll = path.resolve("scripts/generate-all.ts");
 
@@ -22,25 +22,27 @@ function generate(cwd: string, ...args: Array<string>) {
 	});
 }
 
-/** A directory holding only the generators' tracked inputs, without any output. */
-function withInputsOnly(run: (directory: string) => void) {
-	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-generated-contracts-"));
-	try {
-		cpSync("runtime/src", path.join(directory, "runtime/src"), {
-			recursive: true,
-			filter: (source) => path.basename(source) !== "generated",
-		});
-		mkdirSync(path.join(directory, "contracts/primordials"), { recursive: true });
-		cpSync(
-			"contracts/primordials/native-bindings.json",
-			path.join(directory, "contracts/primordials/native-bindings.json"),
-		);
-		cpSync(".oxfmtrc.json", path.join(directory, ".oxfmtrc.json"));
-		run(directory);
-	} finally {
-		rmSync(directory, { recursive: true, force: true });
-	}
-}
+let generated: string;
+let outputs: Array<string>;
+beforeAll(() => {
+	generated = mkdtempSync(path.join(os.tmpdir(), "mal-generated-contracts-"));
+	cpSync("runtime/src", path.join(generated, "runtime/src"), {
+		recursive: true,
+		filter: (source) => path.basename(source) !== "generated",
+	});
+	mkdirSync(path.join(generated, "contracts/primordials"), { recursive: true });
+	cpSync(
+		"contracts/primordials/native-bindings.json",
+		path.join(generated, "contracts/primordials/native-bindings.json"),
+	);
+	cpSync(".oxfmtrc.json", path.join(generated, ".oxfmtrc.json"));
+	const result = generate(generated);
+	expect(result.status, result.stderr).toBe(0);
+	outputs = listedOutputs(generated);
+});
+afterAll(() => {
+	if (generated !== undefined) rmSync(generated, { recursive: true, force: true });
+});
 
 function listedOutputs(directory: string): Array<string> {
 	const listed = generate(directory, "--list");
@@ -49,34 +51,30 @@ function listedOutputs(directory: string): Array<string> {
 }
 
 it("regenerates every tracked output from contract inputs alone", () => {
-	withInputsOnly((directory) => {
-		const result = generate(directory);
-		expect(result.status, result.stderr).toBe(0);
-		for (const file of listedOutputs(directory))
-			expect(readFileSync(path.join(directory, file), "utf8"), file).toBe(
-				readFileSync(file, "utf8"),
-			);
-	});
+	for (const file of outputs)
+		expect(readFileSync(path.join(generated, file), "utf8"), file).toBe(
+			readFileSync(file, "utf8"),
+		);
 });
 
 it("fails the drift check on stale and obsolete outputs without touching them", () => {
-	withInputsOnly((directory) => {
-		expect(generate(directory).status).toBe(0);
-		const [stale] = listedOutputs(directory);
-		const staleFile = path.join(directory, stale!);
-		writeFileSync(staleFile, "edited by hand\n");
-		const obsolete = "runtime/src/generated/known_native_removed_source_c.inc";
-		writeFileSync(path.join(directory, obsolete), '#include "vm.h"\n');
+	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-generated-drift-"));
+	onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+	cpSync(generated, directory, { recursive: true });
+	const [stale] = outputs;
+	const staleFile = path.join(directory, stale!);
+	writeFileSync(staleFile, "edited by hand\n");
+	const obsolete = "runtime/src/generated/known_native_removed_source_c.inc";
+	writeFileSync(path.join(directory, obsolete), '#include "vm.h"\n');
 
-		const check = generate(directory, "--check");
-		expect(check.status).toBe(1);
-		expect(check.stderr).toContain(stale);
-		expect(check.stderr).toContain(obsolete);
-		expect(readFileSync(staleFile, "utf8")).toBe("edited by hand\n");
-		expect(existsSync(path.join(directory, obsolete))).toBe(true);
+	const check = generate(directory, "--check");
+	expect(check.status).toBe(1);
+	expect(check.stderr).toContain(stale);
+	expect(check.stderr).toContain(obsolete);
+	expect(readFileSync(staleFile, "utf8")).toBe("edited by hand\n");
+	expect(existsSync(path.join(directory, obsolete))).toBe(true);
 
-		expect(generate(directory).status).toBe(0);
-		expect(existsSync(path.join(directory, obsolete))).toBe(false);
-		expect(generate(directory, "--check").status).toBe(0);
-	});
+	expect(generate(directory).status).toBe(0);
+	expect(existsSync(path.join(directory, obsolete))).toBe(false);
+	expect(generate(directory, "--check").status).toBe(0);
 });

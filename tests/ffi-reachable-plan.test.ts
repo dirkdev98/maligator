@@ -37,8 +37,10 @@ function reachedSurface(plan: BindingPlan, exports: ReadonlyArray<string>) {
 
 describe("reachable binding plans", () => {
 	let views: BindingPlan;
+	let asyncPlan: BindingPlan;
 	beforeAll(() => {
 		views = fixturePlan("ffi-handle-views", "views.h", viewsContract);
+		asyncPlan = fixturePlan("ffi-async-callbacks", "async.h", asyncContract);
 	});
 
 	it.each([
@@ -69,9 +71,8 @@ describe("reachable binding plans", () => {
 	});
 
 	it("keeps an async twin only when the program reads it", () => {
-		const plan = fixturePlan("ffi-async-callbacks", "async.h", asyncContract);
 		const twin = (exports: ReadonlyArray<string>) =>
-			reachableBindingPlan(plan, new Set(exports)).functions.map((binding) => [
+			reachableBindingPlan(asyncPlan, new Set(exports)).functions.map((binding) => [
 				binding.name,
 				binding.async,
 			]);
@@ -84,29 +85,29 @@ describe("reachable binding plans", () => {
 	});
 
 	it.each([
-		["ffi-handle-views", "views.h", viewsContract],
-		["ffi-async-callbacks", "async.h", asyncContract],
-		["ffi-owner-fields", "owner.h", ownerContract],
-		["ffi-root-registrations", "lifetime.h", registrationContract],
-	] as const)(
-		"finds the %s exports that reach callbacks in one pass",
-		(fixture, header, contract) => {
-			const plan = fixturePlan(fixture, header, contract);
-			const exports = [
-				...plan.functions.flatMap((binding) =>
-					binding.async === undefined ? [binding.name] : [binding.name, binding.async],
-				),
-				...plan.dispatchers.map((dispatch) => dispatch.name),
-				...plan.constants.map((constant) => constant.name),
-				...[...plan.handles.values()].flatMap((handle) =>
-					handle.allocator === undefined ? [] : [handle.allocator],
-				),
-			];
-			expect([...callbackExports(plan)].sort()).toEqual(
-				exports
-					.filter((name) => reachableBindingPlan(plan, new Set([name])).hasCallbacks)
-					.sort(),
-			);
-		},
-	);
+		["ffi-handle-views", () => views],
+		["ffi-async-callbacks", () => asyncPlan],
+		["ffi-owner-fields", () => fixturePlan("ffi-owner-fields", "owner.h", ownerContract)],
+		[
+			"ffi-root-registrations",
+			() => fixturePlan("ffi-root-registrations", "lifetime.h", registrationContract),
+		],
+	] as const)("finds the %s exports that reach callbacks in one pass", (_, readPlan) => {
+		const plan = readPlan();
+		const exports = [
+			...plan.functions.flatMap((binding) =>
+				binding.async === undefined ? [binding.name] : [binding.name, binding.async],
+			),
+			...plan.dispatchers.map((dispatch) => dispatch.name),
+			...plan.constants.map((constant) => constant.name),
+			...[...plan.handles.values()].flatMap((handle) =>
+				handle.allocator === undefined ? [] : [handle.allocator],
+			),
+		];
+		expect([...callbackExports(plan)].sort()).toEqual(
+			exports
+				.filter((name) => reachableBindingPlan(plan, new Set([name])).hasCallbacks)
+				.sort(),
+		);
+	});
 });

@@ -366,7 +366,7 @@ describe("layered artifact store", () => {
 		try {
 			const first = publishExample(root, "first");
 			writeFileSync(first.blob, "evil bytes");
-			const started = path.join(root, "second-started");
+			const waiting = path.join(root, "second-waiting");
 			let second: Promise<[number | null]> | undefined;
 			let stderr = "";
 			let duringRepair: string | undefined;
@@ -379,22 +379,26 @@ describe("layered artifact store", () => {
 						"--eval",
 						`import { writeFileSync } from "node:fs";
 						import { artifactActionKey, artifactProducer, publishArtifactAction } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "../src/artifact-store.ts")).href)};
-						const [root, source, started] = process.argv.slice(1);
+						const [root, source, waiting, publisher] = process.argv.slice(1);
+						const kill = process.kill;
+						process.kill = (pid, signal) => {
+							const alive = kill(pid, signal);
+							if (pid === Number(publisher) && signal === 0) writeFileSync(waiting, "");
+							return alive;
+						};
 						const producer = artifactProducer("example", 1, "implementation");
 						const action = artifactActionKey(producer, { input: "second" });
-						writeFileSync(started, "");
 						publishArtifactAction(root, "example", producer, action, [{ name: "object", file: source }]);`,
 						root,
 						first.source,
-						started,
+						waiting,
+						String(process.pid),
 					],
 					{ stdio: ["ignore", "ignore", "pipe"] },
 				);
 				child.stderr.on("data", (chunk) => (stderr += chunk));
 				second = once(child, "exit") as Promise<[number | null]>;
-				waitSynchronously(() => existsSync(started), 30_000);
-				// Long enough for the second publisher to find the damaged blob and wait.
-				Atomics.wait(pause, 0, 0, 500);
+				waitSynchronously(() => existsSync(waiting), 5_000);
 				duringRepair = readFileSync(first.blob, "utf8");
 			};
 			first.republish();

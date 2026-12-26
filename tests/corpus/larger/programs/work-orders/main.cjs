@@ -151,8 +151,9 @@ async function main() {
   });
   try {
     await exercise(`http://127.0.0.1:${server.address().port}`);
-    assert.equal(await orders.countAsync({ state: "done" }), 1);
-    console.log("completed orders", await orders.countAsync({ state: "done" }));
+    const completed = await orders.countAsync({ state: "done" });
+    assert.equal(completed, 1);
+    console.log("completed orders", completed);
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
