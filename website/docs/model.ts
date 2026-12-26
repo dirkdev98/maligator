@@ -580,19 +580,23 @@ export function documentationModel(): {
 			availability: "CLI",
 		});
 	}
-	for (const match of cli.markdown.matchAll(/^\| `(--[\w-]+)` \| ([^\n]+) \|$/gm)) {
+	for (const match of cli.markdown.matchAll(
+		/^\|[ \t]*(`--[^|\n]*)\|([^\n]+)\|[ \t]*$/gm,
+	)) {
 		const before = cli.markdown.slice(0, match.index);
 		const section =
 			Array.from(before.matchAll(/^## .+ \{#([\w-]+)\}/gm)).at(-1)?.[1] ?? "build";
-		symbols.push({
-			name: match[1]!,
-			kind: "command",
-			module: "CLI",
-			signature: match[1]!,
-			description: match[2]!,
-			url: `/api/cli#${section}`,
-			availability: "CLI",
-		});
+		for (const [, signature, name] of match[1]!.matchAll(/`((--[\w-]+)[^`\n]*)`/g)) {
+			symbols.push({
+				name: name!,
+				kind: "command",
+				module: "CLI",
+				signature: signature!,
+				description: match[2]!.trim(),
+				url: `/api/cli#${section}`,
+				availability: "CLI",
+			});
+		}
 	}
 	for (const symbol of symbols) {
 		symbol.description = symbol.description.replace(/\{@link ([\w.]+)\}/g, "`$1`");
