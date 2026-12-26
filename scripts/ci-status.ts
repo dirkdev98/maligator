@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
 
-const HELP = `Usage: npm run ci:status -- <commit> [--wait]
+const HELP = `Usage: npm run ci:status -- <commit> [--wait [--poll-interval-ms N]]
 
 Reports the push runs of one commit pushed to main, Test262 included, with the jobs that
 did not pass and the Test262 regression count. CI includes the Linux native remainder
@@ -12,9 +13,10 @@ ended on: only the tip of a push gets runs.
 A CI dispatch by the catalog refresh bot is reported as CI-only coverage.
 The hourly Darwin remainder line reports the latest applicable main run separately.
 
---wait checks every 15 seconds, subject to GitHub's rate limits, until no run is
+--wait checks every 15 seconds by default, subject to GitHub's rate limits, until no run is
 pending or one has failed, then reports. Use it in the background. The wait ends
 when CI has no run for the commit after ten minutes.
+--poll-interval-ms sets the initial interval. GitHub may require a longer one.
 
 Job details are available for completed workflows.
 
@@ -74,7 +76,11 @@ class GitHubRequestError extends Error {
 
 class GitHub {
 	readonly #responses = new Map<string, { etag: string; body: unknown }>();
-	pollIntervalMs = WAIT_INTERVAL_MS;
+	pollIntervalMs: number;
+
+	constructor(pollIntervalMs: number) {
+		this.pollIntervalMs = pollIntervalMs;
+	}
 
 	get<T>(endpoint: string, conditional = false): T {
 		const cached = conditional ? this.#responses.get(endpoint) : undefined;
@@ -383,12 +389,27 @@ function clock(): string {
 }
 
 async function main(args: ReadonlyArray<string>): Promise<number> {
-	const wait = args.includes("--wait");
-	const commits = args.filter((argument) => argument !== "--wait");
-	if (commits.length !== 1 || commits[0] === "--help" || commits[0] === "-h") {
+	const { positionals: commits, values } = parseArgs({
+		args: [...args],
+		options: {
+			help: { type: "boolean", short: "h" },
+			wait: { type: "boolean" },
+			"poll-interval-ms": { type: "string" },
+		},
+		allowPositionals: true,
+	});
+	if (values.help || commits.length !== 1) {
 		console.log(HELP);
-		return commits.length === 1 ? 0 : 1;
+		return values.help ? 0 : 1;
 	}
+	const wait = values.wait;
+	const pollIntervalMs = Number(values["poll-interval-ms"] ?? WAIT_INTERVAL_MS);
+	if (
+		!Number.isInteger(pollIntervalMs) ||
+		pollIntervalMs < 1 ||
+		pollIntervalMs > 2_147_483_647
+	)
+		throw new Error("--poll-interval-ms must be a positive interval in milliseconds");
 	const sha = execFileSync("git", ["rev-parse", "--verify", `${commits[0]}^{commit}`], {
 		encoding: "utf8",
 	}).trim();
@@ -399,7 +420,7 @@ async function main(args: ReadonlyArray<string>): Promise<number> {
 	);
 
 	const started = Date.now();
-	const github = new GitHub();
+	const github = new GitHub(pollIntervalMs);
 	let retryIntervalMs = API_RETRY_INTERVAL_MS;
 	for (;;) {
 		try {

@@ -100,7 +100,11 @@ esac
 		writeExecutableFixture(path.join(directory, "gh"), ghFixture);
 		const result = spawnSync(
 			process.execPath,
-			["scripts/ci-status.ts", sha, ...(nextRuns === undefined ? [] : ["--wait"])],
+			[
+				"scripts/ci-status.ts",
+				sha,
+				...(nextRuns === undefined ? [] : ["--wait", "--poll-interval-ms", "5"]),
+			],
 			{
 				cwd: path.resolve(import.meta.dirname, ".."),
 				encoding: "utf8",
@@ -146,22 +150,18 @@ describe("ci:status push coverage", () => {
 		expect(status.output).toMatch(/^CI +queued, attempt 2 .*\/runs\/1/m);
 	});
 
-	it(
-		"waits through the queued second attempt until it passes",
-		{ timeout: 24_000 },
-		() => {
-			const queued = run(1, "ci", { status: "queued", conclusion: null, run_attempt: 2 });
-			const recovered = run(1, "ci", { run_attempt: 2, jobs: combinedCoverage });
-			const status = statusFor(
-				[queued, ...passingPush.slice(1)],
-				[],
-				[recovered, ...passingPush.slice(1)],
-			);
-			expect(status.code).toBe(0);
-			expect(status.output).toMatch(/^\d{2}:\d{2} pending$/m);
-			expect(status.output).toMatch(/^CI +success .*attempt 2.*\/runs\/1/m);
-		},
-	);
+	it("waits through the queued second attempt until it passes", () => {
+		const queued = run(1, "ci", { status: "queued", conclusion: null, run_attempt: 2 });
+		const recovered = run(1, "ci", { run_attempt: 2, jobs: combinedCoverage });
+		const status = statusFor(
+			[queued, ...passingPush.slice(1)],
+			[],
+			[recovered, ...passingPush.slice(1)],
+		);
+		expect(status.code).toBe(0);
+		expect(status.output).toMatch(/^\d{2}:\d{2} pending$/m);
+		expect(status.output).toMatch(/^CI +success .*attempt 2.*\/runs\/1/m);
+	});
 
 	it.each([
 		{ order: "dispatch first", runs: [websiteDispatch, failedDeploy] },

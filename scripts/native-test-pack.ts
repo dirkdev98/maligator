@@ -61,10 +61,10 @@ function isBasePack(variant: NativeTestPackVariant): boolean {
 	);
 }
 
-async function selectedPackVariants(
+export async function planNativeTestPackVariants(
 	args: ReadonlyArray<string>,
-	shard: ShardRequest | undefined,
-	packSet: PackSet,
+	shard?: ShardRequest,
+	packSet: PackSet = "all",
 ): Promise<Array<NativeTestPackVariant>> {
 	if (packSet === "base") return [{ primordials: "locked" }];
 	const selected = await nativeTestPackVariants(args);
@@ -111,7 +111,7 @@ async function prepareNativeTestPacks(
 			prepared: override ? [{ pack: override, source: "supplied" }] : [],
 		};
 	}
-	const variants = await selectedPackVariants(testArguments, shard, packSet);
+	const variants = await planNativeTestPackVariants(testArguments, shard, packSet);
 	const { preparePack, prepareLinuxPack } =
 		await import("../src/runtime-pack/prepare.ts");
 	const jobs = environment.MAL_PREPARATION_BUILD_JOBS;
@@ -206,7 +206,7 @@ if (import.meta.main) {
 		throw new Error("the base pack cannot be sharded");
 	if (values.list) {
 		console.log(
-			JSON.stringify(await selectedPackVariants(testArguments, shard, packSet)),
+			JSON.stringify(await planNativeTestPackVariants(testArguments, shard, packSet)),
 		);
 	} else {
 		const base = cleanTestEnvironment({

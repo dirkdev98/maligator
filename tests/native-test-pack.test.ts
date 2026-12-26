@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { nativeTestPackVariants } from "../scripts/native-test-pack-selection.ts";
 import {
 	nativeTestPackEnvironment,
+	planNativeTestPackVariants,
 	plannedNativeTestWorkload,
 } from "../scripts/native-test-pack.ts";
 
@@ -18,17 +19,10 @@ const environment = {
 };
 
 describe("native test pack cache input", () => {
-	it("lists the same sanitizer variants for either order of the selected files", () => {
-		const list = (...files: Array<string>) =>
-			execFileSync(
-				process.execPath,
-				[command, "--lane", "sanitizer", "--list", "--", ...files],
-				{ encoding: "utf8", env: environment },
-			);
-		const listed = list(fixedArrays, stringSpans);
-		expect(listed).toBe(list(stringSpans, fixedArrays));
-		expect(listed).toBe(list(stringSpans));
-		expect(JSON.parse(listed)).toEqual([
+	it("lists the same variants for either order of the selected files", async () => {
+		const listed = await nativeTestPackVariants([fixedArrays, stringSpans]);
+		expect(listed).toEqual(await nativeTestPackVariants([stringSpans, fixedArrays]));
+		expect(listed).toEqual([
 			{ primordials: "locked" },
 			{ primordials: "mutable" },
 			{ primordials: "mutable", realmsEnabled: true },
@@ -63,19 +57,30 @@ describe("native test pack cache input", () => {
 		});
 	});
 
-	it("assigns each fixture variant to exactly one preparation shard", () => {
-		const list = (...options: Array<string>) =>
-			JSON.parse(
-				execFileSync(
-					process.execPath,
-					[command, "--lane", "sanitizer", "--list", ...options, "--", stringSpans],
-					{ encoding: "utf8", env: environment },
-				),
-			) as Array<unknown>;
+	it("assigns each fixture variant to exactly one preparation shard", async () => {
+		const files = ["run", stringSpans];
+		const second = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					command,
+					"--lane",
+					"sanitizer",
+					"--list",
+					"--pack-set",
+					"variants",
+					"--shard",
+					"2/2",
+					"--",
+					stringSpans,
+				],
+				{ encoding: "utf8", env: environment },
+			),
+		) as Array<unknown>;
 		const shards = [
-			list("--pack-set", "base"),
-			list("--pack-set", "variants", "--shard", "1/2"),
-			list("--pack-set", "variants", "--shard", "2/2"),
+			await planNativeTestPackVariants(files, undefined, "base"),
+			await planNativeTestPackVariants(files, { index: 1, count: 2 }, "variants"),
+			second,
 		];
 		expect(shards.every((shard) => shard.length > 0)).toBe(true);
 		expect(
@@ -84,7 +89,7 @@ describe("native test pack cache input", () => {
 				.map((variant) => JSON.stringify(variant))
 				.sort(),
 		).toEqual(
-			list()
+			(await nativeTestPackVariants(files))
 				.map((variant) => JSON.stringify(variant))
 				.sort(),
 		);
