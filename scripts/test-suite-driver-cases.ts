@@ -4,6 +4,7 @@ import { hash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { isMainModule } from "./main-module.ts";
 import { parseShard, partitionShards } from "./test-suite-shards.ts";
 import type { ShardItem, ShardRequest } from "./test-suite-shards.ts";
 
@@ -157,7 +158,7 @@ function refreshWeights(reports: Array<string>): void {
 	console.error(`[driver cases] ${weightsFile}, ${observations.size} measured cases`);
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	const [command, ...args] = process.argv.slice(2);
 	if (command === "select" && args.length === 1) {
 		console.log(selectCases(parseShard(args[0])).join(","));

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { isMainModule } from "./main-module.ts";
 
 const ADMISSION_FAILURE =
 	"The job was not acquired by Runner of type hosted even after multiple attempts";
@@ -136,4 +137,4 @@ function main(): void {
 	console.log(`Retried admission-denied jobs ${jobs.join(", ")} in run ${runId}.`);
 }
 
-if (import.meta.main) main();
+if (isMainModule(import.meta.url)) main();

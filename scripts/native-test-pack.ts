@@ -5,6 +5,7 @@ import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts"
 import { NATIVE_FIXTURE_PACKS } from "../src/test-harness-defaults.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { nativeTestWorkload } from "../src/worker-budget.ts";
+import { isMainModule } from "./main-module.ts";
 import type { NativeTestPackVariant } from "./native-test-pack-selection.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { DRIVER_PACK, WPT_PACK } from "./test-stage-packs.ts";
@@ -205,7 +206,7 @@ export async function nativeTestPackEnvironment(
 	};
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	const { values, positionals } = parseArgs({
 		options: {
 			lane: { type: "string" },

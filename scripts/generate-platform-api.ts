@@ -3,7 +3,8 @@ import type { GeneratedFile } from "../contracts/drift.ts";
 import { formattedFile, writeGeneratedFiles } from "../contracts/drift.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import { generatePlatformDeclarations } from "../src/platform/generate.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 export function platformApiFiles(): Promise<Array<GeneratedFile>> {
 	return Promise.all([

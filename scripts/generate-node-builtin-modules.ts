@@ -6,7 +6,8 @@ import {
 } from "../contracts/runtime/host-modules.ts";
 import { NODE_SURFACE } from "../contracts/runtime/node-surface.generated.ts";
 import { nodeSurfaceNames } from "../contracts/runtime/node-surface.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 import { nodeSurfaceNativeFiles } from "./node-surface-native.ts";
 import { nodeSurfaceSourceFiles } from "./node-surface-source.ts";
 

@@ -2,7 +2,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { GeneratedFile } from "../contracts/drift.ts";
 import { formattedFile } from "../contracts/drift.ts";
 import { knownOperations } from "../contracts/primordials/catalog.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 interface Source {
 	readonly path: string;

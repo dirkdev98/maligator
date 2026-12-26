@@ -41,9 +41,14 @@ describe("benchmark CLI", () => {
 	});
 
 	it("keeps the default JavaScript workload on v1", () => {
-		const plan = planBenchmark([])!;
-		expect(plan.lanes).toEqual(["javascript", "http"]);
-		expect(plan.perSnapshot.javascript).toMatchObject([
+		const result = spawnSync(process.execPath, ["scripts/bench.ts", "--plan=json"], {
+			encoding: "utf8",
+		});
+		expect(result.status, result.stderr).toBe(0);
+		const plan = JSON.parse(result.stdout) as ReturnType<typeof planBenchmark>;
+		expect(plan).toBeDefined();
+		expect(plan?.lanes).toEqual(["javascript", "http"]);
+		expect(plan?.perSnapshot.javascript).toMatchObject([
 			{
 				fixture: "bench/javascript.mjs",
 				id: "javascript-v1",
@@ -102,6 +107,31 @@ describe("benchmark CLI", () => {
 			workload: "routes",
 			freshPairs: 1,
 			afterOrdinaryPairs: true,
+		});
+	});
+
+	it("prints the selected JavaScript mode and the HTTP diagnostic in a piped plan", () => {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"scripts/bench.ts",
+				"javascript-v2",
+				"http",
+				"--compare",
+				"HEAD",
+				"--mode",
+				"open-interpreted",
+				"--plan=json",
+			],
+			{ encoding: "utf8" },
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout)).toMatchObject({
+			lanes: ["javascript-v2", "http"],
+			perSnapshot: { javascript: [{ id: "javascript-v2", modes: ["open-interpreted"] }] },
+			comparison: {
+				httpGcDiagnostic: { workload: "routes", freshPairs: 1, afterOrdinaryPairs: true },
+			},
 		});
 	});
 

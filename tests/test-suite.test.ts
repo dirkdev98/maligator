@@ -180,7 +180,7 @@ describe("test suite planner", () => {
 	it("validates and lists every cumulative tier without executing it", () => {
 		const smoke = planSuite("smoke", "--list");
 		const check = planSuite("check", "--list");
-		const full = planSuite("full", "--list");
+		const full = runSuite("full", "--list");
 
 		expect(smoke).toContain("smoke: Test262 cross-section");
 		expect(smoke).not.toContain("check: native normal");
@@ -427,7 +427,7 @@ describe("test suite planner", () => {
 
 	it("gives a serial sanitizer override every build job even with a prepared pack", () => {
 		const plan = JSON.parse(
-			planSuiteWithEnvironment(
+			runSuiteWithEnvironment(
 				{ MALIGATOR_SANITIZER_RUNTIME_PACK: "sanitizer/pack.json" },
 				"full",
 				"--native-remainder",
@@ -441,12 +441,14 @@ describe("test suite planner", () => {
 			),
 		) as {
 			workers: number;
+			nativeRemainder: boolean;
 			stages: Array<{
 				files: Array<string>;
 				workers: unknown;
 				environment: Record<string, string>;
 			}>;
 		};
+		expect(plan.nativeRemainder).toBe(true);
 		const [stage] = plan.stages;
 		expect(stage!.files.length).toBeGreaterThan(1);
 		expect(stage!.workers).toEqual({
@@ -567,6 +569,26 @@ describe("test suite planner", () => {
 	])("rejects invalid or empty smoke selections %j", (...args) => {
 		expect(() => planSuite("smoke", ...args, "--plan=json")).toThrow();
 	});
+
+	it.each([
+		{ args: ["full", "--lane", "unknown"], message: "--lane requires one of" },
+		{
+			args: ["check", "--workers", "0"],
+			message: "--workers must be a positive integer",
+		},
+	])(
+		"reports invalid CLI arguments $args with an unsuccessful exit",
+		({ args, message }) => {
+			const result = spawnSync(
+				process.execPath,
+				["scripts/test-suite.ts", ...args, "--plan=json"],
+				{ cwd: root, encoding: "utf8" },
+			);
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stderr).toContain(message);
+			expect(result.stdout).toContain("usage: node scripts/test-suite.ts");
+		},
+	);
 
 	it("retains prior reports when publishing a new latest report", () => {
 		const result = simulateSuiteStages(
@@ -802,18 +824,23 @@ describe("test suite planner", () => {
 				runSuiteWithEnvironment(
 					{ MALIGATOR_CACHE_DIR: cache, GITHUB_ACTIONS: "false" },
 					"check",
+					"--exclude-quality",
 					"--plan=json",
 					"--workers",
 					"4",
 				),
 			) as {
 				workers: number;
+				scope: { coversEntireTier: boolean; excludedStages: Array<string> };
 				stages: Array<{
 					name: string;
 					workers: { testWorkers: number; preparationBuildJobs: number };
 				}>;
 			};
 			expect(existsSync(cache)).toBe(false);
+			expect(plan.scope.coversEntireTier).toBe(false);
+			expect(plan.scope.excludedStages).toContain("smoke: TypeScript");
+			expect(plan.stages.some(({ name }) => name === "smoke: TypeScript")).toBe(false);
 			const native = plan.stages.find((stage) => stage.name === "check: native normal")!;
 			expect(native.workers.preparationBuildJobs).toBe(plan.workers);
 			if (

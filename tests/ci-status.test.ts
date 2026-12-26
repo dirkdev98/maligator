@@ -78,9 +78,9 @@ async function statusFor(
 	}
 }
 
-function statusWhilePolling(
+function statusFromCommand(
 	runs: ReadonlyArray<FixtureRun>,
-	nextRuns: ReadonlyArray<FixtureRun>,
+	nextRuns?: ReadonlyArray<FixtureRun>,
 ) {
 	const directory = mkdtempSync(path.join(tmpdir(), "maligator-ci-status-"));
 	try {
@@ -97,7 +97,11 @@ esac
 		writeExecutableFixture(path.join(directory, "gh"), ghFixture);
 		const result = childProcess.spawnSync(
 			process.execPath,
-			["scripts/ci-status.ts", sha, "--wait", "--poll-interval-ms", "5"],
+			[
+				"scripts/ci-status.ts",
+				sha,
+				...(nextRuns === undefined ? [] : ["--wait", "--poll-interval-ms", "5"]),
+			],
 			{
 				cwd: path.resolve(import.meta.dirname, ".."),
 				encoding: "utf8",
@@ -108,13 +112,14 @@ esac
 					CI_STATUS_NODE: process.execPath,
 					CI_STATUS_GH: path.join(import.meta.dirname, "fixtures/ci-status-github.ts"),
 					CI_STATUS_RUNS: JSON.stringify(runs),
-					CI_STATUS_NEXT_POLL: path.join(directory, "polled"),
+					CI_STATUS_NEXT_POLL:
+						nextRuns === undefined ? undefined : path.join(directory, "polled"),
 					CI_STATUS_NEXT_RUNS: JSON.stringify(nextRuns),
 				},
 			},
 		);
 		if (result.error !== undefined) throw result.error;
-		return { code: result.status, output: result.stdout };
+		return { code: result.status, output: result.stdout, error: result.stderr };
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
@@ -143,7 +148,7 @@ describe("ci:status push coverage", () => {
 	it("waits through the queued second attempt until it passes", () => {
 		const queued = run(1, "ci", { status: "queued", conclusion: null, run_attempt: 2 });
 		const recovered = run(1, "ci", { run_attempt: 2, jobs: combinedCoverage });
-		const status = statusWhilePolling(
+		const status = statusFromCommand(
 			[queued, ...passingPush.slice(1)],
 			[recovered, ...passingPush.slice(1)],
 		);
@@ -155,10 +160,15 @@ describe("ci:status push coverage", () => {
 	it.each([
 		{ order: "dispatch first", runs: [websiteDispatch, failedDeploy] },
 		{ order: "push first", runs: [failedDeploy, websiteDispatch] },
-	])("reports the failed push deployment with $order", async ({ runs }) => {
-		const status = await statusFor([...passingPush, ...runs]);
+	])("reports the failed push deployment with $order", async ({ order, runs }) => {
+		const evidence = [...passingPush, ...runs];
+		const status =
+			order === "dispatch first"
+				? statusFromCommand(evidence)
+				: await statusFor(evidence);
 		expect(status.code).toBe(1);
 		expect(status.output).toMatch(/Deploy website +failure .*attempt 2.*\/runs\/6/);
+		expect(status.output.trimEnd().split("\n").at(-1)).toBe("Verdict: failed");
 	});
 
 	it("keeps legacy push coverage pending beside a schedule and a push on another branch", async () => {
@@ -170,16 +180,18 @@ describe("ci:status push coverage", () => {
 		expect(status.output).toMatch(/Native remainder +queued .*\/runs\/10/);
 	});
 
-	it("requires both coverage jobs for a combined push", async () => {
-		const status = await statusFor([run(1, "ci"), ...passingPush.slice(1)]);
+	it("requires both coverage jobs for a combined push", () => {
+		const status = statusFromCommand([run(1, "ci"), ...passingPush.slice(1)]);
 		expect(status.code).toBe(3);
+		expect(status.output.trimEnd().split("\n").at(-1)).toBe("Verdict: incomplete");
 		expect(status.output).toMatch(/^Native remainder +no successful coverage job in CI/m);
 		expect(status.output).toMatch(/^Extended CI +no successful coverage job in CI/m);
 	});
 
-	it("reports an omitted website deployment when only a website dispatch exists", async () => {
-		const status = await statusFor([...passingPush, websiteDispatch]);
+	it("reports an omitted website deployment when only a website dispatch exists", () => {
+		const status = statusFromCommand([...passingPush, websiteDispatch]);
 		expect(status.code).toBe(0);
+		expect(status.output.trimEnd().split("\n").at(-1)).toBe("Verdict: passed");
 		expect(status.output).toMatch(/^Test262 +success .*\/runs\/4/m);
 		expect(status.output).toMatch(
 			/Deploy website +not run, the push changed none of its paths/,
@@ -193,9 +205,10 @@ describe("ci:status push coverage", () => {
 		expect(status.output).not.toContain("the push changed none of its paths");
 	});
 
-	it("leaves push coverage pending after a manually dispatched CI run", async () => {
-		const status = await statusFor([run(11, "ci", { event: "workflow_dispatch" })]);
+	it("leaves push coverage pending after a manually dispatched CI run", () => {
+		const status = statusFromCommand([run(11, "ci", { event: "workflow_dispatch" })]);
 		expect(status.code).toBe(2);
+		expect(status.output.trimEnd().split("\n").at(-1)).toBe("Verdict: pending");
 		expect(status.output).toMatch(/^CI +not started/m);
 	});
 
