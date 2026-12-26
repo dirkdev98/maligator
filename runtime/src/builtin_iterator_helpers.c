@@ -1544,16 +1544,18 @@ static MalValue mal_iterator_from(MalVm *vm, MalValue this_value, const MalValue
         return mal_value_new_undefined();
     }
 
-    // Already an Iterator instance (has the helpers): hand it back as-is.
+    // The prototype walk may invoke a proxy trap after next has been captured.
+    MalRootSpan record_span;
+    mal_gc_root(&record_span, &record.iterator, 2);
     bool instance = mal_ih_is_iterator_instance(vm, record.iterator);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
+    MalValue result = mal_value_new_undefined();
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        result = instance
+            ? record.iterator
+            : mal_ih_new(vm, MAL_ITERATOR_HELPER_WRAP, &record, mal_value_new_undefined(), 0.0);
     }
-    if (instance) {
-        return record.iterator;
-    }
-    // Otherwise wrap so the result has %IteratorPrototype% in its chain.
-    return mal_ih_new(vm, MAL_ITERATOR_HELPER_WRAP, &record, mal_value_new_undefined(), 0.0);
+    mal_gc_unroot(&record_span);
+    return result;
 }
 
 static MalValue mal_iterator_tag_get(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

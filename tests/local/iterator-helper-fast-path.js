@@ -321,19 +321,27 @@ try {
 
 	let nextReads = 0;
 	overrideStringIterator({
-		value: () => ({
-			get next() {
-				nextReads++;
-				return () => ({ value: "wrapped", done: false });
-			},
-		}),
+		value: () =>
+			new Proxy(
+				{
+					get next() {
+						const read = ++nextReads;
+						return () => ({ value: read, done: false });
+					},
+				},
+				{
+					getPrototypeOf() {
+						return {};
+					},
+				},
+			),
 	});
 	const wrappedStringIterator = Iterator.from("xy");
 	assert(
-		wrappedStringIterator.next().value === "wrapped" &&
-			wrappedStringIterator.next().value === "wrapped" &&
+		wrappedStringIterator.next().value === 1 &&
+			wrappedStringIterator.next().value === 1 &&
 			nextReads === 1,
-		"Iterator.from caches the next method of the returned string iterator",
+		"Iterator.from preserves the cached next method through a proxy prototype lookup",
 	);
 } finally {
 	Object.defineProperty(String.prototype, iteratorKey, iteratorDescriptor);
@@ -347,12 +355,16 @@ assert(
 	fromError({ [iteratorKey]: 1, next: () => ({ done: true }) }) instanceof TypeError,
 	"Iterator.from rejects an invalid iterator method on objects",
 );
-for (const flatten of [
-	() =>
-		Iterator.from([1])
-			.flatMap(() => "xy")
-			.next(),
-	() => Iterator.zip(["xy"]).next(),
+assert(typeof Iterator.zip === "function", "Iterator.zip is available");
+for (const [label, flatten] of [
+	[
+		"flatMap rejects primitive strings while advancing",
+		() =>
+			Iterator.from([1])
+				.flatMap(() => "xy")
+				.next(),
+	],
+	["zip rejects primitive strings during construction", () => Iterator.zip(["xy"])],
 ]) {
 	let failure;
 	try {
@@ -360,7 +372,7 @@ for (const flatten of [
 	} catch (error) {
 		failure = error;
 	}
-	assert(failure instanceof TypeError, "iterator flattening rejects primitive strings");
+	assert(failure instanceof TypeError, label);
 }
 
 console.log("iterator-helper-fast-path PASS");
