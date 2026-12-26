@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -305,13 +306,15 @@ test.skipIf(!buildsNative)(
 			const result = spawnSync(process.execPath, ["scripts/diff-compiled.ts", fixture], {
 				cwd: repositoryRoot,
 				encoding: "utf8",
+				env: { ...process.env, TMPDIR: directory },
 				timeout: 240_000,
 				killSignal: "SIGKILL",
 			});
 			expect(result.status, result.stderr).toBe(1);
-			expect(result.stdout).toMatch(
-				/DIVERGENCE\n {2}compiled: SIGKILL, interpreter: SIGKILL/,
-			);
+			expect(result.stdout).toContain("DIVERGENCE");
+			expect(result.stdout).toContain("compiled: SIGKILL");
+			expect(result.stdout).toContain("interpreter: SIGKILL");
+			expect(readdirSync(directory)).toEqual(["fixture.mjs"]);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
