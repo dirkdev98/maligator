@@ -31,8 +31,10 @@ async function exclusive(name, atomic) {
 	return { outcomes, contents: await target.text() };
 }
 
-const direct = await exclusive("direct.txt", false);
-const atomic = await exclusive("atomic.txt", true);
+await directory("direct").create();
+await directory("atomic").create();
+const direct = await exclusive("direct/result.txt", false);
+const atomic = await exclusive("atomic/result.txt", true);
 await symlink("absent.txt", "dangling.txt");
 const dangling = [
 	await failure(file("dangling.txt").write("data", { exclusive: true })),

@@ -30,6 +30,7 @@ function describeSystem(error) {
 
 let socketError;
 let writeError;
+let writeCalled;
 const same = (error) => {
 	socketError ??= error;
 	return error === socketError;
@@ -45,6 +46,7 @@ const server = http.createServer((req, res) => {
 	socket.on("close", (hadError) => events.push(`socket close hadError=${hadError}`));
 	res.on("close", () => events.push("res close"));
 	res.write("y".repeat(8 * 1024 * 1024), (error) => {
+		writeCalled = true;
 		writeError = error;
 	});
 });
@@ -58,6 +60,7 @@ async function scenario(name) {
 	events.length = 0;
 	socketError = undefined;
 	writeError = undefined;
+	writeCalled = false;
 	await new Promise((resolve) => {
 		const client = net.connect(server.address().port, "127.0.0.1", () =>
 			client.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n"),
@@ -68,7 +71,15 @@ async function scenario(name) {
 	await delay(200);
 	const cancelled = socketError?.syscall === "read" && writeError?.code === "ECANCELED";
 	console.log(`${name}: ${events.join(" | ")}`);
-	console.log(`${name} write callback: ${writeError === socketError || cancelled}`);
+	if (
+		!writeCalled ||
+		!(socketError instanceof Error) ||
+		!(writeError === socketError || cancelled)
+	)
+		throw new Error(
+			`${name}: expected the write callback to receive the socket error or ECANCELED`,
+		);
+	console.log(`${name} write callback: true`);
 }
 
 /** A handler that destroys its socket with an error: socketOnError hears that error too. */

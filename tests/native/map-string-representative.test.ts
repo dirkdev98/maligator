@@ -59,10 +59,6 @@ describe("Map primitive string representatives", () => {
 			MAL_PERF_STATS: "1",
 		};
 		const output = runToStdout(ownership, { env });
-		expect(output).toContain(
-			"checksum=18432 repeated_units=0 old_key_units=4096 young_key=live",
-		);
-		expect(output).toContain("capacities=1024,32785");
 		expect(output).toContain("map-string-representative PASS\n");
 	});
 

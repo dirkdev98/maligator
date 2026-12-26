@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -61,4 +62,12 @@ it("links a production plain TCP server, which leaves out the TLS runtime", () =
 		production: true,
 	});
 	expect(runToStdout(binary, { timeoutMs: 30000 })).toBe("pong\n");
+	const symbols = execFileSync("nm", [binary], {
+		encoding: "utf8",
+		maxBuffer: 8 * 1024 * 1024,
+	});
+	expect(symbols).toMatch(/\b[Tt] _?mal_host_install_node_net$/m);
+	expect(symbols).not.toMatch(
+		/\b[Tt] _?mal_(?:host_install_node_tls|tls_(?:client|server)_config_create)$/m,
+	);
 });

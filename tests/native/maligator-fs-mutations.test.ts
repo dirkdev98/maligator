@@ -67,8 +67,9 @@ it.each(["direct", "atomic"] as const)(
 			const { outcomes, contents } = output[kind];
 			expect(outcomes.toSorted()).toEqual(["EEXIST", contents]);
 			expect(contents).toMatch(/^(first|second)$/);
-			expect(statSync(join(cwd, `${kind}.txt`)).mode & 0o077).toBe(0);
-			expect(readdirSync(cwd).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+			const destination = join(cwd, kind);
+			expect(statSync(join(destination, "result.txt")).mode & 0o077).toBe(0);
+			expect(readdirSync(destination)).toEqual(["result.txt"]);
 		}
 	},
 );

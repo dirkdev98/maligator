@@ -368,6 +368,8 @@ if (scenario === "errors") {
 	for (const [label, run] of Object.entries(cases)) show(label, run);
 }
 
+if (scenario === "encryption-labels") console.log(Object.keys(OAEP_CASES).join("\n"));
+
 // Randomized ciphertexts, which the test decrypts with Node.
 if (scenario === "encrypted") {
 	for (const [label, [encrypt]] of Object.entries(OAEP_CASES)) {
@@ -699,6 +701,9 @@ if (scenario === "signatures") {
 			}).length,
 	);
 }
+
+if (scenario === "signing-labels")
+	console.log([...Object.keys(NODE_PSS_SIGNATURES), "rsa-pss key"].join("\n"));
 
 // Randomized PSS signatures, which the test verifies with Node.
 if (scenario === "pss-signatures") {

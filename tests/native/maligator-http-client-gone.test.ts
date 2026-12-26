@@ -28,9 +28,9 @@ const expected = [
 	"signal first read after the client closed: aborted=true AbortError",
 	"signal after the response went out: aborted=false",
 	"signal during an unfinished upload: AbortError body failed TypeError",
-	"refused upload: HTTP/1.1 403 Forbidden",
-	"/text upload: HTTP/1.1 100 Continue | HTTP/1.1 200 OK echoed=true",
-	"/echo upload: HTTP/1.1 100 Continue | HTTP/1.1 200 OK echoed=true",
+	"refused upload: 403",
+	"/text upload: 100 | 200 echoed=true",
+	"/echo upload: 100 | 200 echoed=true",
 	"",
 ].join("\n");
 

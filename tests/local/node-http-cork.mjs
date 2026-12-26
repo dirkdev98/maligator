@@ -24,11 +24,23 @@ function body(text) {
 	}
 }
 
-/** What a raw client has received so far, without the fields that vary per run. */
 function wire(text) {
-	return JSON.stringify(
-		text.replace(/\r\nDate: [^\r]*/, "").replace(/\r\nKeep-Alive: [^\r]*/, ""),
+	const boundary = text.indexOf("\r\n\r\n");
+	if (boundary === -1) return text.length === 0 ? "empty" : "partial head";
+	const [statusLine, ...fields] = text.slice(0, boundary).split("\r\n");
+	const headers = Object.fromEntries(
+		fields.map((field) => {
+			const colon = field.indexOf(":");
+			return [field.slice(0, colon).toLowerCase(), field.slice(colon + 1).trim()];
+		}),
 	);
+	return JSON.stringify({
+		status: statusLine.split(" ").slice(0, 2).join(" "),
+		contentType: headers["content-type"],
+		transferEncoding: headers["transfer-encoding"],
+		connection: headers.connection,
+		body: body(text),
+	});
 }
 
 const heads = {

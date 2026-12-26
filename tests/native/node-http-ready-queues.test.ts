@@ -128,9 +128,19 @@ describe("node:http ready request queues", () => {
 					Array.from({ length: 24 }, (_, index) => `${round}-${index}`),
 				);
 			}
-			const pipelined = await pipelineTwoRequests(port);
-			expect(pipelined.match(/HTTP\/1\.1 200 OK/g)).toHaveLength(2);
-			expect(pipelined.indexOf("pipe-a")).toBeLessThan(pipelined.indexOf("pipe-b"));
+			let pipelined = await pipelineTwoRequests(port);
+			for (const expected of ["pipe-a", "pipe-b"]) {
+				const boundary = pipelined.indexOf("\r\n\r\n");
+				expect(boundary).toBeGreaterThan(0);
+				const head = pipelined.slice(0, boundary);
+				expect(head).toMatch(/^HTTP\/1\.1 200\b/);
+				const length = Number(head.match(/^content-length: *(\d+)\r?$/im)?.[1]);
+				expect(length).toBe(Buffer.byteLength(expected));
+				const body = boundary + 4;
+				expect(pipelined.slice(body, body + length)).toBe(expected);
+				pipelined = pipelined.slice(body + length);
+			}
+			expect(pipelined).toBe("");
 
 			const closing = await Promise.all(
 				Array.from({ length: CLOSE_COUNT }, (_, index) =>

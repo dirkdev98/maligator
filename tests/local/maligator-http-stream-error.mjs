@@ -8,7 +8,15 @@ import { serve } from "maligator:http";
 const encoder = new TextEncoder();
 const logged = [];
 const handled = [];
-console.error = (...values) => logged.push(values.map(String).join(" "));
+const broken = new Error("broken stream");
+console.error = (...values) =>
+	logged.push(
+		values
+			.map((value) =>
+				value === broken ? "Error (original)" : (value?.name ?? String(value)),
+			)
+			.join(" "),
+	);
 let cancelled = "";
 
 function failing(reason) {
@@ -26,7 +34,7 @@ const server = serve({
 	hostname: "127.0.0.1",
 	fetch(request) {
 		const path = new URL(request.url).pathname;
-		if (path === "/error") return new Response(failing(new Error("broken stream")));
+		if (path === "/error") return new Response(failing(broken));
 		if (path === "/string") {
 			let step = 0;
 			const body = new ReadableStream({
@@ -76,6 +84,8 @@ async function scenario(name, path, leave) {
 	handled.length = 0;
 	const text = await exchange(path, leave);
 	await delay(50);
+	if (!/^HTTP\/1\.1 200\b/.test(text) || !text.includes("\r\n\r\n"))
+		throw new Error("response closed before its head was sent");
 	const complete = text.endsWith("0\r\n\r\n");
 	console.log(
 		`${name}: complete=${complete} logged=[${logged.join("; ")}] error option=[${handled.join("; ")}]`,

@@ -31,14 +31,21 @@ function run(binary: string, args: Array<string>, env: NodeJS.ProcessEnv): strin
 		timeout: 30000,
 	});
 }
-function verify(name: keyof typeof fixtures, args: Array<string>, expected: string) {
+function verify(
+	name: keyof typeof fixtures,
+	args: Array<string>,
+	expected: string | ((output: string) => void),
+) {
 	const pair = binaries.get(name)!;
 	const sanitized = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 		(key) => process.env[key] === "1",
 	);
 	for (const binary of [pair.compiled, pair.interpreted])
-		for (const env of sanitized ? [{}] : [{}, STRESS_ENV])
-			expect(run(binary, args, env)).toBe(expected);
+		for (const env of sanitized ? [{}] : [{}, STRESS_ENV]) {
+			const output = run(binary, args, env);
+			if (typeof expected === "string") expect(output).toBe(expected);
+			else expected(output);
+		}
 }
 function compare(name: keyof typeof fixtures, args: Array<string>) {
 	const expected = nodeReferenceOutput(["--no-warnings", fixtures[name], ...args]);
@@ -69,20 +76,21 @@ describe("native builtin loading", () => {
 		"loads a fresh %s through createRequire and shares the builtin cache",
 		(id) => compare("created", [id]),
 	);
-	it("finds no unlinked builtin through a computed wrapper require", () =>
-		verify(
-			"selective",
-			[],
-			"Error: Cannot find module 'node:os': the program does not contain it. Import it by its literal name.\n" +
-				`Require stack:\n- ${resolve(fixtures.selective)}\n`,
-		));
-	it("finds no unlinked builtin through a wrapper require obtained from eval", () =>
-		verify(
-			"eval",
-			["node:os"],
-			"Error: Cannot find module 'node:os': the program does not contain it. Import node:os in the program so that modules it loads at run time can use it.\n" +
-				`Require stack:\n- ${resolve(fixtures.eval)}\n`,
-		));
+	it.each([
+		["selective", [], /import.*literal name/i],
+		["eval", ["node:os"], /import.*node:os/i],
+	] as const)(
+		"reports an unlinked builtin through the %s require",
+		(fixture, args, hint) =>
+			verify(fixture, [...args], (output) => {
+				const error = JSON.parse(output) as { code: string; message: string };
+				expect(error.code).toBe("MODULE_NOT_FOUND");
+				expect(error.message).toMatch(/cannot find module.*node:os/i);
+				expect(error.message).toMatch(/program does not contain/i);
+				expect(error.message).toMatch(hint);
+				expect(error.message).toContain(resolve(fixtures[fixture]));
+			}),
+	);
 	it("loads literal getBuiltinModule names without the builtin loader", () =>
 		compare("literal", []));
 	it.each(["node:os", "node:test"])("does not load an unlinked %s", (id) =>

@@ -136,17 +136,23 @@ function pooled(label, peerPort, agent) {
 	});
 }
 
-function agentShape(agent) {
-	const shape = {};
-	for (const key of Object.keys(agent)) {
-		if (key.startsWith("_")) continue;
-		const value = agent[key];
-		shape[key] =
-			typeof value === "object" && value !== null
-				? `${Object.getPrototypeOf(value) === null ? "null-proto" : "object"}:${JSON.stringify(value)}`
-				: String(value);
-	}
-	return JSON.stringify(shape);
+function agentOptions(agent) {
+	const {
+		keepAlive,
+		keepAliveMsecs,
+		maxSockets,
+		maxTotalSockets,
+		maxFreeSockets,
+		scheduling,
+	} = agent;
+	return JSON.stringify({
+		keepAlive,
+		keepAliveMsecs,
+		maxSockets,
+		maxTotalSockets,
+		maxFreeSockets,
+		scheduling,
+	});
 }
 
 function constructionError(options) {
@@ -179,12 +185,12 @@ function constructionError(options) {
 	lines.push(await pooled("keep-alive agent second", poolPort, keepAlive));
 	lines.push(await pooled("global agent", port, http.globalAgent));
 
-	lines.push(`agent: ${agentShape(new http.Agent({ keepAlive: true }))}`);
+	lines.push(`agent: ${agentOptions(new http.Agent({ keepAlive: true }))}`);
 	lines.push(
-		`plain agent: ${agentShape(new http.Agent({ maxSockets: 4, scheduling: "fifo" }))}`,
+		`plain agent: ${agentOptions(new http.Agent({ maxSockets: 4, scheduling: "fifo" }))}`,
 	);
 	lines.push(
-		`global agent: keepAlive=${http.globalAgent.keepAlive} options=${JSON.stringify(http.globalAgent.options)}`,
+		`global agent: keepAlive=${http.globalAgent.keepAlive} timeout=${http.globalAgent.options.timeout}`,
 	);
 	lines.push(
 		`agent emitter: ${keepAlive instanceof EventEmitter} ${Object.getPrototypeOf(http.Agent) === EventEmitter}`,

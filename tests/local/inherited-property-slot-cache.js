@@ -4,10 +4,14 @@ function loadProbe(value) {
 
 const proto = { probe: 1 };
 const receiver = Object.create(proto);
-let total = 0;
-for (let i = 0; i < 10; i++) total += loadProbe(receiver);
+const initialReads = 10;
+const updatedReads = 5;
+for (let i = 0; i < initialReads; i++) {
+	if (loadProbe(receiver) !== 1) throw new Error("FAIL initial inherited slot value");
+}
 proto.probe = 2;
-for (let i = 0; i < 5; i++) total += loadProbe(receiver);
-
-if (total !== 20) throw new Error("FAIL inherited property slot cache");
+for (let i = 0; i < updatedReads; i++) {
+	if (loadProbe(receiver) !== 2) throw new Error("FAIL updated inherited slot value");
+}
+console.log("probe reads=" + (initialReads + updatedReads));
 console.log("inherited-property-slot-cache PASS");

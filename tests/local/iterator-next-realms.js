@@ -2,6 +2,7 @@ const foreign = $262.createRealm().global;
 const collectGarbage =
 	globalThis.__mal_collect_garbage ?? globalThis.gc ?? globalThis.$262?.gc ?? (() => {});
 const events = [];
+const { Array: CallerArray, Error: CallerError, TypeError: CallerTypeError } = globalThis;
 
 function iterate(next, limit) {
 	const iterator = { index: 0, limit, next };
@@ -16,10 +17,10 @@ function iterate(next, limit) {
 			value[0] === iterator,
 			value[1],
 			value instanceof foreign.Array,
-			[] instanceof Array,
+			[] instanceof CallerArray,
 		);
 	}
-	events.push(new Error("after the loop") instanceof Error);
+	events.push(new Error("after the loop") instanceof CallerError);
 }
 
 const sloppy = foreign.Function(
@@ -36,12 +37,12 @@ for (let round = 0; round < 3; round++) {
 try {
 	iterate(foreign.Function("return 1;"), 1);
 } catch (error) {
-	events.push(error instanceof TypeError, error instanceof foreign.TypeError);
+	events.push(error instanceof CallerTypeError, error instanceof foreign.TypeError);
 }
 try {
 	iterate(foreign.Function("throw new RangeError('fictional foreign failure');"), 1);
 } catch (error) {
 	events.push(error instanceof foreign.RangeError, error.message);
 }
-events.push(new Error("after the throws") instanceof Error);
+events.push(new Error("after the throws") instanceof CallerError);
 console.log(JSON.stringify(events));

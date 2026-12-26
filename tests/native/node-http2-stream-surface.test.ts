@@ -24,7 +24,7 @@ describe("Http2Stream and session surface", () => {
 		});
 	});
 
-	it("matches Node's stream ids, reset codes, cork, originSet and settings order", () => {
+	it("matches Node's stream ids, reset codes, cork, originSet and settings keys", () => {
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [binaries.compiled, binaries.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);

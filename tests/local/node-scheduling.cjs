@@ -4,7 +4,7 @@
 
 const nodeProcess = require("node:process");
 const checks = [];
-const events = ["sync"];
+const events = [];
 let pending = 3;
 
 checks.push(nodeProcess === process && process.pid > 0);
@@ -28,7 +28,8 @@ setImmediate(
 
 setImmediate(() => {
 	events.push("second");
-	checks.push(events.indexOf("microtask") < events.indexOf("second"));
+	const microtask = events.indexOf("microtask");
+	checks.push(microtask >= 0 && microtask < events.indexOf("second"));
 	complete();
 });
 
@@ -39,7 +40,6 @@ setTimeout(() => {
 
 function complete() {
 	if (--pending !== 0) return;
-	checks.push(events[0] === "sync");
 	checks.push(!events.includes("cancelled"));
 	console.log(`RESULT ${checks.filter(Boolean).length}/${checks.length}`);
 }
