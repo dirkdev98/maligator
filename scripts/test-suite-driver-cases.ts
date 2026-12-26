@@ -29,6 +29,8 @@ function collect(filters: Array<string>): Array<DriverCase> {
 			[
 				"node_modules/vitest/vitest.mjs",
 				"list",
+				// Line filters run against the locations from runtime collection.
+				"--no-staticParse",
 				"--configLoader=runner",
 				`--config=${DRIVER_VITEST_CONFIG}`,
 				"--project=unit",
