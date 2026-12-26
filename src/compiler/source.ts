@@ -386,6 +386,8 @@ export interface AnalyzedModule {
 	/** Of a module read at run time: the body's cell for the namespace of each request. */
 	readonly requestCells?: ReadonlyMap<string, number>;
 	readonly text: string;
+	/** The `copy` of its `LimitsProfile`. */
+	readonly largestCopy: number;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
 	 * summaries were reused is lowered on first use and must reproduce them. A private
@@ -2234,6 +2236,7 @@ export function analyzeModule(
 		outline,
 		...(loaded ? { requestCells: loaded.namespaces } : {}),
 		text: input,
+		largestCopy: limits.copy,
 		work,
 		family,
 		positions(name: string): PositionTable {
@@ -2594,7 +2597,12 @@ export function analyzeModule(
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
-			const copy = copyableBody(ir, table, (family) => familySymbol(id, role, family));
+			const copy = copyableBody(
+				ir,
+				table,
+				(family) => familySymbol(id, role, family),
+				limits.copy,
+			);
 			summaries.push(
 				summarize(
 					ir,

@@ -9,9 +9,11 @@ import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**
  * Owner: G, inlining from the shared call analysis. A call of a resolved function gets a
- * copy of its body only when the copy, with what its arguments decide taken out, costs
- * less than the call. Each case reads the linked plan of `use`.
+ * copy of its body only when that is short, with what its arguments decide taken out.
+ * Each case reads the linked plan of `use`.
  */
+
+const { copy: longest, growth: share } = LIMITS.standard;
 
 type Case = readonly [name: string, files: Readonly<Record<string, string>>];
 
@@ -57,11 +59,15 @@ function outcomes(source: string, family = "use"): Array<CopyDecision["outcome"]
 
 const main = (source: string) => ({ "main.js": source });
 
-/** A reader whose name decides which of its fields to read. */
+/** The reads of as many fields as a copy has room for, and one more. */
+const tooLong = (record: string) =>
+	Array.from({ length: longest + 1 }, (_, at) => `${record}.f${at}`).join(", ");
+
+/** A reader whose name decides which of its fields to read, and which is too long without. */
 const readField = `function readField(record, name) {
-	if (name === "start") return record.start
-	if (name === "end") return record.end
-	if (name === "kind") return record.kind
+	${["start", "end", ...Array.from({ length: longest / 4 }, (_, at) => `f${at}`)]
+		.map((name) => `if (name === "${name}") return record.${name}`)
+		.join("\n\t")}
 	return record.other[name]
 }\n`;
 
@@ -131,16 +137,16 @@ export function use(at) { return step(at) }`);
 });
 
 /** Arithmetic that is short only for Numbers. */
-const blend = `function blend(left, right) {
-	return (left - right) * (left + right) - left * right + right
-}\n`;
+const blended = (left: string, right: string) =>
+	`${left} - ${right}${` * ${left} + ${right}`.repeat(longest / 3)}`;
+const blend = `function blend(left, right) { return ${blended("left", "right")} }\n`;
 
 describe("a call that passes Numbers computes them itself", () => {
 	test.each<Case>([
 		["directly", main(`${blend}export function use(a, b) { return blend(+a, +b) }`)],
 		[
 			"under other names",
-			main(`function mixed(p, q) { return (p - q) * (p + q) - p * q + q }
+			main(`function mixed(p, q) { return ${blended("p", "q")} }
 export function use(m, n) { return mixed(m >>> 0, n >>> 0) }`),
 		],
 		[
@@ -303,12 +309,12 @@ describe("a call stays a call, for one reason", () => {
 			"no gain",
 		],
 		[
-			"a body over the size of a call after its branches are gone",
-			`function ratio(left, right, name) {
+			"a body that is too long after its branches are gone",
+			`function all(record, name) {
 	if (name === "none") return 0
-	return ((left - right) * (left + right)) / (left % right) - (left / right + right * right - left)
+	return [${tooLong("record")}]
 }
-export function use(left, right) { return ratio(left, right, "all") }`,
+export function use(list) { for (let i = 0; i < 9; i++) list.push(all(list, "all")) }`,
 			"size",
 		],
 		[
@@ -513,9 +519,10 @@ class Rule2 extends Rule1 { price(order) { return order.net - 2 } }`,
 	});
 
 	test("in all its calls that the share of the caller has room for", () => {
-		const calls = Array.from({ length: 8 }, () => "rules[i].price({ net: i })").join(
-			" + ",
-		);
+		const calls = Array.from(
+			{ length: share.looping / 8 },
+			() => "rules[i].price({ net: i })",
+		).join(" + ");
 		const source = `${classes(2)}
 export function use(rules, n) {
 	let sum = 0
@@ -542,7 +549,7 @@ export const rules = () => [new Rule0(), new Rule1()]`;
 		[
 			"a method that is too long in one of them",
 			`${classes(2)}
-class Rule2 { price(order) { return [order.a, order.b, order.c, order.d, order.e, order.f, order.g, order.h, order.i, order.j, order.k, order.l] } }
+class Rule2 { price(order) { return [${tooLong("order")}] } }
 ${looping("{ net: i }")}`,
 		],
 		["more classes than are worth a test", classes(5) + looping("{ net: i }")],
@@ -553,9 +560,9 @@ ${looping("{ net: i }")}`,
 
 describe("a caller grows by its share at most, all that a copy brings included", () => {
 	/** More calls than the share of the small function around them pays for. */
-	const names = Array.from({ length: 8 }, (_, at) => `from${at}`);
+	const names = Array.from({ length: share.least / 3 }, (_, at) => `from${at}`);
 	const several = (call: (name: string) => string) => `[${names.map(call).join(", ")}]`;
-	const share = (operations: number) => shareOf(LIMITS.standard.growth, operations);
+	const shareOfSize = (operations: number) => shareOf(share, operations);
 	test.each<readonly [string, string]>([
 		[
 			"calls of a function by its name",
@@ -575,7 +582,7 @@ export function use(${names.join(", ")}) { return ${several((name) => `first(${n
 	])("%s", (_, source) => {
 		const before = planUse(main(source), { keepCalls: true }).ir.length;
 		const after = planUse(main(source)).ir.length;
-		expect(after - before).toBeLessThanOrEqual(share(before));
+		expect(after - before).toBeLessThanOrEqual(shareOfSize(before));
 		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
 	});
 
@@ -600,7 +607,7 @@ export function use(${names.join(", ")}) { return ${several((name) => `first(${n
 				const files = main(`${marks}
 export function use(text, a, b) { return [${elements(count)}, ${several(() => 'marks(text, a, b, "(")')}] }`);
 				const before = planUse(files, { keepCalls: true }).ir.length;
-				return (planUse(files).ir.length - before) / share(before);
+				return (planUse(files).ir.length - before) / shareOfSize(before);
 			});
 			expect(Math.max(...growth)).toBeGreaterThan(0);
 			expect(Math.max(...growth)).toBeLessThanOrEqual(1);
@@ -634,15 +641,15 @@ describe("finding out what is left of a body takes a share of the caller's own s
 		names.map((name) => `readField(record, "${name}")`).join(", ");
 	const use = (body: string) => `${readField}export function use(record) { ${body} }`;
 
-	const compares = (count: number) => `function pick(record, at) {
-	${Array.from({ length: count }, (_, at) => `if (at === ${at}) return record.p${at}`).join("\n\t")}
+	const compares = `function pick(record, at) {
+	${Array.from({ length: longest / 2 }, (_, at) => `if (at === ${at}) return record.p${at}`).join("\n\t")}
 	return record
 }\n`;
 
 	test("so a small caller gives up on a value that is compared late", () => {
 		const last = (count: number) =>
 			outcomes(
-				`${compares(6)}export function use(record) { return pick(record, ${count - 1}) }`,
+				`${compares}export function use(record) { return pick(record, ${count - 1}) }`,
 			);
 		expect(last(3)).toEqual(["copied"]);
 		expect(last(4)).toEqual(["work"]);
@@ -652,7 +659,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 		const own = Array.from({ length: 48 }, (_, at) => `record.own${at}`).join(", ");
 		expect(
 			outcomes(
-				`${compares(6)}export function use(record) { return [${own}, pick(record, 3)] }`,
+				`${compares}export function use(record) { return [${own}, pick(record, 3)] }`,
 			),
 		).toEqual(["copied"]);
 	});
@@ -679,7 +686,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 	});
 
 	test("so what is read of the bodies is bounded by that share", () => {
-		const constants = Array.from({ length: 70 }, (_, at) => `${at}.5`).join(", ");
+		const constants = Array.from({ length: 40 }, (_, at) => `${at}.5`).join(", ");
 		const names = Array.from({ length: 20 }, (_, at) => `pick(record, "n${at}")`);
 		const module = analyzeProgram(
 			new Map(
@@ -689,7 +696,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 	if (name === "first") return record.first
 	if (name === "second") return record.second
 	if (name === "third") return record.third
-	return list
+	return [list, ${tooLong("record")}]
 }
 export function use(record) { return [${names.join(", ")}] }`),
 				),
@@ -710,6 +717,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 					isGuarded: () => false,
 					calleeOf: String,
 					callbacks: () => [],
+					largest: longest,
 					growth: module.growth("use"),
 				},
 				new OptionalRevisits(revisits),

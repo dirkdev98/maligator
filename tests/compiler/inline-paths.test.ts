@@ -2479,6 +2479,8 @@ console.log(JSON.stringify(result, (_, value) => {
 		return {
 			node: path.join(directory, entry),
 			native: harness.build(files, entry, extra, {
+				// A copy would run what is counted outside the function that counts it.
+				staysCalled: (symbol) => symbol.includes("$probe"),
 				...(group === "precise" ? { preciseRoots: true } : {}),
 				mapFamily(object, family) {
 					const name = family.entry?.family ?? family.name;

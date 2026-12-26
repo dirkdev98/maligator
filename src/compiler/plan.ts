@@ -168,6 +168,7 @@ export function planFamily(
 					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
 					callbacks: () => passedCallbacks(module, name, sites),
+					largest: module.largestCopy,
 					growth: module.growth(name),
 				},
 				revisits,

@@ -222,6 +222,21 @@ export const use = (list) => [${many.map((at) => `list.sort(orders.by${at})`).jo
 				).length,
 		],
 		[
+			"the operations a copied body may have",
+			(limits) =>
+				many.filter((size) => {
+					const reads = Array.from({ length: size }, (_, at) => `of.f${at}`);
+					const { ir } = planUse(
+						{
+							"main.js": `function read(of) { return [${reads.join(", ")}] }
+export const use = (list) => { while (list.next) read(list) }`,
+						},
+						{ limits },
+					);
+					return !ir.op.includes(Op.Call);
+				}).length,
+		],
+		[
 			"the growth by copied bodies",
 			(limits) => {
 				const { ir } = planUse(

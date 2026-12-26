@@ -18,7 +18,7 @@ import {
 	sturW,
 	tstByte,
 } from "../../src/compiler/arm64/assembler.ts";
-import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
+import { GUARDED_READ_BYTES, MEAN_BYTES } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type * as effects from "../../src/compiler/effects.ts";
 import { exitOf, exitRead } from "../../src/compiler/exits.ts";
@@ -27,6 +27,7 @@ import { familyInputs, programScope, solveProgram } from "../../src/compiler/fac
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import {
 	Effect,
@@ -909,6 +910,14 @@ describe("a call that does more than its operation may", () => {
 });
 
 describe("guards in front of a private read", () => {
+	/** How many guards fit in what a small function may grow, without a loop and with one. */
+	const [fitting, fittingInLoop] = [
+		LIMITS.standard.growth.least,
+		LIMITS.standard.growth.looping,
+	].map((operations) => Math.floor((operations * MEAN_BYTES) / GUARDED_READ_BYTES));
+	const several = fitting! + 2;
+	const severalInLoop = 2 * Math.ceil(0.75 * fittingInLoop!);
+
 	const method = (reads: number, body = "") => {
 		const names = Array.from({ length: reads }, (_, at) => `#f${at}`);
 		return objectOf(
@@ -934,21 +943,21 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 
 	test("add no more code than the share of the function they are in", () => {
 		expect(unguarded(4)).toBe(0);
-		expect(unguarded(16)).toBeGreaterThan(0);
-		expect(unguarded(16, "g(a[b], b[a]);".repeat(40))).toBe(0);
+		expect(unguarded(several)).toBeGreaterThan(0);
+		expect(unguarded(several, "g(a[b], b[a]);".repeat(fitting! * 3))).toBe(0);
 	});
 
 	test("share what a function may grow with the bodies copied into it", () => {
 		const calls = "g(sum(a), sum(b));";
-		expect(unguarded(16, calls)).toBeGreaterThan(
-			unguarded(16, calls.replaceAll("sum", "g")),
+		expect(unguarded(several, calls)).toBeGreaterThan(
+			unguarded(several, calls.replaceAll("sum", "g")),
 		);
 	});
 
 	test("follow the size that the function was lowered to", () => {
 		const number = "const n = +a;";
-		const removed = "n * 3 + n;".repeat(200);
-		expect(unguarded(16, number + removed)).toBeLessThan(unguarded(16, number));
+		const removed = "n * 3 + n;".repeat(fitting! * 15);
+		expect(unguarded(several, number + removed)).toBeLessThan(unguarded(several, number));
 	});
 
 	/**
@@ -994,10 +1003,14 @@ new Box().read(() => {})
 		);
 
 	test.each([
-		["the first reads in the source, in whatever order their blocks are", 48, ""],
+		[
+			"the first reads in the source, in whatever order their blocks are",
+			severalInLoop,
+			"",
+		],
 		[
 			"the first reads in the source of a second version, once the first one has its own",
-			24,
+			severalInLoop / 2,
 			`i = i + 1; g(i); ${"g(g[i], i[g]);".repeat(7)}`,
 		],
 	])("go to %s", (_, reads, counts) => {
@@ -1044,18 +1057,21 @@ console.log(Box.hidden(new Box()), Box.shown(new Box()))
 	});
 
 	test("are chosen with looks that the function has left, or not at all", () => {
-		const all = Array.from({ length: 48 }, (_, at) => at);
-		expect(unguardedInLoop(48, "", 0)).toEqual(all);
-		const some = unguardedInLoop(48, "", 4);
-		expect(some.length).toBeGreaterThan(unguardedInLoop(48, "", 64).length);
+		const all = Array.from({ length: severalInLoop }, (_, at) => at);
+		expect(unguardedInLoop(severalInLoop, "", 0)).toEqual(all);
+		const some = unguardedInLoop(severalInLoop, "", 4);
+		expect(some.length).toBeGreaterThan(
+			unguardedInLoop(severalInLoop, "", severalInLoop).length,
+		);
 		expect(some).toEqual(all.slice(-some.length));
 	});
 
 	test("take no more code than the limit counts for one", () => {
 		const size = (reads: number) => readMachO(method(reads)).sections[0]!.size;
 		const added = (reads: number) => size(reads) - size(reads - 1);
-		expect(unguarded(20) - unguarded(19)).toBe(1);
+		const unguardedRead = several + 4;
+		expect(unguarded(unguardedRead) - unguarded(unguardedRead - 1)).toBe(1);
 		for (const reads of [2, 3, 4])
-			expect(added(reads) - added(20)).toBeLessThanOrEqual(GUARDED_READ_BYTES);
+			expect(added(reads) - added(unguardedRead)).toBeLessThanOrEqual(GUARDED_READ_BYTES);
 	});
 });

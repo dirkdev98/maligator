@@ -104,6 +104,25 @@ function reachedObjects({ outlines, resolve }: ProgramFacts): Reached {
  * Links what the compiler API emits against a runtime pack, without the driver. Objects
  * are reused across builds under the key that `keyOf` gives them, like a build cache.
  */
+/** What a family gets when the functions that `staysCalled` accepts offer no body. */
+function withoutCopies(
+	inputs: FamilyInputs,
+	staysCalled: (symbol: string) => boolean,
+): FamilyInputs {
+	if (!inputs.targets?.some(({ symbol }) => staysCalled(symbol))) return inputs;
+	return {
+		...inputs,
+		targets: inputs.targets.flatMap((target) => {
+			if (!staysCalled(target.symbol)) return [target];
+			const { copy: _, alternatives, ...called } = target;
+			return alternatives === undefined &&
+				(called.guarded || called.entry || called.result)
+				? [called]
+				: [];
+		}),
+	};
+}
+
 export class ProgramHarness {
 	readonly #pack: RuntimePack;
 	readonly #keyOf: KeyFunction;
@@ -133,7 +152,8 @@ export class ProgramHarness {
 	/**
 	 * Compiles and links `files` (module id to source) from `entry`, with `extraObjects`
 	 * linked ahead of the pack, such as a C `main` that replaces the pack's. `mapFamily`
-	 * gets a copy of each verified object, to instrument it before the link.
+	 * gets a copy of each verified object, to instrument it before the link. No
+	 * function gets a copy of one whose symbol `staysCalled` accepts.
 	 */
 	build(
 		files: ReadonlyMap<string, string>,
@@ -141,6 +161,7 @@ export class ProgramHarness {
 		extraObjects: ReadonlyArray<string> = [],
 		options: {
 			readonly preciseRoots?: true;
+			readonly staysCalled?: (symbol: string) => boolean;
 			readonly mapFamily?: (object: Uint8Array, summary: FamilySummary) => Uint8Array;
 		} = {},
 	): ProgramBuild {
@@ -161,12 +182,13 @@ export class ProgramHarness {
 		const emitted: Array<string> = [];
 		for (const module of modules.values()) {
 			for (const summary of module.outline.families) {
-				const inputs = familyInputs(
+				const found = familyInputs(
 					module.outline,
 					summary,
 					false,
 					programScope(program),
 				)!.inputs;
+				const inputs = withoutCopies(found, options.staysCalled ?? (() => false));
 				const { id, role } = module.outline;
 				const key = this.#keyOf(id, role, summary, inputs, target);
 				let object = this.#objects.get(key);
