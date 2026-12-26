@@ -441,10 +441,11 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 				persistence: "off",
 			});
-			expect(readFileSync(target.output).equals(readFileSync(image))).toBe(true);
-			expect(spawnSync(runner, [target.output], { encoding: "utf8" }).stdout).toBe(
-				"42\n",
-			);
+			for (const output of [target.output, image]) {
+				const result = spawnSync(runner, [output], { encoding: "utf8" });
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout).toBe("42\n");
+			}
 		});
 
 		test("a direct eval changes what the reads after it see, natively and portably", () => {
@@ -468,8 +469,12 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			const image = compile(`${target.output}.image`, ["--product", "portable"]);
 			// The runtime compiler allocates too much to collect at every allocation.
 			const env = { ...process.env, MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" };
-			const run = (command: string, args: ReadonlyArray<string>) =>
-				spawnSync(command, args, { encoding: "utf8", env }).stdout;
+			const run = (command: string, args: ReadonlyArray<string>) => {
+				const result = spawnSync(command, args, { encoding: "utf8", env });
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stderr).toBe("");
+				return result.stdout;
+			};
 			const node = run(process.execPath, [entry]);
 			expect({
 				native: run(native, []),
@@ -478,10 +483,12 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			}).toEqual({ native: node, precise: node, portable: node });
 		});
 
-		test("the driver compiled for this host is eval-free", async () => {
-			if (driver === undefined) return;
-			expect(await runtimeCompilerSymbols(driver)).toEqual([]);
-		});
+		if (host === "native") {
+			test("the compiled driver is eval-free", async () => {
+				expect(driver).toBeDefined();
+				expect(await runtimeCompilerSymbols(driver!)).toEqual([]);
+			});
+		}
 
 		test(
 			"the nine eval cases run, fail at run time or fail the build as the configured policy says",

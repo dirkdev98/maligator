@@ -13,7 +13,7 @@ function trace(stream) {
 	return events;
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 const write = (chunk, encoding, callback) => callback();
 
 async function scenario(label, run) {
@@ -31,11 +31,11 @@ await scenario("sync _final, then destroy", async () => {
 });
 
 await scenario("async _final completes, then destroy", async () => {
-	let complete;
-	const stream = new Writable({ write, final: (callback) => (complete = callback) });
+	const { promise: finalCallback, resolve: enteredFinal } = Promise.withResolvers();
+	const stream = new Writable({ write, final: enteredFinal });
 	const events = trace(stream);
 	stream.end("oak");
-	await settle();
+	const complete = await finalCallback;
 	complete();
 	stream.destroy();
 	await settle();
@@ -43,11 +43,11 @@ await scenario("async _final completes, then destroy", async () => {
 });
 
 await scenario("destroy while _final is pending", async () => {
-	let complete;
-	const stream = new Writable({ write, final: (callback) => (complete = callback) });
+	const { promise: finalCallback, resolve: enteredFinal } = Promise.withResolvers();
+	const stream = new Writable({ write, final: enteredFinal });
 	const events = trace(stream);
 	stream.end("oak");
-	await settle();
+	const complete = await finalCallback;
 	stream.destroy();
 	complete();
 	await settle();

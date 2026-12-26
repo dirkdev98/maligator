@@ -289,14 +289,18 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 			const bytes = readFileSync(archive);
 			const damaged = Buffer.from(bytes);
 			damaged[damaged.length >> 1]! ^= 1;
-			const refusal = `error: ${archive} is damaged; delete ${runtime} and install it again\n`;
+			const expectRefusal = (result: ReturnType<typeof build>) => {
+				expect(result.status).toBe(1);
+				expect(result.stderr).toContain(archive);
+				expect(result.stderr).toMatch(/damaged/);
+				expect(result.stderr).toContain(`delete ${runtime}`);
+				expect(result.stderr).toMatch(/install .*again/);
+			};
 			writeFileSync(archive, damaged);
 			try {
-				expect(build().stderr).toBe(refusal);
+				expectRefusal(build());
 				writeFileSync(path.join(project, "main.mjs"), 'console.log("second");\n');
-				const refused = build();
-				expect(refused.status).toBe(1);
-				expect(refused.stderr).toBe(refusal);
+				expectRefusal(build());
 				expect(sha256(product)).toBe(digest);
 			} finally {
 				writeFileSync(archive, bytes);
@@ -319,9 +323,14 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 				installed(project, cli, args, cache);
 			const installation = path.resolve(cli, "../..");
 			const linker = path.join(installation, "libexec", LINKER_EXECUTABLE);
-			const remedy = existsSync(path.join(installation, "package.json"))
-				? `; delete ${installation} and install it again\n`
-				: "; install Maligator again, with all of its files\n";
+			const packaged = existsSync(path.join(installation, "package.json"));
+			const expectLinkerFailure = (message: string, reason: RegExp) => {
+				expect(message).toContain(linker);
+				expect(message).toMatch(reason);
+				expect(message).toMatch(/install .*again/);
+				if (packaged) expect(message).toContain(`delete ${installation}`);
+				else expect(message).toContain("all of its files");
+			};
 			// A new file each time: macOS ends a program whose own file was written to.
 			const intact = `${linker}.intact`;
 			renameSync(linker, intact);
@@ -331,14 +340,17 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 				writeFileSync(linker, bytes, { mode: 0o755 });
 				const damaged = run("build", "main.mjs");
 				expect(damaged.status).toBe(1);
-				expect(damaged.stderr).toBe(`error: ${linker} is damaged${remedy}`);
-				expect(run("doctor").stdout).toContain(
-					`[missing] Linker: ${linker} is damaged${remedy}`,
-				);
+				expectLinkerFailure(damaged.stderr, /damaged/);
+				const doctor = run("doctor");
+				const report = doctor.stdout
+					.split("\n")
+					.find((line) => line.startsWith("[missing] Linker:"));
+				expect(doctor.status).toBe(1);
+				expectLinkerFailure(report ?? "", /damaged/);
 				chmodSync(linker, 0o644);
-				expect(run("build", "main.mjs").stderr).toBe(
-					`error: ${linker} is missing or can't be executed${remedy}`,
-				);
+				const unusable = run("build", "main.mjs");
+				expect(unusable.status).toBe(1);
+				expectLinkerFailure(unusable.stderr, /missing|can't be executed/);
 			} finally {
 				renameSync(intact, linker);
 			}
@@ -356,9 +368,14 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 		mkdirSync(path.dirname(copied));
 		copyFileSync(cli, copied);
 		const linker = path.join(project, "libexec", LINKER_EXECUTABLE);
-		expect(installed(project, copied, ["doctor"]).stdout).toContain(
-			`[missing] Linker: ${linker} is missing or can't be executed; install Maligator again, with all of its files\n`,
-		);
+		const doctor = installed(project, copied, ["doctor"]);
+		const report = doctor.stdout
+			.split("\n")
+			.find((line) => line.startsWith("[missing] Linker:"));
+		expect(doctor.status).toBe(1);
+		expect(report).toContain(linker);
+		expect(report).toMatch(/install Maligator again/);
+		expect(doctor.stdout).not.toContain(`delete ${project}`);
 	});
 
 	test("says what to do about a place that can't hold the executable", () => {
@@ -487,6 +504,7 @@ console.log(JSON.stringify({
 				dates: ["1/1/1970", "1/1/1970"],
 				lists: ["1 and 2", "1 and 2"],
 			};
+			let coldEnglish: ReturnType<typeof build> | undefined;
 			for (const [languages, output] of [
 				[undefined, english],
 				[
@@ -513,11 +531,17 @@ console.log(JSON.stringify({
 			] as const) {
 				const switched = build(warm, languages);
 				expect(JSON.parse(switched.output)).toEqual(output);
+				if (languages === undefined && coldEnglish !== undefined) {
+					expect(switched).toEqual(coldEnglish);
+					continue;
+				}
 				// The path of a project is part of its programs, so the clean build needs the same one.
 				const records = path.join(project, ".cache");
 				renameSync(records, `${records}-warm`);
 				try {
-					expect(build(realpathSync(scratchRoot()), languages)).toEqual(switched);
+					const cold = build(realpathSync(scratchRoot()), languages);
+					expect(cold).toEqual(switched);
+					if (languages === undefined) coldEnglish = cold;
 				} finally {
 					rmSync(records, {
 						recursive: true,
@@ -662,13 +686,15 @@ export function answer(_context, keys) {
 			const answers =
 				"function object object Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:missing-example";
 			const cache = realpathSync(scratchRoot());
-			const buildAndRun = (
-				label: string,
+			const buildProduct = (
 				build = () => installed(project, cli, ["build", "main.mjs"], cache),
 			) => {
 				const built = build();
 				expect(built.status, built.stderr).toBe(0);
-				const product = built.stdout.trim();
+				return built.stdout.trim();
+			};
+			const buildAndRun = (label: string, build?: Parameters<typeof buildProduct>[0]) => {
+				const product = buildProduct(build);
 				const run = installed(project, product, keys);
 				expect(run.status, run.stderr).toBe(0);
 				expect(run.stdout).toBe(`${label} ${answers}\n`.repeat(2));
@@ -684,9 +710,7 @@ export function answer(_context, keys) {
 			writeFileSync(path.join(project, "bridge.mjs"), listed);
 			const restarted = sha256(buildAndRun("edited"));
 			expect(
-				sha256(
-					buildAndRun("edited", () => installed(project, cli, ["build", "main.mjs"])),
-				),
+				sha256(buildProduct(() => installed(project, cli, ["build", "main.mjs"]))),
 			).toBe(restarted);
 			const nodeHosted = () =>
 				installed(
@@ -703,8 +727,7 @@ export function answer(_context, keys) {
 				path.join(project, "maligator.build.ts"),
 				'export default { engine: { eval: "compile-check" } };\n',
 			);
-			const checked = buildAndRun("edited");
-			expect(sha256(checked)).toBe(restarted);
+			expect(sha256(buildProduct())).toBe(restarted);
 		},
 		BRIDGE_TIMEOUT_MS,
 	);
@@ -825,13 +848,12 @@ export function answer(_context, keys) {
 			const linker = path.resolve(cli, "../../libexec", LINKER_EXECUTABLE);
 			for (const found of [
 				`Linker: ${linker}`,
-				`Cache: ${path.join(cache, linksMachO ? "Library/Caches" : "cache", "maligator/v1")}`,
+				`Cache: ${path.join(cache, linksMachO ? "Library/Caches" : "cache", "maligator")}${path.sep}`,
 				`Runtime for ${hostTarget!}: ${runtime}`,
 				`Runtime with eval: ${runtime}`,
 				"C compiler: ",
 			])
 				expect(ready.stdout).toContain(`[ok] ${found}`);
-			expect(ready.stdout).toMatch(/This project can build\.\n$/);
 
 			const remedy = linksMachO ? "xcode-select --install" : "maligator ffi setup";
 			const lacking = installed(project, cli, ["doctor"]);

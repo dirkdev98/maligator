@@ -200,22 +200,24 @@ function runRefused(port) {
 		check(request.destroyed, "refused request destroyed");
 		check(!request.writableFinished, "refused writes never finish");
 		check(writeErrors.length === 0, "refused writes fail after close");
-		setTimeout(() => {
-			check(writeErrors.length === 2, "refused write callback count");
-			check(
-				writeErrors.every(
-					(error) => error.code === "ERR_SOCKET_CLOSED_BEFORE_CONNECTION",
-				),
-				"refused write callback error",
-			);
-			finish();
-		}, 10);
+		maybeFinish();
 	});
-	request.write("body", (error) => {
-		writeErrors.push(error);
-	});
-	request.write("again", (error) => {
-		writeErrors.push(error);
-	});
+	request.write("body", onWrite);
+	request.write("again", onWrite);
 	request.end();
+
+	function onWrite(error) {
+		writeErrors.push(error);
+		if (writeErrors.length > 2) throw new Error("Repeated refused write callback");
+		maybeFinish();
+	}
+
+	function maybeFinish() {
+		if (!events.includes("close") || writeErrors.length !== 2) return;
+		check(
+			writeErrors.every((error) => error?.code === "ERR_SOCKET_CLOSED_BEFORE_CONNECTION"),
+			"refused write callback error",
+		);
+		finish();
+	}
 }

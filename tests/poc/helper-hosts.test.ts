@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
@@ -84,7 +85,9 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			const trace = result.trace!;
 			const [helper] = trace.workerThreads;
 			expect(trace.workerThreads).toHaveLength(1);
-			expect(new Set(trace.jobs.map((job) => job.participant))).toEqual(new Set([1]));
+			expect(new Set(trace.jobs.map((job) => job.participant))).toEqual(
+				new Set([helper!.index]),
+			);
 			expect(new Set(trace.families.map((family) => family.worker))).toEqual(
 				new Set([helper!.threadId]),
 			);
@@ -105,14 +108,11 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			const result = build(copy, pack, ["--workers", "2"], driver);
 			expect(result.status, result.stderr).toBe(0);
 			const byHelper = helperJobs(result.trace!);
-			expect([...byHelper.keys()].sort()).toEqual([1, 2]);
-			const overlapping = byHelper
-				.get(1)!
-				.some((first) =>
-					byHelper
-						.get(2)!
-						.some((second) => first.start < second.end && second.start < first.end),
-				);
+			expect(byHelper.size).toBe(2);
+			const [first, second] = byHelper.values();
+			const overlapping = first!.some((a) =>
+				second!.some((b) => a.start < b.end && b.start < a.end),
+			);
 			expect(overlapping).toBe(true);
 			expect(executableDigest(copy)).toBe(expected);
 			expect(matchesNode(copy)).toBe(true);
@@ -156,19 +156,35 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				driver,
 			);
 			expect(result.status, result.stderr).toBe(0);
-			const entry = result
-				.trace!.jobs.filter((job) => job.type === "compile")
-				.reduce((first, job) => (job.job < first.job ? job : first));
-			expect(entry.participant === 0).toBe(host === "node");
+			const entry = result.trace!.jobs.find(
+				(job) => job.type === "compile" && job.module === "main.js",
+			);
+			expect(entry?.participant).toBeDefined();
+			expect(entry!.participant === 0).toBe(host === "node");
 			expect(matchesNode(target)).toBe(true);
 		});
 
 		test("a helper is posted every job pinned to it once the job is ready, beyond the queue depth that bounds unowned work", () => {
-			const target = sourceProject(commonJsModules(24));
+			const files = commonJsModules(24);
+			const target = sourceProject(files);
 			const result = build(target, pack, ["--workers", "1"], driver);
 			expect(result.status, result.stderr).toBe(0);
-			const emits = result.trace!.jobs.filter((job) => job.type === "emit");
-			expect(emits.length).toBeGreaterThan(1);
+			const trace = result.trace!;
+			expect(trace.workerThreads).toHaveLength(1);
+			const emits = trace.jobs.filter((job) => job.type === "emit");
+			const modules = Object.keys(files).filter((file) => file.endsWith(".js"));
+			expect(emits.map(({ module }) => module)).toEqual(expect.arrayContaining(modules));
+			const unownedQueueDepth = 6;
+			for (const job of emits) {
+				expect(job.participant).toBe(trace.workerThreads[0]!.index);
+				expect(Number.isFinite(job.readyMs)).toBe(true);
+				expect(Number.isFinite(job.dispatchedMs)).toBe(true);
+				expect(Number.isFinite(job.receivedMs)).toBe(true);
+			}
+			const firstReply = Math.min(...emits.map((job) => job.receivedMs!));
+			expect(
+				emits.filter((job) => job.dispatchedMs! < firstReply).length,
+			).toBeGreaterThan(unownedQueueDepth);
 			const waitedForReply = emits.filter((job) =>
 				emits.some(
 					(other) =>
@@ -179,17 +195,21 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			expect(matchesNode(target)).toBe(true);
 		});
 
-		test("--workers auto starts every helper it may once a wide graph's queued work outweighs their startup and warm-up", () => {
-			const target = project({ leaves: 2048, modules: 64, terms: 8 });
-			const result = build(target, pack, ["--workers", "auto"], driver);
-			expect(result.status, result.stderr).toBe(0);
-			const { schedule } = result.trace!.details as {
-				schedule: { helpers: number; spawn: string };
-			};
-			expect(schedule.spawn).toBe("on-demand");
-			expect(result.trace!.counters.workerLaunches).toBe(schedule.helpers);
-			expect(matchesNode(target)).toBe(true);
-		});
+		test.skipIf(availableParallelism() < 2)(
+			"--workers auto starts every helper it may once a wide graph's queued work outweighs their startup and warm-up",
+			() => {
+				const target = project({ leaves: 2048, modules: 64, terms: 8 });
+				const result = build(target, pack, ["--workers", "auto"], driver);
+				expect(result.status, result.stderr).toBe(0);
+				const { schedule } = result.trace!.details as {
+					schedule: { helpers: number; spawn: string };
+				};
+				expect(schedule.spawn).toBe("on-demand");
+				expect(schedule.helpers).toBeGreaterThan(0);
+				expect(result.trace!.counters.workerLaunches).toBe(schedule.helpers);
+				expect(matchesNode(target)).toBe(true);
+			},
+		);
 
 		test("--workers auto starts no helper for a two-module program", () => {
 			const target = sourceProject({

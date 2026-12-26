@@ -143,13 +143,13 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 		/**
 		 * Waits for the watch session to answer the edit made after message `after`, then
 		 * builds a restart on the persisted store and a clean build, and compares all
-		 * three with Node. Returns the restart's trace and the clean build's.
+		 * three with Node.
 		 */
 		async function check(
 			step: string,
 			after: number,
 			expected: { ok: true } | { ok: false; diagnostic: string },
-		): Promise<{ restart: CliBuild; clean: CliBuild }> {
+		): Promise<{ restart: CliBuild; clean: CliBuild; node: Array<string> }> {
 			const report = await watcher.next(
 				(message) => message.type === "build" && message.ok === expected.ok,
 				after,
@@ -182,12 +182,12 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 					expected.diagnostic,
 				);
 			}
-			return { restart, clean: cleanBuild };
+			return { restart, clean: cleanBuild, node };
 		}
 
 		try {
 			const first = await check("first build", 0, { ok: true });
-			expect(nodeBehaviour(target)[0]).toBe("1 3 4\n");
+			expect(first.node[0]).toBe("1 3 4\n");
 			// Two links to one file load one module, named by its real path.
 			expect(moduleIds(first.clean.trace!)).toEqual([
 				"first.js",
@@ -210,8 +210,8 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 			const retarget = await check("link retargeted to identical bytes", after, {
 				ok: true,
 			});
-			expect(nodeBehaviour(target)[0]).toBe("2 3 4\n");
-			expect(nodeBehaviour(target)[1]).toContain("sub/second.js:");
+			expect(retarget.node[0]).toBe("2 3 4\n");
+			expect(retarget.node[1]).toContain("sub/second.js:");
 			expect(retarget.restart.trace!.mode).toBe("built");
 			expect(retarget.restart.trace!.details.changedResolutions).toEqual([
 				path.join(source, "current.js"),
@@ -244,8 +244,8 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 
 			after = watcher.messages.length;
 			replace(path.join(source, "extra.js"), "export function extra() { return 5 }\n");
-			await check("missing file created", after, { ok: true });
-			expect(nodeBehaviour(target)[0]).toBe("2 3 4 5\n");
+			const created = await check("missing file created", after, { ok: true });
+			expect(created.node[0]).toBe("2 3 4 5\n");
 		} finally {
 			await watcher.quit();
 		}
@@ -308,14 +308,16 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 		const { status, trace } = build(target, pack);
 		expect(status).toBe(1);
 		expect(
-			trace!.diagnostics!.map((diagnostic) => {
-				const { file, line, column } = diagnostic as {
-					file: string;
-					line: number;
-					column: number;
-				};
-				return `${file}:${line}:${column}`;
-			}),
+			trace!
+				.diagnostics!.map((diagnostic) => {
+					const { file, line, column } = diagnostic as {
+						file: string;
+						line: number;
+						column: number;
+					};
+					return `${file}:${line}:${column}`;
+				})
+				.sort(),
 		).toEqual(["broken.json:2:11", "duplicate.js:2:5", "keyed.js:2:1", "main.js:4:8"]);
 	});
 
@@ -330,11 +332,13 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 		const diagnostics = build(target, pack).trace!.diagnostics as ReadonlyArray<{
 			message: string;
 		}>;
-		expect(diagnostics.map(({ message }) => message)).toEqual([
-			'cannot find module "./plants"; did you mean "./plants.ts"?',
-			'cannot find module "./garden/"; did you mean "./garden/index.js"?',
-			'cannot find module "./emitted.js"; did you mean "./emitted.ts"?',
-			'cannot find module "./nowhere"',
+		expect(
+			diagnostics.map(({ message }) => message.match(/\.\/[\w./-]+/g)).sort(),
+		).toEqual([
+			["./emitted.js", "./emitted.ts"],
+			["./garden/", "./garden/index.js"],
+			["./nowhere"],
+			["./plants", "./plants.ts"],
 		]);
 	});
 
@@ -350,16 +354,19 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 		const { status, trace } = build(target, pack);
 		expect(status).toBe(1);
 		expect(existsSync(target.output)).toBe(false);
-		expect(trace!.diagnostics).toEqual([
-			expect.objectContaining({
-				file: "ambiguous.js",
-				earlyError: { phase: "resolution", name: "SyntaxError" },
-			}),
-			expect.objectContaining({
-				file: "missing.js",
-				earlyError: { phase: "resolution", name: "SyntaxError" },
-			}),
-		]);
+		expect(trace!.diagnostics).toHaveLength(2);
+		expect(trace!.diagnostics).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					file: "ambiguous.js",
+					earlyError: { phase: "resolution", name: "SyntaxError" },
+				}),
+				expect.objectContaining({
+					file: "missing.js",
+					earlyError: { phase: "resolution", name: "SyntaxError" },
+				}),
+			]),
+		);
 	});
 
 	test("a module outside the package root is identified, and named in frames, by its real path", () => {

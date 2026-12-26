@@ -106,7 +106,7 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 			const store = scratchRoot();
 
 			configure(["first.c", "second.c"]);
-			productBytes(buildProduct(root, store), "42\n");
+			const first = productBytes(buildProduct(root, store), "42\n");
 
 			configure(["second.c", "first.c"]);
 			const reordered = productBytes(buildProduct(root, store), "43\n");
@@ -116,9 +116,7 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 
 			configure(["first.c", "second.c"]);
 			const restored = productBytes(buildProduct(root, store), "42\n");
-			expect(
-				restored.equals(productBytes(buildProduct(root, scratchRoot()), "42\n")),
-			).toBe(true);
+			expect(restored.equals(first)).toBe(true);
 		},
 		timeout,
 	);
@@ -137,7 +135,20 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 			const compiler = path.join(root, "compiler");
 			write(
 				"compiler",
-				`#!/bin/sh\necho start >> '${starts}'\nexec '${environment[variable] ?? "/usr/bin/clang"}' "$@"\n`,
+				`#!/bin/sh
+compiling=
+source=
+for arg do
+	case "$arg" in
+		-c) compiling=yes ;;
+		first.c|*/first.c) source=yes ;;
+	esac
+done
+if [ "$compiling" = yes ] && [ "$source" = yes ]; then
+	echo start >> '${starts}'
+fi
+exec '${environment[variable] ?? "/usr/bin/clang"}' "$@"
+`,
 			);
 			chmodSync(compiler, 0o755);
 			const store = scratchRoot();

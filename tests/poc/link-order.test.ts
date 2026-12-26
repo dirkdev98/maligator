@@ -127,7 +127,6 @@ describe.skipIf(!buildsNative)("link order", () => {
 		const [first, second] = [runs.get("a.js")!, runs.get("b.js")!];
 		expect(sha256(readFileSync(second.output))).toBe(sha256(readFileSync(first.output)));
 		const expected = oracle(path.join(source, "main.js"), [["7"], ["-3"], ["0"]]);
-		for (const run of [first, second])
-			expect(matchesOracle(run.output, expected).ok).toBe(true);
+		expect(matchesOracle(first.output, expected).mismatches).toEqual([]);
 	});
 });
