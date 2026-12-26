@@ -9,6 +9,14 @@ function run(re, subject, lastIndex = 0) {
 	};
 }
 
+/** Repeats the call, since the second one takes the methods the first one found. */
+function lastIndexAfterMiss(re, method, ...args) {
+	return Array.from({ length: 3 }, () => {
+		re.lastIndex = 2;
+		return ["abcd"[method](re, ...args), re.lastIndex];
+	});
+}
+
 function runAll(re, subject) {
 	return [...subject.matchAll(re)].map((match) => ({
 		captures: [...match],
@@ -38,6 +46,17 @@ const withStopAtEachPlace = (stop) =>
 		),
 	).flat();
 const matchLengths = (re, subjects) => subjects.map((s) => re.exec(s)?.[0].length);
+
+const matchPlace = (re, subject) => {
+	const match = re.exec(subject);
+	return match && [match.index, match[0].length, match[1]];
+};
+// Runs around the longest one a check follows, each before something that may end it.
+const runSubjects = [0, 1, 2, 3, 14, 15, 16, 17, 18, 40].flatMap((length) =>
+	["@", "", " ", "-@", ".@", "\n", "\u00e9@", "\u212a", "\u{1f600}@"].map(
+		(end) => `- ${"ak".repeat(20).slice(0, length)}${end}`,
+	),
+);
 
 const quoted = [
 	'""',
@@ -300,6 +319,52 @@ const results = {
 		run(/\d{1,3}(?=px)/, "12345px"),
 		run(/[aé][aé][aß]*(?=x)/, "aaéx"),
 		run(/(?:\d+a|\d+(?=b))/, "12345b"),
+	],
+
+	"lookahead that needs a run and what ends it": [
+		/^[^]*?(?:(?=[a-z.]+@)|$)/,
+		/^[^]*?(?:(?=[a-z.]*@)|$)/,
+		/^[^]*?(?:(?=[a-z.]{3,}@)|$)/,
+		/^[^]*?(?:(?=[a-z.]{16,}@)|$)/,
+		/^[^]*?(?:(?=(?:[a-z.]+)(@))|$)/,
+		/^[^]*?(?:(?=[+-][~ ][a-z.]+@)|$)/,
+		/^[^]*?(?:(?=[A-Z.]+@)|$)/i,
+		/^[^]*?(?:(?=[^@\s]+@)|$)/u,
+		/^[^]*?(?:(?=[a-z.]+\u00e9)|$)/,
+		/^[^]*?(?:(?=[a-z.]{1,20}@)|$)/,
+		/^[^]*?(?: (?=[a-z.]+@)|$)/,
+	].map((re) => runSubjects.map((subject) => matchPlace(re, subject))),
+	"lookahead whose run ends the input": [
+		/^[^]*?(?=\w+$)/,
+		/^[^]*?(?=\w+$)/m,
+		/^[^]*?(?:(?=\w{2,}$)|-)/,
+	].map((re) => runSubjects.map((subject) => matchPlace(re, subject))),
+	"lookahead whose run can give characters back": [
+		/^[^]*?(?:(?=[a-z.]+x)|$)/,
+		/^[^]*?(?:(?=[a-z.]+\.@)|$)/,
+		/^[^]*?(?:(?=[a-z.]+(?:|@))|$)/,
+		/^[^]*?(?:(?=[a-z.]{1,4}@)|$)/,
+		/^[^]*?(?:(?![a-z.]+@)|$)/,
+		/^[^]*?(?: (?![a-z.]+@)|$)/,
+		/^[^]*?(?:(?=[k.]+\u212a)|$)/iu,
+	].map((re) => runSubjects.map((subject) => matchPlace(re, subject))),
+	"search for a class at every distance": [/[<>"']/, /[^x]/, /[<>"'](?=.*)/, /x+</].map(
+		(re) => withStopAtEachPlace("<").map((subject) => matchPlace(re, subject)),
+	),
+	"global search without a match resets lastIndex": [/q/g, /[qz]+y/g].map((re) => [
+		lastIndexAfterMiss(re, "match"),
+		lastIndexAfterMiss(re, "replace", "-"),
+	]),
+	"pattern that is one repeated class": [
+		run(/\d+/, "ab 1234 5"),
+		run(/\d{2,3}/g, "1 22 4444", 4),
+		run(/\d{2,3}/y, "1 22", 1),
+		run(/\d{2,3}/y, "1 22", 2),
+		run(/\d{1,2}/, "a123"),
+		run(/(\d{0,2})-/, "a123-"),
+		run(/\d*/, "ab"),
+		run(/\d*/g, "ab12", 2),
+		run(/[^]{3}/, "ab"),
 	],
 
 	"named groups in a lookbehind": run(

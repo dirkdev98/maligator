@@ -516,6 +516,129 @@ check(
 );
 String.prototype.search = savedStringSearch;
 
+let lastIndexReads = 0;
+const countedLastIndex = {
+	valueOf() {
+		lastIndexReads++;
+		return 1;
+	},
+};
+const countedSticky = /[a-c]/y;
+countedSticky.lastIndex = countedLastIndex;
+check(
+	"replacement by a string converts a lastIndex object once",
+	"abc".replace(countedSticky, "-") === "a-c" &&
+		lastIndexReads === 1 &&
+		countedSticky.lastIndex === 2,
+);
+const countedGlobal = /[a-c]/g;
+countedGlobal.lastIndex = countedLastIndex;
+check(
+	"global match resets a lastIndex object without reading it",
+	"abc".match(countedGlobal).join() === "a,b,c" &&
+		lastIndexReads === 1 &&
+		countedGlobal.lastIndex === 0,
+);
+const missedGlobals = [/q/g, /q|z/g, /q+/g].map((re) => {
+	re.lastIndex = countedLastIndex;
+	return re;
+});
+check(
+	"a global search without a match resets lastIndex too",
+	missedGlobals.every(
+		(re) =>
+			"abc".replace(re, "-") === "abc" &&
+			re.lastIndex === 0 &&
+			((re.lastIndex = 2), "abc".match(re) === null) &&
+			re.lastIndex === 0,
+	) && lastIndexReads === 1,
+);
+check(
+	"replacement by a string expands its template",
+	"a-b".replace(/(\w)-(\w)/, "$2$$$1$&$`$3") === "b$aa-b$3",
+);
+const frozenGlobal = Object.freeze(/a/g);
+check(
+	"global operations on a frozen RegExp throw",
+	throwsTypeError(() => "abc".replace(frozenGlobal, "")) &&
+		throwsTypeError(() => "abc".match(frozenGlobal)) &&
+		throwsTypeError(() => "xyz".replace(frozenGlobal, "")),
+);
+const ownExec = /a/g;
+let ownExecCalls = 0;
+ownExec.exec = () => (ownExecCalls++ % 2 === 0 ? { 0: "b", index: 1, length: 1 } : null);
+check(
+	"global operations call an own exec",
+	"abc".match(ownExec).join() === "b" &&
+		"abc".replace(ownExec, "-") === "a-c" &&
+		ownExecCalls === 4,
+);
+function moveLastIndex(target, value) {
+	"use strict";
+	target.lastIndex = value;
+	return target.lastIndex;
+}
+const movedRules = [/a/y, /b/g, /c/];
+const movedIndices = [];
+for (let i = 0; i < 9; i++) movedIndices.push(moveLastIndex(movedRules[i % 3], i));
+check(
+	"one site sets lastIndex on several RegExps",
+	movedIndices.join() === "0,1,2,3,4,5,6,7,8" &&
+		movedRules.map((rule) => rule.lastIndex).join() === "6,7,8",
+);
+const lockedRule = /a/y;
+Object.defineProperty(lockedRule, "lastIndex", { value: 3, writable: false });
+const inheritingRule = Object.create(movedRules[0]);
+const extendedRule = Object.assign(/a/y, { note: "extended" });
+let trappedSets = 0;
+const trappedRule = new Proxy(/a/y, {
+	set(target, key, value) {
+		trappedSets++;
+		return Reflect.set(target, key, value);
+	},
+});
+check(
+	"a site warmed by RegExps leaves other receivers alone",
+	throwsTypeError(() => moveLastIndex(lockedRule, 1)) &&
+		lockedRule.lastIndex === 3 &&
+		moveLastIndex(inheritingRule, 1) === 1 &&
+		movedRules[0].lastIndex === 6 &&
+		moveLastIndex(extendedRule, 2) === 2 &&
+		extendedRule.note === "extended" &&
+		moveLastIndex({ note: 0, lastIndex: 0 }, 4) === 4 &&
+		moveLastIndex(trappedRule, 5) === 5 &&
+		trappedSets === 1,
+);
+const kept = moveLastIndex(movedRules[1], { toString: () => "1" });
+check("a RegExp keeps an object as its lastIndex", movedRules[1].lastIndex === kept);
+
+const prototypeExec = RegExp.prototype.exec;
+const remaining = "a1b2c3".matchAll(/[a-z](\d)/g);
+const beforeReplacedExec = remaining.next().value;
+let wholeMatchReads = 0;
+RegExp.prototype.exec = function (subject) {
+	const match = prototypeExec.call(this, subject);
+	if (match !== null) {
+		Object.defineProperty(match, 0, {
+			get() {
+				wholeMatchReads++;
+				return "replaced";
+			},
+		});
+	}
+	return match;
+};
+const afterReplacedExec = remaining.next().value;
+RegExp.prototype.exec = prototypeExec;
+check(
+	"a RegExp iterator calls an exec replaced between its steps",
+	beforeReplacedExec[0] === "a1" &&
+		wholeMatchReads === 1 &&
+		afterReplacedExec[1] === "2" &&
+		remaining.next().value[0] === "c3" &&
+		remaining.next().done,
+);
+
 let passed = 0;
 for (const [name, condition] of results) {
 	if (condition) passed++;

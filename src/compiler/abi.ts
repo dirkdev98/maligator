@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 116;
+export const PACK_ABI_VERSION = 117;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {

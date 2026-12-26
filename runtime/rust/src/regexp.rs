@@ -23,7 +23,7 @@ use core::cell::RefCell;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 
-use regress::{AsciiScratch, Flags, Regex, WideScratch};
+use regress::{find_byte, AsciiScratch, Flags, Regex, WideScratch};
 
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
@@ -144,6 +144,16 @@ impl FastClass {
                 }
             })
             .is_ok()
+    }
+
+    /// The units below 256, as `find_byte` reads them.
+    #[inline(always)]
+    fn byte_bits(&self) -> [u8; 32] {
+        let mut bits = [0; 32];
+        for (bytes, word) in bits.chunks_exact_mut(8).zip(self.low) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        bits
     }
 
     fn complement(&self) -> Self {
@@ -418,6 +428,14 @@ trait SubjectUnit: Copy {
         None
     }
 
+    /// The index in `subject` of the first member of `class`.
+    #[inline(always)]
+    fn find_member(class: &FastClass, subject: &[Self]) -> Option<usize> {
+        subject
+            .iter()
+            .position(|unit| class.contains(unit.code_unit()))
+    }
+
     /// Whether `re`'s entry check rules out the only position the search would try.
     fn engine_rejects(re: &Regex, subject: &[Self], start: usize, sticky: bool) -> bool;
 }
@@ -450,11 +468,8 @@ impl SubjectUnit for u16 {
             let difference = word ^ repeated;
             let candidates = difference.wrapping_sub(LANE_ONES) & !difference & LANE_HIGH_BITS;
             if candidates != 0 {
-                for offset in 0..4 {
-                    if subject[position + offset] == needle {
-                        return Some(position + offset);
-                    }
-                }
+                // A borrow only flags lanes above a real match, so the lowest flag is exact.
+                return Some(position + candidates.to_le().trailing_zeros() as usize / 16);
             }
             position += 4;
         }
@@ -495,11 +510,13 @@ impl SubjectUnit for u8 {
     fn run_length(class: &FastClass, subject: &[u8]) -> usize {
         match class.stops {
             Some(stops) => find_stop(stops, subject),
-            None => subject
-                .iter()
-                .position(|unit| !class.contains(u16::from(*unit)))
-                .unwrap_or(subject.len()),
+            None => find_byte(&class.byte_bits(), false, subject).unwrap_or(subject.len()),
         }
+    }
+
+    #[inline(always)]
+    fn find_member(class: &FastClass, subject: &[u8]) -> Option<usize> {
+        find_byte(&class.byte_bits(), true, subject)
     }
 
     #[inline]
@@ -532,26 +549,27 @@ impl SubjectUnit for u8 {
 
         let needle = u8::try_from(needle).ok()?;
         let repeated = u64::from(needle) * LANE_ONES;
+        // A lane that holds only ones is never flagged and lends nothing, which leaves out
+        // the first `skipped` bits. A borrow only flags lanes above a real match, so the
+        // lowest flag is exact.
+        let find = |word: &[u8; 8], skipped: u32| {
+            let difference = (u64::from_le_bytes(*word) ^ repeated)
+                | !u64::MAX.checked_shl(skipped).unwrap_or(0);
+            let found = difference.wrapping_sub(LANE_ONES) & !difference & LANE_HIGH_BITS;
+            (found != 0).then(|| found.trailing_zeros() as usize / 8)
+        };
         let mut position = from;
-        while position + 8 <= subject.len() {
-            let word = unsafe {
-                subject
-                    .as_ptr()
-                    .add(position)
-                    .cast::<u64>()
-                    .read_unaligned()
-            };
-            let difference = word ^ repeated;
-            if difference.wrapping_sub(LANE_ONES) & !difference & LANE_HIGH_BITS != 0 {
-                for offset in 0..8 {
-                    if subject[position + offset] == needle {
-                        return Some(position + offset);
-                    }
-                }
+        while let Some(word) = subject.get(position..).and_then(<[u8]>::first_chunk) {
+            if let Some(offset) = find(word, 0) {
+                return Some(position + offset);
             }
             position += 8;
         }
-        (position..subject.len()).find(|index| subject[*index] == needle)
+        let Some(word) = subject.last_chunk() else {
+            return (position..subject.len()).find(|&at| subject[at] == needle);
+        };
+        let last = subject.len() - word.len();
+        find(word, 8 * (position - last) as u32).map(|offset| last + offset)
     }
 }
 
@@ -574,8 +592,12 @@ impl FastPattern {
         subject: &[U],
         position: usize,
     ) -> Option<usize> {
-        let limit = subject.len().min(position.saturating_add(max as usize));
-        let length = U::run_length(class, &subject[position..limit]);
+        let rest = &subject[position..];
+        let length = if max == 1 {
+            usize::from(matches!(rest, [unit, ..] if class.contains(unit.code_unit())))
+        } else {
+            U::run_length(class, &rest[..rest.len().min(max as usize)])
+        };
         (length >= min as usize).then_some(position + length)
     }
 
@@ -873,17 +895,40 @@ impl FastPattern {
         if let (FastProgram::Tree(nodes), 0, []) =
             (&self.program, self.plan_offset, self.behind.as_ref())
         {
-            if let [FastNode::EndOrClass(class)] = nodes.as_ref() {
-                let mut position = start;
-                while position < subject.len() && !class.contains(subject[position].code_unit()) {
-                    if self.anchored_start || at_start_only {
+            let single = self.anchored_start || at_start_only;
+            match nodes.as_ref() {
+                [FastNode::EndOrClass(class)] => {
+                    let rest = &subject[start..];
+                    let found = U::find_member(class, rest).unwrap_or(rest.len());
+                    if found != 0 && single {
                         return false;
                     }
-                    position += 1;
+                    slots[..2].fill((start + found) as i32);
+                    return true;
                 }
-                slots[0] = position as i32;
-                slots[1] = position as i32;
-                return true;
+                // A lone run, such as `\d+`, needs no walk over a sequence.
+                [FastNode::Repeat {
+                    class, min, max, ..
+                }] => {
+                    let mut position = start;
+                    loop {
+                        if let Some(end) = Self::repeat_end(class, *min, *max, subject, position) {
+                            slots[0] = position as i32;
+                            slots[1] = end as i32;
+                            return true;
+                        }
+                        if single {
+                            return false;
+                        }
+                        // The run here is too short, and so is each that starts inside it.
+                        position += U::run_length(class, &subject[position..]);
+                        match U::find_member(class, &subject[position..]) {
+                            Some(skipped) => position += skipped,
+                            None => return false,
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         // A fill of fixed length is a few vector stores; a variable one calls memset.
@@ -918,11 +963,14 @@ impl FastPattern {
                     None => return false,
                 }
             } else if let Some(first) = &self.first {
-                while candidate < subject.len() && !first.contains(subject[candidate].code_unit()) {
-                    candidate += 1;
-                }
-                if candidate == subject.len() {
-                    return false;
+                match subject[candidate..] {
+                    [] => return false,
+                    // Where most units are members, a search for each would cost more.
+                    [unit, ..] if first.contains(unit.code_unit()) => {}
+                    [_, ref rest @ ..] => match U::find_member(first, rest) {
+                        Some(skipped) => candidate += 1 + skipped,
+                        None => return false,
+                    },
                 }
             }
             if self.match_at(subject, candidate, slots) {
@@ -2526,7 +2574,15 @@ struct ResultMemo {
     /// The entry the next search replaces once all are in use.
     oldest: usize,
     captures: Vec<i32>,
+    /// Searches since one was last remembered.
+    unremembered: u32,
 }
+
+/// A pattern whose subjects do not recur, such as a tokenizer's rule, stops paying for
+/// the memo after this many searches. It then tries two in a row now and then, which
+/// is enough to notice a subject that has begun to recur.
+const RESULT_MEMO_PATIENCE: u32 = 64;
+const RESULT_MEMO_RETRY: u32 = 32;
 
 impl ResultMemo {
     fn new() -> Self {
@@ -2536,12 +2592,20 @@ impl ResultMemo {
             entries: Vec::new(),
             oldest: 0,
             captures: Vec::new(),
+            unremembered: 0,
         }
+    }
+
+    /// Whether to look up and record the next search.
+    #[inline(always)]
+    fn is_worthwhile(&mut self) -> bool {
+        self.unremembered = self.unremembered.wrapping_add(1);
+        self.unremembered < RESULT_MEMO_PATIENCE || self.unremembered % RESULT_MEMO_RETRY < 2
     }
 
     /// The captures of the remembered search, or None inside for one without a match.
     #[inline]
-    fn lookup(&self, subject: &[u8], start: usize, stride: usize) -> Option<Option<&[i32]>> {
+    fn lookup(&mut self, subject: &[u8], start: usize, stride: usize) -> Option<Option<&[i32]>> {
         if self.subject.as_slice() != subject {
             return None;
         }
@@ -2549,6 +2613,7 @@ impl ResultMemo {
             .entries
             .iter()
             .position(|&(memo_start, _)| memo_start == start)?;
+        self.unremembered = 0;
         let found = self.entries[row].1;
         Some(found.then(|| &self.captures[row * stride..][..stride]))
     }
@@ -3108,11 +3173,15 @@ fn fast_exec_latin1(
     // backtracks and so costs no more than the memo's subject comparison and copy.
     let memoized = subject.len() >= FAST_MISS_MEMO_SUBJECT_BYTES
         && !cp.sticky
-        && !cp.fast.as_ref().is_some_and(|fast| fast.anchored_start);
+        && !cp.fast.as_ref().is_some_and(|fast| fast.anchored_start)
+        && cp
+            .result_memo
+            .as_mut()
+            .is_none_or(ResultMemo::is_worthwhile);
     if memoized
         && cp
             .result_memo
-            .as_ref()
+            .as_mut()
             .is_some_and(|memo| matches!(memo.lookup(subject, start, 0), Some(None)))
     {
         cp.last_groups = 0;
@@ -3472,13 +3541,22 @@ unsafe fn exec_latin1_general(
     }
     let subj = unsafe { nullable_slice(subject, subject_len) };
 
-    let memoized = subject_len <= RESULT_MEMO_SUBJECT_BYTES;
+    let short = subject_len <= RESULT_MEMO_SUBJECT_BYTES;
+    let memoized = short
+        && cp
+            .result_memo
+            .as_mut()
+            .is_none_or(ResultMemo::is_worthwhile);
     let slots = 2 * (cp.re.group_count() + 1);
-    if memoized {
+    if short {
         let remembered = cp
             .result_memo
-            .as_ref()
-            .and_then(|memo| Some((memo.lookup(subj, start, slots)?, memo.subject_class)));
+            .as_mut()
+            .filter(|_| memoized)
+            .and_then(|memo| {
+                let subject_class = memo.subject_class;
+                Some((memo.lookup(subj, start, slots)?, subject_class))
+            });
         if let Some((captures, subject_class)) = remembered {
             if !execution_flags_out.is_null() {
                 unsafe { *execution_flags_out = EXEC_LATIN1 | EXEC_CACHE_HIT | subject_class };
@@ -3503,13 +3581,15 @@ unsafe fn exec_latin1_general(
             if !execution_flags_out.is_null() {
                 unsafe { *execution_flags_out = EXEC_LATIN1 | EXEC_ASCII | EXEC_CACHE_FILL };
             }
-            cp.result_memo.get_or_insert_with(ResultMemo::new).record(
-                subj,
-                EXEC_ASCII,
-                start,
-                found,
-                &cp.last_captures[..slots],
-            );
+            if memoized {
+                cp.result_memo.get_or_insert_with(ResultMemo::new).record(
+                    subj,
+                    EXEC_ASCII,
+                    start,
+                    found,
+                    &cp.last_captures[..slots],
+                );
+            }
             return finish_exec(cp, found, caps_out, caps_cap);
         }
     }
@@ -3552,7 +3632,7 @@ unsafe fn exec_latin1_general(
         let ascii = cp.ascii_eligible
             && (known_ascii(&mut cp.latin1_ascii_ranges, &range) || {
                 let ascii = subj.is_ascii();
-                if ascii && !memoized {
+                if ascii && !short {
                     cp.latin1_ascii_ranges.swap(0, 1);
                     cp.latin1_ascii_ranges[0] = Some(range);
                 }
@@ -3902,6 +3982,49 @@ mod tests {
 
     unsafe fn handle(pattern: &[u16], flags: u32) -> *mut core::ffi::c_void {
         unsafe { mal_regexp_compile(pattern.as_ptr(), pattern.len(), flags, core::ptr::null_mut(), 0) }
+    }
+
+    #[test]
+    fn byte_search_agrees_with_membership_at_every_length_and_place() {
+        let mut bits = [0u8; 32];
+        for b in [0u8, 7, 8, b'<', 0x7F, 0x80, 0xC3, 0xFF] {
+            bits[usize::from(b >> 3)] |= 1 << (b & 7);
+        }
+        let contains = |b: u8| bits[usize::from(b >> 3)] >> (b & 7) & 1 != 0;
+        for member in [true, false] {
+            let filler = (0..=255u8).find(|&b| contains(b) != member).unwrap();
+            for length in 0..40 {
+                assert_eq!(find_byte(&bits, member, &[filler; 40][..length]), None);
+                for place in 0..length {
+                    for b in 0..=255u8 {
+                        let mut bytes = [filler; 40];
+                        bytes[place] = b;
+                        let expected = (contains(b) == member).then_some(place);
+                        assert_eq!(find_byte(&bits, member, &bytes[..length]), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unit_search_finds_the_first_unit_from_every_start() {
+        for length in 0..20 {
+            for unit in [0u8, 1, b'x', 0x80, 0xFF] {
+                // The neighbours of a unit are what a borrow would flag by mistake.
+                let mut subject: Vec<u8> =
+                    (0..length).map(|at| unit ^ (at % 3 != 0) as u8).collect();
+                for _ in 0..2 {
+                    let wide: Vec<u16> = subject.iter().map(|&u| u16::from(u)).collect();
+                    for from in 0..=length {
+                        let expected = (from..length).find(|&at| subject[at] == unit);
+                        assert_eq!(u8::find_unit(&subject, from, unit.into()), expected);
+                        assert_eq!(u16::find_unit(&wide, from, unit.into()), expected);
+                    }
+                    subject[..length / 2].fill(unit ^ 1);
+                }
+            }
+        }
     }
 
     #[test]

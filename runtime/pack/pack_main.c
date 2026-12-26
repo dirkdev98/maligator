@@ -2070,6 +2070,7 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
             if (own->storage_kind != MAL_OBJECT_COMPACT) {
                 const MalHeapType type = own->header.type;
                 if (type != MAL_HEAP_OBJECT && type != MAL_HEAP_ARGUMENTS_OBJECT &&
+                    type != MAL_HEAP_REGEXP_OBJECT &&
                     (object & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE)
                     break;
             }
@@ -2145,6 +2146,14 @@ static inline void mal_poc_store_named(
     if (mal_vm_property_try_store_static(vm, object, value, cache)) {
         mal_poc_note_cached_field(site);
         return;
+    }
+    // A tokenizer sets the `lastIndex` of each of its rules at every token.
+    if (cache->mode == MAL_IC_MODE_SHAPE && mal_value_is_heap_type(object, MAL_HEAP_REGEXP_OBJECT)) {
+        MalObject *regexp = (MalObject *) mal_value_to_heap(object);
+        if (regexp->shape == cache->shape && !regexp->is_prototype) {
+            mal_vm_object_store_hit(vm, regexp, cache->slot, value);
+            return;
+        }
     }
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;

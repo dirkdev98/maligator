@@ -1420,7 +1420,11 @@ static __attribute__((noinline)) MalValue regexp_new_result(
         // Allocation cannot collect or enter JS. A concurrent marker may observe
         // spare slots, and the whole match makes this vector pointer-bearing.
         if (mal_heap_concurrent_objects_possible() && vm->heap.concurrent_objects) {
-            for (i32 i = 0; i < ngroups; ++i) array->elements[i] = mal_value_new_undefined();
+            for (i32 i = 0; i < ngroups; ++i) {
+                array->elements[i] = mal_value_new_undefined();
+                // Without this the loop becomes a library call, slower for a few slots.
+                __asm__ volatile("");
+            }
         }
         regexp_capture_values(vm, s, caps, ngroups, array->elements);
         array->dense_count = (u32) ngroups;
@@ -2849,19 +2853,19 @@ static bool regexp_replace_literal_small(
 }
 
 static MalValue regexp_canonical_replace(
-    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, MalString *replacement,
-    bool literal
+    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, MalString *replacement
 ) {
     RegexpMatchOffsets offsets = {0};
+    if (!regexp_canonical_collect(vm, re, rx, s, &offsets)) {
+        regexp_match_offsets_dispose(&offsets);
+        return mal_value_new_undefined();
+    }
+    // The result would hold exactly the subject's code units.
+    if (offsets.count == 0) return mal_value_from_string(s);
+
+    bool literal = !regexp_template_has_dollar(replacement);
     RegexpBuilder accumulated = {0};
     MalValue ret = mal_value_new_undefined();
-    if (!regexp_canonical_collect(vm, re, rx, s, &offsets)) goto done;
-
-    if (offsets.count == 0) {
-        // The result would hold exactly the subject's code units.
-        ret = mal_value_from_string(s);
-        goto done;
-    }
     if (literal && regexp_replace_literal_small(vm, s, replacement, &offsets, &ret)) goto done;
     mal_text_buffer_hint_capacity(&accumulated, mal_string_length(s));
     usize stride = 2 * (usize) offsets.groups;
@@ -3017,8 +3021,7 @@ static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalVa
             return regexp_canonical_replace_function(vm, canonical, this_value, s, replace_value);
         }
         if (!functional) {
-            return regexp_canonical_replace(vm, canonical, this_value, s, replace_string,
-                !regexp_template_has_dollar(replace_string));
+            return regexp_canonical_replace(vm, canonical, this_value, s, replace_string);
         }
     }
 
@@ -3624,10 +3627,18 @@ static bool regexp_string_iterator_advance(
         return true;
     }
 
-    bool ok;
-    MalValue match = regexp_exec_abstract(vm, iterator->regexp, iterator->string, false, &ok);
-    if (!ok) {
-        return false;
+    MalRegExpObject *canonical = nullptr;
+    MalValue match;
+    if (regexp_canonical_instance(vm, iterator->regexp, &canonical)) {
+        match = regexp_builtin_exec(vm, canonical, iterator->regexp, iterator->string,
+            REGEXP_BUILTIN_EXEC_RESULT, false, nullptr);
+        if (regexp_threw(vm)) return false;
+    } else {
+        bool ok;
+        match = regexp_exec_abstract(vm, iterator->regexp, iterator->string, false, &ok);
+        if (!ok) {
+            return false;
+        }
     }
     if (mal_value_is_null(match)) {
         iterator->done = true;
@@ -3641,7 +3652,10 @@ static bool regexp_string_iterator_advance(
     }
 
     MalString *match_str;
-    if (!regexp_get_index_string(vm, match, 0, &match_str)) {
+    if (canonical != nullptr) {
+        // The built-in exec has just made this array, with the whole match first.
+        match_str = mal_value_to_string(mal_value_to_array_object(match)->elements[0]);
+    } else if (!regexp_get_index_string(vm, match, 0, &match_str)) {
         return false;
     }
     if (mal_string_length(match_str) == 0) {
@@ -3763,20 +3777,35 @@ bool mal_regexp_try_exact_string_dispatch(
             return true;
         }
     }
-    // A global replace resets the canonical writable lastIndex before searching.
-    // Short flat Latin-1 subjects bound the extra scan on a hit; a miss runs no JS.
-    if (cached && symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE && extra_count == 1 &&
-        (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 &&
-        mal_value_is_string(string) && mal_value_is_string(extra[0])) {
+    // Neither do the global matches of a String, nor a String for a String.
+    if (cached && mal_value_is_string(string) &&
+        (symbol_slot == MAL_INTRINSIC_SYMBOL_MATCH
+            || (symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE && extra_count == 1 &&
+                mal_value_is_string(extra[0])))) {
         MalString *s = mal_value_to_string(string);
-        if (s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
+        bool replaces = symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE;
+        bool global = (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0;
+        // Short flat Latin-1 subjects bound the extra scan on a hit, and a miss then
+        // needs no room for matches.
+        if (global && s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
             mal_regexp_require_engine()->lacks_prefix_byte(
                 canonical->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
             MAL_PERF_COUNT(regexp_exec_calls);
             MAL_PERF_COUNT(regexp_fast_exec_calls);
             MAL_PERF_COUNT(regexp_latin1_exec_calls);
             mal_object_field_store_shaped(object, 0, mal_value_from_i32(0));
-            *out = string;
+            *out = replaces ? string : mal_value_new_null();
+            return true;
+        }
+        if (replaces) {
+            // The search of a global RegExp starts by setting its lastIndex.
+            if (global || regexp_canonical_last_index_is_number(canonical)) {
+                *out = regexp_canonical_replace(
+                    vm, canonical, regexp, s, mal_value_to_string(extra[0]));
+                return true;
+            }
+        } else if (global) {
+            *out = regexp_canonical_match_global(vm, canonical, regexp, s);
             return true;
         }
     }

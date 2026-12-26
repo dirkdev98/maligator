@@ -193,6 +193,86 @@ impl ByteSet for AsciiBitmap {
     }
 }
 
+impl AsciiBitmap {
+    /// The length of the run of members at the start of `bytes`.
+    #[inline(always)]
+    pub(crate) fn run_in(&self, bytes: &[u8]) -> usize {
+        let mut bits = [0; 32];
+        bits[..16].copy_from_slice(&self.0);
+        find_byte(&bits, false, bytes).unwrap_or(bytes.len())
+    }
+}
+
+/// The index of the first of `bytes` whose bit in `bits` is `member`. Byte `b` has bit
+/// `b & 7` of `bits[b >> 3]`.
+#[inline(always)]
+pub fn find_byte(bits: &[u8; 32], member: bool, bytes: &[u8]) -> Option<usize> {
+    let found = |b: u8| (bits[usize::from(b >> 3)] >> (b & 7) & 1 != 0) == member;
+    // Often the first byte decides, which is cheaper to see than to set up a vector for.
+    let (&first, rest) = bytes.split_first()?;
+    if found(first) {
+        return Some(0);
+    }
+    #[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
+    if bytes.len() >= 8 {
+        return neon::find_byte(bits, member, bytes);
+    }
+    rest.iter().position(|&b| found(b)).map(|at| at + 1)
+}
+
+#[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
+mod neon {
+    use core::arch::aarch64::*;
+
+    /// `find_byte` for at least eight bytes. A table lookup tests a whole vector of
+    /// them. The last vector overlaps the one before it, whose bytes are known by then.
+    #[inline(always)]
+    pub(super) fn find_byte(bits: &[u8; 32], member: bool, bytes: &[u8]) -> Option<usize> {
+        const BIT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        assert!(bytes.len() >= 8);
+        // SAFETY: every load reads within `bits`, `BIT` or `bytes`, and the target
+        // always has these instructions.
+        unsafe {
+            let rows = vld1q_u8_x2(bits.as_ptr());
+            let bit = vld1q_u8(BIT.as_ptr());
+            let flip = if member { 0 } else { !0u64 };
+            let mut at = 0;
+            if bytes.len() < 16 {
+                loop {
+                    let from = at.min(bytes.len() - 8);
+                    let text = vld1_u8(bytes.as_ptr().add(from));
+                    let row = vqtbl2_u8(rows, vshr_n_u8::<3>(text));
+                    let own = vqtbl1_u8(bit, vand_u8(text, vdup_n_u8(7)));
+                    let found = vget_lane_u64::<0>(vreinterpret_u64_u8(vtst_u8(row, own))) ^ flip;
+                    if found != 0 {
+                        return Some(from + found.trailing_zeros() as usize / 8);
+                    }
+                    at = from + 8;
+                    if at == bytes.len() {
+                        return None;
+                    }
+                }
+            }
+            loop {
+                let from = at.min(bytes.len() - 16);
+                let text = vld1q_u8(bytes.as_ptr().add(from));
+                let row = vqtbl2q_u8(rows, vshrq_n_u8::<3>(text));
+                let own = vqtbl1q_u8(bit, vandq_u8(text, vdupq_n_u8(7)));
+                // Four bits per byte, in order.
+                let half = vshrn_n_u16::<4>(vreinterpretq_u16_u8(vtstq_u8(row, own)));
+                let found = vget_lane_u64::<0>(vreinterpret_u64_u8(half)) ^ flip;
+                if found != 0 {
+                    return Some(from + found.trailing_zeros() as usize / 4);
+                }
+                at = from + 16;
+                if at == bytes.len() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 /// A bitmap covering all bytes.
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 #[repr(align(4))]
@@ -266,64 +346,21 @@ impl ByteBitmap {
         array
     }
 
-    /// \return the index of the first byte in the slice that is present in this
-    /// bitmap, using some unsafe tricks.
+    /// The bits as `find_byte` reads them.
     #[inline(always)]
-    fn unsafe_find_in_slice(&self, bytes: &[u8]) -> Option<usize> {
-        type Chunk = u32;
-        let bm = &self.0;
-
-        let mut offset = 0;
-        let (prefix, body, suffix) = unsafe { bytes.align_to::<Chunk>() };
-        for &byte in prefix.iter() {
-            if self.contains(byte) {
-                return Some(offset);
-            }
-            offset += 1;
+    fn bits(&self) -> [u8; 32] {
+        let mut bits = [0; 32];
+        for (pair, word) in bits.chunks_exact_mut(2).zip(self.0) {
+            pair.copy_from_slice(&word.to_le_bytes());
         }
-
-        for &chunk in body {
-            // Use native endian to match memory layout. Here index 0 is the earliest address.
-            let byte_idxs = ((chunk >> 4) & 0x0F0F0F0F).to_ne_bytes();
-            let bit_idxs = (chunk & 0x0F0F0F0F).to_ne_bytes();
-            if (bm[byte_idxs[0] as usize] & (1 << bit_idxs[0])) != 0 {
-                return Some(offset);
-            }
-            if (bm[byte_idxs[1] as usize] & (1 << bit_idxs[1])) != 0 {
-                return Some(offset + 1);
-            }
-            if (bm[byte_idxs[2] as usize] & (1 << bit_idxs[2])) != 0 {
-                return Some(offset + 2);
-            }
-            if (bm[byte_idxs[3] as usize] & (1 << bit_idxs[3])) != 0 {
-                return Some(offset + 3);
-            }
-            offset += 4;
-        }
-
-        for &byte in suffix.iter() {
-            if self.contains(byte) {
-                return Some(offset);
-            }
-            offset += 1;
-        }
-        None
+        bits
     }
 }
 
 impl ByteSearcher for ByteBitmap {
     #[inline(always)]
     fn find_in(&self, bytes: &[u8]) -> Option<usize> {
-        if cfg!(feature = "prohibit-unsafe") {
-            for (idx, byte) in bytes.iter().enumerate() {
-                if self.contains(*byte) {
-                    return Some(idx);
-                }
-            }
-            None
-        } else {
-            self.unsafe_find_in_slice(bytes)
-        }
+        find_byte(&self.bits(), true, bytes)
     }
 }
 

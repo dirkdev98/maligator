@@ -161,6 +161,14 @@ continuation of a greedy single-character loop start with disjoint classes, or
 the continuation always matches, the backtracker tries the continuation once at
 the end of the run.
 
+A lookahead often requires a run of one class and then a character outside it, as
+`(?=[\w.]+@)` does, and most text has such a run almost everywhere but rarely the
+character that ends it. Its prefixes therefore also hold that requirement, and the check
+follows the run past the second character: the first character outside the run decides.
+It gives up after sixteen characters and then admits the position, so a check stays
+constant work and the lookahead itself decides. When more prefixes need a run than a
+check can hold, all of them give theirs up.
+
 A chain of alternatives that reads forwards becomes one switch. It holds the prefixes
 of all its branches, each a bit in source order, so one lookup of the next two
 characters gives the branches worth trying. The first one runs, and one backtrack entry
@@ -207,6 +215,15 @@ limits its first character to at most half of ASCII, plus possibly every
 non-ASCII character. Non-ASCII
 characters map to every UTF-8 lead byte, as the wide searches map them, so a byte
 search never stops inside a character.
+
+# Dispatch
+
+After the analysis, a jump to an instruction that only goes elsewhere becomes that
+instruction, so a branch ends its alternation, iteration or match in one step.
+
+`find_byte` looks for the first byte in or outside a class. On AArch64 it tests sixteen
+bytes at a time with a table lookup, and elsewhere one by one. The runtime uses it for the
+patterns it matches without the backtracker as well.
 
 # Single-position searches
 

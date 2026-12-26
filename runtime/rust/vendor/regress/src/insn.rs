@@ -58,10 +58,7 @@ impl AsciiScan {
         match self {
             AsciiScan::All => text.len(),
             AsciiScan::Stops(stops) => stops.find_in(text).unwrap_or(text.len()),
-            AsciiScan::Class(class) => text
-                .iter()
-                .position(|&c| !class.contains(c))
-                .unwrap_or(text.len()),
+            AsciiScan::Class(class) => class.run_in(text),
         }
     }
 }
@@ -86,8 +83,10 @@ impl Bracket {
     }
 }
 
+/// The list of bytecode instructions. A tag of its own, rather than one hidden in the
+/// spare values of a field, keeps the matcher's dispatch to a load and a jump.
 #[derive(Debug, Clone)]
-/// The list of bytecode instructions.
+#[repr(u8)]
 pub enum Insn {
     /// The match was successful.
     Goal,

@@ -651,16 +651,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             };
             return Self::with_scm(re, input, dir, ip + 1, advance);
         };
-        let member = |c: u8| match scan {
-            AsciiScan::All => true,
-            AsciiScan::Stops(stops) => !stops.contains(&c),
-            AsciiScan::Class(class) => class.contains(c),
-        };
-        let from = usize::from(step_first);
-        if step_first && (remaining == 0 || !text.first().is_some_and(|&c| member(c))) {
-            return None;
-        }
-        let advanced = check.find_through_ascii(text, from, remaining, member)?;
+        // Choosing the scan here keeps the choice out of the loop over the text.
+        let advanced = match scan {
+            AsciiScan::All => check.find_through_ascii(text, step_first, remaining, |_| true),
+            AsciiScan::Stops(stops) => {
+                check.find_through_ascii(text, step_first, remaining, |c| !stops.contains(&c))
+            }
+            AsciiScan::Class(class) => {
+                check.find_through_ascii(text, step_first, remaining, |c| class.contains(c))
+            }
+        }?;
         Some((pos + advanced, remaining - advanced))
     }
 
@@ -914,9 +914,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     ) -> Option<Input::Position> {
         let stack_start = self.bts.len();
         debug_assert!(matches!(self.bts.last(), Some(BacktrackInsn::Exhausted)));
+        // Calls take copies of `ip` and `pos`, which then stay in registers here.
         // TODO: we are inconsistent about passing Input by reference or value.
         let input = &inp;
         let re = self.re;
+        let insns = re.insns.as_slice();
         // These are not really loops, they are just labels that we effectively 'goto'
         // to.
         #[allow(clippy::never_loop)]
@@ -934,7 +936,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     };
                 }
 
-                match re.insns.iat(ip) {
+                match insns.iat(ip) {
                     &Insn::Char(c) => {
                         let m = match <<Input as InputIndexer>::Element as ElementType>::try_from(c)
                         {
@@ -1242,9 +1244,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                             });
                             loop_data.iters = 0;
                         }
-                        match self.run_loop::<Dir>(input, fields, &mut pos, ip) {
+                        let mut next_pos = pos;
+                        match self.run_loop::<Dir>(input, fields, &mut next_pos, ip) {
                             Some(next_ip) => {
                                 ip = next_ip;
+                                pos = next_pos;
                                 continue 'nextinsn;
                             }
                             None => {
@@ -1254,15 +1258,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     }
 
                     &Insn::LoopAgain { begin } => {
-                        let act = match re.insns.iat(begin as IP) {
+                        let mut next_pos = pos;
+                        let act = match insns.iat(begin as IP) {
                             Insn::EnterLoop(fields) => {
-                                self.run_loop::<Dir>(input, fields, &mut pos, begin as IP)
+                                self.run_loop::<Dir>(input, fields, &mut next_pos, begin as IP)
                             }
                             _ => rs_unreachable!("EnterLoop should always refer to loop field"),
                         };
                         match act {
                             Some(next_ip) => {
                                 ip = next_ip;
+                                pos = next_pos;
                                 continue 'nextinsn;
                             }
                             None => break 'backtrack,
@@ -1277,10 +1283,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         ref ascii_scan,
                         ..
                     } => {
+                        let mut next_pos = pos;
                         if let Some(next_ip) = self.run_scm_loop(
                             input,
                             dir,
-                            &mut pos,
+                            &mut next_pos,
                             min_iters,
                             max_iters,
                             ip,
@@ -1289,6 +1296,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                             ascii_scan.as_ref(),
                         ) {
                             ip = next_ip;
+                            pos = next_pos;
                             continue 'nextinsn;
                         } else {
                             break 'backtrack;
@@ -1331,7 +1339,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
             // This after the backtrack loop.
             // A break 'backtrack will jump here.
-            if self.try_backtrack(input, &mut ip, &mut pos, dir) {
+            let (mut next_ip, mut next_pos) = (ip, pos);
+            if self.try_backtrack(input, &mut next_ip, &mut next_pos, dir) {
+                (ip, pos) = (next_ip, next_pos);
                 continue 'nextinsn;
             } else {
                 // We have exhausted the backtracking stack.
