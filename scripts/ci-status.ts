@@ -388,7 +388,7 @@ function clock(): string {
 	return new Date().toTimeString().slice(0, 5);
 }
 
-async function main(args: ReadonlyArray<string>): Promise<number> {
+export async function main(args: ReadonlyArray<string>): Promise<number> {
 	const { positionals: commits, values } = parseArgs({
 		args: [...args],
 		options: {
@@ -456,4 +456,4 @@ async function main(args: ReadonlyArray<string>): Promise<number> {
 	}
 }
 
-process.exitCode = await main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
