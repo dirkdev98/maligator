@@ -212,6 +212,17 @@ console.log(
 	histogram.count,
 	Object.getPrototypeOf(histogram).constructor.name,
 );
+histogram.record(0);
+console.log("histogram zero", histogram.min, histogram.max, histogram.percentile(100));
+histogram.record(1);
+console.log(
+	"histogram zero and one",
+	histogram.percentile(50),
+	histogram.percentile(100),
+);
+histogram.reset();
+histogram.record(1);
+console.log("histogram reset drops zero samples", histogram.percentile(50));
 console.log(
 	"constants",
 	constants.NODE_PERFORMANCE_GC_MAJOR,
