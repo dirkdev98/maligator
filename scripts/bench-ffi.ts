@@ -16,6 +16,7 @@ import {
 import * as path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { MaligatorLibraryContract } from "../src/public-api.d.ts";
+import { summarizeFfiRounds } from "./bench-summaries.ts";
 import { runBoundedProcess } from "./performance-process.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 
@@ -682,8 +683,6 @@ async function measure(): Promise<void> {
 	const powerAfter = text("pmset", ["-g", "batt"]);
 	if (powerBefore.includes("Battery Power") !== powerAfter.includes("Battery Power"))
 		throw new Error("Power source changed");
-	const median = (numbers: Array<number>) =>
-		[...numbers].sort((a, b) => a - b)[Math.floor(numbers.length / 2)]!;
 	save("report.json", {
 		complete: true,
 		utc: new Date().toISOString(),
@@ -706,12 +705,7 @@ async function measure(): Promise<void> {
 				return {
 					...c,
 					lane,
-					nsPerIterationMedian: median(
-						selected.map((r) => (r.output.elapsedMs * 1e6) / c.iterations),
-					),
-					peakRssBytesMedian: median(selected.map((r) => r.peakRssBytes)),
-					cpuMsMedian: median(selected.map((r) => r.cpuMs)),
-					cpuPercentMedian: median(selected.map((r) => r.cpuPercent)),
+					...summarizeFfiRounds(selected, c.iterations),
 				};
 			}),
 		),

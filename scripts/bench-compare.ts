@@ -22,6 +22,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { median } from "../bench/poc/controls/command.ts";
 import {
 	prepareHttpBinaries,
 	runHttpGcDiagnostic,
@@ -174,14 +175,6 @@ function metricPolicy(
 	if (/(Ms|wallMs)$/i.test(metricPath))
 		return { direction: "lower", thresholdPercent: 0 };
 	return undefined;
-}
-
-function median(values: Array<number>): number {
-	const sorted = [...values].sort((left, right) => left - right);
-	const middle = Math.floor(sorted.length / 2);
-	return sorted.length % 2 === 0
-		? (sorted[middle - 1]! + sorted[middle]!) / 2
-		: sorted[middle]!;
 }
 
 function regressionPercent(sample: MetricSample, direction: "higher" | "lower"): number {
