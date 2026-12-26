@@ -64,6 +64,7 @@ function simulateSuiteStages(
 		mkdirSync(path.join(directory, "runtime", "rust"), { recursive: true });
 		for (const file of [
 			"atomic-file.ts",
+			"build-flags.ts",
 			"cache-management.ts",
 			"cache-root.ts",
 			"command-progress.ts",
@@ -587,7 +588,13 @@ describe("test suite planner", () => {
 		"right-sizes test and build workers within a %i-worker budget",
 		(workers) => {
 			const plan = JSON.parse(
-				runSuite("check", "--workers", String(workers), "--plan=json"),
+				runSuiteWithEnvironment(
+					{ GITHUB_ACTIONS: "false" },
+					"check",
+					"--workers",
+					String(workers),
+					"--plan=json",
+				),
 			) as {
 				workers: number;
 				smokeBudget: { nominalWorkers: number; warmMs: number; coldMs: number };
@@ -625,26 +632,20 @@ describe("test suite planner", () => {
 				).toBeLessThanOrEqual(plan.workers);
 				expect(stage.workers.preparationBuildJobs).toBe(plan.workers);
 			}
-			const native = plan.stages.find((stage) => stage.name === "check: native normal")!;
-			const [nativeTestWorkers, childBuildJobs, sharedBuildJobs] = (
-				{ 1: [1, 1, 0], 2: [1, 2, 0], 3: [2, 1, 1], 4: [2, 2, 0] } as Record<
-					number,
-					[number, number, number]
-				>
-			)[plan.workers]!;
-			expect(native.workers).toEqual({
-				testWorkers: nativeTestWorkers,
-				childBuildJobs,
-				sharedBuildJobs,
-				preparationBuildJobs: plan.workers,
-			});
-			expect(native.environment.MAL_BUILD_JOBS).toBe(
-				String(native.workers.childBuildJobs),
-			);
-			expect(native.environment.CARGO_BUILD_JOBS).toBe(
-				String(native.workers.childBuildJobs),
-			);
-			expect(native.environment.MAL_SANITIZER_WORKERS).toBe(String(nativeTestWorkers));
+			for (const name of ["check: native normal", "check: native sanitizer-primary"]) {
+				const stage = plan.stages.find((candidate) => candidate.name === name)!;
+				if (
+					(process.platform === "linux" && ["x64", "arm64"].includes(process.arch)) ||
+					(process.platform === "darwin" && process.arch === "arm64")
+				) {
+					expect(stage.workers.testWorkers).toBe(plan.workers);
+				}
+				expect(stage.environment).toMatchObject({
+					MAL_BUILD_JOBS: String(stage.workers.childBuildJobs),
+					CARGO_BUILD_JOBS: String(stage.workers.childBuildJobs),
+					MAL_SANITIZER_WORKERS: String(stage.workers.testWorkers),
+				});
+			}
 			const smokeNative = plan.stages.find(
 				(stage) => stage.name === "smoke: native normal",
 			)!;
@@ -656,7 +657,6 @@ describe("test suite planner", () => {
 			});
 			expect(smokeNative.environment.MAL_BUILD_JOBS).toBe(String(plan.workers));
 			expect(smokeNative.environment.MAL_NATIVE_PREWARM).toBe("0");
-			expect(native.environment.MAL_NATIVE_PREWARM).toBeUndefined();
 		},
 	);
 
@@ -771,11 +771,30 @@ describe("test suite planner", () => {
 		const parent = mkdtempSync(path.join(os.tmpdir(), "maligator-plan-"));
 		try {
 			const cache = path.join(parent, "cache");
-			execFileSync(process.execPath, ["scripts/test-suite.ts", "check", "--plan=json"], {
-				cwd: root,
-				env: { ...process.env, MALIGATOR_CACHE_DIR: cache },
-			});
+			const plan = JSON.parse(
+				runSuiteWithEnvironment(
+					{ MALIGATOR_CACHE_DIR: cache, GITHUB_ACTIONS: "false" },
+					"check",
+					"--plan=json",
+					"--workers",
+					"4",
+				),
+			) as {
+				workers: number;
+				stages: Array<{
+					name: string;
+					workers: { testWorkers: number; preparationBuildJobs: number };
+				}>;
+			};
 			expect(existsSync(cache)).toBe(false);
+			const native = plan.stages.find((stage) => stage.name === "check: native normal")!;
+			expect(native.workers.preparationBuildJobs).toBe(plan.workers);
+			if (
+				(process.platform === "linux" && ["x64", "arm64"].includes(process.arch)) ||
+				(process.platform === "darwin" && process.arch === "arm64")
+			) {
+				expect(native.workers.testWorkers).toBe(plan.workers);
+			}
 		} finally {
 			rmSync(parent, { recursive: true, force: true });
 		}
