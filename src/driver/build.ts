@@ -1237,6 +1237,10 @@ async function runWithKeptEntries(
 	}
 }
 
+function cancelled({ label }: Destination): Error {
+	return new Error(`${label} was cancelled`);
+}
+
 /**
  * Ends the request of a build that activated nothing. A request file left behind
  * only supersedes builds that are older anyway, and the next build of the
@@ -1907,9 +1911,12 @@ class BuildRun {
 							trace,
 							{
 								destination: this.#c.destination,
-								changedInput: () =>
-									trace.stage("recheck-inputs", () => this.#observer.changedFile()) ??
-									this.#changedExternalInput(),
+								assertWanted: () =>
+									this.#assertWanted(
+										() =>
+											trace.stage("recheck-inputs", () => this.#observer.changedFile()) ??
+											this.#changedExternalInput(),
+									),
 								...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 							},
 							verified.product,
@@ -4106,7 +4113,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	#stopIfStale(): void {
 		const { destination, session, trace } = this.#c;
 		const stale = () => {
-			if (session.cancelled) return new Error(`${destination.label} was cancelled`);
+			if (session.cancelled) return cancelled(destination);
 			const superseded = destination.superseded();
 			if (superseded !== undefined) return superseded;
 			const notified = session.takeNotified();
@@ -4123,6 +4130,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (reason === undefined) return;
 		trace.stage("persist-modules", () => this.#persistModules());
 		throw reason;
+	}
+
+	/** Throws when the build may not publish what it made, or found, anymore. */
+	#assertWanted(changedInput: () => string | undefined): void {
+		const { destination, session } = this.#c;
+		if (session.cancelled) throw cancelled(destination);
+		const changed = changedInput();
+		if (changed !== undefined) throw new StaleInput(changed, destination.label);
 	}
 
 	/**
@@ -4300,7 +4315,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const publication: Publication = {
 			destination: this.#c.destination,
 			signed: this.#signed,
-			changedInput: () => this.#changedInput(),
+			assertWanted: () => this.#assertWanted(() => this.#changedInput()),
 			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
 			commit: (product) => trace.stage("persist", () => this.#persistHead(product)),
 			published: (product) =>

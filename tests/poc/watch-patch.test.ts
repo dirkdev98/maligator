@@ -338,6 +338,34 @@ console.log(probe(n), first());
 		persistence: "full",
 	});
 
+	test.each<readonly [name: string, edit: (target: Project) => void]>([
+		[
+			"when it would replace it",
+			({ graph }) =>
+				writeFileSync(path.join(graph.root, "lib.js"), lib().replace("1000", "2000")),
+		],
+		["when nothing changed", () => undefined],
+	])(
+		"a build cancelled right before it publishes leaves the last product %s",
+		async (_, edit) => {
+			const target = program();
+			const options = developmentBuild(target);
+			const session = new BuildSession();
+			await driverBuild(options, new Trace(), session);
+			const last = executableDigest(target);
+			edit(target);
+			const trace = new Trace();
+			const stage = trace.stage.bind(trace);
+			trace.stage = (name, run) => {
+				if (name === "publish") session.cancel();
+				return stage(name, run);
+			};
+			await expect(driverBuild(options, trace, session)).rejects.toThrow("was cancelled");
+			await session.close();
+			expect(executableDigest(target)).toBe(last);
+		},
+	);
+
 	test("the executable is modeled between two builds, so an edit doesn't wait for it", async () => {
 		const target = program();
 		const options = developmentBuild(target);

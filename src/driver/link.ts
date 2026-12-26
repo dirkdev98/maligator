@@ -23,7 +23,6 @@ import {
 } from "../process-scratch.ts";
 import { identityOf, readWithIdentity, sameIdentity, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
-import { StaleInput } from "./destination.ts";
 import type { Destination } from "./destination.ts";
 import { isWholeImage } from "./image/extent.ts";
 import { productDigest, verifiedDigest } from "./image/image.ts";
@@ -57,10 +56,11 @@ export interface Publication {
 	/** The product is a Mach-O executable, whose digest is its signature's. */
 	readonly signed: boolean;
 	/**
-	 * Rechecks the inputs the build read and returns the first changed path.
-	 * A build with a changed input is stale and publishes nothing.
+	 * Throws when nobody wants the product anymore: the build was cancelled, or an input it
+	 * read has changed. It runs under the destination's lock, as the last thing before the
+	 * product goes in place, so nothing that happened until then is missed.
 	 */
-	readonly changedInput: () => string | undefined;
+	readonly assertWanted: () => void;
 	/**
 	 * Persists the records that hold whatever does not depend on the product, before
 	 * `commit`. A link runs it while the linker works, since the build would otherwise wait
@@ -267,8 +267,7 @@ export function republish(
 	request.prepare();
 	return trace.stage("publish", () =>
 		destination.activate(trace, () => {
-			const changed = request.changedInput();
-			if (changed !== undefined) throw new StaleInput(changed, destination.label);
+			request.assertWanted();
 			assertUnchanged(current);
 			request.commit(current);
 			destination.settle();
@@ -318,9 +317,9 @@ export function confirmUnchanged(
 	trace: Trace,
 	{
 		destination,
-		changedInput,
+		assertWanted,
 		fault,
-	}: Pick<Publication, "destination" | "changedInput" | "fault">,
+	}: Pick<Publication, "destination" | "assertWanted" | "fault">,
 	current: PublishedProduct,
 	resolveAgain: () => ReadonlyArray<string>,
 ): ReadonlyArray<string> {
@@ -329,8 +328,7 @@ export function confirmUnchanged(
 		return destination.activate(trace, () => {
 			const moved = resolveAgain();
 			if (moved.length > 0) return moved;
-			const changed = changedInput();
-			if (changed !== undefined) throw new StaleInput(changed, destination.label);
+			assertWanted();
 			assertUnchanged(current);
 			destination.settle();
 			return moved;
@@ -385,8 +383,7 @@ async function publish(
 		await pendingSignalsHandled();
 		return trace.stage("publish", () =>
 			destination.activate(trace, () => {
-				const changed = request.changedInput();
-				if (changed !== undefined) throw new StaleInput(changed, destination.label);
+				request.assertWanted();
 				if (patch) {
 					const current = identityOf(patch.previous.path);
 					if (current === undefined || !sameIdentity(current, patch.previous.identity))
