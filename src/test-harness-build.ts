@@ -38,12 +38,10 @@ function report(line: string): void {
 	process.stderr.write(`${line}\n`);
 }
 
-// The native tests expose a synchronous harness. Isolate the asynchronous driver so
-// the parent never has to synchronize with its own compiler or linker callbacks.
-const scratch = mkdtempSync(
-	path.join(process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir(), "mal-fixture-entry-"),
-);
-try {
+async function buildFixture(
+	request: FixtureBuild,
+	scratch: string,
+): Promise<FixtureBuildResponse> {
 	const {
 		fixture,
 		config,
@@ -57,7 +55,7 @@ try {
 		linkMap,
 		stripped,
 		measure,
-	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
+	} = request;
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	const host = nativeRustTarget(process.platform, process.arch);
@@ -159,8 +157,31 @@ try {
 			stages: trace.stages,
 		};
 	}
-	const response: FixtureBuildResponse = { runner, pack, measurement };
-	process.stdout.write(`${JSON.stringify(response)}\n`);
+	return { runner, pack, measurement };
+}
+
+// The synchronous test harness keeps driver and linker callbacks in a child process.
+const scratch = mkdtempSync(
+	path.join(process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir(), "mal-fixture-entry-"),
+);
+try {
+	const request = JSON.parse(readFileSync(0, "utf8")) as
+		| FixtureBuild
+		| Array<FixtureBuild>;
+	if (Array.isArray(request)) {
+		const products: Array<FixtureBuildResponse> = [];
+		for (const fixture of request) {
+			try {
+				products.push(await buildFixture(fixture, scratch));
+			} catch (error) {
+				report(`building ${fixture.product} fixture ${fixture.fixture}`);
+				throw error;
+			}
+		}
+		process.stdout.write(`${JSON.stringify(products)}\n`);
+	} else {
+		process.stdout.write(`${JSON.stringify(await buildFixture(request, scratch))}\n`);
+	}
 } catch (error) {
 	if (isCompileError(error)) {
 		for (const diagnostic of error.diagnostics) report(formatDiagnostic(diagnostic));

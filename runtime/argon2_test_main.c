@@ -144,6 +144,12 @@ static void argon2_test_host_free(Argon2TestHost *context) {
     mal_host_free(context->host);
 }
 
+static void argon2_settle_workers(MalHost *host) {
+    // A terminal can arrive before its worker releases the reactor retain.
+    mal_argon2_shutdown(&host->argon2);
+    mal_reactor_poll(&host->reactor);
+}
+
 static MalArgon2Params argon2_test_params(const byte *message, usize message_len) {
     static const byte nonce[16] = "0123456789abcdef";
     return (MalArgon2Params) {
@@ -196,8 +202,7 @@ static bool argon2_single_job_completes(void) {
         }
     }
     if (task._node != nullptr) mal_host_task_release(&context.host->tasks, &task);
-    // Exactly one terminal, and the retain was released with it.
-    mal_reactor_wait(&context.host->reactor);
+    argon2_settle_workers(context.host);
     ok = ok && !gate.mismatched && gate.calls == 1
         && mal_host_tasks_pending(&context.host->tasks) == 0
         && !mal_reactor_has_pending(&context.host->reactor)
@@ -258,19 +263,21 @@ static bool argon2_copies_its_inputs(void) {
 static bool argon2_concurrent_jobs_stay_independent(void) {
     Argon2Gate gate;
     Argon2TestHost context = {0};
-    argon2_gate_init(&gate, false);
+    argon2_gate_init(&gate, true);
     bool ok = argon2_test_host_init(&context, &gate, 2, 64);
     byte messages[4][8];
-    MalHostHandle operations[4] = {0};
+    MalHostHandle operations[countof(messages)] = {0};
+    bool seen[countof(operations)] = {0};
     for (usize i = 0; i < countof(messages); i++) {
         memset(messages[i], (byte) (0x10 + i), sizeof(messages[i]));
         MalArgon2Params params = argon2_test_params(messages[i], sizeof(messages[i]));
         ok = ok
             && mal_argon2_start(context.host, &params, &operations[i]) == MAL_ARGON2_START_OK;
     }
-    int terminals = 0;
+    argon2_gate_release(&gate);
+    usize terminals = 0;
     bool tags_ok = ok;
-    while (ok && terminals < (int) countof(operations)) {
+    while (ok && terminals < countof(operations)) {
         MalHostTask task = {0};
         while (mal_host_tasks_pending(&context.host->tasks) == 0
             && mal_reactor_has_pending(&context.host->reactor)) {
@@ -282,21 +289,26 @@ static bool argon2_concurrent_jobs_stay_independent(void) {
         for (usize i = 0; i < countof(operations); i++) {
             if (operations[i] == task.operation) index = i;
         }
-        if (index == countof(operations) || task.result != MAL_HOST_TERMINAL_OK) {
+        if (index == countof(operations) || seen[index]
+            || task.kind != MAL_HOST_TASK_TERMINAL || task.result != MAL_HOST_TERMINAL_OK) {
             tags_ok = false;
         } else {
+            seen[index] = true;
             usize length = 0;
             const byte *tag = mal_argon2_result_tag(task.data, &length);
             if (length != 32) tags_ok = false;
             for (usize i = 0; tags_ok && i < length; i++) {
-                if (tag[i] != (byte) (messages[index][i % 8] + (byte) i)) tags_ok = false;
+                if (tag[i] != (byte) (messages[index][i % sizeof(messages[index])] + (byte) i)) {
+                    tags_ok = false;
+                }
             }
         }
         mal_host_task_release(&context.host->tasks, &task);
     }
-    mal_reactor_wait(&context.host->reactor);
-    ok = ok && tags_ok && terminals == (int) countof(operations) && gate.calls == 4
+    argon2_settle_workers(context.host);
+    ok = ok && tags_ok && terminals == countof(operations) && gate.calls == (int) countof(operations)
         && !gate.mismatched && !mal_reactor_has_pending(&context.host->reactor)
+        && mal_host_tasks_pending(&context.host->tasks) == 0
         && mal_host_operations_pending(&context.host->tasks) == 0;
     argon2_test_host_free(&context);
     argon2_gate_free(&gate);
@@ -333,7 +345,7 @@ static bool argon2_saturation_is_bounded(void) {
         ok = ok && task.kind == MAL_HOST_TASK_TERMINAL;
         mal_host_task_release(&context.host->tasks, &task);
     }
-    mal_reactor_wait(&context.host->reactor);
+    argon2_settle_workers(context.host);
     ok = ok && terminals == 2 && !mal_reactor_has_pending(&context.host->reactor)
         && mal_host_operations_pending(&context.host->tasks) == 0;
     argon2_test_host_free(&context);
@@ -372,7 +384,7 @@ static bool argon2_queued_cancellation_yields_one_terminal(void) {
         if (task.result == MAL_HOST_TERMINAL_OK) completed++;
         mal_host_task_release(&context.host->tasks, &task);
     }
-    mal_reactor_wait(&context.host->reactor);
+    argon2_settle_workers(context.host);
     // The cancelled job never reached a worker, so only one derivation ran.
     ok = ok && cancelled == 1 && completed == 1 && gate.calls == 1
         && !mal_reactor_has_pending(&context.host->reactor)
@@ -605,13 +617,12 @@ static bool argon2_a_failed_pool_start_stays_retryable(void) {
     ok = ok && argon2_next_terminal(context.host, operation, &task)
         && task.result == MAL_HOST_TERMINAL_OK;
     if (task._node != nullptr) mal_host_task_release(&context.host->tasks, &task);
-    mal_reactor_wait(&context.host->reactor);
+    // Only the first successful start closes the configuration window.
+    ok = ok && !mal_argon2_configure(&context.host->argon2, &config);
+    argon2_settle_workers(context.host);
     ok = ok && gate.calls == 1 && !gate.mismatched
         && !mal_reactor_has_pending(&context.host->reactor)
         && mal_host_operations_pending(&context.host->tasks) == 0;
-
-    // Once it is up the latch does hold: a configuration change is refused.
-    ok = ok && !mal_argon2_configure(&context.host->argon2, &config);
     argon2_test_host_free(&context);
     argon2_gate_free(&gate);
     return ok;

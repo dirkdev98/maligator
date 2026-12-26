@@ -36,6 +36,11 @@ tests/poc/portable.test.ts
 tests/compiler/cli-language.test.ts
 tests/compiler/inline-paths.test.ts
 tests/compiler/allocation-differential.test.ts
+tests/compiler/allocation-differential-facts.test.ts
+tests/compiler/allocation-differential-host.test.ts
+tests/compiler/allocation-differential-modules.test.ts
+tests/compiler/allocation-differential-native-paths.test.ts
+tests/compiler/allocation-differential-records.test.ts
 tests/compiler/long-bodies.test.ts
 tests/poc/regalloc-fuzz.test.ts
 tests/poc/restart.test.ts
@@ -52,6 +57,9 @@ tests/poc/records.test.ts
 tests/poc/facts-order.test.ts
 tests/poc/reverse-deps.test.ts
 tests/poc/incremental-correctness.test.ts
+tests/poc/incremental-correctness-constants.test.ts
+tests/poc/incremental-correctness-families.test.ts
+tests/poc/incremental-correctness-record-fields.test.ts
 tests/poc/contradicted-entries.test.ts
 tests/poc/worker-loss.test.ts
 tests/poc/worker-paths.test.ts
@@ -71,6 +79,7 @@ tests/image-relocation-index.test.ts
 tests/image-placement.test.ts
 tests/poc/graph-reuse.test.ts
 tests/poc/graph-record.test.ts
+tests/poc/graph-record-recovery.test.ts
 tests/poc/pack-abi.test.ts
 tests/poc/pack-integrity.test.ts
 tests/poc/resolution.test.ts

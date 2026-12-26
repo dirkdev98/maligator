@@ -199,11 +199,6 @@ const special = Array.from(
 	{ length: 300 },
 	(_, index) => [0, -0, Infinity, -Infinity, 3, -3, 1.5][(index * 5) % 7],
 );
-const checksum = (values) => {
-	let hash = 0;
-	for (const unit of show(values)) hash = (hash * 31 + unit.charCodeAt(0)) % 1_000_003;
-	return hash;
-};
 // Each site names its comparator so the compiled sort can admit it directly.
 const sorts = {
 	residue: (values) => [...values].sort(residue),
@@ -224,7 +219,7 @@ for (const [name, input] of [
 		Object.entries(sorts)
 			// Infinity % 7 is NaN, which would make the residue comparator inconsistent.
 			.filter(([kind]) => name !== "special" || !kind.startsWith("residue"))
-			.map(([kind, sort]) => `${kind}=${checksum(sort(input))}`)
+			.map(([kind, sort]) => `${kind}=${show(sort(input))}`)
 			.join(" "),
 	);
 }
