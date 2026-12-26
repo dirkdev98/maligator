@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/regexp-batch-collection.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-batch-collection-"));
@@ -28,7 +33,7 @@ describe("RegExp match collection", () => {
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			const expected = nodeReferenceOutput([fixture]);
+			const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			for (const target of [pair.compiled, pair.interpreted]) {
 				expect(
 					runToStdout(target, {

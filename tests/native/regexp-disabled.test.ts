@@ -19,7 +19,7 @@ it("withholds the RegExp constructor and prototype with locked primordials", () 
 	const fixture = path.join(outDir, "regexp-locked.mjs");
 	writeFileSync(
 		fixture,
-		`console.log(typeof RegExp, typeof globalThis.RegExp, typeof RegExp === "function");
+		`console.log(typeof RegExp, typeof globalThis.RegExp);
 		try { console.log(typeof RegExp.prototype.exec); } catch (error) { console.log(error.name); }
 		try { console.log(typeof RegExp.prototype[Symbol.match]); } catch (error) { console.log(error.name); }
 		console.log(typeof Symbol.match, "text".match({ [Symbol.match](text) { return text.toUpperCase(); } }));`,
@@ -32,7 +32,7 @@ it("withholds the RegExp constructor and prototype with locked primordials", () 
 	});
 	for (const backend of [binaries.compiled, binaries.interpreted]) {
 		expect(runToStdout(backend)).toBe(
-			"undefined undefined false\nTypeError\nTypeError\nsymbol TEXT\n",
+			"undefined undefined\nTypeError\nTypeError\nsymbol TEXT\n",
 		);
 	}
 });
