@@ -21,6 +21,9 @@ export const NO_INT32 = -(2 ** 31);
 
 export const NULLISH = Type.undefined | Type.null;
 
+/** Types whose values the collector never follows. */
+export const UNTRACED = Type.number | Type.boolean | Type.undefined | Type.null;
+
 /** Types whose conversions neither run code nor throw: no BigInt, Symbol or object. */
 export const PRIMITIVE =
 	Type.number | Type.boolean | Type.undefined | Type.null | Type.string;

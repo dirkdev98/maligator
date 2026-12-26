@@ -753,6 +753,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ARRAY_RESERVE,
     /* How many elements a loop in the place of a callback method goes over, or a negative number. */
     MAL_POC_RUNTIME_ARRAY_LOOP,
+    /* An array literal up to its first spread: the iterable, its text, how many elements follow, then those before it. */
+    MAL_POC_RUNTIME_ARRAY_FROM,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1008,6 +1010,7 @@ const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee);
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count);
 MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value);
+MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /**
  * Array destructuring `[out[0], ..., out[count - 1]] = iterable` through the
  * iterator protocol: missing elements are undefined, and an iterator that is not
@@ -1290,6 +1293,13 @@ MalValue mal_poc_await(
     MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
     const MalPocDefinition *definition);
 MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value);
+/*
+ * A yield of a running synchronous generator. `words` holds the yielded value, one past the
+ * position of the yield and the `count` words that its resumption reads. Only the first
+ * `references` of those are values; the others can be a double with any bits.
+ */
+MalValue mal_poc_yield(
+    MalVm *vm, void *entry_state, const MalValue *words, int32_t references, int32_t count, int32_t suspension);
 /*
  * Starts a resumption of the suspended activation `entry_state`: copies its
  * `capacity` slots to `out`, clears them in the activation and returns the point its

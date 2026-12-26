@@ -4793,19 +4793,12 @@ static void mal_vm_run_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_
 #endif
 
     if (function->compiled != nullptr) {
-        suspended->function = function;
-        activation->state = MAL_GENERATOR_EXECUTING;
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-        function->compiled(vm, suspended->this_value, nullptr, resume_mode,
-            sent_value, suspended->env, suspended->callee, owner);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            // Termination can bypass async settlement. Release the compiled snapshot
-            // before marking the activation completed, which ends its finalizer ownership.
-            if (owner->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
-                mal_async_function_release_frame(vm, (MalAsyncFunctionState *) owner);
-                mal_heap_cell_owns_nothing(owner);
-            }
-            activation->state = MAL_GENERATOR_COMPLETED;
+        if (!mal_vm_enter_compiled_coroutine(vm, owner, activation, function, sent_value, resume_mode) &&
+            owner->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
+            // Termination can bypass async settlement, which releases the compiled snapshot.
+            // Completed, the activation has no finalizer that would.
+            mal_async_function_release_frame(vm, (MalAsyncFunctionState *) owner);
+            mal_heap_cell_owns_nothing(owner);
         }
 #if MAL_REALMS
         mal_vm_realm_switch_to(vm, saved_realm);

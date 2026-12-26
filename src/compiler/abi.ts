@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 124;
+export const PACK_ABI_VERSION = 128;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -32,6 +32,7 @@ export const HELPERS = {
 	array: "_mal_poc_array_new",
 	arrayAppend: "_mal_poc_array_append",
 	arrayReserve: "_mal_poc_array_reserve",
+	arrayFrom: "_mal_poc_array_from",
 	destructure: "_mal_poc_destructure",
 	destructureSkipping: "_mal_poc_destructure_skipping",
 	global: "_mal_poc_global",
@@ -102,6 +103,7 @@ export const HELPERS = {
 	functionValue: "_mal_poc_function_value",
 	await: "_mal_poc_await",
 	generatorComplete: "_mal_poc_generator_complete",
+	yield: "_mal_poc_yield",
 	resume: "_mal_poc_resume",
 } as const;
 

@@ -11483,13 +11483,29 @@ class FamilyLowering {
 			at++
 		)
 			leading.push(this.#expression(elements[at]!));
-		const array = builder.emit(
-			Op.Array,
-			position,
-			0,
-			builder.operandList(leading),
-			leading.length,
-		);
+		const opening = elements[at];
+		let array: number;
+		if (!argumentsArray && opening?.type === "SpreadElement") {
+			at++;
+			const { argument } = opening;
+			const iterable = this.#expression(argument);
+			const follow = elements
+				.slice(at)
+				.filter((element) => element !== null && element.type !== "SpreadElement");
+			array = this.#runtime("arrayFrom", argument.start ?? position, [
+				iterable,
+				this.#sourceName(argument),
+				builder.number(follow.length, position),
+				...leading,
+			]);
+		} else
+			array = builder.emit(
+				Op.Array,
+				position,
+				0,
+				builder.operandList(leading),
+				leading.length,
+			);
 		let pending: Array<number> = [];
 		const flush = () => {
 			if (pending.length === 0) return;

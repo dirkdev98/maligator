@@ -495,6 +495,13 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
     return mal_array_object_new_from_values_slow(heap, prototype, values, count);
 }
 
+/** An Array of `first` and then `second`, with room for `room` more elements. The values
+ * must remain rooted across the allocation. */
+MalArrayObject *mal_array_object_new_joined(
+    MalHeap *heap, MalObject *prototype, const MalValue *first, u32 first_count,
+    const MalValue *second, u32 second_count, u32 room
+);
+
 MalArrayObject *mal_array_object_new_reserved(
     MalHeap *heap, MalObject *prototype, u32 capacity
 );

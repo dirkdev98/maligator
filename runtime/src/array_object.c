@@ -757,6 +757,24 @@ MalArrayObject *mal_array_object_new_reserved(
     return array;
 }
 
+MalArrayObject *mal_array_object_new_joined(
+    MalHeap *heap, MalObject *prototype, const MalValue *first, u32 first_count,
+    const MalValue *second, u32 second_count, u32 room
+) {
+    u32 count = first_count + second_count;
+    u32 capacity = count + room;
+#if !MAL_PERF_STATS
+    if (first_count == 0 && count != 0 && capacity <= MAL_ARRAY_INLINE_CAPACITY_MAX)
+        return mal_array_object_new_inline_values(
+            heap, prototype, count, capacity <= 4 ? 4 : (capacity + 1) & ~1u, second);
+#endif
+    MalArrayObject *array = mal_array_object_new_reserved(heap, prototype, capacity);
+    if (count == 0) return array;
+    mal_array_object_dense_build_values_reserved(array, 0, first, first_count);
+    mal_array_object_dense_build_values_reserved(array, first_count, second, second_count);
+    return array;
+}
+
 MalArrayObject *mal_array_object_new_shaped_reserved(
     MalHeap *heap, MalObject *prototype, u32 capacity,
     MalShape *shape, const MalValue *values, u32 count

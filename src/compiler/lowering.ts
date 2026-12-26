@@ -241,7 +241,14 @@ import {
 	isInt32Operator,
 	speculatesResult,
 } from "./types.ts";
-import { NO_INT32, NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
+import {
+	NO_INT32,
+	NULLISH,
+	PRIMITIVE,
+	Type,
+	TYPEOF_ANSWERS,
+	UNTRACED,
+} from "./value-types.ts";
 import {
 	dataViewAccess,
 	elementBytes,
@@ -636,6 +643,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.IsCallee ||
 				op === Op.IsEmpty ||
 				op === Op.IsNullish ||
+				op === Op.Resuming ||
 				op === Op.TypeofIs) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
@@ -754,8 +762,14 @@ function usesVector({ parameters }: Signature): boolean {
 }
 
 /** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
+/** Where and how a body resumes: always a boxed int32, which only comparisons read. */
+function isResumeCode(ir: FamilyIr, value: number): boolean {
+	return ir.op[value] === Op.Resume || ir.op[value] === Op.ResumeMode;
+}
+
 function unboxedRep(ir: FamilyIr, body: Body, types: Uint8Array, value: number): number {
 	return types[value] === Type.number &&
+		!isResumeCode(ir, value) &&
 		(ir.op[value] === Op.Phi || body.numericUse[value] === 1)
 		? DOUBLE
 		: BOXED;
@@ -2605,6 +2619,12 @@ function encode<Relocation>(
 				last,
 			);
 		};
+		if (op === Op.Resuming) {
+			asm.loadFrame(T0, invocationSlot + 16);
+			finishImmediate("ne", 64, T0, 0, true);
+			return;
+		}
+
 		const finishDoubles = (left: Double, right: Double, last = false) => {
 			const relation = RELATIONS[op]!;
 			finish(
@@ -2982,6 +3002,10 @@ function encode<Relocation>(
 				constantResult(unequal);
 				if (!targets) asm.jump(done);
 			});
+			return;
+		}
+		if (strict && isResumeCode(ir, a) && isInt32(b)) {
+			finishIntegers(unequal ? "ne" : "eq", 32, readBoxed(a, T0), readInt(b, T1), true);
 			return;
 		}
 		if (strict && (isNumber(a) || isNumber(b))) {
@@ -7000,6 +7024,30 @@ function encode<Relocation>(
 				emitControl(block, index);
 		}
 	};
+	/** The types that hold in every version of the body, any of which may resume another. */
+	const settled = (generic ?? first).types;
+	/** By suspension point, the operation that suspends there. */
+	const suspends: Array<number> = [];
+	if (resumable)
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Suspend)
+				suspends[ir.a[index]! >> Suspension.kindBits] = index;
+	/** Whether a suspension is a yield of a synchronous generator, which has a helper of its own. */
+	const yields = (suspend: number) =>
+		ir.generator &&
+		!ir.async &&
+		(ir.a[suspend]! & ((1 << Suspension.kindBits) - 1)) !== Suspension.start;
+	/**
+	 * How many of the values that a yield saves the collector looks at: up to the last that
+	 * can be a reference. A Number behind them is saved as the double it is, whatever its bits.
+	 */
+	const savedReferences = (suspend: number) => {
+		const start = ir.b[suspend]! + 2;
+		let count = ir.c[suspend]! - 2;
+		while (count > 0 && (settled[ir.operands[start + count - 1]!]! & ~UNTRACED) === 0)
+			count--;
+		return count;
+	};
 	/** Emits an operation that ends a block, or suspends or resumes the function. */
 	const emitControl = (block: number, index: number) => {
 		const op = ir.op[index]!;
@@ -7075,10 +7123,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Resuming: {
-				const to = defGeneral(index);
-				asm.loadFrame(T0, invocationSlot + 16);
-				asm.booleanImmediate(to, "ne", 64, T0, 0, TAG);
-				commitGeneral(index, to);
+				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			}
 			case Op.Resume:
@@ -7089,10 +7134,22 @@ function encode<Relocation>(
 				asm.boxInt32(RET, RET);
 				resultBoxed(index, RET);
 				return;
-			case Op.Restore:
-				asm.loadFrame(T0, regionBase + regions.get(a)! + b * 8);
+			case Op.Restore: {
+				const from = regionBase + regions.get(a)! + b * 8;
+				const suspend = suspends[c]!;
+				if (
+					yields(suspend) &&
+					b >= savedReferences(suspend) &&
+					settled[index] === Type.number
+				) {
+					asm.loadFrameDouble(D0, from);
+					resultDouble(index, D0);
+					return;
+				}
+				asm.loadFrame(T0, from);
 				resultBoxed(index, T0);
 				return;
+			}
 			case Op.ResumeMode:
 				asm.loadFrame(RET, argcSlot);
 				asm.boxInt32(RET, RET);
@@ -7120,6 +7177,27 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Suspend: {
+				if (yields(index)) {
+					// The activation has the receiver, callee and captures since it started.
+					const references = savedReferences(index);
+					asm.storeFrame(readBoxed(ir.operands[b]!, T0), vectorWord(0));
+					for (let entry = 2; entry < c; entry++) {
+						const value = ir.operands[b + entry]!;
+						if (entry - 2 >= references && settled[value] === Type.number)
+							asm.storeFrameDouble(readDouble(value, D0), vectorWord(entry));
+						else asm.storeFrame(readBoxed(value, T0), vectorWord(entry));
+					}
+					asm.constant32(T0, positionRow(inputs.positions, ir.position[index]!) + 1);
+					asm.storeFrame(T0, vectorWord(1));
+					asm.loadFrame(ARG1, invocationSlot + 16);
+					asm.frameAddress(ARG2, vectorBase);
+					asm.constant32(ARG3, references);
+					asm.constant32(ARG4, c - 2);
+					asm.constant32(ARG5, a);
+					callHelper(HELPERS.yield);
+					epilogue();
+					return;
+				}
 				for (let entry = 0; entry < c; entry++)
 					asm.storeFrame(
 						readBoxed(ir.operands[b + entry]!, T0),

@@ -10,7 +10,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
-import { Type } from "./value-types.ts";
+import { UNTRACED } from "./value-types.ts";
 
 /**
  * Operations a resume block recomputes instead of saving: they read nothing a
@@ -35,9 +35,6 @@ function recomputable(ir: FamilyIr, value: number): boolean {
 	}
 }
 
-/** Types a collector never traces. */
-const SCALAR = Type.number | Type.boolean | Type.undefined | Type.null;
-
 /**
  * A suspension saves the values live into its continuations, with possible heap
  * references first so the collector traces only a prefix. A new entry dispatches
@@ -51,7 +48,7 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	const { blockOf } = analysis;
 	const { userStart, users } = analysis.uses;
 	const { predecessorStart, predecessors } = analysis.predecessors;
-	const isScalar = (value: number) => (analysis.types[value]! & ~SCALAR) === 0;
+	const isScalar = (value: number) => (analysis.types[value]! & ~UNTRACED) === 0;
 	const fail = (message: string): never => {
 		throw new Error(`${ir.name}: ${message}`);
 	};

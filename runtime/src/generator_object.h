@@ -1,6 +1,7 @@
 #pragma once
 
 #include "./defaults.h"
+#include "gc.h"
 #include "object.h"
 #include "value.h"
 #include "vm.h"
@@ -173,6 +174,45 @@ static inline void mal_generator_note_released_storage(MalGeneratorObject *gener
         !mal_object_finalizes(&generator->object)) {
         mal_heap_cell_owns_nothing(&generator->object.header);
     }
+}
+
+/**
+ * Leaves a running generator suspended at a yield. Its frame keeps the
+ * environment it runs with; `position_entry` is one past the entry of the yield.
+ */
+static inline void mal_vm_generator_suspend_compiled(
+    MalVm *vm, MalGeneratorObject *generator, MalValue yielded, bool delegated_result,
+    i32 resume_ip, i32 position_entry
+) {
+    MalCoroutineActivation *activation = &generator->activation;
+    // Snapshot replacement shades its old slots; this independently traced field needs a barrier too.
+    mal_gc_write_barrier(activation->yielded_value);
+    activation->yielded_value = yielded;
+    activation->yielded_result = delegated_result;
+    activation->state = MAL_GENERATOR_SUSPENDED_YIELD;
+    activation->frame.instruction_pointer = resume_ip;
+    activation->frame.compiled_suspend_position_entry = position_entry;
+    mal_gc_remember_if_old(&generator->object.header);
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+}
+
+/**
+ * Runs compiled code from where its activation suspended up to its next suspension or its
+ * end. False when it threw, which completes the activation.
+ */
+static inline bool mal_vm_enter_compiled_coroutine(
+    MalVm *vm, MalHeapHeader *owner, MalCoroutineActivation *activation,
+    const MalFunction *function, MalValue sent_value, i32 resume_mode
+) {
+    MalVmFrame *suspended = &activation->frame;
+    suspended->function = function;
+    activation->state = MAL_GENERATOR_EXECUTING;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    function->compiled(vm, suspended->this_value, nullptr, resume_mode,
+        sent_value, suspended->env, suspended->callee, owner);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) return true;
+    activation->state = MAL_GENERATOR_COMPLETED;
+    return false;
 }
 
 /** Shade the snapshot, return external buffers to the pool, and detach the frame. */

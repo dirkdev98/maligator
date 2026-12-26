@@ -1127,7 +1127,8 @@ export function run(mode, n) {
 			{
 				mode: "resume",
 				calls: {
-					await: everyTime,
+					await: [1, 1],
+					yield: everyTime,
 					resume: everyTime,
 					generatorComplete: [1, 1],
 					catch: noSlowPath,
@@ -1136,7 +1137,8 @@ export function run(mode, n) {
 			{
 				mode: "throw",
 				calls: {
-					await: [iterations + 2, iterations + warmup],
+					await: [1, 1],
+					yield: [iterations + 1, iterations + warmup],
 					resume: [iterations + 2, iterations + warmup],
 					generatorComplete: [1, 1],
 				},

@@ -12562,21 +12562,14 @@ void mal_vm_op_yield_compiled(
     MalVm *vm, MalGeneratorObject *generator, MalValue yielded, bool delegated_result,
     bool await_operand, i32 value_dst, i32 mode_dst, i32 resume_ip, i32 suspend_position_entry,
     MalEnv *env) {
-    // Snapshot replacement shades its old slots; these independently traced fields need barriers too.
-    mal_gc_write_barrier(generator->activation.yielded_value);
-    generator->activation.yielded_value = yielded;
-    generator->activation.yielded_result = delegated_result;
     generator->activation.resume_value_register = value_dst;
     generator->activation.resume_mode_register = mode_dst;
-    generator->activation.state = MAL_GENERATOR_SUSPENDED_YIELD;
-    generator->activation.frame.instruction_pointer = resume_ip;
-    generator->activation.frame.compiled_suspend_position_entry = suspend_position_entry + 1;
     if (generator->activation.frame.env != nullptr) {
         mal_gc_write_barrier_env(generator->activation.frame.env);
     }
     generator->activation.frame.env = env;
-    mal_gc_remember_if_old(&generator->object.header);
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    mal_vm_generator_suspend_compiled(
+        vm, generator, yielded, delegated_result, resume_ip, suspend_position_entry + 1);
 
     // An async generator's yield settles the front request promise with
     // { value, done: false } and drives the next request; a plain `yield v` first

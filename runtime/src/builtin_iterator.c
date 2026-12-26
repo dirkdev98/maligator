@@ -1207,6 +1207,32 @@ static bool mal_vm_iterator_record_from(
     return true;
 }
 
+/**
+ * The record of a generator that iterates itself with the intrinsic `next`: neither it nor
+ * its function's `prototype` object, which nothing watches, has a property of its own.
+ */
+static bool mal_vm_generator_iterator_record(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
+    if (!mal_value_is_heap_type(value, MAL_HEAP_GENERATOR_OBJECT) || !mal_vm_generator_protocol_intact(vm)) {
+        return false;
+    }
+    const MalObject *intrinsic = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE]);
+    const MalObject *object = mal_value_to_object(value);
+    if (mal_vm_may_have_own_iterator_properties(object)) return false;
+    const MalObject *prototype = mal_object_prototype(object);
+    if (prototype != intrinsic) {
+        if (prototype == nullptr || prototype->header.type != MAL_HEAP_OBJECT ||
+            mal_vm_may_have_own_iterator_properties(prototype) ||
+            mal_object_prototype(prototype) != intrinsic) {
+            return false;
+        }
+    }
+    *record_out = (MalIteratorRecord) {
+        .iterator = value,
+        .next_method = vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT],
+    };
+    return true;
+}
+
 bool mal_vm_get_iterator_with_error(
     MalVm *vm, MalValue value, MalIteratorRecord *record_out,
     MalIteratorTypeError report, MalValue context
@@ -1215,6 +1241,7 @@ bool mal_vm_get_iterator_with_error(
         report(vm, value, context);
         return false;
     }
+    if (mal_vm_generator_iterator_record(vm, value, record_out)) return true;
     // The default method only creates the builtin iterator, so skip its lookup and call.
     MalIteratorKind kind;
     MalValue method = MAL_VALUE_EMPTY;

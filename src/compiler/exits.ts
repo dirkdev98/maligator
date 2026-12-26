@@ -121,6 +121,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.array, CREATES],
 	[HELPERS.arrayAppend, { ...CREATES, returns: Type.undefined }],
 	[HELPERS.arrayReserve, { ...CREATES, returns: Type.object }],
+	[HELPERS.arrayFrom, { ...ANYTHING, returns: Type.object }],
 	[HELPERS.object, CREATES],
 	[HELPERS.newContext, { ...CREATES, returns: Type.object }],
 	[HELPERS.copyContext, { ...CREATES, returns: Type.object }],
@@ -159,6 +160,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	// Resolving a promise reads `constructor` or `then`, which can be getters.
 	[HELPERS.await, { ...POLLS, answer: "return" }],
 	[HELPERS.generatorComplete, { ...POLLS, answer: "return" }],
+	[HELPERS.yield, { ...LEAF, answer: "return" }],
 	[HELPERS.getIterator, { ...ANYTHING, returns: Type.object }],
 	[HELPERS.entriesIterator, { ...ANYTHING, returns: Type.object }],
 	[HELPERS.openIterator, { ...ANYTHING, returns: Type.undefined }],

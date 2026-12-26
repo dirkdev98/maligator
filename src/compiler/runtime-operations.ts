@@ -178,7 +178,7 @@ function allocated(
 }
 
 /** A construction, which has a short path of its own in machine code. */
-function constructed(by: "construct" | "superConstruct"): Paths {
+function constructed(by: "arrayFrom" | "construct" | "superConstruct"): Paths {
 	const makes = { ...ANYTHING, passes: "vector", returns: Type.object } as const;
 	return [
 		{ ...makes, by, engine: "native" },
@@ -825,6 +825,12 @@ const OPERATIONS = [
 			},
 		],
 	},
+	/**
+	 * The start of an array literal up to its first spread: what is spread, its source
+	 * spelling, how many elements the literal goes on with, for which the array leaves room,
+	 * then the elements before the spread.
+	 */
+	{ name: "arrayFrom", operands: atLeast(3), paths: constructed("arrayFrom") },
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

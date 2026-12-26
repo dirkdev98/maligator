@@ -24,7 +24,7 @@ function optimized(source: string, mutablePrimordials = false): FamilyIr {
 
 const ITERATION = new Set<number>(
 	RUNTIME.flatMap(({ name }, at) =>
-		/^(?:getIterator|iterator|arraySpread|callSpread)/.test(name) ? [at] : [],
+		/^(?:getIterator|iterator|arrayFrom|arraySpread|callSpread)/.test(name) ? [at] : [],
 	),
 );
 /** What builds an array, reads one or iterates one, by name. */
@@ -38,7 +38,11 @@ const arrayOperations = ({ op, a }: FamilyIr) =>
 				? [String(code)]
 				: [],
 	);
-const arrays = ({ op }: FamilyIr) => [...op].filter((code) => code === Op.Array).length;
+const ARRAY_FROM = runtime("arrayFrom");
+const arrays = ({ op, a }: FamilyIr) =>
+	[...op].filter(
+		(code, at) => code === Op.Array || (code === Op.Runtime && a[at] === ARRAY_FROM),
+	).length;
 
 type Case = readonly [name: string, source: string];
 

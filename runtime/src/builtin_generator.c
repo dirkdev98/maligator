@@ -24,8 +24,17 @@ static bool mal_generator_resume_pair(
     MalVm *vm, MalGeneratorObject *generator, MalValue value, i32 mode,
     MalValue *value_out, bool *done_out, bool *result_out
 ) {
-    mal_vm_resume_coroutine(vm, &generator->object.header, value, mode);
     *result_out = false;
+#if !MAL_REALMS
+    // The frame of a suspended generator is no root yet, and only marking has to see it
+    // become one. No synchronous generator is what the awaiters of a stack trace hang from.
+    const MalFunction *function = mal_vm_function(vm, generator->activation.frame.function_index);
+    if (function->compiled != nullptr && !vm->isolate->gc_marking_active)
+        mal_vm_enter_compiled_coroutine(
+            vm, &generator->object.header, &generator->activation, function, value, mode);
+    else
+#endif
+        mal_vm_resume_coroutine(vm, &generator->object.header, value, mode);
 
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return false;
@@ -152,7 +161,7 @@ int mal_generator_try_iterator_resume(
     MalValue *value_out, bool *done_out
 ) {
     if (vm->completion.kind == MAL_COMPLETION_THROW ||
-        !mal_value_is_generator_object(iterator) ||
+        !mal_value_is_heap_type(iterator, MAL_HEAP_GENERATOR_OBJECT) ||
         !mal_value_is_native_function_object(method)) {
         return vm->completion.kind == MAL_COMPLETION_THROW ? -1 : 0;
     }

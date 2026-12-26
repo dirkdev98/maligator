@@ -31,6 +31,7 @@
 #include "builtin_string.h"
 #include "error_text.h"
 #include "gc.h"
+#include "builtin_generator.h"
 #include "generator_object.h"
 #include "builtin_async_iterator.h"
 #include "hex.h"
@@ -2949,6 +2950,33 @@ MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
     return values[function];
 }
 
+/* Resumption shades and clears the traced prefix before the next snapshot replaces it. */
+static inline __attribute__((always_inline)) void mal_poc_save_snapshot(
+    MalVmFrame *frame, const MalValue *values, int32_t references, int32_t count
+) {
+    MalValue *slots = frame->registers;
+    int32_t traced = 0;
+#pragma clang loop vectorize(disable)
+    for (int32_t slot = 0; slot < references; slot++) {
+        slots[slot] = values[slot];
+        if (mal_value_is_heap(values[slot])) traced = slot + 1;
+    }
+#pragma clang loop vectorize(disable)
+    for (int32_t slot = references; slot < count; slot++) slots[slot] = values[slot];
+    frame->compiled_register_count = traced;
+}
+
+MalValue mal_poc_yield(
+    MalVm *vm, void *entry_state, const MalValue *words, int32_t references, int32_t count, int32_t suspension
+) {
+    MalGeneratorObject *generator = entry_state;
+    mal_poc_save_snapshot(&generator->activation.frame, words + 2, references, count);
+    int32_t kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
+    mal_vm_generator_suspend_compiled(vm, generator, words[0], kind == MAL_POC_SUSPENSION_DELEGATE,
+        suspension >> MAL_POC_SUSPENSION_KIND_BITS, (int32_t) words[1]);
+    return MAL_VALUE_UNDEFINED;
+}
+
 MalValue mal_poc_await(
     MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
     const MalPocDefinition *definition) {
@@ -2989,15 +3017,7 @@ MalValue mal_poc_await(
         owner = &state->header;
     }
 
-    // Resumption shades and clears the traced prefix before the next snapshot replaces it.
-    MalCoroutineActivation *activation = mal_coroutine_activation(owner);
-    MalValue *slots = activation->frame.registers;
-    int32_t traced = 0;
-    for (int32_t slot = 0; slot < saved; slot++) {
-        slots[slot] = operands[2 + slot];
-        if (mal_value_is_heap(slots[slot])) traced = slot + 1;
-    }
-    activation->frame.compiled_register_count = traced;
+    mal_poc_save_snapshot(&mal_coroutine_activation(owner)->frame, operands + 2, saved, saved);
     mal_gc_remember_if_old(owner);
     if (kind == MAL_POC_SUSPENSION_AWAIT) {
         mal_vm_op_await_compiled(vm, owner, operands[0], -1, -1, point, position, env);
@@ -3024,10 +3044,15 @@ int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capa
     if (owner == nullptr ||
         (owner->type != MAL_HEAP_ASYNC_FUNCTION_STATE && owner->type != MAL_HEAP_GENERATOR_OBJECT)) abort();
     MalVmFrame *frame = &mal_coroutine_activation(owner)->frame;
+    // Most bodies keep a few values, for which copying one by one is the short way.
+#pragma clang loop vectorize(disable)
     for (int32_t slot = 0; slot < capacity; slot++) out[slot] = frame->registers[slot];
-    mal_coroutine_clear_snapshot(frame->registers, frame->compiled_register_count,
-        frame->compiled_trace_mask);
-    frame->compiled_register_count = 0;
+    // A snapshot without references leaves nothing to clear.
+    if (frame->compiled_register_count != 0) {
+        mal_coroutine_clear_snapshot(frame->registers, frame->compiled_register_count,
+            frame->compiled_trace_mask);
+        frame->compiled_register_count = 0;
+    }
     return frame->instruction_pointer;
 }
 
@@ -3393,6 +3418,19 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
     MalIteratorRecord record = mal_poc_record_of(record_value);
     MalValue value = MAL_VALUE_UNDEFINED;
     bool done = false;
+    if (mal_value_is_heap_type(record.iterator, MAL_HEAP_GENERATOR_OBJECT)) {
+        int resumed = mal_generator_try_iterator_resume(
+            vm, record.iterator, record.next_method, false, &value, &done);
+        if (resumed == 1) return done ? MAL_VALUE_EMPTY : value;
+        if (resumed < 0) return MAL_VALUE_UNDEFINED;
+        // A sync yield* hands over the result object of the iterator it delegates to.
+        if (resumed == 2) {
+            MalValue result = value;
+            value = MAL_VALUE_UNDEFINED;
+            if (!mal_vm_iterator_read_result(vm, result, &value, &done)) return MAL_VALUE_UNDEFINED;
+            return done ? MAL_VALUE_EMPTY : value;
+        }
+    }
     // Most steps of a builtin iterator run no code and allocate nothing, so they need no roots.
     MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(&record);
     if (cursor != nullptr && mal_vm_iterator_try_step_in_place(cursor, &value, &done)) return value;
@@ -3613,6 +3651,44 @@ void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, i
     mal_poc_destructure_steps(vm, iterable, out, count, skipped);
 }
 
+/*
+ * At most how many values a spread of `source` gives, for a source whose iteration runs no
+ * code: a Set, a Map or a String that `cursor` admitted. A String has fewer when a
+ * surrogate pair makes one value.
+ */
+static u32 mal_poc_spread_bound(MalValue source, const MalDeferredValuesCursor *cursor) {
+    usize bound = cursor->string ? mal_string_length(mal_value_to_string(source))
+        : mal_value_is_set_object(source) ? mal_set_object_size(mal_value_to_set_object(source))
+        : mal_map_object_size(mal_value_to_map_object(source));
+    return bound <= UINT32_MAX / 4 ? (u32) bound : 0;
+}
+
+/*
+ * Appends all values of such a source to an array that only this code has. The members of
+ * a Set need no pin of their storage, since nothing can change it meanwhile.
+ */
+static bool mal_poc_spread_bounded(
+    MalVm *vm, MalArrayObject *array, MalValue source, MalDeferredValuesCursor *cursor
+) {
+    u32 bound = mal_poc_spread_bound(source, cursor);
+    if (bound == 0 || array->dense_deopted || array->length != array->dense_count ||
+        array->length > UINT32_MAX / 4 || !mal_array_object_dense_reserve(array, array->length + bound))
+        return false;
+    if (mal_value_is_set_object(source)) {
+        MalSetIter members;
+        mal_set_iter_init(&members, mal_value_to_set_object(source)->entries);
+        MalValue member;
+        while (mal_set_iter_next(&members, &member))
+            mal_array_object_fresh_dense_append_reserved(array, mal_collection_member_value(member));
+        return true;
+    }
+    MalValue value;
+    bool done = false;
+    while (mal_vm_deferred_values_step(vm, source, cursor, &value, &done) && !done)
+        mal_array_object_fresh_dense_append_reserved(array, value);
+    return true;
+}
+
 /* Every value `iterable` yields, appended to `array`. */
 static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, MalValue name) {
     // The array, then the source or the record, then the value in flight stay rooted while
@@ -3630,6 +3706,8 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
             source->dense_count == source->length &&
             mal_array_object_dense_append_many(
                 mal_value_to_array_object(array), source->elements, source->length);
+        if (source == nullptr)
+            done = mal_poc_spread_bounded(vm, mal_value_to_array_object(array), iterable, &cursor);
         while (!done && vm->completion.kind != MAL_COMPLETION_THROW &&
             mal_vm_deferred_values_step(vm, iterable, &cursor, &roots[3], &done) && !done)
             mal_poc_append(vm, array, roots[3]);
@@ -3797,6 +3875,36 @@ MalValue mal_poc_get_prototype(MalVm *vm, MalValue object) {
     return mal_vm_op_load_prototype(object);
 }
 
+
+MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    (void) function;
+    mal_poc_stress_effect(vm);
+    if (count < 3 || !mal_value_is_int32(operands[2])) abort();
+    MalValue iterable = operands[0];
+    const MalValue *leading = operands + 3;
+    u32 before = (u32) count - 3;
+    u32 after = (u32) mal_value_to_i32(operands[2]);
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+    MalDeferredValuesCursor cursor;
+    if (mal_vm_deferred_array_values_try_begin(vm, iterable, &cursor)) {
+        const MalArrayObject *source = mal_value_to_array_object(iterable);
+        u64 length = (u64) before + source->length;
+        // Iterating it runs no code and finds no hole, so the elements are copied as they are.
+        if (!source->dense_maybe_holey && !source->dense_deopted && source->dense_count == source->length &&
+            length + after <= UINT32_MAX / 2)
+            return mal_value_from_array_object(mal_array_object_new_joined(
+                &vm->heap, prototype, leading, before, source->elements, source->length, after));
+    }
+    u64 bound = mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor) && (cursor.string || cursor.collection)
+        ? (u64) mal_poc_spread_bound(iterable, &cursor) + after : 0;
+    MalValue array = mal_value_from_array_object(mal_array_object_new_joined(
+        &vm->heap, prototype, leading, before, nullptr, 0, (u32) bound));
+    MalRootSpan span;
+    mal_gc_root(&span, &array, 1);
+    mal_poc_array_spread(vm, array, iterable, operands[1]);
+    mal_gc_unroot(&span);
+    return array;
+}
 
 /*
  * V8's TypeError for destructuring null or undefined, which names the first
@@ -6385,6 +6493,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 3 || !mal_value_is_array_object(operands[0])) abort();
         mal_poc_array_spread(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ARRAY_FROM:
+        return mal_poc_array_from(vm, function, operands, count);
     case MAL_POC_RUNTIME_REQUIRE_DESTRUCTURABLE:
         if (count != 3) abort();
         mal_poc_require_destructurable(vm, operands[0], operands[1], operands[2]);
