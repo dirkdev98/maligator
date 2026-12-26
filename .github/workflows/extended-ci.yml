@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: extended-ci
+  group: extended-ci-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -147,7 +147,11 @@ jobs:
           retention-days: 7
 
   slow-units:
-    name: Slow unit integration
+    name: Slow unit integration ${{ matrix.shard }}/3
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
@@ -174,7 +178,9 @@ jobs:
 
       - name: Run slow unit integration tests
         shell: bash
-        run: npm run test:unit:full-only -- $(grep -vE '^[[:space:]]*(#|$)' tests/test-suite-unit-full-only.txt)
+        run: >-
+          npm run test:full -- --workers 4 --policy complete --lane slow-units
+          --shard ${{ matrix.shard }}/3
 
       - name: Retain native libraries for later runs
         if: always()

@@ -93,7 +93,7 @@ Options:
                                cases after the first regression and record the rest
                                as NOT_RUN in an incomplete report
   --random                     run a non-baseline random sample
-  --shard INDEX/COUNT          run every COUNT-th selected test starting at INDEX
+  --shard INDEX/COUNT          run one shard of the deterministic test partition
   --shuffle <seed>             execute keys in a seeded random order
   --report-dir <dir>           write reports there instead of ${TEST262_METADATA.reportPath}
   --measure                    record each execution's peak RSS (Darwin)

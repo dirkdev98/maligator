@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   # Keep the cold scheduled check and explicit requests out of the push queue.
-  group: native-remainder-${{ github.event_name }}
+  group: native-remainder-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -26,16 +26,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 3 }
-          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 3 }
-          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 3 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 2 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 2 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 2 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 2 }
+          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 5 }
+          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 5 }
+          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 5 }
+          - { os: ubuntu-26.04, lane: native, shard: 4, shards: 5 }
+          - { os: ubuntu-26.04, lane: native, shard: 5, shards: 5 }
+          - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 3 }
+          - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 3 }
+          - { os: ubuntu-26.04, lane: sanitizer, shard: 3, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 5 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 5 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 5 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 4, shards: 5 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 5, shards: 5 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 3, shards: 3 }
           - { os: macos-15, lane: native, shard: 1, shards: 3, weights: "3,3,2" }
           - { os: macos-15, lane: native, shard: 2, shards: 3, weights: "3,3,2" }
           - { os: macos-15, lane: native, shard: 3, shards: 3, weights: "3,3,2" }

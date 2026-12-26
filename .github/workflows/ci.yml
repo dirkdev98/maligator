@@ -278,7 +278,7 @@ jobs:
   # the linux-*-reports artifacts and would reject a full-tier report, so these jobs
   # stay outside it, name their artifacts apart, and each job's status is its verdict.
   linux-driver:
-    name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}driver ${{ matrix.shard }}/2
+    name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}driver ${{ matrix.shard }}/3
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     permissions:
@@ -289,7 +289,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -310,7 +310,7 @@ jobs:
       - name: Run the driver lane
         run: >-
           npm run test:full -- --workers 4 --policy complete --lane driver
-          --shard ${{ matrix.shard }}/2
+          --shard ${{ matrix.shard }}/3
 
       - name: Retain verification reports
         if: "!cancelled()"

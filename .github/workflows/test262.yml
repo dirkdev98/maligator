@@ -21,13 +21,13 @@ concurrency:
 
 jobs:
   test262:
-    name: Test262 ${{ matrix.shard }}/4
+    name: Test262 ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,8 +57,7 @@ jobs:
           CORPUS_REVISION: ${{ inputs.corpus_revision }}
         run: npm run test262:prepare -- --corpus "$CORPUS_REVISION"
 
-      # Both language variants over a quarter of the corpus, so each shard folds them per
-      # test exactly as a full run does and the report job can merge the quarters.
+      # Keep both language variants on the same shard for the per-file verdict.
       - name: Run the Test262 shard
         env:
           CORPUS_REVISION: ${{ inputs.corpus_revision }}
@@ -68,7 +67,7 @@ jobs:
             corpus_args+=(--corpus "$CORPUS_REVISION")
           fi
           MALIGATOR_WORKERS="$(nproc)" node scripts/test262.ts --canonical --backend compiled \
-            --mode normal --shard ${{ matrix.shard }}/4 --check --policy complete \
+            --mode normal --shard ${{ matrix.shard }}/${{ strategy.job-total }} --check --policy complete \
             --defer-regression-check "${corpus_args[@]}"
 
       # One artifact per shard for the whole run: rerunning a failed shard replaces only its
@@ -78,7 +77,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test262-shard-${{ matrix.shard }}-of-4-${{ github.run_id }}
+          name: test262-shard-${{ matrix.shard }}-${{ github.run_id }}
           overwrite: true
           path: |
             .cache/mal-build/test262/report-*.json
@@ -105,7 +104,7 @@ jobs:
       - name: Download the shard reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: test262-shard-*-of-4-${{ github.run_id }}
+          pattern: test262-shard-*-${{ github.run_id }}
           path: .cache/test262-shards
 
       # The audit plans the run again from the pinned corpus, so this job needs its own
@@ -121,8 +120,7 @@ jobs:
           CORPUS_REVISION: ${{ inputs.corpus_revision }}
         run: npm run test262:prepare -- --corpus "$CORPUS_REVISION"
 
-      # Fails unless every shard reported its complete quarter of one plan against the
-      # same baseline.
+      # Every shard must report its part of one plan against the same baseline.
       - name: Merge the shard reports
         run: >-
           node scripts/test262-merge.ts .cache/mal-build/test262/report-compiled-normal-combined.json

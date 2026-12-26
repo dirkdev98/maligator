@@ -50,7 +50,8 @@ type Lane =
 	| "standards"
 	| "compiler"
 	| "rust"
-	| "driver";
+	| "driver"
+	| "slow-units";
 const lanes: ReadonlyArray<Lane> = [
 	"quality",
 	"native",
@@ -59,6 +60,7 @@ const lanes: ReadonlyArray<Lane> = [
 	"compiler",
 	"rust",
 	"driver",
+	"slow-units",
 ];
 
 interface Command {
@@ -131,7 +133,7 @@ Focused lanes:
 Options:
   --policy bail|complete  stop at the first failure or finish every stage
   --exclude-quality       omit type-check/lint and report the excluded coverage
-  --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust, driver
+  --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust, driver, slow-units
   --native-remainder      full tier's native complement only, including macOS leak checks
   --shard INDEX/COUNT     run one duration-balanced part of the selected --lane
   --shard-weights N,...  give each shard a relative share of the lane (default: equal)
@@ -708,12 +710,15 @@ assertCompleteSelection(
 	[selfHostedScript],
 );
 
-const fullOnlyUnitCommand = npm("full: full-only unit suite", "test:unit:full-only", [
-	"--run",
-	...vitestPolicy,
-	"--sequence.seed=1",
-	...fullOnlyUnit.filter((entry) => !driverUnitSet.has(entry)),
-]);
+const fullOnlyUnitCommand: Command = {
+	...npm("full: full-only unit suite", "test:unit:full-only", [
+		"--run",
+		...vitestPolicy,
+		"--sequence.seed=1",
+		...fullOnlyUnit.filter((entry) => !driverUnitSet.has(entry)),
+	]),
+	lane: "slow-units",
+};
 // Driver tests build executables against a prepared runtime pack, so they run as a
 // lane of their own on each host a pack targets.
 const driverCommand: Command = {
@@ -848,7 +853,13 @@ function median(values: Iterable<ShardSeconds>): ShardSeconds {
 /** Split the selected stages' test files, keeping each file-less stage whole. */
 function shardCommands(commands: Array<Command>, request: ShardRequest): Array<Command> {
 	const durations = readShardDurations(root, process.platform, lane);
-	const fallbackSeconds = median(durations.files.values());
+	const observedFiles = commands.flatMap(testFiles).flatMap((file) => {
+		const seconds = durations.files.get(file);
+		return seconds === undefined ? [] : [seconds];
+	});
+	const fallbackSeconds = median(
+		observedFiles.length > 0 ? observedFiles : durations.files.values(),
+	);
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		if (files.length === 0) {
@@ -864,9 +875,16 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 			seconds: durations.files.get(file) ?? fallbackSeconds,
 		}));
 	});
-	const selected = new Set(
-		partitionShards(items, request.count, request.weights)[request.index - 1],
+	const partitions = partitionShards(items, request.count, request.weights);
+	const assigned = partitions.flat();
+	if (assigned.length !== items.length || new Set(assigned).size !== items.length)
+		throw new Error("shards must assign every stage and test file exactly once");
+	assertCompleteSelection(
+		"shards",
+		items.map(({ id }) => id),
+		assigned,
 	);
+	const selected = new Set(partitions[request.index - 1]);
 	return commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		const kept = files.filter((file) => selected.has(`${stage}:${file}`));
@@ -886,7 +904,18 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 }
 
 const laneSmokeCommands = allSmokeCommands.filter(included);
-const laneLaterCommands = allLaterCommands.filter(included);
+const laneLaterCommands = allLaterCommands.filter(included).map((command) => {
+	// Extended CI also exercises relocation after preparing a fresh pack in the
+	// fixture itself. The driver lane relocates a copy of the prebuilt pack.
+	const relocation = "tests/poc/relocatable-pack.test.ts";
+	if (
+		lane === "slow-units" &&
+		command === fullOnlyUnitCommand &&
+		driverUnitSet.has(relocation)
+	)
+		return { ...command, args: [...command.args, relocation] };
+	return command;
+});
 const shardedCommands =
 	shard === undefined
 		? undefined
