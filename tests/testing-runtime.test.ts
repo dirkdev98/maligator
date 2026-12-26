@@ -322,6 +322,18 @@ describe("matchers", () => {
 			.toThrow(/route/);
 	});
 
+	test("matches array containment by element identity", async () => {
+		const item = { id: 1 };
+		const equal = { id: 1 };
+		void runtime.expect([item]).toContain(item);
+		void runtime.expect([item]).not.toContain(equal);
+		expect(() => {
+			void runtime.expect([item]).toContain(equal);
+		}).toThrow(/toContain failed/);
+		await runtime.expect(Promise.resolve([item])).resolves.not.toContain(equal);
+		void runtime.expect("garden").toContain("ard");
+	});
+
 	test("returns owned assertion details and a structural diff", async () => {
 		runtime.test("failure", () => {
 			void runtime.expect({ status: 200, body: [1, 2] }).toEqual({

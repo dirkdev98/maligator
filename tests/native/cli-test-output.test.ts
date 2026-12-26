@@ -97,6 +97,15 @@ it("keeps the results from before a test that ends the program", () => {
 	);
 }, 300_000);
 
+it("reports a containment failure for a different object with equal properties", () => {
+	const { status, stdout, stderr } = runTests({
+		"store.test.ts":
+			'test("contains the stored item", () => expect([{ id: 1 }]).toContain({ id: 1 }));\n',
+	});
+	expect(status, stderr).toBe(1);
+	expect(stdout).toMatch(/contains the stored item\n  AssertionError:/);
+}, 300_000);
+
 it("fails when no test has the name that was asked for", () => {
 	const files = { "one.test.ts": 'test("counts", () => { expect(1).toBe(1); });\n' };
 	const { status, stderr } = runTests(files, "--run", "cuonts");
