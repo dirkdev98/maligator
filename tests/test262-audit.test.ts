@@ -319,7 +319,9 @@ describe("Test262 audit", () => {
 		"rejects malformed transition lists %j",
 		({ regressions }) => {
 			const clean = report(runRows());
-			const malformed = JSON.parse(JSON.stringify({ ...clean.report, regressions }));
+			const malformed = JSON.parse(
+				JSON.stringify({ ...clean.report, regressions }),
+			) as typeof clean.report;
 			expect(faults({ reports: [{ ...clean, report: malformed }] })).toEqual(
 				new Set(["transitions"]),
 			);
