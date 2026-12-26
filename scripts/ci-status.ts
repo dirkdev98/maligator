@@ -216,12 +216,25 @@ interface CommitStatus {
 	}>;
 }
 
+function matchesWorkflow(run: WorkflowRun, file: string): boolean {
+	return run.path.split("@", 1)[0] === `.github/workflows/${file}`;
+}
+
+function legacyTest262Run(github: GitHub, sha: string): WorkflowRun | undefined {
+	// Older Test262 runs started from CI's completion and recorded whatever main
+	// was then as head_sha. Their titles carry the commits they checked out.
+	const { workflow_runs: runs } = github.get<{ workflow_runs: Array<WorkflowRun> }>(
+		`${REPO}/actions/workflows/test262.yml/runs?event=workflow_run&per_page=${PAGE_SIZE}`,
+		true,
+	);
+	return runs.find(({ display_title }) => display_title === `Test262 ${sha}`);
+}
+
 function commitStatus(github: GitHub, sha: string): CommitStatus {
 	const runs = pushRuns(github, sha);
 	const workflows = PUSH_WORKFLOWS.map(({ name, file, pathFiltered }) => {
 		const run = runs.find(
-			({ event, path }) =>
-				event !== "pull_request" && path.split("@", 1)[0] === `.github/workflows/${file}`,
+			(run) => run.event !== "pull_request" && matchesWorkflow(run, file),
 		);
 		return { name, run, pathFiltered, missing: "not started" };
 	});
@@ -239,28 +252,15 @@ function commitStatus(github: GitHub, sha: string): CommitStatus {
 		} else verdicts.push(runVerdict(workflow.run));
 	}
 
-	// Test262 starts from CI's completion on whatever main is then, so its head_sha can
-	// name a later commit. Its run name carries the commit it checked out.
-	const { workflow_runs: test262Runs } = github.get<{
-		workflow_runs: Array<WorkflowRun>;
-	}>(
-		`${REPO}/actions/workflows/test262.yml/runs?event=workflow_run&per_page=${PAGE_SIZE}`,
-		true,
-	);
-	const test262Run = test262Runs.find(
-		({ display_title }) => display_title === `Test262 ${sha}`,
-	);
+	const test262Run =
+		runs.find((run) => run.event === "push" && matchesWorkflow(run, "test262.yml")) ??
+		legacyTest262Run(github, sha);
 	const ciVerdict = runVerdict(ciRun);
 	workflows.push({
 		name: "Test262",
 		run: test262Run,
 		pathFiltered: undefined,
-		missing: {
-			failed: "not run, CI failed",
-			pending: "waits for CI",
-			passed: "no run names this commit yet",
-			incomplete: "no completed CI gate",
-		}[ciVerdict],
+		missing: "no run matches this commit yet",
 	});
 	if (test262Run !== undefined || ciVerdict !== "failed")
 		verdicts.push(runVerdict(test262Run));

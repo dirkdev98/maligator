@@ -360,10 +360,10 @@ complete report has no regressions and newly passing tests, as long as the teste
 revision is still `main`. Regressions are never accepted into the baseline. Manually
 dispatched runs check the existing baseline without changing it or touching the issue.
 
-A run is named after the commit it tested, because a run started after CI records the
-`main` of that moment as its head, and the report job annotates it with the regression
-and improvement counts. `npm run ci:status -- <sha>` uses both to report a pushed
-commit's push runs, Test262 included, in one view.
+`npm run ci:status -- <sha>` reports the commit's push workflows, including Test262.
+It matches push-triggered Test262 runs by head SHA and falls back to the run title
+for CI-triggered runs, whose head SHA can refer to a different commit. The Test262
+report job supplies the regression and improvement counts.
 With `--wait`, it rechecks the workflow runs every 15 seconds subject to GitHub's
 rate limits. It uses conditional requests between polls and shows job details for
 completed workflows when it prints the verdict.
