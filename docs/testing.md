@@ -450,6 +450,9 @@ Each test-suite execution prints a retained machine-readable report at
 `.cache/mal-build/test-suite/runs/<run-id>/report.json`. In-progress reports are updated
 in that run directory; completed reports are retained across subsequent runs. The latest
 report is also published atomically at `report-<tier>[-<lane>].json` for discovery.
+By default, stage logs are saved beside the report and linked by its `outputPath`
+fields. Failures print a short excerpt and the stage log path. Pass `--full-output`
+to stream the complete stage output. GitHub Actions streams it in the job log.
 Native-remainder runs use `report-full-native-remainder[-<lane>].json` so they never
 replace the latest complete full-gate report. Reports record the Git revision, dirty
 state, a content digest of tracked and non-ignored untracked files, host/Node/compiler

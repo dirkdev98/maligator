@@ -167,6 +167,8 @@ environment; changed source or incomplete coverage cannot establish acceptance.
 
 ## Artifact hygiene
 
+- Suite runs retain stage logs beside the report and print a limited excerpt
+  for failures. Use `--full-output` to stream every stage.
 - Use one task-scoped `.cache/` directory for retained evidence and OS temporary
   directories with cleanup in `finally` for disposable intermediates. Keep profiles,
   logs, captures, and scratch scripts out of tracked directories.

@@ -31,13 +31,14 @@ function stageInvocation(output: string, stage: string): string {
 }
 
 function simulateSuiteStages(
-	stages: Array<{ durationMs: number; status: number }>,
+	stages: Array<{ durationMs: number; status: number; output?: string }>,
 	policy: "bail" | "complete" = "bail",
 	options: {
 		runs?: number;
 		lane?: string;
 		changeSource?: boolean;
 		nativeRemainder?: boolean;
+		fullOutput?: boolean;
 	} = {},
 ) {
 	const directory = mkdtempSync(path.join(os.tmpdir(), "maligator-smoke-budget-"));
@@ -82,6 +83,7 @@ function simulateSuiteStages(
 					policy,
 					...(options.lane === undefined ? [] : ["--lane", options.lane]),
 					...(options.nativeRemainder ? ["--native-remainder"] : []),
+					...(options.fullOutput ? ["--full-output"] : []),
 				],
 				{
 					cwd: directory,
@@ -89,6 +91,7 @@ function simulateSuiteStages(
 					env: {
 						...process.env,
 						CC: "cc",
+						GITHUB_ACTIONS: "false",
 						MALIGATOR_CACHE_DIR: path.join(directory, "cache"),
 						MAL_TEST_SUITE_FAKE_STAGES: JSON.stringify(stages),
 						MAL_TEST_SUITE_SOURCE_CHANGE: options.changeSource ? "1" : "0",
@@ -109,7 +112,7 @@ function simulateSuiteStages(
 			passed: boolean;
 			source: { consistent: boolean | null };
 			scope: { coversEntireTier: boolean };
-			stages: Array<{ name: string; status: number }>;
+			stages: Array<{ name: string; status: number; outputPath: string | null }>;
 		};
 		const retained = readdirSync(
 			path.join(directory, ".cache/mal-build/test-suite/runs"),
@@ -127,6 +130,11 @@ function simulateSuiteStages(
 			stderr: result.stderr,
 			report,
 			retained,
+			stageOutput: report.stages.map(({ outputPath }) =>
+				outputPath === null
+					? null
+					: readFileSync(path.join(directory, outputPath), "utf8"),
+			),
 			fullSmokeStamp: existsSync(path.join(directory, "cache/v1/test-suite-smoke.json")),
 		};
 	} finally {
@@ -607,14 +615,28 @@ describe("test suite planner", () => {
 		]);
 	});
 
-	it("still bails on a failed stage before the cold fuse expires", () => {
-		const result = simulateSuiteStages([{ durationMs: 1, status: 1 }]);
+	it("shows a bounded failure excerpt and retains the complete stage log", () => {
+		const output = `first diagnostic\n${"fixture output\n".repeat(4096)}last diagnostic\n`;
+		const result = simulateSuiteStages([{ durationMs: 1, status: 1, output }]);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("exited with status 1");
+		expect(result.stderr).toContain("first diagnostic");
+		expect(result.stderr).toContain("last diagnostic");
+		expect(Buffer.byteLength(result.stderr)).toBeLessThan(8 * 1024);
+		expect(result.stageOutput).toEqual([output]);
 		expect(result.report.complete).toBe(false);
 		expect(result.report.stages).toMatchObject([
 			{ name: "smoke: TypeScript", status: 1 },
 		]);
+	});
+
+	it("streams complete stage diagnostics with --full-output", () => {
+		const output = "fixture output\n".repeat(4096);
+		const result = simulateSuiteStages([{ durationMs: 1, status: 1, output }], "bail", {
+			fullOutput: true,
+		});
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain(output);
 	});
 
 	it("finishes coverage under complete policy while reporting a cold fuse failure", () => {

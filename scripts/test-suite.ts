@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { hash, randomUUID } from "node:crypto";
 import {
+	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
@@ -81,6 +85,7 @@ interface StageReport {
 	durationMs: number;
 	status: number | null;
 	signal: NodeJS.Signals | null;
+	outputPath: string | null;
 	telemetry: TestTelemetrySummary;
 	workers: StageWorkers;
 }
@@ -138,6 +143,7 @@ Options:
   --test262-baseline PATH  explicit Test262 comparison input for every standards stage
   --workers N             total worker budget (default: half the available CPUs)
   --sanitizer-workers N   concurrent sanitizer test files within that budget
+  --full-output           stream full stage output (also used in GitHub Actions)
   --list                  print the exact commands without running them
   --plan=json             print commands and environment requirements as JSON
   -h, --help              show this help
@@ -156,6 +162,7 @@ function parseArguments(): {
 	list: boolean;
 	jsonPlan: boolean;
 	excludeQuality: boolean;
+	fullOutput: boolean;
 	nativeRemainder: boolean;
 	lane?: Lane;
 	shard?: ShardRequest;
@@ -170,6 +177,7 @@ function parseArguments(): {
 	let list = false;
 	let jsonPlan = false;
 	let excludeQuality = false;
+	let fullOutput = process.env.GITHUB_ACTIONS === "true";
 	let nativeRemainder = false;
 	let lane: Lane | undefined;
 	let shard: ShardRequest | undefined;
@@ -199,6 +207,10 @@ function parseArguments(): {
 		if (argument === "--exclude-quality") {
 			if (excludeQuality) exitWithUsage("--exclude-quality may only be specified once");
 			excludeQuality = true;
+			continue;
+		}
+		if (argument === "--full-output") {
+			fullOutput = true;
 			continue;
 		}
 		if (argument === "--lane") {
@@ -298,6 +310,7 @@ function parseArguments(): {
 		list,
 		jsonPlan,
 		excludeQuality,
+		fullOutput,
 		nativeRemainder,
 		lane,
 		shard,
@@ -477,6 +490,30 @@ function selectionArgs(entries: Array<string>, option: string): Array<string> {
 	return entries.flatMap((entry) => [option, entry]);
 }
 
+const MAX_STAGE_EXCERPT_BYTES = 4 * 1024;
+let remainingExcerptBytes = 16 * 1024;
+
+function showFailureExcerpt(fd: number): void {
+	const bytes = fstatSync(fd).size;
+	const budget = Math.min(bytes, remainingExcerptBytes, MAX_STAGE_EXCERPT_BYTES);
+	if (budget === 0) return;
+	remainingExcerptBytes -= budget;
+
+	const excerpt = Buffer.alloc(budget);
+	if (bytes <= budget) {
+		const length = readSync(fd, excerpt, 0, budget, 0);
+		console.error(excerpt.toString("utf8", 0, length));
+		return;
+	}
+	const headBytes = Math.floor(budget / 4);
+	const tailBytes = budget - headBytes;
+	const headLength = readSync(fd, excerpt, 0, headBytes, 0);
+	const tailLength = readSync(fd, excerpt, headBytes, tailBytes, bytes - tailBytes);
+	console.error(
+		`${excerpt.toString("utf8", 0, headLength)}\n[... ${bytes - budget} bytes omitted ...]\n${excerpt.toString("utf8", headBytes, headBytes + tailLength)}`,
+	);
+}
+
 function runCommand(
 	command: Command,
 	progress: CommandProgress,
@@ -489,14 +526,25 @@ function runCommand(
 	mkdirSync(telemetryDirectory, { recursive: true });
 	const startedAt = new Date();
 	const startedAtMs = performance.now();
-	const result = spawnSync(command.command, command.args, {
-		cwd: root,
-		env: cleanTestEnvironment({
-			...stageEnvironment(command),
-			[TEST_TELEMETRY_ENV]: telemetryDirectory,
-		}),
-		stdio: "inherit",
-	});
+	const outputPath = fullOutput
+		? null
+		: path.join(runDirectory, `stage-${String(current).padStart(2, "0")}.log`);
+	const fd = outputPath === null ? undefined : openSync(outputPath, "wx+");
+	let result: ReturnType<typeof spawnSync>;
+	try {
+		result = spawnSync(command.command, command.args, {
+			cwd: root,
+			env: cleanTestEnvironment({
+				...stageEnvironment(command),
+				[TEST_TELEMETRY_ENV]: telemetryDirectory,
+			}),
+			// A shared file keeps stdout and stderr together without a child output buffer.
+			stdio: fd === undefined ? "inherit" : ["inherit", fd, fd],
+		});
+		if (fd !== undefined && result.status !== 0) showFailureExcerpt(fd);
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
 	const report: StageReport = {
 		name: command.name,
 		invocation: formatCommand(command),
@@ -504,6 +552,7 @@ function runCommand(
 		durationMs: Math.round((performance.now() - startedAtMs) * 1000) / 1000,
 		status: result.status,
 		signal: result.signal,
+		outputPath: outputPath === null ? null : path.relative(root, outputPath),
 		telemetry: summarizeTestTelemetry(readTestTelemetry(telemetryDirectory)),
 		workers: stageWorkers(command),
 	};
@@ -514,6 +563,7 @@ function runCommand(
 	if (result.error?.message) console.error(`[test-suite] ${result.error.message}`);
 	else if (result.signal) console.error(`[test-suite] terminated by ${result.signal}`);
 	else console.error(`[test-suite] exited with status ${result.status ?? "unknown"}`);
+	if (outputPath !== null) console.error(`[test-suite] stage log: ${outputPath}`);
 	progress.stageFailed(current, total, command.name);
 	return report;
 }
@@ -524,6 +574,7 @@ const {
 	list,
 	jsonPlan,
 	excludeQuality,
+	fullOutput,
 	nativeRemainder,
 	lane,
 	shard,
@@ -1041,6 +1092,19 @@ function finish(complete: boolean): void {
 	}
 	persistSuiteReport(complete);
 }
+
+async function exitAfterFailure(): Promise<never> {
+	await Promise.all(
+		[process.stdout, process.stderr].map(
+			(stream) =>
+				new Promise<void>((resolve) => {
+					stream.write("", () => resolve());
+				}),
+		),
+	);
+	process.exit(1);
+}
+
 persistSuiteReport(false);
 console.log(`[test-suite] report: ${suiteReportPath}`);
 const smokeIdentity = hashDirectoryTreesCached(
@@ -1109,7 +1173,7 @@ for (const command of smokeCommands) {
 	if (policy === "bail" && Date.now() - smokeStarted >= smokeFuseMs) {
 		console.error("[test-suite] smoke fuse expired before all stages started");
 		finish(false);
-		process.exit(1);
+		await exitAfterFailure();
 	}
 	const stage = runCommand(
 		command,
@@ -1124,7 +1188,7 @@ for (const command of smokeCommands) {
 		failures++;
 		if (policy === "bail") {
 			finish(false);
-			process.exit(1);
+			await exitAfterFailure();
 		}
 	}
 }
@@ -1134,7 +1198,7 @@ if (Date.now() - smokeStarted > smokeFuseMs) {
 	failures++;
 	if (policy === "bail") {
 		finish(false);
-		process.exit(1);
+		await exitAfterFailure();
 	}
 }
 
@@ -1158,7 +1222,7 @@ for (const command of laterCommands) {
 		failures++;
 		if (policy === "bail") {
 			finish(false);
-			process.exit(1);
+			await exitAfterFailure();
 		}
 	}
 }
@@ -1166,7 +1230,7 @@ for (const command of laterCommands) {
 finish(true);
 if (failures > 0) {
 	console.error(`\n[test-suite] ${failures} stage${failures === 1 ? "" : "s"} failed`);
-	process.exit(1);
+	await exitAfterFailure();
 }
 progress.complete(
 	`${tier} ${scope.coversEntireTier ? "gate" : "selected stages"} passed`,
