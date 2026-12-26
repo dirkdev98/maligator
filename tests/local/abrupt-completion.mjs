@@ -655,6 +655,34 @@ await observe("a promise callback that throws runs once", async (note) => {
 	]);
 	return outcomes.map((outcome) => outcome.reason);
 });
+await observe(
+	"promise finally adopts the callback result through its species",
+	async (note) => {
+		class Species extends Promise {
+			static get resolve() {
+				throw note("static resolve", "unexpected resolve lookup");
+			}
+		}
+		class Input extends Promise {
+			static get [Symbol.species]() {
+				return Species;
+			}
+		}
+		const fulfilled = new Input((resolve) => resolve("original fulfillment"));
+		const rejected = new Input((_, reject) => reject("original rejection"));
+		const preserved = fulfilled.finally(() => note("fulfilled callback", 1));
+		const outcomes = await Promise.allSettled([
+			preserved,
+			rejected.finally(() => note("rejected callback", 2)),
+			fulfilled.finally(() => fail("callback failure")),
+			fulfilled.finally(() => ({
+				then: (_, reject) => reject(note("thenable", "thenable rejection")),
+			})),
+			fulfilled.finally({}),
+		]);
+		return [preserved instanceof Species, outcomes];
+	},
+);
 
 /** The lines of the innermost `count` frames of `error`, counted from where `origin` was made. */
 function lines(error, origin, count = 2) {

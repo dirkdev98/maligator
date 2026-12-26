@@ -910,38 +910,30 @@ static MalValue mal_promise_prototype_catch(MalVm *vm, MalValue this_value, cons
 
 // --- Promise.resolve / Promise.reject ----------------------------------------
 
-static MalValue mal_promise_resolve_static(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
-
-    if (!mal_value_is_object(this_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Promise.resolve called on non-object");
-        return mal_value_new_undefined();
-    }
-
-    MalValue x = arg_count >= 1 ? args[0] : mal_value_new_undefined();
+// PromiseResolve uses the constructor's capability to adopt a value.
+static MalValue mal_promise_resolve(MalVm *vm, MalValue constructor, MalValue x) {
     if (mal_value_is_promise_object(x)) {
-        if (this_value == vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR] &&
-            mal_promise_is_canonical_intrinsic(vm, x, this_value)) {
+        if (constructor == vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR] &&
+            mal_promise_is_canonical_intrinsic(vm, x, constructor)) {
             return x;
         }
         MalValue x_constructor;
         if (!mal_vm_get_property(vm, x, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR), &x_constructor)) {
             return mal_value_new_undefined();
         }
-        if (x_constructor == this_value) {
+        if (x_constructor == constructor) {
             return x;
         }
     }
 
-    if (this_value == vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR]) {
+    if (constructor == vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR]) {
         return mal_promise_new_settled_intrinsic(vm, false, x);
     }
 
     MalValue cap_promise;
     MalValue cap_resolve;
     MalValue cap_reject;
-    if (!mal_promise_new_capability(vm, this_value, &cap_promise, &cap_resolve, &cap_reject)) {
+    if (!mal_promise_new_capability(vm, constructor, &cap_promise, &cap_resolve, &cap_reject)) {
         return mal_value_new_undefined();
     }
 
@@ -950,6 +942,17 @@ static MalValue mal_promise_resolve_static(MalVm *vm, MalValue this_value, const
         return mal_value_new_undefined();
     }
     return cap_promise;
+}
+
+static MalValue mal_promise_resolve_static(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) new_target;
+    (void) callee;
+    if (!mal_value_is_object(this_value)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Promise.resolve called on non-object");
+        return mal_value_new_undefined();
+    }
+
+    return mal_promise_resolve(vm, this_value, arg_count >= 1 ? args[0] : mal_value_new_undefined());
 }
 
 static MalValue mal_promise_reject_static(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1101,12 +1104,11 @@ static bool mal_promise_flag_test_set(MalVm *vm, MalValue flag) {
     return false;
 }
 
-/** IfAbruptRejectPromise: reject the capability with the pending error, return its promise. */
+/** IfAbruptRejectPromise: reject with the pending error, propagating a throw from reject. */
 static MalValue mal_promise_reject_abrupt(MalVm *vm, MalValue cap_reject, MalValue cap_promise) {
     MalValue error = vm->completion.value;
     vm->completion = mal_promise_normal();
     mal_vm_call_value(vm, cap_reject, mal_value_new_undefined(), &error, 1);
-    vm->completion = mal_promise_normal();
     return cap_promise;
 }
 
@@ -1217,13 +1219,7 @@ done:
 /** promiseResolve.call(C, value) → the wrapped element promise. */
 static bool mal_promise_resolve_element(MalVm *vm, const MalPromiseCombinator *ctx, MalValue constructor, MalValue value, MalValue *out) {
     if (ctx->direct_resolve) {
-        *out = mal_promise_resolve_static(
-            vm,
-            constructor,
-            &value,
-            1,
-            mal_value_new_undefined(),
-            ctx->promise_resolve);
+        *out = mal_promise_resolve(vm, constructor, value);
         return vm->completion.kind != MAL_COMPLETION_THROW;
     }
     MalCompletion completion = mal_vm_call_value(vm, ctx->promise_resolve, constructor, &value, 1);
@@ -1838,20 +1834,6 @@ enum {
     MAL_PROMISE_FINALLY_SLOT_CONSTRUCTOR = 1,
 };
 
-/** PromiseResolve(C, value) via Invoke C.resolve. */
-static bool mal_promise_resolve_through(MalVm *vm, MalValue constructor, MalValue value, MalValue *out) {
-    MalValue resolve_fn;
-    if (!mal_vm_get_property(vm, constructor, mal_intrinsic_string_key(vm, "resolve"), &resolve_fn)) {
-        return false;
-    }
-    MalCompletion completion = mal_vm_call_value(vm, resolve_fn, constructor, &value, 1);
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        return false;
-    }
-    *out = completion.value;
-    return true;
-}
-
 /** Thunk returning its single captured value, ignoring its argument. */
 static MalValue mal_promise_finally_value_thunk(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) vm;
@@ -1883,28 +1865,32 @@ static MalValue mal_promise_finally_react(MalVm *vm, MalValue callee, MalValue p
         return mal_value_new_undefined(); // propagates as the chained promise's rejection
     }
 
-    MalValue inner;
-    if (!mal_promise_resolve_through(vm, constructor, result.value, &inner)) {
-        return mal_value_new_undefined();
-    }
+    MalValue roots[3] = {result.value, passed, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 3);
+    MalValue value = MAL_VALUE_UNDEFINED;
+    roots[0] = mal_promise_resolve(vm, constructor, roots[0]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
 
     // Chain a thunk that restores the original value (or rethrows the reason).
-    MalValue thunk_slots[1] = {passed};
-    MalValue thunk = mal_promise_new_closure(
+    roots[2] = mal_promise_new_closure(
         vm,
         is_catch ? mal_promise_finally_thrower : mal_promise_finally_value_thunk,
-        thunk_slots,
+        &roots[1],
         1,
         0
     );
 
     MalValue then_fn;
-    if (!mal_vm_get_property(vm, inner, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN), &then_fn)) {
-        return mal_value_new_undefined();
+    if (mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN), &then_fn)) {
+        MalCompletion completion = mal_promise_call_captured_then(
+            vm, then_fn, roots[0], &roots[2], 1);
+        if (completion.kind == MAL_COMPLETION_NORMAL) value = completion.value;
     }
-    MalCompletion completion = mal_promise_call_captured_then(
-        vm, then_fn, inner, &thunk, 1);
-    return completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : completion.value;
+
+done:
+    mal_gc_unroot(&span);
+    return value;
 }
 
 static MalValue mal_promise_then_finally(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2012,8 +1998,7 @@ static MalValue mal_promise_try(MalVm *vm, MalValue this_value, const MalValue *
     mal_gc_root(&root, &value, 1);
     MalValue promise = mal_value_new_undefined();
     if (result.kind != MAL_COMPLETION_THROW) {
-        promise = mal_promise_resolve_static(
-            vm, this_value, &value, 1, mal_value_new_undefined(), mal_value_new_undefined());
+        promise = mal_promise_resolve(vm, this_value, value);
     } else {
         vm->completion = mal_promise_normal();
         MalValue cap_resolve;
@@ -2232,13 +2217,7 @@ static MalValue mal_promise_all_keyed_impl(MalVm *vm, bool settled, MalValue thi
 
         MalValue resolved_value;
         if (direct_resolve) {
-            resolved_value = mal_promise_resolve_static(
-                vm,
-                this_value,
-                &next_value,
-                1,
-                mal_value_new_undefined(),
-                promise_resolve);
+            resolved_value = mal_promise_resolve(vm, this_value, next_value);
         } else {
             MalCompletion resolved = mal_vm_call_value(
                 vm, promise_resolve, this_value, &next_value, 1);

@@ -200,6 +200,20 @@ const CASES: ReadonlyArray<OrderedCase> = [
 		"rejected resolve",
 	],
 	["a promise callback that throws runs once", "callback,finally", ["thrown", "thrown"]],
+	[
+		"promise finally adopts the callback result through its species",
+		"fulfilled callback,rejected callback,thenable",
+		[
+			true,
+			[
+				{ status: "fulfilled", value: "original fulfillment" },
+				{ status: "rejected", reason: "original rejection" },
+				{ status: "rejected", reason: "callback failure" },
+				{ status: "rejected", reason: "thenable rejection" },
+				{ status: "fulfilled", value: "original fulfillment" },
+			],
+		],
+	],
 	["an error from next names its line and the loop's", "", [2, 5]],
 	["an error from a value getter names its line and the pattern's", "", [3, 7]],
 	[
