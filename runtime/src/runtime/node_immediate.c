@@ -66,6 +66,13 @@ static void node_immediate_scan_roots(MalVm *vm, void *data) {
     }
 }
 
+static bool node_immediate_has_referenced(MalVm *vm) {
+    for (MalNodeImmediate *immediate = node_immediates; immediate != nullptr; immediate = immediate->next) {
+        if (immediate->vm == vm && immediate->referenced) return true;
+    }
+    return false;
+}
+
 static bool node_immediate_drain(MalVm *vm, i64 *cutoff) {
     MalNodeImmediate *immediate = node_immediates;
     while (immediate != nullptr && immediate->vm != vm) immediate = immediate->next;
@@ -302,7 +309,7 @@ static bool ensure_node_immediates(MalVm *vm) {
     }
     if (!node_immediate_roots_installed) {
         mal_gc_register_root_source(node_immediate_scan_roots, nullptr);
-        mal_host_set_immediate_drain(node_immediate_drain);
+        mal_host_set_immediate_drain(node_immediate_drain, node_immediate_has_referenced);
         node_immediate_roots_installed = true;
     }
     immediate_prototype_install(vm);

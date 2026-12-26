@@ -11,7 +11,7 @@ typedef struct MalAsyncContext MalAsyncContext;
 typedef bool (*MalHostMacrotaskDrain)(MalVm *vm);
 // A zero cutoff opens a check phase. Nested immediates belong to the next phase.
 typedef bool (*MalHostImmediateDrain)(MalVm *vm, i64 *cutoff);
-void mal_host_set_immediate_drain(MalHostImmediateDrain drain);
+void mal_host_set_immediate_drain(MalHostImmediateDrain drain, bool (*has_referenced)(MalVm *vm));
 
 /* Runs one callback from a ready batch before the check phase. The drain sets the
  * zero-initialized cutoff on entry and returns false at the batch boundary. */

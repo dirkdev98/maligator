@@ -378,6 +378,7 @@ typedef struct EventListenerOptions {
     bool once;
     bool capture;
     bool passive;
+    bool resist_stop;
 } EventListenerOptions;
 
 /* Shade what `listener` holds before its entry is dropped or overwritten. */
@@ -422,7 +423,7 @@ static void event_target_add(
     }
     t->listeners[t->count++] = (MalEventListener) {.type = type, .callback = cb,
         .signal = options->signal, .once = options->once, .capture = options->capture,
-        .passive = options->passive};
+        .passive = options->passive, .resist_stop = options->resist_stop};
     mal_gc_card(&t->object.header, mal_value_from_string(type));
     mal_gc_card(&t->object.header, cb);
     mal_gc_card(&t->object.header, options->signal);
@@ -532,9 +533,10 @@ static bool mal_event_dispatch(MalVm *vm, MalValue target_val, MalValue event_va
         MalRootSpan rs;
         mal_gc_root(&rs, cbs, n); // the snapshot survives once-removal + callbacks
         t->dispatch_depth++;
-        for (j = 0; j < n && !(event_flags(state) & EVENT_IMMEDIATE) && vm->completion.kind != MAL_COMPLETION_THROW; j++) {
+        for (j = 0; j < n && vm->completion.kind != MAL_COMPLETION_THROW; j++) {
             i32 listener_index = indices[j];
-            if (!mal_event_listener_active(&t->listeners[listener_index])) {
+            if (!mal_event_listener_active(&t->listeners[listener_index])
+                || ((event_flags(state) & EVENT_IMMEDIATE) && !t->listeners[listener_index].resist_stop)) {
                 continue;
             }
             if (t->listeners[listener_index].passive) event_change_flags(state, EVENT_PASSIVE, 0);
@@ -585,6 +587,11 @@ static bool event_listener_options(MalVm *vm, MalValue options, EventListenerOpt
     if (!mal_value_is_object(options)) {
         mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
         return false;
+    }
+    if (!mal_value_is_undefined(vm->event_resist_stop_key)) {
+        MalPropertyLookup resistance = mal_object_get_own(mal_value_to_object(options),
+            mal_key_from_value(vm->event_resist_stop_key));
+        out->resist_stop = resistance.present && mal_value_is_truthy(resistance.desc.value);
     }
     struct { const char *name; bool *value; } flags[] = {
         {"once", &out->once}, {"capture", &out->capture}, {"passive", &out->passive}};
@@ -992,6 +999,34 @@ static MalEventTargetObject *abort_signal_this(MalValue value) {
     }
     MalEventTargetObject *signal = mal_value_to_event_target_object(value);
     return signal->is_abort_signal ? signal : nullptr;
+}
+
+bool mal_abort_signal_listen_resistant(MalVm *vm, MalValue signal, MalValue callback) {
+    MalValue roots[] = {signal, MAL_VALUE_UNDEFINED,
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "abort")),
+        callback, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_vm_get_static(vm, roots[0], (const byte *) "addEventListener", &roots[1])) {
+        if (mal_value_is_undefined(vm->event_resist_stop_key)) {
+            vm->event_resist_stop_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+        }
+        roots[4] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+        MalPropertyDesc flag = mal_intrinsic_data_desc(mal_value_new_boolean(true), MAL_PROPERTY_NONE);
+        mal_object_define_own(mal_value_to_object(roots[4]),
+            mal_key_from_value(vm->event_resist_stop_key), &flag);
+        MalCompletion completion = mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 3);
+        if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+void mal_abort_signal_unlisten(MalVm *vm, MalValue signal, MalValue callback) {
+    MalEventTargetObject *target = abort_signal_this(signal);
+    if (target != nullptr) {
+        event_target_remove(target, mal_intrinsic_static_ascii(vm, (const byte *) "abort"), callback, false);
+    }
 }
 
 bool mal_abort_signal_is_signal(MalValue value) {

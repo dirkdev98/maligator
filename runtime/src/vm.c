@@ -902,6 +902,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->async_hook_flags = 0;
     vm->async_next_id = 2;
     vm->async_resource_key = MAL_VALUE_UNDEFINED;
+    vm->event_resist_stop_key = MAL_VALUE_UNDEFINED;
     vm->async_hook_emit = nullptr;
     vm->node_v8_expose_gc = false;
     vm->node_builtin_loader = nullptr;
