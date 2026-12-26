@@ -18,7 +18,7 @@ const mutableConfig = resolveBuildConfig({
 });
 
 describe("Core-owned guarded-region authority decisions", () => {
-	const binaries: Array<string> = [];
+	const binaries: Array<{ binary: string; policy: string }> = [];
 
 	beforeAll(() => {
 		for (const [policy, config] of [
@@ -26,20 +26,23 @@ describe("Core-owned guarded-region authority decisions", () => {
 			["mutable", mutableConfig],
 		] as const) {
 			for (const compiled of [true, false]) {
-				binaries.push(
-					buildNativeBinary({
+				binaries.push({
+					policy,
+					binary: buildNativeBinary({
 						fixture: "tests/local/authority-region-decisions.js",
 						name: `authority-region-decisions-${policy}-${compiled ? "compiled" : "interpreted"}`,
 						compiled,
 						outDir,
 						config,
 					}),
-				);
+				});
 			}
 		}
 	});
 
 	it("preserves locked, mutable, eval, and cross-Realm behavior", () => {
-		for (const binary of binaries) assertResultPass(runToStdout(binary));
+		for (const { binary, policy } of binaries) {
+			assertResultPass(runToStdout(binary, { env: { EXPECTED_PRIMORDIALS: policy } }));
+		}
 	});
 });

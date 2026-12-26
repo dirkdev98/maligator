@@ -249,7 +249,9 @@ const reply = new Promise((resolve) => {
 await worker.ready;
 worker.port.postMessage(Number(process.env.RETAIN));
 const closed = await worker.closed;
-console.log(closed.code === 0 ? (await reply).join(" ") : "exited");
+if (closed.code === 0) console.log((await reply).join(" "));
+else if (closed.error?.code === "ERR_WORKER_OUT_OF_MEMORY") console.log("heap limit");
+else throw new Error("unexpected worker exit", { cause: closed.error });
 `;
 
 const PRESSURE_WORKER = `import { parentPort } from "maligator:workers";
@@ -593,12 +595,14 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 			"locked",
 		);
 		let fits = 0;
-		while (
-			fits < 32 &&
-			run(target, { MAL_EVAL_PLAN_CACHE: "off", RETAIN: String(fits + 1) }).stdout !==
-				"exited\n"
-		)
+		while (fits < 32) {
+			const probe = run(target, { MAL_EVAL_PLAN_CACHE: "off", RETAIN: String(fits + 1) });
+			expect(probe.status, probe.stderr).toBe(0);
+			if (probe.stdout === "heap limit\n") break;
+			expect(probe.stdout).toBe(`4160 ${fits + 1} 42\n`);
 			fits++;
+		}
+		expect(fits).toBeGreaterThan(0);
 		expect(fits).toBeLessThan(32);
 		const { stdout, report } = runOne(target, { RETAIN: String(fits) });
 		expect(stdout).toBe(`4160 ${fits} 42\n`);

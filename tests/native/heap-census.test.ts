@@ -29,7 +29,7 @@ interface CensusLine {
 	fields: Record<string, string>;
 }
 
-function runCensus(env: NodeJS.ProcessEnv): Array<CensusLine> {
+function runCensus(env: NodeJS.ProcessEnv): string {
 	const invocation = resolveHarnessExecutionInvocation(binary);
 	const result = spawnSync(invocation.executable, invocation.args, {
 		encoding: "utf8",
@@ -38,7 +38,11 @@ function runCensus(env: NodeJS.ProcessEnv): Array<CensusLine> {
 	});
 	expect(result.status, result.stderr).toBe(0);
 	assertExactLines(result.stdout, [`heap-census PASS ${RETAINED_PER_TYPE * 4}`]);
-	return result.stderr
+	return result.stderr;
+}
+
+function censusLines(stderr: string): Array<CensusLine> {
+	return stderr
 		.split("\n")
 		.filter((line) => line.startsWith("[heap-census] "))
 		.map((line) => {
@@ -97,11 +101,11 @@ function expectConsistentSample(sample: Array<CensusLine>): void {
 }
 
 it("prints nothing unless the census is requested", () => {
-	expect(runCensus({})).toEqual([]);
+	expect(censusLines(runCensus({}))).toEqual([]);
 });
 
 it("counts the live exotic population by type at exit", () => {
-	const exit = samples(runCensus({ MAL_HEAP_CENSUS: "1" }), "exit");
+	const exit = samples(censusLines(runCensus({ MAL_HEAP_CENSUS: "1" })), "exit");
 	expect(exit).toHaveLength(1);
 	expectConsistentSample(exit[0]!);
 	const counts = new Map(
@@ -112,12 +116,15 @@ it("counts the live exotic population by type at exit", () => {
 });
 
 it("reports a consistent census after every completed major collection", () => {
-	const lines = runCensus({
+	const stderr = runCensus({
 		MAL_HEAP_CENSUS: "1",
+		MAL_GC_STATS: "1",
 		MAL_GC_STRESS: "64",
 		MAL_GC_MAJOR_EVERY: "1",
 	});
-	const majors = samples(lines, "major");
-	expect(majors.length).toBeGreaterThan(0);
+	const completed = Number(stderr.match(/^\[gc-stats\] .*?\bmajor=(\d+)\b/m)?.[1]);
+	expect(completed, stderr).toBeGreaterThan(1);
+	const majors = samples(censusLines(stderr), "major");
+	expect(majors).toHaveLength(completed);
 	for (const sample of majors) expectConsistentSample(sample);
 });

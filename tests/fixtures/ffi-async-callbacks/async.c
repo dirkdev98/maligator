@@ -1,11 +1,19 @@
 #include "async.h"
-#include <assert.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Fixture checks must run even in optimized builds that define NDEBUG. */
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); \
+        abort(); \
+    } \
+} while (0)
 
 struct AsyncResource { int value; void *callback_data; AsyncKeyedCallback replacement; };
 static _Atomic int live;
@@ -38,11 +46,11 @@ int async_parallel(int count, AsyncCallback callback, void *data) {
     Job jobs[4];
     for (int index = 0; index < 4; index++) {
         jobs[index] = (Job) {count, index * 100, 0, callback, data};
-        assert(pthread_create(&threads[index], NULL, apply, &jobs[index]) == 0);
+        CHECK(pthread_create(&threads[index], NULL, apply, &jobs[index]) == 0);
     }
     int result = 0;
     for (int index = 0; index < 4; index++) {
-        assert(pthread_join(threads[index], NULL) == 0);
+        CHECK(pthread_join(threads[index], NULL) == 0);
         result += jobs[index].result;
     }
     return result;
@@ -64,7 +72,7 @@ AsyncPair async_record(int value, AsyncPair (*callback)(int, void *), void *data
 
 static char *owned(void) {
     char *text = malloc(6);
-    assert(text != NULL);
+    CHECK(text != NULL);
     memcpy(text, "owned", 6);
     atomic_fetch_add(&live, 1);
     return text;
@@ -78,7 +86,7 @@ void async_free(void *value) { if (value != NULL) { atomic_fetch_sub(&live, 1); 
 AsyncResource *async_resource(AsyncCallback callback, void *data) {
     callback(1, data);
     AsyncResource *value = calloc(1, sizeof(*value));
-    assert(value != NULL);
+    CHECK(value != NULL);
     atomic_fetch_add(&live, 1);
     return value;
 }
@@ -89,20 +97,20 @@ void async_outputs(AsyncCallback callback, void *data, char **text) {
 }
 int async_live(void) { return atomic_load(&live); }
 int async_touch(unsigned char *bytes, size_t length, AsyncCallback callback, void *data) {
-    assert(length >= 2);
+    CHECK(length >= 2);
     bytes[0] = 42;
     bytes[1] = (unsigned char) callback(1, data);
     return (int) length;
 }
 
 static void shutdown_check(void) {
-    assert(atomic_load(&shutdown_finished) == 1);
-    assert(async_live() == 0);
+    CHECK(atomic_load(&shutdown_finished) == 1);
+    CHECK(async_live() == 0);
 }
 void async_shutdown(AsyncCallback callback, void *data) {
-    assert(atexit(shutdown_check) == 0);
+    CHECK(atexit(shutdown_check) == 0);
     atomic_store(&shutdown_entered, 1);
-    assert(async_parallel(16, callback, data) == 0);
+    CHECK(async_parallel(16, callback, data) == 0);
     atomic_store(&shutdown_finished, 1);
 }
 void async_wait_entered(void) {
@@ -205,17 +213,17 @@ int async_release_after(int value, AsyncCallback callback, void *data, void (*re
 }
 
 int async_release_buffer(AsyncCallback callback, void *data, void (*release)(void *), const unsigned char *bytes, size_t length) {
-    assert(length > 0);
+    CHECK(length > 0);
     return async_release_after(bytes[0], callback, data, release);
 }
 
 static void retained_shutdown_check(void) {
-    assert(atomic_load(&retained_started) > 0);
-    assert(atomic_load(&retained_started) == atomic_load(&retained_finished));
+    CHECK(atomic_load(&retained_started) > 0);
+    CHECK(atomic_load(&retained_started) == atomic_load(&retained_finished));
 }
 
 void async_retained_arm_shutdown(void) {
-    assert(atexit(retained_shutdown_check) == 0);
+    CHECK(atexit(retained_shutdown_check) == 0);
 }
 
 void async_retained_wait(void) {
@@ -292,11 +300,11 @@ int async_replaced_data_call(int value) {
 
 static int replacement_expected;
 static void replacement_shutdown_check(void) {
-    assert(atomic_load(&replacement_installs) == replacement_expected);
-    assert(async_replaced_call(1) == 0);
+    CHECK(atomic_load(&replacement_installs) == replacement_expected);
+    CHECK(async_replaced_call(1) == 0);
 }
 void async_replaced_arm_shutdown(int expected) {
     replacement_expected = expected;
-    assert(atexit(replacement_shutdown_check) == 0);
+    CHECK(atexit(replacement_shutdown_check) == 0);
 }
 void async_replaced_wait(void) { while (!atomic_load(&replacement_entered)) sched_yield(); }

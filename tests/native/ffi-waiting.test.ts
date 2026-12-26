@@ -62,6 +62,9 @@ describe("waiting C callback results", () => {
 			});
 			expect(executed.status, executed.stderr || executed.stdout).toBe(status);
 			expect(status === 0 ? executed.stdout.trim() : executed.stderr).toContain(output);
+			if (entry === "invalid-result.ts") {
+				expect(executed.stderr).not.toContain("waiting_join_async unexpectedly resolved");
+			}
 			expect(executed.stderr).not.toMatch(
 				/runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer/,
 			);

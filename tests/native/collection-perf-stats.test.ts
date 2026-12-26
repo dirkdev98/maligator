@@ -6,7 +6,9 @@ import { describe, expect, it } from "vitest";
 import { assertPassLine, buildNativeBinary } from "../../src/test-harness.ts";
 
 function field(line: string, name: string): number {
-	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
+	const match = line.match(new RegExp(`(?:^|\\s)${name}=(\\d+)(?:\\s|$)`));
+	if (match === null) throw new Error(`missing numeric counter ${name}: ${line}`);
+	return Number(match[1]);
 }
 
 function reportLine(stderr: string, prefix: string, discriminator = ""): string {

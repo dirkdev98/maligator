@@ -121,7 +121,12 @@ const integerKeys = [0, 1, 2, 3, 5, -1, 1.5, 2 ** 32];
 
 function arrayReads(array) {
 	const values = [];
-	for (const key of arrayKeys) values.push(String(read(array, key)).slice(0, 12));
+	for (const key of arrayKeys) {
+		const value = read(array, key);
+		values.push(
+			key === "push" ? value === Array.prototype.push : String(value).slice(0, 12),
+		);
+	}
 	for (const key of integerKeys) values.push(String(read(array, key)).slice(0, 12));
 	return values.join(",");
 }

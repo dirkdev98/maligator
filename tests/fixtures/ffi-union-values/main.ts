@@ -46,14 +46,20 @@ const copied = c.scalar_point(point);
 check(copied.x, 29);
 check(copied.y, 2.5);
 check(reads, 1);
+let visits = 0;
 c.scalar_visit(copied, (value) => {
+	visits++;
 	check(value.x, 29);
 	return value;
 });
+check(visits, 1);
+visits = 0;
 await c.scalar_visit_async(copied, (value) => {
+	visits++;
 	check(value.y, 2.5);
 	return value;
 });
+check(visits, 1);
 check(await c.scalar_integer_async(31), 31);
 function closed(read: () => unknown): void {
 	try {
@@ -73,6 +79,7 @@ function take(resource: c.Resource, expected: number): void {
 function expired(): void {
 	const resource = saved.resource;
 	if (resource === undefined) throw new Error("Missing callback resource");
+	saved.resource = undefined;
 	closed(() => resource.value);
 	closed(() => c.resource_read(resource));
 }

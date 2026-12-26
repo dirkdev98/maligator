@@ -8,7 +8,7 @@ import { assertPassLine, buildNativeBinary, STRESS_ENV } from "../../src/test-ha
 const fixture = "tests/local/fresh-dense-indexed-reserve.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fresh-dense-indexed-reserve-"));
 
-function run(binary: string, env: NodeJS.ProcessEnv = {}): void {
+function run(binary: string, env: NodeJS.ProcessEnv = {}): string {
 	const result = spawnSync(binary, [], {
 		env: { ...process.env, ...env },
 		encoding: "utf-8",
@@ -17,6 +17,7 @@ function run(binary: string, env: NodeJS.ProcessEnv = {}): void {
 	if (result.error !== undefined) throw result.error;
 	expect(result.status, result.stderr || result.stdout).toBe(0);
 	assertPassLine(result.stdout, "fresh-dense-indexed-reserve");
+	return result.stdout;
 }
 
 describe("fresh Arrays filled by index", () => {
@@ -44,6 +45,11 @@ describe("fresh Arrays filled by index", () => {
 	});
 
 	it("keeps filled elements reachable under GC stress", () => {
-		run(compiled, { ...STRESS_ENV, MAL_HOST_GC: "1" });
+		const stdout = run(compiled, {
+			...STRESS_ENV,
+			MAL_HOST_GC: "1",
+			CHECK_DENSE_GC: "1",
+		});
+		expect(stdout.split("\n")).toContain("dense object array retained after collection");
 	});
 });

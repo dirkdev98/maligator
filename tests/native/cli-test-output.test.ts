@@ -38,10 +38,10 @@ describe("store", () => {
 		);
 		expect(result.status, result.stderr).toBe(1);
 		expect(result.stdout).toMatch(
-			/> compares\n {2}AssertionError: [^✗]*failing\.test\.ts:3:\d+\)/,
+			/>\s+compares\s+AssertionError:\s*[^✗]*failing\.test\.ts:3:\d+\b/,
 		);
 		expect(result.stdout).toMatch(
-			/\(beforeAll\)\n {2}TypeError: no store\n[^✗]*failing\.test\.ts:7:\d+\)/,
+			/\(beforeAll\)\s+TypeError:\s*no store\b[^✗]*failing\.test\.ts:7:\d+\b/,
 		);
 	} finally {
 		rmSync(project, { recursive: true, force: true });

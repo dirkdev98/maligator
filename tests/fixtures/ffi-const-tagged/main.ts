@@ -67,8 +67,7 @@ const observed = {
 			},
 			get writable() {
 				events.push("writable");
-				const garbage = Array.from({ length: 16 }, () => ({ value: "tagged roots" }));
-				check(garbage.length === 16, "allocating payload getter");
+				Array.from({ length: 16 }, () => ({ value: "tagged roots" }));
 				return 7;
 			},
 		};
@@ -76,7 +75,10 @@ const observed = {
 };
 check(tagged_take(observed) === 18, "constructs a fresh selected record");
 check(
-	events.join(",") === "kind,id,payload,value,writable",
+	[...events].sort().join() === "id,kind,payload,value,writable" &&
+		["payload", "value", "writable"].every(
+			(key) => events.indexOf("kind") < events.indexOf(key),
+		),
 	"reads the discriminator once before selected getters",
 );
 const inactive = {

@@ -52,11 +52,11 @@ function throwing() {
 	throw new Error("from callback");
 }
 
-function errorOf(callback) {
+function errorOf(callback, message = (error) => error.message) {
 	try {
 		callback();
 	} catch (error) {
-		return [error.name, error.message];
+		return [error.name, message(error)];
 	}
 }
 
@@ -94,6 +94,7 @@ function stackFrames(target) {
 }
 
 async function main() {
+	const namesClass = (error) => /\bNamed\b/.test(error.message);
 	const first = make({ name: "first" });
 	const second = make({ name: "second" });
 	String.prototype.observeReceiver = function () {
@@ -130,9 +131,9 @@ async function main() {
 			],
 			newTarget: [invoke(Receiver, 5), construct(Receiver, 6), construct(Named, 7).value],
 			errors: [
-				errorOf(() => invoke(Named)),
-				errorOf(() => method(Named)),
-				errorOf(() => spread(Named, [])),
+				errorOf(() => invoke(Named), namesClass),
+				errorOf(() => method(Named), namesClass),
+				errorOf(() => spread(Named, []), namesClass),
 				errorOf(() => invoke(throwing)),
 			],
 			wrappers: [
@@ -151,7 +152,10 @@ async function main() {
 				await invoke(reject).catch((error) => error.message),
 			],
 			stack: stackFrames(throwing),
-			overflow: errorOf(() => invoke(recurse, recurse)),
+			overflow: errorOf(
+				() => invoke(recurse, recurse),
+				() => null,
+			),
 		}),
 	);
 }

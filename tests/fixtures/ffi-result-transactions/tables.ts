@@ -15,7 +15,7 @@ async function rangeFailure(action: () => unknown): Promise<void> {
 	check(caught instanceof RangeError, `table conversion error: ${String(caught)}`);
 }
 
-export async function checkTables(): Promise<void> {
+export async function checkTables(failNextCell: () => void): Promise<void> {
 	for (const invoke of [c.tx_table, c.tableAsync]) {
 		for (const mode of [1, 4]) {
 			const destroyed = c.tx_destroyed(),
@@ -164,10 +164,7 @@ export async function checkTables(): Promise<void> {
 			"counted freshness keeps first owning policy",
 		);
 	}
-	const failNextCell = (
-		globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
-	).__mal_fail_next_cell_allocation;
-	if (failNextCell !== undefined) {
+	{
 		const destroyed = c.tx_destroyed(),
 			freed = c.tx_tables_freed();
 		let failed = false;

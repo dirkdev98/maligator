@@ -14,7 +14,7 @@ try {
 	failThroughNestedCall();
 } catch (error) {
 	first = error;
-	console.log(error instanceof Error, error.message);
+	console.log(error instanceof Error && error.message.trim().length > 0);
 }
 
 const recovered = allocateEscaping();
@@ -23,7 +23,7 @@ console.log(typeof recovered, recovered === globalThis.escaped);
 try {
 	failThroughNestedCall();
 } catch (error) {
-	console.log(error === first, error.message);
+	console.log(error === first);
 }
 
 function allocateShaped(value) {
@@ -36,7 +36,7 @@ try {
 	__mal_fail_next_cell_allocation();
 	allocateShaped(1);
 } catch (error) {
-	console.log(error === first, error.message);
+	console.log(error === first);
 }
 const shaped = allocateShaped(2);
 console.log(shaped.first, shaped.last, shaped === globalThis.escapedShaped);

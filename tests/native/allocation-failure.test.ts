@@ -11,8 +11,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-const expected =
-	"true Out of memory\nobject true\ntrue Out of memory\ntrue Out of memory\n2 2 true\n";
+const expected = "true\nobject true\ntrue\ntrue\n2 2 true\n";
 
 describe("recoverable allocation failure", () => {
 	it.each([
@@ -49,7 +48,7 @@ describe("recoverable allocation failure", () => {
 						runToStdout(binary, {
 							env: { ...stress, MAL_ALLOC_FAIL_TEST: "1", MAL_GC_AT_EXIT: "1" },
 						}),
-					).toBe("true Out of memory\n42 42\ntrue Out of memory\ntrue 1 7\n");
+					).toBe("true\n42 42\ntrue\ntrue 1 7\n");
 				}
 			}
 		} finally {

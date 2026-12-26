@@ -30,7 +30,9 @@ async function reject(input) {
 	} catch (error) {
 		if (error !== "expected rejection") throw error;
 		same(number, input);
+		return;
 	}
+	throw new Error("rejected await resumed normally");
 }
 
 function* yields(input) {

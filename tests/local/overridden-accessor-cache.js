@@ -40,6 +40,7 @@ const lines = [];
 const rounds = 5000;
 let total = 0;
 let written = "";
+if (process.env.MAL_PERF_CONTROL === "1") globalThis.__mal_reset_perf_stats();
 for (let round = 0; round < rounds; round++) {
 	total += readAll();
 	written = writeAll(round & 7);

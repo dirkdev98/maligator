@@ -27,17 +27,20 @@ function configFor(primordials: "mutable" | "locked") {
 	});
 }
 
-const scenario =
-	'{"order":"enter>resumed>catch>catch-resumed>finally>finally-resumed>after",' +
-	'"ledger":"core-parity:130:1,4,9,16,100","witness":1,"checksum":185214';
-const mutableLine = `${scenario},"primordial":"mutable:installed-and-restored"}`;
-const lockedLine = `${scenario},"primordial":"locked:TypeError"}`;
+const scenario = {
+	order: "enter>resumed>catch>catch-resumed>finally>finally-resumed>after",
+	ledger: "core-parity:130:1,4,9,16,100",
+	witness: 1,
+	checksum: 185214,
+};
+const mutableReport = { ...scenario, primordial: "mutable:installed-and-restored" };
+const lockedReport = { ...scenario, primordial: "locked:TypeError" };
 
-function stdoutLine(
+function report(
 	binary: string,
 	options: Parameters<typeof runToStdout>[1] = {},
-): string {
-	return runToStdout(binary, options).trim();
+): unknown {
+	return JSON.parse(runToStdout(binary, options));
 }
 
 describe("optimized Core through compiled and interpreted lowering", () => {
@@ -64,20 +67,20 @@ describe("optimized Core through compiled and interpreted lowering", () => {
 	});
 
 	it("agrees in the mutable world", () => {
-		expect(stdoutLine(mutable.compiled)).toBe(mutableLine);
-		expect(stdoutLine(mutable.interpreted)).toBe(mutableLine);
+		expect(report(mutable.compiled)).toEqual(mutableReport);
+		expect(report(mutable.interpreted)).toEqual(mutableReport);
 	}, 120_000);
 
 	it("agrees in the locked world", () => {
-		expect(stdoutLine(locked.compiled)).toBe(lockedLine);
-		expect(stdoutLine(locked.interpreted)).toBe(lockedLine);
+		expect(report(locked.compiled)).toEqual(lockedReport);
+		expect(report(locked.interpreted)).toEqual(lockedReport);
 	}, 120_000);
 
 	it("agrees under GC stress", () => {
 		const stressed = { env: STRESS_ENV, timeoutMs: 60_000 };
-		expect(stdoutLine(mutable.compiled, stressed)).toBe(mutableLine);
-		expect(stdoutLine(mutable.interpreted, stressed)).toBe(mutableLine);
-		expect(stdoutLine(locked.compiled, stressed)).toBe(lockedLine);
-		expect(stdoutLine(locked.interpreted, stressed)).toBe(lockedLine);
+		expect(report(mutable.compiled, stressed)).toEqual(mutableReport);
+		expect(report(mutable.interpreted, stressed)).toEqual(mutableReport);
+		expect(report(locked.compiled, stressed)).toEqual(lockedReport);
+		expect(report(locked.interpreted, stressed)).toEqual(lockedReport);
 	}, 120_000);
 });

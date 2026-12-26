@@ -98,13 +98,14 @@ URL.revokeObjectURL(blobUrl);
 const slow = await fetch(`${base}/slow`, { integrity: digest("sha256", large) });
 console.log("settles after the last byte", sentLast);
 const reader = slow.body.getReader();
-let chunks = 0;
 let bytes = 0;
 for (let read = await reader.read(); !read.done; read = await reader.read()) {
-	chunks++;
-	bytes += read.value.byteLength;
+	const end = bytes + read.value.byteLength;
+	if (!large.subarray(bytes, end).equals(read.value))
+		throw new Error("verified body changed");
+	bytes = end;
 }
-console.log("verified body", chunks, bytes);
+console.log("verified body", bytes);
 
 const controller = new AbortController();
 const hanging = fetch(`${base}/hang`, {

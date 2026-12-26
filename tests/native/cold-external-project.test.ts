@@ -79,7 +79,7 @@ describe("cold external project", () => {
 		expect(tested.error, String(tested.error)).toBeUndefined();
 		expect(tested.status, tested.stderr || tested.stdout).toBe(0);
 		expect(tested.stdout).toContain("✓ greeting.test.ts");
-		expect(tested.stdout).toMatch(/^2 passed, 0 failed in \d+ms$/m);
+		expect(tested.stdout).toMatch(/^2 passed, 0 failed\b/m);
 
 		const filtered = invoke([
 			"test",
@@ -89,7 +89,7 @@ describe("cold external project", () => {
 			"greets through the local package",
 		]);
 		expect(filtered.status, filtered.stderr || filtered.stdout).toBe(0);
-		expect(filtered.stdout).toMatch(/^1 passed, 0 failed in \d+ms$/m);
+		expect(filtered.stdout).toMatch(/^1 passed, 0 failed\b/m);
 
 		const ran = invoke(["run", "main.ts", "--config", "maligator.build.ts"]);
 		expect(ran.status, ran.stderr || ran.stdout).toBe(0);

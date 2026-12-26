@@ -1,6 +1,4 @@
-let checks = 0;
 function equal(actual, expected, name) {
-	checks++;
 	if (!Object.is(actual, expected))
 		throw new Error(name + ": " + actual + " != " + expected);
 }
@@ -181,4 +179,4 @@ for (let i = 0; i < 40; i++) description = describe(sized);
 equal(description, "size 3", "inherited getter receives the Set as this");
 sized.add(4);
 equal(describe(sized), "size 4", "inherited getter reads the Set's current state");
-console.log("INHERITED BUILTIN RECEIVER PASS " + checks);
+console.log("INHERITED BUILTIN RECEIVER PASS");

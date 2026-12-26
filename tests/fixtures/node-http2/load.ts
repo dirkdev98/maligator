@@ -85,6 +85,15 @@ async function drain(response: Response, every = 0, pause = 0): Promise<Drained>
 	return { length, hash: digest(hash) };
 }
 
+async function waitForUpload(describe: (path: string) => Promise<unknown>, id: string) {
+	for (let i = 0; i < 200; i++) {
+		const progress = (await describe(`/progress?id=${id}`)) as { received?: number };
+		if ((progress.received ?? 0) >= MB / 2) return;
+		await sleep(10);
+	}
+	throw new Error(`server did not receive half a MiB for ${id} before cancellation`);
+}
+
 async function viaFetch(base: string, limited: string) {
 	const results: Record<string, unknown> = {};
 	const describe = async (path: string) =>
@@ -148,11 +157,7 @@ async function viaFetch(base: string, limited: string) {
 		method: "POST",
 		body: payload(4 * MB),
 	});
-	for (let i = 0; i < 200; i++) {
-		const progress = (await describe("/progress?id=cancel-up")) as { received?: number };
-		if ((progress.received ?? 0) >= MB / 2) break;
-		await sleep(10);
-	}
+	await waitForUpload(describe, "cancel-up");
 	up.abort();
 	results.cancelUp = await uploading.then(
 		() => "resolved",
@@ -362,13 +367,7 @@ async function client(
 	);
 	aborted.write(payload(MB));
 	const abortError = once(aborted, "error").then((args) => (args[0] as Error).name);
-	for (let i = 0; i < 200; i++) {
-		const progress = (await describe("/progress?id=node-cancel-up")) as {
-			received?: number;
-		};
-		if ((progress.received ?? 0) >= MB / 2) break;
-		await sleep(10);
-	}
+	await waitForUpload(describe, "node-cancel-up");
 	controller.abort();
 	results.cancelUp = {
 		error: await abortError,
