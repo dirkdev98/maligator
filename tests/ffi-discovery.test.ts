@@ -6,6 +6,7 @@ import type { LibraryContract } from "../src/ffi/contract.ts";
 import type { DiscoveryOptions } from "../src/ffi/discovery.ts";
 import { resolveLibrary } from "../src/ffi/discovery.ts";
 import { FfiInputs } from "../src/ffi/inputs.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 let root: string;
 let starts: string;
@@ -25,7 +26,7 @@ beforeEach(() => {
 	for (const directory of ["early", "late", "bin", "lib", "include"])
 		mkdirSync(path.join(root, directory));
 	const program = path.join(root, "bin/pkg-config");
-	writeFileSync(
+	writeExecutableFixture(
 		program,
 		`#!/bin/sh
 echo start >> '${starts}'
@@ -49,7 +50,6 @@ done
 echo "Package $name was not found" >&2
 exit 1
 `,
-		{ mode: 0o755 },
 	);
 	environment = {
 		PATH: path.join(root, "bin"),

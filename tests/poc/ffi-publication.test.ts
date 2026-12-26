@@ -1,11 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	readFileSync,
-	realpathSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadBuildConfig } from "../../src/build-config.ts";
@@ -13,6 +7,7 @@ import { build as driverBuild } from "../../src/driver/build.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "../../src/ffi/module-contract.ts";
 import { prepareNativeFfi } from "../../src/ffi/native.ts";
 import { developmentInstallation } from "../../src/installation-node.ts";
+import { writeExecutableFixture } from "../helpers/executable-fixture.ts";
 import {
 	buildsNative,
 	preparedPack,
@@ -133,8 +128,8 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 			const starts = path.join(root, "starts");
 			const variable = process.platform === "darwin" ? "CC" : "ZIG";
 			const compiler = path.join(root, "compiler");
-			write(
-				"compiler",
+			writeExecutableFixture(
+				compiler,
 				`#!/bin/sh
 compiling=
 source=
@@ -150,7 +145,6 @@ fi
 exec '${environment[variable] ?? "/usr/bin/clang"}' "$@"
 `,
 			);
-			chmodSync(compiler, 0o755);
 			const store = scratchRoot();
 			const buildCountingStarts = (output: string) => {
 				writeFileSync(starts, "");

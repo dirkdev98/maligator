@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import {
-	chmodSync,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
@@ -14,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { runBenchmarkComparison } from "../scripts/bench-compare.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 function comparisonFixture() {
 	const root = mkdtempSync(path.join(os.tmpdir(), "mal-comparison-test-"));
@@ -201,8 +201,7 @@ test("candidate capture includes dirty files, symlinks, executable modes, and de
 	writeFileSync(path.join(repository, "untracked-value.json"), "81");
 	symlinkSync("untracked-value.json", path.join(repository, "candidate-link.json"));
 	const executable = path.join(repository, "candidate-helper.sh");
-	writeFileSync(executable, "#!/bin/sh\nexit 0\n");
-	chmodSync(executable, 0o755);
+	writeExecutableFixture(executable, "#!/bin/sh\nexit 0\n");
 	mkdirSync(path.join(repository, "node_modules/fixture-value"), { recursive: true });
 	writeFileSync(path.join(repository, "node_modules/fixture-value/value.json"), "81");
 	const runner = path.join(repository, "scripts/bench.ts");

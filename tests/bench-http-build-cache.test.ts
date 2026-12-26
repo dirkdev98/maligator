@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
 import { prepareHttpBinaries } from "../scripts/bench-http-ordinary.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 test("HTTP preparation uses the requested native cache in legacy and named builds", async () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-http-build-cache-"));
@@ -10,7 +11,7 @@ test("HTTP preparation uses the requested native cache in legacy and named build
 		const bin = path.join(directory, "bin");
 		mkdirSync(bin);
 		for (const tool of ["oha", "cc"]) {
-			writeFileSync(path.join(bin, tool), "#!/bin/sh\necho fixture\n", { mode: 0o755 });
+			writeExecutableFixture(path.join(bin, tool), "#!/bin/sh\necho fixture\n");
 		}
 		vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
 		vi.stubEnv("CC", path.join(bin, "cc"));

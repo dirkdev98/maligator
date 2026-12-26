@@ -18,6 +18,7 @@ import { generateDeclarations } from "../src/ffi/declarations.ts";
 import { FfiSourceChangedError } from "../src/ffi/ffi-error.ts";
 import { loadCModel } from "../src/ffi/model-cache.ts";
 import { resolvePathExecutable } from "../src/toolchain.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const projects: Array<string> = [];
 function project(): string {
@@ -308,11 +309,10 @@ DECLARE_RECORD(MacroRecord);
 			path.join(directory, "cache.h"),
 			'#if __has_include("optional.h")\nlong long cache_value(long long value);\n#else\nint cache_value(int value);\n#endif\n',
 		);
-		writeFileSync(
+		writeExecutableFixture(
 			wrapper,
 			`#!/bin/sh\ncase " $* " in *" -ast-dump=json "*)\nif test "$(cat ${quote(trigger)})" = armed; then\nprintf done > ${quote(trigger)}\ntouch ${quote(optional)}\n${quote(request.compiler.path)} "$@"\nstatus=$?\nrm ${quote(optional)}\nexit "$status"\nfi;;\nesac\nexec ${quote(request.compiler.path)} "$@"\n`,
 		);
-		chmodSync(wrapper, 0o755);
 		const transient = { ...request, compiler: { ...request.compiler, path: wrapper } };
 		expect(() => loadCModel(transient)).toThrow(FfiSourceChangedError);
 		expect(declarations(transient)).toContain(
@@ -367,11 +367,10 @@ DECLARE_RECORD(MacroRecord);
 		const request = input(directory);
 		writeFileSync(header, "int cache_value(int value);\n");
 		writeFileSync(trigger, "");
-		writeFileSync(
+		writeExecutableFixture(
 			wrapper,
 			`#!/bin/sh\n${quote(request.compiler.path)} "$@"\nstatus=$?\ncase " $* " in *" -ast-dump=json "*)\nif test -f ${quote(trigger)}; then\nrm ${quote(trigger)}\nprintf '%s\\n' 'long long cache_value(long long value);' > ${quote(header)}\nfi;; esac\nexit "$status"\n`,
 		);
-		chmodSync(wrapper, 0o755);
 		const changing = { ...request, compiler: { ...request.compiler, path: wrapper } };
 		expect(() => loadCModel(changing)).toThrow(FfiSourceChangedError);
 		expect(declarations(changing)).toContain(
@@ -392,11 +391,10 @@ DECLARE_RECORD(MacroRecord);
 			'#if __has_include("optional.h")\nlong long cache_value(long long value);\n#else\nint cache_value(int value);\n#endif\n',
 		);
 		writeFileSync(trigger, "");
-		writeFileSync(
+		writeExecutableFixture(
 			wrapper,
 			`#!/bin/sh\ncase " $* " in *" -ast-dump=json "*)\nif test -f ${quote(trigger)}; then\nrm ${quote(trigger)}\ntouch ${quote(optional)}\nfi;; esac\nexec ${quote(request.compiler.path)} "$@"\n`,
 		);
-		chmodSync(wrapper, 0o755);
 		const changing = { ...request, compiler: { ...request.compiler, path: wrapper } };
 		expect(() => loadCModel(changing)).toThrow(FfiSourceChangedError);
 		expect(declarations(changing)).toContain(
@@ -419,11 +417,10 @@ DECLARE_RECORD(MacroRecord);
 			path.join(directory, "cache.h"),
 			'#pragma clang diagnostic ignored "-Wdate-time"\nstatic const char cache_time[] = __TIME__;\n#define JOIN_INNER(a,b) a##b\n#define JOIN(a,b) JOIN_INNER(a,b)\n#define CACHE_CLOCK JOIN(__TI, ME__)\n',
 		);
-		writeFileSync(
+		writeExecutableFixture(
 			wrapper,
 			`#!/bin/sh\nclock=$(cat ${quote(clock)})\n${quote(request.compiler.path)} "-D__TIME__=$clock" "$@"\nstatus=$?\ncase " $* " in *" -ast-dump=json "*)\nif test "$(cat ${quote(trigger)})" = armed; then\nprintf done > ${quote(trigger)}\nprintf '%s' '"04:05:06"' > ${quote(clock)}\nfi;; esac\nexit "$status"\n`,
 		);
-		chmodSync(wrapper, 0o755);
 		const temporal = { ...request, compiler: { ...request.compiler, path: wrapper } };
 		const first = loadCModel(temporal).macros.find(
 			(macro) => macro.name === "CACHE_CLOCK",
@@ -458,11 +455,10 @@ DECLARE_RECORD(MacroRecord);
 		const wrapper = path.join(directory, "clang");
 		const extractions = path.join(directory, "extractions");
 		writeFileSync(extractions, "");
-		writeFileSync(
+		writeExecutableFixture(
 			wrapper,
 			`#!/bin/sh\ncase " $* " in *" -ast-dump=json "*) printf x >> ${quote(extractions)};; esac\nexec ${quote(request.compiler.path)} "$@"\n`,
 		);
-		chmodSync(wrapper, 0o755);
 		const counted = { ...request, compiler: { ...request.compiler, path: wrapper } };
 		loadCModel(counted);
 		const first = readFileSync(extractions, "utf8").length;

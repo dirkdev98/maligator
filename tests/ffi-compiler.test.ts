@@ -1,16 +1,10 @@
-import {
-	chmodSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { bindingCompiler } from "../src/ffi/compiler.ts";
 import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../src/toolchain-fetch.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const linux = "aarch64-unknown-linux-gnu";
 const macos = "aarch64-apple-darwin";
@@ -26,8 +20,7 @@ function tool(name: string, script: string) {
 	const file = path.join(root, name);
 	const log = `${file}.log`;
 	writeFileSync(log, "");
-	writeFileSync(file, `#!/bin/sh\necho start >> '${log}'\n${script}\n`);
-	chmodSync(file, 0o755);
+	writeExecutableFixture(file, `#!/bin/sh\necho start >> '${log}'\n${script}\n`);
 	return { file, starts: () => readFileSync(log, "utf8").split("\n").length - 1 };
 }
 

@@ -9,6 +9,7 @@ import {
 	PerformanceProcessMemoryError,
 	runBoundedProcess,
 } from "../scripts/performance-process.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 // A killed orphan stays a zombie until its new parent reaps it, which a loaded runner
 // can delay past the polling window, so a zombie counts as stopped.
@@ -46,9 +47,7 @@ async function eventuallyExists(file: string): Promise<boolean> {
 
 function failingMemorySampler(directory: string, script: string): void {
 	const command = process.platform === "darwin" ? "pgrep" : "ps";
-	writeFileSync(path.join(directory, command), `#!/bin/sh\n${script}\nexit 2\n`, {
-		mode: 0o755,
-	});
+	writeExecutableFixture(path.join(directory, command), `#!/bin/sh\n${script}\nexit 2\n`);
 	vi.stubEnv("PATH", `${directory}${path.delimiter}${process.env.PATH ?? ""}`);
 }
 
@@ -58,15 +57,13 @@ describe("bounded performance processes", () => {
 		async () => {
 			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-footprint-race-"));
 			try {
-				writeFileSync(
+				writeExecutableFixture(
 					path.join(directory, "pgrep"),
 					'#!/bin/sh\necho 101\nif [ ! -f "$FOOTPRINT_RACE" ]; then echo 202; fi\n',
-					{ mode: 0o755 },
 				);
-				writeFileSync(
+				writeExecutableFixture(
 					path.join(directory, "footprint"),
 					'#!/bin/sh\n: > "$FOOTPRINT_RACE"\necho "survivor [101]: Physical Footprint: 78 B"\nexit 1\n',
-					{ mode: 0o755 },
 				);
 				vi.stubEnv("PATH", directory);
 				vi.stubEnv("FOOTPRINT_RACE", path.join(directory, "started"));
@@ -83,17 +80,13 @@ describe("bounded performance processes", () => {
 		async () => {
 			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-footprint-partial-"));
 			try {
-				writeFileSync(
+				writeExecutableFixture(
 					path.join(directory, "pgrep"),
 					"#!/bin/sh\nprintf '101\\n202\\n'\n",
-					{
-						mode: 0o755,
-					},
 				);
-				writeFileSync(
+				writeExecutableFixture(
 					path.join(directory, "footprint"),
 					'#!/bin/sh\necho "survivor [101]: Physical Footprint: 78 B"\n',
-					{ mode: 0o755 },
 				);
 				vi.stubEnv("PATH", directory);
 				await expect(groupFootprintBytes(100)).rejects.toThrow(

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { NodeRejection } from "../bench/poc/edit-fuzz/classes.ts";
 import type * as Harness from "../bench/poc/scaling/harness.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const controls = vi.hoisted(() => ({ product: "", editLane: false }));
 
@@ -17,10 +18,9 @@ function emitFixture({ entry, output }: Pick<Harness.BuildRequest, "entry" | "ou
 		: controls.product !== "";
 	if (succeeds) {
 		mkdirSync(path.dirname(output), { recursive: true });
-		writeFileSync(
+		writeExecutableFixture(
 			output,
 			controls.editLane ? "#!/bin/sh\necho ready\n" : controls.product,
-			{ mode: 0o755 },
 		);
 	}
 	return succeeds;

@@ -515,9 +515,9 @@ promise_test(() => {
 
 	it.each([
 		[
-			"nested object instead of undefined",
-			"assert_object_equals({ value: {} }, { value: undefined });",
-			"property value differs",
+			"an extra enumerable property in a nested object",
+			"assert_object_equals({ value: { chunk: 1 } }, { value: {} });",
+			"unexpected property chunk",
 		],
 		[
 			"unordered numeric comparison",
@@ -534,6 +534,15 @@ promise_test(() => {
 		expect(parsed.subtests).toHaveLength(1);
 		expect(parsed.subtests[0]?.status).toBe("FAIL");
 		expect(parsed.subtests[0]?.message).toContain(message);
+	});
+
+	it("matches an empty BYOB view against undefined like upstream testharness", () => {
+		const parsed = runProgram(`
+			test(function() {
+				assert_object_equals({ value: new Uint8Array(0), done: true }, { value: undefined, done: true });
+			}, "closed BYOB read");
+		`);
+		expect(parsed.subtests).toMatchObject([{ status: "PASS" }]);
 	});
 
 	it("compares nested properties without invoking their getters again", () => {
