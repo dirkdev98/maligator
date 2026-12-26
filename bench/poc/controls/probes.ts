@@ -16,13 +16,7 @@ import {
 	selectionFlag,
 	type CommandRecord,
 } from "./command.ts";
-
-type Stage =
-	| "executed"
-	| "skipped-by-probe"
-	| "failed"
-	| "unsupported-host"
-	| "not-applicable";
+import { elfStages, independentInspectionStage, machOStages } from "./probe-outcomes.ts";
 
 const probeDirectory = path.join(import.meta.dirname, "probes");
 const machO = "maligator-arm64.mjs";
@@ -75,94 +69,6 @@ function innerWallMs(record: CommandRecord): number | undefined {
 	return match ? Number(match[1]) : undefined;
 }
 
-function lines(record: CommandRecord): Array<string> {
-	return record.stdout.split("\n").filter((line) => line.length > 0);
-}
-
-function machOStages(record: CommandRecord, host: "darwin" | "linux") {
-	const output = lines(record);
-	const executions = output
-		.map((line) => /^PASS (\d+) (\d+) \(exit (\d+)\)$/.exec(line))
-		.filter((match) => match !== null)
-		.map((match) => ({
-			left: Number(match[1]),
-			right: Number(match[2]),
-			exit: Number(match[3]),
-		}));
-	const formatPassed = output.some((line) =>
-		line.startsWith("PASS  Four Mach-O objects"),
-	);
-	const skipped = output.some((line) => line.startsWith("SKIP  Linking and execution"));
-	const linked: Stage =
-		executions.length === 2 ? "executed" : skipped ? "skipped-by-probe" : "failed";
-	return {
-		objectEmission: formatPassed || executions.length > 0 ? "executed" : "failed",
-		formatInspection: formatPassed ? "executed" : "failed",
-		link: host === "linux" && skipped ? "unsupported-host" : linked,
-		execution: host === "linux" && skipped ? "unsupported-host" : linked,
-		executions,
-		expectedExecutions: [
-			{ left: 8, right: 14, exit: 142 },
-			{ left: 10, right: 14, exit: 174 },
-		],
-	} as const;
-}
-
-interface ElfRow {
-	readonly label: string;
-	readonly emitted: ReadonlyArray<string>;
-	readonly location: string;
-	readonly rightOffset?: number;
-	readonly displacement?: number;
-	readonly output: string;
-}
-
-function elfStages(record: CommandRecord) {
-	const rows: Array<ElfRow> = [];
-	for (const line of lines(record)) {
-		const fields = line.split(" | ");
-		if (fields.length !== 4) continue;
-		const [label, emitted, location, output] = fields as [string, string, string, string];
-		const placed = /right at (\d+), rel32 \+(\d+)/.exec(location);
-		rows.push({
-			label,
-			emitted:
-				emitted === "emitted none" ? [] : emitted.replace(/^emitted /, "").split(" + "),
-			location,
-			...(placed
-				? { rightOffset: Number(placed[1]), displacement: Number(placed[2]) }
-				: {}),
-			output,
-		});
-	}
-	const passed = lines(record).some((line) => line.startsWith("PASS  5 builds"));
-	const unsupported = /Requires Linux x86-64/.test(record.stderr);
-	const ran: Stage = unsupported
-		? "unsupported-host"
-		: rows.length > 0
-			? "executed"
-			: "failed";
-	return {
-		functionEmission: ran,
-		// The probe writes a complete static PIE itself; no object file or linker exists.
-		imageWriting: ran,
-		link: "not-applicable" as Stage,
-		execution: ran,
-		reuseChecks: unsupported
-			? ("unsupported-host" as Stage)
-			: passed
-				? ("executed" as Stage)
-				: ("failed" as Stage),
-		rows,
-		reference: {
-			host: "Linux x86-64, Node 24.24.0, empty PATH",
-			rightOffset: { cold: 329, edit: 330 },
-			displacement: { cold: 102, edit: 103 },
-			outputs: { cold: "8 14", edit: "10 14" },
-		},
-	};
-}
-
 // Decodes the kept objects with Apple's LLVM disassembler, which shares no code with the probe.
 function inspectKept(directory: string) {
 	const objects = readdirSync(directory)
@@ -209,13 +115,6 @@ function inspectKept(directory: string) {
 		instructionCount: instructions.length,
 		instructions: instructions.map((line) => line.trim()),
 		relocations,
-		expected: {
-			instructionCount: 17,
-			relocations: [
-				{ offset: 24, target: "_right" },
-				{ offset: 12, target: "_left" },
-			],
-		},
 		signatures,
 		status: disassembly.status,
 	};
@@ -271,6 +170,8 @@ for (let round = 0; round < repeat; round++) {
 				{ env: { TMPDIR: keepRoot } },
 			);
 			const kept = readdirSync(keepRoot).map((name) => path.join(keepRoot, name))[0];
+			const inspection = kept === undefined ? undefined : inspectKept(kept);
+			const { stage, expected } = independentInspectionStage(inspection);
 			runs.push({
 				round,
 				host: "darwin-arm64 (native)",
@@ -279,7 +180,9 @@ for (let round = 0; round < repeat; round++) {
 				probeWallMs: record.wallMs,
 				stages: {
 					...machOStages(record, "darwin"),
-					independentInspection: kept ? inspectKept(kept) : "failed",
+					inspectionStage: stage,
+					independentInspection:
+						inspection === undefined ? "failed" : { ...inspection, expected },
 				},
 			});
 		} finally {
@@ -294,7 +197,7 @@ for (let round = 0; round < repeat; round++) {
 			host: "darwin-arm64 (native)",
 			probe: elf,
 			command: unsupported,
-			stages: elfStages(unsupported),
+			stages: elfStages(unsupported, false),
 		});
 	}
 	if (targets.includes("linux-amd64")) {
@@ -308,7 +211,7 @@ for (let round = 0; round < repeat; round++) {
 			probe: elf,
 			command: record,
 			probeWallMs: innerWallMs(record),
-			stages: elfStages(record),
+			stages: elfStages(record, true),
 		});
 	}
 	if (targets.includes("linux-arm64")) {
@@ -333,7 +236,7 @@ for (let round = 0; round < repeat; round++) {
 			host: "linux-arm64 (OrbStack container, native arm64)",
 			probe: elf,
 			command: unsupported,
-			stages: elfStages(unsupported),
+			stages: elfStages(unsupported, false),
 		});
 	}
 }

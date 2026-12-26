@@ -22,6 +22,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { median } from "../bench/poc/controls/command.ts";
 import {
 	prepareHttpBinaries,
 	runHttpGcDiagnostic,
@@ -38,7 +39,8 @@ export const BENCHMARK_LANE_RULES: ReadonlyArray<{
 	pattern: RegExp;
 	lanes: ReadonlyArray<string>;
 }> = [
-	{ pattern: /^(scripts\/bench|bench\/)/, lanes: ["*"] },
+	{ pattern: /^(scripts\/bench|bench\/|package(?:-lock)?\.json$)/, lanes: ["*"] },
+	{ pattern: /^tests\/fixtures\/express-5\//, lanes: ["http"] },
 	{
 		pattern: /^runtime\/src\/runtime\/(node_http|web_)|^runtime\/src\/host\//,
 		lanes: ["http"],
@@ -125,8 +127,8 @@ export interface MetricResult {
 	path: string;
 	direction: "higher" | "lower";
 	thresholdPercent: number;
-	medianRegressionPercent: number;
-	confidenceInterval: [number, number];
+	medianRegressionPercent: number | null;
+	confidenceInterval: [number, number] | null;
 	status: "improvement" | "regression" | "unchanged" | "inconclusive";
 	samples: Array<MetricSample>;
 }
@@ -175,14 +177,6 @@ function metricPolicy(
 	return undefined;
 }
 
-function median(values: Array<number>): number {
-	const sorted = [...values].sort((left, right) => left - right);
-	const middle = Math.floor(sorted.length / 2);
-	return sorted.length % 2 === 0
-		? (sorted[middle - 1]! + sorted[middle]!) / 2
-		: sorted[middle]!;
-}
-
 function regressionPercent(sample: MetricSample, direction: "higher" | "lower"): number {
 	if (sample.base === 0) return 0;
 	return direction === "lower"
@@ -217,6 +211,17 @@ function classify(
 ): MetricResult | undefined {
 	const policy = metricPolicy(metricPath);
 	if (policy === undefined || samples.length === 0) return undefined;
+	if (samples.some(({ base, head }) => base === 0 && head !== 0)) {
+		return {
+			path: metricPath,
+			direction: policy.direction,
+			thresholdPercent: policy.thresholdPercent,
+			medianRegressionPercent: null,
+			confidenceInterval: null,
+			status: "inconclusive",
+			samples,
+		};
+	}
 	const changes = samples.map((sample) => regressionPercent(sample, policy.direction));
 	const interval = bootstrapInterval(changes);
 	const absoluteChange = median(
@@ -867,11 +872,13 @@ export async function runBenchmarkComparison(options: ComparisonOptions): Promis
 					"HTTP comparison cannot apply revision-specific benchmark options",
 				);
 			}
+			const cacheOption = identity.baseArgs.lastIndexOf("--native-cache-dir");
 			httpPreparation = await prepareHttpBinaries(
 				base,
 				candidate,
 				runDirectory,
 				deadline,
+				cacheOption === -1 ? undefined : identity.baseArgs[cacheOption + 1],
 			);
 			const httpIdentityFile = path.join(runDirectory, "http-identity.json");
 			if (existsSync(httpIdentityFile)) {
@@ -990,9 +997,11 @@ export async function runBenchmarkComparison(options: ComparisonOptions): Promis
 		}
 		const metrics = comparisonMetrics(samples);
 		for (const metric of metrics) {
-			console.log(
-				`  ${metric.status.padEnd(12)} ${metric.path} ${metric.medianRegressionPercent.toFixed(2)}% [${metric.confidenceInterval[0].toFixed(2)}, ${metric.confidenceInterval[1].toFixed(2)}]`,
-			);
+			const estimate =
+				metric.medianRegressionPercent === null || metric.confidenceInterval === null
+					? "percentage unavailable from a zero baseline"
+					: `${metric.medianRegressionPercent.toFixed(2)}% [${metric.confidenceInterval[0].toFixed(2)}, ${metric.confidenceInterval[1].toFixed(2)}]`;
+			console.log(`  ${metric.status.padEnd(12)} ${metric.path} ${estimate}`);
 		}
 		return {
 			exitCode:

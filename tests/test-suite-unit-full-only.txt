@@ -8,6 +8,13 @@ tests/test262-worker.test.ts
 tests/bench-compare-runner.test.ts
 tests/bench-http-comparison-runner.test.ts
 tests/bench-http-ordinary.test.ts
+tests/bench-applications.test.ts
+tests/bench-http-build-cache.test.ts
+tests/poc-columns-build.test.ts
+tests/poc-legacy-export.test.ts
+tests/poc-runner-outcomes.test.ts
+tests/poc-two-function-options.test.ts
+tests/poc-worker-ready.test.ts
 tests/development-driver.test.ts
 tests/documentation-container.test.ts
 tests/ffi-check.test.ts

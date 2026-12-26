@@ -39,6 +39,7 @@ import {
 	line,
 	moduleJobs,
 	predictModule,
+	resolvedCompileSlots,
 	simulate,
 } from "./model.ts";
 import type { Features, JobCostModel, ModuleJobs, ObservedJob } from "./model.ts";
@@ -220,10 +221,10 @@ function timedBuild(
 /** The same build with `--trace`, for stages, job spans and the dependency chain only. */
 function tracedBuild(
 	program: SynthesizedProgram,
-	slots: number,
-	args: ReadonlyArray<string> = slotArgs(slots),
+	directoryId: number,
+	args: ReadonlyArray<string> = slotArgs(directoryId),
 ): TraceDocument {
-	const directory = path.join(path.dirname(program.root), `traced-${slots}`);
+	const directory = path.join(path.dirname(program.root), `traced-${directoryId}`);
 	rmSync(directory, { recursive: true, force: true });
 	const traceFile = path.join(directory, "trace.json");
 	const result = spawnSync(
@@ -249,7 +250,7 @@ function tracedBuild(
 	);
 	if (result.status !== 0 || !existsSync(traceFile))
 		throw new Error(
-			`traced build at ${slots} slots failed (${result.status}):\n${result.stderr}`,
+			`traced build at ${args.join(" ")} failed (${result.status}):\n${result.stderr}`,
 		);
 	return JSON.parse(readFileSync(traceFile, "utf8")) as TraceDocument;
 }
@@ -324,6 +325,7 @@ function traceMetrics(trace: TraceDocument, slots: number) {
 		participantBusyMs[job.participant!] =
 			(participantBusyMs[job.participant!] ?? 0) + window(job);
 	return {
+		slots,
 		marksMs: {
 			buildStart: t.buildStart!,
 			records: t.records!,
@@ -998,8 +1000,8 @@ if (PHASE === "slots") {
 		.split(",")
 		.map((entry) =>
 			entry === "auto"
-				? { label: "auto", slots: 4, args: ["--workers", "auto"] }
-				: { label: entry, slots: Number(entry), args: slotArgs(Number(entry)) },
+				? { label: "auto", directoryId: 4, args: ["--workers", "auto"] }
+				: { label: entry, directoryId: Number(entry), args: slotArgs(Number(entry)) },
 		);
 	const slotsManifest = manifest("slots", calibration);
 	const directory = path.join(scratch, "slots");
@@ -1015,13 +1017,13 @@ if (PHASE === "slots") {
 	for (let index = 0; index < rounds; index++) {
 		for (let offset = 0; offset < arms.length; offset++) {
 			const arm = arms[(index + offset) % arms.length]!;
-			const trace = tracedBuild(program, arm.slots, [...arm.args, "--trace-brief"]);
-			const output = path.join(directory, `traced-${arm.slots}`, "out", "app");
+			const trace = tracedBuild(program, arm.directoryId, [...arm.args, "--trace-brief"]);
+			const output = path.join(directory, `traced-${arm.directoryId}`, "out", "app");
 			if (!matchesOracle(output, expected).ok)
 				throw new Error(
 					`round ${index}: executable of arm ${arm.label} differs from Node`,
 				);
-			const metrics = traceMetrics(trace, arm.slots);
+			const metrics = traceMetrics(trace, resolvedCompileSlots(trace.details.schedule));
 			samples.push({ round: index, arm: arm.label, metrics });
 			if (index === 0) records[arm.label] = buildRecord(trace, { label: arm.label });
 			process.stderr.write(
@@ -1098,7 +1100,11 @@ if (PHASE === "slots") {
 	process.stderr.write(`${JSON.stringify({ summaries, ratios }, null, 1)}\n`);
 	writeResult(slotsManifest, {
 		phase: "slots",
-		arms,
+		arms: arms.map(({ label, directoryId, args }) => ({
+			label,
+			slots: label === "auto" ? "auto" : directoryId,
+			args,
+		})),
 		program: { sourceSha256: program.sourceSha256, functions: sample.functions.length },
 		summaries,
 		pairedAgainst: reference,

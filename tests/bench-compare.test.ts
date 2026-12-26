@@ -11,6 +11,21 @@ test("changed source files select transparent benchmark lanes", () => {
 	expect(lanesForChangedFiles(["README.md"], lanes)).toEqual([]);
 });
 
+test("changing the Express benchmark fixture selects HTTP measurements", () => {
+	const lanes = ["javascript", "javascript-v2", "http", "self-compile"];
+	expect(lanesForChangedFiles(["tests/fixtures/express-5/app.js"], lanes)).toEqual([
+		"http",
+	]);
+});
+
+test.each(["package.json", "package-lock.json"])(
+	"changing the root %s selects every benchmark lane",
+	(file) => {
+		const lanes = ["javascript", "javascript-v2", "http", "self-compile"];
+		expect(lanesForChangedFiles([file], lanes)).toEqual(lanes);
+	},
+);
+
 test("raw JavaScript samples do not become separate classified metrics", () => {
 	expect(
 		classifyMetricSamples("javascriptV2.samples.closed-compiled.0.wallMs", [
@@ -83,8 +98,33 @@ test("small improvements require an interval excluding zero", () => {
 		improvements,
 	);
 	expect(result?.medianRegressionPercent).toBeGreaterThan(-2);
-	expect(result?.confidenceInterval[1]).toBeLessThan(0);
+	expect(result?.confidenceInterval?.[1]).toBeLessThan(0);
 	expect(result?.status).toBe("improvement");
+});
+
+test("a new GC pause cannot be expressed as a percentage of a zero baseline", () => {
+	const transition = { base: 0, head: 10 };
+	for (const pairs of [
+		[transition, transition],
+		[{ base: 5, head: 6 }, transition],
+	]) {
+		expect(classifyMetricSamples("http.bare.runtime.maxPauseMs", pairs)).toMatchObject({
+			status: "inconclusive",
+			medianRegressionPercent: null,
+			confidenceInterval: null,
+			samples: pairs,
+		});
+	}
+});
+
+test("GC pause samples that stay at zero are unchanged", () => {
+	expect(
+		classifyMetricSamples("http.bare.runtime.maxPauseMs", [{ base: 0, head: 0 }]),
+	).toMatchObject({
+		status: "unchanged",
+		medianRegressionPercent: 0,
+		confidenceInterval: [0, 0],
+	});
 });
 
 test("paired comparison treats exact A/A as unchanged and noisy evidence as inconclusive", () => {

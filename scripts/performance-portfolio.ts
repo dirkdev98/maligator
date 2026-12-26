@@ -27,12 +27,14 @@ import { cleanTestEnvironment } from "./test-environment.ts";
 const REPOSITORY_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORTFOLIO_FILE = path.join(REPOSITORY_ROOT, "bench/performance-portfolio.json");
 
-type PortfolioFamilyId =
-	| "compiler-app"
-	| "app-batch"
-	| "javascript"
-	| "http"
-	| "self-compile";
+const PORTFOLIO_FAMILIES = [
+	"compiler-app",
+	"app-batch",
+	"javascript",
+	"http",
+	"self-compile",
+] as const;
+type PortfolioFamilyId = (typeof PORTFOLIO_FAMILIES)[number];
 
 export interface PortfolioFamily {
 	readonly id: PortfolioFamilyId;
@@ -131,8 +133,8 @@ function record(value: unknown, label: string): Readonly<Record<string, unknown>
 	return value as Readonly<Record<string, unknown>>;
 }
 
-function loadPortfolio(): PortfolioConfig {
-	const raw: unknown = JSON.parse(readFileSync(PORTFOLIO_FILE, "utf8"));
+export function loadPortfolio(file = PORTFOLIO_FILE): PortfolioConfig {
+	const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
 	const config = record(raw, "performance portfolio");
 	if (
 		config.schema !== 2 ||
@@ -164,15 +166,12 @@ function loadPortfolio(): PortfolioConfig {
 	) {
 		throw new Error("performance portfolio aggregate uncertainty is invalid");
 	}
-	const ids = new Set<string>();
+	const missing = new Set<string>(PORTFOLIO_FAMILIES);
 	const families = config.families.map((value) => {
 		const family = record(value, "performance portfolio family");
 		if (
-			(family.id !== "compiler-app" &&
-				family.id !== "app-batch" &&
-				family.id !== "javascript" &&
-				family.id !== "http" &&
-				family.id !== "self-compile") ||
+			typeof family.id !== "string" ||
+			!PORTFOLIO_FAMILIES.some((id) => id === family.id) ||
 			(family.runner !== "quick" && family.runner !== "benchmark") ||
 			typeof family.weight !== "number" ||
 			family.weight <= 0 ||
@@ -182,10 +181,13 @@ function loadPortfolio(): PortfolioConfig {
 		) {
 			throw new Error("performance portfolio contains an invalid family");
 		}
-		if (ids.has(family.id)) throw new Error(`portfolio repeats family: ${family.id}`);
-		ids.add(family.id);
+		if (!missing.delete(family.id))
+			throw new Error(`portfolio repeats family: ${family.id}`);
 		return family as unknown as PortfolioFamily;
 	});
+	if (missing.size > 0) {
+		throw new Error(`portfolio is missing required families: ${[...missing].join(", ")}`);
+	}
 	return {
 		schema: 2,
 		version: config.version,
@@ -349,7 +351,7 @@ export function classifyPortfolio(
 		assumptions,
 		warnings,
 	};
-	if (missingFamilies.length > 0 || invalidFamilies.length > 0) {
+	if (entries.length === 0 || missingFamilies.length > 0 || invalidFamilies.length > 0) {
 		return {
 			status: "incomplete",
 			netImprovementPercent: null,
@@ -386,6 +388,7 @@ export function classifyPortfolio(
 	const hardRegressions = entries
 		.filter(
 			({ family, primary }) =>
+				primary.medianRegressionPercent !== null &&
 				primary.medianRegressionPercent > family.maxRegressionPercent,
 		)
 		.map(({ family }) => family.id);

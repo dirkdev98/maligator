@@ -233,10 +233,44 @@ describe("self-host matrix", () => {
 		},
 	);
 
-	test("a generation digest pin rejects an override that differs from verified C", () => {
-		const sha256 = "a".repeat(64);
-		const denial = { status: 71, stderr: "Operation not permitted" };
-		const file = writeJson("generations.json", {
+	const sha256 = "a".repeat(64);
+	const denial = { status: 71, stderr: "Operation not permitted" };
+	const verdicts = {
+		allBuilt: true,
+		producersArePreviousOutputs: true,
+		executablesIdentical: true,
+		recordsIdentical: true,
+		callTargetsResolved: true,
+		nativeStagesReachNoNodeOrCompiler: true,
+		nativeStagesRunOnlyTheLinker: true,
+		declaredInputsIdentical: true,
+		traceModulesIdentical: true,
+		linkedObjectsAttributed: true,
+		nativeHelpersSuppliedGeneratedObjects: true,
+	};
+	const chains = ["one-participant", "native-helpers"].map((name) => ({
+		configuration: { name },
+		stages: ["A", "B", "C"].map((generation) => ({
+			generation,
+			status: 0,
+			executable: { sha256 },
+		})),
+		verdicts: verdicts as Record<string, boolean>,
+	}));
+	function driverGeneration(
+		name: string,
+		arms: ReadonlyArray<
+			Omit<(typeof chains)[number], "stages"> & {
+				stages: ReadonlyArray<{
+					generation: string;
+					status: number;
+					executable: { sha256?: string };
+				}>;
+			}
+		> = chains,
+		diagnosticsIdentical = true,
+	) {
+		return writeJson(name, {
 			data: {
 				source: { sha256 },
 				pack: { sha256 },
@@ -247,27 +281,63 @@ describe("self-host matrix", () => {
 						configurationsAgree: true,
 						behaviour: {
 							help: { identical: true },
-							invalidInput: { rejectedByEveryProducer: true },
-							application: { everyBuildMatchesNode: true },
+							invalidInput: { rejectedByEveryProducer: true, diagnosticsIdentical },
+							application: { everyBuildMatchesNode: true, executablesIdentical: true },
 						},
-						chains: [
-							{
-								configuration: { name: "native-helpers" },
-								stages: [
-									{ generation: "A", status: 0 },
-									{ generation: "B", status: 0 },
-									{ generation: "C", status: 0, executable: { sha256 } },
-								],
-								verdicts: { allBuilt: true },
-							},
-						],
+						chains: arms,
 					},
 				],
 			},
 		});
+	}
+
+	test("complete driver-only generation evidence pins the native C executable", () => {
+		const file = driverGeneration("complete-generations.json");
+		expect(generationIdentity(file).expected).toBe(sha256);
+	});
+
+	test("generation evidence requires an executable digest even when all stages agree", () => {
+		const file = driverGeneration(
+			"missing-digests.json",
+			chains.map((chain) => ({
+				...chain,
+				stages: chain.stages.map((stage) => ({ ...stage, executable: {} })),
+			})),
+		);
+		expect(() => generationIdentity(file)).toThrow(/lacks a verified driver C/);
+	});
+
+	test("a generation digest pin rejects an override that differs from verified C", () => {
+		const file = driverGeneration("override-generations.json");
 		expect(() => generationIdentity(file, "b".repeat(64))).toThrow(
 			/differs from generation C/,
 		);
+	});
+
+	const partialVerdicts: Array<Record<string, boolean>> = [
+		{},
+		{ allBuilt: true },
+		{ ...verdicts, allBuilt: false },
+	];
+	test.each(partialVerdicts)(
+		"a generation digest pin rejects incomplete or failed verdicts %j",
+		(incomplete) => {
+			const file = driverGeneration("incomplete-verdicts.json", [
+				chains[0]!,
+				{ ...chains[1]!, verdicts: incomplete },
+			]);
+			expect(() => generationIdentity(file)).toThrow(/lacks a verified driver C/);
+		},
+	);
+
+	test("a generation digest pin requires the one-participant comparison", () => {
+		const file = driverGeneration("one-arm.json", [chains[1]!]);
+		expect(() => generationIdentity(file)).toThrow(/lacks a verified driver C/);
+	});
+
+	test("a generation digest pin rejects differing diagnostics", () => {
+		const file = driverGeneration("different-diagnostics.json", chains, false);
+		expect(() => generationIdentity(file)).toThrow(/lacks a verified driver C/);
 	});
 
 	test("link evidence attributes an archive member to the helper that emitted it", () => {

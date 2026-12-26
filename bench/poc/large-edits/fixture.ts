@@ -18,6 +18,16 @@ import { matchesOracle, oracle, resolvePack } from "../scaling/harness.ts";
 
 export const editModule = "lib/m1.js";
 export const captureModule = "pair.js";
+
+export function watchParitySample(
+	edit: number,
+	total: number,
+	cadence: number,
+): "full" | "single" | undefined {
+	if (edit === 1 || edit === total) return "full";
+	return edit % cadence === 0 ? "single" : undefined;
+}
+
 /** Pinned, so runs from different revisions edit the same program. */
 const calibration: Calibration = {
 	base: [

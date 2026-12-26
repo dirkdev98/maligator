@@ -31,6 +31,7 @@ import {
 	fixture,
 	growthExpression,
 	setup,
+	watchParitySample,
 } from "./fixture.ts";
 
 const warmups = 4;
@@ -429,12 +430,9 @@ try {
 				}
 				const measured = index - warmups + 1;
 				if (measured === 1) row.diagnostics.first = diagnostic(program);
-				if (measured === 1 || measured % sampleEvery === 0)
-					sample.parity = checkProduct(
-						program.entry,
-						output,
-						measured === 1 || measured === edits,
-					);
+				const parity = watchParitySample(measured, edits, sampleEvery);
+				if (parity !== undefined)
+					sample.parity = checkProduct(program.entry, output, parity === "full");
 				row.samples.push(sample);
 				if (measured % 50 === 0)
 					console.log(`watch ${scenario.name}: ${measured}/${edits}`);

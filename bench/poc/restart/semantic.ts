@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { sha256 } from "../../../src/store/store.ts";
@@ -110,8 +110,8 @@ export function buildVersions(
 			objects: Object.fromEntries(
 				trace.families.map((family) => [family.id, family.object]),
 			),
-			output: spawnSync(output, [], { encoding: "utf8" }).stdout,
-			node: spawnSync(process.execPath, [entry], { encoding: "utf8" }).stdout,
+			output: execFileSync(output, [], { encoding: "utf8" }),
+			node: execFileSync(process.execPath, [entry], { encoding: "utf8" }),
 			cleanIdentical,
 			counters: trace.counters,
 			rediscoverBecause: trace.details.rediscoverBecause,

@@ -215,7 +215,12 @@ import type {
 	PublishFault,
 	PublishedProduct,
 } from "./link.ts";
-import { readPackManifest, readVerifiedPack, resolvePack } from "./pack.ts";
+import {
+	nativeTargetForPack,
+	readPackManifest,
+	readVerifiedPack,
+	resolvePack,
+} from "./pack.ts";
 import type {
 	PackTarget,
 	PrimordialPolicy,
@@ -1077,6 +1082,7 @@ export async function build(
 		const durable = persist === "full" ? (store = makeStore()) : undefined;
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const producer = trace.stage("identity", compilerIdentity);
+		trace.details.producer = producer;
 		const product = productOf(options, trace, durable);
 		if (product.kind === "native")
 			active.keepsRuntime(options.pack!, product.pack.identity);
@@ -1406,62 +1412,42 @@ function productOf(
 	// The default stays implicit, so asking for it explicitly keys the same families.
 	const allocation =
 		options.allocation === "linear-scan" ? undefined : options.allocation;
+	const baseTarget = nativeTargetForPack(pack);
 	const emissionOptions = {
 		...realmOption,
 		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
 	};
-	if (pack.target === "x86_64-unknown-linux-gnu") {
+	let target: TargetOptions;
+	if (baseTarget.arch === "x86-64") {
 		if (allocation === "narrow" || allocation === "narrow-spill-only")
 			throw new Error(
 				"the narrow allocations are arm64 code with the registers of x86-64",
 			);
-		return {
-			kind,
-			pack,
-			changedPackFile,
-			...component,
-			request: {
-				kind,
-				...policy,
-				target: {
-					arch: "x86-64",
-					...emissionOptions,
-					...(allocation === undefined ? {} : { allocation }),
-				},
-			},
-			placement: "production",
+		target = {
+			...baseTarget,
+			...emissionOptions,
+			...(allocation === undefined ? {} : { allocation }),
+		};
+	} else {
+		target = {
+			...baseTarget,
+			...emissionOptions,
+			...(allocation === undefined ? {} : { allocation }),
 		};
 	}
-	const allocationOption = {
-		...emissionOptions,
-		...(allocation === undefined ? {} : { allocation }),
-	};
-	if (pack.target === "aarch64-unknown-linux-gnu")
-		return {
-			kind,
-			pack,
-			changedPackFile,
-			...component,
-			request: {
-				kind,
-				...policy,
-				target: { arch: "arm64", format: "elf", ...allocationOption },
-			},
-			placement: "production",
-		};
-	const target: TargetOptions = {
-		arch: "arm64",
-		minimumOs: pack.minimumOs,
-		sdk: pack.sdk.version,
-		...allocationOption,
-	};
+
 	return {
 		kind,
 		pack,
 		changedPackFile,
 		...component,
 		request: { kind, ...policy, target },
-		placement: placement === "auto" ? "development" : placement,
+		placement:
+			pack.target !== "aarch64-apple-darwin"
+				? "production"
+				: placement === "auto"
+					? "development"
+					: placement,
 	};
 }
 

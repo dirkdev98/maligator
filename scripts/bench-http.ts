@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+
 export interface OhaMetrics {
 	rps: number;
 	p99Ms: number;
@@ -16,6 +18,47 @@ export interface ExpressHttpWorkload {
 	method?: "POST";
 	headers?: Array<string>;
 	body?: string;
+}
+
+export type SnapshotHttpWorkload = "bare" | "middleware" | ExpressHttpWorkload["name"];
+
+const SNAPSHOT_STATUSES: Record<SnapshotHttpWorkload, ReadonlyArray<number>> = {
+	bare: [200],
+	middleware: [200],
+	routes: [200, 302, 404, 500],
+	json: [201],
+	form: [200],
+};
+
+/** Keeps the baseline's attempts-per-second metric after validating request outcomes. */
+export function sampleSnapshotHttp(
+	workload: SnapshotHttpWorkload,
+	target: string,
+	duration: string,
+	concurrency: number,
+	extraArgs: ReadonlyArray<string> = [],
+): OhaMetrics {
+	const { rps, p99Ms } = parseCheckedOhaOutput(
+		execFileSync(
+			"oha",
+			[
+				"-z",
+				duration,
+				"-c",
+				String(concurrency),
+				"--no-tui",
+				"--output-format",
+				"json",
+				"--redirect",
+				"0",
+				...extraArgs,
+				target,
+			],
+			{ encoding: "utf8", env: { ...process.env, NO_COLOR: "false" } },
+		),
+		SNAPSHOT_STATUSES[workload],
+	);
+	return { rps, p99Ms };
 }
 
 export function formatOhaDuration(seconds: number): string {

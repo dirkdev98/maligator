@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { writeFileAtomically } from "../src/atomic-file.ts";
 
 export function readBenchmarkBaseline<T extends object>(file: string): T | undefined {
 	if (!existsSync(file)) return undefined;
@@ -21,6 +22,6 @@ export function persistBenchmarkBaseline<T extends object>(
 ): T | undefined {
 	if (!update) return previous;
 	const merged = mergeBenchmarkBaseline(previous, current);
-	writeFileSync(file, `${JSON.stringify(merged, null, 2)}\n`);
+	writeFileAtomically(file, `${JSON.stringify(merged, null, 2)}\n`);
 	return merged;
 }
