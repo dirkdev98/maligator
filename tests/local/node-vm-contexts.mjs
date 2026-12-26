@@ -60,6 +60,62 @@ const cases = {
 			return error.code;
 		}
 	},
+	"Script produces a cache when requested": () => {
+		try {
+			return new vm.Script("42", { produceCachedData: true }).cachedDataProduced;
+		} catch (error) {
+			return error.code;
+		}
+	},
+	"module-level run methods accept cache options": () => {
+		const options = { cachedData: new Uint8Array(8) };
+		const methods = [
+			() => vm.runInThisContext("42", options),
+			() => vm.runInContext("42", vm.createContext({}), options),
+			() => vm.runInNewContext("42", {}, options),
+		];
+		return methods.map((run) => {
+			try {
+				return run();
+			} catch (error) {
+				return error.code;
+			}
+		});
+	},
+	"Script accepts opting out of cache production": () =>
+		new vm.Script("42", { produceCachedData: false }).runInThisContext(),
+	"Script validates invalid cache options": () => {
+		return [{ cachedData: null }, { cachedData: "cache" }, { produceCachedData: 1 }].map(
+			(options) => {
+				try {
+					new vm.Script("42", options);
+				} catch (error) {
+					return error.code;
+				}
+			},
+		);
+	},
+	"Script coerces source before reading cache options": () => {
+		const marker = new Error("source conversion");
+		let read = false;
+		try {
+			new vm.Script(
+				{
+					toString() {
+						throw marker;
+					},
+				},
+				{
+					get cachedData() {
+						read = true;
+						return new Uint8Array(8);
+					},
+				},
+			);
+		} catch (error) {
+			return [error === marker, read];
+		}
+	},
 	"compileFunction reads the current value of its parsing context": () => {
 		const context = vm.createContext({ rate: 5 });
 		const next = vm.compileFunction("return rate+1", [], parsingContext(context));

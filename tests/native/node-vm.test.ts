@@ -87,6 +87,12 @@ const REFUSED_LINES: Record<string, string> = {
 	"Script.createCachedData produces compiled data": JSON.stringify("ERR_NOT_IMPLEMENTED"),
 	"Script accepts cachedData and reports rejection for invalid data":
 		JSON.stringify("ERR_NOT_IMPLEMENTED"),
+	"Script produces a cache when requested": JSON.stringify("ERR_NOT_IMPLEMENTED"),
+	"module-level run methods accept cache options": JSON.stringify([
+		"ERR_NOT_IMPLEMENTED",
+		"ERR_NOT_IMPLEMENTED",
+		"ERR_NOT_IMPLEMENTED",
+	]),
 };
 
 const contextCases = [
