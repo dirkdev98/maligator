@@ -100,6 +100,8 @@ const KEPT_BY_CALLS = [RBX, RBP, RSP, 12, 13, 14, 15].reduce(
 	0,
 );
 const RETURNED = KEPT_BY_CALLS | bit(RAX) | (1 << DOUBLE);
+const isCall = ({ opcode }: Instruction) =>
+	opcode === Opcode.call || opcode === Opcode.callRegister;
 const isJump = ({ opcode }: Instruction) => opcode === Opcode.jmp || Opcode.isJcc(opcode);
 const endsBlock = (instruction: Instruction) =>
 	isJump(instruction) || instruction.opcode === Opcode.ret;
@@ -158,6 +160,8 @@ function effects(decoder: InstructionDecoder) {
 		case Opcode.ret:
 		case Opcode.leave:
 			return none;
+		case Opcode.callRegister:
+			return { ...none, reads: bit(rm), foldable: bit(rm) };
 		case Opcode.push:
 			return { ...none, reads: bit(reg) };
 		case 0xb8:
@@ -216,7 +220,10 @@ function effects(decoder: InstructionDecoder) {
 			};
 		case 0x69:
 		case 0x6b:
+		case 0x0fbc:
 			return { ...none, reads: bit(rm), writes: bit(reg), foldable: bit(rm) };
+		case 0x0fc8:
+			return { ...none, reads: bit(reg), writes: bit(reg) };
 		case 0x0f10:
 			return memory
 				? load(double(reg))
@@ -285,7 +292,7 @@ function decodeAll(code: Uint8Array): Array<Instruction> {
 			at,
 			length: end - at,
 			opcode,
-			wide: w,
+			wide: w || opcode === Opcode.callRegister,
 			...effects(decoder),
 			base,
 			index,
@@ -336,8 +343,8 @@ function liveAfter(
 			else if (isJump(instruction)) live |= before[indexAt.get(target)!]!;
 			after[index] = live;
 			// A shared body in the same function may read any register.
-			if (opcode === Opcode.call)
-				live = target >= 0 ? -1 : (live & KEPT_BY_CALLS) | ARGUMENTS;
+			if (isCall(instruction))
+				live = target >= 0 ? -1 : (live & KEPT_BY_CALLS) | ARGUMENTS | reads;
 			else live = (live & ~writes) | reads;
 			if (live !== before[index]) {
 				before[index] = live;
@@ -417,11 +424,12 @@ function foldableUse(
 	const address = bit(load.base) | bit(load.index);
 	for (let at = start + 1; at < list.length; at++) {
 		const next = list[at]!;
-		if (leaders.has(next.at) || next.opcode === Opcode.call || endsBlock(next)) return;
+		if (leaders.has(next.at)) return;
 		if (next.reads & loaded) {
 			const single = next.writes & loaded || !(live[at]! & loaded);
 			return single && next.foldable & loaded && sameWidth(load, next) ? next : undefined;
 		}
+		if (isCall(next) || endsBlock(next)) return;
 		if (
 			next.writes & (loaded | address) ||
 			((next.access === "store" || next.access === "both") && mayAlias(load, next))
@@ -483,7 +491,7 @@ export function measureX64(code: Uint8Array): X64Ceilings {
 			held.clear();
 			blockUsesVm = false;
 		}
-		if (opcode === Opcode.call) held.clear();
+		if (isCall(instruction)) held.clear();
 		if (base === RSP && opcode !== Opcode.lea && access !== "none") {
 			if (access !== "store") {
 				result.frame.loads++;

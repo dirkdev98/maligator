@@ -20,6 +20,18 @@ describe("x64 code ceilings", () => {
 		expect(memoryOperands).toMatchObject({ loads: 1, fromVm: 1, bytes: 3 });
 	});
 
+	it.each<[string, number, (asm: Assembler) => void]>([
+		["a bit scan", 1, (asm) => asm.bsf(64, RAX, RCX)],
+		["the callee of a call", 1, (asm) => asm.callRegister(RCX)],
+		["a byte swap", 0, (asm) => asm.bswap(64, RCX)],
+	])("lets %s take %d loads from memory", (_, loads, use) => {
+		const { memoryOperands } = measure((asm) => {
+			asm.loadAt(64, RCX, RBX, 16);
+			use(asm);
+		});
+		expect(memoryOperands.loads).toBe(loads);
+	});
+
 	it.each<[string, (asm: Assembler) => void]>([
 		["a second use", (asm) => asm.alu("sub", 64, RAX, RCX)],
 		[
