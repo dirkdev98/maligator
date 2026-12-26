@@ -296,7 +296,7 @@ cold. Each architecture covers separate normal and sanitizer shards.
 
 Darwin remainder covers a named `main` revision across three shards that balance native,
 UBSan and leak audit work. The scheduler checks the newest `main` revision at minute 43
-of each hour. It dispatches only when no run is active, the last run started at least
+of each hour. It dispatches only when no run is active, the last dispatch was at least
 an hour earlier, and the revision has no run at that commit or a descendant. For a
 manual check, dispatch Darwin remainder on `main` with the full commit SHA. Smoke and
 driver verification run on every push. Set the repository variable

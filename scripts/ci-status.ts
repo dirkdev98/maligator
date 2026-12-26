@@ -8,6 +8,7 @@ did not pass and the Test262 regression count. The website deploy runs only for 
 that change its paths. Pass the commit a push ended on: only the tip of a push gets runs.
 
 A CI dispatch by the catalog refresh bot is reported as CI-only coverage.
+The hourly Darwin remainder line reports the latest applicable main run separately.
 
 --wait checks every 15 seconds, subject to GitHub's rate limits, until no run is
 pending or one has failed, then reports. Use it in the background. The wait ends
@@ -15,7 +16,7 @@ when CI has no run for the commit after ten minutes.
 
 Job details are available for completed workflows.
 
-Exit code: 0 when every run passed, 1 on failure, 2 while pending, 3 for incomplete coverage.`;
+Exit code for push coverage: 0 passed, 1 failed, 2 pending, 3 incomplete.`;
 
 const WAIT_INTERVAL_MS = 15 * 1000;
 const API_RETRY_INTERVAL_MS = 60 * 1000;
@@ -300,6 +301,53 @@ function commitStatus(github: GitHub, sha: string): CommitStatus {
 	return { verdict, workflows, ciStarted: ciRun !== undefined };
 }
 
+function coversRevision(github: GitHub, sha: string, tested: string): boolean {
+	if (sha === tested) return true;
+	const ancestry = spawnSync("git", ["merge-base", "--is-ancestor", sha, tested], {
+		stdio: "ignore",
+	});
+	if (ancestry.status === 0) return true;
+	if (ancestry.status === 1) {
+		const history = spawnSync("git", ["rev-parse", "--is-shallow-repository"], {
+			encoding: "utf8",
+		});
+		if (history.stdout?.trim() === "false") return false;
+	}
+	const { status } = github.get<{ status: string }>(
+		`${REPO}/compare/${sha}...${tested}?per_page=1`,
+	);
+	return status === "ahead" || status === "identical";
+}
+
+function describeDarwinRemainder(github: GitHub, sha: string): string {
+	const label = "Darwin remainder".padEnd(17);
+	try {
+		const { workflow_runs: runs } = github.get<{ workflow_runs: Array<WorkflowRun> }>(
+			`${REPO}/actions/workflows/darwin-remainder.yml/runs?event=workflow_dispatch&branch=main&per_page=${PAGE_SIZE}`,
+		);
+		for (const run of runs) {
+			// A dispatch runs the workflow from main and can test another commit on it.
+			const tested = /^Darwin remainder ([0-9a-f]{40})$/.exec(run.display_title)?.[1];
+			if (tested === undefined || !coversRevision(github, sha, tested)) continue;
+			const revision = tested.slice(0, 12);
+			if (run.status !== "completed")
+				return `${label} pending at ${revision} ${run.html_url}`;
+			if (run.conclusion === "success")
+				return `${label} covered by ${revision} ${run.html_url}`;
+			const verified = runJobs(github, run).some(
+				({ name, conclusion }) =>
+					name === "Verify the requested main revision" && conclusion === "success",
+			);
+			if (verified)
+				return `${label} failed at ${revision} (${run.conclusion ?? "unknown"}) ${run.html_url}`;
+		}
+		return `${label} pending`;
+	} catch {
+		// The hourly query is independent of the per-push verdict and its exit code.
+		return `${label} pending (coverage lookup unavailable)`;
+	}
+}
+
 function clock(): string {
 	return new Date().toTimeString().slice(0, 5);
 }
@@ -333,6 +381,7 @@ async function main(args: ReadonlyArray<string>): Promise<number> {
 						.flatMap(({ name, run, missing }) => describeRun(github, name, run, missing))
 						.join("\n"),
 				);
+				console.log(describeDarwinRemainder(github, sha));
 				if (noRuns)
 					console.log("No CI run after ten minutes: pass the commit a push ended on.");
 				console.log(`Verdict: ${status.verdict}`);

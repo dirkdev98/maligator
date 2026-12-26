@@ -18,6 +18,7 @@ interface FixtureRun {
 	display_title: string;
 	html_url: string;
 	run_attempt: number;
+	jobs?: Array<{ name: string; conclusion: string }>;
 }
 
 function run(
@@ -45,11 +46,17 @@ const ghFixture = String.raw`#!/usr/bin/env node
 const endpoint = new URL(process.argv[3], "https://example.invalid");
 const { pathname, searchParams } = endpoint;
 let body;
+const evidence = JSON.parse(process.env.CI_STATUS_RUNS);
 if (pathname.endsWith("/jobs")) {
-	body = { jobs: [], total_count: 0 };
+	const id = Number(pathname.split("/").at(-2));
+	const jobs = evidence.find(run => run.id === id)?.jobs ?? [];
+	body = { jobs, total_count: jobs.length };
+} else if (pathname.includes("/compare/")) {
+	const tested = pathname.split("...").at(-1);
+	body = { status: JSON.parse(process.env.CI_STATUS_DESCENDANTS).includes(tested) ? "ahead" : "behind" };
 } else if (pathname.endsWith("/runs")) {
 	const workflow = pathname.match(/\/workflows\/([^/]+)\/runs$/)?.[1];
-	const runs = JSON.parse(process.env.CI_STATUS_RUNS).filter((run) =>
+	const runs = evidence.filter((run) =>
 		(workflow === undefined || run.path === ".github/workflows/" + workflow) &&
 		[
 			["event", run.event],
@@ -68,7 +75,10 @@ console.log("HTTP/2 200 OK\nContent-Type: application/json\n");
 console.log(JSON.stringify(body));
 `;
 
-function statusFor(runs: ReadonlyArray<FixtureRun>) {
+function statusFor(
+	runs: ReadonlyArray<FixtureRun>,
+	descendants: ReadonlyArray<string> = [],
+) {
 	const directory = mkdtempSync(path.join(tmpdir(), "maligator-ci-status-"));
 	try {
 		writeFileSync(
@@ -90,6 +100,7 @@ esac
 				...process.env,
 				PATH: directory + path.delimiter + (process.env.PATH ?? ""),
 				CI_STATUS_RUNS: JSON.stringify(runs),
+				CI_STATUS_DESCENDANTS: JSON.stringify(descendants),
 			},
 		});
 		if (result.error !== undefined) throw result.error;
@@ -139,6 +150,7 @@ describe("ci:status push coverage", () => {
 	it("reports an omitted website deployment when only a website dispatch exists", () => {
 		const status = statusFor([...passingPush, websiteDispatch]);
 		expect(status.code).toBe(0);
+		expect(status.output).toMatch(/^Test262 +success .*\/runs\/4/m);
 		expect(status.output).toMatch(
 			/Deploy website +not run, the push changed none of its paths/,
 		);
@@ -166,5 +178,64 @@ describe("ci:status push coverage", () => {
 		const status = statusFor([...passingPush.filter(({ id }) => id !== 4), legacy]);
 		expect(status.code).toBe(0);
 		expect(status.output).toMatch(/Test262 +success .*\/runs\/12/);
+	});
+});
+
+const newer = "fedcba9876543210fedcba9876543210fedcba98";
+function darwin(revision: string, overrides: Partial<FixtureRun> = {}): FixtureRun {
+	return run(20, "darwin-remainder", {
+		event: "workflow_dispatch",
+		head_sha: newer,
+		display_title: `Darwin remainder ${revision}`,
+		...overrides,
+	});
+}
+
+describe("ci:status Darwin remainder coverage", () => {
+	it.each([sha, newer])("uses a green run at tested revision %s", (tested) => {
+		const status = statusFor([...passingPush, darwin(tested)], [newer]);
+		expect(status.code).toBe(0);
+		expect(status.output).toMatch(
+			new RegExp(`^Darwin remainder +covered by ${tested.slice(0, 12)} .*/runs/20`, "m"),
+		);
+	});
+
+	it("leaves coverage pending without an applicable run", () => {
+		const status = statusFor([...passingPush, darwin(newer)]);
+		expect(status.code).toBe(0);
+		expect(status.output).toMatch(/^Darwin remainder +pending$/m);
+	});
+
+	it("keeps a running hourly check outside the push verdict", () => {
+		const status = statusFor([
+			...passingPush,
+			darwin(sha, { status: "in_progress", conclusion: null }),
+		]);
+		expect(status.code).toBe(0);
+		expect(status.output).toMatch(/^Darwin remainder +pending at .*\/runs\/20/m);
+	});
+
+	it("reports an hourly failure without changing the push verdict", () => {
+		const status = statusFor([
+			...passingPush,
+			darwin(sha, {
+				conclusion: "failure",
+				jobs: [{ name: "Verify the requested main revision", conclusion: "success" }],
+			}),
+		]);
+		expect(status.code).toBe(0);
+		expect(status.output).toMatch(/^Darwin remainder +failed at .*\/runs\/20/m);
+	});
+
+	it("ignores an hourly run that rejected the requested revision", () => {
+		const status = statusFor([
+			...passingPush,
+			darwin(sha, {
+				conclusion: "failure",
+				jobs: [{ name: "Verify the requested main revision", conclusion: "failure" }],
+			}),
+		]);
+		expect(status.code).toBe(0);
+		expect(status.output).toMatch(/^Darwin remainder +pending$/m);
 	});
 });
