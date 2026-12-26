@@ -127,20 +127,27 @@ function enumLiteral(
 	)
 		return undefined;
 	const object = callee.params[0]!.name;
-	const steps = stepsOf(callee.body!);
+	const body = stepsOf(callee.body!);
+	if (body === undefined) return undefined;
+	const { steps, returnsLast } = body;
 	if (!assigns) {
-		const returned = steps?.pop();
+		const returned = returnsLast ? steps.pop() : undefined;
 		if (returned === undefined || !isNamed(returned, object)) return undefined;
 	}
 	const properties: Array<ESTree.Property> = [];
-	if (!steps?.every((step) => addMembers(step, object, properties))) return undefined;
+	if (!steps.every((step) => addMembers(step, object, properties))) return undefined;
 	return { type: "ObjectExpression", properties, start, end, loc };
 }
 
-/** The expressions that a function evaluates, unless it has statements of another kind. */
+/**
+ * The expressions that a function evaluates, and whether it returns the value of the last one.
+ * Undefined when it has statements of another kind.
+ */
 function stepsOf(
 	body: ESTree.Expression | ESTree.BlockStatement,
-): Array<ESTree.Expression> | undefined {
+):
+	| { readonly steps: Array<ESTree.Expression>; readonly returnsLast: boolean }
+	| undefined {
 	const steps: Array<ESTree.Expression> = [];
 	const add = (node: ESTree.Expression) =>
 		steps.push(...(node.type === "SequenceExpression" ? node.expressions : [node]));
@@ -155,7 +162,9 @@ function stepsOf(
 			)
 				add(statement.argument);
 			else return undefined;
-	return steps;
+	const returnsLast =
+		body.type !== "BlockStatement" || body.body.at(-1)?.type === "ReturnStatement";
+	return { steps, returnsLast };
 }
 
 /** Adds what `Kind.word = "text"` or `Kind[Kind.word = 0] = "word"` defines, and nothing else. */

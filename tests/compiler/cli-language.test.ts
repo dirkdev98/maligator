@@ -1510,6 +1510,20 @@ export function describe(kind) {
 		);
 	});
 
+	test("an enum's function that returns nothing leaves its name undefined", () => {
+		buildMatchingNode(
+			{
+				"main.js": `const read = (run) => { try { return run() } catch (error) { return error.name } }
+var Named = (function (Named) { Named[Named["A"] = 1] = "A"; Named })(Named || {})
+var Listed = ((Listed) => { Listed["A"] = 1, Listed })(Listed || {})
+var Given = ((Given) => (Given["A"] = 1, Given))(Given || {})
+console.log(read(() => Named.A), read(() => Listed.A), read(() => Given.A))
+`,
+			},
+			pack,
+		);
+	});
+
 	test("an enum that other code gets hold of has the members which that leaves it", () => {
 		const changes = [
 			"(kind, n) => { kind.A = n }",
