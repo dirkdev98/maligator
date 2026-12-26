@@ -185,7 +185,7 @@ async function invoke(
 	}
 }
 
-async function runProgram(
+export async function runCorpusProgram(
 	name: string,
 	file: string,
 	cli: Readonly<[string, ...Array<string>]>,
@@ -199,7 +199,7 @@ async function runProgram(
 	writeFileSync(config, `export default ${JSON.stringify({ engine })};\n`);
 	const node = await invoke(process.execPath, [entry], cwd, environment, 30_000);
 	const result = { eval: engine?.eval === true, node };
-	if (node.exitCode !== 0 && expectedError === undefined)
+	if (node.exitCode !== 0)
 		return {
 			...result,
 			verdict: "NODE_FAILS",
@@ -324,7 +324,7 @@ async function main(): Promise<void> {
 		const workers = Array.from({ length: Math.min(jobs, names.length) }, async () => {
 			for (const name of queue) {
 				const { set, file } = available.get(name)!;
-				const result = await runProgram(name, file, cli, workspaces.get(set)!);
+				const result = await runCorpusProgram(name, file, cli, workspaces.get(set)!);
 				results[name] = result;
 				totals.set(result.verdict, (totals.get(result.verdict) ?? 0) + 1);
 				if (result.verdict !== "OK") failed++;
@@ -370,7 +370,8 @@ async function main(): Promise<void> {
 	process.exitCode = failed === 0 ? 0 : 1;
 }
 
-await main().catch((error: unknown) => {
-	console.error(error instanceof Error ? error.message : String(error));
-	process.exitCode = 1;
-});
+if (import.meta.main)
+	await main().catch((error: unknown) => {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exitCode = 1;
+	});
