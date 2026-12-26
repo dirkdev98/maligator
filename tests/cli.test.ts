@@ -657,6 +657,7 @@ describe("maligator init", () => {
 						compilerOptions: {
 							types: ["node", "garden-test"],
 							module: "NodeNext",
+							lib: ["ESNext"],
 							skipLibCheck: true,
 						},
 					}),
