@@ -25,6 +25,9 @@ inputs:
       libraries also cover the packs tests prepare for themselves.
     required: false
     default: ""
+  sanitizer-files:
+    description: JSON file selection whose sanitizer fixture packs the test lane requires.
+    default: ""
 
 outputs:
   pack-json:
@@ -44,9 +47,20 @@ runs:
         KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
+        SANITIZER_FILES: ${{ inputs.sanitizer-files }}
       run: |
-        variants=$(printf '%s\n' "$KIND $SANITIZER $SANITIZERS" | shasum -a 256 | cut -c1-16)
-        echo "prefix=maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-$variants-" >> "$GITHUB_OUTPUT"
+        base="maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET"
+        kinds="$KIND $SANITIZER $SANITIZERS"
+        variants=$(printf '%s\n' "$kinds" | shasum -a 256 | cut -c1-16)
+        if [[ -n "$SANITIZER_FILES" ]]; then
+          file_lines="$(jq -er '.[]' <<< "$SANITIZER_FILES")"
+          files=()
+          while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
+          selection=$(node scripts/native-test-pack.ts --lane sanitizer --list -- "${files[@]}" | jq -cS .)
+          echo "base-prefix=$base-$variants-" >> "$GITHUB_OUTPUT"
+          variants=$(printf '%s\n' "$kinds $selection" | shasum -a 256 | cut -c1-16)
+        fi
+        echo "prefix=$base-$variants-" >> "$GITHUB_OUTPUT"
         echo "used-since=$(node -p 'Date.now()')" >> "$GITHUB_OUTPUT"
 
     # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
@@ -95,7 +109,9 @@ runs:
         # Match the published archive path, which enters the Actions cache version.
         path: ${{ runner.temp }}/maligator-pack-export
         key: ${{ steps.line.outputs.prefix }}${{ github.run_id }}
-        restore-keys: ${{ steps.line.outputs.prefix }}
+        restore-keys: |
+          ${{ steps.line.outputs.prefix }}
+          ${{ steps.line.outputs.base-prefix }}
 
     - name: Import cached packs and runtime libraries
       if: steps.restore-pack.outputs.cache-matched-key != ''
@@ -124,10 +140,25 @@ runs:
         KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
+        SANITIZER_FILES: ${{ inputs.sanitizer-files }}
       run: |
+        fixture_packs=
         case "$KIND" in
           driver)
-            pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+            if [[ -n "$SANITIZER_FILES" ]]; then
+              file_lines="$(jq -er '.[]' <<< "$SANITIZER_FILES")"
+              files=()
+              while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
+              fixture_packs="$(node scripts/native-test-pack.ts --lane sanitizer -- "${files[@]}")"
+              pack_json="$(jq -er '.packJson' <<< "$fixture_packs")"
+              test "$(jq -r '.target' "$pack_json")" = "$TARGET"
+              test "$(jq -r '.sanitizer' "$pack_json")" = "$SANITIZER"
+              evidence=$(jq -c '{packs: [.prepared[] | {identity: (.pack | split("/") | .[-2]), source}],
+                base: (.packJson | split("/") | .[-2])}' <<< "$fixture_packs")
+              printf '::notice title=Sanitizer runtime packs::%s\n' "$evidence"
+            else
+              pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+            fi
             ;;
           test262)
             test "$SANITIZER" = none
@@ -147,6 +178,13 @@ runs:
         pack_json="${pack_json##*$'\n'}"
         test -f "$pack_json"
         packs=("$(dirname "$pack_json")")
+        if [[ -n "$fixture_packs" ]]; then
+          manifests="$(jq -er '.packs | unique[]' <<< "$fixture_packs")"
+          while IFS= read -r extra; do
+            test -f "$extra"
+            if [[ "$extra" != "$pack_json" ]]; then packs+=("$(dirname "$extra")"); fi
+          done <<< "$manifests"
+        fi
         for sanitizer in $SANITIZERS; do
           extra="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report)"
           extra="${extra##*$'\n'}"

@@ -79,27 +79,7 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
-      - name: Prepare the runtime pack
-        id: runtime-pack
-        uses: ./.github/actions/runtime-pack
-        with:
-          target: >-
-            ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' ||
-            format('{0}-unknown-linux-gnu', runner.arch == 'ARM64' && 'aarch64' || 'x86_64') }}
-          sanitizer: >-
-            ${{ inputs.lane == 'sanitizer' && (runner.os == 'Linux' && 'asan' || 'ubsan') || 'none' }}
-          cache: ${{ !inputs.cold && 'true' || 'false' }}
-
-      - name: Prepare the Darwin UBSan pack
-        id: ubsan-pack
-        if: inputs.darwin && inputs.lane == 'remainder'
-        uses: ./.github/actions/runtime-pack
-        with:
-          target: aarch64-apple-darwin
-          sanitizer: ubsan
-          cache: ${{ !inputs.cold && 'true' || 'false' }}
-
-      - name: Identify selected integration prerequisites
+      - name: Identify selected integration and runtime pack prerequisites
         id: prerequisites
         shell: bash
         run: |
@@ -110,7 +90,31 @@ jobs:
           {
             jq -r '"libuv=\(index("tests/native/ffi-close-callback.test.ts") != null)"' <<< "$files"
             jq -r '"postgres=\(any(.[]; test("^tests/native/postgres(-[^/]+)?-live[.]test[.]ts$")))"' <<< "$files"
+            if [[ "$RUNNER_OS" == Linux && "$REMAINDER_LANE" == sanitizer ]]; then
+              echo "sanitizer-files=$files"
+            fi
           } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the runtime pack
+        id: runtime-pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: >-
+            ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' ||
+            format('{0}-unknown-linux-gnu', runner.arch == 'ARM64' && 'aarch64' || 'x86_64') }}
+          sanitizer: >-
+            ${{ inputs.lane == 'sanitizer' && (runner.os == 'Linux' && 'asan' || 'ubsan') || 'none' }}
+          cache: ${{ !inputs.cold && 'true' || 'false' }}
+          sanitizer-files: ${{ steps.prerequisites.outputs.sanitizer-files }}
+
+      - name: Prepare the Darwin UBSan pack
+        id: ubsan-pack
+        if: inputs.darwin && inputs.lane == 'remainder'
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: aarch64-apple-darwin
+          sanitizer: ubsan
+          cache: ${{ !inputs.cold && 'true' || 'false' }}
 
       - name: Set up libuv for the FFI close suite
         if: steps.prerequisites.outputs.libuv == 'true'

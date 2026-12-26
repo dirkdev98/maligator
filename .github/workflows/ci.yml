@@ -96,12 +96,23 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Select sanitizer fixture packs
+        id: sanitizer-selection
+        if: matrix.part.lane == 'sanitizer'
+        env:
+          SHARD: ${{ format('{0}/{1}', matrix.part.shard, matrix.part.shards) }}
+        run: |
+          files=$(node scripts/test-suite.ts check --workers 4 --lane sanitizer --shard "$SHARD" --plan=json |
+            jq -c '[.stages[].files[]?]')
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+
       - name: Prepare the runtime pack
         id: runtime-pack
         uses: ./.github/actions/runtime-pack
         with:
           target: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
           sanitizer: ${{ matrix.part.lane == 'sanitizer' && 'asan' || 'none' }}
+          sanitizer-files: ${{ steps.sanitizer-selection.outputs.files }}
 
       - name: Run the selected check lane
         env:
