@@ -8,7 +8,9 @@ test.each([
 	["x64", () => new X64Machine(), x64Roles],
 ] as const)("%s refuses an access whose base goes to its index", (_, create, roles) => {
 	const { T0, T1, TAG } = roles;
-	expect(() => create().loadIndexed64(T0, TAG, T0)).toThrow("lost before it is read");
-	expect(() => create().storeIndexed64(TAG, T1, T0)).toThrow("lost before it is read");
+	expect(() => create().loadIndexed64(T0, TAG, T0)).toThrow();
+	expect(() => create().storeIndexed64(TAG, T1, T0)).toThrow();
+	expect(() => create().loadIndexed64(T0, T1, T0)).not.toThrow();
+	expect(() => create().storeIndexed64(T0, T1, T0)).not.toThrow();
 	expect(() => create().loadIndexed64(TAG, T0, TAG)).not.toThrow();
 });

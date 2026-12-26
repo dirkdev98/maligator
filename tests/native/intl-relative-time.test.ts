@@ -8,9 +8,16 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-relative-time.js";
+const referenceOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, RELATIVE_SCENARIO: scenario, MAL_HOST_GC: "1" },
+	}),
+);
+
 const gcEnvironments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 	(key) => process.env[key] === "1",
 )
@@ -59,9 +66,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			["protocol", "observes constructor and argument coercion order"],
 		])("%s: %s", (scenario) => {
 			const env = { RELATIVE_SCENARIO: scenario, MAL_HOST_GC: "1" };
-			const oracle = nodeReferenceOutput(["--expose-gc", fixture], {
-				env: { ...process.env, ...env },
-			});
+			const oracle = scenario === "protocol" ? "ok\n" : referenceOutput(scenario);
 			for (const gcEnv of gcEnvironments)
 				expect(runToStdout(pair[backend], { env: { ...env, ...gcEnv } })).toBe(oracle);
 		});

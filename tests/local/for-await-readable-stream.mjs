@@ -113,6 +113,7 @@ async function breakCancels() {
 			controller.enqueue(sent++);
 		},
 		cancel(reason) {
+			log.push("cancel called");
 			cancelled = reason;
 		},
 	});
@@ -121,7 +122,7 @@ async function breakCancels() {
 		log.push(`break value ${value}`);
 		if (value === 1) break;
 	}
-	log.push(`cancelled ${cancelled} locked ${stream.locked}`);
+	log.push(`cancelled with undefined ${cancelled === undefined} locked ${stream.locked}`);
 }
 
 async function preventCancel() {

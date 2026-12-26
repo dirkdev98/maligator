@@ -1079,17 +1079,17 @@ Object.defineProperty(composedStorePrototype, "1", {
 const composedStoreHole = ["before", , "tail"];
 Object.setPrototypeOf(composedStoreHole, composedStorePrototype);
 for (const values of [["before"], composedStoreHole, {}, composedStoreProxy]) {
-	for (const left of [
-		-0,
-		0.25,
-		0.5,
-		-0.5,
-		1,
-		3,
-		NaN,
-		Infinity,
-		-Infinity,
-		2147483647.5,
+	for (const [left, expectedKey] of [
+		[-0, "0"],
+		[0.25, "0.5"],
+		[0.5, "1"],
+		[-0.5, "-1"],
+		[1, "2"],
+		[3, "6"],
+		[NaN, "NaN"],
+		[Infinity, "Infinity"],
+		[-Infinity, "-Infinity"],
+		[2147483647.5, "4294967295"],
 	]) {
 		const payload = { label: `payload:${String(left)}` };
 		try {
@@ -1098,7 +1098,7 @@ for (const values of [["before"], composedStoreHole, {}, composedStoreProxy]) {
 			console.log(
 				"composed-indexed-store",
 				String(left),
-				values[(left - 0) * 2] === payload,
+				values[expectedKey] === payload,
 				payload.label,
 			);
 		} catch (error) {

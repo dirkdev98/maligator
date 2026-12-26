@@ -7,9 +7,10 @@ const stableReceiver = Object.create(stablePrototype);
 const unrelatedPrototype = {};
 Object.create(unrelatedPrototype);
 
+const mutate = process.argv[2] === "mutate";
 let total = 0;
 for (let i = 0; i < 15; i++) {
-	if (i === 10) {
+	if (mutate && i === 10) {
 		// This is structurally relevant to a different prototype chain. It must
 		// not invalidate the warmed stableReceiver site.
 		unrelatedPrototype.shadow = 1;

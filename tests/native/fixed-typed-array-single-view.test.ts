@@ -9,8 +9,15 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
 const fixture = "tests/local/fixed-typed-array-single-view.js";
+const referenceOutput = cacheNodeReference((mode: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, TYPED_SINGLE_KIND: mode, MAL_HOST_GC: "1" },
+	}),
+);
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-single-view-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("TypedArray loops with two accesses", () => {
@@ -28,9 +35,7 @@ describe("TypedArray loops with two accesses", () => {
 			});
 			for (const mode of ["inplace", "copy", "shift", "fallback"]) {
 				const env = { MAL_HOST_GC: "1", TYPED_SINGLE_KIND: mode };
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					env: { ...process.env, ...env },
-				});
+				const expected = referenceOutput(mode);
 				for (const target of [pair.compiled, pair.interpreted])
 					expect(
 						runToStdout(target, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),

@@ -17,18 +17,21 @@ export interface Test262Frontmatter {
  * started and `UNKNOWN` one whose execution was interrupted twice; a completed run
  * contains neither. Everything else folds to the committed PASSED/SKIPPED/FAILED.
  */
-export type Test262Result =
-	| "PASSED"
-	| "FAILED"
-	| "COMPILE_FAILED"
-	| "UNSUPPORTED"
-	| "COMPILER_CRASHED"
-	| "TIMEOUT"
-	| "CRASHED"
-	| "HARNESS_ERROR"
-	| "SKIPPED"
-	| "NOT_RUN"
-	| "UNKNOWN";
+export const TEST262_RESULTS = [
+	"PASSED",
+	"FAILED",
+	"COMPILE_FAILED",
+	"UNSUPPORTED",
+	"COMPILER_CRASHED",
+	"TIMEOUT",
+	"CRASHED",
+	"HARNESS_ERROR",
+	"SKIPPED",
+	"NOT_RUN",
+	"UNKNOWN",
+] as const;
+
+export type Test262Result = (typeof TEST262_RESULTS)[number];
 
 export interface Test262File {
 	path: string;

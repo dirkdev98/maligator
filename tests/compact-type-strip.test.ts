@@ -599,6 +599,31 @@ promise.catch((error: Error): void => report(error));`;
 		expect(stripped.split("\n")[1]).toBe("type = sideEffect();");
 	});
 
+	test.each([
+		["LF", "\n"],
+		["CR", "\r"],
+		["CRLF", "\r\n"],
+		["line separator", "\u2028"],
+		["paragraph separator", "\u2029"],
+	])(
+		"distinguishes runtime and type-only namespaces after a %s comment boundary",
+		(_name, line) => {
+			const exported = "export const value = 1;";
+			const runtime = ["namespace Runtime {", "// comment", exported, "}"].join(line);
+			const types = [
+				"namespace Types {",
+				"// comment",
+				"export type Name = string;",
+				"}",
+			].join(line);
+			expect(() => strip(runtime, "namespace.ts")).toThrow(/namespace declaration/);
+			const source = [types, "const later = 2;"].join(line);
+			const result = strip(source, "namespace.ts");
+			expect(result.slice(0, result.indexOf("const later"))).toMatch(/^\s+$/);
+			expect(result.indexOf("const later")).toBe(source.indexOf("const later"));
+		},
+	);
+
 	test("strips block-level type aliases and interfaces", () => {
 		const source = `function collect(values: readonly string[]): number {
 	type Selected = Extract<typeof values[number], string>;

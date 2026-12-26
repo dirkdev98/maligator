@@ -299,6 +299,39 @@ if (scenario === "styles") {
 			},
 		}),
 	);
+} else if (scenario === "day_period_range") {
+	const formatter = new Intl.DateTimeFormat("en", { dayPeriod: "long", timeZone: "UTC" });
+	for (const [first, last] of [
+		[8, 15],
+		[15, 18],
+		[8, 9],
+	]) {
+		const start = Date.UTC(2024, 0, 1, first);
+		const end = Date.UTC(2024, 0, 1, last);
+		const startText = formatter.format(start);
+		const endText = formatter.format(end);
+		const range = formatter.formatRangeToParts(start, end);
+		if (range.map(({ value }) => value).join("") !== formatter.formatRange(start, end)) {
+			throw new Error("range parts must reconstruct formatted text");
+		}
+		const periods = range
+			.filter(({ type }) => type === "dayPeriod")
+			.map(({ value, source }) => [value, source]);
+		const shared = first === 8 && last === 9;
+		const expected = shared
+			? [[startText, "shared"]]
+			: [
+					[startText, "startRange"],
+					[endText, "endRange"],
+				];
+		if (
+			(startText === endText) !== shared ||
+			JSON.stringify(periods) !== JSON.stringify(expected)
+		) {
+			throw new Error("day period sources for " + first + "–" + last);
+		}
+	}
+	rows.push("ok");
 } else if (scenario === "range_coercion") {
 	const formatter = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
 	for (const method of ["formatRange", "formatRangeToParts"]) {

@@ -2,13 +2,24 @@
 
 #include "intrinsics.h"
 #include "gc.h"
+#include "value_ops.h"
 #include "vm_ops.h"
 
 extern const MalRuntimeImage mal_runtime_image;
 
-static bool result_is_object(MalCompletion completion) {
-    return completion.kind == MAL_COMPLETION_NORMAL &&
-        mal_value_is_object(completion.value);
+static bool result_has_marker(
+    MalVm *vm, MalCompletion completion, const char *name, MalValue expected
+) {
+    if (completion.kind != MAL_COMPLETION_NORMAL ||
+            !mal_value_is_object(completion.value)) return false;
+    MalRootSpan result_root;
+    mal_gc_root(&result_root, &completion.value, 1);
+    MalKey key = mal_key_from_value(mal_value_from_string(mal_intrinsic_ascii(vm, name)));
+    MalValue marker;
+    bool matches = mal_vm_get_property(vm, completion.value, key, &marker) &&
+        mal_ops_same_value(marker, expected);
+    mal_gc_unroot(&result_root);
+    return matches;
 }
 
 static bool global_function(MalVm *vm, const char *name, MalValue *function) {
@@ -32,12 +43,14 @@ int main(void) {
     i32 probe = mal_function_object_function_index(mal_value_to_function_object(callees[0]));
 
     // Exercise the helper directly so the same checks cover native and portable programs.
-    if (!result_is_object(mal_vm_construct_direct(&vm, probe, callees[0], nullptr, 0))) {
+    if (!result_has_marker(&vm, mal_vm_construct_direct(&vm, probe, callees[0], nullptr, 0),
+            "probe", mal_value_from_i32(277))) {
         return 3;
     }
 
     // A wrong expected index must guard-miss into unchanged generic construction.
-    if (!result_is_object(mal_vm_construct_direct(&vm, probe, callees[1], nullptr, 0))) {
+    if (!result_has_marker(&vm, mal_vm_construct_direct(&vm, probe, callees[1], nullptr, 0),
+            "fallback", MAL_VALUE_TRUE)) {
         return 4;
     }
 

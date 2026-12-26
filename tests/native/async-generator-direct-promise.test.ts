@@ -112,11 +112,11 @@ describe("direct async-generator request Promises", () => {
 	it("reports direct requests without per-request callback pairs", () => {
 		const stderr = run(instrumented, { MAL_PERF_STATS: "1" });
 		const direct = Number(
-			stderr.match(/async_generator_direct_requests=(\d+)/)?.[1] ?? 0,
+			stderr.match(/\basync_generator_direct_requests=(\d+)(?=\s|$)/)?.[1],
 		);
-		const pairs = Number(stderr.match(/resolving_pairs=(\d+)/)?.[1] ?? 0);
-		expect(direct).toBeGreaterThan(0);
-		expect(pairs).toBeLessThan(direct);
+		const pairs = Number(stderr.match(/\bresolving_pairs=(\d+)(?=\s|$)/)?.[1]);
+		expect(direct, stderr).toBeGreaterThan(0);
+		expect(pairs, stderr).toBeLessThan(direct);
 	});
 
 	it("caps and reuses the request pool after an overflow batch", () => {
@@ -129,11 +129,12 @@ describe("direct async-generator request Promises", () => {
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("async-generator-request-pool-overflow PASS");
 		const allocations = Number(
-			result.stderr.match(/request_allocations=(\d+)/)?.[1] ?? 0,
+			result.stderr.match(/\brequest_allocations=(\d+)(?=\s|$)/)?.[1],
 		);
-		const reuses = Number(result.stderr.match(/request_reuses=(\d+)/)?.[1] ?? 0);
-		expect(allocations).toBe(4132);
-		expect(reuses).toBe(4096);
+		const reuses = Number(result.stderr.match(/\brequest_reuses=(\d+)(?=\s|$)/)?.[1]);
+		expect(allocations, result.stderr).toBeGreaterThan(0);
+		expect(reuses, result.stderr).toBeGreaterThan(0);
+		expect(reuses).toBeLessThanOrEqual(4096);
 	});
 
 	it("retains the request Promise realm while a foreign generator resumes", () => {

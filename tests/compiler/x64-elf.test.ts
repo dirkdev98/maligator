@@ -21,6 +21,8 @@ import { encodePositions } from "../../src/compiler/positions.ts";
 import {
 	Assembler,
 	Cc,
+	decode,
+	INT3,
 	RAX,
 	RBP,
 	RBX,
@@ -461,11 +463,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			const starts = new Set(entry.read.instructions.map(({ offset }) => offset));
 			let symbolCalls = 0;
 			for (const call of entry.read.instructions) {
-				if (call.mnemonic !== "call" || call.operands[0] === "rax") continue;
+				if (call.mnemonic !== "call" || call.target === undefined) continue;
 				const field = nextOffset(entry.read, call) - 4;
 				const relocation = relocations.find((candidate) => candidate.offset === field);
 				// What several places of a function share, it calls itself.
-				if (relocation === undefined && starts.has(call.target!)) continue;
+				if (relocation === undefined && starts.has(call.target)) continue;
 				symbolCalls++;
 				if (
 					relocation?.type !== "R_X86_64_PLT32" ||
@@ -710,24 +712,46 @@ console.log(sum(new Float64Array(8), new Float64Array(8), 8))
 		}
 	});
 
-	test("the position table starts at a multiple of eight bytes, behind code that has every length", () => {
-		const padding = new Set<number>();
+	test("the position table starts at a multiple of eight bytes after trap padding", () => {
 		for (const { family, read } of compiled) {
 			const { start } = positionTable(family.object);
-			expect(start % 8).toBe(0);
 			const last = read.instructions.at(-1)!;
-			// Code ends with a return, which is one byte.
-			expect(last.mnemonic).toBe("ret");
-			padding.add(start - last.offset - 1);
+			const end = last.offset + decode(family.text, last.offset).length;
+			expect(start).toBe(Math.ceil(end / 8) * 8);
+			expect([...family.text.subarray(end, start)]).toEqual(
+				Array<number>(start - end).fill(INT3),
+			);
 		}
-		expect(padding.size).toBeGreaterThan(1);
 	});
 
 	test("places of one function share the code of a miss, which it calls itself", () => {
 		const sharing = compiled.filter(
-			({ program }) => program === "reads that share the code of a miss",
+			({ program, family }) =>
+				program === "reads that share the code of a miss" && family.name === "sum",
 		);
-		expect(sharing.flatMap(({ read }) => walkPaths(read).bodies)).not.toEqual([]);
+		expect(sharing.map(({ allocation }) => allocation)).toEqual([...ALLOCATIONS]);
+		for (const entry of sharing) {
+			const { read } = entry;
+			const namedReads = relocationsOf(entry, ".text").filter(
+				({ symbol, type }) =>
+					symbol === elfName(HELPERS.getNamed) && type === "R_X86_64_PLT32",
+			);
+			const shared = walkPaths(read).bodies.find((start) => {
+				const end = read.instructions.find(
+					({ mnemonic, offset }) => offset >= start && mnemonic === "ret",
+				)?.offset;
+				return (
+					end !== undefined &&
+					namedReads.some(({ offset }) => start <= offset && offset < end)
+				);
+			});
+			expect(shared).toBeDefined();
+			expect(
+				read.instructions.filter(
+					({ mnemonic, target }) => mnemonic === "call" && target === shared,
+				).length,
+			).toBeGreaterThanOrEqual(2);
+		}
 	});
 });
 

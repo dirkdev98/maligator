@@ -17,6 +17,7 @@ typedef struct MalBlockingWorkJob {
     MalHostTaskDestroy destroy;
     void *data;
     MalBlockingWorkReservation reservation;
+    bool must_run;
 } MalBlockingWorkJob;
 
 // Executor queue accounting ends at dequeue; retained caps include reservations and posted completions.
@@ -159,7 +160,7 @@ bool mal_blocking_work_start(
     }
     *job = (MalBlockingWorkJob) {
         .state = state, .operation = *operation, .run = run, .data = data, .destroy = destroy,
-        .reservation = *reservation,
+        .reservation = *reservation, .must_run = must_run,
     };
     if (!mal_executor_submit(&state->executor, mal_blocking_work_run,
             mal_blocking_work_discard, job, sizeof(*job), 0, must_run)) {
@@ -172,6 +173,22 @@ bool mal_blocking_work_start(
     if (!mal_host_operation_activate(&host->tasks, *operation)) abort();
     *reservation = (MalBlockingWorkReservation) {0};
     return true;
+}
+
+static bool mal_blocking_work_matches(const void *data, const void *key) {
+    const MalBlockingWorkJob *job = data;
+    return !job->must_run && job->operation == *(const MalHostHandle *) key;
+}
+
+bool mal_blocking_work_cancel(MalHost *host, MalHostHandle operation) {
+    MalBlockingWorkState *state = host->blocking_work.state;
+    if (state == nullptr) return false;
+    void *job;
+    if (mal_executor_take_queued(&state->executor, mal_blocking_work_matches, &operation, &job)) {
+        mal_blocking_work_discard(job);
+        return true;
+    }
+    return mal_host_operation_cancel(&host->tasks, operation);
 }
 
 void mal_blocking_work_reap(MalBlockingWork *work) {

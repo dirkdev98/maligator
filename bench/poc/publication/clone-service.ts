@@ -19,6 +19,16 @@ import { RELOC, SECTION_FLAGS, writeObject } from "./macho-object.ts";
 
 const PIPE_BUF = 512;
 
+export function readCloneReply(descriptor: number, reply: Buffer): number {
+	for (let offset = 0; offset < reply.length;) {
+		const count = readSync(descriptor, reply, offset, reply.length - offset, null);
+		if (count === 0)
+			throw new Error("clone helper closed its reply before sending errno");
+		offset += count;
+	}
+	return reply.readInt32LE(0);
+}
+
 /** `clone-helper <requests> <replies>` as an arm64 object. */
 function helperObject(): Buffer {
 	const words: Array<number> = [];
@@ -160,9 +170,14 @@ export class CloneService {
 		const request = Buffer.from(`${source}\0${destination}\0`);
 		if (request.length >= PIPE_BUF) throw new Error("clone request exceeds PIPE_BUF");
 		writeSync(this.#requests, request);
-		for (let read = 0; read < 4;)
-			read += readSync(this.#replies, this.#reply, read, 4 - read, null);
-		const errno = this.#reply.readInt32LE(0);
+		let errno: number;
+		try {
+			errno = readCloneReply(this.#replies, this.#reply);
+		} catch (error) {
+			throw new Error(`clonefile ${source} -> ${destination}: ${String(error)}`, {
+				cause: error,
+			});
+		}
 		if (errno !== 0)
 			throw new Error(`clonefile ${source} -> ${destination}: errno ${errno}`);
 	}

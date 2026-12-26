@@ -179,25 +179,27 @@ check(
 	maximum(await callbackAsync((value) => value)),
 	"worker callbacks retain native return precision",
 );
+let waitingCapture: NativeUnsigned | undefined;
 check(
 	(await parallelAsync((value) => {
-		captured = value;
+		waitingCapture = value;
 		return value;
 	})) === 1,
 	"waiting foreign callbacks preserve native results",
 );
 check(
-	captured !== undefined && maximum(captured),
+	waitingCapture !== undefined && maximum(waitingCapture),
 	"waiting callback value copies remain usable afterward",
 );
+let notificationCapture: NativeUnsigned | undefined;
 await new Promise<void>((resolve) => {
 	native_notify((value) => {
-		captured = value;
+		notificationCapture = value;
 		resolve();
 	});
 });
 check(
-	captured !== undefined && maximum(captured),
+	notificationCapture !== undefined && maximum(notificationCapture),
 	"queued notifications produce independent native values",
 );
 for (const invalid of [native_other_make(), 1n, {}]) {

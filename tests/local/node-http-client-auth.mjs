@@ -6,10 +6,10 @@ const server = createServer((incoming, response) =>
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address();
 
-function exchange(input, options) {
+function exchange(input, options, mutate) {
 	return new Promise((resolve, reject) => {
 		const outgoing = request(input, options);
-		const rendered = { beforeEnd: outgoing._header };
+		const rendered = { beforeEnd: outgoing.headersSent };
 		outgoing.on("error", reject);
 		outgoing.on("response", (response) => {
 			let body = "";
@@ -17,8 +17,9 @@ function exchange(input, options) {
 			response.on("data", (chunk) => (body += chunk));
 			response.on("end", () => resolve({ ...rendered, received: body }));
 		});
+		mutate?.(outgoing);
 		outgoing.end();
-		rendered.afterEnd = outgoing._header?.replaceAll(String(port), "PORT");
+		rendered.afterEnd = outgoing.headersSent;
 	});
 }
 
@@ -39,8 +40,13 @@ const cases = {
 		console.log((await exchange(url, { auth: "option:wins" })).received);
 	},
 	async head() {
-		const { beforeEnd, afterEnd } = await exchange({ ...target, auth: "user:secret" });
-		console.log(JSON.stringify({ beforeEnd, afterEnd }));
+		console.log(
+			JSON.stringify(
+				await exchange({ ...target, auth: "user:secret" }, undefined, (outgoing) =>
+					outgoing.setHeader("Authorization", "Bearer updated"),
+				),
+			),
+		);
 	},
 };
 try {

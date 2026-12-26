@@ -647,6 +647,41 @@ await observe("a combinator closes its input once when resolve throws", (note) =
 	}
 	return Refusing.all(counting(note)).then(undefined, (error) => `rejected ${error}`);
 });
+function emptyPromiseAny(note, throwsAgain) {
+	const firstThrow = {};
+	const secondThrow = {};
+	let constructed;
+	let calls = 0;
+	function Result(executor) {
+		constructed = this;
+		executor(
+			() => {},
+			(error) => {
+				if (++calls === 1) {
+					note(error instanceof AggregateError && error.errors.length === 0);
+					throw firstThrow;
+				}
+				note(error === firstThrow);
+				if (throwsAgain) throw secondThrow;
+			},
+		);
+	}
+	Result.resolve = (value) => value;
+	try {
+		return Promise.any.call(Result, counting(note, { count: 0 })) === constructed
+			? "returned capability"
+			: "returned another value";
+	} catch (error) {
+		return error === secondThrow ? "propagated second throw" : "threw another value";
+	}
+}
+await observe(
+	"Promise.any returns its capability when the second reject returns",
+	(note) => emptyPromiseAny(note, false),
+);
+await observe("Promise.any propagates a throw from its second reject", (note) =>
+	emptyPromiseAny(note, true),
+);
 await observe("a promise callback that throws runs once", async (note) => {
 	const attempt = Promise.resolve().then(() => fail(note("callback", "thrown")));
 	const outcomes = await Promise.allSettled([
@@ -654,6 +689,65 @@ await observe("a promise callback that throws runs once", async (note) => {
 		attempt.finally(() => note("finally")),
 	]);
 	return outcomes.map((outcome) => outcome.reason);
+});
+await observe(
+	"promise finally rejects a non-constructor species before reading then",
+	(note) =>
+		Promise.prototype.finally.call(
+			{
+				constructor: { [Symbol.species]: () => {} },
+				get then() {
+					return note("read then", () => {});
+				},
+			},
+			() => {},
+		),
+);
+await observe(
+	"promise finally preserves the original settlement after adopting the callback result",
+	async (note) => {
+		class Species extends Promise {
+			static get resolve() {
+				throw note("static resolve", "unexpected resolve lookup");
+			}
+		}
+		class Input extends Promise {
+			static get [Symbol.species]() {
+				return Species;
+			}
+		}
+		const fulfilled = new Input((resolve) => resolve("original fulfillment"));
+		const rejected = new Input((_, reject) => reject("original rejection"));
+		return Promise.allSettled([
+			fulfilled.finally(() => note("fulfilled callback", 1)),
+			rejected.finally(() => note("rejected callback", 2)),
+			fulfilled.finally(() => fail("callback failure")),
+			fulfilled.finally(() => ({
+				then: (_, reject) => reject(note("thenable", "thenable rejection")),
+			})),
+			fulfilled.finally({}),
+		]);
+	},
+);
+await observe("promise finally uses its species to adopt the callback value", (note) => {
+	function Species(executor) {
+		executor(
+			(value) => note(["resolve", value].join(" ")),
+			() => {},
+		);
+		return {
+			then(restore) {
+				return restore();
+			},
+		};
+	}
+	return Promise.prototype.finally.call(
+		{
+			constructor: { [Symbol.species]: Species },
+			then: (finish) => finish("original"),
+		},
+		() => "callback value",
+	);
 });
 
 /** The lines of the innermost `count` frames of `error`, counted from where `origin` was made. */

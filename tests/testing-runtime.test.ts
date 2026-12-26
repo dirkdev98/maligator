@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import * as runtime from "../src/testing/runtime.mjs";
 
@@ -125,15 +126,29 @@ describe("registration and lifecycle", () => {
 	});
 
 	test("awaits tests and reports hook failures against the test", async () => {
+		let prepared = false;
+		let preparedBeforeBody = false;
+		let completed = false;
+		let completedBeforeCleanup = false;
 		runtime.describe("async", () => {
-			runtime.beforeEach(async () => Promise.resolve());
+			runtime.beforeEach(async () => {
+				await setImmediate();
+				prepared = true;
+			});
 			runtime.afterEach(() => {
+				completedBeforeCleanup = completed;
 				throw new Error("cleanup failed");
 			});
-			runtime.test("settles", async () => Promise.resolve());
+			runtime.test("settles", async () => {
+				preparedBeforeBody = prepared;
+				await setImmediate();
+				completed = true;
+			});
 		});
 
 		const result = await run();
+		expect(preparedBeforeBody).toBe(true);
+		expect(completedBeforeCleanup).toBe(true);
 		expect(result.failed).toBe(1);
 		const failed = result.events.find((event) => event.type === "test-fail");
 		expect(failed).toMatchObject({
@@ -142,37 +157,40 @@ describe("registration and lifecycle", () => {
 		});
 	});
 
-	test("supports skip, todo, only, filtering, repeat, and deterministic shuffle", async () => {
-		const order: Array<string> = [];
-		runtime.test("normal", () => order.push("normal"));
-		runtime.test.skip("skipped", () => order.push("skipped"));
-		runtime.test.todo("later");
-		runtime.describe("focused", () => {
-			runtime.test.only("one", () => order.push("one"));
-			runtime.test.only("two", () => order.push("two"));
-		});
+	test("focuses selected tests and shuffles repeated runs deterministically", async () => {
+		const selected = ["one", "two", "three", "four"];
+		const execute = async (shuffleSeed?: number) => {
+			runtime.__reset();
+			const order: Array<string> = [];
+			runtime.test("normal", () => order.push("normal"));
+			runtime.test.skip("skipped", () => order.push("skipped"));
+			runtime.test.todo("later");
+			runtime.describe("focused", () => {
+				for (const name of selected) runtime.test.only(name, () => order.push(name));
+			});
+			const result = await run({ repeat: 2, shuffleSeed });
+			return { result, order };
+		};
 
-		const first = await run({ repeat: 2, shuffleSeed: 18492 });
-		const firstOrder = [...order];
-		runtime.__reset();
-		order.length = 0;
-		runtime.test("normal", () => order.push("normal"));
-		runtime.test.skip("skipped", () => order.push("skipped"));
-		runtime.test.todo("later");
-		runtime.describe("focused", () => {
-			runtime.test.only("one", () => order.push("one"));
-			runtime.test.only("two", () => order.push("two"));
-		});
-		const second = await run({ repeat: 2, shuffleSeed: 18492 });
+		const { result: first, order: firstOrder } = await execute(18492);
+		const { result: second, order: secondOrder } = await execute(18492);
+		const { order: otherSeed } = await execute(724);
+		const { order: unshuffled } = await execute();
+		expect(unshuffled).toEqual([...selected, ...selected]);
+		expect(
+			[firstOrder, otherSeed].some((order) => order.join() !== unshuffled.join()),
+		).toBe(true);
+		for (const order of [firstOrder, otherSeed])
+			expect(order.toSorted()).toEqual(unshuffled.toSorted());
 
 		expect(first.focused).toBe(true);
-		expect(first.passed).toBe(4);
+		expect(first.passed).toBe(selected.length * 2);
 		expect(first.skipped).toBe(0);
 		expect(first.todo).toBe(0);
 		const diagnostic = first.events.find((event) => event.type === "diagnostic");
 		expect(diagnostic).toMatchObject({ type: "diagnostic", level: "warning" });
 		expect(diagnostic?.message).toContain(".only");
-		expect(firstOrder).toEqual(order);
+		expect(firstOrder).toEqual(secondOrder);
 		expect(first.events.map((event) => event.type)).toEqual(
 			second.events.map((event) => event.type),
 		);
@@ -191,11 +209,12 @@ describe("registration and lifecycle", () => {
 		const result = await run({ nameFilter: "router" });
 		expect(result.skipped).toBe(1);
 		expect(result.todo).toBe(1);
-		expect(
-			result.events
-				.filter((event) => event.type === "test-skip" || event.type === "test-todo")
-				.every((event) => event.name?.startsWith("router >") === true),
-		).toBe(true);
+		expect(result.events.filter(({ type }) => type === "test-skip")).toMatchObject([
+			{ name: "router > skipped" },
+		]);
+		expect(result.events.filter(({ type }) => type === "test-todo")).toMatchObject([
+			{ name: "router > later" },
+		]);
 	});
 
 	test("classifies timeouts and suite hook failures", async () => {
@@ -261,12 +280,16 @@ describe("matchers", () => {
 			void runtime
 				.expect({ rows: [{ score: 1 }, { score: 2 }] })
 				.toMatchObject({ rows: [{ score: 1 }] });
-		}).toThrow(/toMatchObject failed/);
+		}).toThrow(
+			expect.objectContaining({ name: "AssertionError", matcher: "toMatchObject" }),
+		);
 		expect(() => {
 			void runtime
 				.expect({ value: { detail: "kept", score: 1 } })
 				.toMatchObject({ value: { score: 2 } });
-		}).toThrow(/toMatchObject failed/);
+		}).toThrow(
+			expect.objectContaining({ name: "AssertionError", matcher: "toMatchObject" }),
+		);
 	});
 
 	test("compares a value repeated on either side structurally", () => {
@@ -290,7 +313,7 @@ describe("matchers", () => {
 			void runtime
 				.expect([{ sku: "fictional-1" }, { sku: "fictional-2" }])
 				.toEqual([item, item]);
-		}).toThrow(/toEqual failed/);
+		}).toThrow(expect.objectContaining({ name: "AssertionError", matcher: "toEqual" }));
 	});
 
 	test("matches a cycle only against the same cycle", () => {
@@ -305,7 +328,7 @@ describe("matchers", () => {
 		const unrolled = { name: "loop", self: { name: "loop", self: {} } };
 		expect(() => {
 			void runtime.expect(cycle()).toEqual(unrolled);
-		}).toThrow(/toEqual failed/);
+		}).toThrow(expect.objectContaining({ name: "AssertionError", matcher: "toEqual" }));
 	});
 
 	test("supports resolves, rejects, and throw matching", async () => {
@@ -322,6 +345,18 @@ describe("matchers", () => {
 			.toThrow(/route/);
 	});
 
+	test("matches array containment by element identity", async () => {
+		const item = { id: 1 };
+		const equal = { id: 1 };
+		void runtime.expect([item]).toContain(item);
+		void runtime.expect([item]).not.toContain(equal);
+		expect(() => {
+			void runtime.expect([item]).toContain(equal);
+		}).toThrow(/toContain failed/);
+		await runtime.expect(Promise.resolve([item])).resolves.not.toContain(equal);
+		void runtime.expect("garden").toContain("ard");
+	});
+
 	test("returns owned assertion details and a structural diff", async () => {
 		runtime.test("failure", () => {
 			void runtime.expect({ status: 200, body: [1, 2] }).toEqual({
@@ -336,6 +371,8 @@ describe("matchers", () => {
 			kind: "assertion",
 			matcher: "toEqual",
 		});
-		expect(failed?.failures?.[0]?.diff).toContain("- expected");
+		const diff = failed?.failures?.[0]?.diff;
+		for (const status of [200, 400])
+			expect(diff).toMatch(new RegExp(`["']?status["']?\\s*:\\s*${status}\\b`));
 	});
 });

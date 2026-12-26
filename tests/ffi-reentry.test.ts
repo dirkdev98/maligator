@@ -54,9 +54,13 @@ describe("audited native reentry facts", () => {
 		expect(callable.signature.callsJavaScript).toBeUndefined();
 	});
 	it("preserves conservative native calls beside an audited function", () => {
-		const plan = planBindings(model, { types: contract.types, functions: {} });
-		const modules = describeBindingUnit("reentry", { ...plan, hasCallbacks: true });
-		expect(modules.direct.reentry_text?.callsUserCode).toBe(true);
+		const plan = planBindings(model, {
+			...contract,
+			functions: { ...contract.functions, reentry_text: {} },
+		});
+		const { direct } = describeBindingUnit("reentry", plan);
+		expect(direct.reentry_mutate?.callsUserCode).toBe(false);
+		expect(direct.reentry_text?.callsUserCode).toBe(true);
 	});
 	it.each([true, "false", 0, null])(
 		"rejects invalid native audit %s",

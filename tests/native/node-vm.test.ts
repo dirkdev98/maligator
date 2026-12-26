@@ -84,10 +84,19 @@ const contexts = "tests/local/node-vm-contexts.mjs";
 /** Forms that Node supports and this runtime refuses. */
 const REFUSED_LINES: Record<string, string> = {
 	"createContext refuses DONT_CONTEXTIFY": JSON.stringify("ERR_INVALID_ARG_TYPE"),
+	"Script.createCachedData produces compiled data": JSON.stringify("ERR_NOT_IMPLEMENTED"),
+	"Script accepts cachedData and reports rejection for invalid data":
+		JSON.stringify("ERR_NOT_IMPLEMENTED"),
+	"Script produces a cache when requested": JSON.stringify("ERR_NOT_IMPLEMENTED"),
+	"module-level run methods accept cache options": JSON.stringify([
+		"ERR_NOT_IMPLEMENTED",
+		"ERR_NOT_IMPLEMENTED",
+		"ERR_NOT_IMPLEMENTED",
+	]),
 };
 
 const contextCases = [
-	...readFileSync(contexts, "utf8").matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm),
+	...readFileSync(contexts, "utf8").matchAll(/^\t"([^"\n]+)":\s*(?:async\s+)?\(\) =>/gm),
 ]
 	.map((match) => match[1]!)
 	.filter((name) => !(name in REFUSED_LINES));

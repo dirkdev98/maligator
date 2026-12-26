@@ -82,11 +82,12 @@ describe("private rest iteration", () => {
 			).toBe(oracle);
 	});
 	it("observes a mutable iterator and its return method", () => {
+		const oracle = expected("mutable");
 		for (const binary of [mutable.compiled, mutable.interpreted])
 			expect(
 				runToStdout(binary, {
 					env: { ...STRESS_ENV, REST_ITERATION_CASE: "mutable", MAL_HOST_GC: "1" },
 				}),
-			).toBe(expected("mutable"));
+			).toBe(oracle);
 	});
 });

@@ -97,6 +97,10 @@ describeResult(
 	}),
 );
 describeResult("signal", spawnSync("/bin/sh", ["-c", "kill -USR1 $$"]));
+describeResult(
+	"cpu limit signal",
+	spawnSync("/bin/sh", ["-c", "ulimit -c 0; kill -XCPU $$"]),
+);
 describeResult("missing", spawnSync("maligator-missing-executable", ["arg"]));
 describeResult("timeout", spawnSync("sleep", ["5"], { timeout: 50, encoding: "utf8" }));
 describeResult(

@@ -293,13 +293,15 @@ const throwing = new Proxy(
 	},
 );
 let observed = false;
+let caughtFailure;
 try {
 	freezeIdentity(throwing, () => {
 		observed = true;
 	});
 } catch (error) {
-	check(error, failure, "trap exception identity");
+	caughtFailure = error;
 }
+check(caughtFailure, failure, "trap exception identity");
 check(observed, false, "exception bypasses post-call observers");
 
 const listed = { fromList: true };
@@ -348,21 +350,26 @@ const failingSpread = {
 	},
 };
 observed = false;
+caughtFailure = undefined;
 try {
 	freezePrefix(marker, failingSpread, () => {
 		observed = true;
 	});
 } catch (error) {
-	check(error, failure, "iterator exception identity");
+	caughtFailure = error;
 }
+check(caughtFailure, failure, "iterator exception identity");
 check(observed, false, "iterator failure bypasses post-call observers");
+observed = false;
+caughtFailure = undefined;
 try {
 	chainedPrefix(marker, failingSpread, () => {
 		observed = true;
 	});
 } catch (error) {
-	check(error, failure, "chained iterator exception identity");
+	caughtFailure = error;
 }
+check(caughtFailure, failure, "chained iterator exception identity");
 check(observed, false, "chained iterator failure bypasses observers");
 
 if (process.env.MAL_PRIMORDIALS === "mutable") {

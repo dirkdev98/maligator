@@ -1,7 +1,7 @@
 // A RegExp literal that only built-in methods see may be one object at every evaluation.
 // These functions evaluate theirs often enough to show anything a call leaves behind.
 const times = (count, body) => Array.from({ length: count }, (_, index) => body(index));
-const garbage = () => times(20_000, (index) => ({ text: `item ${index}` })).length;
+const garbage = () => times(20_000, (index) => ({ text: `item ${index}` }));
 
 const received = [];
 const collector = {
@@ -68,11 +68,10 @@ const results = {
 		const [first, second] = [all(), all()];
 		return [first.next(), second.next(), first.next()].map(({ value }) => value[1]);
 	}),
-	"collections between evaluations": times(12, () => [
-		garbage(),
-		/(?<year>\d{4})-/.exec("on 2026-01").groups.year,
-		"a, b".split(/,\s*/),
-	]).at(-1),
+	"collections between evaluations": times(12, () => {
+		garbage();
+		return [/(?<year>\d{4})-/.exec("on 2026-01").groups.year, "a, b".split(/,\s*/)];
+	}),
 	"a thrown conversion leaves the next call alone": times(2, () => {
 		try {
 			return matchesDigit({

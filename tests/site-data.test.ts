@@ -1,4 +1,19 @@
+import { spawnSync } from "node:child_process";
+import {
+	copyFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { expect, test } from "vitest";
+import {
+	NATIVE_NODE_MODULES,
+	SOURCE_NODE_MODULES,
+} from "../contracts/runtime/host-modules.ts";
 import { nodeSurfaceNativeFiles } from "../scripts/node-surface-native.ts";
 import { nodeSurfaceSourceFiles } from "../scripts/node-surface-source.ts";
 import {
@@ -13,6 +28,59 @@ import {
 	summarizeTest262,
 } from "../scripts/site-data.ts";
 import type { SelfCompileMetrics } from "../scripts/site-data.ts";
+
+test("the node surface merge preserves its output when the probe omits a module", () => {
+	const root = mkdtempSync(path.join(tmpdir(), "mal-node-surface-"));
+	try {
+		const scripts = path.join(root, "scripts");
+		const contracts = path.join(root, "contracts/runtime");
+		mkdirSync(scripts);
+		mkdirSync(contracts, { recursive: true });
+		for (const file of [
+			"scripts/generate-node-surface.ts",
+			"scripts/node-surface-inspect.ts",
+			"contracts/runtime/host-modules.ts",
+			"contracts/runtime/node-surface.ts",
+			"contracts/runtime/node-surface.generated.ts",
+		]) {
+			copyFileSync(new URL(`../${file}`, import.meta.url), path.join(root, file));
+		}
+		const reference = path.join(root, "reference.json");
+		const probe = path.join(root, "probe.json");
+		const ids = [
+			...NATIVE_NODE_MODULES.map(({ id }) => id),
+			...SOURCE_NODE_MODULES.keys(),
+		];
+		const snapshots = Object.fromEntries<Array<unknown>>(ids.map((id) => [id, []]));
+		writeFileSync(reference, JSON.stringify(snapshots));
+		const merge = () =>
+			spawnSync(
+				process.execPath,
+				[
+					path.join(scripts, "generate-node-surface.ts"),
+					"--merge",
+					reference,
+					reference,
+					probe,
+				],
+				{ encoding: "utf8" },
+			);
+		writeFileSync(probe, JSON.stringify(snapshots));
+		const complete = merge();
+		expect(complete.status, complete.stderr).toBe(0);
+		const output = path.join(contracts, "node-surface.generated.ts");
+		const referenceOutput = readFileSync(output, "utf8");
+		expect(referenceOutput).toContain('"node:assert"');
+		delete snapshots["node:assert"];
+		writeFileSync(probe, JSON.stringify(snapshots));
+		const incomplete = merge();
+		expect(incomplete.status).toBe(1);
+		expect(incomplete.stderr).toContain("missing probe array for node:assert");
+		expect(readFileSync(output, "utf8")).toBe(referenceOutput);
+	} finally {
+		rmSync(root, { force: true, recursive: true });
+	}
+});
 
 function javascriptBaseline(
 	closedCompiledMs: number,
@@ -79,7 +147,8 @@ test("benchmark history retains each changed commit and skips unrelated snapshot
 });
 
 test("JavaScript site metrics accept only the complete production benchmark contract", () => {
-	const metrics = javascriptMetricsForSite(javascriptBaseline(1_300));
+	const baseline = javascriptBaseline(1_300);
+	const metrics = javascriptMetricsForSite(baseline);
 	expect(metrics).toMatchObject({
 		workload: "javascript-v1",
 		runs: 7,
@@ -88,7 +157,16 @@ test("JavaScript site metrics accept only the complete production benchmark cont
 		closedInterpretedMs: 4_000,
 		openInterpretedMs: 6_000,
 	});
-	expect(JSON.stringify(metrics)).not.toMatch(/node|ratio/i);
+	const { optimizationFlags, lto, strip, compilerVersion, target } =
+		baseline.javascript.nativeBuild;
+	expect(metrics?.nativeBuild).toEqual({
+		optimizationFlags,
+		lto,
+		strip,
+		compilerVersion,
+		target,
+	});
+	expect(Object.keys(metrics ?? {}).filter((key) => /node|ratio/i.test(key))).toEqual([]);
 	expect(
 		javascriptMetricsForSite(javascriptBaseline(1_300, { schema: 2 })),
 	).toBeUndefined();

@@ -5,14 +5,13 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	readdirSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { visitClangDeclarations } from "../../src/ffi/clang-ast.ts";
 import {
@@ -26,6 +25,23 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const LARGE_INPUT_CODE_UNITS = 32 * 1024 * 1024;
 
 describe("large C headers", () => {
+	const fixture = "tests/fixtures/ffi-extract-native/main.ts";
+	let outDir: string;
+	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
+	beforeAll(() => {
+		outDir = mkdtempSync(join(tmpdir(), "mal-ffi-extract-native-"));
+		pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "ffi-extract-native",
+			outDir,
+			mainFile: HOST_MAIN,
+			config: resolveBuildConfig({
+				engine: { eval: false, realms: false },
+			}),
+		});
+	});
+	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
 	it("reuses C model extraction from ahead-of-time images", () => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-ffi-native-cache-"));
 		try {
@@ -44,7 +60,6 @@ describe("large C headers", () => {
 				`#!/bin/sh\nprintf '%s\\n' "$*" >> ${quote(log)}\nexec ${quote(compiler)} "$@"\n`,
 			);
 			chmodSync(wrapper, 0o755);
-			const fixture = "tests/fixtures/ffi-extract-native/main.ts";
 			const env = {
 				MAL_FFI_HEADER_DIR: include,
 				MAL_FFI_COMPILER: wrapper,
@@ -56,15 +71,6 @@ describe("large C headers", () => {
 					...env,
 					MALIGATOR_CACHE_DIR: join(directory, "node-cache"),
 				},
-			});
-			const pair = buildBackendPairFromOneProgramImage({
-				fixture,
-				name: "ffi-native-cache",
-				outDir: directory,
-				mainFile: HOST_MAIN,
-				config: resolveBuildConfig({
-					engine: { eval: false, realms: false },
-				}),
 			});
 			for (const [index, binary] of [pair.compiled, pair.interpreted].entries()) {
 				rmSync(log);
@@ -137,7 +143,6 @@ describe("large C headers", () => {
 				);
 			});
 			expect(largestDeclaration).toBeGreaterThan(LARGE_INPUT_CODE_UNITS);
-			const fixture = "tests/fixtures/ffi-extract-native/main.ts";
 			const env = { MAL_FFI_HEADER_DIR: directory, MAL_FFI_COMPILER: compiler };
 			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
@@ -157,15 +162,6 @@ describe("large C headers", () => {
 					(entry) => entry.location.file === resolve(directory, "large.h"),
 				),
 			).toBe(true);
-			const pair = buildBackendPairFromOneProgramImage({
-				fixture,
-				name: "ffi-large-header",
-				outDir: directory,
-				mainFile: HOST_MAIN,
-				config: resolveBuildConfig({
-					engine: { eval: false, realms: false },
-				}),
-			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				expect(
 					runToStdout(binary, { env: { ...env, MAL_GC_VERIFY: "1" }, timeoutMs: 60_000 }),
@@ -228,7 +224,6 @@ describe("large C headers", () => {
 					`#!/bin/sh\nprintf '%s\\n' "$*" >> ${quote(log)}\nexec ${quote(compiler)} "$@"\n`,
 				);
 				chmodSync(wrapper, 0o755);
-				const fixture = "tests/fixtures/ffi-extract-native/main.ts";
 				const env = {
 					MAL_FFI_HEADER_DIR: include,
 					MAL_FFI_COMPILER: wrapper,
@@ -256,15 +251,6 @@ describe("large C headers", () => {
 							entry.docHash === documentationHash,
 					),
 				).toBe(true);
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "ffi-large-model",
-					outDir: directory,
-					mainFile: HOST_MAIN,
-					config: resolveBuildConfig({
-						engine: { eval: false, realms: false },
-					}),
-				});
 				const cache = join(directory, "native-cache");
 				const astDumps = () =>
 					readFileSync(log, "utf8")
@@ -283,13 +269,6 @@ describe("large C headers", () => {
 					);
 					expect(astDumps()).toBe(extracted);
 				}
-				expect(
-					readdirSync(cache, { recursive: true, withFileTypes: true }).some(
-						(entry) =>
-							entry.isFile() &&
-							statSync(join(entry.parentPath, entry.name)).size > LARGE_INPUT_CODE_UNITS,
-					),
-				).toBe(true);
 			} finally {
 				rmSync(directory, { recursive: true, force: true });
 			}

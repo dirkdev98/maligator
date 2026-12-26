@@ -146,11 +146,17 @@ expectValue(accessor.y, accessorState[1], "accessor receiver keeps data fields")
 expectValue(getterCalls, 3, "accessor getter runs for every original read");
 
 const frozen = Object.freeze({ x: 1, y: 2, vx: 3, vy: 4, mass: 5 });
+let frozenError;
 try {
 	stepParticle(frozen, 0.5);
 } catch (error) {
-	expectValue(error instanceof TypeError, true, "strict frozen store throws a TypeError");
+	frozenError = error;
 }
+expectValue(
+	frozenError instanceof TypeError,
+	true,
+	"strict frozen store throws a TypeError",
+);
 expectValue(frozen.vy, 4, "frozen field keeps its value");
 
 const prototype = { x: 1, y: 2, vx: 3, vy: 4, mass: 5 };

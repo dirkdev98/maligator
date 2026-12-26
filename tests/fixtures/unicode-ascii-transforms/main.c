@@ -70,6 +70,24 @@ static bool case_fixed_agrees(const c16 *source, usize length, bool upper) {
     return matches;
 }
 
+static bool case_fixed_examples(void) {
+    const c16 source[] = u"Az-by 09\u00e9\xd800";
+    const c16 upper[] = u"AZ-BY 09\u00c9\xd800";
+    const c16 lower[] = u"az-by 09\u00e9\xd800";
+    c16 mapped[countof(source) - 1];
+    for (u32 to_upper = 0; to_upper < 2; to_upper++) {
+        bool changed;
+        c16 aggregate;
+        if (!mal_unicode_case_fixed(source, countof(mapped), to_upper, mapped, &changed, &aggregate) ||
+            !changed || aggregate < 0x100 ||
+            memcmp(mapped, to_upper ? upper : lower, sizeof(mapped)) != 0) {
+            fputs("fixed case mapping failed on mixed ASCII, Latin-1, and a lone surrogate\n", stderr);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool case_fixed_agrees_everywhere(void) {
     // Each scalar alone, after a cased letter and between ASCII runs, so final-sigma
     // context and the eight-unit ASCII blocks see it at every position class.
@@ -194,7 +212,7 @@ int main(void) {
         puts("unicode-case-storage PASS");
         return 0;
     }
-    if (!case_fixed_agrees_everywhere()) return 1;
+    if (!case_fixed_examples() || !case_fixed_agrees_everywhere()) return 1;
     CASE(u"\u0277\u027c", u"\ua7dd\ua7e2", true, MAL_UNICODE_LOCALE_ROOT);
     CASE(u"\ua7dd\ua7e2", u"\u0277\u027c", false, MAL_UNICODE_LOCALE_ROOT);
     NORMALIZE(u"\u209d\u209e\u209f", u"wyz", true, true);

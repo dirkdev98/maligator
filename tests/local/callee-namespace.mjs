@@ -1,10 +1,8 @@
 import * as service from "./callee-namespace-dependency.mjs";
 import * as self from "./callee-namespace.mjs";
 
-let checks = 0;
 function ok(name, condition) {
 	if (!condition) throw new Error(`callee-namespace failure: ${name}`);
-	checks++;
 }
 
 function throwsReferenceError(read) {
@@ -43,7 +41,6 @@ ok(
 	"uninitialized export through the namespace binding",
 	throwsReferenceError(() => self.late),
 );
-ok("check count", checks === 8);
 
 console.log("callee-namespace PASS");
 

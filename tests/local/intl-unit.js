@@ -191,5 +191,12 @@ if (process.env.UNIT_SCENARIO === "options") {
 			results.push([locale, unit, unitDisplay, value, text, parts]);
 		}
 	}
+	const arabicDays = new Intl.NumberFormat("ar", {
+		style: "unit",
+		unit: "day",
+		unitDisplay: "long",
+	});
+	for (const value of [0, 1, 2, 3, 11, 100])
+		results.push(["ar", "day", "long", value, arabicDays.formatToParts(value)]);
 }
 console.log(JSON.stringify(results));

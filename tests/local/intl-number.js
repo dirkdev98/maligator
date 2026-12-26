@@ -247,7 +247,8 @@ if (scenario === "exact") {
 		},
 	});
 	equal(parts.map((part) => part.value).join(""), "12,345,678,901,234,567,890.0");
-	equal(formatter.format, formatter.format);
+	const format = formatter.format;
+	if (format !== formatter.format) throw new Error("format getter changed identity");
 	const order = [];
 	new Intl.NumberFormat("en", {
 		get minimumFractionDigits() {

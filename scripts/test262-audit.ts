@@ -8,7 +8,10 @@ import type { Test262AuditFinding } from "../src/test262/audit.ts";
 import { test262LoadInputIndex } from "../src/test262/cache.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
 import { test262Checkout } from "../src/test262/files.ts";
-import { parseTest262Inventory } from "../src/test262/inventory.ts";
+import {
+	parseTest262Inventory,
+	parseTest262Reference,
+} from "../src/test262/inventory.ts";
 import { planTest262 } from "../src/test262/plan.ts";
 import type { Test262CombinedReport } from "../src/test262/report.ts";
 import {
@@ -66,16 +69,14 @@ if (mode !== "normal" && mode !== "gc-stress")
 const findings: Array<Test262AuditFinding> = [];
 const reports = positionals.map((file) => {
 	const report = JSON.parse(readFileSync(file, "utf8")) as Test262CombinedReport;
-	const inventory = readFileSync(
-		path.join(path.dirname(file), report.inventory.file),
-		"utf8",
-	);
+	const inventoryFile = path.join(path.dirname(file), report.inventory.file);
+	const inventory = readFileSync(inventoryFile, "utf8");
 	if (createHash("sha256").update(inventory).digest("hex") !== report.inventory.digest)
 		findings.push({
 			fault: "inventory",
 			message: `${report.inventory.file} does not match the digest ${file} records`,
 		});
-	return { report, rows: parseTest262Inventory(inventory) };
+	return { report, rows: parseTest262Inventory(inventory, inventoryFile) };
 });
 
 const [first] = reports;
@@ -120,7 +121,12 @@ const audit = auditTest262({
 	baseline,
 	...(values.reference === undefined
 		? {}
-		: { reference: parseTest262Inventory(readFileSync(values.reference, "utf8")) }),
+		: {
+				reference: parseTest262Reference(
+					readFileSync(values.reference, "utf8"),
+					values.reference,
+				),
+			}),
 });
 findings.push(...audit.findings);
 const byFault: Record<string, number> = {};

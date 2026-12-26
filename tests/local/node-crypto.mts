@@ -667,7 +667,8 @@ check(
 );
 check(
 	"update decodes base64url",
-	createHash("sha256").update("YWJj", "base64url").digest("hex") === abcSha256,
+	createHash("sha256").update("-_8", "base64url").digest("hex") ===
+		"db8fed54159afe40ace5b49d702259fd88c9c4009307181824487baab5c6bdea",
 );
 check(
 	"update decodes latin1",
@@ -1186,8 +1187,8 @@ throwsTypeError("argon2 rejects a missing callback", () =>
 throwsTypeError("argon2 rejects a non-function callback", () =>
 	(argon2 as (...args: unknown[]) => unknown)("argon2id", rfc9106(), 5),
 );
-throwsTypeError("argon2 validates the algorithm before the callback", () =>
-	(argon2 as (...args: unknown[]) => unknown)(5, rfc9106(), 5),
+throwsTypeError("argon2 rejects a non-string algorithm", () =>
+	(argon2 as (...args: unknown[]) => unknown)(5, rfc9106(), () => undefined),
 );
 
 check(

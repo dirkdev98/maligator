@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/set-copy.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-set-copy-"));
@@ -35,7 +40,9 @@ describe("constructing a Set from a Set", () => {
 			{ kind: "adder", title: "copies after the captured adder getter runs" },
 		] as const)(`$title in ${mode}`, ({ kind }) => {
 			const env = { ...process.env, SET_COPY_CASE: kind };
-			const expected = nodeReferenceOutput(["--expose-gc", fixture], { env });
+			const expected = nodeReference(kind, () =>
+				nodeReferenceOutput(["--expose-gc", fixture], { env }),
+			);
 			expect(
 				runToStdout(pair[mode], {
 					env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_GC_VERIFY: "1" },

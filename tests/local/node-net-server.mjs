@@ -1,6 +1,17 @@
 import dns from "node:dns";
 import net, { Server, createServer } from "node:net";
 
+for (const delay of [undefined, -2500, 19500, "19500", null]) {
+	try {
+		console.log(
+			"keepAliveInitialDelay",
+			createServer({ keepAliveInitialDelay: delay }).keepAliveInitialDelay,
+		);
+	} catch (error) {
+		console.log("keepAliveInitialDelay", error.code, error.message);
+	}
+}
+
 // Server and client events come from separate sockets, so each side keeps its own order.
 const log = [];
 const clientLog = [];
@@ -183,7 +194,7 @@ console.log(clientLog.join("\n"));
 const background = createServer();
 background.unref();
 background.listen(0, "127.0.0.1", () => {
-	console.log("unref listening", background._unref);
+	console.log("unref listening");
 });
 
 // A host holding U+0000 must not connect to or bind the text before it.

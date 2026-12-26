@@ -27,6 +27,7 @@ describe("iterator and iterator-helper native fast paths", () => {
 			fixture: "tests/local/iterator-helper-fast-path.js",
 			name: "iterator-helper-fast-path",
 			outDir,
+			nativeStackRoots: "precise",
 		}));
 	}, 600_000);
 

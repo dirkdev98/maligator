@@ -486,7 +486,8 @@ static MalValue sd_write(
     const byte *data;
     usize length;
     byte *owned = nullptr;
-    if (argc < 1 || !sd_byte_view(vm, args[0], &data, &length, &owned)) {
+    MalValue input = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!sd_byte_view(vm, input, &data, &length, &owned)) {
         return mal_value_new_undefined();
     }
     MalValue result = sd_decode(vm, &state, data, length, false);

@@ -10,6 +10,11 @@ function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }
 
+const failNextCell = (
+	globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
+).__mal_fail_next_cell_allocation;
+check(typeof failNextCell === "function", "allocation failure hook is available");
+
 function watch(callback: (() => void) | null): void {
 	c.tx_watch(
 		callback === null
@@ -99,10 +104,7 @@ for (const invoke of [c.tx_borrowed_result, c.borrowedResultAsync]) {
 	result.owned![Symbol.dispose]();
 	check(c.tx_destroyed() === before + 2, "borrowed-first output ownership commits once");
 }
-const failNextCell = (
-	globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
-).__mal_fail_next_cell_allocation;
-if (failNextCell !== undefined) {
+{
 	const prior = c.tx_borrow(41);
 	const before = c.tx_destroyed();
 	let caught: unknown;
@@ -180,9 +182,10 @@ for (const invoke of [
 		c.tx_destroyed() === before + 1,
 		"reentrant borrowed exposure does not leak a failed result",
 	);
+	check(escaped !== null, "result releaser captured an alias before rollback");
 	let caught: unknown;
 	try {
-		c.tx_read(escaped!);
+		c.tx_read(escaped);
 	} catch (error) {
 		caught = error;
 	}
@@ -322,9 +325,10 @@ for (const invoke of [c.tx_reentry_before, c.reentryBeforeAsync]) {
 		caught === marker && c.tx_destroyed() === before + 1,
 		"rollback preserves an exception from a result releaser",
 	);
+	check(alias !== null, "result releaser captured an alias before owned conversion");
 	let closed = false;
 	try {
-		c.tx_read(alias!);
+		c.tx_read(alias);
 	} catch (error) {
 		closed = error instanceof TypeError;
 	}
@@ -521,7 +525,7 @@ for (const invoke of [c.tx_record_existing, c.recordExistingAsync]) {
 	);
 }
 for (const invoke of [c.tx_record_release, c.recordReleaseAsync]) {
-	if (failNextCell !== undefined) {
+	{
 		const before = c.tx_destroyed();
 		watch(failNextCell);
 		let error: unknown;
@@ -691,7 +695,7 @@ for (const invoke of [c.tx_choice_release, c.choiceReleaseAsync]) {
 		c.tx_destroyed() === before + 1,
 		"cleanup failure rolls back a selected union field",
 	);
-	if (failNextCell !== undefined) {
+	{
 		watch(failNextCell);
 		let error: unknown;
 		try {
@@ -1194,9 +1198,9 @@ for (const drop of [() => Promise.resolve(c.tx_native_drop()), c.nativeDropAsync
 		"overlapping pool generations each destroy once",
 	);
 }
-await checkArrays();
-await checkTables();
-await checkTagged();
-await checkCallerArrays();
-await checkPointerBuffers();
+await checkArrays(failNextCell);
+await checkTables(failNextCell);
+await checkTagged(failNextCell);
+await checkCallerArrays(failNextCell);
+await checkPointerBuffers(failNextCell);
 console.log("result transactions passed");

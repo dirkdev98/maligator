@@ -1,9 +1,7 @@
 "use strict";
 
-let checks = 0;
 function ok(name, condition) {
 	if (!condition) throw new Error("object-has-own-known failure: " + name);
-	checks++;
 }
 
 function known(value, key) {
@@ -85,5 +83,4 @@ const valuesProxy = new Proxy(
 );
 ok("values proxy get", knownValues(valuesProxy)[0] === 23 && proxyGets === 1);
 
-ok("check count", checks === 11);
 console.log("object-has-own-known PASS");

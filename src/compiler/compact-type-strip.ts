@@ -804,7 +804,7 @@ function onlyTriviaAndSemicolons(source: string): boolean {
 		if (!isWhitespace(char) && char !== ";") {
 			if (char === "/" && source[i + 1] === "/") {
 				i += 2;
-				while (i < source.length && source[i] !== "\n") i++;
+				while (i < source.length && !isLineBreakUnit(source.charCodeAt(i))) i++;
 				continue;
 			}
 			if (char === "/" && source[i + 1] === "*") {

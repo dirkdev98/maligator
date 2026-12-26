@@ -241,10 +241,9 @@ const gridInput = new Proxy(gridSource, {
 		if (key === "0" || key === "1")
 			return new Proxy([...target[Number(key)]!], {
 				get(row, field, rowReceiver): unknown {
-					const garbage = Array.from({ length: 12 }, () => ({
+					Array.from({ length: 12 }, () => ({
 						value: "nested array construction",
 					}));
-					check(garbage.length === 12, "allocating array element getter");
 					return Reflect.get(row, field, rowReceiver);
 				},
 			});
@@ -318,10 +317,9 @@ const observed = new Proxy(a_make(4), {
 						{ value: 10 + index * 2, writable: 11 + index * 2 },
 						{
 							get(point, field, pointReceiver): unknown {
-								const garbage = Array.from({ length: 12 }, () => ({
+								Array.from({ length: 12 }, () => ({
 									value: "native construction roots",
 								}));
-								check(garbage.length === 12, "allocating nested getter");
 								return Reflect.get(point, field, pointReceiver);
 							},
 						},
@@ -334,9 +332,12 @@ check(
 	z_take(observed) === 85,
 	"Proxy and allocating nested getters construct const records",
 );
+const immediate = ["code", "nested", "samples", "promoted", "points"];
+const nested = ["nested.value", "nested.writable"];
 check(
-	events.join(",") === "code,nested,samples,promoted,points,nested.value,nested.writable",
-	"const constructor snapshots immediate fields before nested conversions",
+	events.slice(0, immediate.length).sort().join() === immediate.sort().join() &&
+		events.slice(immediate.length).sort().join() === nested.sort().join(),
+	"const constructor snapshots each immediate field before reading each nested getter",
 );
 const calls = immutable_taken();
 for (const mode of ["throw", "range"] as const) {

@@ -89,9 +89,13 @@ describe("Error.captureStackTrace", () => {
 		const line = result.stderr
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-allocation-stats]"));
-		expect(line).toBeDefined();
-		const field = (name: string): number =>
-			Number(line?.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
+		if (line === undefined)
+			throw new Error(`missing allocation report: ${result.stderr}`);
+		const field = (name: string): number => {
+			const match = line.match(new RegExp(`(?:^|\\s)${name}=(\\d+)(?:\\s|$)`));
+			if (!match) throw new Error(`missing numeric counter ${name}: ${line}`);
+			return Number(match[1]);
+		};
 		expect(field("error_trace_stores")).toBeGreaterThan(600);
 		expect(field("error_trace_releases")).toBeGreaterThan(500);
 		expect(field("error_trace_peak_live")).toBeLessThan(field("error_trace_stores") / 4);

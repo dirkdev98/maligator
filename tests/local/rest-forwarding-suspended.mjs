@@ -170,6 +170,7 @@ async function rejectedForward(reason, ...values) {
 		finalized = take(...values);
 	}
 }
+finalized = undefined;
 try {
 	await rejectedForward(payload, changed);
 	throw new Error("missing rejection");

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	closeSync,
 	mkdtempSync,
@@ -5,6 +6,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,6 +17,7 @@ import {
 	runNativeCommands,
 	startNativeCommand,
 } from "../src/native-command.ts";
+import { onSmallStack } from "./helpers/small-stack.ts";
 
 function shell(script: string) {
 	return { tool: "/bin/sh", args: ["-c", script] };
@@ -237,11 +240,70 @@ test("a failing background command reports its status and diagnostics", () => {
 	expect(() => command.wait()).toThrow(/failed \(5\)[\s\S]*broken input/);
 });
 
+test("a background command completes with an error when its wrapper cannot deliver an exit status", () => {
+	inDirectory((directory) => {
+		const source = `
+import { startNativeCommand } from ${JSON.stringify(new URL("../src/native-command.ts", import.meta.url).href)};
+const command = startNativeCommand(${JSON.stringify(context())}, process.execPath, [
+	"-e", 'process.kill(process.ppid, "SIGKILL"); setTimeout(() => console.error("tool finished"), 50)'
+]);
+command.wait();
+`;
+		const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+			encoding: "utf8",
+			env: { ...process.env, TMPDIR: directory },
+			timeout: 3_000,
+			killSignal: "SIGKILL",
+		});
+		expect(result.status, result.error?.message).toBe(1);
+		expect(result.stderr).toMatch(/missing exit status[\s\S]*tool finished/);
+	});
+});
+
+test("does not execute a small-stack fixture when the stack limit cannot be set", ({
+	skip,
+}) => {
+	const probe = spawnSync(
+		"/bin/sh",
+		["-c", "ulimit -s 960 || exit 77; (ulimit -s 1024) && exit 77; exit 0"],
+		{ encoding: "utf8" },
+	);
+	if (probe.status === 77)
+		skip("the host cannot impose a hard stack limit below 1024 KiB");
+	expect(probe.status, probe.error?.message).toBe(0);
+
+	inDirectory((directory) => {
+		const binary = path.join(directory, "fixture");
+		writeFileSync(binary, "#!/bin/sh\necho 'fixture started'\n", { mode: 0o755 });
+		const result = spawnSync(
+			"/bin/sh",
+			["-c", 'ulimit -s 960 || exit 77; exec "$1"', "sh", onSmallStack(binary)],
+			{
+				encoding: "utf8",
+			},
+		);
+		expect(result.error).toBeUndefined();
+		expect(result.status).not.toBeNull();
+		expect(result.status).toBeGreaterThan(0);
+		expect(result.status).not.toBe(77);
+		expect(result.status).toBeLessThan(126);
+		expect(result.stdout).not.toContain("fixture started");
+	});
+});
+
 test("a failed command's message starts with its errors, not with the warnings before them", () => {
-	expect(() =>
+	let message: string | undefined;
+	try {
 		runNativeCommand(context(), process.execPath, [
 			"-e",
 			'console.error("a.c:1:2: warning: first\\n" + "b.c:3:4: fatal error: second"); process.exit(1)',
-		]),
-	).toThrow(/^Command failed: .*\nb\.c:3:4: fatal error: second\n/);
+		]);
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		message = error.message;
+	}
+	const diagnostics = message
+		?.split(/\r?\n/)
+		.filter((line) => /\b[ab]\.c:\d+:\d+:/.test(line));
+	expect(diagnostics?.[0]).toMatch(/\bb\.c:3:4:\s*fatal error: second/);
 });

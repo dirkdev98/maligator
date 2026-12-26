@@ -581,6 +581,7 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->dynamic_functions = nullptr;
     vm->dynamic_function_count = 0;
     vm->dynamic_function_capacity = 0;
+    vm->dynamic_script_count = 0;
     vm->literal_cache_count = 0;
     vm->literal_cache_cursor = 0;
     vm->data_view_accessor_hint = 0;
@@ -902,6 +903,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->async_hook_flags = 0;
     vm->async_next_id = 2;
     vm->async_resource_key = MAL_VALUE_UNDEFINED;
+    vm->event_resist_stop_key = MAL_VALUE_UNDEFINED;
     vm->async_hook_emit = nullptr;
     vm->node_v8_expose_gc = false;
     vm->node_builtin_loader = nullptr;
@@ -1891,6 +1893,8 @@ bool mal_vm_publish_dynamic_code(MalVm *vm, MalDynamicCode *code) {
         vm->dynamic_function_capacity = capacity;
     }
     code->first = MAL_DYNAMIC_FUNCTION_BASE + start;
+    // Static scripts use signed file indices. Slot reuse must preserve distinct script identities.
+    code->script_id = (u64) INT32_MAX + ++vm->dynamic_script_count;
     for (i32 i = start; i < end; i++) vm->dynamic_functions[i] = code;
     if (end > vm->dynamic_function_count) vm->dynamic_function_count = end;
     return true;
@@ -5399,7 +5403,8 @@ static bool mal_stack_capture_async(MalStackCapture *capture) {
     return true;
 }
 
-MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
+static MalStackTrace *mal_vm_capture_stack_frames(
+    MalVm *vm, i32 frame_limit, i32 skip_until, bool include_async) {
     MalStackCapture capture = {
         .vm = vm,
         .limit = frame_limit < 0 ? 0 : frame_limit,
@@ -5409,11 +5414,20 @@ MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) 
     capture.trace = mal_vm_stack_trace_new(vm, (usize) capture.capacity);
     if (capture.trace == nullptr) return nullptr;
     capture.trace->frame_limit = capture.limit;
-    if (!mal_stack_capture_synchronous(&capture) || !mal_stack_capture_async(&capture)) {
+    if (!mal_stack_capture_synchronous(&capture) ||
+        (include_async && !mal_stack_capture_async(&capture))) {
         mal_vm_free_stack_trace(capture.trace);
         return nullptr;
     }
     return capture.trace;
+}
+
+MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
+    return mal_vm_capture_stack_frames(vm, frame_limit, skip_until, true);
+}
+
+MalStackTrace *mal_vm_capture_current_stack(MalVm *vm, i32 frame_limit) {
+    return mal_vm_capture_stack_frames(vm, frame_limit, -1, false);
 }
 
 void mal_vm_free_stack_trace(MalStackTrace *trace) {

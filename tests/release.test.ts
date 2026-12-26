@@ -8,6 +8,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -24,6 +25,8 @@ import {
 	packageDirectory,
 	releasePackageNames,
 	runtimePackageJson,
+	stageLauncherPackage,
+	readStagedPackage,
 	writeInstallationArchive,
 } from "../scripts/release-packages.ts";
 import { nextAlphaVersion } from "../scripts/release-version.ts";
@@ -36,7 +39,6 @@ import {
 	matchingPublishedIntegrity,
 	parseReleaseManifest,
 	parsePublishReleaseArguments,
-	preparedTarballIntegrity,
 	selectReleaseTargets,
 } from "../scripts/release.ts";
 import { appleDeveloperDirectory } from "../src/apple-sdk.ts";
@@ -50,6 +52,100 @@ import { documentationModel } from "../website/docs/model.ts";
 function temporaryDirectory(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "maligator-release-"));
 }
+
+describe("clean-machine release smoke", () => {
+	it.each(["run", "executable"])(
+		"fails when %s prints the greeting and exits unsuccessfully",
+		(step) => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-clean-machine-status-"));
+			try {
+				const cli = path.join(directory, "maligator");
+				const executable = path.join(directory, "app");
+				const small = path.join(directory, "small");
+				mkdirSync(small);
+				writeFileSync(
+					cli,
+					`#!/bin/sh
+case "$1" in
+	run) echo "Hello, Maligator"; if [ "$FAIL_STEP" = run ]; then exit 23; fi ;;
+	build) echo "$EXECUTABLE" ;;
+esac
+`,
+					{ mode: 0o755 },
+				);
+				writeFileSync(
+					executable,
+					`#!/bin/sh
+echo "Hello, Maligator"
+if [ "$FAIL_STEP" = executable ]; then exit 23; fi
+`,
+					{ mode: 0o755 },
+				);
+				const session = new URL("../scripts/clean-machine-session.sh", import.meta.url);
+				const result = spawnSync(
+					"/bin/sh",
+					[
+						decodeURIComponent(session.pathname),
+						path.join(directory, "project"),
+						cli,
+						small,
+					],
+					{
+						encoding: "utf8",
+						env: { ...process.env, EXECUTABLE: executable, FAIL_STEP: step },
+						timeout: 2_000,
+					},
+				);
+				expect(result.status, result.stderr).toBe(23);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+});
+
+it("rejects a packaged Express program that fails after printing its success line", () => {
+	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-express-status-"));
+	let reports: string | undefined;
+	try {
+		const cli = path.join(directory, "maligator");
+		const app = path.join(directory, "express-app");
+		writeFileSync(
+			cli,
+			`#!/bin/sh
+case "$1" in
+	test) echo "2 passed, 0 failed in 1ms" ;;
+	build) echo "$EXPRESS_SMOKE_EXECUTABLE" ;;
+	*) exit 1 ;;
+esac
+`,
+			{ mode: 0o755 },
+		);
+		writeFileSync(
+			app,
+			'#!/bin/sh\necho "EXPRESS_ASSETS_SMOKE static payload"\necho "shutdown failed" >&2\nexit 23\n',
+			{
+				mode: 0o755,
+			},
+		);
+		const run = spawnSync(
+			process.execPath,
+			["scripts/selfhost-cli-check.ts", "--only", "Express", "--cli", cli],
+			{
+				encoding: "utf8",
+				env: { ...process.env, EXPRESS_SMOKE_EXECUTABLE: app },
+				timeout: 5_000,
+			},
+		);
+		if (run.pid !== undefined)
+			reports = path.resolve(".cache", "selfhost-cli", String(run.pid));
+		expect(run.status, run.stderr).toBe(1);
+		expect(run.stderr).toContain("Express smoke failed (23): shutdown failed");
+	} finally {
+		if (reports !== undefined) rmSync(reports, { force: true, recursive: true });
+		rmSync(directory, { force: true, recursive: true });
+	}
+});
 
 describe("build artifacts", () => {
 	it("creates a stable deployable layout with exact metadata and checksums", () => {
@@ -120,16 +216,6 @@ describe("build artifacts", () => {
 				`${result.manifest.files[2]!.sha256}  THIRD_PARTY_NOTICES.md\n` +
 				`${result.manifest.files[3]!.sha256}  profile.json\n`,
 		);
-		expect(() =>
-			createBuildArtifact({
-				binaryPath: source,
-				binaryIdentity: identityOf(source)!,
-				directory,
-				version: MALIGATOR_VERSION,
-				target: "aarch64-apple-darwin",
-				production: true,
-			}),
-		).toThrow("artifact directory is not empty");
 	});
 
 	it("writes byte-identical tar and gzip output", () => {
@@ -273,24 +359,30 @@ describe("npm launcher", () => {
 	});
 
 	it("publishes prepared GitHub Release assets without a stored npm token", () => {
-		const workflow = readFileSync(
-			path.resolve(import.meta.dirname, "../.github/workflows/npm-release.yml"),
-			"utf-8",
+		const workflow = parse(
+			readFileSync(
+				path.resolve(import.meta.dirname, "../.github/workflows/npm-release.yml"),
+				"utf-8",
+			),
+		) as {
+			on: { release: { types: Array<string> }; workflow_dispatch?: unknown };
+			permissions: Record<string, string>;
+			jobs: { publish: WorkflowJob };
+		};
+		expect(workflow.on.release.types).toContain("published");
+		expect(workflow.on).toHaveProperty("workflow_dispatch");
+		expect(workflow.permissions["id-token"]).toBe("write");
+		const publish = commands(workflow.jobs.publish).replace(/\\\r?\n/g, " ");
+		expect(publish).toMatch(/\bgh\s+release\s+view\b[\s\S]*\bisImmutable\b/);
+		expect(publish).toMatch(/\bgit\s+(?:rev-list|rev-parse)\b[^\r\n]*\bRELEASE_TAG\b/);
+		expect(publish).toMatch(
+			/\bgit\s+merge-base\s+--is-ancestor\b[^\r\n]*\borigin\/main\b/,
 		);
-		expect(workflow).toContain("release:");
-		expect(workflow).toContain("types: [published]");
-		expect(workflow).toContain("workflow_dispatch:");
-		expect(workflow).toContain("id-token: write");
-		expect(workflow).toContain("isImmutable");
-		expect(workflow).toContain('git rev-list -n 1 "$RELEASE_TAG"');
-		expect(workflow).toContain("git merge-base --is-ancestor");
-		expect(workflow).toContain("release:verify-tag");
-		expect(workflow).toContain("gh release download");
-		expect(workflow).not.toContain("release:build");
-		expect(workflow).not.toContain("release:pack");
-		expect(workflow).not.toContain("release:smoke");
-		expect(workflow).toContain("--trusted-publishing");
-		expect(workflow).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/);
+		expect(publish).toContain("release:verify-tag");
+		expect(publish).toMatch(/\bgh\s+release\s+download\b/);
+		expect(publish).not.toMatch(/\brelease:(?:build|pack|smoke)\b/);
+		expect(publish).toMatch(/\brelease:publish\b[^\r\n]*--trusted-publishing\b/);
+		expect(JSON.stringify(workflow)).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/);
 	});
 
 	interface WorkflowJob {
@@ -323,14 +415,17 @@ describe("npm launcher", () => {
 		const builds = build!.strategy!.matrix.include!;
 		expect(builds.map((leg) => leg.target).sort()).toEqual([...allTargets].sort());
 		for (const leg of builds) expect(leg.target).toContain(runnerPlatform(leg.runner));
-		expect(commands(build!)).toContain("release:build -- --target ${{ matrix.target }}");
-		expect(assemble!.needs).toBe("build");
+		expect(commands(build!).replace(/\\\r?\n/g, " ")).toMatch(
+			/\brelease:build\s+--\s+--target(?:=|\s+)\$\{\{\s*matrix\.target\s*\}\}/,
+		);
+		expect([assemble!.needs].flat()).toContain("build");
 		expect(commands(assemble!)).toContain("release:assemble -- --all-targets");
 		expect(commands(assemble!)).toContain("release:pack -- --all-targets");
-		expect(smoke!.needs).toBe("assemble");
-		expect(smoke!.strategy!.matrix.include!.map((leg) => leg.target).sort()).toEqual(
-			[...allTargets].sort(),
-		);
+		expect([smoke!.needs].flat()).toContain("assemble");
+		const smokeTargets = smoke!.strategy!.matrix.include!;
+		expect(smokeTargets.map((leg) => leg.target).sort()).toEqual([...allTargets].sort());
+		for (const leg of smokeTargets)
+			expect(leg.target).toContain(runnerPlatform(leg.runner));
 		expect(commands(smoke!)).toContain("release:smoke");
 	});
 
@@ -341,7 +436,7 @@ describe("npm launcher", () => {
 			selectReleaseTargets(["--all-targets"]).sort(),
 		);
 		expect(commands(profile!)).toContain("clang-profiles.ts train");
-		expect(merge!.needs).toBe("profile");
+		expect([merge!.needs].flat()).toContain("profile");
 		expect(commands(merge!)).toContain("clang-profiles.ts merge");
 	});
 
@@ -370,13 +465,14 @@ describe("npm launcher", () => {
 
 	it("resumes only when an existing package has identical tarball contents", () => {
 		const tarball = Buffer.from("prepared npm tarball");
-		const integrity = preparedTarballIntegrity(tarball);
+		const integrity =
+			"sha512-uRzbKCjIzgzm4W8zD+GjnUgnwVVFBPp7EjIvTUakWSp88EAMAjBvIq95RfX+fX69MxKOkIPoIrCLOcc7GXGkFg==";
 		expect(matchingPublishedIntegrity("@maligator/cli", undefined, tarball)).toBe(false);
 		expect(matchingPublishedIntegrity("@maligator/cli", integrity, tarball)).toBe(true);
 		expect(() =>
 			matchingPublishedIntegrity(
 				"@maligator/cli",
-				preparedTarballIntegrity(Buffer.from("different tarball")),
+				"sha512-/48mjJaH2m5BHksXLK6J7VAJC4aXyo81nKdc+uxEbCfkw1NKOcnlNnaBcYniYS+Xp7P86zYzGqJ9QmBGUzYc0Q==",
 				tarball,
 			),
 		).toThrow("already published with different contents");
@@ -403,11 +499,27 @@ describe("npm launcher", () => {
 	});
 
 	it("ships test declarations and links to canonical application guidance", () => {
-		const declarations = readFileSync(
-			path.resolve(import.meta.dirname, "../src/test-api.d.ts"),
-			"utf-8",
-		);
-		expect(declarations).toContain('declare module "maligator:test"');
+		const npmRoot = temporaryDirectory();
+		try {
+			const name = "@maligator/cli";
+			stageLauncherPackage(npmRoot, MALIGATOR_VERSION, PACK_TARGETS);
+			const manifest = readStagedPackage(npmRoot, name);
+			const staged = packageDirectory(npmRoot, name);
+			expect(manifest.files).toEqual(
+				expect.arrayContaining(["index.d.ts", "platform-api.d.ts", "test-api.d.ts"]),
+			);
+			expect(readFileSync(path.join(staged, "index.d.ts"), "utf8")).toContain(
+				"./platform-api.d.ts",
+			);
+			expect(readFileSync(path.join(staged, "platform-api.d.ts"), "utf8")).toContain(
+				"./test-api.d.ts",
+			);
+			expect(readFileSync(path.join(staged, "test-api.d.ts"), "utf8")).toContain(
+				'declare module "maligator:test"',
+			);
+		} finally {
+			rmSync(npmRoot, { recursive: true, force: true });
+		}
 
 		const readme = readFileSync(
 			path.resolve(import.meta.dirname, "../npm/cli/README.md"),

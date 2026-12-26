@@ -1,12 +1,10 @@
 #include "node_timers_promises.h"
 
-#include <string.h>
-
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
-#include "iterator_object.h"
+#include "node_immediate.h"
 #include "node_module.h"
 #include "object.h"
 #include "promise_object.h"
@@ -21,7 +19,6 @@
 typedef enum TpTimerKind {
     TP_TIMEOUT,
     TP_IMMEDIATE,
-    TP_INTERVAL,
 } TpTimerKind;
 
 /* Slots of a pending timeout or immediate's native callbacks. */
@@ -37,13 +34,19 @@ enum {
 
 /* Slots of a setInterval iterator's state object, kept in its methods' slot 0. */
 enum {
+    TP_INTERVAL_DELAY,
     TP_INTERVAL_VALUE,
+    TP_INTERVAL_OPTIONS,
     TP_INTERVAL_SIGNAL,
     TP_INTERVAL_HANDLE,
     TP_INTERVAL_LISTENER,
-    TP_INTERVAL_WAITING,
+    TP_INTERVAL_HEAD,
+    TP_INTERVAL_TAIL,
     TP_INTERVAL_COUNT,
+    TP_INTERVAL_STARTED,
+    TP_INTERVAL_BUSY,
     TP_INTERVAL_DONE,
+    TP_INTERVAL_FAILED,
     TP_INTERVAL_ERROR,
     TP_INTERVAL_SLOTS,
 };
@@ -53,17 +56,6 @@ static MalValue tp_global(MalVm *vm, const char *name) {
     mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
         mal_intrinsic_string_key(vm, (const byte *) name), &value);
     return value;
-}
-
-static MalValue tp_call_global(MalVm *vm, const char *name, const MalValue *args, i32 argc) {
-    MalValue function = tp_global(vm, name);
-    if (!mal_value_is_callable(function)) return mal_value_new_undefined();
-    MalCompletion completion = mal_vm_call_value(vm, function, mal_value_new_undefined(), args, argc);
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        vm->completion = completion;
-        return mal_value_new_undefined();
-    }
-    return completion.value;
 }
 
 static void tp_call_method(MalVm *vm, MalValue target, const char *name, const MalValue *args, i32 argc) {
@@ -104,14 +96,6 @@ static MalValue tp_take_throw(MalVm *vm) {
     MalValue error = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     return error;
-}
-
-static MalValue tp_signal_reason(MalVm *vm, MalValue signal) {
-    MalValue reason = mal_value_new_undefined();
-    if (mal_value_is_object(signal)) {
-        mal_vm_get_property(vm, signal, mal_intrinsic_string_key(vm, (const byte *) "reason"), &reason);
-    }
-    return reason;
 }
 
 /* Validates (delay, options) as lib/timers/promises.js does; false leaves the error pending. */
@@ -163,13 +147,13 @@ static MalValue tp_function(MalVm *vm, const char *name, i32 length, MalNativeFu
         mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, slot_count));
 }
 
-static void tp_remove_listener(MalVm *vm, MalValue signal, MalValue listener) {
-    if (!mal_value_is_object(signal) || !mal_value_is_callable(listener)) return;
-    MalValue args[] = {mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "abort")), listener};
-    MalCompletion saved = vm->completion;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    tp_call_method(vm, signal, "removeEventListener", args, 2);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) vm->completion = saved;
+static void tp_clear_pending(MalVm *vm, MalNativeFunctionObject *state, MalValue listener) {
+    MalValue handle = mal_native_function_object_get_slot(state, TP_PENDING_HANDLE);
+    mal_native_function_object_set_slot(state, TP_PENDING_HANDLE, MAL_VALUE_UNDEFINED);
+    TpTimerKind kind = (TpTimerKind) mal_value_to_i32(mal_native_function_object_get_slot(state, TP_PENDING_KIND));
+    if (kind == TP_IMMEDIATE) mal_node_clear_immediate_handle(vm, handle);
+    else mal_host_clear_timer_handle(vm, handle);
+    mal_abort_signal_unlisten(vm, mal_native_function_object_get_slot(state, TP_PENDING_SIGNAL), listener);
 }
 
 /* The timer fired: settle with the value and stop watching the signal. */
@@ -185,7 +169,7 @@ static MalValue tp_pending_fire(
         mal_native_function_object_get_slot(owner, TP_PENDING_LISTENER)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    tp_remove_listener(vm, roots[3], roots[4]);
+    mal_abort_signal_unlisten(vm, roots[3], roots[4]);
     tp_settle(vm, roots[1], false, roots[2]);
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
@@ -196,15 +180,15 @@ static MalValue tp_pending_abort(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) args, (void) argc, (void) new_target;
     MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
+    MalValue signal = mal_native_function_object_get_slot(self, TP_PENDING_SIGNAL);
+    if (!mal_abort_signal_is_aborted(signal)) return MAL_VALUE_UNDEFINED;
     MalValue roots[] = {mal_native_function_object_get_slot(self, TP_PENDING_PROMISE),
-        mal_native_function_object_get_slot(self, TP_PENDING_HANDLE),
-        mal_native_function_object_get_slot(self, TP_PENDING_SIGNAL), mal_value_new_undefined()};
+        signal, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    TpTimerKind kind = (TpTimerKind) mal_value_to_i32(mal_native_function_object_get_slot(self, TP_PENDING_KIND));
-    tp_call_global(vm, kind == TP_IMMEDIATE ? "clearImmediate" : "clearTimeout", &roots[1], 1);
-    roots[3] = mal_node_abort_error(vm, tp_signal_reason(vm, roots[2]));
-    tp_settle(vm, roots[0], true, roots[3]);
+    tp_clear_pending(vm, self, callee);
+    roots[2] = mal_node_abort_error(vm, mal_abort_signal_reason(roots[1]));
+    tp_settle(vm, roots[0], true, roots[2]);
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
@@ -221,7 +205,7 @@ static MalValue tp_schedule(MalVm *vm, TpTimerKind kind, MalValue delay, MalValu
     mal_gc_root(&root, roots, countof(roots));
     roots[TP_PENDING_SIGNAL] = signal;
     if (mal_value_is_object(signal) && mal_abort_signal_is_aborted(signal)) {
-        roots[TP_PENDING_SLOTS] = tp_rejected(vm, mal_node_abort_error(vm, tp_signal_reason(vm, signal)));
+        roots[TP_PENDING_SLOTS] = tp_rejected(vm, mal_node_abort_error(vm, mal_abort_signal_reason(signal)));
         mal_gc_unroot(&root);
         return roots[TP_PENDING_SLOTS];
     }
@@ -236,17 +220,23 @@ static MalValue tp_schedule(MalVm *vm, TpTimerKind kind, MalValue delay, MalValu
     roots[TP_PENDING_SLOTS] = tp_function(vm, kind == TP_IMMEDIATE ? "immediate" : "timeout", 0,
         tp_pending_fire, &roots[TP_PENDING_LISTENER], 1);
     MalValue schedule_args[] = {roots[TP_PENDING_SLOTS], mal_value_is_undefined(delay) ? mal_value_from_i32(1) : delay};
-    roots[TP_PENDING_HANDLE] = tp_call_global(vm, kind == TP_IMMEDIATE ? "setImmediate" : "setTimeout",
-        schedule_args, kind == TP_IMMEDIATE ? 1 : 2);
+    roots[TP_PENDING_HANDLE] = kind == TP_IMMEDIATE
+        ? mal_node_schedule_immediate_handle(vm, schedule_args[0])
+        : mal_host_schedule_timer_handle(vm, schedule_args, countof(schedule_args), false);
     mal_native_function_object_set_slot(state, TP_PENDING_HANDLE, roots[TP_PENDING_HANDLE]);
     if (!ref && mal_value_is_object(roots[TP_PENDING_HANDLE])) tp_call_method(vm, roots[TP_PENDING_HANDLE], "unref", nullptr, 0);
     if (mal_value_is_object(signal) && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue listen_args[] = {mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "abort")),
-            roots[TP_PENDING_LISTENER]};
-        tp_call_method(vm, signal, "addEventListener", listen_args, 2);
+        if (mal_abort_signal_listen_resistant(vm, signal, roots[TP_PENDING_LISTENER])
+            && mal_abort_signal_is_aborted(signal)) {
+            tp_pending_abort(vm, signal, nullptr, 0, MAL_VALUE_UNDEFINED, roots[TP_PENDING_LISTENER]);
+        }
     }
     MalValue result = roots[TP_PENDING_PROMISE];
-    if (vm->completion.kind == MAL_COMPLETION_THROW) result = tp_rejected(vm, tp_take_throw(vm));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        roots[TP_PENDING_SLOTS] = tp_take_throw(vm);
+        tp_clear_pending(vm, state, roots[TP_PENDING_LISTENER]);
+        tp_settle(vm, result, true, roots[TP_PENDING_SLOTS]);
+    }
     mal_gc_unroot(&root);
     return result;
 }
@@ -279,114 +269,13 @@ static MalValue tp_scheduler_yield(
         mal_value_new_undefined());
 }
 
-static MalNativeFunctionObject *tp_interval_state(MalValue callee) {
-    return mal_value_to_native_function_object(tp_slot(callee, 0));
-}
-
-static MalValue tp_iter_result(MalVm *vm, MalValue value, bool done) {
-    return mal_vm_create_iter_result(vm, value, done);
-}
-
-static void tp_interval_stop(MalVm *vm, MalNativeFunctionObject *state) {
-    mal_native_function_object_set_slot(state, TP_INTERVAL_DONE, mal_value_new_boolean(true));
-    MalValue roots[] = {mal_native_function_object_get_slot(state, TP_INTERVAL_HANDLE),
-        mal_native_function_object_get_slot(state, TP_INTERVAL_SIGNAL),
-        mal_native_function_object_get_slot(state, TP_INTERVAL_LISTENER)};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    if (!mal_value_is_undefined(roots[0])) tp_call_global(vm, "clearInterval", &roots[0], 1);
-    tp_remove_listener(vm, roots[1], roots[2]);
-    mal_gc_unroot(&root);
-}
-
-/* Each tick is counted, or delivered straight to a next() that is already waiting. */
-static MalValue tp_interval_tick(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) args, (void) argc, (void) new_target;
-    MalNativeFunctionObject *state = tp_interval_state(callee);
-    MalValue waiting = mal_native_function_object_get_slot(state, TP_INTERVAL_WAITING);
-    if (mal_value_is_promise_object(waiting)) {
-        MalValue roots[] = {waiting, mal_value_new_undefined()};
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        mal_native_function_object_set_slot(state, TP_INTERVAL_WAITING, mal_value_new_undefined());
-        roots[1] = tp_iter_result(vm, mal_native_function_object_get_slot(state, TP_INTERVAL_VALUE), false);
-        tp_settle(vm, roots[0], false, roots[1]);
-        mal_gc_unroot(&root);
-        return mal_value_new_undefined();
-    }
-    i32 count = mal_value_to_i32(mal_native_function_object_get_slot(state, TP_INTERVAL_COUNT));
-    mal_native_function_object_set_slot(state, TP_INTERVAL_COUNT, mal_value_from_i32(count + 1));
-    return mal_value_new_undefined();
-}
-
-static MalValue tp_interval_abort(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) args, (void) argc, (void) new_target;
-    MalNativeFunctionObject *state = tp_interval_state(callee);
-    MalValue roots[] = {mal_native_function_object_get_slot(state, TP_INTERVAL_WAITING),
-        mal_node_abort_error(vm, tp_signal_reason(vm, mal_native_function_object_get_slot(state, TP_INTERVAL_SIGNAL)))};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    tp_interval_stop(vm, state);
-    mal_native_function_object_set_slot(state, TP_INTERVAL_WAITING, mal_value_new_undefined());
-    tp_settle(vm, roots[0], true, roots[1]);
-    mal_gc_unroot(&root);
-    return mal_value_new_undefined();
-}
-
-static MalValue tp_interval_next(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) args, (void) argc, (void) new_target;
-    MalNativeFunctionObject *state = tp_interval_state(callee);
-    MalValue error = mal_native_function_object_get_slot(state, TP_INTERVAL_ERROR);
-    if (!mal_value_is_undefined(error)) {
-        mal_native_function_object_set_slot(state, TP_INTERVAL_ERROR, mal_value_new_undefined());
-        return tp_rejected(vm, error);
-    }
-    MalValue signal = mal_native_function_object_get_slot(state, TP_INTERVAL_SIGNAL);
-    if (mal_value_is_object(signal) && mal_abort_signal_is_aborted(signal)) {
-        tp_interval_stop(vm, state);
-        return tp_rejected(vm, mal_node_abort_error(vm, tp_signal_reason(vm, signal)));
-    }
-    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[0] = tp_new_promise(vm);
-    if (mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_DONE))) {
-        roots[1] = tp_iter_result(vm, mal_value_new_undefined(), true);
-        tp_settle(vm, roots[0], false, roots[1]);
-    } else {
-        i32 count = mal_value_to_i32(mal_native_function_object_get_slot(state, TP_INTERVAL_COUNT));
-        if (count > 0) {
-            mal_native_function_object_set_slot(state, TP_INTERVAL_COUNT, mal_value_from_i32(count - 1));
-            roots[1] = tp_iter_result(vm, mal_native_function_object_get_slot(state, TP_INTERVAL_VALUE), false);
-            tp_settle(vm, roots[0], false, roots[1]);
-        } else {
-            mal_native_function_object_set_slot(state, TP_INTERVAL_WAITING, roots[0]);
-        }
-    }
-    mal_gc_unroot(&root);
-    return roots[0];
-}
-
-static MalValue tp_interval_return(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) new_target;
-    MalNativeFunctionObject *state = tp_interval_state(callee);
-    MalValue roots[] = {mal_native_function_object_get_slot(state, TP_INTERVAL_WAITING),
-        mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    tp_interval_stop(vm, state);
-    mal_native_function_object_set_slot(state, TP_INTERVAL_WAITING, mal_value_new_undefined());
-    roots[1] = tp_iter_result(vm, argc > 0 ? args[0] : mal_value_new_undefined(), true);
-    tp_settle(vm, roots[0], false, roots[1]);
-    roots[2] = tp_new_promise(vm);
-    tp_settle(vm, roots[2], false, roots[1]);
-    mal_gc_unroot(&root);
-    return roots[2];
-}
+enum {
+    TP_REQUEST_PROMISE,
+    TP_REQUEST_RETURN,
+    TP_REQUEST_VALUE,
+    TP_REQUEST_NEXT,
+    TP_REQUEST_SLOTS,
+};
 
 static MalValue tp_iterator_self(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
@@ -394,52 +283,215 @@ static MalValue tp_iterator_self(
     return receiver;
 }
 
+static void tp_interval_stop(MalVm *vm, MalNativeFunctionObject *state) {
+    MalValue handle = mal_native_function_object_get_slot(state, TP_INTERVAL_HANDLE);
+    MalValue signal = mal_native_function_object_get_slot(state, TP_INTERVAL_SIGNAL);
+    MalValue listener = mal_native_function_object_get_slot(state, TP_INTERVAL_LISTENER);
+    mal_host_clear_timer_handle(vm, handle);
+    mal_abort_signal_unlisten(vm, signal, listener);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_HANDLE, MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_SIGNAL, MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_LISTENER, MAL_VALUE_UNDEFINED);
+}
+
+static void tp_interval_close(MalVm *vm, MalNativeFunctionObject *state) {
+    tp_interval_stop(vm, state);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_DONE, mal_value_new_boolean(true));
+    mal_native_function_object_set_slot(state, TP_INTERVAL_FAILED, mal_value_new_boolean(false));
+    mal_native_function_object_set_slot(state, TP_INTERVAL_ERROR, MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_VALUE, MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_OPTIONS, MAL_VALUE_UNDEFINED);
+}
+
+static void tp_interval_complete(MalVm *vm, MalNativeFunctionObject *state, MalValue value, bool rejected, bool done) {
+    MalValue request = mal_native_function_object_get_slot(state, TP_INTERVAL_HEAD);
+    MalValue roots[] = {value, tp_slot(request, TP_REQUEST_PROMISE)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (rejected) tp_interval_close(vm, state);
+    MalValue next = tp_slot(request, TP_REQUEST_NEXT);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_HEAD, next);
+    if (mal_value_is_undefined(next)) {
+        mal_native_function_object_set_slot(state, TP_INTERVAL_TAIL, MAL_VALUE_UNDEFINED);
+    }
+    if (!rejected) roots[0] = mal_vm_create_iter_result(vm, roots[0], done);
+    tp_settle(vm, roots[1], rejected, roots[0]);
+    mal_gc_unroot(&root);
+}
+
+static void tp_interval_pump(MalVm *vm, MalValue owner);
+
+static MalValue tp_interval_resume(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) new_target;
+    MalValue owner = tp_slot(callee, 0);
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    bool rejected = mal_value_is_truthy(tp_slot(callee, 1));
+    bool done = mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_DONE));
+    tp_interval_complete(vm, state, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, rejected, done);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_BUSY, mal_value_new_boolean(false));
+    tp_interval_pump(vm, owner);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static bool tp_interval_await_value(MalVm *vm, MalValue owner, MalValue value) {
+    MalValue roots[] = {value, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = mal_promise_resolve_value(vm, roots[0], &roots[1]);
+    if (ok) {
+        MalValue slots[] = {owner, mal_value_new_boolean(false)};
+        roots[2] = tp_function(vm, "", 1, tp_interval_resume, slots, countof(slots));
+        slots[1] = mal_value_new_boolean(true);
+        roots[3] = tp_function(vm, "", 1, tp_interval_resume, slots, countof(slots));
+        mal_promise_perform_then(vm, roots[1], roots[2], roots[3], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    }
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+static MalValue tp_interval_tick(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) args, (void) argc, (void) new_target;
+    MalValue owner = tp_slot(callee, 0);
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    f64 count = mal_ops_number_as_f64(mal_native_function_object_get_slot(state, TP_INTERVAL_COUNT));
+    mal_native_function_object_set_slot(state, TP_INTERVAL_COUNT, mal_value_from_f64(count + 1));
+    tp_interval_pump(vm, owner);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue tp_interval_abort(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) args, (void) argc, (void) new_target;
+    MalValue owner = tp_slot(callee, 0);
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    MalValue signal = mal_native_function_object_get_slot(state, TP_INTERVAL_SIGNAL);
+    if (!mal_abort_signal_is_aborted(signal)) return MAL_VALUE_UNDEFINED;
+    MalValue error = mal_node_abort_error(vm, mal_abort_signal_reason(signal));
+    mal_native_function_object_set_slot(state, TP_INTERVAL_ERROR, error);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_FAILED, mal_value_new_boolean(true));
+    tp_interval_stop(vm, state);
+    tp_interval_pump(vm, owner);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static bool tp_interval_start(MalVm *vm, MalValue owner) {
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_STARTED, mal_value_new_boolean(true));
+    MalValue delay = mal_native_function_object_get_slot(state, TP_INTERVAL_DELAY);
+    MalValue options = mal_native_function_object_get_slot(state, TP_INTERVAL_OPTIONS);
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ref;
+    if (!tp_options(vm, delay, true, options, &roots[0], &ref)) goto done;
+    mal_native_function_object_set_slot(state, TP_INTERVAL_OPTIONS, MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_SIGNAL, roots[0]);
+    roots[1] = tp_function(vm, "", 0, tp_interval_abort, &owner, 1);
+    if (!mal_abort_signal_is_aborted(roots[0])) {
+        roots[2] = tp_function(vm, "tick", 0, tp_interval_tick, &owner, 1);
+        MalValue args[] = {roots[2], mal_value_is_undefined(delay) ? mal_value_from_i32(1) : delay};
+        MalValue handle = mal_host_schedule_timer_handle(vm, args, countof(args), true);
+        mal_native_function_object_set_slot(state, TP_INTERVAL_HANDLE, handle);
+        if (!ref && mal_value_is_object(handle)) tp_call_method(vm, handle, "unref", nullptr, 0);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        if (mal_value_is_object(roots[0])) {
+            mal_native_function_object_set_slot(state, TP_INTERVAL_LISTENER, roots[1]);
+            if (!mal_abort_signal_listen_resistant(vm, roots[0], roots[1])) goto done;
+        }
+    }
+    if (mal_abort_signal_is_aborted(roots[0])) {
+        tp_interval_abort(vm, roots[0], nullptr, 0, MAL_VALUE_UNDEFINED, roots[1]);
+    }
+done:
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* The head owns the next tick or return value while it awaits resolution. */
+static void tp_interval_pump(MalVm *vm, MalValue owner) {
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    if (mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_BUSY))) return;
+    mal_native_function_object_set_slot(state, TP_INTERVAL_BUSY, mal_value_new_boolean(true));
+    for (;;) {
+        MalValue request = mal_native_function_object_get_slot(state, TP_INTERVAL_HEAD);
+        if (mal_value_is_undefined(request)) break;
+        if (mal_value_is_truthy(tp_slot(request, TP_REQUEST_RETURN))) {
+            tp_interval_close(vm, state);
+            if (tp_interval_await_value(vm, owner, tp_slot(request, TP_REQUEST_VALUE))) return;
+        } else if (mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_DONE))) {
+            tp_interval_complete(vm, state, MAL_VALUE_UNDEFINED, false, true);
+            continue;
+        } else if (mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_STARTED))
+            || tp_interval_start(vm, owner)) {
+            f64 count = mal_ops_number_as_f64(mal_native_function_object_get_slot(state, TP_INTERVAL_COUNT));
+            if (count > 0) {
+                mal_native_function_object_set_slot(state, TP_INTERVAL_COUNT, mal_value_from_f64(count - 1));
+                if (tp_interval_await_value(vm, owner, mal_native_function_object_get_slot(state, TP_INTERVAL_VALUE))) return;
+            } else if (mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_FAILED))) {
+                MalValue error = mal_native_function_object_get_slot(state, TP_INTERVAL_ERROR);
+                tp_interval_complete(vm, state, error, true, true);
+                continue;
+            } else {
+                break;
+            }
+        }
+        MalValue error = tp_take_throw(vm);
+        tp_interval_complete(vm, state, error, true, true);
+    }
+    mal_native_function_object_set_slot(state, TP_INTERVAL_BUSY, mal_value_new_boolean(false));
+}
+
+static MalValue tp_interval_request(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) new_target;
+    MalValue owner = tp_slot(callee, 0);
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, tp_slot(callee, 1),
+        argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[TP_REQUEST_PROMISE] = tp_new_promise(vm);
+    MalValue request = tp_function(vm, "", 0, tp_iterator_self, roots, TP_REQUEST_SLOTS);
+    MalValue tail = mal_native_function_object_get_slot(state, TP_INTERVAL_TAIL);
+    if (mal_value_is_undefined(tail)) {
+        mal_native_function_object_set_slot(state, TP_INTERVAL_HEAD, request);
+    } else {
+        mal_native_function_object_set_slot(mal_value_to_native_function_object(tail), TP_REQUEST_NEXT, request);
+    }
+    mal_native_function_object_set_slot(state, TP_INTERVAL_TAIL, request);
+    tp_interval_pump(vm, owner);
+    mal_gc_unroot(&root);
+    return roots[TP_REQUEST_PROMISE];
+}
+
 static MalValue tp_set_interval(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) new_target, (void) callee;
-    MalValue delay = argc > 0 ? args[0] : mal_value_new_undefined();
-    MalValue signal;
-    bool ref;
-    MalValue roots[TP_INTERVAL_SLOTS + 4];
-    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    MalValue roots[TP_INTERVAL_SLOTS + 3];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    enum { ITERATOR = TP_INTERVAL_SLOTS, STATE, FUNCTION, LISTEN_EVENT };
-    // Validation errors and an aborted signal surface from the first next(), as the async generator's do.
-    bool valid = tp_options(vm, delay, false, argc > 2 ? args[2] : mal_value_new_undefined(), &signal, &ref);
-    roots[TP_INTERVAL_ERROR] = valid ? mal_value_new_undefined() : tp_take_throw(vm);
-    roots[TP_INTERVAL_VALUE] = argc > 1 ? args[1] : mal_value_new_undefined();
-    roots[TP_INTERVAL_SIGNAL] = valid ? signal : mal_value_new_undefined();
+    enum { ITERATOR = TP_INTERVAL_SLOTS, STATE, FUNCTION };
+    roots[TP_INTERVAL_DELAY] = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    roots[TP_INTERVAL_VALUE] = argc > 1 ? args[1] : MAL_VALUE_UNDEFINED;
+    roots[TP_INTERVAL_OPTIONS] = argc > 2 ? args[2] : MAL_VALUE_UNDEFINED;
     roots[TP_INTERVAL_COUNT] = mal_value_from_i32(0);
-    roots[TP_INTERVAL_DONE] = mal_value_new_boolean(!valid);
-    // A never-called function carries the iterator state in its slots.
     roots[STATE] = tp_function(vm, "", 0, tp_iterator_self, roots, TP_INTERVAL_SLOTS);
-    MalNativeFunctionObject *state = mal_value_to_native_function_object(roots[STATE]);
     roots[ITERATOR] = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalObject *iterator = mal_value_to_object(roots[ITERATOR]);
-    roots[FUNCTION] = tp_function(vm, "next", 0, tp_interval_next, &roots[STATE], 1);
+    MalValue slots[] = {roots[STATE], mal_value_new_boolean(false)};
+    roots[FUNCTION] = tp_function(vm, "next", 0, tp_interval_request, slots, countof(slots));
     mal_intrinsic_define_data(vm, iterator, (const byte *) "next", roots[FUNCTION],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    roots[FUNCTION] = tp_function(vm, "return", 1, tp_interval_return, &roots[STATE], 1);
+    slots[1] = mal_value_new_boolean(true);
+    roots[FUNCTION] = tp_function(vm, "return", 1, tp_interval_request, slots, countof(slots));
     mal_intrinsic_define_data(vm, iterator, (const byte *) "return", roots[FUNCTION],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     roots[FUNCTION] = tp_function(vm, "[Symbol.asyncIterator]", 0, tp_iterator_self, nullptr, 0);
     MalPropertyDesc self = mal_intrinsic_data_desc(roots[FUNCTION], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(iterator, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &self);
-    if (valid && !(mal_value_is_object(signal) && mal_abort_signal_is_aborted(signal))) {
-        roots[FUNCTION] = tp_function(vm, "tick", 0, tp_interval_tick, &roots[STATE], 1);
-        MalValue interval_args[] = {roots[FUNCTION], mal_value_is_undefined(delay) ? mal_value_from_i32(1) : delay};
-        MalValue handle = tp_call_global(vm, "setInterval", interval_args, 2);
-        mal_native_function_object_set_slot(state, TP_INTERVAL_HANDLE, handle);
-        if (!ref && mal_value_is_object(handle)) tp_call_method(vm, handle, "unref", nullptr, 0);
-        if (mal_value_is_object(signal) && vm->completion.kind != MAL_COMPLETION_THROW) {
-            roots[FUNCTION] = tp_function(vm, "", 0, tp_interval_abort, &roots[STATE], 1);
-            mal_native_function_object_set_slot(state, TP_INTERVAL_LISTENER, roots[FUNCTION]);
-            roots[LISTEN_EVENT] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "abort"));
-            MalValue listen_args[] = {roots[LISTEN_EVENT], roots[FUNCTION]};
-            tp_call_method(vm, signal, "addEventListener", listen_args, 2);
-        }
-    }
     MalValue result = roots[ITERATOR];
     mal_gc_unroot(&root);
     return result;

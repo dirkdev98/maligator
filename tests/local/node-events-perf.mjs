@@ -19,5 +19,3 @@ promoted.removeListener("work", first);
 const once = new EventEmitter();
 once.once("tick", first);
 once.emit("tick");
-
-console.log("RESULT 1/1");

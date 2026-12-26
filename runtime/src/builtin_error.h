@@ -61,6 +61,9 @@ i32 mal_builtin_error_stack_trace_limit(MalVm *vm);
  */
 void mal_builtin_error_recapture_stack(MalVm *vm, MalValue error, MalValue constructor);
 
+/** Capture the active call chain as data records independent of Error's stack hooks. */
+MalValue mal_builtin_error_capture_call_sites(MalVm *vm, i32 limit);
+
 /** Format the captured frames with the active prepareStackTrace hook or the supplied default header. */
 MalValue mal_builtin_error_format_captured_stack(
     MalVm *vm, MalValue error, MalNativeFunctionCallback format_header);

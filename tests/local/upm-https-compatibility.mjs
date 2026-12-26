@@ -8,18 +8,38 @@ function check(condition, message) {
 	if (!condition) throw new Error(message);
 }
 async function run() {
-	if (process.env.MAL_HTTPS_EXPECT_FAIL) {
-		const address =
-			process.env.MAL_HTTPS_EXPECT_FAIL === "hostname"
-				? "https://127.0.0.1:" + port
-				: base;
-		let rejected = false;
+	const failure = process.env.MAL_HTTPS_EXPECT_FAIL;
+	if (failure) {
+		const address = failure === "hostname" ? "https://127.0.0.1:" + port : base;
+		let rejection;
 		try {
 			await fetch(address + "/stream");
-		} catch {
-			rejected = true;
+		} catch (error) {
+			rejection = error;
 		}
-		check(rejected, "untrusted or mismatched certificate accepted");
+		const cause = rejection?.cause;
+		const unknownRoot = [
+			"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+			"UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+			"DEPTH_ZERO_SELF_SIGNED_CERT",
+			"SELF_SIGNED_CERT_IN_CHAIN",
+		].includes(cause?.code);
+		let expectedCause;
+		if (failure === "hostname") {
+			expectedCause =
+				cause?.code === "ERR_TLS_CERT_ALTNAME_INVALID" ||
+				cause?.message === "TLS record or certificate verification failed";
+		} else if (failure === "malformed") {
+			// Node ignores malformed extra roots. The native client rejects the configuration before opening a socket.
+			expectedCause =
+				unknownRoot || cause?.message === "the request could not be started";
+		} else {
+			expectedCause = unknownRoot;
+		}
+		check(
+			rejection instanceof TypeError && expectedCause,
+			`unexpected ${failure} result: ${cause?.code} ${cause?.message}`,
+		);
 		console.log("HTTPS REJECTION PASS");
 		return;
 	}

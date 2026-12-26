@@ -44,6 +44,9 @@ Array.prototype.map = function (callback) {
 };
 all("another map", holes);
 Array.prototype.map = map;
+Array.prototype.map = Array.prototype.filter;
+all("another builtin in the map slot", holes);
+Array.prototype.map = map;
 Array.prototype.forEach = function (callback) {
 	forEach.call(this, (item, at) => callback(item, at + 100, this));
 };

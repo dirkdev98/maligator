@@ -36,7 +36,7 @@ function same(value: ShapeEnvelope): void {
 	check(value.detail.weight, input.detail.weight);
 	check(value.detail.code, input.detail.code);
 	check(value.items[1].value, input.items[1].value);
-	check(Object.keys(value).join(","), Object.keys(input).join(","));
+	check(Object.keys(value).sort().join(","), Object.keys(input).sort().join(","));
 }
 same(shapes_copy(input));
 shapes_visit(input, (value) => {

@@ -741,7 +741,11 @@ try {
 	assert(error instanceof TypeError, "impossible weak hit retains receiver validation");
 }
 
-if (typeof $262 === "object") {
+if (process.env.MAL_TEST262 === "1") {
+	assert(
+		typeof globalThis.$262?.createRealm === "function",
+		"trusted realm harness is installed",
+	);
 	const foreign = $262.createRealm().global;
 	for (const [receiver, method, ErrorClass] of [
 		[new WeakMap(), foreign.WeakMap.prototype.set, foreign.TypeError],

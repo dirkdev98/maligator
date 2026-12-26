@@ -29,7 +29,7 @@ function valid(value) {
 globalThis.clockConsumers = { clock, twice, ignored, ignoredValue };
 let result;
 if (mode === "intact") {
-	result = [valid(clock()), twice().every(valid)];
+	result = [clock(), ...twice()];
 } else if (mode === "ignored-value") {
 	result = valid(
 		ignoredValue({

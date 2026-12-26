@@ -21,7 +21,7 @@ function resource(value: c.TxTagged): c.TxResource | null {
 	if (value.kind === 2) return value.payload.second;
 	return null;
 }
-export async function checkTagged(): Promise<void> {
+export async function checkTagged(failNextCell: () => void): Promise<void> {
 	for (const invoke of [c.tx_tagged, c.taggedAsync]) {
 		for (const kind of [1, 2]) {
 			const destroyed = c.tx_destroyed(),
@@ -201,10 +201,7 @@ export async function checkTagged(): Promise<void> {
 			"tagged callback loans expire without adopting C ownership",
 		);
 	}
-	const failNextCell = (
-		globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
-	).__mal_fail_next_cell_allocation;
-	if (failNextCell !== undefined) {
+	{
 		const destroyed = c.tx_destroyed(),
 			special = c.tx_special_destroyed();
 		let failed = false;

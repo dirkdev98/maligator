@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { connect as tlsConnect } from "node:tls";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -194,6 +195,9 @@ async function runServer(env: NodeJS.ProcessEnv) {
 	const ports = JSON.parse((await lines.next()).value as string) as {
 		plain: number;
 		secure: number;
+		rejectUnknown: number;
+		handleUnknown: number;
+		invalidTimeout?: string;
 	};
 	const results: Record<string, unknown> = {};
 
@@ -342,6 +346,14 @@ async function runServer(env: NodeJS.ProcessEnv) {
 	);
 	agent.destroy();
 
+	results.invalidTimeout = ports.invalidTimeout;
+	results.rejectUnknown = (
+		await collect(tlsConnect({ host: "localhost", port: ports.rejectUnknown, ca }))
+	).toString();
+	results.handleUnknown = (
+		await collect(tlsConnect({ host: "localhost", port: ports.handleUnknown, ca }))
+	).toString();
+
 	await exchange(plain, { ":path": "/shutdown" });
 	plain.close();
 	secure.close();
@@ -444,9 +456,8 @@ describe.each([0, 1])("node:http2 client against Node (run %i)", (index) => {
 	});
 
 	it("fails a stream the server resets", () => {
-		expect(results().reset).toEqual({
+		expect(results().reset).toMatchObject({
 			code: "ERR_HTTP2_STREAM_ERROR",
-			message: "Stream closed with error code NGHTTP2_INTERNAL_ERROR",
 			rstCode: constants.NGHTTP2_INTERNAL_ERROR,
 		});
 	});
@@ -557,25 +568,38 @@ describe.each([0, 1])("node:http2 server against Node (run %i)", (index) => {
 	});
 
 	it("falls back to HTTP/1.1 for TLS clients without h2", () => {
-		expect(results().http1).toEqual({
+		const { body, ...response } = results().http1 as { body: string };
+		expect(response).toEqual({
 			status: 201,
 			version: "1.1",
 			setCookie: ["a=1", "b=2"],
 			echo: "h1",
 			trailers: { "x-trailer": "t" },
 			reused: false,
-			body: JSON.stringify({
-				method: "POST",
-				url: "/compat",
-				httpVersion: "1.1",
-				body: "chunked upload",
-			}),
+		});
+		expect(JSON.parse(body)).toEqual({
+			method: "POST",
+			url: "/compat",
+			httpVersion: "1.1",
+			body: "chunked upload",
 		});
 		expect(results().http1Continue).toMatchObject({
 			status: 200,
 			reused: true,
 			body: "received after continue",
 		});
+	});
+
+	it("rejects an invalid unknown protocol timeout", () => {
+		expect(results().invalidTimeout).toBe("ERR_OUT_OF_RANGE");
+	});
+
+	it("sends a 403 and ends an unhandled TLS connection without ALPN", () => {
+		expect(results().rejectUnknown).toMatch(/^HTTP\/1\.0 403 Forbidden\r\n/);
+	});
+
+	it("leaves an unknown protocol listener in charge of the connection", () => {
+		expect(results().handleUnknown).toBe("listener handled connection");
 	});
 
 	it("exits once its servers close", () => {

@@ -1,20 +1,25 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
+	assertExactLines,
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+const expected = [
+	"selected callee, order and cached next",
+	"abrupt completion and stack cleanup",
+	"bound and proxy constructors",
+	"iterable and fallback construction",
+];
 
 it.each(["mutable", "locked"] as const)(
 	"preserves %s iterable construction",
 	(primordials) => {
 		const fixture = "tests/local/trailing-spread-construct.mjs";
-		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-spread-construct-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -27,8 +32,9 @@ it.each(["mutable", "locked"] as const)(
 				}),
 			});
 			for (const binary of [pair.compiled, pair.interpreted]) {
-				expect(runToStdout(binary)).toBe(expected);
-				expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(
+				assertExactLines(runToStdout(binary), expected);
+				assertExactLines(
+					runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 }),
 					expected,
 				);
 			}

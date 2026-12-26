@@ -104,7 +104,11 @@ describe("process scratch", () => {
 		const child = spawnSync(process.execPath, [
 			"--input-type=module",
 			"-e",
-			ownerScript(directory, 'process.emit("SIGINT"); setTimeout(() => {}, 50);'),
+			ownerScript(
+				directory,
+				'process.emit("SIGINT"); if (!existsSync(directory + "/runner")) process.exitCode = 1;',
+				'import { existsSync } from "node:fs";',
+			),
 		]);
 
 		expect(child.signal).toBeNull();

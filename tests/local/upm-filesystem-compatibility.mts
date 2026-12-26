@@ -56,9 +56,11 @@ async function run(): Promise<void> {
 		await chmod(file, "600");
 		check("promise chmod parses octal strings", (statSync(file).mode & 0o777) === 0o600);
 		await utimes(file, "1000.25", new Date(2000500));
+		const timestamps = statSync(file);
 		check(
 			"promise utimes accepts seconds strings and Date",
-			Math.abs(statSync(file).mtimeMs - 2000500) < 1,
+			Math.abs(timestamps.atimeMs - 1000250) < 1 &&
+				Math.abs(timestamps.mtimeMs - 2000500) < 1,
 		);
 		symlinkSync("source", join(root, "file-link"));
 		check(

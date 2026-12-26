@@ -7,6 +7,8 @@ const mode = process.env.TLS_MODE || "wrapped";
 const rejectsHost = mode === "reject-configured-host";
 
 function connect(raw) {
+	const lookupStarted = mode === "cancel" ? Promise.withResolvers() : undefined;
+	let releaseLookup;
 	const options = {
 		...(mode === "configured-host" || rejectsHost
 			? { host: rejectsHost ? "other.example.invalid" : "localhost" }
@@ -26,7 +28,8 @@ function connect(raw) {
 			};
 		if (mode === "cancel")
 			options.lookup = (_host, _options, callback) => {
-				setTimeout(() => callback(null, [{ address: "127.0.0.1", family: 4 }]), 20);
+				releaseLookup = () => callback(null, [{ address: "127.0.0.1", family: 4 }]);
+				lookupStarted.resolve();
 			};
 	}
 	if (process.env.TLS_CA) {
@@ -80,11 +83,16 @@ function connect(raw) {
 		) {
 			throw new Error("unexpected TLS response");
 		}
+		if (mode === "cancel") {
+			if (!releaseLookup || !socket.destroyed)
+				throw new Error("socket closed before pending lookup was cancelled");
+			releaseLookup();
+		}
 		console.log("NODE TLS PASS");
 	});
 	if (mode === "queued") socket.end("ping");
 	if (mode === "early-end") socket.end();
-	if (mode === "cancel") socket.destroy();
+	if (lookupStarted) lookupStarted.promise.then(() => socket.destroy());
 }
 
 if (mode !== "wrapped" && mode !== "configured-host" && !rejectsHost) connect();

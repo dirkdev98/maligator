@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { scheduleTestJobs } from "../src/testing/scheduler.ts";
 
@@ -67,10 +68,21 @@ describe("test job scheduling", () => {
 			await gate.promise;
 			joined = true;
 		});
+		let settled = false;
+		void running.then(
+			() => {
+				settled = true;
+			},
+			() => {
+				settled = true;
+			},
+		);
 		const failed = expect(running).rejects.toThrow("first failed");
-		expect(joined).toBe(false);
+		await setImmediate();
+		const settledBeforeRelease = settled;
 		gate.resolve();
 		await failed;
+		expect(settledBeforeRelease).toBe(false);
 		expect(joined).toBe(true);
 	});
 });

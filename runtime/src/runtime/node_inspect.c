@@ -11,6 +11,7 @@
 #include "ascii.h"
 #include "builtin_bigint.h"
 #include "builtin_error.h"
+#include "builtin_json.h"
 #include "builtin_members.h"
 #include "date_object.h"
 #include "function_object.h"
@@ -2438,6 +2439,35 @@ static bool util_call_intrinsic(MalVm *vm, MalIntrinsic intrinsic, MalValue argu
     return true;
 }
 
+static bool util_json_cycle(MalVm *vm, MalCompletion thrown) {
+    MalValue roots[] = {thrown.value, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    bool cycle = false;
+    if (mal_vm_get_property(vm, roots[0], util_key(vm, "name"), &roots[1])
+        && mal_value_is_string(roots[1])
+        && mal_string_equals_ascii(mal_value_to_string(roots[1]), "TypeError")
+        && mal_vm_get_property(vm, roots[0], util_key(vm, "message"), &roots[1])) {
+        MalString *message;
+        if (mal_value_is_nil(roots[1])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "String.prototype.split called on null or undefined");
+        } else if (mal_vm_to_string(vm, roots[1], &message)) {
+            const char headline[] = MAL_JSON_CIRCULAR_HEADLINE;
+            usize length = mal_string_length(message);
+            const c16 *units = mal_string_code_units(message);
+            usize prefix = sizeof headline - 1;
+            cycle = length >= prefix
+                && (length == prefix || units[prefix] == '\n')
+                && util_index_of_ascii(units, prefix, headline, 0) == 0;
+        }
+    }
+    if (!cycle && vm->completion.kind != MAL_COMPLETION_THROW) vm->completion = thrown;
+    mal_gc_unroot(&root);
+    return cycle;
+}
+
 static bool util_format_json(MalVm *vm, MalTextBuffer *out, MalValue value) {
     MalValue stringify;
     if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_JSON],
@@ -2446,18 +2476,9 @@ static bool util_format_json(MalVm *vm, MalTextBuffer *out, MalValue value) {
     MalCompletion completion = mal_vm_call_value(
         vm, stringify, vm->intrinsics[MAL_INTRINSIC_JSON], &value, 1);
     if (completion.kind == MAL_COMPLETION_THROW) {
-        MalValue error = completion.value;
-        MalValue message;
-        if (mal_value_is_object(error) && util_own_data(error, util_key(vm, "message"), &message)
-            && mal_value_is_string(message)) {
-            MalString *text = mal_value_to_string(message);
-            if (util_index_of_ascii(mal_string_code_units(text), mal_string_length(text), "ircular", 0) >= 0) {
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-                mal_text_buffer_append_ascii(out, "[Circular]");
-                return true;
-            }
-        }
-        return false;
+        if (!util_json_cycle(vm, completion)) return false;
+        mal_text_buffer_append_ascii(out, "[Circular]");
+        return true;
     }
     if (mal_value_is_string(completion.value)) {
         mal_text_buffer_append_string(out, mal_value_to_string(completion.value));

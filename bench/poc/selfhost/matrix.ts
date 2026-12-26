@@ -68,6 +68,46 @@ export function generationSource(directory: string) {
 	return { files: list.length, sha256: hash.digest("hex") };
 }
 
+export const GENERATION_ARMS = ["one-participant", "native-helpers"] as const;
+export const GENERATIONS = ["A", "B", "C"] as const;
+export const CHAIN_VERDICTS = [
+	"allBuilt",
+	"producersArePreviousOutputs",
+	"executablesIdentical",
+	"recordsIdentical",
+	"callTargetsResolved",
+	"nativeStagesReachNoNodeOrCompiler",
+	"nativeStagesRunOnlyTheLinker",
+	"declaredInputsIdentical",
+	"traceModulesIdentical",
+] as const;
+export const DRIVER_VERDICTS = [
+	"linkedObjectsAttributed",
+	"nativeHelpersSuppliedGeneratedObjects",
+] as const;
+
+interface ChainBehaviour {
+	readonly help: { readonly identical: boolean };
+	readonly invalidInput: {
+		readonly rejectedByEveryProducer: boolean;
+		readonly diagnosticsIdentical: boolean;
+	};
+	readonly application: {
+		readonly executablesIdentical: boolean;
+		readonly everyBuildMatchesNode: boolean;
+	};
+}
+
+export function generationBehaviourChecks(observed: ChainBehaviour) {
+	return {
+		helpIdentical: observed.help.identical,
+		invalidInputRejected: observed.invalidInput.rejectedByEveryProducer,
+		diagnosticsIdentical: observed.invalidInput.diagnosticsIdentical,
+		applicationExecutablesIdentical: observed.application.executablesIdentical,
+		applicationMatchesNode: observed.application.everyBuildMatchesNode,
+	};
+}
+
 interface ChainFile {
 	readonly data: {
 		readonly pack: { readonly sha256: string };
@@ -78,11 +118,7 @@ interface ChainFile {
 		readonly entries: ReadonlyArray<{
 			readonly entry: string;
 			readonly configurationsAgree: boolean;
-			readonly behaviour: {
-				readonly help: { readonly identical: boolean };
-				readonly invalidInput: { readonly rejectedByEveryProducer: boolean };
-				readonly application: { readonly everyBuildMatchesNode: boolean };
-			};
+			readonly behaviour: ChainBehaviour;
 			readonly chains: ReadonlyArray<{
 				readonly configuration: { readonly name: string };
 				readonly stages: ReadonlyArray<{
@@ -114,20 +150,37 @@ export function generationIdentity(file?: string, explicit?: string) {
 			({ configuration }) => configuration.name === "native-helpers",
 		);
 		const last = helpers?.stages.at(-1);
+		const sha256 = last?.executable?.sha256;
 		const excluded = ["node", "nodeThroughPath", "clang"].every((key) => {
 			const control = chain.data.controls[key];
 			return control?.status === 71 && control.stderr.includes("Operation not permitted");
 		});
 		assert(
-			driver?.configurationsAgree &&
+			driver?.configurationsAgree === true &&
 				helpers &&
-				helpers.stages.map((stage) => stage.generation).join(",") === "A,B,C" &&
 				last?.status === 0 &&
-				last.executable &&
-				driver.chains.every((arm) => Object.values(arm.verdicts).every(Boolean)) &&
-				driver.behaviour.help.identical &&
-				driver.behaviour.invalidInput.rejectedByEveryProducer &&
-				driver.behaviour.application.everyBuildMatchesNode &&
+				typeof sha256 === "string" &&
+				/^[a-f0-9]{64}$/.test(sha256) &&
+				driver.chains.length === GENERATION_ARMS.length &&
+				GENERATION_ARMS.every((name) =>
+					driver.chains.some(
+						({ configuration, stages, verdicts }) =>
+							configuration.name === name &&
+							stages.length === GENERATIONS.length &&
+							GENERATIONS.every(
+								(generation, index) =>
+									stages[index]?.generation === generation &&
+									stages[index]?.status === 0 &&
+									stages[index]?.executable?.sha256 === sha256,
+							) &&
+							[...CHAIN_VERDICTS, ...DRIVER_VERDICTS].every(
+								(key) => verdicts?.[key] === true,
+							),
+					),
+				) &&
+				Object.values(generationBehaviourChecks(driver.behaviour)).every(
+					(passed) => passed === true,
+				) &&
 				excluded,
 			"Generation file lacks a verified driver C from the native-helpers chain",
 		);
@@ -136,7 +189,7 @@ export function generationIdentity(file?: string, explicit?: string) {
 			fileSha256: createHash("sha256").update(bytes).digest("hex"),
 			packSha256: chain.data.pack.sha256,
 			sourceSha256: chain.data.source.sha256,
-			sha256: last.executable.sha256,
+			sha256,
 		};
 	}
 	const expected = explicit?.toLowerCase() ?? generation?.sha256;

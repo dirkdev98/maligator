@@ -8,6 +8,7 @@ import {
 	benchmarkComparisonCompleted,
 	classifyExposedImpact,
 	classifyPortfolio,
+	loadPortfolio,
 	materializePortfolioBaseline,
 	metricCostRatio,
 	portfolioExitCode,
@@ -300,6 +301,37 @@ describe("performance portfolio decisions", () => {
 			missingFamilies: ["app-batch"],
 		});
 	});
+
+	it("reports an empty portfolio as incomplete evidence", () => {
+		expect(classifyPortfolio({ ...config, families: [] }, [])).toMatchObject({
+			status: "incomplete",
+			netImprovementPercent: null,
+			confidenceInterval: null,
+		});
+	});
+
+	it.each(["http", "all"] as const)(
+		"rejects a manifest missing %s families",
+		(omitted) => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-portfolio-config-"));
+			try {
+				const manifest = loadPortfolio();
+				const file = path.join(directory, "portfolio.json");
+				writeFileSync(
+					file,
+					JSON.stringify({
+						...manifest,
+						families: manifest.families.filter(
+							({ id }) => omitted !== "all" && id !== omitted,
+						),
+					}),
+				);
+				expect(() => loadPortfolio(file)).toThrow(/missing required families: .*http/);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("keeps impact inconclusive when exposure is unknown", () => {
 		expect(

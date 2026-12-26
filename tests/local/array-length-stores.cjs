@@ -64,8 +64,12 @@ sparse.length = 3;
 results.push(sparse.length, 100 in sparse);
 
 const saved = Array.prototype.length;
-Array.prototype.length = 0;
-results.push(Array.prototype.length, saved);
+try {
+	Array.prototype.length = 2;
+	results.push(Array.prototype.length, saved);
+} finally {
+	Array.prototype.length = saved;
+}
 console.log(results.slice(0, 6).join(" "), results.slice(-24).join(" "));
 
 function checkBackwardFill() {

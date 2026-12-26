@@ -77,8 +77,104 @@ console.log(
 	"sync finishFlush",
 	zlib.gunzipSync(partial, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).length > 0,
 );
-const info = zlib.deflateSync("abc", { info: true });
-console.log("info", Buffer.isBuffer(info.buffer), typeof info.engine);
+let levelReads = 0;
+const infoOptions = Object.defineProperty({ info: true }, "level", {
+	get() {
+		if (++levelReads > 1) throw new Error("level was read again");
+		return 6;
+	},
+});
+const info = zlib.deflateSync("abc", infoOptions);
+console.log(
+	"info",
+	Buffer.isBuffer(info.buffer),
+	info.engine instanceof zlib.Deflate,
+	info.engine.bytesWritten,
+	info.engine._closed,
+	levelReads,
+);
+const inflatedInfo = zlib.inflateSync(
+	Buffer.concat([info.buffer, Buffer.from("trailer")]),
+	{ info: true },
+);
+console.log(
+	"info after partial consumption",
+	inflatedInfo.buffer.toString(),
+	inflatedInfo.engine.bytesWritten === info.buffer.length,
+	inflatedInfo.engine._closed,
+);
+const badOption = new Error("level could not be read");
+try {
+	zlib.deflateSync(42, {
+		info: true,
+		get level() {
+			throw badOption;
+		},
+	});
+} catch (error) {
+	console.log("options are read before validating input", error === badOption);
+}
+
+const accesses = [];
+const infoError = new Error("info could not be read");
+let infoReads = 0;
+try {
+	zlib.deflateSync("abc", {
+		get info() {
+			accesses.push("info");
+			if (++infoReads === 2) throw infoError;
+			return true;
+		},
+		get level() {
+			accesses.push("level");
+			return 6;
+		},
+	});
+} catch (error) {
+	console.log("enumerable info getter error", error === infoError, accesses.join(","));
+}
+
+for (const options of [
+	{ readableHighWaterMark: 8, writableHighWaterMark: 32 },
+	{ highWaterMark: 0 },
+	{ highWaterMark: 123, readableHighWaterMark: 8, writableHighWaterMark: 32 },
+]) {
+	const { engine } = zlib.deflateSync("abc", { ...options, info: true });
+	console.log(
+		"info stream marks",
+		engine.readableHighWaterMark,
+		engine.writableHighWaterMark,
+	);
+}
+try {
+	zlib.deflateSync("abc", { highWaterMark: 1.5 });
+} catch (error) {
+	console.log("sync validates stream marks", error.code);
+}
+
+let callbacks = "";
+let returned = false;
+await new Promise((resolve, reject) => {
+	info.engine.write(Buffer.from("ignored"), (error) => {
+		if (error) return reject(error);
+		callbacks += returned ? "write" : "sync write";
+	});
+	info.engine.end((error) => {
+		if (error) return reject(error);
+		callbacks += returned ? ",end" : ",sync end";
+		resolve();
+	});
+	returned = true;
+});
+console.log("closed info callbacks", callbacks, info.engine.bytesWritten);
+
+const zeroMark = zlib.createDeflate({ readableHighWaterMark: 0 });
+const zeroEncoded = await collect(zeroMark, Buffer.from(text), writeSplit);
+console.log(
+	"live zero mark",
+	zeroMark.readableHighWaterMark,
+	zlib.inflateSync(zeroEncoded).toString() === text,
+);
 
 console.log(
 	"crc32",

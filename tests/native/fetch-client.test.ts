@@ -357,13 +357,19 @@ describe("fetch over the native HTTP client", () => {
 	});
 
 	it("sends the method, body and headers, with default content negotiation", () => {
-		expect(results.post).toEqual({
+		const { encoding, ...post } = results.post as { encoding: string };
+		expect(post).toEqual({
 			method: "POST",
 			body: "hello",
 			custom: "c",
 			type: "text/plain;charset=UTF-8",
-			encoding: "gzip, deflate",
 		});
+		expect(
+			encoding
+				.split(",")
+				.map((token) => token.trim())
+				.sort(),
+		).toEqual(["deflate", "gzip"]);
 	});
 
 	it("follows redirects and reports the final URL", () => {
@@ -378,15 +384,15 @@ describe("fetch over the native HTTP client", () => {
 
 	it("returns a manual redirect and rejects an unwanted or endless one", () => {
 		expect(results.manual).toEqual({ status: 302, location: "/text?from=redirect" });
-		expect(results.redirectError).toEqual({
+		expect(results.redirectError).toMatchObject({
 			error: "TypeError",
-			message: "fetch failed",
-			cause: "unexpected redirect",
+			cause: expect.stringMatching(/unexpected.*redirect/i) as unknown,
 		});
-		expect(results.loop).toEqual({
+		expect(results.loop).toMatchObject({
 			error: "TypeError",
-			message: "fetch failed",
-			cause: "redirect count exceeded",
+			cause: expect.stringMatching(
+				/redirect.*(?:count|limit)|too many redirects/i,
+			) as unknown,
 		});
 	});
 
@@ -429,12 +435,11 @@ describe("fetch over the native HTTP client", () => {
 	it("rejects network failures and unknown schemes with a cause", () => {
 		expect(results.refused).toMatchObject({
 			error: "TypeError",
-			message: "fetch failed",
+			cause: expect.stringMatching(/\S/) as unknown,
 		});
-		expect(results.scheme).toEqual({
+		expect(results.scheme).toMatchObject({
 			error: "TypeError",
-			message: "fetch failed",
-			cause: "unknown scheme",
+			cause: expect.stringMatching(/\bscheme\b/i) as unknown,
 		});
 	});
 
@@ -465,13 +470,14 @@ describe("fetch over the native HTTP client", () => {
 				timeout: scaledNativeRunTimeoutMs(30_000, process.env),
 			},
 		);
-		expect(JSON.parse(stdout)).toEqual({
+		const { keys, ...error } = JSON.parse(stdout) as { keys: Array<string> };
+		expect(error).toEqual({
 			error: "fetch failed",
 			name: "ConnectTimeoutError",
 			code: "UND_ERR_CONNECT_TIMEOUT",
 			message: `Connect Timeout Error (attempted address: 127.0.0.1:${stalledPort}, timeout: 10000ms)`,
-			keys: ["name", "code"],
 		});
+		expect(keys.sort()).toEqual(["code", "name"]);
 	}, 60_000);
 
 	it("inflates a compressed body only as fast as it is read", async () => {
@@ -484,6 +490,7 @@ describe("fetch over the native HTTP client", () => {
 			},
 		);
 		// Inflating each network read as it arrives grows by the whole 128 MiB.
+		expect(stdout.trim()).toMatch(/^-?\d+$/);
 		expect(Number(stdout)).toBeLessThan(16);
 	});
 

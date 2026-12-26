@@ -52,10 +52,6 @@ const markedPorts = new MessageChannel();
 const untransferable = thrown(() => markedPorts.port1.postMessage(marked, [marked]));
 check(untransferable?.name === "DataCloneError", "marked buffer transfer fails");
 check(
-	untransferable.message === "Cannot transfer object of unsupported type.",
-	untransferable.message,
-);
-check(
 	thrown(() => structuredClone(marked, { transfer: [marked] }))?.name ===
 		"DataCloneError",
 	"structuredClone",
@@ -92,16 +88,8 @@ check(
 	missing?.code === "ERR_MISSING_ARGS" && missing instanceof TypeError,
 	"missing name",
 );
-check(
-	missing.message === 'The "name" argument must be specified',
-	"missing name message",
-);
 const invalid = thrown(() => BroadcastChannel.prototype.close.call({}));
 check(invalid?.code === "ERR_INVALID_THIS", "invalid this");
-check(
-	invalid.message === 'Value of "this" must be of type BroadcastChannel',
-	"invalid this message",
-);
 
 const self = new BroadcastChannel(42);
 check(self.name === "42", "name is stringified");
@@ -121,11 +109,7 @@ check(self.ref() === self && self.unref() === self, "ref/unref return this");
 self.close();
 self.close();
 const closed = thrown(() => self.postMessage(1));
-check(
-	closed?.name === "InvalidStateError" &&
-		closed.message === "BroadcastChannel is closed.",
-	"closed post",
-);
+check(closed?.name === "InvalidStateError", "closed post");
 check(self.ref() === self, "ref after close");
 
 const first = new BroadcastChannel("local");

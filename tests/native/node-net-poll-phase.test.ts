@@ -19,7 +19,19 @@ beforeAll(() => {
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 it("runs the data events one poll found before their setImmediate callbacks, as Node does", () => {
-	const oracle = nodeReferenceOutput([fixture], { timeout: 30000 });
-	expect(oracle).toContain("data a, data b, immediate a, immediate b");
-	expect(runToStdout(binary, { timeoutMs: 30000 })).toBe(oracle);
+	for (const output of [
+		nodeReferenceOutput([fixture], { timeout: 30000 }),
+		runToStdout(binary, { timeoutMs: 30000 }),
+	]) {
+		const rounds = output.trimEnd().split("\n");
+		expect(rounds).toHaveLength(3);
+		for (const round of rounds) {
+			const events = round.split(", ");
+			const data = events.slice(0, 2);
+			expect(data.toSorted()).toEqual(["data a", "data b"]);
+			expect(events.slice(2)).toEqual(
+				data.map((event) => event.replace("data ", "immediate ")),
+			);
+		}
+	}
 });

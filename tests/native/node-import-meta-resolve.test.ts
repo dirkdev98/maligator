@@ -61,9 +61,12 @@ describe("import.meta.resolve", () => {
 			"store/@scope+package@1~local/entry.mjs",
 			path.join(outDir, "node_modules-link.mjs"),
 		);
-		expected = nodeReferenceOutput(["--no-deprecation", fixture]).replace(
-			/^(dynamic (?:prefix-only builtin|unknown scoped) throws .+)$/gm,
-			"$1: this ahead-of-time image only resolves bare specifiers imported or resolved literally by this module",
+		expected = nodeReferenceOutput(["--no-deprecation", fixture]);
+		expect(expected).toContain(
+			"dynamic prefix-only builtin throws Error ERR_MODULE_NOT_FOUND true test",
+		);
+		expect(expected).toContain(
+			"dynamic unknown scoped throws Error ERR_MODULE_NOT_FOUND true @scope/nothing",
 		);
 		binaries = buildBackendPairFromOneProgramImage({
 			fixture,

@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -216,16 +217,16 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 	});
 
 	test.each([
-		["closures, methods, accessors and per-iteration loop closures", CLOSURES],
-		["tests of what a value is", KINDS],
-		["switches over integers", INTEGER_SWITCHES],
-	])("%s in an image run as Node does", (_, program) => {
+		["closures, methods, accessors and per-iteration loop closures", CLOSURES, INPUTS],
+		["tests of what a value is", KINDS, [[]]],
+		["switches over integers", INTEGER_SWITCHES, [[]]],
+	] as const)("%s in an image run as Node does", (_, program, inputs) => {
 		const space = workspace();
 		const main = path.join(space.source, "main.js");
 		writeFileSync(main, program);
 		const { status, stderr } = buildImage(space);
 		expect(status, stderr).toBe(0);
-		for (const args of INPUTS) {
+		for (const args of inputs) {
 			expect(runImage(space, args), args.join(" ")).toEqual(
 				run(process.execPath, [main, ...args]),
 			);
@@ -288,13 +289,41 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 		expect(build(space, space.executable, native).status).toBe(0);
 		const { status, stderr, trace } = buildImage(space);
 		expect(status, stderr).toBe(0);
-		expect(emittedFamilies(trace)).toHaveLength(trace?.families.length ?? -1);
+		expect(trace).toBeDefined();
+		expect(trace!.families.length).toBeGreaterThan(0);
+		expect(emittedFamilies(trace)).toHaveLength(trace!.families.length);
 		expect(runImage(space, ["7"]).stdout).toBe("8 14\n");
 		expect(build(space, space.executable, native).trace?.mode).toBe("unchanged");
 	});
 });
 
 // A portable build reads no pack and links nothing, so it needs neither on any host.
+test.skipIf(!buildsNative)(
+	"the differential CLI rejects matching stdout from signalled processes",
+	() => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-diff-compiled-"));
+		try {
+			const fixture = path.join(directory, "fixture.mjs");
+			writeFileSync(fixture, 'process.kill(process.pid, "SIGKILL");');
+			const result = spawnSync(process.execPath, ["scripts/diff-compiled.ts", fixture], {
+				cwd: repositoryRoot,
+				encoding: "utf8",
+				env: { ...process.env, TMPDIR: directory },
+				timeout: 240_000,
+				killSignal: "SIGKILL",
+			});
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stdout).toContain("DIVERGENCE");
+			expect(result.stdout).toContain("compiled: SIGKILL");
+			expect(result.stdout).toContain("interpreter: SIGKILL");
+			expect(readdirSync(directory)).toEqual(["fixture.mjs"]);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+	300_000,
+);
+
 describe("portable image rebuilds", () => {
 	test("an unchanged image rebuild does no work and keeps the image", () => {
 		const space = workspace();

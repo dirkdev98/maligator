@@ -55,8 +55,12 @@ note("after immediate");
 await storage.run("run", async () => {
 	await null;
 	note("run continuation");
-	setTimeout(() => note("timer inside run"), 0);
-	await new Promise((resolve) => setTimeout(resolve, 2));
+	await new Promise((resolve) => {
+		setTimeout(() => {
+			note("timer inside run");
+			resolve();
+		}, 0);
+	});
 	note("run after timer");
 });
 note("after run");

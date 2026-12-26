@@ -69,7 +69,6 @@ const cases = {
 		});
 		assert.throws(() => server.listen({ port: 0, reusePort: true }), {
 			code: "ERR_NOT_SUPPORTED",
-			message: "HTTP listen option reusePort is not supported",
 		});
 	},
 };

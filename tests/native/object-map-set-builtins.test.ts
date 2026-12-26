@@ -15,12 +15,20 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-map-set-builtins.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-map-set-builtins-"));
 
+function commonCursors(output: string): string {
+	const row = output.split("\n").find((line) => line.startsWith("CURSORS "));
+	if (row === undefined) throw new Error("Missing common cursor results");
+	return row;
+}
+
 describe("Object Map and Set builtins", () => {
+	let expected: string;
 	let lockedCompiled: string;
 	let lockedInterpreted: string;
 	let mutableCompiled: string;
 
 	beforeAll(() => {
+		expected = nodeReferenceOutput([fixture], { timeout: 10_000 });
 		const locked = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "object-map-set-builtins-locked",
@@ -43,11 +51,11 @@ describe("Object Map and Set builtins", () => {
 			const output = runToStdout(binary, { env: { MAL_HOST_GC: "1" } });
 			assertResultPass(output);
 			expect(output).toContain("MODE locked");
+			expect(commonCursors(output)).toBe(commonCursors(expected));
 		}
 	});
 
 	it("matches Node with mutable primordials under GC stress", () => {
-		const expected = nodeReferenceOutput([fixture], { timeout: 10_000 });
 		const output = runToStdout(mutableCompiled, {
 			env: { ...STRESS_ENV, MAL_HOST_GC: "1" },
 			timeoutMs: 60_000,
@@ -63,6 +71,7 @@ describe("Object Map and Set builtins", () => {
 				timeoutMs: 60_000,
 			});
 			assertResultPass(output);
+			expect(commonCursors(output)).toBe(commonCursors(expected));
 		}
 	});
 });

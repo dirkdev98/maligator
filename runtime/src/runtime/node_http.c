@@ -578,6 +578,7 @@ typedef struct MalNodeHttpClientState {
     bool queued;
     bool consumed;
     bool response_keep_alive;
+    bool join_duplicate_headers;
     bool released;
     // The connection goes, or went once `released` is set, to an 'upgrade' or 'connect' listener.
     bool upgraded;
@@ -759,7 +760,8 @@ static bool http_write_chunk(
 static MalValue http_outgoing_destroyed_body(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool end);
 static bool http_incoming_fields(
-    MalVm *vm, MalValue message, const MalHttpCodecHead *head, const char *name, const char *raw_name);
+    MalVm *vm, MalValue message, const MalHttpCodecHead *head, const char *name, const char *raw_name,
+    bool join_duplicate_headers);
 static void http_define(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static void http_put(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static bool http_emit(MalVm *vm, MalValue receiver, const char *event);
@@ -5341,6 +5343,13 @@ static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const Ma
     if (state != nullptr && state->cancelled) {
         http_client_close_unassigned(vm, state);
     } else if (state != nullptr && state->assigned != nullptr) {
+        MalValue join;
+        if (!mal_vm_get_static(vm, request, (const byte *) "joinDuplicateHeaders", &join)) {
+            http_client_cancel(vm, state, vm->completion.value);
+            return mal_value_new_undefined();
+        }
+        if (state->cancelled) return mal_value_new_undefined();
+        state->join_duplicate_headers = mal_value_is_truthy(join);
         state->socket_published = true;
         if (state->has_timeout) http_client_listen_timeout(state);
         http_define(vm, request, "socket", state->assigned->socket);
@@ -7195,7 +7204,7 @@ static void http_request_deliver_read(
         if (has_request && state->request_end_success) {
             MalValue end = mal_value_new_null();
             if (state->trailers == nullptr
-                || http_incoming_fields(vm, state->request, state->trailers, "trailers", "rawTrailers"))
+                || http_incoming_fields(vm, state->request, state->trailers, "trailers", "rawTrailers", false))
                 (void) http_call_method(vm, state->request, "push", &end, 1);
         } else if (has_request) {
             // The connection closed under both. Node handles the two in one socket 'close',
@@ -7798,7 +7807,7 @@ static bool http_incoming_singleton_header(const MalString *name) {
 
 static bool http_incoming_header_add(
     MalVm *vm, MalObject *headers, MalValue lower_name,
-    MalValue value, MalValue *scratch) {
+    MalValue value, MalValue *scratch, bool join_duplicate_headers) {
     // Node assigns to a plain object, whose __proto__ setter ignores a string.
     if (mal_string_equals_ascii(mal_value_to_string(lower_name), (const byte *) "__proto__")) return true;
     MalKey key;
@@ -7832,7 +7841,7 @@ static bool http_incoming_header_add(
         mal_gc_card(&headers->header, value);
         return true;
     }
-    if (http_incoming_singleton_header(name)) return true;
+    if (!join_duplicate_headers && http_incoming_singleton_header(name)) return true;
 
     const char *separator = mal_string_equals_ascii_ci(name, "cookie")
         ? "; " : ", ";
@@ -7926,7 +7935,7 @@ static bool http_incoming_headers_in_layout(
 
 static bool http_incoming_headers(
     MalVm *vm, const MalNodeHttpIncomingHeader *headers, usize count,
-    MalValue *headers_out, MalValue *raw_headers_out) {
+    MalValue *headers_out, MalValue *raw_headers_out, bool join_duplicate_headers) {
     MalNodeHttpHeaderLayout *layout = http_incoming_header_layout(vm, count);
     if (layout != nullptr && layout->shape != nullptr) {
         if (http_incoming_headers_in_layout(vm, layout, headers, (u32) count, headers_out, raw_headers_out))
@@ -7960,7 +7969,7 @@ static bool http_incoming_headers(
             }
         }
         roots[4] = http_ascii_value(vm, header->value, header->value_len);
-        if (!http_incoming_header_add(vm, normalized, roots[2], roots[4], &roots[5])) {
+        if (!http_incoming_header_add(vm, normalized, roots[2], roots[4], &roots[5], join_duplicate_headers)) {
             ok = false;
             break;
         }
@@ -7981,7 +7990,8 @@ static bool http_incoming_headers(
 /* Gives an incoming message the fields of `head` under both names: normalized, and as a raw
  * list. False with a pending exception. */
 static bool http_incoming_fields(
-    MalVm *vm, MalValue message, const MalHttpCodecHead *head, const char *name, const char *raw_name) {
+    MalVm *vm, MalValue message, const MalHttpCodecHead *head, const char *name, const char *raw_name,
+    bool join_duplicate_headers) {
     usize count = head->field_count < HTTP_CODEC_HEADER_PAIRS_MAX
         ? head->field_count : HTTP_CODEC_HEADER_PAIRS_MAX;
     MalNodeHttpIncomingHeader inline_headers[MAL_HTTP_CODEC_INLINE_FIELDS];
@@ -7997,7 +8007,8 @@ static bool http_incoming_fields(
     MalValue roots[] = {message, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    bool ok = headers != nullptr && http_incoming_headers(vm, headers, count, &roots[1], &roots[2]);
+    bool ok = headers != nullptr
+        && http_incoming_headers(vm, headers, count, &roots[1], &roots[2], join_duplicate_headers);
     if (ok) {
         http_define_own(vm, roots[0], name, roots[1]);
         http_define_own(vm, roots[0], raw_name, roots[2]);
@@ -8105,7 +8116,7 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
     mal_gc_root(&root, roots, countof(roots));
     http_incoming_message_dispatch_shapes(vm);
     if (!http_incoming_headers(
-            vm, state->headers, state->header_count, &roots[2], &roots[3])) {
+            vm, state->headers, state->header_count, &roots[2], &roots[3], false)) {
         mal_vm_throw_allocation_error(vm);
         mal_gc_unroot(&root);
         goto fail;
@@ -8432,7 +8443,7 @@ static void http_client_dispatch_head(
         http_ascii_value(
             vm, (const char *) mal_http_codec_head_status(head),
             head->status_length));
-    if (!http_incoming_fields(vm, roots[0], head, "headers", "rawHeaders")) goto done;
+    if (!http_incoming_fields(vm, roots[0], head, "headers", "rawHeaders", state->join_duplicate_headers)) goto done;
     char version[32];
     int version_length = snprintf(
         version, sizeof(version), "%d.%d", head->major_version,
@@ -8513,7 +8524,7 @@ static void http_client_dispatch_information(
     http_define_own(vm, roots[1], "httpVersion", http_ascii_value(vm, version, (usize) version_length));
     http_define_own(vm, roots[1], "httpVersionMajor", mal_value_from_i32(head->major_version));
     http_define_own(vm, roots[1], "httpVersionMinor", mal_value_from_i32(head->minor_version));
-    if (http_incoming_fields(vm, roots[1], head, "headers", "rawHeaders"))
+    if (http_incoming_fields(vm, roots[1], head, "headers", "rawHeaders", state->join_duplicate_headers))
         (void) http_call_method(vm, state->request, "emit", roots, 2);
     mal_gc_unroot(&root);
 }
@@ -8664,7 +8675,8 @@ static void http_client_dispatch_progress(
         http_define(vm, state->response, "complete", mal_value_new_boolean(true));
         MalValue end = mal_value_new_null();
         if (progress->head == nullptr
-            || http_incoming_fields(vm, state->response, progress->head, "trailers", "rawTrailers"))
+            || http_incoming_fields(vm, state->response, progress->head, "trailers", "rawTrailers",
+                state->join_duplicate_headers))
             (void) http_call_method(vm, state->response, "push", &end, 1);
         if (!state->upload_complete && state->segment_count == 0
             && !state->cancelled) {
@@ -11273,11 +11285,17 @@ static MalValue http_request_common(
     http_define_own(vm, state->request, "host", http_ascii_value(vm, state->host, host_len));
     http_define_own(vm, state->request, "protocol",
         http_ascii_value(vm, expected_protocol, strlen(expected_protocol)));
-    static const char *const given[] = {"socketPath", "insecureHTTPParser", "maxHeaderSize", "joinDuplicateHeaders"};
+    static const char *const given[] = {"socketPath", "insecureHTTPParser", "maxHeaderSize"};
     for (usize index = 0; index < countof(given); index++) {
         if (!http_client_option(vm, roots[0], given[index], &roots[6])) goto fail_state;
         if (!mal_value_is_undefined(roots[6])) http_define_own(vm, state->request, given[index], roots[6]);
     }
+    if (!http_client_option(vm, roots[0], "joinDuplicateHeaders", &roots[6])) goto fail_state;
+    if (!mal_value_is_undefined(roots[6]) && !mal_value_is_boolean(roots[6])) {
+        mal_node_throw_invalid_arg_type(vm, "options.joinDuplicateHeaders", "of type boolean", roots[6]);
+        goto fail_state;
+    }
+    http_define_own(vm, state->request, "joinDuplicateHeaders", roots[6]);
     if (state->has_timeout && !state->agent_timeout)
         http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
     // Node renders a head given as a raw list in the constructor, exactly as listed: no

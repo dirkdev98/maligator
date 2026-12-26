@@ -105,13 +105,13 @@ function build(
 // The programs finish in milliseconds; a miscompiled loop fails instead of hanging.
 const RUN_TIMEOUT_MS = 10_000;
 
-function run(command: string, args: ReadonlyArray<string>) {
-	const result = spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS });
-	return { stdout: result.stdout, status: result.status, signal: result.signal };
+function capture(command: string, args: ReadonlyArray<string>) {
+	return spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS });
 }
 
-function errorOutput(command: string, args: ReadonlyArray<string>): string {
-	return spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS }).stderr;
+function run(command: string, args: ReadonlyArray<string>) {
+	const { stdout, status, signal } = capture(command, args);
+	return { stdout, status, signal };
 }
 
 function buildMatchingNode(
@@ -119,18 +119,20 @@ function buildMatchingNode(
 	pack: string,
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
 	entry?: string,
+	stderrContains?: string,
 ) {
 	const space = workspace(files, entry);
 	const expected = inputs.map((args) => run(process.execPath, [space.entry, ...args]));
 	for (const allocation of ALLOCATIONS) {
 		const built = build(space, pack, allocation);
 		expect(built.status, built.stderr).toBe(0);
-		for (const [index, args] of inputs.entries())
-			expect(run(space.output, args), `${allocation} ${args.join(" ")}`).toEqual(
-				expected[index],
-			);
+		for (const [index, args] of inputs.entries()) {
+			const { stdout, status, signal, stderr } = capture(space.output, args);
+			const label = `${allocation} ${args.join(" ")}`;
+			expect({ stdout, status, signal }, label).toEqual(expected[index]);
+			if (stderrContains !== undefined) expect(stderr, label).toContain(stderrContains);
+		}
 	}
-	return space;
 }
 
 const program = (text: string) => ({ "main.js": text });
@@ -233,6 +235,7 @@ console.log("done");
 				"config.js": "export const LIMIT = 3",
 			},
 			pack,
+			[["7"], ["0"]],
 		);
 	});
 
@@ -452,12 +455,13 @@ console.log(Math.sqrt(n))
 		const built = build(space, pack);
 		expect(built.status, built.stderr).toBe(0);
 		const node = run(process.execPath, [space.entry, "7"]);
-		expect(run(space.output, ["7"])).toEqual({
+		const { stdout, status, signal, stderr } = capture(space.output, ["7"]);
+		expect({ stdout, status, signal }).toEqual({
 			stdout: `${node.stdout.split("\n")[0]}\n`,
 			status: 1,
 			signal: null,
 		});
-		expect(errorOutput(space.output, ["7"])).toContain("TypeError");
+		expect(stderr).toContain("TypeError");
 	});
 
 	test("int32 arithmetic that leaves the int32 range, makes -0 or divides by zero prints what Node prints", () => {
@@ -776,7 +780,7 @@ main()
 	});
 
 	test("a getter that throws stops the program with a TypeError after the output before it", () => {
-		const space = buildMatchingNode(
+		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
 const guarded = { get value() { return this.missing.value } }
 console.log(n)
@@ -785,12 +789,13 @@ console.log(n + 1)
 `),
 			pack,
 			[["7"]],
+			undefined,
+			"TypeError",
 		);
-		expect(errorOutput(space.output, ["7"])).toContain("TypeError");
 	});
 
 	test("assigning to a getter-only property throws a TypeError in module code", () => {
-		const space = buildMatchingNode(
+		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
 const fixed = { get value() { return n } }
 console.log(fixed.value)
@@ -799,8 +804,9 @@ console.log(fixed.value)
 `),
 			pack,
 			[["7"]],
+			undefined,
+			"TypeError",
 		);
-		expect(errorOutput(space.output, ["7"])).toContain("TypeError");
 	});
 
 	test("nested try statements send each throw, also one from a catch clause, to the innermost handler around it", () => {
@@ -910,7 +916,7 @@ console.log(scaled, rounds)
 	});
 
 	test("an uncaught throw runs the finally blocks on its way out, then reports it and exits 1", () => {
-		const space = buildMatchingNode(
+		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
 function leave(x) { try { console.log(x); throw x + 1 } finally { console.log(x + 2) } }
 console.log(0)
@@ -919,8 +925,9 @@ console.log(9)
 `),
 			pack,
 			[["7"]],
+			undefined,
+			"Uncaught 8",
 		);
-		expect(errorOutput(space.output, ["7"])).toContain("Uncaught 8");
 	});
 
 	test("unbounded recursion throws a RangeError that a catch clause handles", () => {
@@ -962,9 +969,17 @@ console.log(values.length, values[1], values[${count - 1}])
 		const entries = Array.from({ length: 90_000 }, (_, index) => index).join(",");
 		buildMatchingNode(
 			program(`function table(k) { const values = [${entries}]; return values[k % 7] }
-function descend(k) { try { return descend(k + 1) } catch (e) { return table(k) } }
+let firstError, depth
+function descend(k) {
+  try { return descend(k + 1) }
+  catch (error) {
+    if (firstError === undefined) { firstError = error; depth = k }
+    return table(k)
+  }
+}
 let result = -1
 try { result = descend(0) } catch (e) { result = -2 }
+if (!(firstError instanceof RangeError && depth >= 100)) throw new Error("expected a deep stack overflow")
 console.log(result >= 0 && result < 7)
 `),
 			pack,
@@ -1172,12 +1187,12 @@ console.log(Color, Account, Units, tagged)
 		const built = build(space, pack);
 		expect(built.status).toBe(1);
 		for (const diagnostic of [
-			"color.ts:2:8: unsupported TypeScript syntax: TypeScript enum is not supported in strip-only mode",
-			"account.ts:2:22: unsupported TypeScript syntax: TypeScript parameter property is not supported in strip-only mode",
-			"units.ts:1:1: unsupported TypeScript syntax: TypeScript namespace declaration is not supported in strip-only mode",
-			"tagged.ts:2:1: syntax error:",
+			/color\.ts:2:8: unsupported TypeScript syntax: .*\benum\b/,
+			/account\.ts:2:22: unsupported TypeScript syntax: .*\bparameter property\b/,
+			/units\.ts:1:1: unsupported TypeScript syntax: .*\bnamespace\b/,
+			/tagged\.ts:2:1: syntax error:/,
 		])
-			expect(built.stderr).toContain(diagnostic);
+			expect(built.stderr).toMatch(diagnostic);
 		expect(existsSync(space.output)).toBe(false);
 	});
 
@@ -1235,8 +1250,10 @@ for (const read of [
 		const built = build(space, pack);
 		expect(built.status, built.stderr).toBe(0);
 		const file = path.join(realpathSync(path.dirname(space.entry)), "settings.json");
-		expect(run(space.output, []).stdout).toMatch(/^SyntaxError .*line 2, column 12\n$/);
-		expect(run(space.output, []).stdout).toContain(`${file}: `);
+		const { stdout, status, signal } = run(space.output, []);
+		expect({ status, signal }).toEqual({ status: 0, signal: null });
+		expect(stdout).toMatch(/^SyntaxError .*line 2, column 12\n$/);
+		expect(stdout).toContain(`${file}: `);
 	});
 
 	test("an untyped file with module syntax reports the error of its ES module parse", () => {
@@ -1728,6 +1745,9 @@ function guarded(value) {
   catch (error) { return error.constructor.name }
 }
 console.log(guarded(null), guarded({}), guarded({ x: { y: 1 } }), guarded({ x: 1, z: () => 0 }), guarded({ x: 1, z: () => 1 }))
+function valueOfCondition(a, b) { const result = a && b; if (result) return result }
+const original = { name: "original" }
+console.log(valueOfCondition(true, original) === original, valueOfCondition(false, original), valueOfCondition(true, 0))
 function* waits() { if ((yield 1) && !(yield 2)) return "a"; while (!(yield 3) || (yield 4)); return "b" }
 for (const answers of [[0, 1, 0], [1, 0], [1, 1, 0, 1, 1, 1, 0]]) {
   const run = waits()
@@ -1737,6 +1757,7 @@ for (const answers of [[0, 1, 0], [1, 0], [1, 1, 0, 1, 1, 1, 0]]) {
 }
 `),
 			pack,
+			[[]],
 		);
 	});
 
@@ -1777,6 +1798,7 @@ for (let round = 0; round < 20; round++) for (const o of old) { o.x = { round };
 console.log(old.reduce((sum, o) => sum + o.x.round + o.y.x.last.x.round + (o.w3 ?? 0) + o.sum, 0));
 `),
 			pack,
+			[[]],
 		);
 	});
 

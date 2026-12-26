@@ -281,7 +281,7 @@ function operation26(x) {
 	return stringValue.localeCompare(x);
 }
 for (const value of ["", "a", " ", "é", "\ud800", "😀", '"<&', undefined, Symbol("x")])
-	record("String.prototype.localeCompare", () => operation26(value));
+	record("String.prototype.localeCompare", () => Math.sign(operation26(value)));
 function operation27(x) {
 	globalThis.sink(stringValue);
 	return stringValue.normalize(x);

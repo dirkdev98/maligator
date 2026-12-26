@@ -2,6 +2,7 @@ use alloc::{boxed::Box, string::String};
 use crate::intl_data::Linked;
 use crate::intl_data_markers::{UnitPatterns, UnitPatternsV1};
 use crate::intl_parts::UNIT_LABEL;
+use crate::intl_plural::{category_index, CATEGORY_COUNT};
 use core::fmt::{self, Write};
 use icu_locale::preferences::LocalePreferences;
 use icu_plurals::PluralCategory;
@@ -31,37 +32,31 @@ impl UnitSpec {
     }
 }
 
-fn category_index(category: PluralCategory) -> usize {
-    match category {
-        PluralCategory::Zero => 0,
-        PluralCategory::One => 1,
-        PluralCategory::Two => 2,
-        PluralCategory::Few => 3,
-        PluralCategory::Many => 4,
-        PluralCategory::Other => 5,
-    }
-}
-
 /// The text indexes of one unit: its pattern per plural category, the pattern that
 /// divides by it and its name.
-type Forms = [u16; 8];
+type Forms = [u16; CATEGORY_COUNT + 2];
 
 fn forms(patterns: &UnitPatterns, unit: usize) -> Option<Forms> {
     let mut forms = Forms::default();
+    let start = unit * forms.len();
     for (index, form) in forms.iter_mut().enumerate() {
-        *form = patterns.forms.get(unit * 8 + index)?;
+        *form = patterns.forms.get(start + index)?;
     }
     Some(forms)
 }
 
 fn form<'a>(patterns: &'a UnitPatterns, forms: &Forms, category: usize) -> &'a str {
-    let index = if forms[category] == 0 { forms[5] } else { forms[category] };
+    let index = if forms[category] == 0 {
+        forms[category_index(PluralCategory::Other)]
+    } else {
+        forms[category]
+    };
     patterns.text.get(index.into()).unwrap_or_default()
 }
 
 enum Patterns {
     Linked(DataPayload<UnitPatternsV1>, Forms),
-    Compound(Box<[String; 6]>),
+    Compound(Box<[String; CATEGORY_COUNT]>),
 }
 impl Patterns {
     fn get(&self, category: usize) -> &str {
@@ -105,12 +100,12 @@ impl PatternLayout {
 
 pub(super) struct UnitFormat {
     patterns: Patterns,
-    layouts: [PatternLayout; 6],
+    layouts: [PatternLayout; CATEGORY_COUNT],
 }
 impl UnitFormat {
     fn prepare(patterns: Patterns) -> Self {
-        let mut layouts = [PatternLayout::default(); 6];
-        for category in 0..6 {
+        let mut layouts = [PatternLayout::default(); CATEGORY_COUNT];
+        for category in 0..CATEGORY_COUNT {
             let pattern = patterns.get(category);
             layouts[category] = (0..category)
                 .find(|&previous| patterns.get(previous) == pattern)
@@ -159,10 +154,11 @@ impl UnitFormat {
         }
         let denominator = row(denominator.into())?;
         let text = |index: u16| patterns.text.get(index.into()).unwrap_or_default();
-        let per = if denominator[6] == 0 { &patterns.per } else { text(denominator[6]) };
+        let per = denominator[CATEGORY_COUNT];
+        let per = if per == 0 { &patterns.per } else { text(per) };
         let compound = core::array::from_fn(|category| {
             per.replace("{0}", form(patterns, &numerator, category))
-                .replace("{1}", text(denominator[7]))
+                .replace("{1}", text(denominator[CATEGORY_COUNT + 1]))
         });
         Ok(Self::prepare(Patterns::Compound(Box::new(compound))))
     }
@@ -170,7 +166,7 @@ impl UnitFormat {
         match &self.patterns {
             Patterns::Linked(..) => 0,
             Patterns::Compound(patterns) => {
-                core::mem::size_of::<[String; 6]>()
+                core::mem::size_of::<[String; CATEGORY_COUNT]>()
                     + patterns.iter().map(String::capacity).sum::<usize>()
             }
         }

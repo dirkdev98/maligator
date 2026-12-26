@@ -8,7 +8,7 @@ function attempt(label, run) {
 	try {
 		console.log(label, run());
 	} catch (error) {
-		console.log(label, error.code, error.message);
+		console.log(label, error.code);
 	}
 }
 

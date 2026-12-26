@@ -78,16 +78,18 @@ async function main() {
 
 		const staticFile = await request(origin, "/assets/hello.txt");
 		assert.equal(staticFile.status, 200);
-		assert.equal(staticFile.body, "static payload\n");
+		const payload = "static payload\n";
+		const payloadBytes = Buffer.byteLength(payload);
+		assert.equal(staticFile.body, payload);
 		assert.match(staticFile.headers["content-type"], /^text\/plain/);
-		assert.equal(staticFile.headers["content-length"], "15");
-		assert.match(staticFile.headers.etag, /^W\/"f-[0-9a-f]+"$/);
+		assert.equal(staticFile.headers["content-length"], String(payloadBytes));
+		assert.match(staticFile.headers.etag, /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/);
 		assert.match(staticFile.headers["last-modified"], / GMT$/);
 
 		const staticHead = await request(origin, "/assets/hello.txt", { method: "HEAD" });
 		assert.equal(staticHead.status, 200);
 		assert.equal(staticHead.body, "");
-		assert.equal(staticHead.headers["content-length"], "15");
+		assert.equal(staticHead.headers["content-length"], String(payloadBytes));
 		assert.equal(staticHead.headers.etag, staticFile.headers.etag);
 
 		const notModified = await request(origin, "/assets/hello.txt", {
@@ -96,19 +98,21 @@ async function main() {
 		assert.equal(notModified.status, 304);
 		assert.equal(notModified.body, "");
 
+		const start = 7;
+		const end = 13;
 		const range = await request(origin, "/assets/hello.txt", {
-			headers: { range: "bytes=7-13" },
+			headers: { range: `bytes=${start}-${end}` },
 		});
 		assert.equal(range.status, 206);
 		assert.equal(range.body, "payload");
-		assert.equal(range.headers["content-range"], "bytes 7-13/15");
-		assert.equal(range.headers["content-length"], "7");
+		assert.equal(range.headers["content-range"], `bytes ${start}-${end}/${payloadBytes}`);
+		assert.equal(range.headers["content-length"], String(end - start + 1));
 
 		const unsatisfiable = await request(origin, "/assets/hello.txt", {
 			headers: { range: "bytes=99-100" },
 		});
 		assert.equal(unsatisfiable.status, 416);
-		assert.equal(unsatisfiable.headers["content-range"], "bytes */15");
+		assert.equal(unsatisfiable.headers["content-range"], `bytes */${payloadBytes}`);
 
 		const staticRedirect = await request(origin, "/assets");
 		assert.equal(staticRedirect.status, 301);

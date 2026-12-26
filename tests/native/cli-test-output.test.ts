@@ -38,10 +38,10 @@ describe("store", () => {
 		);
 		expect(result.status, result.stderr).toBe(1);
 		expect(result.stdout).toMatch(
-			/> compares\n {2}AssertionError: [^✗]*failing\.test\.ts:3:\d+\)/,
+			/>\s+compares\s+AssertionError:\s*[^✗]*failing\.test\.ts:3:\d+\b/,
 		);
 		expect(result.stdout).toMatch(
-			/\(beforeAll\)\n {2}TypeError: no store\n[^✗]*failing\.test\.ts:7:\d+\)/,
+			/\(beforeAll\)\s+TypeError:\s*no store\b[^✗]*failing\.test\.ts:7:\d+\b/,
 		);
 	} finally {
 		rmSync(project, { recursive: true, force: true });
@@ -95,6 +95,15 @@ it("keeps the results from before a test that ends the program", () => {
 	expect(stdout).toMatch(
 		/second\.test\.ts[^✗]*exit code 0 during "second\.test\.ts > ends"/,
 	);
+}, 300_000);
+
+it("reports a containment failure for a different object with equal properties", () => {
+	const { status, stdout, stderr } = runTests({
+		"store.test.ts":
+			'test("contains the stored item", () => expect([{ id: 1 }]).toContain({ id: 1 }));\n',
+	});
+	expect(status, stderr).toBe(1);
+	expect(stdout).toMatch(/contains the stored item\n {2}AssertionError:/);
 }, 300_000);
 
 it("fails when no test has the name that was asked for", () => {

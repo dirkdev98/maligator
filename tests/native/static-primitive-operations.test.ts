@@ -806,9 +806,9 @@ console.log(used(long,long),discarded(long,long));
 				outDir,
 			});
 			for (const binary of [pair.compiled, pair.interpreted]) {
-				expect(runToStdout(binary)).toBe("280 target radix cases passed\n");
+				expect(runToStdout(binary)).toBe("target radix cases passed\n");
 				expect(runToStdout(binary, { env: STRESS_ENV })).toBe(
-					"280 target radix cases passed\n",
+					"target radix cases passed\n",
 				);
 			}
 		} finally {

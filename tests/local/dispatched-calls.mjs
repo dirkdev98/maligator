@@ -36,7 +36,7 @@ const callees = {
 	builtinWithReceiver: Object.prototype.hasOwnProperty,
 	collects(a, b, c) {
 		const made = object();
-		globalThis.gc?.();
+		(globalThis.__mal_collect_garbage ?? globalThis.gc)();
 		return [a, b, c, made.made.length];
 	},
 };
@@ -127,9 +127,8 @@ attempt("a depth that overflows", () => {
 		return error instanceof RangeError;
 	}
 });
-attempt("later calls", () => {
-	const seen = [];
-	const run = async (callee) => seen.push(await callee(1));
-	return [run(async (a) => a), run((a) => a + 1)].length + seen.length;
-});
+const seen = [];
+const run = async (callee) => seen.push(await callee(1));
+await Promise.all([run(async (a) => a), run((a) => a + 1)]);
+attempt("later calls", () => seen);
 console.log(lines.join("\n"));

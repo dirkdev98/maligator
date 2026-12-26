@@ -48,14 +48,22 @@ check(
 	(() => {
 		const values = [1, 2, 3];
 		const expected = [1, 2, 3];
-		Array.prototype[1] = 2;
+		let reads = 0;
+		Object.defineProperty(Array.prototype, 1, {
+			configurable: true,
+			get() {
+				reads++;
+				return 2;
+			},
+		});
 		try {
-			return comparePaired(values, expected, (i) => {
+			const equal = comparePaired(values, expected, (i) => {
 				if (i === 0) {
 					delete values[1];
 					delete expected[1];
 				}
 			});
+			return equal && reads === 2;
 		} finally {
 			delete Array.prototype[1];
 		}
@@ -206,9 +214,9 @@ check(
 		try {
 			run();
 		} catch (error) {
-			if (error !== "stop") return false;
+			return error === "stop" && read() === 3;
 		}
-		return read() === 3;
+		return false;
 	})(),
 );
 
@@ -247,8 +255,11 @@ check(
 );
 
 check(
-	"non-throwing exact callback preserves result",
-	[0, 1, 2].every(() => true),
+	"non-throwing exact callback visits every element",
+	(() => {
+		let visits = 0;
+		return [0, 1, 2].every(() => ++visits > 0) && visits === 3;
+	})(),
 );
 
 check(

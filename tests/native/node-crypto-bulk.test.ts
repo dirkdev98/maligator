@@ -36,21 +36,21 @@ describe.each(["compiled", "interpreted"] as const)(
 		});
 
 		it("hashes, copies and MACs uneven updates as Node does", () => {
-			expect(linesStartingWith(output, "digest ")).toEqual(
-				linesStartingWith(nodeOutput, "digest "),
-			);
+			const expected = linesStartingWith(nodeOutput, "digest ");
+			expect(expected.length).toBeGreaterThan(0);
+			expect(linesStartingWith(output, "digest ")).toEqual(expected);
 		});
 
 		it("encrypts and decrypts uneven updates as Node does", () => {
-			expect(linesStartingWith(output, "cipher ")).toEqual(
-				linesStartingWith(nodeOutput, "cipher "),
-			);
+			const expected = linesStartingWith(nodeOutput, "cipher ");
+			expect(expected.length).toBeGreaterThan(0);
+			expect(linesStartingWith(output, "cipher ")).toEqual(expected);
 		});
 
 		it("carries the AES-CTR counter past 2^128 as Node does", () => {
-			expect(linesStartingWith(output, "ctr wrap ")).toEqual(
-				linesStartingWith(nodeOutput, "ctr wrap "),
-			);
+			const expected = linesStartingWith(nodeOutput, "ctr wrap ");
+			expect(expected.length).toBeGreaterThan(0);
+			expect(linesStartingWith(output, "ctr wrap ")).toEqual(expected);
 		});
 	},
 );

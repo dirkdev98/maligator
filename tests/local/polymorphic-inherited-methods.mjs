@@ -24,7 +24,9 @@ const standard = new Standard();
 const priority = new Priority();
 const volume = new Volume();
 const rules = [standard, priority, volume];
-for (const rule of rules) rule.amount = 10;
+standard.amount = 10;
+priority.amount = 20;
+volume.amount = 30;
 const before = [];
 for (let index = 0; index < 12; index++) before.push(invoke(rules[index % rules.length]));
 

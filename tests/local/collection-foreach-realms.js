@@ -8,12 +8,14 @@ function check(condition) {
 const map = new Map([["key", "value"]]);
 Object.defineProperty(map, "forEach", { value: foreign.Map.prototype.forEach });
 map.forEach(function localMap(v, k, m) {
+	output.push("localMap");
 	check(v === "value" && k === "key" && m === map && this === 7);
 	collect();
 }, 7);
 const set = new Set(["value"]);
 Object.defineProperty(set, "forEach", { value: foreign.Set.prototype.forEach });
 set.forEach(function localSet(v, k, s) {
+	output.push("localSet");
 	check(v === k && s === set && this === 7);
 	collect();
 }, 7);
@@ -56,11 +58,13 @@ try {
 	};
 	const foreignMap = new Map();
 	foreignMap.forEach(function foreignMapCallback(value, key, owner) {
+		output.push("foreignMapCallback");
 		check(value === "map" && key === "foreign" && owner === foreignMap && this === 7);
 		collect();
 	}, 7);
 	const foreignSet = new Set();
 	foreignSet.forEach(function foreignSetCallback(value, duplicate, owner) {
+		output.push("foreignSetCallback");
 		check(value === "set" && duplicate === value && owner === foreignSet && this === 7);
 		collect();
 	}, 7);

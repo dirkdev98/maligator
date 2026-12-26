@@ -512,9 +512,10 @@ for (let input = 0; input < stringInputs.length; input++) {
 			globalThis.numericIndex(stringInputs[input], indices[index]),
 		);
 	}
-	capture("numeric spelling:" + input, () =>
-		globalThis.numericSpelling(stringInputs[input], true),
-	);
+	for (const kind of [true, false])
+		capture("numeric spelling:" + input + ":" + kind, () =>
+			globalThis.numericSpelling(stringInputs[input], kind),
+		);
 }
 for (const condition of [false, true])
 	for (let index = 0; index < indices.length; index++)

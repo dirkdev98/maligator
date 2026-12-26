@@ -22,13 +22,13 @@
  *   node --max-old-space-size=8192 bench/poc/fixtures/legacy-graph/generate.ts [--tree=<legacy export>]
  *     [--native [--jobs=4]]
  */
-import { spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { integerFlag, runCommand } from "../../controls/command.ts";
 import { legacyRevision, legacyTreeFlag } from "../../controls/legacy-tree.ts";
+import { inspectCompiledUnits } from "../../controls/native-inspection.ts";
 import { captureRunManifest, repositoryRoot, writeResult } from "../../manifest.ts";
 import { summarize, type LegacyGraph } from "./graph.ts";
 
@@ -513,50 +513,24 @@ async function measureNativeBytes() {
 	const code = units.filter((unit) =>
 		unit.definitions.some((definition) => definition.kind === "compiled function"),
 	);
-	const failures: Array<{ unit: string; status: number | null; stderr: string }> = [];
 	const sizes = new Map<number, number>();
 	let unattributed = 0;
 	let textBytes = 0;
-	let next = 0;
 	const started = performance.now();
-	const compileOne = (unit: TranslationUnit) =>
-		new Promise<void>((resolve) => {
-			const source = path.join(directory, `${unit.id}.c`);
-			const object = path.join(directory, `${unit.id}.o`);
-			writeFileSync(source, unit.sourceChunks.join(""));
-			const child = spawn(
-				"/usr/bin/nice",
-				["-n", "15", toolchain.tools.cc.path, ...flags, "-w", "-c", source, "-o", object],
-				{
-					stdio: ["ignore", "ignore", "pipe"],
-				},
-			);
-			let stderr = "";
-			child.stderr.on(
-				"data",
-				(chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)),
-			);
-			child.on("close", (status) => {
-				if (status !== 0) failures.push({ unit: unit.id, status, stderr });
-				else {
-					const sized = sizeTextSymbols(object);
-					textBytes += sized.text;
-					for (const [symbol, bytes] of sized.symbols) {
-						const stem = /^_mal_(?:compiled|direct)_([0-9a-f]{16})/.exec(symbol)?.[1];
-						const runtime = stem === undefined ? undefined : runtimeByStem.get(stem);
-						if (runtime === undefined) unattributed += bytes;
-						else sizes.set(runtime, (sizes.get(runtime) ?? 0) + bytes);
-					}
-				}
-				rmSync(source, { force: true });
-				rmSync(object, { force: true });
-				resolve();
-			});
-		});
-	const worker = async () => {
-		while (next < code.length) await compileOne(code[next++]!);
-	};
-	await Promise.all(Array.from({ length: Math.max(1, jobs) }, worker));
+	await inspectCompiledUnits(
+		code,
+		{ directory, jobs, compiler: toolchain.tools.cc.path, flags },
+		(sized) => {
+			textBytes += sized.text;
+			unattributed += sized.unnamed;
+			for (const [symbol, bytes] of sized.symbols) {
+				const stem = /^_mal_(?:compiled|direct)_([0-9a-f]{16})/.exec(symbol)?.[1];
+				const runtime = stem === undefined ? undefined : runtimeByStem.get(stem);
+				if (runtime === undefined) unattributed += bytes;
+				else sizes.set(runtime, (sizes.get(runtime) ?? 0) + bytes);
+			}
+		},
+	);
 	process.stderr.write(
 		`native bytes: ${code.length} units in ${(performance.now() - started).toFixed(0)} ms\n`,
 	);
@@ -567,37 +541,13 @@ async function measureNativeBytes() {
 			flags,
 			jobs,
 			units: code.length,
-			failedUnits: failures.length,
-			failures: failures.slice(0, 5),
+			failedUnits: 0,
+			failures: [],
 			textBytes,
 			unattributedTextBytes: unattributed,
 			wallMs: performance.now() - started,
 		},
 	};
-}
-
-function sizeTextSymbols(object: string) {
-	const listing = runCommand("nm", ["/usr/bin/nm", "-n", "-m", object]).stdout;
-	const sections = runCommand("size", ["/usr/bin/size", "-m", "-l", object]).stdout;
-	// Object files name the section "(__TEXT, __text)"; linked images name it "__text".
-	const text = /Section (?:\(__TEXT, __text\)|__text): (\d+) \(addr 0x([0-9a-f]+)/.exec(
-		sections,
-	);
-	const textSize = text ? Number(text[1]) : 0;
-	const textEnd = text ? Number.parseInt(text[2]!, 16) + textSize : 0;
-	const starts = listing
-		.split("\n")
-		.map((line) =>
-			/^([0-9a-f]+) \(__TEXT,__text\) (?:non-)?external (?:\[[^\]]+\] )?(\S+)/.exec(line),
-		)
-		.filter((match) => match !== null && !match[2]!.startsWith("ltmp"))
-		.map((match) => ({ address: Number.parseInt(match![1]!, 16), symbol: match![2]! }));
-	const symbols = new Map<string, number>();
-	starts.forEach(({ address, symbol }, index) => {
-		const end = starts[index + 1]?.address ?? textEnd;
-		symbols.set(symbol, (symbols.get(symbol) ?? 0) + Math.max(0, end - address));
-	});
-	return { text: textSize, symbols };
 }
 
 const native = measureNative ? await measureNativeBytes() : undefined;

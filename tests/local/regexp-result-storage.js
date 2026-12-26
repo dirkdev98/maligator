@@ -8,12 +8,13 @@ function collect() {
 	if (typeof collectGarbage === "function") collectGarbage();
 }
 
-function checkResult(result, source, hasIndices) {
+function checkResult(result, source, hasIndices, named) {
+	assert(result.length === 4, "capture slots");
 	assert(Array.isArray(result), "result remains an Array");
 	assert(Object.getPrototypeOf(result) === Array.prototype, "intrinsic prototype");
 	const names = ["index", "input", "groups"];
 	if (hasIndices) names.push("indices");
-	const indices = Array.from({ length: result.length }, (_, index) => String(index));
+	const indices = ["0", "1", "2", "3"];
 	assert(
 		Object.keys(result).join(",") === [...indices, ...names].join(","),
 		"enumerable property order",
@@ -33,10 +34,12 @@ function checkResult(result, source, hasIndices) {
 	assert(result.input === source && result.index === 1, "match metadata");
 	assert(result[0] === "birch=7" && result[1] === "birch", "capture elements");
 	assert(result[2] === "7" && result[3] === undefined, "unmatched capture");
-	if (result.groups !== undefined) {
+	if (named) {
 		assert(Object.getPrototypeOf(result.groups) === null, "groups null prototype");
 		assert(result.groups.tree === "birch", "named capture");
 		assert(result.groups.absent === undefined, "unmatched named capture");
+	} else {
+		assert(result.groups === undefined, "unnamed match has no group object");
 	}
 	if (hasIndices) {
 		assert(result.indices[0][0] === 1 && result.indices[0][1] === 8, "match indices");
@@ -50,7 +53,7 @@ function checkResult(result, source, hasIndices) {
 			descriptor.writable && descriptor.enumerable && descriptor.configurable,
 			"indices groups attributes",
 		);
-		if (result.groups !== undefined) {
+		if (named) {
 			assert(
 				Object.getPrototypeOf(result.indices.groups) === null,
 				"indices groups null prototype",
@@ -60,21 +63,26 @@ function checkResult(result, source, hasIndices) {
 				"named indices share the capture pair",
 			);
 			assert(result.indices.groups.absent === undefined, "unmatched named indices");
+		} else {
+			assert(
+				result.indices.groups === undefined,
+				"unnamed match has no index group object",
+			);
 		}
 	}
 }
 
 const source = "/birch=7";
-for (const pattern of [
-	/([a-z]+)=(\d+)(x)?/,
-	/(?<tree>[a-z]+)=(\d+)(?<absent>x)?/,
-	/([a-z]+)=(\d+)(x)?/d,
-	/(?<tree>[a-z]+)=(\d+)(?<absent>x)?/d,
+for (const [pattern, named] of [
+	[/([a-z]+)=(\d+)(x)?/, false],
+	[/(?<tree>[a-z]+)=(\d+)(?<absent>x)?/, true],
+	[/([a-z]+)=(\d+)(x)?/d, false],
+	[/(?<tree>[a-z]+)=(\d+)(?<absent>x)?/d, true],
 ]) {
 	for (const result of [pattern.exec(source), source.match(pattern)]) {
-		checkResult(result, source, pattern.hasIndices);
+		checkResult(result, source, pattern.hasIndices, named);
 		collect();
-		checkResult(result, source, pattern.hasIndices);
+		checkResult(result, source, pattern.hasIndices, named);
 		const metadata = { tree: "cedar" };
 		result.extra = metadata;
 		for (let index = 0; index < 24; index++) result[`field${index}`] = metadata;
@@ -99,7 +107,7 @@ for (const pattern of [
 
 const retained = [...source.matchAll(/(?<tree>[a-z]+)=(\d+)(?<absent>x)?/dg)];
 collect();
-checkResult(retained[0], source, true);
+checkResult(retained[0], source, true, true);
 Object.freeze(retained[0]);
 collect();
 assert(

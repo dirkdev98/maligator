@@ -761,7 +761,10 @@ async function run() {
 			thrown = error;
 		}
 		invalidSizeIdentities.push(
-			stream.getReader().closed.catch((error) => error === thrown),
+			stream.getReader().closed.then(
+				() => false,
+				(error) => error instanceof RangeError && error === thrown,
+			),
 		);
 	}
 	check(
@@ -1013,24 +1016,29 @@ async function run() {
 	queuedByteReader2.closed.then(() => {
 		queuedByteReader2Closed = true;
 	});
+	let queuedByteTimer;
 	const queuedByteTimeout = new Promise((resolve) => {
-		setTimeout(() => resolve({ timeout: true }), 100);
+		queuedByteTimer = setTimeout(() => resolve({ timeout: true }), 100);
 	});
-	const queuedByteFirst = await Promise.race([
-		queuedByteReader1.read(new Uint8Array(1)),
-		queuedByteTimeout,
-	]);
-	const queuedByteSecond = await Promise.race([
-		queuedByteReader1.read(new Uint8Array(1)),
-		queuedByteTimeout,
-	]);
-	const queuedByteDone = await Promise.race([
-		queuedByteReader1.read(new Uint8Array(1)),
-		queuedByteTimeout,
-	]);
-	check("byte tee first queued chunk", queuedByteFirst.value?.[0] === 1);
-	check("byte tee second queued chunk", queuedByteSecond.value?.[0] === 2);
-	check("byte tee closes after queued chunks", queuedByteDone.done === true);
+	try {
+		const queuedByteFirst = await Promise.race([
+			queuedByteReader1.read(new Uint8Array(1)),
+			queuedByteTimeout,
+		]);
+		const queuedByteSecond = await Promise.race([
+			queuedByteReader1.read(new Uint8Array(1)),
+			queuedByteTimeout,
+		]);
+		const queuedByteDone = await Promise.race([
+			queuedByteReader1.read(new Uint8Array(1)),
+			queuedByteTimeout,
+		]);
+		check("byte tee first queued chunk", queuedByteFirst.value?.[0] === 1);
+		check("byte tee second queued chunk", queuedByteSecond.value?.[0] === 2);
+		check("byte tee closes after queued chunks", queuedByteDone.done === true);
+	} finally {
+		clearTimeout(queuedByteTimer);
+	}
 	const queuedByteOtherFirst = await queuedByteReader2.read(new Uint8Array(1));
 	await tick();
 	check(

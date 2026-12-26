@@ -18,9 +18,7 @@ it.each([0, 65536])(
 				path.join(dependency, "package.json"),
 				JSON.stringify({ name: "stack-fixture", version: "1.0.0", main: "index.cjs" }),
 			);
-			writeFileSync(
-				path.join(dependency, "index.cjs"),
-				`exports.formatStack = function () {
+			const packageSource = `exports.formatStack = function () {
 	const target = {};
 	const limit = Error.stackTraceLimit;
 	const prepare = Error.prepareStackTrace;
@@ -37,8 +35,8 @@ it.each([0, 65536])(
 		Error.stackTraceLimit = limit;
 	}
 };
-`,
-			);
+`;
+			writeFileSync(path.join(dependency, "index.cjs"), packageSource);
 			writeFileSync(
 				path.join(cwd, "app.mjs"),
 				'import { formatStack } from "stack-fixture";\nconsole.log(formatStack());\n',
@@ -47,7 +45,12 @@ it.each([0, 65536])(
 			writeFileSync(path.join(cwd, config), 'export default { entry: "app.mjs" };\n');
 
 			const expected = execFileSync(process.execPath, ["app.mjs"], options);
-			expect(expected).toBe("captured 1 at line 11\n");
+			const captureLine =
+				packageSource
+					.split("\n")
+					.findIndex((line) => line.includes("Error.captureStackTrace(target)")) + 1;
+			expect(captureLine).toBeGreaterThan(0);
+			expect(expected).toBe(`captured 1 at line ${captureLine}\n`);
 			expect(
 				execFileSync(process.execPath, [cli, "run", "--config", config], options),
 			).toBe(expected);

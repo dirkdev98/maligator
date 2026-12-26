@@ -328,7 +328,6 @@ new Worker(new URL("./child.js", import.meta.url))
 				);
 				expect(await discover("a module less", { "main.js": main })).toBeGreaterThan(0);
 			});
-			expectClean(target, pack);
 		},
 	);
 

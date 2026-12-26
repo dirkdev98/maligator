@@ -173,89 +173,115 @@ describe("a record that a private record holds is no object either", () => {
 });
 
 describe("a record that something else may observe stays an object with all its writes", () => {
-	test.each<Case>([
+	test.each<readonly [name: string, source: string, retainedWrites: number]>([
 		[
 			"a callback that receives it",
 			"function f(a) { const p = { n: 0 }; a(p); p.n = 1; return p.n }",
+			1,
 		],
 		[
 			"a closure that keeps it",
 			"function f(a) { const p = { n: 0 }; a(() => p); p.n = 1; return p.n }",
+			1,
 		],
-		["a return", "function f(a) { const p = { n: 0 }; p.n = a; return p }"],
+		["a return", "function f(a) { const p = { n: 0 }; p.n = a; return p }", 1],
 		[
 			"a comparison of its identity",
 			"function f(a) { const p = { n: a }; p.n = 1; return p === a || p.n }",
+			1,
 		],
-		["itself as a field", "function f(a) { const p = { n: a }; p.n = p; return p.n }"],
+		["itself as a field", "function f(a) { const p = { n: a }; p.n = p; return p.n }", 1],
 		[
 			"a call on a path that may run",
 			"function f(flag, y, log) { const p = { n: 0 }; p.n = y; if (flag) log(p); return p.n }",
+			1,
 		],
 		[
 			"a call after one that never runs",
 			"function f(y, log) { const p = { n: 0 }; p.n = y; if (false) log(p); log(p); return p.n }",
+			1,
 		],
 		[
 			"an object that a call gets with the record in it",
 			"function f(a) { const p = { in: { n: 0 } }; a(p); p.in.n = 1; return p.in.n }",
+			1,
 		],
 		[
 			"one of two records that hold different ones",
 			"function f(flag, a) { const o = { n: a }; const p = flag ? { in: o } : { in: { n: 1 } }; p.in.n = 2; return o.n }",
+			1,
 		],
 		[
 			"another object that takes it as a field",
 			"function f(a) { const p = { n: a }, q = { m: 0 }; q.m = p; p.n = 1; return q }",
+			2,
 		],
 		[
 			"another object that takes it by the name a record has for it",
 			"function f(a, x) { const p = { x }, h = { p }; a.x = h.p }",
+			1,
 		],
 		[
 			"a rest pattern",
 			"function f(a) { const p = { n: a, m: 0 }; p.n = 1; const { m, ...rest } = p; return rest }",
+			1,
 		],
 		[
 			"a second name that is still used after a join and a write",
 			"function f(flag) { const a = { n: 0 }; let p = { n: 1 }; if (flag) p = a; p.n = 7; return a.n }",
+			1,
 		],
 		[
 			"two joined names of one record",
 			"function f(flag) { const a = { n: 0 }; let p = { n: 1 }, q = { n: 2 }; if (flag) { p = a; q = a } p.n = 7; return q.n }",
+			1,
 		],
 		[
 			"a join with a record that a callback received",
 			"function f(flag, a) { const q = { n: 0 }; a(q); let p = { n: 1 }; if (flag) p = q; p.n = 2; return p.n }",
+			1,
 		],
 		[
 			"a join with a value of unknown origin",
 			"function f(flag, other) { const p = flag ? { n: 1 } : other; return p.n }",
+			0,
 		],
 		[
 			"a field that one of the joined records lacks",
 			"function f(flag) { const p = flag ? { n: 1 } : { m: 2 }; return p.n }",
+			0,
 		],
-		["a field it inherits", "function f(a) { const p = { n: a }; return p.constructor }"],
+		[
+			"a field it inherits",
+			"function f(a) { const p = { n: a }; return p.constructor }",
+			0,
+		],
 		[
 			"a write that adds a field",
 			"function f(a) { const p = { n: a }; p.m = 1; return p.n }",
+			1,
 		],
-		["a getter", "function f(a) { const p = { get n() { return a() } }; return p.n }"],
+		["a getter", "function f(a) { const p = { get n() { return a() } }; return p.n }", 0],
 		[
 			"a setter",
 			"function f(a) { const p = { set n(v) { a(v) } }; p.n = 1; return p.n }",
+			1,
 		],
 		[
 			"a getter of one of the joined records",
 			"function f(flag, a) { const p = flag ? { n: 1 } : { get n() { return a() } }; return p.n }",
+			0,
 		],
-		["a prototype", "function f(a) { const p = { n: 1, __proto__: a }; return p.n }"],
-		["a computed key", "function f(key) { const p = { n: 1 }; p.n = 2; return p[key] }"],
-	])("%s", (_, source) => {
+		["a prototype", "function f(a) { const p = { n: 1, __proto__: a }; return p.n }", 0],
+		[
+			"a computed key",
+			"function f(key) { const p = { n: 1 }; p.n = 2; return p[key] }",
+			1,
+		],
+	])("%s", (_, source, retainedWrites) => {
 		const ir = optimized(source);
 		expect(objects(ir)).toBeGreaterThan(0);
-		expect(writes(ir)).toBe([...source.matchAll(/\.\w+ = /g)].length);
+		expect(writes(ir)).toBe(retainedWrites);
 	});
 });
 
@@ -274,14 +300,17 @@ test("a joined record is one phi over the values of its arms", () => {
 	const ir = optimized(
 		"function f(flag, a, b) { const p = flag ? { end: a() } : { end: b() }; return p.end }",
 	);
-	const phi = ir.op.indexOf(Op.Phi);
+	const phi = ir.a[ir.op.indexOf(Op.Return)]!;
+	expect(ir.op[phi]).toBe(Op.Phi);
 	const analysis = FamilyAnalysis.begin(ir, "arm64");
-	const { phiStart, phiValues } = analysis.phis;
-	const arms = [...phiValues.subarray(phiStart[phi], phiStart[phi + 1])];
-	expect(ir.a[ir.op.indexOf(Op.Return)]).toBe(phi);
-	expect(arms.map((value) => ir.op[value])).toEqual([Op.CallValue, Op.CallValue]);
-	expect(new Set(arms.map((value) => analysis.blockOf[value])).size).toBe(2);
-	analysis.finish();
+	try {
+		const { phiStart, phiValues } = analysis.phis;
+		const arms = [...phiValues.subarray(phiStart[phi], phiStart[phi + 1])];
+		expect(arms.map((value) => ir.op[value])).toEqual([Op.CallValue, Op.CallValue]);
+		expect(new Set(arms.map((value) => analysis.blockOf[value])).size).toBe(2);
+	} finally {
+		analysis.finish();
+	}
 });
 
 test("the header of a loop sees what a loop inside it writes", () => {

@@ -23,12 +23,19 @@ describe("one-shot C close completion contracts", () => {
 		});
 	});
 	it("selects the closing handle by its 1-based position", () => {
-		const binding = (closes: string) =>
+		const completion = (closes: string) =>
 			planBindings(model, {
 				types: { CloseBase: { handle: {} } },
 				functions: { close_later: { params: { done: { callback: { closes } } } } },
-			}).functions.find((entry) => entry.name === "close_later");
-		expect(binding("1")).toEqual(binding("handle"));
+			})
+				.functions.find((entry) => entry.name === "close_later")
+				?.params.find((entry) => entry.name === "done")?.value;
+		const byName = completion("handle");
+		expect(byName).toMatchObject({
+			kind: "callback",
+			lifetime: { kind: "completion", param: 0 },
+		});
+		expect(completion("1")).toEqual(byName);
 	});
 	it.each([
 		["close_later", { callback: { closes: "missing" } }, "pointer handle input"],

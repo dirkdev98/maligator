@@ -64,10 +64,13 @@ import {
 import { CloneService } from "./clone-service.ts";
 import { readCodeDirectory, writeSignature } from "./codesign.ts";
 import {
+	chooseEditTarget,
+	type EditTarget,
 	cleanLayout,
 	encodeText,
 	LayoutCapacityError,
 	type LayoutOptions,
+	movedFunctions,
 	type Packing,
 	type Policy,
 } from "./layout.ts";
@@ -247,22 +250,11 @@ function describeImage(base: BaseImage) {
  */
 function movementModel(base: BaseImage, policy: Policy) {
 	const { program, layout } = base;
-	const { groupSize } = layout.options;
 	const model: Record<string, Stats> = {};
 	for (const delta of [32, 256, 4096]) {
 		const moved: Array<number> = [];
-		for (let i = 0; i < program.count; i++) {
-			if (policy === "tight") {
-				moved.push(program.count - 1 - i);
-				continue;
-			}
-			const last =
-				Math.min(program.count, (Math.floor(i / groupSize) + 1) * groupSize) - 1;
-			const groupEnd = layout.offsets[last]! + program.sizes[last]!;
-			const limit = last + 1 < program.count ? layout.offsets[last + 1]! : layout.end;
-			if (delta <= limit - groupEnd) moved.push(last - i);
-			else moved.push(policy === "relocate" ? 1 : program.count - 1 - i);
-		}
+		for (let i = 0; i < program.count; i++)
+			moved.push(movedFunctions(layout, program, i, delta, policy));
 		model[`+${delta}`] = stats(moved);
 	}
 	return model;
@@ -270,33 +262,6 @@ function movementModel(base: BaseImage, policy: Policy) {
 
 const CASES = ["equal", "grow32", "grow256", "grow4k", "shrink", "overflow"] as const;
 type Case = (typeof CASES)[number];
-
-interface EditTarget {
-	readonly index: number;
-	readonly size: number;
-	/** Free bytes between the end of the function's group and the next group. */
-	readonly groupSlack: number;
-}
-
-/**
- * A mid-text function of ordinary size whose 256-function group has between 1 and
- * 3.5 KiB of rounding slack: +32 B and +256 B then fit, +4 KiB and `overflow` do not.
- */
-function chooseEditTarget(grouped: BaseImage): EditTarget {
-	const { program, layout } = grouped;
-	const { groupSize } = layout.options;
-	for (let index = Math.floor(program.count * 0.4); index < program.count; index++) {
-		const size = program.sizes[index]!;
-		if (size < 512 || size > 4096) continue;
-		const group = Math.floor(index / groupSize);
-		const last = Math.min(program.count, (group + 1) * groupSize) - 1;
-		if (last === program.count - 1) continue;
-		const groupEnd = layout.offsets[last]! + program.sizes[last]!;
-		const slack = layout.offsets[last + 1]! - groupEnd;
-		if (slack >= 1024 && slack <= 3584) return { index, size, groupSlack: slack };
-	}
-	throw new Error("no function qualifies as the edit target");
-}
 
 function editFor(target: EditTarget, kind: Case, previous: Generation): Edit {
 	const deltas: Record<Case, number> = {
@@ -603,7 +568,7 @@ function pathsExperiment() {
 					imageOptions("grouped", runtime),
 					"grouped",
 				);
-	const target = chooseEditTarget(grouped);
+	const target = chooseEditTarget(grouped.layout, grouped.program);
 	const edit = editFor(target, kind, base);
 	const directory = path.join(work, "publish");
 	mkdirSync(directory, { recursive: true });
@@ -670,7 +635,8 @@ function growthExperiment() {
 			imageOptions(packing, runtime),
 			packing,
 		));
-	const target = chooseEditTarget(baseFor("grouped"));
+	const grouped = baseFor("grouped");
+	const target = chooseEditTarget(grouped.layout, grouped.program);
 	const results: Array<unknown> = [];
 	const movement: Record<string, unknown> = {};
 	for (const policy of policies) {
@@ -1313,7 +1279,7 @@ async function inPlaceControl(base: BaseImage, directory: string) {
 		stdio: ["pipe", "pipe", "inherit"],
 	});
 	const before = await readLine(child);
-	const target = chooseEditTarget(base);
+	const target = chooseEditTarget(base.layout, base.program);
 	const next = nextGeneration(
 		base,
 		editFor(target, "grow32", base),

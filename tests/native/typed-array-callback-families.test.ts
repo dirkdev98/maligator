@@ -10,7 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/typed-array-callback-families.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-callback-"));
@@ -20,7 +25,7 @@ describe("TypedArray callback invocation families", () => {
 	it.each(["mutable", "locked"] as const)(
 		"retains traversal, species, live values, invocation arguments and throws under %s primordials",
 		(primordials) => {
-			const expected = nodeReferenceOutput([fixture]);
+			const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `typed-callback-${primordials}`,

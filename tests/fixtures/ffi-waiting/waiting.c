@@ -1,9 +1,17 @@
 #include "waiting.h"
-#include <assert.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
+
+/* Fixture checks must run even in optimized builds that define NDEBUG. */
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); \
+        abort(); \
+    } \
+} while (0)
 
 static pthread_mutex_t registration_lock = PTHREAD_MUTEX_INITIALIZER;
 static WaitingInteger integer_callback;
@@ -91,14 +99,14 @@ static void *produce(void *index) {
         int result;
         if (record_mode == 1) {
             WaitingPair pair = record_callback(base + item, callback_data);
-            if (expected_zero) assert(pair.x == 0 && pair.y == 0);
+            if (expected_zero) CHECK(pair.x == 0 && pair.y == 0);
             result = pair.x + pair.y;
         } else if (record_mode == 3) {
             void_callback(base + item, callback_data);
             result = 0;
         } else {
             result = record_mode == 2 ? waiting_call_keyed(base + item) : waiting_call_integer(base + item);
-            if (expected_zero) assert(result == 0);
+            if (expected_zero) CHECK(result == 0);
         }
         atomic_fetch_add(&total, result);
         atomic_fetch_add(&completed, 1);
@@ -109,7 +117,7 @@ static void *produce(void *index) {
 int waiting_join(void) {
     for (int index = 0; index < producer_count; index++) {
         void *result;
-        assert(pthread_join(producers[index], &result) == 0);
+        CHECK(pthread_join(producers[index], &result) == 0);
         if (result == PTHREAD_CANCELED) canceled_count++;
     }
     producer_count = 0;
@@ -119,12 +127,12 @@ int waiting_join(void) {
 
 static void finish(void) {
     waiting_join();
-    if (expected_zero) assert(atomic_load(&completed) > 0 && atomic_load(&total) == 0);
+    if (expected_zero) CHECK(atomic_load(&completed) > 0 && atomic_load(&total) == 0);
 }
 
 void waiting_start(int count, int threads, int record) {
-    assert(producer_count == 0 && threads > 0 && threads <= 4);
-    if (!exit_registered) { assert(atexit(finish) == 0); exit_registered = 1; }
+    CHECK(producer_count == 0 && threads > 0 && threads <= 4);
+    if (!exit_registered) { CHECK(atexit(finish) == 0); exit_registered = 1; }
     iterations = count;
     canceled_count = 0;
     record_mode = record;
@@ -133,13 +141,13 @@ void waiting_start(int count, int threads, int record) {
     atomic_store(&completed, 0);
     producer_count = threads;
     for (int index = 0; index < threads; index++)
-        assert(pthread_create(&producers[index], NULL, produce, (void *) (size_t) index) == 0);
+        CHECK(pthread_create(&producers[index], NULL, produce, (void *) (size_t) index) == 0);
 }
 
 void waiting_expect_zero(void) { expected_zero = 1; }
 void waiting_cancel(void) {
-    assert(producer_count == 1);
-    assert(pthread_cancel(producers[0]) == 0);
+    CHECK(producer_count == 1);
+    CHECK(pthread_cancel(producers[0]) == 0);
 }
 int waiting_canceled(void) { return canceled_count; }
 void waiting_arm_shutdown(void) {
@@ -149,14 +157,14 @@ void waiting_arm_shutdown(void) {
 }
 void waiting_arm_child(void) {
     waiting_expect_zero();
-    assert(atexit(finish) == 0);
+    CHECK(atexit(finish) == 0);
     atomic_store(&entered, 0);
     atomic_store(&completed, 0);
 }
 int waiting_child_call(void) {
     atomic_store(&entered, 1);
     int result = waiting_call_integer(7);
-    assert(result == 0);
+    CHECK(result == 0);
     atomic_store(&completed, 1);
     return result;
 }

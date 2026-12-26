@@ -54,6 +54,8 @@ const { values } = parseArgs({
 	},
 });
 const repeats = Number(values.repeats);
+if (!Number.isSafeInteger(repeats) || repeats < 1)
+	throw new Error("--repeats must be a positive safe integer");
 const pairs = Number(values.pairs);
 const maxGrowth = Number(values["max-growth"]);
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");

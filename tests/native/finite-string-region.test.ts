@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, it } from "vitest";
 import {
 	assertResultPass,
-	buildNativeBinary,
+	buildBackendPairFromOneProgramImage,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -9,25 +9,22 @@ import {
 const fixture = "tests/local/finite-string-region.js";
 
 describe("finite string regions", () => {
-	it.each([
-		["compiled", true],
-		["interpreted", false],
-	])("preserves string and key semantics in %s mode", (_name, compiled) => {
-		const binary = buildNativeBinary({
+	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
+	beforeAll(() => {
+		pair = buildBackendPairFromOneProgramImage({
 			fixture,
-			name: `finite-string-region-${compiled ? "compiled" : "interpreted"}`,
-			compiled,
+			name: "finite-string-region",
 		});
-		assertResultPass(runToStdout(binary));
 	});
 
+	it.each(["compiled", "interpreted"] as const)(
+		"preserves string and key semantics in %s mode",
+		(backend) => {
+			assertResultPass(runToStdout(pair[backend]));
+		},
+	);
+
 	it("keeps program-image strings valid under verified GC stress", () => {
-		const binary = buildNativeBinary({
-			fixture,
-			name: "finite-string-region-stress",
-			compiled: true,
-		});
-		const output = runToStdout(binary, { env: STRESS_ENV });
-		expect(output).toContain("RESULT 9/9");
+		assertResultPass(runToStdout(pair.compiled, { env: STRESS_ENV }));
 	});
 });

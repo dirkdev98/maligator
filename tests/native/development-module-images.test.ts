@@ -67,15 +67,9 @@ function writeProject(): void {
 describe.each(["run", "build"] as const)(
 	"a module graph with maligator %s",
 	(command) => {
-		it("evaluates a cycle and its top-level-await siblings in Node's order", () => {
+		it("keeps Node's cycle and top-level-await order before and after a leaf edit", () => {
 			writeProject();
-
 			expect(run(command)).toBe(node());
-		}, 300_000);
-
-		it("keeps Node's order when an edited leaf joins the records of the other modules", () => {
-			writeProject();
-			run(command);
 			write("leaf.mjs", files["leaf.mjs"].replace("leaf revision 0", "leaf revision 1"));
 
 			const output = run(command);

@@ -20,7 +20,9 @@ it("preserves collided membership, pinned handles and clear continuations in pro
 		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
 	assertPassLine(
-		runToStdout(binary, { env: { MAL_GC_VERIFY: "1", MAL_GC_STRESS: "0" } }),
+		runToStdout(binary, {
+			env: { MAL_GC_VERIFY: "1", MAL_GC_STRESS: "0", MAL_PERF_STATS: "1" },
+		}),
 		"grouped-hash-index",
 	);
 }, 600_000);

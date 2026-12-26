@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import type { SanitizerMode } from "../build-flags.ts";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
+import type { TargetOptions } from "../compiler/compile.ts";
 import { HOST_IMPORTS } from "../compiler/node-host.ts";
 import { DamagedPackError } from "../runtime-package.ts";
 import { runtimeTarget } from "../runtime-target.ts";
@@ -150,6 +151,20 @@ export interface LinuxPackManifest<
 	readonly glibc: string;
 	/** The release CPU baseline. */
 	readonly cpu: string;
+}
+
+/** Object format and deployment settings required by a runtime pack. */
+export function nativeTargetForPack(
+	pack: DarwinPackManifest | LinuxPackManifest,
+): TargetOptions {
+	switch (pack.target) {
+		case "x86_64-unknown-linux-gnu":
+			return { arch: "x86-64" };
+		case "aarch64-unknown-linux-gnu":
+			return { arch: "arm64", format: "elf" };
+		case "aarch64-apple-darwin":
+			return { arch: "arm64", minimumOs: pack.minimumOs, sdk: pack.sdk.version };
+	}
 }
 
 /** A prepared pack with absolute link operands and its original, pack-relative recipe. */

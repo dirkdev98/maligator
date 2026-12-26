@@ -46,9 +46,9 @@ describe("UPM commands and diagnostics", () => {
 			expect(lines).toContain("NESTED 3");
 			expect(lines).toContain("KILL true true");
 			expect(lines).toContain("SIGNAL null SIGTERM");
-			expect(lines.indexOf("TIMER_WHILE_CHILD")).toBeLessThan(
-				lines.indexOf("EXIT 7 null 7 null"),
-			);
+			const timer = lines.indexOf("TIMER_WHILE_CHILD");
+			expect(timer).toBeGreaterThanOrEqual(0);
+			expect(timer).toBeLessThan(lines.indexOf("EXIT 7 null 7 null"));
 		},
 	);
 	it.each([{}, STRESS_ENV])(

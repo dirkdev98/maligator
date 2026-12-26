@@ -136,7 +136,7 @@ function inspect(file: string) {
 export function legacyBinary(name: string, entry: string, tree: string): LegacyBinary {
 	const sources = sourceClosure(entry);
 	const key = sha256(
-		JSON.stringify({ legacyRevision, buildFlags, buildEnvironment, sources }),
+		JSON.stringify({ schema: 1, legacyRevision, buildFlags, buildEnvironment, sources }),
 	).slice(0, 16);
 	const directory = path.join(buildsRoot, `${name}-${key}`);
 	const recordFile = path.join(directory, "binary.json");

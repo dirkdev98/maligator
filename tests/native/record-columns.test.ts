@@ -10,7 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/record-columns.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-columns-"));
@@ -19,9 +24,11 @@ const commonjsFixture = join(outDir, "record-columns.cjs");
 writeFileSync(commonjsFixture, readFileSync(fixture, "utf8"));
 
 function expected(scenario: string, fixture: string): string {
-	return nodeReferenceOutput([fixture], {
-		env: { ...process.env, RECORD_COLUMNS_CASE: scenario },
-	});
+	return nodeReference(JSON.stringify([fixture, scenario]), () =>
+		nodeReferenceOutput([fixture], {
+			env: { ...process.env, RECORD_COLUMNS_CASE: scenario },
+		}),
+	);
 }
 
 describe.each([fixture, commonjsFixture])("private record arrays in %s", (fixture) => {

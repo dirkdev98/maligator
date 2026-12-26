@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -16,6 +16,33 @@ function latencyCount(stats: string, name: string): number {
 	const bins = [...stats.matchAll(new RegExp(`\\b${name}_${latencyBins}=(\\d+)`, "g"))];
 	expect(bins).toHaveLength(10);
 	return bins.reduce((total, match) => total + Number(match[1]), 0);
+}
+
+function expectCompletePauses(file: string): void {
+	const bytes = readFileSync(file);
+	expect(bytes.subarray(0, 8).toString()).toBe("MALPROF7");
+	const headerBytes = 84;
+	const recordBytes = 40;
+	const count = bytes.readUInt32LE(12);
+	const end = headerBytes + count * recordBytes;
+	expect(bytes.length).toBeGreaterThanOrEqual(end);
+	const GC_BEGIN = 3;
+	const GC_END = 4;
+	let active = false;
+	let completed = 0;
+	for (let offset = headerBytes; offset < end; offset += recordBytes) {
+		const kind = bytes.readUInt8(offset);
+		if (kind === GC_BEGIN) {
+			expect(active, file).toBe(false);
+			active = true;
+		} else if (kind === GC_END) {
+			expect(active, file).toBe(true);
+			active = false;
+			completed++;
+		}
+	}
+	expect(active, file).toBe(false);
+	expect(completed, file).toBeGreaterThan(0);
 }
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-gc-idle-completion-"));
@@ -102,22 +129,24 @@ describe("GC idle completion", () => {
 			...process.env,
 			MAL_GC_STRESS: "0",
 			MAL_GC_MAJOR_EVERY: "1",
-			MAL_PROFILE_CAPTURE: capture,
 			MAL_PROFILE_IDENTITY: "a".repeat(64),
 		};
 		const result = spawnSync(invocation.executable, invocation.args, {
-			env: profileEnv,
+			env: { ...profileEnv, MAL_PROFILE_CAPTURE: capture },
 			encoding: "utf8",
 			timeout: scaledNativeRunTimeoutMs(120_000),
 		});
 		if (result.error !== undefined) throw result.error;
 		expect(result.status, result.signal || result.stderr || result.stdout).toBe(0);
+		expectCompletePauses(capture);
+		const incrementalCapture = path.join(outDir, "incremental.bin");
 		const incremental = spawnSync(invocation.executable, [...invocation.args, "0"], {
-			env: profileEnv,
+			env: { ...profileEnv, MAL_PROFILE_CAPTURE: incrementalCapture },
 			encoding: "utf8",
 			timeout: scaledNativeRunTimeoutMs(120_000),
 		});
 		if (incremental.error !== undefined) throw incremental.error;
 		expect(incremental.status, incremental.signal || incremental.stderr).toBe(0);
+		expectCompletePauses(incrementalCapture);
 	});
 });

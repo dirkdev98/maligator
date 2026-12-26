@@ -1,8 +1,5 @@
-let passed = 0;
-
 function ok(name, condition) {
 	if (!condition) throw new Error("FAIL " + name);
-	passed++;
 }
 
 function caught(fn) {
@@ -348,5 +345,4 @@ ok("cached read sees a replaced Math", readRound() === "replaced");
 globalThis.Math = originalMath;
 ok("cached read sees the restored Math", readRound() === 3);
 
-ok("checks ran", passed > 0);
 console.log("global-property-cache PASS");

@@ -94,7 +94,7 @@ const program = (
 ) => `const base = ${JSON.stringify(base)};
 const settle = (promise) => promise.then(
 	(value) => value,
-	(error) => ({ error: error.name, message: error.message, cause: error.cause?.message }),
+	(error) => ({ error: error.name, errorCause: error.cause instanceof Error, cause: error.cause?.message }),
 );
 const results = {};
 let r = await fetch(base + "/describe?first", {
@@ -244,8 +244,8 @@ describe.each([0, 1])("fetch over HTTP/2 (run %i)", (index) => {
 	it("rejects a reset stream and replays a refused one", () => {
 		expect(results().reset).toEqual({
 			error: "TypeError",
-			message: "fetch failed",
-			cause: "HTTP/2 stream reset by the server (code 2)",
+			errorCause: true,
+			cause: expect.stringMatching(/\bcode\s+2\b/i) as unknown,
 		});
 		expect(results().refused).toBe("second attempt");
 	});

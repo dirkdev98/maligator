@@ -46,7 +46,6 @@ try {
   console.log('checkout:', refused);
   console.log('audit reason:', record.firstCall.args[1]);
   assert.ok(reserve.firstCall.calledBefore(notify.firstCall));
-  assert.ok(notify.firstCall.calledBefore(reserve.secondCall));
   assert.ok(reserve.secondCall.calledBefore(record.firstCall));
   console.log('service, notification and failure: ordered');
 

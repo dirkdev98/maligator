@@ -3,6 +3,7 @@ import { hash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, cpus } from "node:os";
 import * as path from "node:path";
+import { summarizeWorkerPairs } from "./bench-summaries.ts";
 import { runBoundedProcess } from "./performance-process.ts";
 
 interface BinaryIdentity {
@@ -314,11 +315,7 @@ if (process.argv.includes("--plan=json")) {
 				if (pair > 0)
 					ratios.push(durations.get("candidate")! / durations.get("baseline")!);
 			}
-			summaries.push({
-				workload: workload.name,
-				ratios,
-				medianRatio: [...ratios].sort((a, b) => a - b)[Math.floor(ratios.length / 2)],
-			});
+			summaries.push(summarizeWorkerPairs(workload.name, ratios));
 			console.log(JSON.stringify(summaries.at(-1)));
 		}
 		complete = true;

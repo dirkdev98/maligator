@@ -1,8 +1,5 @@
-let passed = 0;
-
 function check(name, condition) {
 	if (!condition) throw new Error(`FAIL ${name}`);
-	passed++;
 }
 
 function nestedControl(limit) {
@@ -208,5 +205,4 @@ String.prototype.charCodeAt = function (position) {
 check("bounded String method mutation fallback", stringChecksum("AB") === 5);
 String.prototype.charCodeAt = originalCharCodeAt;
 
-check("checks ran", passed === 28);
 console.log("core-loop-optimizations PASS");

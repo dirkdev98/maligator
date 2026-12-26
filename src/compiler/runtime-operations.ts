@@ -1,3 +1,4 @@
+import { MAX_STRING_CONCAT_INPUTS } from "../../contracts/runtime/bytecode-operations.ts";
 import type { HELPERS } from "./abi.ts";
 import { ANY, Type } from "./value-types.ts";
 
@@ -258,9 +259,6 @@ function sameNumeric(input: number): number {
 
 /** The operands of a declaration: its kind, its name and what it declares. */
 const DECLARATION = 3;
-
-// Match the native concatenation helper's bounded scratch space.
-export const STRING_CONCAT_MAX_INPUTS = 64;
 
 const OPERATIONS = [
 	/** `new callee(...arguments)`: callee, source spelling, then the arguments. */
@@ -732,7 +730,7 @@ const OPERATIONS = [
 	/** Builds text from already coerced String or Number parts. */
 	{
 		name: "templateConcat",
-		operands: atLeast(2, { most: STRING_CONCAT_MAX_INPUTS }),
+		operands: atLeast(2, { most: MAX_STRING_CONCAT_INPUTS }),
 		paths: dispatched(Type.string),
 	},
 	{ name: "regexpExecCall", operands: exactly(3), paths: direct("regexpExecCall", ANY) },

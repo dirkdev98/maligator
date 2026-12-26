@@ -111,8 +111,8 @@ const MEMORY: ReadonlyArray<Memory> = [
 
 interface Case {
 	readonly emit: (asm: Assembler) => void;
-	/** Intel syntax as LLVM prints it; a function of the instruction's offset for branches. */
-	readonly text: string | ((offset: number) => string);
+	/** Intel syntax, with branches using the instruction's byte range. */
+	readonly text: string | ((start: number, end: number) => string);
 }
 
 function cases(): Array<Case> {
@@ -315,7 +315,7 @@ function cases(): Array<Case> {
 	for (const [condition, code] of CONDITIONS) {
 		add(`j${condition} 0x0`, (asm) => asm.jcc(code, 0));
 		add(
-			(offset) => `j${condition} 0x${(offset + 6).toString(16)}`,
+			(_, end) => `j${condition} 0x${end.toString(16)}`,
 			(asm) => {
 				const next = asm.label();
 				asm.jcc(code, next);
@@ -344,7 +344,9 @@ function assembled() {
 	}
 	const { code, relocations } = asm.finish();
 	const texts = all.map((entry, index) =>
-		typeof entry.text === "string" ? entry.text : entry.text(starts[index]!),
+		typeof entry.text === "string"
+			? entry.text
+			: entry.text(starts[index]!, starts[index + 1] ?? code.length),
 	);
 	return { code, relocations, starts, texts };
 }
@@ -380,6 +382,15 @@ test.each<[string, (asm: Assembler) => void, string]>([
 	expect(() => emit(new Assembler())).toThrow(error);
 });
 
+/** Normalize LLVM's spacing and radix while preserving register and operand widths. */
+function normalized(text: string): string {
+	return text
+		.toLowerCase()
+		.replace(/\b(?:0x[0-9a-f]+|[0-9]+)\b/g, (value) => BigInt(value).toString())
+		.replace(/\s+/g, " ")
+		.replace(/\s*([+,*-]|\[|\])\s*/g, "$1");
+}
+
 test.skipIf(!objdump)(
 	"every assembler form disassembles to the instruction it encodes",
 	() => {
@@ -397,7 +408,7 @@ test.skipIf(!objdump)(
 		);
 		const mismatches = texts.flatMap((text, index) => {
 			const got = actual.get(starts[index]!);
-			return got === text
+			return got !== undefined && normalized(got) === normalized(text)
 				? []
 				: [`${starts[index]!.toString(16)}: want ${text}, got ${got}`];
 		});

@@ -10,7 +10,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = "tests/local/from-entries-borrowed-pairs.js";
+const referenceOutput = cacheNodeReference((kind: string) =>
+	oracle(fixture, { FROM_ENTRIES_KIND: kind }),
+);
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-from-entries-pairs-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -42,7 +48,6 @@ describe("Object.fromEntries entry pairs", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves live cursor, coercion and abrupt behavior under %s primordials",
 		(primordials) => {
-			const fixture = "tests/local/from-entries-borrowed-pairs.js";
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				entryGoal: "script",
@@ -64,7 +69,7 @@ describe("Object.fromEntries entry pairs", () => {
 			] as const) {
 				const env = { FROM_ENTRIES_KIND: kind };
 				// IteratorStepValue abrupt completion never closes; Node incorrectly closes this case.
-				const expected = kind === "abrupt" ? "abrupt 1 1\n" : oracle(fixture, env);
+				const expected = kind === "abrupt" ? "abrupt 1 1\n" : referenceOutput(kind);
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

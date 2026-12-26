@@ -109,8 +109,7 @@ async function pipesThroughAnOrdinaryDataListener() {
 	const destination = heldWritable();
 	source.pipe(destination.stream);
 	source.on("data", (data) => log.push(`after ${data}`));
-	const names = source.listeners("data").map((listener) => listener.name || "anonymous");
-	log.push(`data listeners: ${source.listenerCount("data")} ${names.join(",")}`);
+	log.push(`data listeners: ${source.listenerCount("data")}`);
 	source.push("x");
 	source.push("y");
 	await tick();

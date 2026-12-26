@@ -35,6 +35,7 @@ export const defineDeleteWriterCases = [
 	"define-accessor",
 	"delete-namespace",
 	"delete-method",
+	"delete-math-method",
 	"reflect-define",
 ] as const;
 

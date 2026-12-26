@@ -34,6 +34,7 @@ import {
 	type CommandRecord,
 } from "../controls/command.ts";
 import { legacyRevision, legacyTreeFlag } from "../controls/legacy-tree.ts";
+import { textSection } from "../controls/native-inspection.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
@@ -41,6 +42,7 @@ import {
 	writeResult,
 } from "../manifest.ts";
 import { storedHead } from "../scaling/harness.ts";
+import { compareAllocations } from "./allocations.ts";
 
 const programs = selectionFlag("programs", ["numeric", "property", "boundary"] as const);
 type Program = (typeof programs)[number];
@@ -83,19 +85,6 @@ function sourceDigest(program: Program): string {
 			.update(readFileSync(path.join(directory, name)));
 	}
 	return hash.digest("hex");
-}
-
-/** The bytes of one `__TEXT` section, summed over an archive's members. */
-function textSection(file: string, section: string): number {
-	const output = runCommand("size", ["/usr/bin/size", "-m", file]).stdout;
-	// Executables print `Section __text`, archive members `Section (__TEXT, __text)`.
-	const pattern = new RegExp(
-		`Section (?:${section}|\\(__TEXT, ${section}\\)): (\\d+)`,
-		"g",
-	);
-	let bytes = 0;
-	for (const match of output.matchAll(pattern)) bytes += Number(match[1]);
-	return bytes;
 }
 
 function preparePack(): string {
@@ -160,7 +149,10 @@ function buildPoc(program: Program, pack: string): Built {
 	};
 }
 
+const LEGACY_STAMP_SCHEMA = 1;
+
 interface LegacyStamp {
+	readonly schema: typeof LEGACY_STAMP_SCHEMA;
 	readonly sourceDigest: string;
 	readonly legacyRevision: string;
 	readonly executable: string;
@@ -175,6 +167,7 @@ function buildLegacy(program: Program): Built {
 		const stamp = JSON.parse(readFileSync(stampFile, "utf8")) as LegacyStamp;
 		const executable = path.join(root, stamp.executable);
 		if (
+			stamp.schema === LEGACY_STAMP_SCHEMA &&
 			stamp.sourceDigest === digest &&
 			stamp.legacyRevision === legacyRevision &&
 			existsSync(executable)
@@ -209,6 +202,7 @@ function buildLegacy(program: Program): Built {
 	if (command.status !== 0 || executable === undefined || !existsSync(executable))
 		throw new Error(`legacy build ${program} failed\n${command.stderr.slice(-4000)}`);
 	const stamp: LegacyStamp = {
+		schema: LEGACY_STAMP_SCHEMA,
 		sourceDigest: digest,
 		legacyRevision,
 		executable: path.relative(root, executable),
@@ -381,36 +375,6 @@ function allocationRun(built: Built) {
 			.split("\n")
 			.filter((line) => line.length > 0 && !/^\[(gc-stats|heap-census)\]/.test(line))
 			.length,
-	};
-}
-
-/**
- * Allocation comparison against identical-run noise: a difference inside the
- * larger side's run-to-run spread is noise; one outside it is a change.
- */
-function compareAllocations(
-	legacy: ReadonlyArray<ReturnType<typeof allocationRun>>,
-	poc: ReadonlyArray<ReturnType<typeof allocationRun>>,
-) {
-	const series = (runs: typeof legacy) =>
-		runs.map((run) => run.gc.allocated_bytes ?? Number.NaN);
-	const spread = (values: ReadonlyArray<number>) =>
-		Math.max(...values) - Math.min(...values);
-	const left = series(legacy);
-	const right = series(poc);
-	const noise = Math.max(spread(left), spread(right));
-	const delta = median(right) - median(left);
-	return {
-		legacyMedianBytes: median(left),
-		pocMedianBytes: median(right),
-		deltaBytes: delta,
-		noiseBytes: noise,
-		verdict:
-			Math.abs(delta) <= noise
-				? "within noise"
-				: delta > 0
-					? "poc allocates more"
-					: "poc allocates less",
 	};
 }
 

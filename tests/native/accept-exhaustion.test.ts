@@ -44,8 +44,16 @@ async function eventually(port: number, request: string): Promise<string> {
 }
 
 const cpuRequest = "GET /cpu HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-const cpuMicros = (response: string) =>
-	Number(response.slice(response.indexOf("\r\n\r\n") + 4));
+function cpuMicros(response: string): number {
+	const boundary = response.indexOf("\r\n\r\n");
+	expect(boundary, response).toBeGreaterThan(0);
+	expect(response.slice(0, boundary), response).toMatch(/^HTTP\/1\.[01] 200\b/);
+	const body = response.slice(boundary + 4).trim();
+	expect(body, response).toMatch(/^\d+$/);
+	const sample = Number(body);
+	expect(Number.isFinite(sample), response).toBe(true);
+	return sample;
+}
 
 describe("listeners out of descriptors", () => {
 	let bin: string;
@@ -100,7 +108,9 @@ describe("listeners out of descriptors", () => {
 
 			const after = cpuMicros(await eventually(httpPort, cpuRequest));
 			const elapsedMs = performance.now() - started;
-			expect((after - before) / 1000).toBeLessThan(elapsedMs * 0.4);
+			const cpuMs = (after - before) / 1000;
+			expect(cpuMs).toBeGreaterThanOrEqual(0);
+			expect(cpuMs).toBeLessThan(elapsedMs * 0.4);
 			expect(await eventually(echoPort, "ping")).toBe("ping");
 		} finally {
 			for (const socket of sockets) socket.destroy();

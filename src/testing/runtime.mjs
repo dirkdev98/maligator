@@ -254,8 +254,7 @@ function applyMatcher(
 			pass =
 				typeof received === "string"
 					? received.includes(expected)
-					: Array.isArray(received) &&
-						received.some((item) => deepEqual(item, expected, false));
+					: Array.isArray(received) && received.some((item) => sameValue(item, expected));
 			break;
 		case "toHaveLength":
 			pass = received != null && received.length === expected;

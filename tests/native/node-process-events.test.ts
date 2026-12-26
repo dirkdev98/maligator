@@ -151,6 +151,7 @@ describe("process as an EventEmitter", () => {
 	let eventsInterpreted: string;
 	let processWithoutEvents: string;
 	let shutdown: string;
+	let defaultOutput: string | undefined;
 
 	beforeAll(() => {
 		events = buildNativeBinary({
@@ -181,7 +182,7 @@ describe("process as an EventEmitter", () => {
 	}, 900_000);
 
 	it("passes the identity, dispatch, and beforeExit self-checks", () => {
-		assertResultPass(runToStdout(events));
+		assertResultPass((defaultOutput ??= runToStdout(events)));
 	});
 
 	it("passes the same self-checks on the interpreter", () => {
@@ -193,7 +194,7 @@ describe("process as an EventEmitter", () => {
 	});
 
 	it("emits beforeExit once per drain, re-notifying rescheduled work", () => {
-		const lines = runToStdout(events)
+		const lines = (defaultOutput ??= runToStdout(events))
 			.split("\n")
 			.map((line) => line.trim())
 			.filter((line) => line.startsWith("BEFORE_EXIT") || line.startsWith("RESCHEDULED"));
@@ -322,6 +323,7 @@ describe("process as an EventEmitter", () => {
 			env: { ...process.env, NODE_SIGNAL_MODE: "no-before-exit-on-throw" },
 		});
 		expectSpawnTermination(run, 1);
+		expect(run.stderr).toContain("fatal-top-level");
 		expect(run.stdout).not.toContain("BEFORE_EXIT");
 	});
 

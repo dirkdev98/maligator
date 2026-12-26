@@ -31,11 +31,12 @@ describe("directed C handle views", () => {
 			},
 			functions: {},
 		});
-		expect(plan.handles.get("ViewDerived")).toMatchObject({
-			views: ["ViewBase", "ViewMiddle"],
-			family: "ViewBase",
-		});
-		expect(plan.handles.get("ViewBase")).toMatchObject({ views: [], family: "ViewBase" });
+		const derived = plan.handles.get("ViewDerived");
+		const base = plan.handles.get("ViewBase");
+		expect(derived?.views.toSorted()).toEqual(["ViewBase", "ViewMiddle"]);
+		expect(base?.views).toEqual([]);
+		expect(derived?.family).toBeDefined();
+		expect(derived?.family).toBe(base?.family);
 	});
 	it("rejects two callable declarations with the same property name in one family", () => {
 		expect(() =>

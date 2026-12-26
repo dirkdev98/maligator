@@ -80,12 +80,14 @@ console.log(runInThisContext === commonjs.runInThisContext);
 try {
 	runInThisContext("40 + 2");
 } catch (error) {
-	console.log(error.message);
+	if (!/eval.*disabled/i.test(error.message) || !error.message.includes("engine.eval"))
+		throw error;
+	console.log("rejected");
 }
 `,
 			"common.cjs": 'module.exports = require("vm");',
 		},
-		"true\neval is disabled in this build (engine.eval is false)\n",
+		"true\nrejected\n",
 	);
 });
 

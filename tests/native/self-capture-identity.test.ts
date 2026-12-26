@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/self-capture-identity.cjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-self-capture-"));
@@ -48,9 +53,11 @@ describe.each(["conservative", "precise"] as const)(
 			},
 		])("$behavior", ({ scenario }) => {
 			const env = { SELF_CAPTURE_CASE: scenario };
-			const expected = nodeReferenceOutput([fixture], {
-				env: { ...process.env, ...env },
-			});
+			const expected = nodeReference(scenario, () =>
+				nodeReferenceOutput([fixture], {
+					env: { ...process.env, ...env },
+				}),
+			);
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				expect(runToStdout(binary, { env })).toBe(expected);
 				expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);

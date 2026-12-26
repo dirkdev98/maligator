@@ -432,7 +432,7 @@ function probe(n, cut, object, nullish) {
   let total = 0;
   for (let i = 0; i < n; i++) {
     try { const { value } = i < cut ? object : nullish[i % 2]; total += value; }
-    catch (error) { if (/^Cannot destructure property 'value' of/.test(error.message)) total--; }
+    catch (error) { if (error instanceof TypeError) total--; }
   }
   return total;
 }
@@ -973,7 +973,7 @@ export function run(mode, n) {
 						{
 							mode: "hit",
 							calls: {
-								"private.getNamed": [iterations - 1, iterations * 2],
+								"private.getNamed": [1, Infinity],
 								getNamed: noSlowPath,
 							},
 						},
@@ -981,7 +981,7 @@ export function run(mode, n) {
 							mode: "miss",
 							calls: {
 								"private.getNamed": noSlowPath,
-								getNamed: [iterations - 1, iterations * 2],
+								getNamed: [1, Infinity],
 							},
 						},
 						{

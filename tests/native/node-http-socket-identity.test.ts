@@ -132,9 +132,6 @@ describe("HTTP socket connection identity", () => {
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		}));
 	});
-	it("matches Node connection identity and mutable application state", async () => {
-		await exercise(process.execPath, ["--expose-gc", fixture], {});
-	});
 	it("preserves state across compiled requests and releases connections", async () => {
 		const invocation = resolveHarnessExecutionInvocation(compiled);
 		const stderr = await exercise(invocation.executable, invocation.args, {

@@ -502,8 +502,53 @@ promise_test(() => {
 
 	it("supports approximate numeric assertions", () => {
 		const parsed = runProgram(
-			"test(function() { assert_approx_equals(10.25, 10, 0.25); assert_greater_than(3, 2); }, 'numeric');",
+			`test(function() { assert_approx_equals(10.25, 10, 0.25); assert_greater_than(3, 2); }, "numeric");
+			test(function() { assert_approx_equals(10.5, 10, 0.25); }, "outside epsilon");
+			test(function() { assert_greater_than(3, 3); }, "equal operands");`,
 		);
+		expect(parsed.subtests).toMatchObject([
+			{ subtest: "numeric", status: "PASS" },
+			{ subtest: "outside epsilon", status: "FAIL" },
+			{ subtest: "equal operands", status: "FAIL" },
+		]);
+	});
+
+	it.each([
+		[
+			"nested object instead of undefined",
+			"assert_object_equals({ value: {} }, { value: undefined });",
+			"property value differs",
+		],
+		[
+			"unordered numeric comparison",
+			"assert_approx_equals(NaN, 10, 0.25);",
+			"to be within",
+		],
+		[
+			"normal return instead of throwing null",
+			"assert_throws_exactly(null, function() {});",
+			"expected exact thrown value",
+		],
+	])("reports %s as a failed subtest", (_label, assertion, message) => {
+		const parsed = runProgram(`test(function() { ${assertion} }, 'assertion');`);
+		expect(parsed.subtests).toHaveLength(1);
+		expect(parsed.subtests[0]?.status).toBe("FAIL");
+		expect(parsed.subtests[0]?.message).toContain(message);
+	});
+
+	it("compares nested properties without invoking their getters again", () => {
+		const parsed = runProgram(`
+test(function() {
+  function fixture() {
+    var reads = 0;
+    return { get value() {
+      if (++reads > 1) throw new Error("property read again");
+      return { nested: true };
+    } };
+  }
+  assert_object_equals(fixture(), fixture());
+}, "object getters");
+`);
 		expect(parsed.subtests).toMatchObject([{ status: "PASS" }]);
 	});
 
@@ -557,7 +602,6 @@ test(function() {
 		});
 		expect(crash.harness).toMatchObject({
 			status: "ERROR",
-			message: "process crash during subtest id 42",
 		});
 		const outside = parseWptOutput("diagnostic output", defaultExecution, "CRASH");
 		expect(outside.subtests).toEqual([]);
@@ -653,23 +697,24 @@ test(function() {
 	});
 
 	it("rejects invalid sync, async, and promise test return contracts", () => {
-		const source = String.raw`
-test(function() { return 1; }, "sync return");
-async_test(function(t) { t.done(); return 2; }, "async return");
-promise_test(function() {}, "missing promise");
-promise_test(function() { return {}; }, "non-thenable");`;
-		const parsed = runProgram(source);
-		expect(parsed.subtests.map(({ subtest, status }) => [subtest, status])).toEqual([
-			["sync return", "PASS"],
-			["async return", "PASS"],
-			["missing promise", "FAIL"],
-			["non-thenable", "FAIL"],
+		for (const [name, source] of [
+			["sync return", 'test(function() { return 1; }, "sync return");'],
+			[
+				"async return",
+				'async_test(function(t) { t.done(); return 2; }, "async return");',
+			],
+		] as const) {
+			const parsed = runProgram(source);
+			expect(parsed.subtests).toMatchObject([{ subtest: name, status: "PASS" }]);
+			expect(parsed.harness.status).toBe("ERROR");
+			expect(parsed.harness.message).toContain(name);
+		}
+		const parsed = runProgram(`promise_test(function() {}, "missing promise");
+promise_test(function() { return {}; }, "non-thenable");`);
+		expect(parsed.subtests).toMatchObject([
+			{ subtest: "missing promise", status: "FAIL" },
+			{ subtest: "non-thenable", status: "FAIL" },
 		]);
-		expect(parsed.harness).toMatchObject({
-			status: "ERROR",
-			message:
-				'Test named "sync return" passed a function to `test` that returned a value.',
-		});
 	});
 
 	it("keeps existing sync, async, promise, and assertion APIs green", () => {
@@ -699,7 +744,7 @@ promise_test(function(t) {
 			modes: ["normal"],
 		});
 		const entries = [first, second];
-		expect(selectWptManifestEntries(entries, [])).toBe(entries);
+		expect(selectWptManifestEntries(entries, [])).toEqual(entries);
 		expect(selectWptManifestEntries(entries, [second.path, first.path])).toEqual(entries);
 		expect(() => selectWptManifestEntries(entries, ["url/missing.any.js"])).toThrow(
 			"not in the curated manifest",

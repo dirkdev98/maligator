@@ -164,7 +164,7 @@ describe("inherited built-in method and native call caches", () => {
 		]);
 	});
 
-	it("uses the same miss/fill path in the interpreter", () => {
+	it("handles repeated method loads, calls, shadows, prototypes, realms, and completions in the interpreter", () => {
 		assertExactLines(runToStdout(interpreted, { env: { MAL_HOST_GC: "1" } }), [
 			"inherited-method-cache PASS",
 		]);
@@ -221,22 +221,33 @@ describe("inherited built-in method and native call caches", () => {
 		["compiled", () => localValidityCompiled],
 		["interpreted", () => localValidityInterpreted],
 	])("keeps unrelated prototype mutations chain-local in %s mode", (_name, binary) => {
-		const result = spawnSync(binary(), [], {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-			encoding: "utf-8",
-		});
-		if (result.error !== undefined) throw result.error;
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		assertExactLines(result.stdout, ["inherited-chain-local-validity PASS"]);
-		const line = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
-		expect(line).toBeDefined();
-		const field = (name: string): number =>
-			Number(line?.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
-		expect(field("inherited_fills")).toBe(1);
-		expect(field("load_inherited_hits")).toBe(14);
-		expect(field("prototype_epoch_invalidations")).toBeGreaterThan(0);
+		const probe = (scenario: string) => {
+			const result = spawnSync(binary(), [scenario], {
+				env: { ...process.env, MAL_PERF_STATS: "1" },
+				encoding: "utf-8",
+			});
+			if (result.error !== undefined) throw result.error;
+			expect(result.status, result.stderr || result.stdout).toBe(0);
+			assertExactLines(result.stdout, ["inherited-chain-local-validity PASS"]);
+			const line = result.stderr
+				.split("\n")
+				.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
+			expect(line).toBeDefined();
+			const field = (name: string): number =>
+				Number(line?.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
+			return {
+				fills: field("inherited_fills"),
+				hits: field("load_inherited_hits"),
+				invalidations: field("prototype_epoch_invalidations"),
+			};
+		};
+		const control = probe("control");
+		const mutation = probe("mutate");
+		expect(control.fills).toBeGreaterThan(0);
+		expect(control.hits).toBeGreaterThan(0);
+		expect(mutation.invalidations).toBeGreaterThan(control.invalidations);
+		expect(mutation.fills).toBe(control.fills);
+		expect(mutation.hits).toBe(control.hits);
 	});
 
 	it.each([
@@ -348,24 +359,29 @@ describe("inherited built-in method and native call caches", () => {
 	it.each([
 		["compiled", () => slotCompiled],
 		["interpreted", () => slotInterpreted],
-	])("reports exact inherited slot fills and hits in %s mode", (_name, binary) => {
-		const result = spawnSync(binary(), [], {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-			encoding: "utf-8",
-		});
-		if (result.error !== undefined) throw result.error;
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		assertExactLines(result.stdout, ["inherited-property-slot-cache PASS"]);
-		const line = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
-		expect(line).toBeDefined();
-		const field = (name: string): number =>
-			Number(line?.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
-		// The two loops inline loadProbe independently, producing two cache sites.
-		expect(field("inherited_fills")).toBe(2);
-		expect(field("load_inherited_hits")).toBe(13);
-	});
+	])(
+		"reuses cached inherited slots across a value replacement in %s mode",
+		(_name, binary) => {
+			const result = spawnSync(binary(), [], {
+				env: { ...process.env, MAL_PERF_STATS: "1" },
+				encoding: "utf-8",
+			});
+			if (result.error !== undefined) throw result.error;
+			expect(result.status, result.stderr || result.stdout).toBe(0);
+			expect(result.stdout).toMatch(/^inherited-property-slot-cache PASS$/m);
+			const line = result.stderr
+				.split("\n")
+				.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
+			expect(line).toBeDefined();
+			const field = (name: string): number =>
+				Number(line?.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
+			const reads = Number(result.stdout.match(/^probe reads=(\d+)$/m)?.[1]);
+			// Both phases may warm a site, and the holder update may require a refill.
+			const allowedMisses = 3;
+			expect(reads).toBeGreaterThan(allowedMisses);
+			expect(field("load_inherited_hits")).toBeGreaterThanOrEqual(reads - allowedMisses);
+		},
+	);
 });
 
 it("keeps colliding inherited shared rows independent across eviction and GC", () => {

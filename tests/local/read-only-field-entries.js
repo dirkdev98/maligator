@@ -93,8 +93,10 @@ class Mutator {
 	}
 }
 const negative = [new Identity(), new Retainer(), new Mutator()];
-const returned = negative[0].read({ net: 4 });
-check(returned[0].net, returned[1]);
+const identityInput = { net: 4 };
+const returned = negative[0].read(identityInput);
+check(returned[0], identityInput);
+check(returned[1], 4);
 check(negative[1].read({ net: 8 }), 8);
 check(retained.net, 8);
 check(negative[2].read({ net: 10 }), 11);

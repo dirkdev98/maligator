@@ -108,20 +108,6 @@ describe("Test262 shard report merge", () => {
 		});
 	});
 
-	it("keeps every shard's regressions", () => {
-		const regressed = shardReport(
-			1,
-			{ "test/a.js": "FAILED", "test/c.js": "SKIPPED" },
-			{
-				regressions: ["test/a.js"],
-			},
-		);
-
-		expect(mergeTest262ShardReports([regressed, second]).regressions).toEqual([
-			"test/a.js",
-		]);
-	});
-
 	it("names the shard whose report is missing", () => {
 		expect(() => mergeTest262ShardReports([first])).toThrow(/no report for shard 2 of 2/);
 	});

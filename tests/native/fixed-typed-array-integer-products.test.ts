@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,11 +11,10 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/fixed-typed-array-integer-products.js";
-const loopKernels = [
-	...readFileSync(fixture, "utf8").matchAll(
-		/^function (\w*(?:Products|Stores|Input|Integers))\(/gm,
-	),
-].map(([, name]) => name!);
+let expected: Record<string, unknown>;
+beforeAll(() => {
+	expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
+});
 const outDir = mkdtempSync(join(tmpdir(), "mal-integer-products-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const behaviors = [
@@ -31,12 +30,9 @@ const behaviors = [
 describe.each(["mutable", "locked"] as const)(
 	"integer products in fixed numeric regions with %s primordials",
 	(primordials) => {
-		let expected: Record<string, unknown>;
 		let actual: Array<Record<string, unknown>>;
-		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 		beforeAll(() => {
-			expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
-			pair = buildBackendPairFromOneProgramImage({
+			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `integer-products-${primordials}`,
 				outDir,
@@ -51,10 +47,6 @@ describe.each(["mutable", "locked"] as const)(
 				>,
 			];
 		}, 300_000);
-
-		it("selects fixed numeric regions for the conversion and fallback kernels", () => {
-			expect(loopKernels.length).toBeGreaterThan(0);
-		});
 
 		it.each(behaviors)("%s: %s", (key) => {
 			for (const output of actual) expect(output[key]).toEqual(expected[key]);

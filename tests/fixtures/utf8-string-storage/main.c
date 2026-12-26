@@ -229,15 +229,21 @@ static bool encoded_storage_trims_to_the_allocator_size_class(MalVm *vm) {
             units[i] = pattern == 0 ? (i % 64 == 0 ? 0xe9 : 'a')
                 : pattern == 1 ? 0x100 : (i % 2 == 0 ? 0xd83d : 0xde00);
         }
-        usize expected_length;
-        byte *expected = mal_utf8_encode(units, length, &expected_length);
-        CHECK(expected != nullptr);
+        usize expected_length = pattern == 0 ? length + length / 64 : 2 * length;
         MalString *string = mal_string_new_copy(&vm->heap, units, length);
         usize written;
         byte *encoded = mal_node_buffer_decode_string(vm,
             mal_value_from_string(string), MAL_VALUE_UNDEFINED, &written);
         CHECK(encoded != nullptr && written == expected_length);
-        CHECK(memcmp(encoded, expected, written) == 0);
+        static const u8 latin1[] = {0xc3, 0xa9};
+        static const u8 bmp[] = {0xc4, 0x80};
+        static const u8 astral[] = {0xf0, 0x9f, 0x98, 0x80};
+        for (usize i = 0; i < written; i++) {
+            usize offset = i % 65;
+            u8 expected = pattern == 0 ? (offset < countof(latin1) ? latin1[offset] : 'a')
+                : pattern == 1 ? bmp[i % countof(bmp)] : astral[i % countof(astral)];
+            CHECK((u8) encoded[i] == expected);
+        }
         byte *exact = malloc(written);
         CHECK(exact != nullptr);
 #if defined(__APPLE__)
@@ -246,7 +252,6 @@ static bool encoded_storage_trims_to_the_allocator_size_class(MalVm *vm) {
         CHECK(malloc_usable_size(encoded) <= malloc_usable_size(exact));
 #endif
         free(exact);
-        free(expected);
         MalValue buffer = mal_node_buffer_from_owned_bytes(vm, encoded, written);
         CHECK(vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_typed_array_object(buffer));
         CHECK(mal_value_to_typed_array_object(buffer)->buffer->allocation_capacity == written);

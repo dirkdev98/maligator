@@ -43,7 +43,7 @@ const kinds = {
 			transform: (chunk, encoding, done) => end(chunk, () => done(null, chunk)),
 		}),
 };
-const settled = () => new Promise((done) => setTimeout(done, 5));
+const settled = () => new Promise((done) => setImmediate(done));
 
 void (async () => {
 	for (const [kind, create] of Object.entries(kinds))

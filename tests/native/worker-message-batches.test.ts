@@ -41,10 +41,13 @@ describe("Node-policy ports delivering queued messages in batches", () => {
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 	function matchesNode(label: string): void {
-		for (const run of runs)
-			expect(`${run.env}: ${run.scenarios.get(label)}`).toBe(
-				`${run.env}: ${node.get(label)}`,
-			);
+		const expected = node.get(label);
+		expect(expected, `Node: ${label}`).toBeDefined();
+		for (const run of runs) {
+			const actual = run.scenarios.get(label);
+			expect(actual, `${run.env}: ${label}`).toBeDefined();
+			expect(actual, `${run.env}: ${label}`).toBe(expected);
+		}
 	}
 
 	it("runs nextTicks and microtasks after every message of a same-thread burst", () => {

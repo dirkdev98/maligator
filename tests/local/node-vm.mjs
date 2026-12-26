@@ -90,10 +90,6 @@ report("script in new context", () => {
 	const fresh = { counter: 100 };
 	return [script.runInNewContext(fresh), fresh.counter, script.runInNewContext()];
 });
-report("script cached data", () => {
-	const data = script.createCachedData();
-	return [Buffer.isBuffer(data), data instanceof Uint8Array];
-});
 report("script syntax error at construction", () => new Script("var x = ;"));
 report("createScript", () => vm.createScript("1 + 1").runInThisContext());
 

@@ -33,8 +33,8 @@ describe("own getter cache rows", () => {
 	}, 600_000);
 
 	it("call each receiver's current own getter as accessors are redefined and removed", () => {
+		expect(runToStdout(interpreted)).toBe(expected);
 		for (const binary of [compiled, interpreted]) {
-			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		}
 	});

@@ -50,6 +50,9 @@ describe("WHATWG TransformStream, text and compression streams", () => {
 			compiled: true,
 		});
 		// Inflating the 128 MiB of zeros in one step grows by all of it before the read.
-		expect(Number(runToStdout(binary))).toBeLessThan(16);
+		const output = runToStdout(binary);
+		const measurement = /^RSS delta MiB (-?\d+)\n$/.exec(output);
+		if (measurement === null) throw new Error(`Missing RSS measurement in ${output}`);
+		expect(Number(measurement[1])).toBeLessThan(16);
 	}, 600_000);
 });

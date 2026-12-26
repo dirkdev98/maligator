@@ -15,12 +15,10 @@ if (mode === "mandatory") {
 	}
 } else if (mode === "queued") {
 	c.worker_hold();
-	const resources: Array<c.WorkerResource> = [];
 	let failed = false;
 	try {
 		for (let value = 0; value < 4096 && !failed; value++) {
 			const resource = c.worker_open(value)!;
-			resources.push(resource);
 			c.worker_watch(resource, () => {});
 			void c.worker_close_async(resource).catch((error: unknown) => {
 				if (!(error instanceof Error) || !error.message.includes("scheduled"))
@@ -32,7 +30,6 @@ if (mode === "mandatory") {
 			await Promise.resolve();
 		}
 		if (!failed) throw new Error("worker queue did not reject within the test budget");
-		if (resources.length === 0) throw new Error("no queued resources");
 	} finally {
 		c.worker_unblock_later();
 	}

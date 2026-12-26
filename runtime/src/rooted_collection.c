@@ -103,18 +103,18 @@ void mal_rooted_value_list_init(MalRootedValueList *list) {
     mal_gc_root(&list->root_span, nullptr, 0);
 }
 
-void mal_rooted_value_list_append(MalRootedValueList *list, MalValue value) {
+bool mal_rooted_value_list_try_append(MalRootedValueList *list, MalValue value) {
     if (list->count == list->capacity) {
         usize capacity;
         usize bytes;
         if (!mal_rooted_collection_capacity(
                 list->capacity, list->count + 1, sizeof(MalValue),
                 &capacity, &bytes)) {
-            abort();
+            return false;
         }
         MalValue *values = malloc(bytes);
         if (values == nullptr) {
-            abort();
+            return false;
         }
         if (list->count != 0) {
             memcpy(values, list->values, list->count * sizeof(MalValue));
@@ -126,6 +126,11 @@ void mal_rooted_value_list_append(MalRootedValueList *list, MalValue value) {
     }
     list->values[list->count++] = value;
     list->root_span.count = (i32) list->count;
+    return true;
+}
+
+void mal_rooted_value_list_append(MalRootedValueList *list, MalValue value) {
+    if (!mal_rooted_value_list_try_append(list, value)) abort();
 }
 
 void mal_rooted_value_list_dispose(MalRootedValueList *list) {

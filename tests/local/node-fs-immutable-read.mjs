@@ -18,7 +18,7 @@ const file = path.join(root, "data");
 writeFileSync(file, "abcd");
 
 const immutable = () => new Uint8Array(new ArrayBuffer(4).transferToImmutable());
-const describe = (error) => `${error.name} ${error.code} ${error.message}`;
+const describe = (error) => `${error.name} ${error.code}`;
 const settle = (run) =>
 	new Promise((resolve) => {
 		try {

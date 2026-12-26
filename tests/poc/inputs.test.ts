@@ -11,10 +11,11 @@ import {
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, test } from "vitest";
+import { isCompileError } from "../../src/compiler/diagnostics.ts";
 import { build, BuildSession } from "../../src/driver/build.ts";
 import { readInputState, settled, unchangedInput } from "../../src/driver/inputs.ts";
 import { Trace } from "../../src/driver/trace.ts";
-import { removeProjects, scratchRoot, sourceProject } from "./support.ts";
+import { cleanCopy, removeProjects, scratchRoot, sourceProject } from "./support.ts";
 import type { Project } from "./support.ts";
 
 afterAll(removeProjects);
@@ -90,6 +91,7 @@ describe("inputs across processes", () => {
 
 	test("an edit reads only the edited source and the manifest that decides its format", async () => {
 		const target = await published();
+		const previous = readFileSync(target.output);
 		writeFileSync(
 			source(target, "main.js"),
 			FILES["main.js"].replace("value + part", "value * part"),
@@ -97,7 +99,14 @@ describe("inputs across processes", () => {
 		await delay(SETTLED_MS);
 		const { counters, details } = await newProcess(target);
 		expect(details.changedInputs).toEqual([source(target, "main.js")]);
-		expect(counters.sourceBytesRead).toBe(sourceBytes(target, "main.js", "package.json"));
+		expect(counters.sourceBytesRead).toBeLessThanOrEqual(
+			sourceBytes(target, "main.js", "package.json"),
+		);
+		const clean = cleanCopy(target);
+		await newProcess(clean);
+		const edited = readFileSync(target.output);
+		expect(edited.equals(previous)).toBe(false);
+		expect(edited.equals(readFileSync(clean.output))).toBe(true);
 	});
 
 	test("a source touched without a byte change is read once and trusted after", async () => {
@@ -161,9 +170,15 @@ describe("inputs across processes", () => {
 	test("a removed source fails the build", async () => {
 		const target = await published();
 		rmSync(source(target, "value.js"));
-		await expect(newProcess(target)).rejects.toMatchObject({
-			diagnostics: [{ message: 'cannot find module "./value.js"' }],
-		});
+		await expect(newProcess(target)).rejects.toSatisfy(
+			(error: unknown) =>
+				isCompileError(error) &&
+				error.diagnostics.some(
+					({ earlyError, message }) =>
+						earlyError?.code === "ERR_MODULE_NOT_FOUND" &&
+						/["']\.\/value\.js["']/.test(message),
+				),
+		);
 	});
 
 	test.each([
@@ -249,15 +264,12 @@ describe("inputs across processes", () => {
 describe("when an identity vouches for a file", () => {
 	test("a write of the same size right after a read is never missed", () => {
 		const file = path.join(scratchRoot(), "source.js");
-		const until = Date.now() + 2_000;
-		let writes = 0;
-		for (; Date.now() < until; writes++) {
+		for (let writes = 0; writes < 100; writes++) {
 			writeFileSync(file, String(writes % 2));
 			const known = readInputState(file);
 			writeFileSync(file, String((writes + 1) % 2));
 			expect(unchangedInput(file, known)).toBe(false);
 		}
-		expect(writes).toBeGreaterThan(100);
 	});
 
 	const SECOND = 1_000_000_000n;

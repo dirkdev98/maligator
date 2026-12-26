@@ -46,14 +46,24 @@ describe.skipIf(!buildsNative)("a build whose entries contradict their code", ()
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	const entriesOf = (target: Project, args: ReadonlyArray<string> = []) => {
+	const nodeOutput = (target: Project) => {
+		const node = spawnSync(process.execPath, [target.graph.entry], { encoding: "utf8" });
+		expect(node.status, node.stderr).toBe(0);
+		return node.stdout;
+	};
+
+	const entriesOf = (
+		target: Project,
+		expected: string,
+		args: ReadonlyArray<string> = [],
+	) => {
 		const { status, stderr, trace } = build(target, pack, args);
 		expect(status, stderr).toBe(0);
 		const printed = args.includes("portable")
 			? spawnSync(prepareRunner(pack).runner, [target.output], { encoding: "utf8" })
-					.stdout
-			: outputs(target).product;
-		expect(printed).toBe(outputs(target).node);
+			: spawnSync(target.output, [], { encoding: "utf8" });
+		expect(printed.status, printed.stderr).toBe(0);
+		expect(printed.stdout).toBe(expected);
 		return {
 			linked: trace!.families
 				.map(({ id }) => id)
@@ -67,10 +77,14 @@ describe.skipIf(!buildsNative)("a build whose entries contradict their code", ()
 		(workers) => {
 			const target = sourceProject(program(1));
 			const args = ["--workers", workers];
-			const chosen = entriesOf(cleanCopy(target), args);
+			const expected = nodeOutput(target);
+			const chosen = entriesOf(cleanCopy(target), expected, args);
 			expect(chosen.contradicted).toEqual([]);
 			expect(chosen.linked.some((id) => id.endsWith(":fields"))).toBe(true);
-			const { linked, contradicted } = entriesOf(target, [...args, ...CONTRADICTED]);
+			const { linked, contradicted } = entriesOf(target, expected, [
+				...args,
+				...CONTRADICTED,
+			]);
 			expect(linked).toEqual([]);
 			// One of each group that calls each other is enough to drop the whole group.
 			expect(contradicted.length).toBeGreaterThan(1);
@@ -97,11 +111,15 @@ console.log(length(+n, 2), area(n), kept(n, 3), last.x, last.y, width(n, 7), sca
 	test("does without an entry for the fields of a record that a caller keeps", () => {
 		const target = sourceProject({ "main.js": SPLITTING });
 		const nameOf = (id: string) => id.slice(id.lastIndexOf("#") + 1);
-		const chosen = entriesOf(cleanCopy(target)).linked.map(nameOf);
+		const expected = nodeOutput(target);
+		const chosen = entriesOf(cleanCopy(target), expected).linked.map(nameOf);
 		expect(chosen).toEqual(
 			expect.arrayContaining(["point:fields", "scaled:numbers", "span:fields"]),
 		);
-		const { linked, contradicted } = entriesOf(target, ["--fault", "contradict-fields"]);
+		const { linked, contradicted } = entriesOf(target, expected, [
+			"--fault",
+			"contradict-fields",
+		]);
 		expect(contradicted).toHaveLength(1);
 		const left = linked.map(nameOf);
 		expect(left).toContain("span:fields");
@@ -130,27 +148,33 @@ console.log(span({ from: n, to: 9 }, 3), span({ to: 4, from: 7 }, 2), scaled({ b
 			const target = sourceProject({ "main.js": TAKING });
 			const clean = cleanCopy(target);
 			const nameOf = (id: string) => id.slice(id.lastIndexOf("#") + 1);
-			const chosen = entriesOf(clean, args).linked.map(nameOf);
+			const expected = nodeOutput(target);
+			const chosen = entriesOf(clean, expected, args).linked.map(nameOf);
 			expect(chosen).toEqual(
 				expect.arrayContaining(["scaled:fields", "span:fields", "doubled:numbers"]),
 			);
-			const refused = entriesOf(target, [...args, "--fault", "contradict-arguments"]);
+			const refused = entriesOf(target, expected, [
+				...args,
+				"--fault",
+				"contradict-arguments",
+			]);
 			expect(refused.contradicted.length).toBeGreaterThan(0);
 			expect(refused.linked.map(nameOf)).toEqual(["doubled:numbers"]);
-			expect(entriesOf(target, args).linked.map(nameOf)).toEqual(chosen);
+			expect(entriesOf(target, expected, args).linked.map(nameOf)).toEqual(chosen);
 			expect(executableDigest(target)).toBe(executableDigest(clean));
 		},
 	);
 
 	test("leaves nothing that the next build would keep", () => {
 		const target = sourceProject(program(1));
-		entriesOf(target);
+		entriesOf(target, nodeOutput(target));
 		const { graph } = target;
 		writeFileSync(graph.entry, program(2)["main.js"]!);
-		entriesOf(target, CONTRADICTED);
-		entriesOf(target);
+		const expected = nodeOutput(target);
+		entriesOf(target, expected, CONTRADICTED);
+		entriesOf(target, expected);
 		const clean = cleanCopy(target);
-		entriesOf(clean);
+		entriesOf(clean, expected);
 		expect(executableDigest(target)).toBe(executableDigest(clean));
 	});
 

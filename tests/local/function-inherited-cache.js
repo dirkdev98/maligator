@@ -55,6 +55,8 @@ const derivedFunction = Object.setPrototypeOf(function () {}, constructor);
 lines.push(
 	`prototype ${readPrototype(derivedFunction) === derivedFunction.prototype} ` +
 		`${readPrototype(constructor) === constructor.prototype} ` +
-		`${Object.getPrototypeOf(readPrototype(constructor)) === Object.prototype}`,
+		`${Object.getPrototypeOf(readPrototype(constructor)) === Object.prototype} ` +
+		`${readPrototype(derivedFunction) !== readPrototype(constructor)} ` +
+		`${readPrototype(derivedFunction).constructor === derivedFunction}`,
 );
 console.log(lines.join("\n"));

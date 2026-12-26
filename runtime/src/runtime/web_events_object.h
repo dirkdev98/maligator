@@ -26,6 +26,7 @@ typedef struct MalEventListener {
     bool once;
     bool capture;
     bool passive;
+    bool resist_stop;
     bool removed;
 } MalEventListener;
 
@@ -80,6 +81,8 @@ MalValue mal_abort_signal_create(MalVm *vm);
 void mal_abort_signal_abort(MalVm *vm, MalValue signal, MalValue reason);
 void mal_abort_signal_add_algorithm(MalValue signal, MalValue algorithm);
 void mal_abort_signal_remove_algorithm(MalValue signal, MalValue algorithm);
+bool mal_abort_signal_listen_resistant(MalVm *vm, MalValue signal, MalValue callback);
+void mal_abort_signal_unlisten(MalVm *vm, MalValue signal, MalValue callback);
 
 /* Throw a DOMException backed by the installed intrinsic prototype and hidden
  * name/message slots. The helper roots all intermediate values across GC. */

@@ -180,7 +180,8 @@ for (const invoke of [c.array_fail, c.failAsync]) {
 const failNextCell = (
 	globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
 ).__mal_fail_next_cell_allocation;
-if (failNextCell !== undefined) {
+check(typeof failNextCell === "function", "allocation failure hook is available");
+{
 	const prior = c.resource_borrow(51)!;
 	const created = c.resources_created(),
 		destroyed = c.resources_destroyed();

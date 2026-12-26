@@ -1,18 +1,30 @@
 import { describe, expect, test } from "vitest";
 import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi.ts";
-import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64/assembler.ts";
+import {
+	decodeBranch26,
+	decodeLocalBranch,
+	FP,
+	ldpPost,
+	LR,
+	RET,
+	SP,
+	stpPre,
+	stur,
+	ZR,
+} from "../../src/compiler/arm64/assembler.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
-import { Op } from "../../src/compiler/ir.ts";
+import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
 import {
 	readMachO,
 	relocationsOf,
 	RelocationType,
 	writeObject,
 } from "../../src/compiler/macho.ts";
+import { planFamily } from "../../src/compiler/plan.ts";
 import { exactRootCandidates } from "../../src/compiler/root-map.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
 import type { AnalyzedModule } from "../../src/compiler/source.ts";
@@ -88,15 +100,35 @@ describe("optimization", () => {
 	test("an owner lays out a capture slot only for bindings its surviving closures read", () => {
 		const layoutsOf = (body: string) =>
 			compile(pair(body)).modules.get("pair.js")!.family("pair").vectors;
-		expect(layoutsOf("a + c")).toContainEqual(["a", "c"]);
+		expect(layoutsOf("a + c").map((names) => names.toSorted())).toContainEqual([
+			"a",
+			"c",
+		]);
 		expect(layoutsOf("(false ? a : 0) + c")).toContainEqual(["c"]);
 	});
 
 	test("an imported constant that guards a branch removes the branch's code", () => {
-		const helpersOf = (debug: boolean) =>
-			undefinedSymbols(compile(debugProgram(debug)).emit("lib.js", "step").object);
-		expect(helpersOf(true)).toContain("_mal_poc_call_dispatched");
-		expect(helpersOf(false)).not.toContain("_mal_poc_call_dispatched");
+		const calls = (debug: boolean) => {
+			const { modules, program } = compile(debugProgram(debug));
+			const module = modules.get("lib.js")!;
+			const step = module.outline.families.find(({ name }) => name === "step")!;
+			const { inputs } = familyInputs(
+				module.outline,
+				step,
+				false,
+				programScope(program),
+			)!;
+			const { ir } = planFamily(module, step.name, inputs);
+			return ir.op.filter(
+				(op) =>
+					op === Op.Call ||
+					op === Op.CallMethod ||
+					op === Op.CallValue ||
+					isGuardedCall(op),
+			).length;
+		};
+		expect(calls(true)).toBe(1);
+		expect(calls(false)).toBe(0);
 	});
 });
 
@@ -250,20 +282,25 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		);
 	});
 
-	test.each(RUNTIME.filter(({ operands }) => operands.group > 1).map(({ name }) => name))(
-		"%s with part of a group of operands is rejected",
-		(name) => {
-			const ir = compile({
-				"main.js": "function f(o) { return delete o.k }\nconsole.log(f({ k: 1 }))\n",
-			})
-				.modules.get("main.js")!
-				.family("f");
+	describe("runtime operand groups", () => {
+		const ir = compile({
+			"main.js": "function f(o) { return delete o.k }\nconsole.log(f({ k: 1 }))\n",
+		})
+			.modules.get("main.js")!
+			.family("f");
+
+		test("the original runtime operation accepts its operands", () => {
+			expect(() => verifySsa(ir)).not.toThrow();
+		});
+
+		test.each(
+			RUNTIME.filter(({ operands }) => operands.group > 1).map(({ name }) => name),
+		)("%s with part of a group of operands is rejected", (name) => {
 			const a = Int32Array.from(ir.a);
 			a[ir.op.indexOf(Op.Runtime)] = runtime(name);
-			expect(() => verifySsa(ir)).not.toThrow();
 			expect(() => verifySsa({ ...ir, a })).toThrow(`${name} with 3 operands`);
-		},
-	);
+		});
+	});
 
 	test("a protected block that may throw before its last operation is rejected", () => {
 		const ir = protectedCall();
@@ -401,13 +438,17 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		const object = family.object.slice();
 		const image = readMachO(object);
 		const text = image.sections[0]!;
-		const page = relocationsOf(image, text).findIndex(
-			({ type }) => type === RelocationType.page21,
+		const relocations = relocationsOf(image, text);
+		const page = relocations.find(({ type }) => type === RelocationType.page21)!;
+		const pageOffset = relocations.findIndex(
+			({ type, address, symbol }) =>
+				type === RelocationType.pageoff12 &&
+				address === page.address + 4 &&
+				symbol === page.symbol,
 		);
-		expect(page).toBeGreaterThan(0);
-		// The entry before it has the offset within that page. Its symbol becomes another one.
+		expect(pageOffset).toBeGreaterThanOrEqual(0);
 		const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
-		const entry = text.relocationOffset + (page - 1) * 8 + 4;
+		const entry = text.relocationOffset + pageOffset * 8 + 4;
 		view.setUint32(entry, view.getUint32(entry, true) ^ 1, true);
 		expect(() =>
 			verifyObject(object, {
@@ -457,9 +498,16 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		],
 		[
 			"a shared body that runs code while its return address is saved",
-			(words: Uint32Array) => {
+			(words: Uint32Array, call: number) => {
 				const NOP = 0xd503201f;
-				words[words.lastIndexOf(0xa8c17bfd, words.lastIndexOf(0xa8c17bfd) - 1)] = NOP;
+				const body = decodeBranch26(words[call]!, call * 4)! / 4;
+				const end = words.indexOf(RET, body);
+				const save = words.indexOf(stpPre(FP, LR, SP, -16), body);
+				expect(save).toBeGreaterThanOrEqual(body);
+				const restore = save + 2;
+				expect(restore).toBeLessThan(end);
+				expect(words[restore]).toBe(ldpPost(FP, LR, SP, 16));
+				words[restore] = NOP;
 			},
 			/return address saved at \d+ for more than a call/,
 		],

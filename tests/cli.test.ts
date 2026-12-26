@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -12,6 +14,7 @@ import * as path from "node:path";
 import ts from "typescript-v6-api";
 import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/build-config.ts";
+import { formatCacheBytes } from "../src/cache-management.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
 import {
@@ -393,9 +396,8 @@ describe("command shell", () => {
 				directory,
 			);
 			expect(result.status).toBe(1);
-			expect(result.stderr).toBe(
-				`error: unknown build target 'riscv64gc-unknown-linux-gnu'; pass --target with one of ${PACK_TARGETS.join(", ")}\n`,
-			);
+			expect(result.stderr).toContain("riscv64gc-unknown-linux-gnu");
+			for (const target of PACK_TARGETS) expect(result.stderr).toContain(target);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
@@ -537,7 +539,7 @@ describe("C library setup", () => {
 			});
 			expect(result.status, result.stderr).toBe(0);
 			expect(result.stdout).toContain(`Source: ${zig.url}\n`);
-			expect(result.stdout).toMatch(/^Size: 5\d(?:\.\d+)? MiB$/m);
+			expect(result.stdout).toContain(`Size: ${formatCacheBytes(zig.size!)}\n`);
 			expect(result.stdout).toContain(`SHA-256: ${zig.sha256}\n`);
 			expect(result.stdout).toContain(`Installed: ${zig.directory}\n`);
 		} finally {
@@ -592,16 +594,119 @@ describe("C library setup", () => {
 				PATH: directory,
 				MALIGATOR_CACHE_DIR: directory,
 			});
-			expect(stdout).toMatch(
-				/^\[missing\] C library gauge: cannot find the C library 'gauge'; install it or correct 'find' in its contract: source not found: .*gauge\.c$/m,
-			);
+			expect(stdout).toMatch(/^\[missing\].*\bgauge\b.*\bgauge\.c\b/m);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
 	});
 });
 
+it.skipIf(process.getuid?.() === 0)(
+	"cache maintain reports a failure when it cannot acquire its lock",
+	() => {
+		const dir = tmpdir();
+		const root = path.join(dir, "v1");
+		mkdirSync(root, { mode: 0o500 });
+		try {
+			const result = invokeCli(["cache", "maintain"], repoRoot, {
+				...process.env,
+				MALIGATOR_CACHE_DIR: dir,
+			});
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stderr).toMatch(/EACCES/);
+		} finally {
+			chmodSync(root, 0o700);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);
+
 describe("maligator init", () => {
+	it.each([
+		{ form: "string", extendsValue: "./base.json" },
+		{ form: "array", extendsValue: ["./base.json"] },
+	])(
+		"preserves inherited ambient types with the $form form of extends",
+		({ extendsValue }) => {
+			const dir = tmpdir();
+			try {
+				mkdirSync(path.join(dir, "node_modules/@maligator"), { recursive: true });
+				const ambientTypes = path.join(dir, "node_modules/@types");
+				mkdirSync(path.join(ambientTypes, "garden-test"), { recursive: true });
+				symlinkSync(
+					path.join(repoRoot, "node_modules/@types/node"),
+					path.join(ambientTypes, "node"),
+				);
+				writeFileSync(
+					path.join(ambientTypes, "garden-test/index.d.ts"),
+					"declare function describe(name: string, callback: () => void): void;\n",
+				);
+				const cliTypes = path.join(dir, "node_modules/@maligator/cli");
+				mkdirSync(cliTypes);
+				writeFileSync(
+					path.join(cliTypes, "package.json"),
+					JSON.stringify({ type: "module", types: "index.d.ts" }),
+				);
+				writeFileSync(
+					path.join(cliTypes, "index.d.ts"),
+					`export * from ${JSON.stringify(path.join(repoRoot, "src/public-api.d.ts"))};`,
+				);
+				writeFileSync(
+					path.join(dir, "base.json"),
+					JSON.stringify({
+						compilerOptions: {
+							types: ["node", "garden-test"],
+							module: "NodeNext",
+							skipLibCheck: true,
+						},
+					}),
+				);
+				const tsconfig = path.join(dir, "tsconfig.json");
+				writeFileSync(
+					tsconfig,
+					JSON.stringify({
+						extends: extendsValue,
+						files: ["existing.ts"],
+					}),
+				);
+				writeFileSync(
+					path.join(dir, "existing.ts"),
+					`/// <reference types="@maligator/cli" />
+import { test } from "maligator:test";
+describe("test", () => test("has Node globals", () => { void process.pid; }));
+`,
+				);
+				const result = invokeCli(["init"], dir);
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout).toContain("triple-slash types reference");
+				const parsed = ts.getParsedCommandLineOfConfigFile(
+					tsconfig,
+					{},
+					{
+						...ts.sys,
+						onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+							throw new Error(
+								ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+							);
+						},
+					},
+				)!;
+				expect(parsed.options.types).toEqual(["node", "garden-test"]);
+				const program = ts.createProgram(parsed.fileNames, {
+					...parsed.options,
+					noEmit: true,
+				});
+				expect(
+					ts
+						.getPreEmitDiagnostics(program)
+						.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n")),
+				).toEqual([]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it.each(["ts", "mts"])(
 		"selects the first existing conventional .%s entry",
 		(extension) => {
@@ -650,7 +755,7 @@ describe("maligator init", () => {
 				"package.json",
 				"tsconfig.json",
 			]);
-			expect(result.stdout).toMatch(/^ {2}maligator run$/m);
+			expect(result.stdout).toMatch(/^[ \t]*maligator run[ \t]*$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

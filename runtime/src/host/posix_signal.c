@@ -95,6 +95,16 @@ int mal_host_signal_number_named(const char *name) {
     return 0;
 }
 
+const char *mal_host_signal_name(int number) {
+    // Aliases share a number. The canonical name precedes its aliases.
+    for (usize i = 0; i < countof(mal_host_signal_constants); i++) {
+        if (mal_host_signal_constants[i].number == number) {
+            return mal_host_signal_constants[i].name;
+        }
+    }
+    return nullptr;
+}
+
 static bool mal_host_signal_in_range(int number) {
     return number > 0 && number < MAL_HOST_SIGNAL_LIMIT;
 }

@@ -19,6 +19,12 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-collection-direct-"));
 
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
+function expectRetainedAfterCollection(binary: string): void {
+	const stdout = runToStdout(binary, { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } });
+	assertPassLine(stdout, "collection-direct");
+	expect(stdout.split("\n")).toContain("retained Map and Set entries after collection");
+}
+
 describe("Map and Set method calls", () => {
 	let compiled: string;
 	let interpreted: string;
@@ -37,12 +43,12 @@ describe("Map and Set method calls", () => {
 	});
 
 	it("keep stored keys and values live under GC stress", () => {
-		assertPassLine(runToStdout(compiled, { env: STRESS_ENV }), "collection-direct");
+		expectRetainedAfterCollection(compiled);
 	});
 
 	it("preserve collection semantics in the portable interpreter", () => {
 		assertPassLine(runToStdout(interpreted), "collection-direct");
-		assertPassLine(runToStdout(interpreted, { env: STRESS_ENV }), "collection-direct");
+		expectRetainedAfterCollection(interpreted);
 	});
 
 	it("keep small Map sets exact for canonical, identity and mixed keys", () => {

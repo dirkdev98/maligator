@@ -50,13 +50,17 @@ export type Operation =
 	/** Waits before the next operation, so a watch build can start in between. */
 	| { readonly op: "pause"; readonly ms: number };
 
+export type NodeRejection =
+	| { readonly kind: "syntax" }
+	| { readonly kind: "missing-module"; readonly file: string };
+
 export interface StepPlan {
 	readonly className: string;
 	readonly variant: string;
 	readonly description: string;
 	readonly operations: ReadonlyArray<Operation>;
-	/** Whether Node rejects the program after this step: a syntax error or a missing module. */
-	readonly nodeFails: boolean;
+	/** The diagnostic Node must produce when the edit deliberately breaks the program. */
+	readonly nodeRejection?: NodeRejection;
 }
 
 export interface EditClass {
@@ -126,9 +130,15 @@ function step(
 	variant: string,
 	description: string,
 	operations: Array<Operation>,
-	nodeFails = false,
+	nodeRejection?: NodeRejection,
 ): StepPlan {
-	return { className, variant, description, operations, nodeFails };
+	return {
+		className,
+		variant,
+		description,
+		operations,
+		...(nodeRejection === undefined ? {} : { nodeRejection }),
+	};
 }
 
 function pickHelper(module: Module, choices: Choices): Helper {
@@ -516,7 +526,7 @@ const earlyError: EditClass = {
 				"break",
 				`${helper.name} redeclares v, which Node rejects`,
 				broken,
-				true,
+				{ kind: "syntax" },
 			),
 			step(
 				this.name,
@@ -573,7 +583,7 @@ const missingFile: EditClass = {
 				"missing",
 				`main.js imports ${file}, which does not exist`,
 				missing,
-				true,
+				{ kind: "missing-module", file },
 			),
 			step(this.name, "created", `${file} appears`, created),
 		];
@@ -650,7 +660,7 @@ const packageType: EditClass = {
 				"commonjs",
 				"package.json makes the modules CommonJS, which Node rejects",
 				broken,
-				true,
+				{ kind: "syntax" },
 			),
 			step(this.name, "module", "package.json makes them modules again", repaired),
 		];

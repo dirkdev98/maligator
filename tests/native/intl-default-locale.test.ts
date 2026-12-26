@@ -9,6 +9,7 @@ const fixture = "tests/local/intl-default-locale.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-intl-default-locale-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let binary: string;
+let defaultOutput: string;
 beforeAll(() => {
 	binary = buildNativeBinary({
 		fixture,
@@ -17,6 +18,7 @@ beforeAll(() => {
 		outDir,
 		intlLanguages: ["nl", "de"],
 	});
+	defaultOutput = run({});
 });
 
 function run(variables: Record<string, string>) {
@@ -43,13 +45,14 @@ it.each<Record<string, string>>([
 	{ LANG: "POSIX" },
 	{ LANG: "en_US_POSIX" },
 ])("every service follows %j as Node.js does", (variables) => {
-	expect(run(variables)).toBe(runNode(variables));
+	const output = Object.keys(variables).length === 0 ? defaultOutput : run(variables);
+	expect(output).toBe(runNode(variables));
 });
 
 it.each(["fr_FR.UTF-8", "tlh", "xx_YY", "not a locale"])(
 	"%s, which the program doesn't link, means en-US",
 	(LC_ALL) => {
-		expect(run({ LC_ALL })).toBe(run({}));
+		expect(run({ LC_ALL })).toBe(defaultOutput);
 	},
 );
 

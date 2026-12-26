@@ -73,12 +73,14 @@ const words = new Uint32Array(16384);
 console.log("getRandomValues returns target", getRandomValues(words) === words);
 const webWords = new Int32Array(16384);
 webcrypto.getRandomValues(webWords);
-globalThis.crypto.getRandomValues(words);
+const globalWords = new Uint32Array(16384);
+globalThis.crypto.getRandomValues(globalWords);
 console.log(
 	"getRandomValues uniform",
 	uniform(new Uint8Array(words.buffer)),
 	uniform(new Uint8Array(webWords.buffer)),
-	distinctBlocks(words, webWords),
+	uniform(new Uint8Array(globalWords.buffer)),
+	distinctBlocks(words, webWords, globalWords),
 );
 
 const bytes = randomBytes(MIB);

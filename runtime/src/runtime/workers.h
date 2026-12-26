@@ -36,6 +36,9 @@ bool mal_workers_bind_domain(MalVm *vm, MalWorkerDomain *domain);
 /* Worker threads in this process not yet joined. */
 u32 mal_workers_live_count(void);
 
+// A test driver can fail the mutator's next recipient allocation at a chosen stage.
+extern _Thread_local bool (*mal_workers_test_recipient_allocation_hook)(usize retained, usize capacity);
+
 /* maligator:internal/workers native exports (Worker, MessageChannel, MessagePort,
  * receiveMessageOnPort, capabilities, createWorkerUrl, parentPort, workerData,
  * poolEntry). */

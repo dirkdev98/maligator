@@ -113,25 +113,37 @@ console.log(lines.join("\\n"));
 		return stdout.trim();
 	}
 
-	function treeContents(directory: string): Array<[string, string]> {
-		return readdirSync(directory, { recursive: true, withFileTypes: true })
-			.filter((entry) => entry.isFile())
-			.map((entry) => path.join(entry.parentPath, entry.name))
-			.sort()
-			.map((file) => [path.relative(directory, file), readFileSync(file, "latin1")]);
+	const declaredFiles = ["config.json", "hello.txt", "nested/bytes.bin"];
+	function treeContents(directory: string): Array<Buffer> {
+		return declaredFiles.map((file) => readFileSync(path.join(directory, file)));
 	}
 
 	it.each([
-		["a file", ["config.json"]],
-		["a directory", ["nested"]],
-		["the completion marker and a file", [".maligator-asset-complete", "hello.txt"]],
-		["everything", ["."]],
+		{ name: "a file", gone: ["config.json"], removeMetadata: false },
+		{ name: "a directory", gone: ["nested"], removeMetadata: false },
+		{
+			name: "publication metadata and a file",
+			gone: ["hello.txt"],
+			removeMetadata: true,
+		},
+		{ name: "everything", gone: ["."], removeMetadata: false },
 	])(
-		"brings back %s that a cleaner removed, for processes starting at once",
-		async (_, gone) => {
+		"brings back $name that a cleaner removed, for processes starting at once",
+		async ({ gone, removeMetadata }) => {
 			const base = mkdtempSync(path.join(root, "cleaned-"));
 			const directory = await materialize(base, "directory");
 			const complete = treeContents(directory);
+			if (removeMetadata) {
+				const declaredEntries = new Set([...declaredFiles, "nested"]);
+				for (const entry of readdirSync(directory, {
+					encoding: "utf8",
+					recursive: true,
+				})) {
+					if (!declaredEntries.has(entry)) {
+						rmSync(path.join(directory, entry), { recursive: true, force: true });
+					}
+				}
+			}
 			for (const name of gone) rmSync(path.join(directory, name), { recursive: true });
 			const paths = await Promise.all(
 				Array.from({ length: 4 }, () => materialize(base, "directory")),

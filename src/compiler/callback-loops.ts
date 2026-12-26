@@ -1,3 +1,4 @@
+import { ArrayIterationMethod } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MEAN_BYTES } from "./code-size.ts";
@@ -54,19 +55,43 @@ interface Method {
 }
 
 const METHODS: ReadonlyMap<string, Method> = new Map<string, Method>([
-	["forEach", { id: 0, gives: "nothing" }],
-	["some", { id: 1, stopsAt: true, gives: "whether" }],
-	["every", { id: 2, stopsAt: false, gives: "whether" }],
-	["find", { id: 3, dense: true, stopsAt: true, gives: "element" }],
-	["findIndex", { id: 4, dense: true, stopsAt: true, gives: "index" }],
-	["map", { id: 5, gives: "results" }],
-	["filter", { id: 6, gives: "kept" }],
-	["reduce", { id: 7, gives: "total" }],
-	["reduceRight", { id: 8, backwards: true, gives: "total" }],
-	["findLast", { id: 9, dense: true, backwards: true, stopsAt: true, gives: "element" }],
+	["forEach", { id: ArrayIterationMethod.forEach, gives: "nothing" }],
+	["some", { id: ArrayIterationMethod.some, stopsAt: true, gives: "whether" }],
+	["every", { id: ArrayIterationMethod.every, stopsAt: false, gives: "whether" }],
+	[
+		"find",
+		{ id: ArrayIterationMethod.find, dense: true, stopsAt: true, gives: "element" },
+	],
+	[
+		"findIndex",
+		{ id: ArrayIterationMethod.findIndex, dense: true, stopsAt: true, gives: "index" },
+	],
+	["map", { id: ArrayIterationMethod.map, gives: "results" }],
+	["filter", { id: ArrayIterationMethod.filter, gives: "kept" }],
+	["reduce", { id: ArrayIterationMethod.reduce, gives: "total" }],
+	[
+		"reduceRight",
+		{ id: ArrayIterationMethod.reduceRight, backwards: true, gives: "total" },
+	],
+	[
+		"findLast",
+		{
+			id: ArrayIterationMethod.findLast,
+			dense: true,
+			backwards: true,
+			stopsAt: true,
+			gives: "element",
+		},
+	],
 	[
 		"findLastIndex",
-		{ id: 10, dense: true, backwards: true, stopsAt: true, gives: "index" },
+		{
+			id: ArrayIterationMethod.findLastIndex,
+			dense: true,
+			backwards: true,
+			stopsAt: true,
+			gives: "index",
+		},
 	],
 ]);
 

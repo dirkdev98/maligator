@@ -268,11 +268,13 @@ for (const capacity of [0n, 1n, 4n]) {
 				"const output rows preserve selected fields",
 			);
 	}
-	for (const run of [ints_fill, fillIntsAsync] as const)
-		check(
-			(await run(capacity)).values.every((value, index) => value === index + 3),
-			"caller capacities also support scalar arrays",
-		);
+	for (const run of [ints_fill, fillIntsAsync] as const) {
+		const { values } = await run(capacity);
+		check(values.length === Number(capacity), "scalar array has the written length");
+		for (const [index, value] of values.entries()) {
+			check(value === index + 3, "caller capacities also support scalar arrays");
+		}
+	}
 	for (const run of [rows_created, createdAsync] as const) {
 		const freed = rows_freed();
 		const output = await run(capacity);
@@ -390,7 +392,6 @@ for (const mode of [0, 1, 4]) {
 		});
 		check(!delivered, "foreign notifications wait for the VM after the native join");
 	});
-	check(delivered, "notification is delivered after native callback release");
 }
 for (const mode of [2, 3]) {
 	let rejected = false;

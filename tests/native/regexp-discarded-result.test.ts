@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/regexp-discarded-result.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-regexp-discarded-"));
@@ -19,7 +24,7 @@ describe("discarded regexp exec results", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves exec effects and captured callees under %s primordials",
 		(primordials) => {
-			const expected = nodeReferenceOutput([fixture]);
+			const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `regexp-discarded-${primordials}`,

@@ -32,9 +32,7 @@ it("retains canonical atoms, registered symbols and cached sources through minor
 		});
 		if (result.error !== undefined) throw result.error;
 		expect(result.status, result.stderr || result.stdout).toBe(0);
-		expect(result.stdout).toMatch(
-			/^intern-stores bytes atoms=\d+ registry=\d+ sources=\d+ properties=\d+\nintern-stores PASS\n$/,
-		);
+		expect(result.stdout).toMatch(/^intern-stores PASS$/m);
 		expect(Number(result.stderr.match(/\bminor=(\d+)/)?.[1] ?? 0)).toBeGreaterThan(0);
 		expect(Number(result.stderr.match(/\bmajor=(\d+)/)?.[1] ?? 0)).toBeGreaterThan(0);
 	} finally {

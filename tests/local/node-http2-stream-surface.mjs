@@ -35,8 +35,10 @@ const origins = session.originSet;
 console.log(
 	`originSet: ${Array.isArray(origins)} ${origins.length} ${origins[0].startsWith("https://") && origins[0].endsWith(`:${port}`)}`,
 );
-console.log(`remoteSettings keys: ${Object.keys(session.remoteSettings).join(",")}`);
-console.log(`localSettings keys: ${Object.keys(session.localSettings).join(",")}`);
+console.log(
+	`remoteSettings keys: ${Object.keys(session.remoteSettings).sort().join(",")}`,
+);
+console.log(`localSettings keys: ${Object.keys(session.localSettings).sort().join(",")}`);
 
 const response = (stream) =>
 	new Promise((resolve) => {

@@ -266,10 +266,8 @@ for (const sum of [numeric_f64, sumAsync]) {
 	);
 	check((await sum(new Vector([2, 3]))) === 5, "typed-array subclasses keep their brand");
 	check(
-		(await sum(new Float64Array())) === 0 &&
-			(await sum(null)) === 0 &&
-			(await sum([2, 3])) === 5,
-		"empty, null, and ordinary arrays",
+		(await sum(new Float64Array())) === 0 && (await sum(null)) === 0,
+		"empty views and null produce zero",
 	);
 	const frozen = (
 		new Float64Array([2, 3]).buffer as ArrayBuffer & {

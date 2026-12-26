@@ -13,6 +13,12 @@ import {
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-date-components-"));
 
+function staticReplacements(output: string): unknown {
+	const report = output.match(/^STATIC (.+)$/m);
+	expect(report, output).not.toBeNull();
+	return JSON.parse(report![1]!);
+}
+
 describe("Date component projection", () => {
 	let lockedCompiledUtc: string;
 	let lockedInterpretedUtc: string;
@@ -46,14 +52,22 @@ describe("Date component projection", () => {
 		for (const output of [lockedCompiledUtc, lockedInterpretedUtc]) {
 			assertResultPass(output);
 			expect(output).toContain("ZONE 0/0");
-			expect(output).toContain("STATIC locked");
+			expect(staticReplacements(output)).toEqual({
+				now: false,
+				parse: false,
+				UTC: false,
+			});
 		}
 	});
 
 	it("keeps mutable Date static dispatch observable", () => {
 		assertResultPass(mutableCompiledUtc);
 		expect(mutableCompiledUtc).toContain("ZONE 0/0");
-		expect(mutableCompiledUtc).toContain("STATIC mutable");
+		expect(staticReplacements(mutableCompiledUtc)).toEqual({
+			now: true,
+			parse: true,
+			UTC: true,
+		});
 	});
 
 	it("keeps coercive direct-call arguments rooted under GC stress", () => {

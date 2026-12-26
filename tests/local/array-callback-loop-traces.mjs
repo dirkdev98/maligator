@@ -14,7 +14,9 @@ function trace(run, ...values) {
 			if (name === "trace") break;
 			frames.push(`${name} ${place}`);
 		}
-		console.log([`${run.name}: ${error.message}`, ...frames].join("\n\t"));
+		const reason =
+			error.name === "Error" ? `${error.name}: ${error.message}` : error.name;
+		console.log([`${run.name}: ${reason}`, ...frames].join("\n\t"));
 	}
 }
 

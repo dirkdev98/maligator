@@ -66,7 +66,14 @@ export function checkDeterminism(options: DeterminismOptions) {
 				rmSync(store, { recursive: true, force: true });
 			}
 		});
-		results.push({ variant, leaves, ...compare(facets) });
+		const result = compare(facets);
+		results.push({
+			variant,
+			leaves,
+			...result,
+			identical:
+				result.identical && result.status === 0 && result.executable !== undefined,
+		});
 		rmSync(graph.root, { recursive: true, force: true });
 	}
 	results.push(diagnosticsUnderPerturbation(options, seeds, workers, output));

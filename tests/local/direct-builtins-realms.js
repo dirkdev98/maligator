@@ -8,11 +8,15 @@ const realmOf = (value) => {
 	if (value instanceof Object) return "own";
 	return value instanceof foreign.Object ? "foreign" : "none";
 };
-const called = (method, receiver, ...args) => {
+const invalidReceiver = (method, realm) => {
 	try {
-		return method.apply(receiver, args);
+		return ["returned", realmOf(method.call(null))];
 	} catch (error) {
-		return error;
+		return [
+			"threw",
+			realmOf(error),
+			Object.getPrototypeOf(error) === realm.TypeError.prototype,
+		];
 	}
 };
 const makers = {
@@ -77,7 +81,7 @@ for (const name of names)
 		const content = name === "WeakMap" ? "" : [...receiver].join("/");
 		output.push(
 			content,
-			realmOf(called(ofMethod[name].prototype[methods[name][0][0]], null)),
+			...invalidReceiver(ofMethod[name].prototype[methods[name][0][0]], ofMethod),
 		);
 	}
 for (const source of [[1, 2], foreign.Array.of(1, 2)])

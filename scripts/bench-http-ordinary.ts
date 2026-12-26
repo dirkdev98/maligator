@@ -110,6 +110,7 @@ async function runBuild(
 	config: string,
 	artifact: string,
 	deadline: number,
+	nativeCacheDirectory?: string,
 ): Promise<string> {
 	const timeout = Math.max(
 		1,
@@ -119,6 +120,10 @@ async function runBuild(
 	// manifest, while the new driver publishes an executable by name.
 	const namedBuild = existsSync(path.join(root, "src/driver/build.ts"));
 	const name = `bench-http-${path.basename(artifact)}`;
+	const environment = cleanTestEnvironment();
+	if (nativeCacheDirectory !== undefined) {
+		environment.MALIGATOR_CACHE_DIR = path.resolve(nativeCacheDirectory);
+	}
 	const child = spawn(
 		process.execPath,
 		[
@@ -132,7 +137,7 @@ async function runBuild(
 		],
 		{
 			cwd: root,
-			env: cleanTestEnvironment(),
+			env: environment,
 			stdio: ["ignore", "ignore", "pipe"],
 			detached: true,
 		},
@@ -182,6 +187,7 @@ export async function prepareHttpBinaries(
 	head: string,
 	directory: string,
 	deadline: number,
+	nativeCacheDirectory?: string,
 ): Promise<HttpPreparation> {
 	const fixtures = [
 		"bench/http/server_mal.js",
@@ -216,6 +222,7 @@ export async function prepareHttpBinaries(
 				config,
 				path.join(artifacts, kind),
 				deadline,
+				nativeCacheDirectory,
 			);
 			hashes[kind] = digest(readFileSync(values[kind]));
 		}

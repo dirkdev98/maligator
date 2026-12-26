@@ -28,7 +28,10 @@ if (mode === "fatal" || mode === "stream") {
 	stream.on("end", () => console.log("end"));
 	stream.on("close", () => console.log("close"));
 } else if (mode === "top-level") {
-	queueMicrotask(throwFromCallback);
+	queueMicrotask(() => {
+		console.log("top-level microtask ran");
+		throwFromCallback();
+	});
 	throw new Error("script failure");
 } else if (mode === "listener-fatal") {
 	const target = new EventTarget();

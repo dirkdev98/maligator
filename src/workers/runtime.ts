@@ -17,6 +17,7 @@ import type {
 	WorkerPool,
 	WorkerUrl,
 } from "maligator:workers";
+import { nextTaskSequence } from "./pool-protocol.ts";
 
 export interface TaskRequest {
 	readonly id: number;
@@ -29,14 +30,6 @@ export interface PoolWorkerData {
 	readonly entry: WorkerUrl;
 	// Holds the sequence number of the worker's last cancelled task.
 	readonly control: Int32Array<SharedArrayBuffer>;
-}
-
-// Numbers the tasks one worker receives; pool-worker.ts counts identically. Zero is
-// the initial control value and never a task's sequence, so a stale cancellation can
-// only match again after 2^32 further tasks on that worker.
-function nextTaskSequence(sequence: number): number {
-	const next = (sequence + 1) | 0;
-	return next === 0 ? 1 : next;
 }
 
 export interface TaskResponse {

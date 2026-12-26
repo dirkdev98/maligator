@@ -2,6 +2,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -814,8 +815,13 @@ static MalString *mal_error_file_string(MalVm *vm, i32 file_index) {
     return cached;
 }
 
+typedef enum MalCallSiteFormat {
+    MAL_CALL_SITE_ERROR,
+    MAL_CALL_SITE_RECORD,
+} MalCallSiteFormat;
+
 static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_id,
-    bool constructor, const char *initializer) {
+    bool constructor, const char *initializer, MalCallSiteFormat format) {
     const MalFunction *function = mal_vm_function(vm, function_index);
     MalSourcePos position;
     const MalRuntimeImage *image = mal_vm_function_image(vm, function_index);
@@ -848,9 +854,30 @@ static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_
     };
     MalRootSpan root;
     mal_gc_root(&root, slots, countof(slots));
-    MalObject *site = mal_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CALLSITE_PROTOTYPE]));
+    MalObject *site = mal_object_new(&vm->heap, format == MAL_CALL_SITE_RECORD ? nullptr
+        : mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CALLSITE_PROTOTYPE]));
     slots[MAL_CALLSITE_SLOT_COUNT] = mal_value_from_object(site);
+    if (format == MAL_CALL_SITE_RECORD) {
+        char script_id[24];
+        u64 id = dynamic ? mal_vm_dynamic_code(vm, function_index)->script_id
+            : have_file ? (u64) function->file_index + 1 : 0;
+        usize id_length = (usize) snprintf(script_id, sizeof script_id, "%llu", (unsigned long long) id);
+        MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+        MalValue empty = mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+        slots[MAL_CALLSITE_SLOT_COUNT + 1] = empty;
+        mal_intrinsic_define_data(vm, site, "functionName",
+            mal_value_is_null(slots[MAL_CALLSITE_FUNCTION]) ? empty : slots[MAL_CALLSITE_FUNCTION], flags);
+        mal_intrinsic_define_data(vm, site, "scriptId",
+            mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) script_id, id_length)), flags);
+        mal_intrinsic_define_data(vm, site, "scriptName",
+            mal_value_is_null(slots[MAL_CALLSITE_FILE]) ? empty : slots[MAL_CALLSITE_FILE], flags);
+        MalValue column = mal_value_from_i32(have_pos ? pos->column + 1 : 0);
+        mal_intrinsic_define_data(vm, site, "lineNumber", mal_value_from_i32(have_pos ? pos->line : 0), flags);
+        mal_intrinsic_define_data(vm, site, "columnNumber", column, flags);
+        mal_intrinsic_define_data(vm, site, "column", column, flags);
+        mal_gc_unroot(&root);
+        return site;
+    }
     MalArrayObject *record = mal_intrinsic_new_dense_array(vm, MAL_CALLSITE_SLOT_COUNT);
     slots[MAL_CALLSITE_SLOT_COUNT + 1] = mal_value_from_array_object(record);
     for (u32 i = 0; i < MAL_CALLSITE_SLOT_COUNT; i++) {
@@ -864,7 +891,8 @@ static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_
     return site;
 }
 
-static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *trace) {
+static MalArrayObject *mal_error_callsite_array(
+    MalVm *vm, const MalStackTrace *trace, MalCallSiteFormat format) {
     MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
     MalValue rooted = mal_value_from_array_object(array);
     MalRootSpan root;
@@ -890,13 +918,13 @@ static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *
                 if (initializer != nullptr && logical_index++ >= trace->frame_skip) {
                     if (emitted >= trace->frame_limit) goto done;
                     mal_error_dense_append(array, (u32) emitted++,
-                        mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id, false, initializer)));
+                        mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id, false, initializer, format)));
                 }
                 if (logical_index++ >= trace->frame_skip) {
                     if (emitted >= trace->frame_limit) goto done;
                     mal_error_dense_append(array, (u32) emitted++,
                         mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id,
-                            inlined ? pos->constructs : record->constructor, nullptr)));
+                            inlined ? pos->constructs : record->constructor, nullptr, format)));
                 }
                 if (!inlined) {
                     break;
@@ -908,6 +936,14 @@ static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *
 done:
     mal_gc_unroot(&root);
     return array;
+}
+
+MalValue mal_builtin_error_capture_call_sites(MalVm *vm, i32 limit) {
+    MalStackTrace *trace = mal_vm_capture_current_stack(vm, limit);
+    if (trace == nullptr) return MAL_VALUE_UNDEFINED;
+    MalValue sites = mal_value_from_array_object(mal_error_callsite_array(vm, trace, MAL_CALL_SITE_RECORD));
+    mal_vm_free_stack_trace(trace);
+    return sites;
 }
 
 static MalStackTrace *mal_error_stored_trace(MalVm *vm, MalObject *error) {
@@ -968,7 +1004,7 @@ MalValue mal_builtin_error_format_captured_stack(
         MalRootSpan root_span;
         mal_gc_root(&root_span, roots, countof(roots));
         roots[2] = mal_value_from_array_object(trace != nullptr
-            ? mal_error_callsite_array(vm, trace)
+            ? mal_error_callsite_array(vm, trace, MAL_CALL_SITE_ERROR)
             : mal_intrinsic_new_array(vm, 0));
         mal_gc_native_rooted_begin(vm);
         MalCompletion completion = mal_vm_call_value(vm, roots[0], mal_value_new_undefined(), &roots[1], 2);

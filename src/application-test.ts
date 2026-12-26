@@ -281,6 +281,11 @@ async function printTestReports(
 		}
 		for (const entry of result.files) if (entry.failed > 0) failedFiles.add(entry.file);
 		for (const event of result.events) {
+			if (
+				(event.type === "test-fail" || event.type === "hook-fail") &&
+				event.file !== undefined
+			)
+				failedFiles.add(event.file);
 			if (event.type === "test-pass") await writeLine(`✓ ${event.name}`);
 			else if (event.type === "test-skip" || event.type === "test-todo")
 				await writeLine(

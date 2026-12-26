@@ -119,7 +119,6 @@ export async function scenario({ directory, file, FileSystemError, URL }) {
 					error.syscall,
 					error.path,
 					error.destination ?? "-",
-					error.message,
 				);
 			} else log(label, "threw", error.constructor.name);
 		}

@@ -2,7 +2,15 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+} from "vitest";
 import {
 	archiveMemberSections,
 	verifyMachObjects,
@@ -122,7 +130,7 @@ test("lists archive members in order with the segments their sections belong to"
 const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
 
 /** Compiles a C object with Apple clang's embedded bitcode and debug info. */
-function objectWithEmbeddedBitcode(): string {
+function objectWithEmbeddedBitcode(directory: string): string {
 	const source = path.join(directory, "label.c");
 	const object = path.join(directory, "label.o");
 	writeFileSync(
@@ -148,31 +156,41 @@ function symbolSections(object: string): Array<string> {
 		.split("\n");
 }
 
-test.skipIf(!appleSilicon)(
-	"removing embedded bitcode keeps every other symbol in its section",
-	() => {
-		const object = objectWithEmbeddedBitcode();
-		const expected = symbolSections(object).filter((line) => !line.includes("(__LLVM,"));
-		writeFileSync(object, withoutEmbeddedBitcode(readFileSync(object), object) ?? "");
+describe.skipIf(!appleSilicon)("stripping Apple clang objects", () => {
+	let scratch: string;
+	let original: string;
+	let stripped: string;
 
-		expect(symbolSections(object)).toEqual(expected);
-		expect(verifyMachObjects(object)).toBe(1);
-	},
-);
+	beforeAll(() => {
+		scratch = mkdtempSync(path.join(os.tmpdir(), "maligator-embedded-bitcode-"));
+		original = objectWithEmbeddedBitcode(scratch);
+		stripped = path.join(scratch, "stripped.o");
+		writeFileSync(
+			stripped,
+			withoutEmbeddedBitcode(readFileSync(original), original) ?? "",
+		);
+	});
+	afterAll(() => {
+		if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+	});
 
-test.skipIf(!appleSilicon)(
-	"an object without its embedded bitcode links and runs",
-	() => {
-		const object = objectWithEmbeddedBitcode();
+	test("removing embedded bitcode keeps every other symbol in its section", () => {
+		const expected = symbolSections(original).filter(
+			(line) => !line.includes("(__LLVM,"),
+		);
+		expect(symbolSections(stripped)).toEqual(expected);
+		expect(verifyMachObjects(stripped)).toBe(1);
+	});
+
+	test("an object without its embedded bitcode links and runs", () => {
 		const main = path.join(directory, "main.c");
 		const executable = path.join(directory, "labels");
-		writeFileSync(object, withoutEmbeddedBitcode(readFileSync(object), object) ?? "");
 		writeFileSync(
 			main,
 			"#include <stdio.h>\nconst char *label(int);\nint main(void) { puts(label(1)); return 0; }\n",
 		);
 
-		execFileSync("/usr/bin/clang", [main, object, "-o", executable]);
+		execFileSync("/usr/bin/clang", [main, stripped, "-o", executable]);
 		expect(execFileSync(executable, { encoding: "utf8" })).toBe("basalt\n");
-	},
-);
+	});
+});

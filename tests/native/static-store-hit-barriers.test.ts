@@ -18,7 +18,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function statistics(stderr: string): (name: string) => number {
 	return (name) =>
-		Number(stderr.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`, "m"))?.[1] ?? -1);
+		Number(stderr.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)(?=\\s|$)`, "m"))?.[1]);
 }
 
 describe("static store hits under incremental collection", () => {

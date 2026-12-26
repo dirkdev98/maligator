@@ -21,3 +21,5 @@ typedef struct MalNodeFsFileHandleObject {
     /* The promise close() returned while references remain, else undefined. */
     MalValue close_promise;
 } MalNodeFsFileHandleObject;
+
+void mal_node_fs_file_handle_finalize(MalHeapHeader *cell);

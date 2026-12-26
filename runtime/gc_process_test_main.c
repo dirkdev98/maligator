@@ -1,4 +1,5 @@
 #include "vm.h"
+#include "gc_cpu_linux.h"
 #include "gc_process.h"
 #include "array_buffer_object.h"
 #include "array_object.h"
@@ -20,6 +21,21 @@ static bool charged;
 static _Atomic usize serviced;
 static _Atomic usize pressure_ready;
 static _Atomic usize pressure_acks;
+
+// Link the fixture to a fixed capacity with room for two helpers and one mutator.
+MalGcCpuQuota mal_gc_available_cpus(void) {
+    return (MalGcCpuQuota) {.cpus = 3, .status = MAL_GC_QUOTA_UNLIMITED, .complete = true};
+}
+
+static void check_helper_ceiling(void) {
+    MalGcProcessParticipant *participant = mal_gc_process_register(mal_gc_current_poll_target());
+    if (!mal_gc_process_helper_acquire()) abort();
+    if (mal_gc_process_helper_acquire()) abort();
+    mal_gc_process_helper_release();
+    if (!mal_gc_process_helper_acquire()) abort();
+    mal_gc_process_helper_release();
+    mal_gc_process_unregister(participant);
+}
 
 static void wait_for_count(_Atomic usize *count, usize expected) {
     time_t deadline = time(nullptr) + 10;
@@ -123,6 +139,8 @@ static void check_pressure_after_released_peak(void) {
 }
 
 int main(void) {
+    if (setenv("MAL_GC_HELPERS", "1", 1) != 0) abort();
+    check_helper_ceiling();
     check_concurrent_reservations_below_budget();
     check_concurrent_pressure_delivery();
     MalVm vm;
@@ -144,13 +162,6 @@ int main(void) {
     mal_gc_process_release(reservation);
     if (mal_gc_process_bytes() != baseline) abort();
     check_pressure_after_released_peak();
-    usize helpers = 0;
-    while (helpers < 3 && mal_gc_process_helper_acquire()) helpers++;
-    if (helpers > 2) abort();
-    while (helpers > 0) {
-        helpers--;
-        mal_gc_process_helper_release();
-    }
     MalValue roots[5];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     MalRootSpan root;

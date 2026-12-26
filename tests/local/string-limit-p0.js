@@ -21,7 +21,9 @@ check(
 );
 check(
 	"repeat measures UTF-16 code units",
-	throwsRangeError(() => "\ud83d\ude00".repeat(Number.MAX_SAFE_INTEGER)),
+	throwsRangeError(() =>
+		"\ud83d\ude00".repeat(Math.floor(constants.MAX_STRING_LENGTH / 2) + 1),
+	),
 );
 check(
 	"padStart rejects impossible length",

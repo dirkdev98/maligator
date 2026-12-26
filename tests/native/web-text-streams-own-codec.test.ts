@@ -32,7 +32,21 @@ describe("TextEncoderStream and TextDecoderStream codecs", () => {
 	it.each(["compiled", "interpreted"])(
 		"ignore patched TextEncoder and TextDecoder prototypes when %s",
 		(variant) => {
-			expect(runToStdout(binaries[variant]!, { env: PATCHED })).toBe(unpatchedNode);
+			const output = runToStdout(binaries[variant]!, { env: PATCHED });
+			const lines = output.trimEnd().split("\n");
+			const installed = lines.pop();
+			if (!installed?.startsWith("installed "))
+				throw new Error("Missing installed codec replacements");
+			const members = JSON.parse(installed.slice("installed ".length)) as Array<string>;
+			expect(members.sort()).toEqual([
+				"TextDecoder.decode",
+				"TextDecoder.encoding",
+				"TextDecoder.fatal",
+				"TextDecoder.ignoreBOM",
+				"TextEncoder.encode",
+				"TextEncoder.encodeInto",
+			]);
+			expect(`${lines.join("\n")}\n`).toBe(unpatchedNode);
 		},
 	);
 });

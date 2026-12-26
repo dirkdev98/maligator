@@ -1,9 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { pinnedLinker } from "#driver/linker";
 import { macosSdk, sdkLinkArguments } from "../../src/apple-sdk.ts";
+import { readElf } from "../../src/compiler/elf.ts";
 import { buildsNative, linksMachO, removeProjects, scratchRoot } from "./support.ts";
 
 afterAll(removeProjects);
@@ -44,10 +45,9 @@ function sdkOfTomorrow(): string {
 	mkdirSync(path.join(directory, "usr/lib"), { recursive: true });
 	for (const name of ["libSystem.tbd", "libc++.tbd", "libc++abi.tbd"]) {
 		const stub = readFileSync(path.join(installed, "usr/lib", name), "utf8");
-		writeFileSync(
-			path.join(directory, "usr/lib", name),
-			stub.replaceAll(/\barm64e-macos\b/g, "arm64e-macos, arm64e.x9-macos"),
-		);
+		const updated = stub.replaceAll(/\barm64-macos\b/g, "arm64-macos, arm64e.x9-macos");
+		if (name === "libSystem.tbd") expect(updated).toContain("arm64e.x9-macos");
+		writeFileSync(path.join(directory, "usr/lib", name), updated);
 	}
 	return directory;
 }
@@ -82,16 +82,24 @@ test.skipIf(!buildsNative)("links C whose debugging information is compressed", 
 	);
 	const arm64 = process.arch === "arm64";
 	const target = process.platform === "darwin" ? ["-target", "aarch64-linux-gnu"] : [];
-	const compile = (name: string, compression: string) => {
-		const object = path.join(directory, name);
-		const flags = [...target, "-ffreestanding", "-g", `-gz=${compression}`];
-		execFileSync("cc", [...flags, "-c", source, "-o", object]);
-		return object;
-	};
-	const compressed = compile("compressed.o", "zlib");
-	expect(statSync(compressed).size).toBeLessThan(
-		statSync(compile("plain.o", "none")).size,
-	);
+	const compressed = path.join(directory, "compressed.o");
+	execFileSync("cc", [
+		...target,
+		"-ffreestanding",
+		"-g",
+		"-gz=zlib",
+		"-c",
+		source,
+		"-o",
+		compressed,
+	]);
+	const { sections } = readElf(readFileSync(compressed));
+	const SHF_COMPRESSED = 0x800;
+	expect(
+		sections.some(
+			({ name, flags }) => name.startsWith(".debug_") && (flags & SHF_COMPRESSED) !== 0,
+		),
+	).toBe(true);
 	const linked = spawnSync(
 		pinnedLinker().path,
 		[

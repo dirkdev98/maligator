@@ -97,6 +97,27 @@ export default defineBuild({ entry, outputName: ["app", process.env.APP_SUFFIX].
 	);
 
 	test(
+		"does not launch a definition if cancellation arrives during compilation",
+		async () => {
+			const root = projectWith({
+				"maligator.build.ts": `import { writeFileSync } from "node:fs";
+writeFileSync("started", "yes");
+export default { entry: "main.mjs" };
+`,
+			});
+			const abort = new AbortController();
+			await expect(
+				loadBuildConfig(undefined, {
+					...host(root, {}, () => abort.abort()),
+					signal: abort.signal,
+				}),
+			).rejects.toMatchObject({ name: "AbortError" });
+			expect(existsSync(path.join(root, "started"))).toBe(false);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
 		"an unchanged config runs on every load, and an edit of its import counts",
 		async () => {
 			const root = projectWith({
@@ -142,9 +163,9 @@ throw new RangeError("no entry for " + target);
 export default defineBuild({});
 `,
 			});
-			await expect(loadBuildConfig(undefined, host(root))).rejects.toThrow(
-				/^maligator\.build\.ts: RangeError: no entry for nowhere\n {4}at maligator\.build\.ts:3:\d+$/,
-			);
+			const loaded = loadBuildConfig(undefined, host(root));
+			await expect(loaded).rejects.toThrow("RangeError: no entry for nowhere");
+			await expect(loaded).rejects.toThrow(/maligator\.build\.ts:3:\d+\b/);
 		},
 		BUILD_TIMEOUT_MS,
 	);

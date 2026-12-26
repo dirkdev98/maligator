@@ -11,6 +11,28 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/commonjs-mapped-arguments.cjs";
+const cases = [
+	"replaceNamedArguments",
+	"calleeAcrossModes",
+	"frozenSlots",
+	"entries",
+	"parameterWrite",
+	"argumentWrite",
+	"changedLength",
+	"siblingArrows",
+	"writeFromArrow",
+	"readFromDefaultArrow",
+	"deleteUnmaps",
+	"shortened",
+	"extended",
+	"borrowedMethods",
+	"defaults",
+	"rest",
+	"destructuring",
+	"strict",
+	"passed",
+	"nonSimpleReads",
+];
 const expected = nodeReferenceOutput([fixture]).trimEnd().split("\n");
 
 describe.each(["mutable", "locked"] as const)(
@@ -19,6 +41,8 @@ describe.each(["mutable", "locked"] as const)(
 		const outDir = mkdtempSync(join(tmpdir(), "mal-commonjs-mapped-arguments-"));
 		const outputs = new Map<string, { normal: Array<string>; stress: Array<string> }>();
 		beforeAll(() => {
+			const reportedCases = expected.map((line) => line.slice(0, line.indexOf(":")));
+			expect(reportedCases.sort()).toEqual([...cases].sort());
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `commonjs-mapped-arguments-${primordials}`,
@@ -35,7 +59,10 @@ describe.each(["mutable", "locked"] as const)(
 		afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 		describe.each(["compiled", "interpreted"] as const)("%s backend", (backend) => {
-			it.each(expected)("matches Node for %s with and without GC stress", (line) => {
+			it.each(cases)("matches Node for %s with and without GC stress", (name) => {
+				const lines = expected.filter((line) => line.startsWith(`${name}:`));
+				expect(lines).toHaveLength(1);
+				const [line] = lines;
 				expect(outputs.get(backend)?.normal).toContain(line);
 				expect(outputs.get(backend)?.stress).toContain(line);
 			});

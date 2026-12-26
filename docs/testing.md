@@ -464,8 +464,12 @@ runner, to give all build jobs to one process when fixture-specific runtime pack
 need a cold build. A macOS sanitizer remainder shard uses this setting when it
 restores neither a shared nor a job snapshot.
 
-Serial WPT and self-hosted checks can use the full build allocation. Cargo compiles
-Rust tests before running the Rust test pool.
+Self-hosted checks can also use the full build allocation. WPT runs up to one
+program per worker and divides build jobs among the active slots after runtime
+preparation. Reports follow manifest order. With `--policy bail`, WPT stops starting
+programs on the first observed abort and lets active programs finish. The report ends
+at the first aborting result in manifest order. Cargo compiles Rust tests before
+running the Rust test pool.
 The smoke lane skips prewarming and uses the CI-prepared manifest when supplied.
 Linux pack preparation uses the pinned Zig. The CI-prepared manifest is also
 available to the standards lane.

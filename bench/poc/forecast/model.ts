@@ -354,3 +354,20 @@ export function line(points: ReadonlyArray<readonly [number, number]>) {
 export function atLine(fit: { intercept: number; slope: number }, x: number): number {
 	return fit.intercept + fit.slope * x;
 }
+export function resolvedCompileSlots(schedule: unknown): number {
+	if (
+		typeof schedule !== "object" ||
+		schedule === null ||
+		!("helpers" in schedule) ||
+		typeof schedule.helpers !== "number" ||
+		!Number.isSafeInteger(schedule.helpers) ||
+		schedule.helpers < 0 ||
+		!("coordinatorCompiles" in schedule) ||
+		typeof schedule.coordinatorCompiles !== "boolean"
+	) {
+		throw new Error("forecast trace is missing the resolved compilation schedule");
+	}
+	const slots = schedule.helpers + Number(schedule.coordinatorCompiles);
+	if (slots === 0) throw new Error("forecast trace has no compilation participants");
+	return slots;
+}

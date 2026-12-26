@@ -25,21 +25,23 @@ function project(): string {
 	projects.push(directory);
 	return directory;
 }
+let compilerIdentity: CExtractionInput["compiler"] | undefined;
+
 function input(directory: string, headers = ["cache.h"]): CExtractionInput {
 	const requested = process.env.CC ?? "clang";
 	const compiler = path.isAbsolute(requested)
 		? requested
 		: resolvePathExecutable(requested);
-	const version = spawnSync(compiler, ["--version"], {
-		encoding: "utf8",
-		timeout: 15_000,
-	});
-	expect(version.status, version.stderr).toBe(0);
+	if (compilerIdentity?.path !== compiler) {
+		const version = spawnSync(compiler, ["--version"], {
+			encoding: "utf8",
+			timeout: 15_000,
+		});
+		expect(version.status, version.stderr).toBe(0);
+		compilerIdentity = { path: compiler, version: version.stdout.split("\n")[0]! };
+	}
 	return {
-		compiler: {
-			path: compiler,
-			version: version.stdout.split("\n")[0]!,
-		},
+		compiler: compilerIdentity,
 		environment: process.env,
 		headers,
 		compileArguments: ["-I", directory],
@@ -219,10 +221,11 @@ DECLARE_RECORD(MacroRecord);
 		try {
 			process.env.MALIGATOR_CACHE_DIR = path.join(directory, ".cache");
 			writeFileSync(path.join(directory, "cache.h"), "int cache_value(int value);\n");
-			expect(declarations(input(directory))).toContain(
+			const request = input(directory);
+			expect(declarations(request)).toContain(
 				"export function cache_value(value: number): number;",
 			);
-			expect(declarations(input(directory))).toContain(
+			expect(declarations(request)).toContain(
 				"export function cache_value(value: number): number;",
 			);
 		} finally {
@@ -463,6 +466,7 @@ DECLARE_RECORD(MacroRecord);
 		const counted = { ...request, compiler: { ...request.compiler, path: wrapper } };
 		loadCModel(counted);
 		const first = readFileSync(extractions, "utf8").length;
+		expect(first).toBeGreaterThan(0);
 		expect(loadCModel(counted).functions.map(({ name }) => name)).toContain(
 			"cache_value",
 		);

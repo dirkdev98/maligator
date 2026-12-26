@@ -59,15 +59,21 @@ ok("ephemeron-dead-key-reclaimed", afterDeadKey - baseLive < 2_000_000);
 const wmA = new WeakMap();
 const wmB = new WeakMap();
 let k1 = { id: "k1" };
-let bigMarker = { tag: "survivor", big: new Array(1000).fill(9) };
 (function () {
 	let k2 = { id: "k2" };
 	wmA.set(k1, k2);
-	wmB.set(k2, bigMarker);
+	wmB.set(k2, { tag: "survivor", big: new Array(1000).fill(9) });
 })();
 gc();
 ok("chained-ephemeron-k2-alive", wmA.get(k1) !== undefined && wmA.get(k1).id === "k2");
-ok("chained-ephemeron-value-alive", wmB.get(wmA.get(k1)) === bigMarker);
+const survivor = wmB.get(wmA.get(k1));
+ok(
+	"chained-ephemeron-value-alive",
+	survivor?.tag === "survivor" &&
+		survivor.big.length === 1000 &&
+		survivor.big[0] === 9 &&
+		survivor.big[999] === 9,
+);
 
 // 4. WeakRef: a ref to a still-held target derefs to it after a collection.
 let held = { tag: "held" };

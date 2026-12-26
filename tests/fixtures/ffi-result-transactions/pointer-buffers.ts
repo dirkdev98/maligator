@@ -22,7 +22,7 @@ async function rangeFailure(action: () => unknown): Promise<void> {
 	check(caught instanceof RangeError, `pointer buffer error: ${String(caught)}`);
 }
 
-export async function checkPointerBuffers(): Promise<void> {
+export async function checkPointerBuffers(failNextCell: () => void): Promise<void> {
 	for (const invoke of [c.tx_pointer_buffer, c.pointerBufferAsync]) {
 		for (const mode of [2, 3, 4]) {
 			const before = c.tx_destroyed();
@@ -174,10 +174,7 @@ export async function checkPointerBuffers(): Promise<void> {
 		);
 		c.tx_clear();
 	}
-	const failNextCell = (
-		globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
-	).__mal_fail_next_cell_allocation;
-	if (failNextCell !== undefined) {
+	{
 		const before = c.tx_destroyed(),
 			tables = c.tx_tables_freed();
 		let failed = false;

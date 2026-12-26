@@ -1,9 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { defaultLegacyTree, legacyRevision } from "../controls/legacy-tree.ts";
+import {
+	compareLegacyExport,
+	defaultLegacyTree,
+	legacyRevision,
+} from "../controls/legacy-tree.ts";
 import { readLegacyGraph, summarize } from "../fixtures/legacy-graph/graph.ts";
 import type { LegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import { repositoryRoot } from "../manifest.ts";
@@ -36,60 +40,6 @@ function git(args: ReadonlyArray<string>): string {
 		encoding: "utf8",
 		maxBuffer: 256 * 1024 * 1024,
 	});
-}
-
-function blobId(bytes: Uint8Array): string {
-	return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-}
-
-/** Every tracked file of the revision against the export, by Git blob id, plus untracked extras. */
-function compareExport(tree: string) {
-	const tracked = new Map<string, { mode: string; blob: string }>();
-	for (const line of git(["ls-tree", "-r", "--full-tree", legacyRevision]).split("\n")) {
-		const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/.exec(line);
-		if (match && match[2] === "blob")
-			tracked.set(match[4]!, { mode: match[1]!, blob: match[3]! });
-	}
-	const missing: Array<string> = [];
-	const differing: Array<string> = [];
-	for (const [file, entry] of tracked) {
-		const absolute = path.join(tree, file);
-		if (!existsSync(absolute) && !isSymlink(absolute)) {
-			missing.push(file);
-			continue;
-		}
-		const bytes =
-			entry.mode === "120000"
-				? Buffer.from(readlinkSync(absolute))
-				: readFileSync(absolute);
-		if (blobId(bytes) !== entry.blob) differing.push(file);
-	}
-	const extra: Array<string> = [];
-	const walk = (relative: string) => {
-		for (const entry of readdirSync(path.join(tree, relative), { withFileTypes: true })) {
-			const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
-			// The shared dependency link is part of the export recipe, not the revision.
-			if (child === "node_modules") continue;
-			if (entry.isDirectory()) walk(child);
-			else if (!tracked.has(child)) extra.push(child);
-		}
-	};
-	walk("");
-	return {
-		trackedFiles: tracked.size,
-		missing,
-		differing,
-		extra,
-		matches: missing.length === 0 && differing.length === 0 && extra.length === 0,
-	};
-}
-
-function isSymlink(file: string): boolean {
-	try {
-		return lstatSync(file).isSymbolicLink();
-	} catch {
-		return false;
-	}
 }
 
 /** Paths where two JSON values differ, depth first, capped so a broken file stays readable. */
@@ -246,7 +196,7 @@ export function checkProvenance(tree = defaultLegacyTree) {
 					},
 				);
 	const exported = existsSync(tree)
-		? compareExport(tree)
+		? compareLegacyExport(tree)
 		: { error: `${tree} is absent; run bench/poc/controls/legacy-tree.ts first` };
 	const recordedRevision = graph.source.revision;
 	return {

@@ -37,9 +37,18 @@ static bool mal_ih_get_direct(MalVm *vm, MalValue this_value, MalIteratorRecord 
     return true;
 }
 
+typedef enum {
+    MAL_IH_REJECT_PRIMITIVES,
+    MAL_IH_ITERATE_STRINGS,
+} MalIhPrimitiveMode;
+
 // Unlike GetIterator, an absent @@iterator treats the object itself as the iterator.
-static bool mal_ih_get_flattenable(MalVm *vm, MalValue obj, const char *refusal, MalIteratorRecord *record_out) {
-    if (!mal_value_is_object(obj)) {
+static bool mal_ih_get_flattenable(
+    MalVm *vm, MalValue obj, MalIhPrimitiveMode mode, const char *refusal,
+    MalIteratorRecord *record_out
+) {
+    bool string = mode == MAL_IH_ITERATE_STRINGS && mal_value_is_string(obj);
+    if (!string && !mal_value_is_object(obj)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, refusal);
         return false;
     }
@@ -50,7 +59,7 @@ static bool mal_ih_get_flattenable(MalVm *vm, MalValue obj, const char *refusal,
     if (!mal_vm_get_iterator_method(vm, obj, &roots[1])) {
         goto done;
     }
-    if (mal_value_is_nil(roots[1])) {
+    if (!string && mal_value_is_nil(roots[1])) {
         roots[2] = obj;
     } else if (mal_value_is_callable(roots[1])) {
         MalCompletion completion = mal_vm_call_value(vm, roots[1], obj, nullptr, 0);
@@ -61,7 +70,8 @@ static bool mal_ih_get_flattenable(MalVm *vm, MalValue obj, const char *refusal,
         }
         roots[2] = completion.value;
     } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "@@iterator is not a function");
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            string ? "String is not iterable" : "@@iterator is not a function");
         goto done;
     }
     MalValue next;
@@ -274,7 +284,8 @@ static bool mal_ih_step_flatmap(
             return false;
         }
         MalIteratorRecord inner;
-        if (!mal_ih_get_flattenable(vm, mapped.value, "Iterator.prototype.flatMap called on non-object", &inner)) {
+        if (!mal_ih_get_flattenable(vm, mapped.value, MAL_IH_REJECT_PRIMITIVES,
+                "Iterator.prototype.flatMap called on non-object", &inner)) {
             self->done = true;
             mal_vm_iterator_close(vm, &outer);
             return false;
@@ -1528,47 +1539,23 @@ static MalValue mal_iterator_from(MalVm *vm, MalValue this_value, const MalValue
     }
 
     MalIteratorRecord record;
-    if (mal_value_is_string(source)) {
-        // Step 1: a String is ToObject'd; its @@iterator (on %String.prototype%)
-        // is callable, so GetIteratorFlattenable opens the string iterator.
-        MalValue method;
-        if (!mal_vm_get_iterator_method(vm, source, &method) ||
-            !mal_value_is_callable(method)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "String is not iterable");
-            return mal_value_new_undefined();
-        }
-        MalCompletion completion = mal_vm_call_value(vm, method, source, nullptr, 0);
-        if (completion.kind != MAL_COMPLETION_NORMAL || !mal_value_is_object(completion.value)) {
-            if (completion.kind == MAL_COMPLETION_NORMAL) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator is not an object");
-            }
-            return mal_value_new_undefined();
-        }
-        MalValue next;
-        if (!mal_vm_get_property(
-                vm, completion.value,
-                mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NEXT), &next)) {
-            return mal_value_new_undefined();
-        }
-        record.iterator = completion.value;
-        record.next_method = next;
-    } else if (!mal_ih_get_flattenable(vm, source, "Iterator.from called on non-object", &record)) {
-        // Step 2: any other non-object throws (no respecting iterability of
-        // primitives); objects fall back to GetIteratorDirect when @@iterator
-        // is absent.
+    if (!mal_ih_get_flattenable(vm, source, MAL_IH_ITERATE_STRINGS,
+            "Iterator.from called on non-object", &record)) {
         return mal_value_new_undefined();
     }
 
-    // Already an Iterator instance (has the helpers): hand it back as-is.
+    // The prototype walk may invoke a proxy trap after next has been captured.
+    MalRootSpan record_span;
+    mal_gc_root(&record_span, &record.iterator, 2);
     bool instance = mal_ih_is_iterator_instance(vm, record.iterator);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
+    MalValue result = mal_value_new_undefined();
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        result = instance
+            ? record.iterator
+            : mal_ih_new(vm, MAL_ITERATOR_HELPER_WRAP, &record, mal_value_new_undefined(), 0.0);
     }
-    if (instance) {
-        return record.iterator;
-    }
-    // Otherwise wrap so the result has %IteratorPrototype% in its chain.
-    return mal_ih_new(vm, MAL_ITERATOR_HELPER_WRAP, &record, mal_value_new_undefined(), 0.0);
+    mal_gc_unroot(&record_span);
+    return result;
 }
 
 static MalValue mal_iterator_tag_get(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1854,7 +1841,8 @@ static MalValue mal_iterator_zip(MalVm *vm, MalValue this_value, const MalValue 
             break;
         }
         MalIteratorRecord record;
-        if (!mal_ih_get_flattenable(vm, value, "Value is not an object", &record)) {
+        if (!mal_ih_get_flattenable(vm, value, MAL_IH_REJECT_PRIMITIVES,
+                "Value is not an object", &record)) {
             mal_ih_zip_close_collected(vm, sources, methods, count);
             mal_vm_iterator_close(vm, &input_iter);
             return mal_value_new_undefined();
@@ -1921,7 +1909,8 @@ static MalValue mal_iterator_zip_keyed(MalVm *vm, MalValue this_value, const Mal
             continue;
         }
         MalIteratorRecord record;
-        if (!mal_ih_get_flattenable(vm, value, "Value is not an object", &record)) {
+        if (!mal_ih_get_flattenable(vm, value, MAL_IH_REJECT_PRIMITIVES,
+                "Value is not an object", &record)) {
             mal_ih_zip_close_collected(vm, sources, methods, stored);
             mal_rooted_key_snapshot_dispose(&own_keys);
             return mal_value_new_undefined();

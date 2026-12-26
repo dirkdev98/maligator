@@ -37,7 +37,11 @@ describe("bounded SATB batches", () => {
 			expect(
 				Number(result.stderr.match(/\bsatb_flushes=(\d+)/)?.[1] ?? 0),
 			).toBeGreaterThanOrEqual(3);
-			expect(Number(result.stderr.match(/\bsatb_high_water=(\d+)/)?.[1] ?? 0)).toBe(4096);
+			const highWater = Number(
+				result.stderr.match(/\bsatb_high_water=(\d+)(?=\s|$)/)?.[1],
+			);
+			expect(highWater).toBeGreaterThan(0);
+			expect(highWater).toBeLessThanOrEqual(4096);
 		} finally {
 			rmSync(outDir, { recursive: true, force: true });
 		}

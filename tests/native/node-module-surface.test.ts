@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { NODE_SURFACE } from "../../contracts/runtime/node-surface.generated.ts";
-import { nodeSurfaceNames } from "../../contracts/runtime/node-surface.ts";
+import {
+	nodeSurface,
+	nodeSurfaceNames,
+	nodeSurfaceStatus,
+} from "../../contracts/runtime/node-surface.ts";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { readPackManifest } from "../../src/driver/pack.ts";
 import {
@@ -106,13 +110,36 @@ test("gives every export the property flags and function length it has in Node",
 	const actual = JSON.parse(runSurfaceProgram(program)) as Exports;
 	const differences: Array<string> = [];
 	for (const [id, expected] of Object.entries(node)) {
+		const members = new Map(
+			nodeSurface(id)
+				.filter(([parts]) => parts[0] === "commonjs" && parts.length === 2)
+				.map((member) => [member[0][1], member] as const),
+		);
 		for (const [name, property] of Object.entries(expected)) {
-			// The catalogue records absent exports. Node loads some exports lazily
-			// through an accessor, which has no writable flag or function length to compare.
-			const own = Object.hasOwn(actual[id]!, name) ? actual[id]![name]! : {};
+			const member = members.get(name);
+			const shape =
+				member &&
+				(process.platform === "linux" && member[3] !== undefined ? member[3] : member[1]);
+			const comparable =
+				member !== undefined &&
+				shape !== null &&
+				shape !== undefined &&
+				shape[0] !== "undefined" &&
+				nodeSurfaceStatus(id, member) !== "absent";
+			const own = actual[id]?.[name];
+			if (comparable && !Object.hasOwn(actual[id] ?? {}, name)) {
+				differences.push(`${id} ${name}: missing own export`);
+				continue;
+			}
 			for (const key of Object.keys(property)) {
-				if (key in own && own[key] !== property[key])
-					differences.push(`${id} ${name}: ${key} ${String(own[key])}`);
+				// Lazy accessors have neither a writable data property nor function arity.
+				if (shape?.[0] === "accessor" && (key === "writable" || key === "length"))
+					continue;
+				if (
+					(comparable || (own !== undefined && Object.hasOwn(own, key))) &&
+					own?.[key] !== property[key]
+				)
+					differences.push(`${id} ${name}: ${key} ${String(own?.[key])}`);
 			}
 		}
 	}
@@ -157,18 +184,17 @@ test("throws the Node method error when a stub is called or constructed", () => 
 		runSurfaceProgram(`
 import { serialize, Serializer } from "node:v8";
 class Derived extends Serializer {}
-for (const call of [() => serialize(1), () => new serialize(), () => new Derived()]) {
-	try { call(); } catch (error) { console.log(error instanceof Error, error.code, error.message); }
+for (const [method, call] of [
+	["v8.serialize", () => serialize(1)],
+	["v8.serialize", () => new serialize()],
+	["v8.Serializer", () => new Derived()],
+]) {
+	try { call(); } catch (error) {
+		console.log(error instanceof Error, error.code, error.message.includes(method));
+	}
 }
 `),
-	).toBe(
-		[
-			"true ERR_METHOD_NOT_IMPLEMENTED The v8.serialize() method is not implemented",
-			"true ERR_METHOD_NOT_IMPLEMENTED The v8.serialize() method is not implemented",
-			"true ERR_METHOD_NOT_IMPLEMENTED The v8.Serializer() method is not implemented",
-			"",
-		].join("\n"),
-	);
+	).toBe("true ERR_METHOD_NOT_IMPLEMENTED true\n".repeat(3));
 });
 
 test("uses the generated method error for unsupported built-in methods", () => {
@@ -193,18 +219,13 @@ import module from "node:module";
 import process from "node:process";
 import test, { only } from "node:test";
 if (test.only !== only) throw new Error("Different node:test only exports");
-for (const call of [${methods.map((method) => `() => ${method}()`).join(", ")}]) {
-	try { call(); } catch (error) { console.log(error.code, error.message); }
+for (const [method, call] of [${methods.map((method) => `["${method}", () => ${method}()]`).join(", ")}]) {
+	try { call(); } catch (error) {
+		console.log(error.code, method, error.message.includes(method));
+	}
 }
 `),
-	).toBe(
-		methods
-			.map(
-				(method) =>
-					`ERR_METHOD_NOT_IMPLEMENTED The ${method}() method is not implemented\n`,
-			)
-			.join(""),
-	);
+	).toBe(methods.map((method) => `ERR_METHOD_NOT_IMPLEMENTED ${method} true\n`).join(""));
 });
 
 test("uses real constants, constructor aliases and cursor methods through require", () => {

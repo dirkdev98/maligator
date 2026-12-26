@@ -199,7 +199,38 @@ const CASES: ReadonlyArray<OrderedCase> = [
 		"next,value,close",
 		"rejected resolve",
 	],
+	[
+		"Promise.any returns its capability when the second reject returns",
+		"next,true,true",
+		"returned capability",
+	],
+	[
+		"Promise.any propagates a throw from its second reject",
+		"next,true,true",
+		"propagated second throw",
+	],
 	["a promise callback that throws runs once", "callback,finally", ["thrown", "thrown"]],
+	[
+		"promise finally rejects a non-constructor species before reading then",
+		"",
+		"threw TypeError",
+	],
+	[
+		"promise finally preserves the original settlement after adopting the callback result",
+		"fulfilled callback,rejected callback,thenable",
+		[
+			{ status: "fulfilled", value: "original fulfillment" },
+			{ status: "rejected", reason: "original rejection" },
+			{ status: "rejected", reason: "callback failure" },
+			{ status: "rejected", reason: "thenable rejection" },
+			{ status: "fulfilled", value: "original fulfillment" },
+		],
+	],
+	[
+		"promise finally uses its species to adopt the callback value",
+		"resolve callback value",
+		"original",
+	],
 	["an error from next names its line and the loop's", "", [2, 5]],
 	["an error from a value getter names its line and the pattern's", "", [3, 7]],
 	[
@@ -211,9 +242,12 @@ const CASES: ReadonlyArray<OrderedCase> = [
 	["an error after an await in cleanup names its line", "", [6]],
 ];
 
-/** Node has no `Iterator.zip`. */
 const V8_DIFFERS = new Set([
 	"a strict zip checks its longer inputs without reading them",
+	// Node stops after the first throw. ECMA-262 Promise.any and PerformPromiseAny
+	// pass that throw to IfAbruptRejectPromise after iteration is exhausted.
+	"Promise.any returns its capability when the second reject returns",
+	"Promise.any propagates a throw from its second reject",
 ]);
 
 describe("abrupt completion, iteration and suspended work", () => {

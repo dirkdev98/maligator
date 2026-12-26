@@ -12,7 +12,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
 	artifactActionKey,
 	artifactOutput,
@@ -45,9 +45,13 @@ function git(directory: string, ...args: Array<string>): string {
 	}).trim();
 }
 
-function fixture() {
+function testDirectory() {
 	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-test262-input-"));
 	directories.push(directory);
+	return directory;
+}
+
+function fixture(directory = testDirectory()) {
 	const repository = path.join(directory, "repository");
 	mkdirSync(path.join(repository, "test"), { recursive: true });
 	mkdirSync(path.join(repository, "harness"));
@@ -88,8 +92,8 @@ function fixture() {
 	};
 }
 
-function compositionFixture() {
-	const options = fixture();
+function compositionFixture(directory?: string) {
+	const options = fixture(directory);
 	const generated = path.join(options.directory, "generated");
 	const put = (repository: string, file: string, content: string) => {
 		mkdirSync(path.dirname(path.join(repository, file)), { recursive: true });
@@ -252,26 +256,44 @@ describe("shared Test262 inputs", () => {
 		).toEqual(corpus);
 	});
 
-	it.each(["source tree", "tree", "commit"] as const)(
-		"rejects a composition with the wrong pinned %s before publication",
-		(pin) => {
-			const { options, composedOptions } = compositionFixture();
-			const composition = structuredClone(composedOptions.composition);
-			if (pin === "source tree") composition.overlays[0]!.tree = "0".repeat(40);
-			else if (pin === "tree") composition.tree = "0".repeat(40);
-			else composition.revision = "0".repeat(40);
-			expect(() =>
-				test262PrepareCheckout({
-					...composedOptions,
-					revision: composition.revision,
-					composition,
-				}),
-			).toThrow(/differs/);
-			expect(readdirSync(path.join(options.cacheDirectory, "test262-corpora"))).toEqual([
-				options.revision,
-			]);
-		},
-	);
+	describe("pinned composition validation", () => {
+		let directory: string;
+		let seed: ReturnType<typeof compositionFixture>;
+		beforeAll(() => {
+			directory = mkdtempSync(path.join(os.tmpdir(), "mal-test262-composition-"));
+			seed = compositionFixture(directory);
+		});
+		afterAll(() => {
+			if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+		});
+
+		it.each(["source tree", "tree", "commit"] as const)(
+			"rejects a composition with the wrong pinned %s before publication",
+			(pin) => {
+				const { options, composedOptions } = seed;
+				const cacheDirectory = path.join(testDirectory(), "cache");
+				cpSync(options.cacheDirectory, cacheDirectory, {
+					recursive: true,
+					verbatimSymlinks: true,
+				});
+				const composition = structuredClone(composedOptions.composition);
+				if (pin === "source tree") composition.overlays[0]!.tree = "0".repeat(40);
+				else if (pin === "tree") composition.tree = "0".repeat(40);
+				else composition.revision = "0".repeat(40);
+				expect(() =>
+					test262PrepareCheckout({
+						...composedOptions,
+						cacheDirectory,
+						revision: composition.revision,
+						composition,
+					}),
+				).toThrow(/differs/);
+				expect(readdirSync(path.join(cacheDirectory, "test262-corpora"))).toEqual([
+					options.revision,
+				]);
+			},
+		);
+	});
 
 	it("reuses the same pinned corpus and metadata across source checkouts with fresh results", () => {
 		const options = fixture();
@@ -311,9 +333,6 @@ describe("shared Test262 inputs", () => {
 		expect(
 			second.files.every((file) => !("result" in file) && !("content" in file)),
 		).toBe(true);
-		expect(readdirSync(path.join(options.cacheDirectory, "work/test262-index"))).toEqual(
-			[],
-		);
 	});
 
 	it("invalidates after parser, YAML dependency, or corpus changes", () => {

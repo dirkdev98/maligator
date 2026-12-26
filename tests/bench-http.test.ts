@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { cumulativeGcDelta, processCpuDeltaMs } from "../scripts/bench-http-ordinary.ts";
 import {
 	formatOhaDuration,
 	parseCheckedOhaOutput,
 	parseOhaOutput,
+	sampleSnapshotHttp,
 } from "../scripts/bench-http.ts";
 
 describe("HTTP benchmark support", () => {
@@ -76,6 +80,42 @@ describe("HTTP benchmark support", () => {
 				[200],
 			),
 		).toThrow(/elapsed duration/);
+	});
+
+	it("validates the full snapshot sample against its selected workload", () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-http-sample-"));
+		try {
+			const oha = path.join(directory, "oha");
+			writeFileSync(oha, '#!/bin/sh\nprintf "%s\\n" "$OHA_REPORT"\n', { mode: 0o755 });
+			vi.stubEnv("PATH", directory);
+			const report = (statuses: Record<string, number>, errors = {}) => {
+				vi.stubEnv(
+					"OHA_REPORT",
+					JSON.stringify({
+						summary: { requestsPerSec: 110, total: 1 },
+						latencyPercentiles: { p99: 0.01 },
+						statusCodeDistribution: statuses,
+						errorDistribution: errors,
+					}),
+				);
+			};
+			report({ 200: 60, 302: 10, 404: 10, 500: 10 }, { "aborted due to deadline": 20 });
+			expect(sampleSnapshotHttp("routes", "paths.txt", "1s", 50)).toEqual({
+				rps: 110,
+				p99Ms: 10,
+			});
+			report({ 201: 100 }, { "connection refused": 10 });
+			expect(() => sampleSnapshotHttp("json", "paths.txt", "1s", 50)).toThrow(
+				/transport errors/,
+			);
+			report({ 200: 100, 503: 10 });
+			expect(() => sampleSnapshotHttp("bare", "http://127.0.0.1/", "1s", 50)).toThrow(
+				/unexpected statuses/,
+			);
+		} finally {
+			vi.unstubAllEnvs();
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	it("rejects a CPU delta from a replaced or regressed server process", () => {

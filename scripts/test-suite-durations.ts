@@ -57,14 +57,15 @@ for (const log of logs) {
 		if (host === undefined || raw === undefined) continue;
 		const platform = /\bsanitizer\b/.test(job!) ? `${host}-sanitizer` : host;
 		const message = stripVTControlCharacters(raw).replace(caretColour, "").trimEnd();
+		const file = fileLine.exec(message);
+		const stage = stageLine.exec(message);
+		if (file === null && stage === null) continue;
 		const table = tables.get(platform) ?? {
 			files: new Map(),
 			stages: new Map(),
 		};
 		tables.set(platform, table);
-		const file = fileLine.exec(message);
 		if (file !== null) observe(table.files, file[1]!, Number(file[2]) / 1000);
-		const stage = stageLine.exec(message);
 		if (stage !== null) observe(table.stages, stage[1]!, seconds(stage[2]!));
 	}
 }

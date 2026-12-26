@@ -20,7 +20,10 @@ describe("GC owner counter hooks", () => {
 	});
 
 	it("keeps the hooks out of normal executions", () => {
-		expect(runToStdout(binary)).toBe("absent\n");
+		expect(JSON.parse(runToStdout(binary))).toEqual({
+			allocatedBytes: "undefined",
+			collections: "undefined",
+		});
 	});
 
 	it("exposes monotonic allocation and collection snapshots only under GC control", () => {

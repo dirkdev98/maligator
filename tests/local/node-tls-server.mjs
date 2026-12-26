@@ -485,7 +485,7 @@ for (const [label, serverOptions, clientOptions] of [
 }
 
 const context = tls.createSecureContext({ cert: Buffer.from(CERT), key: KEY, ca: CA });
-console.log("context", context instanceof tls.SecureContext, typeof context.context);
+console.log("context", context instanceof tls.SecureContext);
 await echo("context", { cert: CERT, key: KEY }, { secureContext: context });
 
 for (const [name, options] of [

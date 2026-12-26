@@ -266,8 +266,14 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 		test("compact placement links again when only the reserve could hold the family", () => {
 			const image = link(root, "compact", base.program, { kind: "compact" }, [filler]);
 			const changes = grow(2, 4, 1);
-			expect(() => image.prepare({ changes })).toThrow(PatchDeclined);
-			expect(() => image.prepare({ changes })).toThrow(/branch reach/);
+			let rejection: unknown;
+			try {
+				image.prepare({ changes });
+			} catch (error) {
+				rejection = error;
+			}
+			expect(rejection).toBeInstanceOf(PatchDeclined);
+			expect(rejection).toHaveProperty("message", expect.stringMatching(/branch reach/));
 		});
 	});
 });

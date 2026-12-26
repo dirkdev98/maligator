@@ -465,5 +465,8 @@ if (!mutableUtc) {
 }
 
 console.log(`ZONE ${winterOffset}/${summerOffset}`);
-console.log(`STATIC ${mutableNow && mutableParse && mutableUtc ? "mutable" : "locked"}`);
+console.log(
+	"STATIC",
+	JSON.stringify({ now: mutableNow, parse: mutableParse, UTC: mutableUtc }),
+);
 console.log(`RESULT ${passed}/${checks}`);

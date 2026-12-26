@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const FIXTURE = "tests/local/webcrypto-ecdh.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-webcrypto-ecdh-"));
 let binaries: { compiled: string; interpreted: string };
@@ -27,9 +32,11 @@ const run = (backend: "compiled" | "interpreted", scenario: string) =>
 		env: { WEBCRYPTO_ECDH_CASE: scenario, ...STRESS_ENV },
 	});
 const nodeOutput = (scenario: string) =>
-	nodeReferenceOutput([FIXTURE], {
-		env: { ...process.env, WEBCRYPTO_ECDH_CASE: scenario },
-	});
+	nodeReference(scenario, () =>
+		nodeReferenceOutput([FIXTURE], {
+			env: { ...process.env, WEBCRYPTO_ECDH_CASE: scenario },
+		}),
+	);
 
 /** The fixture's signing keys, as Node verifies Maligator's signatures with them. */
 const SIGNING_KEYS = {

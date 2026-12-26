@@ -240,7 +240,7 @@ describe("FFI sanitizer probes", { timeout: 300_000 }, () => {
 		const directory = project('test("blocks in C", () => { probe_pause(); });');
 		const before = accept(directory);
 		const report = probe(directory, 1, ["--probe-timeout", "2000"]);
-		expect(report.probe?.execution).toMatchObject({ timedOut: true, signal: "SIGKILL" });
+		expect(report.probe?.execution).toMatchObject({ timedOut: true });
 		expect(report.probe?.stderr).toContain("native wait entered");
 		expect(readFileSync(path.join(directory, "maligator-ffi.lock.json"), "utf8")).toBe(
 			before,

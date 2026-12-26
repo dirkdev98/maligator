@@ -133,7 +133,7 @@ async function client(base: string, caFile: string) {
 	reset.resume();
 	results.reset = await new Promise((resolve) => {
 		reset.on("error", (error: NodeJS.ErrnoException) =>
-			resolve({ code: error.code, message: error.message, rstCode: reset.rstCode }),
+			resolve({ code: error.code, rstCode: reset.rstCode }),
 		);
 	});
 	const controller = new AbortController();
@@ -306,18 +306,44 @@ async function server(keyFile: string, certFile: string, servedFile: string) {
 	served = servedFile;
 	const plain = http2.createServer();
 	plain.on("stream", onStream);
+	const credentials = { key: readFileSync(keyFile), cert: readFileSync(certFile) };
 	const secure = http2.createSecureServer(
-		{ key: readFileSync(keyFile), cert: readFileSync(certFile), allowHTTP1: true },
+		{ ...credentials, allowHTTP1: true },
 		onRequest,
 	);
-	servers = [plain, secure];
+	let invalidTimeout: string | undefined;
+	try {
+		http2.createSecureServer({ ...credentials, unknownProtocolTimeout: -1 });
+	} catch (error) {
+		invalidTimeout = (error as NodeJS.ErrnoException).code;
+	}
+	const rejectUnknown = http2.createSecureServer({
+		...credentials,
+		unknownProtocolTimeout: 250,
+	});
+	const handleUnknown = http2.createSecureServer({
+		...credentials,
+		unknownProtocolTimeout: 1,
+	});
+	handleUnknown.on("unknownProtocol", (socket) => {
+		setTimeout(() => socket.end("listener handled connection"), 25);
+	});
+	servers = [plain, secure, rejectUnknown, handleUnknown];
 	for (const listening of servers) {
 		listening.listen(0, "127.0.0.1");
 		await once(listening, "listening");
 	}
 	const port = (listening: Http2Server | Http2SecureServer) =>
 		(listening.address() as AddressInfo).port;
-	console.log(JSON.stringify({ plain: port(plain), secure: port(secure) }));
+	console.log(
+		JSON.stringify({
+			plain: port(plain),
+			secure: port(secure),
+			rejectUnknown: port(rejectUnknown),
+			handleUnknown: port(handleUnknown),
+			invalidTimeout,
+		}),
+	);
 	await Promise.all(servers.map((listening) => once(listening, "close")));
 	console.log("closed");
 }

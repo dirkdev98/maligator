@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -12,6 +12,10 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/native-callback-discovery.js";
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
+});
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-native-callback-discovery-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -19,7 +23,6 @@ describe("builtin-only callback entry discovery", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves canonical fallback and captures with %s primordials",
 		(primordials) => {
-			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `callback-discovery-${primordials}`,

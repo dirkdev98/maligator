@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/typed-array-subarray-length.mjs";
 
@@ -39,9 +44,11 @@ describe.each(["locked", "mutable"] as const)(
 			.split("\n");
 		it.each(scenarios)("%s", (scenario) => {
 			const env = { MAL_VIEW_EXTENT_CASE: scenario };
-			const expected = nodeReferenceOutput([fixture], {
-				env: { ...process.env, ...env },
-			});
+			const expected = nodeReference(scenario, () =>
+				nodeReferenceOutput([fixture], {
+					env: { ...process.env, ...env },
+				}),
+			);
 			for (const binary of binaries) {
 				expect(runToStdout(binary, { env })).toBe(expected);
 				expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);

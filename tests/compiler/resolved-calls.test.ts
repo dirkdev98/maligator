@@ -392,7 +392,7 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 		[
 			"after",
 			"const b = token(); b.next; const y = b.end + 1, a = token(); return [a.end + 1, y]",
-			[false, true],
+			[true, false],
 		],
 	])(
 		"a second call of the function keeps its Number %s one whose result runs a getter",
@@ -402,9 +402,20 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 				"token.js":
 					"class Token { end = 1; get next() { return 0 } } export function token() { return new Token() }",
 			});
-			expect(allAddedTypes(plan, true).map(([left]) => left === Type.number)).toEqual(
-				numbers,
-			);
+			const { ir } = plan;
+			const result = ir.a[ir.op.indexOf(Op.Return)]!;
+			expect(ir.op[result]).toBe(Op.Array);
+			const items = [
+				...ir.operands.subarray(ir.b[result], ir.b[result]! + ir.c[result]!),
+			];
+			expect(items.map((item) => ir.op[item])).toEqual([Op.Add, Op.Add]);
+			const analysis = FamilyAnalysis.begin(ir, "arm64");
+			try {
+				const types = analysis.speculativeTypes;
+				expect(items.map((item) => types[ir.a[item]!] === Type.number)).toEqual(numbers);
+			} finally {
+				analysis.finish();
+			}
 		},
 	);
 

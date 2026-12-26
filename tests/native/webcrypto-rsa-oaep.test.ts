@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const FIXTURE = "tests/local/webcrypto-rsa-oaep.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-webcrypto-rsa-oaep-"));
 let binaries: { compiled: string; interpreted: string };
@@ -41,18 +46,22 @@ describe.each(["compiled", "interpreted"] as const)(
 			["wrap", "wraps and unwraps AES and HMAC keys in raw and JWK form"],
 			["errors", "rejects mismatched keys, usages, JWK members and ciphertexts"],
 		])("%s: %s like Node", (scenario) => {
-			expect(run(backend, scenario)).toBe(nodeOutput(scenario));
+			expect(run(backend, scenario)).toBe(
+				nodeReference(scenario, () => nodeOutput(scenario)),
+			);
 		});
 
 		it("encrypts so Node decrypts", () => {
 			const encrypted = run(backend, "encrypted");
-			const decrypted = nodeOutput("decrypt", {
-				WEBCRYPTO_RSA_OAEP_CIPHERTEXTS: encrypted,
-			});
 			const hashes = encrypted
 				.trim()
 				.split("\n")
 				.map((line) => line.split(" ")[0]);
+			const expectedHashes = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+			expect(hashes.toSorted()).toEqual(expectedHashes);
+			const decrypted = nodeOutput("decrypt", {
+				WEBCRYPTO_RSA_OAEP_CIPHERTEXTS: encrypted,
+			});
 			expect(decrypted).toBe(hashes.map((hash) => `${hash} maligator rsa\n`).join(""));
 		});
 	},

@@ -136,9 +136,11 @@ function diskInputs() {
 	const paths = new RealPaths();
 	return {
 		resolve: (file: string) => paths.resolve(file),
-		readText(file: string): string | null {
+		readManifest(file: string): string | null {
+			const { real } = paths.resolve(file);
+			if (real === null) return null;
 			try {
-				return readFileSync(file, "utf8");
+				return readFileSync(real, "utf8");
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
 				if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return null;

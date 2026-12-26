@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-sqlite-api.mjs";
@@ -22,10 +23,17 @@ beforeAll(() => {
 	});
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-const run = (backend: "compiled" | "interpreted", scenario: string) =>
-	runToStdout(binaries[backend], { env: { NODE_SQLITE_CASE: scenario, ...STRESS_ENV } });
-const nodeOutput = (scenario: string) =>
-	nodeReferenceOutput([FIXTURE], { env: { ...process.env, NODE_SQLITE_CASE: scenario } });
+const run = (
+	backend: "compiled" | "interpreted",
+	scenario: string,
+	env: Record<string, string> = {},
+) =>
+	runToStdout(binaries[backend], {
+		env: { NODE_SQLITE_CASE: scenario, ...STRESS_ENV, ...env },
+	});
+const nodeOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput([FIXTURE], { env: { ...process.env, NODE_SQLITE_CASE: scenario } }),
+);
 
 describe.each(["compiled", "interpreted"] as const)(
 	"node:sqlite DatabaseSync and StatementSync in %s code",
@@ -52,6 +60,16 @@ describe.each(["compiled", "interpreted"] as const)(
 			],
 		])("%s: %s", (scenario) => {
 			expect(run(backend, scenario)).toBe(nodeOutput(scenario));
+		});
+
+		it("reports the file backing main and returns null for missing or NUL-containing names", () => {
+			const database = join(realpathSync(outDir), `${backend}.sqlite`);
+			expect(run(backend, "location", { NODE_SQLITE_LOCATION_PATH: database })).toBe(
+				`main location: ${JSON.stringify(database)}\n` +
+					`explicit main location: ${JSON.stringify(database)}\n` +
+					"missing location: null\n" +
+					"location with NUL in name: null\n",
+			);
 		});
 	},
 );

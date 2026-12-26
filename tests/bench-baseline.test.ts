@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -22,7 +30,7 @@ function temporaryFile(): string {
 	return path.join(directory, "baseline.json");
 }
 
-test("benchmark baseline partial updates replace selected sections atomically", () => {
+test("benchmark baseline partial updates replace selected sections", () => {
 	interface Snapshot {
 		schema: 2;
 		javascript?: { modes: { closed: { wallMs: number; obsolete?: boolean } } };
@@ -46,6 +54,19 @@ test("benchmark baseline partial updates replace selected sections atomically", 
 		http: previous.http,
 		selfCompile: previous.selfCompile,
 	});
+});
+
+test("a reader that opened the prior baseline still sees the complete prior snapshot", () => {
+	const file = temporaryFile();
+	persistBenchmarkBaseline(file, undefined, { wallMs: 20 }, true);
+	const reader = openSync(file, "r");
+	try {
+		persistBenchmarkBaseline(file, undefined, { wallMs: 15 }, true);
+		expect(JSON.parse(readFileSync(reader, "utf8"))).toEqual({ wallMs: 20 });
+		expect(readBenchmarkBaseline(file)).toEqual({ wallMs: 15 });
+	} finally {
+		closeSync(reader);
+	}
 });
 
 test("benchmark baseline is never written without an explicit update", () => {
@@ -93,7 +114,6 @@ test("benchmark baseline writes one unattributed snapshot on update", () => {
 		http: previous.http,
 		javascript: { wallMs: 15 },
 	});
-	expect(readFileSync(file, "utf8")).not.toMatch(/"(?:entries|commit|dirty)"/);
 });
 
 test("committed benchmark baseline records every family and source identity", () => {

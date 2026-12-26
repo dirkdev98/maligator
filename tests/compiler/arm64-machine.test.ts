@@ -5,7 +5,7 @@ import { BranchRange } from "../../src/compiler/machine.ts";
 import type { Machine } from "../../src/compiler/machine.ts";
 
 const { TAG, T1, VM, D1, D3, D4 } = roles;
-/** The machine's own register for frame offsets out of direct reach. */
+/** The machine's scratch register for an aliased quotient. */
 const SCRATCH = 17;
 
 function words(emit: (machine: Machine) => void, far = false): Array<number> {
@@ -73,23 +73,35 @@ describe("immediates", () => {
 describe("offsets", () => {
 	test("the frame is addressed directly up to 32760 bytes and in two steps beyond", () => {
 		expect(words((m) => m.loadFrame(1, 32760))).toEqual([A.ldr(1, A.SP, 32760)]);
-		expect(words((m) => m.loadFrame(1, 32768 + 8))).toEqual([
-			A.addImmHigh(SCRATCH, A.SP, 8),
-			A.ldr(1, SCRATCH, 8),
-		]);
-		expect(words((m) => m.storeFrameDouble(1, 32768 + 8))).toEqual([
-			A.addImmHigh(SCRATCH, A.SP, 8),
-			A.strD(1, SCRATCH, 8),
-		]);
+		const far = 32768 + 8;
+		const accesses = [
+			[words((m) => m.loadFrame(1, far)), A.ldr],
+			[words((m) => m.storeFrameDouble(1, far)), A.strD],
+		] as const;
+		for (const [code, access] of accesses) {
+			expect(code).toHaveLength(2);
+			const [address, memory] = code;
+			const base = address! & 31;
+			const high = (address! & (1 << 22)) !== 0;
+			const immediate = (address! >>> 10) & 0xfff;
+			const offset = ((memory! >>> 10) & 0xfff) * 8;
+			expect(base).not.toBe(A.SP);
+			expect(address).toBe((high ? A.addImmHigh : A.addImm)(base, A.SP, immediate));
+			expect(memory).toBe(access(1, base, offset));
+			expect(immediate * (high ? 4096 : 1) + offset).toBe(far);
+		}
 	});
 
 	test("an address leaves out the half of its offset that is zero", () => {
 		expect(words((m) => m.addOffset64(1, 2, 4095))).toEqual([A.addImm(1, 2, 4095)]);
 		expect(words((m) => m.addOffset64(1, 2, 4096))).toEqual([A.addImmHigh(1, 2, 1)]);
-		expect(words((m) => m.addOffset64(1, 2, 4097))).toEqual([
-			A.addImmHigh(1, 2, 1),
-			A.addImm(1, 1, 1),
-		]);
+		const both = words((m) => m.addOffset64(1, 2, 4097));
+		const intermediate = both[0]! & 31;
+		expect(intermediate).not.toBe(A.SP);
+		expect([
+			[A.addImmHigh(intermediate, 2, 1), A.addImm(1, intermediate, 1)],
+			[A.addImm(intermediate, 2, 1), A.addImmHigh(1, intermediate, 1)],
+		]).toContainEqual(both);
 		expect(words((m) => m.addOffset64(1, 2, 0))).toEqual([A.mov(1, 2)]);
 	});
 
@@ -134,11 +146,14 @@ describe("branches", () => {
 
 describe("a destination that is an operand", () => {
 	test("a constant compares with a register that gave itself up as the temporary", () => {
-		expect(before((m, to) => m.branch64Constant("eq", 1, 2n, 1, to))).toEqual([
-			A.movz(TAG, 2, 0),
-			A.cmp(1, TAG),
-			skip(A.Cond.EQ, 0),
-		]);
+		const code = before((m, to) => m.branch64Constant("eq", 1, 2n, 1, to));
+		const constant = code[0]! & 31;
+		expect(constant).not.toBe(1);
+		expect(constant).not.toBe(A.ZR);
+		expect([
+			[A.movz(constant, 2, 0), A.cmp(1, constant), skip(A.Cond.EQ, 0)],
+			[A.movz(constant, 2, 0), A.cmp(constant, 1), skip(A.Cond.EQ, 0)],
+		]).toContainEqual(code);
 	});
 
 	test("a remainder by a constant reads the dividend after its quotient", () => {
@@ -149,12 +164,16 @@ describe("a destination that is an operand", () => {
 	});
 
 	test("a pointer that replaces its base is loaded first", () => {
-		expect(words((m) => m.embeddedOrPointer(1, 1, 16, 2, 0, 3))).toEqual([
-			A.cmpWImm(2, 0),
-			A.ldr(3, 1, 16),
-			A.addImm(1, 1, 16),
-			A.csel(1, 1, 3, A.Cond.EQ),
-		]);
+		const code = words((m) => m.embeddedOrPointer(1, 1, 16, 2, 0, 3));
+		const compare = code.indexOf(A.cmpWImm(2, 0));
+		const load = code.indexOf(A.ldr(3, 1, 16));
+		const address = code.indexOf(A.addImm(1, 1, 16));
+		const select = code.indexOf(A.csel(1, 1, 3, A.Cond.EQ));
+		for (const at of [compare, load, address, select])
+			expect(at).toBeGreaterThanOrEqual(0);
+		expect(load).toBeLessThan(address);
+		expect(compare).toBeLessThan(select);
+		expect(address).toBeLessThan(select);
 	});
 
 	test("rounding in place keeps the operand until its sign is read", () => {

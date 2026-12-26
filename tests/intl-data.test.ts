@@ -64,10 +64,10 @@ describe("the locales a selection offers", () => {
 	});
 
 	test("a language or region without data is a configuration error", () => {
-		expect(() => tags("tlh")).toThrow(
-			"engine.intl.languages: the runtime has no data for 'tlh'",
+		expect(() => tags("tlh")).toThrow(/(?=.*engine\.intl\.languages)(?=.*\btlh\b)/);
+		expect(() => tags("nl-DE")).toThrow(
+			/(?=.*engine\.intl\.languages)(?=.*\bnl-DE\b)(?=.*\bnl-BE\b)(?=.*\bnl-NL\b)/,
 		);
-		expect(() => tags("nl-DE")).toThrow("no data for 'nl-DE'; it has nl, nl-BE, nl-NL");
 	});
 });
 
@@ -92,8 +92,10 @@ describe("the files a selection reads", () => {
 	});
 
 	test("are all files of the services for every language", () => {
-		expect(paths(["NumberFormat"], "all")).toHaveLength(
-			Object.keys(index.groups.number!.files).length,
+		expect(paths(["NumberFormat"], "all").toSorted()).toEqual(
+			Object.keys(index.groups.number!.files)
+				.map((tag) => `intl/number/${tag}.postcard`)
+				.sort(),
 		);
 	});
 });

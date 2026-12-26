@@ -2485,10 +2485,13 @@ type RequestListener = (
 	response: Http2ServerResponse,
 ) => void;
 
-/** A server checks these as Node's validateUint32 does; a client applies them as given. */
+/** A server checks these as Node's validateUint32 does. */
 function validateLimitOption(
 	options: ServerOptions,
-	name: "maxSessionInvalidFrames" | "maxSessionRejectedStreams",
+	name:
+		| "maxSessionInvalidFrames"
+		| "maxSessionRejectedStreams"
+		| "unknownProtocolTimeout",
 ): void {
 	const value: unknown = options[name];
 	if (value === undefined) return;
@@ -2526,6 +2529,7 @@ class ServerState {
 	constructor(server: Http2Server | Http2SecureServer, options: ServerOptions) {
 		validateLimitOption(options, "maxSessionInvalidFrames");
 		validateLimitOption(options, "maxSessionRejectedStreams");
+		validateLimitOption(options, "unknownProtocolTimeout");
 		this.server = server;
 		this.options = options;
 		this.settings = options.settings;
@@ -2692,7 +2696,18 @@ class Http2SecureServer extends tls.Server {
 			return;
 		}
 		if (this.emit("unknownProtocol", socket)) return;
-		socket.destroy();
+		const timer = setTimeout(
+			() => socket.destroy(),
+			state.options.unknownProtocolTimeout ?? 10_000,
+		);
+		timer.unref();
+		socket.once("close", () => clearTimeout(timer));
+		socket.end(
+			"HTTP/1.0 403 Forbidden\r\n" +
+				"Content-Type: text/plain\r\n\r\n" +
+				"Missing ALPN Protocol, expected `h2` to be available.\n" +
+				"If this is a HTTP request: The server was not configured with the `allowHTTP1` option or a listener for the `unknownProtocol` event.\n",
+		);
 	}
 }
 

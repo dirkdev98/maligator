@@ -152,19 +152,29 @@ HOST_FUNCTION(host_probe) {
 }
 
 /* The text of a file without a byte order mark, or undefined. */
-static MalValue read_text(MalVm *vm, MalValue path) {
-    char *name = c_string(path);
-    int fd = name == nullptr ? -1 : open(name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+static MalValue read_text(MalVm *vm, MalValue path, int *error) {
+    char *name = nullptr;
+    usize name_length;
+    MalUtf8CStringResult encoded = mal_value_is_string(path)
+        ? mal_string_to_utf8_c_string(mal_value_to_string(path), &name, &name_length)
+        : MAL_UTF8_C_STRING_EMBEDDED_NUL;
+    if (encoded != MAL_UTF8_C_STRING_OK) {
+        *error = encoded == MAL_UTF8_C_STRING_ALLOCATION_FAILED ? ENOMEM : ENOENT;
+        return MAL_VALUE_UNDEFINED;
+    }
+    int fd;
+    *error = mal_posix_fs_open(name, O_RDONLY | O_NONBLOCK, true, 0, &fd);
     free(name);
-    if (fd < 0) return MAL_VALUE_UNDEFINED;
+    if (*error != 0) return MAL_VALUE_UNDEFINED;
     struct stat status;
     byte *bytes = nullptr;
     usize length = 0;
-    bool read = fstat(fd, &status) == 0 && S_ISREG(status.st_mode) &&
-        mal_posix_fs_read_all_fd(fd, &bytes, &length) == 0;
+    if (fstat(fd, &status) != 0) *error = errno;
+    else if (!S_ISREG(status.st_mode)) *error = EISDIR;
+    else *error = mal_posix_fs_read_all_fd(fd, &bytes, &length);
     close(fd);
     usize mark = length >= 3 && memcmp(bytes, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
-    MalValue text = !read ? MAL_VALUE_UNDEFINED
+    MalValue text = *error != 0 ? MAL_VALUE_UNDEFINED
         : utf8(vm, bytes == nullptr ? "" : (const char *) bytes + mark, length - mark);
     free(bytes);
     return text;
@@ -172,7 +182,29 @@ static MalValue read_text(MalVm *vm, MalValue path) {
 
 HOST_FUNCTION(host_read) {
     HOST_UNUSED;
-    return read_text(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED);
+    int error;
+    return read_text(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, &error);
+}
+
+HOST_FUNCTION(host_read_manifest) {
+    HOST_UNUSED;
+    int error;
+    MalValue roots[] = {
+        read_text(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, &error), MAL_VALUE_UNDEFINED,
+    };
+    if (failed(vm)) return MAL_VALUE_UNDEFINED;
+    if (error == ENOMEM) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = new_array(vm);
+    append(roots[1], roots[0]);
+    if (error != 0 && error != ENOENT && error != ENOTDIR && error != EISDIR)
+        append(roots[1], ascii(vm, mal_posix_errno_description(error)));
+    mal_gc_unroot(&root);
+    return roots[1];
 }
 
 HOST_FUNCTION(host_directory) {
@@ -316,7 +348,7 @@ MalValue mal_poc_module_host(MalVm *vm) {
         MalNativeFunctionCallback callback;
     } functions[] = {
         {"program", 0, host_program}, {"directory", 0, host_directory},
-        {"probe", 1, host_probe}, {"read", 1, host_read},
+        {"probe", 1, host_probe}, {"read", 1, host_read}, {"readManifest", 1, host_read_manifest},
         {"embedded", 1, host_embedded}, {"builtin", 1, host_builtin},
         {"exports", 1, host_exports}, {"globalPaths", 0, host_global_paths},
     };
@@ -525,10 +557,11 @@ static void run_file(MalVm *vm, MalValue path, const char *kind, MalValue module
         if (!failed(vm)) roots[0] = mal_poc_graph_require(vm, roots[1], path, parent);
         if (!failed(vm)) mal_vm_set_property(vm, module, exports, roots[0], module);
     } else {
-        roots[0] = read_text(vm, path);
+        int error;
+        roots[0] = read_text(vm, path, &error);
         if (!failed(vm) && !mal_value_is_string(roots[0])) {
             char *name = c_string(path);
-            mal_node_throw_errno(vm, errno, "open", name, nullptr);
+            mal_node_throw_errno(vm, error, "open", name, nullptr);
             free(name);
         } else if (!failed(vm) && strcmp(kind, "json") == 0) {
             roots[0] = parse_json(vm, roots[0], path);

@@ -17,7 +17,7 @@ for (const outer of [(0, eval)(source), new Function(`return ${source}`)()])
 		try {
 			console.log(JSON.stringify(outer(list, seen)), seen);
 		} catch (error) {
-			console.log(error.name, error.message, names(error), seen);
+			console.log(error.name, names(error), seen);
 		}
 	}
 

@@ -15,7 +15,9 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-symbol-shape-keys-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function field(line: string, name: string): number {
-	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
+	const value = line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)(?=\\s|$)`))?.[1];
+	if (value === undefined) throw new Error(`Missing or invalid ${name} in ${line}`);
+	return Number(value);
 }
 
 function inlineCacheStats(binary: string, requests: number): string {
@@ -62,7 +64,6 @@ describe("public symbol keys in shapes", () => {
 		const idle = inlineCacheStats(compiled, 0);
 		const busy = inlineCacheStats(compiled, requests);
 		for (const counter of ["store_plain_generic", "load_plain_generic"]) {
-			expect(field(idle, counter)).toBeGreaterThanOrEqual(0);
 			expect(field(busy, counter) - field(idle, counter)).toBeLessThan(0.25 * requests);
 		}
 	});

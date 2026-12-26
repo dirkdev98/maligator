@@ -1,4 +1,5 @@
 const collectGarbage = globalThis.__mal_collect_garbage ?? globalThis.gc;
+if (typeof collectGarbage !== "function") throw new Error("expected a collection hook");
 function conditionalFirst(flag, left, right, observe) {
 	for (let i = 0; i < 2; i++) observe(i);
 	return [flag !== flag ? observe("first") : left, right];
@@ -39,7 +40,7 @@ for (let round = 0; round < 8; round++) {
 	const right = { round, parts: ["right", round] };
 	function observe(value) {
 		order += typeof value === "number" ? value : typeof value === "string" ? value : "v";
-		collectGarbage?.();
+		collectGarbage();
 		return value;
 	}
 	globalThis.arrayObserve = observe;
@@ -47,7 +48,7 @@ for (let round = 0; round < 8; round++) {
 	const last = conditionalLast("string", left, right, globalThis.arrayObserve);
 	const both = conditionalBoth("string", left, right, globalThis.arrayObserve);
 	const live = liveInitializer("string", left, right, globalThis.arrayObserve);
-	collectGarbage?.();
+	collectGarbage();
 	for (const result of [first, last, both, live]) {
 		if (
 			result.length !== 2 ||
@@ -80,8 +81,8 @@ for (let round = 0; round < 8; round++) {
 		throw new Error("hole fallback");
 }
 for (const value of [undefined, null, 123n, Symbol("element"), "𝌆", -0, ["nested"]]) {
-	const result = globalThis.arrayFirst("string", value, value, () => collectGarbage?.());
-	collectGarbage?.();
+	const result = globalThis.arrayFirst("string", value, value, () => collectGarbage());
+	collectGarbage();
 	if (!Object.is(result[0], value) || !Object.is(result[1], value))
 		throw new Error("mixed initializer values");
 }
@@ -89,7 +90,7 @@ let order = "";
 const thrown = { thrown: true };
 function fail(value) {
 	order += value;
-	collectGarbage?.();
+	collectGarbage();
 	if (value === "throw") throw thrown;
 	return value;
 }
@@ -114,7 +115,7 @@ if (mutable)
 	});
 try {
 	const result = liveInitializer("string", "left", "right", (value) => {
-		collectGarbage?.();
+		collectGarbage();
 		return value;
 	});
 	if (result[0] !== "left" || result[1] !== "right" || !Object.hasOwn(result, 1))

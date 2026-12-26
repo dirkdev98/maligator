@@ -442,7 +442,11 @@ ok(
 		weakEntries.get(weakB) === 2 &&
 		weakEntries.get(weakSymbol) === 4,
 );
-ok("weak entry with one element stores undefined", new WeakMap([[weakA]]).has(weakA));
+const missingValue = new WeakMap([[weakA]]);
+ok(
+	"weak entry with one element stores undefined",
+	missingValue.has(weakA) && missingValue.get(weakA) === undefined,
+);
 for (const invalid of [
 	[
 		[weakA, 1],
@@ -494,6 +498,7 @@ if (typeof gc === "function") {
 		if (retainedSet.has(key) && value.value === key) retained++;
 	}
 	ok("direct stores survive collection", retained === 128);
+	console.log("retained Map and Set entries after collection");
 }
 
 // Replacing the intrinsic adders changes every later constructor, so these run last.

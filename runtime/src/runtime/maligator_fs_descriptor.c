@@ -139,16 +139,6 @@ static void fs_descriptor_job_run(void *data) {
     }
 }
 
-/* The opaque descriptor uses the same heap layout and close-on-sweep contract as
- * Node's FileHandle. Its prototype and operations belong to maligator:fs. */
-static void fs_descriptor_finalize(MalHeapHeader *cell) {
-    MalNodeFsFileHandleObject *handle = (MalNodeFsFileHandleObject *) cell;
-    if (handle->fd >= 0) {
-        (void) mal_posix_fs_close_fd(handle->fd);
-        handle->fd = -1;
-    }
-}
-
 static MalValue fs_descriptor_result(MalVm *vm, FsDescriptorJob *job) {
     switch (job->operation) {
         case FS_DESCRIPTOR_OPEN: {
@@ -418,7 +408,7 @@ void mal_host_install_maligator_internal_fs_descriptor(
             (const byte *) "Could not register file descriptor cleanup");
         return;
     }
-    mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, fs_descriptor_finalize);
+    mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, mal_node_fs_file_handle_finalize);
     static const struct {
         const char *name;
         FsDescriptorOperation operation;

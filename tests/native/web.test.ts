@@ -44,6 +44,10 @@ const FIXTURES = [
 
 describe.each(FIXTURES)("$name", ({ name, fixture, interpreted }) => {
 	let bin: string;
+	let compiledOutput: Buffer | undefined;
+	const checksUTF8 = name === "web globals";
+	const compiledStdout = () =>
+		(compiledOutput ??= execFileSync(bin, { encoding: "buffer", timeout: 20000 }));
 	let interpretedBin: string | undefined;
 	beforeAll(() => {
 		bin = buildNativeBinary({
@@ -64,7 +68,7 @@ describe.each(FIXTURES)("$name", ({ name, fixture, interpreted }) => {
 	});
 
 	it("passes compiled", () => {
-		assertResultPass(runToStdout(bin));
+		assertResultPass(checksUTF8 ? compiledStdout().toString("utf8") : runToStdout(bin));
 	});
 
 	it("passes under MAL_GC_STRESS + MAL_GC_VERIFY", () => {
@@ -79,32 +83,8 @@ describe.each(FIXTURES)("$name", ({ name, fixture, interpreted }) => {
 		assertResultPass(runToStdout(interpretedBin!, { env: STRESS_ENV }));
 	});
 
-	// The web globals fixture logs a non-ASCII sentinel; console string output must
-	// be valid UTF-8 (accented BMP, euro, and a supplementary emoji), not \u escapes.
-	it.runIf(name === "web globals")("emits console strings as UTF-8", () => {
-		const raw = execFileSync(bin, { encoding: "buffer", timeout: 20000 });
-		const sentinel = Buffer.from([
-			0x53,
-			0x45,
-			0x4e,
-			0x54,
-			0x49,
-			0x4e,
-			0x45,
-			0x4c,
-			0x20, // "SENTINEL "
-			0xc3,
-			0xa9, // é  U+00E9
-			0xe2,
-			0x82,
-			0xac, // €  U+20AC
-			0xf0,
-			0x9f,
-			0x98,
-			0x80, // 😀 U+1F600
-			0x0a, // "\n"
-		]);
-		expect(raw.includes(sentinel)).toBe(true);
+	it.runIf(checksUTF8)("emits console strings as UTF-8", () => {
+		expect(compiledStdout().includes(Buffer.from("SENTINEL é€😀\n", "utf8"))).toBe(true);
 	});
 });
 

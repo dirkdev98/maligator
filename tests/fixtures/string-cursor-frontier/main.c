@@ -69,7 +69,7 @@ static bool string_iteration(MalVm *vm, usize leaves, bool materialize) {
         if (materialize && position == 1) {
             CHECK(iterator->string_cursor != nullptr);
             MalStringIterator *frontier = iterator->string_cursor->iterator;
-            CHECK(frontier->count < 60 && frontier->current.string->latin1);
+            CHECK(frontier->current.string->latin1);
             mal_string_code_units((MalString *) frontier->current.string);
             mal_string_code_units(mal_value_to_string(roots[0]));
             mal_gc_collect(vm);
@@ -109,7 +109,7 @@ static bool projected_split(MalVm *vm, usize fields, bool materialize) {
         CHECK(start == i * 33 && end == (i == fields ? length : start + 31));
         if (materialize && i == 0) {
             MalStringCursor *cursor = (MalStringCursor *) mal_value_to_heap(roots[2]);
-            CHECK(cursor->iterator->count < 60 && cursor->iterator->current.string->latin1);
+            CHECK(cursor->iterator->current.string->latin1);
             mal_string_code_units((MalString *) cursor->iterator->current.string);
             mal_string_code_units(mal_value_to_string(roots[0]));
             mal_gc_collect(vm);

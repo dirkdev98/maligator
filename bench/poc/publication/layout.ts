@@ -183,6 +183,58 @@ export function relocate(layout: Layout, program: Program, index: number): Layou
 	return { ...layout, offsets, freeCursor, veneers: new Map(layout.veneers) };
 }
 
+function groupBounds(layout: Layout, count: number, index: number) {
+	const { groupSize } = layout.options;
+	const first = Math.floor(index / groupSize) * groupSize;
+	const next = Math.min(count, first + groupSize);
+	const start = layout.offsets[first]!;
+	const boundary = next < count ? layout.offsets[next]! : roundUp(layout.end, PAGE);
+	const island = layout.island;
+	const limit =
+		island !== undefined && island.offset >= start
+			? Math.min(boundary, island.offset)
+			: boundary;
+	return { first, next, start, limit };
+}
+
+export interface EditTarget {
+	readonly index: number;
+	readonly size: number;
+	/** Free bytes at the end of the function's group. */
+	readonly groupSlack: number;
+}
+
+/** Chooses a representative edit whose small growth fits and whose 4 KiB growth overflows. */
+export function chooseEditTarget(layout: Layout, program: Program): EditTarget {
+	for (let index = Math.floor(program.count * 0.4); index < program.count; index++) {
+		const size = program.sizes[index]!;
+		if (size < 512 || size > 4096) continue;
+		const { next, limit } = groupBounds(layout, program.count, index);
+		if (next === program.count) break;
+		const last = next - 1;
+		const slack = limit - (layout.offsets[last]! + program.sizes[last]!);
+		if (slack >= 1024 && slack <= 3584) return { index, size, groupSlack: slack };
+	}
+	throw new Error("no function qualifies as the edit target");
+}
+
+/** Counts moved function starts after a single edit grows by `delta` bytes. */
+export function movedFunctions(
+	layout: Layout,
+	program: Program,
+	index: number,
+	delta: number,
+	policy: Policy,
+): number {
+	if (policy === "tight") return program.count - 1 - index;
+	if (policy === "relocate-early") return Number(delta > 0);
+	const { next, limit } = groupBounds(layout, program.count, index);
+	const last = next - 1;
+	const groupEnd = layout.offsets[last]! + program.sizes[last]!;
+	if (groupEnd + delta <= limit) return last - index;
+	return policy === "relocate" ? 1 : program.count - 1 - index;
+}
+
 /** The layout a policy gives the edited program, starting from `previous`. */
 export function nextLayout(
 	previous: Layout,
@@ -209,24 +261,18 @@ export function nextLayout(
 	}
 	const clean = cleanLayout(program, previous.options, previous);
 	if (policy !== "relocate") return { layout: clean, relocated: false };
-	const { groupSize } = previous.options;
-	const group = Math.floor(edited / groupSize);
-	const nextGroup = Math.min(program.count, (group + 1) * groupSize);
-	const groupStart = previous.offsets[group * groupSize]!;
-	let groupLimit =
-		nextGroup < program.count
-			? previous.offsets[nextGroup]!
-			: roundUp(previous.end, PAGE);
-	const island = previous.island;
-	if (island !== undefined && island.offset >= groupStart && island.offset < groupLimit) {
-		groupLimit = island.offset;
-	}
+	const {
+		first,
+		next,
+		start: groupStart,
+		limit: groupLimit,
+	} = groupBounds(previous, program.count, edited);
 	let cursor = groupStart;
-	for (let i = group * groupSize; i < nextGroup; i++) cursor += program.sizes[i]!;
+	for (let i = first; i < next; i++) cursor += program.sizes[i]!;
 	if (cursor <= groupLimit) {
 		const offsets = previous.offsets.slice();
 		cursor = groupStart;
-		for (let i = group * groupSize; i < nextGroup; i++) {
+		for (let i = first; i < next; i++) {
 			offsets[i] = cursor;
 			cursor += program.sizes[i]!;
 		}

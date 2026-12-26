@@ -175,11 +175,17 @@ describe("test suite planner", () => {
 		expect(check).toContain("tests/native/drivers.test.ts");
 		expect(check).toContain("check: native normal");
 		expect(check).toContain("check: native sanitizer-primary");
-		expect(check).toMatch(
-			/check: native normal:[\s\S]*npm run test:native[\s\S]*tests\/native\/allocation-sinking\.test\.ts/,
+		expect(stageInvocation(check, "check: native normal")).toContain(
+			"npm run test:native",
 		);
-		expect(check).toMatch(
-			/check: native sanitizer-primary:[\s\S]*npm run test:sanitize[\s\S]*tests\/native\/runtime-mechanics\.test\.ts/,
+		expect(stageInvocation(check, "check: native normal")).toContain(
+			"tests/native/allocation-sinking.test.ts",
+		);
+		expect(stageInvocation(check, "check: native sanitizer-primary")).toContain(
+			"npm run test:sanitize",
+		);
+		expect(stageInvocation(check, "check: native sanitizer-primary")).toContain(
+			"tests/native/runtime-mechanics.test.ts",
 		);
 		for (const compilerMatrix of [
 			"tests/native/static-data-query.test.ts",
@@ -199,11 +205,15 @@ describe("test suite planner", () => {
 		expect(full).toContain("tests/toolchain.test.ts");
 		expect(full).toContain("full: Test262 compiled normal corpus");
 		expect(full).toContain("full: Test262 GC high-risk spine");
-		expect(full).toContain("tests/test-suite-test262-gc.txt --variant strict");
+		expect(stageInvocation(full, "full: Test262 GC high-risk spine")).toMatch(
+			/^(?=.*--manifest\s+tests\/test-suite-test262-gc\.txt\b)(?=.*--variant\s+strict\b)/,
+		);
 		expect(full).toContain("full: Test262 GC sloppy-risk spine");
-		expect(full).toContain("tests/test-suite-test262-gc-sloppy.txt --variant sloppy");
-		expect(full).not.toMatch(
-			/full: Test262 GC high-risk spine:[\s\S]*tests\/test-suite-test262-check\.txt/,
+		expect(stageInvocation(full, "full: Test262 GC sloppy-risk spine")).toMatch(
+			/^(?=.*--manifest\s+tests\/test-suite-test262-gc-sloppy\.txt\b)(?=.*--variant\s+sloppy\b)/,
+		);
+		expect(stageInvocation(full, "full: Test262 GC high-risk spine")).not.toContain(
+			"tests/test-suite-test262-check.txt",
 		);
 		expect(full).toContain("full: WPT compiled normal");
 		expect(full).toContain("full: WPT focused GC verification");
@@ -235,7 +245,9 @@ describe("test suite planner", () => {
 		expect(stageInvocation(full, "full: remaining: native sanitizer-primary")).toContain(
 			"tests/native/async-generator-direct-promise.test.ts",
 		);
-		expect(smoke).toContain(" npm run type-check\n");
+		expect(stageInvocation(smoke, "smoke: TypeScript")).toMatch(
+			/\bnpm\s+run\s+type-check\s*$/,
+		);
 		expect(smoke).not.toContain("tests/fixtures/maligator-test");
 	});
 
@@ -289,12 +301,22 @@ describe("test suite planner", () => {
 		const complete = JSON.parse(runSuite("check", "--plan=json")) as {
 			stages: Array<PlannedStage>;
 		};
-		const qualityLane = workflow.jobs["linux-quality"].steps
-			.find(({ run }) => run?.startsWith("npm run test:check --"))
-			?.run?.match(/\s--lane (\w+)(?:\s|$)/)?.[1];
-		expect(qualityLane).toBe("quality");
+		const qualityLanes = workflow.jobs["linux-quality"].steps.flatMap(({ run }) =>
+			Array.from(
+				(run ?? "")
+					.replace(/\\\r?\n/g, " ")
+					.matchAll(
+						/\bnpm\s+run\s+test:check\s+--\s+[^\r\n;]*?--lane(?:=|\s+)([\w-]+)(?=\s|$)/g,
+					),
+				([, lane]) => lane!,
+			),
+		);
+		expect(
+			qualityLanes,
+			"expected exactly one test:check --lane invocation in linux-quality",
+		).toHaveLength(1);
 		const lanes: Array<LaneSelection> = [
-			{ lane: qualityLane! },
+			{ lane: qualityLanes[0]! },
 			...workflow.jobs["linux-lanes"].strategy.matrix.part,
 		];
 		const selected = lanes.flatMap(({ lane, shard, shards }) => {
@@ -349,7 +371,9 @@ describe("test suite planner", () => {
 		expect(new Set(files).size).toBe(files.length);
 		expect(files.sort()).toEqual(whole.stages.flatMap((stage) => stage.files).sort());
 		for (const stage of shards.flatMap((shard) => shard.stages)) {
-			expect(stage.name.startsWith(`${stage.parent} · shard `)).toBe(true);
+			expect(whole.stages.find(({ parent }) => parent === stage.parent)?.files).toEqual(
+				expect.arrayContaining(stage.files),
+			);
 			expect(stage.invocation).toContain("npm run test:sanitize");
 		}
 		expect(plan("--lane", "sanitizer", "--shard", "2/3")).toEqual(shards[1]);
@@ -456,16 +480,12 @@ describe("test suite planner", () => {
 			const plan = JSON.parse(runSuite(...args, "--plan=json")) as {
 				approval: string;
 				scope: { coversEntireTier: boolean };
-				stages: Array<{ kind: string; invocation: string }>;
+				stages: Array<{ kind: string; files: Array<string> }>;
 			};
 			return {
 				plan,
 				files: plan.stages.flatMap((stage) =>
-					stage.kind === "native"
-						? (stage.invocation.match(
-								/(?:packages\/[^\s/]+\/)?tests\/native\/[^\s]+\.test\.ts/g,
-							) ?? [])
-						: [],
+					stage.kind === "native" ? stage.files : [],
 				),
 			};
 		};

@@ -13,7 +13,7 @@ const attempt = (name, run) => {
 	}
 	lines.push(`${name}: ${result}`);
 };
-const collect = () => globalThis.gc?.();
+const collect = globalThis.__mal_collect_garbage ?? globalThis.gc;
 
 class Point {
 	constructor(x, y) {

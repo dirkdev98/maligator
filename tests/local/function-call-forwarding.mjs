@@ -1,5 +1,7 @@
 // Calls through Function.prototype.call and apply forward to their receiver, keeping the
 // builtins' receiver binding, list creation, TypeErrors and class-constructor checks.
+import { notesReceiver } from "./array-callbacks-sloppy.cjs";
+
 function add(a, b) {
 	return this.base + a + b;
 }
@@ -16,10 +18,13 @@ try {
 } catch (error) {
 	log.push(error.constructor.name);
 }
-function sloppy() {
+function strictReceiver() {
 	return typeof this;
 }
-log.push(sloppy.call(7), sloppy.call(undefined) === "object");
+log.push(strictReceiver.call(7), strictReceiver.call(undefined));
+const sloppyReceiver = notesReceiver((...receiver) => log.push(receiver));
+sloppyReceiver.call(7);
+sloppyReceiver.call(undefined);
 class K {}
 try {
 	K.call({});
@@ -56,9 +61,11 @@ log.push(
 		Array.from({ length: 20 }, (_, index) => index),
 	),
 	Math.max.apply(null, [3, 9, 4]),
-	sloppy.apply(7, []),
+	strictReceiver.apply(7, []),
 	bound.apply(null, [2]),
 );
+sloppyReceiver.apply(7, []);
+sloppyReceiver.apply(undefined, []);
 for (const attempt of [
 	() => add.apply(host, 5),
 	() => Function.prototype.apply.call(42),

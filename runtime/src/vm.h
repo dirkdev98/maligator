@@ -2181,6 +2181,7 @@ typedef struct MalJobQueue {
 typedef struct MalDynamicCode {
     MalHeapHeader header;
     i32 first;
+    u64 script_id;
     MalRuntimeImage image;
     MalClosureMetadata *metadata;
     const void *const *definitions;
@@ -2830,6 +2831,7 @@ typedef struct MalVm {
     u64 async_next_id;
     MalAsyncExecution async_execution;
     MalValue async_resource_key;
+    MalValue event_resist_stop_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
     bool gc_stress_enabled;
     // The outermost async body running after a suspension, which its driver keeps alive.
@@ -2841,6 +2843,7 @@ typedef struct MalVm {
     MalDynamicCode **dynamic_functions;
     i32 dynamic_function_count;
     i32 dynamic_function_capacity;
+    u64 dynamic_script_count;
 #if MAL_REALMS
     const struct MalRuntimeSourceHooks *runtime_source;
     MalRealm *runtime_compiler_realm;
@@ -3347,6 +3350,9 @@ static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
  * captures stored on an Error are owned by the VM's captured_traces table.
  */
 MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until);
+
+/** Capture only the active JavaScript call chain. The caller owns the trace. */
+MalStackTrace *mal_vm_capture_current_stack(MalVm *vm, i32 frame_limit);
 
 /** Free a captured trace and its async-parent chain. */
 void mal_vm_free_stack_trace(MalStackTrace *trace);

@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/string-split-length.js";
 const protocolFixture = "tests/local/string-split-length-protocol.js";
@@ -35,7 +40,9 @@ describe.each(["locked", "mutable"] as const)(
 			["calls an overridden split method", "overridden-method"],
 		])("%s", (_description, scenario) => {
 			const env = { ...process.env, MAL_TEST_SPLIT_LENGTH: scenario };
-			const expected = nodeReferenceOutput([fixture], { env });
+			const expected = nodeReference(scenario, () =>
+				nodeReferenceOutput([fixture], { env }),
+			);
 			for (const binary of binaries) {
 				expect(runToStdout(binary, { env })).toBe(expected);
 				expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);

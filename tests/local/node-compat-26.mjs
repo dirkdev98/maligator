@@ -64,8 +64,19 @@ try {
 } catch (error) {
 	show("chdir type", [error.code, error.name]);
 }
-process.chdir(start);
-fs.rmSync(scratch, { recursive: true });
+try {
+	process.chdir(scratch);
+	fs.rmdirSync(scratch);
+	try {
+		process.cwd();
+		console.log("removed cwd was returned");
+	} catch (error) {
+		show("removed cwd error", [error.code, error.syscall]);
+	}
+} finally {
+	process.chdir(start);
+	fs.rmSync(scratch, { recursive: true, force: true });
+}
 
 const emitter = new EventEmitter();
 show("defaultMaxListeners", [EventEmitter.defaultMaxListeners, getMaxListeners(emitter)]);
@@ -126,7 +137,7 @@ const usage = process.cpuUsage();
 show("cpuUsage", [Object.keys(usage), process.cpuUsage(usage).user >= 0]);
 show("threadCpuUsage", Object.keys(process.threadCpuUsage()));
 show("resourceUsage", Object.keys(process.resourceUsage()));
-show("memory", [typeof process.availableMemory(), process.constrainedMemory() >= 0]);
+show("memory", [typeof process.availableMemory(), process.constrainedMemory()]);
 show("legacy", [
 	process.debugPort,
 	process.domain,
@@ -239,7 +250,7 @@ show("loadEnvFile", [
 	process.env.MAL_ENV_B,
 	process.env.MAL_ENV_KEEP,
 ]);
-for (const target of [path.join(envDirectory, "missing.env"), 1]) {
+for (const target of [path.join(envDirectory, "missing.env"), 1, envDirectory]) {
 	try {
 		process.loadEnvFile(target);
 	} catch (error) {

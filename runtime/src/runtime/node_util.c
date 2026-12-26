@@ -1832,8 +1832,33 @@ static MalValue util_convert_signal_to_exit_code(
 static MalValue util_get_call_sites(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
-    return mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue count = argc > 0 ? args[0] : mal_value_new_undefined();
+    MalValue options = argc > 1 ? args[1] : mal_value_new_undefined();
+    if (mal_value_is_undefined(options) && (mal_value_is_null(count)
+        || (mal_value_is_object(count) && !mal_value_is_callable(count)))) {
+        options = count;
+        count = mal_value_new_undefined();
+    }
+    if (!mal_value_is_undefined(options)) {
+        if (!mal_value_is_object(options) || mal_value_is_array_object(options)
+            || mal_value_is_callable(options)) {
+            mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
+            return mal_value_new_undefined();
+        }
+        MalValue source_map;
+        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "sourceMap"), &source_map))
+            return mal_value_new_undefined();
+        if (!mal_value_is_undefined(source_map) && !mal_value_is_boolean(source_map)) {
+            mal_node_throw_invalid_arg_type(vm, "options.sourceMap", "of type boolean", source_map);
+            return mal_value_new_undefined();
+        }
+    }
+    f64 limit = 10;
+    if (!mal_value_is_undefined(count)
+        && !mal_node_validate_integer(vm, count, "frameCount", 1, 200, &limit))
+        return mal_value_new_undefined();
+    return mal_builtin_error_capture_call_sites(vm, (i32) limit);
 }
 
 static bool util_is_abort_signal(MalVm *vm, MalValue value) {

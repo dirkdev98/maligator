@@ -28,6 +28,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			"canonical",
 			"fields",
 			"overrides",
+			"duplicates",
 			"invalid",
 			"empty",
 			"method",
