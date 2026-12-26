@@ -300,7 +300,7 @@ Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux
 run the full-only unit tests, the installed CLI check, compiled WPT and the npm program
 corpus. The short checks run Rust runtime tests, the notice check, focused Test262 and
 WPT GC coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
-runs in its own workflow after CI; these jobs do not update either baseline.
+runs in its own workflow beside CI; these jobs do not update either baseline.
 
 The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
 that change more than tests, prose or benchmark data. Four Linux shards capture every
@@ -334,31 +334,20 @@ developer cache can exceed the repository's 10 GB Actions allowance. Gate report
 retained on success and failure for seven days, including their tested source identity.
 The standards lane alone prepares the Test262 corpus. Release workflows remain separate.
 
-Every push to `main` whose CI run passes also runs the complete compiled/normal Test262
-corpus in the Test262 workflow, started after CI so its jobs never queue the gate. Four
-jobs each run both language variants over an interleaved quarter of the corpus
-(`scripts/test262.ts --shard INDEX/COUNT`) and check it against the committed baseline.
-A report job then merges the four combined reports with `scripts/test262-merge.ts`,
-which refuses a missing, repeated or overlapping quarter and quarters with different
-plans or frozen inputs, into the same complete report a full run writes with every
-quarter's inventory listed, and retains it for fourteen days. It then audits the four
-quarters with `scripts/test262-audit.ts`; a failed audit fails the run and blocks a
-baseline refresh. The shard jobs prepare the runtime pack with the pinned toolchain,
-restore the standards lane's native cache line without saving their own, because that
-lane prepares the same runtime pack, and use every runner core instead of the default
-half. A manually dispatched run has its own concurrency group per branch, so it never
-replaces `main`'s waiting run. For push-triggered runs the report job maintains one open
-issue named `Automated Test262 regressions` that lists every current regression. It
-closes the issue after the next regression-free run and never reopens a closed one: a
-later regression opens a new issue. It also commits `scripts/test262.json` when the
-complete report has no regressions and newly passing tests, as long as the tested
-revision is still `main`. Regressions are never accepted into the baseline. Manually
-dispatched runs check the existing baseline without changing it or touching the issue.
+Every push to `main` starts the complete compiled/normal corpus in the Test262 workflow
+beside CI. Each shard runs both language variants for its assigned files and compares
+them against the committed baseline. The report job merges the reports and checks the
+raw inventories against the pinned corpus with `scripts/test262-audit.ts`. Missing or
+overlapping coverage, mismatched inputs and regressions each fail the workflow. The
+report annotates the run with regression and improvement counts, and keeps the merged
+report for fourteen days. A manually dispatched run has its own concurrency group per
+ref.
 
-A run is named after the commit it tested, because a run started after CI records the
-`main` of that moment as its head, and the report job annotates it with the regression
-and improvement counts. `npm run ci:status -- <sha>` uses both to report a pushed
-commit's push runs, Test262 included, in one view.
+The Publish Test262 results workflow joins a successful CI push run and an audited
+Test262 push report for the same SHA. While that revision is still `main`, it maintains
+the `Automated Test262 regressions` issue and imports newly passing tests into
+`scripts/test262.json` when the report has zero regressions. Branch dispatches cannot
+publish. `npm run ci:status -- <sha>` includes Test262 in the push verdict.
 If a required run was cancelled or skipped, the commit's coverage is incomplete.
 
 ### Driver lane

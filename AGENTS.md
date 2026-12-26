@@ -101,8 +101,8 @@ runtime for prose edits.
 
 CI owns acceptance. Every pull request and push runs the canonical check gate; every
 push to `main` also runs the native remainder, Extended CI (self-hosted checks and slow
-unit tests), the website deploy when the push changes what it builds, and, once CI
-passes, the full Test262 corpus. Continue independent work while checks run. Acceptance
+unit tests), the website deploy when the push changes what it builds, and the full
+Test262 corpus beside CI. Continue independent work while checks run. Acceptance
 stays pending until the required coverage succeeds. A red run doesn't hold back a push:
 keep watching CI and make the failure the next fix. A push to `main` replaces only a
 waiting run, never a running one. Check acceptance of a pushed commit with `npm run
@@ -121,7 +121,7 @@ tests belong in `tests/test-suite-unit-full-only.txt`. For compiler changes, use
 
 ## Standards and baselines
 
-The full Test262 corpus runs only on CI: the Test262 workflow runs it after CI passes on
+The full Test262 corpus runs only on CI: the Test262 workflow runs it beside CI on
 every push to `main`. Do not run it locally (unfiltered `npm run test262`,
 `test262:report`, `test:full`, or `test:full:report`); filtered runs and the regression
 manifests remain normal development tools. Reproduce Test262 cases through its runner so
