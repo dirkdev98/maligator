@@ -1652,6 +1652,7 @@ export function analyzeModule(
 		);
 	/** Names that stand for the value of another one, each with that name. */
 	const sameAs = new Map<string, string>();
+	const exportedBindings = new Map(exportedLocals);
 	if (isAlone) statements = statements.filter(withoutSecondNames);
 	const staticNames = new Set<string>();
 	for (const statement of statements) {
@@ -1848,10 +1849,16 @@ export function analyzeModule(
 		: "";
 	for (const [exported, local] of exportedLocals) {
 		const binding = scope.get(local);
+		const declared = exportedBindings.get(exported)!;
+		const secondName = declared === local ? {} : { binding: declared };
 		let entry: ExportInterface;
 		switch (binding?.kind) {
 			case "function":
-				entry = { kind: "function", symbol: familySymbol(id, role, binding.family) };
+				entry = {
+					kind: "function",
+					symbol: familySymbol(id, role, binding.family),
+					...secondName,
+				};
 				loaded?.exports.push({ family: binding.family });
 				break;
 			case "constant":
@@ -1887,6 +1894,7 @@ export function analyzeModule(
 							: binding,
 					),
 					local,
+					...secondName,
 					...(constantNames.has(local) ? { definitions } : {}),
 					...(objects.some(({ name }) => name === local)
 						? { object: true as const }

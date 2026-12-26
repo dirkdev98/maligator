@@ -464,6 +464,7 @@ export function exportShape({
 					entry.symbol,
 					entry.slot,
 					entry.local,
+					entry.binding,
 					entry.definitions !== undefined,
 					entry.object === true,
 				])
@@ -546,6 +547,15 @@ export function exportedNames(scope: ExportScope, module: string): Array<string>
 	return [...names].sort();
 }
 
+type ResolvedBinding = Exclude<ExportResolution, "ambiguous" | undefined>;
+
+/** Whether two exports are one binding, not two that share the cell of a value. */
+function isSameBinding(one: ResolvedBinding, other: ResolvedBinding): boolean {
+	const bindingOf = ({ name, interface: entry }: ResolvedBinding) =>
+		("binding" in entry ? entry.binding : undefined) ?? name;
+	return one.module === other.module && bindingOf(one) === bindingOf(other);
+}
+
 /** ResolveExport follows aliases and star edges to the binding that owns the export. */
 export function resolveExport(
 	scope: ExportScope,
@@ -595,11 +605,7 @@ export function resolveExport(
 			const next = visit(target, exported);
 			if (next === undefined) continue;
 			if (next === "ambiguous") return next;
-			if (
-				found &&
-				found !== "ambiguous" &&
-				(found.module !== next.module || found.name !== next.name)
-			)
+			if (found && found !== "ambiguous" && !isSameBinding(found, next))
 				return "ambiguous";
 			found = next;
 		}

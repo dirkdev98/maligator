@@ -1368,8 +1368,12 @@ try { console.log(main.live); } catch (error) { console.log(error.name); }`,
 				"main.js":
 					'import * as all from "./aggregate.js"; console.log(Object.keys(all).join(","), all.ok);',
 				"aggregate.js": 'export * from "./left.js"; export * from "./right.js";',
-				"left.js": "export const collision = 1, ok = 42; export default 4;",
-				"right.js": "export const collision = 2;",
+				"left.js":
+					'export const collision = 1, ok = 42; export default 4; export { table as rows, run as call, table as one } from "./names.js";',
+				"right.js":
+					'export const collision = 2; export { again as rows, go as call, table as one } from "./names.js";',
+				"names.js":
+					"export const table = { a: 1 }, again = table, run = () => 1, go = run;",
 			},
 			undefined,
 			[[]],
