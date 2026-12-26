@@ -7688,6 +7688,16 @@ for (const put of [plain, nested, written, later, (out, x) => computed(out, "x",
 show(own(n), thrown(n))`,
 		],
 		[
+			"a write to a record shows under the name that a dropped branch left it",
+			`
+const DEBUG = false
+const returned = (x) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const p = o.inner; inner.v = o.k; return p }
+const joined = (x, y) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const p = y ? o.inner : null; inner.v = o.k; return p }
+const captured = (x) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const p = o.inner; inner.v = o.k; return () => p }
+const stored = (x) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const { inner: p } = o; inner.v = o.k; return [p] }
+show(...[returned(n), joined(n, true), joined(n, false), captured(n)(), stored(n)].map((value) => JSON.stringify(value)))`,
+		],
+		[
 			"a missing field asks the prototype",
 			`
 function missing(flag, base) { const p = flag ? { end: 1 } : { __proto__: base, size: 2 }; return p.end }

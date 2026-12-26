@@ -373,28 +373,6 @@ interface Keeper {
 	readonly at: number;
 }
 
-/** What became of one literal, or of a call that returns a record. */
-export interface RecordDecision {
-	readonly family: string;
-	/** Its position, as the family has it. */
-	readonly position: number;
-	readonly outcome: "apart" | KeptBecause;
-	/** The code of the operation that keeps the object. */
-	readonly keeper?: number;
-}
-
-let observer: ((decision: RecordDecision) => void) | undefined;
-
-/**
- * Diagnostic mode: gives the outcome of every record from now on, and the first thing that
- * keeps its object. A record that a later pass looks at again is reported again.
- */
-export function observeRecords(
-	observe: ((decision: RecordDecision) => void) | undefined,
-): void {
-	observer = observe;
-}
-
 /** What a copied body gets and gives in place of records. */
 export interface CopiedFields {
 	/** Per parameter that is a record taken apart: the names of its fields and their values. */
@@ -417,6 +395,8 @@ interface Group {
 	readonly records: Array<PrivateRecord>;
 	/** The reads and writes of fields, each with the record it names. */
 	readonly accesses: Array<Access>;
+	/** The reads of fields whose users got the value already, but still name what they read. */
+	readonly replaced: Array<ReadField>;
 	/** The operations that only refuse a record that is null or undefined. */
 	readonly checks: Array<number>;
 	written: boolean;
@@ -449,6 +429,12 @@ interface PrivateRecord {
 	/** Whether one jump hands it to two phis. */
 	doubled: boolean;
 }
+
+/** Per value that a literal holds: the accesses of its field. */
+type Holdings = ReadonlyMap<number, ReadonlyArray<Pick<Access, "index" | "gives">>>;
+
+/** A read that is all its operation does. */
+type ReadField = Pick<Access, "index" | "name"> & { readonly gives: number };
 
 interface Access {
 	readonly index: number;
@@ -534,7 +520,7 @@ class RecordFields {
 	/** Per maker: which of its values has a name, the last one when a literal repeats it. */
 	readonly #entries = new Map<number, ReadonlyMap<string, number>>();
 	/** Per literal that holds records: the accesses of each value's field. */
-	readonly #holdings = new Map<number, ReadonlyMap<number, Array<Access>> | undefined>();
+	readonly #holdings = new Map<number, Holdings | undefined>();
 	/** Per call: the reads of its other fields. */
 	readonly #elements = new Map<number, Array<number>>();
 	/** The constants that stand for a field no operand holds, by value. */
@@ -624,6 +610,7 @@ class RecordFields {
 			required,
 			records: [],
 			accesses: [],
+			replaced: [],
 			checks: [],
 			written: false,
 			iteratedAt: undefined,
@@ -633,7 +620,6 @@ class RecordFields {
 		};
 		this.#collect(maker, group);
 		if (group.keeper === undefined) this.#groups.push(group);
-		else this.#report(group);
 		return group.keeper === undefined;
 	}
 
@@ -672,6 +658,7 @@ class RecordFields {
 			required: false,
 			records: [],
 			accesses: [],
+			replaced: [],
 			checks: [],
 			written: false,
 			iteratedAt: undefined,
@@ -750,20 +737,6 @@ class RecordFields {
 				room = Math.min(room ?? Infinity, returned.filter(isIndex).length);
 		}
 		return room;
-	}
-
-	/** Tells an observer what became of the records of a group. */
-	#report({ records, keeper }: Group): void {
-		if (observer === undefined) return;
-		const { ir } = this.#analysis;
-		for (const { value } of records)
-			if (ir.op[value] !== Op.Phi)
-				observer({
-					family: ir.name,
-					position: ir.position[value]!,
-					outcome: keeper?.because ?? "apart",
-					...(keeper === undefined ? {} : { keeper: ir.op[keeper.at]! }),
-				});
 	}
 
 	/** Whether a call or a return hands the fields of these records on without an object. */
@@ -846,7 +819,7 @@ class RecordFields {
 			// Nothing asks for what another value stands for already.
 			if (this.#resolve(gives) === gives)
 				group.accesses.push({ index, record, name: field, gives, found: -1 });
-			else group.checks.push(gives);
+			else group.replaced.push({ index, name: field, gives });
 		};
 		let isPassed = false;
 		let lastTaken = -1;
@@ -979,20 +952,17 @@ class RecordFields {
 	 * The accesses of a literal by the value its field was made with, or undefined when it
 	 * repeats a name. Every record it holds asks, so its fields are gone through once for all.
 	 */
-	#holdingsOf(
-		literal: number,
-		{ accesses }: Group,
-	): ReadonlyMap<number, ReadonlyArray<Access>> | undefined {
+	#holdingsOf(literal: number, { accesses, replaced }: Group): Holdings | undefined {
 		if (this.#holdings.has(literal)) return this.#holdings.get(literal);
 		const { ir } = this.#analysis;
 		const names = literalNames(ir, literal)!;
 		const values = new Map(
 			names.map((name, at) => [name, ir.operands[ir.b[literal]! + at]!]),
 		);
-		let holdings: Map<number, Array<Access>> | undefined;
+		let holdings: Map<number, Array<Access | ReadField>> | undefined;
 		if (values.size === names.length) {
 			holdings = new Map();
-			for (const access of accesses) {
+			for (const access of [...accesses, ...replaced]) {
 				const value = values.get(access.name);
 				if (value === undefined) continue;
 				const known = holdings.get(value);
@@ -1247,7 +1217,6 @@ class RecordFields {
 		}
 		this.#keepShorter();
 		this.#keepTogether();
-		for (const group of this.#groups) this.#report(group);
 		return this.#groups.some(({ keeper }) => keeper === undefined);
 	}
 
@@ -1576,8 +1545,9 @@ class RecordFields {
 		const isApart = ({ keeper }: Group) => keeper === undefined;
 		const apart = this.#groups.filter(isApart);
 		return {
-			removed: apart.flatMap(({ accesses, checks }) => [
+			removed: apart.flatMap(({ accesses, replaced, checks }) => [
 				...accesses.map(({ index, gives = index }) => gives),
+				...replaced.map(({ gives }) => gives),
 				...checks,
 			]),
 			reads: new Map(
