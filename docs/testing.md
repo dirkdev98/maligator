@@ -424,8 +424,11 @@ The runtime-pack action restores prepared packs with their content-addressed run
 libraries. Each cache line is scoped to the runner image, target and variants it
 prepares. The pack preparer recomputes its identity from the current inputs and verifies
 every file of a matching pack before using it. Linux also restores pinned Zig and its
-global library cache. The full Test262 shards prepare their own realms and
-runtime-compiler variant. The scheduled native remainder exercises cold preparation.
+global library cache. On Linux, CI and Native remainder each prepare the union of
+native and sanitizer fixture packs by architecture. Shards use the artifacts from
+their own workflow run and fail if a fixture needs a missing variant. The full
+Test262 shards prepare their own realms and runtime-compiler variant. The scheduled
+native remainder exercises cold preparation.
 
 ## Worker budgets
 
@@ -447,7 +450,7 @@ preparation and leaves the cache untouched.
 
 Use `node scripts/native-test-pack.ts --lane sanitizer --list -- <files>` to list the
 pack variants for a sanitizer selection. Omit `--list` to prepare them and return the
-manifest paths. Linux sanitizer shards use the same selection for their cache snapshots.
+manifest paths. Use `--lane native` for ordinary fixture packs.
 
 To supply a pack explicitly, set `MALIGATOR_RUNTIME_PACK` for the dimension you run.
 Use `MALIGATOR_SANITIZER_RUNTIME_PACK` for sanitizer stages in a mixed gate and

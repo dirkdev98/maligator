@@ -25,14 +25,20 @@ inputs:
       libraries also cover the packs tests prepare for themselves.
     required: false
     default: ""
-  sanitizer-files:
-    description: JSON file selection whose sanitizer fixture packs the test lane requires.
+  fixture-files:
+    description: JSON file selection whose fixture packs the test lane requires.
+    default: ""
+  fixture-shard:
+    description: Portion of the fixture pack selection to prepare for a workflow artifact.
+    default: ""
+  fixture-artifacts:
+    description: Pattern selecting the prepared fixture pack artifacts of this workflow run.
     default: ""
 
 outputs:
   pack-json:
     description: The prepared pack's manifest.
-    value: ${{ steps.prepare.outputs.pack-json }}
+    value: ${{ steps.import-fixtures.outputs.pack-json || steps.prepare.outputs.pack-json }}
 
 runs:
   using: composite
@@ -41,22 +47,26 @@ runs:
     # Preparation still recomputes the identity and verifies every restored pack file.
     - name: Select the pack cache line
       id: line
+      if: inputs.fixture-artifacts == ''
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
         KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
-        SANITIZER_FILES: ${{ inputs.sanitizer-files }}
+        FIXTURE_FILES: ${{ inputs.fixture-files }}
+        FIXTURE_SHARD: ${{ inputs.fixture-shard }}
       run: |
         base="maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET"
         kinds="$KIND $SANITIZER $SANITIZERS"
         variants=$(printf '%s\n' "$kinds" | shasum -a 256 | cut -c1-16)
-        if [[ -n "$SANITIZER_FILES" ]]; then
-          file_lines="$(jq -er '.[]' <<< "$SANITIZER_FILES")"
+        if [[ -n "$FIXTURE_FILES" ]]; then
+          file_lines="$(jq -er '.[]' <<< "$FIXTURE_FILES")"
           files=()
           while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
-          selection=$(node scripts/native-test-pack.ts --lane sanitizer --list -- "${files[@]}" | jq -cS .)
+          lane=native
+          if [[ "$SANITIZER" != none ]]; then lane=sanitizer; fi
+          selection=$(node scripts/native-test-pack.ts --lane "$lane" --shard "$FIXTURE_SHARD" --list -- "${files[@]}" | jq -ceS 'select(length > 0)')
           echo "base-prefix=$base-$variants-" >> "$GITHUB_OUTPUT"
           variants=$(printf '%s\n' "$kinds $selection" | shasum -a 256 | cut -c1-16)
         fi
@@ -103,7 +113,7 @@ runs:
 
     - name: Restore prepared packs and their runtime libraries
       id: restore-pack
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && inputs.fixture-artifacts == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # Match the published archive path, which enters the Actions cache version.
@@ -132,30 +142,67 @@ runs:
         done
         rm -rf "$snapshot"
 
+    - name: Download this run's prepared fixture packs
+      if: inputs.fixture-artifacts != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.fixture-artifacts }}
+        path: ${{ env.TMPDIR }}/maligator-fixture-packs
+
+    - name: Use only the prepared fixture packs
+      if: inputs.fixture-artifacts != ''
+      id: import-fixtures
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        SANITIZER: ${{ inputs.sanitizer }}
+      run: |
+        shopt -s nullglob
+        packs=("$TMPDIR"/maligator-fixture-packs/*/*/pack.json)
+        if (( ${#packs[@]} == 0 )); then
+          echo 'No prepared fixture packs were downloaded.' >&2
+          exit 1
+        fi
+        markers=("$TMPDIR"/maligator-fixture-packs/*/base)
+        if (( ${#markers[@]} != 1 )); then
+          echo 'Expected exactly one base fixture pack.' >&2
+          exit 1
+        fi
+        base="$(dirname "${markers[0]}")/$(cat "${markers[0]}")/pack.json"
+        test -f "$base"
+        jq -es --arg target "$TARGET" --arg sanitizer "$SANITIZER" \
+          'all(.[]; .target == $target and (.sanitizer // "none") == $sanitizer)' "${packs[@]}" > /dev/null
+        inventory=$(printf '%s\n' "${packs[@]}" | jq -Rsc 'split("\n")[:-1]')
+        echo "pack-json=$base" >> "$GITHUB_OUTPUT"
+        echo "MALIGATOR_NATIVE_FIXTURE_PACKS=$inventory" >> "$GITHUB_ENV"
+        echo "MALIGATOR_DRIVER_PACK=$base" >> "$GITHUB_ENV"
+
     - name: Prepare the runtime pack
       id: prepare
+      if: inputs.fixture-artifacts == ''
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
         KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
-        SANITIZER_FILES: ${{ inputs.sanitizer-files }}
+        FIXTURE_FILES: ${{ inputs.fixture-files }}
+        FIXTURE_SHARD: ${{ inputs.fixture-shard }}
       run: |
         fixture_packs=
         case "$KIND" in
           driver)
-            if [[ -n "$SANITIZER_FILES" ]]; then
-              file_lines="$(jq -er '.[]' <<< "$SANITIZER_FILES")"
+            if [[ -n "$FIXTURE_FILES" ]]; then
+              file_lines="$(jq -er '.[]' <<< "$FIXTURE_FILES")"
               files=()
               while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
-              fixture_packs="$(node scripts/native-test-pack.ts --lane sanitizer -- "${files[@]}")"
-              pack_json="$(jq -er '.packJson' <<< "$fixture_packs")"
-              test "$(jq -r '.target' "$pack_json")" = "$TARGET"
-              test "$(jq -r '.sanitizer' "$pack_json")" = "$SANITIZER"
+              lane=native
+              if [[ "$SANITIZER" != none ]]; then lane=sanitizer; fi
+              fixture_packs="$(node scripts/native-test-pack.ts --lane "$lane" --shard "$FIXTURE_SHARD" -- "${files[@]}")"
+              pack_json="$(jq -r '.packJson // ""' <<< "$fixture_packs")"
               evidence=$(jq -c '{packs: [.prepared[] | {identity: (.pack | split("/") | .[-2]), source}],
-                base: (.packJson | split("/") | .[-2])}' <<< "$fixture_packs")
-              printf '::notice title=Sanitizer runtime packs::%s\n' "$evidence"
+                base: (.packJson // "" | split("/") | .[-2])}' <<< "$fixture_packs")
+              printf '::notice title=Fixture runtime packs::%s\n' "$evidence"
             else
               pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
             fi
@@ -176,14 +223,18 @@ runs:
           *) echo "Unknown runtime pack kind: $KIND" >&2; exit 1 ;;
         esac
         pack_json="${pack_json##*$'\n'}"
-        test -f "$pack_json"
-        packs=("$(dirname "$pack_json")")
+        packs=()
         if [[ -n "$fixture_packs" ]]; then
           manifests="$(jq -er '.packs | unique[]' <<< "$fixture_packs")"
           while IFS= read -r extra; do
             test -f "$extra"
-            if [[ "$extra" != "$pack_json" ]]; then packs+=("$(dirname "$extra")"); fi
+            test "$(jq -r '.target' "$extra")" = "$TARGET"
+            test "$(jq -r '.sanitizer // "none"' "$extra")" = "$SANITIZER"
+            packs+=("$(dirname "$extra")")
           done <<< "$manifests"
+        else
+          test -f "$pack_json"
+          packs+=("$(dirname "$pack_json")")
         fi
         for sanitizer in $SANITIZERS; do
           extra="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report)"
@@ -211,7 +262,7 @@ runs:
     # Resize the snapshot to the prepared identities and the libraries used this run.
     # Cache paths are portable; prepare resolves and verifies them on the new host.
     - name: Export the pack's runtime libraries
-      if: inputs.cache == 'true'
+      if: inputs.fixture-artifacts == '' && inputs.cache == 'true'
       id: export-libraries
       shell: bash
       env:
@@ -220,29 +271,36 @@ runs:
       run: node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-pack-export" --shared
 
     - name: Export the prepared packs
-      if: inputs.cache == 'true'
+      if: inputs.fixture-artifacts == '' && (inputs.cache == 'true' || inputs.fixture-shard != '')
       id: export
       shell: bash
       env:
         INPUT_DIGEST: ${{ steps.export-libraries.outputs.digest }}
         PACK_DIRS: ${{ steps.prepare.outputs.pack-dirs }}
+        PACK_JSON: ${{ steps.prepare.outputs.pack-json }}
         MATCHED_KEY: ${{ steps.restore-pack.outputs.cache-matched-key }}
         PREFIX: ${{ steps.line.outputs.prefix }}
+        FIXTURE_SHARD: ${{ inputs.fixture-shard }}
       run: |
         packs="$RUNNER_TEMP/maligator-pack-export/packs"
         digest=$(printf '%s\n' "$INPUT_DIGEST" "$PACK_DIRS" | sed 's@.*/@@' | shasum -a 256 | cut -d ' ' -f1)
-        if [[ "$MATCHED_KEY" == "$PREFIX$digest" ]]; then
+        if [[ "$MATCHED_KEY" == "$PREFIX$digest" && -z "$FIXTURE_SHARD" ]]; then
           exit 0
         fi
         mkdir -p "$packs"
         while IFS= read -r pack; do
           cp -R "$pack" "$packs/"
         done <<< "$PACK_DIRS"
-        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        if [[ -n "$FIXTURE_SHARD" && -n "$PACK_JSON" ]]; then
+          basename "$(dirname "$PACK_JSON")" > "$packs/base"
+        fi
+        if [[ "$MATCHED_KEY" != "$PREFIX$digest" ]]; then
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Save the pack's runtime libraries
       id: save
-      if: steps.export.outputs.digest != ''
+      if: inputs.cache == 'true' && steps.export.outputs.digest != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/maligator-pack-export

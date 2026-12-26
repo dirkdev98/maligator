@@ -1,5 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+	nativeTestPackEnvironment,
+	plannedNativeTestWorkload,
+} from "../scripts/native-test-pack.ts";
 
 const command = "scripts/native-test-pack.ts";
 const fixedArrays = "tests/native/fixed-typed-array-region.test.ts";
@@ -48,6 +52,59 @@ describe("native test pack cache input", () => {
 			profileEnabled: true,
 			perfStats: true,
 		});
+	});
+
+	it("assigns each fixture variant to exactly one preparation shard", () => {
+		const list = (...options: Array<string>) =>
+			JSON.parse(
+				execFileSync(
+					process.execPath,
+					[command, "--lane", "sanitizer", "--list", ...options, "--", stringSpans],
+					{ encoding: "utf8", env: environment },
+				),
+			) as Array<unknown>;
+		const shards = [list("--shard", "1/2"), list("--shard", "2/2")];
+		expect(shards.every((shard) => shard.length > 0)).toBe(true);
+		expect(
+			shards
+				.flat()
+				.map((variant) => JSON.stringify(variant))
+				.sort(),
+		).toEqual(
+			list()
+				.map((variant) => JSON.stringify(variant))
+				.sort(),
+		);
+	});
+
+	it("passes a supplied fixture inventory to the test process without preparing packs", async ({
+		onTestFinished,
+	}) => {
+		vi.doMock("../src/runtime-pack/prepare.ts", () => {
+			throw new Error("a shard must use the supplied packs");
+		});
+		onTestFinished(() => {
+			vi.doUnmock("../src/runtime-pack/prepare.ts");
+		});
+		const base = "/fictional/locked/pack.json";
+		const inventory = JSON.stringify([base, "/fictional/mutable/pack.json"]);
+		const supplied = {
+			MALIGATOR_RUNTIME_PACK: base,
+			MALIGATOR_NATIVE_FIXTURE_PACKS: inventory,
+		};
+		const prepared = await nativeTestPackEnvironment(supplied, ["run", stringSpans]);
+		expect(prepared).toEqual(supplied);
+	});
+
+	it("allocates sanitizer workers as prepared when CI supplies an inventory without a cache restore", () => {
+		const base = "/fictional/locked/pack.json";
+		const environment = {
+			GITHUB_ACTIONS: "true",
+			MAL_ASAN: "1",
+			MALIGATOR_RUNTIME_PACK: base,
+			MALIGATOR_NATIVE_FIXTURE_PACKS: JSON.stringify([base]),
+		};
+		expect(plannedNativeTestWorkload(environment, "linux")).toBe("prepared-native");
 	});
 
 	it("lists the counter-enabled eval variants requested through fixture config", () => {

@@ -16,8 +16,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux-fixture-packs:
+    name: Linux remainder fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      tier: full
+      cold: ${{ github.event_name == 'schedule' }}
+
+  linux-arm64-fixture-packs:
+    name: Linux ARM64 remainder fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      tier: full
+      cold: ${{ github.event_name == 'schedule' }}
+
   native-remainder:
-    name: ${{ endsWith(matrix.os, '-arm') && 'Linux ARM64' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
+    name: Linux remaining ${{ matrix.part.lane }} ${{ matrix.part.shard }}/${{ matrix.part.shards }}
+    needs: linux-fixture-packs
     permissions:
       contents: read
       # The cache-line save step deletes the snapshot it superseded.
@@ -25,25 +48,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 4 }
-          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 4 }
-          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 4 }
-          - { os: ubuntu-26.04, lane: native, shard: 4, shards: 4 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 3 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 3 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 3, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 4 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 4 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 4 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 4, shards: 4 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 3, shards: 3 }
+        part: &remainder-parts
+          - { lane: native, shard: 1, shards: 4 }
+          - { lane: native, shard: 2, shards: 4 }
+          - { lane: native, shard: 3, shards: 4 }
+          - { lane: native, shard: 4, shards: 4 }
+          - { lane: sanitizer, shard: 1, shards: 3 }
+          - { lane: sanitizer, shard: 2, shards: 3 }
+          - { lane: sanitizer, shard: 3, shards: 3 }
     uses: ./.github/workflows/native-remainder-shard.yml
     with:
-      os: ${{ matrix.os }}
-      lane: ${{ matrix.lane }}
-      shard: ${{ matrix.shard }}
-      shards: ${{ matrix.shards }}
+      os: ubuntu-26.04
+      lane: ${{ matrix.part.lane }}
+      shard: ${{ matrix.part.shard }}
+      shards: ${{ matrix.part.shards }}
       cold: ${{ github.event_name == 'schedule' }}
+      fixture-artifacts: linux-fixture-packs-ubuntu-26.04-${{ matrix.part.lane }}-*
+
+  native-arm64-remainder:
+    name: Linux ARM64 remaining ${{ matrix.part.lane }} ${{ matrix.part.shard }}/${{ matrix.part.shards }}
+    needs: linux-arm64-fixture-packs
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        part: *remainder-parts
+    uses: ./.github/workflows/native-remainder-shard.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: ${{ matrix.part.lane }}
+      shard: ${{ matrix.part.shard }}
+      shards: ${{ matrix.part.shards }}
+      cold: ${{ github.event_name == 'schedule' }}
+      fixture-artifacts: linux-fixture-packs-ubuntu-26.04-arm-${{ matrix.part.lane }}-*

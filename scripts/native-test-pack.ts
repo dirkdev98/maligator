@@ -7,6 +7,8 @@ import { nativeRustTarget } from "../src/toolchain.ts";
 import { nativeTestWorkload } from "../src/worker-budget.ts";
 import { nativeTestPackVariants } from "./native-test-pack-selection.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
+import { parseShard } from "./test-suite-shards.ts";
+import type { ShardRequest } from "./test-suite-shards.ts";
 
 function nativeTestPackTarget(
 	environment: NodeJS.ProcessEnv,
@@ -28,6 +30,8 @@ export function plannedNativeTestWorkload(
 ) {
 	const sanitizer = sanitizerMode(environment);
 	if (sanitizer === "tsan") return "cold-native";
+	if (environment[NATIVE_FIXTURE_PACKS] && environment.MALIGATOR_RUNTIME_PACK)
+		return "prepared-native";
 	return nativeTestWorkload(
 		environment,
 		sanitizer !== "none",
@@ -44,10 +48,26 @@ interface NativeTestPackPreparation {
 	prepared: Array<{ pack: string; source: PackSource }>;
 }
 
+async function selectedPackVariants(
+	args: ReadonlyArray<string>,
+	shard: ShardRequest | undefined,
+) {
+	const variants = await nativeTestPackVariants(args);
+	if (shard === undefined) return variants;
+	// Embedding the runtime compiler adds a self-build to preparation. Spread those
+	// variants across the shards before distributing the rest of the packs.
+	return variants
+		.toSorted(
+			(left, right) => Number(!!right.runtimeCompiler) - Number(!!left.runtimeCompiler),
+		)
+		.filter((_, index) => index % shard.count === shard.index - 1);
+}
+
 /** Prepare fixture packs before Vitest starts its file workers. */
 async function prepareNativeTestPacks(
 	environment: NodeJS.ProcessEnv,
 	testArguments: ReadonlyArray<string>,
+	shard?: ShardRequest,
 ): Promise<NativeTestPackPreparation> {
 	const sanitizer = sanitizerMode(environment);
 	const supplied =
@@ -71,7 +91,7 @@ async function prepareNativeTestPacks(
 			prepared: override ? [{ pack: override, source: "supplied" }] : [],
 		};
 	}
-	const variants = await nativeTestPackVariants(testArguments);
+	const variants = await selectedPackVariants(testArguments, shard);
 	const { preparePack, prepareLinuxPack } =
 		await import("../src/runtime-pack/prepare.ts");
 	const jobs = environment.MAL_PREPARATION_BUILD_JOBS;
@@ -131,6 +151,13 @@ export async function nativeTestPackEnvironment(
 	environment: NodeJS.ProcessEnv,
 	args: ReadonlyArray<string>,
 ): Promise<NodeJS.ProcessEnv> {
+	const supplied = environment[NATIVE_FIXTURE_PACKS];
+	if (supplied !== undefined) {
+		const packJson = environment.MALIGATOR_RUNTIME_PACK;
+		if (!packJson)
+			throw new Error("a prepared fixture inventory requires its base runtime pack");
+		return { MALIGATOR_RUNTIME_PACK: packJson, [NATIVE_FIXTURE_PACKS]: supplied };
+	}
 	const { planned, packJson, packs } = await prepareNativeTestPacks(environment, args);
 	return {
 		MALIGATOR_RUNTIME_PACK: packJson,
@@ -143,17 +170,19 @@ if (import.meta.main) {
 		options: {
 			lane: { type: "string" },
 			list: { type: "boolean" },
+			shard: { type: "string" },
 		},
 		allowPositionals: true,
 	});
 	if (values.lane !== "native" && values.lane !== "sanitizer") {
 		throw new Error(
-			"usage: node scripts/native-test-pack.ts --lane native|sanitizer [--list] -- FILE...",
+			"usage: node scripts/native-test-pack.ts --lane native|sanitizer [--list] [--shard INDEX/COUNT] -- FILE...",
 		);
 	}
 	const testArguments = ["run", ...positionals];
+	const shard = values.shard === undefined ? undefined : parseShard(values.shard);
 	if (values.list) {
-		console.log(JSON.stringify(await nativeTestPackVariants(testArguments)));
+		console.log(JSON.stringify(await selectedPackVariants(testArguments, shard)));
 	} else {
 		const base = cleanTestEnvironment({
 			MAL_PREPARATION_BUILD_JOBS: process.env.MAL_PREPARATION_BUILD_JOBS,
@@ -162,11 +191,13 @@ if (import.meta.main) {
 			values.lane === "sanitizer"
 				? sanitizerTestEnvironment(process.platform, base)
 				: base;
-		const { packJson, packs, prepared } = await prepareNativeTestPacks(
+		const { planned, packJson, packs, prepared } = await prepareNativeTestPacks(
 			environment,
 			testArguments,
+			shard,
 		);
-		if (!packJson) throw new Error("no native test pack available for this host");
+		if (!planned || (shard === undefined && !packJson))
+			throw new Error("no native test pack available for this host");
 		console.log(JSON.stringify({ packJson, packs, prepared }));
 	}
 }

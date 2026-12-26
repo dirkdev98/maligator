@@ -49,10 +49,31 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  linux-fixture-packs:
+    name: Linux fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      tier: check
+
+  linux-arm64-fixture-packs:
+    name: Linux ARM64 fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      tier: check
+
   linux-lanes:
     name: >-
       Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}${{ matrix.part.lane
       }}${{ matrix.part.shards && format(' {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
+    needs: linux-fixture-packs
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
     permissions:
@@ -62,12 +83,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
-        part:
+        arch: [x64]
+        part: &linux-native-lane-parts
           # Each job keeps its own cache line beside its lane's shared snapshot, which
           # one job per lane saves; restore picks the newest snapshot of each. A line's
           # key names the architecture as well.
-          - { lane: standards, cache: linux-standards }
           - { lane: native, cache: linux-native-1, shard: 1, shards: 2, owner: true }
           - { lane: native, cache: linux-native-2, shard: 2, shards: 2 }
           - {
@@ -80,7 +100,7 @@ jobs:
           - { lane: sanitizer, cache: linux-sanitizer-2, shard: 2, shards: 4 }
           - { lane: sanitizer, cache: linux-sanitizer-3, shard: 3, shards: 4 }
           - { lane: sanitizer, cache: linux-sanitizer-4, shard: 4, shards: 4 }
-    steps:
+    steps: &linux-lane-steps
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,23 +116,15 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
-      - name: Select sanitizer fixture packs
-        id: sanitizer-selection
-        if: matrix.part.lane == 'sanitizer'
-        env:
-          SHARD: ${{ format('{0}/{1}', matrix.part.shard, matrix.part.shards) }}
-        run: |
-          files=$(node scripts/test-suite.ts check --workers 4 --lane sanitizer --shard "$SHARD" --plan=json |
-            jq -c '[.stages[].files[]?]')
-          echo "files=$files" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare the runtime pack
+      - name: Set up the runtime pack
         id: runtime-pack
         uses: ./.github/actions/runtime-pack
         with:
           target: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
           sanitizer: ${{ matrix.part.lane == 'sanitizer' && 'asan' || 'none' }}
-          sanitizer-files: ${{ steps.sanitizer-selection.outputs.files }}
+          fixture-artifacts: >-
+            ${{ matrix.part.lane != 'standards' && format('linux-fixture-packs-{0}-{1}-*',
+            matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04', matrix.part.lane) || '' }}
 
       - name: Run the selected check lane
         env:
@@ -143,9 +155,40 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  linux-arm64-lanes:
+    name: >-
+      Linux ARM64 ${{ matrix.part.lane
+      }}${{ matrix.part.shards && format(' {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
+    needs: linux-arm64-fixture-packs
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64]
+        part: *linux-native-lane-parts
+    steps: *linux-lane-steps
+
+  linux-standards:
+    name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}standards
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        part: [{ lane: standards, cache: linux-standards }]
+    steps: *linux-lane-steps
+
   linux-check:
     name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}check
-    needs: [linux-quality, linux-lanes]
+    needs: [linux-quality, linux-lanes, linux-arm64-lanes, linux-standards]
     if: "!cancelled()"
     # The plan that the reports have to match follows the host.
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -159,7 +202,11 @@ jobs:
         env:
           QUALITY_RESULT: ${{ needs.linux-quality.result }}
           LANE_RESULT: ${{ needs.linux-lanes.result }}
-        run: test "$QUALITY_RESULT" = success && test "$LANE_RESULT" = success
+          ARM64_LANE_RESULT: ${{ needs.linux-arm64-lanes.result }}
+          STANDARDS_RESULT: ${{ needs.linux-standards.result }}
+        run: >-
+          test "$QUALITY_RESULT" = success && test "$LANE_RESULT" = success &&
+          test "$ARM64_LANE_RESULT" = success && test "$STANDARDS_RESULT" = success
 
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
