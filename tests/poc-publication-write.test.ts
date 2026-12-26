@@ -3,6 +3,7 @@ import type * as OriginalFs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
+import { hashSlotsOffset } from "../bench/poc/publication/codesign.ts";
 import { publish } from "../bench/poc/publication/publish.ts";
 import type { PublishRequest } from "../bench/poc/publication/publish.ts";
 
@@ -64,13 +65,15 @@ test.each([
 	[0, 7],
 	[8, 2],
 	[8, 0],
+	["signature", 0],
 ] as const)(
-	"an incomplete publication write at %d preserves the previous file (%d bytes written)",
+	"an incomplete publication write at %s preserves the previous file (%d bytes written)",
 	(position, count) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-publication-write-"));
 		try {
 			const request = fixture(directory);
-			shortWrite.position = position;
+			shortWrite.position =
+				position === "signature" ? hashSlotsOffset(request.next.directory) : position;
 			shortWrite.count = count;
 			expect(() => publish(request)).toThrow(/short publication write/);
 			expect(readFileSync(request.destination)).toEqual(Buffer.alloc(8192, 1));
