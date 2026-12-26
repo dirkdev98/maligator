@@ -62,6 +62,25 @@ describe("one-shot C close completions", () => {
 		},
 		300_000,
 	);
+	const binaries = new Map<string, string>();
+	function binaryFor(entry: string): string {
+		const existing = binaries.get(entry);
+		if (existing !== undefined) return existing;
+		const built = spawnSync(
+			process.execPath,
+			[path.join(repositoryRoot, "src/index.ts"), "build", entry, "--production"],
+			{
+				cwd: project,
+				env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+				encoding: "utf8",
+				timeout: 240_000,
+			},
+		);
+		expect(built.status, built.stderr || built.stdout).toBe(0);
+		const binary = built.stdout.trim().split("\n").at(-1)!;
+		binaries.set(entry, binary);
+		return binary;
+	}
 	for (const [entry, mode] of [
 		["main.ts", ""],
 		["combined.ts", ""],
@@ -72,18 +91,8 @@ describe("one-shot C close completions", () => {
 		["async-shutdown.ts", "queued"],
 	] as const) {
 		it(`retains close storage through ${entry} ${mode}`, () => {
-			const built = spawnSync(
-				process.execPath,
-				[path.join(repositoryRoot, "src/index.ts"), "build", entry, "--production"],
-				{
-					cwd: project,
-					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
-					encoding: "utf8",
-					timeout: 240_000,
-				},
-			);
-			expect(built.status, built.stderr || built.stdout).toBe(0);
-			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [mode], {
+			const binary = binaryFor(entry);
+			const executed = spawnSync(binary, [mode], {
 				cwd: project,
 				encoding: "utf8",
 				timeout: 10_000,
