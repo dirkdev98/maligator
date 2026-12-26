@@ -5371,6 +5371,53 @@ class BindingWriter {
 	}
 }
 
+interface BindingExport {
+	readonly name: string;
+	readonly arity: number;
+	readonly callback?: string;
+	readonly constant?: string;
+}
+
+function bindingExports(plan: BindingPlan): Array<BindingExport> {
+	return [
+		...plan.dispatchers.map(({ name }) => ({
+			name,
+			arity: 1,
+			callback: `mal_ffi_function_${name}`,
+		})),
+		...[...plan.natives.keys()].map((name) => ({
+			name,
+			arity: 0,
+			callback: `mal_ffi_native_zero_${name}`,
+		})),
+		...[...plan.handles.values()].flatMap(({ allocator, trailing }) =>
+			allocator === undefined
+				? []
+				: [
+						{
+							name: allocator,
+							arity: trailing === undefined ? 0 : 1,
+							callback: `mal_ffi_allocate_${allocator}`,
+						},
+					],
+		),
+		...plan.functions.flatMap((binding) =>
+			[binding.name, ...(binding.async === undefined ? [] : [binding.async])].map(
+				(name) => ({
+					name,
+					arity: binding.params.length,
+					callback: `mal_ffi_function_${name}`,
+				}),
+			),
+		),
+		...plan.constants.map(({ name }) => ({
+			name,
+			arity: 0,
+			constant: `mal_ffi_constant_${name}`,
+		})),
+	].sort((left, right) => byteOrder(left.name, right.name));
+}
+
 /** Describe the host ABI without rendering C wrappers. */
 export function describeBindingUnit(
 	library: string,
@@ -5380,17 +5427,7 @@ export function describeBindingUnit(
 		library,
 		specifier: ffiModuleSpecifier(library),
 		installer: ffiInstallerSymbol(library),
-		exports: [
-			...plan.dispatchers.map((dispatch) => dispatch.name),
-			...plan.natives.keys(),
-			...[...plan.handles.values()].flatMap((handle) =>
-				handle.allocator === undefined ? [] : [handle.allocator],
-			),
-			...plan.functions.flatMap((binding) =>
-				binding.async === undefined ? [binding.name] : [binding.name, binding.async],
-			),
-			...plan.constants.map((constant) => constant.name),
-		].sort(byteOrder),
+		exports: bindingExports(plan).map(({ name }) => name),
 		direct: Object.fromEntries(
 			plan.functions.map((binding) => {
 				const effects = bindingEffects(plan, binding);
@@ -5525,40 +5562,7 @@ export function generateBindingUnit(
 		"\t}",
 		"}",
 	]);
-	const exports = [
-		...dispatchers.map((dispatch) => ({
-			name: dispatch.name,
-			entry: `{ ${cString(dispatch.name)}, 1, mal_ffi_function_${dispatch.name}, nullptr }`,
-		})),
-		...[...plan.natives.keys()].map((name) => ({
-			name,
-			entry: `{ ${cString(name)}, 0, mal_ffi_native_zero_${name}, nullptr }`,
-		})),
-		...[...plan.handles.values()].flatMap((handle) =>
-			handle.allocator === undefined
-				? []
-				: [
-						{
-							name: handle.allocator,
-							entry: `{ ${cString(handle.allocator)}, ${handle.trailing === undefined ? "0" : "1"}, mal_ffi_allocate_${handle.allocator}, nullptr }`,
-						},
-					],
-		),
-		...bindings.flatMap((binding) =>
-			[binding.name, ...(binding.async === undefined ? [] : [binding.async])].map(
-				(exported) => ({
-					name: exported,
-					entry: `{ ${cString(exported)}, ${String(binding.params.length)}, mal_ffi_function_${exported}, nullptr }`,
-				}),
-			),
-		),
-		...plan.constants.map((constant) => ({
-			name: constant.name,
-			entry: `{ ${cString(constant.name)}, 0, nullptr, mal_ffi_constant_${constant.name} }`,
-		})),
-	]
-		.filter((entry) => exported(entry.name))
-		.sort((left, right) => byteOrder(left.name, right.name));
+	const exports = bindingExports(plan).filter(({ name }) => exported(name));
 	const specifier = ffiModuleSpecifier(library);
 	const installer = ffiInstallerSymbol(library);
 	const globalArrays = new Set<string>();
@@ -5688,7 +5692,10 @@ export function generateBindingUnit(
 		...constants,
 		"",
 		"static const MalFfiExport mal_ffi_exports[] = {",
-		...exports.map((entry) => `\t${entry.entry},`),
+		...exports.map(
+			({ name, arity, callback, constant }) =>
+				`\t{ ${cString(name)}, ${String(arity)}, ${callback ?? "nullptr"}, ${constant ?? "nullptr"} },`,
+		),
 		"};",
 		"",
 		"static const MalFfiLibrary mal_ffi_library = {",
