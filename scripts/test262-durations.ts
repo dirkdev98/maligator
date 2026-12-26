@@ -8,7 +8,7 @@ if (inputs.length === 0)
 
 const files = new Map<string, Map<string, Array<number>>>();
 for (const input of inputs) {
-	for (const row of parseTest262Inventory(readFileSync(input, "utf8"))) {
+	for (const row of parseTest262Inventory(readFileSync(input, "utf8"), input)) {
 		if (row.backend !== "compiled" || row.mode !== "normal") continue;
 		const measurement = row.measurements;
 		if (measurement === undefined) continue;
