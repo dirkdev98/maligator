@@ -47,11 +47,17 @@ import { callTargets, canonicalRecords } from "../scaling/determinism.ts";
 import { driverPath, resolvePack, storedHead } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 import { linkedObjects } from "./link-provenance.ts";
-import { generationSource } from "./matrix.ts";
+import {
+	CHAIN_VERDICTS,
+	DRIVER_VERDICTS,
+	GENERATION_ARMS,
+	GENERATIONS,
+	generationBehaviourChecks,
+	generationSource,
+} from "./matrix.ts";
 
 const ENTRIES = ["driver", "cli"] as const;
 type EntryName = (typeof ENTRIES)[number];
-const GENERATIONS = ["A", "B", "C"] as const;
 type Generation = (typeof GENERATIONS)[number];
 
 const { values } = parseArgs({
@@ -513,8 +519,8 @@ interface Configuration {
 }
 
 const CONFIGURATIONS: ReadonlyArray<Configuration> = [
-	{ name: "one-participant", helpers: 0, persist: "off" },
-	{ name: "native-helpers", helpers, persist: "full" },
+	{ name: GENERATION_ARMS[0], helpers: 0, persist: "off" },
+	{ name: GENERATION_ARMS[1], helpers, persist: "full" },
 ];
 
 /** How an entry builds a program and where the build leaves its state. */
@@ -914,7 +920,7 @@ function verdicts(
 	const records = new Set(stages.map((stage) => stage.records));
 	const inputs = new Set(stages.map((stage) => stage.declaredInputs?.sha256));
 	const modules = new Set(stages.map((stage) => stage.modules?.sha256));
-	return {
+	const common = {
 		allBuilt: stages.every(
 			(stage) => stage.status === 0 && stage.executable !== undefined,
 		),
@@ -935,8 +941,11 @@ function verdicts(
 		),
 		declaredInputsIdentical: inputs.size === 1,
 		traceModulesIdentical: modules.size === 1,
+	} satisfies Record<(typeof CHAIN_VERDICTS)[number], boolean>;
+	return {
+		...common,
 		...(entry === "driver"
-			? {
+			? ({
 					linkedObjectsAttributed: stages.every(
 						({ linkedObjects }) =>
 							"generated" in linkedObjects &&
@@ -960,7 +969,7 @@ function verdicts(
 									(object) => object.supplier === "helper",
 								),
 						),
-				}
+				} satisfies Record<(typeof DRIVER_VERDICTS)[number], boolean>)
 			: {}),
 	};
 }
@@ -1153,11 +1162,7 @@ for (const entry of entries) {
 	const observed = behaviour(entry, producers);
 	const checks = {
 		configurationsAgree,
-		helpIdentical: observed.help.identical,
-		invalidInputRejected: observed.invalidInput.rejectedByEveryProducer,
-		diagnosticsIdentical: observed.invalidInput.diagnosticsIdentical,
-		applicationExecutablesIdentical: observed.application.executablesIdentical,
-		applicationMatchesNode: observed.application.everyBuildMatchesNode,
+		...generationBehaviourChecks(observed),
 	};
 	for (const [scope, conditions] of [
 		...chains.map((each) => [each.configuration.name, each.verdicts] as const),
