@@ -10649,39 +10649,48 @@ MalArrayObject *mal_vm_shape_key_list(MalVm *vm, MalShape *shape) {
     return array;
 }
 
+// A trap can go on giving proxies for ever.
+#define MAL_FOR_IN_PROXY_LIMIT 100000
+
+/** Takes a walk of a prototype chain one step further. False when a trap throws. */
+static bool mal_for_in_advance(MalVm *vm, MalValue *at, u32 *proxies) {
+    if (!mal_value_is_proxy_object(*at)) {
+        MalObject *prototype = mal_object_get_prototype(mal_value_to_object(*at));
+        *at = prototype == nullptr ? mal_value_new_null() : mal_value_from_object(prototype);
+        return true;
+    }
+    if (++*proxies > MAL_FOR_IN_PROXY_LIMIT) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
+        return false;
+    }
+    MalValue prototype;
+    if (!mal_proxy_traps.get_prototype_of(vm, mal_value_to_proxy_object(*at), &prototype)) return false;
+    *at = prototype;
+    return true;
+}
+
 /**
- * The keys a proxy gives through its ownKeys and getOwnPropertyDescriptor traps, and its
- * prototype for the walk to go on from. A prototype that is itself a proxy ends the walk,
- * which is a pragmatic gap. False when a trap throws.
+ * Adds the names of a proxy that no nearer object has. Whether one is enumerable is asked
+ * when the loop gets to it. False when a trap throws.
  */
 static bool mal_for_in_proxy_keys(
-    MalVm *vm, MalProxyObject *proxy, MalArrayObject *result, MalObject *seen, u32 *count,
-    MalValue *proto
+    MalVm *vm, MalProxyObject *proxy, MalArrayObject *result, MalObject *seen, u32 *count
 ) {
-    // The traps run JavaScript, which may collect what only this walk holds.
-    MalValue live[] = {
-        mal_value_from_array_object(result), mal_value_from_object(seen), MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED,
-    };
+    MalValue live[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, live, countof(live));
     const MalPropertyDesc marker = mal_intrinsic_data_desc(mal_value_new_undefined(), 0);
-    bool ok = mal_proxy_traps.own_property_keys(vm, proxy, &live[2]);
-    const u32 key_count = ok ? mal_array_object_length(mal_value_to_array_object(live[2])) : 0;
+    bool ok = mal_proxy_traps.own_property_keys(vm, proxy, &live[0]);
+    const u32 key_count = ok ? mal_array_object_length(mal_value_to_array_object(live[0])) : 0;
     for (u32 i = 0; ok && i < key_count; i++) {
         MalKey key;
-        ok = mal_vm_get_property(vm, live[2], mal_key_index(i), &live[3]);
-        if (!ok || !mal_value_is_string(live[3])) continue;
-        ok = mal_vm_value_to_property_key(vm, live[3], &key);
+        ok = mal_vm_get_property(vm, live[0], mal_key_index(i), &live[1]);
+        if (!ok || !mal_value_is_string(live[1])) continue;
+        ok = mal_vm_value_to_property_key(vm, live[1], &key);
         if (!ok || mal_object_get_own(seen, key).present) continue;
         mal_object_define_own(seen, key, &marker);
-        bool present;
-        MalPropertyDesc desc;
-        ok = mal_proxy_traps.get_own_property_descriptor(vm, proxy, key, &present, &desc);
-        if (ok && present && (desc.flags & MAL_PROPERTY_ENUMERABLE))
-            mal_array_object_store(result, mal_key_index((*count)++), live[3]);
+        mal_array_object_store(result, mal_key_index((*count)++), live[1]);
     }
-    ok = ok && mal_proxy_traps.get_prototype_of(vm, proxy, proto);
     mal_gc_unroot(&span);
     return ok;
 }
@@ -10766,18 +10775,21 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
     MalObject *seen = mal_intrinsic_new_object(vm);
     MalPropertyDesc marker = mal_intrinsic_data_desc(mal_value_new_undefined(), 0);
 
-    if (mal_value_is_proxy_object(source)) {
-        MalValue proto;
-        if (!mal_for_in_proxy_keys(
-                vm, mal_value_to_proxy_object(source), result, seen, &count, &proto) ||
-            !mal_value_is_object(proto) || mal_value_is_proxy_object(proto)) {
-            return mal_value_from_array_object(result);
+    // The traps of a proxy run JavaScript, which may collect what only this walk holds.
+    MalValue live[] = {
+        mal_value_from_array_object(result), mal_value_from_object(seen), source,
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, live, countof(live));
+    u32 proxies = 0;
+    while (mal_value_is_object(live[2])) {
+        if (mal_value_is_proxy_object(live[2])) {
+            if (!mal_for_in_proxy_keys(
+                    vm, mal_value_to_proxy_object(live[2]), result, seen, &count) ||
+                !mal_for_in_advance(vm, &live[2], &proxies)) break;
+            continue;
         }
-        source = proto;
-    }
-
-    for (MalObject *current = mal_value_to_object(source); current != nullptr;
-         current = mal_object_get_prototype(current)) {
+        MalObject *current = mal_value_to_object(live[2]);
         // A String wrapper's exotic own keys (enumerable indices, then the
         // non-enumerable `length`) are not in the property table; surface them
         // first so they enumerate (indices) and shadow (length) like own keys.
@@ -10859,14 +10871,39 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
             );
             count++;
         }
+        mal_for_in_advance(vm, &live[2], &proxies);
     }
 
+    mal_gc_unroot(&span);
     return mal_value_from_array_object(result);
 }
 
+/**
+ * Whether the nearest object of a chain that has the key has it enumerable, for a chain
+ * with a proxy, whose names came without that answer. A trap that throws sets
+ * vm->completion.
+ */
+static bool mal_for_in_has_past_proxy(MalVm *vm, MalValue source, MalKey key) {
+    MalValue live[] = {source, key.value};
+    MalRootSpan span;
+    mal_gc_root(&span, live, countof(live));
+    u32 proxies = 0;
+    bool enumerable = false;
+    while (mal_value_is_object(live[0])) {
+        bool present;
+        MalPropertyDesc desc;
+        if (!mal_vm_get_own_property(vm, live[0], key, &present, &desc)) break;
+        if (present) {
+            enumerable = (desc.flags & MAL_PROPERTY_ENUMERABLE) != 0;
+            break;
+        }
+        if (!mal_for_in_advance(vm, &live[0], &proxies)) break;
+    }
+    mal_gc_unroot(&span);
+    return enumerable;
+}
+
 bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key_value) {
-    // A proxy answered its traps when the keys were collected.
-    if (mal_value_is_proxy_object(source)) return true;
     MalKey key;
     if (!mal_vm_to_property_query(vm, key_value, &key)) return false;
     if (mal_value_is_heap_type(source, MAL_HEAP_ARRAY_OBJECT) && key.kind == MAL_KEY_INDEX) {
@@ -10877,7 +10914,12 @@ bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key_value) {
             return true;
         }
     }
-    if (mal_value_is_object(source)) return mal_vm_has_property(vm, source, key);
+    if (mal_value_is_object(source)) {
+        for (MalObject *at = mal_value_to_object(source); at != nullptr; at = mal_object_get_prototype(at)) {
+            if (at->header.type == MAL_HEAP_PROXY_OBJECT) return mal_for_in_has_past_proxy(vm, source, key);
+        }
+        return mal_vm_has_property(vm, source, key);
+    }
     // A primitive's own keys are its immutable string indices; the rest are inherited.
     if (mal_value_is_string(source) && key.kind == MAL_KEY_INDEX &&
         mal_key_index_value(key) < mal_string_length(mal_value_to_string(source))) {
