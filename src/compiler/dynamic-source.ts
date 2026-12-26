@@ -68,12 +68,11 @@ const OWN_PROGRAM: InputScope = {
 	exportsOf: () => undefined,
 	resolve: () => undefined,
 	solved: {
-		cyclic: new Set(),
+		reachedEarly: new Set(),
 		outlineOf: () => undefined,
 		moduleOf: () => undefined,
 		factOf: () => undefined,
 		isChanged: () => true,
-		precedesCycles: () => false,
 		hasFamily: () => false,
 		startup: { order: () => [] },
 	},

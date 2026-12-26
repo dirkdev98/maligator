@@ -315,7 +315,8 @@ export interface ProgramFacts {
 	 * `importRejection`). Its outline is empty: it is never instantiated or evaluated.
 	 */
 	readonly importErrors: ReadonlyMap<string, string>;
-	readonly cyclic: ReadonlySet<string>;
+	/** The modules that other code can reach before they have run. */
+	readonly reachedEarly: ReadonlySet<string>;
 	readonly changes: ObjectChanges;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
@@ -406,6 +407,8 @@ const Question = {
 	parent: "p",
 	/** The instance stored under a member name. */
 	instance: "i",
+	/** What classes have as a method of a name. */
+	method: "d",
 	/** The private entry of a family. */
 	entry: "e",
 	/** Which calls can take a copy of a family's body. */
@@ -929,22 +932,6 @@ export function solveProgram(
 		dynamic ||= module.imports.some((record) => record.dynamic);
 		computedImports ||= module.computedImports === true;
 	}
-	const edges = new Map(
-		[...evaluation.keys()].map((id) => [
-			id,
-			(outlines.get(id)?.imports ?? []).flatMap((record) => {
-				if (record.resolveOnly || record.dynamicOnly || record.require !== undefined)
-					return [];
-				const target = resolve(id, record.specifier);
-				return target === undefined ? [] : [target];
-			}),
-		]),
-	);
-	const nodes = [...evaluation.keys()];
-	const groups = components({ nodes, dependencies: (id) => edges.get(id) ?? [] }, nodes);
-	const cyclic = new Set(
-		nodes.filter((id) => groups.get(id)!.length > 1 || edges.get(id)!.includes(id)),
-	);
 	const scope: ProgramScope = {
 		evaluation,
 		exportsOf: (id) => outlines.get(id)?.exports,
@@ -997,7 +984,7 @@ export function solveProgram(
 		dynamic,
 		computedImports,
 		importErrors,
-		cyclic,
+		reachedEarly: reachedEarly({ outlines, evaluation, dynamic, resolve }),
 		changes: objectChanges(scope, outlines),
 		resolve,
 		constants,
@@ -1021,18 +1008,67 @@ function objectChanges(
 	return changes;
 }
 
+/** The modules of a graph that other code can reach before they have run. */
+export function modulesReachedEarly(
+	entry: string,
+	outlines: ReadonlyMap<string, ModuleOutline>,
+	resolve: ImportResolver,
+): ReadonlySet<string> {
+	const dynamic = [...outlines.values()].some(({ imports }) =>
+		imports.some((record) => record.dynamic),
+	);
+	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
+	return reachedEarly({ outlines, evaluation, dynamic, resolve });
+}
+
 /**
- * Tells whether a module that is in no import cycle has run whenever code of one that is in
- * a cycle does: it evaluates before all of those. With `inOrder` unset a module can wait
- * for another one or run on demand, which leaves the order open.
+ * The modules in an import cycle, and those that such a cycle imports unless they evaluate
+ * before the first of its modules. A module that waits for another one or runs on demand
+ * leaves open what is first.
  */
-export function beforeCycles(
-	{ cyclic, evaluation }: Pick<ProgramFacts, "cyclic" | "evaluation">,
-	inOrder: boolean,
-): (moduleId: string) => boolean {
-	let first = inOrder ? Number.POSITIVE_INFINITY : -1;
-	for (const id of cyclic) first = Math.min(first, evaluation.get(id) ?? -1);
-	return (id) => (evaluation.get(id) ?? Number.POSITIVE_INFINITY) < first;
+function reachedEarly({
+	outlines,
+	evaluation,
+	dynamic,
+	resolve,
+}: Pick<
+	ProgramFacts,
+	"outlines" | "evaluation" | "dynamic" | "resolve"
+>): ReadonlySet<string> {
+	const early = new Set<string>();
+	const nodes = [...evaluation.keys()];
+	const edges = new Map(
+		nodes.map((id) => [
+			id,
+			(outlines.get(id)?.imports ?? []).flatMap((record) => {
+				if (record.resolveOnly || record.dynamicOnly || record.require !== undefined)
+					return [];
+				const target = resolve(id, record.specifier);
+				return target === undefined ? [] : [target];
+			}),
+		]),
+	);
+	const groups = components({ nodes, dependencies: (id) => edges.get(id) ?? [] }, nodes);
+	const cyclic = nodes.filter(
+		(id) => groups.get(id)!.length > 1 || edges.get(id)!.includes(id),
+	);
+	if (cyclic.length === 0) return early;
+	const inOrder = !dynamic && !hasAskingModule({ outlines, resolve });
+	// In evaluation order, so the cycle that starts first decides for all that it imports.
+	const seen = new Set<string>();
+	for (const start of cyclic) {
+		if (seen.has(start)) continue;
+		const first = inOrder ? evaluation.get(start)! : -1;
+		for (const member of groups.get(start)!) early.add(member);
+		const reached = new Set([start]);
+		for (const id of reached) {
+			if (seen.has(id)) continue;
+			seen.add(id);
+			if (evaluation.get(id)! >= first) early.add(id);
+			for (const imported of edges.get(id)!) reached.add(imported);
+		}
+	}
+	return early;
 }
 
 /** The program around the constants a refresh solves again. */
@@ -1326,6 +1362,8 @@ interface ModuleCalls {
 	readonly members: ReadonlyMap<Origin, Found>;
 	readonly parents: ReadonlyMap<string, Origin>;
 	readonly instances: ReadonlyMap<string, Found>;
+	/** What the prototypes of functions hold, by member name. */
+	readonly methods: ReadonlyMap<string, Found>;
 	/** Requests answered from the module alone, by its own resolver. */
 	readonly answers: Map<CallRequest, LocalAnswer>;
 	readonly local: Resolver;
@@ -1371,6 +1409,9 @@ export function entryWith(
 	return entries.get(symbol);
 }
 
+/** The last step to the prototype of a function. */
+const PROTOTYPE = stepOf("", ".prototype");
+
 const indexedCalls = new WeakMap<ModuleOutline, ModuleCalls>();
 
 function moduleCalls(outline: ModuleOutline): ModuleCalls {
@@ -1380,6 +1421,7 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 	const members = new Map<Origin, Found>();
 	const parents = new Map<string, Origin>();
 	const instances = new Map<string, Found>();
+	const methods = new Map<string, Found>();
 	const families = new Map<string, FamilySummary>();
 	const entries = new Map<string, FamilySummary>();
 	const evaluates = outline.families.some(({ calls }) => calls?.evaluates === true);
@@ -1404,6 +1446,7 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 			const [object, name, value] = member;
 			store(members, stepOf(object, `.${name}`), value);
 			if (rootOf(object) !== object) paths.push(member);
+			if (object.endsWith(PROTOTYPE)) store(methods, name, value);
 		}
 		for (const [child, parent] of calls.definitions.parents) parents.set(child, parent);
 		for (const [name, value] of calls.definitions.instances)
@@ -1417,6 +1460,7 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 		members,
 		parents,
 		instances,
+		methods,
 		answers: new Map(),
 		local: new Resolver(LOCAL_SCOPE),
 	};
@@ -1457,6 +1501,7 @@ const ANSWERS = {
 	[Question.member]: ({ members }: ModuleCalls, place: string) => members.get(place),
 	[Question.parent]: ({ parents }: ModuleCalls, name: string) => parents.get(name),
 	[Question.instance]: ({ instances }: ModuleCalls, name: string) => instances.get(name),
+	[Question.method]: ({ methods }: ModuleCalls, name: string) => methods.get(name),
 	[Question.entry]: ({ entries }: ModuleCalls, name: string) => {
 		const found = entries.get(name);
 		return found && { symbol: found.symbol, ...found.entry! };
@@ -1619,6 +1664,24 @@ class Resolver {
 		this.#steps = 0;
 		const place = this.#walk(module, origins);
 		return place && this.#calleeAt(place.module, place.origin);
+	}
+
+	/**
+	 * The functions that the classes of a module have as a method of the name that is all it
+	 * knows of a value, or none when one of them holds what is known to be something else.
+	 */
+	methodsOf(module: ModuleCalls, origins: ReadonlyArray<Origin>): Array<Callee> {
+		const [origin] = origins;
+		if (origin?.startsWith(Root.method) !== true) return [];
+		const stored = this.ask(module, Question.method, origin.slice(1)) ?? [];
+		if (stored === SEVERAL) return [];
+		const found = new Map<string, Callee>();
+		for (const one of stored) {
+			const callee = this.functionOf(module, [one]);
+			if (callee === undefined) return [];
+			found.set(`${callee.module.outline.id}#${callee.family}`, callee);
+		}
+		return [...found.values()];
 	}
 
 	/** The function an exact origin holds, which every store on the way has to guarantee. */
@@ -1800,6 +1863,16 @@ interface ResolvedTarget {
 	};
 	/** The callee's body, when it offers one that a call of the family can take. */
 	readonly copy?: CopyableBody;
+	/**
+	 * The other functions that the module has under the name of a method, when nothing tells
+	 * which one a call reaches. All of them offer a body, and only copies of all are of use.
+	 */
+	readonly alternatives?: ReadonlyArray<Alternative>;
+}
+
+export interface Alternative {
+	readonly symbol: string;
+	readonly copy: CopyableBody;
 }
 
 /** A family's request, resolved. The receiver and arguments stay each call's own operands. */
@@ -1834,7 +1907,10 @@ export function resolveCalls(
 		const { copy, ...others } = local.target;
 		if (copy === undefined || !keepCalls)
 			resolved.push({ request: index, ...local.target });
-		else if (others.guarded || others.result !== undefined || others.entry !== undefined)
+		else if (
+			others.alternatives === undefined &&
+			(others.guarded || others.result !== undefined || others.entry !== undefined)
+		)
 			resolved.push({ request: index, ...others });
 	}
 	return resolved;
@@ -1877,7 +1953,10 @@ function resolveRequest(
 	const target = exact
 		? resolver.exactFunctionOf(module, callee[0]!)
 		: resolver.functionOf(module, callee);
-	if (target === undefined) return undefined;
+	if (target === undefined)
+		return exact || constructs || kept || keepCalls
+			? undefined
+			: severalTargets(resolver, module, callee, varying);
 	const { module: at, family } = target;
 	if (constructs) {
 		const copy = keepCalls ? undefined : offeredCopy(resolver, target, varying);
@@ -1916,6 +1995,25 @@ function resolveRequest(
  */
 function givesNumber(entry: ResolvedTarget["entry"]): boolean {
 	return entry?.signature?.returns === Type.number && entry.takes === undefined;
+}
+
+/** The functions that a method can be, when each offers a body that the call can take. */
+function severalTargets(
+	resolver: Resolver,
+	module: ModuleCalls,
+	callee: ReadonlyArray<Origin>,
+	varying: number,
+): ResolvedTarget | undefined {
+	const offers: Array<Alternative> = [];
+	for (const target of resolver.methodsOf(module, callee)) {
+		if (resolver.ask(target.module, Question.family, target.family)!.needsNew)
+			return undefined;
+		const copy = offeredCopy(resolver, target, varying);
+		if (copy === undefined) return undefined;
+		offers.push({ symbol: target.module.families.get(target.family)!.symbol, copy });
+	}
+	const [first, ...alternatives] = offers;
+	return first && { ...first, guarded: true, alternatives };
 }
 
 /** The body a function offers a call, which asks for the body only when it can take it. */
@@ -2216,8 +2314,8 @@ export interface InputScope extends Pick<ExportScope, "exportsOf" | "resolve"> {
 }
 
 export interface SolvedProgram {
-	/** The modules that an import cycle runs through. */
-	readonly cyclic: ReadonlySet<string>;
+	/** The modules that other code can reach before they have run. */
+	readonly reachedEarly: ReadonlySet<string>;
 	readonly outlineOf: (moduleId: string) => ModuleOutline | undefined;
 	/** The part of an outline that every build has, whatever it analyzed. */
 	readonly moduleOf: (
@@ -2227,8 +2325,6 @@ export interface SolvedProgram {
 	readonly factOf: (binding: string) => ConstantFact | undefined;
 	/** Whether a module other than its own may change a constant object. */
 	readonly isChanged: (moduleId: string, name: string) => boolean;
-	/** Whether a module in no import cycle has run whenever one that is in a cycle does. */
-	readonly precedesCycles: (moduleId: string) => boolean;
 	/** Whether a module has code for a family, which an omitted initializer doesn't. */
 	readonly hasFamily: (moduleId: string, name: string) => boolean;
 	/** The other names under which threads start a module. */
@@ -2247,7 +2343,7 @@ export interface SolvedProgram {
 
 /** The scope of a program that was solved as a whole. */
 export function programScope(program: ProgramFacts): InputScope {
-	const { cyclic, resolve } = program;
+	const { reachedEarly, resolve } = program;
 	const outlineOf = (id: string) => program.outlines.get(id);
 	const factOf = (binding: string) => {
 		const fact = program.constants.values.get(binding);
@@ -2257,20 +2353,19 @@ export function programScope(program: ProgramFacts): InputScope {
 		exportsOf: (id) => outlineOf(id)?.exports,
 		resolve,
 		solved: {
-			cyclic,
+			reachedEarly,
 			outlineOf,
 			moduleOf: outlineOf,
 			factOf,
 			isChanged: (id, name) =>
 				// Such an import gives the namespace of any module.
 				program.computedImports || program.changes.includes(id, name),
-			precedesCycles: beforeCycles(program, !usesModuleRecords(program)),
 			hasFamily: (id, name) => {
 				const module = outlineOf(id);
 				const family = module && familyNamed(module, name);
 				return (
 					family !== undefined &&
-					!omitInitializer(module!, family, cyclic.has(id), factOf)
+					!omitInitializer(module!, family, reachedEarly.has(id), factOf)
 				);
 			},
 			startup: { program },
@@ -2512,7 +2607,10 @@ export function namespaceRequests<R extends Request>(
 	return requests;
 }
 
-function launchScope({ outlines, resolve }: ProgramFacts): LaunchScope {
+function launchScope({
+	outlines,
+	resolve,
+}: Pick<ProgramFacts, "outlines" | "resolve">): LaunchScope {
 	return {
 		target: (importer, { specifier }) => resolve(importer, specifier),
 		moduleOf: (id) => outlines.get(id),
@@ -2525,11 +2623,14 @@ function launchScope({ outlines, resolve }: ProgramFacts): LaunchScope {
  * throws, the others fail with the same error, also those that never ran.
  */
 export function usesModuleRecords(program: ProgramFacts): boolean {
-	if (program.dynamic && program.cyclic.size > 0) return true;
+	return (program.dynamic && program.reachedEarly.size > 0) || hasAskingModule(program);
+}
+
+function hasAskingModule(program: Pick<ProgramFacts, "outlines" | "resolve">): boolean {
 	const scope = launchScope(program);
-	for (const outline of program.outlines.values())
-		if (needsModuleRecords(scope, outline)) return true;
-	return false;
+	return [...program.outlines.values()].some((outline) =>
+		needsModuleRecords(scope, outline),
+	);
 }
 
 /**
@@ -2793,7 +2894,7 @@ function namespaceInputs(
 				const body = familyNamed(source, MODULE_BODY);
 				const omitted =
 					body !== undefined &&
-					omitInitializer(source, body, program.cyclic.has(source.id), factOf);
+					omitInitializer(source, body, program.reachedEarly.has(source.id), factOf);
 				if (entry.kind === "state" && !omitted) {
 					binding = {
 						kind: "state",
@@ -2822,16 +2923,16 @@ function namespaceInputs(
 	};
 }
 
-/** Static constants can keep their folded representation when no cycle exposes their storage. */
+/** Static constants can keep their folded representation when nothing reads them early. */
 export function omitInitializer(
 	outline: ModuleOutline,
 	family: FamilySummary,
-	cyclic: boolean,
+	reachedEarly: boolean,
 	factOf: (binding: string) => ConstantFact | undefined,
 ): boolean {
 	return (
 		family.optionalInitializer === true &&
-		!cyclic &&
+		!reachedEarly &&
 		outline.constants.every(
 			(constant) => factOf(bindingKey(outline.id, constant.name))?.kind === "value",
 		)
@@ -2908,10 +3009,7 @@ function objectInputs(
 		}
 		if (guarded && !object.table) continue;
 		const made =
-			!solved.cyclic.has(id) &&
-			(id === outline.id
-				? object.early
-				: !solved.cyclic.has(outline.id) || solved.precedesCycles(id));
+			!solved.reachedEarly.has(id) && (id !== outline.id || object.early === true);
 		inputs.push({
 			specifier,
 			name: imported,
@@ -3025,7 +3123,8 @@ function importedInputs(
 				let fact: ReturnType<typeof factOf>;
 				if (entry.definitions !== undefined) {
 					if (solved === undefined) return undefined;
-					if (!solved.cyclic.has(found.module)) fact = factOf(found.module, found.name);
+					if (!solved.reachedEarly.has(found.module))
+						fact = factOf(found.module, found.name);
 				}
 				if (fact !== undefined)
 					constants.push({ specifier, name, value: fact.value, origin: fact.origin });

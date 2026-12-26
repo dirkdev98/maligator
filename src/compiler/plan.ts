@@ -584,7 +584,8 @@ function linkTargets(
 	const added: Array<number> = [];
 	const fields = new Map<number, Readonly<Record<string, number>>>();
 	for (const target of targets) {
-		const { request, symbol, result, entry } = target;
+		const { request, symbol, result, entry, alternatives } = target;
+		if (alternatives !== undefined) continue;
 		const entries = new Map<boolean, number>();
 		let separated: number | undefined;
 		const numeric =

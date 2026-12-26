@@ -375,8 +375,8 @@ export function use(value, record) { return scale(+value, record) + 1 }`),
 			"captures",
 		],
 		[
-			"the argument vector",
-			"export function use() { return arguments.length }",
+			"an argument vector that it hands out",
+			"export function use() { return arguments }",
 			"arguments",
 		],
 		["`new.target`", "export function use() { return new.target }", "arguments"],
@@ -412,6 +412,142 @@ describe("the inputs of a caller hold a body only when one of its calls can take
 export function use(record, name) { return read(record, name) }`),
 			),
 		).toBe(1);
+	});
+});
+
+describe("a body that only reads its `arguments` is copied with what the call passes", () => {
+	/** What makes the object that holds the arguments, and what asks it for one. */
+	const vectors = [Op.Rest, Op.GetElement, ...CALLS];
+	test.each<readonly [string, string]>([
+		[
+			"for how many there are and which",
+			`function edges(value) {
+	const second = arguments.length > 1 ? arguments[1] : 13
+	const fourth = arguments.length > 3 ? arguments[3] : 19
+	return value * second - fourth
+}
+export function use(n) {
+	let sum = 0
+	while (n-- > 0) sum += edges(n, 5, 6)
+	return sum
+}`,
+		],
+		[
+			"for a method, with none of them",
+			`class Counter { count() { return arguments.length === 0 ? this.none : arguments[0] } }
+const counter = new Counter()
+counter.none = 1
+export function use() { return counter.count() }`,
+		],
+	])("%s", (_, source) => {
+		const { ir } = planUse(main(source));
+		const made = [...ir.op].filter((op) => vectors.includes(op));
+		expect(outcomes(source)).toEqual(["copied"]);
+		// Behind a guard, the call itself is still there for another function.
+		expect(made.filter((op) => op !== Op.CallMethod)).toEqual([]);
+	});
+
+	test("per number of arguments, when one caller passes several", () => {
+		const { ir } = planUse(
+			main(`function count() { return arguments.length }
+export function use() { return [count(), count(1), count(1, 2)] }`),
+		);
+		const [array] = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Array);
+		const counts = ir.operands.subarray(ir.b[array!], ir.b[array!]! + ir.c[array!]!);
+		expect([...counts].map((value) => ir.constants[ir.a[value]!])).toEqual([0, 1, 2]);
+	});
+
+	test.each<readonly [string, string]>([
+		[
+			"it reads one that isn't passed, which a prototype can hold",
+			"function third() { return arguments[2] }\nexport function use(n) { return third(n, n) }",
+		],
+		[
+			"it picks one at run time",
+			"function pick(at) { return arguments[at] }\nexport function use(n) { return pick(n, 1) }",
+		],
+		[
+			"it writes to one",
+			"function set(value) { arguments[0] = 1; return arguments[0] }\nexport function use(n) { return set(n) }",
+		],
+	])("but not when %s", (_, source) => {
+		expect(outcomes(source)).toEqual(["arguments"]);
+	});
+});
+
+describe("a method that several classes have is copied for each of them", () => {
+	const classes = (count: number, body = "return order.net + ") =>
+		Array.from(
+			{ length: count },
+			(_, at) => `class Rule${at} { price(order) { ${body}${at} } }`,
+		).join("\n");
+	const looping = (argument: string) => `
+export function use(rules, n) {
+	let sum = 0
+	for (let i = 0; i < n; i++) sum += rules[i].price(${argument})
+	return sum
+}
+export const rules = () => [new Rule0(), new Rule1()]`;
+	const tests = (source: string) => operations(main(source), [Op.IsCallee, ...CALLS]);
+
+	test.each<readonly [string, string]>([
+		["written as classes", classes(3)],
+		[
+			"written as functions",
+			`function Rule0() {}
+Rule0.prototype.price = function (order) { return order.net }
+function Rule1() {}
+Rule1.prototype.price = (order) => order.net * 2
+class Rule2 extends Rule1 { price(order) { return order.net - 2 } }`,
+		],
+	])("%s, so that only another function gets the object of the call", (_, rules) => {
+		const source = rules + looping("{ net: i }");
+		expect(tests(source)).toEqual(["IsCallee", "IsCallee", "IsCallee", "CallMethod"]);
+		const { ir } = planUse(main(source));
+		const objects = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Object);
+		expect(objects).toHaveLength(1);
+		const reads = [...ir.op.keys()].filter(
+			(index) => ir.op[index] === Op.GetNamed && ir.names[ir.b[index]!] === "net",
+		);
+		expect(reads).toEqual([]);
+	});
+
+	test("in all its calls that the share of the caller has room for", () => {
+		const calls = Array.from({ length: 8 }, () => "rules[i].price({ net: i })").join(
+			" + ",
+		);
+		const source = `${classes(2)}
+export function use(rules, n) {
+	let sum = 0
+	for (let i = 0; i < n; i++) sum += ${calls}
+	return sum
+}
+export const rules = () => [new Rule0(), new Rule1()]`;
+		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
+		// The others stay calls that expect none of the two.
+		expect(tests(source)).not.toContain("GuardedCallMethod");
+	});
+
+	test("also when they all have a parameter that the call leaves out", () => {
+		const rules = Array.from(
+			{ length: 2 },
+			(_, at) => `class Rule${at} { price(order, by) { return [order.net, by] } }`,
+		);
+		const source = rules.join("\n") + looping("{ net: i }");
+		expect(tests(source)).toEqual(["IsCallee", "IsCallee", "CallMethod"]);
+	});
+
+	test.each<readonly [string, string]>([
+		["an object that was there before", classes(2) + looping("n")],
+		[
+			"a method that is too long in one of them",
+			`${classes(2)}
+class Rule2 { price(order) { return [order.a, order.b, order.c, order.d, order.e, order.f, order.g, order.h, order.i, order.j, order.k, order.l] } }
+${looping("{ net: i }")}`,
+		],
+		["more classes than are worth a test", classes(5) + looping("{ net: i }")],
+	])("but stays a call for %s", (_, source) => {
+		expect(tests(source)).toEqual(["CallMethod"]);
 	});
 });
 
@@ -470,6 +606,19 @@ export function use(text, a, b) { return [${elements(count)}, ${several(() => 'm
 			expect(Math.max(...growth)).toBeLessThanOrEqual(1);
 		},
 	);
+
+	test("what a loop repeats goes first, also when it is larger", () => {
+		const source = `function sum(record) { return record.a + record.b + record.c }
+function all(record) { return record.a + record.b + record.c + record.d }
+export function use(list, ${names.join(", ")}) {
+	const sums = [${Array.from({ length: 4 }, () => several((name) => `sum(${name})`)).join(", ")}]
+	for (let i = 0; i < list.length; i++) sums.push(all(list[i]))
+	return sums
+}`;
+		const decided = outcomes(source);
+		expect(new Set(decided.slice(0, -1))).toEqual(new Set(["copied", "budget"]));
+		expect(decided.at(-1)).toBe("copied");
+	});
 
 	test("and so does its code, with the paths that rarely run", () => {
 		const read = (body: string) =>

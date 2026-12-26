@@ -35,7 +35,6 @@ import { elfSymbol } from "../compiler/elf.ts";
 import { EMBED_REQUEST_PREFIX } from "../compiler/embed-declarations.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import {
-	beforeCycles,
 	bindingKey,
 	bindingModule,
 	asksExport,
@@ -57,8 +56,8 @@ import {
 	resolveExport,
 	refreshConstants,
 	sameDefinition,
+	modulesReachedEarly,
 	solveProgram,
-	usesModuleRecords,
 } from "../compiler/facts.ts";
 import type {
 	FamilyInputs,
@@ -494,6 +493,8 @@ interface HeadModule {
 	readonly path: string;
 	readonly role: ModuleRole;
 	readonly script?: "sloppy" | "strict";
+	/** It imports nothing, but a cycle that imports it can call it before it runs. */
+	readonly reachedEarly?: true;
 	readonly commonJS?: true;
 	readonly traits: ModuleTraits;
 	/** What its code asks `import.meta.resolve` for, when it uses `import.meta` at all. */
@@ -581,7 +582,8 @@ interface HeadGraph {
 	 * any through a table of module records, and populates the namespaces of these.
 	 */
 	readonly workers?: ReadonlyArray<string>;
-	readonly cyclicModules?: ReadonlyArray<string>;
+	/** The modules that other code can reach before they have run. */
+	readonly reachedEarly?: ReadonlyArray<string>;
 	/** Bytes read at real paths, and checked absences, such as package.json candidates. */
 	readonly observations: ReadonlyArray<Observation>;
 	/**
@@ -595,7 +597,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 23;
+const HEAD_SCHEMA = 24;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1600,6 +1602,8 @@ interface Node {
 	/** See `HeadModule.reexports`. */
 	readonly reexports?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
+	/** See `HeadModule.reachedEarly`. */
+	readonly reachedEarly?: true;
 	/** See `HeadModule.requestAliases`. */
 	readonly requestAliases?: RequestAliases;
 	readonly digest: string;
@@ -1782,9 +1786,9 @@ class BuildRun {
 	 */
 	#base: ProductHead | undefined;
 	#program: ProgramFacts | undefined;
-	#cyclic = new Set<string>();
-	/** See `#precedesCycles`. */
-	#beforeCycles: ((moduleId: string) => boolean) | undefined;
+	#reachedEarly: ReadonlySet<string> = new Set();
+	/** Those that import nothing, as far as an earlier build or walk of the graph knows. */
+	#earlyLeaves: ReadonlySet<string> = new Set();
 	/**
 	 * Set once an incremental build confirmed that no module's imports changed: the
 	 * graph is then the previous head's, whose modules are in link order already.
@@ -1806,6 +1810,7 @@ class BuildRun {
 	readonly #workerRequestNodes = new Set<Node>();
 	#startsWorkers = false;
 	#workerRoleChanged = false;
+	#earlyLeavesChanged = false;
 	/** What this build compiled before it learned which modules start a worker. */
 	#compiled: ReadonlyMap<string, Node> = new Map();
 	/** Null once the previous product failed verification. */
@@ -1833,6 +1838,9 @@ class BuildRun {
 		const previous = this.#c.previous?.head;
 		this.#c.scheduler.begin(trace);
 		if (previous) {
+			this.#earlyLeaves = new Set(
+				previous.modules.flatMap(({ id, reachedEarly }) => (reachedEarly ? [id] : [])),
+			);
 			// The compiler identity a program embeds hashes sources that need not be its
 			// modules, which no observation covers, so every build computes it again.
 			if (!this.#keepsCompilerIdentity(previous)) {
@@ -1983,7 +1991,7 @@ class BuildRun {
 		}
 		this.#rootDirectory = previous.root;
 		this.#base = previous;
-		this.#cyclic = new Set(previous.cyclicModules);
+		this.#reachedEarly = new Set(previous.reachedEarly);
 		this.#constants = new Constants(previous);
 		const edited: Array<Node> = [];
 		for (const prior of dirty) {
@@ -2415,6 +2423,7 @@ class BuildRun {
 	async #rediscover(): Promise<BuildOutcome> {
 		const { trace } = this.#c;
 		this.#workerRoleChanged = false;
+		this.#earlyLeavesChanged = false;
 		this.#nodes.clear();
 		this.#commonJSScans.clear();
 		this.#workerAliases.clear();
@@ -2424,8 +2433,7 @@ class BuildRun {
 		this.#constants = undefined;
 		this.#objectChanges.clear();
 		this.#program = undefined;
-		this.#cyclic = new Set();
-		this.#beforeCycles = undefined;
+		this.#reachedEarly = new Set();
 		this.#deferred.clear();
 		this.#unresolved.clear();
 		this.#importErrors.clear();
@@ -2453,7 +2461,8 @@ class BuildRun {
 		});
 		// A static import can reach an entry before its declaration is resolved.
 		// Rediscover with the entry roles known so those bodies carry their worker rows.
-		if (this.#workerRoleChanged) {
+		// So does a cycle that calls a module early, which only the whole graph tells.
+		if (this.#workerRoleChanged || this.#earlyLeavesChanged) {
 			this.#compiled = new Map(this.#nodes);
 			return await this.#rediscover();
 		}
@@ -2488,6 +2497,7 @@ class BuildRun {
 			loadErrors: [],
 			id,
 			...(script === undefined ? {} : { script }),
+			...(this.#earlyLeaves.has(id) ? { reachedEarly: true } : {}),
 			...(requestAliases === undefined ? {} : { requestAliases }),
 			path: file,
 			role,
@@ -2582,6 +2592,7 @@ class BuildRun {
 		if (
 			compiled?.role === role &&
 			compiled.digest === node.digest &&
+			compiled.reachedEarly === node.reachedEarly &&
 			compiled.outline !== undefined &&
 			compiled.loadErrors.length === 0
 		) {
@@ -3243,6 +3254,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			moduleId: node.id,
 			role: node.role,
 			...(node.script ? { script: node.script } : {}),
+			...(node.reachedEarly ? { reachedEarly: true } : {}),
 			commonJS: node.commonJSExports,
 			sourceBuiltin: sourceBuiltins.get(node.path),
 			...(this.#c.options.ffi?.modules.has(node.id) ? { ffiModule: true as const } : {}),
@@ -3708,7 +3720,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return omitInitializer(
 			outline,
 			summary,
-			this.#cyclic.has(outline.id),
+			this.#reachedEarly.has(outline.id),
 			(binding) => this.#constants?.get(binding)?.fact,
 		);
 	}
@@ -3831,7 +3843,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return {
 			...scope,
 			solved: {
-				cyclic: this.#cyclic,
+				reachedEarly: this.#reachedEarly,
 				outlineOf: (id) => this.#outlineOf(id),
 				moduleOf: (id) => this.#nodes.get(id) ?? this.#baseModule(id),
 				factOf: (binding) => this.#constants!.get(binding)?.fact,
@@ -3839,7 +3851,6 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					program === undefined
 						? this.#changesObject(id, name)
 						: program.computedImports || program.changes.includes(id, name),
-				precedesCycles: (id) => this.#precedesCycles(id),
 				hasFamily: (id, name) => {
 					const current = this.#nodes.get(id)?.outline;
 					return current
@@ -3857,26 +3868,6 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						: { program },
 			},
 		};
-	}
-
-	/** Whether a module in no import cycle has run whenever one that is in a cycle does. */
-	#precedesCycles(id: string): boolean {
-		if (this.#beforeCycles === undefined) {
-			const program = this.#program;
-			this.#beforeCycles =
-				program === undefined
-					? beforeCycles(
-							{
-								cyclic: this.#cyclic,
-								evaluation: new Map(
-									startupOrder(this.#base!).map((module, at) => [module, at]),
-								),
-							},
-							!this.#base!.traits.records && !this.#base!.traits.dynamic,
-						)
-					: beforeCycles(program, !usesModuleRecords(program));
-		}
-		return this.#beforeCycles(id);
 	}
 
 	/**
@@ -3904,7 +3895,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			),
 		);
 		this.#program = program;
-		this.#cyclic = new Set(program.cyclic);
+		this.#reachedEarly = program.reachedEarly;
 		trace.count("programSolves");
 		trace.count("solverVisits", program.visits);
 		this.#diagnostics.push(...program.diagnostics);
@@ -3960,6 +3951,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		commonJSExports?: ReadonlyArray<string>;
 		requestAliases?: RequestAliases;
 		script?: string;
+		reachedEarly?: true;
 		digest: string;
 	}): ModuleRecord | undefined {
 		const record = this.#c.durable?.getRecord<ModuleRecord>(
@@ -4074,10 +4066,34 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				this.#checkIdentityImporters();
 				this.#linkGraph();
 				this.#rethrow();
+				this.#findEarlyLeaves();
+				if (this.#earlyLeavesChanged) return;
 			}
 			if (this.#deferred.size === 0) return;
 			this.#resolveDeferred();
 		}
+	}
+
+	/** Checks that each module was compiled for the callers that the whole graph gives it. */
+	#findEarlyLeaves(): void {
+		const nodes = [...this.#nodes.values()];
+		const early = modulesReachedEarly(
+			nodes.find((node) => isEntryRole(node.role))!.id,
+			new Map(nodes.map((node) => [node.id, node.outline!])),
+			this.#resolver,
+		);
+		const leaves = nodes.filter(
+			({ id, commonJS, outline }) =>
+				early.has(id) &&
+				commonJS !== true &&
+				outline!.imports.every(
+					({ dynamicOnly, resolveOnly }) => dynamicOnly || resolveOnly,
+				),
+		);
+		this.#earlyLeaves = new Set(leaves.map(({ id }) => id));
+		this.#earlyLeavesChanged = nodes.some(
+			(node) => (node.reachedEarly === true) !== this.#earlyLeaves.has(node.id),
+		);
 	}
 
 	/**
@@ -5428,8 +5444,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const changedObservations = this.#changedObservations;
 		const content: HeadGraph = {
 			...(workers === undefined || workers.length === 0 ? {} : { workers }),
-			...(this.#cyclic.size > 0
-				? { cyclicModules: base?.cyclicModules ?? [...this.#cyclic] }
+			...(this.#reachedEarly.size > 0
+				? { reachedEarly: base?.reachedEarly ?? [...this.#reachedEarly] }
 				: {}),
 			get observations() {
 				return sameInputs
@@ -5544,6 +5560,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			path: node.path,
 			role: node.role,
 			...(node.script ? { script: node.script } : {}),
+			...(node.reachedEarly ? { reachedEarly: true } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
 			...factsOf(outline),
 			...(aliases.length === 0 ? {} : { aliases }),
@@ -5796,6 +5813,7 @@ function moduleKey(
 		commonJSExports?: ReadonlyArray<string>;
 		requestAliases?: RequestAliases;
 		script?: string;
+		reachedEarly?: true;
 	},
 ): string {
 	const sourceBuiltin = sourceBuiltins.get(node.path);
@@ -5807,6 +5825,7 @@ function moduleKey(
 		node.digest,
 		...(node.commonJSExports ? ["commonjs", JSON.stringify(node.commonJSExports)] : []),
 		...(node.script ? [node.script] : []),
+		...(node.reachedEarly ? ["reached early"] : []),
 		...(node.requestAliases ? [{ aliases: node.requestAliases }] : []),
 		...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 	);
@@ -6479,14 +6498,14 @@ function editedGraphChanges(
 
 /** Whether two graphs agree in all that `GraphChanges` has no form for but their paths. */
 function sameShape(left: HeadGraph, right: HeadGraph): boolean {
-	const shape = ({ modules, index, workers, cyclicModules }: HeadGraph) =>
+	const shape = ({ modules, index, workers, reachedEarly }: HeadGraph) =>
 		JSON.stringify([
 			modules.map(({ id, path }) => [id, path]),
 			index.dynamicOnly,
 			index.reexporters,
 			index.evaluation,
 			workers,
-			cyclicModules,
+			reachedEarly,
 		]);
 	return shape(left) === shape(right);
 }

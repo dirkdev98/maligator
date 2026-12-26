@@ -1,4 +1,4 @@
-import { isBinary, isBitwise, isComparison, LAST_OP, Op } from "./ir.ts";
+import { hasLoop, isBinary, isBitwise, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { shareOf } from "./limits.ts";
 import type { LimitsProfile } from "./limits.ts";
@@ -110,10 +110,11 @@ export interface Growth {
  * so does what stays behind a guard.
  */
 export function growthLimit(ir: FamilyIr, { growth }: LimitsProfile): Growth {
+	const loops = hasLoop(ir);
 	return {
-		operations: shareOf(growth, ir.length),
+		operations: shareOf(growth, ir.length, loops),
 		bytes: Math.max(
-			growth.least * MEAN_BYTES,
+			(loops ? growth.looping : growth.least) * MEAN_BYTES,
 			Math.floor((familyBytes(ir) * growth.percent) / 100),
 		),
 	};

@@ -396,7 +396,7 @@ describe("answers that code can do without take what is left of the function's q
 	});
 
 	test("which stops them after the same share of every function", () => {
-		const looks = [20, 40].map((count) => {
+		const looks = [100, 200].map((count) => {
 			const ir = family(`function f(go) { ${passed(count, "'late'")} return v0 }`);
 			const revisits = OptionalRevisits.of(ir);
 			const quota = revisits.left;
@@ -589,11 +589,11 @@ describe("the bounds of int32 values", () => {
 			"so a loop keeps its checks after a record that took it all, with %s",
 			(allocation) => {
 				const [short, shortRecord] = [false, true].map((record) =>
-					compiled(4, record, allocation),
+					compiled(20, record, allocation),
 				);
 				expect(shortRecord).toEqual(short);
 				const [long, longRecord] = [false, true].map((record) =>
-					compiled(6, record, allocation),
+					compiled(24, record, allocation),
 				);
 				expect(longRecord!.operations).toEqual(long!.operations);
 				expect(longRecord!.size).toBeGreaterThan(long!.size);
@@ -612,7 +612,7 @@ describe("the bounds of int32 values", () => {
 
 	test("prove less when the quota of a function runs out, and all of it without one", () => {
 		const ir = family(TANGLED);
-		const { proven, provable } = prove(ir);
+		const { proven, provable } = prove(ir, new OptionalRevisits(ir.length >> 2));
 		expect(proven.length).toBeLessThan(provable.length);
 		expect(prove(ir, unlimited()).proven).toEqual(provable);
 	});

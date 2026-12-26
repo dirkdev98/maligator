@@ -1147,6 +1147,15 @@ export function hasOperandList(op: number): boolean {
 	return ((OPERAND_SHAPE[op] ?? 0) & LIST) !== 0;
 }
 
+/** Whether a function has a loop: a block that jumps back. */
+export function hasLoop(ir: FamilyIr): boolean {
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] === Op.Jump && ir.a[last]! <= block) return true;
+	}
+	return false;
+}
+
 export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
 	const last = ir.blockStart[block + 1]! - 1;
 	switch (ir.op[last]) {

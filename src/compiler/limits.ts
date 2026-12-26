@@ -20,20 +20,22 @@ interface Share {
 	readonly percent: number;
 	/** What a small function gets instead. */
 	readonly least: number;
+	/** What one with a loop gets, which may run what it saves many times. */
+	readonly looping: number;
 }
 
 export const LIMITS = {
 	standard: {
-		revisits: { percent: 25, least: 8 },
-		growth: { percent: 10, least: 24 },
+		revisits: { percent: 25, least: 8, looping: 48 },
+		growth: { percent: 10, least: 24, looping: 56 },
 		entry: 8,
 		record: 64,
 		callback: 12,
 	},
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
-		revisits: { percent: 50, least: 16 },
-		growth: { percent: 20, least: 48 },
+		revisits: { percent: 50, least: 16, looping: 96 },
+		growth: { percent: 20, least: 48, looping: 112 },
 		entry: 16,
 		record: 128,
 		callback: 24,
@@ -42,6 +44,10 @@ export const LIMITS = {
 
 export type LimitsName = keyof typeof LIMITS;
 
-export function shareOf({ percent, least }: Share, size: number): number {
-	return Math.max(least, Math.floor((size * percent) / 100));
+export function shareOf(
+	{ percent, least, looping }: Share,
+	size: number,
+	hasLoop = false,
+): number {
+	return Math.max(hasLoop ? looping : least, Math.floor((size * percent) / 100));
 }

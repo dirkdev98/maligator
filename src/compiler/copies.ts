@@ -10,11 +10,14 @@ import type { ResolvedCall } from "./facts.ts";
 import { isLiteral, ITERATED } from "./fields.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
+	argumentVectors,
 	compact,
 	familyIr,
+	fixedCount,
 	forEachValueOperand,
 	Forwarding,
 	hasOperandList,
+	indexUses,
 	isBinary,
 	isComparison,
 	isConstant,
@@ -57,6 +60,8 @@ import { Type } from "./value-types.ts";
 type ParameterSet = number;
 /** The set of a value that no parameter decides. */
 const NEVER: ParameterSet = -1;
+/** Stands for how many arguments a call passes, which each one that has a body decides. */
+const ARGUMENT_COUNT: ParameterSet = 1 << 30;
 
 /** What a body costs where it is copied. */
 interface Size {
@@ -110,6 +115,15 @@ export interface CopyableBody extends Size {
 	readonly positions: ReadonlyArray<number>;
 	/** Left out when it uses no parameter as a record and returns none. */
 	readonly records?: RecordUse;
+	readonly arguments?: ArgumentReads;
+}
+
+/** What a body reads of its `arguments` object when it does nothing else with that. */
+interface ArgumentReads {
+	/** The operations that make the object. */
+	readonly made: ReadonlyArray<number>;
+	/** Per operation that reads it: which argument, or null for how many there are. */
+	readonly reads: ReadonlyArray<readonly [index: number, argument: number | null]>;
 }
 
 /** Why a call of a resolved function stays a call. */
@@ -132,7 +146,10 @@ export type CopyRejection =
 	| "work"
 	/** The body reads or creates state of the module or function it is in. */
 	| "captures"
-	/** The body can observe its argument vector or how it was called. */
+	/**
+	 * The body can observe its argument vector or how it was called, or it reads an argument
+	 * that the call doesn't pass.
+	 */
 	| "arguments"
 	/** The body catches, or the caller has a handler around the call. */
 	| "handler"
@@ -220,8 +237,30 @@ const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"superConstructSpread",
 ]);
 
+/** The reads of an `arguments` object that a body makes for nothing else. */
+function argumentReads(ir: FamilyIr): ArgumentReads | undefined {
+	const rest = ir.op.indexOf(Op.Rest);
+	if (rest < 0) return undefined;
+	const uses = indexUses(ir);
+	const { of, calls } = argumentVectors(ir, uses);
+	const vector = of.get(rest);
+	if (vector?.object === undefined || vector.built || calls.size > 0) return undefined;
+	const object = uses.users[uses.userStart[rest]!]!;
+	const reads = Array.from(
+		uses.users.subarray(uses.userStart[object], uses.userStart[object + 1]),
+		(read): ArgumentReads["reads"][number] =>
+			ir.op[read] === Op.GetNamed
+				? [read, null]
+				: [read, fixedCount(ir, ir.b[read]!, 0)! - 1],
+	);
+	return { made: [rest, object], reads };
+}
+
 /** What keeps a function from offering its body, whatever its size. */
-export function bodyRejection(ir: FamilyIr): CopyRejection | undefined {
+export function bodyRejection(
+	ir: FamilyIr,
+	reads = argumentReads(ir),
+): CopyRejection | undefined {
 	if (ir.async || ir.generator) return "suspension";
 	if (ir.kind === "module" || ir.classConstructor === "derived") return "captures";
 	// Only a `new` runs it, whose result would depend on what it returns.
@@ -240,8 +279,10 @@ export function bodyRejection(ir: FamilyIr): CopyRejection | undefined {
 			case Op.GuardedCallValue:
 			case Op.GuardedCallMethod:
 				return "call";
-			case Op.Rest:
 			case Op.Invocation:
+				return "arguments";
+			case Op.Rest:
+				if (reads?.made.includes(index)) break;
 				return "arguments";
 			case Op.Check:
 			case Op.Exception:
@@ -257,6 +298,7 @@ export function bodyRejection(ir: FamilyIr): CopyRejection | undefined {
 				const { name } = RUNTIME[ir.a[index]!]!;
 				if (PLAIN_RUNTIME.has(name)) break;
 				if (CALL_RUNTIME.has(name)) return "call";
+				if (reads?.made.includes(index)) break;
 				return name === "argumentsObject" || name === "directEval"
 					? "arguments"
 					: "captures";
@@ -297,7 +339,12 @@ function union(one: ParameterSet, other: ParameterSet): ParameterSet {
 	return one === NEVER || other === NEVER ? NEVER : one | other;
 }
 
-function sizeOf(ir: FamilyIr, head: number): Size & Pick<CopyableBody, "numberWith"> {
+function sizeOf(
+	ir: FamilyIr,
+	head: number,
+	{ made, reads }: ArgumentReads = { made: [], reads: [] },
+): Size & Pick<CopyableBody, "numberWith"> {
+	const passed = new Map(reads);
 	/** Per value: the parameters it is computed from without reading any state. */
 	const computedFrom: Array<ParameterSet> = [];
 	/** Per value: the parameters that have to be Numbers for it to be one. */
@@ -312,6 +359,13 @@ function sizeOf(ir: FamilyIr, head: number): Size & Pick<CopyableBody, "numberWi
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
+		const argument = made.includes(index) ? null : passed.get(index);
+		if (argument !== undefined) {
+			// A copy has the argument itself, and a constant for how many there are.
+			computedFrom.push(argument === null ? ARGUMENT_COUNT : 1 << argument);
+			numberWith.push(argument === null ? 0 : 1 << argument);
+			continue;
+		}
 		operations += LEAVES_CODE[op]!;
 		if (op === Op.ModuleAssign) names.add(ir.operands[ir.b[index]! + 1]!);
 		let from: ParameterSet = NEVER;
@@ -432,10 +486,16 @@ export function copyableBody(
 	};
 	if (ir.length > OFFERED_LENGTH || ir.params > OFFERED_PARAMS)
 		return keep((observer && bodyRejection(ir)) ?? "size");
-	const rejection = bodyRejection(ir);
+	const vector = argumentReads(ir);
+	const rejection = bodyRejection(ir, vector);
 	if (rejection !== undefined) return keep(rejection);
+	const params = Math.max(
+		ir.params,
+		...(vector?.reads.map(([, argument]) => (argument ?? -1) + 1) ?? []),
+	);
+	if (params > OFFERED_PARAMS) return keep("arguments");
 	const head = ir.op.findIndex((op) => op !== Op.Param && op !== Op.This);
-	const size = sizeOf(ir, head);
+	const size = sizeOf(ir, head, vector);
 	if (
 		size.operations > OFFERED_OPERATIONS ||
 		(size.operations > CALL_OPERATIONS && size.decides.length === 0)
@@ -480,17 +540,26 @@ export function copyableBody(
 		c.push(operation.c);
 		row.push(reported);
 		if (ir.blockStart[visited.length] === index) visited.push([]);
-		if (index >= head && !isConstant(op) && op !== Op.String) visited.at(-1)!.push(index);
+		if (
+			index >= head &&
+			!isConstant(op) &&
+			op !== Op.String &&
+			!vector?.made.includes(index)
+		)
+			visited.at(-1)!.push(index);
 	}
 	observer?.body?.(symbolOf(ir.name), undefined);
 	const records = recordUse(ir);
+	// An argument that its object gives is another name for the parameter.
 	const usesRecords =
-		records.returns !== undefined ||
-		records.parameters.some((use) => use !== null && use.names.length > 0);
+		vector === undefined &&
+		(records.returns !== undefined ||
+			records.parameters.some((use) => use !== null && use.names.length > 0));
 	return {
 		...size,
 		...(usesRecords ? { records } : {}),
-		params: ir.params,
+		...(vector === undefined ? {} : { arguments: vector }),
+		params,
 		head,
 		op: Array.from(ir.op),
 		a,
@@ -529,6 +598,10 @@ interface Copy {
 	readonly guarded: boolean;
 	/** The arguments that decide its branches. */
 	readonly constants: Given["constants"];
+	/** How many arguments the call passes. */
+	readonly passed: number;
+	/** The copy that a call takes when it reaches another function than this one. */
+	readonly otherwise?: Copy;
 }
 
 /** What became of one call of a resolved function, or of one that passes it to a builtin. */
@@ -601,23 +674,32 @@ export function chooseCopies(
 		}
 		for (const [symbol, at] of callbacks()) report(at, symbol, "builtin");
 	}
-	const candidates: Array<Omit<Copy, "constants"> & { at: number; given: Given }> = [];
+	/** What a call gets as copies: one, or one of each function that a method can be. */
+	const candidates: Array<{
+		readonly at: number;
+		readonly offers: ReadonlyArray<
+			Pick<Copy, "symbol" | "body" | "guarded"> & { readonly given: Given }
+		>;
+	}> = [];
 	const isNumber = (value: number) =>
 		(kindsByOperation(ir, value) ?? asked().types[value]) === Type.number;
 	for (const target of targets)
 		for (const at of sites[target.request]!) {
-			const { copy: body, symbol } = target;
+			const { copy, symbol, alternatives = [] } = target;
 			const refused = refuses(at);
-			if (body === undefined || refused !== undefined) {
+			if (copy === undefined || refused !== undefined) {
 				report(at, symbol, refused);
 				continue;
 			}
+			const guarded = isGuarded(target, at);
 			candidates.push({
 				at,
-				symbol,
-				body,
-				guarded: isGuarded(target, at),
-				given: argumentsOf(ir, at, body, isNumber),
+				offers: [{ symbol, copy }, ...alternatives].map((offer) => ({
+					symbol: offer.symbol,
+					body: offer.copy,
+					guarded,
+					given: argumentsOf(ir, at, offer.copy, isNumber),
+				})),
 			});
 		}
 	analysis?.handOver();
@@ -628,38 +710,72 @@ export function chooseCopies(
 	candidates.sort((one, other) => one.at - other.at);
 	const measured = new Map<string, ReturnType<typeof measure>>();
 	const worth: Array<{ growth: Placed; at: number; copy: Copy }> = [];
-	for (const { at, given, symbol, body, guarded } of candidates) {
-		const { numbers, constants } = given;
-		let placed: Placed;
+	const placedOf = (
+		at: number,
+		symbol: string,
+		body: CopyableBody,
+		given: Given,
+	): Placed | CopyRejection => {
+		const { numbers, constants, passed } = given;
 		const operations = operationsWith(body, numbers);
-		if (operations > CALL_OPERATIONS) {
-			if (!decidesBranch(body.decides, varyingArguments(ir, at))) {
-				const shorter = operations < operationsWith(body, 0);
-				report(at, symbol, shorter ? "size" : "no gain");
-				continue;
-			}
-			const key = JSON.stringify([symbol, numbers, [...constants]]);
-			const left = measured.get(key) ?? measure(body, given, revisits);
-			measured.set(key, left);
-			if (typeof left === "string") {
-				report(at, symbol, left);
-				continue;
-			}
-			placed = left;
-		} else {
+		if (operations <= CALL_OPERATIONS && body.arguments === undefined) {
 			const comparesUnit = [...constants.values()].some((constant) =>
 				isUnit(constantValue(...constant)),
 			);
-			placed = wholeBody(body, numbers, comparesUnit);
+			return wholeBody(body, numbers, comparesUnit);
 		}
-		const growth = growthOf(ir, at, body, placed, guarded);
-		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
+		if (
+			operations > CALL_OPERATIONS &&
+			!decidesBranch(body.decides, varyingArguments(ir, at))
+		)
+			return operations < operationsWith(body, 0) ? "size" : "no gain";
+		const key = JSON.stringify([symbol, numbers, passed, [...constants]]);
+		const left = measured.get(key) ?? measure(body, given, revisits);
+		measured.set(key, left);
+		return left;
+	};
+	for (const { at, offers } of candidates) {
+		let copy: Copy | undefined;
+		const growth = { operations: 0, bytes: 0 };
+		for (const { symbol, body, guarded, given } of offers.toReversed()) {
+			const placed = placedOf(at, symbol, body, given);
+			if (typeof placed === "string") {
+				report(at, symbol, placed);
+				copy = undefined;
+				break;
+			}
+			const added = growthOf(ir, at, body, placed, guarded);
+			growth.operations += added.operations;
+			growth.bytes += added.bytes;
+			const { constants, passed } = given;
+			copy = {
+				symbol,
+				body,
+				guarded,
+				constants,
+				passed,
+				...(copy === undefined ? {} : { otherwise: copy }),
+			};
+		}
+		if (copy !== undefined) worth.push({ growth, at, copy });
 	}
 	if (worth.length === 0) return copies;
 	const left = { ...limit };
-	worth.sort(
-		(one, other) => one.growth.operations - other.growth.operations || one.at - other.at,
-	);
+	const total = (part: keyof Placed) =>
+		worth.reduce((sum, { growth }) => sum + growth[part], 0);
+	if (total("operations") > limit.operations || total("bytes") > limit.bytes) {
+		// What a loop repeats goes first, and then the smallest.
+		analysis = FamilyAnalysis.begin(ir, "calls", revisits);
+		const { repeats, blockOf } = analysis;
+		const repeated = (at: number) => repeats[blockOf[at]!]!;
+		worth.sort(
+			(one, other) =>
+				repeated(other.at) - repeated(one.at) ||
+				one.growth.operations - other.growth.operations ||
+				one.at - other.at,
+		);
+		analysis.handOver();
+	}
 	for (const { growth, at, copy } of worth) {
 		if (growth.operations > left.operations || growth.bytes > left.bytes) {
 			report(at, copy.symbol, "budget");
@@ -676,6 +792,8 @@ export function chooseCopies(
 /** What a call passes that its callee's body can be measured with. */
 interface Given {
 	readonly numbers: ParameterSet;
+	/** How many arguments it passes. */
+	readonly passed: number;
 	/** By parameter: the operation and column `a`, or the text or number it stands for. */
 	readonly constants: ReadonlyMap<number, readonly [op: number, value: number | string]>;
 }
@@ -689,12 +807,15 @@ function firstArgument(ir: FamilyIr, call: number): number {
 function argumentsOf(
 	ir: FamilyIr,
 	call: number,
-	{ params, converts, decides }: CopyableBody,
+	{ params, converts, decides, arguments: vector }: CopyableBody,
 	isNumber: (value: number) => boolean,
 ): Given {
 	const start = firstArgument(ir, call);
 	const end = ir.b[call]! + ir.c[call]!;
-	const converted = converts.reduce((all, [needs]) => all | needs, 0);
+	let converted = converts.reduce((all, [needs]) => all | needs, 0);
+	// Which of these a conversion reads can depend on how many there are.
+	for (const [, argument] of vector?.reads ?? [])
+		if (argument !== null) converted |= 1 << argument;
 	const deciding = decides.reduce((all, needs) => all | needs, 0);
 	const constants = new Map<number, readonly [number, number | string]>();
 	let numbers = 0;
@@ -712,7 +833,7 @@ function argumentsOf(
 		if (value !== undefined && op !== Op.Number && (converted & (1 << at)) !== 0)
 			if (isNumber(value)) numbers |= 1 << at;
 	}
-	return { numbers, constants };
+	return { numbers, constants, passed: end - start };
 }
 
 /**
@@ -819,9 +940,9 @@ function growthOf(
  */
 function measure(
 	body: CopyableBody,
-	{ numbers, constants }: Given,
+	{ numbers, constants, passed: count }: Given,
 	revisits: OptionalRevisits,
-): Placed | "size" | "work" {
+): Placed | "size" | "work" | "arguments" {
 	const known = new Map<number, ConstantValue>();
 	const numeric = new Set<number>();
 	/** Per phi: the values that the jumps so far pass it. */
@@ -851,6 +972,7 @@ function measure(
 		return numeric.has(value) || (needs !== NEVER && (needs & ~numbers) === 0);
 	};
 	const written = new Set<number>();
+	const vector = new Map(body.arguments?.reads);
 	/** The reads of an element that also read a code unit. */
 	const split = new Set<number>();
 	let operations = 0;
@@ -875,6 +997,15 @@ function measure(
 			const further = hasOperandList(op) ? body.c[index]! - UNLISTED_OPERANDS : 0;
 			if (further > 0 && !revisits.spend(further)) return "work";
 			const a = body.a[index]!;
+			const argument = vector.get(index);
+			if (argument !== undefined) {
+				// The object would look for another one on its prototype.
+				if (argument !== null && argument >= count) return "arguments";
+				const constant = argument === null ? undefined : constants.get(argument);
+				if (argument === null) known.set(index, count);
+				else if (constant !== undefined) known.set(index, constantValue(...constant));
+				continue;
+			}
 			const operands: Array<number> = [];
 			if (op === Op.Phi) operands.push(...passed.get(index)!);
 			else
@@ -1042,12 +1173,19 @@ const NO_FIELDS: CopiedFields = { given: new Map(), left: [] };
  * can't take apart is made here, and nothing else changes.
  */
 function specialized(
-	{ body, constants }: Copy,
+	{ body, constants, passed }: Copy,
 	{ given, left }: CopiedFields,
 	revisits: OptionalRevisits,
 ): FamilyIr {
 	const ir = decode(body);
-	if (constants.size === 0 && given.size === 0 && left.length === 0) return ir;
+	const vector = body.arguments;
+	if (
+		constants.size === 0 &&
+		given.size === 0 &&
+		left.length === 0 &&
+		vector === undefined
+	)
+		return ir;
 	const graph = toGraph(ir);
 	const operation = (op: number, a: number, b = 0, c = 0) => {
 		graph.a.push(a);
@@ -1072,9 +1210,25 @@ function specialized(
 		const iterated = body.records?.parameters[parameter]?.names.includes(ITERATED);
 		makeRecord(graph, record, { names, ...(iterated ? { iterated } : {}) }, values);
 	}
-	for (let index = 0; index < body.head; index++) {
-		const constant = ir.op[index] === Op.Param && constants.get(ir.a[index]!);
-		if (!constant) continue;
+	const forward = new Forwarding();
+	for (const [index, argument] of vector?.reads ?? []) {
+		if (argument === null) {
+			graph.op[index] = Op.Number;
+			graph.a[index] = graph.constants.push(passed) - 1;
+			continue;
+		}
+		let parameter = records.get(argument);
+		if (parameter === undefined) {
+			parameter = operation(Op.Param, argument);
+			records.set(argument, parameter);
+			received.push(parameter);
+		}
+		// What the call doesn't pass is only read behind branches that its count decides.
+		forward.set(index, parameter);
+	}
+	for (const [parameter, index] of records) {
+		const constant = constants.get(parameter);
+		if (constant === undefined) continue;
 		const [op, value] = constant;
 		graph.op[index] = op;
 		graph.a[index] =
@@ -1085,6 +1239,12 @@ function specialized(
 					: Number(value);
 	}
 	graph.blocks[0] = [...received, ...graph.blocks[0]!];
+	if (vector !== undefined) {
+		const gone = new Set(vector.made);
+		for (const [index, argument] of vector.reads) if (argument !== null) gone.add(index);
+		for (const [at, block] of graph.blocks.entries())
+			graph.blocks[at] = block.filter((index) => !gone.has(index));
+	}
 	if (left.length > 0)
 		for (const block of graph.blocks) {
 			const end = block.pop()!;
@@ -1105,7 +1265,7 @@ function specialized(
 			}
 			block.push(end);
 		}
-	return optimize(compact(graph), { revisits });
+	return optimize(compact(graph, forward.find), { revisits });
 }
 
 /** Positions of copied operations count from here, above every offset of a source file. */
@@ -1221,70 +1381,93 @@ export function copyBodies(
 				: find(isMethod ? ir.operands[start]! : missing);
 			if (constructs) graph.operands.push(loaded);
 			const { given, left } = fields?.get(call) ?? NO_FIELDS;
-			const key = JSON.stringify([
-				copy.symbol,
-				[...copy.constants],
-				Array.from(given, ([parameter, values]) => [parameter, ...values.keys()]),
-				left.map(({ parameter = -1, name }) => [parameter, name]),
-			]);
-			const callee = bodies.get(key) ?? specialized(copy, { given, left }, revisits);
-			bodies.set(key, callee);
-			const { params } = copy.body;
 			const received = [...given.values()].flatMap((values) => [...values.values()]);
-			const lacks = (parameter: number) =>
-				parameter >= passed.length && parameter < params;
-			if (
-				callee.op.some((op, at) =>
-					op === Op.This
-						? !isMethod && !constructs
-						: op === Op.Param && lacks(callee.a[at]!),
-				)
-			)
-				body.push(missing);
-			let miss: number | undefined;
-			if (copy.guarded) {
-				const hit = newBlock();
-				miss = newBlock();
-				const entry = graph.callees.push({ kind: "symbol", symbol: copy.symbol }) - 1;
-				const test = operation(Op.IsCallee, position, entry, loaded, constructs ? 1 : 0);
-				body.push(test, operation(Op.Branch, position, test, hit, miss));
-				body = graph.blocks[hit]!;
+			const returned: Array<Returned> = [];
+			let isPlain = !copy.guarded;
+			let hasMissing = false;
+			for (
+				let taken: Copy | undefined = copy;
+				taken !== undefined;
+				taken = taken.otherwise
+			) {
+				const { symbol, constants } = taken;
+				const { params, positions: rows, module } = taken.body;
+				const key = JSON.stringify([
+					symbol,
+					taken.body.arguments === undefined ? 0 : taken.passed,
+					[...constants],
+					Array.from(given, ([parameter, values]) => [parameter, ...values.keys()]),
+					left.map(({ parameter = -1, name }) => [parameter, name]),
+				]);
+				const callee = bodies.get(key) ?? specialized(taken, { given, left }, revisits);
+				bodies.set(key, callee);
+				isPlain &&= callee.blocks === 1;
+				const lacks = (parameter: number) =>
+					parameter >= passed.length && parameter < params;
+				if (
+					!hasMissing &&
+					callee.op.some((op, at) =>
+						op === Op.This
+							? !isMethod && !constructs
+							: op === Op.Param && lacks(callee.a[at]!),
+					)
+				) {
+					body.push(missing);
+					hasMissing = true;
+				}
+				let miss: number | undefined;
+				if (taken.guarded) {
+					const hit = newBlock();
+					miss = newBlock();
+					const entry = graph.callees.push({ kind: "symbol", symbol }) - 1;
+					const test = operation(
+						Op.IsCallee,
+						position,
+						entry,
+						loaded,
+						constructs ? 1 : 0,
+					);
+					body.push(test, operation(Op.Branch, position, test, hit, miss));
+					body = graph.blocks[hit]!;
+				}
+				if (constructs) body.push(receiver);
+				// Where the positions of this copy start among those of the family.
+				const reported = COPIED_POSITIONS + positions.length;
+				for (let at = 0; at < rows.length; at += 2)
+					positions.push({
+						symbol,
+						line: rows[at]!,
+						column: rows[at + 1]!,
+						call: position,
+						constructs,
+					});
+				returned.push(
+					...placeBody(graph, callee, body, {
+						receiver,
+						argument: (at) =>
+							find(at < params ? (passed[at] ?? missing) : received[at - params]!),
+						position: (row) => (row === 0 ? NOWHERE : reported + row - 1),
+						newBlock,
+						operation,
+						forward,
+						...(module === undefined ? {} : { module }),
+						constructs,
+					}),
+				);
+				if (miss !== undefined) body = graph.blocks[miss]!;
 			}
-			if (constructs) body.push(receiver);
-			// Where the positions of this copy start among those of the family.
-			const reported = COPIED_POSITIONS + positions.length;
-			const { positions: rows, module } = copy.body;
-			for (let at = 0; at < rows.length; at += 2)
-				positions.push({
-					symbol: copy.symbol,
-					line: rows[at]!,
-					column: rows[at + 1]!,
-					call: position,
-					constructs,
-				});
-			const returned = placeBody(graph, callee, body, {
-				receiver,
-				argument: (at) =>
-					find(at < params ? (passed[at] ?? missing) : received[at - params]!),
-				position: (row) => (row === 0 ? NOWHERE : reported + row - 1),
-				newBlock,
-				operation,
-				forward,
-				...(module === undefined ? {} : { module }),
-				constructs,
-			});
 			const results = [call, ...left.map(({ value }) => value)];
 			const [only] = returned;
-			if (miss === undefined && callee.blocks === 1 && only !== undefined) {
+			if (isPlain && only !== undefined) {
 				for (const [at, value] of results.entries()) forward.set(value, only.values[at]!);
 				continue;
 			}
 			// The call that a miss makes is another operation, so `call` can name the result.
 			last = newBlock();
-			if (miss !== undefined) {
+			if (copy.guarded) {
 				const missed = operation(ir.op[call]!, position, ir.a[call], start, ir.c[call]);
-				graph.blocks[miss]!.push(missed);
-				returned.push({ block: graph.blocks[miss]!, values: [missed] });
+				body.push(missed);
+				returned.push({ block: body, values: [missed] });
 			}
 			for (const { block: from, values } of returned) {
 				const first = graph.operands.length;

@@ -103,8 +103,16 @@ function findLateRecords(
 	};
 	const asked = payer();
 	const followed = payer();
-	for (let literal = first; literal < ir.length; literal++) {
-		if (!isLiteral(ir.op[literal]!)) continue;
+	const literals: Array<number> = [];
+	for (let index = first; index < ir.length; index++)
+		if (isLiteral(ir.op[index]!)) literals.push(index);
+	// The looks may run out, so those that a loop makes again and again go first.
+	if (literals.length > 1) {
+		const { repeats, blockOf } = analysis;
+		const repeated = (literal: number) => repeats[blockOf[literal]!]!;
+		literals.sort((one, other) => repeated(other) - repeated(one) || one - other);
+	}
+	for (const literal of literals) {
 		const isArray = ir.op[literal] === Op.Array;
 		if (isArray && ir.c[literal]! > MAX_ELEMENTS) continue;
 		const properties = literalNames(ir, literal);
@@ -116,7 +124,7 @@ function findLateRecords(
 		const made = followObject(analysis, literal, uses.needing, followed);
 		if (made !== undefined) found.push({ literal, isArray, names, ...uses, made });
 	}
-	return found;
+	return found.sort((one, other) => one.literal - other.literal);
 }
 
 /**

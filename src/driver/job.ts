@@ -101,6 +101,7 @@ export class JobHandler {
 						limits: request.output.limits,
 						contradicted: request.contradicted,
 						...(request.script ? { script: request.script } : {}),
+						...(request.reachedEarly ? { reachedEarly: true } : {}),
 						commonJS: request.commonJS,
 						...(request.ffiModule ? { ffiModule: true } : {}),
 						sourceBuiltin: request.sourceBuiltin,

@@ -3,6 +3,7 @@ import type { DominatorTree } from "./dominators.ts";
 import {
 	blockOf,
 	forEachValueOperand,
+	hasLoop,
 	indexPhis,
 	indexPredecessors,
 	indexTakers,
@@ -394,10 +395,10 @@ export class OptionalRevisits {
 	}
 
 	static of(
-		ir: Pick<FamilyIr, "length">,
+		ir: FamilyIr,
 		{ revisits }: LimitsProfile = LIMITS.standard,
 	): OptionalRevisits {
-		return new OptionalRevisits(shareOf(revisits, ir.length));
+		return new OptionalRevisits(shareOf(revisits, ir.length, hasLoop(ir)));
 	}
 
 	get left(): number {

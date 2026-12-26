@@ -105,6 +105,19 @@ test("a round of a loop that needs no object makes none for its own literal", ()
 	for (const { calls, objects } of paths) expect(objects).toBe(calls);
 });
 
+test("literals that a loop makes again and again get the first of the looks", () => {
+	const ir = lowered(
+		"export function use(n, at, observe) { const all = [n, at]; let sum = 0; for (let i = 0; i < n; i++) { const p = { i }; if (i === at) observe(p); else if (i > at) observe(all); sum += p.i } return sum }",
+	);
+	/** What the most expensive path without an observer still makes. */
+	const made = (looks: number) => {
+		const revisits = new OptionalRevisits(looks);
+		const paths = pathsOf(makeObjectsLate(ir, { revisits, growth: AMPLE }));
+		return Math.max(...paths.flatMap(({ calls, objects }) => (calls ? [] : [objects])));
+	};
+	expect([0, 4, 100].map(made)).toEqual([2, 1, 0]);
+});
+
 test("a loop that hands the object to its next round makes none on a path without the loop", () => {
 	const ir = makeObjectsLate(
 		lowered(
@@ -167,7 +180,7 @@ describe("a record stays the one object that its literal makes", () => {
 		],
 		[
 			"when asking for it in every round of a loop is more code than a small function may get",
-			"export function use(n, at, observe) { const p = { sum: 0 }; for (let i = 0; i < n; i++) { p.sum += i; if (i === at) observe(p) } return p.sum }",
+			`export function use(n, at, observe) { const p = { sum: 0 }; for (let i = 0; i < n; i++) { ${"p.sum += i; ".repeat(8)} if (i === at) observe(p) } return p.sum }`,
 		],
 		[
 			"when the length of an array decides the other path",

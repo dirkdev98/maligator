@@ -190,6 +190,58 @@ export function use(n) { return limit(+n, 9) }`),
 		).toEqual(["0+1 -> boxed"]);
 	});
 
+	describe("a function too large for one call gets an entry for what its loop converts", () => {
+		test.each<Case>([
+			[
+				"a value that the loop goes on with",
+				`function steps(start) {
+	let value = start, count = 0
+	while (value !== 1) { value = value % 2 === 0 ? value / 2 : value * 3 + 1; count++ }
+	return count
+}
+export function use(n) { return steps(+n) - 1 }`,
+			],
+			[
+				"a limit that it compares and adds up",
+				`class Sums {
+	upTo(limit) {
+		let sum = 0
+		for (let i = 0; i < limit; i += 2) { sum += limit - i; if (sum > limit * 9) sum -= limit }
+		return sum
+	}
+}
+const sums = new Sums()
+export function use(n) { return sums.upTo(+n) - 1 }`,
+			],
+		])("%s", (_, source) => {
+			expect(conventions(source)).toEqual(["0 -> number"]);
+		});
+
+		test.each<Case>([
+			[
+				"what comes before the loop",
+				`function steps(start, go) {
+	const value = start % 2 === 0 ? start / 2 : start * 3 + 1
+	let count = value - 1
+	while (go()) count++
+	return count
+}
+export function use(n, go) { return steps(+n, go) - 1 }`,
+			],
+			[
+				"values that no argument decides",
+				`function steps(start, go) {
+	let count = start - 1
+	while (go()) count = count + go() * 2 - go() / 3 - go() * 4
+	return count
+}
+export function use(n, go) { return steps(+n, go) - 1 }`,
+			],
+		])("but not for %s", (_, source) => {
+			expect(conventions(source)).toEqual(["boxed"]);
+		});
+	});
+
 	describe("following the variables that a loop passes around", () => {
 		const turning = (count: number, before = "") => {
 			const names = Array.from({ length: count }, (_, at) => `v${at}`);
@@ -202,7 +254,7 @@ export function use(n) { return limit(+n, 9) }`),
 ${often("turn(+n, 3)")}`;
 		};
 		const updating = (declaration: string, field: string) =>
-			`${declaration}; if (times > 1) ${field} = 1; if (times > 2) ${field} = 2; if (${field}) times = 2`;
+			`${declaration}; ${[1, 2, 3, 4, 5, 6].map((at) => `if (times > ${at}) ${field} = ${at}`).join("; ")}; if (${field}) times = 2`;
 
 		test("boxes the result once it takes too long", () => {
 			expect(conventions(turning(2))).toEqual(["0+1 -> number"]);
@@ -210,10 +262,10 @@ ${often("turn(+n, 3)")}`;
 		});
 
 		test("shares what a function may spend with taking its records apart", () => {
-			expect(conventions(turning(2, updating("let x = 0", "x")))).toEqual([
+			expect(conventions(turning(8, updating("let x = 0", "x")))).toEqual([
 				"0+1 -> number",
 			]);
-			expect(conventions(turning(2, updating("const p = { x: 0 }", "p.x")))).toEqual([
+			expect(conventions(turning(8, updating("const p = { x: 0 }", "p.x")))).toEqual([
 				expect.stringMatching(/boxed$/),
 			]);
 		});

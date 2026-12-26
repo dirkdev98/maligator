@@ -1054,6 +1054,69 @@ export function double() { return DOUBLE }
 		expectControlBytes(project, pack);
 	});
 
+	/** Reads the value of `read.js`, once before that has run when `calls.js` is first. */
+	const readEarly = (imports: ReadonlyArray<string>, read: Record<string, string>) => ({
+		"main.js": 'import { value } from "./cycle.js"\nconsole.log(value())\n',
+		"cycle.js": `${imports.map((file) => `import "${file}"\n`).join("")}
+import { read } from "./read.js"
+export function value() { return read() }
+`,
+		"calls.js": `import { value } from "./cycle.js"
+try { console.log("early", value()) } catch (error) { console.log(error.name) }
+`,
+		...read,
+	});
+
+	test.each<[string, (value: number) => Record<string, string>]>([
+		[
+			"a constant of a module that imports nothing",
+			(value) => ({
+				"read.js": 'import { A } from "./a.js"\nexport function read() { return A }\n',
+				"a.js": `export const A = ${value}\n`,
+			}),
+		],
+		[
+			"a constant that follows from another module's",
+			(value) => ({
+				"read.js": 'import { B } from "./b.js"\nexport function read() { return B }\n',
+				"b.js": 'import { A } from "./a.js"\nexport const B = A + 1\n',
+				"a.js": `export const A = ${value}\n`,
+			}),
+		],
+		[
+			"a constant of its own",
+			(value) => ({
+				"read.js": `const A = ${value}\nexport function read() { return A }\n`,
+			}),
+		],
+		[
+			"a constant object",
+			(value) => ({
+				"read.js": 'import { O } from "./o.js"\nexport function read() { return O.a }\n',
+				"o.js": `export const O = { a: ${value} }\n`,
+			}),
+		],
+	])("a cycle reads %s only once its module has run", (_, read) => {
+		const project = sourceProject(readEarly(["./calls.js"], read(1)));
+		const agrees = (step: string) => {
+			const trace = rebuild(project, step);
+			expect(output(project.output, []), step).toBe(
+				output(process.execPath, [project.graph.entry]),
+			);
+			expectControlBytes(project, pack, step);
+			return trace;
+		};
+		agrees("seed");
+		save(project, read(2));
+		expect(graphWork(agrees("another value"))).toEqual(KEPT_GRAPH);
+		save(project, readEarly(["./read.js", "./calls.js"], read(2)));
+		agrees("evaluated before the cycle");
+		save(project, readEarly(["./calls.js", "./read.js"], read(2)));
+		agrees("evaluated after its caller again");
+		save(project, { "calls.js": 'console.log("no cycle")\n' });
+		agrees("without the cycle");
+	});
+
 	test("an import of `createPool` added to an import that was there starts its workers", () => {
 		const lib = (
 			used: string,

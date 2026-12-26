@@ -2214,7 +2214,11 @@ console.log(JSON.stringify(result, (_, value) => {
 							}
 							expect(actual.stdout).toBe(expected.stdout);
 							for (const [helper, [min, max]] of Object.entries(run.calls)) {
-								const count = counts.get(helper as HelperCounter)!;
+								// A row that doesn't name both means whichever entry of `probe` runs.
+								const inEntry = `private.${helper}` as HelperCounter;
+								const count =
+									counts.get(helper as HelperCounter)! +
+									(Object.hasOwn(run.calls, inEntry) ? 0 : (counts.get(inEntry) ?? 0));
 								expect(
 									count >= min && count <= max,
 									`${row.name} / ${run.mode}: ${helper} called ${count} times (expected ${min} to ${max} for ${iterations} iterations)`,

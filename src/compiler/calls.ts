@@ -57,6 +57,8 @@ export const Root = {
 	slot: "s",
 	/** Whatever the module stores under this member name, for an object nothing is known of. */
 	member: "u",
+	/** Whatever the classes of the module have as a method of this name, for such an object. */
+	method: "d",
 } as const;
 type RootLetter = (typeof Root)[keyof typeof Root];
 
@@ -223,6 +225,8 @@ export interface NumericUse {
 	readonly bytes: number;
 	/** The parameters that conversions read, each set in no particular order. */
 	readonly converts: ReadonlyArray<ParameterSet>;
+	/** Those of `converts` that a loop repeats. Left out when none does. */
+	readonly loops?: ReadonlyArray<ParameterSet>;
 	/** The parameters that have to be Numbers for every result to be one. */
 	readonly returns?: ParameterSet;
 }
@@ -374,7 +378,7 @@ export function describeCalls(
 		const returns = new Returns(analysis);
 		const passedOn = isClass ? NO_CALLS : callsPassedOn(analysis, returns);
 		const numbersIn = new NumberNeeds(analysis, body.name, uses, revisits);
-		const numeric = numericUseOf(body, numbersIn);
+		const numeric = numericUseOf(body, analysis, numbersIn);
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
@@ -1037,6 +1041,28 @@ function calledFamily(ir: FamilyIr, call: number): Origin | undefined {
 		: imported(callee.specifier, callee.imported)[0];
 }
 
+/**
+ * What a method call of an object nothing is known of asks for: a copy of each method that
+ * it can reach, when that may save it an object that it makes to pass.
+ */
+function methodOfUnknown(
+	reader: OriginReader,
+	body: Body,
+	call: number,
+	refuses: ReturnType<typeof refusedCopies>,
+): Found | undefined {
+	const { ir } = body;
+	const method = ir.a[call]!;
+	if (ir.op[call] !== Op.CallMethod || ir.op[method] !== Op.GetNamed) return undefined;
+	const start = ir.b[call]!;
+	const passed = ir.operands.subarray(start + 1, start + ir.c[call]!);
+	return passed.some((value) => isLiteral(ir.op[value]!)) &&
+		refuses(call) === undefined &&
+		reader.originOf(body, method).length === 0
+		? rooted(Root.method, ir.names[ir.b[method]!]!)
+		: undefined;
+}
+
 function requestsOf(
 	reader: OriginReader,
 	body: Body,
@@ -1069,7 +1095,8 @@ function requestsOf(
 			? named === undefined
 				? NONE
 				: [named]
-			: reader.originOf(body, constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!);
+			: (methodOfUnknown(reader, body, index, refuses) ??
+				reader.originOf(body, constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!));
 		if (callee === SEVERAL || callee.length === 0) continue;
 		if (constructs) {
 			const key = `new ${JSON.stringify(callee)}`;
@@ -1767,10 +1794,15 @@ export function readsAlone({ writes, returns, compares, joins }: ParameterUse): 
 /**
  * What a function saves with Numbers for parameters.
  */
-function numericUseOf(body: Body, numbersIn: NumberNeeds): NumericUse | undefined {
+function numericUseOf(
+	body: Body,
+	{ repeats, blockOf }: FamilyAnalysis,
+	numbersIn: NumberNeeds,
+): NumericUse | undefined {
 	const { name, ir } = body;
 	if (ir.length > NUMERIC_OPERATIONS || !takesRegisters(body)) return undefined;
 	const converts = new Set<ParameterSet>();
+	const looped = new Set<ParameterSet>();
 	const calls: Array<number> = [];
 	let operations = 0;
 	let bytes = FRAME_BYTES;
@@ -1787,21 +1819,27 @@ function numericUseOf(body: Body, numbersIn: NumberNeeds): NumericUse | undefine
 			if (needs !== NEVER && isBinary(op))
 				needs = union(needs, numbersIn.of(ir.b[index]!));
 			if (needs > 0) converts.add(needs);
+			if (needs > 0 && repeats[blockOf[index]!] === 1) looped.add(needs);
 		}
 		bytes += operationBytes(op, needs !== NEVER && !readsFields(needs));
 	}
 	if (returns !== NEVER && (returns & OWN_RESULT) !== 0)
 		returns = closeOverCalls(ir, numbersIn, returns & ~OWN_RESULT, calls, [...converts]);
-	const known = new Set<ParameterSet>();
-	for (const needs of converts)
-		if ((needs & OWN_RESULT) === 0) known.add(needs);
-		else if (returns !== NEVER) known.add((needs & ~OWN_RESULT) | returns);
+	const withResult = (sets: ReadonlySet<ParameterSet>) => {
+		const known = new Set<ParameterSet>();
+		for (const needs of sets)
+			if ((needs & OWN_RESULT) === 0) known.add(needs);
+			else if (returns !== NEVER) known.add((needs & ~OWN_RESULT) | returns);
+		return known;
+	};
+	const known = withResult(converts);
 	if (known.size === 0 && returns === NEVER) return undefined;
 	return {
 		parameters: ir.params,
 		operations,
 		bytes,
 		converts: [...known],
+		...(looped.size === 0 ? {} : { loops: [...withResult(looped)] }),
 		...(returns === NEVER ? {} : { returns }),
 	};
 }

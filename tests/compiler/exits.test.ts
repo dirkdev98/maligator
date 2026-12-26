@@ -994,10 +994,10 @@ new Box().read(() => {})
 		);
 
 	test.each([
-		["the first reads in the source, in whatever order their blocks are", 16, ""],
+		["the first reads in the source, in whatever order their blocks are", 48, ""],
 		[
 			"the first reads in the source of a second version, once the first one has its own",
-			8,
+			24,
 			`i = i + 1; g(i); ${"g(g[i], i[g]);".repeat(7)}`,
 		],
 	])("go to %s", (_, reads, counts) => {
@@ -1044,10 +1044,10 @@ console.log(Box.hidden(new Box()), Box.shown(new Box()))
 	});
 
 	test("are chosen with looks that the function has left, or not at all", () => {
-		const all = Array.from({ length: 16 }, (_, at) => at);
-		expect(unguardedInLoop(16, "", 0)).toEqual(all);
-		const some = unguardedInLoop(16, "", 4);
-		expect(some.length).toBeGreaterThan(unguardedInLoop(16, "", 64).length);
+		const all = Array.from({ length: 48 }, (_, at) => at);
+		expect(unguardedInLoop(48, "", 0)).toEqual(all);
+		const some = unguardedInLoop(48, "", 4);
+		expect(some.length).toBeGreaterThan(unguardedInLoop(48, "", 64).length);
 		expect(some).toEqual(all.slice(-some.length));
 	});
 

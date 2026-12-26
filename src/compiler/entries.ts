@@ -570,6 +570,8 @@ function followHands({ names, hands }: Sharer): boolean {
 
 /** How many calls one in a loop counts as: each time around makes one small object less. */
 const REPEATED_CALLS = 3;
+/** How many calls one counts as whose entry converts less in a loop of its own. */
+const REPEATED_CONVERSIONS = 2;
 
 /** How many calls a call counts as. */
 function weightOf({ request }: SharedCall): number {
@@ -1218,7 +1220,8 @@ function support(
 	requests: number,
 ): void {
 	const saves = sizeOf(known) + (returnsNumber(use, known) ? kind : 0);
-	if (saves > 0) total.served += requests;
+	const loops = use.loops?.some((needs) => needs !== 0 && (needs & ~known) === 0);
+	if (saves > 0) total.served += (loops ? REPEATED_CONVERSIONS : 1) * requests;
 	total.saved += saves * requests;
 }
 

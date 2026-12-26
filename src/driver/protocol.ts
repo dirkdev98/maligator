@@ -90,6 +90,7 @@ export interface CompileRequest {
 	readonly ffiModule?: true;
 	readonly sourceBuiltin?: string;
 	readonly script?: "sloppy" | "strict";
+	readonly reachedEarly?: true;
 	readonly digest: string;
 	readonly source: Uint8Array;
 	readonly erasedSource?: string;

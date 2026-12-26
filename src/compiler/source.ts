@@ -177,6 +177,8 @@ export interface AnalyzeOptions {
 	readonly evalPolicy?: Exclude<EvalPolicy, false>;
 	readonly commonJS?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
+	/** An import cycle can call its functions before it runs, although it imports nothing. */
+	readonly reachedEarly?: boolean;
 	/**
 	 * Compiles Script text supplied at runtime, with a launcher that returns its
 	 * completion value. A direct eval carries the caller's static layout.
@@ -1570,11 +1572,11 @@ export function analyzeModule(
 		single.size === 0
 			? new Set<string>()
 			: namesReadLater(declarations, namesOf, valueNames);
-	/** Whether it may be in an import cycle, where another module calls in before it runs. */
-	const maybeCyclic = imports.some(
-		(record) => !record.dynamicOnly && !record.resolveOnly,
-	);
-	const isAlone = !loaded && !maybeCyclic;
+	/** Whether another module may call in before it runs, as in an import cycle. */
+	const maybeEarly =
+		options.reachedEarly === true ||
+		imports.some((record) => !record.dynamicOnly && !record.resolveOnly);
+	const isAlone = !loaded && !maybeEarly;
 	const isFilled = (name: string) => isAlone && single.has(name) && readLater.has(name);
 	if (isAlone) statements = statements.flatMap(withConstants);
 	// Only earlier bindings can supply a same-module constant during initialization.
@@ -3201,7 +3203,7 @@ export function analyzeModule(
 						((binding?.kind === "constant" || binding?.kind === "function") &&
 							!binding.early);
 					const optionalFact =
-						maybeCyclic && (binding?.kind === "constant" || binding?.kind === "function");
+						maybeEarly && (binding?.kind === "constant" || binding?.kind === "function");
 					if (!optionalFact && !(late && (mentioned.has(name) || moduleEval))) continue;
 					scope.set(name, {
 						...cell(name, {
@@ -3233,7 +3235,7 @@ export function analyzeModule(
 					constantDeclarators.push({ node: declarator as ConstantDeclarator, exported });
 			}
 			// The entry body still evaluates them, so its own reads stay local.
-			if (role === "entry" || maybeCyclic || (declaration.start ?? 0) >= firstEffect)
+			if (role === "entry" || maybeEarly || (declaration.start ?? 0) >= firstEffect)
 				body.push(declaration);
 			return;
 		}
