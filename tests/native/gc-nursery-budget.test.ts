@@ -25,46 +25,45 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
-it("retains completed-major ownership samples when tracing pauses sparsely", () => {
+function run(capped: boolean, interval: string) {
 	const invocation = resolveHarnessExecutionInvocation(binary);
-	const logs = ["1", "256"].map((interval) => {
-		const result = spawnSync(invocation.executable, invocation.args, {
-			encoding: "utf8",
-			timeout: 30_000,
-			env: {
-				...process.env,
-				MAL_GC_STRESS: "0",
-				MAL_GC_VERIFY: "1",
-				MAL_GC_MEMORY_TRACE: interval,
-				MAL_GC_NURSERY_MAX_BYTES: "4194304",
-			},
-		});
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		return result.stderr.split("\n").filter((line) => line.startsWith("[gc-memory]"));
+	const result = spawnSync(invocation.executable, invocation.args, {
+		encoding: "utf8",
+		timeout: 30_000,
+		env: {
+			...process.env,
+			MAL_GC_STRESS: "0",
+			MAL_GC_VERIFY: "1",
+			MAL_GC_STATS: "1",
+			MAL_GC_MEMORY_TRACE: interval,
+			MAL_GC_NURSERY_MAX_BYTES: capped ? "4194304" : undefined,
+		},
 	});
-	expect(logs[1]!.length).toBeLessThan(logs[0]!.length);
-	for (const samples of logs)
+	expect(result.status, result.stderr || result.stdout).toBe(0);
+	return {
+		stdout: result.stdout,
+		samples: result.stderr.split("\n").filter((line) => line.startsWith("[gc-memory]")),
+	};
+}
+
+let denseCapped: ReturnType<typeof run> | undefined;
+function runDense(capped: boolean) {
+	return capped ? (denseCapped ??= run(true, "1")) : run(false, "1");
+}
+
+it("retains completed-major ownership samples when tracing pauses sparsely", () => {
+	const dense = runDense(true).samples;
+	const sparse = run(true, "256").samples;
+	expect(sparse.length).toBeLessThan(dense.length);
+	for (const samples of [dense, sparse])
 		expect(samples.some((line) => line.includes("major_complete=1"))).toBe(true);
 });
 
 it.each([false, true])(
 	"bounds transient nursery growth with the optional cap=%s",
 	(capped) => {
-		const invocation = resolveHarnessExecutionInvocation(binary);
-		const result = spawnSync(invocation.executable, invocation.args, {
-			encoding: "utf8",
-			timeout: 30_000,
-			env: {
-				...process.env,
-				MAL_GC_STRESS: "0",
-				MAL_GC_VERIFY: "1",
-				MAL_GC_STATS: "1",
-				MAL_GC_MEMORY_TRACE: "1",
-				MAL_GC_NURSERY_MAX_BYTES: capped ? "4194304" : undefined,
-			},
-		});
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		const fields = result.stdout.match(/headroom=(\d+) collections=(\d+)/)!;
+		const { stdout, samples } = runDense(capped);
+		const fields = stdout.match(/headroom=(\d+) collections=(\d+)/)!;
 		expect(fields).not.toBeNull();
 		if (capped) {
 			expect(Number(fields[1])).toBe(4194304);
@@ -73,9 +72,6 @@ it.each([false, true])(
 			expect(Number(fields[1])).toBeGreaterThan(16 * 1024 * 1024);
 			expect(Number(fields[2])).toBe(0);
 		}
-		const samples = result.stderr
-			.split("\n")
-			.filter((line) => line.startsWith("[gc-memory]"));
 		expect(
 			samples.some(
 				(line) => line.includes("moment=before") && line.includes("major_complete=0"),

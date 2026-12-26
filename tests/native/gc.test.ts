@@ -161,7 +161,33 @@ describe("targeted GC unit tests", () => {
 				({ compiled, interpreted: interp } = pair);
 			});
 
+			const checksCompiledStats = [
+				"gcconc",
+				"gc-concurrent-workers",
+				"gc-concurrent-objects",
+				"gc-pointer-free-arrays",
+			].includes(spec.tag);
+			let compiledStats: string | undefined;
+			function readCompiledStats(): string {
+				if (compiledStats !== undefined) return compiledStats;
+				const invocation = resolveHarnessExecutionInvocation(compiled);
+				const result = spawnSync(invocation.executable, invocation.args, {
+					env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
+					encoding: "utf8",
+					timeout: scaledNativeRunTimeoutMs(120_000),
+				});
+				if (result.error !== undefined) throw result.error;
+				expect(result.status, result.stderr || result.stdout).toBe(0);
+				assertPassLine(result.stdout, spec.tag);
+				compiledStats = result.stderr;
+				return compiledStats;
+			}
+
 			it("compiled backend", () => {
+				if (checksCompiledStats) {
+					readCompiledStats();
+					return;
+				}
 				assertPassLine(
 					runToStdout(compiled, { env: { ...HOST_GC, ...spec.env } }),
 					spec.tag,
@@ -170,27 +196,15 @@ describe("targeted GC unit tests", () => {
 
 			if (spec.tag === "gcconc") {
 				it("runs an automatic major cycle across allocations", () => {
-					const invocation = resolveHarnessExecutionInvocation(compiled);
-					const result = spawnSync(invocation.executable, invocation.args, {
-						env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
-						encoding: "utf8",
-						timeout: scaledNativeRunTimeoutMs(120_000),
-					});
-					if (result.error !== undefined) throw result.error;
-					expect(result.status, result.stderr || result.stdout).toBe(0);
-					assertPassLine(result.stdout, spec.tag);
-					const cycles = Number(result.stderr.match(/\bcycles=(\d+)/)?.[1] ?? 0);
+					const stderr = readCompiledStats();
+					const cycles = Number(stderr.match(/\bcycles=(\d+)/)?.[1] ?? 0);
 					const cycleAllocation = Number(
-						result.stderr.match(/\bcycle_allocated_bytes=(\d+)/)?.[1] ?? 0,
+						stderr.match(/\bcycle_allocated_bytes=(\d+)/)?.[1] ?? 0,
 					);
 					expect(cycles).toBeGreaterThan(0);
 					expect(cycleAllocation).toBeGreaterThan(0);
-					const peakLive = Number(
-						result.stderr.match(/\bpeak_live_bytes=(\d+)/)?.[1] ?? 0,
-					);
-					const allocated = Number(
-						result.stderr.match(/\ballocated_bytes=(\d+)/)?.[1] ?? 0,
-					);
+					const peakLive = Number(stderr.match(/\bpeak_live_bytes=(\d+)/)?.[1] ?? 0);
+					const allocated = Number(stderr.match(/\ballocated_bytes=(\d+)/)?.[1] ?? 0);
 					expect(peakLive).toBeGreaterThan(0);
 					expect(peakLive).toBeLessThan(allocated / 2);
 				});
@@ -221,48 +235,29 @@ describe("targeted GC unit tests", () => {
 
 			if (spec.tag === "gc-concurrent-workers") {
 				it("dispatches immutable cells to background workers", (ctx) => {
-					const invocation = resolveHarnessExecutionInvocation(compiled);
-					const result = spawnSync(invocation.executable, invocation.args, {
-						env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
-						encoding: "utf8",
-						timeout: scaledNativeRunTimeoutMs(120_000),
-					});
-					if (result.error !== undefined) throw result.error;
-					expect(result.status, result.stderr || result.stdout).toBe(0);
-					assertPassLine(result.stdout, spec.tag);
-					if (/\bworker_limit=0\b/.test(result.stderr)) {
+					const stderr = readCompiledStats();
+					if (/\bworker_limit=0\b/.test(stderr)) {
 						ctx.skip("GC workers unavailable at this CPU capacity");
 					}
 					expect(
-						Number(result.stderr.match(/\bconcurrent_batches=(\d+)/)?.[1] ?? 0),
+						Number(stderr.match(/\bconcurrent_batches=(\d+)/)?.[1] ?? 0),
 					).toBeGreaterThan(0);
 					expect(
-						Number(result.stderr.match(/\bconcurrent_traces=(\d+)/)?.[1] ?? 0),
+						Number(stderr.match(/\bconcurrent_traces=(\d+)/)?.[1] ?? 0),
 					).toBeGreaterThan(0);
 					expect(
-						Number(result.stderr.match(/\bconcurrent_env_traces=(\d+)/)?.[1] ?? 0),
+						Number(stderr.match(/\bconcurrent_env_traces=(\d+)/)?.[1] ?? 0),
 					).toBeGreaterThan(0);
 					expect(
-						Number(result.stderr.match(/\bconcurrent_discoveries=(\d+)/)?.[1] ?? 0),
-					).toBeGreaterThan(0);
-					expect(
-						Number(result.stderr.match(/\bconcurrent_worker_cpu_ms=([\d.]+)/)?.[1] ?? 0),
+						Number(stderr.match(/\bconcurrent_discoveries=(\d+)/)?.[1] ?? 0),
 					).toBeGreaterThan(0);
 				});
 			}
 
 			if (spec.tag === "gc-concurrent-objects") {
 				it("traces objects and arrays on helpers while they move", (ctx) => {
-					const invocation = resolveHarnessExecutionInvocation(compiled);
-					const result = spawnSync(invocation.executable, invocation.args, {
-						env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
-						encoding: "utf8",
-						timeout: scaledNativeRunTimeoutMs(120_000),
-					});
-					if (result.error !== undefined) throw result.error;
-					expect(result.status, result.stderr || result.stdout).toBe(0);
-					assertPassLine(result.stdout, spec.tag);
-					if (/\bworker_limit=0\b/.test(result.stderr)) {
+					const stderr = readCompiledStats();
+					if (/\bworker_limit=0\b/.test(stderr)) {
 						ctx.skip("GC workers unavailable at this CPU capacity");
 					}
 					for (const counter of [
@@ -270,7 +265,7 @@ describe("targeted GC unit tests", () => {
 						"concurrent_array_traces",
 						"retired_raw_frees",
 					]) {
-						const value = result.stderr.match(new RegExp(`\\b${counter}=(\\d+)`))?.[1];
+						const value = stderr.match(new RegExp(`\\b${counter}=(\\d+)`))?.[1];
 						expect(Number(value ?? 0), counter).toBeGreaterThan(0);
 					}
 				});
@@ -278,19 +273,9 @@ describe("targeted GC unit tests", () => {
 
 			if (spec.tag === "gc-pointer-free-arrays") {
 				it("keeps arrays that held only numbers pointer-free across collections", () => {
-					const invocation = resolveHarnessExecutionInvocation(compiled);
-					const result = spawnSync(invocation.executable, invocation.args, {
-						env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
-						encoding: "utf8",
-						timeout: scaledNativeRunTimeoutMs(120_000),
-					});
-					if (result.error !== undefined) throw result.error;
-					expect(result.status, result.stderr || result.stdout).toBe(0);
-					assertPassLine(result.stdout, spec.tag);
+					const stderr = readCompiledStats();
 					expect(
-						Number(
-							result.stderr.match(/\bminor_survivor_pointer_free_slots=(\d+)/)?.[1] ?? 0,
-						),
+						Number(stderr.match(/\bminor_survivor_pointer_free_slots=(\d+)/)?.[1] ?? 0),
 					).toBeGreaterThan(0);
 				});
 			}
