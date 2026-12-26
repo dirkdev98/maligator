@@ -35,8 +35,9 @@ static bool boundary(MalVm *vm, const byte *method, f64 start, const f64 expecte
             MalFunction *moved = malloc(bytes);
             if (moved == nullptr) goto done;
             memcpy(moved, vm->live_runtime_image.functions, bytes);
-            free((MalFunction *) vm->live_runtime_image.functions);
+            if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
             vm->live_runtime_image.functions = moved;
+            vm->shares_functions = false;
             mal_gc_collect(vm);
         }
         MalValue value;
