@@ -67,10 +67,8 @@ test("fdir loads its optional matcher after resolving it", () => {
 			`const { fdir } = require("fdir");
 console.log(new fdir().glob("**/*.js").crawl(__dirname + "/garden").sync().join(","));`,
 		);
-		const expected = nodeReferenceOutput([entry]);
-		expect(expected).toBe("sprout.js\n");
 		for (const product of products(root, entry))
-			expect(runToStdout(product)).toBe(expected);
+			expect(runToStdout(product)).toBe("sprout.js\n");
 	});
 });
 
@@ -141,9 +139,7 @@ try {
   console.log(error instanceof Error, error.code);
 }`,
 		);
-		const expected = nodeReferenceOutput([entry]);
-		expect(expected).toBe("fs node:fs null\ntrue MODULE_NOT_FOUND\n");
 		for (const product of products(root, entry))
-			expect(runToStdout(product)).toBe(expected);
+			expect(runToStdout(product)).toBe("fs node:fs null\ntrue MODULE_NOT_FOUND\n");
 	});
 });
