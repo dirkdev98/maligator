@@ -121,8 +121,9 @@ export interface JobSpan {
  * `graphBytesWritten` a stored graph among the blob bytes. Dependency traversal (`moduleVisits`, `modulesReopened`,
  * `familyVisits` for families whose inputs are resolved, `importChecks` for imported names
  * looked up to link a module, `constantChecks` for constants compared with their previous
- * definition or reads, `answerChecks` for questions that modules asked of an edited one
- * whose answers are compared, `readerChecks` for modules and families found through an
+ * definition or reads, `nameChecks` for names of an edited module whose declarations are
+ * compared with the previous ones, `answerChecks` for the questions of other modules about
+ * the names that differ, `readerChecks` for modules and families found through an
  * answer that changed, and `linkOrderSteps` taken to order the modules for linking),
  * dependency structure the build constructs rather than reuses from the previous
  * head (`nodesCreated` build nodes, `importEdgesCopied` from the head into them,
@@ -179,6 +180,7 @@ export const COUNTERS = [
 	"familyKeys",
 	"importChecks",
 	"constantChecks",
+	"nameChecks",
 	"answerChecks",
 	"readerChecks",
 	"linkOrderSteps",

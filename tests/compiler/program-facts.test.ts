@@ -139,16 +139,22 @@ describe("program facts", () => {
 			for (const after of programs) {
 				if (before.inputs === after.inputs) continue;
 				const lib = ({ program }: typeof before) => program.outlines.get("lib.js")!;
-				const changed = changedAnswers(lib(before), lib(after));
-				const isNoticed = [...before.reads].some(([module, keys]) =>
-					[...keys].some(
-						(key) =>
-							(module === "lib.js" && changed(key)) ||
-							(key.startsWith(constantKey("")) &&
-								JSON.stringify(before.facts(bindingKey(module, key.slice(1)))) !==
-									JSON.stringify(after.facts(bindingKey(module, key.slice(1))))),
-					),
+				const asked = before.reads.get("lib.js")!;
+				const { changed } = changedAnswers(
+					lib(before),
+					lib(after),
+					new Map([...asked].map((key) => [key, true])),
 				);
+				const isNoticed =
+					changed.length > 0 ||
+					[...before.reads].some(([module, keys]) =>
+						[...keys].some(
+							(key) =>
+								key.startsWith(constantKey("")) &&
+								JSON.stringify(before.facts(bindingKey(module, key.slice(1)))) !==
+									JSON.stringify(after.facts(bindingKey(module, key.slice(1)))),
+						),
+					);
 				if (!isNoticed) missed.push(`${before.text} -> ${after.text}`);
 			}
 		expect(missed).toEqual([]);

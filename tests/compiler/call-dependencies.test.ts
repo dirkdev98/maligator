@@ -158,7 +158,7 @@ function editsOf(outlines: ReadonlyMap<string, ModuleOutline>) {
 	return [...outlines].flatMap(([from, before]) =>
 		[...outlines]
 			.filter(([to]) => to !== from)
-			.map(([to, after]) => ({ from, to, changed: changedAnswers(before, after) })),
+			.map(([to, after]) => ({ from, to, before, after })),
 	);
 }
 
@@ -182,23 +182,23 @@ test("an edit that changes what a call resolves to changes an answer its reader 
 			for (const [token, tokenOutline] of tokens)
 				programs.set(`${pass}/${token}`, resolve(reader, passOutline, tokenOutline));
 		const check = (
-			edited: string,
 			from: string,
 			to: string,
-			changed: (key: ReadKey) => boolean,
+			{ before, after }: { before: ModuleOutline; after: ModuleOutline },
 		) => {
-			const before = programs.get(from)!;
-			if (before.answer === programs.get(to)!.answer) return;
+			const { answer, reads } = programs.get(from)!;
+			if (answer === programs.get(to)!.answer) return;
 			differing.add(reading);
-			if (![...before.reads.get(edited)!].some(changed))
+			const asked = new Map([...reads.get(before.id)!].map((key) => [key, true]));
+			if (changedAnswers(before, after, asked).changed.length === 0)
 				missed.push(`${reading}: ${from} -> ${to}`);
 		};
-		for (const { from, to, changed } of passEdits)
+		for (const edit of passEdits)
 			for (const token of tokens.keys())
-				check("pass.js", `${from}/${token}`, `${to}/${token}`, changed);
-		for (const { from, to, changed } of tokenEdits)
+				check(`${edit.from}/${token}`, `${edit.to}/${token}`, edit);
+		for (const edit of tokenEdits)
 			for (const pass of passes.keys())
-				check("token.js", `${pass}/${from}`, `${pass}/${to}`, changed);
+				check(`${pass}/${edit.from}`, `${pass}/${edit.to}`, edit);
 	}
 	expect(missed).toEqual([]);
 	expect([...differing]).toEqual([...readers.keys()]);

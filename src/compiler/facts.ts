@@ -1560,29 +1560,129 @@ function ofField(
 	return fields && Object.hasOwn(fields, name) ? fields[name] : undefined;
 }
 
+/** What names of an edited module other modules may have asked about, and what changed. */
+export interface AnswerChanges {
+	/** The questions that the module now answers another way. */
+	readonly changed: ReadonlyArray<ReadKey>;
+	/** How many questions had their answers compared. */
+	readonly checked: number;
+	/** How many names the module declares, before the edit or after it. */
+	readonly names: number;
+}
+
 /**
- * Whether a module answers a question another way after an edit. The fact of a constant
- * isn't told from here, since an edit of another module can change it as well.
+ * Finds which of the `asked` questions a module answers another way after an edit. They
+ * are looked up by the names whose declaration changed, so what others asked about the
+ * rest of the module takes no work. The fact of a constant isn't told from here, since an
+ * edit of another module can change it as well.
  */
 export function changedAnswers(
 	before: ModuleOutline,
 	after: ModuleOutline,
-): (key: ReadKey) => boolean {
+	asked: ReadonlyMap<ReadKey, unknown>,
+): AnswerChanges {
 	const [old, current] = [moduleCalls(before), moduleCalls(after)];
-	const known = new Map<ReadKey, boolean>();
-	return (key) => {
-		let changed = known.get(key);
-		if (changed === undefined) {
-			const question = key[0] as keyof Answers | typeof Question.constant;
-			const subject = key.slice(1);
-			changed =
-				question !== Question.constant &&
-				JSON.stringify(ANSWERS[question](old, subject)) !==
-					JSON.stringify(ANSWERS[question](current, subject));
-			known.set(key, changed);
+	const edited = new Set<ReadKey>();
+	let names = 0;
+	/** Calls `ask` for each name that `find` tells something else about after the edit. */
+	const compare = <Name, Value>(
+		find: (module: ModuleCalls) => ReadonlyMap<Name, Value>,
+		ask: (name: Name, had: Value | undefined, has: Value | undefined) => void,
+		shape: (value: Value) => unknown = (value) => value,
+	) => {
+		const [had, has] = [find(old), find(current)];
+		const print = (value: Value | undefined) =>
+			value === undefined ? undefined : JSON.stringify(shape(value));
+		names += has.size;
+		for (const [name, value] of has)
+			if (print(had.get(name)) !== print(value)) ask(name, had.get(name), value);
+		for (const [name, value] of had) {
+			if (has.has(name)) continue;
+			names++;
+			ask(name, value, undefined);
 		}
-		return changed;
 	};
+	const about =
+		(...questions: ReadonlyArray<ReadKey>) =>
+		(name: string | number) => {
+			for (const question of questions) edited.add(question + name);
+		};
+	const aboutFields =
+		(...questions: ReadonlyArray<ReadKey>) =>
+		(name: string, ...of: ReadonlyArray<object | undefined>) => {
+			for (const fields of of)
+				for (const field of Object.keys(fields ?? {}))
+					about(...questions)(`${name}\n${field}`);
+		};
+
+	compare(explicitExports, about(Question.export), ({ entry, called }) => [
+		exportShape(entry),
+		called,
+	]);
+	compare(
+		({ families }) => families,
+		(name, had, has) => {
+			const { family, terms, copy, origins, kinds } = Question;
+			about(family, terms, copy, origins, kinds)(name);
+			const { field, hasField, made, hasMade } = Question;
+			const [before, after] = [had?.calls, has?.calls];
+			aboutFields(field, hasField)(name, before?.result?.fields, after?.result?.fields);
+			aboutFields(made, hasMade)(name, before?.instance, after?.instance);
+		},
+		({ calls }) => [calls?.needsNew, calls?.copy, calls?.result, calls?.instance],
+	);
+	compare(
+		({ entries }) => entries,
+		about(Question.entry),
+		({ symbol, entry }) => [symbol, entry],
+	);
+	compare(({ slots }) => slots, about(Question.slot));
+	compare(({ members }) => members, about(Question.member));
+	compare(({ parents }) => parents, about(Question.parent));
+	compare(({ instances }) => instances, about(Question.instance));
+	compare(({ methods }) => methods, about(Question.method));
+	compare(
+		({ outline }) => new Map(outline.objects?.map((object) => [object.name, object])),
+		(name, had, has) => {
+			const fieldsOf = (object: ConstantObject | undefined) =>
+				Object.fromEntries(object?.fields ?? []);
+			aboutFields(Question.property)(name, fieldsOf(had), fieldsOf(has));
+		},
+	);
+	compare(
+		({ outline }) => new Map([...changesOwn(outline)].map((name) => [name, true])),
+		about(Question.changes),
+	);
+
+	const starsOf = ({ exports }: ModuleOutline) =>
+		JSON.stringify(exports.filter((entry) => entry.interface.kind === "star"));
+	// A name that isn't exported by itself may come from any `export *`.
+	if (starsOf(before) !== starsOf(after))
+		for (const key of asked.keys()) if (asksExport(key)) edited.add(key);
+
+	const checked = [...edited].filter((key) => asked.has(key));
+	const changed = checked.filter((key) => {
+		const answer = ANSWERS[key[0] as keyof Answers];
+		const subject = key.slice(1);
+		return (
+			JSON.stringify(answer(old, subject)) !== JSON.stringify(answer(current, subject))
+		);
+	});
+	return { changed, checked: checked.length, names };
+}
+
+/** The exports of a module that name what they export, with whether that is a function it has. */
+function explicitExports({ outline }: ModuleCalls) {
+	return new Map(
+		outline.exports.flatMap((entry) => {
+			const { name, interface: exported } = entry;
+			if (exported.kind === "star") return [];
+			const called =
+				exported.kind === "function" &&
+				familyWith(outline, exported.symbol) !== undefined;
+			return [[name, { entry, called }] as const];
+		}),
+	);
 }
 
 /** Names the function of a module that a request most likely reaches, for `privateEntries`. */

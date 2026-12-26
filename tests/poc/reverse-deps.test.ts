@@ -283,11 +283,12 @@ console.log(read(n), ${all.map((at) => `other${at}(n)`).join(", ")})
 						const emitted = families.filter(({ action }) => action === "emitted");
 						expect(emitted.map(({ id }) => id)).toEqual(["reader.js#read"]);
 						const { familyVisits, familyKeys, modulesReopened } = counters;
-						const { readerChecks, indexUpdates, indexRebuilds } = counters;
+						const { answerChecks, readerChecks, indexUpdates, indexRebuilds } = counters;
 						costs.push({
 							familyVisits,
 							familyKeys,
 							modulesReopened,
+							answerChecks,
 							readerChecks,
 							indexUpdates,
 							indexRebuilds,
@@ -302,6 +303,7 @@ console.log(read(n), ${all.map((at) => `other${at}(n)`).join(", ")})
 				familyVisits: 1,
 				familyKeys: 1,
 				modulesReopened: 1,
+				answerChecks: 0,
 				readerChecks: 2,
 				indexUpdates: 0,
 				indexRebuilds: 0,

@@ -6695,12 +6695,14 @@ class ChangedAnswers {
 
 	/** Takes in the new source of a module. Returns who asked for what it answers differently. */
 	answered(id: string, before: ModuleOutline, after: ModuleOutline) {
-		const keys = [...this.#askedOf(id).keys()];
-		if (keys.length === 0) return [];
-		this.#trace.count("answerChecks", keys.length);
-		return keys
-			.filter(changedAnswers(before, after))
-			.flatMap((key) => this.#readersOf(id, key).map((reader) => ({ id: reader, key })));
+		const asked = this.#askedOf(id);
+		if (asked.size === 0) return [];
+		const { changed, checked, names } = changedAnswers(before, after, asked);
+		this.#trace.count("nameChecks", names);
+		this.#trace.count("answerChecks", checked);
+		return changed.flatMap((key) =>
+			this.#readersOf(id, key).map((reader) => ({ id: reader, key })),
+		);
 	}
 
 	/** Takes in a constant whose fact changed or that is gone, and returns who asked for it. */
