@@ -25,6 +25,7 @@ class AllocationFirst extends BaseSequencer {
 	}
 }
 
+// oxlint-disable-next-line import/no-default-export -- Vitest loads the configuration from the default export.
 export default mergeConfig(config, {
 	test: { sequence: { sequencer: AllocationFirst } },
 });
