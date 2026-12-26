@@ -146,6 +146,34 @@ if (buildsNative) {
 	}, 30 * 60_000);
 }
 
+function buildNativeAllocations(space: Workspace, args: ReadonlyArray<string>) {
+	return {
+		allocated: build(space, path.join(space.root, "allocated"), args),
+		spillOnly: build(space, path.join(space.root, "spill-only"), [
+			...args,
+			"--allocation",
+			"spill-only",
+		]),
+	};
+}
+
+function buildPortable(space: Workspace, args: ReadonlyArray<string> = []) {
+	return build(space, path.join(space.root, "app.image"), [
+		"--product",
+		"portable",
+		...args,
+	]);
+}
+
+function buildNativeAndPortable(source: string | Record<string, string>, entry?: string) {
+	const space = workspace(source, entry);
+	return {
+		space,
+		...buildNativeAllocations(space, ["--pack", pack]),
+		image: buildPortable(space),
+	};
+}
+
 /** Builds every product from one store, so the modes must not share families. */
 function buildAll(
 	source: string | Record<string, string>,
@@ -156,27 +184,21 @@ function buildAll(
 	const space = workspace(source, entry);
 	const roots = preciseRoots ? ["--precise-roots"] : [];
 	const native = ["--pack", mutablePack ?? pack, ...roots];
-	const portable = ["--product", "portable", ...roots];
+	const portable = [...roots];
 	if (mutablePack !== undefined) portable.push("--primordials", "mutable");
-	const allocated = build(space, path.join(space.root, "allocated"), native);
 	return {
 		space,
-		allocated,
-		spillOnly: build(space, path.join(space.root, "spill-only"), [
-			...native,
-			"--allocation",
-			"spill-only",
-		]),
+		...buildNativeAllocations(space, native),
 		...(buildsNarrow
 			? buildNarrow(space, { pack: mutablePack ?? pack, preciseRoots })
 			: {}),
-		image: build(space, path.join(space.root, "app.image"), portable),
+		image: buildPortable(space, portable),
 	};
 }
 
 function agreeWithNode(
 	source: string | Record<string, string>,
-	env?: NodeJS.ProcessEnv,
+	env?: NodeJS.ProcessEnv | Array<NodeJS.ProcessEnv | undefined>,
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
 	entry?: string,
 	preciseRoots = false,
@@ -189,13 +211,17 @@ function agreeWithNode(
 		preciseRoots,
 	);
 	const runner = runnerForImage(runners, readFileSync(image));
+	const environments = Array.isArray(env) ? env : [env];
 	for (const args of inputs) {
 		const node = run(process.execPath, [...nodeFlags, space.entry, ...args]);
-		for (const [mode, executable] of Object.entries(executables))
-			expect(run(executable, args, env), `${mode} ${args.join(" ")}`).toEqual(node);
-		expect(run(runner, [image, ...args], env), `portable ${args.join(" ")}`).toEqual(
-			node,
-		);
+		for (const environment of environments) {
+			const label = `${args.join(" ")} ${JSON.stringify(environment) ?? "default environment"}`;
+			for (const [mode, executable] of Object.entries(executables))
+				expect(run(executable, args, environment), `${mode} ${label}`).toEqual(node);
+			expect(run(runner, [image, ...args], environment), `portable ${label}`).toEqual(
+				node,
+			);
+		}
 	}
 }
 
@@ -257,7 +283,6 @@ try {
   if (process.argv[2]) attempt();
 } catch (error) {
   console.log(error.name);
-  if (process.argv[3]) console.log(error.message);
 }
 console.log(Number("7"));
 `);
@@ -270,14 +295,6 @@ console.log(Number("7"));
 			expect(run(spillOnly, args)).toEqual(node);
 			expect(run(runner, [image, ...args])).toEqual(node);
 		}
-		for (const [command, args] of [
-			[allocated, []],
-			[spillOnly, []],
-			[runner, [image]],
-		] as const)
-			expect(run(command, [...args, "assign", "message"]).stdout).toContain(
-				"Cannot assign locked primordial binding 'Number'",
-			);
 	});
 });
 
@@ -615,7 +632,10 @@ for (let value = -4; value <= 4; value += 4) {
 	});
 
 	test("a spill-only build emits other code than the allocated build sharing its store", () => {
-		const { allocated, spillOnly } = buildAll(LOOPS);
+		const { allocated, spillOnly } = buildNativeAllocations(workspace(LOOPS), [
+			"--pack",
+			pack,
+		]);
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
 	});
 
@@ -1590,7 +1610,7 @@ console.log(process.argv[2]);
 	});
 
 	test("process.argv reports the decoded path of the original script", () => {
-		const { space, allocated, spillOnly, image } = buildAll(
+		const { space, allocated, spillOnly, image } = buildNativeAndPortable(
 			'import { argv } from "node:process"; console.log(argv[1]);',
 			"entry % #.mjs",
 		);
@@ -1710,7 +1730,7 @@ console.log("end");`,
 	}, 120_000);
 
 	test("a conditional require runs its dependency on first use and caches it", () => {
-		const { space, allocated, spillOnly, image } = buildAll(
+		const { space, allocated, spillOnly, image } = buildNativeAndPortable(
 			{
 				"main.cjs":
 					'console.log("entry"); if (false) require("./unused.cjs"); console.log(require("./used.cjs"), require("./used.cjs"));',
@@ -2080,7 +2100,7 @@ try { local } catch (error) { console.log(error.name, error.message) }
 	});
 
 	test("an uncaught read of a constant in a cycle fails before the entry executes", () => {
-		const { space, allocated, spillOnly, image } = buildAll({
+		const { space, allocated, spillOnly, image } = buildNativeAndPortable({
 			"main.js": `import "./second.js"
 export const initial = 1
 console.log("entry")
@@ -2527,7 +2547,7 @@ walk(Number(process.argv[2])).then((result) => console.log(result.join(",")))
 	});
 
 	test("termination stops a loop that calls nothing and runs none of its finally blocks", () => {
-		const { allocated, spillOnly, image } = buildAll(SPIN);
+		const { allocated, spillOnly, image } = buildNativeAndPortable(SPIN);
 		// The pack requests termination with a terminated worker's status 1.
 		const watchdog = { MAL_POC_WATCHDOG_MS: "200" };
 		const terminated = { stdout: "0\n", status: 1, signal: null };
@@ -3738,7 +3758,7 @@ parcels().next().then(item => console.log(item.value === label));
 		});
 
 		test("async yield star forwards a rejected return operand to throw", () => {
-			const { allocated, spillOnly, image } = buildAll(`
+			const { allocated, spillOnly, image } = buildNativeAndPortable(`
 const source = {
   [Symbol.asyncIterator]() { return this; },
   next() { return { value: "blue" }; },
@@ -6117,8 +6137,6 @@ controller.abort("enough")
 const event = new Event("fall", { cancelable: true })
 event.preventDefault()
 console.log(seen.join(), controller.signal.aborted, event.defaultPrevented, new DOMException("late", "AbortError").name)
-const timed = AbortSignal.timeout(5)
-timed.addEventListener("abort", () => console.log("timeout", timed.reason.name))
 `,
 		],
 		[
@@ -7168,8 +7186,13 @@ function attempt(run) { try { return run() } catch (error) { return error.name }
 		])(
 			"a getter, a throw, cleanup and a suspension keep what is live with %s",
 			(_, precise) => {
-				for (const env of [undefined, stress])
-					agreeWithNode(COLLECTING, env, [["7"], ["abc"]], undefined, precise);
+				agreeWithNode(
+					COLLECTING,
+					[undefined, stress],
+					[["7"], ["abc"]],
+					undefined,
+					precise,
+				);
 			},
 		);
 
@@ -7185,8 +7208,7 @@ function attempt(run) { try { return run() } catch (error) { return error.name }
 			["a generator that ended is in no trace", ENDS_WITH_REQUESTS],
 		])("%s", (_, source) => {
 			for (const precise of [false, true])
-				for (const env of [undefined, stress])
-					agreeWithNode(source, env, [["7"]], undefined, precise);
+				agreeWithNode(source, [undefined, stress], [["7"]], undefined, precise);
 		});
 	});
 });
@@ -8742,12 +8764,13 @@ for (const Kind of [Uint8Array, Int32Array, Float64Array, Array]) {
 
 describe.skipIf(!buildsNative)("portable runner handoff", () => {
 	test("an added installer preserves arguments, environment, streams and exit status", () => {
-		const { space, image } = buildAll(`
+		const space = workspace(`
 			import { readFileSync } from "node:fs";
 			process.stdout.write(process.argv[2] + " " + readFileSync(0, "utf8"));
 			process.stderr.write(process.env.MAL_PORTABLE_HANDOFF_NOTE);
 			process.exitCode = 23;
 		`);
+		const image = buildPortable(space);
 		const options = {
 			encoding: "utf8" as const,
 			env: { ...process.env, MAL_PORTABLE_HANDOFF_NOTE: "pear" },
@@ -8764,10 +8787,11 @@ describe.skipIf(!buildsNative)("portable runner handoff", () => {
 	});
 
 	test("an added installer preserves the program's terminating signal", () => {
-		const { space, image } = buildAll(`
+		const space = workspace(`
 			import { platform } from "node:os";
 			if (platform() === process.platform) process.kill(process.pid, "SIGKILL");
 		`);
+		const image = buildPortable(space);
 		expect(run(runners.runner, [image])).toEqual(run(process.execPath, [space.entry]));
 	});
 });

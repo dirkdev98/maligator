@@ -91,6 +91,8 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 
 	test("lists each family's relocations as sites and the calls into it as references", () => {
 		const image = PublishedImage.open(compact.output, compact.digest);
+		expect(image.extent(SYMBOL)).toBeDefined();
+		expect(image.references(SYMBOL).length).toBeGreaterThan(0);
 		// Dead stripping leaves out families nothing calls.
 		const linked = new Set(program.order.filter((symbol) => image.extent(symbol)));
 		const callers = new Map<string, Array<{ source: string; address: number }>>();
@@ -102,11 +104,13 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 				.sort((left, right) => left.address - right.address);
 			const sites = image.sites(symbol)!;
 			expect(
-				sites.map((site) => ({
-					offset: site.offset,
-					kind: site.kind,
-					target: typeof site.target === "string" ? site.target : "fixed",
-				})),
+				sites
+					.map((site) => ({
+						offset: site.offset,
+						kind: site.kind,
+						target: typeof site.target === "string" ? site.target : "fixed",
+					}))
+					.sort((left, right) => left.offset - right.offset),
 				symbol,
 			).toEqual(
 				relocations.map((relocation) => ({
