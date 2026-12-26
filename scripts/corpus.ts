@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { availableParallelism } from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { EXPLAIN_LINKING, EXPLAIN_LINKING_PREFIX } from "../src/application-build.ts";
 import { withArtifactFileLock } from "../src/artifact-store.ts";
@@ -370,7 +371,10 @@ async function main(): Promise<void> {
 	process.exitCode = failed === 0 ? 0 : 1;
 }
 
-if (import.meta.main)
+if (
+	process.argv[1] !== undefined &&
+	import.meta.url === pathToFileURL(process.argv[1]).href
+)
 	await main().catch((error: unknown) => {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exitCode = 1;
