@@ -17,7 +17,7 @@ function describe(error) {
 }
 function seed(name) {
 	const path = root + "/" + name;
-	fs.writeFileSync(path, "data");
+	fs.writeFileSync(path, name);
 	return path;
 }
 async function callback(label, fn, args) {

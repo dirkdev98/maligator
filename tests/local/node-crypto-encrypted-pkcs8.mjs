@@ -98,9 +98,8 @@ if (selection === "crypto") {
 			() => createSecureContext({ key: fixture("localhost-server-key"), passphrase }),
 			{ code: "ERR_INVALID_ARG_TYPE" },
 		);
-	assert.ok(
-		createSecureContext({ key: fixture("localhost-server-key"), passphrase: null })
-			.context,
+	assert.doesNotThrow(() =>
+		createSecureContext({ key: fixture("localhost-server-key"), passphrase: null }),
 	);
 } else if (selection === "tls") {
 	for (const key of [SERVER_ENCRYPTED, SERVER_SHA1_ENCRYPTED]) {

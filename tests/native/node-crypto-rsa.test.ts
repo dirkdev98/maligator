@@ -52,20 +52,14 @@ describe.each(["compiled", "interpreted"] as const)(
 		it("encrypts so Node decrypts", () => {
 			const encrypted = run(backend, "encrypted");
 			const decrypted = nodeOutput("decrypt", { NODE_CRYPTO_RSA_CIPHERTEXTS: encrypted });
-			const labels = encrypted
-				.trim()
-				.split("\n")
-				.map((line) => line.slice(0, line.lastIndexOf(" ")));
+			const labels = nodeOutput("encryption-labels").trim().split("\n");
 			expect(decrypted).toBe(labels.map((label) => `${label} maligator rsa\n`).join(""));
 		});
 
 		it("signs with each PSS salt length so Node verifies", () => {
 			const signatures = run(backend, "pss-signatures");
 			const verified = nodeOutput("verify", { NODE_CRYPTO_RSA_SIGNATURES: signatures });
-			const labels = signatures
-				.trim()
-				.split("\n")
-				.map((line) => line.slice(0, line.lastIndexOf(" ")));
+			const labels = nodeOutput("signing-labels").trim().split("\n");
 			expect(verified).toBe(labels.map((label) => `${label} true\n`).join(""));
 		});
 	},

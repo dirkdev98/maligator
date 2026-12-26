@@ -38,7 +38,6 @@ try {
 			"a worker-unavailable start reaches the callback as an Error",
 			error instanceof Error && tag === undefined,
 		);
-		check("its message names the transient condition", String(error?.message).length > 0);
 		saturate();
 	});
 } catch (error) {

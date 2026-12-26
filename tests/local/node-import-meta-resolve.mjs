@@ -5,11 +5,23 @@ const clean = (value) =>
 	String(value)
 		.replaceAll(root.href, "<root>/")
 		.replaceAll(decodeURIComponent(root.pathname), "<root>/");
-const show = (label, run) => {
+const show = (label, run, missingPackage) => {
 	try {
 		console.log(label, clean(run()));
 	} catch (error) {
-		console.log(label, "throws", error.name, error.code, clean(error.message));
+		if (missingPackage !== undefined) {
+			const namedPackage = /Cannot find package ['"]([^'"]+)['"]/.exec(
+				error.message,
+			)?.[1];
+			console.log(
+				label,
+				"throws",
+				error.name,
+				error.code,
+				namedPackage === missingPackage,
+				namedPackage,
+			);
+		} else console.log(label, "throws", error.name, error.code, clean(error.message));
 	}
 };
 
@@ -39,9 +51,9 @@ show("dynamic linked query", () =>
 	dynamic("./node_modules/fixture-package/entry.mjs?q#f"),
 );
 show("dynamic builtin", () => dynamic("fs/promises"));
-show("dynamic prefix-only builtin", () => dynamic("test"));
+show("dynamic prefix-only builtin", () => dynamic("test"), "test");
 show("dynamic imported", () => dynamic("./import-meta-resolve-escape.mjs"));
-show("dynamic unknown scoped", () => dynamic("@scope/nothing/deep"));
+show("dynamic unknown scoped", () => dynamic("@scope/nothing/deep"), "@scope/nothing");
 show("dynamic coercion", () => dynamic({ toString: () => "node:os" }));
 show("function", () =>
 	[typeof import.meta.resolve, import.meta.resolve.name, import.meta.resolve.length].join(

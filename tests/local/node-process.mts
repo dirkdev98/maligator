@@ -222,4 +222,5 @@ if (exitRequest !== undefined) {
 	} else {
 		process.exit(Number(exitRequest));
 	}
+	throw new Error("process.exit returned");
 }

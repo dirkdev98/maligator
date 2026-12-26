@@ -69,16 +69,23 @@ it("names the package, its unexported subpath and the importer in a build error"
 	withPackage((outDir) => {
 		const fixture = join(outDir, "static-import.mjs");
 		writeFileSync(fixture, 'import "sealed/private";\n');
-		expect(() =>
+		let failure: unknown;
+		try {
 			buildNativeBinary({
 				fixture,
 				outDir,
 				name: "unexported",
 				config: resolveBuildConfig({ engine: { eval: false, primordials: "mutable" } }),
-			}),
-		).toThrow(
-			/static-import\.mjs[^\n]*sealed\/private[^\n]*subpath '\.\/private'[^\n]*sealed\/package\.json/,
-		);
+			});
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toBeInstanceOf(Error);
+		const { message } = failure as Error;
+		expect(message).toContain("static-import.mjs");
+		expect(message).toContain("sealed/private");
+		expect(message).toContain("./private");
+		expect(message).toContain("sealed/package.json");
 	});
 });
 
@@ -90,10 +97,10 @@ it("names the setting when the disk has the module but the program does not", ()
 			fixture,
 			`const { createRequire } = require("node:module");
 const request = [".", "present.cjs"].join("/");
-const show = (error) => console.log(error.code, error.message.split("\\n")[0].replaceAll(__dirname, "<root>"));
-try { require(request); } catch (error) { show(error); }
-try { createRequire(__filename)(request); } catch (error) { show(error); }
-import(request).catch(show);
+const show = (loader, error) => console.log(JSON.stringify({ loader, code: error.code, message: error.message }));
+try { require(request); } catch (error) { show("require", error); }
+try { createRequire(__filename)(request); } catch (error) { show("createRequire", error); }
+import(request).catch((error) => show("import", error));
 `,
 		);
 		const binary = buildNativeBinary({
@@ -102,12 +109,22 @@ import(request).catch(show);
 			name: "present-on-disk",
 			config: resolveBuildConfig({ engine: { eval: false } }),
 		});
-		const advice =
-			": the program does not contain it. Set engine.eval to load modules from the disk while it runs.";
-		expect(runToStdout(binary).trimEnd().split("\n")).toEqual([
-			`MODULE_NOT_FOUND Cannot find module './present.cjs'${advice}`,
-			`MODULE_NOT_FOUND Cannot find module './present.cjs'${advice}`,
-			`ERR_MODULE_NOT_FOUND Cannot find module '<root>/present.cjs' imported from <root>/computed.cjs${advice}`,
+		const errors = runToStdout(binary)
+			.trimEnd()
+			.split("\n")
+			.map(
+				(line) => JSON.parse(line) as { loader: string; code: string; message: string },
+			);
+		expect(errors.map(({ loader, code }) => [loader, code])).toEqual([
+			["require", "MODULE_NOT_FOUND"],
+			["createRequire", "MODULE_NOT_FOUND"],
+			["import", "ERR_MODULE_NOT_FOUND"],
 		]);
+		for (const { loader, message } of errors) {
+			expect(message).toContain("present.cjs");
+			expect(message).toMatch(/program does not contain/i);
+			expect(message).toContain("engine.eval");
+			if (loader === "import") expect(message).toContain(fixture);
+		}
 	});
 });

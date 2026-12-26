@@ -9,11 +9,16 @@ const fixture = "tests/local/node-inspect-option-names.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-inspect-option-names-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-function intrinsicNameCalls(stderr: string, name: string): number {
-	const line = stderr
-		.split("\n")
-		.find((candidate) => candidate.startsWith(`[perf-intrinsic-name] name=${name} `));
-	return Number(line?.match(/calls=([0-9]+)/)?.[1] ?? 0);
+function intrinsicNameCalls(stderr: string): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const line of stderr.split("\n")) {
+		if (!line.startsWith("[perf-intrinsic-name]")) continue;
+		const match = /^\[perf-intrinsic-name\] name=(.*) calls=([0-9]+)$/.exec(line);
+		if (match === null) throw new Error(`malformed intrinsic name counter: ${line}`);
+		const [, name, calls] = match;
+		counts.set(name!, Number(calls));
+	}
+	return counts;
 }
 
 describe("util.inspect default options", () => {
@@ -38,6 +43,8 @@ describe("util.inspect default options", () => {
 		const calls = Number(result.stdout.match(/inspect-calls=([0-9]+)/)?.[1]);
 		expect(calls).toBeGreaterThan(0);
 		expect(result.stdout).toContain(`last=${JSON.stringify("caf\xe9 it's")}`);
+		const nameCalls = intrinsicNameCalls(result.stderr);
+		expect(nameCalls.get("defaultOptions") ?? 0).toBeGreaterThan(0);
 		for (const option of [
 			"showHidden",
 			"depth",
@@ -45,7 +52,7 @@ describe("util.inspect default options", () => {
 			"breakLength",
 			"compact",
 		]) {
-			expect(intrinsicNameCalls(result.stderr, option), option).toBeLessThan(calls / 10);
+			expect(nameCalls.get(option) ?? 0, option).toBeLessThan(calls / 10);
 		}
 	});
 });
