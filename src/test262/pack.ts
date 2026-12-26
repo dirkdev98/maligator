@@ -3,6 +3,7 @@ import { prepareLinuxPack, preparePack } from "../runtime-pack/prepare.ts";
 import { prepareRunner } from "../runtime-pack/runner.ts";
 import type { PreparedRunner } from "../runtime-pack/runner.ts";
 import { nativeRustTarget } from "../toolchain.ts";
+import { TEST262_PACK_OPTIONS } from "./pack-options.ts";
 
 export interface Test262Product {
 	readonly packJson: string;
@@ -15,11 +16,7 @@ export interface Test262Product {
 	readonly runnerMs?: number;
 }
 
-/**
- * Prepares the host's Test262 pack and, for portable images, its runner. Tests build
- * with `engine.eval: true`, so the pack carries the runtime compiler, whose private
- * realm needs realms.
- */
+/** Prepares the host pack and, for portable tests, the executable that loads the images. */
 export function prepareTest262Product(
 	backend: "compiled" | "native",
 	onPreparing: () => void = () => {},
@@ -31,9 +28,7 @@ export function prepareTest262Product(
 		throw new Error(`No Test262 runtime pack for ${process.platform} ${process.arch}`);
 	let preparing = false;
 	const options = {
-		test262: true,
-		realmsEnabled: true,
-		runtimeCompiler: true,
+		...TEST262_PACK_OPTIONS,
 		onCommand() {
 			if (preparing) return;
 			preparing = true;

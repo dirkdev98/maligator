@@ -1,0 +1,5 @@
+name: Prepare cached fixture packs
+description: Restore and publish each fixture pack in the selected producer group.
+runs:
+  using: node24
+  main: index.mjs

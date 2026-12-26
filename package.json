@@ -127,6 +127,7 @@
 		"meriyah": "7.4.2"
 	},
 	"devDependencies": {
+		"@actions/cache": "6.3.0",
 		"@cloudflare/containers": "0.3.7",
 		"@types/node": "26.6.6",
 		"drizzle-orm": "1.0.0-rc.5",

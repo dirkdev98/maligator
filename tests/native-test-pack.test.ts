@@ -57,6 +57,14 @@ describe("native test pack cache input", () => {
 		});
 	});
 
+	it("selects both runtime compiler packs prepared directly by the eval hooks", async () => {
+		const variants = await nativeTestPackVariants(["tests/native/runtime-eval.test.ts"]);
+		expect(variants.filter((variant) => variant.runtimeCompiler)).toEqual([
+			{ primordials: "locked", realmsEnabled: true, runtimeCompiler: true },
+			{ primordials: "mutable", realmsEnabled: true, runtimeCompiler: true },
+		]);
+	});
+
 	it("assigns each fixture variant to exactly one preparation shard", async () => {
 		const files = ["run", stringSpans];
 		const second = JSON.parse(
@@ -78,8 +86,13 @@ describe("native test pack cache input", () => {
 			),
 		) as Array<unknown>;
 		const shards = [
-			await planNativeTestPackVariants(files, undefined, "base"),
-			await planNativeTestPackVariants(files, { index: 1, count: 2 }, "variants"),
+			await planNativeTestPackVariants(files, undefined, "base", "sanitizer"),
+			await planNativeTestPackVariants(
+				files,
+				{ index: 1, count: 2 },
+				"variants",
+				"sanitizer",
+			),
 			second,
 		];
 		expect(shards.every((shard) => shard.length > 0)).toBe(true);

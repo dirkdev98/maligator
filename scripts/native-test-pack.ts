@@ -8,6 +8,7 @@ import { nativeTestWorkload } from "../src/worker-budget.ts";
 import { nativeTestPackVariants } from "./native-test-pack-selection.ts";
 import type { NativeTestPackVariant } from "./native-test-pack-selection.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
+import { DRIVER_PACK, WPT_PACK } from "./test-stage-packs.ts";
 import { parseShard } from "./test-suite-shards.ts";
 import type { ShardRequest } from "./test-suite-shards.ts";
 
@@ -42,7 +43,7 @@ export function plannedNativeTestWorkload(
 
 type PackSource = "cache" | "built" | "supplied";
 
-interface NativeTestPackPreparation {
+export interface NativeTestPackPreparation {
 	planned: boolean;
 	packJson: string | undefined;
 	packs: Array<string>;
@@ -50,10 +51,10 @@ interface NativeTestPackPreparation {
 }
 
 type PackSet = "all" | "base" | "variants";
+type FixturePackLane = "native" | "sanitizer";
 
-function isBasePack(variant: NativeTestPackVariant): boolean {
+function isPlainPack(variant: NativeTestPackVariant): boolean {
 	return (
-		variant.primordials === "locked" &&
 		!variant.realmsEnabled &&
 		!variant.runtimeCompiler &&
 		!variant.profileEnabled &&
@@ -65,12 +66,19 @@ export async function planNativeTestPackVariants(
 	args: ReadonlyArray<string>,
 	shard?: ShardRequest,
 	packSet: PackSet = "all",
+	lane: FixturePackLane = "native",
+	select = nativeTestPackVariants,
 ): Promise<Array<NativeTestPackVariant>> {
-	if (packSet === "base") return [{ primordials: "locked" }];
-	const selected = await nativeTestPackVariants(args);
+	if (packSet === "base")
+		return lane === "native" ? [DRIVER_PACK, WPT_PACK] : [DRIVER_PACK];
+	const selected = await select(args);
 	const variants =
 		packSet === "variants"
-			? selected.filter((variant) => !isBasePack(variant))
+			? selected.filter(
+					(variant) =>
+						!isPlainPack(variant) ||
+						(lane === "sanitizer" && variant.primordials === "mutable"),
+				)
 			: selected;
 	if (shard === undefined) return variants;
 	// Embedding the runtime compiler adds a self-build to preparation. Spread those
@@ -88,6 +96,7 @@ async function prepareNativeTestPacks(
 	testArguments: ReadonlyArray<string>,
 	shard?: ShardRequest,
 	packSet: PackSet = "all",
+	cacheIdentities = false,
 ): Promise<NativeTestPackPreparation> {
 	const sanitizer = sanitizerMode(environment);
 	const supplied =
@@ -111,12 +120,22 @@ async function prepareNativeTestPacks(
 			prepared: override ? [{ pack: override, source: "supplied" }] : [],
 		};
 	}
-	const variants = await planNativeTestPackVariants(testArguments, shard, packSet);
+	const variants = await planNativeTestPackVariants(
+		testArguments,
+		shard,
+		packSet,
+		sanitizer === "none" ? "native" : "sanitizer",
+	);
 	const { preparePack, prepareLinuxPack } =
 		await import("../src/runtime-pack/prepare.ts");
+	const cache =
+		cacheIdentities && isLinuxPackTarget(target)
+			? (await import("./ci-fixture-pack-cache.ts")).fixturePackCache(target, sanitizer)
+			: undefined;
 	const jobs = environment.MAL_PREPARATION_BUILD_JOBS;
+	const { ACTIONS_RUNTIME_TOKEN: _cacheToken, ...buildEnvironment } = environment;
 	const fullBudget = {
-		...environment,
+		...buildEnvironment,
 		MAL_BUILD_JOBS: jobs,
 		CARGO_BUILD_JOBS: jobs,
 		MAL_SHARED_BUILD_JOBS: undefined,
@@ -131,7 +150,7 @@ async function prepareNativeTestPacks(
 	try {
 		for (const selection of variants) {
 			const { perfStats, ...variant } = selection;
-			const base = isBasePack(selection);
+			const base = isPlainPack(selection) && selection.primordials === "locked";
 			if (base && supplied) {
 				packs.set(supplied, "supplied");
 				continue;
@@ -141,10 +160,13 @@ async function prepareNativeTestPacks(
 				sanitizer,
 				environment: perfStats ? { ...fullBudget, MAL_PERF_STATS: "1" } : fullBudget,
 			};
+			const restored = await cache?.restore(selection);
+			const usedSince = Date.now();
 			const prepared =
 				target === "aarch64-apple-darwin"
 					? preparePack(options)
 					: prepareLinuxPack({ ...options, target });
+			await cache?.save(selection, prepared.packJson, restored, usedSince);
 			if (!prepared.hit) rebuilt++;
 			if (base) packJson = prepared.packJson;
 			if (packs.get(prepared.packJson) !== "built")
@@ -187,6 +209,7 @@ if (import.meta.main) {
 		options: {
 			lane: { type: "string" },
 			list: { type: "boolean" },
+			"cache-identities": { type: "boolean" },
 			shard: { type: "string" },
 			"pack-set": { type: "string", default: "all" },
 		},
@@ -206,7 +229,9 @@ if (import.meta.main) {
 		throw new Error("the base pack cannot be sharded");
 	if (values.list) {
 		console.log(
-			JSON.stringify(await planNativeTestPackVariants(testArguments, shard, packSet)),
+			JSON.stringify(
+				await planNativeTestPackVariants(testArguments, shard, packSet, values.lane),
+			),
 		);
 	} else {
 		const base = cleanTestEnvironment({
@@ -221,6 +246,7 @@ if (import.meta.main) {
 			testArguments,
 			shard,
 			packSet,
+			values["cache-identities"],
 		);
 		if (!planned || (packSet !== "variants" && shard === undefined && !packJson))
 			throw new Error("no native test pack available for this host");
