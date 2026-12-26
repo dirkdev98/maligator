@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import type * as OriginalFs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
@@ -7,7 +8,7 @@ import type { PublishRequest } from "../bench/poc/publication/publish.ts";
 
 const shortWrite = vi.hoisted(() => ({ position: -1, count: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
-	const fs = await importOriginal<typeof import("node:fs")>();
+	const fs = await importOriginal<typeof OriginalFs>();
 	return {
 		...fs,
 		writeSync(

@@ -107,10 +107,12 @@ esac
 			if (unwritable) {
 				expect(result.stderr).toMatch(/report could not be written/);
 			} else {
-				expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
-					complete: false,
-					failure: expect.stringContaining("controlled build failure"),
-				});
+				const saved = JSON.parse(readFileSync(report, "utf8")) as {
+					complete: boolean;
+					failure: string;
+				};
+				expect(saved.complete).toBe(false);
+				expect(saved.failure).toContain("controlled build failure");
 			}
 			expect(readdirSync(scratch)).toEqual([]);
 		} finally {

@@ -100,7 +100,7 @@ export async function groupFootprintBytes(group: number): Promise<number | undef
 	if (failure !== undefined && survivors.length === pids.length) throw failure;
 	const missing = survivors.find((pid) => !bytes.has(pid));
 	if (missing !== undefined)
-		throw failure ?? new Error("footprint omitted process " + missing);
+		throw failure ?? new Error(`footprint omitted process ${missing}`);
 	if (survivors.length === 0) return undefined;
 	return survivors.reduce((sum, pid) => sum + bytes.get(pid)!, 0);
 }
@@ -171,14 +171,15 @@ export function runBoundedProcess(
 				bytes = await groupMemoryBytes(group);
 			} catch (error) {
 				if (settled || timedOut || interrupted !== undefined) return;
+				let failure: unknown = error;
 				try {
 					if (!groupExists(group)) return;
 				} catch (probeError) {
-					error = new AggregateError([error, probeError]);
+					failure = new AggregateError([error, probeError]);
 				}
 				memoryFailure = new Error(
-					`could not measure memory for process group ${group}: ${error instanceof Error ? error.message : String(error)}`,
-					{ cause: error },
+					`could not measure memory for process group ${group}: ${failure instanceof Error ? failure.message : String(failure)}`,
+					{ cause: failure },
 				);
 				stopProcessGroup(child, "SIGKILL");
 				return;

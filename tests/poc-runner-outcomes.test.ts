@@ -3,15 +3,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
-import type { BuildRequest } from "../bench/poc/scaling/harness.ts";
+import type * as Harness from "../bench/poc/scaling/harness.ts";
 
 const controls = vi.hoisted(() => ({ product: "" }));
 vi.mock("../bench/poc/scaling/harness.ts", async (importOriginal) => {
-	const harness =
-		await importOriginal<typeof import("../bench/poc/scaling/harness.ts")>();
+	const harness = await importOriginal<typeof Harness>();
 	return {
 		...harness,
-		cliBuild({ output }: BuildRequest) {
+		cliBuild({ output }: Harness.BuildRequest) {
 			if (controls.product !== "") {
 				mkdirSync(path.dirname(output), { recursive: true });
 				writeFileSync(output, controls.product, { mode: 0o755 });

@@ -44,9 +44,9 @@ if (named === -1) writeFileSync(join(artifact, "artifact.json"), JSON.stringify(
 		writeFileSync(path.join(head, "src/driver/build.ts"), "");
 		const cache = path.join(directory, "native-cache");
 		const built = await prepareHttpBinaries(base, head, directory, Infinity, cache);
-		for (const binaries of Object.values(built.binaries)) {
-			for (const file of Object.values(binaries))
-				expect(readFileSync(file, "utf8")).toBe(cache);
+		for (const { bare, express } of [built.binaries.base, built.binaries.head]) {
+			expect(readFileSync(bare, "utf8")).toBe(cache);
+			expect(readFileSync(express, "utf8")).toBe(cache);
 		}
 	} finally {
 		vi.unstubAllEnvs();

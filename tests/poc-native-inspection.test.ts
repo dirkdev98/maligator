@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -26,23 +27,20 @@ test("native fixture sizing rejects a failed compile and removes its intermediat
 			"#!/bin/sh\necho 'controlled compile failure' >&2\nexit 7\n",
 			{ mode: 0o755 },
 		);
-		await expect(
-			inspectCompiledUnits(
-				[{ id: "fixture-unit", sourceChunks: ["int main(void) { return 0; }"] }],
-				{ directory, jobs: 1, compiler, flags: [] },
-				() => {
-					throw new Error("failed object was inspected");
-				},
-			),
-		).rejects.toMatchObject({
-			name: "AggregateError",
-			message: "native compilation or inspection failed for 1 of 1 units",
-			errors: [
-				expect.objectContaining({
-					message: expect.stringContaining("controlled compile failure"),
-				}),
-			],
-		});
+		const failure: unknown = await inspectCompiledUnits(
+			[{ id: "fixture-unit", sourceChunks: ["int main(void) { return 0; }"] }],
+			{ directory, jobs: 1, compiler, flags: [] },
+			() => {
+				throw new Error("failed object was inspected");
+			},
+		).catch((error: unknown) => error);
+		assert(failure instanceof AggregateError);
+		expect(failure.message).toBe(
+			"native compilation or inspection failed for 1 of 1 units",
+		);
+		const cause: unknown = failure.errors[0];
+		assert(cause instanceof Error);
+		expect(cause.message).toContain("controlled compile failure");
 		expect(readdirSync(directory)).toEqual(["compiler"]);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
