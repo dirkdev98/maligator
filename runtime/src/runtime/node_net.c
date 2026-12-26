@@ -3125,16 +3125,17 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     state->operation = accepted;
     if (server->path == nullptr) {
         MalHost *host = mal_host(vm);
-        if (net_get(vm, roots[0], "noDelay", &roots[2]) && mal_value_is_truthy(roots[2]))
+        if (!net_get(vm, roots[0], "noDelay", &roots[2])) goto option_failed;
+        if (mal_value_is_truthy(roots[2]))
             (void) mal_tcp_set_no_delay(host, accepted, true);
-        if (net_get(vm, roots[0], "keepAlive", &roots[2]) && mal_value_is_truthy(roots[2])) {
-            if (net_get(vm, roots[0], "keepAliveInitialDelay", &roots[2])) {
-                state->keep_alive = (MalNetKeepAlive) {
-                    .enabled = true,
-                    .delay = mal_ops_is_number(roots[2]) ? mal_ops_number_value_to_i32(roots[2]) : 0,
-                };
-                (void) mal_tcp_set_keep_alive(host, accepted, state->keep_alive);
-            }
+        if (!net_get(vm, roots[0], "keepAlive", &roots[2])) goto option_failed;
+        if (mal_value_is_truthy(roots[2])) {
+            if (!net_get(vm, roots[0], "keepAliveInitialDelay", &roots[2])) goto option_failed;
+            state->keep_alive = (MalNetKeepAlive) {
+                .enabled = true,
+                .delay = mal_ops_is_number(roots[2]) ? mal_ops_number_value_to_i32(roots[2]) : 0,
+            };
+            (void) mal_tcp_set_keep_alive(host, accepted, state->keep_alive);
         }
     }
     mal_tcp_report_read_end(mal_host(vm), accepted);
@@ -3165,6 +3166,11 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
         (void) mal_tcp_read_resume(mal_host(vm), accepted);
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) net_emit(vm, roots[0], "connection", &roots[1], 1);
+    mal_gc_unroot(&root);
+    return;
+option_failed:
+    free(state);
+    net_drop_connection(vm, accepted);
     mal_gc_unroot(&root);
 }
 
@@ -3895,11 +3901,17 @@ bool mal_node_net_server_init(MalVm *vm, MalValue server, MalValue options, MalV
     }
     if (ok) {
         MalValue delay = mal_value_new_undefined();
-        f64 milliseconds;
         if (mal_value_is_object(roots[1])) ok = net_get(vm, roots[1], "keepAliveInitialDelay", &delay);
-        if (ok) ok = mal_vm_to_number(vm, delay, &milliseconds);
-        if (ok) net_set(vm, roots[0], "keepAliveInitialDelay",
-            mal_value_from_i32(mal_ops_number_value_to_i32(mal_value_from_f64(milliseconds / 1000))));
+        f64 milliseconds = 0;
+        if (ok && !mal_value_is_undefined(delay)) {
+            ok = mal_node_validate_number(vm, delay, "options.keepAliveInitialDelay");
+            if (ok) milliseconds = mal_ops_number_as_f64(delay);
+        }
+        if (ok) {
+            f64 seconds = milliseconds < 0 ? 0 : milliseconds / 1000;
+            net_set(vm, roots[0], "keepAliveInitialDelay",
+                mal_value_from_i32(mal_ops_number_value_to_i32(mal_value_from_f64(seconds))));
+        }
     }
     if (ok) net_set(vm, roots[0], "_listeningId", mal_value_from_i32(1));
     if (ok) net_set(vm, roots[0], "_connections", mal_value_from_i32(0));

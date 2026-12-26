@@ -72,6 +72,8 @@ it.runIf(process.platform === "linux")(
 			name: "node-net-server-socket-options",
 			outDir,
 		});
-		expect(runToStdout(binary)).toBe("accepted 1 1 19\noverridden 0 0\n");
+		expect(runToStdout(binary, { timeoutMs: 5000 })).toBe(
+			"accepted 1 1 19\noverridden 0 0\nthrowing options closed peers\n",
+		);
 	},
 );
