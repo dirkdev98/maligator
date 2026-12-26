@@ -67,6 +67,9 @@ if (mode === "--snapshot") {
 		"export const NODE_SURFACE: NodeSurface = {",
 	];
 	for (const id of moduleIds) {
+		const runtimeRows = runtime?.[id];
+		if (!Array.isArray(runtimeRows))
+			throw new Error(`${files[2]}: missing probe array for ${id}`);
 		const macRows = new Map(
 			darwin![id]!.map(([path, ...row]) => [JSON.stringify(path), row]),
 		);
@@ -74,7 +77,7 @@ if (mode === "--snapshot") {
 			linux![id]!.map(([path, ...row]) => [JSON.stringify(path), row]),
 		);
 		const observed = new Map(
-			runtime![id]?.map(([path, shape]) => [JSON.stringify(path), shape]),
+			runtimeRows.map(([path, shape]) => [JSON.stringify(path), shape]),
 		);
 		const supplied = new Set(
 			nodeSurface(id).flatMap((member) => {
