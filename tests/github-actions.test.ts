@@ -30,57 +30,73 @@ describe("GitHub Actions", () => {
 			lane: string;
 			shard: number;
 			shards: number;
-			weights?: string;
 		};
-		type ShardJob = { if: string; uses: string; needs?: string; with: Shard };
-		const shardWorkflowPath = ".github/workflows/native-remainder-shard.yml";
 		const workflow = parse(
 			readFileSync(path.join(githubRoot, "workflows/native-remainder.yml"), "utf8"),
 		) as {
-			on: { schedule: Array<{ cron: string }>; workflow_dispatch: unknown };
+			on: {
+				push: { branches: Array<string> };
+				schedule: Array<{ cron: string }>;
+				workflow_dispatch: unknown;
+			};
 			permissions: Record<string, string>;
 			jobs: {
 				"native-remainder": {
 					uses: string;
-					strategy: {
-						matrix: {
-							include: Array<Shard>;
-						};
-					};
+					needs?: unknown;
+					strategy: { matrix: { include: Array<Shard> } };
 				};
-				"macos-sanitizer-remainder": ShardJob;
-				"macos-smoke-slot": { if: string; "runs-on": string };
 			};
+		};
+		const check = parse(
+			readFileSync(path.join(githubRoot, "workflows/ci.yml"), "utf8"),
+		) as {
+			jobs: Record<
+				string,
+				{
+					"runs-on"?: string;
+					strategy?: { matrix: Record<string, Array<unknown>> };
+				}
+			>;
 		};
 		const reusable = parse(
 			readFileSync(path.join(githubRoot, "workflows/native-remainder-shard.yml"), "utf8"),
 		) as { jobs: { shard: { steps: Array<{ run?: string }> } } };
+		expect(workflow.on.push.branches).toContain("main");
 		expect(workflow.on.schedule).toHaveLength(1);
 		expect(workflow.on).toHaveProperty("workflow_dispatch");
 		expect(workflow.permissions).toEqual({ contents: "read" });
+
 		const job = workflow.jobs["native-remainder"];
-		const sanitizer = workflow.jobs["macos-sanitizer-remainder"];
-		for (const caller of [job, sanitizer])
-			expect(caller.uses).toBe(`./${shardWorkflowPath}`);
-		expect(sanitizer.needs).toBe("macos-smoke-slot");
-		expect(sanitizer.if).toBe("!cancelled()");
-		const slot = workflow.jobs["macos-smoke-slot"];
-		expect(slot.if).toBe("github.event_name == 'push'");
-		expect(slot["runs-on"]).toMatch(/^ubuntu-/);
+		expect(job.uses).toBe("./.github/workflows/native-remainder-shard.yml");
+		expect(job.needs).toBeUndefined();
+		const shards = job.strategy.matrix.include;
+		const macCheckJobs = Object.values(check.jobs)
+			.filter((candidate) =>
+				/MALIGATOR_MACOS_RUNNER|macos-/.test(candidate["runs-on"] ?? ""),
+			)
+			.reduce(
+				(count, candidate) =>
+					count +
+					Object.values(candidate.strategy?.matrix ?? {}).reduce(
+						(size, axis) => size * axis.length,
+						1,
+					),
+				0,
+			);
+		expect(
+			macCheckJobs + shards.filter(({ os }) => os === "macos-15").length,
+		).toBeLessThanOrEqual(5);
+
 		const dimensions = new Map<string, Array<number>>();
-		const initial = job.strategy.matrix.include;
-		expect(initial.filter(({ os }) => os === "macos-15").length + 1).toBeLessThanOrEqual(
-			5,
-		);
-		for (const { os, lane, shard, shards, weights } of [...initial, sanitizer.with]) {
-			const key = `${os}/${lane}/${shards}/${weights ?? ""}`;
+		for (const { os, lane, shard, shards: count } of shards) {
+			const key = `${os}/${lane}/${count}`;
 			dimensions.set(key, [...(dimensions.get(key) ?? []), shard]);
 		}
 		expect(
 			[...dimensions.keys()].map((key) => key.split("/").slice(0, 2).join("/")).sort(),
 		).toEqual([
-			"macos-15/native",
-			"macos-15/sanitizer",
+			"macos-15/remainder",
 			"ubuntu-26.04-arm/native",
 			"ubuntu-26.04-arm/sanitizer",
 			"ubuntu-26.04/native",
@@ -131,7 +147,7 @@ describe("GitHub Actions", () => {
 				(step) => step.run === "node scripts/test-suite-ci.ts .cache/ci-lane-reports",
 			),
 		).toBe(true);
-		expect(workflow.jobs["linux-lanes"]?.needs).toBe("linux-quality");
+		expect([workflow.jobs["linux-lanes"]?.needs].flat()).not.toContain("linux-quality");
 		expect(workflow.jobs["linux-lanes"]?.strategy?.["fail-fast"]).toBe(false);
 	});
 
