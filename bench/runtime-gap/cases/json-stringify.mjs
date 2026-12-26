@@ -7,10 +7,6 @@ function normalized(value) {
 	return result < 0 ? result + MODULUS : result;
 }
 
-function result(checksum, operations) {
-	return { checksum: normalized(checksum), operations };
-}
-
 function jsonStringify(scale) {
 	const rows = Array.from({ length: 64 }, (_, id) => ({
 		id,
@@ -18,11 +14,21 @@ function jsonStringify(scale) {
 		active: (id & 3) !== 0,
 	}));
 	let checksum = 0;
+	let output;
 	const operations = 8_000 * scale;
 	for (let index = 0; index < operations; index++) {
-		checksum += JSON.stringify(rows).length + (index & 1);
+		output = JSON.stringify(rows);
+		checksum += output.length + (index & 1);
 	}
-	return result(checksum, operations);
+	return { checksum: normalized(checksum), operations, output };
 }
 
-runRuntimeGapCase("json-stringify", jsonStringify);
+function verify({ output }) {
+	const records = Array.from(
+		{ length: 64 },
+		(_, id) => `{"id":${id},"value":${id * 17},"active":${id % 4 !== 0}}`,
+	);
+	if (output !== `[${records.join(",")}]`) throw new Error("JSON records differ");
+}
+
+runRuntimeGapCase("json-stringify", jsonStringify, verify);
