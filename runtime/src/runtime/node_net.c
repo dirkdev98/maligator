@@ -3073,7 +3073,7 @@ static void net_set_endpoints(MalVm *vm, MalValue socket, MalHostHandle operatio
 }
 
 static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostHandle accepted) {
-    MalValue roots[] = {server->receiver, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue roots[] = {server->receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue max_connections;
@@ -3123,6 +3123,9 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     state->server = roots[0];
     state->next_write_token = 1;
     state->operation = accepted;
+    if (!net_get(vm, roots[0], "allowHalfOpen", &roots[3])
+        || !net_get(vm, roots[0], "pauseOnConnect", &roots[2])) goto option_failed;
+    bool paused = mal_value_is_truthy(roots[2]);
     if (server->path == nullptr) {
         MalHost *host = mal_host(vm);
         if (!net_get(vm, roots[0], "noDelay", &roots[2])) goto option_failed;
@@ -3149,7 +3152,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     net_set(vm, roots[1], "connecting", mal_value_new_boolean(false));
     net_set(vm, roots[1], "pending", mal_value_new_boolean(false));
     net_put(vm, roots[1], "destroyed", mal_value_new_boolean(false));
-    if (net_get(vm, roots[0], "allowHalfOpen", &roots[2])) net_set(vm, roots[1], "allowHalfOpen", roots[2]);
+    net_set(vm, roots[1], "allowHalfOpen", roots[3]);
     net_set(vm, roots[1], "server", roots[0]);
     net_set_endpoints(vm, roots[1], accepted);
     if (server->tls_config != nullptr
@@ -3157,8 +3160,6 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
         mal_gc_unroot(&root);
         return;
     }
-    MalValue pause_on_connect;
-    bool paused = net_get(vm, roots[0], "pauseOnConnect", &pause_on_connect) && mal_value_is_truthy(pause_on_connect);
     if (paused) {
         net_read_block(vm, state);
         net_call_readable_method(vm, roots[1], "pause");
@@ -3892,6 +3893,9 @@ bool mal_node_net_server_init(MalVm *vm, MalValue server, MalValue options, MalV
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     mal_vm_call_value(vm, vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR], roots[0], nullptr, 0);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_object(roots[1])) {
+        roots[1] = mal_vm_op_copy_data_properties(vm, roots[1], nullptr, 0, 0, 0);
+    }
     bool ok = vm->completion.kind != MAL_COMPLETION_THROW;
     static const char *const flags[] = {"allowHalfOpen", "pauseOnConnect", "noDelay", "keepAlive"};
     for (usize i = 0; ok && i < countof(flags); i++) {

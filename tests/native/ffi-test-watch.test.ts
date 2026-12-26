@@ -43,18 +43,15 @@ function supervise(
 			env: { ...process.env, ...environment, MAL_GC_VERIFY: "1", MAL_GC_AT_EXIT: "1" },
 		},
 	);
-	let output = "";
-	let stdout = "";
+	const streams = { stdout: "", stderr: "" };
+	const output = () => `stdout:\n${streams.stdout}\nstderr:\n${streams.stderr}`;
 	const listeners = new Set<() => void>();
-	const append = (chunk: Buffer) => {
-		output += chunk.toString();
+	const append = (stream: keyof typeof streams, chunk: string) => {
+		streams[stream] += chunk;
 		for (const listener of listeners) listener();
 	};
-	child.stdout.on("data", (chunk: Buffer) => {
-		stdout += chunk.toString();
-		append(chunk);
-	});
-	child.stderr.on("data", append);
+	child.stdout.setEncoding("utf8").on("data", (chunk: string) => append("stdout", chunk));
+	child.stderr.setEncoding("utf8").on("data", (chunk: string) => append("stderr", chunk));
 	let stopped = false;
 	const closed = new Promise<number | null>((resolve) => {
 		child.once("close", (code) => {
@@ -65,26 +62,35 @@ function supervise(
 	});
 	return {
 		get stdout() {
-			return stdout;
+			return streams.stdout;
+		},
+		get stderr() {
+			return streams.stderr;
 		},
 		get output() {
-			return output;
+			return output();
 		},
-		async until(predicate: (text: string) => boolean, timeout = 120_000): Promise<void> {
-			if (predicate(output)) return;
+		async until(
+			predicate: (output: Readonly<typeof streams>) => boolean,
+			timeout = 120_000,
+		): Promise<void> {
+			if (predicate(streams)) return;
 			await new Promise<void>((resolve, reject) => {
 				const timer = setTimeout(() => {
 					listeners.delete(check);
 					reject(
-						new Error(`maligator ${command[0]} did not reach its next state:\n${output}`),
+						new Error(
+							`maligator ${command[0]} did not reach its next state:\n${output()}`,
+						),
 					);
 				}, timeout);
 				const check = () => {
-					if (!predicate(output) && !stopped) return;
+					const reached = predicate(streams);
+					if (!reached && !stopped) return;
 					clearTimeout(timer);
 					listeners.delete(check);
-					if (predicate(output)) resolve();
-					else reject(new Error(`maligator ${command[0]} exited early:\n${output}`));
+					if (reached) resolve();
+					else reject(new Error(`maligator ${command[0]} exited early:\n${output()}`));
 				};
 				listeners.add(check);
 				check();
@@ -132,17 +138,10 @@ test("large diagnostic", () => {
 		);
 		const session = watch(project);
 		try {
-			await session.until(
-				(output) =>
-					session.stdout.includes("DIAGNOSTIC_END") ||
-					output.includes("module-load error"),
-			);
-			expect(
-				session.stdout.includes("DIAGNOSTIC_END"),
-				"complete diagnostic delivered",
-			).toBe(true);
-			const start =
-				session.stdout.indexOf("DIAGNOSTIC_BEGIN") + "DIAGNOSTIC_BEGIN".length;
+			await session.until(({ stdout }) => stdout.includes("DIAGNOSTIC_END"));
+			const begin = session.stdout.indexOf("DIAGNOSTIC_BEGIN");
+			expect(begin).toBeGreaterThanOrEqual(0);
+			const start = begin + "DIAGNOSTIC_BEGIN".length;
 			expect(session.stdout.indexOf("DIAGNOSTIC_END", start) - start).toBe(messageLength);
 			writeFileSync(
 				testFile,
@@ -150,7 +149,7 @@ test("large diagnostic", () => {
 import { expect, test } from "maligator:test";
 test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 			);
-			await session.until((output) => passes(output) >= 1);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
 			expect(await session.stop(), "stopped cleanly").toBe(0);
 		} finally {
 			await session.stop();
@@ -164,8 +163,8 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		cpSync(path.join(tests, "native.test.ts"), path.join(tests, "other.test.ts"));
 		const session = watch(project, {}, ["--isolate", "--concurrency", "2"]);
 		try {
-			await session.until((output) => passes(output) >= 1);
-			expect(new Set(processes(session.output)).size).toBe(2);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
+			expect(new Set(processes(session.stderr)).size).toBe(2);
 			expect(await session.stop(), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -184,9 +183,9 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		writeFileSync(header, "#define WATCH_PRIVATE_VALUE 1\n");
 		const session = watch(project);
 		try {
-			await session.until((output) => passes(output) >= 1);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
 			writeFileSync(header, "#define WATCH_PRIVATE_VALUE 2\n");
-			await session.until((output) => output.includes("ffi watch value 2"));
+			await session.until(({ stderr }) => stderr.includes("ffi watch value 2\n"));
 			const testFile = path.join(project, "tests/native.test.ts");
 			writeFileSync(
 				testFile,
@@ -195,7 +194,7 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 					"expect(watch_value()).toBe(2)",
 				),
 			);
-			await session.until((output) => passes(output) >= 2);
+			await session.until(({ stderr }) => passes(stderr) >= 2);
 			expect(await session.stop(), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -237,9 +236,9 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		chmodSync(pkgConfig, 0o755);
 		const session = watch(project, { PKG_CONFIG: pkgConfig });
 		try {
-			await session.until((output) => passes(output) >= 1);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
 			writeFileSync(path.join(early, "pkg/value.h"), "#define WATCH_VALUE 2\n");
-			await session.until((output) => output.includes("ffi watch value 2"));
+			await session.until(({ stderr }) => stderr.includes("ffi watch value 2\n"));
 			const testFile = path.join(project, "tests/native.test.ts");
 			writeFileSync(
 				testFile,
@@ -248,7 +247,7 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 					"expect(watch_value()).toBe(2)",
 				),
 			);
-			await session.until((output) => passes(output) >= 2);
+			await session.until(({ stderr }) => passes(stderr) >= 2);
 			expect(await session.stop(), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -261,11 +260,11 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		cpSync(fixture, project, { recursive: true });
 		const session = watch(project);
 		try {
-			await session.until((output) => passes(output) >= 1);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
 			const testFile = path.join(project, "tests/native.test.ts");
 			const initial = readFileSync(testFile, "utf8");
 			writeFileSync(testFile, `${initial}\nvoid 1;\n`);
-			await session.until((output) => passes(output) >= 2);
+			await session.until(({ stderr }) => passes(stderr) >= 2);
 			const source = path.join(project, "native/watch.c");
 			writeFileSync(
 				source,
@@ -281,7 +280,7 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 					"expect(watch_value()).toBe(11)",
 				),
 			);
-			await session.until((output) => passes(output) >= 3);
+			await session.until(({ stderr }) => passes(stderr) >= 3);
 			expect(await session.stop("SIGINT"), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -299,10 +298,13 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		);
 		const session = watch(project);
 		try {
-			await session.until((output) => /Test watch generation \d+: failed\b/.test(output));
-			expect(session.output).toMatch(/\bSIGKILL\b/);
+			await session.until(
+				({ stdout, stderr }) =>
+					/Test watch generation \d+: failed\n/.test(stderr) &&
+					/\bSIGKILL\b/.test(stdout),
+			);
 			writeFileSync(source, valid);
-			await session.until((output) => passes(output) >= 1);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
 			expect(await session.stop(), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -319,8 +321,8 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		);
 		const session = watch(project);
 		try {
-			await session.until((output) => output.includes("ffi watch value 1\n"));
-			const [pid] = processes(session.output);
+			await session.until(({ stderr }) => stderr.includes("ffi watch value 1\n"));
+			const [pid] = processes(session.stderr);
 			expect(() => process.kill(pid!, 0)).not.toThrow();
 			expect(await session.stop(), session.output).toBe(0);
 			expect(() => process.kill(pid!, 0)).toThrow("ESRCH");
@@ -343,9 +345,11 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		);
 		const session = watch(project);
 		try {
-			await session.until((output) => output.includes("library headers do not compile"));
+			await session.until(({ stderr }) =>
+				stderr.includes("library headers do not compile"),
+			);
 			writeFileSync(header, valid);
-			await session.until((output) => passes(output) >= 1);
+			await session.until(({ stderr }) => passes(stderr) >= 1);
 			expect(await session.stop(), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -370,14 +374,14 @@ setInterval(() => {}, 60_000);\n`,
 	);
 	const session = supervise(project, ["dev", "main.mjs", "--status"]);
 	try {
-		await session.until(() => session.stdout.includes("value 1\n"));
+		await session.until(({ stdout }) => stdout.includes("value 1\n"));
 		replace(source, "return WATCH_VALUE;", "return WATCH_VALUE + 10;");
-		await session.until(() => session.stdout.includes("value 11\n"));
+		await session.until(({ stdout }) => stdout.includes("value 11\n"));
 		replace(header, "int watch_value(void);", "int watch_value(void;");
-		await session.until((output) => output.includes("build failed"));
+		await session.until(({ stderr }) => stderr.includes("build failed"));
 		replace(header, "int watch_value(void;", "int watch_value(void);");
 		replace(header, "WATCH_VALUE 1", "WATCH_VALUE 2");
-		await session.until(() => session.stdout.includes("value 12\n"));
+		await session.until(({ stdout }) => stdout.includes("value 12\n"));
 		expect(await session.stop(), "stopped cleanly").toBe(0);
 	} finally {
 		await session.stop();

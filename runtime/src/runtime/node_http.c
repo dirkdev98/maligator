@@ -5343,6 +5343,7 @@ static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const Ma
     if (state != nullptr && state->cancelled) {
         http_client_close_unassigned(vm, state);
     } else if (state != nullptr && state->assigned != nullptr) {
+        http_define(vm, request, "socket", state->assigned->socket);
         MalValue join;
         if (!mal_vm_get_static(vm, request, (const byte *) "joinDuplicateHeaders", &join)) {
             http_client_cancel(vm, state, vm->completion.value);
@@ -5352,7 +5353,6 @@ static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const Ma
         state->join_duplicate_headers = mal_value_is_truthy(join);
         state->socket_published = true;
         if (state->has_timeout) http_client_listen_timeout(state);
-        http_define(vm, request, "socket", state->assigned->socket);
         mal_node_events_emit_named(vm, request, "socket", &state->assigned->socket);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             // Node's _flush emits 'drain' when the socket took what the request buffered.

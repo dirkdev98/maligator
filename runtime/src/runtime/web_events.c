@@ -1009,10 +1009,12 @@ bool mal_abort_signal_listen_resistant(MalVm *vm, MalValue signal, MalValue call
     mal_gc_root(&root, roots, countof(roots));
     if (mal_vm_get_static(vm, roots[0], (const byte *) "addEventListener", &roots[1])) {
         if (mal_value_is_undefined(vm->event_resist_stop_key)) {
-            vm->event_resist_stop_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+            vm->event_resist_stop_key = mal_value_from_symbol(mal_symbol_new(&vm->heap,
+                mal_intrinsic_static_ascii(vm, (const byte *) "kResistStopPropagation")));
         }
         roots[4] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
-        MalPropertyDesc flag = mal_intrinsic_data_desc(mal_value_new_boolean(true), MAL_PROPERTY_NONE);
+        // Forwarding wrappers can spread the options before registering the listener.
+        MalPropertyDesc flag = mal_intrinsic_data_desc(mal_value_new_boolean(true), MAL_PROPERTY_ENUMERABLE);
         mal_object_define_own(mal_value_to_object(roots[4]),
             mal_key_from_value(vm->event_resist_stop_key), &flag);
         MalCompletion completion = mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 3);
@@ -1023,10 +1025,23 @@ bool mal_abort_signal_listen_resistant(MalVm *vm, MalValue signal, MalValue call
 }
 
 void mal_abort_signal_unlisten(MalVm *vm, MalValue signal, MalValue callback) {
-    MalEventTargetObject *target = abort_signal_this(signal);
-    if (target != nullptr) {
-        event_target_remove(target, mal_intrinsic_static_ascii(vm, (const byte *) "abort"), callback, false);
+    if (abort_signal_this(signal) == nullptr || !mal_value_is_callable(callback)) return;
+    MalCompletion pending = vm->completion;
+    MalValue roots[] = {signal, MAL_VALUE_UNDEFINED,
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "abort")),
+        callback, pending.value};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    // A wrapper can register a different function and remove it through the paired method.
+    if (mal_vm_get_static(vm, roots[0], (const byte *) "removeEventListener", &roots[1])
+        && mal_value_is_callable(roots[1])) {
+        mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 2);
     }
+    event_target_remove(mal_value_to_event_target_object(roots[0]),
+        mal_value_to_string(roots[2]), roots[3], false);
+    vm->completion = pending;
+    mal_gc_unroot(&root);
 }
 
 bool mal_abort_signal_is_signal(MalValue value) {

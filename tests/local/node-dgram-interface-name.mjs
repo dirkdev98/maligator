@@ -5,8 +5,8 @@ const socket = createSocket("udp6");
 try {
 	socket.bind(0, "::");
 	await once(socket, "listening");
-	socket.addMembership("ff02::114", "::%test_loopback");
-	socket.dropMembership("ff02::114", "::%test_loopback");
+	socket.addMembership("ff02::114", "::%test_lo_é");
+	socket.dropMembership("ff02::114", "::%test_lo_é");
 } finally {
 	await new Promise((resolve) => socket.close(resolve));
 }

@@ -156,11 +156,16 @@ const cases = {
 		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const agent = new Agent({ maxSockets: 1 });
 		try {
+			const readSocket = function () {
+				return !!this.socket;
+			};
 			const requests = [
+				[{}, readSocket, "12, 18"],
 				[{ joinDuplicateHeaders: false }, true, "12, 18"],
 				[{}, undefined, "12"],
 				[{ joinDuplicateHeaders: true }, undefined, "12, 18"],
 				[{ joinDuplicateHeaders: true }, false, "12"],
+				[{}, readSocket, "12, 18"],
 			];
 			await Promise.all(
 				requests.map(async ([options, override, expected]) => {
@@ -181,7 +186,9 @@ const cases = {
 							},
 						);
 						assert.ok(Object.hasOwn(outgoing, "joinDuplicateHeaders"));
-						if (override !== undefined) {
+						if (typeof override === "function") {
+							Object.defineProperty(outgoing, "joinDuplicateHeaders", { get: override });
+						} else if (override !== undefined) {
 							outgoing.joinDuplicateHeaders = override;
 							outgoing.once("socket", () => {
 								outgoing.joinDuplicateHeaders = !override;

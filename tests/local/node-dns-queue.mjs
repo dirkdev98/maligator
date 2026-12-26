@@ -5,14 +5,13 @@ import { once } from "node:events";
 import { dnsReply, readQuestion } from "./node-dns-loopback.mjs";
 
 const server = dgram.createSocket("udp4");
-let release;
+let holding = true;
 const { promise: held, resolve: onHeld } = Promise.withResolvers();
 server.on("message", (query, remote) => {
 	const question = readQuestion(query);
 	const answer = () =>
 		server.send(dnsReply(query, question, [[192, 0, 2, 1]]), remote.port, remote.address);
-	if (question.name === "held.test") {
-		release = answer;
+	if (question.name === "held.test" && holding) {
 		onHeld();
 	} else {
 		answer();
@@ -55,7 +54,8 @@ try {
 	});
 	await Promise.resolve();
 	assert.equal(schedulingError, undefined);
-	release();
+	// The held datagram may have expired. Answer the worker's next retry.
+	holding = false;
 	assert.deepEqual(await unrelated, ["192.0.2.1"]);
 	assert.deepEqual(await resumed, ["192.0.2.1"]);
 } finally {
