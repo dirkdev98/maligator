@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import plugin from "../src/index.ts";
 
 const examples = path.join(import.meta.dirname, "examples");
@@ -28,10 +28,10 @@ interface OxlintReport {
 	diagnostics: Array<{ code?: string; filename: string }>;
 }
 
-function lintExamples(rule: string): OxlintReport {
+function lintExamples(): OxlintReport {
 	const result = spawnSync(
 		process.execPath,
-		[oxlint, "-c", config, "--format", "json", path.join(examples, rule)],
+		[oxlint, "-c", config, "--format", "json", examples],
 		{ cwd: examples, encoding: "utf8" },
 	);
 	expect(result.stderr).toBe("");
@@ -39,13 +39,22 @@ function lintExamples(rule: string): OxlintReport {
 }
 
 describe("documented examples", () => {
+	let report: OxlintReport;
+	beforeAll(() => {
+		report = lintExamples();
+	});
 	const rules = new Set([...Object.keys(plugin.rules), ...readdirSync(examples)]);
 	for (const rule of rules) {
 		it(`flag every bad ${rule} example and none of the good ones`, () => {
 			const files = readdirSync(path.join(examples, rule));
 			const flagged = new Set(
-				lintExamples(rule)
-					.diagnostics.filter(({ code }) => code?.endsWith(`(${rule})`))
+				report.diagnostics
+					.filter(
+						({ code, filename }) =>
+							code?.endsWith(`(${rule})`) &&
+							path.dirname(path.relative(examples, path.resolve(examples, filename))) ===
+								rule,
+					)
 					.map(({ filename }) => path.basename(filename)),
 			);
 			expect([...flagged].sort()).toEqual(

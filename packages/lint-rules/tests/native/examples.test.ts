@@ -49,7 +49,7 @@ function linkedSymbols(binary: string): Array<string> {
 		.map((line) => line.trim().split(/\s+/).at(-1)?.replace(/^_/u, "") ?? "");
 }
 
-function run(file: string): Run {
+function run(file: string, collectSymbols: boolean): Run {
 	const built = buildNativeBinaryResult({
 		fixture: path.relative(process.cwd(), file),
 		name: path.basename(file).replace(/\.[a-z]+$/u, ""),
@@ -63,7 +63,7 @@ function run(file: string): Run {
 		env: { ...process.env, MAL_PERF_STATS: "1" },
 		encoding: "utf8",
 	});
-	const symbols = linkedSymbols(built.binaryPath);
+	const symbols = collectSymbols ? linkedSymbols(built.binaryPath) : [];
 	const ic = (name: string) => counter(result.stderr, "[perf-ic-stats]", name);
 	return {
 		status: result.status,
@@ -191,9 +191,17 @@ describe("documented examples compiled by Maligator", () => {
 			const cost = costs[rule];
 			expect(cost, `no cost check for ${rule}`).toBeDefined();
 			const directory = path.join(examples, rule);
-			const good = run(path.join(directory, `${example}.good${extension}`));
+			const collectSymbols =
+				rule === "no-class-assign" || rule === "no-dynamic-global-access";
+			const good = run(
+				path.join(directory, `${example}.good${extension}`),
+				collectSymbols,
+			);
 			behavesLikeNode(good);
-			cost!(run(path.join(directory, `${example}.bad${extension}`)), good);
+			cost!(
+				run(path.join(directory, `${example}.bad${extension}`), collectSymbols),
+				good,
+			);
 		},
 	);
 });

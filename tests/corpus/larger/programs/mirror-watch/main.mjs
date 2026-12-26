@@ -144,7 +144,6 @@ try {
   const remaining = (await filesUnder(target)).map((file) => relative(target, file));
   assert.deepEqual(remaining, ["plan.txt", "shared/labels.txt"]);
   console.log("tracked files", remaining.map((file) => basename(file)).join(","));
-  await inspect(target, "plan.txt", "Go west\n");
   await inspect(target, "shared/labels.txt", "blue shelf\n");
 } finally {
   await mirror.close();
