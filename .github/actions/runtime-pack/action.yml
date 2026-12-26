@@ -12,6 +12,9 @@ inputs:
     description: Restore and publish the pack preparation caches.
     required: false
     default: "true"
+  kind:
+    description: Prepare the ordinary driver pack or the host's compiled Test262 pack.
+    default: driver
   sanitizer:
     description: Instrumentation for the pack the job uses.
     required: false
@@ -38,10 +41,11 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
       run: |
-        variants=$(printf '%s\n' "$SANITIZER $SANITIZERS" | shasum -a 256 | cut -c1-16)
+        variants=$(printf '%s\n' "$KIND $SANITIZER $SANITIZERS" | shasum -a 256 | cut -c1-16)
         echo "prefix=maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-$variants-" >> "$GITHUB_OUTPUT"
 
     # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
@@ -115,10 +119,28 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        KIND: ${{ inputs.kind }}
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
       run: |
-        pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+        case "$KIND" in
+          driver)
+            pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+            ;;
+          test262)
+            test "$SANITIZER" = none && test -z "$SANITIZERS"
+            pack_json="$(node --input-type=module -e '
+              import { prepareTest262Product } from "./src/test262/pack.ts";
+              // The native backend prepares the same pack without building the
+              // portable runner. The shard builds that runner with its own inputs.
+              const { packJson, packHit, packMs, target } = prepareTest262Product("native");
+              if (target !== process.env.TARGET) throw new Error("unexpected Test262 pack target");
+              process.stderr.write(JSON.stringify({ packHit, packMs }) + "\n");
+              console.log(packJson);
+            ')"
+            ;;
+          *) echo "Unknown runtime pack kind: $KIND" >&2; exit 1 ;;
+        esac
         pack_json="${pack_json##*$'\n'}"
         test -f "$pack_json"
         packs=("$(dirname "$pack_json")")

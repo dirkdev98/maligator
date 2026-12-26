@@ -229,11 +229,10 @@ and CI job budgets remain separate.
 
 Pull requests and pushes to `main` run the canonical check tier on Linux x64 and
 Linux ARM64, the smoke tier on macOS ARM, and the full tier's [driver lane](#driver-lane)
-on all three. The
-macOS gate also verifies isolate ownership after Worker joins. The active `main` gate finishes while the newest push waits; newer pushes
-replace its pending successor. Pull request updates cancel superseded runs. The
-Linux quality lane runs first. Standards and the native shards start once it
-passes, using each runner's four-worker budget:
+on all three. The macOS gate also verifies isolate ownership after Worker joins. The
+active `main` gate finishes while the newest push waits; newer pushes replace its pending
+successor. Pull request updates cancel superseded runs. Linux quality, standards and native
+shards start together, using each runner's four-worker budget:
 
 ```sh
 npm run test:check -- --workers 4 --lane quality
@@ -276,15 +275,16 @@ as `linux-diagnostic-<run>-<attempt>`. The entry point receives its directory th
 `DIAGNOSTIC_DIR`; keep generated evidence beneath `.cache/linux-diagnostic`.
 
 The native-remainder workflow runs on pushes to `main`, Saturdays at 02:43 UTC,
-and manual dispatch. Linux x64, Linux ARM64 and macOS ARM each run separate native
-and sanitizer shards with a three-hour limit per job. For a push, a Linux job gives CI
-smoke time to claim a macOS runner before submitting the last sanitizer shard.
-GitHub queues that shard until a macOS runner frees up. The slot check is bounded so
-a delayed or superseded CI run cannot hold up the remainder.
+and manual dispatch. Linux x64 and Linux ARM64 run separate native and sanitizer
+shards. macOS runs three shards that balance native, UBSan and leak audit work in one
+partition. Smoke and driver acceptance use two more macOS runners. Set the repository
+variable `MALIGATOR_MACOS_RUNNER` to select an ARM runner label for these jobs. The
+default is `macos-15`.
 
 ```sh
-npm run test:native:remainder -- --workers 4 --lane native --shard 1/3
-npm run test:native:remainder -- --workers 4 --lane sanitizer --shard 1/2
+npm run test:native:remainder -- --workers 4 --lane native --shard 1/5
+npm run test:native:remainder -- --workers 4 --lane sanitizer --shard 1/3
+npm run test:native:remainder -- --workers 3 --lane remainder --shard 1/3
 ```
 
 This derives the remaining native files from the same manifests as the full gate,
@@ -297,9 +297,11 @@ live postgres.js suites. Scheduled and explicitly dispatched runs have their own
 queues so a push cannot replace them while they wait.
 
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
-run the full-only unit tests, the installed CLI check, compiled WPT and the npm program
-corpus. The short checks run Rust runtime tests, the notice check, focused Test262 and
-WPT GC coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
+run the slow units, the installed CLI check, compiled WPT and the npm program corpus.
+The slow unit shards cover the full-only files outside the driver lane, plus pack
+relocation after fresh fixture preparation. Independent quick checks cover Rust runtime
+tests, third-party notices, focused Test262 and WPT GC coverage, and the GC helper race
+under ThreadSanitizer. The full Test262 corpus
 runs in its own workflow beside CI; these jobs do not update either baseline.
 
 The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
@@ -340,8 +342,9 @@ them against the committed baseline. The report job merges the reports and check
 raw inventories against the pinned corpus with `scripts/test262-audit.ts`. Missing or
 overlapping coverage, mismatched inputs and regressions each fail the workflow. The
 report annotates the run with regression and improvement counts, and keeps the merged
-report for fourteen days. A manually dispatched run has its own concurrency group per
-ref.
+report for fourteen days. Refresh the Test262 scheduling weights from raw inventory
+files with `node scripts/test262-durations.ts <inventory.jsonl>...`. A manually dispatched
+run has its own concurrency group per ref.
 
 The Publish Test262 results workflow joins a successful CI push run and an audited
 Test262 push report for the same SHA. While that revision is still `main`, it maintains
@@ -357,10 +360,11 @@ against a prepared runtime pack: the entries of `tests/test-suite-unit-full-only
 that match a glob pattern in `tests/test-suite-unit-driver.txt`, so a new test under
 `tests/poc/` joins the lane without a second registration. The full tier runs them as
 a stage of their own instead of in the full-only stage. CI runs the lane on each host
-a pack targets, in two shards beside the check gate:
+a pack targets. Three shards run on each Linux architecture and two run on macOS, one
+of them on the smoke runner after smoke:
 
 ```sh
-npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/2   # Linux
+npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/3   # Linux
 npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   # macOS ARM
 ```
 
@@ -377,18 +381,12 @@ nor reads their reports, and their artifacts are named apart from its
 source-bound report is retained for fourteen days as
 `driver-<host>-reports-<run>-<attempt>`.
 
-The driver jobs cache the pack's runtime libraries with `scripts/ci-native-cache.ts`,
-in one line per runner image and target. The action imports the line's newest
-snapshot, prepares, exports the shared stages that preparation read or built, and
-saves a replacement only when its digest changed, on pull requests as well as on
-`main`. It then deletes the older snapshots of the line. The prepared pack itself is
-not cached: its identity covers the digests of those libraries, so preparation
-resolves them either way, and staging a pack from warm libraries takes seconds.
-Unlike the native lines, the Linux job also caches the pinned Zig and Zig's global
-cache, which holds the glibc stubs, C++ runtime and compiler-rt that Zig's driver
-builds for the pack's link. That entry is keyed on `src/toolchain-fetch.ts`, which pins
-Zig, and `src/runtime-target.ts`, which sets the target and flags of those builds. A
-change to the latter starts from the previous entry of the same Zig release.
+The runtime-pack action restores prepared packs with their content-addressed runtime
+libraries. Each cache line is scoped to the runner image, target and variants it
+prepares. The pack preparer recomputes its identity from the current inputs and verifies
+every file of a matching pack before using it. Linux also restores pinned Zig and its
+global library cache. The full Test262 shards prepare their own realms and
+runtime-compiler variant. The scheduled native remainder exercises cold preparation.
 
 ## Worker budgets
 

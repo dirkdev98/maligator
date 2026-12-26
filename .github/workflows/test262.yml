@@ -46,10 +46,11 @@ jobs:
 
       # Sets up the pinned Zig and LLD the runner's realms pack is linked with, and restores
       # the runtime libraries the CI lanes prepared.
-      - name: Prepare the x86-64 Linux runtime pack
+      - name: Prepare the compiled Test262 runtime pack
         uses: ./.github/actions/runtime-pack
         with:
           target: x86_64-unknown-linux-gnu
+          kind: test262
 
       - name: Prepare a candidate corpus
         if: github.event_name == 'workflow_dispatch' && inputs.corpus_revision != ''
