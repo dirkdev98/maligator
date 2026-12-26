@@ -197,6 +197,70 @@ check(
 	"abc".search(customExecSearch) === 7 && customExecCalls === 1,
 );
 
+function genericSearch(previous, after, expectRestore) {
+	let reads = 0;
+	const events = [];
+	const writes = [];
+	const receiver = {
+		get lastIndex() {
+			events.push("get");
+			return reads++ === 0 ? previous : after();
+		},
+		set lastIndex(value) {
+			events.push("set");
+			writes.push(value);
+		},
+		exec() {
+			events.push("exec");
+			return { index: 4 };
+		},
+	};
+	const startsAtZero = Object.is(previous, 0);
+	const expectedEvents = ["get"];
+	if (!startsAtZero) expectedEvents.push("set");
+	expectedEvents.push("exec", "get");
+	if (expectRestore) expectedEvents.push("set");
+	return (
+		originalSearch.call(receiver, "abcdef") === 4 &&
+		events.join(",") === expectedEvents.join(",") &&
+		(startsAtZero || Object.is(writes[0], 0)) &&
+		(!expectRestore || Object.is(writes.at(-1), previous))
+	);
+}
+
+const searchCodes = [97, 98, 99, 100, 101, 102, 103, 104, 105];
+const freshSearchIndex = () => String.fromCharCode(...searchCodes);
+const freshBigIndex = () => BigInt("123456789012345678901234567890");
+const previousObjectIndex = {};
+check(
+	"search skips restoring equal strings",
+	genericSearch(freshSearchIndex(), freshSearchIndex, false),
+);
+check(
+	"search skips restoring equal BigInts",
+	genericSearch(freshBigIndex(), freshBigIndex, false),
+);
+check(
+	"search skips restoring NaN",
+	genericSearch(NaN, () => NaN, false),
+);
+check(
+	"search leaves positive zero alone",
+	genericSearch(0, () => 0, false),
+);
+check(
+	"search restores negative zero after positive zero",
+	genericSearch(-0, () => 0, true),
+);
+check(
+	"search restores a changed string",
+	genericSearch(freshSearchIndex(), () => "changed", true),
+);
+check(
+	"search restores a distinct object",
+	genericSearch(previousObjectIndex, () => ({}), true),
+);
+
 function projectedExec(regexp, value) {
 	const match = regexp.exec(value);
 	if (match === null) return "none";

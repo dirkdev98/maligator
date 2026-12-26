@@ -2288,21 +2288,6 @@ static bool regexp_flags_has(MalString *flags, c16 ch) {
     return false;
 }
 
-static bool regexp_same_value(MalValue a, MalValue b) {
-    if (mal_ops_is_number(a) && mal_ops_is_number(b)) {
-        f64 x = mal_ops_number_as_f64(a);
-        f64 y = mal_ops_number_as_f64(b);
-        if (isnan(x) && isnan(y)) {
-            return true;
-        }
-        if (x == 0.0 && y == 0.0) {
-            return signbit(x) == signbit(y);
-        }
-        return x == y;
-    }
-    return a == b;
-}
-
 // SpeciesConstructor(rx, %RegExp%). Sets *ok=false on a pending throw.
 static MalValue regexp_species_constructor(MalVm *vm, MalValue rx, bool *ok) {
     *ok = true;
@@ -2397,7 +2382,7 @@ static MalValue regexp_proto_search(MalVm *vm, MalValue this_value, const MalVal
     if (!mal_vm_get_property(vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), &previous_last_index)) {
         return mal_value_new_undefined();
     }
-    if (!regexp_same_value(previous_last_index, mal_value_from_i32(0))) {
+    if (!mal_ops_same_value(previous_last_index, mal_value_from_i32(0))) {
         if (!regexp_set_last_index(vm, this_value, 0)) {
             return mal_value_new_undefined();
         }
@@ -2428,7 +2413,7 @@ static MalValue regexp_proto_search(MalVm *vm, MalValue this_value, const MalVal
     if (!mal_vm_get_property(vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), &current_last_index)) {
         return mal_value_new_undefined();
     }
-    if (!regexp_same_value(current_last_index, previous_last_index)) {
+    if (!mal_ops_same_value(current_last_index, previous_last_index)) {
         bool restore = mal_vm_set_property(
             vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), previous_last_index, this_value
         );
