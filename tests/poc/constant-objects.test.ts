@@ -56,6 +56,16 @@ describe.skipIf(!buildsNative)("constants of an object", () => {
 		expect(node).not.toBe("");
 	};
 
+	test("requires a successful exit even when the program printed the expected output", () => {
+		const target = sourceProject({
+			"main.js": 'console.log("expected"); process.exit(1);',
+		});
+		requireBuild("exit status fixture", build(target, pack));
+		expect(() => outputs(target)).toThrow(
+			expect.objectContaining({ status: 1, stdout: "expected\n" }),
+		);
+	});
+
 	test.each(
 		Object.entries(CHANGES).flatMap(([name, statements]) => [
 			[name, statements, OP],

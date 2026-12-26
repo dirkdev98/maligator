@@ -83,6 +83,7 @@ function expressions(byMember: Readonly<Record<string, string>>) {
 
 /** The C expression each member of the compiler's tables equals. */
 const TABLES: Readonly<Record<string, (member: string) => string | undefined>> = {
+	ArrayIterationMethod: prefixed("MAL_ARRAY_ITERATION_"),
 	BinaryCode: prefixed("MAL_POC_", {
 		shiftLeft: "SHL",
 		shiftRight: "SHR",

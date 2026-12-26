@@ -2,6 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { hash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type {
+	EmbedProducerUse,
+	ProducerCommand,
+} from "../contracts/platform/asset-producer-use.ts";
 import type { EmbeddedAsset } from "./assets.ts";
 import { BuildConfigError } from "./build-config-error.ts";
 import { atProcessEnd } from "./process-scratch.ts";
@@ -15,14 +19,6 @@ export interface EmbedProducer {
 /** A long-running producer; `url` names the server it answers on once ready. */
 export interface EmbedWatchProducer extends EmbedProducer {
 	readonly url?: string;
-}
-
-/** The commands that run a producer, and which one: `existing` runs none. */
-export interface EmbedProducerUse {
-	readonly build?: "build" | "existing";
-	readonly run?: "build" | "watch" | "existing";
-	readonly test?: "build" | "watch" | "existing";
-	readonly dev?: "build" | "watch" | "existing";
 }
 
 export interface EmbedProducers {
@@ -85,9 +81,6 @@ export function canonicalEmbedDeclaration(
 		...(request.use === undefined ? {} : { use: { ...request.use } }),
 	};
 }
-
-/** The Maligator commands an embed declaration's `use` option distinguishes. */
-export type ProducerCommand = "build" | "run" | "test" | "dev";
 
 /**
  * The producer `command` runs for a declaration. Tests use existing files unless told
@@ -170,7 +163,7 @@ export function runBuildProducers(
 interface RunningWatcher {
 	readonly child: ChildProcess;
 	readonly exited: Promise<string>;
-	ready?: Promise<void>;
+	readonly ready: Promise<void>;
 }
 
 function signalGroup(child: ChildProcess, name: NodeJS.Signals): void {
@@ -203,14 +196,14 @@ export class WatchProducers {
 		return this.#running.size > 0;
 	}
 
-	/** Start the watchers not yet running and wait until each `url` answers. */
+	/** Wait for each watcher to spawn and any configured `url` to answer. */
 	async ensure(tasks: ReadonlyArray<ProducerTask>): Promise<void> {
-		const pending: Array<Promise<void>> = [];
-		for (const task of tasks) {
-			if (task.mode !== "watch") continue;
-			const key = JSON.stringify(task.producer);
-			let watcher = this.#running.get(key);
-			if (watcher === undefined) {
+		await Promise.all(
+			tasks.map(async (task) => {
+				if (task.mode !== "watch") return;
+				const key = JSON.stringify(task.producer);
+				const watcher = this.#running.get(key);
+				if (watcher !== undefined) return watcher.ready;
 				const started = this.#start(task);
 				this.#running.set(key, started);
 				// One that stopped, before or after its server answered, starts again for
@@ -219,21 +212,28 @@ export class WatchProducers {
 				void started.exited.then(() => {
 					if (this.#running.get(key) === started) this.#running.delete(key);
 				});
-				watcher = started;
-			}
-			if (watcher.ready !== undefined) pending.push(watcher.ready);
-		}
-		await Promise.all(pending);
+				return started.ready;
+			}),
+		);
 	}
 
 	#start(task: ProducerTask): RunningWatcher {
 		const [executable, ...args] = task.producer.command;
 		this.#log(`Watching ${task.outputs.join(", ")}: ${describe(task.producer)}`);
-		const child = spawn(executable!, args, {
-			cwd: task.producer.cwd,
-			detached: process.platform !== "win32",
-			stdio: ["ignore", "inherit", "inherit"],
-		});
+		const startError = (error: unknown) =>
+			new BuildConfigError(
+				`cannot run ${describe(task.producer)}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		let child: ChildProcess;
+		try {
+			child = spawn(executable!, args, {
+				cwd: task.producer.cwd,
+				detached: process.platform !== "win32",
+				stdio: ["ignore", "inherit", "inherit"],
+			});
+		} catch (error) {
+			throw startError(error);
+		}
 		const exited = new Promise<string>((resolve) => {
 			child.once("error", (error) => resolve(error.message));
 			child.once("exit", (code, signal) =>
@@ -241,11 +241,18 @@ export class WatchProducers {
 			);
 		});
 		void exited.then(atProcessEnd(() => signalGroup(child, "SIGTERM")));
+		const spawned = new Promise<void>((resolve, reject) => {
+			child.once("spawn", resolve);
+			child.once("error", (error) => reject(startError(error)));
+		});
 		const url = task.producer.url;
 		return {
 			child,
 			exited,
-			ready: url === undefined ? undefined : this.#awaitUrl(task.producer, url, exited),
+			ready:
+				url === undefined
+					? spawned
+					: spawned.then(() => this.#awaitUrl(task.producer, url, exited)),
 		};
 	}
 

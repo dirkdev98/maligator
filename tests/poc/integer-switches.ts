@@ -25,7 +25,8 @@ const p = (v) => typeof v === "symbol" ? "sym" : typeof v === "object" || typeof
 for (const v of values) {
   const row = [one(v), none(v), few(v), min(v), dup(v), fall(v), loop([v, v]), mixed(v, 3), mixed(v, v), thrower(v), [...gen(v)].map(p).join("/"), await wait(v)];
   if (typeof v !== "bigint" && typeof v !== "symbol" && !(v && typeof v === "object" && Object.hasOwn(v, "valueOf"))) row.push(mask(v), num(v), Object.is(num(v), -0));
-  if (typeof v !== "object" && typeof v !== "function") row.push(long(v)); else row.push(long(v).length > 0);
+  const selected = long(v);
+  row.push(typeof v === "object" || typeof v === "function" ? selected.slice(0, 1) : selected);
   console.log(p(v), row.map(p).join());
 }
 console.log(counter());

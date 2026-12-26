@@ -21,6 +21,22 @@ function linkUrls(html: string): Array<string> {
 }
 
 describe("public documentation contracts", () => {
+	it("indexes padded, grouped and argument-bearing CLI flags under their commands", () => {
+		const { symbols } = documentationModel();
+		expect(symbols).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ name: "--production", url: "/api/cli#build" }),
+				expect.objectContaining({ name: "--artifact", url: "/api/cli#build" }),
+				expect.objectContaining({ name: "--no-cache", url: "/api/cli#build" }),
+				expect.objectContaining({
+					name: "--jobs",
+					signature: "--jobs <count>",
+					url: "/api/cli#compile",
+				}),
+			]),
+		);
+	});
+
 	it("documents the actual resolved build defaults", () => {
 		const defaults = resolveBuildConfig({});
 		const { symbols } = documentationModel();

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
@@ -18,8 +18,29 @@ describe("template literal string conversion", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
+		const boundaries = [63, 64, 65].map((count) => {
+			const substitutions = Array.from(
+				{ length: count },
+				(_, index) => `\${note(${index})}`,
+			).join("");
+			const values = Array.from({ length: count }, (_, index) => `[${index}]`).join("");
+			return `seen.length = 0;
+assert(\`${substitutions}\` === ${JSON.stringify(values)}, "template of ${count} parts");
+assert(seen.every((index, at) => index === at) && seen.length === ${count}, "coercion order for ${count} parts");`;
+		});
+		const fixture = path.join(outDir, "template-literal-coercion.js");
+		writeFileSync(
+			fixture,
+			`${readFileSync("tests/local/template-literal-coercion.js", "utf8")}
+const seen = [];
+function note(index) {
+	return { toString() { seen.push(index); return "[" + index + "]"; } };
+}
+${boundaries.join("\n")}
+`,
+		);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
-			fixture: "tests/local/template-literal-coercion.js",
+			fixture,
 			name: "template-literal-coercion",
 			mainFile: HOST_MAIN,
 			outDir,

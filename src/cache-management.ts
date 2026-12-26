@@ -243,14 +243,14 @@ function globalClearLock(root: string): string | undefined {
  * counts. Earlier releases put no owner in it, and no clear takes an hour.
  */
 function clearIsActive(lock: string | undefined): boolean {
-	if (lock === undefined || !existsSync(lock)) return false;
+	if (lock === undefined) return false;
 	try {
 		const { mtimeMs } = statSync(lock);
 		const owner = readdirSync(lock).find((name) => LOCK_OWNER.test(name));
 		return owner === undefined ? Date.now() - mtimeMs < HOUR : ownerIsAlive(owner);
-	} catch {
-		// It ended just now.
-		return false;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
@@ -857,9 +857,12 @@ export function beginCompilerStorePins(store: string): string {
 	if (!existsSync(marker)) writeFileSync(marker, "");
 	writeFileSync(file, "", { flag: "wx" });
 	removeAtProcessEnd(file);
-	if (clearIsActive(clear)) {
+	try {
+		if (clearIsActive(clear))
+			throw new Error("Maligator cache clear started concurrently");
+	} catch (error) {
 		removeBeforeProcessEnd(file);
-		throw new Error("Maligator cache clear started concurrently");
+		throw error;
 	}
 	return name;
 }
@@ -1266,9 +1269,12 @@ export function createCacheLease(
 		);
 		return { release() {} };
 	}
-	if (clearIsActive(clearLockPath)) {
+	try {
+		if (clearIsActive(clearLockPath))
+			throw new Error("Maligator cache clear started concurrently; retry the command");
+	} catch (error) {
 		rmSync(leasePath, { force: true });
-		throw new Error("Maligator cache clear started concurrently; retry the command");
+		throw error;
 	}
 	if (startCacheMaintenanceIfDue(root, { lowDiskOnly: true })) {
 		process.stderr.write(
@@ -1348,6 +1354,7 @@ export function releaseZigLocalCaches(): void {
 }
 
 class CacheMaintenanceBusy extends Error {}
+class CacheClearActive extends Error {}
 
 const LOCK_OWNER = /^owner-(\d+)-([a-z0-9]+)-[0-9a-f-]{36}$/;
 
@@ -1423,10 +1430,11 @@ function releasePruneLock(owner: string): void {
 function acquirePruneLock(root: string): string {
 	const lock = path.join(root, PRUNE_LOCK);
 	const defaultClear = globalClearLock(root);
-	if (clearIsActive(defaultClear)) throw new Error("Maligator cache clear is active");
+	if (clearIsActive(defaultClear))
+		throw new CacheClearActive("Maligator cache clear is active");
 	mkdirSync(root, { recursive: true });
 	const clear = defaultClear ?? compilerStoreClearLock(root);
-	if (clearIsActive(clear)) throw new Error("Maligator cache clear is active");
+	if (clearIsActive(clear)) throw new CacheClearActive("Maligator cache clear is active");
 	retireAbandonedPruneLock(root);
 	const previous = pruneOwner(root);
 	const recovering =
@@ -1455,7 +1463,7 @@ function acquirePruneLock(root: string): string {
 	}
 	try {
 		if (clearIsActive(clear))
-			throw new Error("Maligator cache clear started concurrently");
+			throw new CacheClearActive("Maligator cache clear started concurrently");
 		for (const name of pinEntries(root)) {
 			const pending = PRUNE_CLAIM.exec(name);
 			if (pending !== null && !ownerIsAlive(pending[2]!))
@@ -1880,7 +1888,7 @@ export interface CacheMaintenanceResult {
 /**
  * What background maintenance does: measure the cache, remove the scratch of finished
  * processes and, when it is over budget or its volume is short of space, prune it back.
- * Returns nothing while another maintenance or prune holds the cache.
+ * Returns nothing if a maintenance, prune or clear holds the cache.
  */
 export function maintainMaligatorCache(
 	options: Pick<
@@ -1892,8 +1900,10 @@ export function maintainMaligatorCache(
 	let lockPath: string;
 	try {
 		lockPath = acquirePruneLock(root);
-	} catch {
-		return undefined;
+	} catch (error) {
+		if (error instanceof CacheMaintenanceBusy || error instanceof CacheClearActive)
+			return undefined;
+		throw error;
 	}
 	try {
 		const nowMs = options.nowMs ?? Date.now();

@@ -5,8 +5,9 @@ import {
 	test262Key,
 	test262RowsByFile,
 } from "./inventory.ts";
-import type { Test262Counts, Test262Row } from "./inventory.ts";
+import type { Test262Counts, Test262ReferenceRow, Test262Row } from "./inventory.ts";
 import type { Test262Plan, Test262PlannedKey } from "./plan.ts";
+import { test262FoldedRegressions } from "./policy.ts";
 import type { Test262Variant } from "./policy.ts";
 import { test262ComparableFrozen } from "./report.ts";
 import type { Test262CombinedReport } from "./report.ts";
@@ -26,6 +27,7 @@ export type Test262AuditFault =
 	| "wrong-shard"
 	| "missing-shard"
 	| "fold"
+	| "transitions"
 	| "counts"
 	| "unknown"
 	| "aborted"
@@ -52,9 +54,7 @@ export interface Test262AuditInput {
 	readonly plan: Test262Plan;
 	readonly baseline: Readonly<Test262Output["results"]>;
 	/** Rows of an earlier accepted run, which a changed plan or policy can't argue away. */
-	readonly reference?: ReadonlyArray<
-		Pick<Test262Row, "path" | "strictness" | "goal" | "verdict">
-	>;
+	readonly reference?: ReadonlyArray<Test262ReferenceRow>;
 }
 
 /** Verdicts that leave a key without a language verdict an accepted run can rely on. */
@@ -166,10 +166,13 @@ function auditReport(
 				...where,
 			});
 		const required = planned?.expected ?? row.expected;
-		if (row.verdict === "PASSED" && !test262PassEvidence(required, row.actual))
+		if (
+			row.verdict === "PASSED" &&
+			!test262PassEvidence(required, row.actual, row.exitCode)
+		)
 			fail({
 				fault: "wrong-diagnostic",
-				message: `${row.key} passed with ${JSON.stringify(row.actual ?? null)}, but the test requires ${JSON.stringify(required)}`,
+				message: `${row.key} passed with ${JSON.stringify(row.actual ?? null)}${row.exitCode === undefined ? "" : ` (exit ${row.exitCode})`}, but the test requires ${JSON.stringify(required)}`,
 				...where,
 			});
 		const earlier = reference.get(variantKey(row.path, row.strictness));
@@ -195,9 +198,15 @@ function auditReport(
 				strictness,
 			});
 	const files = test262RowsByFile(rows);
+	const foldedResults = new Map(
+		[...files].map(([path, fileRows]) => [
+			path,
+			test262Fold(fileRows.map(({ verdict }) => verdict)),
+		]),
+	);
 	for (const path of Object.keys(report.results)) {
-		const fileRows = files.get(path);
-		if (fileRows === undefined) {
+		const folded = foldedResults.get(path);
+		if (folded === undefined) {
 			fail({
 				fault: "inventory",
 				message: `${path} has a folded result but no rows`,
@@ -205,7 +214,6 @@ function auditReport(
 			});
 			continue;
 		}
-		const folded = test262Fold(fileRows.map(({ verdict }) => verdict));
 		if (folded !== report.results[path])
 			fail({
 				fault: "fold",
@@ -226,6 +234,27 @@ function auditReport(
 				message: `${path} has rows but no folded result`,
 				path,
 			});
+	if (report.complete) {
+		const transitions = {
+			regressions: test262FoldedRegressions(foldedResults, baseline),
+			improvements: [...foldedResults]
+				.filter(([path, verdict]) => baseline[path] === "FAILED" && verdict === "PASSED")
+				.map(([path]) => path),
+		};
+		for (const kind of ["regressions", "improvements"] as const) {
+			const reported = report[kind];
+			const expected = transitions[kind];
+			if (
+				!Array.isArray(reported) ||
+				reported.some((entry) => typeof entry !== "string") ||
+				!isDeepStrictEqual([...reported].sort(), expected.sort())
+			)
+				fail({
+					fault: "transitions",
+					message: `${label} lists ${kind} that disagree with its rows and the baseline`,
+				});
+		}
+	}
 	const counts: Test262Counts = test262Counts(rows);
 	if (!isDeepStrictEqual(counts, report.counts))
 		fail({

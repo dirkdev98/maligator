@@ -5913,10 +5913,18 @@ bool mal_builtin_array_default_map_guard(MalVm *vm, MalValue receiver) {
  */
 MalNativeFunctionCallback const
     mal_builtin_array_iteration_callbacks[MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT] = {
-        mal_builtin_array_for_each, mal_builtin_array_some, mal_builtin_array_every,
-        mal_builtin_array_find, mal_builtin_array_find_index, mal_builtin_array_map,
-        mal_builtin_array_filter, mal_builtin_array_reduce, mal_builtin_array_reduce_right,
-        mal_builtin_array_find_last, mal_builtin_array_find_last_index, mal_builtin_array_flat_map,
+        [MAL_ARRAY_ITERATION_FOR_EACH] = mal_builtin_array_for_each,
+        [MAL_ARRAY_ITERATION_SOME] = mal_builtin_array_some,
+        [MAL_ARRAY_ITERATION_EVERY] = mal_builtin_array_every,
+        [MAL_ARRAY_ITERATION_FIND] = mal_builtin_array_find,
+        [MAL_ARRAY_ITERATION_FIND_INDEX] = mal_builtin_array_find_index,
+        [MAL_ARRAY_ITERATION_MAP] = mal_builtin_array_map,
+        [MAL_ARRAY_ITERATION_FILTER] = mal_builtin_array_filter,
+        [MAL_ARRAY_ITERATION_REDUCE] = mal_builtin_array_reduce,
+        [MAL_ARRAY_ITERATION_REDUCE_RIGHT] = mal_builtin_array_reduce_right,
+        [MAL_ARRAY_ITERATION_FIND_LAST] = mal_builtin_array_find_last,
+        [MAL_ARRAY_ITERATION_FIND_LAST_INDEX] = mal_builtin_array_find_last_index,
+        [MAL_ARRAY_ITERATION_FLAT_MAP] = mal_builtin_array_flat_map,
 };
 
 bool mal_builtin_array_default_species(MalVm *vm, MalValue receiver) {
@@ -5947,7 +5955,7 @@ bool mal_builtin_array_iteration_eligible_values(MalVm *vm, const MalValue *args
 #if MAL_REALMS
     eligible = eligible && mal_vm_callee_realm(vm, loaded_method) == vm->current_realm;
 #endif
-    if (eligible && (method_id == 5 || method_id == 6 || method_id == 11)) {
+    if (eligible && mal_array_iteration_uses_species((u32) method_id)) {
         eligible = mal_array_default_species(vm, recv);
     }
     return eligible;

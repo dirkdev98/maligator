@@ -1,8 +1,17 @@
+import { ASSET_PRODUCER_MODES } from "../../contracts/platform/asset-producer-use.ts";
+import type { ProducerCommand } from "../../contracts/platform/asset-producer-use.ts";
 import {
 	EVERY_PLATFORM_EFFECT,
 	NO_PLATFORM_EFFECTS,
 } from "../../contracts/platform/effects.ts";
 import type { PlatformEffects } from "../../contracts/platform/effects.ts";
+
+const assetProducerDefaults = {
+	build: "build",
+	run: "build",
+	test: "existing",
+	dev: "watch, or build without a watcher",
+} satisfies Record<ProducerCommand, string>;
 
 export type PlatformData =
 	| null
@@ -374,7 +383,12 @@ const assetTypes: ReadonlyArray<PlatformTypeDefinition> = [
 	),
 	workerType(
 		"EmbedProducerUse",
-		"{\n /** Defaults to build. */\n build?: 'build' | 'existing';\n /** Defaults to build. */\n run?: 'build' | 'watch' | 'existing';\n /** Defaults to existing. */\n test?: 'build' | 'watch' | 'existing';\n /** Defaults to watch, or build without a watcher. */\n dev?: 'build' | 'watch' | 'existing';\n}",
+		`{\n${Object.entries(ASSET_PRODUCER_MODES)
+			.map(
+				([command, modes]) =>
+					` /** Defaults to ${assetProducerDefaults[command as ProducerCommand]}. */\n ${command}?: ${modes.map((mode) => `'${mode}'`).join(" | ")};`,
+			)
+			.join("\n")}\n}`,
 		"Which producer each command runs. `existing` uses the files already on disk; a selected producer must be declared.",
 	),
 	workerType(

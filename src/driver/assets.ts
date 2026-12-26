@@ -3,12 +3,9 @@ import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ProducerCommand } from "../../contracts/platform/asset-producer-use.ts";
 import { canonicalEmbedDeclaration, producerMode } from "../asset-producers.ts";
-import type {
-	EmbedDeclaration,
-	EmbedRequest,
-	ProducerCommand,
-} from "../asset-producers.ts";
+import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
 import { matchAssetPath } from "../assets.ts";
 import type { CompressedAssetFile, IncludedAsset } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";

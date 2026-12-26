@@ -143,7 +143,28 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_pop_dense(
  */
 bool mal_builtin_array_iteration_eligible_values(MalVm *vm, const MalValue *args);
 
-#define MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT 12
+enum MalArrayIterationMethod {
+    MAL_ARRAY_ITERATION_FOR_EACH = 0,
+    MAL_ARRAY_ITERATION_SOME,
+    MAL_ARRAY_ITERATION_EVERY,
+    MAL_ARRAY_ITERATION_FIND,
+    MAL_ARRAY_ITERATION_FIND_INDEX,
+    MAL_ARRAY_ITERATION_MAP,
+    MAL_ARRAY_ITERATION_FILTER,
+    MAL_ARRAY_ITERATION_REDUCE,
+    MAL_ARRAY_ITERATION_REDUCE_RIGHT,
+    MAL_ARRAY_ITERATION_FIND_LAST,
+    MAL_ARRAY_ITERATION_FIND_LAST_INDEX,
+    MAL_ARRAY_ITERATION_FLAT_MAP,
+    MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT,
+};
+
+static inline bool mal_array_iteration_uses_species(u32 index) {
+    return index == MAL_ARRAY_ITERATION_MAP ||
+           index == MAL_ARRAY_ITERATION_FILTER ||
+           index == MAL_ARRAY_ITERATION_FLAT_MAP;
+}
+
 /** The builtin each `__arrayIterationEligible` method id stands for. */
 extern MalNativeFunctionCallback const
     mal_builtin_array_iteration_callbacks[MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT];
@@ -175,7 +196,7 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_el
     if (mal_vm_callee_realm(vm, method) != vm->current_realm) return false;
 #endif
     // map, filter and flatMap build their result with ArraySpeciesCreate.
-    if (index != 5 && index != 6 && index != 11) return true;
+    if (!mal_array_iteration_uses_species(index)) return true;
 #if MAL_PRIMORDIALS_LOCKED
     // The locked graph keeps %Array.prototype%.constructor; only an own one could redirect.
     if (array->shape != nullptr && array->shape->inline_count == 0 &&

@@ -513,6 +513,45 @@ promise_test(() => {
 		]);
 	});
 
+	it.each([
+		[
+			"nested object instead of undefined",
+			"assert_object_equals({ value: {} }, { value: undefined });",
+			"property value differs",
+		],
+		[
+			"unordered numeric comparison",
+			"assert_approx_equals(NaN, 10, 0.25);",
+			"to be within",
+		],
+		[
+			"normal return instead of throwing null",
+			"assert_throws_exactly(null, function() {});",
+			"expected exact thrown value",
+		],
+	])("reports %s as a failed subtest", (_label, assertion, message) => {
+		const parsed = runProgram(`test(function() { ${assertion} }, 'assertion');`);
+		expect(parsed.subtests).toHaveLength(1);
+		expect(parsed.subtests[0]?.status).toBe("FAIL");
+		expect(parsed.subtests[0]?.message).toContain(message);
+	});
+
+	it("compares nested properties without invoking their getters again", () => {
+		const parsed = runProgram(`
+test(function() {
+  function fixture() {
+    var reads = 0;
+    return { get value() {
+      if (++reads > 1) throw new Error("property read again");
+      return { nested: true };
+    } };
+  }
+  assert_object_equals(fixture(), fixture());
+}, "object getters");
+`);
+		expect(parsed.subtests).toMatchObject([{ status: "PASS" }]);
+	});
+
 	it("supports global timeouts, object assertions, and test cleanup", () => {
 		const source = String.raw`
 var original = globalThis.ReadableStream;

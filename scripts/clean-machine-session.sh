@@ -17,10 +17,12 @@ expect() {
 }
 
 "$maligator" init
-expect "$("$maligator" run)" "Hello, Maligator"
+greeting=$("$maligator" run)
+expect "$greeting" "Hello, Maligator"
 "$maligator" test
 executable=$("$maligator" build --production)
-expect "$("$executable")" "Hello, Maligator"
+greeting=$("$executable")
+expect "$greeting" "Hello, Maligator"
 
 cd "$small"
 "$maligator" init

@@ -1,5 +1,6 @@
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree, ParseError } from "meriyah";
+import { MAX_STRING_CONCAT_INPUTS } from "../../contracts/runtime/bytecode-operations.ts";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
@@ -127,7 +128,7 @@ import {
 	replaceAliasedRequests,
 } from "./request-aliases.ts";
 import type { RequestAliases } from "./request-aliases.ts";
-import { RUNTIME, STRING_CONCAT_MAX_INPUTS, runtime } from "./runtime-operations.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";
@@ -9143,7 +9144,7 @@ class FamilyLowering {
 			if (text !== "") parts.push(this.#string(quasi, text));
 			// Only unusually large templates need to collapse a group early.
 			if (
-				parts.length >= STRING_CONCAT_MAX_INPUTS - 1 &&
+				parts.length >= MAX_STRING_CONCAT_INPUTS - 1 &&
 				index + 1 < node.expressions.length
 			) {
 				const prefix = this.#runtime("templateConcat", position, parts);

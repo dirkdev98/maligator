@@ -1,7 +1,11 @@
 import type { ESTree } from "meriyah";
+import { ASSET_PRODUCER_MODES } from "../../contracts/platform/asset-producer-use.ts";
+import type {
+	EmbedProducerUse,
+	ProducerCommand,
+} from "../../contracts/platform/asset-producer-use.ts";
 import type {
 	EmbedProducer,
-	EmbedProducerUse,
 	EmbedRequest,
 	EmbedWatchProducer,
 } from "../asset-producers.ts";
@@ -303,7 +307,7 @@ function literalOptions(
 		}
 	}
 	for (const [command, choice] of Object.entries(options.use ?? {}))
-		if (choice !== "existing" && options[choice as "build" | "watch"] === undefined)
+		if (choice !== "existing" && options[choice] === undefined)
 			fail(
 				useNode!,
 				`${kind} option 'use.${command}' selects '${choice}', which the declaration does not define`,
@@ -349,26 +353,25 @@ function producerOptions(
 }
 
 function useOptions(node: ESTree.Node, kind: string, fail: Fail): EmbedProducerUse {
-	const use: Record<string, "build" | "watch" | "existing"> = {};
+	const use: EmbedProducerUse = {};
 	for (const { name, value, property } of literalProperties(
 		node,
 		`${kind} option 'use'`,
 		fail,
 	)) {
-		if (name !== "build" && name !== "run" && name !== "test" && name !== "dev")
+		if (!Object.hasOwn(ASSET_PRODUCER_MODES, name))
 			fail(
 				property,
-				`unknown ${kind} option 'use.${name}' (allowed: build, run, test, dev)`,
+				`unknown ${kind} option 'use.${name}' (allowed: ${Object.keys(ASSET_PRODUCER_MODES).join(", ")})`,
 			);
 		const choice = literalString(value);
-		const choices =
-			name === "build" ? ["build", "existing"] : ["build", "watch", "existing"];
-		if (choice === undefined || !choices.includes(choice))
+		const choices: ReadonlyArray<string> = ASSET_PRODUCER_MODES[name as ProducerCommand];
+		if (!choices.some((mode) => mode === choice))
 			fail(
 				value,
 				`${kind} option 'use.${name}' must be ${choices.map((entry) => `"${entry}"`).join(", ")}`,
 			);
-		use[name] = choice as "build" | "watch" | "existing";
+		Object.assign(use, { [name]: choice });
 	}
 	return use;
 }

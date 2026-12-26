@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -297,6 +298,32 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 });
 
 // A portable build reads no pack and links nothing, so it needs neither on any host.
+test.skipIf(!buildsNative)(
+	"the differential CLI rejects matching stdout from signalled processes",
+	() => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-diff-compiled-"));
+		try {
+			const fixture = path.join(directory, "fixture.mjs");
+			writeFileSync(fixture, 'process.kill(process.pid, "SIGKILL");');
+			const result = spawnSync(process.execPath, ["scripts/diff-compiled.ts", fixture], {
+				cwd: repositoryRoot,
+				encoding: "utf8",
+				env: { ...process.env, TMPDIR: directory },
+				timeout: 240_000,
+				killSignal: "SIGKILL",
+			});
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stdout).toContain("DIVERGENCE");
+			expect(result.stdout).toContain("compiled: SIGKILL");
+			expect(result.stdout).toContain("interpreter: SIGKILL");
+			expect(readdirSync(directory)).toEqual(["fixture.mjs"]);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+	300_000,
+);
+
 describe("portable image rebuilds", () => {
 	test("an unchanged image rebuild does no work and keeps the image", () => {
 		const space = workspace();

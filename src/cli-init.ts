@@ -102,30 +102,17 @@ function addTypeScriptTypes(
 ): string | undefined {
 	const options = config.compilerOptions;
 	const type = JSON.stringify(CLI_TYPES);
-	const objectStart = parsed.indexOf("{");
-	if (options === undefined) {
-		return insertMember(
-			source,
-			objectStart,
-			`"compilerOptions": { "types": [${type}] }`,
-			Object.keys(config).length > 0,
+	if (options === undefined || (isJsonObject(options) && options.types === undefined))
+		throw new InitError(
+			`to load ${CLI_TYPES} types, include a build file that imports the package or add a triple-slash types reference to an included declaration file`,
 		);
-	}
 	if (!isJsonObject(options)) throw new InitError("compilerOptions must be an object");
-	const optionsStart = propertyOffset(parsed, objectStart, "compilerOptions");
 	const types = options.types;
-	if (types === undefined) {
-		return insertMember(
-			source,
-			optionsStart,
-			`"types": [${type}]`,
-			Object.keys(options).length > 0,
-		);
-	}
 	if (!Array.isArray(types) || types.some((value) => typeof value !== "string")) {
 		throw new InitError("compilerOptions.types must be an array of strings");
 	}
 	if (types.includes(CLI_TYPES)) return undefined;
+	const optionsStart = propertyOffset(parsed, parsed.indexOf("{"), "compilerOptions");
 	const typesStart = propertyOffset(parsed, optionsStart, "types");
 	if (types.length === 0) return insertMember(source, typesStart, type, false);
 	let lastTypeStart = typesStart;

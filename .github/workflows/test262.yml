@@ -127,18 +127,6 @@ jobs:
           node scripts/test262-merge.ts .cache/mal-build/test262/report-compiled-normal-combined.json
           $(find .cache/test262-shards -name 'report-compiled-normal-combined-*.json' | sort)
 
-      - name: Summarize the complete report
-        id: summary
-        env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          report=.cache/mal-build/test262/report-compiled-normal-combined.json
-          test "$(jq -r .baseline.commit "$report")" = "$GITHUB_SHA"
-          node scripts/test262-ci.ts "$report" "$RUNNER_TEMP/test262-issue.md" "$RUN_URL" > "$RUNNER_TEMP/test262-summary.json"
-          echo "regressions=$(jq -r .regressions "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
-          echo "improvements=$(jq -r .improvements "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
-          jq -r '"::notice title=Test262::\(.regressions) regressions, \(.improvements) improvements"' "$RUNNER_TEMP/test262-summary.json"
-
       # Checks every key of the raw inventories against that plan. A failed audit skips
       # the baseline import below.
       - name: Audit the shard reports
@@ -152,6 +140,18 @@ jobs:
           node scripts/test262-audit.ts "${corpus_args[@]}" \
             --output .cache/mal-build/test262/audit.json \
             $(find .cache/test262-shards -name 'report-compiled-normal-combined-*.json' | sort)
+
+      - name: Summarize the complete report
+        id: summary
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          report=.cache/mal-build/test262/report-compiled-normal-combined.json
+          test "$(jq -r .baseline.commit "$report")" = "$GITHUB_SHA"
+          node scripts/test262-ci.ts "$report" "$RUNNER_TEMP/test262-issue.md" "$RUN_URL" > "$RUNNER_TEMP/test262-summary.json"
+          echo "regressions=$(jq -r .regressions "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
+          echo "improvements=$(jq -r .improvements "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
+          jq -r '"::notice title=Test262::\(.regressions) regressions, \(.improvements) improvements"' "$RUNNER_TEMP/test262-summary.json"
 
       - name: Retain the complete report
         if: always()

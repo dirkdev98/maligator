@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+	copyFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -18,6 +26,34 @@ function load(shard: Array<string>, items: ReadonlyArray<ShardItem>): number {
 		.filter((entry) => shard.includes(entry.id))
 		.reduce((total, entry) => total + entry.seconds.typical, 0);
 }
+
+describe("test suite timing refresh", () => {
+	it("keeps the existing table when a recognized job log has no timings", () => {
+		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-timing-refresh-"));
+		try {
+			mkdirSync(path.join(directory, "scripts"));
+			mkdirSync(path.join(directory, "tests"));
+			const script = path.join(directory, "scripts", "test-suite-durations.ts");
+			const log = path.join(directory, "job.log");
+			const output = path.join(directory, "tests", "test-suite-durations.json");
+			copyFileSync(
+				new URL("../scripts/test-suite-durations.ts", import.meta.url),
+				script,
+			);
+			writeFileSync(log, "Linux x64\tSet up Linux\tSetup aborted\n");
+			const previous =
+				'{"schema":5,"platforms":{"linux":{"files":{"tests/a.test.ts":[1,2]},"stages":{}}}}\n';
+			writeFileSync(output, previous);
+
+			const result = spawnSync(process.execPath, [script, log], { encoding: "utf8" });
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stderr).toContain("no Linux or macOS test durations");
+			expect(readFileSync(output, "utf8")).toBe(previous);
+		} finally {
+			rmSync(directory, { force: true, recursive: true });
+		}
+	});
+});
 
 describe("test suite shards", () => {
 	const items = [

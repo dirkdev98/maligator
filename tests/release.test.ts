@@ -53,6 +53,100 @@ function temporaryDirectory(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "maligator-release-"));
 }
 
+describe("clean-machine release smoke", () => {
+	it.each(["run", "executable"])(
+		"fails when %s prints the greeting and exits unsuccessfully",
+		(step) => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-clean-machine-status-"));
+			try {
+				const cli = path.join(directory, "maligator");
+				const executable = path.join(directory, "app");
+				const small = path.join(directory, "small");
+				mkdirSync(small);
+				writeFileSync(
+					cli,
+					`#!/bin/sh
+case "$1" in
+	run) echo "Hello, Maligator"; if [ "$FAIL_STEP" = run ]; then exit 23; fi ;;
+	build) echo "$EXECUTABLE" ;;
+esac
+`,
+					{ mode: 0o755 },
+				);
+				writeFileSync(
+					executable,
+					`#!/bin/sh
+echo "Hello, Maligator"
+if [ "$FAIL_STEP" = executable ]; then exit 23; fi
+`,
+					{ mode: 0o755 },
+				);
+				const session = new URL("../scripts/clean-machine-session.sh", import.meta.url);
+				const result = spawnSync(
+					"/bin/sh",
+					[
+						decodeURIComponent(session.pathname),
+						path.join(directory, "project"),
+						cli,
+						small,
+					],
+					{
+						encoding: "utf8",
+						env: { ...process.env, EXECUTABLE: executable, FAIL_STEP: step },
+						timeout: 2_000,
+					},
+				);
+				expect(result.status, result.stderr).toBe(23);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+});
+
+it("rejects a packaged Express program that fails after printing its success line", () => {
+	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-express-status-"));
+	let reports: string | undefined;
+	try {
+		const cli = path.join(directory, "maligator");
+		const app = path.join(directory, "express-app");
+		writeFileSync(
+			cli,
+			`#!/bin/sh
+case "$1" in
+	test) echo "2 passed, 0 failed in 1ms" ;;
+	build) echo "$EXPRESS_SMOKE_EXECUTABLE" ;;
+	*) exit 1 ;;
+esac
+`,
+			{ mode: 0o755 },
+		);
+		writeFileSync(
+			app,
+			'#!/bin/sh\necho "EXPRESS_ASSETS_SMOKE static payload"\necho "shutdown failed" >&2\nexit 23\n',
+			{
+				mode: 0o755,
+			},
+		);
+		const run = spawnSync(
+			process.execPath,
+			["scripts/selfhost-cli-check.ts", "--only", "Express", "--cli", cli],
+			{
+				encoding: "utf8",
+				env: { ...process.env, EXPRESS_SMOKE_EXECUTABLE: app },
+				timeout: 5_000,
+			},
+		);
+		if (run.pid !== undefined)
+			reports = path.resolve(".cache", "selfhost-cli", String(run.pid));
+		expect(run.status, run.stderr).toBe(1);
+		expect(run.stderr).toContain("Express smoke failed (23): shutdown failed");
+	} finally {
+		if (reports !== undefined) rmSync(reports, { force: true, recursive: true });
+		rmSync(directory, { force: true, recursive: true });
+	}
+});
+
 describe("build artifacts", () => {
 	it("creates a stable deployable layout with exact metadata and checksums", () => {
 		const root = temporaryDirectory();
