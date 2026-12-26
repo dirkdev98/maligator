@@ -41,12 +41,19 @@ switch (process.env.MAL_CHILD_COMPLETION_CASE) {
 	}
 	case "signal": {
 		for (const name of ["SIGTERM", "SIGXCPU"]) {
-			const child = spawn("sleep", ["10"], { stdio: "ignore" });
+			const child =
+				name === "SIGTERM"
+					? spawn("sleep", ["10"], { stdio: "ignore" })
+					: spawn("/bin/sh", ["-c", 'ulimit -c 0 && kill -XCPU "$$"'], {
+							stdio: "ignore",
+						});
 			await new Promise((resolve, reject) => {
 				child.on("error", reject);
-				child.on("spawn", () => {
-					if (!child.kill(name)) reject(new Error("kill failed"));
-				});
+				if (name === "SIGTERM") {
+					child.on("spawn", () => {
+						if (!child.kill(name)) reject(new Error("kill failed"));
+					});
+				}
 				child.on("exit", (code, signal) => {
 					console.log(
 						JSON.stringify(["exit", code, signal, child.exitCode, child.signalCode]),
