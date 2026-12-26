@@ -16,7 +16,9 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
+import type { BuildOptions } from "../../src/driver/build.ts";
 import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
+import { automaticPolicy } from "../../src/driver/pool.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
 	buildsNarrow,
@@ -93,39 +95,28 @@ function operandTests(): Array<string> {
 	return tests.map((test, at) => `seen.push(((n) => ${test})(n) ? ${at % 10} : "-")`);
 }
 
-/** Builds what the CLI has no flag for, since it exists for tests only. */
-function buildNarrow(space: Workspace, options: { pack: string; preciseRoots: boolean }) {
-	const products = {
-		narrow: path.join(space.root, "narrow"),
-		narrowSpillOnly: path.join(space.root, "narrow-spill-only"),
-	};
+/** A fresh compiler process for each fixture, with a separate build session per product. */
+function buildFixtureProducts(builds: ReadonlyArray<BuildOptions>): void {
+	const module = (name: string) =>
+		JSON.stringify(pathToFileURL(path.join(repositoryRoot, "src/driver", name)).href);
 	const source = `
-import { build } from ${JSON.stringify(pathToFileURL(path.join(repositoryRoot, "src/driver/build.ts")).href)};
-const { outputs, ...options } = JSON.parse(process.argv[1]);
-for (const [allocation, output] of outputs) await build({ ...options, allocation, output });
+import { readFileSync } from "node:fs";
+import { enableDriverCompileCache } from ${module("compile-cache.ts")};
+enableDriverCompileCache();
+const { build } = await import(${module("build.ts")});
+for (const options of JSON.parse(readFileSync(0, "utf8"))) {
+  try {
+    await build(options);
+  } catch (error) {
+    throw new Error(\`building \${options.output} failed\`, { cause: error });
+  }
+}
 `;
-	const built = spawnSync(
-		process.execPath,
-		[
-			"--input-type=module",
-			"--eval",
-			source,
-			JSON.stringify({
-				entry: space.entry,
-				store: space.store,
-				outputs: [
-					["narrow", products.narrow],
-					["narrow-spill-only", products.narrowSpillOnly],
-				],
-				persistence: "off",
-				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-				...options,
-			}),
-		],
-		{ encoding: "utf8" },
-	);
+	const built = spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
+		encoding: "utf8",
+		input: JSON.stringify(builds),
+	});
 	expect(built.status, built.stderr).toBe(0);
-	return products;
 }
 
 function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
@@ -154,24 +145,53 @@ function buildAll(
 	preciseRoots = false,
 ) {
 	const space = workspace(source, entry);
-	const roots = preciseRoots ? ["--precise-roots"] : [];
-	const native = ["--pack", mutablePack ?? pack, ...roots];
-	const portable = ["--product", "portable", ...roots];
-	if (mutablePack !== undefined) portable.push("--primordials", "mutable");
-	const allocated = build(space, path.join(space.root, "allocated"), native);
-	return {
-		space,
-		allocated,
-		spillOnly: build(space, path.join(space.root, "spill-only"), [
+	const allocated = path.join(space.root, "allocated");
+	const spillOnly = path.join(space.root, "spill-only");
+	const image = path.join(space.root, "app.image");
+	const schedule = automaticPolicy();
+	const base = {
+		entry: space.entry,
+		store: space.store,
+		...(preciseRoots ? { preciseRoots: true as const } : {}),
+	} as const;
+	const native = { ...base, product: "native", pack: mutablePack ?? pack } as const;
+	const products: Array<BuildOptions> = [
+		{ ...native, output: allocated, persistence: "full", schedule: automaticPolicy() },
+		{
 			...native,
-			"--allocation",
-			"spill-only",
-		]),
-		...(buildsNarrow
-			? buildNarrow(space, { pack: mutablePack ?? pack, preciseRoots })
-			: {}),
-		image: build(space, path.join(space.root, "app.image"), portable),
-	};
+			output: spillOnly,
+			allocation: "spill-only",
+			persistence: "full",
+			schedule,
+		},
+	];
+	const narrow = buildsNarrow
+		? {
+				narrow: path.join(space.root, "narrow"),
+				narrowSpillOnly: path.join(space.root, "narrow-spill-only"),
+			}
+		: undefined;
+	if (narrow !== undefined) {
+		const common = {
+			...native,
+			persistence: "off",
+			schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		} as const;
+		products.push(
+			{ ...common, output: narrow.narrow, allocation: "narrow" },
+			{ ...common, output: narrow.narrowSpillOnly, allocation: "narrow-spill-only" },
+		);
+	}
+	products.push({
+		...base,
+		product: "portable",
+		output: image,
+		persistence: "full",
+		schedule,
+		...(mutablePack === undefined ? {} : { primordials: "mutable" }),
+	});
+	buildFixtureProducts(products);
+	return { space, allocated, spillOnly, ...narrow, image };
 }
 
 function agreeWithNode(

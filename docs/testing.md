@@ -114,7 +114,11 @@ test:unit:full-only -- tests/poc/<file>`. A package under `packages/` keeps its 
 package can be published on its own. A new native test enters the full tier by default.
 Add it to a smoke or check manifest only when its signal and runtime fit that tier's
 fixed budget. Add an unusually slow unit or subprocess integration test to
-`tests/test-suite-unit-full-only.txt`; ordinary unit tests run in smoke/check.
+`tests/test-suite-unit-full-only.txt`. Ordinary unit tests run in smoke/check.
+Keep subprocess tests in the regular lane when they are fast and independent of a
+runtime pack. Tests that link an executable in the Vitest process run in the full-only
+lane, whose separate processes prevent Linux from inheriting another linker's write
+descriptor.
 
 Optimization regressions must establish that their fixture selects or executes the
 intended path, then verify observable behavior and relevant fallback cases. Prefer
