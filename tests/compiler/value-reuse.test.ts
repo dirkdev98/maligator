@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { OP_NAMES } from "../../src/compiler/ir.ts";
 import type { FamilyIr, Op } from "../../src/compiler/ir.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
@@ -622,6 +623,69 @@ describe("a proven own data slot keeps its value until something can change it",
 	test("a literal that never escapes keeps its fields across a call", () => {
 		const source = "export function f(g, a) { const p = { x: a }; g(p.x); return p.x }";
 		expect(count(optimized(source), "GetNamed")).toBe(0);
+	});
+});
+
+describe("an object is checked once for the private methods of a class", () => {
+	const checks = (members: string, name?: string) => {
+		const ir = optimized(`export class C { #m() { return 1 } ${members} }`, name);
+		const required = runtime("requirePrivate");
+		return ir.op.filter(
+			(code, index) => OP_NAMES[code] === "Runtime" && ir.a[index] === required,
+		).length;
+	};
+
+	test.each<readonly [name: string, members: string, left: number]>([
+		["two calls on one object", "f(o) { return o.#m() + o.#m() }", 1],
+		[
+			"another method and an accessor of the class",
+			"#n() { return 2 } get #g() { return 3 } f(o) { return o.#m() + o.#n() + o.#g }",
+			1,
+		],
+		["a call after other code ran", "f(o, g) { o.#m(); g(); return o.#m() }", 1],
+		["a call on another object", "f(o, p) { return o.#m() + p.#m() }", 2],
+		["an instance and a static method", "static #s() {} f(o) { o.#m(); o.#s() }", 2],
+		["a call after a branch with one", "f(o, c) { if (c) o.#m(); return o.#m() }", 2],
+		[
+			"a handler of a call on the object",
+			"f(o) { try { o.#m() } catch { return o.#m() } }",
+			2,
+		],
+		["`this` of a public method", "f() { return this.#m() }", 1],
+	])("%s", (_, members, left) => {
+		expect(checks(members)).toBe(left);
+	});
+
+	test.each<readonly [of: string, members: string, name: string, left: number]>([
+		[
+			"a method that is only called",
+			"#f() { return this.#m() } g() { this.#f() }",
+			"#f",
+			0,
+		],
+		["an accessor", "get #f() { return this.#m() } g() { return this.#f }", "get #f", 0],
+		[
+			"an arrow in it",
+			"#f() { const h = () => this.#m(); return h } g() { this.#f() }",
+			"h",
+			0,
+		],
+		["another object in it", "#f(o) { return o.#m() } g(o) { this.#f(o) }", "#f", 1],
+		[
+			"a method that the class hands out",
+			"#f() { return this.#m() } g() { return this.#f }",
+			"#f",
+			1,
+		],
+		["a static method", "static #f() { return this.#m() } g() { C.#f() }", "#f", 1],
+		[
+			"a function in it with a `this` of its own",
+			"#f() { return function h() { return this.#m() } } g() { this.#f() }",
+			"h",
+			1,
+		],
+	])("`this` in %s", (_, members, name, left) => {
+		expect(checks(members, name)).toBe(left);
 	});
 });
 

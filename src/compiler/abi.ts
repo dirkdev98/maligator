@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 118;
+export const PACK_ABI_VERSION = 119;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -84,6 +84,8 @@ export const HELPERS = {
 	loadPrivate: "_mal_poc_load_private",
 	storePrivate: "_mal_poc_store_private",
 	definePrivate: "_mal_poc_define_private",
+	requirePrivate: "_mal_poc_require_private",
+	hasPrivate: "_mal_poc_has_private",
 	hasProperty: "_mal_poc_has_property",
 	forInHas: "_mal_poc_for_in_has",
 	newContext: "_mal_poc_new_context",
@@ -620,6 +622,8 @@ export const PositionInitializer = {
 
 /** What a position table's name names: a called value, an iterated one, or a private member. */
 export const PositionName = { called: 0, iterated: 1, private: 2 } as const;
+/** What a private method or accessor has no function for: an assignment, a read or a write. */
+export const PrivateRefusal = { assign: 0, get: 1, set: 2 } as const;
 /** Stands before a byte of a name that a position table can't hold as it is. */
 export const NameEscape = { high: 1, control: 2 } as const;
 /** Ends every position table that has rows. */

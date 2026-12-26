@@ -345,6 +345,28 @@ export function run(mode, n) {
 		runs: guarded("loadPrivate"),
 	},
 	{
+		name: "private methods, missing brands and proxies",
+		source: `
+class Box {
+  #value = 11;
+  #read() { return this.#value; }
+  probeCall(receiver, n, cut, miss) {
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      try { total += (i < cut ? receiver : miss).#read(); }
+      catch (error) { if (error instanceof TypeError) total--; }
+    }
+    return total;
+  }
+}
+export function run(mode, n) {
+  const box = new Box();
+  const miss = new Proxy(box, {});
+  return box.probeCall(box, n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, miss);
+}`,
+		runs: guarded("requirePrivate"),
+	},
+	{
 		name: "destructured objects and nothing to destructure",
 		source: `
 function probe(n, cut, object, nullish) {

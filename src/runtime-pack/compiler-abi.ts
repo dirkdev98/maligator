@@ -86,6 +86,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		iterated: "MAL_POC_NAME_ITERATED",
 		private: "MAL_POC_NAME_PRIVATE",
 	}),
+	PrivateRefusal: prefixed("MAL_POC_REFUSAL_"),
 	NameEscape: prefixed("MAL_POC_NAME_ESCAPE_"),
 	PositionInitializer: expressions({
 		instance: "MAL_STACK_INITIALIZER_INSTANCE << MAL_POC_POSITION_INITIALIZER_SHIFT",

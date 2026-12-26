@@ -403,6 +403,13 @@ typedef enum MalPocNameKind {
     MAL_POC_NAME_PRIVATE,
 } MalPocNameKind;
 
+/* What a private method or accessor has no function for. */
+typedef enum MalPocPrivateRefusal {
+    MAL_POC_REFUSAL_ASSIGN,
+    MAL_POC_REFUSAL_GET,
+    MAL_POC_REFUSAL_SET,
+} MalPocPrivateRefusal;
+
 /* Before a byte of a name: it has its high bit too, or it is one of these two itself. */
 #define MAL_POC_NAME_ESCAPE_HIGH 1
 #define MAL_POC_NAME_ESCAPE_CONTROL 2
@@ -637,7 +644,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_BIGINT_LITERAL,
     MAL_POC_RUNTIME_LITERAL_DEFINE,
     MAL_POC_RUNTIME_LITERAL_PROTO,
-    MAL_POC_RUNTIME_ASSIGN_PRIVATE_METHOD,
+    MAL_POC_RUNTIME_REFUSE_PRIVATE,
     MAL_POC_RUNTIME_HOST_READ,
     MAL_POC_RUNTIME_MODULE_NAMESPACE,
     MAL_POC_RUNTIME_POPULATE_NAMESPACE,
@@ -649,8 +656,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_OBJECT_SPREAD,
     MAL_POC_RUNTIME_TO_NUMERIC,
     MAL_POC_RUNTIME_NUMERIC_UPDATE,
-    MAL_POC_RUNTIME_PRIVATE_ACCESSOR_GET,
-    MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET,
+    MAL_POC_RUNTIME_REQUIRE_PRIVATE,
     MAL_POC_RUNTIME_SLOPPY_THIS,
     MAL_POC_RUNTIME_ARGUMENTS_OBJECT,
     MAL_POC_RUNTIME_ASSIGN_CONSTANT,
@@ -1216,6 +1222,9 @@ MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record);
 MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key);
 MalValue mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValue value);
 MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalValue value);
+MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key);
+/* Throws unless `object` has the private name `key`. `write` words the error. */
+MalValue mal_poc_require_private(MalVm *vm, MalValue object, MalValue key, MalValue write);
 MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object);
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);

@@ -11,8 +11,17 @@ export interface EvalScopeLayout {
 		| undefined;
 	readonly privateNames?: ReadonlyArray<{
 		readonly name: string;
+		/** Where the name of a field is, or the brand of objects that have the methods. */
 		readonly index: number;
-		readonly kind?: "method" | "accessor";
+		/** The cells of the functions of a method or accessor. */
+		readonly methods?: Partial<
+			Readonly<
+				Record<
+					"method" | "get" | "set",
+					{ readonly index: number; readonly slot: number }
+				>
+			>
+		>;
 	}>;
 	readonly environments: ReadonlyArray<EvalScopeEnvironment>;
 	/** The target environment in the list. The global record has no live slot. */

@@ -7,6 +7,7 @@ import {
 	POSITION_LIMIT,
 	PositionInitializer,
 	PositionName,
+	PrivateRefusal,
 	ScriptDeclaration,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
@@ -543,9 +544,11 @@ type Member =
 			readonly kind: "private";
 			readonly name: string;
 			readonly object: number;
+			/** The name of a field, or the brand of an object that has the methods. */
 			readonly key: number;
-			readonly method?: number;
-			readonly accessor?: true;
+			readonly methods?: PrivateReads;
+			/** Whether nothing but an object with the brand can be here. */
+			readonly branded?: boolean;
 	  }
 	| {
 			readonly kind: "super";
@@ -553,6 +556,22 @@ type Member =
 			readonly receiver: number;
 			readonly key: number;
 	  };
+
+/** The functions that a private method or accessor stands for. */
+type PrivateFunctions<Value> = Partial<Record<"method" | "get" | "set", Value>>;
+
+/** What reads each of those functions. */
+type PrivateReads = PrivateFunctions<() => number>;
+
+/**
+ * A private method or accessor. Its functions are the same for every object that one
+ * evaluation of the class made, so they stay with the class. An object only gets the brand,
+ * a private name that stands for all methods of the class.
+ */
+interface PrivateMethod {
+	readonly brand: Binding;
+	readonly functions: PrivateFunctions<Binding>;
+}
 
 /** The `this` of a call through the member. */
 function receiverOf(member: Member): number {
@@ -568,18 +587,15 @@ interface ClassField {
 	readonly key: ClassKey;
 }
 
-interface ClassPrivateMethod {
-	readonly key: ClassKey;
-	readonly value: ClassKey;
-	readonly definitions: Array<ESTree.MethodDefinition>;
-}
-
 interface ClassFunction {
 	readonly name?: string;
 	readonly home?: string;
 	readonly constructorKind?: "base" | "derived";
 	readonly fields?: ReadonlyArray<ClassField>;
-	readonly privateMethods?: ReadonlyArray<ClassPrivateMethod>;
+	/** In a constructor: the brand that its instances get before their fields. */
+	readonly brand?: { readonly binding: Binding; readonly position: number } | undefined;
+	/** The brand of every `this` it runs with, as only a call through a checked object gets at it. */
+	readonly receiver?: Binding | undefined;
 	readonly defaultDerived?: boolean;
 }
 
@@ -728,7 +744,8 @@ interface Binding {
 	awaited?: Array<{ readonly key: string; readonly vector: number }> | undefined;
 	/** Whether a closure took its value, so that a later one would escape that closure. */
 	taken?: boolean;
-	privateKind?: "method" | "accessor";
+	/** Of the name of a private method, which has no value itself. */
+	privateMethod?: PrivateMethod;
 }
 
 /**
@@ -777,6 +794,51 @@ type ConstantDeclarator = ESTree.VariableDeclarator & {
 };
 
 const DEFAULT_LOCAL = "<default>";
+
+function mapFunctions<From, To>(
+	{ method, get, set }: PrivateFunctions<From>,
+	to: (value: From) => To,
+): PrivateFunctions<To> {
+	return {
+		...(method === undefined ? {} : { method: to(method) }),
+		...(get === undefined ? {} : { get: to(get) }),
+		...(set === undefined ? {} : { set: to(set) }),
+	};
+}
+
+/** The `name` of a function that a class has under a private name. */
+function privateFunctionName({ key, kind }: ESTree.MethodDefinition): string {
+	const name = `#${(key as ESTree.PrivateIdentifier).name}`;
+	return kind === "get" || kind === "set" ? `${kind} ${name}` : name;
+}
+
+function namesPrivate(node: unknown): boolean {
+	let found = false;
+	walkSyntax(node, ({ type }) => {
+		found ||= type === "PrivateIdentifier";
+	});
+	return found;
+}
+
+/**
+ * The private names in a class that something reads without calling what it gets. The
+ * function of any other method never leaves the class, so it only runs with an object that
+ * the call checked.
+ */
+function escapingMethods(node: ESTree.Node): ReadonlySet<string> {
+	const names = new Set<string>();
+	const called = new Set<ESTree.Node>();
+	walkSyntax(node, (each) => {
+		if (each.type === "CallExpression") called.add(each.callee);
+		else if (
+			each.type === "MemberExpression" &&
+			each.property.type === "PrivateIdentifier" &&
+			!called.has(each)
+		)
+			names.add(each.property.name);
+	});
+	return names;
+}
 
 function evalImportReader(name: string): string {
 	return `<eval import ${name}>`;
@@ -9144,6 +9206,15 @@ class FamilyLowering {
 			: value;
 	}
 
+	/** The brand that `this` has wherever this code runs, if any. */
+	#receiverBrand(): Binding | undefined {
+		if (this.#staticReceiver !== undefined) return undefined;
+		const owner = this.#receiver ? this : this.#lexicalReceiver();
+		return owner && !owner.#staticReceiverBinding
+			? owner.#classFunction?.receiver
+			: undefined;
+	}
+
 	#lexicalReceiver(): FamilyLowering | undefined {
 		const outer = this.#outer;
 		if (outer === undefined) return undefined;
@@ -10069,22 +10140,10 @@ class FamilyLowering {
 		this.#markEvalScope([node]);
 		const tied = name === undefined ? [] : [this.#declare(name, "const")];
 		const parent = node.superClass ? this.#expression(node.superClass) : undefined;
-		for (const element of node.body.body) {
-			if (
-				(element.type !== "PropertyDefinition" && element.type !== "MethodDefinition") ||
-				element.key?.type !== "PrivateIdentifier"
-			)
-				continue;
-			const binding = `<private ${element.key.name}>`;
-			if (this.#scopes.at(-1)!.has(binding)) continue;
-			const declared = this.#declare(binding, "const");
-			if (element.type === "MethodDefinition")
-				declared.privateKind = element.kind === "method" ? "method" : "accessor";
-			this.#initialize(
-				binding,
-				this.#runtime("privateName", element.start ?? position, []),
-			);
-		}
+		const brands = this.#declarePrivate(node, index);
+		const { functions: privateFunctions } = brands;
+		for (const { binding } of privateFunctions.values())
+			if (binding.storage === undefined) tied.push(binding);
 
 		const heritage =
 			parent === undefined
@@ -10093,7 +10152,6 @@ class FamilyLowering {
 		let constructor: ESTree.FunctionExpression | undefined;
 		const methods: Array<{ node: ESTree.MethodDefinition; key: ClassKey }> = [];
 		const fields: Array<ClassField> = [];
-		const privateElements = new Map<string, ClassPrivateMethod>();
 		const statics: Array<ClassField | ESTree.StaticBlock> = [];
 		for (const element of node.body.body) {
 			if (element.type === "StaticBlock") {
@@ -10120,24 +10178,8 @@ class FamilyLowering {
 							index,
 							methods.length + fields.length + statics.length,
 						);
-			if (element.type === "MethodDefinition" && key.type === "private") {
-				const existing = privateElements.get(key.value);
-				if (existing) {
-					existing.definitions.push(element);
-					continue;
-				}
-				const value: ClassKey = {
-					type: "binding",
-					value: `<class ${index} method ${key.value}>`,
-				};
-				tied.push(this.#declare(value.value, "const"));
-				privateElements.set(key.value, {
-					key,
-					value,
-					definitions: [element],
-				});
-			} else if (element.type === "MethodDefinition")
-				methods.push({ node: element, key });
+			if (element.type === "MethodDefinition" && key.type === "private") continue;
+			if (element.type === "MethodDefinition") methods.push({ node: element, key });
 			else if (element.static) statics.push({ node: element, key });
 			else fields.push({ node: element, key });
 		}
@@ -10162,9 +10204,7 @@ class FamilyLowering {
 				...(name === undefined ? {} : { name }),
 				constructorKind: parent === undefined ? "base" : "derived",
 				fields,
-				privateMethods: Array.from(privateElements.values()).filter(
-					({ definitions }) => !definitions[0]!.static,
-				),
+				brand: brands.instance && { binding: brands.instance, position },
 				defaultDerived,
 			},
 		);
@@ -10189,31 +10229,17 @@ class FamilyLowering {
 		this.#initialize(home, prototype);
 		const staticBinding = this.#declare(staticHome, "const");
 		this.#initialize(staticHome, ctor);
-		for (const { key, value, definitions } of privateElements.values()) {
-			const first = definitions[0]!;
-			const name = `#${(first.key as ESTree.PrivateIdentifier).name}`;
-			const methodHome = first.static ? staticHome : home;
-			const methods = definitions.map((method) => {
-				const methodName = method.kind === "method" ? name : `${method.kind} ${name}`;
-				return this.#closure(method.value, `<${methodName}>`, methodName, true, {
-					home: methodHome,
-				});
-			});
-			const at = first.start ?? position;
-			let fn = methods[0]!;
-			if (first.kind !== "method") {
-				const parts = (["get", "set"] as const).map(
-					(kind) =>
-						methods[definitions.findIndex((definition) => definition.kind === kind)] ??
-						builder.emit(Op.Undefined, at),
-				);
-				parts.push(this.#string(first, name));
-				fn = builder.emit(Op.Array, at, 0, builder.operandList(parts), parts.length);
-			}
-			this.#initialize(value.value, fn);
-			if (first.static)
-				this.#runtime("definePrivate", at, [ctor, this.#readClassKey(key, first), fn]);
+		for (const [method, { binding, receiver }] of privateFunctions) {
+			const methodName = privateFunctionName(method);
+			this.#initialize(
+				binding.name,
+				this.#closure(method.value, `<${methodName}>`, methodName, true, {
+					home: method.static ? staticHome : home,
+					receiver,
+				}),
+			);
 		}
+		if (brands.static) this.#brand(ctor, brands.static, position);
 		settle();
 		for (const { node: method, key } of methods) {
 			const prefix =
@@ -10251,6 +10277,81 @@ class FamilyLowering {
 		this.#scopes.pop();
 		this.#strict = strict;
 		return ctor;
+	}
+
+	/**
+	 * Declares the private names of a class. Its methods get a brand per kind of object that
+	 * has them, and a binding per function.
+	 */
+	#declarePrivate(node: ESTree.ClassDeclaration | ESTree.ClassExpression, index: number) {
+		const { body } = node.body;
+		const functions = new Map<
+			ESTree.MethodDefinition,
+			{ readonly binding: Binding; readonly receiver: Binding | undefined }
+		>();
+		const brands: { instance?: Binding; static?: Binding } = {};
+		let escaping: ReadonlySet<string> | undefined;
+		let isShared: boolean | undefined;
+		for (const element of body) {
+			if (
+				(element.type !== "PropertyDefinition" && element.type !== "MethodDefinition") ||
+				element.key?.type !== "PrivateIdentifier"
+			)
+				continue;
+			const { name } = element.key;
+			const label = `<private ${name}>`;
+			if (element.type === "PropertyDefinition") {
+				this.#declarePrivateName(label, element.start ?? 0);
+				continue;
+			}
+			const owner = element.static ? "static" : "instance";
+			const brand = (brands[owner] ??= this.#declarePrivateName(
+				`<class ${index} ${owner} brand>`,
+				node.start ?? 0,
+			));
+			const existing = this.#scopes.at(-1)!.get(label)?.privateMethod;
+			const { functions: parts } =
+				existing ??
+				(this.#declare(label, "const").privateMethod = { brand, functions: {} });
+			const kind =
+				element.kind === "get" || element.kind === "set" ? element.kind : "method";
+			// Code in a key can hand out a closure before the class has made its functions, and
+			// the text of an eval finds them where the scope keeps them.
+			isShared ??=
+				this.#evalScopes.has(this.#scopes.at(-1)!) ||
+				body.some(
+					(each) => "computed" in each && each.computed && namesPrivate(each.key),
+				);
+			const binding = this.#declare(
+				`<class ${index} ${privateFunctionName(element)}>`,
+				"const",
+				isShared,
+			);
+			parts[kind] = binding;
+			escaping ??= this.#context.containsEval?.has(node)
+				? undefined
+				: escapingMethods(node);
+			functions.set(element, {
+				binding,
+				receiver: kind !== "method" || escaping?.has(name) === false ? brand : undefined,
+			});
+		}
+		return { ...brands, functions };
+	}
+
+	#declarePrivateName(name: string, position: number): Binding {
+		const binding = this.#declare(name, "const");
+		this.#initialize(name, this.#runtime("privateName", position, []));
+		return binding;
+	}
+
+	/** Gives `object` the methods that `brand` stands for, which it can't have already. */
+	#brand(object: number, brand: Binding, position: number): void {
+		this.#runtime("definePrivate", position, [
+			object,
+			this.#readBinding(brand, position),
+			this.builder.emit(Op.Undefined, position),
+		]);
 	}
 
 	/** A class static block has a variable scope and completion of its own. */
@@ -10317,11 +10418,16 @@ class FamilyLowering {
 				});
 	}
 
+	#privateBinding({ name }: ESTree.PrivateIdentifier): Binding | undefined {
+		const label = `<private ${name}>`;
+		return this.#lookup(label) ?? this.#outerBinding(label);
+	}
+
+	/** The name of a private field, or the brand that stands for a private method. */
 	#privateKey(node: ESTree.PrivateIdentifier): number {
-		const name = `<private ${node.name}>`;
-		const local = this.#lookup(name) ?? this.#outerBinding(name);
+		const local = this.#privateBinding(node);
 		const position = node.start ?? 0;
-		if (local) return this.#readBinding(local, position);
+		if (local) return this.#readBinding(local.privateMethod?.brand ?? local, position);
 		const inherited = this.#context.evalLayout?.privateNames?.find(
 			({ name }) => name === node.name,
 		);
@@ -10338,14 +10444,8 @@ class FamilyLowering {
 		// Instance elements close over the class environment independently of
 		// the constructor's parameters and body declarations.
 		this.#withoutScopes(owner, () => {
-			for (const { key, value, definitions } of constructor.privateMethods ?? []) {
-				const node = definitions[0]!;
-				this.#runtime("definePrivate", node.start ?? 0, [
-					receiver,
-					this.#readClassKey(key, node),
-					this.#readClassKey(value, node),
-				]);
-			}
+			const { brand } = constructor;
+			if (brand) this.#brand(receiver, brand.binding, brand.position);
 			this.#fields(constructor.fields ?? [], receiver);
 		});
 	}
@@ -10938,6 +11038,11 @@ class FamilyLowering {
 			}
 			return index;
 		};
+		const cellOf = ({ name, storage }: Binding) => {
+			if (!storage)
+				throw new Error(`${this.name}: eval binding ${name} has no live cell`);
+			return { index: capture(storage.context.binding), slot: storage.slot };
+		};
 		const collect = (owner: FamilyLowering) => {
 			for (let i = owner.#scopes.length - 1; i >= 0; i--) {
 				const scope = owner.#scopes[i]!;
@@ -10945,17 +11050,15 @@ class FamilyLowering {
 				for (const [name, binding] of scope) {
 					if (name.startsWith("<private ")) {
 						const description = name.slice(9, -1);
+						const method = binding.privateMethod;
 						if (!privateNames.has(description))
 							privateNames.set(description, {
 								name: description,
-								index: add(this.#readBinding(binding, position)),
-								...(binding.privateKind ? { kind: binding.privateKind } : {}),
+								index: add(this.#readBinding(method?.brand ?? binding, position)),
+								...(method ? { methods: mapFunctions(method.functions, cellOf) } : {}),
 							});
 					}
 					if (name.startsWith("<") || name === "this") continue;
-					const storage = binding.storage;
-					if (!storage)
-						throw new Error(`${owner.name}: eval binding ${name} has no live cell`);
 					bindings.push({
 						name,
 						kind: binding.functionName
@@ -10963,11 +11066,7 @@ class FamilyLowering {
 							: binding.kind === "const"
 								? "immutable"
 								: "mutable",
-						location: {
-							kind: "cell",
-							index: capture(storage.context.binding),
-							slot: storage.slot,
-						},
+						location: { kind: "cell", ...cellOf(binding) },
 					});
 				}
 				const object = scope.get(WITH_OBJECT);
@@ -11061,7 +11160,18 @@ class FamilyLowering {
 				variableEnvironment = environments.length + inherited.variableEnvironment;
 			for (const entry of inherited.privateNames ?? [])
 				if (!privateNames.has(entry.name))
-					privateNames.set(entry.name, { ...entry, index: inherit(entry.index) });
+					privateNames.set(entry.name, {
+						...entry,
+						index: inherit(entry.index),
+						...(entry.methods
+							? {
+									methods: mapFunctions(entry.methods, ({ index, slot }) => ({
+										index: inherit(index),
+										slot,
+									})),
+								}
+							: {}),
+					});
 			for (const { bindings, object, variables, simpleCatch } of inherited.environments)
 				environments.push({
 					bindings: bindings.map(({ name, kind, location }) => ({
@@ -11386,21 +11496,41 @@ class FamilyLowering {
 		const object = this.#expression(node.object);
 		if (node.optional) this.#skipNullish(object, node.object.end ?? 0);
 		if (property.type === "PrivateIdentifier") {
-			const name = `<private ${property.name}>`;
-			const binding = this.#lookup(name) ?? this.#outerBinding(name);
-			const kind =
-				binding?.privateKind ??
-				this.#context.evalLayout?.privateNames?.find(({ name }) => name === property.name)
-					?.kind;
+			const position = property.start ?? 0;
+			const method = this.#privateBinding(property)?.privateMethod;
+			const inherited = method
+				? undefined
+				: this.#context.evalLayout?.privateNames?.find(
+						({ name }) => name === property.name,
+					)?.methods;
+			const methods =
+				(method &&
+					mapFunctions(
+						method.functions,
+						(binding) => () => this.#readBinding(binding, position),
+					)) ??
+				(inherited &&
+					mapFunctions(
+						inherited,
+						({ index, slot }) =>
+							() =>
+								this.#runtime("readContext", position, [
+									this.#evalLocation(index, position),
+									this.builder.number(slot, position),
+									this.#string(property, `#${property.name}`),
+								]),
+					));
 			return {
 				kind: "private",
 				object,
 				key: this.#privateKey(property),
 				name: `#${property.name}`,
-				...(kind === "method"
-					? { method: this.#string(property, `#${property.name}`) }
+				...(methods ? { methods } : {}),
+				...(method &&
+				node.object.type === "ThisExpression" &&
+				this.#receiverBrand() === method.brand
+					? { branded: true }
 					: {}),
-				...(kind === "accessor" ? { accessor: true } : {}),
 			};
 		}
 		if (node.computed)
@@ -11411,12 +11541,16 @@ class FamilyLowering {
 
 	#get(member: Member, position: number): number {
 		if (member.kind === "private") {
+			const { methods, object } = member;
+			if (methods) {
+				this.#requirePrivate(member, false, position);
+				if (methods.method) return methods.method();
+				return methods.get
+					? this.#invokeValues(methods.get(), object, [], position)
+					: this.#refusePrivate(member, PrivateRefusal.get, position);
+			}
 			this.#nameValue("private", position, member.name);
-			return this.#runtime(
-				member.accessor ? "privateAccessorGet" : "loadPrivate",
-				position,
-				[member.object, member.key],
-			);
+			return this.#runtime("loadPrivate", position, [object, member.key]);
 		}
 		if (member.kind === "super")
 			return this.#runtime("superGet", position, [
@@ -11429,19 +11563,49 @@ class FamilyLowering {
 			: this.builder.emit(Op.GetElement, position, member.object, member.key);
 	}
 
+	/** Throws unless the object has the methods of the class, before anything of them is used. */
+	#requirePrivate(
+		{ object, key, name, branded }: Member & { kind: "private" },
+		writes: boolean,
+		position: number,
+	): void {
+		if (branded) return;
+		this.#nameValue("private", position, name);
+		this.#runtime("requirePrivate", position, [
+			object,
+			key,
+			this.builder.emit(Op.Boolean, position, Number(writes)),
+		]);
+	}
+
+	/** Throws for a use that a private method or accessor has no function for. */
+	#refusePrivate(
+		{ name }: Member & { kind: "private" },
+		refusal: number,
+		position: number,
+	): number {
+		return this.#runtime("refusePrivate", position, [
+			this.builder.emit(Op.String, position, this.builder.propertyName(name)),
+			this.builder.number(refusal, position),
+		]);
+	}
+
 	#set(member: Member, value: number, position: number): void {
 		if (member.kind === "private") {
+			const { methods, object } = member;
+			if (methods) {
+				this.#requirePrivate(member, true, position);
+				if (methods.set) this.#invokeValues(methods.set(), object, [value], position);
+				else
+					this.#refusePrivate(
+						member,
+						methods.method ? PrivateRefusal.assign : PrivateRefusal.set,
+						position,
+					);
+				return;
+			}
 			this.#nameValue("private", position, member.name);
-			if (member.accessor)
-				this.#runtime("privateAccessorSet", position, [member.object, member.key, value]);
-			else if (member.method === undefined)
-				this.#runtime("storePrivate", position, [member.object, member.key, value]);
-			else
-				this.#runtime("assignPrivateMethod", position, [
-					member.object,
-					member.key,
-					member.method,
-				]);
+			this.#runtime("storePrivate", position, [object, member.key, value]);
 		} else if (member.kind === "super")
 			this.#runtime("superSet", position, [
 				member.object,

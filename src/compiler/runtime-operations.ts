@@ -398,7 +398,14 @@ const OPERATIONS = [
 		operands: exactly(3),
 		paths: privateField("storePrivate", Type.undefined, Effect.writes),
 	},
-	{ name: "hasPrivate", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{
+		name: "hasPrivate",
+		operands: exactly(2),
+		paths: [
+			inline("the object has a slot for the name", Type.boolean),
+			...privateField("hasPrivate", Type.boolean, Effect.reads),
+		],
+	},
 	{
 		name: "newContext",
 		operands: exactly(1),
@@ -467,11 +474,8 @@ const OPERATIONS = [
 	/** Defines a property of an object literal: the object, a key, a value and the kind, 0 for plain data. */
 	{ name: "literalDefine", operands: exactly(4), paths: defined() },
 	{ name: "literalProto", operands: exactly(2), paths: dispatched(Type.undefined) },
-	{
-		name: "assignPrivateMethod",
-		operands: exactly(3),
-		paths: dispatched(Type.undefined),
-	},
+	/** Throws for a use of a private method or accessor: its name, and a `PrivateRefusal`. */
+	{ name: "refusePrivate", operands: exactly(2), paths: dispatched(Type.undefined) },
 	{ name: "hostRead", operands: exactly(1), paths: dispatched(ANY) },
 	{
 		name: "moduleNamespace",
@@ -505,8 +509,15 @@ const OPERATIONS = [
 		operands: exactly(2),
 		paths: [inline("an int32 stays one", sameNumeric, 0), ...dispatched(sameNumeric)],
 	},
-	{ name: "privateAccessorGet", operands: exactly(2), paths: dispatched(ANY) },
-	{ name: "privateAccessorSet", operands: exactly(3), paths: dispatched(Type.undefined) },
+	/** Throws unless an object has a private name: the object, the name, and whether for a write. */
+	{
+		name: "requirePrivate",
+		operands: exactly(3),
+		paths: [
+			inline("the object has a slot for the name", Type.undefined),
+			...privateField("requirePrivate", Type.undefined, Effect.reads),
+		],
+	},
 	{ name: "sloppyThis", operands: exactly(1), paths: dispatched(Type.object) },
 	{
 		name: "argumentsObject",

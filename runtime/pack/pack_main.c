@@ -5756,7 +5756,7 @@ static MalValue mal_poc_private_name(MalVm *vm) {
     return MAL_VALUE_UNDEFINED;
 }
 
-static MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key) {
+MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key) {
     if (mal_value_is_object(object)) return mal_vm_op_has_private(vm, object, key);
     MalValue name = mal_poc_private_name(vm);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_error_throw_in(vm, name, object);
@@ -5790,6 +5790,12 @@ MalValue mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValu
     if (mal_vm_private_try_store(object, key, value)) return MAL_VALUE_UNDEFINED;
     (void) mal_poc_private_member(vm, object, key, true);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_op_store_private(vm, object, key, value);
+    return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_require_private(MalVm *vm, MalValue object, MalValue key, MalValue write) {
+    MalValue ignored;
+    if (!mal_vm_private_try_load(object, key, &ignored)) (void) mal_poc_private_member(vm, object, key, write == MAL_VALUE_TRUE);
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -6063,9 +6069,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_PRIVATE_NAME:
         if (count != 0) abort();
         return mal_vm_op_create_private_name(vm);
-    case MAL_POC_RUNTIME_HAS_PRIVATE:
-        if (count != 2) abort();
-        return mal_poc_has_private(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_NEW_CONTEXT:
         if (count != 1) abort();
         return mal_poc_context_allocate(vm, operands[0]);
@@ -6123,11 +6126,14 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 2) abort();
         mal_vm_op_set_prototype(vm, operands[0], operands[1], true);
         return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_ASSIGN_PRIVATE_METHOD: {
-        if (count != 3 || !mal_value_is_string(operands[2])) abort();
-        (void) mal_poc_private_member(vm, operands[0], operands[1], true);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-        mal_error_throw_type_words(vm, "Private method '%1' is not writable", operands[2], operands[2]);
+    case MAL_POC_RUNTIME_REFUSE_PRIVATE: {
+        if (count != 2 || !mal_value_is_string(operands[0]) || !mal_value_is_int32(operands[1])) abort();
+        static const char *const words[] = {
+            [MAL_POC_REFUSAL_ASSIGN] = "Private method '%1' is not writable",
+            [MAL_POC_REFUSAL_GET] = "'%1' was defined without a getter",
+            [MAL_POC_REFUSAL_SET] = "'%1' was defined without a setter",
+        };
+        mal_error_throw_type_words(vm, words[mal_value_to_i32(operands[1])], operands[0], operands[0]);
         return MAL_VALUE_UNDEFINED;
     }
     case MAL_POC_RUNTIME_PUBLISH_SOURCE_BUILTIN: {
@@ -6391,28 +6397,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return mal_vm_unary_op_fast(vm,
             mal_value_to_i32(operands[1]) == 1 ? MAL_UNARY_INCREMENT : MAL_UNARY_DECREMENT,
             operands[0]);
-    case MAL_POC_RUNTIME_PRIVATE_ACCESSOR_GET:
-    case MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET: {
-        bool setter = function == MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET;
-        if (count != (setter ? 3 : 2)) abort();
-        MalValue record = mal_poc_private_member(vm, operands[0], operands[1], setter);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-        MalValue method, name;
-        if (!mal_value_is_array_object(record) ||
-            !mal_array_object_dense_get(mal_value_to_array_object(record), setter ? 1 : 0, &method)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor");
-            return MAL_VALUE_UNDEFINED;
-        }
-        if (!mal_value_is_undefined(method))
-            return mal_poc_invoke(vm, method, operands[0], setter ? operands + 2 : nullptr, setter ? 1 : 0);
-        if (!mal_array_object_dense_get(mal_value_to_array_object(record), 2, &name) || !mal_value_is_string(name)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor name");
-            return MAL_VALUE_UNDEFINED;
-        }
-        mal_error_throw_type_words(vm,
-            setter ? "'%1' was defined without a setter" : "'%1' was defined without a getter", name, name);
-        return MAL_VALUE_UNDEFINED;
-    }
     case MAL_POC_RUNTIME_ASYNC_START:
         if (count != 0) abort();
         return mal_vm_op_async_result_compiled(vm);

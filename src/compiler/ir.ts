@@ -543,9 +543,7 @@ const NAMED_RUNTIME: ReadonlyMap<number, number> = new Map(
 			case "loadPrivate":
 			case "storePrivate":
 			case "hasPrivate":
-			case "privateAccessorGet":
-			case "privateAccessorSet":
-			case "assignPrivateMethod":
+			case "requirePrivate":
 				return [[index, PositionName.private]];
 			case "arraySpread":
 			case "getIterator":

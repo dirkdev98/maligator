@@ -337,6 +337,11 @@ const USUAL_RECEIVERS: ReadonlyMap<string, "function" | "regexp"> = new Map([
 	["test", "regexp"],
 ]);
 const LOAD_PRIVATE = runtime("loadPrivate");
+const REQUIRE_PRIVATE = runtime("requirePrivate");
+/** What looks for a private name in the shape of an object first. */
+const PRIVATE_READS = new Uint8Array(RUNTIME.length);
+for (const name of ["hasPrivate", "loadPrivate", "requirePrivate"] as const)
+	PRIVATE_READS[runtime(name)] = 1;
 const GET_ITERATOR = runtime("getIterator");
 /** The runtime operations that call their first operand. */
 const CALLS_FIRST: ReadonlySet<number> = new Set([
@@ -656,7 +661,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			}
 		}
 		if (op === Op.Destructure) patterns.push(index);
-		if (op === Op.Runtime && ir.a[index] === LOAD_PRIVATE) {
+		if (op === Op.Runtime && PRIVATE_READS[ir.a[index]!] === 1) {
 			const run = privateReads.at(-1);
 			if (run !== undefined && ir.position[run.at(-1)!]! <= ir.position[index]!)
 				run.push(index);
@@ -4498,13 +4503,12 @@ function encode<Relocation>(
 		asm.store64(ROW, CELL, OBJECT_SHAPE_OFFSET);
 	};
 	/**
-	 * The own field that a private name's hint points at, loaded into LOADED. The
+	 * ROW = the index of the own field of the object in CELL that a private name's hint points at. The
 	 * hint is a one-based index into the shape's properties that any instance may have
 	 * set, so the property there has to carry the name itself. A miss, which leaves for
 	 * `miss`, says nothing yet about whether the object has the field.
 	 */
-	const privateField = (object: General, key: General, miss: number) => {
-		requireCell(CELL, object, heapType.object, miss);
+	const requireHinted = (key: General, miss: number) => {
 		asm.payload(ROW, key);
 		asm.load32(ROW, ROW, SYMBOL_FLAGS_OFFSET);
 		asm.shiftRight64(ROW, ROW, SYMBOL_HINT_SHIFT);
@@ -4516,10 +4520,6 @@ function encode<Relocation>(
 		asm.add64Shifted(WORD, WORD, ROW, Math.log2(SHAPE_PROPERTY_SIZE));
 		asm.load64(WORD, WORD, 0);
 		asm.branch64("ne", WORD, key, miss);
-		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
-		fieldBase();
-		asm.add64Shifted(CELL, CELL, ROW, 3);
-		asm.load64(LOADED, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
 	};
 	/**
 	 * A register whose low word holds an element access's key as an array index, when
@@ -6291,12 +6291,27 @@ function encode<Relocation>(
 					});
 					return;
 				}
-				if (name === "loadPrivate" && takesGuard(index)) {
+				if (PRIVATE_READS[a] === 1 && takesGuard(index)) {
 					const miss = asm.label();
 					const done = asm.label();
 					const object = readBoxed(ir.operands[b]!, T0);
-					privateField(object, readBoxed(ir.operands[b + 1]!, T1), miss);
-					resultBoxed(index, LOADED);
+					if (a === LOAD_PRIVATE) requireCell(CELL, object, heapType.object, miss);
+					else {
+						asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+						asm.branch64("lo", object, TAG, miss);
+						asm.payload(CELL, object);
+					}
+					requireHinted(readBoxed(ir.operands[b + 1]!, T1), miss);
+					if (a === LOAD_PRIVATE) {
+						asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+						fieldBase();
+						asm.add64Shifted(CELL, CELL, ROW, 3);
+						asm.load64(LOADED, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+						resultBoxed(index, LOADED);
+					} else if (locationOf(index) !== NO_LOCATION) {
+						asm.constant64(LOADED, a === REQUIRE_PRIVATE ? Value.undefined : Value.true);
+						resultBoxed(index, LOADED);
+					}
 					asm.bind(done);
 					later(() => {
 						asm.bind(miss);

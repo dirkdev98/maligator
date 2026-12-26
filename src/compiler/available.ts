@@ -13,7 +13,7 @@ import {
 	Op,
 } from "./ir.ts";
 import type { Graph } from "./ir.ts";
-import { Effect } from "./runtime-operations.ts";
+import { Effect, RUNTIME, runtime } from "./runtime-operations.ts";
 
 /** Which edge of its final `Branch` a block always takes. */
 export const Taken = { either: 0, truthy: 1, falsy: 2 } as const;
@@ -46,7 +46,20 @@ const Key = {
 	layout: 241,
 	/** a: an object, b: a name. The value of that property. */
 	slot: 242,
+	/** a: an object, b: a private name. That the object has it. */
+	private: 243,
 } as const;
+
+const REQUIRE_PRIVATE = runtime("requirePrivate");
+/** The runtime operations after which their first operand has the private name in the second. */
+const GIVES_PRIVATE = new Uint8Array(RUNTIME.length);
+for (const name of [
+	"definePrivate",
+	"loadPrivate",
+	"requirePrivate",
+	"storePrivate",
+] as const)
+	GIVES_PRIVATE[runtime(name)] = 1;
 
 // What a `truth` fact holds instead of a value.
 const TRUTHY = -1;
@@ -91,6 +104,7 @@ function accessesName(op: number): boolean {
  * - An own data property ends with its layout at the first operation that may run
  *   other code. A proven write to the same name through any reference ends only its
  *   value, since the reference may be the same object.
+ * - A private name never leaves an object that has it.
  *
  * Every change takes the next tick. A block whose predecessors ended with different
  * ticks, or that a later block enters again, counts as a change of its own, so a fact
@@ -337,6 +351,16 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		return true;
 	};
 
+	/** Whether the object of operation `index` has its private name already. It does afterwards. */
+	const hadPrivate = (index: number, block: number): boolean => {
+		const start = graph.b[index]!;
+		const object = keyOf(graph.operands[start]!);
+		const key = intern(Key.private, object, keyOf(graph.operands[start + 1]!));
+		if (known(key, block, 0) !== 0) return true;
+		learn(key, index, homeOf(analysis, index, block));
+		return false;
+	};
+
 	/** Whether module-level code runs between two operations of the family. */
 	let interleaves: boolean | undefined;
 	const cellKey = (cell: number) => cellSlot(cell) * 2 + Number(isSettledCell(cell));
@@ -482,6 +506,15 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			} else if (op === Op.ModuleInitialize || op === Op.ModuleAssign)
 				writeCell(index, block);
 			else if (accessesName(op)) own = access(index, block);
+			else if (
+				op === Op.Runtime &&
+				GIVES_PRIVATE[graph.a[index]!] === 1 &&
+				hadPrivate(index, block) &&
+				graph.a[index] === REQUIRE_PRIVATE
+			) {
+				effects[index] = 0;
+				continue;
+			}
 			const found = rewriting.effectsOf(index, own);
 			effects[index] = found;
 			if ((found & Effect.reenters) !== 0) memory = ++tick;

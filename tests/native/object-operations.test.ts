@@ -13,6 +13,8 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const FIXTURES = {
 	"proxies, prototypes, receivers and classes": "tests/local/object-operations.js",
 	"private brands": "tests/local/private-brands.js",
+	"private methods": "tests/local/private-methods.js",
+	"private methods in eval": "tests/local/private-methods-eval.js",
 	"bound constructors and species across realms": "tests/local/realm-construction.mjs",
 } as const;
 
@@ -28,7 +30,7 @@ describe.each(["locked", "mutable"] as const)("%s primordials", (primordials) =>
 	describe.each(Object.entries(FIXTURES))("%s", (_subject, fixture) => {
 		let pair: BackendPairResult;
 		beforeAll(() => {
-			const evaluates = fixture.endsWith("realm-construction.mjs");
+			const evaluates = /realm-construction|-eval\./.test(fixture);
 			pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `object-operations-${primordials}`,
