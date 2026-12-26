@@ -813,7 +813,7 @@ static MalValue mal_promise_species_constructor(MalVm *vm, MalValue object) {
     if (mal_value_is_nil(species)) {
         return vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
     }
-    if (!mal_value_is_callable(species)) {
+    if (!mal_vm_is_constructor(vm, species)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.species is not a constructor");
         return mal_value_new_undefined();
     }

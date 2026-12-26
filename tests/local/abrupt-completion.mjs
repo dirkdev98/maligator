@@ -676,6 +676,19 @@ await observe("a promise callback that throws runs once", async (note) => {
 	return outcomes.map((outcome) => outcome.reason);
 });
 await observe(
+	"promise finally rejects a non-constructor species before reading then",
+	(note) =>
+		Promise.prototype.finally.call(
+			{
+				constructor: { [Symbol.species]: () => {} },
+				get then() {
+					return note("read then", () => {});
+				},
+			},
+			() => {},
+		),
+);
+await observe(
 	"promise finally adopts the callback result through its species",
 	async (note) => {
 		class Species extends Promise {
