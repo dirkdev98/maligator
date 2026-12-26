@@ -299,10 +299,12 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		);
 		const session = watch(project);
 		try {
-			await session.until((output) =>
-				output.includes("Test watch generation 1: failed\n"),
+			// The report goes to stdout and the status to stderr, so either can arrive first.
+			await session.until(
+				(output) =>
+					output.includes("test executable exited with signal SIGKILL") &&
+					output.includes("Test watch generation 1: failed\n"),
 			);
-			expect(session.output).toContain("test executable exited with signal SIGKILL");
 			writeFileSync(source, valid);
 			await session.until((output) => passes(output) >= 1);
 			expect(await session.stop(), session.output).toBe(0);
