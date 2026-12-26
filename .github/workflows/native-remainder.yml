@@ -2,7 +2,7 @@ name: Native remainder
 
 on:
   push:
-    branches: [main]
+    branches: [main, perf/faster-github-actions-ci]
   schedule:
     - cron: "43 2 * * 6"
   workflow_dispatch:
