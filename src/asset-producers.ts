@@ -170,7 +170,7 @@ export function runBuildProducers(
 interface RunningWatcher {
 	readonly child: ChildProcess;
 	readonly exited: Promise<string>;
-	ready?: Promise<void>;
+	readonly ready: Promise<void>;
 }
 
 function signalGroup(child: ChildProcess, name: NodeJS.Signals): void {
@@ -203,7 +203,7 @@ export class WatchProducers {
 		return this.#running.size > 0;
 	}
 
-	/** Start the watchers not yet running and wait until each `url` answers. */
+	/** Wait for each watcher to spawn and any configured `url` to answer. */
 	async ensure(tasks: ReadonlyArray<ProducerTask>): Promise<void> {
 		const pending: Array<Promise<void>> = [];
 		for (const task of tasks) {
@@ -221,7 +221,7 @@ export class WatchProducers {
 				});
 				watcher = started;
 			}
-			if (watcher.ready !== undefined) pending.push(watcher.ready);
+			pending.push(watcher.ready);
 		}
 		await Promise.all(pending);
 	}
@@ -241,11 +241,22 @@ export class WatchProducers {
 			);
 		});
 		void exited.then(atProcessEnd(() => signalGroup(child, "SIGTERM")));
+		const spawned = new Promise<void>((resolve, reject) => {
+			child.once("spawn", resolve);
+			child.once("error", (error) =>
+				reject(
+					new BuildConfigError(`cannot run ${describe(task.producer)}: ${error.message}`),
+				),
+			);
+		});
 		const url = task.producer.url;
 		return {
 			child,
 			exited,
-			ready: url === undefined ? undefined : this.#awaitUrl(task.producer, url, exited),
+			ready:
+				url === undefined
+					? spawned
+					: spawned.then(() => this.#awaitUrl(task.producer, url, exited)),
 		};
 	}
 

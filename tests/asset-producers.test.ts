@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -77,6 +77,28 @@ describe("asset producer selection", () => {
 });
 
 describe("asset producer processes", () => {
+	it("reports a missing URL-free watcher to concurrent callers and can start it later", async () => {
+		const directory = path.join(root, "late-watcher");
+		const command = [process.execPath, "-e", "setInterval(() => {}, 1000)"];
+		const tasks = producerTasks(
+			[declare("watched", { watch: { command, cwd: "late-watcher" } })],
+			"dev",
+		);
+		const watchers = new WatchProducers(() => {});
+		try {
+			const missing = `cannot run ${command.join(" ")} (in ${directory})`;
+			await Promise.all([
+				expect(watchers.ensure(tasks)).rejects.toThrow(missing),
+				expect(watchers.ensure(tasks)).rejects.toThrow(missing),
+			]);
+			mkdirSync(directory);
+			await watchers.ensure(tasks);
+			expect(watchers.running).toBe(true);
+		} finally {
+			await watchers.close();
+		}
+	});
+
 	it("runs a build producer in its directory and reports a failure", () => {
 		const output = path.join(root, "built.txt");
 		const script = `require("node:fs").writeFileSync("built.txt", process.cwd())`;
