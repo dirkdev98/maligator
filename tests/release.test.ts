@@ -8,6 +8,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -50,6 +51,57 @@ import { documentationModel } from "../website/docs/model.ts";
 function temporaryDirectory(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "maligator-release-"));
 }
+
+describe("clean-machine release smoke", () => {
+	it.each(["run", "executable"])(
+		"fails when %s prints the greeting and exits unsuccessfully",
+		(step) => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-clean-machine-status-"));
+			try {
+				const cli = path.join(directory, "maligator");
+				const executable = path.join(directory, "app");
+				const small = path.join(directory, "small");
+				mkdirSync(small);
+				writeFileSync(
+					cli,
+					`#!/bin/sh
+case "$1" in
+	run) echo "Hello, Maligator"; if [ "$FAIL_STEP" = run ]; then exit 23; fi ;;
+	build) echo "$EXECUTABLE" ;;
+esac
+`,
+					{ mode: 0o755 },
+				);
+				writeFileSync(
+					executable,
+					`#!/bin/sh
+echo "Hello, Maligator"
+if [ "$FAIL_STEP" = executable ]; then exit 23; fi
+`,
+					{ mode: 0o755 },
+				);
+				const session = new URL("../scripts/clean-machine-session.sh", import.meta.url);
+				const result = spawnSync(
+					"/bin/sh",
+					[
+						decodeURIComponent(session.pathname),
+						path.join(directory, "project"),
+						cli,
+						small,
+					],
+					{
+						encoding: "utf8",
+						env: { ...process.env, EXECUTABLE: executable, FAIL_STEP: step },
+						timeout: 2_000,
+					},
+				);
+				expect(result.status, result.stderr).toBe(23);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+});
 
 describe("build artifacts", () => {
 	it("creates a stable deployable layout with exact metadata and checksums", () => {
