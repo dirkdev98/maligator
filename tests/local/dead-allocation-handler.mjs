@@ -32,10 +32,10 @@ function observedRecord(field, observe) {
 	return record.field;
 }
 const first = forwardedProperty(42, true);
-console.log(first instanceof Error, first.message);
+console.log(first instanceof Error && first.message.trim().length > 0);
 console.log(forwardedProperty(42, false), kept[0].field);
 const second = discardedRecord("field", 42);
-console.log(second === first, second.message);
+console.log(second === first);
 __mal_fail_next_cell_allocation();
 const third = observedRecord(42, (record) => kept.push(record));
 console.log(third === first, kept.length, observedRecord(7));

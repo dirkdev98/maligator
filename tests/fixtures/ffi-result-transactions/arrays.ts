@@ -15,7 +15,7 @@ async function rangeFailure(action: () => unknown): Promise<void> {
 	check(caught instanceof RangeError, `array conversion error: ${String(caught)}`);
 }
 
-export async function checkArrays(): Promise<void> {
+export async function checkArrays(failNextCell: () => void): Promise<void> {
 	for (const invoke of [c.tx_grid, c.gridAsync]) {
 		const before = c.tx_destroyed();
 		await rangeFailure(() => invoke(1, 0));
@@ -157,10 +157,7 @@ export async function checkArrays(): Promise<void> {
 			"callback array loans expire without taking ownership",
 		);
 	}
-	const failNextCell = (
-		globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
-	).__mal_fail_next_cell_allocation;
-	if (failNextCell !== undefined) {
+	{
 		const before = c.tx_destroyed();
 		let failed = false;
 		try {

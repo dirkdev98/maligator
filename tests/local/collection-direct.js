@@ -494,6 +494,7 @@ if (typeof gc === "function") {
 		if (retainedSet.has(key) && value.value === key) retained++;
 	}
 	ok("direct stores survive collection", retained === 128);
+	console.log("retained Map and Set entries after collection");
 }
 
 // Replacing the intrinsic adders changes every later constructor, so these run last.

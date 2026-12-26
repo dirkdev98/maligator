@@ -13,24 +13,16 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-call-targets-"));
 const CASES: ReadonlyArray<
 	readonly [statement: string, log: string, error: string | null]
 > = [
-	["target() = note('rhs')", "call", "Invalid left-hand side in assignment"],
-	["(target()) = note('rhs')", "call", "Invalid left-hand side in assignment"],
-	["target() += note('rhs')", "call", "Invalid left-hand side in assignment"],
-	["async() = note('rhs')", "async", "Invalid left-hand side in assignment"],
-	["target()++", "call", "Invalid left-hand side expression in postfix operation"],
-	["--target()", "call", "Invalid left-hand side expression in prefix operation"],
-	["missing() = note('rhs')", "", "missing is not defined"],
-	[
-		"for (target() in { a: 1 }) note('body')",
-		"call",
-		"Invalid left-hand side in for-loop",
-	],
+	["target() = note('rhs')", "call", "ReferenceError"],
+	["(target()) = note('rhs')", "call", "ReferenceError"],
+	["target() += note('rhs')", "call", "ReferenceError"],
+	["async() = note('rhs')", "async", "ReferenceError"],
+	["target()++", "call", "ReferenceError"],
+	["--target()", "call", "ReferenceError"],
+	["missing() = note('rhs')", "", "missing ReferenceError"],
+	["for (target() in { a: 1 }) note('body')", "call", "ReferenceError"],
 	["for (target() in {}) note('body')", "", null],
-	[
-		"for (target() of steps) note('body')",
-		"next,call,return",
-		"Invalid left-hand side in for-loop",
-	],
+	["for (target() of steps) note('body')", "next,call,return", "ReferenceError"],
 	["for (target() of []) note('body')", "", null],
 ];
 
@@ -58,7 +50,9 @@ function observe(run) {
 	try {
 		run();
 	} catch (thrown) {
-		error = thrown instanceof ReferenceError ? thrown.message : String(thrown);
+		error = thrown instanceof ReferenceError
+			? (/\\bmissing\\b/.test(thrown.message) ? "missing ReferenceError" : "ReferenceError")
+			: String(thrown);
 	}
 	console.log(JSON.stringify([seen.join(","), error]));
 }

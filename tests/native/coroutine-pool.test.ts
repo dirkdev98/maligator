@@ -229,7 +229,7 @@ describe("pooled suspendable-frame support", () => {
 		assertExactLines(runToStdout(binary(), { env: STRESS_ENV }), terminalYieldExpected);
 	});
 
-	it("releases an eval-spliced terminal frame under automatic major GC", () => {
+	it("preserves eval-spliced terminal-yield results under automatic major GC", () => {
 		assertExactLines(
 			runToStdout(terminalYieldCompiled, {
 				env: {
@@ -257,13 +257,10 @@ describe("pooled suspendable-frame support", () => {
 	it.each([
 		["compiled", () => fairnessCompiled],
 		["interpreted", () => fairnessInterpreted],
-	] as const)(
-		"bounds the pool when a later %s size class becomes active",
-		(_name, binary) => {
-			const stats = runWithStats(binary(), fairnessExpected);
-			assertBoundedPool(stats);
-		},
-	);
+	] as const)("bounds the %s pool across two successive frame sizes", (_name, binary) => {
+		const stats = runWithStats(binary(), fairnessExpected);
+		assertBoundedPool(stats);
+	});
 
 	it("preserves queued async-generator requests without pooling compact snapshots", () => {
 		const stats = runWithStats(compiled);
@@ -291,7 +288,7 @@ describe("pooled suspendable-frame support", () => {
 	});
 });
 
-it("settles queued requests and collects abandoned compact async generators under GC stress", () => {
+it("settles queued requests and exercises GC after abandoning compact async generators", () => {
 	const fixture = "tests/local/async-generator-snapshot.mjs";
 	const binary = buildNativeBinary({
 		fixture,

@@ -282,4 +282,5 @@ for (let i = 0; i < LOOKUPS; i++) {
 	);
 }
 
+console.log("lookups per table: " + LOOKUPS);
 console.log("collection-int32-keys PASS " + passed + "/" + passed);

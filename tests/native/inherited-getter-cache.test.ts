@@ -55,7 +55,7 @@ describe("inherited getter cache rows", () => {
 		});
 		const invocation = resolveHarnessExecutionInvocation(binary);
 		const result = spawnSync(invocation.executable, invocation.args, {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
+			env: { ...process.env, MAL_PERF_STATS: "1", MAL_PERF_CONTROL: "1" },
 			encoding: "utf8",
 			timeout: scaledNativeRunTimeoutMs(120_000),
 		});
@@ -65,8 +65,10 @@ describe("inherited getter cache rows", () => {
 		const rounds = Number(/^alternating \d+ calls (\d+) /m.exec(expected)?.[1]);
 		const stats = /^\[perf-ic-stats\] (.*)$/m.exec(result.stderr)?.[1] ?? "";
 		const fills = Number(/\binherited_getter_fills=(\d+)/.exec(stats)?.[1]);
-		// Refilling the site for each getter read would take at least one fill per round.
+		expect(fills).toBeGreaterThan(0);
 		expect(fills).toBeLessThan(rounds / 10);
+		const fallbacks = Number(/\bload_fallbacks=(\d+)/.exec(stats)?.[1]);
+		expect(fallbacks).toBeLessThan(rounds);
 	}, 600_000);
 });
 
@@ -100,7 +102,7 @@ describe("inherited accessor rows for overriding subclasses", () => {
 		});
 		const invocation = resolveHarnessExecutionInvocation(binary);
 		const result = spawnSync(invocation.executable, invocation.args, {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
+			env: { ...process.env, MAL_PERF_STATS: "1", MAL_PERF_CONTROL: "1" },
 			encoding: "utf8",
 			timeout: scaledNativeRunTimeoutMs(120_000),
 		});
@@ -112,6 +114,9 @@ describe("inherited accessor rows for overriding subclasses", () => {
 		const counter = (name: string) =>
 			Number(new RegExp(`\\b${name}=(\\d+)`).exec(stats)?.[1]);
 		// A setter row that gave up on the second layout would refill on every switch.
-		expect(counter("inherited_setter_fills")).toBeLessThan(rounds / 10);
+		const fills = counter("inherited_setter_fills");
+		expect(fills).toBeGreaterThan(0);
+		expect(fills).toBeLessThan(rounds / 10);
+		expect(counter("store_fallbacks")).toBeLessThan(rounds);
 	}, 600_000);
 });

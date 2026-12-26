@@ -180,12 +180,16 @@ callbackFailure[Symbol.dispose]();
 const empty = callable_table_new(2)!;
 check(empty.transform === null, "null table field");
 empty[Symbol.dispose]();
-let expired: ((value: number) => number) | null = null;
+const captured: { loan: ((value: number) => number) | undefined } = { loan: undefined };
 callable_table_loan((loan) => {
-	expired = loan!.transform;
-	check(expired!(3) === 4, "active loan");
+	const transform = loan?.transform;
+	if (!transform) throw new Error("Missing active table loan");
+	check(transform(3) === 4, "active loan");
+	captured.loan = transform;
 });
-rejects(() => expired!(3), "expired table loan");
+const expired = captured.loan;
+if (!expired) throw new Error("Table loan callback did not run");
+rejects(() => expired(3), "expired table loan");
 function retainedTarget(): (value: number) => number {
 	const temporary = callable_table_new(0)!;
 	return temporary.transform!;

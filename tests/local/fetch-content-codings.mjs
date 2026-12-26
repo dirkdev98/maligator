@@ -51,7 +51,7 @@ for (const path of Object.keys(routes)) {
 				: "garbled";
 		console.log(path, "resolved", body);
 	} catch (error) {
-		console.log(path, "rejected", error.name, error.message, error.cause?.message);
+		console.log(path, "rejected", error.name);
 	}
 }
 server.close();

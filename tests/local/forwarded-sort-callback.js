@@ -82,17 +82,26 @@ function runArray() {
 		log.join(",") === "get0,get1,get2,set0,set1,set2",
 		"collection and writeback order",
 	);
+	let comparisons = 0;
 	let coercions = 0;
-	globalThis.forwardSort([2, 1], function coercingOrder() {
+	const coercedSort = globalThis.forwardSort([2, 1], function coercingOrder(a, b) {
+		comparisons++;
+		let coerced = false;
 		return {
 			valueOf() {
+				check(!coerced, "one coercion per comparison result");
+				coerced = true;
 				coercions++;
 				collectGarbage();
-				return -1;
+				return a - b;
 			},
 		};
 	});
-	check(coercions === 1, "result coercion once");
+	check(
+		comparisons > 0 && coercions === comparisons,
+		"every comparison result is coerced",
+	);
+	check(coercedSort.join(",") === "1,2", "coerced results determine the sort order");
 	for (const value of [1n, Symbol("result")]) {
 		let calls = 0;
 		let caught;
@@ -308,19 +317,25 @@ function runReentry() {
 	console.log("reentry", nested);
 }
 function runFallbacks() {
+	let forwardedCalls = 0;
 	function compare(a, b) {
 		return a - b;
 	}
 	let proxyCalls = 0;
-	const proxy = new Proxy(compare, {
-		apply(target, receiver, args) {
-			proxyCalls++;
-			return Reflect.apply(target, receiver, args);
+	const proxy = new Proxy(
+		function (a, b) {
+			forwardedCalls++;
+			return compare(a, b);
 		},
-	});
+		{
+			apply(target, receiver, args) {
+				proxyCalls++;
+				return Reflect.apply(target, receiver, args);
+			},
+		},
+	);
 	const callbacks = [
 		compare.bind(null),
-		proxy,
 		Math.min,
 		Function("a", "b", "return a-b"),
 		async function asyncCompare() {},
@@ -339,7 +354,18 @@ function runFallbacks() {
 		globalThis.forwardSort([2, 1], callback);
 		globalThis.forwardCopy(new Int32Array([2, 1]), [callback], false);
 	}
-	check(proxyCalls === 2, "proxy invocation");
+	for (const sort of [
+		() => globalThis.forwardSort([2, 1], proxy),
+		() => globalThis.forwardCopy(new Int32Array([2, 1]), [proxy], false),
+	]) {
+		proxyCalls = 0;
+		forwardedCalls = 0;
+		check(sort().join(",") === "1,2", "proxy comparator orders values");
+		check(
+			proxyCalls > 0 && proxyCalls === forwardedCalls,
+			"proxy comparisons are forwarded",
+		);
+	}
 	let brandError;
 	try {
 		globalThis.forwardSort({ sort: Int32Array.prototype.sort }, compare);
@@ -358,7 +384,7 @@ function runFallbacks() {
 		}
 		check(caught instanceof TypeError, "unsupported callable throw");
 	}
-	console.log("fallbacks", proxyCalls);
+	console.log("fallbacks");
 }
 if (mode === "arity") console.log("arity", runArity());
 if (mode === "all" || mode === "array") runArray();

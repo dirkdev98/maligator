@@ -117,6 +117,7 @@ static int check_churn(MalVm *vm) {
 }
 
 static int check_transitions(MalVm *vm) {
+    CHECK(mal_perf_stats_enabled);
     MalTable *table = mal_table_new();
     for (i32 i = 0; i < 4; i++) mal_table_upsert_entry(table, mal_key_index(i), nullptr);
     for (i32 i = 1; i < 4; i++) CHECK(mal_table_delete(table, mal_key_index(i)));
@@ -160,11 +161,11 @@ static int check_transitions(MalVm *vm) {
     mal_table_upsert_entry(table, mal_key_from_value(keys[0]), nullptr);
     mal_set_object_add(set, set_keys[0]);
     CHECK(mal_perf_stats.hash_index_rebuilds == rebuilds);
-    if (mal_perf_stats_enabled) CHECK(mal_perf_stats.hash_index_tombstone_reuses > reuses);
+    CHECK(mal_perf_stats.hash_index_tombstone_reuses > reuses);
     CHECK(mal_table_delete(table, mal_key_from_value(keys[0])) && mal_set_object_delete(set, set_keys[0]));
     mal_table_upsert_entry(table, mal_key_from_value(keys[28]), nullptr);
     mal_set_object_add(set, set_keys[28]);
-    if (mal_perf_stats_enabled) CHECK(mal_perf_stats.hash_index_rebuilds > rebuilds);
+    CHECK(mal_perf_stats.hash_index_rebuilds > rebuilds);
     CHECK(mal_table_entry_matches(table, anchor, epoch, mal_key_from_value(keys[1])));
     for (u32 i = 1; i < countof(keys); i++) {
         CHECK(mal_table_lookup(table, mal_key_from_value(keys[i])).present);

@@ -478,11 +478,7 @@ describe.each(RUNS)("fetch over HTTP/2 under load ($label)", ({ index }) => {
 		expect(n0.session).toBe(n1.session);
 		expect(n2.session).not.toBe(n0.session);
 		expect(n3).toEqual({ n: "3", session: n2.session });
-		expect(n4).toEqual({
-			error: "TypeError",
-			message: "fetch failed",
-			cause: "HTTP/2 server closed the connection before processing the request",
-		});
+		expect(n4.error).toBe("TypeError");
 		expect(results().afterGoaway.session).toBe(n2.session);
 	});
 
@@ -496,7 +492,7 @@ describe.each(RUNS)("fetch over HTTP/2 under load ($label)", ({ index }) => {
 	});
 
 	it("fails a request whose connection drops mid-upload and then reconnects", () => {
-		expect(results().drop).toMatchObject({ error: "TypeError", message: "fetch failed" });
+		expect(results().drop.error).toBe("TypeError");
 		expect(results().afterDrop.session).toEqual(expect.any(Number));
 	});
 

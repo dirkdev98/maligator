@@ -107,8 +107,10 @@ afterAll(() => {
 
 describe("fetch over a pooled HTTP/2 connection whose server stopped answering", () => {
 	it("moves the request to a new connection once the PING goes unanswered", () => {
-		expect(result.first.session).toBe(1);
-		expect(result.second).toEqual({ session: 2, path: "/second" });
+		expect(result.first.session).toBeGreaterThan(0);
+		expect(result.second.session).toBeGreaterThan(0);
+		expect(result.second.session).not.toBe(result.first.session);
+		expect(result.second.path).toBe("/second");
 	});
 
 	it("waits for the PING timeout rather than for TCP keep-alive", () => {

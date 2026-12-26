@@ -49,13 +49,17 @@ function leaveNestedLoop(mode) {
 check(leaveNestedLoop("break") === "11,0");
 check(leaveNestedLoop("continue") === "11,0,12,0,13,0");
 
+const bodyError = new Error("body");
+const nextError = new Error("next");
+const bindingError = new Error("binding");
+let thrown;
 let closed = 0;
 function iterable(throwOnNext = false, nextValue = 3) {
 	return {
 		[Symbol.iterator]() {
 			return {
 				next() {
-					if (throwOnNext) throw new Error("next");
+					if (throwOnNext) throw nextError;
 					return { value: nextValue, done: false };
 				},
 				return() {
@@ -76,11 +80,12 @@ try {
 	for (const item of iterable()) {
 		let value = item;
 		saved.push(() => value);
-		throw new Error("body");
+		throw bodyError;
 	}
 } catch (error) {
-	check(error.message === "body");
+	thrown = error;
 }
+check(thrown === bodyError);
 check(closed === 2 && saved.at(-1)() === 3);
 try {
 	for (const item of iterable(true)) {
@@ -88,12 +93,13 @@ try {
 		saved.push(() => value);
 	}
 } catch (error) {
-	check(error.message === "next");
+	thrown = error;
 }
+check(thrown === nextError);
 check(closed === 2);
 
 function failBinding() {
-	throw new Error("binding");
+	throw bindingError;
 }
 try {
 	for (const [item = failBinding()] of iterable(false, [undefined])) {
@@ -101,8 +107,9 @@ try {
 		saved.push(() => value);
 	}
 } catch (error) {
-	check(error.message === "binding");
+	thrown = error;
 }
+check(thrown === bindingError);
 check(closed === 3);
 
 function finish() {

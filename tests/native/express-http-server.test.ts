@@ -59,9 +59,11 @@ describe("Express 5 HTTP server", () => {
 				const redirect = await fetch(`${base}/cookie`, { redirect: "manual" });
 				expect(redirect.status).toBe(302);
 				expect(redirect.headers.get("location")).toBe("/redirect-target");
-				expect(redirect.headers.getSetCookie()).toEqual([
-					"wave=zero; Path=/; HttpOnly; SameSite=Lax",
-				]);
+				const cookies = redirect.headers.getSetCookie();
+				expect(cookies).toHaveLength(1);
+				const [cookie, ...attributes] = cookies[0]!.split(";").map((part) => part.trim());
+				expect(cookie).toBe("wave=zero");
+				expect(attributes.sort()).toEqual(["HttpOnly", "Path=/", "SameSite=Lax"]);
 
 				const redirected = await fetch(`${base}/redirect-target`);
 				expect(redirected.status).toBe(200);

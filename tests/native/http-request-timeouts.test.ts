@@ -16,9 +16,6 @@ const serveFixture = "tests/local/http-serve-request-timeouts.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-http-request-timeouts-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-const requestTimeout = JSON.stringify(
-	"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n",
-);
 let expected: string;
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let serveBinary: string;
@@ -52,9 +49,21 @@ it("answers node:http requests that miss their deadline under GC stress", () => 
 });
 
 it("answers serve requests that miss their deadline with the same 408", () => {
-	expect(runToStdout(serveBinary, { timeoutMs: 30000 })).toBe(
-		[`idle connection ${requestTimeout}`, `body stalled ${requestTimeout}`, ""].join(
-			"\n",
-		),
-	);
+	const lines = runToStdout(serveBinary, { timeoutMs: 30000 }).trimEnd().split("\n");
+	const labels = ["idle connection", "body stalled"];
+	expect(lines).toHaveLength(labels.length);
+	for (const [index, label] of labels.entries()) {
+		const line = lines[index]!;
+		const prefix = `${label} `;
+		expect(line.startsWith(prefix)).toBe(true);
+		const response = JSON.parse(line.slice(prefix.length)) as string;
+		const boundary = response.indexOf("\r\n\r\n");
+		expect(boundary, response).toBeGreaterThan(0);
+		const [status, ...headers] = response.slice(0, boundary).split("\r\n");
+		expect(status).toMatch(/^HTTP\/1\.1 408(?:[ \t]|$)/);
+		expect(headers.some((header) => /^connection:[ \t]*close[ \t]*$/i.test(header))).toBe(
+			true,
+		);
+		expect(response.slice(boundary + 4)).toBe("");
+	}
 });

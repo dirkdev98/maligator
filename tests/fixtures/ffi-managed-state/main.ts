@@ -419,7 +419,8 @@ c.managed_lend((loan) => {
 			check(error instanceof TypeError, "async arrays refuse callback-owned state"),
 	);
 });
-await borrowedRejected!;
+check(borrowedRejected !== undefined, "managed loan callback ran");
+await borrowedRejected;
 
 const resource = c.managed_resource_new(61);
 check(

@@ -236,6 +236,11 @@ const realmNumberBoolean = new ShadowRealm().evaluate(`(function (value) {
 })`);
 check("cross-Realm Number and Boolean", realmNumberBoolean(42) === "true:42:true");
 
+const expectedPrimordials = process.env.EXPECTED_PRIMORDIALS;
+if (expectedPrimordials !== "mutable" && expectedPrimordials !== "locked") {
+	throw new Error("expected a mutable or locked primordial policy");
+}
+
 function replaceTemporarily(object, name, replacement, callback) {
 	const descriptor = Object.getOwnPropertyDescriptor(object, name);
 	let installed = false;
@@ -249,6 +254,7 @@ function replaceTemporarily(object, name, replacement, callback) {
 	} catch (error) {
 		if (!(error instanceof TypeError)) throw error;
 	}
+	check(name + " replacement policy", installed === (expectedPrimordials === "mutable"));
 	if (!installed) return false;
 	try {
 		callback();
