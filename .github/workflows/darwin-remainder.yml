@@ -92,7 +92,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.revision.outputs.sha }}
         run: |
-          echo "Darwin remainder failed for `$REVISION`." >> "$GITHUB_STEP_SUMMARY"
+          printf 'Darwin remainder failed for `%s`.\n' "$REVISION" >> "$GITHUB_STEP_SUMMARY"
           runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/darwin-remainder.yml/runs" \
             -f event=workflow_dispatch -f branch=main -f status=success -f per_page=100)
           revisions=$(jq -r '.workflow_runs[] | select(.actor.login == "github-actions[bot]") | .display_title |
