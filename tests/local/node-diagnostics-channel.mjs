@@ -161,5 +161,61 @@ show(
 		.catch((error) => error.message),
 );
 show("events", events);
+const argumentList = Array.from({ length: 17 }, (_, index) => index + 1);
+const argumentReceiver = { name: "trace receiver" };
+const argumentStore = new AsyncLocalStorage();
+function observeArguments(...values) {
+	return [this === argumentReceiver, argumentStore.getStore(), values];
+}
+const argumentTrace = tracingChannel("forward arguments");
+show(
+	"inactive trace arguments",
+	argumentTrace.traceSync(observeArguments, {}, argumentReceiver, ...argumentList),
+);
+const argumentContext = { scope: "arguments" };
+argumentTrace.start.bindStore(argumentStore);
+argumentTrace.start.subscribe(() => {});
+show(
+	"runStores arguments",
+	argumentTrace.start.runStores(
+		argumentContext,
+		observeArguments,
+		argumentReceiver,
+		...argumentList,
+	),
+);
+show(
+	"active trace arguments",
+	argumentTrace.traceSync(
+		observeArguments,
+		argumentContext,
+		argumentReceiver,
+		...argumentList,
+	),
+);
+show(
+	"tracePromise arguments",
+	await argumentTrace.tracePromise(
+		function (...values) {
+			return Promise.resolve(observeArguments.apply(this, values));
+		},
+		argumentContext,
+		argumentReceiver,
+		...argumentList,
+	),
+);
+show(
+	"tracePromise rejected arguments",
+	await argumentTrace
+		.tracePromise(
+			function (...values) {
+				return Promise.reject(observeArguments.apply(this, values));
+			},
+			argumentContext,
+			argumentReceiver,
+			...argumentList,
+		)
+		.catch((reason) => reason),
+);
 show("default", [dc.channel === channel, typeof dc.tracingChannel]);
 setTimeout(() => console.log(lines.join("\n")), 5);

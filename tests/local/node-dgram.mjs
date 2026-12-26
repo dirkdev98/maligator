@@ -139,6 +139,45 @@ server.setTTL(32);
 server.setMulticastTTL(4);
 server.setMulticastLoopback(true);
 
+function membership(socket, method, ...args) {
+	try {
+		socket[method](...args);
+		console.log(method, "ok");
+	} catch (error) {
+		console.log(method, error.code);
+	}
+}
+const multicast4 = createSocket("udp4");
+multicast4.bind(0, "0.0.0.0");
+await once(multicast4, "listening");
+membership(multicast4, "addMembership", "239.255.42.1", "invalid-interface");
+membership(multicast4, "addMembership", "239.255.42.1");
+membership(multicast4, "dropMembership", "239.255.42.1", "invalid-interface");
+membership(multicast4, "dropMembership", "239.255.42.1");
+multicast4.close();
+
+const implicitMulticast = createSocket("udp4");
+implicitMulticast.addMembership("239.255.42.2", "127.0.0.1");
+const implicitAddress = implicitMulticast.address();
+console.log("multicast implicit bind", implicitAddress.address, implicitAddress.port > 0);
+implicitMulticast.dropMembership("239.255.42.2", "127.0.0.1");
+await new Promise((resolve) => implicitMulticast.close(resolve));
+
+const multicast6 = createSocket("udp6");
+try {
+	multicast6.bind(0, "::");
+	await once(multicast6, "listening");
+	const loopbackScope = process.platform === "darwin" ? "lo0" : "lo";
+	membership(multicast6, "addMembership", "ff02::114", `::%${loopbackScope}`);
+	membership(multicast6, "dropMembership", "ff02::114", `::%${loopbackScope}`);
+} catch (error) {
+	if (!["EAFNOSUPPORT", "EADDRNOTAVAIL", "EPROTONOSUPPORT"].includes(error.code))
+		throw error;
+	console.log("IPv6 bind", error.code);
+} finally {
+	multicast6.close();
+}
+
 const order = [];
 client.on("close", () => order.push("close event"));
 client.close(() => order.push("close callback"));

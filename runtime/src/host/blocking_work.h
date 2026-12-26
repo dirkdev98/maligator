@@ -25,6 +25,8 @@ bool mal_blocking_work_start(
     MalHost *host, MalBlockingWorkRun run, void *data,
     MalHostTaskDestroy destroy, MalBlockingWorkReservation *reservation,
     MalHostHandle *operation, bool must_run);
+// Cancel the host operation and release its queued work if a worker has not taken it.
+bool mal_blocking_work_cancel(MalHost *host, MalHostHandle operation);
 // Borrow the payload until task release; taking the host-owned wrapper would strand its reservation.
 void *mal_blocking_work_result_data(void *result);
 void mal_blocking_work_reap(MalBlockingWork *work);

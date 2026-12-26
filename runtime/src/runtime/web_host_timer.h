@@ -11,7 +11,7 @@ typedef struct MalAsyncContext MalAsyncContext;
 typedef bool (*MalHostMacrotaskDrain)(MalVm *vm);
 // A zero cutoff opens a check phase. Nested immediates belong to the next phase.
 typedef bool (*MalHostImmediateDrain)(MalVm *vm, i64 *cutoff);
-void mal_host_set_immediate_drain(MalHostImmediateDrain drain);
+void mal_host_set_immediate_drain(MalHostImmediateDrain drain, bool (*has_referenced)(MalVm *vm));
 
 /* Runs one callback from a ready batch before the check phase. The drain sets the
  * zero-initialized cutoff on entry and returns false at the batch boundary. */
@@ -94,6 +94,10 @@ i64 mal_host_set_interval(MalVm *vm, MalValue callback, i64 period_ms, MalValue 
  * clearTimeout and clearInterval (shared id space). */
 void mal_host_clear_timeout(MalVm *vm, i64 id);
 void mal_host_timer_set_referenced(MalVm *vm, i64 id, bool referenced);
+
+/* Handle-based timers share the scheduler and async resources used by the globals. */
+MalValue mal_host_schedule_timer_handle(MalVm *vm, const MalValue *args, i32 argc, bool repeat);
+void mal_host_clear_timer_handle(MalVm *vm, MalValue handle);
 
 /* Drive the event loop until the isolate is idle (no timers, fd ops, or
  * microtasks). Runs after the top-level program's synchronous phase. */

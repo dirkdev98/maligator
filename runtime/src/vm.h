@@ -2831,6 +2831,7 @@ typedef struct MalVm {
     u64 async_next_id;
     MalAsyncExecution async_execution;
     MalValue async_resource_key;
+    MalValue event_resist_stop_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
     bool gc_stress_enabled;
     // The outermost async body running after a suspension, which its driver keeps alive.

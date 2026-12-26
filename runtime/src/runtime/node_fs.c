@@ -5859,14 +5859,6 @@ static bool node_fs_is_file_handle(MalValue value) {
         && node_fs_file_handle(value)->file_handle;
 }
 
-static void node_fs_file_handle_finalize(MalHeapHeader *cell) {
-    MalNodeFsFileHandleObject *handle = (MalNodeFsFileHandleObject *) cell;
-    if (handle->fd >= 0) {
-        (void) mal_posix_fs_close_fd(handle->fd);
-        handle->fd = -1;
-    }
-}
-
 static void node_fs_file_handle_trace(MalHeapHeader *cell) {
     mal_gc_mark_value(((MalNodeFsFileHandleObject *) cell)->close_promise);
 }
@@ -7451,7 +7443,7 @@ static MalValue node_fs_create_read_stream(MalVm *vm, MalValue self,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     state->fd = mal_ops_is_number(roots[R_FD]) && closes && mal_value_is_undefined(roots[R_HANDLE])
         ? mal_value_to_i32(roots[R_FD]) : -1;
-    mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_finalize);
+    mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, mal_node_fs_file_handle_finalize);
     roots[R_STATE] = mal_value_from_heap((MalHeapHeader *) state);
     node_fs_stream_set(vm, roots[R_STATE], "path", roots[R_PATH]);
     node_fs_stream_set(vm, roots[R_STATE], "position",
@@ -7938,7 +7930,7 @@ static MalValue node_fs_create_write_stream(MalVm *vm, MalValue self,
     mal_object_init(&vm->heap, &state->object, MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     state->fd = closes && mal_value_is_undefined(roots[W_HANDLE]) ? fd : -1;
-    mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_finalize);
+    mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, mal_node_fs_file_handle_finalize);
     roots[W_STATE] = mal_value_from_heap((MalHeapHeader *) state);
     node_fs_stream_set(vm, roots[W_STATE], "fd", fd < 0 ? mal_value_new_null() : mal_value_from_i32(fd));
     node_fs_stream_set(vm, roots[W_STATE], "opening", mal_value_new_boolean(fd < 0));
@@ -9590,7 +9582,7 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
     mal_host_install_node_events(vm, nullptr, 0, launch);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     mal_gc_register_finalizer(
-        MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_finalize);
+        MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, mal_node_fs_file_handle_finalize);
     mal_gc_register_tracer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_trace);
 
     enum { MODULE, VALUE, PROMISES, FILE_HANDLE, STATS, DIR, DIRENT, ROOT_COUNT };

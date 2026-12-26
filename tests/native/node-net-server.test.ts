@@ -71,3 +71,18 @@ it("links a production plain TCP server, which leaves out the TLS runtime", () =
 		/\b[Tt] _?mal_(?:host_install_node_tls|tls_(?:client|server)_config_create)$/m,
 	);
 });
+
+it.runIf(process.platform === "linux")(
+	"configures TCP options before emitting connection",
+	() => {
+		const binary = buildNativeBinary({
+			fixture: "tests/local/node-net-server-socket-options.mjs",
+			mainFile: "tests/native/fixtures/net-server-socket-options.c",
+			name: "node-net-server-socket-options",
+			outDir,
+		});
+		expect(runToStdout(binary, { timeoutMs: 5000 })).toBe(
+			"accepted 1 1 19\noverridden 0 0\nthrowing options closed peers\n",
+		);
+	},
+);

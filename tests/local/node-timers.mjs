@@ -1,4 +1,5 @@
 import { lookup } from "node:dns";
+import { getEventListeners } from "node:events";
 import timers from "node:timers";
 import { scheduler, setImmediate, setInterval, setTimeout } from "node:timers/promises";
 
@@ -54,6 +55,98 @@ show("aborted interval", await iterator.next().catch((error) => error.name));
 const badInterval = setInterval(1, "x", { ref: "no" });
 show("bad interval options", await badInterval.next().catch(errorShape));
 show("returned interval", await setInterval(1).return("done"));
+
+const globalTimerNames = [
+	"setTimeout",
+	"clearTimeout",
+	"setImmediate",
+	"clearImmediate",
+	"setInterval",
+	"clearInterval",
+];
+const originalTimers = globalTimerNames.map((name) => globalThis[name]);
+let watchdog;
+try {
+	for (const name of globalTimerNames) globalThis[name] = undefined;
+	const interval = setInterval(1, "tick");
+	const abort = new AbortController();
+	const cancelled = setTimeout(60_000, "late", { signal: abort.signal });
+	abort.abort();
+	const result = await Promise.race([
+		Promise.all([
+			setTimeout(1, "timeout"),
+			setImmediate("immediate"),
+			scheduler.wait(1),
+			scheduler.yield(),
+			interval.next(),
+			cancelled.catch((error) => error.code),
+		]),
+		new Promise((resolve) => {
+			watchdog = originalTimers[0](resolve, 1000, "timer did not settle");
+		}),
+	]);
+	await interval.return();
+	show("promises with overwritten globals", result);
+
+	const queued = setInterval(1, Promise.resolve("tick"));
+	const results = await Promise.all([
+		queued.next(),
+		queued.next(),
+		queued.return(Promise.resolve("done")),
+		queued.next(),
+	]);
+	show("interval requests settle in order", results);
+
+	for (const schedule of [
+		(signal) => setTimeout(60_000, "late", { signal }),
+		(signal) => setImmediate("late", { signal }),
+	]) {
+		const controller = new AbortController();
+		const { signal } = controller;
+		signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
+		const waiting = schedule(signal);
+		controller.abort();
+		show("promise abort cleanup", [
+			await waiting.catch((error) => error.code),
+			getEventListeners(signal, "abort").length,
+		]);
+	}
+
+	const intervalController = new AbortController();
+	intervalController.signal.addEventListener("abort", (event) =>
+		event.stopImmediatePropagation(),
+	);
+	const abortable = setInterval(60_000, "late", { signal: intervalController.signal });
+	const aborted = abortable.next().catch((error) => error.code);
+	const afterAbort = abortable.next();
+	intervalController.abort();
+	show("abort settles the queued requests", await Promise.all([aborted, afterAbort]));
+
+	const registration = new AbortController();
+	const add = registration.signal.addEventListener;
+	registration.signal.addEventListener = function (...args) {
+		add.apply(this, args);
+		throw new Error("registration failed");
+	};
+	const broken = setInterval(60_000, "late", { signal: registration.signal });
+	show("failed registration", [
+		await broken.next().catch((error) => error.message),
+		getEventListeners(registration.signal, "abort").length,
+	]);
+	show(
+		"unreferenced immediate with other work",
+		await Promise.race([
+			setImmediate("immediate", { ref: false }),
+			setTimeout(50, "timeout"),
+		]),
+	);
+} finally {
+	originalTimers[1](watchdog);
+	for (const [index, name] of globalTimerNames.entries()) {
+		globalThis[name] = originalTimers[index];
+	}
+}
+
 const warnings = [];
 process.on("warning", (warning) => {
 	warnings.push([warning instanceof Error, warning.name, warning.message]);
@@ -143,4 +236,12 @@ show(
 		timers.setImmediate(() => mark("sibling"));
 	}),
 );
+globalThis.setInterval = undefined;
+globalThis.setImmediate = undefined;
+setInterval(60_000);
+show("unused interval return", await setInterval(60_000).return("unused"));
+function repeatUnreferencedImmediate() {
+	setImmediate(undefined, { ref: false }).then(repeatUnreferencedImmediate);
+}
+repeatUnreferencedImmediate();
 console.log(lines.join("\n"));

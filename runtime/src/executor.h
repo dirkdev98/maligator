@@ -25,6 +25,9 @@ bool mal_executor_submit(MalExecutorClient *client, MalExecutorRun run,
     MalExecutorDiscard discard, void *data, usize queued_bytes, usize working_bytes, bool must_run);
 // Cancellation removes only queued work and returns its payload to the caller.
 bool mal_executor_cancel(MalExecutorClient *client, void *data);
+// The predicate runs under the executor lock. The caller takes ownership of any match.
+bool mal_executor_take_queued(MalExecutorClient *client,
+    bool (*matches)(const void *data, const void *key), const void *key, void **out);
 // Teardown discards ordinary queued work and drains accepted cleanup jobs on native workers.
 void mal_executor_client_shutdown(MalExecutorClient *client);
 void mal_executor_client_free(MalExecutorClient *client);

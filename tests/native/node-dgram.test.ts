@@ -15,6 +15,21 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 const fixture = "tests/local/node-dgram.mjs";
 
+it.runIf(process.platform === "linux")(
+	"uses an IPv6 multicast interface with an underscore",
+	() => {
+		const binary = buildNativeBinary({
+			fixture: "tests/local/node-dgram-interface-name.mjs",
+			mainFile: "tests/native/fixtures/dgram-interface-name.c",
+			name: "node-dgram-interface-name",
+			outDir,
+		});
+		expect(runToStdout(binary, { timeoutMs: 5000 })).toBe(
+			"IPv6 membership interface PASS\n",
+		);
+	},
+);
+
 describe("node:dgram sockets", () => {
 	let expected: string;
 	let compiled: string;

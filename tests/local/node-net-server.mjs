@@ -1,6 +1,17 @@
 import dns from "node:dns";
 import net, { Server, createServer } from "node:net";
 
+for (const delay of [undefined, -2500, 19500, "19500", null]) {
+	try {
+		console.log(
+			"keepAliveInitialDelay",
+			createServer({ keepAliveInitialDelay: delay }).keepAliveInitialDelay,
+		);
+	} catch (error) {
+		console.log("keepAliveInitialDelay", error.code, error.message);
+	}
+}
+
 // Server and client events come from separate sockets, so each side keeps its own order.
 const log = [];
 const clientLog = [];

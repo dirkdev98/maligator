@@ -45,6 +45,7 @@ static MAL_ISOLATE_LOCAL i32 mal_host_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_priority_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_shared_cursor;
 static MAL_ISOLATE_LOCAL MalHostImmediateDrain mal_host_immediate_drain;
+static MAL_ISOLATE_LOCAL bool (*mal_host_has_referenced_immediate)(MalVm *vm);
 static MAL_ISOLATE_LOCAL MalHostPollDrain mal_host_poll_drain;
 static MAL_ISOLATE_LOCAL MalHostIdleNotify mal_host_idle_notify;
 static MAL_ISOLATE_LOCAL MalHostExitNotify mal_host_exit_notify;
@@ -124,8 +125,9 @@ void mal_host_cancel_check(MalHost *host, MalHostCheckJob *job) {
     job->waker.fn = nullptr;
 }
 
-void mal_host_set_immediate_drain(MalHostImmediateDrain drain) {
+void mal_host_set_immediate_drain(MalHostImmediateDrain drain, bool (*has_referenced)(MalVm *vm)) {
     mal_host_immediate_drain = drain;
+    mal_host_has_referenced_immediate = has_referenced;
 }
 
 void mal_host_set_poll_drain(MalHostPollDrain drain) {
@@ -421,7 +423,8 @@ static bool mal_host_has_referenced_work(MalVm *vm) {
     return host->reactor.timer_count > unreferenced
         || host->reactor.pending_ops > host->reactor.unreferenced_ops
         || atomic_load_explicit(&host->reactor.retained_work, memory_order_acquire) > 0
-        || atomic_load_explicit(&host->reactor.wake_pending, memory_order_acquire);
+        || atomic_load_explicit(&host->reactor.wake_pending, memory_order_acquire)
+        || (mal_host_has_referenced_immediate != nullptr && mal_host_has_referenced_immediate(vm));
 }
 
 static bool mal_host_drain_ready_timer(MalVm *vm) {
@@ -526,7 +529,10 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             progressed = true;
             continue;
         }
-        if (mal_host_immediate_drain != nullptr && mal_host_immediate_drain(vm, &immediate_cutoff)) {
+        if (mal_host_immediate_drain != nullptr
+            && (immediate_cutoff != 0 || native_checks_ran || poll_drain_cutoff != 0
+                || mal_host_has_referenced_work(vm))
+            && mal_host_immediate_drain(vm, &immediate_cutoff)) {
             progressed = true;
             macrotasks_since_poll++;
             if (mal_gc_poll) mal_gc_safepoint(vm);
@@ -994,7 +1000,7 @@ static void timeout_prototype_install(MalVm *vm) {
     mal_gc_unroot(&root);
 }
 
-static MalValue mal_host_schedule_handle(
+MalValue mal_host_schedule_timer_handle(
     MalVm *vm, const MalValue *args, i32 argc, bool repeat) {
     MalHostTimer *timer = mal_host_schedule_native(vm, args, argc, repeat);
     if (timer == nullptr) return MAL_VALUE_UNDEFINED;
@@ -1026,13 +1032,18 @@ static MalValue mal_host_schedule_handle(
 static MalValue mal_host_set_timeout_native(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
-    return mal_host_schedule_handle(vm, args, argc, false);
+    return mal_host_schedule_timer_handle(vm, args, argc, false);
 }
 
 static MalValue mal_host_set_interval_native(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
-    return mal_host_schedule_handle(vm, args, argc, true);
+    return mal_host_schedule_timer_handle(vm, args, argc, true);
+}
+
+void mal_host_clear_timer_handle(MalVm *vm, MalValue handle) {
+    i64 id = timeout_id(vm, handle);
+    if (id != 0) timeout_clear_handle(vm, handle, id);
 }
 
 /* clearTimeout accepts a Timeout handle or its numeric id. */
