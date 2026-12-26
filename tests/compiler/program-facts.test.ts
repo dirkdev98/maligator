@@ -41,10 +41,9 @@ describe("program facts", () => {
 	test("family inputs computed by the worker agree with the solved program", () => {
 		const entry = "src/compiler/optimize.ts";
 		const files = new Map(
-			globSync("src/compiler/**/*.ts", { cwd: repositoryRoot }).map((id) => [
-				id,
-				readFileSync(path.join(repositoryRoot, id), "utf8"),
-			]),
+			globSync(["src/compiler/**/*.ts", "contracts/**/*.ts"], {
+				cwd: repositoryRoot,
+			}).map((id) => [id, readFileSync(path.join(repositoryRoot, id), "utf8")]),
 		);
 		const modules = analyzeProgram(files, entry);
 		const program = solveProgram(
