@@ -594,6 +594,12 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_CONSTRUCT_SPREAD,
     /* A call with an argument array: the callee, the receiver, then the array. */
     MAL_POC_RUNTIME_CALL_SPREAD,
+    /* A call for `mal_poc_spread`: the callee, the receiver, the callee's source text. */
+    MAL_POC_RUNTIME_CALL_ITERABLE,
+    /* `new` for `mal_poc_spread`: the callee, its source text. */
+    MAL_POC_RUNTIME_CONSTRUCT_ITERABLE,
+    /* `super()` for `mal_poc_spread`: the parent, new.target, the receiver. */
+    MAL_POC_RUNTIME_SUPER_CONSTRUCT_ITERABLE,
     /* Defines each value after an array's last element: the array, then the values. */
     MAL_POC_RUNTIME_ARRAY_APPEND,
     /* Defines what iterating a value yields after an array's last element: the array, the iterable. */
@@ -1140,6 +1146,21 @@ MalValue mal_poc_apply_arguments(
 MalValue mal_poc_apply_rest(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
     const MalPocArguments *incoming, int32_t first);
+/**
+ * One of the operations whose last argument is a spread. Its operands are those that the same
+ * operation has before a list of arguments, the iterable and then the arguments before it.
+ */
+MalValue mal_poc_spread(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
+/**
+ * As `mal_poc_spread`, for the rest array of the incoming values from `first` on, or
+ * `MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD` of that array. The operand for it holds the array
+ * or else undefined. This leaves the array there when it has to build one.
+ */
+MalValue mal_poc_spread_rest(
+    MalVm *vm, int32_t function, MalValue *operands, int32_t count,
+    const MalPocArguments *incoming, int32_t first);
+/** The prototype that an object which isn't a Proxy has. */
+MalValue mal_poc_get_prototype(MalVm *vm, MalValue object);
 /**
  * `receiver.call(arguments, ...)` with `count` operands, of which `operands[0]` is the
  * arguments object and `operands[count]` its `callee`, as above. The original

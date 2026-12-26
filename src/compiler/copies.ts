@@ -208,12 +208,15 @@ const PLAIN_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 const NEW_RECEIVER = runtime("newReceiver");
 
 const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
+	"callIterable",
 	"callSpread",
 	"construct",
+	"constructIterable",
 	"constructSpread",
 	"countedCall",
 	"iteratedCall",
 	"superConstruct",
+	"superConstructIterable",
 	"superConstructSpread",
 ]);
 

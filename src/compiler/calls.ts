@@ -426,6 +426,7 @@ const Runtime = {
 	assignContext: runtime("assignContext"),
 	classLink: runtime("classLink"),
 	construct: runtime("construct"),
+	constructIterable: runtime("constructIterable"),
 	constructSpread: runtime("constructSpread"),
 	copyContext: runtime("copyContext"),
 	defineField: runtime("defineField"),
@@ -442,6 +443,7 @@ const Runtime = {
 	sloppyThis: runtime("sloppyThis"),
 	storePrivate: runtime("storePrivate"),
 	superConstruct: runtime("superConstruct"),
+	superConstructIterable: runtime("superConstructIterable"),
 	superConstructSpread: runtime("superConstructSpread"),
 	superGet: runtime("superGet"),
 } as const;
@@ -715,6 +717,7 @@ class OriginReader {
 		const operand = (entry: number) => ir.operands[start + entry]!;
 		switch (ir.a[value]) {
 			case Runtime.construct:
+			case Runtime.constructIterable:
 			case Runtime.constructSpread:
 				return step(this.originOf(body, operand(0)), "new");
 			case Runtime.newContext:
@@ -730,6 +733,7 @@ class OriginReader {
 			case Runtime.loadPrivate:
 				return this.#storedAt(this.#privateStores(body, operand(1)));
 			case Runtime.superConstruct:
+			case Runtime.superConstructIterable:
 			case Runtime.superConstructSpread:
 				return this.#receiverOf(body);
 			case Runtime.superGet: {
@@ -2232,6 +2236,12 @@ function fieldsAfterStores(
 	return fields;
 }
 
+const CONSTRUCTS_PARENT: ReadonlySet<number> = new Set([
+	Runtime.superConstruct,
+	Runtime.superConstructIterable,
+	Runtime.superConstructSpread,
+]);
+
 /** The fields a class without a parent declares, with every kind its constructor stores. */
 function instanceOf(analysis: FamilyAnalysis): Record<string, number> | undefined {
 	const { ir } = analysis;
@@ -2245,8 +2255,7 @@ function instanceOf(analysis: FamilyAnalysis): Record<string, number> | undefine
 			if (returned !== Op.Undefined && returned !== Op.This) return undefined;
 		} else if (op === Op.Runtime) {
 			const name = ir.a[index];
-			if (name === Runtime.superConstruct || name === Runtime.superConstructSpread)
-				return undefined;
+			if (CONSTRUCTS_PARENT.has(name!)) return undefined;
 			if (name !== Runtime.defineField) continue;
 			const field = stringAt(ir, ir.operands[ir.b[index]! + 1]!);
 			if (field === undefined) return undefined;

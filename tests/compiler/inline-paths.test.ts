@@ -1749,6 +1749,65 @@ export function run(mode, n) {
 			{ mode: "kept", calls: { array: everyTime, applyRest: [0, 0] } },
 		],
 	},
+	{
+		name: "a rest array that is only passed on",
+		source: `
+const kept = [];
+class Base { constructor(first, second) { this.sum = first + second; } }
+const probeCall = (f, ...rest) => f(...rest);
+const probeLead = (f, ...rest) => f(1, ...rest);
+const probeNew = (Class, ...rest) => new Class(...rest).sum;
+const probeKeep = (f, ...rest) => (kept[0] = rest, f(...rest));
+const probeDerive = () => class extends Base {};
+const probeSuper = () => class extends Base { constructor(...rest) { super(...rest); } };
+export function run(mode, n) {
+  const pass = { lead: probeLead, new: probeNew, default: probeNew, super: probeNew, kept: probeKeep }[mode] ?? probeCall;
+  const callee = { new: Base, default: probeDerive(), super: probeSuper() }[mode] ?? Math.max;
+  let total = 0;
+  for (let i = 0; i < n; i++) total += pass(callee, i, 5);
+  return total;
+}`,
+		runs: [
+			...["hit", "lead", "new"].map((mode) => ({
+				mode,
+				calls: { array: [0, 0], spread: [0, 0], spreadRest: everyTime } as const,
+			})),
+			...["default", "super"].map((mode) => ({
+				mode,
+				calls: {
+					array: [0, 0],
+					spread: [0, 0],
+					spreadRest: [2 * iterations, 2 * iterations + warmup],
+				} as const,
+			})),
+			{
+				mode: "kept",
+				calls: { array: everyTime, spread: everyTime, spreadRest: [0, 0] },
+			},
+		],
+	},
+	{
+		name: "a rest array that is passed on once Arrays iterate in another way",
+		pack: "mutable",
+		source: `
+class Base { constructor(...all) { this.all = all; } }
+class Derived extends Base {}
+class Passing extends Base { constructor(...rest) { super(...rest); this.count = rest.length; } }
+const probeCall = (f, ...rest) => [f(...rest), f("lead", ...rest), rest.length, rest[0]];
+const probeNew = (Class, ...rest) => [new Class(...rest), rest.at(-1)];
+export function run(mode, n) {
+  const list = (...all) => all.join();
+  const iterate = Array.prototype[Symbol.iterator];
+  if (mode === "reversed") Array.prototype[Symbol.iterator] = function* () { for (let i = this.length; i-- > 0;) yield this[i]; };
+  try {
+    return [probeCall(list, 1, 2, 3), probeNew(Base, 1, 2), probeNew(Derived, 3, 4), probeNew(Passing, 5, 6)];
+  } finally { Array.prototype[Symbol.iterator] = iterate; }
+}`,
+		runs: [
+			{ mode: "hit", calls: { spread: [3, 3] } },
+			{ mode: "reversed", calls: {} },
+		],
+	},
 ];
 
 const kinds: ReadonlyArray<PathRow> = [

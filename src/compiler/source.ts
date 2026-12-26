@@ -10561,19 +10561,28 @@ class FamilyLowering {
 			this.#invocationCallee(owner, position),
 		]);
 		const target = this.#newTarget(position);
-		const values = forward
-			? [builder.emit(Op.Rest, position, 0)]
-			: args.some((arg) => arg.type === "SpreadElement")
-				? [this.#array(args, position, true)]
-				: this.#values(args);
+		const last = this.#lastSpread(args, position);
 		const spread = forward || args.some((arg) => arg.type === "SpreadElement");
+		const [operation, values]: [RuntimeName, Array<number>] =
+			last !== undefined
+				? ["superConstructIterable", last]
+				: spread
+					? [
+							"superConstructSpread",
+							[
+								forward
+									? builder.emit(Op.Rest, position, 0)
+									: this.#array(args, position, true),
+							],
+						]
+					: ["superConstruct", this.#values(args)];
 		return this.#finishSuper(
 			owner,
 			constructor,
 			parent,
 			target,
 			values,
-			spread,
+			operation,
 			position,
 		);
 	}
@@ -10584,15 +10593,16 @@ class FamilyLowering {
 		parent: number,
 		target: number,
 		values: ReadonlyArray<number>,
-		spread: boolean,
+		operation: RuntimeName,
 		position: number,
 	): number {
 		const receiver = owner.#capturedReceiver();
-		const result = this.#runtime(
-			spread ? "superConstructSpread" : "superConstruct",
-			position,
-			[parent, target, this.#thisRaw(position, receiver), ...values],
-		);
+		const result = this.#runtime(operation, position, [
+			parent,
+			target,
+			this.#thisRaw(position, receiver),
+			...values,
+		]);
 		// An arrow can run super() while the parent constructor runs, so a captured
 		// receiver is checked when that constructor returns, not when this call began.
 		if (receiver.storage)
@@ -10633,7 +10643,7 @@ class FamilyLowering {
 			parent,
 			child.#newTarget(position),
 			[args],
-			true,
+			"superConstructSpread",
 			position,
 		);
 		builder.emit(Op.Return, position, result);
@@ -11285,17 +11295,21 @@ class FamilyLowering {
 	): number {
 		const builder = this.builder;
 		if (args.some((argument) => argument.type === "SpreadElement")) {
+			const thisValue = receiver ?? builder.emit(Op.Undefined, position);
+			const last = this.#lastSpread(args, position);
+			if (last !== undefined)
+				return this.#runtime("callIterable", position, [
+					callee,
+					thisValue,
+					this.#sourceName(source),
+					...last,
+				]);
 			const list = this.#array(args, position, true);
 			return builder.emit(
 				Op.Runtime,
 				position,
 				runtime("callSpread"),
-				builder.operandList([
-					callee,
-					receiver ?? builder.emit(Op.Undefined, position),
-					list,
-					this.#sourceName(source),
-				]),
+				builder.operandList([callee, thisValue, list, this.#sourceName(source)]),
 				4,
 			);
 		}
@@ -11326,6 +11340,23 @@ class FamilyLowering {
 					builder.operandList([receiver, ...values]),
 					values.length + 1,
 				);
+	}
+
+	/**
+	 * The iterable and then the values before it, for arguments of which only the last is a
+	 * spread. V8 has the position of the call for what goes wrong as it is iterated.
+	 */
+	#lastSpread(
+		args: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
+		position: number,
+	): Array<number> | undefined {
+		const at = args.findIndex((argument) => argument.type === "SpreadElement");
+		const last = args[at];
+		if (last?.type !== "SpreadElement" || at !== args.length - 1) return undefined;
+		const leading = this.#values(args.slice(0, at));
+		const iterable = this.#expression(last.argument);
+		this.#nameValue("iterated", position, printedValue(last.argument));
+		return [iterable, ...leading];
 	}
 
 	/** Arguments without spread elements, evaluated in order. */
@@ -11420,14 +11451,15 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		const callee = this.#expression(node.callee);
 		if (node.arguments.some((argument) => argument.type === "SpreadElement")) {
-			const list = this.#array(node.arguments, position, true);
-			return builder.emit(
-				Op.Runtime,
-				position,
-				runtime("constructSpread"),
-				builder.operandList([callee, this.#sourceName(node.callee), list]),
-				3,
-			);
+			const name = this.#sourceName(node.callee);
+			const last = this.#lastSpread(node.arguments, position);
+			return last === undefined
+				? this.#runtime("constructSpread", position, [
+						callee,
+						name,
+						this.#array(node.arguments, position, true),
+					])
+				: this.#runtime("constructIterable", position, [callee, name, ...last]);
 		}
 		const values = this.#values(node.arguments);
 		return builder.emit(

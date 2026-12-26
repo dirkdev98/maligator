@@ -158,6 +158,7 @@ const Runtime = {
 	arrayLoop: runtime("arrayLoop"),
 	argumentsObject: runtime("argumentsObject"),
 	assignContext: runtime("assignContext"),
+	callIterable: runtime("callIterable"),
 	callSpread: runtime("callSpread"),
 	cloneObject: runtime("cloneObject"),
 	construct: runtime("construct"),
@@ -1708,6 +1709,7 @@ class FlowReader {
 			case Runtime.getIterator:
 				uses.push({ ...at, kind: "!", why: ITERATED });
 				return;
+			case Runtime.callIterable:
 			case Runtime.callSpread:
 				if (position === 0)
 					uses.push({ ...at, kind: "call", site: { body, index, args: undefined } });

@@ -3388,6 +3388,157 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
     mal_gc_unroot(&span);
 }
 
+/* Calls `callee`, whose source text is `name`, with the elements of the array `list`. */
+static MalValue mal_poc_call_list(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue list, MalValue name
+) {
+    if (!mal_value_is_callable(callee)) {
+        mal_error_throw_type_words(vm, "%1 is not a function", name, name);
+        return MAL_VALUE_UNDEFINED;
+    }
+    const MalPocDefinition *definition = mal_poc_callee_definition(vm, callee);
+    if (definition != nullptr && (definition->flags & MAL_POC_DEFINITION_CLASS))
+        return mal_poc_throw_class_call(vm, callee, definition);
+    return mal_poc_completion_value(mal_vm_op_call_spread(vm, callee, receiver, list));
+}
+
+static MAL_CONSTRUCT_TEXT bool mal_poc_construct_compiled_out_of_line(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 count, MalValue new_target, MalValue *result);
+
+/* The operands before the iterable, which are also what the same operation takes before a list. */
+static int32_t mal_poc_spread_prefix(int32_t function) {
+    return function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE ? 2 : 3;
+}
+
+/* The most arguments that a spread puts next to each other on the stack. */
+#define MAL_POC_JOINED_ARGUMENTS 8
+
+/*
+ * `mal_poc_spread` with `count` values in the place of the iterable. Inlined, like what calls
+ * it, for an operation that is known.
+ */
+static inline __attribute__((always_inline)) MalValue mal_poc_spread_joined(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t leading, const MalValue *values, int32_t count
+) {
+    int32_t prefix = mal_poc_spread_prefix(function);
+    // What runs may take the values from the array that they come from.
+    MalValue joined[3 + MAL_POC_JOINED_ARGUMENTS];
+    for (int32_t index = 0; index < prefix; index++) joined[index] = operands[index];
+    MalValue *arguments = joined + prefix;
+    for (int32_t index = 0; index < leading; index++) arguments[index] = operands[prefix + 1 + index];
+    for (int32_t index = 0; index < count; index++) arguments[leading + index] = values[index];
+    MalRootSpan span;
+    mal_gc_root(&span, arguments, leading + count);
+    MalValue result = function == MAL_POC_RUNTIME_CALL_ITERABLE
+        ? mal_poc_call_script(vm, operands[0], operands[1], arguments, leading + count)
+        : function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
+        ? mal_poc_construct(vm, MAL_POC_RUNTIME_CONSTRUCT, joined, prefix + leading + count)
+        : mal_poc_super_construct(vm, MAL_POC_RUNTIME_SUPER_CONSTRUCT, joined, prefix + leading + count);
+    mal_gc_unroot(&span);
+    return result;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_spread_iterated(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t leading
+) {
+    int32_t prefix = mal_poc_spread_prefix(function);
+    MalValue listed[4] = {operands[0], operands[1], operands[2], MAL_VALUE_UNDEFINED};
+    MalValue *list = &listed[prefix];
+    *list = mal_poc_array_new(vm, operands + prefix + 1, leading);
+    MalRootSpan span;
+    mal_gc_root(&span, list, 1);
+    mal_poc_array_spread(vm, *list, operands[prefix], MAL_VALUE_UNDEFINED);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        result = function == MAL_POC_RUNTIME_CALL_ITERABLE
+            ? mal_poc_call_list(vm, operands[0], operands[1], *list, operands[2])
+            : mal_poc_runtime(vm, function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
+                ? MAL_POC_RUNTIME_CONSTRUCT_SPREAD : MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD,
+                listed, prefix + 1);
+    mal_gc_unroot(&span);
+    return result;
+}
+
+static inline __attribute__((always_inline)) MalValue mal_poc_spread_of(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t count
+) {
+    int32_t prefix = mal_poc_spread_prefix(function);
+    int32_t leading = count - prefix - 1;
+    mal_poc_stress_effect(vm);
+    MalDeferredValuesCursor cursor;
+    // The error for another callee comes after the iteration.
+    if ((function != MAL_POC_RUNTIME_CALL_ITERABLE || mal_value_is_callable(operands[0])) &&
+        mal_vm_deferred_array_values_try_begin(vm, operands[prefix], &cursor)) {
+        // Without a hole no step of the iteration runs code.
+        const MalArrayObject *source = mal_value_to_array_object(operands[prefix]);
+        if (!source->dense_maybe_holey && !source->dense_deopted &&
+            source->dense_count == source->length &&
+            (u64) leading + source->length <= MAL_POC_JOINED_ARGUMENTS)
+            return mal_poc_spread_joined(
+                vm, function, operands, leading, source->elements, (int32_t) source->length);
+    }
+    return mal_poc_spread_iterated(vm, function, operands, leading);
+}
+
+MalValue mal_poc_spread(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    if (count <= mal_poc_spread_prefix(function)) abort();
+    if (function == MAL_POC_RUNTIME_CALL_ITERABLE)
+        return mal_poc_spread_of(vm, MAL_POC_RUNTIME_CALL_ITERABLE, operands, count);
+    return mal_poc_spread_of(vm, function, operands, count);
+}
+
+/* `mal_poc_spread_rest` with an array, which it builds first when there is none. */
+static __attribute__((noinline)) MalValue mal_poc_spread_built(
+    MalVm *vm, int32_t function, MalValue *operands, int32_t count, const MalValue *values, int32_t further
+) {
+    MalValue *list = &operands[mal_poc_spread_prefix(function)];
+    MalRootSpan span;
+    mal_gc_root(&span, list, 1);
+    if (mal_value_is_undefined(*list)) *list = mal_poc_array_new(vm, values, further);
+    MalValue result = function == MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD
+        ? mal_poc_runtime(vm, function, operands, count) : mal_poc_spread(vm, function, operands, count);
+    mal_gc_unroot(&span);
+    return result;
+}
+
+MalValue mal_poc_spread_rest(
+    MalVm *vm, int32_t function, MalValue *operands, int32_t count, const MalPocArguments *incoming, int32_t first
+) {
+    int32_t prefix = mal_poc_spread_prefix(function);
+    int32_t leading = count - prefix - 1;
+    int32_t further = incoming->count > first ? incoming->count - first : 0;
+    const MalValue *values = further > 0 ? incoming->values + first : nullptr;
+    // A default constructor passes on what it got without iterating it.
+    if (mal_value_is_undefined(operands[prefix]) &&
+        (function == MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD || mal_vm_array_iteration_intact(vm))) {
+        bool joins = leading > 0 && (u64) leading + (u64) further <= MAL_POC_JOINED_ARGUMENTS;
+        if (function == MAL_POC_RUNTIME_CALL_ITERABLE) {
+            if (!mal_value_is_callable(operands[0])) goto build;
+            if (leading == 0) return mal_poc_call_script(vm, operands[0], operands[1], values, further);
+            if (joins)
+                return mal_poc_spread_joined(
+                    vm, MAL_POC_RUNTIME_CALL_ITERABLE, operands, leading, values, further);
+        } else if (joins) {
+            return mal_poc_spread_joined(vm, function, operands, leading, values, further);
+        } else if (leading == 0) {
+            bool super = function != MAL_POC_RUNTIME_CONSTRUCT_ITERABLE;
+            MalValue result;
+            mal_poc_stress_effect(vm);
+            // As in `mal_poc_super_construct`, which leaves a receiver that is bound to the runtime.
+            if ((!super || mal_value_is_empty(operands[2])) &&
+                mal_poc_construct_compiled_out_of_line(
+                    vm, operands[0], values, further, operands[super ? 1 : 0], &result)) return result;
+        }
+    }
+build:
+    return mal_poc_spread_built(vm, function, operands, count, values, further);
+}
+
+MalValue mal_poc_get_prototype(MalVm *vm, MalValue object) {
+    (void) vm;
+    return mal_vm_op_load_prototype(object);
+}
+
 
 /*
  * V8's TypeError for destructuring null or undefined, which names the first
@@ -5893,6 +6044,12 @@ static inline __attribute__((always_inline)) bool mal_poc_construct_compiled(
     return true;
 }
 
+static MAL_CONSTRUCT_TEXT bool mal_poc_construct_compiled_out_of_line(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 count, MalValue new_target, MalValue *result
+) {
+    return mal_poc_construct_compiled(vm, callee, args, count, new_target, result);
+}
+
 MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(
     MalVm *vm, int32_t function, const MalValue *operands, int32_t count
 ) {
@@ -5954,17 +6111,13 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return mal_poc_module_binding(vm, definition, operands + 1,
             read ? MAL_POC_MODULE_READ : MAL_POC_MODULE_ASSIGN);
     }
-    case MAL_POC_RUNTIME_CALL_SPREAD: {
+    case MAL_POC_RUNTIME_CALL_SPREAD:
         if (count != 4) abort();
-        if (!mal_value_is_callable(operands[0])) {
-            mal_error_throw_type_words(vm, "%1 is not a function", operands[3], operands[3]);
-            return MAL_VALUE_UNDEFINED;
-        }
-        const MalPocDefinition *definition = mal_poc_callee_definition(vm, operands[0]);
-        if (definition != nullptr && (definition->flags & MAL_POC_DEFINITION_CLASS))
-            return mal_poc_throw_class_call(vm, operands[0], definition);
-        return mal_poc_completion_value(mal_vm_op_call_spread(vm, operands[0], operands[1], operands[2]));
-    }
+        return mal_poc_call_list(vm, operands[0], operands[1], operands[2], operands[3]);
+    case MAL_POC_RUNTIME_CALL_ITERABLE:
+    case MAL_POC_RUNTIME_CONSTRUCT_ITERABLE:
+    case MAL_POC_RUNTIME_SUPER_CONSTRUCT_ITERABLE:
+        return mal_poc_spread(vm, function, operands, count);
     case MAL_POC_RUNTIME_ARRAY_APPEND:
         if (count < 1 || !mal_value_is_array_object(operands[0])) abort();
         for (int32_t index = 1; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++)

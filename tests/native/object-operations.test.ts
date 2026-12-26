@@ -14,6 +14,9 @@ const FIXTURES = {
 	"proxies, prototypes, receivers and classes": "tests/local/object-operations.js",
 	"private brands": "tests/local/private-brands.js",
 	"private methods": "tests/local/private-methods.js",
+	"spread arguments": "tests/local/spread-arguments.js",
+	"construction with spread arguments and default constructors":
+		"tests/local/spread-construction.js",
 	"private methods in eval": "tests/local/private-methods-eval.js",
 	"bound constructors and species across realms": "tests/local/realm-construction.mjs",
 } as const;

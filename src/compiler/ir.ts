@@ -1,5 +1,6 @@
 import { PositionName } from "./abi.ts";
 import { RUNTIME } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -546,6 +547,9 @@ const NAMED_RUNTIME: ReadonlyMap<number, number> = new Map(
 			case "requirePrivate":
 				return [[index, PositionName.private]];
 			case "arraySpread":
+			case "callIterable":
+			case "constructIterable":
+			case "superConstructIterable":
 			case "getIterator":
 			case "getAsyncIterator":
 				return [[index, PositionName.iterated]];
@@ -1750,6 +1754,18 @@ export interface ArgumentVectors {
 	readonly calls: ReadonlyMap<number, number>;
 }
 
+/** Which operand an operation passes on as the last arguments, by its name. */
+const SPREAD_OPERANDS: Readonly<Partial<Record<RuntimeName, number>>> = {
+	callIterable: 3,
+	constructIterable: 2,
+	superConstructIterable: 3,
+	superConstructSpread: 3,
+};
+/** Which operand of the runtime operation `index` is a list or iterable of last arguments. */
+export function spreadOperand(ir: FamilyIr, index: number): number {
+	return SPREAD_OPERANDS[RUNTIME[ir.a[index]!]!.name] ?? -1;
+}
+
 /** The greatest count of arguments that a fixed read may ask for. */
 const MAX_FIXED_COUNT = 0xfff;
 
@@ -1760,7 +1776,7 @@ const MAX_FIXED_COUNT = 0xfff;
  * retain the receiver and change subsequent reads. A computed index, `f.apply(x, arguments)`
  * and `slice.call(arguments)` only turn out to need the object when they run, for an index
  * past the end or a method that isn't the original one. A rest array has the first and the
- * second of these uses.
+ * second of these uses, and `f(...rest)`, which builds it when Arrays iterate in another way.
  *
  * An object that maps parameters has their cells as further operands. The front end leaves
  * those out where no write can pass through the object in either direction.
@@ -1805,8 +1821,7 @@ export function argumentVectors(
 				continue;
 			}
 			if (ir.a[use] !== producer) break;
-			if (producer !== rest && ir.op[use] === Op.GetNamed && ir.names[key] === "length")
-				continue;
+			if (ir.op[use] === Op.GetNamed && ir.names[key] === "length") continue;
 			if (ir.op[use] !== Op.GetElement || key === producer) break;
 			const count = fixedCount(ir, key, base);
 			if (count !== undefined) minimum = Math.max(minimum, count);
@@ -1834,7 +1849,7 @@ export function fixedCount(ir: FamilyIr, key: number, base: number): number | un
 }
 
 /**
- * Whether `use` is `f.apply(x, value)` or, for an arguments object, `f.call(value)` with at
+ * Whether `use` is `f.apply(x, value)`, `f(...value)` for a rest array, or, for an arguments object, `f.call(value)` with at
  * most one operand after it.
  */
 function forwardsArguments(
@@ -1843,10 +1858,14 @@ function forwardsArguments(
 	value: number,
 	isObject: boolean,
 ): boolean {
+	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
+	if (ir.op[use] === Op.Runtime) {
+		const at = isObject ? -1 : spreadOperand(ir, use);
+		return at > 0 && operands.indexOf(value) === at && operands.lastIndexOf(value) === at;
+	}
 	if (ir.op[use] !== Op.CallMethod) return false;
 	const method = ir.a[use]!;
 	if (ir.op[method] !== Op.GetNamed) return false;
-	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
 	const name = ir.names[ir.b[method]!];
 	const position =
 		name === "apply" && operands.length === 3

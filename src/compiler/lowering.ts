@@ -181,6 +181,7 @@ import {
 	equalityImmediate,
 	isFilledCell,
 	fixedCount,
+	spreadOperand,
 	GlobalRead,
 	GlobalWrite,
 	guardedPrefix,
@@ -345,6 +346,7 @@ for (const name of ["hasPrivate", "loadPrivate", "requirePrivate"] as const)
 const GET_ITERATOR = runtime("getIterator");
 /** The runtime operations that call their first operand. */
 const CALLS_FIRST: ReadonlySet<number> = new Set([
+	runtime("callIterable"),
 	runtime("callSpread"),
 	runtime("regexpExecCall"),
 	runtime("regexpTestCall"),
@@ -5615,6 +5617,13 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
+	/** Keeps the object that a call may have built in its `operand`, also one that threw. */
+	const afterArgumentsCall = (index: number, value: number, operand: number) => {
+		asm.loadFrame(TAG, vectorWord(operand));
+		asm.storeFrame(TAG, slot(value));
+		resultBoxed(index, RET);
+		checkException();
+	};
 	/** `f.apply(x, arguments)` and `f.call(arguments)`, which find the object or array unbuilt or not. */
 	const emitArgumentsCall = (index: number, value: number) => {
 		const method = ir.a[index]!;
@@ -5639,11 +5648,18 @@ function encode<Relocation>(
 			asm.constant32(ARG5, count);
 			callHelper(HELPERS.callWithArguments);
 		}
-		// The call may have built the object, also one that threw.
-		asm.loadFrame(TAG, vectorWord(applies ? 1 : 0));
-		asm.storeFrame(TAG, slot(value));
-		resultBoxed(index, RET);
-		checkException();
+		afterArgumentsCall(index, value, applies ? 1 : 0);
+	};
+	/** `f(...rest)`, `new C(...rest)` and `super(...rest)`, which find the array unbuilt or not. */
+	const emitRestCall = (index: number, value: number) => {
+		storeArguments(ir.b[index]!, ir.c[index]!);
+		asm.constant32(ARG1, ir.a[index]!);
+		asm.frameAddress(ARG2, vectorBase);
+		asm.constant32(ARG3, ir.c[index]!);
+		asm.frameAddress(ARG4, argsSlot);
+		asm.constant32(ARG5, ir.a[value]!);
+		callHelper(HELPERS.spreadRest);
+		afterArgumentsCall(index, value, spreadOperand(ir, index));
 	};
 
 	/** What a loop reads for a callback: an Array's element inline, anything else through the pack. */
@@ -6199,6 +6215,11 @@ function encode<Relocation>(
 					});
 					return;
 				}
+				const spread = argumentsIn.calls.get(index);
+				if (spread !== undefined) {
+					emitRestCall(index, spread);
+					return;
+				}
 				const vector = argumentsIn.of.get(index);
 				if (vector !== undefined) {
 					if (vector.minimum === 0) {
@@ -6512,6 +6533,11 @@ function encode<Relocation>(
 					const materialized = asm.label();
 					asm.branch64Constant("ne", object, Value.undefined, TAG, materialized);
 					asm.loadFrame(LOADED, argcSlot);
+					const { object: isObject } = argumentsIn.of.get(a)!;
+					if (isObject === undefined && ir.a[a] !== 0) {
+						asm.constant32(TAG, ir.a[a]!);
+						asm.sub32OrZero(LOADED, LOADED, TAG);
+					}
 					asm.boxInt32(LOADED, LOADED);
 					resultBoxed(index, LOADED);
 					asm.jump(done);

@@ -101,6 +101,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	// Flattening a string takes memory that the collector does not hand out.
 	[HELPERS.strictEquals, LEAF],
 	[HELPERS.stringEqualsCodeUnit, LEAF],
+	[HELPERS.getPrototype, { ...LEAF, returns: Type.object | Type.null }],
 	[HELPERS.codeUnit, LEAF],
 	[HELPERS.cachedCodeUnit, LEAF],
 	[HELPERS.captureStore, { ...LEAF, returns: Type.undefined }],
@@ -209,15 +210,22 @@ function effectsOfPath({ effects }: Pick<OperationPath, "effects">) {
 	};
 }
 
+/** The helpers that take the operation to perform as their first argument. */
+const DISPATCHERS: ReadonlySet<string> = new Set([
+	HELPERS.runtime,
+	HELPERS.spread,
+	HELPERS.spreadRest,
+]);
+
 /**
- * The description of a call of `symbol`, which is a helper or a function. For the
+ * The description of a call of `symbol`, which is a helper or a function. For a
  * dispatcher and for a built-in function it depends on the operation that `caller` names.
  */
 export function exitOf(
 	symbol: string,
 	caller?: { readonly ir: Pick<FamilyIr, "op" | "a">; readonly index: number },
 ): Exit {
-	if (symbol === HELPERS.runtime && caller?.ir.op[caller.index] === Op.Runtime) {
+	if (DISPATCHERS.has(symbol) && caller?.ir.op[caller.index] === Op.Runtime) {
 		const exit = DISPATCHER_EXITS[caller.ir.a[caller.index]!];
 		if (exit !== undefined) return exit;
 	}
@@ -241,8 +249,8 @@ function requirePath(where: string, operation: number, symbol: string, exit: Exi
 	const path = NATIVE_HELPERS[operation]!.get(symbol);
 	const call = `${where} calls ${symbol} for ${name}`;
 	if (path === undefined) throw new Error(`${call}, which has no such path`);
-	// The dispatcher does what the row says.
-	if (path.by === "runtime") return;
+	// A dispatcher does what the row says.
+	if (DISPATCHERS.has(symbol)) return;
 	if (path.by !== name && OPERATION_NAMES.has(path.by))
 		throw new Error(`${call}, but it performs ${path.by}`);
 	const { collects, reenters } = effectsOfPath(path);

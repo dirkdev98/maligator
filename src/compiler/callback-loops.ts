@@ -84,6 +84,7 @@ const ACTIVATION: ReadonlySet<RuntimeName> = new Set([
 	"evalDeclarations",
 	"publishSourceBuiltin",
 	"superConstruct",
+	"superConstructIterable",
 	"superConstructSpread",
 ]);
 

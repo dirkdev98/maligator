@@ -186,6 +186,25 @@ function constructed(by: "construct" | "superConstruct"): Paths {
 	];
 }
 
+/** An operation whose last argument is a spread, for which machine code has its own helpers. */
+function spread(returns: ResultRule): Paths {
+	return [
+		{ ...ANYTHING, by: "spread", passes: "vector", returns, engine: "native" },
+		{ ...ANYTHING, by: "runtime", passes: "vector", returns, engine: "portable" },
+		spreadRest(returns),
+	];
+}
+
+function spreadRest(returns: ResultRule): OperationPath {
+	return {
+		...ANYTHING,
+		by: "spreadRest",
+		when: "it passes on a rest array that nothing else needs",
+		engine: "native",
+		returns,
+	};
+}
+
 /** A definition, for which a key that is a constant gets a cache of its own in machine code. */
 function defined(): Paths {
 	return [
@@ -250,6 +269,15 @@ const OPERATIONS = [
 	{ name: "constructSpread", operands: exactly(3), paths: dispatched(Type.object) },
 	/** A call with an argument array: callee, receiver, argument array, source spelling. */
 	{ name: "callSpread", operands: exactly(4), paths: dispatched(ANY) },
+	/**
+	 * `callee(...leading, ...iterable)`: callee, receiver, source spelling, iterable, then the
+	 * leading arguments.
+	 */
+	{ name: "callIterable", operands: atLeast(4), paths: spread(ANY) },
+	/** As `callIterable` for `new`: callee, source spelling, iterable, the leading arguments. */
+	{ name: "constructIterable", operands: atLeast(3), paths: spread(Type.object) },
+	/** As `callIterable` for `super()`: parent, new.target, receiver, iterable, the leading arguments. */
+	{ name: "superConstructIterable", operands: atLeast(4), paths: spread(Type.object) },
 	/** Appends each value after the array's last element: the array, then the values. */
 	{
 		name: "arrayAppend",
@@ -362,7 +390,12 @@ const OPERATIONS = [
 	{ name: "defineSetter", operands: exactly(3), paths: dispatched(Type.undefined) },
 	{ name: "defineField", operands: exactly(3), paths: defined() },
 	{ name: "superConstruct", operands: atLeast(3), paths: constructed("superConstruct") },
-	{ name: "superConstructSpread", operands: exactly(4), paths: dispatched(Type.object) },
+	/** `super(...array)`: parent, new.target, receiver, then the argument array. */
+	{
+		name: "superConstructSpread",
+		operands: exactly(4),
+		paths: [...dispatched(Type.object), spreadRest(Type.object)],
+	},
 	{ name: "superGet", operands: exactly(3), paths: dispatched(ANY) },
 	{ name: "superSet", operands: exactly(5), paths: dispatched(Type.undefined) },
 	{ name: "requireThis", operands: exactly(1), paths: dispatched(ANY) },
@@ -377,7 +410,24 @@ const OPERATIONS = [
 	{
 		name: "getPrototype",
 		operands: exactly(1),
-		paths: dispatched(Type.object | Type.null),
+		paths: [
+			{
+				by: "getPrototype",
+				passes: "arguments",
+				engine: "native",
+				returns: Type.object | Type.null,
+				effects: Effect.reads,
+				exception: "never",
+				polls: false,
+			},
+			{
+				...DISPATCHER,
+				engine: "portable",
+				returns: Type.object | Type.null,
+				effects: Effect.reads,
+				exception: "never",
+			},
+		],
 	},
 	{ name: "privateName", operands: exactly(0), paths: dispatched(Type.symbol) },
 	{
