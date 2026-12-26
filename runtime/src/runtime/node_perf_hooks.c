@@ -53,6 +53,7 @@ typedef struct MalNodeDelayHistogram {
     bool enabled;
     u64 count;
     u64 exceeds;
+    u64 zero_count;
     u64 min;
     u64 max;
     double mean;
@@ -65,6 +66,22 @@ static MalNodeDelayHistogram *node_delay_state(MalValue callee) {
     return (MalNodeDelayHistogram *) mal_value_to_array_buffer_object(buffer)->data;
 }
 
+static void node_histogram_add_sample(MalNodeDelayHistogram *state, u64 sample) {
+    if (sample < state->min) state->min = sample;
+    if (sample > state->max) state->max = sample;
+    double delta = (double) sample - state->mean;
+    state->mean += delta / (double) ++state->count;
+    state->m2 += delta * ((double) sample - state->mean);
+    if (sample == 0) {
+        state->zero_count++;
+        return;
+    }
+    // Bucket zero represents one, the smallest value on the logarithmic scale.
+    usize bucket = (usize) (log2((double) sample) * 32);
+    if (bucket >= countof(state->buckets)) bucket = countof(state->buckets) - 1;
+    state->buckets[bucket]++;
+}
+
 static MalValue node_delay_sample(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) nt;
@@ -74,15 +91,7 @@ static MalValue node_delay_sample(
     u64 elapsed = (u64) (now - state->last_ns);
     state->last_ns = now;
     if (elapsed > UINT64_C(3600000000000)) state->exceeds++;
-    if (elapsed < state->min) state->min = elapsed;
-    if (elapsed > state->max) state->max = elapsed;
-    double delta = (double) elapsed - state->mean;
-    state->mean += delta / (double) ++state->count;
-    state->m2 += delta * ((double) elapsed - state->mean);
-    // Logarithmic buckets retain all samples with at most 2.2% quantile rounding.
-    usize bucket = elapsed > 0 ? (usize) (log2((double) elapsed) * 32) : 0;
-    if (bucket >= countof(state->buckets)) bucket = countof(state->buckets) - 1;
-    state->buckets[bucket]++;
+    node_histogram_add_sample(state, elapsed);
     state->timer_id = mal_host_set_timeout(vm, callee, state->resolution_ms, nullptr, 0);
     mal_host_timer_set_referenced(vm, state->timer_id, false);
     return mal_value_new_undefined();
@@ -123,6 +132,7 @@ static MalValue node_delay_reset(
     MalNodeDelayHistogram *state = node_delay_state(callee);
     state->count = 0;
     state->exceeds = 0;
+    state->zero_count = 0;
     state->min = INT64_MAX;
     state->max = 0;
     state->mean = state->m2 = 0;
@@ -158,8 +168,9 @@ static MalValue node_delay_percentile(
     }
     MalNodeDelayHistogram *state = node_delay_state(callee);
     if (state->count == 0) return mal_value_from_i32(0);
-    u64 target = (u64) ceil((double) state->count * percent / 100);
-    u64 count = 0;
+    u64 target = (u64) fmax(1.0, round((double) state->count * percent / 100));
+    u64 count = state->zero_count;
+    if (count >= target) return mal_value_from_i32(0);
     for (usize i = 0; i < countof(state->buckets); i++) {
         count += state->buckets[i];
         if (count >= target) return mal_value_from_f64(exp2((double) i / 32));
@@ -1437,16 +1448,7 @@ static MalValue perf_histogram_record(MalVm *vm, MalValue receiver, const MalVal
     if (!mal_node_validate_integer(vm, value, "val", 0, 9007199254740991.0, &number)) {
         return mal_value_new_undefined();
     }
-    MalNodeDelayHistogram *state = node_delay_state(callee);
-    u64 sample = (u64) number;
-    if (sample < state->min) state->min = sample;
-    if (sample > state->max) state->max = sample;
-    double delta = (double) sample - state->mean;
-    state->mean += delta / (double) ++state->count;
-    state->m2 += delta * ((double) sample - state->mean);
-    usize bucket = (usize) (log2((double) sample) * 32);
-    if (bucket >= countof(state->buckets)) bucket = countof(state->buckets) - 1;
-    state->buckets[bucket]++;
+    node_histogram_add_sample(node_delay_state(callee), (u64) number);
     return mal_value_new_undefined();
 }
 

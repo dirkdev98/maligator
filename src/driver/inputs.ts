@@ -227,6 +227,11 @@ export class Observer {
 		return bytes === null ? null : decoder.decode(bytes);
 	}
 
+	readManifest(file: string): string | null {
+		const { real } = this.resolve(file);
+		return real === null ? null : this.readText(real);
+	}
+
 	#observe(file: string, needsBytes: boolean): InputState {
 		this.#used.add(file);
 		const seen = this.#seen.get(file);

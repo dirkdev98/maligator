@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -23,8 +23,14 @@ beforeAll(() => {
 	});
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-const run = (backend: "compiled" | "interpreted", scenario: string) =>
-	runToStdout(binaries[backend], { env: { NODE_SQLITE_CASE: scenario, ...STRESS_ENV } });
+const run = (
+	backend: "compiled" | "interpreted",
+	scenario: string,
+	env: Record<string, string> = {},
+) =>
+	runToStdout(binaries[backend], {
+		env: { NODE_SQLITE_CASE: scenario, ...STRESS_ENV, ...env },
+	});
 const nodeOutput = cacheNodeReference((scenario: string) =>
 	nodeReferenceOutput([FIXTURE], { env: { ...process.env, NODE_SQLITE_CASE: scenario } }),
 );
@@ -54,6 +60,16 @@ describe.each(["compiled", "interpreted"] as const)(
 			],
 		])("%s: %s", (scenario) => {
 			expect(run(backend, scenario)).toBe(nodeOutput(scenario));
+		});
+
+		it("reports the file backing main and returns null for missing or NUL-containing names", () => {
+			const database = join(realpathSync(outDir), `${backend}.sqlite`);
+			expect(run(backend, "location", { NODE_SQLITE_LOCATION_PATH: database })).toBe(
+				`main location: ${JSON.stringify(database)}\n` +
+					`explicit main location: ${JSON.stringify(database)}\n` +
+					"missing location: null\n" +
+					"location with NUL in name: null\n",
+			);
 		});
 	},
 );

@@ -10,7 +10,6 @@
 #include "gc.h"
 #include "heap_symbol.h"
 #include "intrinsics.h"
-#include "node_buffer.h"
 #include "node_module.h"
 #include "node_vm_context.h"
 #include "object.h"
@@ -80,14 +79,36 @@ static bool vm_script_loader(
     return true;
 }
 
+static bool vm_script_cache_options(MalVm *vm, MalValue options) {
+    if (!mal_value_is_object(options)) return true;
+    MalValue cache[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, cache, countof(cache));
+    if (mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "cachedData"), &cache[0])
+        && mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "produceCachedData"), &cache[1])) {
+        bool consume = !mal_value_is_undefined(cache[0]);
+        if (consume && !mal_value_is_typed_array_object(cache[0]) && !mal_value_is_data_view_object(cache[0]))
+            mal_node_throw_invalid_arg_type(vm, "options.cachedData", "an instance of Buffer, TypedArray, or DataView", cache[0]);
+        else if (!mal_value_is_undefined(cache[1]) && !mal_value_is_boolean(cache[1]))
+            mal_node_throw_invalid_arg_type(vm, "options.produceCachedData", "of type boolean", cache[1]);
+        else if (consume || cache[1] == mal_value_new_boolean(true))
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Script cached data is not implemented", "ERR_NOT_IMPLEMENTED");
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
 // Replaces the rooted `code` with a script any realm can run any number of times: its
 // source text where the runtime compiler runs source, a spliced entry's number otherwise.
 // False with a pending throw. Only a `check` reports early errors before a run, in the
 // calling realm.
-static bool vm_compile_code(MalVm *vm, MalValue *code, bool check) {
+static bool vm_compile_code(MalVm *vm, MalValue *code, MalValue options,
+    MalValue callee, MalScriptLoader *loader, bool check) {
     MalString *source = nullptr;
     if (!mal_vm_to_string(vm, *code, &source)) return false;
     *code = mal_value_from_string(source);
+    if (!vm_script_cache_options(vm, options) || !vm_script_loader(vm, options, callee, loader)) return false;
 #if MAL_REALMS
     if (vm->runtime_source != nullptr) {
         if (!check) return true;
@@ -249,7 +270,7 @@ static MalValue node_vm_run_in_this_context(
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     MalScriptLoader loader;
-    if (vm_script_loader(vm, roots[1], callee, &loader) && vm_compile_code(vm, &roots[0], false))
+    if (vm_compile_code(vm, &roots[0], roots[1], callee, &loader, false))
         result = vm_run_script(vm, roots[0], loader);
     mal_gc_unroot(&root);
     return result;
@@ -268,8 +289,7 @@ static MalValue node_vm_run_in_context(
 #if MAL_REALMS
     if (vm_require_context(vm, callee, roots[1]) == nullptr) goto done;
 #endif
-    if (!vm_script_loader(vm, roots[2], callee, &loader)) goto done;
-    if (!vm_compile_code(vm, &roots[0], false)) goto done;
+    if (!vm_compile_code(vm, &roots[0], roots[2], callee, &loader, false)) goto done;
     result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], loader, false);
 done:
     mal_gc_unroot(&root);
@@ -287,8 +307,7 @@ static MalValue node_vm_run_in_new_context(
     MalValue result = mal_value_new_undefined();
     MalScriptLoader loader;
     if (!vm_new_context_object(vm, &roots[1])) goto done;
-    if (!vm_script_loader(vm, roots[2], callee, &loader)) goto done;
-    if (!vm_compile_code(vm, &roots[0], false)) goto done;
+    if (!vm_compile_code(vm, &roots[0], roots[2], callee, &loader, false)) goto done;
     result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], loader, true);
 done:
     mal_gc_unroot(&root);
@@ -430,9 +449,8 @@ static MalValue node_vm_script_constructor(
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     MalScriptLoader loader;
-    if (!vm_script_loader(vm, roots[3], callee, &loader)) goto done;
+    if (!vm_compile_code(vm, &roots[2], roots[3], callee, &loader, true)) goto done;
     roots[3] = mal_value_from_i32(loader);
-    if (!vm_compile_code(vm, &roots[2], true)) goto done;
     MalObject *prototype;
     if (!mal_vm_get_prototype_from_constructor(
             vm, roots[0], MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
@@ -513,7 +531,9 @@ static MalValue node_vm_script_create_cached_data(
     if (mal_value_is_undefined(vm_script_of(vm, receiver, callee, "createCachedData", &loader))) {
         return mal_value_new_undefined();
     }
-    return mal_node_buffer_from_owned_bytes(vm, nullptr, 0);
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "Script cached data production is not implemented", "ERR_NOT_IMPLEMENTED");
+    return mal_value_new_undefined();
 }
 
 static MalValue node_vm_create_script(

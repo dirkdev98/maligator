@@ -16,8 +16,8 @@ export interface PackageInputs {
 		readonly kind: "file" | "directory" | "other" | "missing";
 		readonly real: string | null;
 	};
-	/** The text of a real path, or null when it can't be read. */
-	readText(file: string): string | null;
+	/** The text of a package manifest, or null when that path has no manifest. */
+	readManifest(file: string): string | null;
 }
 
 export interface PackageManifest {
@@ -354,8 +354,7 @@ export class Packages {
 		const cached = this.#manifests.get(root);
 		if (cached !== undefined) return cached;
 		const file = joinPath(root, "package.json");
-		const actual = inputs.resolve(file);
-		const text = actual.real === null ? null : inputs.readText(actual.real);
+		const text = inputs.readManifest(file);
 		let manifest: PackageManifest | null = null;
 		if (text !== null) {
 			try {

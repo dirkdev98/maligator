@@ -2200,7 +2200,7 @@ MAL_ERROR_TEXT static void mal_json_throw_circular(MalJsonState *state, MalValue
     } while (mal_value_to_object(first.holder) != mal_value_to_object(start));
 
     MalTextBuffer text = {.heap = &vm->heap};
-    mal_json_append_object(vm, &text, "Converting circular structure to JSON\n    --> starting at ", start);
+    mal_json_append_object(vm, &text, MAL_JSON_CIRCULAR_HEADLINE "\n    --> starting at ", start);
     const MalJsonStep *shown[] = {&first, &second, &last};
     for (usize i = 0; i < countof(shown) && i + 1 < steps; i++) {
         if (i == 2 && steps > 4) mal_text_buffer_append_ascii(&text, "\n    |     ...");

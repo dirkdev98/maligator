@@ -120,6 +120,36 @@ console.log(
 	util.format("%s"),
 	util.format(1, "a", { b: 2 }),
 );
+const cycleHeadline = "Converting circular structure to JSON";
+console.log(
+	"cycle headline",
+	util.format("%j", {
+		toJSON() {
+			throw new TypeError(cycleHeadline + "\nextra detail");
+		},
+	}),
+);
+const misleadingErrors = [
+	new Error("circular dependency in application"),
+	new Error(cycleHeadline),
+	new TypeError(cycleHeadline + " elsewhere"),
+];
+for (const [index, format] of [
+	(value) => util.format("%j", value),
+	(value) => util.formatWithOptions({}, "%j", value),
+	(value) => console.log("%j", value),
+].entries()) {
+	const error = misleadingErrors[index];
+	try {
+		format({
+			toJSON() {
+				throw error;
+			},
+		});
+	} catch (caught) {
+		console.log("format rethrows original error", index, caught === error);
+	}
+}
 let depthReads = 0;
 const inspectOptions = {
 	get depth() {

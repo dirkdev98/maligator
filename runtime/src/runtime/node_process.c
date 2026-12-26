@@ -7,6 +7,7 @@
 #include "node_child_process_ipc.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <math.h>
 #include <signal.h>
@@ -153,21 +154,26 @@ static MalValue mal_process_cwd(
         return mal_process_utf8_string(vm, cwd);
     }
 
-    // Path longer than PATH_MAX: grow until it fits (bounded), else fall back to "".
     char *heap_buf = nullptr;
     usize cap = sizeof stack_buf;
     while (cwd == nullptr && errno == ERANGE && cap < (1u << 20)) {
         cap *= 2;
         char *grown = realloc(heap_buf, cap);
         if (grown == nullptr) {
-            break;
+            free(heap_buf);
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_undefined();
         }
         heap_buf = grown;
         cwd = getcwd(heap_buf, cap);
     }
-    MalValue result = cwd != nullptr
-        ? mal_process_utf8_string(vm, cwd)
-        : mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) "", 0));
+    if (cwd == nullptr) {
+        int err = errno;
+        free(heap_buf);
+        mal_node_throw_errno(vm, err, "uv_cwd", nullptr, nullptr);
+        return mal_value_new_undefined();
+    }
+    MalValue result = mal_process_utf8_string(vm, cwd);
     free(heap_buf);
     return result;
 }
@@ -1185,11 +1191,89 @@ static MalValue mal_process_available_memory(
     return mal_value_from_f64(available);
 }
 
-/* No cgroup or rlimit constraint is detected, which Node reports as 0. */
+static uint64_t mal_process_lower_limit(uint64_t a, uint64_t b) {
+    return a == 0 || (b != 0 && b < a) ? b : a;
+}
+
+#if defined(__linux__)
+static uint64_t mal_process_read_memory_limit(
+    const char *mount, const char *group, const char *file, bool unified) {
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof path, "%s%s/%s", mount, group, file);
+    if (length < 0 || length >= (int) sizeof path) return 0;
+    FILE *stream = fopen(path, "r");
+    if (stream == nullptr) return 0;
+    char text[32];
+    bool read = fgets(text, sizeof text, stream) != nullptr && !ferror(stream);
+    fclose(stream);
+    if (!read) return 0;
+    if (unified && strcmp(text, "max\n") == 0) return UINT64_MAX;
+    char *end;
+    errno = 0;
+    if (text[0] < '0' || text[0] > '9') return 0;
+    uint64_t value = strtoumax(text, &end, 10);
+    if (errno != 0 || (*end != '\n' && *end != '\0')) return 0;
+    if (!unified) {
+        long page = sysconf(_SC_PAGESIZE);
+        if (page > 0 && value == ((uint64_t) LONG_MAX & ~((uint64_t) page - 1)))
+            return UINT64_MAX;
+    }
+    return value;
+}
+
+static uint64_t mal_process_cgroup_memory_limit(void) {
+    FILE *membership = fopen("/proc/self/cgroup", "r");
+    if (membership == nullptr) return 0;
+    char *line = nullptr;
+    usize capacity = 0;
+    uint64_t limit = 0;
+    while (getline(&line, &capacity, membership) >= 0) {
+        char *controllers = strchr(line, ':');
+        char *path = controllers == nullptr ? nullptr : strchr(controllers + 1, ':');
+        if (path == nullptr) continue;
+        *controllers++ = '\0';
+        *path++ = '\0';
+        path[strcspn(path, "\n")] = '\0';
+        bool unified = strcmp(line, "0") == 0 && *controllers == '\0';
+        bool memory = false;
+        char *save;
+        for (char *controller = strtok_r(controllers, ",", &save); controller != nullptr;
+                controller = strtok_r(nullptr, ",", &save)) {
+            if (strcmp(controller, "memory") == 0) memory = true;
+        }
+        if ((!unified && !memory) || path[0] != '/' || strstr(path, "/../") != nullptr
+            || strcmp(strrchr(path, '/'), "/..") == 0) continue;
+        const char *mount = unified ? "/sys/fs/cgroup" : "/sys/fs/cgroup/memory";
+        const char *high_file = unified ? "memory.high" : "memory.soft_limit_in_bytes";
+        const char *max_file = unified ? "memory.max" : "memory.limit_in_bytes";
+        uint64_t high = mal_process_read_memory_limit(mount, path, high_file, unified);
+        uint64_t max = mal_process_read_memory_limit(mount, path, max_file, unified);
+        if (!unified && (high == 0 || max == 0)) {
+            high = mal_process_read_memory_limit(mount, "", high_file, false);
+            max = mal_process_read_memory_limit(mount, "", max_file, false);
+        }
+        if (high != 0 && max != 0) limit = mal_process_lower_limit(limit, high < max ? high : max);
+    }
+    free(line);
+    fclose(membership);
+    return limit;
+}
+#endif
+
 static MalValue mal_process_constrained_memory(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) vm, (void) self, (void) args, (void) argc, (void) nt, (void) callee;
-    return mal_value_from_i32(0);
+    uint64_t limit = 0;
+#if defined(__linux__)
+    limit = mal_process_cgroup_memory_limit();
+#endif
+    const int resources[] = {RLIMIT_AS, RLIMIT_DATA};
+    for (usize i = 0; i < countof(resources); i++) {
+        struct rlimit resource;
+        if (getrlimit(resources[i], &resource) == 0 && resource.rlim_cur != RLIM_INFINITY)
+            limit = mal_process_lower_limit(limit, resource.rlim_cur);
+    }
+    return mal_value_from_f64((f64) limit);
 }
 
 static MalValue mal_process_abort(
@@ -1667,26 +1751,44 @@ static MalValue mal_process_load_env_file(
         free(path);
         return mal_value_new_undefined();
     }
-    free(path);
     byte *content = nullptr;
     usize length = 0, capacity = 0;
     for (;;) {
         if (length == capacity) {
-            capacity = capacity == 0 ? 4096 : capacity * 2;
-            byte *grown = realloc(content, capacity);
+            usize next = capacity == 0 ? 4096 : capacity * 2;
+            byte *grown = next > capacity ? realloc(content, next) : nullptr;
             if (grown == nullptr) {
                 free(content);
                 fclose(file);
+                free(path);
                 mal_vm_throw_allocation_error(vm);
                 return mal_value_new_undefined();
             }
             content = grown;
+            capacity = next;
         }
         usize read = fread(content + length, 1, capacity - length, file);
         length += read;
-        if (read == 0) break;
+        if (ferror(file) || feof(file)) break;
     }
+    bool read_error = ferror(file);
     fclose(file);
+    if (read_error) {
+        free(content);
+        const char format[] = "Contents of '%s' should be a valid string.";
+        usize capacity = strlen(path) + sizeof format;
+        char *message = malloc(capacity);
+        if (message == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+        } else {
+            snprintf(message, capacity, format, path);
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_TYPE");
+            free(message);
+        }
+        free(path);
+        return mal_value_new_undefined();
+    }
+    free(path);
     MalString *text = mal_string_from_utf8(&vm->heap, content, length);
     free(content);
     if (text == nullptr) {

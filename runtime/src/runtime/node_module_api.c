@@ -1,5 +1,6 @@
 #include "node_module_api.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -1044,19 +1045,34 @@ static bool require_extensions(const char *path, char *out) {
     return false;
 }
 
+static void require_manifest_error(MalVm *vm, const char *path, const char *reason) {
+    char message[PATH_MAX + 256];
+    snprintf(message, sizeof message, "Invalid package config %s: %s", path, reason);
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_INVALID_PACKAGE_CONFIG");
+}
+
 static MalValue require_manifest(MalVm *vm, const char *directory) {
     char path[PATH_MAX];
     if (!require_join(path, directory, "package.json")) return MAL_VALUE_UNDEFINED;
-    int fd = open(path, O_RDONLY | O_NONBLOCK);
-    if (fd < 0) return MAL_VALUE_UNDEFINED;
-    struct stat info;
     byte *bytes = nullptr;
     usize length = 0;
-    bool read = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
-        mal_posix_fs_read_all_fd(fd, &bytes, &length) == 0;
-    close(fd);
-    if (!read) {
-        free(bytes);
+    int fd;
+    int err = mal_posix_fs_open(path, O_RDONLY | O_NONBLOCK, true, 0, &fd);
+    if (err == 0) {
+        struct stat info;
+        if (fstat(fd, &info) != 0) {
+            err = errno;
+        } else if (S_ISREG(info.st_mode)) {
+            err = mal_posix_fs_read_all_fd(fd, &bytes, &length);
+        } else {
+            err = EISDIR;
+        }
+        close(fd);
+    }
+    if (err != 0) {
+        if (err == ENOMEM) mal_vm_throw_allocation_error(vm);
+        else if (err != ENOENT && err != ENOTDIR && err != EISDIR)
+            require_manifest_error(vm, path, mal_posix_errno_description(err));
         return MAL_VALUE_UNDEFINED;
     }
     usize bom = length >= 3 && memcmp(bytes, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
@@ -1067,9 +1083,8 @@ static MalValue require_manifest(MalVm *vm, const char *directory) {
         return MAL_VALUE_UNDEFINED;
     }
     MalValue manifest = mal_builtin_json_parse_intrinsic(vm, mal_value_from_string(json));
-    if (vm->completion.kind == MAL_COMPLETION_THROW)
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            "Invalid package configuration", "ERR_INVALID_PACKAGE_CONFIG");
+    if (vm->completion.kind == MAL_COMPLETION_THROW && vm->completion.value != vm->allocation_error)
+        require_manifest_error(vm, path, "invalid JSON");
     return manifest;
 }
 

@@ -55,7 +55,38 @@ console.log(
 	JSON.stringify(diff("abc", "abd")),
 	JSON.stringify(diff(["a", "b", "c"], ["a", "c", "d"])),
 );
-console.log(Array.isArray(getCallSites()), types.isFloat16Array(new Float32Array(1)));
+function outerSite() {
+	return innerSite();
+}
+function innerSite() {
+	return getCallSites(2);
+}
+const sites = outerSite();
+console.log("call site names", sites.map((site) => site.functionName).join(","));
+console.log(
+	"call site positions",
+	sites.every(
+		(site) =>
+			Object.getPrototypeOf(site) === null &&
+			site.scriptName.endsWith("/node-util-extras.mjs") &&
+			site.lineNumber > 0 &&
+			site.columnNumber > 0 &&
+			site.column === site.columnNumber &&
+			/^\d+$/.test(site.scriptId),
+	),
+);
+console.log("call site limit", getCallSites(1, { sourceMap: false }).length);
+for (const getSites of [
+	() => getCallSites(0),
+	() => getCallSites({ sourceMap: "invalid" }),
+]) {
+	try {
+		getSites();
+	} catch (error) {
+		console.log("call site argument", error.code);
+	}
+}
+console.log(types.isFloat16Array(new Float32Array(1)));
 const controller = transferableAbortController();
 console.log(
 	controller instanceof AbortController,

@@ -58,9 +58,21 @@ show("signals", [
 	Object.getPrototypeOf(constants.signals),
 ]);
 show("default", os.networkInterfaces === networkInterfaces);
+const cpus = os.cpus();
 show("processors", [
-	os.cpus().length,
+	cpus.length,
 	os.availableParallelism(),
 	navigator.hardwareConcurrency,
 ]);
+const cpuTimes = (sample) =>
+	sample.reduce(
+		(total, cpu) => total + Object.values(cpu.times).reduce((sum, time) => sum + time, 0),
+		0,
+	);
+await new Promise((resolve) => setTimeout(resolve, 50));
+show("processor activity", cpuTimes(os.cpus()) > cpuTimes(cpus));
+show(
+	"processor speed available",
+	cpus.some(({ speed }) => speed > 0),
+);
 console.log(lines.join("\n"));

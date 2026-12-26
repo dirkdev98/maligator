@@ -435,6 +435,17 @@ const scenarios = {
 		db[Symbol.dispose]();
 		show("dispose twice", db.isOpen);
 	},
+	location() {
+		const db = new DatabaseSync(process.env.NODE_SQLITE_LOCATION_PATH);
+		try {
+			show("main location", db.location());
+			show("explicit main location", db.location("main"));
+			show("missing location", db.location("missing"));
+			show("location with NUL in name", db.location("main\0suffix"));
+		} finally {
+			db.close();
+		}
+	},
 };
 
 scenarios[process.env.NODE_SQLITE_CASE]();

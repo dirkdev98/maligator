@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -12,9 +13,11 @@ import { dirname, join } from "node:path";
 import { expect, test } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildsEvalFixtures,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { defaultProductEvalConfig } from "../helpers/native-eval-config.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 function fixture(
@@ -33,11 +36,12 @@ function fixture(
 	}
 }
 
-function products(root: string, entry: string) {
+function products(root: string, entry: string, evalEnabled = false) {
 	const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 		fixture: entry,
-		name: "require-resolve",
+		name: evalEnabled ? "require-resolve-eval" : "require-resolve",
 		outDir: root,
+		...(evalEnabled ? { config: defaultProductEvalConfig() } : {}),
 	});
 	return [compiled, interpreted];
 }
@@ -143,3 +147,43 @@ try {
 			expect(runToStdout(product)).toBe("fs node:fs null\ntrue MODULE_NOT_FOUND\n");
 	});
 });
+
+test.each([
+	{ loader: "native", evalEnabled: false },
+	...(buildsEvalFixtures() ? [{ loader: "eval", evalEnabled: true }] : []),
+])(
+	"computed directory resolution propagates package.json failures in the $loader loader",
+	({ evalEnabled }) => {
+		fixture((root, write) => {
+			const index = write("orchard/index.js", "");
+			const main = write("orchard/main.js", "");
+			const manifest = join(root, "orchard/package.json");
+			const entry = write(
+				"app.cjs",
+				`try {
+  console.log(require.resolve(process.env.ORCHARD_PACKAGE));
+} catch (error) {
+  console.log(error.code, error.message.includes(process.env.ORCHARD_PACKAGE + "/package.json"));
+}`,
+			);
+			const binaries = products(root, entry, evalEnabled);
+			const env = { ...process.env, ORCHARD_PACKAGE: dirname(manifest) };
+			const check = (expected: string) => {
+				expect(nodeReferenceOutput([entry], { env })).toBe(expected);
+				for (const binary of binaries)
+					expect(runToStdout(binary, { env })).toBe(expected);
+			};
+			check(`${index}\n`);
+			mkdirSync(manifest);
+			check(`${index}\n`);
+			rmSync(manifest, { recursive: true });
+			writeFileSync(manifest, '{"main":"main.js"}');
+			check(`${main}\n`);
+			writeFileSync(manifest, "{");
+			check("ERR_INVALID_PACKAGE_CONFIG true\n");
+			rmSync(manifest);
+			symlinkSync("package.json", manifest);
+			check("ERR_INVALID_PACKAGE_CONFIG true\n");
+		});
+	},
+);
