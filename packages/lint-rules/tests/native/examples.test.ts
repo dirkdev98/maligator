@@ -128,12 +128,15 @@ function perRoundCost(
 	};
 }
 
-/** Only calls of the good form are known to reach the method, so only they get its entry. */
-function unknownCallee(bad: Run, good: Run): void {
-	behavesLikeNode(bad);
-	expect(bad.nodeStdout).toBe(good.nodeStdout);
-	expect(bad.directEntries).toEqual([]);
-	expect(good.directEntries).not.toEqual([]);
+/** Only calls of the good form are known to reach `method`, so only they get its entry. */
+function unknownCallee(method: string): (bad: Run, good: Run) => void {
+	const isOfMethod = (entry: string) => entry.includes(method);
+	return (bad, good) => {
+		behavesLikeNode(bad);
+		expect(bad.nodeStdout).toBe(good.nodeStdout);
+		expect(bad.directEntries.filter(isOfMethod)).toEqual([]);
+		expect(good.directEntries.filter(isOfMethod)).not.toEqual([]);
+	};
 }
 
 /** The bad form links the complete process installer, which neither form needs. */
@@ -160,7 +163,7 @@ function differsFromNode(bad: Run): void {
 const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"monomorphic-instances": shapeMisses,
 	"monomorphic-objects": shapeMisses,
-	"no-class-assign": unknownCallee,
+	"no-class-assign": unknownCallee("toKelvin"),
 	"no-delete-property": shapeMisses,
 	"no-dynamic-global-access": extraInstallers,
 	"no-func-assign": perRoundCost("objects"),

@@ -29,9 +29,9 @@ and these Oxlint rules:
   `let` binding where the function can change. Passing the function on, such as to
   `map`, costs the same either way.
 - `no-class-assign`. A call of a static method normally goes straight to the method of the
-  declared class, which can be inlined or take its numbers as they are. Once another class
-  can take its place, each call finds out which function it reaches. `new` costs the same
-  either way.
+  declared class, which can be inlined or take its numbers as they are, and `new` can run
+  a copy of the constructor in place. Once another class can take its place, each call and
+  each `new` finds out which function it reaches.
 - `no-restricted-imports` for `vm` and `node:vm`. The default build cannot compile code
   at runtime, and `vm` contexts need `engine.realms`.
 - `no-sparse-arrays` for literal holes such as `[1, , 2]`. A short `slice()`
