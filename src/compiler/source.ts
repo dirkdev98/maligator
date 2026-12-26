@@ -1654,6 +1654,9 @@ export function analyzeModule(
 	const sameAs = new Map<string, string>();
 	const exportedBindings = new Map(exportedLocals);
 	if (isAlone) statements = statements.filter(withoutSecondNames);
+	if (sameAs.size > 0)
+		for (const [exported, local] of exportedLocals)
+			exportedLocals.set(exported, sameAs.get(local) ?? local);
 	const staticNames = new Set<string>();
 	for (const statement of statements) {
 		const declaration = declarationOf(statement);
@@ -1834,9 +1837,9 @@ export function analyzeModule(
 		}),
 	);
 	const objects = constantObjects();
-	const definitions = constants.some((constant) =>
-		[...exportedLocals.values()].includes(constant.name),
-	)
+	const objectNames = new Set(objects.map(({ name }) => name));
+	const exportedNames = new Set(exportedLocals.values());
+	const definitions = constants.some(({ name }) => exportedNames.has(name))
 		? options.digest(
 				new TextEncoder().encode(
 					JSON.stringify(
@@ -1896,9 +1899,7 @@ export function analyzeModule(
 					local,
 					...secondName,
 					...(constantNames.has(local) ? { definitions } : {}),
-					...(objects.some(({ name }) => name === local)
-						? { object: true as const }
-						: {}),
+					...(objectNames.has(local) ? { object: true as const } : {}),
 				};
 				break;
 			default:
@@ -3124,8 +3125,6 @@ export function analyzeModule(
 			return false;
 		});
 		if (own.length === declaration.declarations.length) return true;
-		for (const [exported, local] of exportedLocals)
-			exportedLocals.set(exported, sameAs.get(local) ?? local);
 		if (own.length === 0) return false;
 		declaration.declarations = own;
 		collectDeclarators(declaration);

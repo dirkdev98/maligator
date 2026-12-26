@@ -341,40 +341,69 @@ function findSharers(families: ReadonlyArray<EntryCandidate>): Map<string, Share
 	return sharers;
 }
 
-/**
- * Per function that returns nothing but records: the names that all of them define, and
- * whether those are all the names of each, in one order.
- */
+/** What all records that a function returns have in common. */
+interface DefinedFields {
+	/** The names that each of them defines. */
+	readonly names: ReadonlySet<string>;
+	/** Whether those are all the names of each, in one order. */
+	readonly isAlike: boolean;
+}
+
+/** Per function that returns nothing but records, its own or those of calls: what they share. */
 function definedFields(
 	families: ReadonlyArray<EntryCandidate>,
-): Map<string, { readonly names: ReadonlySet<string>; readonly isAlike: boolean }> {
+): Map<string, DefinedFields> {
 	const results = new Map(
 		families.flatMap(({ name, calls }) =>
 			calls?.result?.record === undefined ? [] : [[name, calls.result] as const],
 		),
 	);
-	const defined = new Map<string, { names: ReadonlySet<string>; isAlike: boolean }>();
-	for (const name of results.keys()) {
-		let shared: Array<string> | undefined;
-		let isAlike = true;
-		const makers = new Set([name]);
-		for (const maker of makers) {
-			const result = results.get(maker);
-			if (result === undefined) {
-				shared = undefined;
-				break;
-			}
-			for (const callee of result.calls ?? []) makers.add(callee.slice(1));
-			const { fields, record } = result;
-			if (fields === undefined) continue;
-			const own = Object.keys(fields);
-			isAlike &&= record!.alike === true;
-			isAlike &&= JSON.stringify(own) === JSON.stringify(shared ?? own);
-			shared = (shared ?? own).filter((of) => Object.hasOwn(fields, of));
+	/** Per function, also one that returns something else: who returns what it does. */
+	const callers = new Map<string, Set<string>>();
+	for (const [name, { calls = [] }] of results)
+		for (const callee of calls) {
+			const known = callers.get(callee.slice(1));
+			if (known) known.add(name);
+			else callers.set(callee.slice(1), new Set([name]));
 		}
-		if (shared !== undefined) defined.set(name, { names: new Set(shared), isAlike });
+	const callersOf = (name: string) => callers.get(name) ?? [];
+	const others = new Set([...callers.keys()].filter((name) => !results.has(name)));
+	for (const name of others) for (const caller of callersOf(name)) others.add(caller);
+	const defined = new Map<string, DefinedFields>();
+	for (const [name, { fields, record }] of results)
+		if (fields !== undefined && !others.has(name))
+			defined.set(name, {
+				names: new Set(Object.keys(fields)),
+				isAlike: record!.alike === true,
+			});
+	const pending = new Set(defined.keys());
+	for (const name of pending) {
+		pending.delete(name);
+		for (const caller of callersOf(name)) {
+			if (others.has(caller)) continue;
+			const known = defined.get(caller);
+			const shared = sharedFields(known, defined.get(name)!);
+			if (shared === known) continue;
+			defined.set(caller, shared);
+			pending.add(caller);
+		}
 	}
 	return defined;
+}
+
+/** What `one` and `other` have in common, which is `one` itself if that is all of it. */
+function sharedFields(
+	one: DefinedFields | undefined,
+	other: DefinedFields,
+): DefinedFields {
+	if (one === undefined || one === other) return other;
+	const names = [...one.names].filter((name) => other.names.has(name));
+	const isAlike =
+		one.isAlike &&
+		other.isAlike &&
+		JSON.stringify([...one.names]) === JSON.stringify([...other.names]);
+	if (names.length === one.names.size && isAlike === one.isAlike) return one;
+	return { names: new Set(names), isAlike };
 }
 
 /** Tells the functions of each other's calls, and returns all that public bodies make. */

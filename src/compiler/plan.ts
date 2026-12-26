@@ -27,7 +27,7 @@ import {
 	entryWith,
 	familyNamed,
 } from "./facts.ts";
-import type { EncodedConstant, FamilyInputs, ResolvedCall } from "./facts.ts";
+import type { FamilyInputs, ObjectInput, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
 import {
 	CommonJSParameter,
@@ -530,6 +530,14 @@ const moduleReadNamed = byName(
 	(reads: NonNullable<FamilyInputs["moduleReads"]>) => reads,
 	({ specifier, name }) => readName(specifier, name),
 );
+const objectNamed = byName(
+	(objects: NonNullable<FamilyInputs["objects"]>) => objects,
+	({ specifier, name }) => readName(specifier, name),
+);
+const propertyNamed = byName(
+	({ fields }: ObjectInput) => fields,
+	([name]) => name,
+);
 const hostReadNamed = byName(
 	(reads: NonNullable<FamilyInputs["hostReads"]>) => reads,
 	({ specifier, name }) => readName(specifier, name),
@@ -696,16 +704,15 @@ function linkInputs(
 		if (body === undefined) bodies.set(symbol, (body = symbolCallee(graph, symbol)));
 		return body;
 	};
-	/** The known properties of each value that is a constant object. */
-	const objects = new Map<number, ReadonlyMap<string, EncodedConstant>>();
+	/** The values that are a constant object, each with what is known of it. */
+	const objects = new Map<number, ObjectInput>();
 	/** Those of them that something may have changed. */
 	const guarded = new Set<number>();
 	const readObject = (index: number, specifier: string | null, name: string) => {
-		const object = inputs.objects?.find(
-			(entry) => entry.specifier === specifier && entry.name === name,
-		);
+		const object =
+			inputs.objects && objectNamed(inputs.objects, readName(specifier, name));
 		if (object === undefined) return;
-		objects.set(index, new Map(object.fields));
+		objects.set(index, object);
 		if (object.guarded) guarded.add(index);
 		// Like that of a `var`, such a read can't fail, so it goes once nothing uses it.
 		if (object.made && graph.c[index]! >= 0) graph.c[index] = ~graph.c[index]!;
@@ -932,7 +939,8 @@ function linkInputs(
 			} else if (graph.op[index] === Op.ModuleRead) {
 				readObject(index, null, graph.names[graph.b[index]!]!);
 			} else if (graph.op[index] === Op.GetNamed && objects.has(graph.a[index]!)) {
-				const value = objects.get(graph.a[index]!)!.get(graph.names[graph.b[index]!]!);
+				const object = objects.get(graph.a[index]!)!;
+				const value = propertyNamed(object, graph.names[graph.b[index]!]!)?.[1];
 				const constant = value && decodeConstant(value);
 				if (value !== undefined && !guarded.has(graph.a[index]!))
 					makeConstant(graph, index, constant);

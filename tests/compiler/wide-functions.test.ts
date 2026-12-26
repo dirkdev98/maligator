@@ -7,7 +7,9 @@ import {
 import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import type { DeclaredFamily } from "../../src/compiler/calls.ts";
+import { privateEntries } from "../../src/compiler/entries.ts";
 import {
+	calleesWithin,
 	familyInputs,
 	programScope,
 	resolveExport,
@@ -16,6 +18,7 @@ import {
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { describeFlow } from "../../src/compiler/value-flow.ts";
@@ -369,5 +372,60 @@ describe("names that a module imports are looked up without going through the ot
 			);
 			return looks / count;
 		});
+	});
+});
+
+describe("analyzing a module looks at each of its names a few times", () => {
+	const objects = (count: number) =>
+		many(count, (at) => `export const o${at} = { value: ${at} };`);
+	test.each<readonly [name: string, source: Source]>([
+		["when it exports constant objects", objects],
+		[
+			"when it exports them under second names",
+			(count) =>
+				`${objects(count)} ${many(count, (at) => `const a${at} = o${at};`)} export { ${many(count, (at) => `a${at},`)} }`,
+		],
+		[
+			"when it has constants of its own next to its exports",
+			(count) =>
+				`${many(count, (at) => `const c${at} = ${at};`)} ${many(count, (at) => `export function f${at}() { return c${at} }`)}`,
+		],
+	])("%s", (_, source) => {
+		expectProportional((count) => {
+			const files = new Map([["main.js", source(count)]]);
+			return countLooks(() => void analyzeProgram(files, "main.js")) / count;
+		});
+	});
+});
+
+test("the constants of an object are read without going through the others", () => {
+	expectProportional((count) => {
+		const source = `const table = { ${many(count, (at) => `k${at}: ${at},`)} };\nexport function use() { return [${many(count, (at) => `table.k${at},`)}] }`;
+		const modules = analyzeProgram(new Map([["main.js", source]]), "main.js");
+		const main = modules.get("main.js")!;
+		const outlines = new Map([["main.js", main.outline]]);
+		const scope = programScope(solveProgram("main.js", outlines, resolveSpecifier));
+		const summary = main.outline.families.find(({ name }) => name === "use")!;
+		const looks = countLooks(() => {
+			const { inputs } = familyInputs(main.outline, summary, false, scope)!;
+			expect(inputs.objects?.[0]?.fields).toHaveLength(count);
+			planFamily(main, "use", inputs);
+		});
+		return looks / count;
+	});
+});
+
+test("choosing entries looks once at the functions that return what another one made", () => {
+	expectProportional((count) => {
+		const source = `${many(count, (at) => `function f${at}(a) { return a > ${at} ? { x: a } : f${at + 1}(a) }`)} function f${count}(a) { return { x: a } } export function use(a) { return f0(a).x }`;
+		const { outline } = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+			"main.js",
+		)!;
+		const written = outline.families.filter(({ entry }) => entry === undefined);
+		const looks = countLooks(() => {
+			const chosen = privateEntries(written, calleesWithin(outline), LIMITS.standard);
+			expect(chosen).toHaveLength(count + 1);
+		});
+		return looks / count;
 	});
 });

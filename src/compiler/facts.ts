@@ -1529,7 +1529,7 @@ const ANSWERS = {
 	[Question.property]: ({ outline }: ModuleCalls, subject: string) => {
 		const end = subject.indexOf("\n");
 		const object = objectNamed(outline, subject.slice(0, end));
-		const value = object?.fields.find(([name]) => name === subject.slice(end + 1))?.[1];
+		const value = object && propertyNamed(object, subject.slice(end + 1))?.[1];
 		return value && [value, object.early, object.frozen, object.table, object.late];
 	},
 	[Question.changes]: ({ outline }: ModuleCalls, name: string) =>
@@ -1542,9 +1542,14 @@ const ANSWERS = {
 };
 type Answers = typeof ANSWERS;
 
-function objectNamed(outline: ModuleOutline, name: string): ConstantObject | undefined {
-	return outline.objects?.find((object) => object.name === name);
-}
+const objectNamed = byName(
+	({ objects = [] }: ModuleOutline) => objects,
+	({ name }) => name,
+);
+const propertyNamed = byName(
+	({ fields }: ConstantObject) => fields,
+	([name]) => name,
+);
 
 function callsOf({ families }: ModuleCalls, name: string): FamilyCalls | undefined {
 	return families.get(name)?.calls;
@@ -3091,7 +3096,7 @@ function objectInputs(
 		const known: Array<ObjectInput["fields"][number]> = [];
 		for (const field of fields) {
 			scope!.read(id, `${Question.property}${name}\n${field}`);
-			const expression = object.fields.find(([defined]) => defined === field)?.[1];
+			const expression = propertyNamed(object, field)?.[1];
 			if (expression === undefined) continue;
 			const value = evaluateConstant(expression, (read) => {
 				const { kind, key, module } = readTarget(
