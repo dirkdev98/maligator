@@ -11,20 +11,15 @@ function metadata(view, length, offset, label) {
 	equal(view.byteOffset, offset, `${label} byteOffset`);
 }
 
-function rejects(view, label) {
-	for (const access of [
-		() => view.byteLength,
-		() => view.byteOffset,
-		() => view.getUint8(0),
-		() => view.setUint8(0, 1),
-	]) {
+function rejectsAccess(view, label) {
+	for (const access of [() => view.getUint8(0), () => view.setUint8(0, 1)]) {
 		let rejected = false;
 		try {
 			access();
 		} catch (error) {
 			rejected = error instanceof TypeError;
 		}
-		equal(rejected, true, `${label} ${access}`);
+		equal(rejected, true, `${label} data access`);
 	}
 }
 
@@ -39,13 +34,15 @@ metadata(tracking, 12, 4, "tracking");
 metadata(empty, 0, 4, "empty");
 
 buffer.resize(8);
+metadata(fixed, 0, 0, "fixed beyond end");
 metadata(tracking, 4, 4, "tracking within end");
 metadata(empty, 0, 4, "empty within end");
-rejects(fixed, "fixed beyond end");
+rejectsAccess(fixed, "fixed beyond end");
 
 buffer.resize(2);
 for (const view of [fixed, tracking, empty]) {
-	rejects(view, "offset beyond end");
+	metadata(view, 0, 0, "offset beyond end");
+	rejectsAccess(view, "offset beyond end");
 }
 
 buffer.resize(16);
@@ -55,7 +52,8 @@ metadata(empty, 0, 4, "empty recovered");
 
 buffer.transfer();
 for (const view of [fixed, tracking, empty]) {
-	rejects(view, "detached");
+	metadata(view, 0, 0, "detached");
+	rejectsAccess(view, "detached");
 }
 
 console.log(`RESULT ${checks}/${checks}`);

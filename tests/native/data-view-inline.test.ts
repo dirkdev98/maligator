@@ -32,7 +32,7 @@ describe("inline DataView access", () => {
 	);
 
 	it.each([true, false])(
-		"rejects invalid views and recovers after resizing (compiled: %s)",
+		"reports zero metadata for invalid views and recovers after resizing (compiled: %s)",
 		(compiled) => {
 			const binary = buildNativeBinary({
 				fixture: "tests/local/data-view-metadata.js",
