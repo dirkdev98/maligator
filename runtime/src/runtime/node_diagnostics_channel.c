@@ -2,6 +2,7 @@
 #include "node_diagnostics_channel.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "array_object.h"
 #include "builtin_promise.h"
@@ -281,6 +282,21 @@ static MalValue dc_store_step(
     return result;
 }
 
+static MalCompletion dc_call_captured(MalVm *vm, MalValue fn, MalValue receiver, MalValue arguments) {
+    MalValue inline_args[16], *args;
+    i32 count;
+    if (!mal_vm_create_list_from_array_like(vm, arguments, inline_args, countof(inline_args), &args, &count))
+        return vm->completion;
+    MalRootSpan root;
+    mal_gc_root(&root, args, count);
+    mal_gc_native_rooted_begin(vm);
+    MalCompletion completion = mal_vm_call_value(vm, fn, receiver, args, count);
+    mal_gc_native_rooted_end(vm);
+    mal_gc_unroot(&root);
+    if (args != inline_args) free(args);
+    return completion;
+}
+
 /* The innermost step publishes, then calls fn with thisArg and the remaining arguments. */
 static MalValue dc_store_body(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
@@ -293,11 +309,7 @@ static MalValue dc_store_body(
     mal_gc_root(&root, roots, countof(roots));
     if (mal_value_is_object(roots[0])) dc_publish(vm, roots[0], roots[1]);
     MalValue result = mal_value_new_undefined();
-    u32 count = dc_length(roots[4]);
-    MalValue call_args[16];
-    if (count > countof(call_args)) count = countof(call_args);
-    for (u32 i = 0; i < count; i++) call_args[i] = dc_item(roots[4], i);
-    MalCompletion completion = mal_vm_call_value(vm, roots[2], roots[3], call_args, (i32) count);
+    MalCompletion completion = dc_call_captured(vm, roots[2], roots[3], roots[4]);
     if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
     else result = completion.value;
     mal_gc_unroot(&root);
@@ -521,11 +533,7 @@ static MalValue dc_trace_body(
         mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    u32 count = dc_length(roots[2]);
-    MalValue call_args[16];
-    if (count > countof(call_args)) count = countof(call_args);
-    for (u32 i = 0; i < count; i++) call_args[i] = dc_item(roots[2], i);
-    MalCompletion completion = mal_vm_call_value(vm, roots[0], roots[1], call_args, (i32) count);
+    MalCompletion completion = dc_call_captured(vm, roots[0], roots[1], roots[2]);
     MalValue result = mal_value_new_undefined();
     if (completion.kind == MAL_COMPLETION_THROW) {
         roots[4] = completion.value;
