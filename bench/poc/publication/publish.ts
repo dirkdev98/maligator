@@ -94,6 +94,42 @@ export interface PublishResult {
 
 const COPY_CHUNK = 8 * 1024 * 1024;
 
+function writeSpan(
+	descriptor: number,
+	bytes: Uint8Array,
+	bufferOffset: number,
+	length: number,
+	fileOffset: number,
+): number {
+	const count = writeSync(descriptor, bytes, bufferOffset, length, fileOffset);
+	if (count !== length) {
+		throw new Error(
+			`short publication write at ${fileOffset}: ${count} of ${length} bytes`,
+		);
+	}
+	return count;
+}
+
+function copyBytes(source: string, destination: string, mode?: number): number {
+	const from = openSync(source, "r");
+	try {
+		const to = openSync(destination, "wx", mode);
+		try {
+			const chunk = Buffer.allocUnsafe(COPY_CHUNK);
+			let offset = 0;
+			for (;;) {
+				const read = readSync(from, chunk, 0, COPY_CHUNK, offset);
+				if (read === 0) return offset;
+				offset += writeSpan(to, chunk, 0, read, offset);
+			}
+		} finally {
+			closeSync(to);
+		}
+	} finally {
+		closeSync(from);
+	}
+}
+
 /**
  * Dirty ranges a few bytes apart share pages anyway; writing the unchanged bytes
  * between them (identical in memory and in the source) saves syscalls.
@@ -148,14 +184,16 @@ export function publish(request: PublishRequest): PublishResult {
 
 	const writeAll = (fd: number) => {
 		for (let offset = 0; offset < image.length;) {
-			offset += writeSync(fd, image, offset, image.length - offset, offset);
+			const count = writeSync(fd, image, offset, image.length - offset, offset);
+			if (count === 0) throw new Error(`empty publication write at ${offset}`);
+			offset += count;
 			writes++;
 		}
 		bytesWritten += image.length;
 	};
 	const writeRanges = (fd: number, ranges: ReadonlyArray<Range>) => {
 		for (const range of ranges) {
-			writeSync(fd, image, range.offset, range.length, range.offset);
+			writeSpan(fd, image, range.offset, range.length, range.offset);
 			bytesWritten += range.length;
 			writes++;
 		}
@@ -171,128 +209,134 @@ export function publish(request: PublishRequest): PublishResult {
 			fsyncSync(fd);
 			step("fsync");
 		}
-		closeSync(fd);
+		close(fd);
 		step("close");
 	};
 
-	switch (request.path) {
-		case "link-relocatable":
-		case "link-prepared": {
-			if (request.linkInputs === undefined)
-				throw new Error(`${request.path} needs link inputs`);
-			link(request.toolchain, request.linkInputs, temporary, request.runtime);
-			inProcessImage = false;
-			step("link");
-			const fd = openSync(temporary, "r");
-			bytesWritten += fstatSync(fd).size;
-			bytesHashed += fstatSync(fd).size;
-			finish(fd);
-			break;
-		}
-		case "write-full":
-		case "write-reuse":
-		case "write-codesign": {
-			if (request.path === "write-full") {
-				writeSignature(image, directory);
-				bytesHashed += directory.codeLimit;
-				signatureBytesWritten += 32 * pageCount(directory);
-				step("sign");
-			} else if (request.path === "write-reuse") {
-				const signed = incrementalSign(image, directory, request.dirty);
-				bytesHashed += signed.pages * pageBytes;
-				signatureBytesWritten += 32 * signed.pages;
-				step("sign");
-			}
-			const fd = openSync(temporary, "wx", 0o755);
-			writeAll(fd);
-			step("write");
-			if (request.path === "write-codesign") {
-				closeSync(fd);
-				codesign();
-				const reopened = openSync(temporary, "r");
-				finish(reopened);
-			} else {
-				finish(fd);
-			}
-			break;
-		}
-		case "clone-reuse":
-		case "clone-codesign":
-		case "copy-reuse": {
-			if (request.path === "copy-reuse") {
-				const source = openSync(request.previous, "r");
-				const fd = openSync(temporary, "wx", 0o755);
-				const chunk = Buffer.allocUnsafe(COPY_CHUNK);
-				for (let offset = 0; ;) {
-					const read = readSync(source, chunk, 0, COPY_CHUNK, offset);
-					if (read === 0) break;
-					writeSync(fd, chunk, 0, read, offset);
-					offset += read;
-					bytesCopied += read;
-				}
-				closeSync(source);
-				closeSync(fd);
-				step("copy");
-			} else {
-				if (request.clone === undefined)
-					throw new Error(`${request.path} needs the clone service`);
-				request.clone.clone(request.previous, temporary);
-				step("clone");
-			}
-			const fd = openSync(temporary, "r+");
-			writeRanges(fd, coalesce(request.dirty, pageBytes));
-			step("write");
-			if (request.path === "clone-codesign") {
-				closeSync(fd);
-				codesign();
-				finish(openSync(temporary, "r"));
-			} else {
-				const signed = incrementalSign(image, directory, request.dirty);
-				bytesHashed += signed.pages * pageBytes;
-				step("sign");
-				for (const slot of signed.slots) {
-					writeSync(fd, image, slot.offset, slot.length, slot.offset);
-					signatureBytesWritten += slot.length;
-					bytesWritten += slot.length;
-					writes++;
-				}
-				step("write");
-				finish(fd);
-			}
-			break;
-		}
-	}
-	if (request.reclaim === "deferred") {
-		if (request.retired === undefined)
-			throw new Error("deferred reclaim needs a retired path");
-		try {
-			linkSync(destination, request.retired);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-		step("retire");
-	}
-	renameSync(temporary, destination);
-	step("rename");
-	if (request.durable) {
-		const directoryFd = openSync(path.dirname(destination), "r");
-		fsyncSync(directoryFd);
-		closeSync(directoryFd);
-		step("fsync");
-	}
-	const usage = process.cpuUsage(cpu);
-	return {
-		path: request.path,
-		totalMs: performance.now() - started,
-		steps,
-		cpuMicros: usage.user + usage.system,
-		bytesWritten,
-		bytesCopied,
-		bytesHashed,
-		signatureBytesWritten,
-		writes,
-		inProcessImage,
+	const openFiles = new Set<number>();
+	const open = (file: string, flags: string, mode?: number) => {
+		const descriptor = openSync(file, flags, mode);
+		openFiles.add(descriptor);
+		return descriptor;
 	};
+	const close = (descriptor: number) => {
+		openFiles.delete(descriptor);
+		closeSync(descriptor);
+	};
+	let activated = false;
+	try {
+		switch (request.path) {
+			case "link-relocatable":
+			case "link-prepared": {
+				if (request.linkInputs === undefined)
+					throw new Error(`${request.path} needs link inputs`);
+				link(request.toolchain, request.linkInputs, temporary, request.runtime);
+				inProcessImage = false;
+				step("link");
+				const fd = open(temporary, "r");
+				bytesWritten += fstatSync(fd).size;
+				bytesHashed += fstatSync(fd).size;
+				finish(fd);
+				break;
+			}
+			case "write-full":
+			case "write-reuse":
+			case "write-codesign": {
+				if (request.path === "write-full") {
+					writeSignature(image, directory);
+					bytesHashed += directory.codeLimit;
+					signatureBytesWritten += 32 * pageCount(directory);
+					step("sign");
+				} else if (request.path === "write-reuse") {
+					const signed = incrementalSign(image, directory, request.dirty);
+					bytesHashed += signed.pages * pageBytes;
+					signatureBytesWritten += 32 * signed.pages;
+					step("sign");
+				}
+				const fd = open(temporary, "wx", 0o755);
+				writeAll(fd);
+				step("write");
+				if (request.path === "write-codesign") {
+					close(fd);
+					codesign();
+					const reopened = open(temporary, "r");
+					finish(reopened);
+				} else {
+					finish(fd);
+				}
+				break;
+			}
+			case "clone-reuse":
+			case "clone-codesign":
+			case "copy-reuse": {
+				if (request.path === "copy-reuse") {
+					bytesCopied = copyBytes(request.previous, temporary, 0o755);
+					step("copy");
+				} else {
+					if (request.clone === undefined)
+						throw new Error(`${request.path} needs the clone service`);
+					request.clone.clone(request.previous, temporary);
+					step("clone");
+				}
+				const fd = open(temporary, "r+");
+				writeRanges(fd, coalesce(request.dirty, pageBytes));
+				step("write");
+				if (request.path === "clone-codesign") {
+					close(fd);
+					codesign();
+					finish(open(temporary, "r"));
+				} else {
+					const signed = incrementalSign(image, directory, request.dirty);
+					bytesHashed += signed.pages * pageBytes;
+					step("sign");
+					for (const slot of signed.slots) {
+						writeSpan(fd, image, slot.offset, slot.length, slot.offset);
+						signatureBytesWritten += slot.length;
+						bytesWritten += slot.length;
+						writes++;
+					}
+					step("write");
+					finish(fd);
+				}
+				break;
+			}
+		}
+		if (request.reclaim === "deferred") {
+			if (request.retired === undefined)
+				throw new Error("deferred reclaim needs a retired path");
+			try {
+				linkSync(destination, request.retired);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+			step("retire");
+		}
+		renameSync(temporary, destination);
+		activated = true;
+		step("rename");
+		if (request.durable) {
+			const directoryFd = open(path.dirname(destination), "r");
+			fsyncSync(directoryFd);
+			close(directoryFd);
+			step("fsync");
+		}
+		const usage = process.cpuUsage(cpu);
+		return {
+			path: request.path,
+			totalMs: performance.now() - started,
+			steps,
+			cpuMicros: usage.user + usage.system,
+			bytesWritten,
+			bytesCopied,
+			bytesHashed,
+			signatureBytesWritten,
+			writes,
+			inProcessImage,
+		};
+	} finally {
+		for (const descriptor of openFiles) close(descriptor);
+		if (!activated) rmSync(temporary, { force: true });
+	}
 }
 
 /**
@@ -316,17 +360,7 @@ export function cloneProbe(
 		copyFileSync(source, ficlone, constants.COPYFILE_FICLONE);
 		const copyfileFicloneMs = performance.now() - started;
 		started = performance.now();
-		const from = openSync(source, "r");
-		const to = openSync(copy, "wx");
-		const chunk = Buffer.allocUnsafe(COPY_CHUNK);
-		for (let offset = 0; ;) {
-			const read = readSync(from, chunk, 0, COPY_CHUNK, offset);
-			if (read === 0) break;
-			writeSync(to, chunk, 0, read, offset);
-			offset += read;
-		}
-		closeSync(from);
-		closeSync(to);
+		copyBytes(source, copy);
 		return { clonefileMs, copyfileFicloneMs, copyMs: performance.now() - started };
 	} finally {
 		for (const file of [clone, ficlone, copy]) rmSync(file, { force: true });
