@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildNativeBinary,
@@ -10,6 +10,23 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = resolve("tests/local/array-kind-observations.mjs");
+const references = new Map<string, string>();
+beforeAll(() => {
+	const source = readFileSync(fixture, "utf8");
+	for (const primordials of ["locked", "mutable"]) {
+		references.set(
+			primordials,
+			nodeReferenceOutput([
+				"--expose-gc",
+				"--input-type=module",
+				"--eval",
+				`${primordials === "locked" ? "Object.preventExtensions(Array.prototype);" : ""}\n${source}`,
+			]),
+		);
+	}
+});
 
 it.each([
 	{ primordials: "locked", profile: false, compiled: true },
@@ -21,14 +38,6 @@ it.each([
 	({ primordials, profile, compiled }) => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-array-kind-observations-"));
 		try {
-			const fixture = resolve("tests/local/array-kind-observations.mjs");
-			const source = readFileSync(fixture, "utf8");
-			const expected = nodeReferenceOutput([
-				"--expose-gc",
-				"--input-type=module",
-				"--eval",
-				`${primordials === "locked" ? "Object.preventExtensions(Array.prototype);" : ""}\n${source}`,
-			]);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials,
@@ -39,7 +48,7 @@ it.each([
 				},
 			});
 			const binary = buildNativeBinary({
-				fixture: fixture,
+				fixture,
 				name: "array-kind-observations",
 				outDir: directory,
 				config,
@@ -50,7 +59,9 @@ it.each([
 				mainFile: HOST_MAIN,
 			});
 			for (const env of [{ MAL_HOST_GC: "1" }, { ...STRESS_ENV, MAL_HOST_GC: "1" }])
-				expect(runToStdout(binary, { env, timeoutMs: 120000 })).toBe(expected);
+				expect(runToStdout(binary, { env, timeoutMs: 120000 })).toBe(
+					references.get(primordials),
+				);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

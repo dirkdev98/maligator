@@ -13,7 +13,9 @@ const fixture = "tests/local/callee-receivers.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-callee-receivers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let pair: BackendPairResult;
+let expected: string;
 beforeAll(() => {
+	expected = nodeReferenceOutput([fixture]);
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "callee-receivers",
@@ -24,6 +26,6 @@ beforeAll(() => {
 it.each(["compiled", "interpreted"] as const)(
 	"gives optional calls and template tags the receiver Node does when %s",
 	(backend) => {
-		expect(runToStdout(pair[backend])).toBe(nodeReferenceOutput([fixture]));
+		expect(runToStdout(pair[backend])).toBe(expected);
 	},
 );

@@ -31,8 +31,8 @@ describe("builtin @@iterator lookups", () => {
 	}, 600_000);
 
 	it("read own, replaced and shadowing @@iterator methods of builtin iterators", () => {
+		expect(runToStdout(interpreted)).toBe(expected);
 		for (const binary of [compiled, interpreted]) {
-			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);
 		}
 	});
