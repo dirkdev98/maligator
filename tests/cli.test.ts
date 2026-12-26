@@ -5,6 +5,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -602,6 +603,91 @@ describe("C library setup", () => {
 });
 
 describe("maligator init", () => {
+	it.each([
+		{ form: "string", extendsValue: "./base.json" },
+		{ form: "array", extendsValue: ["./base.json"] },
+	])(
+		"preserves inherited ambient types with the $form form of extends",
+		({ extendsValue }) => {
+			const dir = tmpdir();
+			try {
+				mkdirSync(path.join(dir, "node_modules/@maligator"), { recursive: true });
+				const ambientTypes = path.join(dir, "node_modules/@types");
+				mkdirSync(path.join(ambientTypes, "garden-test"), { recursive: true });
+				symlinkSync(
+					path.join(repoRoot, "node_modules/@types/node"),
+					path.join(ambientTypes, "node"),
+				);
+				writeFileSync(
+					path.join(ambientTypes, "garden-test/index.d.ts"),
+					"declare function describe(name: string, callback: () => void): void;\n",
+				);
+				const cliTypes = path.join(dir, "node_modules/@maligator/cli");
+				mkdirSync(cliTypes);
+				writeFileSync(
+					path.join(cliTypes, "package.json"),
+					JSON.stringify({ type: "module", types: "index.d.ts" }),
+				);
+				writeFileSync(
+					path.join(cliTypes, "index.d.ts"),
+					`export * from ${JSON.stringify(path.join(repoRoot, "src/public-api.d.ts"))};`,
+				);
+				writeFileSync(
+					path.join(dir, "base.json"),
+					JSON.stringify({
+						compilerOptions: {
+							types: ["node", "garden-test"],
+							module: "NodeNext",
+							skipLibCheck: true,
+						},
+					}),
+				);
+				const tsconfig = path.join(dir, "tsconfig.json");
+				writeFileSync(
+					tsconfig,
+					JSON.stringify({
+						extends: extendsValue,
+						files: ["existing.ts"],
+					}),
+				);
+				writeFileSync(
+					path.join(dir, "existing.ts"),
+					`/// <reference types="@maligator/cli" />
+import { test } from "maligator:test";
+describe("test", () => test("has Node globals", () => { void process.pid; }));
+`,
+				);
+				const result = invokeCli(["init"], dir);
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout).toContain("triple-slash types reference");
+				const parsed = ts.getParsedCommandLineOfConfigFile(
+					tsconfig,
+					{},
+					{
+						...ts.sys,
+						onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+							throw new Error(
+								ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+							);
+						},
+					},
+				)!;
+				expect(parsed.options.types).toEqual(["node", "garden-test"]);
+				const program = ts.createProgram(parsed.fileNames, {
+					...parsed.options,
+					noEmit: true,
+				});
+				expect(
+					ts
+						.getPreEmitDiagnostics(program)
+						.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n")),
+				).toEqual([]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it.each(["ts", "mts"])(
 		"selects the first existing conventional .%s entry",
 		(extension) => {
