@@ -502,6 +502,40 @@ for (let value = -4; value <= 4; value += 4) {
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
 	});
 
+	test("a function agrees that takes more parameters than registers pass, however many it gets", () => {
+		agreeWithNode(
+			`
+const functions = [
+	(a, b, c, d, e) => [a, b, c, d, e],
+	(a, b, c, d, e) => [e, a],
+	(a, b = a, c = 3, d = b, e = "e") => [a, b, c, d, e],
+	function (a, _b, c, d) { return [d, c, a, arguments.length]; },
+	function* (a, b, c, d, e) { yield e; yield d; yield [a, b, c]; },
+];
+for (const [index, take] of functions.entries())
+	for (let count = 0; count <= 6; count++) {
+		const passed = Array.from({ length: count }, (_, at) => ({ at }));
+		const { 0: a, 1: b, 2: c, 3: d, 4: e, 5: f } = passed;
+		const results = [
+			take(...passed),
+			[
+				() => take(),
+				() => take(a),
+				() => take(a, b),
+				() => take(a, b, c),
+				() => take(a, b, c, d),
+				() => take(a, b, c, d, e),
+				() => take(a, b, c, d, e, f),
+			][count](),
+		];
+		for (const result of results) console.log(index, count, JSON.stringify([...result]));
+	}
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("arguments moved into calls and rotated through loop phis agree", () => {
 		agreeWithNode(ARGUMENT_MOVES);
 	});

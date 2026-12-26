@@ -1390,6 +1390,8 @@ function encode<Relocation>(
 	const initialized = new Set<number>();
 	/** The module whose cells `cellsSlot` points at, or -1. */
 	let cellsOf = -1;
+	/** The last operation in the block that `readParameters` has taken care of. */
+	let lastParameterRead = -1;
 
 	/** The address of a row in the site section. */
 	const siteAddress = (to: General, offset: number) => {
@@ -3285,6 +3287,69 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * Reads the parameter at `first`, and those that follow it before anything else, from the
+	 * vector after one look at its length.
+	 */
+	const readParameters = (block: number, first: number) => {
+		const read: Array<number> = [];
+		for (let at = first; at < ir.blockStart[block + 1]!; at++) {
+			if (ir.op[at] !== Op.Param && !isConstant(ir.op[at]!)) break;
+			if (ir.op[at] === Op.Param && locationOf(at) !== NO_LOCATION) read.push(at);
+			lastParameterRead = at;
+		}
+		const load = (index: number) => {
+			const offset = ir.a[index]! * 8;
+			if (offset <= target.reach.word) asm.load64(defGeneral(index), T1, offset);
+			else asm.loadFar64(defGeneral(index), T1, offset);
+		};
+		const branchWithout = (position: number, to: number) => {
+			if (position <= target.immediates) asm.branch32Immediate("le", TAG, position, to);
+			else {
+				asm.constant32(T2, position);
+				asm.branch32("le", TAG, T2, to);
+			}
+		};
+		const last = Math.max(...read.map((index) => ir.a[index]!));
+		const incomplete = asm.label();
+		const taken = asm.label();
+		asm.loadFrame(T1, argsSlot);
+		asm.loadFrame(TAG, argcSlot);
+		branchWithout(last, incomplete);
+		for (let at = 0; at < read.length; at++) {
+			const index = read[at]!;
+			const next = read[at + 1];
+			if (
+				next !== undefined &&
+				ir.a[next] === ir.a[index]! + 1 &&
+				locationOf(index) >= 0 &&
+				locationOf(next) >= 0 &&
+				ir.a[next]! * 8 <= target.reach.word
+			) {
+				asm.loadPair64(defGeneral(index), defGeneral(next), T1, ir.a[index]! * 8);
+				at++;
+				continue;
+			}
+			load(index);
+			commitGeneral(index, defGeneral(index));
+		}
+		asm.bind(taken);
+		later(() => {
+			asm.bind(incomplete);
+			for (const index of read) {
+				const missing = asm.label();
+				asm.constant64(defGeneral(index), Value.undefined);
+				if (ir.a[index] !== last) {
+					branchWithout(ir.a[index]!, asm.near(missing));
+					load(index);
+				}
+				asm.bind(missing);
+				commitGeneral(index, defGeneral(index));
+			}
+			asm.jump(taken);
+		});
+	};
+
+	/**
 	 * Gets the parameters the body reads into their registers when they are not there: from
 	 * the vector an ordinary call passes, or `undefined` for one that a direct call left out.
 	 */
@@ -3815,6 +3880,7 @@ function encode<Relocation>(
 			fresh = -1;
 			initialized.clear();
 			cellsOf = -1;
+			lastParameterRead = -1;
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
@@ -5183,21 +5249,7 @@ function encode<Relocation>(
 					else takeParameter(index, takes.parameters[a]!);
 					return;
 				}
-				const missing = asm.label();
-				const to = defGeneral(index);
-				asm.loadFrame(T1, argsSlot);
-				asm.loadFrame(TAG, argcSlot);
-				asm.constant64(to, Value.undefined);
-				if (a <= target.immediates)
-					asm.branch32Immediate("le", TAG, a, asm.near(missing));
-				else {
-					asm.constant32(T2, a);
-					asm.branch32("le", TAG, T2, asm.near(missing));
-				}
-				if (a * 8 <= target.reach.word) asm.load64(to, T1, a * 8);
-				else asm.loadFar64(to, T1, a * 8);
-				asm.bind(missing);
-				commitGeneral(index, to);
+				if (index > lastParameterRead) readParameters(block, index);
 				return;
 			}
 			case Op.Add:
