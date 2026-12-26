@@ -579,6 +579,19 @@ describe("Maligator cache management", () => {
 		},
 	);
 
+	it("reports a malformed clear lock before maintaining the cache", () => {
+		const { root, environment } = defaultCacheRoot();
+		const base = environment.MALIGATOR_CACHE_DIR!;
+		vi.stubEnv("MALIGATOR_CACHE_DIR", base);
+		try {
+			writeFileSync(path.join(base, ".clear-lock"), "");
+			expect(() => maintainMaligatorCache({ cacheRoot: root })).toThrow(/ENOTDIR/);
+		} finally {
+			vi.unstubAllEnvs();
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
 	it("takes over a prune lock that an interrupted earlier release left without an owner", () => {
 		const root = cacheRoot();
 		const lock = abandonedPruneLock(root);

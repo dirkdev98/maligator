@@ -243,14 +243,14 @@ function globalClearLock(root: string): string | undefined {
  * counts. Earlier releases put no owner in it, and no clear takes an hour.
  */
 function clearIsActive(lock: string | undefined): boolean {
-	if (lock === undefined || !existsSync(lock)) return false;
+	if (lock === undefined) return false;
 	try {
 		const { mtimeMs } = statSync(lock);
 		const owner = readdirSync(lock).find((name) => LOCK_OWNER.test(name));
 		return owner === undefined ? Date.now() - mtimeMs < HOUR : ownerIsAlive(owner);
-	} catch {
-		// It ended just now.
-		return false;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
@@ -857,9 +857,12 @@ export function beginCompilerStorePins(store: string): string {
 	if (!existsSync(marker)) writeFileSync(marker, "");
 	writeFileSync(file, "", { flag: "wx" });
 	removeAtProcessEnd(file);
-	if (clearIsActive(clear)) {
+	try {
+		if (clearIsActive(clear))
+			throw new Error("Maligator cache clear started concurrently");
+	} catch (error) {
 		removeBeforeProcessEnd(file);
-		throw new Error("Maligator cache clear started concurrently");
+		throw error;
 	}
 	return name;
 }
@@ -1259,9 +1262,12 @@ export function createCacheLease(
 		);
 		return { release() {} };
 	}
-	if (clearIsActive(clearLockPath)) {
+	try {
+		if (clearIsActive(clearLockPath))
+			throw new Error("Maligator cache clear started concurrently; retry the command");
+	} catch (error) {
 		rmSync(leasePath, { force: true });
-		throw new Error("Maligator cache clear started concurrently; retry the command");
+		throw error;
 	}
 	if (startCacheMaintenanceIfDue(root, { lowDiskOnly: true })) {
 		process.stderr.write(
