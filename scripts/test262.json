@@ -1,14 +1,14 @@
 {
   "sha": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
   "summary": {
-    "FAILED": 152,
-    "PASSED": 53624
+    "FAILED": 149,
+    "PASSED": 53627
   },
   "skips": {},
   "code": {
     "compiledFiles": 94531,
     "functionCount": 3273399,
-    "instructionCount": 20307225
+    "instructionCount": 20300346
   },
   "results": {
     "test/annexB/built-ins/Array/from/iterator-method-emulates-undefined.js": "FAILED",
@@ -10429,10 +10429,10 @@
     "test/language/literals/numeric/numeric-separators/numeric-separator-literal-sign-minus-dds-nsl-dd.js": "PASSED",
     "test/language/literals/numeric/octal-invalid-leading.js": "PASSED",
     "test/language/literals/regexp/7.8.5-1.js": "PASSED",
-    "test/language/literals/regexp/S7.8.5_A1.1_T2.js": "FAILED",
+    "test/language/literals/regexp/S7.8.5_A1.1_T2.js": "PASSED",
     "test/language/literals/regexp/S7.8.5_A1.2_T4.js": "PASSED",
     "test/language/literals/regexp/S7.8.5_A1.3_T4.js": "PASSED",
-    "test/language/literals/regexp/S7.8.5_A1.4_T2.js": "FAILED",
+    "test/language/literals/regexp/S7.8.5_A1.4_T2.js": "PASSED",
     "test/language/literals/regexp/S7.8.5_A1.5_T4.js": "PASSED",
     "test/language/literals/regexp/S7.8.5_A2.1_T2.js": "PASSED",
     "test/language/literals/regexp/S7.8.5_A2.3_T2.js": "PASSED",
@@ -26871,7 +26871,7 @@
     "test/staging/sm/regress/regress-592556-c35.js": "PASSED",
     "test/staging/sm/regress/regress-596805-1.js": "PASSED",
     "test/staging/sm/regress/regress-598176.js": "PASSED",
-    "test/staging/sm/regress/regress-610026.js": "FAILED",
+    "test/staging/sm/regress/regress-610026.js": "PASSED",
     "test/staging/sm/regress/regress-619003-1.js": "PASSED",
     "test/staging/sm/regress/regress-626436.js": "PASSED",
     "test/staging/sm/regress/regress-634210-3.js": "PASSED",
