@@ -366,7 +366,8 @@ static u32 regexp_regress_flags(u32 js) {
 }
 
 // EscapeRegExpPattern: the `.source` form. Empty -> "(?:)"; otherwise escape an
-// unescaped "/" outside a character class and the four line terminators.
+// unescaped "/" outside a character class and the four line terminators. One that a
+// backslash precedes takes that one: another would leave an escaped backslash.
 static MalValue regexp_escape_pattern(MalVm *vm, MalString *src, bool unicode_sets) {
     usize n = mal_string_length(src);
     if (n == 0) {
@@ -374,6 +375,7 @@ static MalValue regexp_escape_pattern(MalVm *vm, MalString *src, bool unicode_se
     }
     usize capacity = 0;
     usize bytes;
+    bool rewrites = false;
     bool prev_backslash = false;
     usize class_depth = 0;
     for (usize i = 0; i < n; i++) {
@@ -382,8 +384,11 @@ static MalValue regexp_escape_pattern(MalVm *vm, MalString *src, bool unicode_se
             if (c == '[' && (class_depth == 0 || unicode_sets)) class_depth++;
             else if (c == ']' && class_depth > 0) class_depth--;
         }
-        usize extra = (c == 0x2028 || c == 0x2029) ? 6 :
-            (c == '\n' || c == '\r' || (c == '/' && !prev_backslash && class_depth == 0)) ? 2 : 1;
+        bool separates = c == 0x2028 || c == 0x2029;
+        bool ends_line = separates || c == '\n' || c == '\r';
+        bool escapes = ends_line || (c == '/' && class_depth == 0);
+        usize extra = (separates ? 5 : 1) + (escapes && !prev_backslash ? 1 : 0);
+        rewrites |= ends_line || extra > 1;
         if (!mal_checked_size_add(capacity, extra, MAL_STRING_MAX_CODE_UNITS, &capacity)) {
             regexp_throw_string_length(vm);
             return mal_value_new_undefined();
@@ -393,7 +398,7 @@ static MalValue regexp_escape_pattern(MalVm *vm, MalString *src, bool unicode_se
     // The overwhelmingly common source contains no literal delimiter or line
     // terminator that EscapeRegExpPattern must rewrite. Primitive strings are
     // immutable, so the retained [[OriginalSource]] is already the exact result.
-    if (capacity == n) {
+    if (!rewrites) {
         return mal_value_from_string(src);
     }
     if (!mal_checked_size_multiply(sizeof(c16), capacity, SIZE_MAX, &bytes)) {
@@ -411,23 +416,21 @@ static MalValue regexp_escape_pattern(MalVm *vm, MalString *src, bool unicode_se
             if (c == '[' && (class_depth == 0 || unicode_sets)) class_depth++;
             else if (c == ']' && class_depth > 0) class_depth--;
         }
-        if (c == '\n') {
+        bool ends_line = c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029;
+        if (!prev_backslash && (ends_line || (c == '/' && class_depth == 0))) {
             buf[out++] = '\\';
+        }
+        if (c == '\n') {
             buf[out++] = 'n';
         } else if (c == '\r') {
-            buf[out++] = '\\';
             buf[out++] = 'r';
-        } else if (c == 0x2028 || c == 0x2029) {
+        } else if (ends_line) {
             const char *hex = "0123456789abcdef";
-            buf[out++] = '\\';
             buf[out++] = 'u';
             buf[out++] = '2';
             buf[out++] = '0';
             buf[out++] = (c16) hex[(c >> 4) & 0xF];
             buf[out++] = (c16) hex[c & 0xF];
-        } else if (c == '/' && !prev_backslash && class_depth == 0) {
-            buf[out++] = '\\';
-            buf[out++] = '/';
         } else {
             buf[out++] = c;
         }

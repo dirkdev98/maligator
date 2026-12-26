@@ -129,5 +129,17 @@ console.log(
 			["i", "iu", "iv"],
 			["s", "S", "k", "\u017f", "\u212a", "_", "1", "-"],
 		),
+		"a source keeps the pattern when a backslash precedes what it escapes": [
+			"\\\n",
+			"\\\\\n",
+			"\\\r/",
+			"\\\u2028[\\\u2029/\n]",
+			"\\/",
+			"\\\\/",
+			"[\\]/]/",
+		].map((pattern) => {
+			const { source } = new RegExp(pattern);
+			return [source, new RegExp(source).source === source];
+		}),
 	}),
 );
