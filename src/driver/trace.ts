@@ -1,3 +1,6 @@
+import type { Store } from "../store/store.ts";
+import { FrontendTrace } from "./frontend-trace.ts";
+
 /**
  * The build trace: what ran, what was skipped and how long the user waited. Times
  * are milliseconds since the process time origin, so they include Node startup and
@@ -260,6 +263,19 @@ export class Trace {
 		COUNTERS.map((name) => [name, 0]),
 	) as Record<Counter, number>;
 	readonly details: Record<string, unknown> = {};
+	declare readonly frontend?: FrontendTrace;
+	declare recordsWork?: {
+		readonly counters: Record<Counter, number>;
+		readonly jobs: number;
+		readonly coordinatorJobCpuUs: number;
+		readonly helperJobCpuUs: number;
+		readonly storeCounters: Store["counters"];
+		readonly resolutionWork: Readonly<Record<string, number>>;
+	};
+
+	constructor(frontend = false) {
+		if (frontend) this.frontend = new FrontendTrace();
+	}
 
 	now(): number {
 		return performance.now();
@@ -271,6 +287,51 @@ export class Trace {
 		this.cpu[name] = { userUs: user, systemUs: system };
 		const thread = process.threadCpuUsage();
 		this.coordinatorCpu[name] = { userUs: thread.user, systemUs: thread.system };
+	}
+
+	markRecords(store: Store, resolutionWork: Readonly<Record<string, number>>): void {
+		this.mark("records");
+		if (!this.frontend) return;
+		let coordinatorJobCpuUs = 0;
+		let helperJobCpuUs = 0;
+		for (const job of this.jobs) {
+			if (job.participant === 0) coordinatorJobCpuUs += job.cpuUs ?? 0;
+			else helperJobCpuUs += job.cpuUs ?? 0;
+		}
+		const counters = { ...this.counters };
+		this.applyStoreCounters(store, counters);
+		this.recordsWork = {
+			counters,
+			jobs: this.jobs.length,
+			coordinatorJobCpuUs,
+			helperJobCpuUs,
+			storeCounters: { ...store.counters },
+			resolutionWork: { ...resolutionWork },
+		};
+	}
+
+	/** Adds store I/O to driver counters once, at the boundary observing it. */
+	applyStoreCounters(store: Store, counters: Record<Counter, number>): void {
+		const stats = store.counters;
+		counters.recordReads = stats.recordReads;
+		counters.recordBytesRead = stats.recordBytesRead;
+		counters.damagedRecords = stats.damagedRecords;
+		counters.recordWrites = stats.recordWrites;
+		counters.staleLocalRecords = stats.staleLocalRecords;
+		counters.temporariesReclaimed = stats.temporariesReclaimed;
+		counters.blobReads = stats.blobReads;
+		counters.blobWrites = stats.blobWrites;
+		counters.outputBytes +=
+			stats.blobBytesWritten + stats.segmentBytesWritten + stats.recordBytesWritten;
+		counters.segmentWrites += stats.segmentWrites;
+		// Validation hashing covers observed inputs, verified store reads and the product.
+		counters.bytesHashed =
+			counters.sourceBytesRead +
+			counters.inputBytesRechecked +
+			stats.recordBytesRead +
+			stats.segmentBytesRead +
+			stats.blobBytesRead +
+			counters.productBytesHashed;
 	}
 
 	count(name: Counter, amount = 1): void {

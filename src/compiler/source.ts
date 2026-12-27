@@ -51,6 +51,8 @@ import type {
 import { addEntry, calleesWithin, encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import { kindsGiven, namesReadLater } from "./first-reads.ts";
+import { runGrammar } from "./frontend-grammar.ts";
+import type { FrontendProfile } from "./frontend-profile.ts";
 import {
 	CommonJSParameter,
 	COMMONJS_WRAPPER,
@@ -131,6 +133,7 @@ import { MAX_STRING_CONCAT_INPUTS, RUNTIME, runtime } from "./runtime-operations
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";
+import { observeSyntax, syntaxProfile } from "./syntax-observation.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -880,6 +883,19 @@ export function analyzeModule(
 	role: ModuleRole,
 	input: string,
 	options: AnalyzeOptions,
+	frontend?: FrontendProfile,
+): AnalyzedModule {
+	return frontend === syntaxProfile
+		? analyze(id, role, input, options, frontend)
+		: observeSyntax(frontend, analyze, id, role, input, options, frontend);
+}
+
+function analyze(
+	id: string,
+	role: ModuleRole,
+	input: string,
+	options: AnalyzeOptions,
+	frontend: FrontendProfile | undefined,
 ): AnalyzedModule {
 	const limits = LIMITS[options.limits ?? "standard"];
 	const evalCode = options.evalCode !== undefined;
@@ -901,7 +917,9 @@ export function analyzeModule(
 	const { aliases } = options;
 	let text =
 		options.erasedSource ??
-		(!runtimeScript && !evalCode && isTypeScript(id) ? stripTypes(id, input) : input);
+		(!runtimeScript && !evalCode && isTypeScript(id)
+			? stripTypes(id, input, frontend)
+			: input);
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (node: ESTree._Node, message: string, earlyError?: EarlyError): void => {
@@ -914,7 +932,8 @@ export function analyzeModule(
 		});
 	};
 
-	const lap = stageTimer(options.profile);
+	const stageProfile = options.profile ?? frontend;
+	const lap = stageProfile && stageTimer(stageProfile);
 	let program: ESTree.Program;
 	try {
 		// `lexical` reports the redeclaration early errors, which Node raises as well.
@@ -933,13 +952,13 @@ export function analyzeModule(
 				end: text.length,
 			};
 		else if (options.commonJS) {
-			program = parseScript(text, {
+			program = runGrammar(frontend, "parse", "commonjs", text, parseScript, {
 				...parseOptions,
 				globalReturn: true,
 				webcompat: true,
 			});
 			// A module that a program loads at run time has Node's `Module.prototype.require`.
-			if (!options.loaded) replaceModuleRequire(program, text);
+			if (!options.loaded) replaceModuleRequire(program, text, frontend);
 			if (aliases) replaceAliasedRequests(program, aliases, true);
 		} else if (options.script) {
 			const scriptOptions = {
@@ -947,7 +966,7 @@ export function analyzeModule(
 				webcompat: true,
 				impliedStrict: options.script === "strict",
 			};
-			program = parseScript(text, {
+			program = runGrammar(frontend, "parse", "script", text, parseScript, {
 				...scriptOptions,
 				...(evalLayout
 					? {
@@ -961,16 +980,23 @@ export function analyzeModule(
 					: {}),
 			});
 		} else {
-			const parse = () => {
-				const parsed = parseModule(text, parseOptions);
+			const parse = (cause: string) => {
+				const parsed = runGrammar(
+					frontend,
+					cause,
+					"module",
+					text,
+					parseModule,
+					parseOptions,
+				);
 				if (aliases) replaceAliasedRequests(parsed, aliases, false);
 				return parsed;
 			};
-			program = parse();
-			const transformed = transformEmbedDeclarations(text, id, program);
+			program = parse("parse");
+			const transformed = transformEmbedDeclarations(text, id, program, frontend);
 			if (transformed !== text) {
 				text = transformed;
-				program = parse();
+				program = parse("embed-reparse");
 			}
 		}
 	} catch (error) {
@@ -988,7 +1014,7 @@ export function analyzeModule(
 		throw error;
 	}
 
-	lap("parse");
+	lap?.("parse");
 	let dynamicFunction: ESTree.FunctionExpression | undefined;
 	if (options.dynamicFunction) {
 		const [statement] = program.body;
@@ -1006,7 +1032,7 @@ export function analyzeModule(
 		options.mutablePrimordials ||
 		!isProjectModule(id)
 			? []
-			: lockedWrites(program, text);
+			: lockedWrites(program, text, frontend);
 	const commonJS = options.commonJS
 		? commonJSDeclarations(program, options.commonJS)
 		: undefined;
@@ -1019,6 +1045,7 @@ export function analyzeModule(
 			? defaultDeclaration(statement)
 			: statement,
 	);
+	frontend?.screen("line-starts", text);
 	const lines = lineStarts(text);
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
@@ -1149,6 +1176,7 @@ export function analyzeModule(
 	let requestsNodeModule = (commonJS?.requires ?? []).some(
 		({ source }) => canonicalHostSpecifier(source.value) === "node:module",
 	);
+	frontend?.screen("dynamic-import-screen", text);
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
 			if (node.type !== "ImportExpression" || runtimeSource) return;
@@ -1185,11 +1213,12 @@ export function analyzeModule(
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
 		!runtimeSource &&
-		(text.includes("worker_threads") ||
+		(screenIncludes(frontend, "worker-screen", text, "worker_threads") ||
 			aliases !== undefined ||
-			text.includes("__dirname") ||
-			text.includes("__filename") ||
-			(text.includes("import") && text.includes("meta")))
+			screenIncludes(frontend, "worker-screen", text, "__dirname") ||
+			screenIncludes(frontend, "worker-screen", text, "__filename") ||
+			(screenIncludes(frontend, "worker-screen", text, "import") &&
+				screenIncludes(frontend, "worker-screen", text, "meta")))
 	) {
 		// The wrapper's parameters name the file, so the search starts inside it.
 		const body = commonJS === undefined ? statements : program.body;
@@ -1520,7 +1549,9 @@ export function analyzeModule(
 		sites: script || loaded ? undefined : createdRequireSites,
 		commonJS: commonJS !== undefined,
 		followModules: !runtimeSource && requestsNodeModule,
-		names: runtimeSource ? new Set() : spelledIn(text, LOADER_NAMES.keys()),
+		names: runtimeSource
+			? new Set()
+			: spelledIn(text, LOADER_NAMES.keys(), frontend, "loader-name-screen"),
 		onHostLoad: (specifier) => hostInitializers.add(specifier),
 		onComputedLoad: recordSourceBuiltins,
 	});
@@ -1794,8 +1825,10 @@ export function analyzeModule(
 		mutable: true,
 	});
 	if (
-		text.includes("`") ||
-		(!commonJS && text.includes("meta") && text.includes("import"))
+		screenIncludes(frontend, "template-screen", text, "`") ||
+		(!commonJS &&
+			screenIncludes(frontend, "import-meta-screen", text, "meta") &&
+			screenIncludes(frontend, "import-meta-screen", text, "import"))
 	)
 		walkSyntax(statements, (node) => {
 			if (node.type === "TaggedTemplateExpression")
@@ -1940,7 +1973,9 @@ export function analyzeModule(
 		sourceBuiltin = { id: options.sourceBuiltin, commonJSExport };
 	}
 	// A keyword can't be spelled with an escape.
-	const topLevelAwait = text.includes("await") && body.some(awaitsOutsideFunctions);
+	const topLevelAwait =
+		screenIncludes(frontend, "top-level-await-screen", text, "await") &&
+		body.some(awaitsOutsideFunctions);
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
@@ -2139,7 +2174,6 @@ export function analyzeModule(
 			);
 		}
 	}
-	lap("identify");
 	const shape = {
 		id,
 		role,
@@ -2182,10 +2216,9 @@ export function analyzeModule(
 		const reused = previous.get(unit.identity);
 		if (reused) unit.summaries = reused;
 	}
-	lower(
-		units.filter((unit) => unit.summaries === undefined),
-		lap,
-	);
+	const pending = units.filter((unit) => unit.summaries === undefined);
+	lap?.("identify");
+	lower(pending, lap);
 	for (const unit of units)
 		for (const summary of unit.summaries!) unitOf.set(summary.name, unit);
 
@@ -2232,6 +2265,8 @@ export function analyzeModule(
 		entries.set(name, entry);
 	}
 
+	lap?.("summarize");
+	frontend?.retainSource(input, text);
 	return {
 		outline,
 		...(loaded ? { requestCells: loaded.namespaces } : {}),
@@ -2270,7 +2305,10 @@ export function analyzeModule(
 		if (!unit) throw new Error(`${id} has no family ${name}`);
 		if (unit.lowered === undefined) {
 			const reused = unit.summaries;
-			lower([unit], stageTimer(options.profile));
+			const batch = [unit];
+			const lap = stageProfile && stageTimer(stageProfile);
+			if (frontend === syntaxProfile) lower(batch, lap);
+			else observeSyntax(frontend, lower, batch, lap);
 			// The reused summaries chose this family's record key, so the body about to
 			// be emitted must be the one they describe.
 			if (JSON.stringify(unit.summaries) !== JSON.stringify(reused))
@@ -2431,47 +2469,57 @@ export function analyzeModule(
 	 * Lowers declarations to optimized SSA and summarizes their families. Every
 	 * declaration is lowered before diagnostics are thrown, so one pass reports them all.
 	 */
-	function lower(batch: ReadonlyArray<LoweringUnit>, lap: (stage: string) => void): void {
+	function lower(
+		batch: ReadonlyArray<LoweringUnit>,
+		lap: ((stage: string) => void) | undefined,
+	): void {
 		if (batch.length === 0) return;
-		const contexts = batch.map((unit) => {
-			const context: ModuleContext = {
-				id,
-				assetModule: id.startsWith(EMBED_MODULE_PREFIX),
-				dataModule: id.startsWith("maligator:data:"),
-				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
-				mutablePrimordials: options.mutablePrimordials === true,
-				script,
-				evalCode,
-				runtimeScript,
-				loaded,
-				dynamicFunction,
-				evalSites: dynamicSites?.sites,
-				containsEval: dynamicSites?.contains,
-				evalOwners: dynamicSites?.owners,
-				evalBindings,
-				evalLayout,
-				strict,
-				text,
-				json,
-				entry: isEntryRole(role) && !loaded,
-				templates,
-				meta,
-				scope,
-				closureFree,
-				cells,
-				late,
-				createdRequireSites,
-				reject,
-				names: Object.values(PositionName).map(() => new Map()),
-				lowered: new Map(),
-			};
-			unit.run(context);
-			work.declarations++;
-			work.families += context.lowered.size;
-			return context;
-		});
+		const previous = activeLoweringLap;
+		let contexts: Array<ModuleContext>;
+		if (previous !== lap) activeLoweringLap = lap;
+		try {
+			contexts = batch.map((unit) => {
+				const context: ModuleContext = {
+					id,
+					assetModule: id.startsWith(EMBED_MODULE_PREFIX),
+					dataModule: id.startsWith("maligator:data:"),
+					ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
+					mutablePrimordials: options.mutablePrimordials === true,
+					script,
+					evalCode,
+					runtimeScript,
+					loaded,
+					dynamicFunction,
+					evalSites: dynamicSites?.sites,
+					containsEval: dynamicSites?.contains,
+					evalOwners: dynamicSites?.owners,
+					evalBindings,
+					evalLayout,
+					strict,
+					text,
+					json,
+					entry: isEntryRole(role) && !loaded,
+					templates,
+					meta,
+					scope,
+					closureFree,
+					cells,
+					late,
+					createdRequireSites,
+					reject,
+					names: Object.values(PositionName).map(() => new Map()),
+					lowered: new Map(),
+				};
+				unit.run(context);
+				work.declarations++;
+				work.families += context.lowered.size;
+				return context;
+			});
+		} finally {
+			if (previous !== lap) activeLoweringLap = previous;
+		}
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
-		lap("ssa");
+		lap?.("ssa");
 		// A script without functions calls none whose description could change its code.
 		const describesCalls =
 			!runtimeSource ||
@@ -2486,8 +2534,8 @@ export function analyzeModule(
 			unit.callSites = optimized.callSites;
 			unit.revisits = optimized.revisits;
 			unit.growth = optimized.growth;
+			lap?.("summarize");
 		});
-		lap("summarize");
 	}
 
 	/**
@@ -2498,7 +2546,7 @@ export function analyzeModule(
 		context: ModuleContext,
 		unit: LoweringUnit,
 		describesCalls: boolean,
-		lap: (stage: string) => void,
+		lap: ((stage: string) => void) | undefined,
 	): {
 		summaries: Array<LoweredSummary>;
 		lowered: Map<string, FamilyIr>;
@@ -2511,16 +2559,18 @@ export function analyzeModule(
 		const optional = new Map<string, OptionalRevisits>();
 		const growth = new Map<string, Growth>();
 		for (const [name, { ir }] of context.lowered) {
-			lap("ssa");
+			lap?.("optimize");
 			verifySsa(ir);
-			lap("verify");
+			lap?.("verify");
 			const revisits = OptionalRevisits.of(ir, limits);
 			optional.set(name, revisits);
 			growth.set(name, growthLimit(ir, limits));
 			const result = shareVectors(optimize(ir, { revisits }));
-			lap("optimize");
-			if (result !== ir) verifySsa(result);
-			lap("verify");
+			lap?.("optimize");
+			if (result !== ir) {
+				verifySsa(result);
+				lap?.("verify");
+			}
 			optimized.set(name, result);
 		}
 		const created = new Set<string>();
@@ -2556,10 +2606,13 @@ export function analyzeModule(
 			if (inlined === undefined) continue;
 			callbacks.set(name, inlined.callbacks);
 			growth.set(name, inlined.growth);
+			lap?.("optimize");
 			verifySsa(inlined.ir);
+			lap?.("verify");
 			optimized.set(name, inlined.ir);
 		}
 		for (const name of reachable) layOutVectors(name, optimized);
+		lap?.("optimize");
 
 		const kept = new Map<string, DeclaredFamily>();
 		for (const [name, { lowering }] of context.lowered) {
@@ -3788,15 +3841,22 @@ const COMMONJS_WRAPPER_PARAMETERS = new Set(Object.keys(CommonJSParameter));
  * CommonJS wrapper parameter. A file that fails both ways but has a module's own syntax
  * is reported as the module it was meant to be, as Node reports it.
  */
-export function detectsModuleSyntax(input: string, erase?: () => string): boolean {
-	// Every such form spells one of these words, so most CommonJS skips both parses.
-	if (
-		!/\b(?:import|export|await)\b/.test(input) &&
-		!/\b(?:let|const|class)\b[^;=]*?\b(?:exports|require|module|__filename|__dirname)\b/.test(
-			input,
+export function detectsModuleSyntax(
+	input: string,
+	erase?: () => string,
+	frontend?: FrontendProfile,
+): boolean {
+	// Every module-only form spells one of these words, so most CommonJS skips both parses.
+	frontend?.screen("goal-keyword-screen", input);
+	if (!/\b(?:import|export|await)\b/.test(input)) {
+		frontend?.screen("goal-wrapper-binding-screen", input);
+		if (
+			!/\b(?:let|const|class)\b[^;=]*?\b(?:exports|require|module|__filename|__dirname)\b/.test(
+				input,
+			)
 		)
-	)
-		return false;
+			return false;
+	}
 	let text: string;
 	try {
 		text = erase?.() ?? input;
@@ -3808,14 +3868,28 @@ export function detectsModuleSyntax(input: string, erase?: () => string): boolea
 	const scriptOptions = { ...moduleOptions, webcompat: true, globalReturn: true };
 	let moduleOnly = false;
 	try {
-		const script = parseScript(text, scriptOptions);
+		const script = runGrammar(
+			frontend,
+			"goal-detection-script",
+			"commonjs",
+			text,
+			parseScript,
+			scriptOptions,
+		);
 		if (!script.body.some(redeclaresWrapperParameter)) return false;
 	} catch (error) {
 		if (!isParseError(error)) throw error;
 		moduleOnly = /with the module goal$|outside a module$/.test(error.description);
 	}
 	try {
-		parseModule(text, moduleOptions);
+		runGrammar(
+			frontend,
+			"goal-detection-module",
+			"module",
+			text,
+			parseModule,
+			moduleOptions,
+		);
 		return true;
 	} catch (error) {
 		if (!isParseError(error)) throw error;
@@ -3835,9 +3909,9 @@ function redeclaresWrapperParameter(statement: ESTree.Program["body"][number]): 
 	);
 }
 
-function stripTypes(id: string, text: string): string {
+function stripTypes(id: string, text: string, frontend?: FrontendProfile): string {
 	try {
-		return stripCompactTypes(text, id);
+		return stripCompactTypes(text, id, frontend);
 	} catch (error) {
 		if (!(error instanceof TypeScriptStripError)) throw error;
 		const { line, column } = locate(lineStarts(text), error.offset);
@@ -3965,43 +4039,53 @@ const JSON_TOKEN =
  */
 function jsonErrorOffset(text: string): number | undefined {
 	try {
-		JSON.parse(text);
+		runGrammar(syntaxProfile, "json-validation", "json", text, JSON.parse, undefined);
 		return undefined;
 	} catch {
-		const closers: Array<string> = [];
-		let expected: "value" | "element" | "key" | "member" | "colon" | "separator" =
-			"value";
-		for (let offset = 0; ;) {
-			JSON_SPACE.lastIndex = offset;
-			JSON_SPACE.test(text);
-			offset = JSON_TOKEN.lastIndex = JSON_SPACE.lastIndex;
-			const [token, mark, string] = JSON_TOKEN.exec(text) ?? [];
-			if (token === undefined) return offset;
-			const closes =
-				mark !== undefined &&
-				mark === closers.at(-1) &&
-				(expected === "separator" || expected === "element" || expected === "member");
-			if (closes) {
-				closers.pop();
-				expected = "separator";
-			} else if (expected === "value" || expected === "element") {
-				if (mark === "{" || mark === "[") {
-					closers.push(mark === "{" ? "}" : "]");
-					expected = mark === "{" ? "member" : "element";
-				} else if (mark === undefined) expected = "separator";
-				else return offset;
-			} else if (expected === "key" || expected === "member") {
-				if (string === undefined) return offset;
-				expected = "colon";
-			} else if (expected === "colon") {
-				if (mark !== ":") return offset;
-				expected = "value";
-			} else {
-				if (mark !== "," || closers.length === 0) return offset;
-				expected = closers.at(-1) === "}" ? "key" : "value";
-			}
-			offset += token.length;
+		return runGrammar(
+			syntaxProfile,
+			"json-diagnostic",
+			"json",
+			text,
+			invalidJsonOffset,
+			undefined,
+		);
+	}
+}
+
+function invalidJsonOffset(text: string): number {
+	const closers: Array<string> = [];
+	let expected: "value" | "element" | "key" | "member" | "colon" | "separator" = "value";
+	for (let offset = 0; ;) {
+		JSON_SPACE.lastIndex = offset;
+		JSON_SPACE.test(text);
+		offset = JSON_TOKEN.lastIndex = JSON_SPACE.lastIndex;
+		const [token, mark, string] = JSON_TOKEN.exec(text) ?? [];
+		if (token === undefined) return offset;
+		const closes =
+			mark !== undefined &&
+			mark === closers.at(-1) &&
+			(expected === "separator" || expected === "element" || expected === "member");
+		if (closes) {
+			closers.pop();
+			expected = "separator";
+		} else if (expected === "value" || expected === "element") {
+			if (mark === "{" || mark === "[") {
+				closers.push(mark === "{" ? "}" : "]");
+				expected = mark === "{" ? "member" : "element";
+			} else if (mark === undefined) expected = "separator";
+			else return offset;
+		} else if (expected === "key" || expected === "member") {
+			if (string === undefined) return offset;
+			expected = "colon";
+		} else if (expected === "colon") {
+			if (mark !== ":") return offset;
+			expected = "value";
+		} else {
+			if (mark !== "," || closers.length === 0) return offset;
+			expected = closers.at(-1) === "}" ? "key" : "value";
 		}
+		offset += token.length;
 	}
 }
 
@@ -4051,15 +4135,34 @@ function recordSourceBuiltinLoad(
 const ESCAPE =
 	/\\(?:u\{([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|([0-3]?[0-7]{1,2})|(\r\n|[^]))/giu;
 
+function screenIncludes(
+	frontend: FrontendProfile | undefined,
+	cause: string,
+	text: string,
+	needle: string,
+): boolean {
+	frontend?.screen(cause, text);
+	return text.includes(needle);
+}
+
 /** The `words` that names or string literals in `text` may spell, also through escapes. */
-export function spelledIn(text: string, words: Iterable<string>): ReadonlySet<string> {
+export function spelledIn(
+	text: string,
+	words: Iterable<string>,
+	frontend: FrontendProfile | undefined,
+	cause: string,
+): ReadonlySet<string> {
 	const found = new Set<string>();
 	const missing = [...words].filter((word) => {
+		frontend?.screen(cause, text);
 		if (!text.includes(word)) return true;
 		found.add(word);
 		return false;
 	});
-	if (missing.length === 0 || !text.includes("\\")) return found;
+	if (missing.length === 0) return found;
+	frontend?.screen(cause, text);
+	if (!text.includes("\\")) return found;
+	frontend?.screen("escape-decode", text);
 	const decoded = text.replace(
 		ESCAPE,
 		(
@@ -4078,7 +4181,10 @@ export function spelledIn(text: string, words: Iterable<string>): ReadonlySet<st
 			return code <= 0x10ffff ? String.fromCodePoint(code) : "";
 		},
 	);
-	for (const word of missing) if (decoded.includes(word)) found.add(word);
+	for (const word of missing) {
+		frontend?.screen(cause, decoded);
+		if (decoded.includes(word)) found.add(word);
+	}
 	return found;
 }
 
@@ -4827,10 +4933,24 @@ function walkSyntax(
 	moduleOnly = false,
 	ancestors?: Array<ESTree.Node>,
 ): void {
+	walkSyntaxNodes(
+		node,
+		syntaxProfile?.visit("syntax-analysis", visit) ?? visit,
+		moduleOnly,
+		ancestors,
+	);
+}
+
+function walkSyntaxNodes(
+	node: unknown,
+	visit: (node: ESTree.Node) => void,
+	moduleOnly: boolean,
+	ancestors: Array<ESTree.Node> | undefined,
+): void {
 	if (node === null || typeof node !== "object") return;
 	if (Array.isArray(node)) {
 		for (let index = 0; index < node.length; index++)
-			walkSyntax(node[index], visit, moduleOnly, ancestors);
+			walkSyntaxNodes(node[index], visit, moduleOnly, ancestors);
 		return;
 	}
 	const syntax = node as ESTree.Node;
@@ -4848,7 +4968,7 @@ function walkSyntax(
 	const fields = syntax as unknown as Record<string, unknown>;
 	for (const key of childFields(syntax)) {
 		const child = fields[key];
-		if (child) walkSyntax(child, visit, moduleOnly, ancestors);
+		if (child) walkSyntaxNodes(child, visit, moduleOnly, ancestors);
 	}
 	ancestors?.pop();
 }
@@ -5602,6 +5722,9 @@ function annexBFunctions(
 	return eligible;
 }
 
+// Nested families share the batch clock so finishing their graphs is measured once.
+let activeLoweringLap: ((stage: string) => void) | undefined;
+
 /** Lowers one family: the entry body, a function declaration or an arrow function. */
 class FamilyLowering {
 	readonly initializers: Array<{ start: number; end: number; kind: number }> = [];
@@ -6127,8 +6250,8 @@ class FamilyLowering {
 			this.#receiver &&
 			!this.#strict &&
 			(source.length === 0 ||
-				source.includes("this") ||
-				source.includes("super") ||
+				screenIncludes(syntaxProfile, "sloppy-receiver-screen", source, "this") ||
+				screenIncludes(syntaxProfile, "sloppy-receiver-screen", source, "super") ||
 				this.#context.containsEval?.has(node) === true)
 		) {
 			this.#declare("<receiver>", "const", false);
@@ -6398,8 +6521,18 @@ class FamilyLowering {
 		const first = statements[0]?.start ?? 0;
 		const end = statements.at(-1)?.end ?? first;
 		const source = this.#context.text.slice(first, end);
-		const hasVar = source.includes("var");
-		const hasFunction = source.includes("function");
+		const hasVar = screenIncludes(
+			syntaxProfile,
+			"function-hoisting-screen",
+			source,
+			"var",
+		);
+		const hasFunction = screenIncludes(
+			syntaxProfile,
+			"function-hoisting-screen",
+			source,
+			"function",
+		);
 		if (!hasVar && !hasFunction && !separateEvalVariables) {
 			this.#block(statements);
 			return;
@@ -6468,8 +6601,12 @@ class FamilyLowering {
 					: this.builder.emit(Op.Undefined, NO_SOURCE);
 			this.builder.emit(Op.Return, NO_SOURCE, value);
 		}
+		const lap = activeLoweringLap;
+		lap?.("ssa");
+		const ir = this.builder.finish(this.#strict);
+		lap?.("finish");
 		this.#context.lowered.set(this.name, {
-			ir: this.builder.finish(this.#strict),
+			ir,
 			lowering: this,
 			exported,
 		});
@@ -6587,7 +6724,11 @@ class FamilyLowering {
 			| ESTree.ArrowFunctionExpression,
 	): boolean {
 		const source = this.#context.text.slice(node.start, node.end);
-		if (!source.includes("arguments") && !source.includes("\\")) return false;
+		if (
+			!screenIncludes(syntaxProfile, "arguments-screen", source, "arguments") &&
+			!screenIncludes(syntaxProfile, "arguments-screen", source, "\\")
+		)
+			return false;
 		const { params, body } = node;
 		if (params.some((param) => boundNames(param).includes("arguments"))) return false;
 		if (

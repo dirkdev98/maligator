@@ -1084,6 +1084,7 @@ export async function build(
 			const { engine } = readLiteralBuildConfig(
 				new TextDecoder().decode(state.bytes),
 				configPath,
+				trace.frontend?.source(configPath),
 			);
 			options = {
 				...request,
@@ -1964,7 +1965,7 @@ class BuildRun {
 				if (verified.hashed || this.#observer.learned)
 					this.#recordIdentities(stored, verified.product, trustedArchives(stored));
 				else this.#committed = stored;
-				trace.mark("records");
+				trace.markRecords(this.#c.store, this.#observer.work);
 				trace.mark("published");
 				return this.#finish("unchanged", verified.product);
 			}
@@ -2525,7 +2526,9 @@ class BuildRun {
 								file,
 								observed,
 								this.#observer,
+								this.#c.trace.frontend?.source(file),
 							),
+					this.#c.trace.frontend?.source(file),
 				);
 		const node: Node = {
 			loadErrors: [],
@@ -2696,6 +2699,7 @@ class BuildRun {
 			return detectsModuleSyntax(
 				source,
 				isTypeScript(file) ? () => this.#eraseSource(file, bytes, source) : undefined,
+				this.#c.trace.frontend?.source(file),
 			);
 		});
 	}
@@ -2703,7 +2707,7 @@ class BuildRun {
 	#eraseSource(file: string, bytes: Uint8Array, source: string): string {
 		const previous = this.#erasedSources.get(bytes);
 		if (previous !== undefined) return previous;
-		const erased = stripCompactTypes(source, file);
+		const erased = stripCompactTypes(source, file, this.#c.trace.frontend?.source(file));
 		this.#erasedSources.set(bytes, erased);
 		return erased;
 	}
@@ -2734,10 +2738,14 @@ class BuildRun {
 					!this.#loadsCommonJS(current, { bytes })
 				)
 					continue;
-				const { exports, reexports } = detectCommonJSExports(current, () => {
-					const text = new TextDecoder().decode(bytes);
-					return isTypeScript(current) ? this.#eraseSource(current, bytes, text) : text;
-				});
+				const { exports, reexports } = detectCommonJSExports(
+					current,
+					() => {
+						const text = new TextDecoder().decode(bytes);
+						return isTypeScript(current) ? this.#eraseSource(current, bytes, text) : text;
+					},
+					this.#c.trace.frontend?.source(current),
+				);
 				const targets = [];
 				const aliases = this.#aliasesOfRole(current, "dependency");
 				for (const written of reexports) {
@@ -3244,7 +3252,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			this.#run(
 				this.#compileRequest(node, job, request.want, request.facts),
 				{
-					costUs: estimateCompileUs(this.#source(node)),
+					costUs: this.#estimateCompileUs(node),
 					...(parent === undefined ? {} : { parent }),
 				},
 				(shape) => {
@@ -3284,6 +3292,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		);
 	}
 
+	#estimateCompileUs(node: Node): number {
+		const source = this.#source(node);
+		this.#c.trace.frontend?.source(node.path).screen("schedule-estimate", source.length);
+		return estimateCompileUs(source);
+	}
+
 	/** Asks for the shape too, unless an earlier job or a record gave the module's outline. */
 	#compileRequest(
 		node: Node,
@@ -3292,7 +3306,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		facts: Readonly<Record<string, FamilyInputs>> = {},
 	): CompileRequest {
 		const source = this.#source(node);
-		return {
+		const request: CompileRequest = {
 			type: "compile",
 			job,
 			moduleId: node.id,
@@ -3315,6 +3329,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			output: this.#c.product.request,
 			reportShape: node.outline === undefined,
 		};
+		if (this.#c.trace.frontend) request.frontendSource = node.path;
+		return request;
 	}
 
 	/**
@@ -3629,7 +3645,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					{
 						owner: node.owner,
 						costUs:
-							(EMIT_SHARE * estimateCompileUs(this.#source(node)) * names.length) /
+							(EMIT_SHARE * this.#estimateCompileUs(node) * names.length) /
 							node.outline.families.length,
 						...(node.compileJob === undefined ? {} : { parent: node.compileJob }),
 					},
@@ -3642,7 +3658,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		node.compileJob = job;
 		this.#track(
 			this.#run(this.#compileRequest(node, job, names, missing), {
-				costUs: estimateCompileUs(this.#source(node)),
+				costUs: this.#estimateCompileUs(node),
 			}).then((result) => {
 				node.owner = result.participant;
 				complete(result.reply.emitted);
@@ -4071,7 +4087,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const result = await this.#c.scheduler.run(
 				retry,
 				{
-					costUs: estimateCompileUs(this.#source(node)),
+					costUs: this.#estimateCompileUs(node),
 					attempt: 2,
 					...(placement.parent === undefined ? {} : { parent: placement.parent }),
 				},
@@ -4347,7 +4363,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					`stored objects of ${lost.map((node) => node.id).join(", ")} failed verification again after they were emitted anew; nothing was linked`,
 				);
 		}
-		trace.mark("records");
+		trace.markRecords(this.#c.store, this.#observer.work);
 		trace.stage("release", () => scheduler.releaseAll());
 		this.#order = this.#linkOrder();
 		await this.#prepareAssets();
@@ -5744,30 +5760,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const lockedWrites = this.#lockedWrites();
 		if (lockedWrites.length > 0) trace.details.lockedWrites = lockedWrites;
 		// Copied after the listing, so they cover every store read of the build.
-		Object.assign(trace.counters, {
-			recordReads: store.counters.recordReads,
-			recordBytesRead: store.counters.recordBytesRead,
-			damagedRecords: store.counters.damagedRecords,
-			recordWrites: store.counters.recordWrites,
-			staleLocalRecords: store.counters.staleLocalRecords,
-			temporariesReclaimed: store.counters.temporariesReclaimed,
-			blobReads: store.counters.blobReads,
-			blobWrites: store.counters.blobWrites,
-			outputBytes:
-				trace.counters.outputBytes +
-				store.counters.blobBytesWritten +
-				store.counters.segmentBytesWritten +
-				store.counters.recordBytesWritten,
-		});
-		trace.counters.segmentWrites += store.counters.segmentWrites;
-		// Validation hashing only: observed inputs, verified store reads and the product.
-		trace.counters.bytesHashed =
-			trace.counters.sourceBytesRead +
-			trace.counters.inputBytesRechecked +
-			store.counters.recordBytesRead +
-			store.counters.segmentBytesRead +
-			store.counters.blobBytesRead +
-			trace.counters.productBytesHashed;
+		trace.applyStoreCounters(store, trace.counters);
 		trace.details.mode = mode;
 		trace.details.storeCounters = { ...store.counters };
 		trace.details.resolutionWork = { ...this.#observer.work };

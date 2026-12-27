@@ -49,6 +49,7 @@
 		"bench:applications": "node ./scripts/bench-applications.ts",
 		"bench:dx": "node ./scripts/dx-performance.ts",
 		"bench:ffi": "node ./scripts/bench-ffi.ts",
+		"bench:frontend": "node ./scripts/bench-frontend.ts",
 		"bench:performance": "node ./scripts/performance.ts",
 		"bench:poc:boundary": "node ./bench/poc/runtime-boundary/boundary.ts",
 		"bench:poc:pack": "node ./bench/poc/pack/measure.ts",

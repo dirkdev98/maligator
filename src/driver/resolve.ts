@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BuildConfigError } from "../build-config-error.ts";
 import type { ImportMetaResolution } from "../compiler/facts.ts";
+import type { FrontendProfile } from "../compiler/frontend-profile.ts";
 import { isBuiltinModule } from "../compiler/node-host.ts";
 import { PackageResolutionError } from "../compiler/packages.ts";
 import type { PackageInputs, Packages } from "../compiler/packages.ts";
@@ -84,12 +85,15 @@ export class ModuleAliases {
 	requestsIn(
 		source: { readonly bytes: Uint8Array | null },
 		imports?: RequestAliases,
+		frontend?: FrontendProfile,
 	): RequestAliases | undefined {
 		if (this.#requests.size === 0) return imports;
 		const quoted = (specifier: string) => [`"${specifier}"`, `'${specifier}'`];
 		const spelled = spelledIn(
 			decoder.decode(source.bytes!),
 			[...this.#requests.keys()].flatMap(quoted),
+			frontend,
+			"request-alias-screen",
 		);
 		if (spelled.size === 0) return imports;
 		return {
@@ -130,6 +134,7 @@ export function importedBuiltins(
 	file: string,
 	source: { readonly bytes: Uint8Array | null },
 	inputs: PackageInputs,
+	frontend?: FrontendProfile,
 ): RequestAliases | undefined {
 	if (imports.scope(file, inputs)?.manifest.imports === undefined) return undefined;
 	const builtin = (packages: Packages, specifier: string) => {
@@ -142,7 +147,9 @@ export function importedBuiltins(
 		}
 	};
 	const found: Record<string, RequestAliases[string]> = {};
-	const spelled = decoder.decode(source.bytes!).matchAll(/(["'])(#[^"'\\\s]+)\1/gu);
+	const text = decoder.decode(source.bytes!);
+	frontend?.screen("package-import-screen", text);
+	const spelled = text.matchAll(/(["'])(#[^"'\\\s]+)\1/gu);
 	for (const specifier of new Set(Array.from(spelled, ([, , text]) => text!))) {
 		const imported = builtin(imports, specifier);
 		const required = builtin(requires, specifier);
