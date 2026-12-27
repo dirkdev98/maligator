@@ -10,9 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-import { NameTable } from "../../src/compiler/frontend/names.ts";
-import { parseProgram } from "../../src/compiler/frontend/parser.ts";
-import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { BuildSession, buildWithCandidate } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
@@ -166,12 +163,6 @@ async function inMode(
 
 const modes = ["watch", "restart"] as const;
 
-/** Whether the direct frontend takes a program with `text`. */
-function accepts(text: string): boolean {
-	const names = new NameTable(0);
-	return !(parseProgram(text, { goal: "module", names }) instanceof Rejection);
-}
-
 describe("an edit of one private function", () => {
 	test.each(modes)("parses, lowers and emits that one (%s)", (mode) =>
 		inMode(mode, async (session) => {
@@ -222,7 +213,7 @@ describe("an edit that breaks a function which it doesn't touch", () => {
 console.log(new Buoy().read());
 `;
 
-	test.skipIf(!accepts(buoy("#light = 1;"))).each(modes)(
+	test.each(modes)(
 		"fails the build if a method uses a private name that is gone (%s)",
 		(mode) =>
 			inMode(mode, async (session) => {
@@ -281,7 +272,7 @@ describe("a build that was given up for a newer edit", () => {
 			await program.build(session);
 			const image = readFileSync(program.image);
 			program.save({ "harbour.js": harbour(3) });
-			const handle = Reflect.get(JobHandler.prototype, "handle") as JobHandler["handle"];
+			const handle = Reflect.get(JobHandler.prototype, "handle");
 			const overtake = vi.spyOn(JobHandler.prototype, "handle");
 			overtake.mockImplementation(function (this: JobHandler, ...job) {
 				const reply = handle.apply(this, job);

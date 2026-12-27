@@ -90,6 +90,8 @@ const RowFlag = {
 	usedEarly: 8,
 	/** A function in a block that another one of its name can replace, in sloppy code. */
 	repeatable: 16,
+	/** A function that has to be there from the start, whether something uses it or not. */
+	madeFirst: 32,
 } as const;
 
 /** The columns of an open scope. */
@@ -165,6 +167,8 @@ const CaptureFlag = {
 	unlinked: 4,
 	/** No function has the name either. */
 	mention: 8,
+	/** A function in a block of the body has the name, which says nothing of the parameters. */
+	ofBody: 16,
 } as const;
 
 /** What `#outers` has for each name: that, its first position and `OuterFlag` bits. */
@@ -501,7 +505,7 @@ export class Binder {
 				first = Math.min(first, writer.position(use - 1));
 				const op = writer.op(use - 1);
 				if (ASSIGNS[op] === 1) flags |= OuterFlag.assigned | OuterFlag.shared;
-				if (op !== HirOp.Link) flags |= OuterFlag.used;
+				if (op !== HirOp.Link && op !== HirOp.RequireName) flags |= OuterFlag.used;
 				use = earlier(use, writer.settle(use - 1, operand));
 			} while (use !== 0);
 			if (operand >= 0) {
@@ -618,6 +622,27 @@ export class Binder {
 		if (!sloppy || !this.isInBlock) return;
 		this.#rows[this.#rowOf(name) + Row.flags]! |= RowFlag.repeatable;
 		this.#hoists.push(name, op, position, this.#scope);
+	}
+
+	/** Has the function declaration `name` of the innermost scope be there from the start. */
+	makeFirst(name: number): void {
+		this.#rows[this.#rowOf(name) + Row.flags]! |= RowFlag.madeFirst;
+	}
+
+	/**
+	 * Says that `name` has a value in the innermost function, all of whose blocks are closed,
+	 * before a function in one of those gets it.
+	 */
+	replaceFirst(name: number): void {
+		const captures = this.#captures;
+		let entry = this.#names[name * NAME_LENGTH + Name.capture] ?? 0;
+		for (
+			const mark = this.#capturesBefore[this.#level]!;
+			entry >= mark;
+			entry = captures[entry + Capture.previous]!
+		)
+			if (captures[entry + Capture.flags]! & CaptureFlag.mention)
+				captures[entry + Capture.flags]! |= CaptureFlag.shared;
 	}
 
 	/** How many captures there are so far, for `ahead`, `tie` and `release`. */
@@ -837,6 +862,15 @@ export class Binder {
 		);
 	}
 
+	/** Whether the innermost function has a use of `name` that waited, even if that has a slot by now. */
+	hasUse(name: number): boolean {
+		const waiting = this.#waiting;
+		const from = this.#waitingBefore[this.#level]!;
+		for (let index = from; index < waiting.length; index += WAITING_LENGTH)
+			if (waiting[index] === name) return true;
+		return false;
+	}
+
 	/** The slot of `name` if the innermost function has declared it around the current token. */
 	ownSlot(name: number): number {
 		const row = this.#rowOf(name);
@@ -873,16 +907,13 @@ export class Binder {
 		if (row === 0) return;
 		const index = writer.length - 1;
 		this.#rows[row + Row.written] = index + 1;
+		if (index > 0 && writer.op(index - 1) === HirOp.Function) {
+			const captures = this.#outers.length / OUTER_LENGTH;
+			this.tie(writer, this.#capturesEnd - captures * CAPTURE_LENGTH, name, end);
+		}
 		// It is a use of the function that has the same name.
-		if (this.#rows[row + Row.flags]! & RowFlag.function) this.#mention(name, index);
-		if (index === 0 || writer.op(index - 1) !== HirOp.Function) return;
-		let mark = this.#capturesEnd;
-		while (
-			mark > FIRST_CAPTURE &&
-			this.#captures[mark - CAPTURE_LENGTH + Capture.index] === index - 1
-		)
-			mark -= CAPTURE_LENGTH;
-		this.tie(writer, mark, name, end);
+		if (this.#rows[row + Row.flags]! & RowFlag.function)
+			this.#addCapture(name, index, NEVER, NEVER, CaptureFlag.unlinked);
 	}
 
 	/** Makes the operation at index `use` wait for the slot of `name`. Returns its operand. */
@@ -1328,7 +1359,10 @@ export class Binder {
 		if (!isEarly) {
 			this.#findUses(writer, functions);
 			for (const each of functions.values())
-				if (this.#rows[this.#rowOf(each.name) + Row.flags]! & RowFlag.parameter)
+				if (
+					this.#rows[this.#rowOf(each.name) + Row.flags]! &
+					(RowFlag.parameter | RowFlag.madeFirst)
+				)
 					first.push(each);
 		}
 		this.#makeBatch(first, entry, start);
@@ -1442,16 +1476,31 @@ export class Binder {
 				earlyEnd = Math.max(earlyEnd, each.first);
 			}
 		}
-		if (early.size > 0)
+		if (early.size > 0) {
+			const waiting = this.#waitingFrom(writer, index);
 			for (let op = index; op < earlyEnd; op++) {
 				const { operand } = OPERATIONS[writer.op(op)]!;
 				if (operand !== OperandKind.binding && operand !== OperandKind.local) continue;
+				if (waiting.has(op)) continue;
 				const used = early.get(writer.operand(op));
 				if (used === undefined || writer.op(op) === HirOp.DeclareFunction) continue;
 				if (!this.#isDeadLink(writer, op, used.name, mark)) add(used, op);
 			}
+		}
 		for (const { uses } of functions.values())
 			uses.sort((left, right) => left.at - right.at);
+	}
+
+	/** The operations from `index` on whose operand isn't a slot yet. */
+	#waitingFrom(writer: BodyWriter, index: number): ReadonlySet<number> {
+		const operations = new Set<number>();
+		const waiting = this.#waiting;
+		const from = this.#waitingBefore[this.#level]!;
+		for (let at = from; at < waiting.length; at += WAITING_LENGTH) {
+			let use = this.#names[waiting[at]! * NAME_LENGTH + Name.use]!;
+			for (; use > index; use = writer.operand(use - 1)) operations.add(use - 1);
+		}
+		return operations;
 	}
 
 	/** Whether the operation `op` links `name` for a function that never uses it. */
@@ -1487,10 +1536,16 @@ export class Binder {
 	#keepMentions(writer: BodyWriter, mark: number): ReadonlyArray<number> {
 		const captures = this.#captures;
 		const rows = this.#rows;
+		const ofBody =
+			this.#scopes[this.#scope * SCOPE_LENGTH + Scope.kind] === ScopeKind.body
+				? CaptureFlag.ofBody
+				: 0;
 		let mentioned: Set<number> | undefined;
 		for (let entry = mark; entry < this.#capturesEnd; entry += CAPTURE_LENGTH) {
-			if ((captures[entry + Capture.flags]! & CaptureFlag.mention) === 0) continue;
+			const flags = captures[entry + Capture.flags]!;
+			if ((flags & CaptureFlag.mention) === 0 || flags & CaptureFlag.ofBody) continue;
 			const name = captures[entry + Capture.name]!;
+			captures[entry + Capture.flags] = flags | ofBody;
 			// Without a declaration here it goes further out by itself.
 			if (rows[this.#rowOf(name) + Row.scope] === this.#scope)
 				(mentioned ??= new Set()).add(name);
@@ -1500,7 +1555,7 @@ export class Binder {
 		for (const name of mentioned) {
 			const flags = rows[this.#rowOf(name) + Row.flags]!;
 			const isShared =
-				(flags & RowFlag.function) !== 0 ||
+				(flags & (RowFlag.function | RowFlag.parameter)) !== 0 ||
 				(this.#captureFlags(name, mark) & OuterFlag.shared) !== 0 ||
 				this.#isWritten(writer, name, 0);
 			if ((flags & RowFlag.variable) === 0)

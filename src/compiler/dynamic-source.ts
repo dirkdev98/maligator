@@ -1,11 +1,14 @@
 import { isParseError, parseScript } from "meriyah";
+import { stripCompactTypes } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
+import { isTypeScript } from "./graph.ts";
+import { loadsCommonJS } from "./packages.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
-import { analyzeModule, nodeSyntaxMessage } from "./source.ts";
+import { analyzeModule, detectsModuleSyntax, nodeSyntaxMessage } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 
 /** How the requesting VM runs code, which the emitted records must match exactly. */
@@ -160,6 +163,36 @@ export function analyzeLoaded(
 		...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
 	});
 }
+
+/** What the run-time loader needs a parser for. */
+export interface SourceFiles {
+	/** Whether Node loads the file at `path`, whose package has this `type`, as CommonJS. */
+	loadsCommonJS(path: string, type: unknown, read: () => string): boolean;
+	/** The JavaScript of a CommonJS file, for the search for the names that it exports. */
+	javaScript(path: string, text: string): string;
+	/** Analyzes the file at `path`. `id` names it after the source root of its image. */
+	analyze(
+		id: string,
+		path: string,
+		text: string,
+		policy: DynamicSourcePolicy,
+		commonJS: boolean,
+	): AnalyzedModule;
+}
+
+export const sourceFiles: SourceFiles = {
+	loadsCommonJS: (path, type, read) =>
+		loadsCommonJS(path, type, () => {
+			const text = read();
+			return detectsModuleSyntax(
+				text,
+				isTypeScript(path) ? () => stripCompactTypes(text, path) : undefined,
+			);
+		}),
+	javaScript: (path, text) => (isTypeScript(path) ? stripCompactTypes(text, path) : text),
+	analyze: (id, _path, text, policy, commonJS) =>
+		analyzeLoaded(id, text, policy, commonJS),
+};
 
 function checkFunctionFragment(
 	origin: string,

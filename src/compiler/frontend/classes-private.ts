@@ -32,6 +32,8 @@ interface OpenClass {
 	declared: Map<number, number> | undefined;
 	/** Per method that a name stands for: that name and its `Member`. */
 	methods: Array<number> | undefined;
+	/** Whether a direct `eval` is anywhere in it. */
+	seesEval: boolean;
 }
 
 /**
@@ -58,11 +60,24 @@ export class PrivateNames {
 		return this.#classes.length > 0;
 	}
 
-	/** Starts a class, whose elements come after `startElements`. */
+	/** Whether a direct `eval` is in the innermost class. */
+	get seesEval(): boolean {
+		return this.#classes.at(-1)!.seesEval;
+	}
 
+	/** Says that a direct `eval` runs here, whose code can do anything with the private names. */
+	markEval(): void {
+		const classes = this.#classes;
+		for (let index = classes.length - 1; index >= 0 && !classes[index]!.seesEval; index--)
+			classes[index]!.seesEval = true;
+	}
+
+	/** Starts a class, whose elements come after `startElements`. */
 	open(): void {
 		const from = this.#uses.length;
-		this.#classes.push({ from, elements: from, declared: undefined, methods: undefined });
+		this.#classes.push({
+			from, elements: from, declared: undefined, methods: undefined, seesEval: false,
+		});
 	}
 
 	startElements(): void {
@@ -102,18 +117,21 @@ export class PrivateNames {
 	/** Uses `name`, which is at `start`. Unless `called` follows, that lets a method get away. */
 	use(name: number, start: number, isTest = false): void {
 		this.count++;
-		if (this.#classes.length === 0) this.#reject(name, start);
+		if (this.#classes.length === 0) {
+			this.#require(name, start);
+			return;
+		}
 		this.#uses.push(name, start, isTest ? 0 : UseFlag.escapes);
 	}
 
 	/** Says that the last use only gives the function of a call. */
 	called(): void {
-		this.#uses[this.#uses.length - 1]! &= ~UseFlag.escapes;
+		if (this.#uses.length > 0) this.#uses[this.#uses.length - 1]! &= ~UseFlag.escapes;
 	}
 
 	/** Ends the innermost class, whose `Member`s of methods that get away it marks in `writer`. */
 	close(writer: BodyWriter): void {
-		const { from, elements, declared, methods } = this.#classes.pop()!;
+		const { from, elements, declared, methods, seesEval } = this.#classes.pop()!;
 		const uses = this.#uses;
 		if (methods !== undefined) {
 			const escaping = new Set<number>();
@@ -121,7 +139,7 @@ export class PrivateNames {
 				if (uses[at + Use.flags]! & UseFlag.escapes) escaping.add(uses[at + Use.name]!);
 			for (let at = 0; at < methods.length; at += 2) {
 				const member = methods[at + 1]!;
-				if (escaping.has(methods[at]!))
+				if (seesEval || escaping.has(methods[at]!))
 					writer.settle(member, writer.operand(member) | MemberFlag.escapes);
 			}
 		}
@@ -131,18 +149,17 @@ export class PrivateNames {
 		if (this.#classes.length > 0) return;
 		for (let at = 0; at < uses.length; at += USE_LENGTH)
 			if ((uses[at + Use.flags]! & UseFlag.declared) === 0)
-				this.#reject(uses[at + Use.name]!, uses[at + Use.start]!);
+				this.#require(uses[at + Use.name]!, uses[at + Use.start]!);
 		uses.length = 0;
 	}
 
-	#reject(name: number, start: number): never {
+	/** Rejects `name`, which no class of the program declares, unless the code around that does. */
+	#require(name: number, start: number): void {
 		const text = this.#names.text(name);
-		const isInherited = this.#inherited.includes(text);
+		if (this.#inherited.includes(text)) return;
 		throw new Rejection(
-			isInherited ? "unsupported" : "syntax",
-			isInherited
-				? "A private name of the code around an eval is not supported yet"
-				: `Private field '${text}' must be declared in an enclosing class`,
+			"syntax",
+			`Private field '${text}' must be declared in an enclosing class`,
 			start,
 			start + text.length,
 		);

@@ -338,6 +338,8 @@ export function count(x) {
 		void vi.spyOn(ResidentBodies.prototype, "isSame").mockReturnValue(true);
 	const ignoreSites = () =>
 		void vi.spyOn(ResidentBodies.prototype, "sites").mockReturnValue(undefined);
+	const ignorePrivateNames = () =>
+		void vi.spyOn(ResidentBodies.prototype, "usePrivateNames").mockReturnValue(undefined);
 	const ignoreOuterNames = () =>
 		void vi.spyOn(Binder.prototype, "recall").mockReturnValue(undefined);
 	const ignoreTokens = () =>
@@ -441,9 +443,23 @@ export function count(x) {
 		expect(work.reused).toBe(1);
 	});
 
-	describe("gives the error of a clean job in a function that wasn't edited", () => {
-		const before = "function mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n";
-		const after = `"use strict";\n${before}`;
+	describe.each([
+		{
+			error: "for a number that strict code can't have",
+			before: "function mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n",
+			after:
+				'"use strict";\nfunction mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n',
+			suppress: ignoreText,
+		},
+		{
+			error: "for a private name that is gone",
+			before:
+				"export class Buoy {\n\t#light = 1;\n\tread() {\n\t\treturn this.#light;\n\t}\n}\n",
+			after:
+				"export class Buoy {\n\tlight = 1;\n\tread() {\n\t\treturn this.#light;\n\t}\n}\n",
+			suppress: ignorePrivateNames,
+		},
+	])("fails in a function that wasn't edited, $error", ({ before, after, suppress }) => {
 		const errorOf = (run: () => unknown) => {
 			try {
 				run();
@@ -453,14 +469,17 @@ export function count(x) {
 			}
 		};
 
-		test.each(["memory", "the store"] as const)("from %s", (from) => {
-			const expected = errorOf(() => clean(after));
-			expect(expected).toBeDefined();
-			expect(errorOf(() => edited(from, before, after))).toBe(expected);
-		});
+		test.each(["memory", "the store"] as const)(
+			"as a clean job does, from %s",
+			(from) => {
+				const expected = errorOf(() => clean(after));
+				expect(expected).toBeDefined();
+				expect(errorOf(() => edited(from, before, after))).toBe(expected);
+			},
+		);
 
 		test("which it doesn't without its check", () => {
-			ignoreText();
+			suppress();
 			expect(errorOf(() => edited("memory", before, after))).toBeUndefined();
 		});
 	});

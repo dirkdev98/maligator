@@ -26,64 +26,101 @@ import type { FunctionHir } from "./hir.ts";
 import type { ModuleRequires } from "./module-require.ts";
 import type { NameTable } from "./names.ts";
 
-interface Literal {
-	readonly text: string;
-	readonly at: number;
+const Value = {
+	uses: 0,
+	flags: 1,
+	name: 2,
+	at: 3,
+	binding: 4,
+	receiver: 5,
+	path: 6,
+	constant: 7,
+	owner: 8,
+	parameter: 9,
+	args: 10,
+	argc: 11,
+	seen: 12,
+	width: 13,
+} as const;
+
+const Flag = {
+	slot: 1,
+	moduleSlot: 2,
+	identifier: 4,
+	literal: 8,
+	meta: 16,
+	filename: 32,
+	metaFile: 64,
+	require: 128,
+	module: 256,
+	kept: 512,
+	parameterRequire: 1024,
+	parameterResolve: 2048,
+	wrapperResolve: 4096,
+	metaResolve: 8192,
+	computedMetaResolve: 16384,
+	possibleMetaResolve: 32768,
+	named: 65536,
+	template: 131072,
+	construct: 262144,
+	sequence: 524288,
+} as const;
+
+const Use = { next: 0, target: 1, kind: 2, at: 3, width: 4 } as const;
+const Follow = { value: 0, member: 1, call: 2, await: 3, escape: 4 } as const;
+const Frame = { start: 0, links: 1, callable: 2, width: 3 } as const;
+const Loader = {
+	factory: 1,
+	module: 2,
+	prototype: 3,
+	lookup: 4,
+	process: 5,
+	global: 6,
+	importedModule: 7,
+	importedProcess: 8,
+	created: 9,
+} as const;
+
+/** A zero row stands for an absent value or dependency. */
+class Words {
+	data = new Int32Array(128);
+	end: number;
+
+	constructor(width = 1) {
+		this.end = width;
+	}
+
+	reserve(count: number): number {
+		const start = this.end;
+		this.end += count;
+		if (this.end > this.data.length) {
+			const next = new Int32Array(Math.max(this.end, this.data.length * 2));
+			next.set(this.data);
+			this.data = next;
+		}
+		return start;
+	}
+
+	get(row: number, column = 0): number {
+		return this.data[row + column]!;
+	}
+
+	set(row: number, column: number, word: number): void {
+		this.data[row + column] = word;
+	}
+
+	push(word: number): void {
+		const row = this.reserve(1);
+		this.data[row] = word;
+	}
+
+	pop(): number {
+		return this.end > 1 ? this.data[--this.end]! : 0;
+	}
 }
 
-interface Value {
-	readonly literal?: Literal;
-	readonly meta?: boolean;
-	readonly metaFile?: boolean;
-	readonly filename?: boolean;
-	readonly flow?: Flow;
-	readonly metaResolve?: "actual" | "computed" | "possible";
-	readonly path?: string;
-	readonly name?: string;
-	readonly at?: number;
-	readonly binding?: ModuleBinding;
-	readonly factory?: WorkerRequest["factory"];
-	readonly wrapper?: "module" | "require";
-	readonly kept?: true;
-	readonly parameterRequire?: true;
-	readonly parameterResolve?: true;
-	readonly returnsReceiver?: Value;
-	readonly parameter?: { readonly owner: Flow; readonly index: number };
-	readonly wrapperResolve?: true;
-	readonly identifier?: true;
-	readonly template?: { head: string; tail: string; value: Value; count: number };
-}
-
-type Loader =
-	| "factory"
-	| "module"
-	| "prototype"
-	| "lookup"
-	| "process"
-	| "global"
-	| "importedModule"
-	| "importedProcess"
-	| "wrapper"
-	| "wrapperResolve"
-	| {
-			readonly require: string | undefined;
-			readonly resolve?: boolean;
-			readonly forward?: number;
-	  };
-
-interface Flow {
-	readonly values: Set<string>;
-	readonly into: Array<(value: Loader) => void>;
-	constant?: Value;
-}
-
-interface Frame {
-	readonly written: FunctionHir;
-	readonly origin: number;
-	readonly outer: ReadonlyArray<Value> | undefined;
-	readonly root: boolean;
-	readonly evaluates: boolean;
-	readonly callable?: Flow;
+export interface LoaderWork {
+	flows: number;
 }
 
 export interface LoaderFacts {
@@ -101,7 +138,8 @@ const FACTORY_NAMESPACE = hostImportSlot("node:module", NODE_HOST_NAMESPACE);
 const LOOKUP_NAMED = hostImportSlot("node:process", "getBuiltinModule");
 const PROCESS_DEFAULT = hostImportSlot("node:process", "default");
 const PROCESS_NAMESPACE = hostImportSlot("node:process", NODE_HOST_NAMESPACE);
-const EMPTY: Value = {};
+const URL = hostImportSlot("node:url", "URL");
+const CREATE_WORKER_URL = hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl");
 const NO_LOADERS: LoaderFacts = {
 	createdRequires: new Map(),
 	literals: new Map(),
@@ -127,6 +165,8 @@ export function moduleLoaders(
 		readonly aliases: RequestAliases | undefined;
 		readonly computed: (at: number) => void;
 		readonly onHost: (specifier: string) => void;
+		readonly linkedImports: Array<ImportRecord>;
+		readonly work?: LoaderWork;
 	},
 ): LoaderFacts {
 	if (
@@ -137,54 +177,80 @@ export function moduleLoaders(
 			options.requireSites === undefined)
 	)
 		return NO_LOADERS;
+	if (options.work !== undefined) options.work.flows++;
+	const tracksLoaders = options.possibleLoaders || options.requireSites !== undefined;
+	const values = new Words(Value.width);
+	const uses = new Words(Use.width);
+	const frames = new Words(Frame.width);
+	const bodies: Array<FunctionHir> = [];
+	const operands = new Words();
+	const conditionals = new Words();
+	const links = new Words();
+	const slots = new Words();
+	const args = new Words();
+	const queue = new Words();
+	const work = new Words();
+	const shared = new Map<string, number>();
+	const orderedUses: Array<number> = [];
+	const named: Array<number> = [];
+	const dynamic: Array<number> = [];
+	const wrapperLoads: Array<number> = [];
+	const workers: Array<number> = [];
+	const paths = ["", ".", ".."];
 	const files = new Map<string, ImportRecord>();
-	const required: Array<{
-		readonly text: string;
-		readonly at: number;
-		readonly guessed?: true;
-	}> = [];
-	let passedWrapper = false;
-	let keptWrapper = false;
+	const required: Array<{ text: string; at: number; guessed?: true }> = [];
 	const resolved = new Map<string, ImportRecord>();
-	const imports = new Map<string, ImportRecord>();
 	const literals = new Map<number, string>();
 	const createdRequires = new Map<number, string>();
+	const createdImports = new Map<string, number>();
 	const metaSpecifiers = new Set<string>();
 	const workerRequests: Array<WorkerRequest & { readonly order: number }> = [];
-	const workerSites: Array<{
-		readonly callee: Value;
-		readonly args: ReadonlyArray<Value>;
-		readonly at: number;
-		readonly construct: boolean;
-	}> = [];
-	const shared = new Map<string, Value>();
-	const pending: Array<readonly [Flow, Loader]> = [];
-	const frames: Array<Frame> = [
-		{
-			written: root,
-			origin: 0,
-			outer: undefined,
-			root: true,
-			evaluates: options.workers,
-		},
-	];
+	const created: Array<{ base: string | undefined; resolve: boolean; forward: number }> =
+		[];
+	const createdIds = new Map<string, number>();
+	const reached = new Set<number>();
+	let passedWrapper = false;
+	let keptWrapper = false;
+	let computed = false;
+
+	addBody(root, 0, 0, 0);
 	for (const written of functions) {
 		const reader = new BodyReader(written.body, names);
-		const name = reader.name(reader.header(Header.name));
-		frames.push({
+		addBody(
 			written,
-			origin: written.start,
-			outer: undefined,
-			root: false,
-			evaluates: options.workers,
-			callable: moduleValue(name).flow,
-		});
+			written.start,
+			0,
+			moduleSlot(reader.tableName(reader.header(Header.name))),
+		);
 	}
-	for (let next = 0; next < frames.length; next++) collect(frames[next]!);
-	for (let next = 0; next < pending.length; next++) {
-		const [slot, value] = pending[next]!;
-		for (const use of slot.into) use(value);
+	for (let index = 0; index < bodies.length; index++) collect(bodies[index]!, index);
+	// Imported bindings queue their uses before the syntax seeds are classified. Within a seed, an
+	// expression is followed immediately, and each binding it assigns queues its uses in turn.
+	for (const [name, binding] of scope) {
+		if (binding.kind !== "host") continue;
+		const loader = hostLoader(binding.slot);
+		const slot = shared.get(name);
+		if (slot !== undefined && loader !== 0) start(slot, loader);
 	}
+	for (const node of named.sort(byPosition)) {
+		const loader = namedLoader(text(node));
+		start(
+			(flags(node) & Flag.slot) !== 0 ? values.get(node, Value.binding) : node,
+			loader,
+		);
+	}
+	for (const name of ["process", "globalThis", "global"]) {
+		if (scope.has(name)) continue;
+		const slot = shared.get(name);
+		if (slot !== undefined)
+			start(slot, name === "process" ? Loader.process : Loader.global, true);
+	}
+	for (const node of dynamic.sort(byPosition))
+		start(node, values.get(node, Value.constant));
+	for (const node of wrapperLoads.sort(byPosition))
+		start(node, values.get(node, Value.constant));
+	for (let next = 1; next < queue.end; next += 2)
+		propagate(queue.get(next), queue.get(next + 1));
 	for (const { text, at, guessed } of required.sort(
 		(left, right) => left.at - right.at,
 	)) {
@@ -204,8 +270,7 @@ export function moduleLoaders(
 			...(guessed ? { guessed } : {}),
 		});
 	}
-	for (const { callee, args, at, construct } of workerSites)
-		reportWorker(callee, args, at, construct);
+	for (const node of workers) reportWorker(node);
 	return {
 		createdRequires,
 		literals,
@@ -216,98 +281,162 @@ export function moduleLoaders(
 		imports: [
 			...files.values(),
 			...[...resolved.values()].filter(({ specifier }) => !files.has(specifier)),
-			...imports.values(),
 		],
 	};
 
-	function collect({ written, origin, outer, root, evaluates, callable }: Frame): void {
-		const reader = new BodyReader(written.body, names);
-		const simpleParameters =
-			(reader.header(Header.flags) &
-				(BodyFlag.parameterPatterns |
-					BodyFlag.parameterDefaults |
-					BodyFlag.restParameter)) ===
-			0;
-		const requires = options.requireSites?.get(written.body);
-		const stack: Array<Value> = [];
-		const slots = new Map<number, Value>();
-		const links: Array<Value> = [];
-		const conditional: Array<Value | undefined> = [];
-		const branch = () => stack.pop() ?? EMPTY;
-		const binding = (slot: number): Value => {
-			if (slot < 0) return outer?.[~slot] ?? moduleValue(reader.bindingName(slot));
-			let known = slots.get(slot);
-			if (!known) {
-				if (root && !options.commonJS && reader.isOwnLocal(slot))
-					known = moduleValue(reader.bindingName(slot));
-				else {
-					const flow = createFlow();
-					const name = reader.bindingName(slot);
-					const wrapper =
-						root && options.commonJS
-							? slot === CommonJSParameter.require
-								? "require"
-								: slot === CommonJSParameter.module
-									? "module"
-									: undefined
-							: undefined;
-					known = {
-						flow,
-						name,
-						wrapper,
-						parameter:
-							callable !== undefined &&
-							simpleParameters &&
-							slot < reader.header(Header.parameters)
-								? { owner: callable, index: slot }
-								: undefined,
-						parameterRequire:
-							!root &&
-							options.commonJS &&
-							slot < reader.header(Header.parameters) &&
-							name === "require"
-								? true
-								: undefined,
-						...(root && options.commonJS && slot === CommonJSParameter.__filename
-							? { filename: true, path: "." }
-							: root && options.commonJS && slot === CommonJSParameter.__dirname
-								? { path: ".." }
-								: {}),
-					};
-					if (wrapper === "require") give(flow, "wrapper");
-				}
-				slots.set(slot, known);
+	function addBody(
+		written: FunctionHir,
+		start: number,
+		captured: number,
+		callable: number,
+	): void {
+		bodies.push(written);
+		const frame = frames.reserve(Frame.width);
+		frames.set(frame, Frame.start, start);
+		frames.set(frame, Frame.links, captured);
+		frames.set(frame, Frame.callable, callable);
+	}
+
+	function value(at: number, traits = 0, name = -1): number {
+		const node = values.reserve(Value.width);
+		values.set(node, Value.at, at);
+		values.set(node, Value.flags, traits);
+		values.set(node, Value.name, name + 1);
+		return node;
+	}
+
+	function text(node: number): string | undefined {
+		const name = values.get(node, Value.name);
+		return name === 0 ? undefined : names.text(name - 1);
+	}
+
+	function flags(node: number): number {
+		return values.get(node, Value.flags);
+	}
+
+	function position(node: number): number {
+		return values.get(node, Value.at);
+	}
+
+	function byPosition(left: number, right: number): number {
+		return position(left) - position(right);
+	}
+
+	function literal(node: number): string | undefined {
+		return (flags(node) & Flag.literal) !== 0 ? text(node) : undefined;
+	}
+
+	function moduleSlot(name: number): number {
+		const text = names.text(name);
+		let slot = shared.get(text);
+		if (slot === undefined) {
+			slot = value(0, Flag.slot | Flag.moduleSlot, name);
+			shared.set(text, slot);
+		}
+		return slot;
+	}
+
+	function binding(reader: BodyReader, frame: number, operand: number): number {
+		if (operand < 0) {
+			const outer = frames.get(frame, Frame.links);
+			return outer === 0
+				? moduleSlot(reader.tableName(reader.outerName(~operand)))
+				: links.get(outer + ~operand);
+		}
+		let slot = slots.get(operand + 1);
+		if (slot !== 0) return slot;
+		const name = reader.tableName(reader.localName(operand));
+		const root = frame === Frame.width;
+		if (root && !options.commonJS && reader.isOwnLocal(operand)) {
+			slot = moduleSlot(name);
+		} else {
+			let traits: number = Flag.slot;
+			if (root && options.commonJS) {
+				if (operand === CommonJSParameter.require) traits |= Flag.require;
+				if (operand === CommonJSParameter.module) traits |= Flag.module;
+				if (operand === CommonJSParameter.__filename) traits |= Flag.filename;
+			} else if (
+				options.commonJS &&
+				operand < reader.header(Header.parameters) &&
+				names.text(name) === "require"
+			) {
+				traits |= Flag.parameterRequire;
 			}
-			return known;
-		};
-		const patternProperty = (name: string | undefined, at: number) => {
-			const loader =
-				name === "createRequire"
-					? "factory"
-					: name === "getBuiltinModule"
-						? "lookup"
-						: undefined;
-			if (loader === undefined) return;
-			const { pc } = reader;
+			slot = value(0, traits, name);
+			if (root && options.commonJS) {
+				if (operand === CommonJSParameter.__filename) values.set(slot, Value.path, 1);
+				if (operand === CommonJSParameter.__dirname) values.set(slot, Value.path, 2);
+			}
+			const callable = frames.get(frame, Frame.callable);
+			if (
+				callable !== 0 &&
+				operand < reader.header(Header.parameters) &&
+				(reader.header(Header.flags) &
+					(BodyFlag.parameterPatterns |
+						BodyFlag.parameterDefaults |
+						BodyFlag.restParameter)) ===
+					0
+			) {
+				values.set(slot, Value.owner, callable);
+				values.set(slot, Value.parameter, operand);
+			}
+		}
+		slots.set(operand + 1, 0, slot);
+		return slot;
+	}
+
+	function read(slot: number, at: number): number {
+		const node = value(
+			at,
+			(flags(slot) & ~Flag.slot) | Flag.identifier,
+			values.get(slot, Value.name) - 1,
+		);
+		values.set(node, Value.binding, slot);
+		values.set(node, Value.path, values.get(slot, Value.path));
+		follow(slot, node);
+		return node;
+	}
+
+	function patternProperty(
+		reader: BodyReader,
+		frame: number,
+		name: string | undefined,
+		at: number,
+	): void {
+		if (namedLoader(name) === 0) return;
+		const pc = reader.pc;
+		reader.next();
+		if (reader.op === HirOp.BindingTarget) reader.next();
+		if (reader.op === HirOp.PatternElement) {
 			reader.next();
-			if (opAt(reader) === HirOp.BindingTarget) reader.next();
-			if (opAt(reader) === HirOp.PatternElement) {
-				reader.next();
-				if (opAt(reader) === HirOp.DefaultValue)
-					reader.seek(reader.pc + reader.operand + 1);
-				if (opAt(reader) === HirOp.BindingName) reader.next();
-				const store = opAt(reader);
-				if (
-					store === HirOp.InitializeBinding ||
-					store === HirOp.WriteBinding ||
-					store === HirOp.SetBinding
-				) {
-					const flow = binding(reader.operand).flow;
-					if (flow !== undefined) give(flow, loader);
-				} else options.computed(at);
-			} else options.computed(at);
-			reader.seek(pc);
-		};
+			if (operation(reader) === HirOp.DefaultValue)
+				reader.seek(reader.pc + reader.operand + 1);
+			if (operation(reader) === HirOp.BindingName) reader.next();
+			const store = operation(reader);
+			if (
+				store === HirOp.InitializeBinding ||
+				store === HirOp.WriteBinding ||
+				store === HirOp.SetBinding
+			) {
+				const node = value(at, Flag.slot, names.intern(name!));
+				values.set(node, Value.binding, binding(reader, frame, reader.operand));
+				named.push(node);
+			} else recordComputed(at);
+		} else recordComputed(at);
+		reader.seek(pc);
+	}
+
+	function collect(written: FunctionHir, index: number): void {
+		const reader = new BodyReader(written.body, names);
+		const frame = (index + 1) * Frame.width;
+		const origin = frames.get(frame, Frame.start);
+		const requires = options.requireSites?.get(written.body);
+		operands.end = 1;
+		conditionals.end = 1;
+		slots.end = 1;
+		slots.reserve(reader.header(Header.locals));
+		slots.data.fill(0, 1, slots.end);
+		let captured = links.end;
 		while (reader.next()) {
 			const { op, operand } = reader;
 			const at = origin + reader.position;
@@ -315,335 +444,202 @@ export function moduleLoaders(
 				case HirOp.ReadBinding:
 				case HirOp.CalleeBinding:
 				case HirOp.EscapedCalleeBinding:
-					stack.push({ ...binding(operand), at, identifier: true });
+					operands.push(read(binding(reader, frame, operand), at));
 					break;
 				case HirOp.Link:
-					links.push(binding(operand));
+					links.push(binding(reader, frame, operand));
 					break;
 				case HirOp.Function: {
-					const flow = createFlow();
-					frames.push({
-						written: written.functions[operand]!,
-						origin: at,
-						outer: links.splice(0),
-						root: false,
-						evaluates,
-						callable: flow,
-					});
-					stack.push({ flow, at });
+					const node = value(at);
+					addBody(written.functions[operand]!, at, captured, node);
+					captured = links.end;
+					operands.push(node);
 					break;
 				}
 				case HirOp.String:
-					stack.push({ literal: { text: reader.name(operand), at } });
+					operands.push(value(at, Flag.literal, reader.tableName(operand)));
 					break;
 				case HirOp.PatternName:
 				case HirOp.PatternKey:
-					patternProperty(reader.name(operand), at);
+					patternProperty(reader, frame, reader.name(operand), at);
 					break;
 				case HirOp.ComputedPatternKey:
-					patternProperty(branch().literal?.text, at);
+					patternProperty(reader, frame, literal(operands.pop()), at);
 					break;
 				case HirOp.ImportMeta:
-					stack.push({ meta: true, at });
+					operands.push(value(at, Flag.meta));
 					break;
 				case HirOp.GetNamed:
 				case HirOp.PeekNamed:
 				case HirOp.GetElement:
 				case HirOp.ElementMethod: {
 					const named = op === HirOp.GetNamed || op === HirOp.PeekNamed;
-					const key = named ? reader.name(operand) : branch().literal?.text;
-					const object = branch();
-					if (op === HirOp.PeekNamed || op === HirOp.ElementMethod) stack.push(object);
+					const keyNode = named ? 0 : operands.pop();
+					const key = named
+						? reader.tableName(operand) + 1
+						: (flags(keyNode) & Flag.literal) !== 0
+							? values.get(keyNode, Value.name)
+							: 0;
+					const object = operands.pop();
+					if (op === HirOp.PeekNamed || op === HirOp.ElementMethod) operands.push(object);
 					const projected = requires?.get(reader.pc);
-					if (projected !== undefined) {
-						if (projected.require !== undefined) stack.push(binding(projected.require));
-						else {
-							const flow = createFlow();
-							give(flow, "wrapper");
-							stack.push({ flow, name: "require", at, wrapper: "require" });
-						}
-						break;
-					}
-					const flow =
-						object.flow || key === "createRequire" || key === "getBuiltinModule"
-							? createFlow()
-							: undefined;
-					if (flow) {
-						if (key === "createRequire") give(flow, "factory");
-						else if (key === "getBuiltinModule") give(flow, "lookup");
-						observe(object, (loader) => {
-							if (
-								loader === "importedModule" ||
-								loader === "importedProcess" ||
-								(key === undefined &&
-									(loader === "module" || loader === "process" || loader === "prototype"))
-							)
-								options.computed(object.at ?? at);
-							const value = propertyOf(loader, key);
-							if (value !== undefined) give(flow, value);
-						});
-					}
-					const metaFile = object.meta && (key === "url" || key === "filename");
-					const host =
-						object.binding?.kind === "host"
-							? HOST_IMPORTS[object.binding.slot]
-							: undefined;
-					const hostBinding =
-						key !== undefined && host?.imported === NODE_HOST_NAMESPACE
-							? { kind: "host" as const, slot: hostImportSlot(host.specifier, key) }
-							: undefined;
-					stack.push({
-						flow,
-						name: key,
-						at: object.at ?? at,
-						metaFile,
-						binding: hostBinding,
-						returnsReceiver: key === "valueOf" ? object : undefined,
-						parameterResolve:
-							key === "resolve" && object.parameterRequire ? true : undefined,
-						wrapperResolve:
-							key === "resolve" && object.identifier && object.name === "require"
-								? true
-								: undefined,
-						path: metaFile ? "." : object.meta && key === "dirname" ? ".." : undefined,
-						metaResolve:
-							options.meta && key === "resolve"
-								? object.meta
-									? named
-										? "actual"
-										: "computed"
-									: named
-										? "possible"
-										: undefined
-								: undefined,
-						factory:
-							named && key !== undefined && object.binding?.kind === "namespace"
-								? { specifier: object.binding.specifier, name: key }
-								: undefined,
-					});
+					operands.push(
+						projected === undefined
+							? member(object, key, named, at)
+							: projected.require !== undefined
+								? read(binding(reader, frame, projected.require), position(object))
+								: value(position(object), Flag.require | Flag.identifier),
+					);
 					break;
 				}
 				case HirOp.Call:
 				case HirOp.CallMethod:
-				case HirOp.Construct: {
-					const construct = op === HirOp.Construct;
-					if (construct) branch();
-					const first = stack.length - operand;
-					const argument = stack[first] ?? EMPTY;
-					const args =
-						evaluates || stack[first - 1]?.flow !== undefined
-							? stack.slice(Math.max(0, first))
-							: undefined;
-					for (let index = Math.max(0, first); index < stack.length; index++) {
-						const value = stack[index]!;
-						if (value.wrapper !== undefined) passedWrapper = true;
-						handOn(value, value.at ?? at);
-					}
-					stack.length = Math.max(0, first);
-					const callee = branch();
-					if (op === HirOp.CallMethod) branch();
-					if (options.commonJS) {
-						if (
-							callee.wrapper !== undefined &&
-							argument.name !== undefined &&
-							argument.literal === undefined
-						)
-							passedWrapper = true;
-						if (argument.literal !== undefined) {
-							if (callee.parameterRequire)
-								required.push({ ...argument.literal, guessed: true });
-							else if (callee.parameterResolve)
-								resolved.set(argument.literal.text, {
-									...place(argument.literal.at),
-									names: [],
-									specifier: argument.literal.text,
-									resolveOnly: true,
-								});
-						}
-					}
-					if (evaluates && args !== undefined)
-						workerSites.push({
-							callee,
-							args,
-							at: construct ? at : (callee.at ?? at),
-							construct,
-						});
-					const path =
-						evaluates && args !== undefined
-							? callPath(callee, args, construct)
-							: undefined;
-					if (construct) {
-						handOn(callee, callee.at ?? at);
-						stack.push(path === undefined ? EMPTY : { at, path });
-						break;
-					}
-					if (callee.metaResolve !== undefined && argument.literal !== undefined) {
-						const { text, at } = argument.literal;
-						const request =
-							callee.metaResolve === "possible"
-								? text
-								: aliasedRequest(options.aliases, text, "import");
-						if (request !== text) literals.set(at, request);
-						if (
-							callee.metaResolve !== "computed" &&
-							(request.startsWith(ALIAS_REQUEST_PREFIX) ||
-								/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(request))
-						)
-							metaSpecifiers.add(request);
-					}
-					if (callee.flow === undefined) {
-						stack.push(path === undefined ? EMPTY : { at, path });
-						break;
-					}
-					const output = createFlow();
-					if (op === HirOp.CallMethod && callee.returnsReceiver !== undefined)
-						observe(callee.returnsReceiver, (loader) => give(output, loader));
-					observe(callee, (loader) => {
-						const forwarded = typeof loader === "string" ? undefined : loader.forward;
-						const result = call(
-							loader,
-							forwarded === undefined ? argument : (args?.[forwarded] ?? EMPTY),
-							at,
-							callee,
-						);
-						if (result !== undefined) give(output, result);
-					});
-					stack.push({ flow: output, at, path });
+				case HirOp.Construct:
+					operands.push(callSite(op, operand, at));
 					break;
-				}
 				case HirOp.InitializeBinding:
 				case HirOp.DeclareFunction:
 				case HirOp.SetBinding:
 				case HirOp.WriteBinding: {
-					const value = branch();
-					if (value.wrapper !== undefined) {
-						if (op === HirOp.InitializeBinding && value.kept) keptWrapper = true;
+					const input = operands.pop();
+					if ((flags(input) & (Flag.require | Flag.module)) !== 0) {
+						if (op === HirOp.InitializeBinding && (flags(input) & Flag.kept) !== 0)
+							keptWrapper = true;
 						else passedWrapper = true;
 					}
-					const to = binding(operand).flow;
-					if (to) {
-						observe(value, (loader) => give(to, loader));
-						if (
-							evaluates &&
-							op === HirOp.InitializeBinding &&
-							operand >= 0 &&
-							reader.localKind(operand) === LocalKind.const
-						)
-							to.constant = value;
-					}
-					if (op === HirOp.SetBinding) branch();
-					if (op === HirOp.SetBinding || op === HirOp.WriteBinding) stack.push(value);
+					const to = binding(reader, frame, operand);
+					follow(input, to);
+					if (
+						options.workers &&
+						op === HirOp.InitializeBinding &&
+						operand >= 0 &&
+						reader.localKind(operand) === LocalKind.const
+					)
+						values.set(to, Value.constant, input);
+					if (op === HirOp.SetBinding) operands.pop();
+					if (op === HirOp.SetBinding || op === HirOp.WriteBinding) operands.push(input);
 					break;
 				}
 				case HirOp.Comma: {
-					const result = branch();
-					branch();
-					stack.push(result);
+					const result = operands.pop();
+					operands.pop();
+					const name =
+						(flags(result) & (Flag.identifier | Flag.named)) === 0
+							? 0
+							: values.get(result, Value.name);
+					const node = result === 0 ? 0 : value(at, Flag.sequence, name - 1);
+					follow(result, node);
+					operands.push(node);
 					break;
 				}
 				case HirOp.Add: {
-					const right = sourceValue(branch()).literal?.text;
-					const left = branch();
-					const base = sourceValue(left).path;
-					const path =
-						base !== undefined && right?.startsWith("/")
-							? joinPath(base, right)
-							: undefined;
-					const start = left.at ?? at;
-					if (evaluates) reportWorkerPath(path, start);
-					stack.push(path === undefined ? EMPTY : { at: start, path });
+					const right = operands.pop();
+					const left = operands.pop();
+					const path = options.workers
+						? childPath(left, literal(sourceValue(right)))
+						: undefined;
+					const start = left === 0 ? at : position(left);
+					reportWorkerPath(path, start);
+					operands.push(pathValue(path, start));
 					break;
 				}
 				case HirOp.Template:
-					stack.push(
-						evaluates
-							? { at, template: { head: "", tail: "", value: EMPTY, count: 0 } }
-							: EMPTY,
-					);
+					operands.push(options.workers ? value(at, Flag.template) : 0);
 					break;
 				case HirOp.TemplateText: {
-					const template = stack.at(-1)?.template;
-					if (template !== undefined) {
-						const text = reader.name(operand);
-						if (template.count === 0) template.head = text;
-						else template.tail = text;
-					}
+					const template = operands.get(operands.end - 1);
+					if ((flags(template) & Flag.template) !== 0)
+						values.set(
+							template,
+							values.get(template, Value.argc) === 0 ? Value.name : Value.args,
+							reader.tableName(operand) + 1,
+						);
 					break;
 				}
 				case HirOp.TemplateExpression:
 					break;
 				case HirOp.EndTemplateExpression: {
-					const value = branch();
-					const template = stack.at(-1)?.template;
-					if (template !== undefined) {
-						template.value = value;
-						template.count++;
+					const input = operands.pop();
+					const template = operands.get(operands.end - 1);
+					if ((flags(template) & Flag.template) !== 0) {
+						values.set(template, Value.receiver, input);
+						values.set(template, Value.argc, values.get(template, Value.argc) + 1);
 					}
 					break;
 				}
 				case HirOp.EndTemplate: {
-					const { at: start = at, template } = branch();
-					const base =
-						template?.count === 1 && template.head === "" && template.tail.startsWith("/")
-							? sourceValue(template.value).path
-							: undefined;
+					const template = operands.pop();
+					const tail = values.get(template, Value.args);
 					const path =
-						base !== undefined && template !== undefined
-							? joinPath(base, template.tail)
+						values.get(template, Value.argc) === 1 &&
+						(text(template) ?? "") === "" &&
+						tail !== 0
+							? childPath(values.get(template, Value.receiver), names.text(tail - 1))
 							: undefined;
+					const start = template === 0 ? at : position(template);
 					reportWorkerPath(path, start);
-					stack.push(path === undefined ? EMPTY : { at: start, path });
+					operands.push(pathValue(path, start));
 					break;
 				}
 				case HirOp.And:
 				case HirOp.Or:
-				case HirOp.Coalesce:
-					conditional.push(branch());
+				case HirOp.Coalesce: {
+					const left = operands.pop();
+					conditionals.push(left);
 					break;
+				}
 				case HirOp.Choose:
-					branch();
+					operands.pop();
 					break;
 				case HirOp.Otherwise:
-					conditional.push(branch());
+					conditionals.push(operands.pop());
 					break;
 				case HirOp.EndLogical:
 				case HirOp.EndChoose: {
-					const no = branch();
-					const yes = conditional.pop() ?? EMPTY;
-					const flow = createFlow();
-					observe(no, (loader) => give(flow, loader));
-					observe(yes, (loader) => give(flow, loader));
-					const wrapper = no.wrapper ?? yes.wrapper;
-					stack.push({ flow, wrapper, kept: wrapper === undefined ? undefined : true });
+					const no = operands.pop();
+					const yes = conditionals.pop();
+					const kept = (flags(no) | flags(yes)) & (Flag.require | Flag.module);
+					const node = value(at, kept === 0 ? 0 : kept | Flag.kept);
+					follow(no, node);
+					follow(yes, node);
+					operands.push(node);
 					break;
 				}
 				case HirOp.ImportLiteral: {
-					const specifier = canonicalHostSpecifier(reader.name(operand));
-					const loader = hostLoader(hostImportSlot(specifier, NODE_HOST_NAMESPACE));
-					const flow = createFlow();
-					if (loader === "module" || loader === "process")
-						give(flow, loader === "module" ? "importedModule" : "importedProcess");
-					stack.push({ flow, at });
+					const loader = hostLoader(
+						hostImportSlot(
+							canonicalHostSpecifier(reader.name(operand)),
+							NODE_HOST_NAMESPACE,
+						),
+					);
+					if (loader === Loader.module || loader === Loader.process) {
+						const node = value(at);
+						values.set(
+							node,
+							Value.constant,
+							loader === Loader.module ? Loader.importedModule : Loader.importedProcess,
+						);
+						dynamic.push(node);
+						operands.push(node);
+					} else operands.push(0);
 					break;
 				}
 				case HirOp.Await: {
-					const value = branch();
-					const flow = createFlow();
-					observe(value, (loader) => {
-						if (loader === "importedModule" || loader === "importedProcess")
-							give(flow, loader === "importedModule" ? "module" : "process");
-						else if (escapes(loader)) options.computed(value.at ?? at);
-					});
-					stack.push({ flow, at });
+					const input = operands.pop();
+					const node = input === 0 ? 0 : value(at);
+					follow(input, node, Follow.await, input === 0 ? at : position(input));
+					operands.push(node);
 					break;
 				}
 				case HirOp.Return:
 				case HirOp.Throw: {
-					const value = branch();
-					if (value.wrapper !== undefined) passedWrapper = true;
-					handOn(value, value.at ?? at);
+					const input = operands.pop();
+					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
+					handOn(input, at);
 					break;
 				}
+				case HirOp.FastMethodName:
+				case HirOp.ArrayMethodText:
 				case HirOp.Chain:
 				case HirOp.ChainLink:
 				case HirOp.EndChain:
@@ -651,73 +647,303 @@ export function moduleLoaders(
 					break;
 				default: {
 					const effect = OPERATIONS[op]!;
-					stack.length = Math.max(0, stack.length - popsOf(effect, operand));
-					for (let result = 0; result < effect.pushes; result++) stack.push(EMPTY);
+					operands.end = Math.max(1, operands.end - popsOf(effect, operand));
+					for (let result = 0; result < effect.pushes; result++) operands.push(0);
 				}
 			}
 		}
 	}
 
-	function createFlow(): Flow {
-		return { values: new Set(), into: [] };
-	}
-
-	function observe(value: Value, use: (value: Loader) => void): void {
-		value.flow?.into.push(use);
-	}
-
-	function handOn(value: Value, at: number): void {
-		if (value.flow !== undefined)
-			observe(value, (loader) => {
-				if (escapes(loader)) options.computed(at);
-			});
-	}
-
-	function give(flow: Flow, loader: Loader): void {
-		const key = typeof loader === "string" ? loader : `\0${JSON.stringify(loader)}`;
-		if (flow.values.has(key)) return;
-		flow.values.add(key);
-		pending.push([flow, loader]);
-	}
-
-	function moduleValue(name: string): Value {
-		let value = shared.get(name);
-		if (value === undefined) {
-			const flow = createFlow();
-			const binding = scope.get(name);
-			const loader =
-				binding?.kind === "host"
-					? hostLoader(binding.slot)
-					: binding === undefined && name === "process"
-						? "process"
-						: binding === undefined && (name === "globalThis" || name === "global")
-							? "global"
-							: undefined;
-			if (loader !== undefined) give(flow, loader);
-			value = {
-				flow,
-				name,
-				binding,
-				factory:
-					binding?.kind === "import"
-						? { specifier: binding.specifier, name: binding.imported }
-						: undefined,
-			};
-			shared.set(name, value);
+	function member(object: number, name: number, isNamed: boolean, at: number): number {
+		const key = name === 0 ? undefined : names.text(name - 1);
+		const loader = namedLoader(key);
+		if (
+			object === 0 &&
+			loader === 0 &&
+			(!options.meta || key !== "resolve") &&
+			!options.workers
+		)
+			return 0;
+		const objectFlags = flags(object);
+		const meta = (objectFlags & Flag.meta) !== 0;
+		let traits = isNamed ? Flag.named : 0;
+		if (meta && (key === "url" || key === "filename")) traits |= Flag.metaFile;
+		if (key === "resolve") {
+			if ((objectFlags & Flag.parameterRequire) !== 0) traits |= Flag.parameterResolve;
+			if (
+				(objectFlags & (Flag.require | Flag.identifier)) ===
+				(Flag.require | Flag.identifier)
+			)
+				traits |= Flag.wrapperResolve;
+			if (options.meta)
+				traits |= meta
+					? isNamed
+						? Flag.metaResolve
+						: Flag.computedMetaResolve
+					: isNamed
+						? Flag.possibleMetaResolve
+						: 0;
 		}
-		return value;
+		const node = value(object === 0 ? at : position(object), traits, name - 1);
+		values.set(node, Value.receiver, object);
+		if (isNamed && meta) {
+			if ((traits & Flag.metaFile) !== 0) values.set(node, Value.path, 1);
+			if (key === "dirname") values.set(node, Value.path, 2);
+		}
+		if (loader !== 0) named.push(node);
+		follow(object, node, Follow.member);
+		return node;
 	}
 
-	function sourceValue(value: Value): Value {
-		let current = value;
-		if (current.flow?.constant === undefined) return current;
-		const seen = new Set<Flow>();
-		while (current.flow?.constant !== undefined) {
-			if (seen.has(current.flow)) return EMPTY;
-			seen.add(current.flow);
-			current = current.flow.constant;
+	function callSite(op: number, count: number, at: number): number {
+		const construct = op === HirOp.Construct;
+		if (construct) operands.pop();
+		const from = Math.max(1, operands.end - count);
+		const argument = count === 0 ? 0 : operands.get(from);
+		const callee = from === 1 ? 0 : operands.get(from - 1);
+		for (let index = from; index < operands.end; index++) {
+			const input = operands.get(index);
+			if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
+			handOn(input, at);
 		}
-		return current;
+		const calleeFlags = flags(callee);
+		const worker = options.workers && workerCandidate(callee, argument, construct, count);
+		const node = callee === 0 && !worker ? 0 : value(at, construct ? Flag.construct : 0);
+		if (node !== 0) {
+			const first = args.reserve(count);
+			for (let index = 0; index < count; index++)
+				args.set(first + index, 0, operands.get(from + index));
+			values.set(node, Value.args, first);
+			values.set(node, Value.argc, count);
+			values.set(node, Value.receiver, callee);
+		}
+		operands.end = from;
+		operands.pop();
+		if (op === HirOp.CallMethod) operands.pop();
+		if (worker) {
+			const path = callPath(node);
+			if (path !== undefined) values.set(node, Value.path, rememberPath(path));
+			workers.push(node);
+		}
+		if (construct) {
+			handOn(callee, at);
+			return node;
+		}
+		const request = literal(argument);
+		if (options.commonJS) {
+			if (
+				(calleeFlags & (Flag.require | Flag.identifier)) ===
+					(Flag.require | Flag.identifier) &&
+				request === undefined &&
+				(flags(argument) & Flag.identifier) !== 0
+			)
+				passedWrapper = true;
+			if (request !== undefined) {
+				const requestedAt = position(argument);
+				if (
+					(calleeFlags & (Flag.require | Flag.identifier)) ===
+					(Flag.require | Flag.identifier)
+				) {
+					const aliased = aliasedRequest(options.aliases, request, "require");
+					if (aliased !== request) literals.set(requestedAt, aliased);
+					required.push({ text: aliased, at: requestedAt });
+					const loader = hostLoader(
+						hostImportSlot(canonicalHostSpecifier(aliased), NODE_HOST_NAMESPACE),
+					);
+					if (loader !== 0) {
+						values.set(node, Value.constant, loader);
+						wrapperLoads.push(node);
+					}
+				} else if ((calleeFlags & Flag.parameterRequire) !== 0)
+					required.push({ text: request, at: requestedAt, guessed: true });
+				else if ((calleeFlags & (Flag.wrapperResolve | Flag.parameterResolve)) !== 0) {
+					const aliased =
+						(calleeFlags & Flag.wrapperResolve) !== 0
+							? aliasedRequest(options.aliases, request, "require")
+							: request;
+					if (aliased !== request) literals.set(requestedAt, aliased);
+					resolved.set(aliased, {
+						...place(requestedAt),
+						names: [],
+						specifier: aliased,
+						resolveOnly: true,
+					});
+				}
+			}
+		}
+		if (
+			(calleeFlags &
+				(Flag.metaResolve | Flag.computedMetaResolve | Flag.possibleMetaResolve)) !==
+				0 &&
+			request !== undefined
+		) {
+			const aliased =
+				(calleeFlags & Flag.possibleMetaResolve) !== 0
+					? request
+					: aliasedRequest(options.aliases, request, "import");
+			if (aliased !== request) literals.set(position(argument), aliased);
+			if (
+				(calleeFlags & Flag.computedMetaResolve) === 0 &&
+				(aliased.startsWith(ALIAS_REQUEST_PREFIX) ||
+					/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(aliased))
+			)
+				metaSpecifiers.add(aliased);
+		}
+		if (op === HirOp.CallMethod && text(callee) === "valueOf")
+			follow(values.get(callee, Value.receiver), node);
+		follow(callee, node, Follow.call);
+		return node;
+	}
+
+	function follow(from: number, to: number, kind: number = Follow.value, at = 0): void {
+		if (from === 0 || !tracksLoaders) return;
+		const use = uses.reserve(Use.width);
+		uses.set(use, Use.next, values.get(from, Value.uses));
+		uses.set(use, Use.target, to);
+		uses.set(use, Use.kind, kind);
+		uses.set(use, Use.at, at);
+		values.set(from, Value.uses, use);
+	}
+
+	function handOn(node: number, at: number): void {
+		follow(node, 0, Follow.escape, node === 0 ? at : position(node));
+	}
+
+	function recordComputed(at: number): void {
+		if (computed) return;
+		computed = true;
+		options.computed(at);
+	}
+
+	function createdLoader(
+		base: string | undefined,
+		resolve = false,
+		forward = -1,
+	): number {
+		const key = JSON.stringify([base, resolve, forward]);
+		let loader = createdIds.get(key);
+		if (loader === undefined) {
+			loader = Loader.created + created.length;
+			createdIds.set(key, loader);
+			created.push({ base, resolve, forward });
+		}
+		return loader;
+	}
+
+	function push(node: number, loader: number): void {
+		if (node === 0 || loader === 0) return;
+		if (loader < Loader.created) {
+			const seen = values.get(node, Value.seen);
+			const bit = 1 << loader;
+			if ((seen & bit) !== 0) return;
+			values.set(node, Value.seen, seen | bit);
+		} else {
+			const pair = node * 2 ** 24 + loader;
+			if (reached.has(pair)) return;
+			reached.add(pair);
+		}
+		const pending = (flags(node) & Flag.slot) !== 0 ? queue : work;
+		pending.push(node);
+		pending.push(loader);
+	}
+
+	function start(node: number, loader: number, immediate = false): void {
+		if (immediate) propagate(node, loader);
+		else {
+			push(node, loader);
+			drain();
+		}
+	}
+
+	function drain(): void {
+		while (work.end > 1) {
+			const loader = work.pop();
+			const node = work.pop();
+			for (
+				let use = values.get(node, Value.uses);
+				use !== 0;
+				use = uses.get(use, Use.next)
+			)
+				apply(node, use, loader);
+		}
+	}
+
+	function propagate(slot: number, loader: number): void {
+		orderedUses.length = 0;
+		for (let use = values.get(slot, Value.uses); use !== 0; use = uses.get(use, Use.next))
+			orderedUses.push(use);
+		orderedUses.sort(byUsePosition);
+		for (const use of orderedUses) {
+			apply(slot, use, loader);
+			drain();
+		}
+	}
+
+	function byUsePosition(left: number, right: number): number {
+		return byPosition(uses.get(left, Use.target), uses.get(right, Use.target));
+	}
+
+	function apply(from: number, use: number, loader: number): void {
+		const to = uses.get(use, Use.target);
+		switch (uses.get(use, Use.kind)) {
+			case Follow.value:
+				push(to, loader);
+				break;
+			case Follow.member: {
+				const key = text(to);
+				if (
+					loader === Loader.importedModule ||
+					loader === Loader.importedProcess ||
+					(key === undefined &&
+						(loader === Loader.module ||
+							loader === Loader.process ||
+							loader === Loader.prototype))
+				)
+					recordComputed(position(from));
+				push(to, propertyOf(loader, key));
+				break;
+			}
+			case Follow.call:
+				push(to, load(loader, to));
+				break;
+			case Follow.await:
+				if (loader === Loader.importedModule || loader === Loader.importedProcess)
+					push(to, loader === Loader.importedModule ? Loader.module : Loader.process);
+				else if (escapes(loader)) recordComputed(uses.get(use, Use.at));
+				break;
+			case Follow.escape:
+				if (escapes(loader)) recordComputed(uses.get(use, Use.at));
+				break;
+		}
+	}
+
+	function arg(call: number, index: number): number {
+		return index < values.get(call, Value.argc)
+			? args.get(values.get(call, Value.args) + index)
+			: 0;
+	}
+
+	function propertyOf(loader: number, key: string | undefined): number {
+		if (loader === Loader.module && key === "createRequire") return Loader.factory;
+		if (loader === Loader.module && (key === "Module" || key === "default"))
+			return Loader.module;
+		if (loader === Loader.module && key === "prototype") return Loader.prototype;
+		if (loader === Loader.prototype && key === "constructor") return Loader.module;
+		if (loader === Loader.process && key === "getBuiltinModule") return Loader.lookup;
+		if (loader === Loader.global && key === "process") return Loader.process;
+		const route = created[loader - Loader.created];
+		return route !== undefined && route.forward < 0 && key === "resolve"
+			? createdLoader(route.base, true)
+			: 0;
+	}
+
+	function escapes(loader: number): boolean {
+		const route = created[loader - Loader.created];
+		return (
+			loader !== Loader.global &&
+			loader !== Loader.process &&
+			(route === undefined || route.forward < 0)
+		);
 	}
 
 	function place(at: number) {
@@ -725,28 +951,173 @@ export function moduleLoaders(
 		return { line, column: column + 1 };
 	}
 
-	function callPath(
-		callee: Value,
-		args: ReadonlyArray<Value>,
-		construct: boolean,
-	): string | undefined {
-		const argument = sourceValue(args[0] ?? EMPTY);
-		const name = callee.name;
-		if (construct) return name === "URL" && args.length === 1 ? argument.path : undefined;
-		if (name === "fileURLToPath" || name === "pathToFileURL") return argument.path;
-		if (name === "dirname")
-			return argument.path === undefined ? undefined : joinPath(argument.path, "..");
-		if (name !== "join" && name !== "resolve") return undefined;
-		const implicit = callee.metaResolve === "actual" || callee.wrapperResolve === true;
-		const base = implicit ? ".." : argument.path;
-		if (base === undefined) return undefined;
-		const parts = [base];
-		for (const value of args.slice(implicit ? 0 : 1)) {
-			const part = sourceValue(value).literal?.text;
-			if (part === undefined) return undefined;
-			parts.push(part);
+	function load(loader: number, call: number): number {
+		const route = created[loader - Loader.created];
+		const argument = arg(call, Math.max(0, route?.forward ?? 0));
+		const at = position(call);
+		const request = literal(argument);
+		if (loader === Loader.factory) {
+			const base =
+				request ??
+				((flags(argument) & (Flag.metaFile | Flag.filename)) !== 0 ? "" : undefined);
+			if (base !== undefined) createdRequires.set(at, base);
+			return createdLoader(base);
 		}
-		return joinPath(...parts);
+		if (loader === Loader.importedModule || loader === Loader.importedProcess)
+			recordComputed(at);
+		if (loader !== Loader.lookup && route === undefined) return 0;
+		if (request === undefined) {
+			if (route?.resolve !== true) recordComputed(at);
+			const binding = values.get(argument, Value.binding);
+			const owner = values.get(binding, Value.owner);
+			if (route?.base !== undefined && !route.resolve && owner !== 0)
+				push(
+					owner,
+					createdLoader(route.base, false, values.get(binding, Value.parameter)),
+				);
+			return 0;
+		}
+		const requestedAt = position(argument);
+		const aliased =
+			loader === Loader.lookup
+				? request
+				: aliasedRequest(options.aliases, request, "require");
+		if (aliased !== request) literals.set(requestedAt, aliased);
+		const specifier = canonicalHostSpecifier(aliased);
+		const builtin = hostImportSlot(specifier, NODE_HOST_NAMESPACE);
+		if (builtin >= 0) {
+			if (loader === Loader.lookup) options.onHost(specifier);
+			return hostLoader(builtin);
+		}
+		const imports = options.linkedImports;
+		if (sourceNodeModule(specifier) !== undefined) {
+			if (route?.resolve !== true) {
+				const index = imports.findIndex(
+					(entry) =>
+						!entry.resolveOnly &&
+						entry.phase === undefined &&
+						entry.specifier === specifier,
+				);
+				if (index < 0)
+					imports.push({
+						...place(requestedAt),
+						names: [],
+						specifier,
+						dynamic: true,
+						dynamicOnly: true,
+					});
+				else imports[index] = { ...imports[index]!, dynamic: true };
+			}
+		} else if (route?.base !== undefined) {
+			const key = `\0createRequire:${JSON.stringify([route.base, aliased])}`;
+			const guessed = route.forward >= 0;
+			const previous = createdImports.get(key);
+			if (previous === undefined || (imports[previous]!.guessed && !guessed)) {
+				const index = previous ?? imports.length;
+				createdImports.set(key, index);
+				imports[index] = {
+					...place(requestedAt),
+					names: [],
+					specifier: key,
+					require: aliased,
+					createdRequireBase: route.base,
+					...(guessed ? { guessed } : {}),
+				};
+			}
+		}
+		return 0;
+	}
+
+	function constantOf(node: number): number {
+		const slot = values.get(node, Value.binding);
+		return values.get(slot, Value.constant);
+	}
+
+	function sourceValue(node: number): number {
+		let slow = node;
+		let fast = node;
+		while (constantOf(slow) !== 0) {
+			slow = constantOf(slow);
+			fast = constantOf(constantOf(fast));
+			if (slow === fast) return 0;
+		}
+		return slow;
+	}
+
+	function pathOf(node: number): string | undefined {
+		const path = values.get(sourceValue(node), Value.path);
+		return path === 0 ? undefined : paths[path];
+	}
+
+	function rememberPath(path: string): number {
+		if (path === ".") return 1;
+		if (path === "..") return 2;
+		return paths.push(path) - 1;
+	}
+
+	function pathValue(path: string | undefined, at: number): number {
+		if (path === undefined) return 0;
+		const node = value(at);
+		values.set(node, Value.path, rememberPath(path));
+		return node;
+	}
+
+	function childPath(left: number, suffix: string | undefined): string | undefined {
+		if (!suffix?.startsWith("/")) return undefined;
+		const base = pathOf(left);
+		return base === undefined ? undefined : joinPath(base, suffix);
+	}
+
+	function calledName(node: number): string | undefined {
+		return (flags(node) & (Flag.identifier | Flag.named | Flag.sequence)) !== 0
+			? text(node)
+			: undefined;
+	}
+
+	function workerCandidate(
+		callee: number,
+		argument: number,
+		construct: boolean,
+		count: number,
+	): boolean {
+		const name = calledName(callee);
+		if (construct)
+			return name === "Worker" || name === "URL" || hostBinding(callee) === URL;
+		return (
+			name === "join" ||
+			name === "resolve" ||
+			name === "dirname" ||
+			name === "fileURLToPath" ||
+			name === "pathToFileURL" ||
+			(count >= 2 && (flags(argument) & (Flag.literal | Flag.identifier)) !== 0)
+		);
+	}
+
+	function callPath(call: number): string | undefined {
+		const callee = values.get(call, Value.receiver);
+		const name = calledName(callee);
+		const argument = arg(call, 0);
+		const count = values.get(call, Value.argc);
+		if ((flags(call) & Flag.construct) !== 0)
+			return name === "URL" && count === 1 ? pathOf(argument) : undefined;
+		if (name === "fileURLToPath" || name === "pathToFileURL") return pathOf(argument);
+		if (name === "dirname") {
+			const path = pathOf(argument);
+			return path === undefined ? undefined : joinPath(path, "..");
+		}
+		if (name !== "join" && name !== "resolve") return undefined;
+		const receiver = values.get(callee, Value.receiver);
+		const implicit =
+			(flags(receiver) & Flag.meta) !== 0 ||
+			((flags(receiver) & Flag.identifier) !== 0 && text(receiver) === "require");
+		let path = implicit ? ".." : pathOf(argument);
+		if (path === undefined) return undefined;
+		for (let index = implicit ? 0 : 1; index < count; index++) {
+			const part = literal(sourceValue(arg(call, index)));
+			if (part === undefined) return undefined;
+			path = joinPath(path, part);
+		}
+		return path;
 	}
 
 	function reportWorkerPath(path: string | undefined, at: number): void {
@@ -754,180 +1125,107 @@ export function moduleLoaders(
 			workerRequests.push({ ...place(at), order: at, specifier: path, from: "module" });
 	}
 
-	function reportWorker(
-		callee: Value,
-		args: ReadonlyArray<Value>,
-		at: number,
-		construct: boolean,
-	): void {
-		const target = sourceValue(callee);
-		const argument = args[0] ?? EMPTY;
-		const first = sourceValue(argument);
-		const specifier = first.literal?.text;
-		if (construct && callee.name === "Worker") {
-			if (first.path === ".")
-				workerRequests.push({ ...place(at), order: at, specifier: ".", from: "module" });
-			else if (specifier !== undefined && /^\.\.?\//.test(specifier))
-				workerRequests.push({ ...place(at), order: at, specifier, from: "project" });
-			return;
+	function moduleBinding(node: number): ModuleBinding | undefined {
+		return (flags(node) & (Flag.moduleSlot | Flag.identifier)) ===
+			(Flag.moduleSlot | Flag.identifier)
+			? scope.get(text(node)!)
+			: undefined;
+	}
+
+	function factoryOf(node: number): WorkerRequest["factory"] {
+		const target = sourceValue(node);
+		const direct = moduleBinding(target);
+		if (direct?.kind === "import")
+			return { specifier: direct.specifier, name: direct.imported };
+		if ((flags(target) & Flag.named) === 0) return undefined;
+		const binding = moduleBinding(values.get(target, Value.receiver));
+		return binding?.kind === "namespace"
+			? { specifier: binding.specifier, name: text(target)! }
+			: undefined;
+	}
+
+	function hostBinding(node: number): number {
+		const direct = moduleBinding(node);
+		if (direct?.kind === "host") return direct.slot;
+		if ((flags(node) & Flag.named) === 0) return -1;
+		const binding = moduleBinding(values.get(node, Value.receiver));
+		const host = binding?.kind === "host" ? HOST_IMPORTS[binding.slot] : undefined;
+		return host?.imported === NODE_HOST_NAMESPACE
+			? hostImportSlot(host.specifier, text(node)!)
+			: -1;
+	}
+
+	function reportWorker(call: number): void {
+		const callee = values.get(call, Value.receiver);
+		const construct = (flags(call) & Flag.construct) !== 0;
+		const at = construct || callee === 0 ? position(call) : position(callee);
+		const argument = arg(call, 0);
+		const specifier = literal(sourceValue(argument));
+		const name = calledName(callee);
+		const slot = hostBinding(callee);
+		if (construct) {
+			const url =
+				slot === URL ||
+				(name === "URL" && (flags(callee) & Flag.moduleSlot) !== 0 && !scope.has("URL"));
+			if (!url) {
+				if (name === "Worker") {
+					if (pathOf(argument) === ".")
+						workerRequests.push({
+							...place(at),
+							order: at,
+							specifier: ".",
+							from: "module",
+						});
+					else if (specifier !== undefined && /^\.\.?\//.test(specifier))
+						workerRequests.push({ ...place(at), order: at, specifier, from: "project" });
+				}
+				return;
+			}
+		} else {
+			const path = callPath(call);
+			if (path !== undefined && /\.[cm]?[jt]s$/.test(path)) {
+				reportWorkerPath(path, at);
+				return;
+			}
 		}
-		const host =
-			callee.binding?.kind === "host" ? HOST_IMPORTS[callee.binding.slot] : undefined;
-		const url =
-			(callee.name === "URL" &&
-				callee.binding === undefined &&
-				shared.get("URL")?.flow === callee.flow) ||
-			(host?.specifier === "node:url" && host.imported === "URL");
-		const explicit =
-			host?.specifier === INTERNAL_WORKERS_MODULE && host.imported === "createWorkerUrl";
-		const factory = construct ? undefined : target.factory;
-		if (construct && !url) return;
-		const file = callPath(callee, args, construct);
-		if (!construct && file !== undefined && /\.[cm]?[jt]s$/.test(file)) {
-			workerRequests.push({ ...place(at), order: at, specifier: file, from: "module" });
-			return;
-		}
-		if (specifier === undefined || sourceValue(args[1] ?? EMPTY).path !== ".") return;
+		if (specifier === undefined || pathOf(arg(call, 1)) !== ".") return;
+		const explicit = !construct && slot === CREATE_WORKER_URL;
+		const factory = construct ? undefined : factoryOf(callee);
 		if (
 			!explicit &&
-			!factory &&
+			factory === undefined &&
 			!/\.[cm]?[jt]s(?:[?#]|$)/.test(specifier) &&
 			!(options.aliases && Object.hasOwn(options.aliases, specifier))
 		)
 			return;
 		workerRequests.push({
-			...place(argument.at ?? first.literal?.at ?? at),
+			...place(position(argument)),
 			order: at,
 			specifier,
 			...(explicit ? { explicit: true } : {}),
 			...(factory === undefined ? {} : { factory }),
 		});
 	}
-
-	function call(
-		loader: Loader,
-		value: Value,
-		at: number,
-		callee: Value,
-	): Loader | undefined {
-		if (loader === "factory") {
-			const base =
-				value.literal?.text ?? (value.metaFile || value.filename ? "" : undefined);
-			if (base !== undefined) createdRequires.set(at, base);
-			return { require: base };
-		}
-		if (loader === "importedModule" || loader === "importedProcess") {
-			options.computed(at);
-			return undefined;
-		}
-		if (loader === "wrapper" && callee.wrapper !== "require") return undefined;
-		if (loader === "wrapperResolve" && !callee.wrapperResolve) return undefined;
-		if (
-			loader === "module" ||
-			loader === "prototype" ||
-			loader === "global" ||
-			loader === "process"
-		)
-			return undefined;
-		const literal = value.literal;
-		if (literal === undefined) {
-			if (
-				loader !== "wrapper" &&
-				loader !== "wrapperResolve" &&
-				(typeof loader === "string" || !loader.resolve)
-			)
-				options.computed(at);
-			if (
-				typeof loader !== "string" &&
-				loader.require !== undefined &&
-				!loader.resolve &&
-				value.parameter
-			)
-				give(value.parameter.owner, {
-					require: loader.require,
-					forward: value.parameter.index,
-				});
-			return undefined;
-		}
-		const { text, at: requestedAt } = literal;
-		const request =
-			loader === "lookup" ? text : aliasedRequest(options.aliases, text, "require");
-		if (text !== request) literals.set(requestedAt, request);
-		const specifier = canonicalHostSpecifier(request);
-		const place = locate(lines, requestedAt);
-		const position = { line: place.line, column: place.column + 1, names: [] };
-		const builtin = hostImportSlot(specifier, NODE_HOST_NAMESPACE);
-		if (loader === "wrapperResolve") {
-			resolved.set(request, { ...position, specifier: request, resolveOnly: true });
-			return undefined;
-		}
-		if (loader === "wrapper") {
-			required.push({ text: request, at: requestedAt });
-			return hostLoader(builtin);
-		}
-		if (builtin >= 0) {
-			if (loader === "lookup") options.onHost(specifier);
-			return hostLoader(builtin);
-		}
-		if (sourceNodeModule(specifier) !== undefined) {
-			if (typeof loader === "string" || !loader.resolve)
-				imports.set(specifier, {
-					...position,
-					specifier,
-					dynamic: true,
-					dynamicOnly: true,
-					namespace: true,
-				});
-		} else if (typeof loader !== "string" && loader.require !== undefined) {
-			const key = `\0createRequire:${JSON.stringify([loader.require, request])}`;
-			const guessed = loader.forward !== undefined;
-			const previous = imports.get(key);
-			if (previous === undefined || (previous.guessed && !guessed))
-				imports.set(key, {
-					...position,
-					specifier: key,
-					require: request,
-					createdRequireBase: loader.require,
-					...(guessed ? { guessed } : {}),
-				});
-		}
-		return undefined;
-	}
 }
 
-function hostLoader(slot: number): Loader | undefined {
-	if (slot < 0) return undefined;
-	if (slot === FACTORY_NAMED) return "factory";
-	if (slot === FACTORY_DEFAULT || slot === FACTORY_NAMESPACE || slot === FACTORY_MODULE)
-		return "module";
-	if (slot === LOOKUP_NAMED && slot >= 0) return "lookup";
-	if (slot === PROCESS_DEFAULT || slot === PROCESS_NAMESPACE) return "process";
-	return undefined;
+function namedLoader(name: string | undefined): number {
+	return name === "createRequire"
+		? Loader.factory
+		: name === "getBuiltinModule"
+			? Loader.lookup
+			: 0;
 }
 
-function propertyOf(value: Loader, key: string | undefined): Loader | undefined {
-	if (value === "module" && key === "createRequire") return "factory";
-	if (value === "module" && (key === "Module" || key === "default")) return "module";
-	if (value === "module" && key === "prototype") return "prototype";
-	if (value === "prototype" && key === "constructor") return "module";
-	if (value === "process" && key === "getBuiltinModule") return "lookup";
-	if (value === "global" && key === "process") return "process";
-	if (value === "wrapper" && key === "resolve") return "wrapperResolve";
-	if (typeof value !== "string" && value.forward === undefined && key === "resolve")
-		return { require: value.require, resolve: true };
-	return undefined;
-}
-
-function escapes(loader: Loader): boolean {
-	if (typeof loader !== "string") return loader.forward === undefined;
-	return (
-		loader !== "global" &&
-		loader !== "process" &&
-		loader !== "wrapper" &&
-		loader !== "wrapperResolve"
-	);
-}
-
-function opAt(reader: BodyReader): number {
+function operation(reader: BodyReader): number {
 	return reader.op;
+}
+
+function hostLoader(slot: number): number {
+	if (slot < 0) return 0;
+	if (slot === FACTORY_NAMED) return Loader.factory;
+	if (slot === FACTORY_DEFAULT || slot === FACTORY_NAMESPACE || slot === FACTORY_MODULE)
+		return Loader.module;
+	if (slot === LOOKUP_NAMED && slot >= 0) return Loader.lookup;
+	if (slot === PROCESS_DEFAULT || slot === PROCESS_NAMESPACE) return Loader.process;
+	return 0;
 }

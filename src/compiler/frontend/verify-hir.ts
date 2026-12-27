@@ -214,6 +214,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	let highest = 0;
 	let boundParameters = 0;
 	let inParameterPrologue = false;
+	let isScript = false;
 	while (reader.next()) {
 		const { op, operand, pc } = reader;
 		const operation = OPERATIONS[op];
@@ -230,6 +231,11 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		if (op >= HirOp.EvalCallee && op <= HirOp.EvalSpreadCall &&
 			!(flags & BodyFlag.containsDirectEval))
 			fail(`@${pc}: ${name} has no direct eval flag`);
+		if (op === HirOp.DeclareScript) {
+			if (pc !== 0) fail(`@${pc}: ${name} after the start`);
+			isScript = true;
+		} else if ((op === HirOp.Complete || op === HirOp.CompleteEmpty) && !isScript)
+			fail(`@${pc}: ${name} outside a script`);
 		if (op === HirOp.EndMethodChain &&
 			((before !== HirOp.PeekNamed && before !== HirOp.ElementMethod) ||
 				(flags & BodyFlag.chainedMethod) === 0))
@@ -304,7 +310,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			if (!isReceiver) fail(`@${pc}: ${name} of another binding`);
 		}
 		if ((before === HirOp.SuperTarget && op !== HirOp.Array) ||
-			(op === HirOp.SuperCall && before !== HirOp.EndArray))
+			((op === HirOp.SuperCall || op === HirOp.InheritedSuperCall) && before !== HirOp.EndArray))
 			fail(`@${pc}: ${name} has no arguments of super`);
 		if ((op === HirOp.FieldValue) !== ((flags & BodyFlag.fieldInitializer) !== 0 && pc === field(Header.operations) - 1))
 			fail(`@${pc}: ${name} at the end of an initializer`);
@@ -323,7 +329,6 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 				!undeclared.delete(operand)
 			)
 				fail(`@${pc}: local ${operand} is declared twice`);
-
 		}
 		if (before === HirOp.Link && op !== HirOp.Link && op !== HirOp.Function)
 			fail(`@${pc}: ${name} after a link`);
@@ -564,7 +569,6 @@ function checkClassOp(
 }
 
 function inRange(value: number, size: number): boolean {
-
 	return value >= 0 && value < size;
 }
 

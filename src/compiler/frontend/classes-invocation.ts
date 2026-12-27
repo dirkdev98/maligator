@@ -10,6 +10,7 @@ import { Op } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import type { ClassFunction, HiddenBinding } from "./classes-hidden.ts";
 import { BodyFlag } from "./hir.ts";
+import type { EvalCell } from "./dynamic-scope.ts";
 import type { Locals } from "./locals.ts";
 
 /** What `Invocation` has to know of the function that it is of. */
@@ -93,6 +94,36 @@ export class Invocation {
 		return before;
 	}
 
+	/** Whether the code that runs now is that of a static element. */
+	get isStatic(): boolean {
+		return this.#static !== undefined;
+	}
+
+	/** Whether the `this` here is one that code of the program has, and not that of its caller. */
+	get isOwned(): boolean {
+		return this.#receiverOwner !== undefined;
+	}
+
+	/** Whether `super.name` has an object to look in. */
+	get hasSuperHome(): boolean {
+		const owner = this.#receiverOwner;
+		if (owner === undefined) return false;
+		const { member } = owner.#invoked;
+		return (
+			owner.#static !== undefined ||
+			member?.home !== undefined ||
+			member?.constructorKind !== undefined
+		);
+	}
+
+	/** The cell with the `this` of a derived constructor, which `super()` still has to give one. */
+	get receiverCell(): EvalCell | undefined {
+		const owner = this.#receiverOwner;
+		if (owner === undefined || owner.#static !== undefined) return undefined;
+		const { locals, receiverSlot } = owner.#invoked;
+		return receiverSlot === undefined ? undefined : locals.cell(receiverSlot);
+	}
+
 	/** The constructor around this code that `super()` is a call of, which can be this function. */
 	get constructed(): ClassFunction {
 		return this.#derived().#invoked.member!;
@@ -152,6 +183,10 @@ export class Invocation {
 				);
 	}
 
+	get #receiverOwner(): Invocation | undefined {
+		return this.#hasOwn || this.#static !== undefined ? this : this.#owner();
+	}
+
 	/** The function around this one that has a `this`, which for one with static elements is theirs. */
 	#owner(): Invocation | undefined {
 		let { around } = this.#invoked;
@@ -172,7 +207,6 @@ export class Invocation {
 	}
 
 	#captured(key: string, field: "receiver" | "newTarget" | "callee"): CaptureBinding {
-
 		const { builder } = this.#invoked;
 		return { owner: builder, variable: captureInvocation(builder, field), key };
 	}

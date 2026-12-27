@@ -42,6 +42,7 @@ import { hashCompilerSources } from "../../src/driver/identity.ts";
 import {
 	isLinuxPackTarget,
 	PACK_TARGETS,
+	readPackManifest,
 	readVerifiedPack,
 	supportsRuntimeCompiler,
 } from "../../src/driver/pack.ts";
@@ -50,6 +51,7 @@ import { bindingCompiler } from "../../src/ffi/compiler.ts";
 import { prepareLinuxPack, preparePack } from "../../src/runtime-pack/prepare.ts";
 import type { PreparePackOptions } from "../../src/runtime-pack/prepare.ts";
 import { decodeRecord, sha256, Store } from "../../src/store/store.ts";
+import { NATIVE_FIXTURE_PACKS } from "../../src/test-harness-defaults.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 import { nativeRustTarget } from "../../src/toolchain.ts";
 
@@ -132,12 +134,28 @@ export function prepareHostEvalPack(primordials: PrimordialPolicy = "locked"): s
 		throw new Error(
 			`the ${hostTarget} pack has no ${sanitizer} runtime compiler component`,
 		);
-	return prepareHostPack({
-		sanitizer,
-		primordials,
-		realmsEnabled: true,
-		runtimeCompiler: true,
-	}).packJson;
+	// The runner of the native tests has prepared those that its files use, and it may have put
+	// another compiler in them.
+	const prepared = JSON.parse(process.env[NATIVE_FIXTURE_PACKS] ?? "[]") as Array<string>;
+	const found = prepared.find((file) => {
+		const pack = readPackManifest(file);
+		return (
+			pack.runtimeCompiler !== undefined &&
+			(pack.primordials ?? "locked") === primordials &&
+			(pack.sanitizer ?? "none") === sanitizer &&
+			!pack.profileEnabled &&
+			!pack.perfStats
+		);
+	});
+	return (
+		found ??
+		prepareHostPack({
+			sanitizer,
+			primordials,
+			realmsEnabled: true,
+			runtimeCompiler: true,
+		}).packJson
+	);
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { CaptureBinding } from "../capture-transport.ts";
+import { mapPrivateFunctions } from "../class-emission.ts";
 import type { EvalScopeBinding, EvalScopeLayout } from "../eval-scope.ts";
 import { readReceiverContext, requireReceiver } from "../invocation-emission.ts";
 import { NO_SOURCE, Op } from "../ir.ts";
@@ -6,6 +7,7 @@ import type { ModuleTarget } from "../module-names.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
+import type { PrivateName } from "./classes-hidden.ts";
 import type { Locals, OuterLocal } from "./locals.ts";
 
 /** A name that the code of a direct `eval` finds with the code that calls it. */
@@ -87,7 +89,11 @@ export class CallerEnvironment {
 		this.#environment = { owner: builder, variable, key: "<eval environment>" };
 	}
 
-	at({ builder, locals }: NameUser, index: number, position: number): number {
+	at(
+		{ builder, locals }: Pick<NameUser, "builder" | "locals">,
+		index: number,
+		position: number,
+	): number {
 		return emitRuntime(builder, "rawContext", position, [
 			locals.take(this.#environment, position),
 			builder.number(index, position),
@@ -113,6 +119,28 @@ export class CallerEnvironment {
 		return newTarget === undefined
 			? user.builder.emit(Op.Undefined, position)
 			: this.at(user, newTarget, position);
+	}
+
+	/** What `name`, with its `#`, stands for in the classes around the caller. */
+	privateName(name: string): PrivateName | undefined {
+		const found = this.layout.privateNames?.find((each) => `#${each.name}` === name);
+		if (found === undefined) return undefined;
+		const { index, methods } = found;
+		return {
+			key: {
+				read: (builder, locals, position) => this.at({ builder, locals }, index, position),
+			},
+			...(methods && {
+				functions: mapPrivateFunctions(methods, (cell) => ({
+					read: (builder, locals, position) =>
+						emitRuntime(builder, "readContext", position, [
+							this.at({ builder, locals }, cell.index, position),
+							builder.number(cell.slot, position),
+							emitString(builder, name, position),
+						]),
+				})),
+			}),
+		};
 	}
 
 	read(user: NameUser, { name, location }: EvalScopeBinding, position: number): number {

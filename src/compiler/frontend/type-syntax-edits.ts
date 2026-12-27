@@ -66,6 +66,19 @@ export class TypeEdits {
 		this.#replacements.push(replacement);
 	}
 
+	/** Where code of `source` that ends at `end` ends without the types that it ends with. */
+	endWithout(source: string, end: number): number {
+		const ranges = this.#ranges;
+		for (let index = this.length - 1; ranges[index * 2 + 1] === end; index--) {
+			const start = ranges[index * 2]!;
+			// A type can leave a semicolon.
+			const { length } = this.#replacements[index] ?? "";
+			if (length > 0) return start + length;
+			end = source.slice(0, start).trimEnd().length;
+		}
+		return end;
+	}
+
 	rewind(length: number): void {
 		this.#ranges.length = length * 2;
 		this.#replacements.length = length;

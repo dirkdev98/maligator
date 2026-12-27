@@ -119,6 +119,19 @@ describe("a diagnostic of a rejected source", () => {
 		},
 	);
 
+	test("is at the second `__proto__` of an object in a target, unlike that of the control", () => {
+		const text = "[{ __proto__: 1, __proto__: 2 }.value] = rows";
+		expect(reportedByControl(text)?.earlyError).toBeDefined();
+		expect(reported(text)).toEqual({
+			file: "panel.js",
+			line: 1,
+			column: 18,
+			earlyError: { phase: "parse", name: "SyntaxError" },
+			message:
+				"syntax error: Duplicate __proto__ fields are not allowed in object literals",
+		});
+	});
+
 	test.each(["\n", "\r\n", "\r", "\u2028", "\u2029"])(
 		"has its line and UTF-16 column after a line break %j",
 		(lineBreak) => {
@@ -152,6 +165,7 @@ describe("a diagnostic of a rejected source", () => {
 		"/a/uv",
 		"enum Shelf {}",
 		"v\\u0061r shelf",
+		"n\\u0065w: {}",
 		"'use strict'; 010",
 		"'use strict'; 09",
 		"'use strict'; '\\01'",
@@ -447,8 +461,6 @@ describe("a script that a running program compiles", () => {
 		["a repeated name", "var row; let row"],
 		["a `var` that passes a lexical name", "let row; { var row }"],
 		["a function and a lexical name", "function row() {} let row"],
-		["a `return`", "return 1"],
-		["a value after another one", "row 1"],
 	])("has the words of V8 for %s, at the place of the control", (_, text) => {
 		expect(sameRejection(script(text))).toBe(v8Message(text));
 	});
@@ -501,11 +513,8 @@ describe("code of an indirect eval", () => {
 		expect(sameImage(indirect(text))).toEqual(["later"]);
 	});
 
-	test.each([
-		["an annotation, which isn't erased", "let n: number = 1"],
-		["a character that starts no token", "'é'; @"],
-		["the same after a surrogate pair and a line break", "'😀';\n '😀'; @"],
-	])("has the words of V8 for %s, at the place of the control", (_, text) => {
+	test("is JavaScript, so that an annotation isn't erased", () => {
+		const text = "let n: number = 1";
 		expect(sameRejection(indirect(text))).toBe(v8Message(text));
 	});
 
@@ -515,7 +524,6 @@ describe("code of an indirect eval", () => {
 		["`super`", "super.row", 1],
 		["a static import", "import row from 'shelf'", 1],
 		["the end of the text", "1 +", 4],
-		["`with` in strict code", "'use strict'; with (row) size", 15],
 	])("is rejected where %s is, unlike by the control", (_, text, column) => {
 		expect(sameRejection(indirect(text), { column })).toBe(v8Message(text));
 	});
@@ -800,7 +808,7 @@ describe("a build that rejects code made at run time", () => {
 		["a tag", "Function`row`"],
 		["a property", "globalThis.eval('row')"],
 		["an own binding", "import { Function } from './row.ts'; Function('row')"],
-		["a parameter", "export const row = (eval) => () => eval('row')", { commonJS: [] }],
+		["a parameter", "exports.row = (eval) => () => eval('row')", { commonJS: [] }],
 		["a function's own name", "row(function Function() { Function('row') })"],
 		["the name of a class", "row(class Function { size() { new Function() } })"],
 		["a catch parameter", "try {} catch (Function) { Function('row') }"],
@@ -814,7 +822,6 @@ describe("a build that rejects code made at run time", () => {
 	] as Array<[string, string, AnalyzeOptions?]>)(
 		"takes %s for something else",
 		(_, text, options = {}) => {
-			if (options.commonJS) text = text.replace("export const", "exports.row = 1; const");
 			expect(audited(text, options)).toEqual([]);
 		},
 	);

@@ -562,9 +562,11 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 			op === HirOp.ReadBinding ||
 			op === HirOp.CalleeBinding ||
 			op === HirOp.EscapedCalleeBinding ||
-			op === HirOp.This
+			op === HirOp.This ||
+			op === HirOp.DerivedThis
 		) {
 			links.push(op === HirOp.This ? "this" : reader.bindingName(operand));
+
 			return links.reverse().join("");
 		}
 		if (op === HirOp.GetNamed || op === HirOp.PeekNamed) {

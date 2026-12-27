@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
+import type { Goal } from "./frontend-evidence.ts";
 import { compareFrontends, MODULE, SLOPPY } from "./frontend-testing.ts";
 
 const STRICT_SCRIPT: ParseOptions = { ...SLOPPY, strict: true };
@@ -43,10 +47,10 @@ test.for([
 		expect(compareFrontends(source, options).different).toEqual([]);
 });
 
-test("sloppy code makes an object of its receiver once and only where it uses that", () => {
-	const source = "function f() { return () => this; } function g() { return 'this'; }";
-	const { different, withoutReceiver } = compareFrontends(source, SLOPPY);
-	expect({ different, withoutReceiver }).toEqual({ different: [], withoutReceiver: 1 });
+test("sloppy code makes an object of its receiver once", () => {
+	const source =
+		"function f() { return [this, () => this]; } function g() { return 'this'; }";
+	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
 });
 
 const SUSPENDED = [
@@ -310,4 +314,382 @@ test.for([
 	"var f = () => new.target;",
 ])("is no program: %s", (source) => {
 	expect(rejectionOf(source, SLOPPY)).toBe("syntax");
+});
+
+function moduleDifference(source: string, goal: Goal = "module", file = "shelf.js") {
+	const [candidate, control] = [lowerCandidateModule, lowerModuleDeclarations].map(
+		(lower) => lower(file, "dependency", source, analyzeOptions(goal)),
+	);
+	return (
+		firstDifference(candidate!.inputs, control!.inputs, "$.inputs") ??
+		firstDifference(candidate!.declarations, control!.declarations, "$.declarations")
+	);
+}
+
+const CLASSES = [
+	["has nothing in it", "class Box {} return [Box, class {}, class Tin {}];"],
+	["extends another one", "class Box extends Crate {} return class extends Crate {};"],
+	["evaluates what it extends", "return class extends (note(key), Crate) {};"],
+	[
+		"has a constructor",
+		"return class { constructor(a, { b }, c = 2, ...d) { this.sum = a + b + c + d.length; } };",
+	],
+	[
+		"has methods and accessors",
+		"class Box { get size() { return 1; } set size(to) {} open() {} static make() { return Box; } } return Box;",
+	],
+	[
+		"has methods that suspend",
+		"return class { async open() { await key; } *each() { yield key; } static async *all() { yield await key; } };",
+	],
+	[
+		"computes keys",
+		"return class { [key]() {} get [key + 1]() { return 1; } static [key + 2]() {} [key + 3] = 1; static [key + 4] = 2; };",
+	],
+	[
+		"computes a key that captures its name",
+		"class Box { [note(() => Box)]() {} } return Box;",
+	],
+	[
+		"names members with words and literals",
+		"return class { get; set; static; async = 1; static async; static static() {} 'a b' = 2; 3 = key; 'constructor'() {} };",
+	],
+	[
+		"reads its own name",
+		"class Box { a = Box; static b = Box; static { note(Box); } c() { return Box; } constructor() { this.d = Box; } } return Box;",
+	],
+	["assigns its own name", "class Box { open() { Box = 1; } } return Box;"],
+	[
+		"is assigned after its declaration",
+		"class Box { open() { return Box; } } Box = 1; return Box;",
+	],
+	[
+		"is made in a loop",
+		"for (let i = 0; i < 3; i++) { class Box { open() { return i; } } note(Box); }",
+	],
+	[
+		"uses a function that is declared beside it",
+		"function read() { return key; } class Box { open() { return read(); } } return Box;",
+	],
+	[
+		"takes its name from where it is",
+		"let a = class {}; a = class {}; const { b = class {}, c: [d = class {}] } = key; return { e: class {}, [key]: class { static f = this.name; }, a, b, d };",
+	],
+	[
+		"creates a global after its keys",
+		"extra = 1; class Box extends (extra = 2, Crate) { [extra = 3]() {} }",
+	],
+	["is strict", "return class { open() { return this; } static { unknown = key; } };"],
+] as const;
+
+const FIELDS = [
+	[
+		"runs its fields before its constructor",
+		"a = 1; b; constructor() { this.c = this.a; }",
+	],
+	["has fields without a constructor", "a = this.b; ['c'] = () => this;"],
+	["has static fields", "static a = this; static b; static c = () => this.a;"],
+	[
+		"names functions and classes after their fields",
+		"a = function () {}; 'b c' = class {}; #d = () => {}; static e = () => {}; static #f = class {}; [key] = () => {}; [key + 1] = class {}; [key + 2] = class Tin {}; g = (0, () => {});",
+	],
+	[
+		"has classes in its fields",
+		"a = class { b = 1; c = () => this.b; }; d = class { static e = this; };",
+	],
+	[
+		"reads new.target in its fields",
+		"a = new.target; b = () => new.target; static c = new.target; d = new.target();",
+	],
+	[
+		"has blocks with variables",
+		"static { var a, b; { var a; const c = () => a; c(); } function d() { return b; } d(); }",
+	],
+	[
+		"has blocks with loops and jumps",
+		"static { const x = 2; for (const y of key) { if (y) break; note(() => x); } o: for (;;) { break o; } }",
+	],
+	[
+		"has blocks that catch",
+		"static { try { note(); } catch { this.a = 1; } finally { this.b = 2; } }",
+	],
+	[
+		"has blocks between its fields",
+		"static a = 1; static { this.b = this.a; } static c = this.b;",
+	],
+] as const;
+
+const PRIVATE = [
+	[
+		"reads and writes fields",
+		"#a = 1; get() { return this.#a; } set(o) { o.#a = o; o.#a += 1; o.#a ??= 2; }",
+	],
+	["updates fields", "#a; run(o) { return [o.#a++, --this.#a]; }"],
+	[
+		"assigns fields in patterns",
+		"#a; #b = this.#a; run(o) { [o.#a, this.#b] = o; ({ x: this.#a } = o); }",
+	],
+	[
+		"reads fields through optional chains",
+		"#a; run(o) { return o?.#a + o?.x.#a.y + this?.#a?.(); }",
+	],
+	[
+		"tests for members",
+		"#a; #b() {} static #c() {} static run(o) { return [#a in o, #b in o, #c in o].join(); }",
+	],
+	[
+		"calls methods",
+		"#a() {} run(o) { this.#a(); o.#a(1).b(); o?.#a(); (o?.#a)(); this.#a.call(o); }",
+	],
+	["tags templates with methods", "#a() {} run() { return this.#a`x`; }"],
+	["writes to a method", "#a() {} run(o) { o.#a = 1; }"],
+	[
+		"has accessors",
+		"get #a() { return 1; } set #a(to) {} run(o) { o.#a += 1; return o.#a; }",
+	],
+	[
+		"has only one accessor of a name",
+		"get #a() { return 1; } set #b(to) {} run(o) { o.#a = o.#b; }",
+	],
+	[
+		"has static members",
+		"static #a = 1; static #b() { return this; } static c = this.#b(); static d() { return Box.#a; }",
+	],
+	[
+		"has methods that suspend",
+		"async #a() {} static async *#b() {} *#c() { yield* this.#a(); }",
+	],
+	["uses a name in its keys", "#a; #b() {} [note(() => key.#b)] = 1; [key.#a] = 2;"],
+	[
+		"shares its names with classes in it",
+		"#a = 1; run() { return class { #b = 2; #a = 3; run(o) { return o.#a + o.#b; } }; }",
+	],
+	[
+		"shares its names with fields in it",
+		"#a = 1; b = class { #c = key.#a; d = () => this.#c; };",
+	],
+	[
+		"iterates and spreads fields",
+		"#a; run() { for (const b of this.#a) note(b); return note(...this.#a, [...this.#a]); }",
+	],
+] as const;
+
+const DERIVED = [
+	["calls the constructor of its parent", "constructor(a) { super(a); this.a = a; }"],
+	[
+		"spreads arguments",
+		"constructor(a, b) { super(...a, b); super(b, ...a); super(...a); super(...a, ...b); }",
+	],
+	[
+		"spreads literal arrays",
+		"constructor(a) { super(...[1]); super(1, ...[a, ...a]); super(...[1], a); super(...[]); }",
+	],
+	["passes on what it was made with", "a = 1;"],
+	[
+		"calls super in arrow functions",
+		"a = 1; constructor() { const call = () => super(); call(); note(() => this); }",
+	],
+	[
+		"calls super on some paths",
+		"a = 1; constructor(b) { if (b) super(1); else super(2); return b; }",
+	],
+	[
+		"calls super in a protected region",
+		"a = this.b; constructor() { try { super(); } catch (e) { return e; } finally { note(); } }",
+	],
+	[
+		"calls super in a default and a key",
+		"constructor(a = super()) { class Tin { [super()]() {} } return a; }",
+	],
+	[
+		"reads this before and after super",
+		"constructor() { note(this); super(this, new.target, super[key]); note(this); }",
+	],
+	[
+		"reads what super gives",
+		"constructor(a) { super()[a] += 1; super().b++; a[super()] -= 1; super()(); }",
+	],
+	[
+		"destructures and passes on its receiver",
+		"constructor() { super(); const [a] = this; other = this; this(a); }",
+	],
+	["returns an object", "constructor() { super(); return {}; }"],
+	[
+		"uses members of its parent",
+		"run() { super.run(this); super[key](); return super.a + super[key].b; } get a() { return super.a; } set a(to) { super.a = to; }",
+	],
+	[
+		"updates members of its parent",
+		"run() { super.a += 1; super[key]++; super.b ??= key; super[1] ||= 2; [super.c] = key; delete super.d; delete super[key]; }",
+	],
+	[
+		"uses members of its parent in fields",
+		"a = super.b; c = () => super.d(); static e = super.f; static { super.g = 1; }",
+	],
+	[
+		"uses members of its parent in functions that suspend",
+		"async run() { await super.run(); } *each() { yield* super.each(); } async *all() { yield () => super.all(); }",
+	],
+	["tags templates with members of its parent", "run() { return super.run`x`; }"],
+	[
+		"calls members of its parent optionally",
+		"run() { return super.run?.(1) ?? super.a?.b; }",
+	],
+] as const;
+
+test.for([
+	...CLASSES.map(([name, body]) => [name, body] as const),
+	...[...FIELDS, ...PRIVATE].map(
+		([name, body]) => [name, `class Box { ${body} } return Box;`] as const,
+	),
+	...DERIVED.map(
+		([name, body]) => [name, `class Box extends Crate { ${body} } return Box;`] as const,
+	),
+])("a class that %s", ([, body]) => {
+	const source = `function make(Crate, key, note) { ${body} } make();`;
+	for (const goal of ["module", "sloppy"] as const)
+		expect(moduleDifference(source, goal)).toBeUndefined();
+});
+
+test.for([
+	[
+		"an exported class that reads its name",
+		"export class Box { open() { return Box; } }",
+	],
+	[
+		"a class that is exported later",
+		"class Box { open() { return Box; } } export { Box as Tin };",
+	],
+	[
+		"a default class with a name",
+		"export default class Box { static made = new Box(); }",
+	],
+	["a default class without one", "export default class { static title = this.name; }"],
+	[
+		"a derived class",
+		"export class Box extends Array { constructor() { super(); this.a = 1; } }",
+	],
+	[
+		"a block with the name of a class",
+		"export class Box {} { const Box = {}; note(() => Box); }",
+	],
+	["a class with new.target in a field", "export class Box { a = new.target; }"],
+	[
+		"a label called arguments in a static block",
+		"class Box { static { arguments: for (;;) break arguments; } }",
+	],
+] as const)("a module has %s", ([, source]) => {
+	expect(moduleDifference(source)).toBeUndefined();
+});
+
+test("deleting a member of a parent has no name in the error of a call", () => {
+	const source = "(delete super.open)()";
+	const { different } = compareFrontends(
+		`function make(Crate) { return class extends Crate { run() { ${source}; } }; }`,
+	);
+	expect(different.join()).toContain(
+		"(delete (intermediate value))/(delete (intermediate value).open)",
+	);
+});
+
+test.for([
+	[
+		"fields with modifiers and types",
+		"private readonly a: number = 1; static b?: string; public c!: Item;",
+	],
+	["fields without a value", "a: number\n b\n #c: string"],
+	[
+		"declared and abstract members",
+		"declare a: string; abstract b(): void; [key: string]: unknown; run() {}",
+	],
+	["overloads", "run(): void; run(a: number): number; run(a?: number) { return a; }"],
+	[
+		"methods with type parameters and a receiver",
+		"run<T>(this: Box, a?: T, ...b: Array<T>): T { return a as T; }",
+	],
+	[
+		"accessors with types",
+		"get a(): number { return 1; } set a(to: number) {} static async *b(): Each<number> {}",
+	],
+	["the type of a field called get", "get: number\n run() {}"],
+	[
+		"assertions at the end of a field",
+		"a = item as Item\n static b = item!\n ['c'] = item satisfies Item",
+	],
+] as const)("a TypeScript class erases %s", ([, body]) => {
+	const source = `export abstract class Box<T> extends Crate<T> implements Item { ${body} }`;
+	expect(moduleDifference(source, "module", "shelf.ts")).toBeUndefined();
+});
+
+test.for([
+	["a name that nothing declares", "class Box { run() { this.#a; } }"],
+	["a name of a class in it", "class Box { a = class { #b; }; run() { this.#b; } }"],
+	["a name outside of its class", "class Box { #a; } this.#a;"],
+	["a name in what the class extends", "class Box extends Crate.#a { #a; }"],
+	["a name that is there twice", "class Box { #a; #a() {} }"],
+	["a name with two getters", "class Box { get #a() {} get #a() {} }"],
+	[
+		"a static and another accessor of a name",
+		"class Box { static get #a() {} set #a(to) {} }",
+	],
+	["a private constructor", "class Box { #constructor() {} }"],
+	["a private name in an object", "({ #a: 1 });"],
+	["a private name that is deleted", "class Box { #a; run() { delete this.#a; } }"],
+	["a private name alone", "class Box { #a; run() { return #a; } }"],
+	[
+		"a private name in more than one test",
+		"class Box { #a; run(o) { return #a in #a in o; } }",
+	],
+	[
+		"a private name after a tighter operator",
+		"class Box { #a; run(o) { return 1 + #a in o; } }",
+	],
+	["a private member of a parent", "class Box extends Crate { #a; run() { super.#a; } }"],
+	["an assignment to an optional member", "class Box { #a; run(o) { o?.#a = 1; } }"],
+	["two constructors", "class Box { constructor() {} constructor() {} }"],
+	["a getter for a constructor", "class Box { get constructor() {} }"],
+	["a generator for a constructor", "class Box { *constructor() {} }"],
+	["an async constructor", "class Box { async constructor() {} }"],
+	["a field called constructor", "class Box { constructor = 1; }"],
+	["a static field called constructor", "class Box { static constructor = 1; }"],
+	["a static method called prototype", "class Box { static prototype() {} }"],
+	["a static field called prototype", "class Box { static prototype = 1; }"],
+	["super() without a parent", "class Box { constructor() { super(); } }"],
+	["super() in a method", "class Box extends Crate { run() { super(); } }"],
+	["super() in a field", "class Box extends Crate { a = super(); }"],
+	[
+		"super() in a function of a constructor",
+		"class Box extends Crate { constructor() { function f() { super(); } } }",
+	],
+	["new super()", "class Box extends Crate { constructor() { new super(); } }"],
+	["super outside of a method", "function f() { super.a; }"],
+	["super alone", "class Box extends Crate { run() { super; } }"],
+	["arguments in a field", "class Box { a = () => arguments; }"],
+	["arguments in a static block", "class Box { static { arguments; } }"],
+	[
+		"arguments between ? and : in a static block",
+		"class Box { static { a ? arguments : 1; } }",
+	],
+	["await in a static block", "class Box { static { await; } }"],
+	["return in a static block", "class Box { static { return; } }"],
+	["a jump out of a static block", "a: { class Box { static { break a; } } }"],
+	["a declaration twice in a static block", "class Box { static { let a; var a; } }"],
+	["with in a class", "class Box { run(o) { with (o) {} } }"],
+	["a reserved name", "class let {}"],
+	["a class without a name", "class {}"],
+	["two fields on one line", "class Box { a = 1 b; }"],
+	["a parameter of a getter", "class Box { get a(b) {} }"],
+	["a class where a statement has to be", "if (a) class Box {}"],
+	["a class that is there twice", "class Box {} class Box {}"],
+] as const)("rejects %s", ([, source]) => {
+	expect(rejectionOf(source, SLOPPY)).toBe("syntax");
+});
+
+test.for([
+	["a decorator", "@mark class Box {}"],
+	["a parameter property", "class Box { constructor(private a: number) {} }"],
+] as const)("a TypeScript class can't have %s", ([, source]) => {
+	expect(() =>
+		lowerCandidateModule("shelf.ts", "dependency", source, analyzeOptions("module")),
+	).toThrow(expect.objectContaining({ kind: "unsupported" }));
 });

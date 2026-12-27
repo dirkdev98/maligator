@@ -155,10 +155,8 @@ export class Locals {
 	}
 
 	hasCell(slot: number): boolean {
-
 		return this.#contexts !== undefined && this.#contexts[slot] !== 0;
 	}
-
 
 	/** The iterator can run ahead of this binding only when it cannot observe the write. */
 	canBatchPattern(slot: number, assignment: boolean, at: number): boolean {
@@ -407,7 +405,6 @@ export class Locals {
 				this.#elsewhere,
 			))[slot] ?? 1) + (this.#before?.get(name) ?? 0);
 		return number === 1 ? name : `${name}#${number}`;
-
 	}
 }
 
