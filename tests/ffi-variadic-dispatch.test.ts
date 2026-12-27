@@ -46,8 +46,6 @@ it("declares correlated runtime tuples while preserving each typed variant", () 
 	const abi = describeBindingUnit("dispatch", bindings);
 	expect(abi.exports).toContain("invoke");
 	expect(abi.exports).toContain("small");
-	expect(abi.direct.small).toBeDefined();
-	expect(abi.direct.invoke).toBeUndefined();
 });
 it.each(["dispatch_calls", "small", "DISPATCH_SMALL"])(
 	"rejects a dispatcher colliding with %s",

@@ -76,7 +76,9 @@ describe("native library preparation identity", () => {
 				);
 				replace(2);
 				const after = await prepareLibraries(config, preparation);
-				expect(after.modules).toEqual(before.modules);
+				expect(after.libraries.map(({ unit }) => unit.exports)).toEqual(
+					before.libraries.map(({ unit }) => unit.exports),
+				);
 				expect(after.identity).not.toBe(before.identity);
 			} finally {
 				rmSync(directory, { recursive: true, force: true });

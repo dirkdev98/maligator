@@ -1342,7 +1342,6 @@ static void ffi_state_free(MalVm *vm) {
     MalFfiKept *pending = atomic_exchange(&state->pending_releases, nullptr);
     while (pending != nullptr) {
         MalFfiKept *next = pending->pending;
-        atomic_fetch_sub_explicit(&mal_ffi_queued_releases, 1, memory_order_relaxed);
         ffi_kept_unref(pending);
         pending = next;
     }
@@ -1802,15 +1801,6 @@ bool mal_ffi_try_record_elements(
     return true;
 }
 
-bool mal_ffi_stack_record(MalVm *vm, MalFfiRecordType *type, void *object, MalValue *slots) {
-    MalShape *shape = ffi_record_shape(vm, type);
-    if (shape == nullptr) return mal_ffi_out_of_memory(vm);
-    mal_object_init_embedded_stack(
-        &vm->heap, object, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        shape, slots);
-    return true;
-}
-
 MalValue mal_ffi_new_record(MalVm *vm, MalFfiRecordType *type, const MalValue *values) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalShape *shape = ffi_record_shape(vm, type);
@@ -2241,23 +2231,9 @@ static void ffi_run_pending_releases(MalVm *vm) {
     MalFfiKept *pending = atomic_exchange(&state->pending_releases, nullptr);
     while (pending != nullptr) {
         MalFfiKept *next = pending->pending;
-        atomic_fetch_sub_explicit(&mal_ffi_queued_releases, 1, memory_order_relaxed);
         ffi_release_now(pending);
         pending = next;
     }
-}
-
-_Atomic uint32_t mal_ffi_queued_releases;
-
-__attribute__((cold, noinline)) void mal_ffi_direct_releases(MalVm *vm) {
-    // The count spans every VM; another VM's queue leaves this one nothing to do.
-    MalFfiState *state = vm->ffi;
-    if (state == nullptr || atomic_load_explicit(&state->pending_releases, memory_order_relaxed) == nullptr)
-        return;
-    // Keep the collector off as a framed call's end does: the binding's locals are not rooted.
-    mal_gc_native_rooted_end(vm);
-    ffi_run_pending_releases(vm);
-    mal_gc_native_rooted_begin(vm);
 }
 
 static bool ffi_inbox_post_release(MalFfiKept *kept);
@@ -2280,8 +2256,6 @@ void mal_ffi_release(void *data) {
     // context for the VM thread, which runs the queue after its next C call.
     if (vm != nullptr && (ffi_thread.finalizing || !pthread_equal(kept->thread, pthread_self()))) {
         MalFfiState *state = vm->ffi;
-        // Counted before publication, so a drain never sees the count fall below the queue.
-        atomic_fetch_add_explicit(&mal_ffi_queued_releases, 1, memory_order_relaxed);
         MalFfiKept *head = atomic_load(&state->pending_releases);
         do {
             kept->pending = head;

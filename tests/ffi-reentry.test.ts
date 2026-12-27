@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { planBindings } from "../src/ffi/binding-plan.ts";
-import { describeBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
@@ -27,24 +26,6 @@ describe("audited native reentry facts", () => {
 		});
 	});
 	afterAll(() => rmSync(directory, { recursive: true, force: true }));
-	it.each([
-		["reentry_text", false],
-		["reentry_emit", true],
-		["reentry_after", true],
-		["reentry_owned_text", true],
-		["reentry_open", true],
-		["reentry_bad_result", true],
-		["reentry_i32", false],
-		["reentry_callable", false],
-	] as const)(
-		"publishes whole-wrapper JavaScript capability for %s",
-		(name, callsUserCode) => {
-			const plan = planBindings(model, contract);
-			expect(describeBindingUnit("reentry", plan).direct[name]?.callsUserCode).toBe(
-				callsUserCode,
-			);
-		},
-	);
 	it("keeps returned function pointers independent of their factory audit", () => {
 		const plan = planBindings(model, contract);
 		const callable = plan.functions.find(
@@ -52,15 +33,6 @@ describe("audited native reentry facts", () => {
 		)!.returns;
 		if (callable.kind !== "callable") throw new Error("Missing callable contract");
 		expect(callable.signature.callsJavaScript).toBeUndefined();
-	});
-	it("preserves conservative native calls beside an audited function", () => {
-		const plan = planBindings(model, {
-			...contract,
-			functions: { ...contract.functions, reentry_text: {} },
-		});
-		const { direct } = describeBindingUnit("reentry", plan);
-		expect(direct.reentry_mutate?.callsUserCode).toBe(false);
-		expect(direct.reentry_text?.callsUserCode).toBe(true);
 	});
 	it.each([true, "false", 0, null])(
 		"rejects invalid native audit %s",

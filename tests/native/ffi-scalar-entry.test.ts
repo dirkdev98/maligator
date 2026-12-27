@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { expect, it } from "vitest";
 
 const repository = path.resolve(import.meta.dirname, "../..");
-it("preserves exact conversion and floating boundaries in scalar calls", () => {
+it("preserves exact integer conversion and floating-point boundaries", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-scalar-entry-"));
 	try {
 		cpSync(path.join(repository, "tests/fixtures/ffi-scalar-entry"), directory, {

@@ -340,13 +340,6 @@ MAL_FFI_FUNCTION(mal_ffi_from_bytes, MalValue, , (MalVm *vm, const void *data, s
  */
 MAL_FFI_FUNCTION(mal_ffi_new_record, MalValue, , (MalVm *vm, MalFfiRecordType *type, const MalValue *values))
 
-/**
- * Make `object`, a compiled caller's stack object, an ordinary object of `type`'s
- * shape whose fields are `slots`, which the caller keeps rooted. False after an
- * allocation throw.
- */
-MAL_FFI_FUNCTION(mal_ffi_stack_record, bool, , (MalVm *vm, MalFfiRecordType *type, void *object, MalValue *slots))
-
 MAL_FFI_FUNCTION(mal_ffi_new_array, MalValue, , (MalVm *vm, int32_t length))
 
 /** Store an element; both values stay rooted for the duration of the call. */
@@ -537,12 +530,6 @@ MAL_FFI_FUNCTION(mal_ffi_replaced, MalFfiCallback *, , (MalFfiReplaced *site, vo
 MAL_FFI_FUNCTION(mal_ffi_collectable_begin, void, , (MalVm *vm))
 
 MAL_FFI_FUNCTION(mal_ffi_collectable_end, void, , (MalVm *vm))
-
-/** Releases queued in any VM by another thread or a collection, not yet completed. */
-MAL_FFI_GLOBAL(mal_ffi_queued_releases, _Atomic uint32_t)
-
-/** Out of line and cold, so link-time inlining keeps the release loop off every call. */
-MAL_FFI_FUNCTION(mal_ffi_direct_releases, void, __attribute__((cold, noinline)), (MalVm *vm))
 
 /**
  * Run `run(data)` on a blocking worker thread, then `complete(vm, data, ran)` on the

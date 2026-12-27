@@ -413,18 +413,4 @@ static inline bool mal_ffi_to_boolean(
     return true;
 }
 
-/**
- * Complete queued releases after a direct entry's C call, as `mal_ffi_collectable_end`
- * does for an ordinary call, so they still run after the VM thread's next C call.
- */
-static inline void mal_ffi_direct_leave(MalVm *vm) {
-#ifdef MAL_FFI_BUILD_SHIM
-    _Atomic uint32_t *queued_releases = mal_ffi_queued_releases;
-#else
-    _Atomic uint32_t *queued_releases = &mal_ffi_queued_releases;
-#endif
-    if (__builtin_expect(atomic_load_explicit(queued_releases, memory_order_relaxed) != 0, 0))
-        mal_ffi_direct_releases(vm);
-}
-
 #endif

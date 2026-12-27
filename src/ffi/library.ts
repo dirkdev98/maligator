@@ -1,13 +1,13 @@
 import * as path from "node:path";
 import { artifactIdentity } from "../artifact-store.ts";
 import { BuildConfigError } from "../build-config-error.ts";
-import type { FfiModule, ResolvedBuildConfig } from "../build-config-values.ts";
+import type { ResolvedBuildConfig } from "../build-config-values.ts";
 import { platformCcFlags } from "../build-flags.ts";
 import type { DefinitionHost } from "../definition-program.ts";
 import type { ToolExecutable } from "../toolchain.ts";
 import { planBindings } from "./binding-plan.ts";
 import type { BindingPlan } from "./binding-plan.ts";
-import { callbackExports, reachableBindingPlan } from "./binding-reach.ts";
+import { reachableBindingPlan } from "./binding-reach.ts";
 import { describeBindingUnit, generateBindingUnit } from "./binding-unit.ts";
 import type { BindingUnit } from "./binding-unit.ts";
 import { FFI_C_STANDARD } from "./c-extract.ts";
@@ -147,8 +147,6 @@ export interface PreparedLibraries {
 	readonly libraries: ReadonlyArray<
 		PreparedLibrary & { readonly unit: Omit<BindingUnit, "source"> }
 	>;
-	/** The host modules the frontend resolves `maligator:ffi/<name>` to. */
-	readonly modules: ReadonlyArray<FfiModule>;
 	/** Contracts, headers, sources and resolved library files the bindings are built from. */
 	readonly dependencies: ReadonlyArray<string>;
 	/** Identifies the prepared modules and their ordered native build inputs. */
@@ -201,23 +199,6 @@ export async function prepareLibraries(
 	});
 	return {
 		libraries,
-		modules: libraries.map((entry) => ({
-			id: entry.unit.specifier,
-			exports: entry.unit.exports,
-			installer: entry.unit.installer,
-			direct: entry.unit.direct,
-			...(hasCallbacks
-				? {
-						callbacks: {
-							exports: [...callbackExports(entry.plan)].sort(),
-							withoutCallbacks: describeBindingUnit(entry.contract.name, {
-								...entry.plan,
-								hasCallbacks: false,
-							}).direct,
-						},
-					}
-				: {}),
-		})),
 		dependencies,
 		identity,
 	};

@@ -1,15 +1,3 @@
-import {
-	ffiIntoSymbol,
-	ffiScalarCType,
-	ffiScalarSymbol,
-} from "../build-config-values.ts";
-import type {
-	FfiDirectEntry,
-	FfiDirectResult,
-	FfiScalarEntry,
-	FfiScalarParameter,
-	FfiScalarValue,
-} from "../build-config-values.ts";
 import { bindingEffects } from "./binding-effects.ts";
 import {
 	hasOwnedRecordFields,
@@ -28,7 +16,6 @@ import type {
 	JsValue,
 	MappedConstant,
 	MappedField,
-	MappedParameter,
 	MappedRecord,
 } from "./binding-plan.ts";
 import type { CModel } from "./c-model.ts";
@@ -66,8 +53,6 @@ export interface BindingUnit {
 	readonly installer: string;
 	/** Export names in byte order, matching the installer's table. */
 	readonly exports: ReadonlyArray<string>;
-	/** The direct entry of each function export, by export name. */
-	readonly direct: Readonly<Record<string, FfiDirectEntry>>;
 	readonly source: string;
 }
 
@@ -77,11 +62,6 @@ export function ffiModuleSpecifier(library: string): string {
 
 export function ffiInstallerSymbol(library: string): string {
 	return `mal_ffi_install_${library}`;
-}
-
-/** The library name's length keeps `a` + `b_c` apart from `a_b` + `c`. */
-function directSymbol(library: string, name: string): string {
-	return `mal_ffi_direct${String(library.length)}_${library}_${name}`;
 }
 
 function globalArrayStorage(binding: BoundFunction): string {
@@ -99,154 +79,6 @@ function countValue(
 	if (entry?.kind === "count" && entry.output !== undefined)
 		return `${context}mal_output_${String(entry.output)}`;
 	return `${context}mal_argument_${String(index)}`;
-}
-
-/** A binding's primitive normal result, which refines compiled caller facts. */
-function directResult(binding: BoundFunction): FfiDirectResult | undefined {
-	if (binding.outputs.length > 0) return undefined;
-	const value = binding.returns;
-	switch (value.kind) {
-		case "integer":
-			return value.signed
-				? {
-						kind: "integer",
-						minimum: -(2 ** (value.bits - 1)),
-						maximum: 2 ** (value.bits - 1) - 1,
-					}
-				: { kind: "integer", minimum: 0, maximum: 2 ** value.bits - 1 };
-		case "float":
-			return { kind: "number" };
-		case "boolean":
-		case "bigint":
-		case "undefined":
-			return { kind: value.kind };
-		default:
-			return undefined;
-	}
-}
-
-function scalarValue(value: JsValue): FfiScalarValue | undefined {
-	switch (value.kind) {
-		case "integer":
-			return value.bits <= 32
-				? { kind: "integer", bits: value.bits, signed: value.signed }
-				: undefined;
-		case "float":
-			return value.bits <= 64 ? { kind: "number" } : undefined;
-		case "boolean":
-			return { kind: "boolean" };
-		default:
-			return undefined;
-	}
-}
-
-function scalarParameter(param: MappedParameter): FfiScalarParameter | undefined {
-	return param.view !== undefined && param.value.kind === "sequence"
-		? { kind: "view", array: param.view, writable: param.writable === true }
-		: scalarValue(param.value);
-}
-
-/**
- * The typed entry compiled callers take once they have proven each scalar argument
- * and checked each view they lend. A count C derives from views reaches C as their
- * shared length, so views sharing one must match and the count's integer must hold
- * any lent length.
- */
-function scalarEntry(
-	library: string,
-	plan: BindingPlan,
-	binding: BoundFunction,
-): FfiScalarEntry | undefined {
-	if (
-		binding.global !== undefined ||
-		binding.closes !== undefined ||
-		binding.initializes !== undefined ||
-		binding.outputs.length !== 0 ||
-		binding.params.some((parameter) => parameter.extent !== undefined)
-	)
-		return undefined;
-	// Only arrays the checked entry copies run JavaScript while arguments convert.
-	const effects = bindingEffects(plan, binding);
-	if (effects.native || effects.cleanup) return undefined;
-	const parameters: Array<FfiScalarParameter> = [];
-	for (const parameter of binding.params) {
-		const type = scalarParameter(parameter);
-		if (type === undefined) return undefined;
-		parameters.push(type);
-	}
-	for (const entry of binding.arguments) {
-		if (entry.kind === "input") continue;
-		if (entry.kind === "constant" && entry.sizeLimit === undefined) continue;
-		if (entry.kind !== "count" || entry.output !== undefined || entry.bits < 32)
-			return undefined;
-		const views = entry.of
-			.flatMap((argument) => {
-				const source = binding.arguments[argument];
-				return source?.kind === "input" && parameters[source.param]?.kind === "view"
-					? [source.param]
-					: [];
-			})
-			.sort((a, b) => a - b);
-		if (views.length === 0 || views.length !== entry.of.length) return undefined;
-		for (const param of views.slice(1)) {
-			const view = parameters[param]!;
-			if (view.kind === "view") parameters[param] = { ...view, sameLength: views[0]! };
-		}
-	}
-	const result =
-		binding.returns.kind === "undefined" ? binding.returns : scalarValue(binding.returns);
-	return result === undefined
-		? undefined
-		: {
-				symbol: ffiScalarSymbol(directSymbol(library, binding.name)),
-				parameters,
-				result,
-			};
-}
-
-function scalarFunction(binding: BoundFunction, entry: FfiScalarEntry): Array<string> {
-	const anchor = (param: number): number => {
-		const parameter = entry.parameters[param]!;
-		return parameter.kind === "view" ? (parameter.sameLength ?? param) : param;
-	};
-	const arguments_ = binding.arguments.map((argument, index) => {
-		const type = localDeclaration(binding.declaration.params[index]!.type, "");
-		switch (argument.kind) {
-			case "input": {
-				const parameter = entry.parameters[argument.param]!;
-				const value = `mal_a${argument.param}`;
-				return `(${type}) (${parameter.kind === "number" ? `mal_ffi_scalar_number(${value})` : value})`;
-			}
-			case "count": {
-				const source = binding.arguments[argument.of[0]!]!;
-				if (source.kind !== "input")
-					throw new Error("a scalar count counts a view input");
-				return `(${type}) (mal_n${anchor(source.param)})`;
-			}
-			case "constant":
-				return argument.expression;
-			default:
-				throw new Error(`a scalar entry has no ${argument.kind} argument`);
-		}
-	});
-	const parameters = entry.parameters.flatMap((type, index) =>
-		type.kind === "view"
-			? [`${type.writable ? "" : "const "}void *mal_a${index}`, `int32_t mal_n${index}`]
-			: [`${ffiScalarCType(type)} mal_a${index}`],
-	);
-	const call = `${binding.declaration.name}(${arguments_.join(", ")})`;
-	return [
-		`${ffiScalarCType(entry.result)} ${entry.symbol}(${parameters.length === 0 ? "void" : parameters.join(", ")}) {`,
-		...entry.parameters.flatMap((type, index) =>
-			type.kind === "view" && type.sameLength !== undefined
-				? [`\t(void) mal_n${index};`]
-				: [],
-		),
-		entry.result.kind === "undefined"
-			? `\t${call};`
-			: `\treturn ${entry.result.kind === "number" ? `mal_ffi_scalar_number((double) (${call}))` : call};`,
-		"}",
-	];
 }
 
 /**
@@ -390,23 +222,6 @@ function bulkNumericElements(
 }
 
 /**
- * Inputs whose conversion neither runs JavaScript nor allocates, and that nothing
- * reads after the C call, so a direct entry need not root them, unless the binding
- * can call back: then handles and buffers are pinned, and cleanup releases the pin
- * after the result's allocations.
- */
-const UNROOTED_INPUTS: ReadonlySet<JsValue["kind"]> = new Set([
-	"boolean",
-	"integer",
-	"float",
-	"bigint",
-	"string",
-	"handle",
-	"native",
-	"bytes",
-]);
-
-/**
  * The parameters that lend a typed array in place of copying an Array, when the
  * binding also has a view-only body: one that never runs element getters, so a call
  * whose arguments are all typed arrays needs no copy path, frame storage or rooting.
@@ -458,132 +273,6 @@ function fieldScalar(
 		default:
 			return undefined;
 	}
-}
-
-/** The struct a binding returns, when compiled callers can take its fields instead. */
-function intoRecord(binding: BoundFunction): string | undefined {
-	return binding.returns.kind === "record" && binding.outputs.length === 0
-		? binding.returns.name
-		: undefined;
-}
-
-/** The keys of the object a binding returns: a struct's fields, or its result and outputs. */
-function intoFields(
-	binding: BoundFunction,
-	records: ReadonlyMap<string, MappedRecord>,
-): ReadonlyArray<string> | undefined {
-	if (binding.outputs.length > 0)
-		return [
-			...(binding.returns.kind === "undefined" ? [] : ["result"]),
-			...binding.outputs.map((output) => output.name),
-		];
-	const record = intoRecord(binding);
-	return record === undefined
-		? undefined
-		: records.get(record)!.fields.map((field) => field.name);
-}
-
-/** Whether compiled callers can take the object a binding returns into a stack object. */
-function hasInto(binding: BoundFunction): boolean {
-	return binding.outputs.length > 0 || intoRecord(binding) !== undefined;
-}
-
-function directEntry(
-	library: string,
-	binding: BoundFunction,
-	pinsResources: boolean,
-): Array<string> {
-	return [
-		...directEntryVariant(library, binding, pinsResources, false),
-		...(hasInto(binding)
-			? directEntryVariant(library, binding, pinsResources, true)
-			: []),
-	];
-}
-
-/**
- * The direct entry, or with `into` the entry that writes a struct result's fields into
- * a compiled caller's stack object and its slots.
- */
-function directEntryVariant(
-	library: string,
-	binding: BoundFunction,
-	pinsResources: boolean,
-	into: boolean,
-): Array<string> {
-	const arity = binding.params.length;
-	const symbol = into
-		? ffiIntoSymbol(directSymbol(library, binding.name))
-		: directSymbol(library, binding.name);
-	const parameters = [
-		...Array.from({ length: arity }, (_, index) => `, MalValue mal_a${String(index)}`),
-		...(into ? [", void *mal_into, MalValue *mal_slots"] : []),
-	];
-	const extra = !hasInto(binding)
-		? ""
-		: into
-			? ", mal_into, mal_slots"
-			: ", nullptr, nullptr";
-	// Compiled callers are not counted as native frames, so collection already runs
-	// inside callbacks reached this way.
-	const invoke = (args: string) =>
-		`mal_ffi_call_${binding.name}(vm, ${args}, ${String(arity)}, false${extra})`;
-	// Pinned handles are read again by cleanup, after the result's allocations.
-	const rooted =
-		arity > 0 &&
-		(binding.closes !== undefined ||
-			binding.initializes !== undefined ||
-			binding.params.some(({ value }) => !UNROOTED_INPUTS.has(value.kind)) ||
-			(pinsResources &&
-				binding.params.some(
-					({ value }) => value.kind === "handle" || value.kind === "bytes",
-				)));
-	const args = arity === 0 ? "nullptr" : "mal_direct_args";
-	const views = viewParameters(binding);
-	// Typed arrays run no getters, so only the remaining parameters decide rooting.
-	const viewsRooted =
-		binding.closes !== undefined ||
-		binding.initializes !== undefined ||
-		binding.params.some(
-			({ value }, index) => !views.includes(index) && !UNROOTED_INPUTS.has(value.kind),
-		) ||
-		(pinsResources && binding.params.some(({ value }) => value.kind === "handle"));
-	const invokeViews = (args: string) =>
-		`mal_ffi_call_${binding.name}_views(vm, ${args}, ${String(arity)}, false${extra})`;
-	return [
-		"",
-		`MalValue ${symbol}(MalVm *vm${parameters.join("")}) {`,
-		...(arity === 0
-			? []
-			: [
-					`	MalValue mal_direct_args[${String(arity)}] = { ${Array.from({ length: arity }, (_, index) => `mal_a${String(index)}`).join(", ")} };`,
-				]),
-		...(views.length === 0
-			? []
-			: viewsRooted
-				? [
-						`	if (${viewsSelected(binding, (index) => `mal_a${String(index)}`)}) {`,
-						"		MalFfiRoots mal_view_roots;",
-						`		mal_ffi_root(&mal_view_roots, mal_direct_args, ${String(arity)});`,
-						`		MalValue mal_view_result = ${invokeViews(args)};`,
-						"		mal_ffi_unroot(&mal_view_roots);",
-						"		return mal_view_result;",
-						"	}",
-					]
-				: [
-						`	if (${viewsSelected(binding, (index) => `mal_a${String(index)}`)}) return ${invokeViews(args)};`,
-					]),
-		...(rooted
-			? [
-					"	MalFfiRoots mal_direct_roots;",
-					`	mal_ffi_root(&mal_direct_roots, mal_direct_args, ${String(arity)});`,
-					`	MalValue mal_direct_result = ${invoke(args)};`,
-					"	mal_ffi_unroot(&mal_direct_roots);",
-					"	return mal_direct_result;",
-				]
-			: [`	return ${invoke(args)};`]),
-		"}",
-	];
 }
 
 function byteOrder(left: string, right: string): number {
@@ -3356,8 +3045,8 @@ class BindingWriter {
 			const global = `mal_ffi_global_${binding.global.declaration.name}`;
 			const set = binding.global.access === "set";
 			return [
-				`static inline MalValue mal_ffi_call_${name}(MalVm *vm, const MalValue *mal_args, int32_t mal_argc, bool mal_framed) {`,
-				"\t(void) mal_args; (void) mal_argc; (void) mal_framed;",
+				`static inline MalValue mal_ffi_call_${name}(MalVm *vm, const MalValue *mal_args, int32_t mal_argc) {`,
+				"\t(void) mal_args; (void) mal_argc;",
 				`\tstatic const MalFfiSite mal_site = { ${cString(name)}, ${set ? '"value"' : '"result"'}, nullptr };`,
 				...(set
 					? [
@@ -3368,7 +3057,7 @@ class BindingWriter {
 				"}",
 				`static MalValue mal_ffi_function_${name}(MalVm *vm, MalValue mal_this, const MalValue *mal_args, int32_t mal_argc, MalValue mal_new_target, MalValue mal_callee) {`,
 				"\t(void) mal_this; (void) mal_new_target; (void) mal_callee;",
-				`\treturn mal_ffi_call_${name}(vm, mal_args, mal_argc, true);`,
+				`\treturn mal_ffi_call_${name}(vm, mal_args, mal_argc);`,
 				"}",
 			];
 		}
@@ -4167,13 +3856,12 @@ class BindingWriter {
 				),
 			);
 		}
+		// A native frame suppresses collection; rooted bindings can lift it during callbacks.
 		const enter = [
 			...(keptIndexes.length > 0 ? ["mal_called = true;"] : []),
-			...(callsBack ? ["if (mal_framed) mal_ffi_collectable_begin(vm);"] : []),
+			...(callsBack ? ["mal_ffi_collectable_begin(vm);"] : []),
 		];
-		const leave = callsBack
-			? ["if (mal_framed) mal_ffi_collectable_end(vm);", "else mal_ffi_direct_leave(vm);"]
-			: [];
+		const leave = callsBack ? ["mal_ffi_collectable_end(vm);"] : [];
 		if (binding.returns.kind === "undefined") {
 			after.push(
 				...enter,
@@ -4224,7 +3912,6 @@ class BindingWriter {
 				"&mal_discards",
 				results,
 			);
-			const record = intoRecord(binding);
 			// Without reentry nothing is pending, and a handle that cannot be created
 			// releases the resource it would have owned.
 			const direct = !reentryChecked
@@ -4259,19 +3946,7 @@ class BindingWriter {
 							...owned.map((line) => `\t${line}`),
 							"}",
 						]
-					: claims),
-				...(reentryChecked
-					? []
-					: record === undefined
-						? owned
-						: [
-								// A compiled caller's stack object takes the fields instead of a new object.
-								"if (mal_into != nullptr) {",
-								`\tif (${callsBack ? "!mal_ffi_threw(vm) && " : ""}mal_ffi_fill_${record}(vm, mal_return, mal_slots, false${hasOwnedRecordFields(binding.returns, this.#plan) ? `, ${results ?? "nullptr"}` : ""})) mal_ffi_stack_record(vm, &mal_ffi_record_${record}, mal_into, mal_slots);`,
-								"} else {",
-								...owned.map((line) => `\t${line}`),
-								"}",
-							]),
+					: [...claims, ...owned]),
 			);
 		}
 		if (binding.outputs.length > 0) {
@@ -4303,13 +3978,7 @@ class BindingWriter {
 			});
 			after.push(
 				...releases,
-				"if (!mal_ffi_threw(vm)) {",
-				// A compiled caller's stack object takes the fields instead of a new object.
-				"\tif (mal_into != nullptr) {",
-				"\t\t__builtin_memcpy(mal_slots, mal_outputs, sizeof(mal_outputs));",
-				"\t\tmal_ffi_stack_record(vm, &mal_output_type, mal_into, mal_slots);",
-				"\t} else mal_result = mal_ffi_new_record(vm, &mal_output_type, mal_outputs);",
-				"}",
+				"if (!mal_ffi_threw(vm)) mal_result = mal_ffi_new_record(vm, &mal_output_type, mal_outputs);",
 				"mal_ffi_unroot(&mal_output_roots);",
 				"if (mal_ffi_threw(vm)) mal_result = mal_ffi_undefined();",
 			);
@@ -4318,17 +3987,14 @@ class BindingWriter {
 			views || callable !== undefined || viewParameters(binding).length === 0
 				? []
 				: [
-						`\tif (${viewsSelected(binding, (index) => `(mal_argc > ${String(index)} ? mal_args[${String(index)}] : mal_ffi_undefined())`)}) return mal_ffi_call_${name}_views(vm, mal_args, mal_argc, true${hasInto(binding) ? ", nullptr, nullptr" : ""});`,
+						`\tif (${viewsSelected(binding, (index) => `(mal_argc > ${String(index)} ? mal_args[${String(index)}] : mal_ffi_undefined())`)}) return mal_ffi_call_${name}_views(vm, mal_args, mal_argc);`,
 					];
 		const shared = [
 			"",
-			// The body, shared by the function object (framed: the call counts as a native
-			// frame, so collection needs lifting around callbacks) and the direct entry.
-			`static inline MalValue mal_ffi_call_${views ? `${name}_views` : name}(MalVm *vm, const MalValue *mal_args, int32_t mal_argc, bool mal_framed${hasInto(binding) ? ", void *mal_into, MalValue *mal_slots" : ""}${callable === undefined ? "" : `, MalFfiTarget_${callable.name} mal_target`}${owner === undefined ? "" : ", void *mal_owner_pin, MalValue mal_owner"}) {`,
+			`static inline MalValue mal_ffi_call_${views ? `${name}_views` : name}(MalVm *vm, const MalValue *mal_args, int32_t mal_argc${callable === undefined ? "" : `, MalFfiTarget_${callable.name} mal_target`}${owner === undefined ? "" : ", void *mal_owner_pin, MalValue mal_owner"}) {`,
 			"\t(void) vm;",
 			"\t(void) mal_args;",
 			"\t(void) mal_argc;",
-			"\t(void) mal_framed;",
 			...(owner === undefined ? [] : ["\t(void) mal_owner;"]),
 			"\tMalValue mal_result = mal_ffi_undefined();",
 			...(binding.returns.kind === "array"
@@ -4426,7 +4092,7 @@ class BindingWriter {
 						`\tstatic const MalFfiSite mal_site = { ${cString(callable.site)}, "callee", nullptr };`,
 						`\tif (!mal_ffi_callable_target(vm, mal_callee, mal_ffi_function_${name}, &mal_target, sizeof(mal_target), ${owner === undefined ? "nullptr, nullptr, nullptr" : `&mal_ffi_type_${owner}, &mal_owner_pin, &mal_owner`}, &mal_site)) return mal_ffi_undefined();`,
 					]),
-			`\treturn mal_ffi_call_${name}(vm, mal_args, mal_argc, true${hasInto(binding) ? ", nullptr, nullptr" : ""}${callable === undefined ? "" : ", mal_target"}${owner === undefined ? "" : ", mal_owner_pin, mal_owner"});`,
+			`\treturn mal_ffi_call_${name}(vm, mal_args, mal_argc${callable === undefined ? "" : ", mal_target"}${owner === undefined ? "" : ", mal_owner_pin, mal_owner"});`,
 			"}",
 		];
 	}
@@ -5428,36 +5094,6 @@ export function describeBindingUnit(
 		specifier: ffiModuleSpecifier(library),
 		installer: ffiInstallerSymbol(library),
 		exports: bindingExports(plan).map(({ name }) => name),
-		direct: Object.fromEntries(
-			plan.functions.map((binding) => {
-				const effects = bindingEffects(plan, binding);
-				const scalar = scalarEntry(library, plan, binding);
-				const result = directResult(binding);
-				const borrows = binding.params.flatMap(({ value }, argument) =>
-					value.kind === "record"
-						? [
-								{
-									argument,
-									fields: plan.records.get(value.name)!.fields.map((field) => field.name),
-								},
-							]
-						: [],
-				);
-				const fields = intoFields(binding, plan.records);
-				return [
-					binding.name,
-					{
-						symbol: directSymbol(library, binding.name),
-						arity: binding.params.length,
-						callsUserCode: effects.input || effects.native || effects.cleanup,
-						...(scalar === undefined ? {} : { scalar }),
-						...(result === undefined ? {} : { result }),
-						...(borrows.length === 0 ? {} : { borrows }),
-						...(fields === undefined ? {} : { into: { fields } }),
-					},
-				];
-			}),
-		),
 	};
 }
 
@@ -5486,56 +5122,16 @@ export function generateBindingUnit(
 		for (const field of handle.fields) writer.need(field.value, "output");
 	}
 
-	const scalarBindings = bindings.flatMap((binding) => {
-		const entry = exported(binding.name)
-			? scalarEntry(library, plan, binding)
-			: undefined;
-		return entry === undefined ? [] : [{ binding, entry }];
-	});
-	const scalarFunctions = [
-		...(scalarBindings.some(
-			({ entry }) =>
-				entry.result.kind === "number" ||
-				entry.parameters.some((type) => type.kind === "number"),
-		)
-			? [
-					// Native storage must preserve the checked entry's NaN bit canonicalization.
-					"static inline double mal_ffi_scalar_number(double value) {",
-					"\tMalValue bits = mal_ffi_from_number(value);",
-					"\t__builtin_memcpy(&value, &bits, sizeof(value));",
-					"\treturn value;",
-					"}",
-				]
-			: []),
-		...scalarBindings.flatMap(({ binding, entry }) => scalarFunction(binding, entry)),
-	];
-	const functions = [
-		...scalarFunctions,
-		...bindings.flatMap((binding) => [
-			"",
-			...(viewParameters(binding).length === 0
-				? []
-				: writer.function(binding, undefined, true)),
-			// Also emitted for an async twin alone, which shares its static registration
-			// state; the C compiler drops the unread static functions.
-			...writer.function(binding),
-			...(exported(binding.name)
-				? directEntry(
-						library,
-						binding,
-						Object.values(bindingEffects(plan, binding)).some(Boolean) ||
-							binding.params.some(
-								({ value }) =>
-									value.kind === "callback" ||
-									(value.kind === "handle" && writer.managedFamily(value.name)),
-							),
-					)
-				: []),
-			...(binding.async === undefined
-				? []
-				: writer.asyncFunction(binding, binding.async)),
-		]),
-	];
+	const functions = bindings.flatMap((binding) => [
+		"",
+		...(viewParameters(binding).length === 0
+			? []
+			: writer.function(binding, undefined, true)),
+		// Also emitted for an async twin alone, which shares its static registration
+		// state; the C compiler drops the unread static functions.
+		...writer.function(binding),
+		...(binding.async === undefined ? [] : writer.asyncFunction(binding, binding.async)),
+	]);
 	const constants = plan.constants.flatMap((constant) => [
 		"",
 		...writer.constant(constant),
@@ -5556,7 +5152,7 @@ export function generateBindingUnit(
 		...dispatch.cases.flatMap((binding, index) => [
 			`\t\tcase ${String(index)}:`,
 			`\t\t\tif (mal_argc != ${String(binding.params.length + 1)}) { mal_ffi_expected(vm, &mal_site, "the declared argument count for this signature"); return mal_ffi_undefined(); }`,
-			`\t\t\treturn mal_ffi_call_${binding.name}(vm, mal_args + 1, mal_argc - 1, true${hasInto(binding) ? ", nullptr, nullptr" : ""});`,
+			`\t\t\treturn mal_ffi_call_${binding.name}(vm, mal_args + 1, mal_argc - 1);`,
 		]),
 		'\t\tdefault: mal_ffi_expected(vm, &mal_site, "a declared variadic signature"); return mal_ffi_undefined();',
 		"\t}",
