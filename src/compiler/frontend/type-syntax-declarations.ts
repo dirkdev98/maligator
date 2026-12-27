@@ -10,22 +10,22 @@ import {
 export class TypeDeclarations extends TypeGrammar {
 	readonly #namespaces = new ExpressionStack();
 
-	tryDeclaration(): boolean {
+	tryDeclaration(prologue = false): boolean {
 		const start = this.start;
 		const base = this.#namespaces.length;
 		if (!this.declaration(false)) return false;
 		this.#namespaceMembers(base);
-		this.eraseStatement(start);
+		this.eraseStatement(start, prologue);
 		return true;
 	}
 
-	tryImportDeclaration(start: number): boolean {
+	tryImportDeclaration(start: number, prologue = false): boolean {
 		if (this.typeImportStart()) {
 			this.scan();
 			if (isTypeName(this.token) && this.peek() === Token.Equals)
 				this.unsupported("import equals declaration", start);
 			this.typeImportClause();
-			this.eraseStatement(start);
+			this.eraseStatement(start, prologue);
 			return true;
 		}
 		if (isTypeName(this.token) && this.peek() === Token.Equals)
@@ -33,15 +33,15 @@ export class TypeDeclarations extends TypeGrammar {
 		return false;
 	}
 
-	tryExportDeclaration(start: number, isDefault = false): boolean {
+	tryExportDeclaration(start: number, isDefault = false, prologue = false): boolean {
 		if (this.at(Token.Equals)) this.unsupported("export assignment", start);
 		if (this.word(Token.Function) || this.word(Token.Async))
-			return this.tryFunctionOverload(start, isDefault);
+			return this.tryFunctionOverload(start, isDefault, prologue);
 		if (isDefault && !this.word(Token.Interface)) return false;
 		const base = this.#namespaces.length;
 		if (!this.erasedExport(false, undefined, start)) return false;
 		this.#namespaceMembers(base);
-		this.eraseStatement(start);
+		this.eraseStatement(start, prologue);
 		return true;
 	}
 
@@ -72,7 +72,7 @@ export class TypeDeclarations extends TypeGrammar {
 		this.erase(start);
 	}
 
-	tryOverload(start: number): boolean {
+	tryOverload(start: number, prologue = false): boolean {
 		if (this.at(Token.OpenBrace)) return false;
 		if (
 			!this.at(Token.Semicolon) &&
@@ -82,7 +82,7 @@ export class TypeDeclarations extends TypeGrammar {
 		)
 			return false;
 		this.statementEnd();
-		this.eraseStatement(start);
+		this.eraseStatement(start, prologue);
 		return true;
 	}
 
@@ -110,7 +110,7 @@ export class TypeDeclarations extends TypeGrammar {
 	}
 
 	/** Signatures never introduce a JavaScript binding. */
-	tryFunctionOverload(start = this.start, anonymous = false): boolean {
+	tryFunctionOverload(start = this.start, anonymous = false, prologue = false): boolean {
 		const async = this.word(Token.Async);
 		if (!this.word(Token.Function) && !(async && this.peek(true) === Token.Function))
 			return false;
@@ -129,12 +129,15 @@ export class TypeDeclarations extends TypeGrammar {
 			this.expectWord(Token.Function, "Expected 'function' in overload");
 			if (!anonymous || isTypeName(this.token)) this.name("Expected a function name");
 			this.signature();
-			return this.tryOverload(start);
+			return this.tryOverload(start, prologue);
 		});
 	}
 
 	#couldBeOverload(): boolean {
-		if (this.at(Token.LessThan)) return true;
+		if (this.at(Token.LessThan) && !this.guess(() => {
+			this.typeParametersRaw();
+			return true;
+		})) return false;
 		if (!this.at(Token.OpenParen)) return false;
 		const follower = this.host.parenFollower();
 		if (follower === Token.OpenBrace) return false;
@@ -155,7 +158,7 @@ export class TypeDeclarations extends TypeGrammar {
 		} while (this.take(Token.Comma) && !this.at(Token.OpenBrace));
 	}
 
-	private eraseStatement(start: number): void {
+	private eraseStatement(start: number, prologue = false): void {
 		// The erased statement can be the only barrier to a continuation or a directive.
 		const token = this.token;
 		const separator =
@@ -167,7 +170,7 @@ export class TypeDeclarations extends TypeGrammar {
 			token === Token.Minus ||
 			token === Token.Slash ||
 			token === Token.SlashEquals ||
-			token === Token.StringLiteral;
+			(token === Token.StringLiteral && !prologue);
 		this.erase(start, this.end, separator ? ";" : undefined);
 	}
 

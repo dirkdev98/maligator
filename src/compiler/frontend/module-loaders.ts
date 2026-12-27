@@ -237,7 +237,8 @@ export function moduleLoaders(
 	const literals = new Map<number, string>();
 	const createdRequires = new Map<number, string>();
 	const createdImports = new Map<string, number>();
-	const metaSpecifiers = new Set<string>();
+	/** The requests that `import.meta.resolve` gets, or a `resolve` that can turn out to be it. */
+	const metaRequests: Array<number> = [];
 	const workerRequests: Array<WorkerRequest & { readonly order: number }> = [];
 	const created: Array<{ base: string | undefined; resolve: boolean; forward: number }> =
 		[];
@@ -323,6 +324,16 @@ export function moduleLoaders(
 		});
 	}
 	for (const node of workers) reportWorker(node);
+	const metaSpecifiers = new Set<string>();
+	for (const node of metaRequests) {
+		// Only by now it's known which of them are a loader's, whose requests have aliases too.
+		const specifier = literals.get(position(node)) ?? literal(node)!;
+		if (
+			specifier.startsWith(ALIAS_REQUEST_PREFIX) ||
+			/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(specifier)
+		)
+			metaSpecifiers.add(specifier);
+	}
 	return {
 		createdRequires,
 		literals,
@@ -969,12 +980,8 @@ export function moduleLoaders(
 		}
 		operands.end = starts.end = Math.max(1, from - (isMethod ? 2 : 1));
 		give(node, start);
-		if (worker) {
-			const path = callPath(node);
-			if (path !== undefined) values.set(node, Value.path, rememberPath(path));
-			workers.push(node);
-		}
 		if (construct) {
+			if (worker) addWorker(node);
 			handOut(callee);
 			return;
 		}
@@ -993,7 +1000,7 @@ export function moduleLoaders(
 					(Flag.require | Flag.identifier)
 				) {
 					const aliased = aliasedRequest(options.aliases, request, "require");
-					if (aliased !== request) literals.set(requestedAt, aliased);
+					rewrite(argument, aliased);
 					required.push({ text: aliased, at: requestedAt });
 					const loader = hostLoader(
 						hostImportSlot(canonicalHostSpecifier(aliased), NODE_HOST_NAMESPACE),
@@ -1009,7 +1016,7 @@ export function moduleLoaders(
 						(calleeFlags & Flag.wrapperResolve) !== 0
 							? aliasedRequest(options.aliases, request, "require")
 							: request;
-					if (aliased !== request) literals.set(requestedAt, aliased);
+					rewrite(argument, aliased);
 					resolved.set(aliased, {
 						...place(requestedAt),
 						names: [],
@@ -1029,17 +1036,27 @@ export function moduleLoaders(
 				(calleeFlags & Flag.possibleMetaResolve) !== 0
 					? request
 					: aliasedRequest(options.aliases, request, "import");
-			if (aliased !== request) literals.set(position(argument), aliased);
-			if (
-				(calleeFlags & Flag.computedMetaResolve) === 0 &&
-				(aliased.startsWith(ALIAS_REQUEST_PREFIX) ||
-					/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(aliased))
-			)
-				metaSpecifiers.add(aliased);
+			rewrite(argument, aliased);
+			if ((calleeFlags & Flag.computedMetaResolve) === 0) metaRequests.push(argument);
 		}
 		if (isMethod && text(callee) === "valueOf")
 			follow(values.get(callee, Value.receiver), node);
 		follow(callee, node, Follow.call);
+		// A path can come from the request of a `resolve`, which has its alias by now.
+		if (worker) addWorker(node);
+	}
+
+	/** Makes the literal `request` ask for `aliased`, here and in the code. */
+	function rewrite(request: number, aliased: string): void {
+		if (aliased === literal(request)) return;
+		literals.set(position(request), aliased);
+		values.set(request, Value.name, names.intern(aliased) + 1);
+	}
+
+	function addWorker(call: number): void {
+		const path = callPath(call);
+		if (path !== undefined) values.set(call, Value.path, rememberPath(path));
+		workers.push(call);
 	}
 
 	function follow(from: number, to: number, kind: number = Follow.value, at = 0): void {

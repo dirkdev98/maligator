@@ -646,8 +646,10 @@ function planMistake(reader: BodyReader): string | undefined {
 		const op = words[at++]!;
 		if (!inRange(op, reader.header(Header.operations))) return `the plan has a step at @${op}`;
 		const cells = count(1);
-		const functions = count(1);
-		if (cells < 0 || functions < 0 || 2 * cells + functions > words.length - at)
+		// The start of a scope inverts its count, so any word is one.
+		const functionCount = words[at++] ?? Infinity;
+		const functions = functionCount < 0 ? ~functionCount : functionCount;
+		if (cells < 0 || 2 * cells + functions > words.length - at)
 			return "the plan is cut off";
 		for (let index = 0; index < cells; index++)
 			if (!isCell()) return `the plan has no local for cell ${index} at @${op}`;

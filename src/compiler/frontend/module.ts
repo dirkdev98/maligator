@@ -248,14 +248,7 @@ export function lowerCandidateModule(
 		});
 	};
 	const scope = new Map<string, ModuleBinding>();
-	const embeds = bindModuleEmbeds(
-		id,
-		text,
-		program,
-		parsed.functions,
-		names,
-		options.aliases,
-	);
+	const embeds = bindModuleEmbeds(id, text, program, parsed.functions, names);
 	const links = bindModuleLinks(
 		program,
 		names,
@@ -325,10 +318,10 @@ export function lowerCandidateModule(
 			if (
 				bySlot.get(slot)?.length !== 1 ||
 				repeatedSlots.has(slot) ||
-				provisional.writes.has(name) ||
-				provisional.nestedWrites.has(name) ||
+				provisional.writes?.has(name) ||
+				provisional.nestedWrites?.has(name) ||
 				facts.some(
-					({ writes, nestedWrites }) => writes.has(name) || nestedWrites.has(name),
+					({ writes, nestedWrites }) => writes?.has(name) || nestedWrites?.has(name),
 				)
 			)
 				continue;
@@ -469,16 +462,16 @@ export function lowerCandidateModule(
 		enumSkips,
 		input,
 	);
-	const writes = bodyFacts.writes;
-	const nestedWrites = bodyFacts.nestedWrites;
+	const writes = new Set(bodyFacts.writes);
+	const nestedWrites = new Set(bodyFacts.nestedWrites);
 	const moduleEval = bodyFacts.directEval || facts.some(({ directEval }) => directEval);
 	const mentioned = new Set(localExports.values());
 	if (bodyFacts.captures !== undefined)
 		for (const name of bodyFacts.captures) mentioned.add(name);
 	for (const fact of facts) {
 		for (const name of fact.names) mentioned.add(name);
-		for (const name of fact.writes) nestedWrites.add(name);
-		for (const name of fact.nestedWrites) nestedWrites.add(name);
+		for (const written of [fact.writes, fact.nestedWrites])
+			if (written !== undefined) for (const name of written) nestedWrites.add(name);
 	}
 	const single = new Set<string>();
 	if (!moduleEval) {

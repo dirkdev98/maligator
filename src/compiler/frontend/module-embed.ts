@@ -9,8 +9,6 @@ import type {
 } from "../embed-requests.ts";
 import { locate } from "../lowered-declaration.ts";
 import { EMBED_SOURCE_MODULE } from "../node-host.ts";
-import { aliasedRequest } from "../request-names.ts";
-import type { RequestAliases } from "../request-names.ts";
 import { FieldKind } from "./expressions-object.ts";
 import { BodyReader, HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
@@ -41,15 +39,10 @@ export function bindModuleEmbeds(
 	program: ProgramBody,
 	functions: ReadonlyArray<ParsedFunction>,
 	names: NameTable,
-	aliases: RequestAliases | undefined,
 ): ModuleEmbeds {
 	const bindings = new Map<string, Binding>();
 	for (const item of program.links) {
-		if (
-			item.request === undefined ||
-			aliasedRequest(aliases, item.request.specifier, "import") !== EMBED_SOURCE_MODULE
-		)
-			continue;
+		if (item.request?.specifier !== EMBED_SOURCE_MODULE) continue;
 		if (item.kind !== "import")
 			fail(
 				item.start,

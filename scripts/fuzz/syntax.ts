@@ -49,6 +49,8 @@ export interface ProgramShape {
 	readonly withClasses: boolean;
 	readonly withSuspension: boolean;
 	readonly withDynamicScope: boolean;
+	/** Whether it loads modules by more than imports and `require`, which only files can. */
+	readonly withLoaders: boolean;
 }
 
 interface Scope {
@@ -171,6 +173,21 @@ const KNOWN = [
 	"new URL('./x.js', a)",
 ];
 
+/** Requests that loader programs make: of the modules that load others, of files and of a package. */
+const REQUESTS = [
+	"node:module",
+	"module",
+	"loader-kit",
+	"node:process",
+	"#runtime",
+	"node:fs",
+	"node:worker_threads",
+	"./y.cjs",
+	"./y.js",
+	"crew",
+];
+const LOADER_REQUESTS = REQUESTS.slice(0, 5);
+
 /** Random programs of the whole language, with so few names that their scopes meet. */
 export function writeProgram(choices: Choices, shape: ProgramShape): string {
 	return new ProgramWriter(choices, shape).program();
@@ -223,6 +240,8 @@ class ProgramWriter {
 
 	#programItem(place: Place): string {
 		const { goal } = this.#shape;
+		if (this.#shape.withLoaders && this.#choices.chance(0.35))
+			return this.#loaderItem(place);
 		if (goal === "module" && this.#choices.chance(0.3)) return this.#moduleItem(place);
 		if (goal === "commonjs" && this.#choices.chance(0.2))
 			return this.#commonJsItem(place);
@@ -310,6 +329,76 @@ class ProgramWriter {
 			[1, () => `(${this.#operand(place)}, import.meta.url);`],
 			[1, () => `import(${file}).then((${this.#name(place)}) => ${this.#name(place)});`],
 		])();
+	}
+
+	#loaderItem(place: Place): string {
+		const choices = this.#choices;
+		const isModule = this.#shape.goal === "module";
+		const file = JSON.stringify(choices.of(LOADER_REQUESTS));
+		const kind = choices.of(["const", "const", "let", "var"]);
+		const name = () =>
+			kind === "var" ? this.#variableName(place) : this.#lexicalName(place);
+		const taken = () =>
+			choices.of([
+				() => name(),
+				() => `{ createRequire: ${name()} }`,
+				() => `{ getBuiltinModule: ${name()} }`,
+				() => `{ default: ${name()} }`,
+			])();
+		const made = () => `${kind} ${name()} = ${this.#loading(place)};`;
+		if (isModule)
+			return choices.of<() => string>([
+				() => `import { createRequire as ${this.#lexicalName(place)} } from ${file};`,
+				() => `import { getBuiltinModule as ${this.#lexicalName(place)} } from ${file};`,
+				() => `import ${this.#lexicalName(place)} from ${file};`,
+				() => `import * as ${this.#lexicalName(place)} from ${file};`,
+				() => `export { ${choices.of(["createRequire", "Module"])} as p } from ${file};`,
+				() => `export * from ${file};`,
+				() => `${kind} ${taken()} = await import(${file});`,
+				made,
+				made,
+				() => `export ${made()}`,
+			])();
+		return choices.of<() => string>([
+			() => `${kind} ${taken()} = require(${file});`,
+			() => `exports.p = ${this.#loading(place)};`,
+			made,
+			made,
+		])();
+	}
+
+	/** An expression that can make a loader, hand it on or load with it. */
+	#loading(place: Place): string {
+		const choices = this.#choices;
+		const isModule = this.#shape.goal === "module";
+		const a = this.#name(place);
+		const request = choices.chance(0.2)
+			? this.#name(place)
+			: JSON.stringify(choices.of(REQUESTS));
+		const base = isModule
+			? choices.of(["import.meta.url", '"/x.js"', "b"])
+			: "__filename";
+		return choices.of([
+			`${a}(${base})`,
+			`${a}(${base})(${request})`,
+			`${a}.createRequire(${base})`,
+			`${a}.default.createRequire(${base})`,
+			`${a}(${request})`,
+			`${a}(${request})`,
+			`${a}.resolve(${request})`,
+			`${a}.getBuiltinModule(${request})`,
+			`${a}.getBuiltinModule`,
+			`process.getBuiltinModule(${request})`,
+			`import(${request})`,
+			`(${a} || ${this.#name(place)})`,
+			`({ p: ${a} })`,
+			`new Worker(new URL(${request}, ${base}))`,
+			`new Worker(${a}.resolve(${request}))`,
+			isModule ? `import.meta.resolve(${request})` : `require(${request})`,
+			isModule ? "import.meta" : `require.resolve(${request})`,
+			isModule ? `new URL(${request}, import.meta.url)` : "require",
+			isModule ? a : "module.require",
+		]);
 	}
 
 	#commonJsItem(place: Place): string {
@@ -775,6 +864,7 @@ class ProgramWriter {
 				() => `eval(${choices.of(['"a"', '"var b"', this.#name(place), '"b = 1"'])})`,
 			],
 			[3, () => choices.of(KNOWN)],
+			[this.#shape.withLoaders ? 10 : 0, () => this.#loading(place)],
 			[
 				this.#shape.isTyped ? 4 : 0,
 				() =>

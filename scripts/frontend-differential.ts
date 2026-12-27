@@ -11,6 +11,8 @@ import type { FamilyIr } from "../src/compiler/ir.ts";
 import { Op } from "../src/compiler/ir.ts";
 import { optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
 import type { LoweredDeclaration } from "../src/compiler/lowered-declaration.ts";
+import { ALIAS_REQUEST_PREFIX } from "../src/compiler/request-names.ts";
+import type { RequestAliases } from "../src/compiler/request-names.ts";
 import { RUNTIME } from "../src/compiler/runtime-operations.ts";
 import {
 	analyzeLoweredModule,
@@ -35,7 +37,7 @@ import { Choices, PROGRAM_GOALS, writeProgram } from "./fuzz/syntax.ts";
 import { isMainModule } from "./main-module.ts";
 
 type LoweredModule = ReturnType<typeof lowerModuleDeclarations>;
-type Policy = Pick<AnalyzeOptions, "evalPolicy" | "mutablePrimordials">;
+type Policy = Pick<AnalyzeOptions, "aliases" | "evalPolicy" | "mutablePrimordials">;
 
 export interface Difference {
 	/** The first path at which the answers differ, or what the frontends say of the program. */
@@ -689,6 +691,28 @@ function excerpt(file: string, choices: Choices): string {
 	return text.slice(part.start, part.end);
 }
 
+/** Other names for some of the requests that `text` can make, as the driver finds them. */
+function aliasesIn(text: string, choices: Choices): RequestAliases {
+	const aliases: Record<string, RequestAliases[string]> = {};
+	const written = text.matchAll(
+		/\b(?:from|import|require|resolve|getBuiltinModule)\s*\(?\s*(["'])([^"'\\\n]+)\1/g,
+	);
+	for (const [, , specifier] of written) {
+		if (choices.chance(0.4)) continue;
+		const builtin = () =>
+			choices.of(["node:module", "module", "node:process", "node:fs", "maligator:ffi"]);
+		aliases[specifier!] = choices.weighted<() => RequestAliases[string]>([
+			[4, builtin],
+			[2, () => ALIAS_REQUEST_PREFIX + specifier],
+			[1, () => specifier!],
+			[1, () => ({ import: builtin() })],
+			[1, () => ({ require: builtin() })],
+			[1, () => ({ import: builtin(), require: builtin() })],
+		])();
+	}
+	return aliases;
+}
+
 function makeCase(
 	seed: number,
 	sources: ReadonlyArray<{ file: string }>,
@@ -701,11 +725,8 @@ function makeCase(
 	const from = sources.length === 0 ? undefined : choices.of(sources);
 	const isTyped = from === undefined ? choices.chance(0.2) : /ts$/.test(from.file);
 	const file = `case.${isTyped ? "ts" : extension}`;
-	const policy: Policy = choices.weighted([
-		[8, {}],
-		[1, { mutablePrimordials: true }],
-		[goal === "sloppy" || goal === "strict" ? 0 : 1, { evalPolicy: true }],
-	] as const);
+	const isFile = goal === "module" || goal === "commonjs";
+	const withLoaders = isFile && from === undefined && choices.chance(0.2);
 	let text =
 		from === undefined
 			? writeProgram(choices, {
@@ -715,6 +736,7 @@ function makeCase(
 					withClasses: choices.chance(0.4),
 					withSuspension: choices.chance(0.35),
 					withDynamicScope: choices.chance(0.12),
+					withLoaders,
 				})
 			: excerpt(from.file, choices);
 	const read = readSyntaxFor(file, goal);
@@ -725,6 +747,12 @@ function makeCase(
 		// Most mutations that break a program break it for good, so only a few go on.
 		if (read(next) !== undefined || choices.chance(0.05)) text = next;
 	}
+	const policy = choices.weighted<() => Policy>([
+		[8, () => ({})],
+		[1, () => ({ mutablePrimordials: true })],
+		[isFile ? 1 : 0, () => ({ evalPolicy: true })],
+		[withLoaders ? 8 : isFile ? 1 : 0, () => ({ aliases: aliasesIn(text, choices) })],
+	])();
 	return {
 		file,
 		goal,
@@ -852,13 +880,7 @@ With files, compares those in the goal given or the one of their extension.`);
 		origin,
 	} of findings)
 		console.log(
-			`\n${group}  (${seen.get(group) ?? 0}x) [${goal}${file.endsWith("ts") ? " ts" : ""}${Object.keys(
-				policy,
-			)
-				.map((name) => ` ${name}`)
-				.join(
-					"",
-				)}] ${origin}\n  ${source}\n  candidate ${candidate}\n  control   ${control}`,
+			`\n${group}  (${seen.get(group) ?? 0}x) [${goal}${file.endsWith("ts") ? " ts" : ""}${Object.keys(policy).length > 0 ? ` ${JSON.stringify(policy)}` : ""}] ${origin}\n  ${source}\n  candidate ${candidate}\n  control   ${control}`,
 		);
 	const directory = join(".cache", "parser-rewrite", "differential");
 	mkdirSync(directory, { recursive: true });
