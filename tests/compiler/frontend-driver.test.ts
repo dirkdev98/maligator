@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
+import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { firstDifference } from "./frontend-evidence.ts";
 import { mixedNesting } from "./frontend-nesting.ts";
 import { compareFrontends, parsed } from "./frontend-testing.ts";
 
@@ -63,4 +67,42 @@ test("rejects a repeated exported var at its second written binding", () => {
 		message: "Duplicate export of 'parcel'",
 		start: source.lastIndexOf("parcel"),
 	});
+});
+
+test("reuses a function's source facts after an edit outside its body", () => {
+	const declaration =
+		'function shade(value) { (Object).defineProperty(value, "light", {}); }';
+	const source = `${declaration}\nlet marker = 0;`;
+	const edited = `${declaration}\nlet marker = 1;`;
+	const options = {
+		goal: "module",
+		names: new NameTable(0),
+		statementBoundaries: true,
+		lockedWriteSites: true,
+	} as const;
+	const before = parsed(source, options);
+	const resident = new ResidentBodies(
+		{ text: source, options, parsed: before },
+		edited,
+		options,
+	);
+	const after = parsed(edited, { ...options, resident });
+	const body = before.functions[0]!.body;
+	expect(after.functions[0]!.body).toBe(body);
+	expect(after.statementBoundaries!.get(body)).toEqual(
+		before.statementBoundaries!.get(body),
+	);
+	expect(after.lockedWriteSites!.get(body)).toEqual(before.lockedWriteSites!.get(body));
+});
+
+test("keeps a top-level destructuring declaration with no bindings", () => {
+	const source = "const limit = 1, {} = null, next = 2; export { limit, next };";
+	const expected = lowerModuleDeclarations("entry.mjs", "dependency", source, {});
+	const actual = lowerCandidateModule("entry.mjs", "dependency", source, {});
+	expect(firstDifference(actual.declarations, expected.declarations)).toBeUndefined();
+});
+
+test("retains a parameter separated from the others by a class name", () => {
+	const source = "function entry(value = class Marker {}, read) { return () => read; }";
+	expect(compareFrontends(source).different).toEqual([]);
 });

@@ -59,6 +59,8 @@ export interface SharedDeclarations {
 	readonly functions: ReadonlyArray<number>;
 	/** Those that no function has. */
 	readonly variables: ReadonlyArray<number>;
+	/** Those of functions that a `var` declares as well. */
+	readonly repeated?: Iterable<number>;
 }
 
 /**
@@ -71,8 +73,11 @@ export class SharedNames {
 	/** By name: where the last statement is that declares it. */
 	readonly #positions = new Map<number, number>();
 	readonly #functions = new Set<number>();
+	#repeated: Set<number> | undefined;
 
 	declare(name: number, position: number, isFunction: boolean): void {
+		if (this.#positions.has(name) && this.#functions.has(name) !== isFunction)
+			(this.#repeated ??= new Set()).add(name);
 		this.#positions.set(name, position);
 		if (!isFunction) return;
 		this.#functions.delete(name);
@@ -89,6 +94,7 @@ export class SharedNames {
 		return {
 			functions: [...this.#functions],
 			variables: [...this.#positions.keys()].filter((name) => !this.#functions.has(name)),
+			repeated: this.#repeated,
 		};
 	}
 }

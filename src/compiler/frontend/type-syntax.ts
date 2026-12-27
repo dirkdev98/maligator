@@ -21,7 +21,6 @@ function expressionAfterArguments(token: Token): boolean {
 		token === Token.Class ||
 		token === Token.New ||
 		token === Token.Import ||
-		token === Token.Await ||
 		token === Token.At ||
 		token === Token.Typeof ||
 		token === Token.Void ||

@@ -9,6 +9,7 @@
 
 import type { Checkpoints } from "./columns.ts";
 import { idPartRanges, idStartRanges } from "./identifier-tables.ts";
+import { hashUnit } from "./names.ts";
 import type { NameTable } from "./names.ts";
 import { Token, TokenFlag, wordToken } from "./tokens.ts";
 
@@ -46,8 +47,17 @@ function isIdPart(cp: number): boolean {
 	return inRanges(idPartRanges, cp);
 }
 
+/** By an ASCII code unit: 1 if `isIdPart` holds for it. */
+const ASCII_ID_PART = Uint8Array.from({ length: 128 }, (_, cp) => Number(isIdPart(cp)));
+
 function isLineTerminator(ch: number): boolean {
 	return ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029;
+}
+
+function hasLineTerminator(text: string, start: number, end: number): boolean {
+	for (let at = start; at < end; at++)
+		if (isLineTerminator(text.charCodeAt(at))) return true;
+	return false;
 }
 
 function isWhitespace(ch: number): boolean {
@@ -77,6 +87,118 @@ function hexValue(ch: number): number {
 	return -1;
 }
 
+/** What comes before a point in a skim, where that isn't a word or brackets; see `Scanner.skim`. */
+export const Before = {
+	/** An operator or an opening bracket: anything that a value still has to follow. */
+	operator: -1,
+	/** A string, a template or a regular expression. */
+	literal: -2,
+} as const;
+
+/** The reserved words that a value follows. */
+const reservedOperators: ReadonlyArray<string> =
+	"case delete do else in instanceof new return throw typeof void".split(" ");
+const reservedOperatorWords: ReadonlySet<string> = new Set(reservedOperators);
+/** Also those that can be names, which a `/` rarely comes after. */
+const operatorWords: ReadonlySet<string> = new Set([
+	...reservedOperators,
+	"await",
+	"of",
+	"yield",
+]);
+/** The words with a head in parentheses that a statement follows. */
+const headWords: ReadonlySet<string> = new Set(["for", "if", "while", "with"]);
+
+/** Where a comment that no line terminator ends stops, or the text. */
+function lineCommentEnd(text: string, start: number): number {
+	let at = start;
+	while (at < text.length && !isLineTerminator(text.charCodeAt(at))) at++;
+	return at;
+}
+
+/** Where the word or number at `start` ends. The dots of a number belong to it. */
+function wordEnd(text: string, start: number): number {
+	const isNumber = isDigit(text.charCodeAt(start));
+	let at = start;
+	while (at < text.length) {
+		const ch = text.charCodeAt(at);
+		if (ch === 92) {
+			at += 2;
+			if (text.charCodeAt(at) === 123)
+				while (at < text.length && text.charCodeAt(at++) !== 125);
+		} else if (
+			ch < 128
+				? ASCII_ID_PART[ch] === 1 || ch === 35 || (ch === 46 && isNumber)
+				: !isWhitespace(ch) && !isLineTerminator(ch)
+		)
+			at++;
+		else break;
+	}
+	return at;
+}
+
+/** Where the word that ends at `end` starts, or `end` if none does. */
+function wordStart(text: string, end: number): number {
+	let at = end;
+	while (at > 0 && ASCII_ID_PART[text.charCodeAt(at - 1)] === 1) at--;
+	return at;
+}
+
+/** Where the last character before `at` ends that is no whitespace. */
+function endBefore(text: string, at: number): number {
+	let end = at;
+	while (end > 0) {
+		const ch = text.charCodeAt(end - 1);
+		if (!isWhitespace(ch) && !isLineTerminator(ch)) break;
+		end--;
+	}
+	return end;
+}
+
+/** Where the string that `quote` starts right before `start` ends, or its line. */
+function stringEnd(text: string, start: number, quote: number): number {
+	let at = start;
+	while (at < text.length) {
+		const ch = text.charCodeAt(at++);
+		if (ch === quote) return at;
+		if (ch === 92)
+			at += text.charCodeAt(at) === 13 && text.charCodeAt(at + 1) === 10 ? 2 : 1;
+		else if (ch === 10 || ch === 13) return at - 1;
+	}
+	return text.length;
+}
+
+/** Where the piece of a template from `start` on ends, with the backtick or the `${` after it. */
+function templatePieceEnd(text: string, start: number): number {
+	let at = start;
+	while (at < text.length) {
+		const ch = text.charCodeAt(at++);
+		if (ch === 96) return at;
+		if (ch === 92) at++;
+		else if (ch === 36 && text.charCodeAt(at) === 123) return at + 1;
+	}
+	return text.length;
+}
+
+/**
+ * Where the body of the regular expression from `start` on ends, with the `/` after it, or `start`
+ * if the line has no such `/`.
+ */
+function regExpBodyEnd(text: string, start: number): number {
+	let inClass = false;
+	let at = start;
+	while (at < text.length) {
+		const ch = text.charCodeAt(at);
+		if (isLineTerminator(ch)) break;
+		at++;
+		if (ch === 92) at++;
+		else if (ch === 91) inClass = true;
+		else if (ch === 93) inClass = false;
+		else if (ch === 47 && !inClass) return at;
+	}
+	return start;
+}
+
 /**
  * The lexical scanner. It holds one current token in mutable fields; decoded values are
  * computed on request. Line starts are collected as line terminators are crossed, and going
@@ -95,7 +217,7 @@ export class Scanner {
 	/** Where the token before the current one ends. */
 	previousEnd = 0;
 	flags = 0;
-	/** What `names` calls the current identifier or keyword. */
+	/** What `names` calls the current identifier, keyword or private name, which has its `#`. */
 	name = 0;
 	/** Offsets at which each line starts; `lineStarts[0]` is 0. */
 	readonly lineStarts: Array<number> = [0];
@@ -347,6 +469,223 @@ export class Scanner {
 		}
 	}
 
+	/**
+	 * Goes on to the next bracket or part of a template, for a look ahead that asks where brackets
+	 * end. It names nothing, records no lines and reports no errors, as the parser scans all of it
+	 * afterwards. In valid code it finds the same brackets as `scan`.
+	 *
+	 * `before` is what is right before `pos`, which tells a division from a regular expression:
+	 * where the word there starts, or the bracket that one there closed, or else a `Before`. In
+	 * the `head` of a loop it also stops at `;`, `?`, `:` and the operators `in` and `of`.
+	 */
+	skim(before: number, head: boolean): Token {
+		const { text } = this;
+		let at = this.pos;
+		for (;;) {
+			at = this.skipTrivia(at);
+			if (at >= text.length) return this.skimmed(at, 0, Token.EndOfFile);
+			const ch = text.charCodeAt(at);
+			if (ch >= 128 || ASCII_ID_PART[ch] === 1 || ch === 35 || ch === 92) {
+				const start = at;
+				at = wordEnd(text, start);
+				if (head && before !== Before.operator) {
+					const operator = this.iterationOperator(start, at);
+					if (operator !== undefined && !this.isWordOf(reservedOperatorWords, before))
+						return this.skimmed(start, at - start, operator);
+				}
+				before = start;
+				continue;
+			}
+			switch (ch) {
+				case 40:
+					return this.skimmed(at, 1, Token.OpenParen);
+				case 41:
+					return this.skimmed(at, 1, Token.CloseParen);
+				case 91:
+					return this.skimmed(at, 1, Token.OpenBracket);
+				case 93:
+					return this.skimmed(at, 1, Token.CloseBracket);
+				case 123:
+					return this.skimmed(at, 1, Token.OpenBrace);
+				case 125:
+					return this.skimmed(at, 1, Token.CloseBrace);
+				case 34:
+				case 39:
+					at = stringEnd(text, at + 1, ch);
+					before = Before.literal;
+					continue;
+				case 96: {
+					const start = at;
+					at = templatePieceEnd(text, start + 1);
+					if (text.charCodeAt(at - 1) === 123)
+						return this.skimmed(start, at - start, Token.TemplateHead);
+					before = Before.literal;
+					continue;
+				}
+				case 47: // /
+					at++;
+					if (!this.isDividedAfter(before)) {
+						const end = regExpBodyEnd(text, at);
+						// Without an end it is a division after a name such as `yield`.
+						if (end > at) {
+							at = end;
+							before = Before.literal;
+							continue;
+						}
+					}
+					before = Before.operator;
+					continue;
+				case 43: // +
+				case 45: // -
+					// `++` and `--` can be on either side of a value.
+					if (text.charCodeAt(at + 1) === ch) at++;
+					else before = Before.operator;
+					break;
+				case 33: // !
+					// After a value on the same line it is an assertion of TypeScript.
+					if (this.hasPrecedingLineBreak()) before = Before.operator;
+					break;
+				case 63: // ?
+					before = Before.operator;
+					if (text.charCodeAt(at + 1) === 63) at++;
+					else if (
+						head &&
+						(text.charCodeAt(at + 1) !== 46 || isDigit(text.charCodeAt(at + 2)))
+					)
+						return this.skimmed(at, 1, Token.Question);
+					break;
+				case 58:
+					if (head) return this.skimmed(at, 1, Token.Colon);
+					before = Before.operator;
+					break;
+				case 59:
+					if (head) return this.skimmed(at, 1, Token.Semicolon);
+					before = Before.operator;
+					break;
+				default:
+					before = Before.operator;
+			}
+			at++;
+		}
+	}
+
+	/** `in` or `of` if the word from `start` to `end` is that, also with an escape in it. */
+	private iterationOperator(start: number, end: number): Token | undefined {
+		let word = this.text.slice(start, end);
+		if (word.includes("\\")) {
+			// The parser stops at an escaped operator to report it, which it can't if it's missed here.
+			this.skimmed(start, end - start, Token.Identifier);
+			this.flags |= TokenFlag.Escaped;
+			word = this.identifierName();
+		}
+		return word === "in" ? Token.In : word === "of" ? Token.Of : undefined;
+	}
+
+	private skimmed(start: number, length: number, token: Token): Token {
+		this.tokenStart = start;
+		this.pos = start + length;
+		return (this.token = token);
+	}
+
+	/** Goes on in a template after a substitution, and says whether another one starts. */
+	skimTemplate(): boolean {
+		this.pos = templatePieceEnd(this.text, this.pos);
+		return this.text.charCodeAt(this.pos - 1) === 123;
+	}
+
+	/**
+	 * What follows the bracket that a skim went on to, if it says what that closed: `=`, or `=>`
+	 * on the same line, or `.` for anything that goes on from a value.
+	 */
+	follower(): Token | undefined {
+		const { text } = this;
+		const at = this.skipTrivia(this.pos);
+		const next = text.charCodeAt(at + 1);
+		switch (text.charCodeAt(at)) {
+			case 61: // =
+				if (next === 62)
+					return this.hasPrecedingLineBreak() ? undefined : Token.EqualsGreaterThan;
+				return next === 61 ? undefined : Token.Equals;
+			case 46: // .
+				return next === 46 || isDigit(next) ? undefined : Token.Dot;
+			case 63: // ?
+				return next === 46 && !isDigit(text.charCodeAt(at + 2)) ? Token.Dot : undefined;
+			case 33: // !
+				return next === 61 ? undefined : Token.Dot;
+			case 60: // < for type arguments, also as `<<`.
+				return next === 61 || (next === 60 && text.charCodeAt(at + 2) === 61)
+					? undefined
+					: Token.Dot;
+			case 40:
+			case 91:
+			case 96:
+				return Token.Dot;
+			default:
+				return undefined;
+		}
+	}
+
+	/** Where the token from `at` on starts. The flags say whether it is on another line. */
+	private skipTrivia(at: number): number {
+		const { text } = this;
+		this.flags = 0;
+		for (; at < text.length; at++) {
+			const ch = text.charCodeAt(at);
+			// Most tokens start right here, with something that isn't any of these.
+			if (ch > 32 && ch < 128 && ch !== 47 && (this.module || (ch !== 60 && ch !== 45)))
+				return at;
+			if (isLineTerminator(ch)) this.flags = TokenFlag.PrecedingLineBreak;
+			else if (isWhitespace(ch)) continue;
+			else if (ch === 47 && text.charCodeAt(at + 1) === 42) {
+				const end = text.indexOf("*/", at + 2);
+				if (end < 0) return text.length;
+				if (hasLineTerminator(text, at, end)) this.flags = TokenFlag.PrecedingLineBreak;
+				at = end + 1;
+			} else if (
+				(ch === 47 && text.charCodeAt(at + 1) === 47) ||
+				(ch === 60 && text.startsWith("<!--", at)) ||
+				(ch === 45 && this.hasPrecedingLineBreak() && text.startsWith("-->", at))
+			)
+				at = lineCommentEnd(text, at) - 1;
+			else return at;
+		}
+		return at;
+	}
+
+	/** Whether a `/` divides what is `before` it, which `skim` explains. */
+	private isDividedAfter(before: number): boolean {
+		if (before < 0) return before === Before.literal;
+		const { text } = this;
+		const ch = text.charCodeAt(before);
+		const end = endBefore(text, before);
+		const start = wordStart(text, end);
+		if (ch !== 40 && ch !== 123)
+			return (
+				!this.isWordOf(operatorWords, before) ||
+				// The `of` of a loop comes after a target, and any other is a name.
+				(text.startsWith("of", before) &&
+					(start < end
+						? this.isWordOf(reservedOperatorWords, start)
+						: !")]}".includes(text[end - 1] ?? ";")))
+			);
+		if (ch === 40) return !this.isWordOf(headWords, start);
+		// Brackets of a block or a body, unless they are where a value has to be.
+		if (start < end) {
+			const word = text.slice(start, end);
+			return word !== "do" && word !== "else" && this.isWordOf(operatorWords, start);
+		}
+		return !");{}>".includes(text[end - 1] ?? ";");
+	}
+
+	/** Whether one of `words` starts at `start`, and not as the name of a property. */
+	private isWordOf(words: ReadonlySet<string>, start: number): boolean {
+		if (start < 0) return false;
+		const { text } = this;
+		if (!words.has(text.slice(start, wordEnd(text, start)))) return false;
+		const end = endBefore(text, start);
+		return text.charCodeAt(end - 1) !== 46 || text.charCodeAt(end - 2) === 46;
+	}
+
 	private fixed(length: number, kind: Token): Token {
 		this.pos += length;
 		return (this.token = kind);
@@ -383,13 +722,20 @@ export class Scanner {
 
 	private scanPrivateName(): Token {
 		this.pos++;
+		if (!isDigit(this.text.charCodeAt(this.pos)) && this.scanAsciiName(hashUnit(0, 35)))
+			return (this.token = Token.PrivateName);
 		const cp = this.peekIdentifierCodePoint();
 		if (cp < 0 || !isIdStart(cp)) {
 			this.error("Invalid character", this.tokenStart);
 			return (this.token = Token.Unknown);
 		}
 		this.scanIdentifierRest();
-		return (this.token = Token.PrivateName);
+		this.token = Token.PrivateName;
+		this.name =
+			this.flags & TokenFlag.Escaped
+				? this.names.intern(`#${this.identifierName()}`)
+				: this.names.intern(this.text, this.tokenStart, this.pos);
+		return this.token;
 	}
 
 	/** The code point at `pos`, resolving a `\u` escape without consuming it; -1 if invalid. */
@@ -401,7 +747,29 @@ export class Scanner {
 		return cp;
 	}
 
+	/**
+	 * Takes the name from `pos` on if it is ASCII without escapes, as nearly all are. `hash` is
+	 * that of the part of the token before `pos`, and whoever calls it knows that no digit is
+	 * there.
+	 */
+	private scanAsciiName(hash: number): boolean {
+		const { text, pos } = this;
+		let at = pos;
+		let unit = 0;
+		while (at < text.length) {
+			unit = text.charCodeAt(at);
+			if (unit >= 128 || ASCII_ID_PART[unit] === 0) break;
+			hash = hashUnit(hash, unit);
+			at++;
+		}
+		if (at === pos || unit >= 128 || unit === 92) return false;
+		this.pos = at;
+		this.name = this.names.intern(text, this.tokenStart, at, hash);
+		return true;
+	}
+
 	private scanIdentifierOrKeyword(): Token {
+		if (this.scanAsciiName(0)) return (this.token = wordToken(this.name));
 		const cp = this.peekIdentifierCodePoint();
 		if (cp < 0 || !isIdStart(cp)) {
 			this.error("Invalid character", this.pos);
@@ -411,7 +779,10 @@ export class Scanner {
 		this.scanIdentifierRest();
 		// `identifierName` reads the kind, which is still that of the token before.
 		this.token = Token.Identifier;
-		this.name = this.names.intern(this.identifierName());
+		this.name =
+			this.flags & TokenFlag.Escaped
+				? this.names.intern(this.identifierName())
+				: this.names.intern(this.text, this.tokenStart, this.pos);
 		return (this.token = wordToken(this.name));
 	}
 

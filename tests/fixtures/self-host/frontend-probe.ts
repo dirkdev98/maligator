@@ -1,5 +1,8 @@
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { emitImage } from "../../../src/compiler/dynamic-source.ts";
+import { compileCandidateDynamicSource } from "../../../src/compiler/frontend/entries-dynamic.ts";
+import { LoadedFiles } from "../../../src/compiler/frontend/entries-loader.ts";
 import { lowerCandidateModule } from "../../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../../src/compiler/frontend/parser.ts";
@@ -10,9 +13,10 @@ import { isTypeScript } from "../../../src/compiler/graph.ts";
  * Prints a digest of what the frontend makes of each file, so that two hosts of the same
  * compiler can be compared.
  *
- *   frontend-probe [--show hir|records] [--parse] [goal=module|commonjs|sloppy|strict] <file>...
+ *   frontend-probe [--show hir|records] [--parse] [goal=<goal>] <file>...
  *
- * A goal holds for the files after it. `--parse` leaves the lowering out. `--show` prints what
+ * A goal holds for the files after it: module, commonjs, sloppy or strict, or what the runtime
+ * compiler takes a text for: eval, script, function or loaded. Of those the image is digested. `--parse` leaves the lowering out. `--show` prints what
  * is digested instead, to find where two hosts part.
  */
 
@@ -83,6 +87,9 @@ function written(value: unknown): string {
 
 const GOALS = ["module", "commonjs", "sloppy", "strict"] as const;
 type Goal = (typeof GOALS)[number];
+/** What the runtime compiler takes a text for. These go on to a portable image. */
+const RUNTIME_GOALS = ["eval", "script", "function", "loaded"] as const;
+type RuntimeGoal = (typeof RUNTIME_GOALS)[number];
 
 function hirOf(file: string, text: string, goal: Goal): string {
 	const parsed = parseProgram(text, {
@@ -112,11 +119,50 @@ function recordsOf(file: string, text: string, goal: Goal): string {
 	}
 }
 
+const POLICY = { mutablePrimordials: false, realms: true, preciseRoots: true };
+const loaded = new LoadedFiles();
+
+function imageOf(file: string, text: string, goal: RuntimeGoal): string {
+	try {
+		if (goal === "loaded") {
+			const commonJS = loaded.loadsCommonJS(file, undefined, () => text);
+			return written(
+				emitImage(loaded.analyze(file, file, text, POLICY, commonJS), POLICY, "/"),
+			);
+		}
+		return written(
+			compileCandidateDynamicSource(
+				goal === "function"
+					? {
+							goal,
+							prefix: "function",
+							parameters: "",
+							body: text,
+							origin: "Function",
+							policy: POLICY,
+						}
+					: {
+							goal: "script",
+							context: goal === "eval" ? "indirect-eval" : "global-script",
+							text,
+							origin: goal,
+							policy: POLICY,
+						},
+			),
+		);
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		return "diagnostics" in error
+			? written(error.diagnostics)
+			: `crash ${error.name}: ${error.message}`;
+	}
+}
+
 function rejected({ kind, start, end, inTypes, message }: Rejection): string {
 	return `rejected ${written({ kind, start, end, inTypes, message })}`;
 }
 
-let goal: Goal = "module";
+let goal: Goal | RuntimeGoal = "module";
 let show: string | undefined;
 let lowers = true;
 const totals: Array<string> = [];
@@ -126,15 +172,21 @@ for (let at = 0; at < words.length; at++) {
 	if (word === "--parse") lowers = false;
 	else if (word === "--show") show = words[++at];
 	else if (word.startsWith("goal=")) {
-		const named = GOALS.find((each) => each === word.slice("goal=".length));
+		const named = [...GOALS, ...RUNTIME_GOALS].find(
+			(each) => each === word.slice("goal=".length),
+		);
 		if (named === undefined) throw new Error(`no goal ${word}`);
 		goal = named;
 	} else {
 		const text = readFileSync(word, "utf8");
-		const made = {
-			...(show === "records" ? {} : { hir: hirOf(word, text, goal) }),
-			...(show === "hir" || !lowers ? {} : { records: recordsOf(word, text, goal) }),
-		};
+		const made: Record<string, string> = {};
+		const atRunTime = RUNTIME_GOALS.find((each) => each === goal);
+		if (atRunTime !== undefined) made.image = imageOf(word, text, atRunTime);
+		else {
+			const ahead = goal as Goal;
+			if (show !== "records") made.hir = hirOf(word, text, ahead);
+			if (show !== "hir" && lowers) made.records = recordsOf(word, text, ahead);
+		}
 		if (show !== undefined) process.stdout.write(`${Object.values(made).join("\n")}\n`);
 		else {
 			const digests = Object.values(made).map((text) => hash("sha256", text));

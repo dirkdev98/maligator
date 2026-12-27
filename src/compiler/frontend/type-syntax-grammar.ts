@@ -29,8 +29,9 @@ const noMatch = new Error("Type syntax did not match");
 
 const MAX_TYPE_NESTING = 5_000;
 
+/** A type is outside any async function for TypeScript, so `await` names one everywhere. */
 export function isTypeName(token: Token): boolean {
-	return token === Token.Identifier || token >= Token.Yield;
+	return token === Token.Identifier || token === Token.Await || token >= Token.Yield;
 }
 
 export function isPropertyName(token: Token): boolean {

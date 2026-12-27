@@ -21,6 +21,7 @@ import type {
 	ReleaseMessage,
 	ReplyEnvelope,
 	RequestEnvelope,
+	SavedVersion,
 	ShapeEnvelope,
 	WorkerTotals,
 } from "./protocol.ts";
@@ -274,6 +275,7 @@ export class Scheduler {
 	#profiledOwners?: Map<number, Map<string, number>>;
 	#residentSourceCodeUnits = 0;
 	#handler: JobHandler | undefined;
+	#savedBytes = 0;
 	readonly #coordinatorPace = new Pace();
 	#coordinatorScheduled = false;
 	#coordinatorRunning = false;
@@ -455,8 +457,44 @@ export class Scheduler {
 		this.#residentSourceCodeUnits = 0;
 	}
 
+	/**
+	 * Has the helpers store the versions of modules that jobs left for that. They do it while
+	 * the coordinator links. Its own versions wait for `saveBesides` or `saveOwn`.
+	 */
+	saveOnHelpers(): void {
+		for (const helper of this.#helpers)
+			if (accepting(helper)) this.#post(helper, { save: true });
+	}
+
+	/** Stores the coordinator's own versions while it waits, such as for the linker or an edit. */
+	saveBesides(): void {
+		this.#handler?.startSaving((saved) => this.#saved(saved));
+	}
+
+	/** Stores what the coordinator still has at once, as there is no later turn to do it in. */
+	saveOwn(): void {
+		const handler = this.#handler;
+		if (handler === undefined) return;
+		handler.stopSaving();
+		for (let saved = handler.saveNext(); saved; saved = handler.saveNext())
+			this.#saved(saved);
+	}
+
+	/** How much was stored for later builds since the last call. */
+	takeSavedBytes(): number {
+		const bytes = this.#savedBytes;
+		this.#savedBytes = 0;
+		return bytes;
+	}
+
+	#saved(saved: SavedVersion): void {
+		this.#savedBytes += saved.bytes ?? 0;
+		this.#trace?.frontend?.saved(saved);
+	}
+
 	async close(): Promise<void> {
 		this.#closing = true;
+		this.#handler?.stopSaving();
 		await Promise.all(
 			this.#helpers.map(
 				(helper) =>
@@ -866,6 +904,8 @@ export class Scheduler {
 		} else if ("totals" in message) {
 			helper.totals = message;
 			helper.closed?.();
+		} else if ("saved" in message) {
+			this.#saved(message.saved);
 		} else if ("shape" in message) {
 			this.#receiveShape(helper, message);
 		} else {

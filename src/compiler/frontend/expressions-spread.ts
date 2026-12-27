@@ -60,6 +60,8 @@ export function planSpreadCalls(reader: BodyReader, fixedBuiltins: boolean): Spr
 	};
 	let height = 0;
 	let links = -1;
+	/** Where each open pattern starts, as an assignment has its value after its pattern. */
+	const patterns: Array<number> = [];
 	reader.seek(-1);
 	while (reader.next()) {
 		const { op, operand, pc, position } = reader;
@@ -154,8 +156,15 @@ export function planSpreadCalls(reader: BodyReader, fixedBuiltins: boolean): Spr
 			reader.seek(pc);
 		}
 		const base = height - pops;
+		if (op === HirOp.Pattern) patterns.push(pc);
 		const first =
-			pops === 0 ? (op === HirOp.Function && links >= 0 ? links : pc) : starts[base]!;
+			op === HirOp.EndPattern
+				? patterns.pop()!
+				: pops === 0
+					? op === HirOp.Function && links >= 0
+						? links
+						: pc
+					: starts[base]!;
 		height = base;
 		for (let made = 0; made < effect.pushes; made++) {
 			starts[height] = first;

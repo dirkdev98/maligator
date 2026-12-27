@@ -53,6 +53,8 @@ port.listen((message) => {
 		return;
 	}
 	if ("close" in message) {
+		// Nobody waits for what isn't stored yet, and the thread must not end in a write.
+		handler?.stopSaving();
 		// Undelivered totals leave the trace without them; the coordinator still joins
 		// this thread.
 		const report: WorkerTotals = { totals: true, threadId, ...totals };
@@ -62,6 +64,11 @@ port.listen((message) => {
 	if (!handler) throw new Error(`worker ${threadId} received work before init`);
 	if ("release" in message) {
 		handler.release(message.release);
+		return;
+	}
+	if ("save" in message) {
+		// The coordinator only counts these, so one that isn't admitted changes nothing.
+		handler.startSaving((saved) => void send({ saved }));
 		return;
 	}
 	const { identity, request, claim, delayMs } = message;

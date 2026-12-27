@@ -446,8 +446,6 @@ interface ModuleRecord {
 	readonly families: ReadonlyArray<FamilyState>;
 	/** What the build that wrote the record asked other modules to resolve the first families. */
 	readonly asked?: Asked;
-	/** The blob with the parsed bodies, which a job for an edited revision goes on from. */
-	readonly bodies?: string;
 }
 
 interface ResidentModuleRecord {
@@ -888,9 +886,13 @@ export class BuildSession {
 	/**
 	 * Gets ready for the next edit once nobody waits for the last build: models the
 	 * executable it published and saves the model's index for a session that starts over.
-	 * It leaves what it can't do to that build, which says why when it fails there too.
+	 * It leaves what it can't do to that build, which says why when it fails there too. A
+	 * session that `ends` stores what it has left at once, and any other one between its turns,
+	 * so that an edit which comes meanwhile goes first.
 	 */
-	settle(): void {
+	settle(ends = false): void {
+		if (ends) this.#scheduler?.saveOwn();
+		else this.#scheduler?.saveBesides();
 		const { unsettled } = this;
 		this.unsettled = undefined;
 		const recorded = this.stored?.identities?.value.product;
@@ -1053,6 +1055,11 @@ export class BuildSession {
 			...(options.measureTransport ? { measureTransport: true } : {}),
 		});
 		return this.#scheduler;
+	}
+
+	/** How much its participants stored for later builds since the last call. */
+	takeSavedBytes(): number {
+		return this.#scheduler?.takeSavedBytes() ?? 0;
 	}
 
 	async close(): Promise<void> {
@@ -1252,7 +1259,7 @@ async function buildUsingFrontend(
 		try {
 			withdraw(trace, destination);
 			if (ownSession) {
-				if (published) trace.stage("settle", () => active.settle());
+				if (published) trace.stage("settle", () => active.settle(true));
 				await trace.stageAsync("shutdown", () => active.close());
 			}
 			if (ownProducers) await assetProducers.close();
@@ -1260,6 +1267,7 @@ async function buildUsingFrontend(
 			store?.releasePins();
 			if (published && persist === "full") {
 				try {
+					store!.jobBytesWritten += active.takeSavedBytes();
 					store!.maintainAfterPublication();
 				} catch (error) {
 					trace.details.storeMaintenanceError =
@@ -1683,8 +1691,6 @@ interface Node {
 	resolving: boolean;
 	/** What its links and families asked; undefined until the module is resolved. */
 	asked: Asked | undefined;
-	/** See `ModuleRecord.bodies`, once a job of this build stored them. */
-	bodies?: string;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
 }
@@ -3541,20 +3547,25 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 
 	/**
 	 * Every version of a file of the application is stored, since the next build can be of
-	 * another process or on another participant. A participant holds on to one in memory only
-	 * from its first edit: a cold build would fill each of them with modules that nobody edits.
-	 * Nobody edits what this command brings or makes itself either, all of which has an id
-	 * with its name.
+	 * another process or on another participant. Once it is, a participant holds on to one in
+	 * memory only from its first edit: a cold build would fill each of them with modules that
+	 * nobody edits. Nobody edits what this command brings or makes itself either, all of which
+	 * has an id with its name.
 	 */
 	#residentRequest(node: Node): ResidentRequest | undefined {
-		const { durable, keepModuleRecords, previous } = this.#c;
+		const { compiler, durable, keepModuleRecords, previous } = this.#c;
 		if (durable === undefined || node.id.startsWith("maligator:")) return undefined;
-		const stored =
-			node.bodies ?? this.#moduleRecord(node)?.bodies ?? this.#priorRecord(node)?.bodies;
+		const compiled =
+			this.#moduleRecord(node) !== undefined
+				? node
+				: this.#priorRecord(node) !== undefined
+					? node.prior
+					: undefined;
 		return {
-			...(stored === undefined ? {} : { stored }),
+			// A cold build doesn't have each job look for what nothing can have stored.
+			...(compiled === undefined ? {} : { stored: bodiesKey(compiler, compiled) }),
 			...(keepModuleRecords && previous !== undefined ? { keep: true as const } : {}),
-			store: true,
+			store: bodiesKey(compiler, node),
 		};
 	}
 
@@ -4263,8 +4274,6 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const { segment, stats } = result.reply;
 		store.jobBytesWritten += stats.bytesWritten;
 		if (segment) this.#written.set(segment.digest, segment.identity);
-		if (result.reply.resident !== undefined)
-			this.#nodes.get(request.moduleId)!.bodies = result.reply.resident;
 		return result;
 	}
 
@@ -4581,6 +4590,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		}
 		trace.markRecords(this.#c.store, this.#observer.work);
 		trace.stage("release", () => scheduler.releaseAll());
+		if (this.#c.candidate) scheduler.saveOnHelpers();
 		this.#order = this.#linkOrder();
 		await this.#prepareAssets();
 		this.#stopIfStale();
@@ -4902,6 +4912,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				...(reserve === undefined ? {} : { reserve }),
 			});
 		};
+		if (this.#c.candidate) this.#c.scheduler.saveBesides();
 		const product =
 			ffi === undefined
 				? await publish([], options.fixtureEntry?.linkArgs ?? [], false)
@@ -5640,13 +5651,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const older = (this.#moduleRecord(node)?.families ?? []).filter(
 				(family) => !keys.has(family.key),
 			);
-			const bodies = node.bodies ?? this.#moduleRecord(node)?.bodies;
 			const record: ModuleRecord = {
 				outline: node.outline,
 				// Bounded, so a module edited many times does not grow its record forever.
 				families: [...current, ...older].slice(0, current.length * 2 + 16),
 				...(node.asked === undefined ? {} : { asked: node.asked }),
-				...(bodies === undefined ? {} : { bodies }),
 			};
 			const key = moduleKey(compiler, node);
 			records.push({ kind: "module", key, value: record });
@@ -6106,6 +6115,17 @@ function moduleKey(
 		...(node.requestAliases ? [{ aliases: node.requestAliases }] : []),
 		...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 	);
+}
+
+/**
+ * What the store has the parsed bodies of a module's revision under. The key of its record has
+ * more in it, some of which only the parse tells. What isn't here is compared by the parser.
+ */
+function bodiesKey(
+	compiler: string,
+	{ id, digest }: { readonly id: string; readonly digest: string },
+): string {
+	return recordKey(compiler, "bodies", id, digest);
 }
 
 /** The digest of a bucket's members: each object, with the origin a link stamps into it. */

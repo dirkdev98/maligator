@@ -21,6 +21,12 @@ export interface ParseWork {
 	reboundBodies: number;
 	/** Functions of an earlier parse that came back from storage, wanted or not. */
 	restoredBodies: number;
+	/** Versions of a module that went into the store, after the reply of the job that parsed them. */
+	savedVersions: number;
+	/** The bytes that those were encoded to. */
+	savedBytes: number;
+	/** Versions that couldn't be stored, so that a later process parses their module whole. */
+	unsavedVersions: number;
 }
 
 export function noParseWork(): ParseWork {
@@ -32,6 +38,9 @@ export function noParseWork(): ParseWork {
 		skippedUnits: 0,
 		reboundBodies: 0,
 		restoredBodies: 0,
+		savedVersions: 0,
+		savedBytes: 0,
+		unsavedVersions: 0,
 	};
 }
 
@@ -86,11 +95,19 @@ export class CountingScanner extends Scanner {
 		return this.#counted(() => super.rescanTemplateContinuation());
 	}
 
-	#counted(read: () => Token): Token {
+	override skim(before: number, head: boolean): Token {
+		return this.#counted(() => super.skim(before, head));
+	}
+
+	override skimTemplate(): boolean {
+		return this.#counted(() => super.skimTemplate());
+	}
+
+	#counted<T>(read: () => T): T {
 		const from = this.pos;
-		const token = read();
+		const result = read();
 		// Rescanning `<<` as `<` only gives units back that were read before.
 		this.#work.scannedUnits += Math.max(0, this.pos - from);
-		return token;
+		return result;
 	}
 }

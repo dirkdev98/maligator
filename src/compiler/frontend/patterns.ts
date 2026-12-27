@@ -558,6 +558,17 @@ export class PatternLowering {
 	}
 }
 
+/** Where the pattern of an assignment starts, which has its value after it, up to `end`. */
+function startOfPattern(reader: BodyReader, end: number): number {
+	let at = end;
+	for (const op of [HirOp.PatternSource, HirOp.Pattern]) {
+		const to = at;
+		do reader.seek(--at);
+		while (reader.op !== op || at + reader.operand !== to);
+	}
+	return at;
+}
+
 /** The restricted property and call chains the runtime names when destructuring fails. */
 export function patternText(reader: BodyReader, last: number): string | undefined {
 	const links: Array<string> = [];
@@ -592,6 +603,11 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 		// A method's receiver is the extra result of its property operation, below the callee.
 		for (let missing = operand; missing > 0;) {
 			reader.seek(--at);
+			if (reader.op === HirOp.EndPattern) {
+				at = startOfPattern(reader, at);
+				missing--;
+				continue;
+			}
 			const part = OPERATIONS[reader.op]!;
 			missing += popsOf(part, reader.operand) - part.pushes;
 		}

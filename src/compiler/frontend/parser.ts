@@ -31,7 +31,7 @@ import {
 	PatternBinding,
 } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
-import { DEFAULT_LOCAL, importDataType, ModuleSyntax } from "./module-syntax.ts";
+import { DEFAULT_LOCAL, importDataType, ModuleSyntax, NO_SLOT } from "./module-syntax.ts";
 import type { DynamicImport, EmbedCallSpan, ImportPhase, ModuleStatement, ProgramBody, WrittenDeclarator } from "./module-syntax.ts";
 import { PrivateNames } from "./classes-private.ts";
 import type { NameTable } from "./names.ts";
@@ -124,7 +124,9 @@ export function parseProgram(
 	options: ParseOptions,
 ): ParsedProgram | Rejection {
 	try {
-		return new Parser(text, options).program();
+		const parsed = new Parser(text, options).program();
+		retainParserSourceFacts(parsed);
+		return parsed;
 	} catch (error) {
 		if (error instanceof Rejection) return error;
 		throw error;
@@ -317,6 +319,18 @@ const NO_BOUNDARIES: ReadonlyArray<StatementBoundary> = [];
 const NO_WRITE_SITES: ReadonlyArray<LockedWriteBoundary> = [];
 let residentBoundaries: WeakMap<SealedBody, ReadonlyArray<StatementBoundary>> | undefined;
 let residentWriteSites: WeakMap<SealedBody, ReadonlyArray<LockedWriteBoundary>> | undefined;
+
+/** Makes optional source facts available when a later parse reuses a sealed body. */
+export function retainParserSourceFacts({ statementBoundaries, lockedWriteSites }: ParsedProgram): void {
+	if (statementBoundaries !== undefined) {
+		const resident = residentBoundaries ??= new WeakMap();
+		for (const [body, rows] of statementBoundaries) resident.set(body, rows);
+	}
+	if (lockedWriteSites !== undefined) {
+		const resident = residentWriteSites ??= new WeakMap();
+		for (const [body, rows] of lockedWriteSites) resident.set(body, rows);
+	}
+}
 
 function sameRows(rows: ReadonlyArray<ReadonlyArray<number>>, before: ReadonlyArray<ReadonlyArray<number>> | undefined): boolean {
 	return before?.length === rows.length &&
@@ -520,6 +534,7 @@ class Parser {
 	#exportDeclaration = false;
 	#dynamicImports: Array<DynamicImport> | undefined;
 	#moduleDeclarators: Array<WrittenDeclarator> | undefined;
+	#repeatedVariables: Array<{ slot: number; start: number }> | undefined;
 	#enumSyntax: true | undefined;
 	#embedCalls: Map<number, EmbedCallSpan> | undefined;
 	#importMeta: number | undefined;
@@ -746,6 +761,7 @@ class Parser {
 				body, functions, statements, directives,
 				links: this.#moduleSyntax.links,
 				declarators: this.#moduleDeclarators,
+				repeatedVariables: this.#repeatedVariables,
 				enumSyntax: this.#enumSyntax,
 				lineStarts: Int32Array.from(scanner.lineStarts),
 				dynamicImports: this.#dynamicImports,
@@ -933,6 +949,7 @@ class Parser {
 			// It is made here all the same, for which no use of its name may find the local.
 			local = this.#names.intern(`<shared> ${this.#names.text(name)}`);
 			slot = this.#declareLocal(LocalKind.function, local, nameStart, nameEnd);
+			this.#writer.hideName(local);
 		}
 		this.#enterNesting(FUNCTION_LEVELS);
 		const written = this.#reuse(name, start, Role.declaration, kind);
@@ -1294,10 +1311,7 @@ class Parser {
 	}
 
 	#sealStatementBoundaries(body: SealedBody, rows = NO_BOUNDARIES): void {
-		const boundaries = this.#statementBoundaries;
-		if (boundaries === undefined) return;
-		boundaries.set(body, rows);
-		(residentBoundaries ??= new WeakMap()).set(body, rows);
+		this.#statementBoundaries?.set(body, rows);
 	}
 
 	#recallSourceFacts(root: FunctionHir): void {
@@ -1310,10 +1324,7 @@ class Parser {
 	}
 
 	#sealWriteSites(body: SealedBody, rows = NO_WRITE_SITES): void {
-		const sites = this.#lockedWriteSites;
-		if (sites === undefined) return;
-		sites.set(body, rows);
-		(residentWriteSites ??= new WeakMap()).set(body, rows);
+		this.#lockedWriteSites?.set(body, rows);
 	}
 
 	#noteWriteSite(start: number, end: number): void {
@@ -1554,6 +1565,9 @@ class Parser {
 		if (prologue >= 0) this.#writer.settle(prologue, arity < 0 ? count : arity);
 		if (current.parameterFlags !== 0 && current.duplicateParameter)
 			throw current.duplicateParameter;
+		// A class name in a default can occupy a slot between parameters.
+		if (current.parameterFlags !== 0 && current.parameters !== count)
+			current.parameterFlags |= BodyFlag.parameterPatterns;
 		this.#formalCount = count;
 		return Grammar.done;
 	}
@@ -2001,7 +2015,7 @@ class Parser {
 			if (this.#atPattern()) {
 				if (resource !== undefined) throw this.#invalid("A resource declaration needs a binding name");
 				const patternStart = writer.length;
-				const bindings = this.#isOfProgram && this.#module ? new Array<number>() : undefined;
+				const bindings = this.#isOfProgram && !this.#commonJS ? new Array<number>() : undefined;
 				if (bindings !== undefined) (this.#declarationBindings ??= []).push(bindings);
 				this.#continuations.push(kind, statement, start, patternStart);
 				this.#continuations.push(Number(bindings !== undefined), Grammar.declarationPattern);
@@ -2087,7 +2101,7 @@ class Parser {
 		this.#endPattern();
 		writer.emit(HirOp.Drop, 0, start);
 		const bindings = hasBindings ? this.#declarationBindings!.pop()! : undefined;
-		if (bindings?.length) {
+		if (bindings !== undefined) {
 			const pattern: Array<readonly [number, number]> = [];
 			for (let pc = patternStart; pc < from - 1; pc++) {
 				const op = writer.op(pc);
@@ -2098,11 +2112,13 @@ class Parser {
 				} else if (op === HirOp.ComputedPatternKey)
 					pattern.push([writer.startOf(pc), pc]);
 			}
-			for (const name of bindings)
-				(this.#moduleDeclarators ??= []).push({
-					slot: this.#binder.resolve(name), start, end: this.#scanner.previousEnd,
-					from, to, pattern,
-				});
+			const extent = { start, end: this.#scanner.previousEnd, first: patternStart, from, to, pattern };
+			if (bindings.length === 0)
+				(this.#moduleDeclarators ??= []).push({ slot: NO_SLOT, ...extent });
+			for (const name of bindings) {
+				const slot = this.#binder.ownSlot(name);
+				if (slot >= 0) (this.#moduleDeclarators ??= []).push({ slot, ...extent });
+			}
 		}
 		if (this.#current.entry === statement) this.#current.entry = this.#start;
 		return this.#accept(Token.Comma) ? this.#nextDeclaration(kind, statement) : Grammar.done;
@@ -2485,6 +2501,8 @@ class Parser {
 		const known = binder.variable(name, start, isFunction);
 		if (known === CONFLICT) throw this.#redeclared(name, start, end);
 		if (known !== UNRESOLVED) {
+			if (!isFunction && this.#module && this.#functionDepth === 1)
+				(this.#repeatedVariables ??= []).push({ slot: known, start });
 			if (!isFunction && writer.localKind(known) === LocalKind.function)
 				writer.becomeVariable(known, start);
 			return known;
@@ -2506,7 +2524,7 @@ class Parser {
 		const isVariable = kind === LocalKind.variable;
 		if (isFunction) current.declaresArguments = true;
 		else current.mentionsArguments = true;
-		if (current.isArrow || this.#functionDepth === 1) return false;
+		if (current.isArrow || (this.#functionDepth === 1 && !this.#commonJS)) return false;
 		// Parameters that run code can use the object, whatever the body has.
 		if ((current.parameterFlags & BodyFlag.parameterDefaults) !== 0) return false;
 		if (!isVariable && !this.#binder.isInBlock) current.hidesArguments = true;

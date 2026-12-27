@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -9,14 +10,25 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { BuildSession, buildWithCandidate } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import * as records from "../../src/driver/resident-record.ts";
 import { Trace } from "../../src/driver/trace.ts";
+import { watchBuilds } from "../../src/driver/watch.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
+import { Store } from "../../src/store/store.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
 
 // Only so that a test can take the stored versions away.
@@ -42,24 +54,39 @@ interface Work {
 	readonly restored: number;
 	readonly lowered: number;
 	readonly emitted: number;
+	/** The versions of modules that it left in the store. */
+	readonly saved: number;
+	readonly unsaved: number;
 }
 
 /** A program that the direct frontend compiles in this process, to a portable image. */
 class Program {
 	readonly #root = mkdtempSync(path.join(tmpdir(), "mal-locality-"));
-	readonly #source = path.join(this.#root, "source");
+	readonly source = path.join(this.#root, "source");
 	readonly image = path.join(this.#root, "app.image");
 	readonly store = path.join(this.#root, "store");
 
 	constructor(files: Files) {
 		scratch.push(this.#root);
-		mkdirSync(this.#source);
+		mkdirSync(this.source);
 		this.save({ "package.json": '{ "type": "module" }\n', ...files });
 	}
 
 	save(files: Files): void {
 		for (const [file, text] of Object.entries(files))
-			writeFileSync(path.join(this.#source, file), text);
+			writeFileSync(path.join(this.source, file), text);
+	}
+
+	options(options: Partial<BuildOptions> = {}): BuildOptions {
+		return {
+			entry: path.join(this.source, "main.js"),
+			output: this.image,
+			store: this.store,
+			product: "portable",
+			persistence: "full",
+			schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+			...options,
+		};
 	}
 
 	async build(
@@ -67,33 +94,10 @@ class Program {
 		options: Partial<BuildOptions> = {},
 	): Promise<{ readonly work: Work; readonly trace: Trace }> {
 		const trace = new Trace(true);
-		const { mode } = await buildWithCandidate(
-			{
-				entry: path.join(this.#source, "main.js"),
-				output: this.image,
-				store: this.store,
-				product: "portable",
-				persistence: "full",
-				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-				...options,
-			},
-			trace,
-			session,
-		);
-		const { counters } = trace;
-		const bodies = trace.frontend!.report().bodies;
-		return {
-			trace,
-			work: {
-				mode,
-				jobs: counters.jobs,
-				parsed: bodies?.parsedBodies ?? 0,
-				reused: bodies?.reusedBodies ?? 0,
-				restored: bodies?.restoredBodies ?? 0,
-				lowered: counters.lowerings,
-				emitted: counters.portableEmissions,
-			},
-		};
+		const { mode } = await buildWithCandidate(this.options(options), trace, session);
+		// As in a session that nobody edits anything in for a moment.
+		session?.settle(true);
+		return { trace, work: workOf(mode, trace) };
 	}
 
 	/** The image that a build without anything from before makes of the same files. */
@@ -104,6 +108,29 @@ class Program {
 		await this.build(undefined, { output, store });
 		return readFileSync(output);
 	}
+}
+
+function workOf(mode: string, { counters, frontend }: Trace): Work {
+	const { bodies } = frontend!.report();
+	return {
+		mode,
+		jobs: counters.jobs,
+		parsed: bodies?.parsedBodies ?? 0,
+		reused: bodies?.reusedBodies ?? 0,
+		restored: bodies?.restoredBodies ?? 0,
+		lowered: counters.lowerings,
+		emitted: counters.portableEmissions,
+		saved: bodies?.savedVersions ?? 0,
+		unsaved: bodies?.unsavedVersions ?? 0,
+	};
+}
+
+/** The keys that the store of a program has versions of modules under. */
+function storedVersions({ store }: Program): ReadonlyArray<string> {
+	const directory = path.join(store, "records", "bodies");
+	return existsSync(directory)
+		? readdirSync(directory).map((file) => path.basename(file, ".json"))
+		: [];
 }
 
 /** The directories stay, which a store expects of the ones that it made. */
@@ -203,6 +230,67 @@ describe("an edit of one private function", () => {
 		}));
 });
 
+describe("an edit in a TypeScript module", () => {
+	const typed = `interface Berth {
+	size: number;
+}
+function wide<T extends Berth>(berth: T, least: number = 4): boolean {
+	return (berth as Berth).size.valueOf() > least;
+}
+type Side = "port" | "starboard";
+function side(size: number): Side {
+	return size.valueOf() > 8 ? "port" : "starboard";
+}
+export function assign(size: number): Side | boolean {
+	return wide<Berth>({ size }) && side(size);
+}
+`;
+	const files = {
+		"main.js":
+			'import { assign } from "./berths.ts";\nconsole.log(assign(Number(process.argv[2] ?? 9)));\n',
+		"berths.ts": typed,
+	};
+
+	test.each(modes)("parses, lowers and emits only the function it is in (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			const program = new Program(files);
+			await program.build(session);
+			for (const least of [40, 50]) {
+				program.save({ "berths.ts": typed.replace("> 8", `> ${least}`) });
+				const { work } = await program.build(session);
+				expect(work).toMatchObject({ parsed: 1, reused: 2, lowered: 1, emitted: 1 });
+				expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+			}
+		}),
+	);
+
+	test.each(
+		modes.flatMap((mode) =>
+			(
+				[
+					["a member of an interface", "size: number;", "size: number | bigint;", 0],
+					["the annotation of a parameter", "least: number", "least: bigint", 1],
+				] as const
+			).map(([edit, type, other, parsed]) => ({ mode, edit, type, other, parsed })),
+		),
+	)("lowers and emits nothing for $edit ($mode)", ({ mode, type, other, parsed }) =>
+		inMode(mode, async (session) => {
+			const program = new Program(files);
+			await program.build(session);
+			const image = readFileSync(program.image);
+			program.save({ "berths.ts": typed.replace(type, other) });
+			const { work } = await program.build(session);
+			expect(work).toMatchObject({
+				parsed,
+				reused: 3 - parsed,
+				lowered: 0,
+				emitted: 0,
+			});
+			expect(readFileSync(program.image)).toEqual(image);
+		}),
+	);
+});
+
 describe("an edit that breaks a function which it doesn't touch", () => {
 	const buoy = (field: string) => `class Buoy {
 	${field}
@@ -257,6 +345,88 @@ console.log(join("a", note));
 	test("gets no bodies of a build that keeps nothing", async () => {
 		await new Program(FILES).build(undefined, { persistence: "off" });
 		expect(records.encodeResident).not.toHaveBeenCalled();
+	});
+
+	test("gets them after the product is there", async () => {
+		const program = new Program(FILES);
+		const published: Array<boolean> = [];
+		const saveNext = Reflect.get(JobHandler.prototype, "saveNext");
+		vi.spyOn(JobHandler.prototype, "saveNext").mockImplementation(function (
+			this: JobHandler,
+		) {
+			published.push(existsSync(program.image));
+			return saveNext.apply(this);
+		});
+		const { work } = await program.build();
+		expect(work).toMatchObject({ saved: 3, unsaved: 0 });
+		expect(new Set(published)).toEqual(new Set([true]));
+	});
+
+	test("fails no build when it can't take them", async () => {
+		const program = new Program(FILES);
+		vi.mocked(records.encodeResident).mockImplementation(() => {
+			throw new Error("no space left");
+		});
+		const { work } = await program.build();
+		expect(work).toMatchObject({ mode: "built", saved: 0, unsaved: 3 });
+		expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+	});
+});
+
+describe("a restart after a version that was never stored", () => {
+	/** Three builds, each of another process, and the second one ends before it stores anything. */
+	async function builds(
+		between: (program: Program, keys: ReadonlyArray<string>) => void = () => {},
+	) {
+		const program = new Program(FILES);
+		await program.build();
+		const [first] = keysOf(program, "harbour.js");
+		program.save({ "harbour.js": harbour(10) });
+		const save = vi.spyOn(JobHandler.prototype, "saveNext").mockReturnValue(undefined);
+		await program.build();
+		save.mockRestore();
+		const keys = keysOf(program, "harbour.js");
+		between(program, [first!, keys.at(-1)!]);
+		program.save({ "harbour.js": harbour(20, 80) });
+		const { work } = await program.build();
+		expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+		return { program, work };
+	}
+	const requested = new Map<string, Array<string>>();
+	/** The keys that the jobs for a module were given for its versions, in their order. */
+	const keysOf = (_: Program, file: string) => requested.get(file)!;
+	beforeEach(() => {
+		requested.clear();
+		const handle = Reflect.get(JobHandler.prototype, "handle");
+		vi.spyOn(JobHandler.prototype, "handle").mockImplementation(function (
+			this: JobHandler,
+			...job
+		) {
+			const [request] = job;
+			if (request.type === "compile" && request.resident?.store !== undefined) {
+				const keys = requested.get(request.moduleId) ?? [];
+				requested.set(request.moduleId, [...keys, request.resident.store]);
+			}
+			return handle.apply(this, job);
+		});
+	});
+
+	test("parses all of the module, whatever older version is there", async () => {
+		const { program, work } = await builds((program, [older, newer]) => {
+			expect(storedVersions(program)).toContain(older);
+			expect(storedVersions(program)).not.toContain(newer);
+		});
+		expect(work).toMatchObject({ parsed: LEAVES + 1, reused: 0, restored: 0, saved: 1 });
+		program.save({ "harbour.js": harbour(20, 90) });
+		expect((await program.build()).work).toMatchObject(ONE_LEAF);
+	});
+
+	test("would go on from the older one, if that had the name of the newer one", async () => {
+		const { work } = await builds((program, [older, newer]) => {
+			const store = new Store(program.store);
+			store.putRecord("bodies", newer!, store.getRecord("bodies", older!));
+		});
+		expect(work).toMatchObject({ parsed: 2, reused: LEAVES - 1, restored: LEAVES + 1 });
 	});
 });
 
@@ -313,16 +483,22 @@ describe("with helpers", () => {
 	): Promise<ReadonlyArray<Work>> {
 		const program = new Program(FILES);
 		const session = new BuildSession();
+		/** Helpers store what they have after the build, and the next edit can be on another one. */
+		const build = async (versions: number) => {
+			const built = await program.build(session, { schedule: HELPERS, ...options });
+			await vi.waitFor(() => expect(storedVersions(program)).toHaveLength(versions));
+			return built;
+		};
 		try {
-			const built = [await program.build(session, { schedule: HELPERS, ...options })];
+			const built = [await build(3)];
 			afterwards(program);
-			for (const [first, last] of [
+			for (const [index, [first, last]] of [
 				[10, 8],
 				[10, 80],
 				[20, 80],
-			]) {
+			].entries()) {
 				program.save({ "harbour.js": harbour(first, last) });
-				built.push(await program.build(session, { schedule: HELPERS, ...options }));
+				built.push(await build(4 + index));
 				expect(readFileSync(program.image)).toEqual(await program.cleanImage());
 			}
 			return built.map(({ work }) => work);
@@ -349,6 +525,43 @@ describe("with helpers", () => {
 			reused: 0,
 			emitted: 1,
 		});
+	});
+});
+
+describe("the loop that the watch command runs", () => {
+	test("parses one function for each edit that it sees", async () => {
+		const program = new Program(FILES);
+		const session = new BuildSession();
+		const stop = new AbortController();
+		const built: Array<Work> = [];
+		const edits = [harbour(10), harbour(20)];
+		const watching = watchBuilds(
+			{
+				options: program.options(),
+				session: () => session,
+				async rebuild() {
+					const trace = new Trace(true);
+					const { mode } = await buildWithCandidate(program.options(), trace, session);
+					built.push(workOf(mode, trace));
+					const edit = edits.shift();
+					// Once it waits for the next one.
+					setTimeout(() => {
+						if (edit === undefined) stop.abort();
+						else program.save({ "harbour.js": edit });
+					}, 50);
+					return true;
+				},
+			},
+			stop.signal,
+		);
+		await watching.done;
+		const changed = built.filter(({ mode }) => mode !== "unchanged");
+		expect(changed).toMatchObject([
+			{ mode: "built", parsed: LEAVES + 2, restored: 0 },
+			{ ...ONE_LEAF, restored: LEAVES + 1 },
+			{ ...ONE_LEAF, restored: 0 },
+		]);
+		expect(readFileSync(program.image)).toEqual(await program.cleanImage());
 	});
 });
 

@@ -185,9 +185,11 @@ export const keywords: ReadonlyMap<string, Token> = new Map<string, Token>(
 		.map(([name, kind]) => [name.replace(/_$/, "").toLowerCase(), kind]),
 );
 
+const keywordCount = keywords.size;
+
 /** The kind of the word that `NameTable` gives the number `name`. */
 export function wordToken(name: number): Token {
-	return name < keywords.size ? ((firstKeyword + name) as Token) : Token.Identifier;
+	return name < keywordCount ? ((firstKeyword + name) as Token) : Token.Identifier;
 }
 
 export function isKeyword(kind: Token): boolean {

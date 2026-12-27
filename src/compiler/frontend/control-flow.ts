@@ -423,6 +423,12 @@ export class ControlFlow {
 		return height;
 	}
 
+	/** Whether the current operation is in the head of a `for`-`in` or `for`-`of`. */
+	get isInLoopHead(): boolean {
+		const iteration = this.#iterations?.at(-1);
+		return iteration !== undefined && this.#reader.pc < iteration.body;
+	}
+
 	openIteration(fixed: boolean, isGlobal: (operand: number) => boolean): void {
 		const reader = this.#reader;
 		const { pc: head, operand, op } = reader;

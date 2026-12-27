@@ -12,6 +12,7 @@ import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../compiler/frontend/module.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
+import { retainParserSourceFacts } from "../compiler/frontend/parser.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
@@ -33,6 +34,7 @@ import type {
 	ModuleHandle,
 	OutputFault,
 	OutputRequest,
+	SavedVersion,
 } from "./protocol.ts";
 import { decodeResident, encodeResident } from "./resident-record.ts";
 import { ResidentSources } from "./resident-sources.ts";
@@ -44,14 +46,14 @@ interface AwaitingCommonJS {
 	readonly before: EarlierVersion | undefined;
 }
 
-/** The blob of a version, and how many bytes of it weren't in the store. */
+/** Which blob has a version of a module, by the key of that. */
 interface StoredVersion {
-	readonly digest: string;
-	readonly written: number;
+	readonly blob: string;
 }
+const STORED_VERSION = "bodies";
 
 type CandidateResult =
-	| { readonly module: AnalyzedModule; readonly stored: StoredVersion | undefined }
+	| { readonly module: AnalyzedModule }
 	| { readonly commonJSDiscovery: ReturnType<typeof detectCommonJSExports> };
 
 type UnplacedOutput = FamilyOutput extends infer Output
@@ -75,6 +77,7 @@ export class JobHandler {
 	readonly #awaitingCommonJS = new Map<string, AwaitingCommonJS>();
 	/** Unlike what is resident, these stay after a release, for the next build of a session. */
 	readonly #sources: ResidentSources;
+	#saving: NodeJS.Immediate | undefined;
 	#sourceProfiles?: WeakMap<AnalyzedModule, SourceProfile>;
 
 	constructor(
@@ -95,6 +98,7 @@ export class JobHandler {
 
 	/** Runs one job; `onShape` receives a compile job's shape when the request asks for it. */
 	handle(request: JobRequest, onShape?: (shape: ModuleShape) => void): JobReply {
+		this.stopSaving();
 		const key = `${request.moduleId}@${request.digest}`;
 		const module = this.#resident.get(key);
 		const frontend =
@@ -127,7 +131,6 @@ export class JobHandler {
 			analyzeMs: 0,
 			emitMs: 0,
 		};
-		let resident: string | undefined;
 		try {
 			if (request.type === "scan-commonjs") {
 				const start = performance.now();
@@ -215,10 +218,6 @@ export class JobHandler {
 					};
 				}
 				module = "module" in compiled ? compiled.module : compiled;
-				if ("module" in compiled && compiled.stored !== undefined) {
-					resident = compiled.stored.digest;
-					stats.bytesWritten += compiled.stored.written;
-				}
 				if (frontend) {
 					frontend.finishAnalysis();
 					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
@@ -280,7 +279,6 @@ export class JobHandler {
 				job: request.job,
 				threadId: this.#threadId,
 				...(request.type === "compile" ? { outline: module.outline } : {}),
-				...(resident === undefined ? {} : { resident }),
 				emitted,
 				...(stored?.identity === undefined
 					? {}
@@ -438,15 +436,20 @@ export class JobHandler {
 					},
 				),
 			);
-			return {
-				module,
-				stored:
-					selected &&
-					this.#retain(request, {
+			if (selected !== undefined && request.resident !== undefined)
+				this.#sources.keep(
+					id,
+					{
 						module: { text: source, ...selected },
 						isRestored: before?.isRestored ?? false,
-					}),
-			};
+						// The same revision again, which then is there already.
+						...(before !== undefined && before.storedAs === request.resident.store
+							? { storedAs: before.storedAs }
+							: {}),
+					},
+					request.resident,
+				);
+			return { module };
 		} catch (error) {
 			if (error instanceof Rejection)
 				throw rejectionError(error, {
@@ -466,13 +469,16 @@ export class JobHandler {
 		if (resident === undefined) return undefined;
 		const held = this.#sources.get(moduleId);
 		if (held !== undefined) return held;
-		if (resident.stored === undefined) return undefined;
-		const bytes = this.#store.readBlob(resident.stored);
+		const { stored: storedAs } = resident;
+		if (storedAs === undefined) return undefined;
+		const stored = this.#store.getRecord<StoredVersion>(STORED_VERSION, storedAs);
+		const bytes = stored && this.#store.readBlob(stored.blob);
 		if (bytes === undefined) return undefined;
 		try {
 			const module = decodeResident(bytes, new NameTable(0));
+			retainParserSourceFacts(module.parsed);
 			if (frontend) frontend.bodies().restoredBodies += module.parsed.functions.length;
-			return { module, isRestored: true };
+			return { module, isRestored: true, storedAs };
 		} catch {
 			// Its bytes are as they were written, so only a defect in what wrote them gets here.
 			// The source has everything that the version could give.
@@ -480,16 +486,42 @@ export class JobHandler {
 		}
 	}
 
-	/** Keeps an accepted version for later jobs, here and in the store as far as the request says. */
-	#retain(
-		{ moduleId, resident }: CompileRequest,
-		version: EarlierVersion,
-	): StoredVersion | undefined {
-		if (resident?.keep) this.#sources.keep(moduleId, version);
-		if (!resident?.store) return undefined;
-		const bytes = encodeResident(version.module);
-		const { digest, written } = this.#store.putBlob(bytes);
-		return { digest, written: written ? bytes.length : 0 };
+	/**
+	 * Stores the versions that jobs left for that, one between two turns of the event loop, so
+	 * that a message which comes meanwhile goes first. A job ends it until this is called again.
+	 */
+	startSaving(saved: (version: SavedVersion) => void): void {
+		if (this.#saving !== undefined) return;
+		const next = () => {
+			this.#saving = undefined;
+			const version = this.saveNext();
+			if (version === undefined) return;
+			saved(version);
+			this.#saving = setImmediate(next);
+		};
+		this.#saving = setImmediate(next);
+	}
+
+	stopSaving(): void {
+		if (this.#saving === undefined) return;
+		clearImmediate(this.#saving);
+		this.#saving = undefined;
+	}
+
+	/** Stores the next version that a job left for that, if there is one. */
+	saveNext(): SavedVersion | undefined {
+		const version = this.#sources.takeUnsaved();
+		if (version === undefined) return undefined;
+		try {
+			const bytes = encodeResident(version.module);
+			const { digest } = this.#store.putBlob(bytes);
+			// The blob comes first, so that nothing names one that isn't there.
+			this.#store.putRecord<StoredVersion>(STORED_VERSION, version.key, { blob: digest });
+			return { bytes: bytes.length };
+		} catch {
+			// Such as a full disk. The build has all it needs, so this is no reason for it to fail.
+			return { bytes: undefined };
+		}
 	}
 
 	release(modules: ReadonlyArray<ModuleHandle>): void {
