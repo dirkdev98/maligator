@@ -762,32 +762,6 @@ static void os_install_constants_export(MalVm *vm, MalObject *module, const byte
     mal_gc_unroot(&constants_root);
 }
 
-#define OS_EXPORTS(X) \
-    X(os_hostname, "hostname", mal_intrinsic_define_visible_method_n, 0, os_hostname) \
-    X(os_homedir, "homedir", mal_intrinsic_define_visible_method_n, 0, os_homedir) \
-    X(os_type, "type", mal_intrinsic_define_visible_method_n, 0, os_type) \
-    X(os_endianness, "endianness", mal_intrinsic_define_visible_method_n, 0, os_endianness) \
-    X(os_arch, "arch", mal_intrinsic_define_visible_method_n, 0, os_arch) \
-    X(os_release, "release", mal_intrinsic_define_visible_method_n, 0, os_release) \
-    X(os_platform, "platform", mal_intrinsic_define_visible_method_n, 0, os_platform) \
-    X(os_tmpdir, "tmpdir", mal_intrinsic_define_visible_method_n, 0, os_tmpdir) \
-    X(os_available_parallelism, "availableParallelism", mal_intrinsic_define_visible_method_n, 0, os_available_parallelism) \
-    X(os_cpus, "cpus", mal_intrinsic_define_visible_method_n, 0, os_cpus) \
-    X(os_machine, "machine", mal_intrinsic_define_visible_method_n, 0, os_machine) \
-    X(os_version, "version", mal_intrinsic_define_visible_method_n, 0, os_version) \
-    X(os_freemem, "freemem", mal_intrinsic_define_visible_method_n, 0, os_freemem) \
-    X(os_totalmem, "totalmem", mal_intrinsic_define_visible_method_n, 0, os_totalmem) \
-    X(os_uptime, "uptime", mal_intrinsic_define_visible_method_n, 0, os_uptime) \
-    X(os_loadavg, "loadavg", mal_intrinsic_define_visible_method_n, 0, os_loadavg) \
-    X(os_user_info, "userInfo", mal_intrinsic_define_visible_method_n, 1, os_user_info) \
-    X(os_eol, "EOL", os_install_string, "\n") \
-    X(os_dev_null, "devNull", os_install_string, "/dev/null") \
-    X(os_network_interfaces, "networkInterfaces", mal_intrinsic_define_visible_method_n, 0, os_network_interfaces) \
-    X(os_get_priority, "getPriority", mal_intrinsic_define_visible_method_n, 1, os_get_priority) \
-    X(os_set_priority, "setPriority", mal_intrinsic_define_visible_method_n, 2, os_set_priority) \
-    X(os_constants, "constants", os_install_constants_export)
-MAL_DEFINE_NODE_EXPORTS(os, OS_EXPORTS)
-
 void mal_host_install_node_os(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
@@ -799,7 +773,29 @@ void mal_host_install_node_os(
         value = mal_value_from_object(module);
         MalRootSpan root;
         mal_gc_root(&root, &value, 1);
-        OS_EXPORTS(MAL_NODE_EXPORT_INSTALL)
+        mal_intrinsic_define_visible_method_n(vm, module, "hostname", 0, os_hostname);
+        mal_intrinsic_define_visible_method_n(vm, module, "homedir", 0, os_homedir);
+        mal_intrinsic_define_visible_method_n(vm, module, "type", 0, os_type);
+        mal_intrinsic_define_visible_method_n(vm, module, "endianness", 0, os_endianness);
+        mal_intrinsic_define_visible_method_n(vm, module, "arch", 0, os_arch);
+        mal_intrinsic_define_visible_method_n(vm, module, "release", 0, os_release);
+        mal_intrinsic_define_visible_method_n(vm, module, "platform", 0, os_platform);
+        mal_intrinsic_define_visible_method_n(vm, module, "tmpdir", 0, os_tmpdir);
+        mal_intrinsic_define_visible_method_n(vm, module, "availableParallelism", 0, os_available_parallelism);
+        mal_intrinsic_define_visible_method_n(vm, module, "cpus", 0, os_cpus);
+        mal_intrinsic_define_visible_method_n(vm, module, "machine", 0, os_machine);
+        mal_intrinsic_define_visible_method_n(vm, module, "version", 0, os_version);
+        mal_intrinsic_define_visible_method_n(vm, module, "freemem", 0, os_freemem);
+        mal_intrinsic_define_visible_method_n(vm, module, "totalmem", 0, os_totalmem);
+        mal_intrinsic_define_visible_method_n(vm, module, "uptime", 0, os_uptime);
+        mal_intrinsic_define_visible_method_n(vm, module, "loadavg", 0, os_loadavg);
+        mal_intrinsic_define_visible_method_n(vm, module, "userInfo", 1, os_user_info);
+        os_install_string(vm, module, "EOL", "\n");
+        os_install_string(vm, module, "devNull", "/dev/null");
+        mal_intrinsic_define_visible_method_n(vm, module, "networkInterfaces", 0, os_network_interfaces);
+        mal_intrinsic_define_visible_method_n(vm, module, "getPriority", 1, os_get_priority);
+        mal_intrinsic_define_visible_method_n(vm, module, "setPriority", 2, os_set_priority);
+        os_install_constants_export(vm, module, "constants");
         vm->intrinsics[MAL_INTRINSIC_NODE_OS_MODULE] = value;
         mal_gc_unroot(&root);
     }

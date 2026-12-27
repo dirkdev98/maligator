@@ -10,7 +10,6 @@
 
 #include "ascii.h"
 #include "array_object.h"
-#include "builtin_members.h"
 #include "builtin_promise.h"
 #include "builtin_symbol.h"
 #include "function_object.h"
@@ -443,7 +442,7 @@ static MalValue ee_copy_listener_array(
         mal_array_object_store(array, mal_key_index(destination), inserted);
     }
     if (mal_value_is_array_object(old)) {
-        MalKey key = mal_intrinsic_static_string_key(vm, MAL_LOCAL_MEMBER_KEY("warned"));
+        MalKey key = mal_intrinsic_static_string_key(vm, "warned");
         MalPropertyLookup warned = mal_object_get_own(mal_value_to_object(old), key);
         if (warned.present) mal_object_define_own(mal_value_to_object(result), key, &warned.desc);
     }
@@ -819,7 +818,7 @@ static void ee_check_listener_limit(MalVm *vm, MalValue receiver, MalValue type,
     if (mal_vm_binary_op(vm, MAL_BIN_GT, roots[0], mal_value_from_i32(0)) != MAL_VALUE_TRUE) goto done;
     u32 count = mal_array_object_length(mal_value_to_array_object(listeners));
     if (mal_vm_binary_op(vm, MAL_BIN_GT, mal_ops_number_value(count), roots[0]) != MAL_VALUE_TRUE) goto done;
-    MalKey warned = mal_intrinsic_static_string_key(vm, MAL_LOCAL_MEMBER_KEY("warned"));
+    MalKey warned = mal_intrinsic_static_string_key(vm, "warned");
     if (!mal_vm_get_property(vm, listeners, warned, &roots[1]) || mal_value_is_truthy(roots[1])
         || !mal_vm_set_property(vm, listeners, warned, MAL_VALUE_TRUE, listeners)) goto done;
 
@@ -852,13 +851,13 @@ static void ee_check_listener_limit(MalVm *vm, MalValue receiver, MalValue type,
         goto done;
     }
     roots[1] = mal_value_from_string(text);
-    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, MAL_LOCAL_MEMBER_KEY("MaxListenersExceededWarning")));
+    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, "MaxListenersExceededWarning"));
     roots[1] = mal_node_new_warning(vm, roots[1], roots[2]);
     if (!mal_value_is_object(roots[1])) goto done;
     MalObject *warning = mal_value_to_object(roots[1]);
-    mal_intrinsic_define_data(vm, warning, MAL_LOCAL_MEMBER_KEY("emitter"), receiver, EE_WEC);
-    mal_intrinsic_define_data(vm, warning, MAL_LOCAL_MEMBER_KEY("type"), type, EE_WEC);
-    mal_intrinsic_define_data(vm, warning, MAL_LOCAL_MEMBER_KEY("count"), mal_ops_number_value(count), EE_WEC);
+    mal_intrinsic_define_data(vm, warning, "emitter", receiver, EE_WEC);
+    mal_intrinsic_define_data(vm, warning, "type", type, EE_WEC);
+    mal_intrinsic_define_data(vm, warning, "count", mal_ops_number_value(count), EE_WEC);
     MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
     if (mal_value_is_object(process)) {
         if (mal_vm_get_static(vm, process, (const byte *) "emitWarning", &roots[2]))

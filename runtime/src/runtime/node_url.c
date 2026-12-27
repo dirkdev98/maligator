@@ -1923,22 +1923,6 @@ static void url_install_http_options(MalVm *vm, MalObject *module, const byte *k
     mal_gc_unroot(&root);
 }
 
-#define URL_EXPORTS(X) \
-    X(url_legacy_constructor, "Url", url_install_legacy_constructor) \
-    X(url_parse, "parse", url_install_legacy_method, 3, url_parse) \
-    X(url_format, "format", url_install_format) \
-    X(url_path_to_file_url, "pathToFileURL", url_install_web_method, 2, url_path_to_file_url) \
-    X(url_file_url_to_path, "fileURLToPath", url_install_web_method, 1, url_file_url_to_path) \
-    X(url_constructor, "URL", url_install_web_constructor, MAL_INTRINSIC_URL_CONSTRUCTOR) \
-    X(url_pattern_constructor, "URLPattern", url_install_pattern) \
-    X(url_to_http_options, "urlToHttpOptions", url_install_http_options) \
-    X(url_search_params_constructor, "URLSearchParams", url_install_web_constructor, MAL_INTRINSIC_URL_SEARCH_PARAMS_CONSTRUCTOR) \
-    X(url_domain_to_ascii, "domainToASCII", mal_intrinsic_define_visible_method_n, 1, url_domain_to_ascii) \
-    X(url_resolve, "resolve", url_install_legacy_method, 2, url_module_resolve) \
-    X(url_resolve_object, "resolveObject", url_install_legacy_method, 2, url_module_resolve_object) \
-    X(url_domain_to_unicode, "domainToUnicode", mal_intrinsic_define_visible_method_n, 1, url_domain_to_unicode)
-MAL_DEFINE_NODE_EXPORTS(url, URL_EXPORTS)
-
 void mal_host_install_node_url(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
@@ -1951,7 +1935,19 @@ void mal_host_install_node_url(
         value = mal_value_from_object(module);
         MalRootSpan root;
         mal_gc_root(&root, &value, 1);
-        URL_EXPORTS(MAL_NODE_EXPORT_INSTALL)
+        url_install_legacy_constructor(vm, module, "Url");
+        url_install_legacy_method(vm, module, "parse", 3, url_parse);
+        url_install_format(vm, module, "format");
+        url_install_web_method(vm, module, "pathToFileURL", 2, url_path_to_file_url);
+        url_install_web_method(vm, module, "fileURLToPath", 1, url_file_url_to_path);
+        url_install_web_constructor(vm, module, "URL", MAL_INTRINSIC_URL_CONSTRUCTOR);
+        url_install_pattern(vm, module, "URLPattern");
+        url_install_http_options(vm, module, "urlToHttpOptions");
+        url_install_web_constructor(vm, module, "URLSearchParams", MAL_INTRINSIC_URL_SEARCH_PARAMS_CONSTRUCTOR);
+        mal_intrinsic_define_visible_method_n(vm, module, "domainToASCII", 1, url_domain_to_ascii);
+        url_install_legacy_method(vm, module, "resolve", 2, url_module_resolve);
+        url_install_legacy_method(vm, module, "resolveObject", 2, url_module_resolve_object);
+        mal_intrinsic_define_visible_method_n(vm, module, "domainToUnicode", 1, url_domain_to_unicode);
         vm->intrinsics[MAL_INTRINSIC_NODE_URL_MODULE] = value;
         mal_gc_unroot(&root);
     }

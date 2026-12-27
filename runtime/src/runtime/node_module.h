@@ -54,17 +54,6 @@ void mal_node_module_install_selected(
     MalVm *vm, const char *id, const MalHostInstallSlot *slots, i32 count,
     const MalNodeExportInstaller *exports, usize export_count);
 
-#define MAL_NODE_EXPORT_INSTALL(symbol, key, define, ...) \
-    define(vm, module, key __VA_OPT__(,) __VA_ARGS__);
-#define MAL_NODE_EXPORT_DECLARE(symbol, key, define, ...) \
-    void mal_node_export_##symbol(MalVm *vm, MalObject *module) { \
-        MAL_NODE_EXPORT_INSTALL(symbol, key, define, __VA_ARGS__) \
-    }
-#define MAL_DEFINE_NODE_EXPORTS(id, exports) exports(MAL_NODE_EXPORT_DECLARE)
-
-/* Formatting and other native consumers can observe a module's public exports. */
-#define MAL_NODE_MODULE_EXPORT_KEY(id, key) key
-
 /* Brand checks node:crypto registers in each isolate that installs it, so util.types can
  * recognize its objects without linking it; before that the isolate holds no KeyObject or
  * CryptoKey. */

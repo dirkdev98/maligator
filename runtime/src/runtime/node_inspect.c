@@ -12,7 +12,6 @@
 #include "builtin_bigint.h"
 #include "builtin_error.h"
 #include "builtin_json.h"
-#include "builtin_members.h"
 #include "date_object.h"
 #include "function_object.h"
 #include "gc.h"
@@ -2231,7 +2230,7 @@ static void util_ctx_init(UtilCtx *ctx, MalVm *vm, MalTextBuffer *out) {
     mal_gc_root(&ctx->root, ctx->roots, UTIL_ROOT_COUNT);
     MalValue module = mal_node_module_get_cached(vm, "node:util");
     MalValue inspect;
-    if (!util_own_named(vm, module, MAL_NODE_MODULE_EXPORT_KEY(util, "inspect"), &inspect)
+    if (!util_own_named(vm, module, "inspect", &inspect)
         || !mal_value_is_callable(inspect)) return;
     ctx->roots[UTIL_ROOT_INSPECT] = inspect;
     MalValue defaults;
@@ -2471,7 +2470,7 @@ static bool util_json_cycle(MalVm *vm, MalCompletion thrown) {
 static bool util_format_json(MalVm *vm, MalTextBuffer *out, MalValue value) {
     MalValue stringify;
     if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_JSON],
-            util_key(vm, MAL_BUILTIN_MEMBER_DEPENDENCY(mal_host_install_node_console_hooks, "stringify")),
+            util_key(vm, "stringify"),
             &stringify) || vm->completion.kind == MAL_COMPLETION_THROW) return false;
     MalCompletion completion = mal_vm_call_value(
         vm, stringify, vm->intrinsics[MAL_INTRINSIC_JSON], &value, 1);

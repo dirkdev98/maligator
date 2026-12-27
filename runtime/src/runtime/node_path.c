@@ -2222,23 +2222,6 @@ static void path_install_string(MalVm *vm, MalObject *module, const byte *key, c
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
-#define PATH_POSIX_EXPORTS(X) \
-    X(path_basename, "basename", path_install_method, 2, mal_node_path_basename) \
-    X(path_dirname, "dirname", path_install_method, 1, mal_node_path_dirname) \
-    X(path_extname, "extname", path_install_method, 1, mal_node_path_extname) \
-    X(path_format, "format", path_install_method, 1, mal_node_path_format) \
-    X(path_isAbsolute, "isAbsolute", path_install_method, 1, mal_node_path_is_absolute) \
-    X(path_join, "join", path_install_method, 0, mal_node_path_join) \
-    X(path_matchesGlob, "matchesGlob", path_install_method, 2, mal_node_path_matches_glob) \
-    X(path_normalize, "normalize", path_install_method, 1, mal_node_path_normalize) \
-    X(path_parse, "parse", path_install_method, 1, mal_node_path_parse) \
-    X(path_relative, "relative", path_install_method, 2, mal_node_path_relative) \
-    X(path_resolve, "resolve", path_install_method, 0, mal_node_path_resolve) \
-    X(path_toNamespacedPath, "toNamespacedPath", path_install_method, 1, mal_node_path_to_namespaced_path) \
-    X(path_delimiter, "delimiter", path_install_string, ":") \
-    X(path_sep, "sep", path_install_string, "/")
-MAL_DEFINE_NODE_EXPORTS(path, PATH_POSIX_EXPORTS)
-
 static const MalNodePathExport mal_node_path_win32_exports[MAL_NODE_PATH_FUNCTION_COUNT] = {
     {"basename", 2, mal_node_path_win32_basename},
     {"dirname", 1, mal_node_path_win32_dirname},
@@ -2267,7 +2250,20 @@ static MalValue path_namespace(MalVm *vm, bool win32) {
         path_install_string(vm, module, "delimiter", ";");
         path_install_string(vm, module, "sep", "\\");
     } else {
-        PATH_POSIX_EXPORTS(MAL_NODE_EXPORT_INSTALL)
+        path_install_method(vm, module, "basename", 2, mal_node_path_basename);
+        path_install_method(vm, module, "dirname", 1, mal_node_path_dirname);
+        path_install_method(vm, module, "extname", 1, mal_node_path_extname);
+        path_install_method(vm, module, "format", 1, mal_node_path_format);
+        path_install_method(vm, module, "isAbsolute", 1, mal_node_path_is_absolute);
+        path_install_method(vm, module, "join", 0, mal_node_path_join);
+        path_install_method(vm, module, "matchesGlob", 2, mal_node_path_matches_glob);
+        path_install_method(vm, module, "normalize", 1, mal_node_path_normalize);
+        path_install_method(vm, module, "parse", 1, mal_node_path_parse);
+        path_install_method(vm, module, "relative", 2, mal_node_path_relative);
+        path_install_method(vm, module, "resolve", 0, mal_node_path_resolve);
+        path_install_method(vm, module, "toNamespacedPath", 1, mal_node_path_to_namespaced_path);
+        path_install_string(vm, module, "delimiter", ":");
+        path_install_string(vm, module, "sep", "/");
     }
     mal_gc_unroot(&root);
     return value;

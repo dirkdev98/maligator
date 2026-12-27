@@ -1,6 +1,5 @@
 import { parseArgs } from "node:util";
 import type { GeneratedFile } from "../contracts/drift.ts";
-import { builtinMemberFiles } from "./generate-builtin-members.ts";
 import { builtinRegistryFiles } from "./generate-builtin-registry.ts";
 import { bytecodeOperationFiles } from "./generate-bytecode-operations.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
@@ -29,7 +28,6 @@ const generators: ReadonlyArray<
 	["Node built-in modules", nodeBuiltinModuleFiles],
 	["known primordials", knownOperationFiles],
 	["known native entries", knownNativeEntryFiles],
-	["builtin members", builtinMemberFiles],
 	["locked members", lockedMemberFiles],
 	["platform API", platformApiFiles],
 	["optional globals", optionalGlobalFiles],

@@ -2708,53 +2708,36 @@ static MalValue util_make_export(
     return value;
 }
 
-static void util_install_export(
-    MalVm *vm, MalObject *module, const byte *name, i32 length, MalNativeFunctionCallback callback) {
-    mal_intrinsic_define_data(vm, module, name, util_make_export(vm, name, length, callback), UTIL_VISIBLE);
-}
-
-static void util_install_abort_controller(
-    MalVm *vm, MalObject *module, const byte *name, i32 length, MalNativeFunctionCallback callback) {
-    if (mal_web_events_ensure(vm) == nullptr) return;
-    util_install_export(vm, module, name, length, callback);
-}
-
-#define UTIL_FUNCTION_EXPORTS(X) \
-    X(util_extend, "_extend", util_install_export, 2, util_extend) \
-    X(util_aborted, "aborted", util_install_export, 2, util_aborted) \
-    X(util_callbackify, "callbackify", util_install_export, 1, util_callbackify) \
-    X(util_convert_signal_to_exit_code, "convertProcessSignalToExitCode", util_install_export, 1, util_convert_signal_to_exit_code) \
-    X(util_deprecate, "deprecate", util_install_export, 3, util_deprecate) \
-    X(util_diff, "diff", util_install_export, 2, util_diff) \
-    X(util_get_call_sites, "getCallSites", util_install_export, 0, util_get_call_sites) \
-    X(util_get_system_error_map, "getSystemErrorMap", util_install_export, 0, util_get_system_error_map) \
-    X(util_get_system_error_message, "getSystemErrorMessage", util_install_export, 1, util_get_system_error_message) \
-    X(util_get_system_error_name, "getSystemErrorName", util_install_export, 1, util_get_system_error_name) \
-    X(util_is_deep_strict_equal, "isDeepStrictEqual", util_install_export, 3, util_is_deep_strict_equal) \
-    X(util_is_partial_deep_strict_equal, "isPartialDeepStrictEqual", util_install_export, 2, util_is_partial_deep_strict_equal) \
-    X(util_mark_promise_as_handled, "markPromiseAsHandled", util_install_export, 1, util_mark_promise_as_handled) \
-    X(util_strip_vt_control_characters, "stripVTControlCharacters", util_install_export, 1, util_strip_vt_control_characters) \
-    X(util_transferable_abort_controller, "transferableAbortController", util_install_abort_controller, 0, util_transferable_abort_controller) \
-    X(util_transferable_abort_signal, "transferableAbortSignal", util_install_export, 1, util_transferable_abort_signal) \
-    X(util_debounce, "debounce", util_install_export, 2, util_debounce) \
-    X(util_debuglog, "debuglog", util_install_export, 2, util_debuglog) \
-    X(mal_node_util_format, "format", util_install_export, 0, mal_node_util_format) \
-    X(mal_node_util_format_with_options, "formatWithOptions", util_install_export, 1, mal_node_util_format_with_options) \
-    X(util_inherits, "inherits", util_install_export, 2, util_inherits) \
-    X(mal_node_util_inspect, "inspect", util_install_export, 2, mal_node_util_inspect) \
-    X(util_is_array, "isArray", util_install_export, 1, util_is_array) \
-    X(util_parse_args, "parseArgs", util_install_export, 0, util_parse_args) \
-    X(util_parse_env, "parseEnv", util_install_export, 1, util_parse_env) \
-    X(util_promisify, "promisify", util_install_export, 1, util_promisify) \
-    X(util_style_text, "styleText", util_install_export, 3, util_style_text) \
-    X(util_to_usv_string, "toUSVString", util_install_export, 1, util_to_usv_string)
-MAL_DEFINE_NODE_EXPORTS(util, UTIL_FUNCTION_EXPORTS)
-
-#define UTIL_EXPORT_ROW(symbol, key, define, arity, callback) {key, arity, callback},
 static const MalNodeUtilExport util_exports[] = {
-    UTIL_FUNCTION_EXPORTS(UTIL_EXPORT_ROW)
+    {"_extend", 2, util_extend},
+    {"aborted", 2, util_aborted},
+    {"callbackify", 1, util_callbackify},
+    {"convertProcessSignalToExitCode", 1, util_convert_signal_to_exit_code},
+    {"deprecate", 3, util_deprecate},
+    {"diff", 2, util_diff},
+    {"getCallSites", 0, util_get_call_sites},
+    {"getSystemErrorMap", 0, util_get_system_error_map},
+    {"getSystemErrorMessage", 1, util_get_system_error_message},
+    {"getSystemErrorName", 1, util_get_system_error_name},
+    {"isDeepStrictEqual", 3, util_is_deep_strict_equal},
+    {"isPartialDeepStrictEqual", 2, util_is_partial_deep_strict_equal},
+    {"markPromiseAsHandled", 1, util_mark_promise_as_handled},
+    {"stripVTControlCharacters", 1, util_strip_vt_control_characters},
+    {"transferableAbortController", 0, util_transferable_abort_controller},
+    {"transferableAbortSignal", 1, util_transferable_abort_signal},
+    {"debounce", 2, util_debounce},
+    {"debuglog", 2, util_debuglog},
+    {"format", 0, mal_node_util_format},
+    {"formatWithOptions", 1, mal_node_util_format_with_options},
+    {"inherits", 2, util_inherits},
+    {"inspect", 2, mal_node_util_inspect},
+    {"isArray", 1, util_is_array},
+    {"parseArgs", 0, util_parse_args},
+    {"parseEnv", 1, util_parse_env},
+    {"promisify", 1, util_promisify},
+    {"styleText", 3, util_style_text},
+    {"toUSVString", 1, util_to_usv_string},
 };
-#undef UTIL_EXPORT_ROW
 
 void mal_host_install_node_util(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,

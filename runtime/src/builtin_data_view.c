@@ -658,14 +658,14 @@ static MalValue mal_builtin_data_view_constructor_read(
     MalValue new_target, MalValue callee
 ) {
     static const byte *const names[] = {
-        [MAL_DATA_VIEW_GET_INT8] = MAL_LOCAL_MEMBER_KEY("getInt8"),
-        [MAL_DATA_VIEW_GET_UINT8] = MAL_LOCAL_MEMBER_KEY("getUint8"),
-        [MAL_DATA_VIEW_GET_INT16] = MAL_LOCAL_MEMBER_KEY("getInt16"),
-        [MAL_DATA_VIEW_GET_UINT16] = MAL_LOCAL_MEMBER_KEY("getUint16"),
-        [MAL_DATA_VIEW_GET_INT32] = MAL_LOCAL_MEMBER_KEY("getInt32"),
-        [MAL_DATA_VIEW_GET_UINT32] = MAL_LOCAL_MEMBER_KEY("getUint32"),
-        [MAL_DATA_VIEW_GET_FLOAT32] = MAL_LOCAL_MEMBER_KEY("getFloat32"),
-        [MAL_DATA_VIEW_GET_FLOAT64] = MAL_LOCAL_MEMBER_KEY("getFloat64"),
+        [MAL_DATA_VIEW_GET_INT8] = "getInt8",
+        [MAL_DATA_VIEW_GET_UINT8] = "getUint8",
+        [MAL_DATA_VIEW_GET_INT16] = "getInt16",
+        [MAL_DATA_VIEW_GET_UINT16] = "getUint16",
+        [MAL_DATA_VIEW_GET_INT32] = "getInt32",
+        [MAL_DATA_VIEW_GET_UINT32] = "getUint32",
+        [MAL_DATA_VIEW_GET_FLOAT32] = "getFloat32",
+        [MAL_DATA_VIEW_GET_FLOAT64] = "getFloat64",
     };
     static const u8 widths[] = {1, 1, 2, 2, 4, 4, 4, 8};
     if (count < 2 || !mal_value_is_int32(args[1]) ||
