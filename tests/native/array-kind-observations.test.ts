@@ -29,13 +29,12 @@ beforeAll(() => {
 });
 
 it.each([
-	{ primordials: "locked", profile: false, compiled: true },
-	{ primordials: "mutable", profile: false, compiled: true },
-	{ primordials: "mutable", profile: true, compiled: true },
-	{ primordials: "locked", profile: false, compiled: false },
+	{ primordials: "locked", compiled: true },
+	{ primordials: "mutable", compiled: true },
+	{ primordials: "locked", compiled: false },
 ] as const)(
-	"preserves argument effects and proxy/identity fallbacks with $primordials, profile=$profile, compiled=$compiled",
-	({ primordials, profile, compiled }) => {
+	"preserves argument effects and proxy/identity fallbacks with $primordials, compiled=$compiled",
+	({ primordials, compiled }) => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-array-kind-observations-"));
 		try {
 			const config = resolveBuildConfig({
@@ -53,8 +52,7 @@ it.each([
 				outDir: directory,
 				config,
 				compiled,
-				profileEnabled: profile,
-				environment: profile ? { ...process.env, MAL_PERF_STATS: "1" } : process.env,
+				environment: process.env,
 				nativeStackRoots: "precise",
 				mainFile: HOST_MAIN,
 			});

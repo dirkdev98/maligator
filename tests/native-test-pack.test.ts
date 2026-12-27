@@ -76,23 +76,15 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
-	it("lists the profiling variant selected by a fixture's case table", () => {
+	it("lists the profiling pack selected by the recorder fixture", () => {
 		const listed = execFileSync(
 			process.execPath,
-			[
-				command,
-				"--lane",
-				"native",
-				"--list",
-				"--",
-				"tests/native/closure-state-sharing.test.ts",
-			],
+			[command, "--lane", "native", "--list", "--", "tests/native/profile.test.ts"],
 			{ encoding: "utf8", env: environment },
 		);
 		expect(JSON.parse(listed)).toContainEqual({
-			primordials: "locked",
+			primordials: "mutable",
 			profileEnabled: true,
-			perfStats: true,
 		});
 	});
 
@@ -125,10 +117,9 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
-	it("resolves fixture pack options across the native and sanitizer corpus", async () => {
+	it("includes the collection counter pack in the native and sanitizer corpus", async () => {
 		await expect(nativeTestPackVariants([])).resolves.toContainEqual({
 			primordials: "mutable",
-			profileEnabled: true,
 			perfStats: true,
 		});
 	});

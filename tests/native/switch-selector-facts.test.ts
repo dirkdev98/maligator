@@ -11,13 +11,9 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-it.each([
-	{ primordials: "locked", profile: false },
-	{ primordials: "mutable", profile: false },
-	{ primordials: "locked", profile: true },
-] as const)(
-	"selects string and number switch cases with $primordials primordials and profiling $profile",
-	({ primordials, profile }) => {
+it.each(["locked", "mutable"] as const)(
+	"selects string and number switch cases with %s primordials",
+	(primordials) => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-switch-facts-"));
 		try {
 			const fixture = resolve("tests/local/switch-selector-facts.js");
@@ -35,8 +31,7 @@ it.each([
 				name: "switch-facts",
 				outDir: directory,
 				config,
-				environment: profile ? { ...process.env, MAL_PERF_STATS: "1" } : process.env,
-				profileEnabled: profile,
+				environment: process.env,
 				nativeStackRoots: "precise",
 				mainFile: HOST_MAIN,
 			});

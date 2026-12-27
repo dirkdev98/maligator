@@ -19,13 +19,12 @@ const fixture = resolve("tests/local/number-predicate-observations.mjs");
 const source = readFileSync(fixture, "utf8");
 
 it.each([
-	{ primordials: "locked", profile: false, compiled: true },
-	{ primordials: "mutable", profile: false, compiled: true },
-	{ primordials: "locked", profile: true, compiled: true },
-	{ primordials: "locked", profile: false, compiled: false },
+	{ primordials: "locked", compiled: true },
+	{ primordials: "mutable", compiled: true },
+	{ primordials: "locked", compiled: false },
 ] as const)(
-	"preserves Number predicate effects and fallbacks with $primordials, profile=$profile, compiled=$compiled",
-	({ primordials, profile, compiled }) => {
+	"preserves Number predicate effects and fallbacks with $primordials, compiled=$compiled",
+	({ primordials, compiled }) => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-number-observations-"));
 		try {
 			const expected = nodeReference(primordials, () =>
@@ -51,8 +50,7 @@ it.each([
 				outDir: directory,
 				config,
 				compiled,
-				profileEnabled: profile,
-				environment: profile ? { ...process.env, MAL_PERF_STATS: "1" } : process.env,
+				environment: process.env,
 				nativeStackRoots: "precise",
 				mainFile: HOST_MAIN,
 			});

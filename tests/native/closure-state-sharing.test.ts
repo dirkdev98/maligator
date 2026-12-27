@@ -55,13 +55,9 @@ it("preserves closure cells and lexical identities across native and generic cal
 	}
 }, 600_000);
 
-it.each([
-	{ primordials: "locked", profile: false },
-	{ primordials: "mutable", profile: false },
-	{ primordials: "locked", profile: true },
-] as const)(
-	"preserves capture stores across collection and reentry with $primordials primordials and profiling $profile",
-	({ primordials, profile }) => {
+it.each(["locked", "mutable"] as const)(
+	"preserves capture stores across collection and reentry with %s primordials",
+	(primordials) => {
 		const fixture = "tests/local/closure-capture-stores.js";
 		const expected = "closure-capture-stores PASS\n";
 		const outDir = mkdtempSync(join(tmpdir(), "mal-closure-capture-stores-"));
@@ -71,8 +67,7 @@ it.each([
 				name: "closure-capture-stores",
 				mainFile: HOST_MAIN,
 				nativeStackRoots: "precise",
-				profileEnabled: profile,
-				environment: profile ? { ...process.env, MAL_PERF_STATS: "1" } : process.env,
+				environment: process.env,
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
