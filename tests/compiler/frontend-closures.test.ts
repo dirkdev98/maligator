@@ -205,3 +205,9 @@ test.each([
 ])("a block rejects two declarations of one name: %s", (body, message) => {
 	expect(() => parsed(`function g() { ${body} }`, SLOPPY)).toThrow(message);
 });
+
+test("a module can't export a name of the block that it starts with", () => {
+	expect(() => parsed("{ const a = 1 } export { a }")).toThrow(
+		"Export 'a' is not defined in module",
+	);
+});

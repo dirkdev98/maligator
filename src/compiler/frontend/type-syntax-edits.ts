@@ -35,6 +35,11 @@ function blank(source: string, start: number, end: number): string {
 	return keep === start ? source.slice(start, end) : text + source.slice(keep, end);
 }
 
+interface TypeEditColumns {
+	readonly ranges: ReadonlyArray<number>;
+	readonly replacements: ReadonlyArray<string | undefined>;
+}
+
 /** Original-offset ranges and their optional ASCII replacement, stored only on TS inputs. */
 export class TypeEdits {
 	readonly #ranges: Array<number> = [];
@@ -42,6 +47,17 @@ export class TypeEdits {
 
 	get length(): number {
 		return this.#replacements.length;
+	}
+
+	get columns(): TypeEditColumns {
+		return { ranges: this.#ranges, replacements: this.#replacements };
+	}
+
+	static of({ ranges, replacements }: TypeEditColumns): TypeEdits {
+		const edits = new TypeEdits();
+		for (let index = 0; index < replacements.length; index++)
+			edits.add(ranges[index * 2]!, ranges[index * 2 + 1]!, replacements[index]);
+		return edits;
 	}
 
 	add(start: number, end: number, replacement?: string): void {

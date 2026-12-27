@@ -1,0 +1,618 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { Binder } from "../../src/compiler/frontend/binder.ts";
+import { Header, HEADER_LENGTH, HirOp } from "../../src/compiler/frontend/hir.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
+import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { residentBytes, ResidentBodies } from "../../src/compiler/frontend/resident.ts";
+import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
+import * as verification from "../../src/compiler/frontend/verify-hir.ts";
+import { JobHandler } from "../../src/driver/job.ts";
+import type {
+	CompileRequest,
+	OutputFault,
+	ResidentRequest,
+} from "../../src/driver/protocol.ts";
+import {
+	DamagedResident,
+	decodeResident,
+	encodeResident,
+} from "../../src/driver/resident-record.ts";
+import { ResidentSources } from "../../src/driver/resident-sources.ts";
+import { sha256, Store } from "../../src/store/store.ts";
+
+// Only so that a test can take the check away.
+vi.mock("../../src/compiler/frontend/verify-hir.ts", { spy: true });
+const { verifyFunction } = verification;
+
+/** Puts back every check that a test took away. */
+function restoreChecks(): void {
+	vi.resetAllMocks();
+	vi.restoreAllMocks();
+}
+
+/** An accepted version of a module with `text`. */
+function accepted(text: string, options: Partial<ParseOptions> = {}): ResidentModule {
+	const names = options.names ?? new NameTable(0);
+	const grammar: ParseOptions = { goal: "module", ...options, names };
+	const parsed = parseProgram(text, grammar);
+	if (parsed instanceof Rejection) throw new Error(parsed.message);
+	return { text, options: grammar, parsed };
+}
+
+const HARBOUR = `import { tide } from "./tide.js";
+export const berths = 3;
+/** Söme ünits 🚢 */
+function moor(ship, at = berths) {
+	const lines = [1.5, "bow", \`\${ship} aft\`];
+	return () => lines.map((line) => line + at + tide(ship));
+}
+export function sail(ship) {
+	for (let knot = 0; knot < 3; knot++) moor(ship)(knot);
+	return import("./chart.js");
+}
+sail("Meeuw");
+`;
+
+describe("the record of a version", () => {
+	test("gives the same version back", () => {
+		const before = accepted(HARBOUR);
+		const bytes = encodeResident(before);
+		const after = decodeResident(bytes, new NameTable(1));
+		expect(after.text).toBe(HARBOUR);
+		expect(encodeResident(after)).toEqual(bytes);
+	});
+
+	test("has bodies that pass the checks of new ones, in the table of their reader", () => {
+		const names = new NameTable(1);
+		const { parsed } = decodeResident(encodeResident(accepted(HARBOUR)), names);
+		expect(parsed.functions.map(({ body }) => body[Header.table])).toEqual([
+			names.id,
+			names.id,
+		]);
+		for (const written of parsed.functions)
+			expect(() => verifyFunction(written, names)).not.toThrow();
+	});
+
+	test("doesn't tell which worker made it", () => {
+		const first = encodeResident(accepted(HARBOUR, { names: new NameTable(1) }));
+		const second = encodeResident(accepted(HARBOUR, { names: new NameTable(7) }));
+		expect(second).toEqual(first);
+	});
+
+	test.each([
+		["is cut off", (bytes: Uint8Array) => bytes.subarray(0, 7)],
+		["lost its end", (bytes: Uint8Array) => bytes.subarray(0, -3)],
+		[
+			"has a header that promises more",
+			(bytes: Uint8Array) => {
+				const words = new Int32Array(bytes.buffer, 0, 3 + HEADER_LENGTH);
+				words[3 + Header.operations]! += 1;
+				return bytes;
+			},
+		],
+	])("is refused when it %s", (_, damage) => {
+		const damaged = damage(encodeResident(accepted(HARBOUR)));
+		expect(() => decodeResident(damaged, new NameTable(0))).toThrow();
+	});
+
+	test("is refused when a function lost those in it", () => {
+		const { text, options, parsed } = accepted(HARBOUR);
+		const [moor, sail] = parsed.functions;
+		const functions = [{ ...moor!, functions: [] }, sail!];
+		const bytes = encodeResident({ text, options, parsed: { ...parsed, functions } });
+		expect(() => decodeResident(bytes, new NameTable(0))).toThrow(DamagedResident);
+	});
+});
+
+describe("the versions that a participant keeps", () => {
+	const version = (...source: Parameters<typeof accepted>) => ({
+		module: accepted(...source),
+		isRestored: false,
+	});
+	const size = residentBytes(accepted(HARBOUR));
+	/** A new version each time, with names that no other has. */
+	const renamed = (edit: number) => `${HARBOUR}var ship${edit};`;
+
+	/** What a participant with room for `limit` has after it parsed three modules. */
+	function keptOfThree(limit: number): ResidentSources {
+		const sources = new ResidentSources(limit);
+		for (const id of ["north.js", "east.js", "south.js"])
+			sources.keep(id, version(HARBOUR));
+		return sources;
+	}
+
+	test("are the last ones used that fit its budget", () => {
+		const sources = keptOfThree(2.5 * size);
+		expect(sources.get("north.js")).toBeUndefined();
+		expect(sources.get("east.js")).toBeDefined();
+		expect(sources.get("south.js")).toBeDefined();
+		expect(sources.bytes).toBeLessThanOrEqual(2.5 * size);
+	});
+
+	test("take more than that without a budget", () => {
+		expect(keptOfThree(Number.POSITIVE_INFINITY).bytes).toBeGreaterThan(2.5 * size);
+	});
+
+	test("don't include one that is larger than the budget", () => {
+		const sources = new ResidentSources(size / 2);
+		sources.keep("north.js", version(HARBOUR));
+		expect(sources.get("north.js")).toBeUndefined();
+		expect(sources.bytes).toBe(0);
+	});
+
+	test("take as much memory after an edit is undone as before it", () => {
+		const sources = new ResidentSources();
+		const names = new NameTable(0);
+		sources.keep("north.js", version(HARBOUR, { names }));
+		sources.keep("north.js", version(`${HARBOUR}sail(moor);`, { names }));
+		const held = sources.bytes;
+		sources.keep("north.js", version(HARBOUR, { names }));
+		sources.keep("north.js", version(`${HARBOUR}sail(moor);`, { names }));
+		expect(sources.bytes).toBe(held);
+	});
+
+	test("count the texts that their names may hold on to", () => {
+		const sources = new ResidentSources();
+		const names = new NameTable(0);
+		sources.keep("north.js", version(renamed(0), { names }));
+		const first = sources.bytes;
+		sources.keep("north.js", version(renamed(1), { names }));
+		expect(sources.bytes).toBeGreaterThanOrEqual(first + 2 * HARBOUR.length);
+	});
+
+	test.each([
+		[
+			"accepted",
+			(sources: ResidentSources, names: NameTable, edit: number) =>
+				sources.keep("north.js", version(renamed(edit), { names })),
+		],
+		[
+			"rejected",
+			(_: ResidentSources, names: NameTable, edit: number) =>
+				void parseProgram(`${renamed(edit)} var`, { goal: "module", names }),
+		],
+	])("start over with their names after many %s edits", (_, parse) => {
+		const sources = new ResidentSources();
+		const names = new NameTable(0);
+		sources.keep("north.js", version(HARBOUR, { names }));
+		let edits = 0;
+		while (sources.get("north.js") !== undefined && edits < 100)
+			parse(sources, names, edits++);
+		expect(edits).toBeGreaterThan(1);
+		expect(edits).toBeLessThan(50);
+		expect(sources.bytes).toBe(0);
+	});
+});
+
+/** What a compile job made of a module, how much it read of it and what it lowered. */
+interface Compiled {
+	readonly outline: NonNullable<
+		Extract<ReturnType<JobHandler["handle"]>, { ok: true }>["outline"]
+	>;
+	readonly stored: string | undefined;
+	/** How often it parsed the module: once more if it had to give up on the earlier version. */
+	readonly parses: number;
+	readonly work: {
+		readonly parsed: number;
+		readonly reused: number;
+		readonly restored: number;
+		readonly lowered: number;
+	};
+}
+
+describe("a job for a module that was compiled before", () => {
+	let root = "";
+	let jobs = 0;
+	beforeAll(() => {
+		root = mkdtempSync(path.join(tmpdir(), "mal-locality-"));
+		new Store(root);
+	});
+	afterAll(() => rmSync(root, { recursive: true, force: true }));
+	afterEach(restoreChecks);
+
+	/** A worker with nothing in its memory. */
+	const participant = (fault?: OutputFault, limit?: number) =>
+		new JobHandler(root, 0, fault, undefined, new ResidentSources(limit));
+
+	function compile(
+		worker: JobHandler,
+		text: string,
+		resident?: ResidentRequest,
+		before?: Compiled,
+	): Compiled {
+		const source = new TextEncoder().encode(text);
+		const request: CompileRequest = {
+			type: "compile",
+			job: ++jobs,
+			moduleId: text.includes("interface ") ? "harbour.ts" : "harbour.js",
+			role: "dependency",
+			candidateGoal: /^export /m.test(text) ? "module" : "commonjs",
+			digest: sha256(source),
+			source,
+			frontendSource: "harbour.js",
+			previous: before?.outline.families ?? [],
+			want: [],
+			facts: {},
+			output: { kind: "portable" },
+			...(resident === undefined ? {} : { resident }),
+			reportShape: false,
+		};
+		const parsing = worker.handle(request);
+		if (!parsing.ok) throw new Error(JSON.stringify(parsing.diagnostics ?? parsing));
+		// A build looks up what the module re-exports, and then has the same worker go on.
+		const discovered = parsing.commonJSDiscovery;
+		const reply =
+			discovered === undefined
+				? parsing
+				: worker.handle({
+						...request,
+						job: ++jobs,
+						commonJS: discovered.exports,
+					});
+		if (!reply.ok) throw new Error(JSON.stringify(reply));
+		const bodies = parsing.frontend!.bodies!;
+		return {
+			outline: reply.outline!,
+			stored: reply.resident,
+			parses: parsing.frontend!.grammar.length,
+			work: {
+				parsed: bodies.parsedBodies,
+				reused: bodies.reusedBodies,
+				restored: bodies.restoredBodies,
+				lowered: reply.stats.bodyLoads,
+			},
+		};
+	}
+
+	const clean = (text: string) => compile(participant(), text).outline;
+
+	/** Compiles `after` where `before` was, with that from memory or, on a new worker, the store. */
+	function edited(
+		from: "memory" | "the store",
+		before: string,
+		after: string,
+		fault?: OutputFault,
+	): Compiled {
+		const first = participant(fault);
+		const old = compile(first, before, { keep: true, store: true });
+		const second = from === "memory" ? first : participant(fault);
+		return compile(second, after, { stored: old.stored!, keep: true }, old);
+	}
+
+	const LEAVES = `let total = 0;
+function port(x) {
+	return x.valueOf() + 1;
+}
+function starboard(x) {
+	return x.valueOf() + 2;
+}
+export function count(x) {
+	total += port(x) + starboard(x);
+	return total;
+}
+`;
+
+	describe.each(["memory", "the store"] as const)("with that version in %s", (from) => {
+		test("parses and lowers only the function that was edited", () => {
+			const { work } = edited(from, LEAVES, LEAVES.replace("+ 2", "+ 20"));
+			expect(work).toEqual({
+				parsed: 1,
+				reused: 2,
+				restored: from === "memory" ? 0 : 3,
+				lowered: 1,
+			});
+		});
+
+		test("parses and lowers only the function that was inserted", () => {
+			const inserted = `function bow(x) {\n\treturn x;\n}\n${LEAVES}`;
+			const { work } = edited(from, LEAVES, inserted);
+			expect(work).toMatchObject({ parsed: 1, reused: 3, lowered: 1 });
+		});
+
+		test("lowers a function that wasn't edited if a name in it stands for something else", () => {
+			const { work } = edited(from, LEAVES, LEAVES.replace("let total", "const total"));
+			expect(work).toMatchObject({ parsed: 0, reused: 3 });
+			expect(work.lowered).toBeGreaterThan(0);
+		});
+	});
+
+	// The check that sees to each edit, taken away.
+	const ignoreText = () =>
+		void vi.spyOn(ResidentBodies.prototype, "isSame").mockReturnValue(true);
+	const ignoreSites = () =>
+		void vi.spyOn(ResidentBodies.prototype, "sites").mockReturnValue(undefined);
+	const ignoreOuterNames = () =>
+		void vi.spyOn(Binder.prototype, "recall").mockReturnValue(undefined);
+	const ignoreTokens = () =>
+		void vi
+			.spyOn(ResidentBodies.prototype, "settle")
+			.mockImplementation(({ written }) => written);
+
+	describe.each([
+		{
+			edit: "of a function, with as much text",
+			before: LEAVES,
+			after: LEAVES.replace("+ 2", "+ 9"),
+			suppress: ignoreText,
+		},
+		{
+			edit: "of a string in a method",
+			before: 'export const flags = { hoist() { return "red"; } };\n',
+			after: 'export const flags = { hoist() { return "tan"; } };\n',
+			suppress: ignoreText,
+		},
+		{
+			edit: "that swaps two functions which nothing tells apart",
+			before:
+				"export const both = [function () { return 1; }, function () { return 2; }];\n",
+			after:
+				"export const both = [function () { return 2; }, function () { return 1; }];\n",
+			suppress: ignoreText,
+		},
+		{
+			edit: "in front of a function that loads a module",
+			before:
+				'let pace = 1;\nfunction chart() {\n\treturn import("./chart.js");\n}\nexport const open = chart(pace++);\n',
+			after:
+				'let pace = 100;\nfunction chart() {\n\treturn import("./chart.js");\n}\nexport const open = chart(pace++);\n',
+			suppress: ignoreSites,
+		},
+		{
+			edit: "that inserts a function which takes a global's name",
+			before: "export function next(x) {\n\treturn Number(x) + 1;\n}\n",
+			after:
+				"function Number() {\n\treturn 41;\n}\nexport function next(x) {\n\treturn Number(x) + 1;\n}\n",
+			fault: "ignore-bindings" as const,
+		},
+		{
+			edit: "that has a constant change",
+			before: "let berths = 2;\nexport function read() {\n\treturn berths;\n}\n",
+			after:
+				"let berths = 2;\nexport function read() {\n\treturn berths;\n}\nexport const fill = () => berths++;\n",
+			fault: "ignore-bindings" as const,
+		},
+		{
+			edit: "that has a captured name change around a function that stays",
+			before:
+				"export function dock(n) {\n\tfunction read() {\n\t\treturn n;\n\t}\n\treturn read;\n}\n",
+			after:
+				"export function dock(m) {\n\tfunction read() {\n\t\treturn n;\n\t}\n\treturn read;\n}\n",
+			suppress: ignoreOuterNames,
+		},
+		{
+			edit: "that writes to a captured name behind the function that stays",
+			before:
+				"export function dock(n) {\n\treturn () => {\n\t\tfunction read() {\n\t\t\treturn n;\n\t\t}\n\t\treturn read;\n\t};\n}\n",
+			after:
+				"export function dock(n) {\n\treturn () => {\n\t\tfunction read() {\n\t\t\treturn n;\n\t\t}\n\t\tn = 4;\n\t\treturn read;\n\t};\n}\n",
+			suppress: ignoreOuterNames,
+		},
+		{
+			edit: "of what follows an arrow function without braces",
+			before: "let sum = 1;\nexport const read = () => sum\n;+1;\n",
+			after: "let sum = 1;\nexport const read = () => sum\n+1;\n",
+			suppress: ignoreTokens,
+		},
+	])(
+		"gives what a clean job gives after an edit $edit",
+		({ before, after, suppress, fault }) => {
+			test.each(["memory", "the store"] as const)("from %s", (from) => {
+				const { outline, parses } = edited(from, before, after);
+				expect({ outline, parses }).toEqual({ outline: clean(after), parses: 1 });
+			});
+
+			test("which it doesn't without its check", () => {
+				suppress?.();
+				const { outline, parses } = edited("memory", before, after, fault);
+				restoreChecks();
+				expect({ outline, parses }).not.toEqual({ outline: clean(after), parses: 1 });
+			});
+		},
+	);
+
+	test("keeps what an arrow function that stays uses of the one around it", () => {
+		const before = `export function ship(length) {
+	const read = () => {
+		return [this, arguments, new.target];
+	};
+	return [length, read];
+}
+`;
+		const after = before.replace("[length,", "[length + 1,");
+		const { outline, work } = edited("memory", before, after);
+		expect(outline).toEqual(clean(after));
+		expect(work.reused).toBe(1);
+	});
+
+	describe("gives the error of a clean job in a function that wasn't edited", () => {
+		const before = "function mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n";
+		const after = `"use strict";\n${before}`;
+		const errorOf = (run: () => unknown) => {
+			try {
+				run();
+				return undefined;
+			} catch (error) {
+				return (error as Error).message;
+			}
+		};
+
+		test.each(["memory", "the store"] as const)("from %s", (from) => {
+			const expected = errorOf(() => clean(after));
+			expect(expected).toBeDefined();
+			expect(errorOf(() => edited(from, before, after))).toBe(expected);
+		});
+
+		test("which it doesn't without its check", () => {
+			ignoreText();
+			expect(errorOf(() => edited("memory", before, after))).toBeUndefined();
+		});
+	});
+
+	test.each([
+		["", "memory"],
+		["", "the store"],
+		[" that re-exports another", "memory"],
+		[" that re-exports another", "the store"],
+	] as const)(
+		"parses only the function that was edited in a CommonJS module%s, from %s",
+		(reexports, from) => {
+			const before = `function port(x) {
+	return x.valueOf() + 1;
+}
+exports.count = function (x) {
+	return port(x);
+};
+${reexports === "" ? "" : 'module.exports = require("./other.js");\n'}`;
+			const after = before.replace("+ 1", "+ 9");
+			const { outline, work } = edited(from, before, after);
+			expect(outline).toEqual(clean(after));
+			expect(work).toMatchObject({ parsed: 1, reused: 1 });
+		},
+	);
+
+	test.each(["memory", "the store"] as const)(
+		"takes over the functions of a TypeScript module, from %s",
+		(from) => {
+			const before = `interface Ship {
+	length: number;
+}
+function fits(ship: Ship, berth = 9): boolean {
+	return (ship as Ship).length < berth;
+}
+function free(berth: number) {
+	return berth.valueOf() + 1;
+}
+function hoist() {
+	return "red";
+}
+export const moor = (ship: Ship) => fits(ship) || free(2)! || hoist();
+`;
+			const after = before.replace("+ 1", "+ 9");
+			const { outline, work } = edited(from, before, after);
+			expect(outline).toEqual(clean(after));
+			expect(work.reused).toBeGreaterThan(0);
+		},
+	);
+
+	test("goes on from the last version that it accepted", () => {
+		const worker = participant();
+		const first = compile(worker, LEAVES, { keep: true });
+		expect(() => compile(worker, `${LEAVES}var`, { keep: true })).toThrow("Unexpected");
+		const { work } = compile(worker, `${LEAVES}total;`, { keep: true }, first);
+		expect(work).toMatchObject({ parsed: 0, reused: 3 });
+	});
+
+	test("takes the stored version if there is no room for one in memory", () => {
+		const worker = participant(undefined, 0);
+		const old = compile(worker, LEAVES, { keep: true, store: true });
+		const after = LEAVES.replace("+ 2", "+ 9");
+		const { outline, work } = compile(worker, after, { stored: old.stored! }, old);
+		expect(outline).toEqual(clean(after));
+		expect(work).toEqual({ parsed: 1, reused: 2, restored: 3, lowered: 1 });
+	});
+
+	describe("without the bytes that it wants from the store", () => {
+		const after = LEAVES.replace("+ 1", "+ 9");
+		/** An edit of `port` on a new worker, once something happened to what is stored. */
+		function afterwards(happens: (file: string) => void): Compiled {
+			const old = compile(participant(), LEAVES, { store: true });
+			const file = new Store(root).blobPath(old.stored!);
+			happens(file);
+			const edit = compile(participant(), after, { stored: old.stored! }, old);
+			rmSync(file, { force: true });
+			return edit;
+		}
+		/** Has the stored body of `starboard` add 3 instead of 2, in one word. */
+		function change(file: string): void {
+			const words = (text: string) => {
+				const bytes = encodeResident(accepted(text));
+				return new Int32Array(
+					bytes.buffer,
+					0,
+					3 + new Int32Array(bytes.buffer, 0, 1)[0]! / 4,
+				);
+			};
+			const other = words(LEAVES.replace("+ 2", "+ 3"));
+			const at = words(LEAVES).findIndex((word, index) => word !== other[index]);
+			const bytes = new Uint8Array(readFileSync(file));
+			new Int32Array(bytes.buffer, 0, other.length)[at] = other[at]!;
+			chmodSync(file, 0o644);
+			writeFileSync(file, bytes);
+		}
+
+		test.each([
+			["were evicted", (file: string) => rmSync(file)],
+			["changed", change],
+		])("parses all of the module if they %s", (_, happens) => {
+			const { outline, work } = afterwards(happens);
+			expect(outline).toEqual(clean(after));
+			expect(work).toMatchObject({ parsed: 3, reused: 0, restored: 0, lowered: 1 });
+		});
+
+		test("takes them as they are if it doesn't check them", () => {
+			vi.spyOn(Store.prototype, "readBlob").mockImplementation(function (
+				this: Store,
+				digest,
+			) {
+				return readFileSync(this.blobPath(digest));
+			});
+			const { work } = afterwards(change);
+			restoreChecks();
+			expect(work).toMatchObject({ parsed: 1, reused: 2 });
+		});
+	});
+
+	describe("with a stored body that no parser makes", () => {
+		const before = `let depth = 1;
+export function sound(x) {
+	let y = x;
+	if (y > 2) y = depth;
+	return y;
+}
+`;
+		// The name stands for a variable now, and not for a constant.
+		const after = `${before}depth++;\n`;
+		/** An edit that lowers the stored `sound` again, with another operand in its first `op`. */
+		function sounded(op: number, operand: (before: number) => number): Compiled {
+			const old = compile(participant(), before, { store: true });
+			const stored = new Store(root).readBlob(old.stored!)!;
+			const module = decodeResident(stored, new NameTable(0));
+			const [sound] = module.parsed.functions;
+			const body = sound!.body.slice();
+			const at = body.findIndex(
+				(word, at) => at >= HEADER_LENGTH && (word & 0xff) === op,
+			);
+			body[at] = (operand(body[at]! >> 8) << 8) | op;
+			const functions = [{ ...sound!, body }];
+			const bytes = encodeResident({
+				...module,
+				parsed: { ...module.parsed, functions },
+			});
+			const { digest } = new Store(root).putBlob(bytes);
+			return compile(participant(), after, { stored: digest }, old);
+		}
+
+		describe.each([
+			["a region that ends elsewhere", HirOp.If, (distance: number) => distance - 1],
+			["a slot that it doesn't have", HirOp.ReadBinding, () => 7],
+			["an outer name that it doesn't have", HirOp.ReadBinding, () => -7],
+		])("such as %s", (_, op, operand) => {
+			test("parses the module whole", () => {
+				const { outline, parses } = sounded(op, operand);
+				expect({ outline, parses }).toEqual({ outline: clean(after), parses: 2 });
+			});
+
+			test("doesn't notice without a check of it", () => {
+				vi.mocked(verification.verifyFunction).mockReturnValue(undefined);
+				const { outline, parses } = sounded(op, operand);
+				restoreChecks();
+				expect({ outline, parses }).not.toEqual({ outline: clean(after), parses: 2 });
+			});
+		});
+	});
+});

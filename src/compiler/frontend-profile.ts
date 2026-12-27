@@ -1,3 +1,4 @@
+import type { ParseWork } from "./frontend/parse-work.ts";
 import type { StageProfile } from "./profile.ts";
 
 export const FRONTEND_GRAMMAR_GOALS = [
@@ -49,6 +50,8 @@ export interface FrontendSourceStats {
 	readonly erasureRendering: ErasurePhase;
 	/** UTF-16 code units in the original text and any distinct text used for lowering. */
 	retainedSourceCodeUnits: number;
+	/** Function by function, if the direct frontend parsed the source. */
+	bodies?: ParseWork;
 }
 
 /** Host-supplied observation of synchronous frontend work. */
@@ -60,6 +63,8 @@ export interface FrontendProfile extends StageProfile {
 	recognized(bytes: number, ms: number): void;
 	rendered(bytes: number, result: string, ms: number): void;
 	retainSource(input: string, lowered: string): void;
+	/** What each parse of the source adds its work on functions to. */
+	bodies(): ParseWork;
 	visit<T extends Array<unknown>, R>(
 		role: SyntaxWalkRole,
 		visit: (...args: T) => R,

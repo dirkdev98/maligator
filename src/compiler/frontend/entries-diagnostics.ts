@@ -71,10 +71,13 @@ const V8_MESSAGES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * The words of V8 for a rejection. They depend on what is in the text at its place, which only
+ * The words of V8 for a rejection, without what a diagnostic of a build has in front. They depend on what is in the text at its place, which only
  * a rejected text has to be looked at for.
  */
-function rejectionMessage({ message, start, end }: Rejection, text: string): string {
+export function rejectionMessage(
+	{ message, start, end }: Rejection,
+	text: string,
+): string {
 	const source = text.slice(start, end);
 	const token = UNEXPECTED.exec(message)?.[1];
 	if (token !== undefined) return unexpectedToken(token);

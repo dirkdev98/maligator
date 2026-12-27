@@ -1,12 +1,13 @@
 import { builtinOf } from "../builtins.ts";
 import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleTarget } from "../module-names.ts";
+import type { CallerName, DynamicName } from "./entries-eval.ts";
 import { FieldKind, HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { OuterLocal } from "./locals.ts";
 
 /** What a name from outside a function stands for. */
-export type OuterAnswer = ModuleTarget | OuterLocal;
+export type OuterAnswer = ModuleTarget | OuterLocal | CallerName | DynamicName;
 
 /**
  * What the lowerer has to know at the use of an outer name of the operations after it. Nearly
@@ -93,22 +94,33 @@ const PRIMITIVE = 4;
  * the answers too: a read of a global can run an accessor, and one of a module's own can't.
  *
  * It walks over the operations of the value with the effect of each operand on a stack, up to
- * the first that can run anything while nothing on the stack throws before that.
+ * the first that can run anything while nothing on the stack throws before that. In code where
+ * an object may have a name, `isDynamic`, each use of a name can run something.
  */
 export function canCreateGlobal(
 	reader: BodyReader,
 	answers: ReadonlyArray<OuterAnswer>,
+	isDynamic = false,
 ): boolean {
 	const { pc, operand } = reader;
-	const effect = valueEffect(reader, operand, answers);
+	const effect = valueEffect(reader, operand, answers, isDynamic);
 	reader.seek(pc);
 	return effect === Effect.unknown;
 }
+
+const READS_NAME: ReadonlySet<number> = new Set([
+	HirOp.ReadBinding,
+	HirOp.PeekBinding,
+	HirOp.ProbeBinding,
+	HirOp.CalleeBinding,
+	HirOp.EscapedCalleeBinding,
+]);
 
 function valueEffect(
 	reader: BodyReader,
 	assigned: number,
 	answers: ReadonlyArray<OuterAnswer>,
+	isDynamic: boolean,
 ): number {
 	const stack: Array<number> = [];
 	let templateCheck: Map<number, number> | undefined;
@@ -126,6 +138,7 @@ function valueEffect(
 			stack.push(Effect.unknown);
 			continue;
 		}
+		if (isDynamic && READS_NAME.has(reader.op)) return Effect.unknown;
 		const operation = OPERATIONS[reader.op]!;
 		const taken = stack.length - popsOf(operation, reader.operand);
 		// The assignment takes its target as well.
@@ -137,6 +150,7 @@ function valueEffect(
 			assigned,
 			answers,
 		);
+		if (reader.op === HirOp.CallAssignment) reader.seek(reader.pc + reader.operand);
 		const templateEnd = templateCheck?.get(reader.pc);
 		if (templateEnd !== undefined) {
 			// A possibly observable conversion makes the control stop after the first substitution.
@@ -211,8 +225,10 @@ function operationEffect(
 		case HirOp.Null:
 			return PRIMITIVE;
 		case HirOp.ReadBinding:
+		case HirOp.PeekBinding:
 		case HirOp.CalleeBinding:
 		case HirOp.EscapedCalleeBinding:
+		case HirOp.EvalCallee:
 			return readEffect(reader, assigned, answers);
 		case HirOp.ProbeBinding:
 			// Reading a global that isn't there throws nothing for `typeof`.
@@ -275,12 +291,17 @@ function operationEffect(
 		case HirOp.ElementMethod:
 		case HirOp.Call:
 		case HirOp.CallMethod:
+		case HirOp.EvalCall:
+		case HirOp.EvalSpreadCall:
 		case HirOp.Construct:
 		case HirOp.SpreadCall:
 		case HirOp.SpreadMethod:
 		case HirOp.SpreadConstruct:
 			// Code runs before the key or an argument, or right after it.
 			return beforeCode(first & EFFECT);
+		case HirOp.CallAssignment:
+		case HirOp.CallUpdate:
+			return first & EFFECT;
 		case HirOp.And:
 		case HirOp.Or:
 		case HirOp.Coalesce:

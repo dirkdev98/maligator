@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
+import { controlGrammar, observe, parseCandidate } from "./frontend-evidence.ts";
 import { compareFrontends, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
 
 test.for([
@@ -61,6 +62,10 @@ test.for([
 		`function read() { const [first] = 7; return first; }`,
 	],
 	[
+		"destructuring diagnostics name a call with a capturing argument",
+		`function read(source, value) { const [first] = source(() => value); return first; }`,
+	],
+	[
 		"array rest drains only after earlier defaults run",
 		`function read(input, fallback) { const [value = fallback(), ...rest] = (input); return rest.length + value }`,
 	],
@@ -73,6 +78,10 @@ test.for([
 		`function assign(input, key, target, fallback) {
 			return ({ [key()]: target().value = fallback() } = input());
 		}`,
+	],
+	[
+		"a nested object literal can be the receiver of a destructuring target",
+		`function assign(input, base) { [{ __proto__: base }.value] = input; }`,
 	],
 	[
 		"array assignment under a written handler keeps observable partial writes",
@@ -161,6 +170,14 @@ test.for([
 		`function collect(source, append) { for (const value of source) append(() => value); }`,
 	],
 	[
+		"an async arrow with a parameter named of is a regular for initializer",
+		`function collect() { for (async of => {}; false;) {} }`,
+	],
+	[
+		"a closure can observe a lexical binding initialized by a later pattern",
+		`function collect(source, append) { append(() => value); let { value } = source; }`,
+	],
+	[
 		"a switch binding read at another case can be uninitialized",
 		`function read(tag) { switch (tag) { case 0: let value = 2; case 1: return value; } }`,
 	],
@@ -173,6 +190,23 @@ test.for([
 test("an initialized sloppy for-in var is evaluated before the iterable", () => {
 	const source = `function read(init, source) { for (var key = init() in source(key)) {} return key; }`;
 	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
+});
+
+test("an initialized for-in var resolves its object environment before its value", () => {
+	const source = `function collect(box, make, source) {
+		with (box) { for (var item = make() in source(item)) {} }
+		return item;
+	}`;
+	const result = compareFrontends(source, SLOPPY);
+	expect(result.different).toEqual([]);
+	expect(result.same).toBe(1);
+});
+
+test("a sloppy loop call target throws after the call", () => {
+	const source = "function collect(target, source) { for (target() of source) {} }";
+	const result = compareFrontends(source, SLOPPY);
+	expect(result.different).toEqual([]);
+	expect(result.same).toBe(1);
 });
 
 test("a labeled block function updates its Annex B var when reached", () => {
@@ -188,6 +222,16 @@ test("a same-name var initializer writes the catch parameter", () => {
 	expect(compareFrontends(source).different).toEqual([]);
 });
 
+test("a same-name loop var writes the simple catch parameter", () => {
+	const source = `function collect(source, save) {
+		try { throw 0; } catch (item) { for (var item of source) save(item); }
+		return item;
+	}`;
+	const result = compareFrontends(source);
+	expect(result.different).toEqual([]);
+	expect(result.same).toBe(1);
+});
+
 test("the HIR printer shows where a delayed pattern input ends", () => {
 	const {
 		functions: [written],
@@ -196,9 +240,42 @@ test("the HIR printer shows where a delayed pattern input ends", () => {
 	expect(printHir(written!.body, names)).toMatch(/\bPatternSource to \d+ @\d+/);
 });
 
-test("a valid sloppy with statement remains unsupported", () => {
+test("labeled jumps retain the label's two source positions", () => {
+	const source = "function collect() { again: while (true) { break again; } }";
+	const {
+		functions: [written],
+		names,
+	} = parsed(source);
+	const hir = printHir(written!.body, names);
+	expect(hir).toContain(`LabelName "again" @${source.indexOf("again")}`);
+	expect(hir).toContain(`LabelName "again" @${source.lastIndexOf("again")}`);
+});
+
+test("a sloppy with statement resolves a read through its environment object", () => {
 	const source = "function read(object) { with (object) { return value; } }";
-	expect(parseProgram(source, SLOPPY)).toMatchObject({ kind: "unsupported" });
+	const result = compareFrontends(source, SLOPPY);
+	expect(result.different).toEqual([]);
+	expect(result.same).toBe(1);
+});
+
+test.for([
+	["a bare async loop target", "for (async of values) {}"],
+	["a call inside a destructuring target", "[target()] = values;"],
+	["an escaped iteration delimiter", String.raw`for (item \u006ff values) {}`],
+	["for await with in", "async function collect() { for await (item in values) {} }"],
+	["a labeled function in a loop body", "for (;;) outer: inner: function take() {}"],
+	["a resource declaration in a Script body", "using item = null;"],
+	["a resource binding named let", "for (using let of values) {}"],
+	["a for-of member target starting with let", "for (let.value of values) {}"],
+	[
+		"an escaped reserved binding after strict let",
+		String.raw`"use strict"; let f\u006fr;`,
+	],
+] as const)("matches the control's syntax error for %s", ([, source]) => {
+	const input = { file: "sample.js", text: source, goal: "sloppy" } as const;
+	const control = observe(input, () => controlGrammar(input, source));
+	expect(control).toMatchObject({ status: "rejected", kind: "syntax" });
+	expect(observe(input, () => parseCandidate(input))).toEqual(control);
 });
 
 test("a direct resource declaration in a switch clause is invalid", () => {

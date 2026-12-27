@@ -1,4 +1,4 @@
-import type { BodyReader, FunctionHir } from "./hir.ts";
+import type { BodyReader } from "./hir.ts";
 
 /**
  * What only the whole of a function tells about its bindings and the functions in it: which
@@ -19,9 +19,33 @@ export interface ClosurePlan {
 	 * around it that gets it too, where it is declared.
 	 */
 	readonly hoisted: ReadonlyMap<number, number>;
+	/** What a direct `eval` in the function or in one in it can name, from the inside out. */
+	readonly visible: ReadonlyArray<VisibleScope>;
 	/** What happens further on, by the operation that it comes before. */
 	readonly steps: ReadonlyArray<PlanStep>;
 }
+
+/** The names of a scope that the operations from `from` up to `to` have, each of which has a cell. */
+export interface VisibleScope {
+	/** Where it starts in the function. */
+	readonly start: number;
+	readonly from: number;
+	readonly to: number;
+	/** In the order in which the scope declares them. */
+	readonly slots: ReadonlyArray<number>;
+	readonly kind: VisibleKind;
+}
+
+export const VisibleKind = {
+	lexical: 0,
+	/** The parameters, `var`s and functions of the function or of a part of it, also if it has none. */
+	variables: 1,
+	/** The name of a `catch`, which a `var` in its block can have as well. */
+	catchName: 2,
+	/** The name that a function expression has for itself. */
+	self: 3,
+} as const;
+export type VisibleKind = (typeof VisibleKind)[keyof typeof VisibleKind];
 
 /**
  * A binding that lives in a context. The function and all functions in it then find the same
@@ -54,17 +78,13 @@ export interface PlanStep {
 }
 
 /** The plan of a function that shares nothing with others and has none to make early. */
-export const NO_CLOSURES: ClosurePlan = {
+const NO_CLOSURES: ClosurePlan = {
 	variables: [],
 	innerVariables: new Map(),
 	hoisted: new Map(),
+	visible: [],
 	steps: [],
 };
-
-/** Goes away once `module.ts` hands `FunctionHir` on as it is, whose body has the plan. */
-export interface PlannedFunction extends FunctionHir {
-	readonly plan?: ClosurePlan;
-}
 
 /** Stands for an operation and a time that never come. */
 export const NEVER = 2 ** 31 - 1;
@@ -86,12 +106,15 @@ export interface DraftStep {
 /**
  * The plan as the words of a sealed body: the number of cells of the function itself and those,
  * each with its slot and the time from which on a function can have it, then the number of parts
- * with cells and the same for each after where it starts, then the number of hoisted functions and those, each with its operation and slot, and then the steps, each with
- * its operation, how many cells and functions it has, and those. Times count from `origin`.
+ * with cells and the same for each after where it starts, then the number of hoisted functions and
+ * those, each with its operation and slot, then the number of visible scopes and each of those,
+ * and then the steps, each with its operation, how many cells and functions it has, and those.
+ * Times count from `origin`.
  */
 export function sealPlan(
 	steps: Array<DraftStep>,
 	hoisted: ReadonlyArray<number>,
+	visible: ReadonlyArray<VisibleScope>,
 	origin: number,
 ): ReadonlyArray<number> {
 	steps.sort(
@@ -116,7 +139,9 @@ export function sealPlan(
 		words.push(start - origin / 4, cells.length / 2);
 		addCells(cells);
 	}
-	words.push(hoisted.length / 2, ...hoisted);
+	words.push(hoisted.length / 2, ...hoisted, visible.length);
+	for (const { start, from, to, kind, slots } of visible)
+		words.push(start, from, to, kind, slots.length, ...slots);
 	for (const { at, cells, functions } of steps.slice(first)) {
 		words.push(at, cells.length / 2, functions.length);
 		addCells(cells);
@@ -146,6 +171,14 @@ export function planOf(reader: BodyReader): ClosurePlan {
 	const hoisted = new Map(
 		Array.from({ length: words[at++]! }, () => [words[at++]!, words[at++]!] as const),
 	);
+	const visible = Array.from({ length: words[at++]! }, (): VisibleScope => {
+		const start = words[at++]!;
+		const from = words[at++]!;
+		const to = words[at++]!;
+		const kind = words[at++]! as VisibleKind;
+		const slots = Array.from({ length: words[at++]! }, () => words[at++]!);
+		return { start, from, to, slots, kind };
+	});
 	const steps: Array<PlanStep> = [];
 	while (at < words.length) {
 		const step = words[at++]!;
@@ -157,5 +190,5 @@ export function planOf(reader: BodyReader): ClosurePlan {
 			functions: Array.from({ length: functionCount }, () => words[at++]!),
 		});
 	}
-	return { variables, innerVariables, hoisted, steps };
+	return { variables, innerVariables, hoisted, visible, steps };
 }

@@ -264,10 +264,11 @@ export class BodyWriter {
 	}
 
 	/**
-	 * Adds a local of the scope that starts at `scope` and returns its slot. The parameters have
-	 * to come first, and the name that a function expression has for itself last.
+	 * Adds a local of the block that starts at `scope`, or of the function itself without one,
+	 * and returns its slot. The parameters have to come first, and the name that a function
+	 * expression has for itself last.
 	 */
-	local(name: number, kind: LocalKind, position: number, scope: number): number {
+	local(name: number, kind: LocalKind, position: number, scope?: number): number {
 		const at = this.#localsLength;
 		const slot = at / LOCAL_LENGTH;
 		limit(slot, "bindings", position);
@@ -276,7 +277,7 @@ export class BodyWriter {
 			this.#locals = grown(this.#locals, this.#localsLength);
 		this.#locals[at + Local.name] = encodeLocalName(this.name(name, position), kind);
 		this.#locals[at + Local.position] = position - this.#start;
-		this.#locals[at + Local.scope] = scope - this.#start;
+		this.#locals[at + Local.scope] = scope === undefined ? -1 : scope - this.#start;
 		return slot;
 	}
 

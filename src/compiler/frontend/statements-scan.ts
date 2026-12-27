@@ -7,6 +7,7 @@ export class PatternProbe {
 	readonly #assigned = new Set<number>();
 	readonly #arrows = new Set<number>();
 	readonly #delimiters: Array<number> = [];
+	#continued: Set<number> | undefined;
 	#through = -1;
 
 	arrow(scanner: Scanner, checkpoints: Checkpoints): boolean {
@@ -65,10 +66,17 @@ export class PatternProbe {
 		return this.#assigned.has(scanner.tokenStart);
 	}
 
+	/** A literal followed by an access can be the receiver of an assignment target. */
+	continues(scanner: Scanner, checkpoints: Checkpoints): boolean {
+		this.#cover(scanner, checkpoints);
+		return this.#continued?.has(scanner.tokenStart) ?? false;
+	}
+
 	#cover(scanner: Scanner, checkpoints: Checkpoints): void {
 		if (scanner.tokenStart < this.#through) return;
 		this.#assigned.clear();
 		this.#arrows.clear();
+		this.#continued?.clear();
 		scanner.mark(checkpoints);
 		try {
 			this.#scan(scanner, true);
@@ -115,6 +123,8 @@ export class PatternProbe {
 					if (cover) {
 						if (following === Token.Equals && open !== Token.OpenParen)
 							this.#assigned.add(from);
+						else if (open !== Token.OpenParen && continuesLiteral(following))
+							(this.#continued ??= new Set<number>()).add(from);
 						else if (
 							following === Token.EqualsGreaterThan &&
 							open === Token.OpenParen &&
@@ -130,6 +140,20 @@ export class PatternProbe {
 			scanner.scan();
 		} while (delimiters.length > 0);
 	}
+}
+
+function continuesLiteral(token: Token): boolean {
+	return (
+		token === Token.Dot ||
+		token === Token.OpenBracket ||
+		token === Token.OpenParen ||
+		token === Token.QuestionDot ||
+		token === Token.NoSubstitutionTemplate ||
+		token === Token.TemplateHead ||
+		token === Token.Exclamation ||
+		token === Token.LessThan ||
+		token === Token.LessThanLessThan
+	);
 }
 
 function matches(open: number | undefined, close: Token): boolean {
@@ -155,7 +179,9 @@ function endsOperand(token: Token): boolean {
 		return false;
 	return (
 		isIdentifierOrKeyword(token) ||
+		token === Token.PrivateName ||
 		(token >= Token.NumericLiteral && token <= Token.NoSubstitutionTemplate) ||
+
 		token === Token.TemplateTail ||
 		token === Token.CloseParen ||
 		token === Token.CloseBracket ||

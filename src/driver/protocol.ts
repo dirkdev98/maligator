@@ -7,7 +7,7 @@ import type { FileGoal } from "../compiler/frontend/module-goal.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
-import type { RequestAliases } from "../compiler/request-aliases.ts";
+import type { RequestAliases } from "../compiler/request-names.ts";
 import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/source.ts";
 import { sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
@@ -31,6 +31,8 @@ export type ProductKind = "native" | "portable";
  * With `contradict-arguments`, callers pass the fields of an object in another order than
  * the entry gets them, or leave out the only one.
  * With `forget-callees`, a job that finds a family's inputs itself leaves out the callees.
+ * With `ignore-bindings`, a declaration whose text didn't change keeps its record whatever
+ * its names stand for now.
  */
 export const OUTPUT_FAULTS = [
 	"refuse-native-output",
@@ -39,6 +41,7 @@ export const OUTPUT_FAULTS = [
 	"contradict-fields",
 	"contradict-arguments",
 	"forget-callees",
+	"ignore-bindings",
 ] as const;
 export type OutputFault = (typeof OUTPUT_FAULTS)[number];
 
@@ -116,11 +119,26 @@ export interface CompileRequest {
 	/** Inputs per family, when the coordinator already resolved them. */
 	readonly facts: Readonly<Record<string, FamilyInputs>>;
 	readonly output: OutputRequest;
+	/** What to do with the bodies of the module's other versions, for the direct frontend. */
+	readonly resident?: ResidentRequest;
 	/**
 	 * Post the module's shape as soon as it is parsed, before lowering, so the
 	 * coordinator discovers its imports and serves its importers while this job runs.
 	 */
 	readonly reportShape: boolean;
+}
+
+/**
+ * A participant goes on from the version of a module that it has itself. This says what it
+ * does without one, and with the version it is about to parse.
+ */
+export interface ResidentRequest {
+	/** The blob with an earlier version, as an earlier job stored it. */
+	readonly stored?: string;
+	/** A later build of the same session can need the version. */
+	readonly keep?: true;
+	/** A participant without it, also one of another process, can need the version. */
+	readonly store?: true;
 }
 
 /**
@@ -136,7 +154,19 @@ interface EmitRequest {
 	readonly output: OutputRequest;
 }
 
-export type JobRequest = (CompileRequest | EmitRequest) & {
+/** Checks a re-export target whose format or TypeScript erasure needs the worker parser. */
+interface ScanCommonJSRequest {
+	readonly type: "scan-commonjs";
+	readonly job: number;
+	readonly moduleId: string;
+	readonly digest: string;
+	readonly source: Uint8Array;
+	readonly goal: Exclude<FileGoal, "module">;
+	readonly frontendSource?: string;
+	readonly output: OutputRequest;
+}
+
+export type JobRequest = (CompileRequest | EmitRequest | ScanCommonJSRequest) & {
 	/** Pins a job's emitted segment through the build that will consume it. */
 	readonly storePin?: string;
 };
@@ -252,6 +282,8 @@ export type JobReply = (
 			readonly emitted: ReadonlyArray<FamilyOutput>;
 			/** The segment holding the emitted objects, as the job wrote or compared it. */
 			readonly segment?: { readonly digest: string; readonly identity: FileIdentity };
+			/** The blob with the version of the module that a compile job stored. */
+			readonly resident?: string;
 			readonly stats: JobStats;
 	  }
 	| {

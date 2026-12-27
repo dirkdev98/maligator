@@ -1,5 +1,10 @@
-import { Op } from "../ir.ts";
+import { emitNamedField } from "../class-emission.ts";
 import type { LiteralProperty } from "../ir.ts";
+import {
+	emitObjectClone,
+	emitObjectDefinition,
+	emitObjectLiteral,
+} from "../object-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "./emit.ts";
@@ -50,7 +55,7 @@ export class ObjectLiteral {
 		}
 		reader.seek(start);
 		this.#prefixEnd = dynamic ? prefixEnd : end;
-		this.#reserve = Math.min(reserve, 255);
+		this.#reserve = reserve;
 	}
 
 	beginField(reader: BodyReader): void {
@@ -76,6 +81,11 @@ export class ObjectLiteral {
 		this.#key = emitRuntime(this.#builder, "key", position, [value]);
 	}
 
+	/** The converted key that can name the field value before it finishes evaluating. */
+	get computedKey(): number | undefined {
+		return this.#name === undefined ? this.#key : undefined;
+	}
+
 	functionName(kind: number, anonymous: boolean): string | undefined {
 		this.#anonymous = anonymous;
 		const name = this.#name;
@@ -91,10 +101,13 @@ export class ObjectLiteral {
 		const object = this.#object;
 		if (kind === FieldKind.spread) {
 			if (object === undefined)
-				this.#object = emitRuntime(builder, "cloneObject", position, [
+				this.#object = emitObjectClone(
+					builder,
 					value,
-					builder.number(this.#reserve, this.#position),
-				]);
+					this.#reserve,
+					position,
+					this.#position,
+				);
 			else emitRuntime(builder, "objectSpread", position, [object, value]);
 			return;
 		}
@@ -114,13 +127,22 @@ export class ObjectLiteral {
 			this.#values.push(value);
 		} else if (kind === FieldKind.prototype)
 			emitRuntime(builder, "literalProto", position, [object, value]);
-		else
-			emitRuntime(builder, "literalDefine", position, [
-				object,
-				this.#key!,
-				value,
-				builder.number(this.#name === undefined && this.#anonymous ? 3 : kind, position),
-			]);
+		else {
+			const computed = this.computedKey;
+			if (kind === FieldKind.data && this.#anonymous && computed !== undefined) {
+				emitNamedField(builder, object, computed, value, false, position);
+				return;
+			}
+			const definition =
+				kind === FieldKind.getter
+					? "get"
+					: kind === FieldKind.setter
+						? "set"
+						: kind === FieldKind.method
+							? "method"
+							: "data";
+			emitObjectDefinition(builder, object, this.#key!, value, definition, position);
+		}
 	}
 
 	finish(): number {
@@ -128,27 +150,11 @@ export class ObjectLiteral {
 	}
 
 	#fixed(): number {
-		const builder = this.#builder;
-		const properties = this.#properties;
-		const values = this.#values;
-		const order = [...properties.keys()];
-		if (properties.every(({ kind }) => kind === "data") && properties.some(arrayIndex))
-			order.sort(
-				(a, b) => Number(arrayIndex(properties[a]!)) - Number(arrayIndex(properties[b]!)),
-			);
-		return builder.emit(
-			Op.Object,
+		return emitObjectLiteral(
+			this.#builder,
+			this.#properties,
+			this.#values,
 			this.#position,
-			builder.literal(order.map((entry) => properties[entry]!)),
-			builder.operandList(order.map((entry) => values[entry]!)),
-			values.length,
 		);
 	}
-}
-
-function arrayIndex({ name }: LiteralProperty): boolean {
-	const index = Number(name);
-	return (
-		Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === name
-	);
 }

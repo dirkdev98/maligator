@@ -57,6 +57,8 @@ interface PatternContext {
 	readonly fixedBuiltins: boolean;
 	readonly answers: ReadonlyArray<OuterAnswer>;
 	readonly functions: ReadonlyArray<FunctionHir>;
+	/** Whether an object of a `with` can have the name. */
+	readonly isDynamic: (operand: number) => boolean;
 	readonly nameIterated: (at: number, text: string) => void;
 }
 
@@ -408,7 +410,8 @@ export class PatternLowering {
 				(store !== HirOp.InitializeBinding &&
 					store !== HirOp.WriteBinding &&
 					store !== HirOp.SetBinding) ||
-				!locals.canBatchPattern(reader.operand, assignment, position)
+				!locals.canBatchPattern(reader.operand, assignment, position) ||
+				this.#context.isDynamic(reader.operand)
 			) {
 				valid = false;
 				break;
@@ -431,7 +434,7 @@ export class PatternLowering {
 			);
 		if (op === HirOp.ReadBinding)
 			return operand >= 0
-				? this.#context.locals.isPlainInput(operand)
+				? this.#context.locals.isPlainInput(operand) && !this.#context.isDynamic(operand)
 				: this.#context.answers[~operand]!.kind === "global" &&
 						reader.bindingName(operand) === "undefined";
 		if (reader.pc === first) return op >= HirOp.SmallInt && op <= HirOp.Null;
@@ -553,6 +556,8 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 	for (let at = last; ; at--) {
 		reader.seek(at);
 		const { op, operand } = reader;
+		// A closure argument's links can sit between the callee and its first value.
+		if (op === HirOp.Link) continue;
 		if (
 			op === HirOp.ReadBinding ||
 			op === HirOp.CalleeBinding ||

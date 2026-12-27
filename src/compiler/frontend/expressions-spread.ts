@@ -19,6 +19,7 @@ export interface SpreadCall {
 	readonly pc: number;
 	readonly method: boolean;
 	readonly construct: boolean;
+	readonly directEval: boolean;
 	readonly position: number;
 	readonly nameAt: number;
 	readonly arguments: ReadonlyArray<Argument>;
@@ -79,9 +80,11 @@ export function planSpreadCalls(reader: BodyReader, fixedBuiltins: boolean): Spr
 		if (
 			op === HirOp.SpreadCall ||
 			op === HirOp.SpreadMethod ||
-			op === HirOp.SpreadConstruct
+			op === HirOp.SpreadConstruct ||
+			op === HirOp.EvalSpreadCall
 		) {
 			const construct = op === HirOp.SpreadConstruct;
+			const directEval = op === HirOp.EvalSpreadCall;
 			const args: Array<Argument> = [];
 			const base = height - operand;
 			reader.seek(pc - 1);
@@ -92,7 +95,12 @@ export function planSpreadCalls(reader: BodyReader, fixedBuiltins: boolean): Spr
 				reader.seek(last);
 				if (reader.op === HirOp.SpreadArgument) {
 					const spreadAt = reader.position;
-					if (fixedBuiltins && !construct && flattened(reader, first, last, args))
+					if (
+						fixedBuiltins &&
+						!construct &&
+						!directEval &&
+						flattened(reader, first, last, args)
+					)
 						continue;
 					args.push({ first, last: last - 1, spreadAt });
 				} else args.push({ first, last, spreadAt: undefined });
@@ -101,6 +109,7 @@ export function planSpreadCalls(reader: BodyReader, fixedBuiltins: boolean): Spr
 				pc,
 				method: op === HirOp.SpreadMethod,
 				construct,
+				directEval,
 				position,
 				nameAt,
 				arguments: args,
@@ -244,6 +253,10 @@ export class SpreadArguments {
 		this.plan = plan;
 		this.#builder = builder;
 		this.#position = origin + plan.position;
+		if (plan.directEval) {
+			this.#array = new ArrayEmission(builder, this.#position, true);
+			return;
+		}
 		if (plan.firstSpread !== -1) {
 			this.receiver =
 				receiver ??
@@ -283,6 +296,10 @@ export class SpreadArguments {
 			else this.values.push(value);
 		} else if (this.#array) this.#array.spread(value, origin + spread, "", 0);
 		else this.#iterable = value;
+	}
+
+	packed(): number {
+		return this.#array!.finish();
 	}
 
 	finish(callee: number, name: string, origin: number): number {

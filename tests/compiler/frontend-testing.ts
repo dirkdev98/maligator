@@ -25,6 +25,7 @@ import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import {
 	BINARY_OPERATORS,
+	forEachValueOperand,
 	GlobalRead,
 	GlobalWrite,
 	namedKind,
@@ -533,11 +534,8 @@ function withoutMisread(
 }
 
 /**
- * `ir` without the object for `this` that the control makes at the entry of a sloppy function.
- * To make it once, before anything else can, the control goes by whether the words `this` or
- * `super` are anywhere in the text. In a string, a comment or a longer name they are no use of
- * it, and the frontend, which reads the code first, makes nothing for them. So this is only for
- * a function that uses neither. Without that object at its entry, `ir` comes back as it is.
+ * Removes an unused entry receiver and its boxing operation. Both entry values can be
+ * referenced independently in a function that uses its receiver.
  */
 export function withoutReceiver(ir: FamilyIr): FamilyIr {
 	const count = 2;
@@ -548,6 +546,13 @@ export function withoutReceiver(ir: FamilyIr): FamilyIr {
 		ir.op[at + 1] === Op.Runtime &&
 		ir.a[at + 1] === runtime("sloppyThis");
 	if (!isMade) return ir;
+	let used = false;
+	for (let index = at + count; index < ir.length && !used; index++) {
+		forEachValueOperand(ir, index, (value) => {
+			used ||= value === at || value === at + 1;
+		});
+	}
+	if (used) return ir;
 	const isLeft = (_: number, index: number) => index < at || index >= at + count;
 	const valueLeft = (value: number) => (value < at ? value : value - count);
 	/** What is left of a column, which can hold values or where a list of them starts. */

@@ -145,6 +145,15 @@ export class Scanner {
 		this.pos = checkpoints.pop();
 	}
 
+	/**
+	 * Has the next token be the first one from `end` on. `lines` are the starts of the lines
+	 * before that which no token was read on yet.
+	 */
+	skipTo(end: number, lines: ReadonlyArray<number>): void {
+		for (const line of lines) this.newLine(line);
+		this.pos = end;
+	}
+
 	/** Reports `[start, end)`, or the character at `start`, if the text has one there. */
 	private error(message: string, start: number, end = start + 1): void {
 		this.onError(message, start, Math.min(end, this.text.length));

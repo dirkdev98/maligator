@@ -55,7 +55,7 @@ test.for([MAX_OPERAND + 1, -MAX_OPERAND - 2, 1.5, Number.NaN])(
 
 test.for([
 	["names", (writer: BodyWriter, index: number) => writer.name(index, 30)],
-	["bindings", (writer: BodyWriter) => writer.local(1, LocalKind.variable, 30, 0)],
+	["bindings", (writer: BodyWriter) => writer.local(1, LocalKind.variable, 30)],
 	["outer names", (writer: BodyWriter) => writer.outer(1, 30)],
 	["constants", (writer: BodyWriter) => writer.constant(1.5, 30)],
 ] as const)(
@@ -213,7 +213,7 @@ describe("the lowerer takes what the validator accepts:", () => {
 		use: (writer: BodyWriter) => void = () => {},
 	) {
 		const { names, writer } = writerOfF();
-		const local = writer.local(names.intern("a"), LocalKind.variable, 1, 0);
+		const local = writer.local(names.intern("a"), LocalKind.variable, 1);
 		const operand = {
 			[OperandKind.none]: 0,
 			[OperandKind.local]: local,
@@ -594,7 +594,7 @@ describe("the validator rejects a body with", () => {
 	/** Writes `count` declarations of one local `a`. */
 	const declarations =
 		(count: number, kind: LocalKind) => (writer: BodyWriter, names: NameTable) => {
-			const slot = writer.local(names.intern("a"), kind, 1, 0);
+			const slot = writer.local(names.intern("a"), kind, 1);
 			for (let index = 0; index < count; index++) {
 				writer.emit(HirOp.SmallInt, 1, 1);
 				writer.emit(HirOp.InitializeBinding, slot, 1);
@@ -633,7 +633,7 @@ describe("the validator rejects a body with", () => {
 		[
 			"a parameter",
 			(writer: BodyWriter, name: number): void => {
-				writer.local(name, LocalKind.variable, 1, 0);
+				writer.local(name, LocalKind.variable, 1);
 			},
 		],
 		[
@@ -721,7 +721,7 @@ describe("the validator rejects a body with", () => {
 	const functionDeclaration =
 		(kind: LocalKind, make = (writer: BodyWriter) => writer.emit(HirOp.Function, 0, 1)) =>
 		(writer: BodyWriter, names: NameTable) => {
-			const slot = writer.local(names.intern("a"), kind, 1, 0);
+			const slot = writer.local(names.intern("a"), kind, 1);
 			make(writer);
 			writer.emit(HirOp.DeclareFunction, slot, 1);
 		};
@@ -776,7 +776,7 @@ describe("the validator rejects a body with", () => {
 		const locals =
 			(...kinds: ReadonlyArray<LocalKind>) =>
 			(writer: BodyWriter, names: NameTable) => {
-				for (const kind of kinds) writer.local(names.intern("a"), kind, 1, 0);
+				for (const kind of kinds) writer.local(names.intern("a"), kind, 1);
 			};
 		const { self, variable } = LocalKind;
 		expectVerdict(true, locals(variable, self));

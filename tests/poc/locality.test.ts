@@ -12,6 +12,8 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/graph.ts";
 import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
+import { BuildSession, buildWithCandidate } from "../../src/driver/build.ts";
+import { Trace } from "../../src/driver/trace.ts";
 import {
 	build,
 	buildsNative,
@@ -156,6 +158,89 @@ function changedObjects(before: TraceDocument, after: TraceDocument): Array<stri
 		.filter((family) => objects.get(family.id) !== family.object)
 		.map((family) => family.id);
 }
+
+/** Builds with the direct frontend, in this process as no command selects it. */
+async function candidateBuild(
+	{ graph, output, store }: Project,
+	pack: string,
+	session?: BuildSession,
+): Promise<Trace> {
+	const trace = new Trace(true);
+	const schedule = { helpers: 0, coordinatorCompiles: true, spawn: "eager" } as const;
+	await buildWithCandidate(
+		{ entry: graph.entry, output, store, pack, schedule, persistence: "full" },
+		trace,
+		session,
+	);
+	return trace;
+}
+
+describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	/** What `leaf0` and what is around the functions take, and what one that stays does. */
+	const EDIT = { tokens: 20, units: 60 };
+	const STAYS = { tokens: 3, units: 20 };
+
+	test.each(
+		(["restart", "watch"] as const).flatMap((mode) =>
+			[8, 32, 128].map((perModule) => [perModule, mode] as const),
+		),
+	)(
+		"with %i private leaves per module, a leaf edit parses, lowers and emits only that leaf and equals a clean build (%s)",
+		async (perModule, mode) => {
+			const target = wideProgram(perModule);
+			const session = mode === "watch" ? new BuildSession() : undefined;
+			try {
+				await candidateBuild(target, pack, session);
+				const before = checksum(target.output);
+				expect(before).toBe(nodeChecksum(target));
+
+				rewrite(target, EDITED, (text) =>
+					text.replace("x.valueOf() + 1;", "x.valueOf() + 9;"),
+				);
+				const { counters, frontend } = await candidateBuild(target, pack, session);
+				expect(checksum(target.output)).toBe(before + 8);
+				const { scannedUnits, tokens, skippedUnits, ...bodies } =
+					frontend!.report().bodies!;
+				expect({
+					...bodies,
+					modulesOpened: counters.bodyOpens,
+					recordsRead: counters.moduleRecordReads,
+					bodiesLowered: counters.bodyLoads,
+					familiesLowered: counters.lowerings,
+					familiesEmitted: counters.emissions,
+					moduleVisits: counters.moduleVisits,
+				}).toEqual({
+					parsedBodies: 1,
+					// The other leaves and their sum.
+					reusedBodies: perModule,
+					reboundBodies: 0,
+					restoredBodies: perModule + 1,
+					modulesOpened: 1,
+					recordsRead: mode === "watch" ? 0 : 1,
+					bodiesLowered: 1,
+					familiesLowered: 1,
+					familiesEmitted: 1,
+					moduleVisits: 0,
+				});
+				expect(tokens).toBeLessThanOrEqual(EDIT.tokens + STAYS.tokens * perModule);
+				expect(scannedUnits).toBeLessThanOrEqual(EDIT.units + STAYS.units * perModule);
+				expect(skippedUnits).toBeGreaterThan(scannedUnits);
+
+				const clean = cleanCopy(target);
+				await candidateBuild(clean, pack);
+				expect(readFileSync(target.output).equals(readFileSync(clean.output))).toBe(true);
+			} finally {
+				await session?.close();
+			}
+		},
+		180_000,
+	);
+});
 
 describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 	let pack = "";

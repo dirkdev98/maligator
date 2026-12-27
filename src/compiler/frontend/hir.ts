@@ -205,6 +205,11 @@ export const HirOp = {
 	Break: 100,
 	/** To what a loop does after its body. */
 	Continue: 101,
+	/** Its right operand is checked by the parser but cannot run. */
+	CallAssignment: 102,
+	EndCallAssignment: 103,
+	/** The increment/decrement bit and whether the update is a prefix. */
+	CallUpdate: 104,
 	Try: 150,
 	Catch: 151,
 	Caught: 152,
@@ -240,6 +245,8 @@ export const HirOp = {
 	AwaitUsing: 182,
 	EndDisposal: 183,
 	PatternName: 184,
+	LoopCallTarget: 185,
+	LabelName: 186,
 
 	Array: 110,
 	ArrayValue: 111,
@@ -294,18 +301,70 @@ export const HirOp = {
 	StartGenerator: 195,
 	/** A `var` without a value that has the name of a parameter, which changes nothing. */
 	RepeatParameter: 196,
+	/**
+	 * The definition of a class, whose elements follow as they are written, though most of them
+	 * take effect in another order. The value of its own stays below those of its elements.
+	 */
+	Class: 197,
+	/** Takes the class that it extends. */
+	Extends: 198,
+	/** Starts the elements. Its operand has `ClassFlag` bits. */
+	ClassBody: 199,
+	/** The name of the element that comes next, unless that is the constructor or a block. */
+	MemberName: 200,
+	/** The same for a private name, with its `#`. */
+	PrivateMember: 201,
+	/** The same for a computed one, which is evaluated with the class. */
+	MemberKey: 202,
+	EndMemberKey: 203,
+	/** Takes a function that the class has or runs. Its operand has `MemberFlag` bits. */
+	Member: 204,
+	/** A field of each instance without an initializer, which is this long. */
+	Field: 205,
+	/** Ends the initializer of such a field, which is a function of its own. */
+	FieldValue: 206,
+	/** Code that the class runs once it is there: the value of a static field, or a block. */
+	Static: 207,
+	EndStaticField: 208,
+	EndStaticBlock: 209,
+	/** Gives the class to its own name, at the end of all that it can use that in. */
+	ClassName: 210,
+	EndClass: 211,
+	/** `This` in a derived constructor and its arrow functions, which has no value at first. */
+	DerivedThis: 212,
+	/** The constructor to call for `super()` and its `new.target`, before its arguments. */
+	SuperTarget: 213,
+	/** Takes those and an `Array` of its arguments. The result is what `this` is from then on. */
+	SuperCall: 214,
+	/** `#name`, as the key of the object below it. Only an operation on elements takes it. */
+	PrivateKey: 215,
+	/** Takes `this` and a key, and makes that the key of a property of `super`. */
+	SuperKey: 216,
+	/** `delete` of a property of `super`, which always throws. Takes only what it computes. */
+	DeleteSuper: 217,
+	/** `#name in object`. */
+	HasPrivate: 218,
 	ImportLiteral: 230,
 	DynamicImport: 231,
 	SourceImport: 232,
 	DeferImport: 233,
 	ImportMeta: 234,
 	JsonImport: 235,
+	/** Saves both the callee and its intrinsic identity before arguments can run. */
+	EvalCallee: 240,
+	EvalCall: 241,
+	EvalSpreadCall: 242,
 	/** Where a script declares what code outside of it has as well. */
 	DeclareScript: 250,
 	/** Has the code of `eval` or a script end with this value, unless something after it has one. */
 	Complete: 251,
 	/** The same for a statement that ends with undefined if nothing in it has a value. */
 	CompleteEmpty: 252,
+	/** `ReadBinding` where an assignment to the name follows, and an object may have the name. */
+	PeekBinding: 253,
+	/** Until `EndWith` the properties of this value are names. */
+	With: 254,
+	EndWith: 255,
 } as const;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
@@ -317,6 +376,20 @@ export const FieldKind = {
 	method: 3,
 	prototype: 4,
 	spread: 5,
+} as const;
+
+export const ClassFlag = {
+	/** The code of a computed key has a private name in it, also one of another class. */
+	privateInKey: 1,
+} as const;
+
+export const MemberKind = { constructor: 0, method: 1, getter: 2, setter: 3, field: 4 } as const;
+
+/** What the operand of `Member` has besides its `MemberKind`, which is in the low 3 bits. */
+export const MemberFlag = {
+	static: 8,
+	/** A private method that something in the class reads and doesn't call right there. */
+	escapes: 16,
 } as const;
 
 export const PatternBinding = { initialize: 0, declareVariable: 1, assign: 2 } as const;
@@ -512,9 +585,13 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	ForBody: { ...turn(0, 0, HirOp.ForTest, HirOp.ForEver), isLoop: true },
 	EndFor: end(0, 0, HirOp.ForBody),
 	Label: { ...start(0, 0), isLoop: false },
+	LabelName: effect(0, 0, OperandKind.name),
 	EndLabel: end(0, 0, HirOp.Label),
 	Break: effect(0, 0, OperandKind.target),
 	Continue: effect(0, 0, OperandKind.target),
+	CallAssignment: start(1, 1),
+	EndCallAssignment: end(2, 1, HirOp.CallAssignment),
+	CallUpdate: effect(1, 1, OperandKind.integer),
 	Try: start(0, 0),
 	Catch: turn(0, 0, HirOp.Try),
 	Caught: effect(0, 1),
@@ -538,6 +615,7 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	ForAwaitOf: start(0, 0),
 	LoopObject: turn(0, 0, HirOp.ForIn, HirOp.ForOf, HirOp.ForAwaitOf),
 	LoopValue: effect(0, 1),
+	LoopCallTarget: effect(1, 0),
 	LoopTdz: { ...effect(0, 0, OperandKind.local), within: HirOp.LoopObject },
 	LoopBody: { ...turn(1, 0, HirOp.LoopObject), isLoop: true },
 	EndIteration: end(0, 0, HirOp.LoopBody),
@@ -600,15 +678,46 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	YieldDelegate: effect(1, 1),
 	StartGenerator: effect(0, 0),
 	RepeatParameter: effect(0, 0, OperandKind.local),
+	Class: start(0, 1),
+	Extends: { ...effect(2, 1), within: HirOp.Class },
+	ClassBody: { ...effect(1, 1, OperandKind.integer), within: HirOp.Class },
+	MemberName: { ...effect(1, 1, OperandKind.name), within: HirOp.Class },
+	PrivateMember: { ...effect(1, 1, OperandKind.name), within: HirOp.Class },
+	MemberKey: { ...start(1, 1), within: HirOp.Class },
+	EndMemberKey: end(2, 1, HirOp.MemberKey),
+	Member: { ...effect(2, 1, OperandKind.integer), within: HirOp.Class },
+	Field: { ...effect(1, 1, OperandKind.integer), within: HirOp.Class },
+	FieldValue: effect(1, 0),
+	Static: { ...start(1, 1), within: HirOp.Class },
+	EndStaticField: end(2, 1, HirOp.Static),
+	EndStaticBlock: end(1, 1, HirOp.Static),
+	ClassName: { ...effect(1, 1, OperandKind.local), within: HirOp.Class },
+	EndClass: end(1, 1, HirOp.Class),
+	DerivedThis: value(OperandKind.binding),
+	SuperTarget: effect(0, 2),
+	SuperCall: effect(3, 1, OperandKind.binding),
+	PrivateKey: value(OperandKind.name),
+	SuperKey: effect(2, 2),
+	DeleteSuper: effect(1, 1),
+	HasPrivate: binary("in"),
 	ImportLiteral: value(OperandKind.name),
 	DynamicImport: effect(1, 1, OperandKind.arguments),
 	SourceImport: effect(1, 1, OperandKind.arguments),
 	DeferImport: effect(1, 1, OperandKind.arguments),
 	ImportMeta: value(OperandKind.none),
 	JsonImport: effect(1, 1),
+	EvalCallee: {
+		...value(OperandKind.binding),
+		takenBy: [HirOp.EvalCall, HirOp.EvalSpreadCall],
+	},
+	EvalCall: effect(1, 1, OperandKind.arguments),
+	EvalSpreadCall: effect(1, 1, OperandKind.arguments),
 	DeclareScript: effect(0, 0),
 	Complete: effect(1, 0),
 	CompleteEmpty: effect(0, 0),
+	PeekBinding: value(OperandKind.binding),
+	With: start(1, 0),
+	EndWith: end(0, 0, HirOp.With),
 };
 
 /**
@@ -633,7 +742,8 @@ export function isControlFlow(op: number): boolean {
 		(op >= HirOp.ForIn && op <= HirOp.EndSwitch) ||
 		op === HirOp.ImportMeta || op === HirOp.DefaultValue || op === HirOp.EndDefault ||
 		op === HirOp.EndDisposal ||
-		op === HirOp.TaggedTemplate || op === HirOp.TaggedMethod || op === HirOp.EndMethodChain;
+		op === HirOp.TaggedTemplate || op === HirOp.TaggedMethod || op === HirOp.EndMethodChain ||
+		(op >= HirOp.EvalCallee && op <= HirOp.EvalSpreadCall);
 }
 
 /** How many values an operation takes, which for a call depends on its operand. */
@@ -690,7 +800,7 @@ export const BodyFlag = {
 	generator: 8,
 	/** A method or accessor, which can't be a constructor. */
 	method: 16,
-	/** Sloppy code that uses `this`, itself or in an arrow function. It is an object there. */
+	/** A sloppy function that boxes its receiver at entry. */
 	boxesReceiver: 32,
 	spreadArguments: 64,
 	parameterDefaults: 128,
@@ -706,6 +816,22 @@ export const BodyFlag = {
 	 * production frontend takes that name for the object of the arguments also of a property.
 	 */
 	readsInvocation: 16384,
+	/** This body or one nested inside it makes a call that can be direct eval. */
+	containsDirectEval: 32768,
+	/** This body or one nested inside it opens a with environment. */
+	containsWith: 65536,
+	/** Parameter evaluation can add names to the function's outer variable record. */
+	evalParameterVariables: 131072,
+	/** A direct eval in the body can add names to its variable record. */
+	evalBodyVariables: 262144,
+	/** The constructor of a class that extends another one, whose `this` is a local. */
+	derivedConstructor: 2097152,
+	/** The constructor of a class that the source has none for. It has no operations. */
+	implicitConstructor: 4194304,
+	/** The initializer of a field, which the constructor runs as a part of itself. */
+	fieldInitializer: 8388608,
+	/** It has a static block of a class, whose `var`s are locals of that. */
+	staticBlocks: 16777216,
 } as const;
 
 /** The flags that are of one function only, as far as `verifyHir` knows them. */
@@ -725,7 +851,10 @@ export const LocalKind = {
 	self: 4,
 	/** The `var` that sloppy code has for a function in a block, unless something else is one. */
 	blockFunction: 5,
-	/** The object that a function has of its arguments, which can also be one of its `var`s. */
+	/** The `this` of a derived constructor, which `super()` gives its value. */
+	receiver: 6,
+	/** The object that
+ a function has of its arguments, which can also be one of its `var`s. */
 	arguments: 7,
 } as const;
 
@@ -740,7 +869,10 @@ export const Local = {
 	 */
 	name: 0,
 	position: 1,
-	/** Where the scope that declares it starts, which is 0 for that of the function. */
+	/**
+	 * Where the block that declares it starts, and -1 without one: a block can start where the
+	 * program does.
+	 */
 	scope: 2,
 } as const;
 
@@ -800,6 +932,8 @@ export type SealedBody = Readonly<Int32Array>;
 export interface FunctionHir {
 	readonly body: SealedBody;
 	readonly functions: ReadonlyArray<FunctionHir>;
+	/** Where the parser found it, as `Context` in `resident.ts` has it. Lowering has no use for it. */
+	readonly context?: number;
 }
 
 const double = new Float64Array(1);
@@ -918,8 +1052,14 @@ export class BodyReader {
 		return this.#local(slot, Local.position);
 	}
 
+	/** Where the scope that declares a local starts, which is 0 for that of the function. */
 	localScope(slot: number): number {
-		return this.#local(slot, Local.scope);
+		return Math.max(0, this.#local(slot, Local.scope));
+	}
+
+	/** Whether the function itself declares a local, and no block in it. */
+	isOwnLocal(slot: number): boolean {
+		return this.#local(slot, Local.scope) < 0;
 	}
 
 	#local(slot: number, field: number): number {
