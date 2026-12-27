@@ -1,7 +1,6 @@
 import { parseArgs } from "node:util";
 import type { GeneratedFile } from "../contracts/drift.ts";
 import { builtinRegistryFiles } from "./generate-builtin-registry.ts";
-import { bytecodeOperationFiles } from "./generate-bytecode-operations.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
 import { knownNativeEntryFiles } from "./generate-known-native-entries.ts";
 import { knownOperationFiles } from "./generate-known-operations.ts";
@@ -23,7 +22,6 @@ const generators: ReadonlyArray<
 		files: () => Array<GeneratedFile> | Promise<Array<GeneratedFile>>,
 	]
 > = [
-	["bytecode operations", bytecodeOperationFiles],
 	["primordial registry", builtinRegistryFiles],
 	["Node built-in modules", nodeBuiltinModuleFiles],
 	["known primordials", knownOperationFiles],

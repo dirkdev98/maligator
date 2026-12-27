@@ -1,6 +1,5 @@
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree, ParseError } from "meriyah";
-import { MAX_STRING_CONCAT_INPUTS } from "../../contracts/runtime/bytecode-operations.ts";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
@@ -128,7 +127,7 @@ import {
 	replaceAliasedRequests,
 } from "./request-aliases.ts";
 import type { RequestAliases } from "./request-aliases.ts";
-import { RUNTIME, runtime } from "./runtime-operations.ts";
+import { MAX_STRING_CONCAT_INPUTS, RUNTIME, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";

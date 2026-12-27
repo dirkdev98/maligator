@@ -64,7 +64,6 @@
 		"format": "node ./scripts/quality.ts format",
 		"fuzz": "node ./scripts/fuzz.ts",
 		"generate:all": "node ./scripts/generate-all.ts",
-		"generate:bytecode-operations": "node ./scripts/generate-bytecode-operations.ts",
 		"generate:check": "node ./scripts/generate-all.ts --check",
 		"generate:platform-api": "node ./scripts/generate-platform-api.ts",
 		"generate:runtime-gap-microcases": "node ./scripts/generate-runtime-gap-microcases.mts",

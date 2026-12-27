@@ -1,6 +1,7 @@
-import { MAX_STRING_CONCAT_INPUTS } from "../../contracts/runtime/bytecode-operations.ts";
 import type { HELPERS } from "./abi.ts";
 import { ANY, Type } from "./value-types.ts";
+
+export const MAX_STRING_CONCAT_INPUTS = 64;
 
 /**
  * What an operation may do besides producing its value. Everything that leaves

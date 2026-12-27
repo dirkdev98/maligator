@@ -1,6 +1,6 @@
 #pragma once
 
-// Keep in sync with MAX_STRING_CONCAT_INPUTS in the compiler's operation contract.
+// Pack preparation checks this limit against the compiler operation contract.
 #define MAL_STRING_CONCAT_MAX_INPUTS 64
 
 #include <string.h>

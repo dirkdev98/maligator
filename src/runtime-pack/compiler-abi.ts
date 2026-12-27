@@ -2,7 +2,11 @@ import * as abi from "../compiler/abi.ts";
 import type { BuiltinName } from "../compiler/builtins.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
-import { Effect, RUNTIME } from "../compiler/runtime-operations.ts";
+import {
+	Effect,
+	MAX_STRING_CONCAT_INPUTS,
+	RUNTIME,
+} from "../compiler/runtime-operations.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 
 type Constant = number | bigint;
@@ -345,6 +349,11 @@ export function compilerAbiAssertions(header: string): string {
 			Object.fromEntries(TYPEOF_ANSWERS.map(({ answer }, index) => [answer, index])),
 		),
 		assertion("TYPEOF_ANSWERS.length", TYPEOF_ANSWERS.length, "MAL_POC_TYPEOF_ANSWERS"),
+		assertion(
+			"MAX_STRING_CONCAT_INPUTS",
+			MAX_STRING_CONCAT_INPUTS,
+			"MAL_STRING_CONCAT_MAX_INPUTS",
+		),
 		assertion("BUILTINS.length", BUILTINS.length, "MAL_POC_BUILTIN_COUNT"),
 		...RUNTIME.map(({ name }, index) =>
 			assertion(`RUNTIME.${name}`, index, runtimeEnumerator(name)),
