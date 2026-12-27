@@ -71,6 +71,12 @@ const BLIND_UNARY = new Set<HirOp>([
 	HirOp.Void,
 	HirOp.DeleteValue,
 ]);
+/** The other operators on one operand, which run code. */
+const DELETES = new Set<HirOp>([
+	HirOp.DeleteBinding,
+	HirOp.DeleteProperty,
+	HirOp.DeleteSuper,
+]);
 
 /** Formal inputs have their own order, independent of how many locals each one binds. */
 export function patternedFormals(reader: BodyReader): {
@@ -354,6 +360,8 @@ export class PatternLowering {
 		const reader = this.#reader;
 		const { pc } = reader;
 		reader.seek(pattern.next - 1);
+		// The `delete` of a chain is right before the end of that.
+		if (reader.op === HirOp.EndDeleteChain) reader.seek(pattern.next - 2);
 		const { op } = reader;
 		const literal =
 			(op >= HirOp.SmallInt && op <= HirOp.Null) ||
@@ -363,7 +371,7 @@ export class PatternLowering {
 			op === HirOp.ReceiverRegExp;
 		let text: string | undefined;
 		if (
-			(literal || BLIND_UNARY.has(op as HirOp)) &&
+			(literal || BLIND_UNARY.has(op as HirOp) || DELETES.has(op as HirOp)) &&
 			pattern.at === this.#origin + reader.position
 		) {
 			reader.seek(pattern.next);

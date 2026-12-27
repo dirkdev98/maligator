@@ -2,7 +2,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
+import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
+import { NameTable } from "../src/compiler/frontend/names.ts";
 import { parseProgram } from "../src/compiler/frontend/parser.ts";
 import { Rejection } from "../src/compiler/frontend/rejection.ts";
 import { locate, optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
@@ -18,6 +20,7 @@ import { test262Expectation } from "../src/test262/verdict.ts";
 import {
 	analyzeOptions,
 	controlGrammar,
+	detectGoal,
 	EMBED_SOURCE_COORDINATES,
 	embeddedModuleComparison,
 	erasedSource,
@@ -500,6 +503,18 @@ function compareFiles() {
 			});
 			continue;
 		}
+		const detectionInput: SourceInput = { file, text, goal: "module" };
+		const detection = goal === "driver"
+			? {
+					control: observe(detectionInput, () => detectGoal(file, text)),
+					candidate: observe(detectionInput, () =>
+						parseModuleGoal(file, text, "detect", new NameTable(0)).format,
+					),
+				}
+			: undefined;
+		const goalDifference =
+			detection !== undefined &&
+			firstDifference(detection.candidate, detection.control) !== undefined;
 		const goals =
 			goal === "all"
 				? GOALS
@@ -511,17 +526,21 @@ function compareFiles() {
 			};
 			byGoal.set(goal, stats);
 			const input = { file, text, goal };
-			const row = values.functions
+			const comparison = values.functions
 				? compareExcerpts(input, stats.functions)
 				: compareWhole(input, stats.functions);
-			if (
+			const row = goalDifference
+				? { ...comparison, before: "$.goal", after: "$.goal", detection }
+				: comparison;
+			const noFunctions =
 				values.functions &&
 				"declarations" in row &&
 				Array.isArray(row.declarations) &&
-				row.declarations.length === 0
-			)
-				stats.files.noFunctions++;
+				row.declarations.length === 0;
+			if (noFunctions) stats.files.noFunctions++;
 			else tally(stats.files, row);
+			if (goalDifference && (row.status !== "bothAccepted" || noFunctions))
+				stats.files.different++;
 			if (!values.functions || !("declarations" in row)) group(row);
 			if (!values.summary && row.status === "crash")
 				console.log(`${file} [${goal}] crash`);

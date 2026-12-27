@@ -382,6 +382,12 @@ function scanLockedFrame(
 					const row = siblingsByStart.get(reader.position);
 					reader.seek(pc);
 					if (row?.[4] !== pc + 1) break;
+					const enclosing = regions?.at(-2);
+					if (enclosing !== undefined && !siblingsByStart.has(row[0])) {
+						const staticBody = moduleOpAt(reader, enclosing) === HirOp.Static;
+						reader.seek(pc);
+						if (staticBody) break;
+					}
 					mutedList = row[0];
 					mutedUntil = listEnds!.get(mutedList)!;
 				} else {

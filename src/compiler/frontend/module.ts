@@ -78,7 +78,7 @@ import {
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem } from "./module-facts.ts";
-import { moduleStatementBoundaries } from "./module-goal.ts";
+import { needsModuleStatementBoundaries } from "./module-goal.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
@@ -183,8 +183,9 @@ export function lowerCandidateModule(
 				names,
 				eval: evalContext(options.evalCode),
 				directEval: options.evalPolicy === true || runtimeSource,
-				statementBoundaries: !script && !runtimeSource && !options.mutablePrimordials &&
-					moduleStatementBoundaries(id, input, !options.commonJS && !options.evalPolicy),
+				statementBoundaries:
+					!script && !runtimeSource && !options.mutablePrimordials &&
+					needsModuleStatementBoundaries(id, input, !options.commonJS && !options.evalPolicy),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
 			},
@@ -273,7 +274,10 @@ export function lowerCandidateModule(
 	const possibleEnums =
 		declarations.length > 0 && options.evalPolicy !== true && !runtimeSource
 			? moduleEnums(
-					program, names, options.mutablePrimordials !== true, parsed.functions,
+					program,
+					names,
+					options.mutablePrimordials !== true,
+					parsed.functions,
 					parsed.statementBoundaries,
 				)
 			: [];
@@ -357,6 +361,7 @@ export function lowerCandidateModule(
 			program.importMeta !== undefined ||
 			(mentionsWorkerBase(input) && mentionsWorkerBase(text())),
 		aliases: options.aliases,
+		source: text,
 		computed: options.evalPolicy === true ? () => {} : links.recordBuiltins,
 		onHost: (specifier) => hostInitializers.add(specifier),
 		linkedImports,
@@ -457,7 +462,11 @@ export function lowerCandidateModule(
 	const lateTables = new Set<string>();
 	const hasObjectBinding = scope.has("Object");
 	for (const item of declarations) {
-		if (!item.initialized || item.pattern !== undefined || item.resource) continue;
+		if (
+			!item.initialized || item.pattern !== undefined || item.resource ||
+			item.name === DEFAULT_LOCAL
+		)
+			continue;
 		const literal =
 			item.enum === undefined
 				? moduleObject(reader, item.from, item.to, input, hasObjectBinding)
@@ -1231,7 +1240,11 @@ export function lowerCandidateModule(
 		runtimeSource || script || options.mutablePrimordials || !isProjectModule(id)
 			? []
 			: moduleLockedWrites(
-					input, program, parsed.functions, names, scope,
+					input,
+					program,
+					parsed.functions,
+					names,
+					scope,
 					parsed.statementBoundaries,
 				);
 	const shape: ModuleShape = {

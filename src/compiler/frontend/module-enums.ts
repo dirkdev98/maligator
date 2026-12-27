@@ -200,7 +200,12 @@ export function moduleEnums(
 				reader.pc !== end - 2
 			)
 				continue;
-			const members = enumMembers(body, names, following === undefined, boundaries?.get(body.body));
+			const members = enumMembers(
+				body,
+				names,
+				following === undefined,
+				boundaries?.get(body.body),
+			);
 			if (members === undefined) continue;
 			found.push({
 				declaration,

@@ -55,6 +55,10 @@ test("keeps the complete default export in a lifted arrow's identity", () => {
 	compareModule("export default (value) => value;");
 });
 
+test("keeps a default object expression out of the named constant object interface", () => {
+	compareModule('export default { region: "north" };');
+});
+
 test("keeps an implicit derived constructor's receiver out of the module identity", () => {
 	compareModule("export class Parcel extends Base {}");
 });
@@ -121,6 +125,17 @@ export function pick() {
 		function install() { Array.isArray = replacement; }
 	}
 	Object.keys = replacement;
+}
+`);
+});
+
+test("keeps the locked write in a direct sibling of a static class guard", () => {
+	compareModule(`
+export class Parcel {
+	static {
+		if (Math.random) { throw problem; }
+		Math.random = replacement;
+	}
 }
 `);
 });

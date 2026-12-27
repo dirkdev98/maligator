@@ -30,13 +30,13 @@ export function fileGoal(file: string, packageType: unknown): FileGoal {
 	return detect ? "detect" : commonJS ? "commonjs" : "module";
 }
 
-export function moduleStatementBoundaries(
+export function needsModuleStatementBoundaries(
 	file: string,
 	text: string,
 	enums: boolean,
 ): boolean {
-	return (enums && text.includes("var") && text.includes("||")) ||
-		(isProjectModule(file) && text.includes("if") && mayWriteLocked(text));
+	return (enums && text.includes("||") && /\bvar\b/.test(text)) ||
+		(isProjectModule(file) && /\bif\b/.test(text) && mayWriteLocked(text));
 }
 
 /** An undecided file first uses the CommonJS wrapper, then has one syntax-driven Module attempt. */
@@ -85,7 +85,7 @@ export function parseModuleGoal(
 			directEval: options.directEval,
 			statementBoundaries:
 				!options.runtimeImports && !options.mutablePrimordials &&
-				moduleStatementBoundaries(file, text, format === "module" && !options.directEval),
+				needsModuleStatementBoundaries(file, text, format === "module" && !options.directEval),
 			aliases: options.aliases,
 		};
 		const resident =

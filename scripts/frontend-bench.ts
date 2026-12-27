@@ -966,14 +966,22 @@ async function buildImages(directory: string) {
 				const frontend = trace.frontend?.report();
 				if (!frontend || !trace.recordsWork)
 					throw new Error("Missing verified-records trace");
-				const candidateGrammar = [
-					...frontend.discovery,
-					...frontend.jobs.map(({ stats }) => stats),
-				].some(({ grammar }) =>
+				const profiles = [...frontend.discovery, ...frontend.jobs.map(({ stats }) => stats)];
+				if (side === "candidate") {
+					const modules = Map.groupBy(frontend.jobs, ({ module }) => module);
+					const missing = [...modules].find(([, jobs]) =>
+						!jobs.some(({ stats }) => stats.grammar.some(({ cause }) => cause === "candidate-module")),
+					);
+					const control = profiles.find(({ grammar }) =>
+						grammar.some(({ cause }) => cause === "parse"),
+					);
+					if (control !== undefined)
+						throw new Error(`The candidate build entered the control grammar for ${control.source}`);
+					if (modules.size === 0 || missing !== undefined)
+						throw new Error(`The candidate trace is missing a candidate parse for ${missing?.[0] ?? "any module"}`);
+				} else if (profiles.some(({ grammar }) =>
 					grammar.some(({ cause }) => cause === "candidate-module"),
-				);
-				if (candidateGrammar !== (side === "candidate"))
-					throw new Error(`The trace did not confirm the ${side} frontend selection`);
+				)) throw new Error("The control trace entered the candidate grammar");
 				const bytes = readFileSync(output);
 				built.push({
 					side,

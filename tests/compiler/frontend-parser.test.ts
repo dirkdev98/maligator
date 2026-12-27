@@ -15,6 +15,7 @@ import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { NESTED_EXPRESSIONS } from "./frontend-nesting.ts";
 import { loweredByControl, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
 
 function printed(source: string, options = MODULE): Array<string> {
@@ -534,20 +535,8 @@ x }`,
 describe("nesting", () => {
 	/** By how it is called: what opens and closes a level around `x`, with its index for a `#`. */
 	const LEVELS = {
-		parentheses: ["(", ")"],
-		"negated parentheses": ["!(", ")"],
-		"operands of every precedence": ["x = x | x ^ x & x == x < x << x + x * x ** (", ")"],
-		keys: ["x[", "]"],
-		arguments: ["x(", ")"],
-		"arguments of methods": ["x.y(", ")"],
-		"arguments of a constructor": ["new x(", ")"],
-		constructors: ["new ", ""],
-		arrays: ["[", "]"],
-		objects: ["({ x: ", " })"],
-		"template substitutions": ["`${", "}`"],
+		...NESTED_EXPRESSIONS,
 		blocks: ["{", "}"],
-		"values of conditionals": ["x ? ", " : x"],
-		"optional chains": ["x?.[", "]"],
 		branches: ["if (x) ", ""],
 		"branches with a block": ["if (x) {", "}"],
 		"else branches": ["if (x); else do ", "; while (x)", 2],
@@ -563,12 +552,8 @@ describe("nesting", () => {
 	>;
 	type Level = keyof typeof LEVELS;
 	const levels = Object.keys(LEVELS) as Array<Level>;
-	const iterative = [
-		"parentheses", "negated parentheses", "operands of every precedence", "keys",
-		"arguments", "arguments of methods", "arguments of a constructor", "constructors",
-		"arrays", "objects", "template substitutions", "values of conditionals", "optional chains",
-	] as const satisfies ReadonlyArray<Level>;
-	const recursive = levels.filter((level) => !iterative.some((expression) => expression === level));
+	const expressions = Object.keys(NESTED_EXPRESSIONS) as Array<keyof typeof NESTED_EXPRESSIONS>;
+	const statements = levels.filter((level) => !Object.hasOwn(NESTED_EXPRESSIONS, level));
 
 	function nested(level: Level, depth: number): string {
 		const [open, close, count = 1]: readonly [string, string, number?] = LEVELS[level];
@@ -590,8 +575,8 @@ describe("nesting", () => {
 			import { parseProgram } from ${JSON.stringify(parser)};
 			import { verifyFunction } from ${JSON.stringify(verification)};
 			for (const source of ${JSON.stringify([
-				...recursive.map((level) => nested(level, 500)),
-				...iterative.map((level) => nested(level, 5_001)),
+				...statements.map((level) => nested(level, 500)),
+				...expressions.map((level) => nested(level, 5_001)),
 				cold,
 			])}) {
 				const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
