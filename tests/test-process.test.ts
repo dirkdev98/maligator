@@ -1,14 +1,17 @@
 import { spawn } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	rmSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 
 interface ScratchReport {
@@ -19,10 +22,26 @@ interface ScratchReport {
 	temp: string;
 }
 
-function start(mode: string, keep = false) {
+function testWorkspace() {
 	const parent = mkdtempSync(join(tmpdir(), "mal-test-process-check-"));
+	onTestFinished(() => rmSync(parent, { recursive: true, force: true }));
+	const scratch = join(parent, "test-tmp");
+	mkdirSync(scratch);
 	const sibling = join(parent, "unrelated.txt");
 	writeFileSync(sibling, "preserve");
+	return {
+		parent,
+		scratch,
+		assertClean: () => {
+			expect(readdirSync(scratch)).toEqual([]);
+			expect(readdirSync(parent).sort()).toEqual(["test-tmp", "unrelated.txt"]);
+			expect(readFileSync(sibling, "utf8")).toBe("preserve");
+		},
+	};
+}
+
+function start(mode: string, keep = false, workspace = testWorkspace()) {
+	const { parent } = workspace;
 	const child = spawn(
 		process.execPath,
 		[
@@ -34,6 +53,8 @@ function start(mode: string, keep = false) {
 			stdio: ["ignore", "pipe", "pipe"],
 			env: {
 				...process.env,
+				CI: undefined,
+				MALIGATOR_CACHE_DIR: parent,
 				TMPDIR: parent,
 				TMP: parent,
 				TEMP: parent,
@@ -50,23 +71,15 @@ function start(mode: string, keep = false) {
 		child.once("close", resolve);
 	});
 	onTestFinished(async () => {
-		try {
-			if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-			await done;
-		} finally {
-			rmSync(parent, { recursive: true, force: true });
-		}
+		if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+		await done;
 	});
 	return {
+		...workspace,
 		child,
-		parent,
 		done,
 		output: () => ({ stdout, stderr }),
 		report: () => JSON.parse(stdout.split("\n")[0]!) as ScratchReport,
-		assertClean: () => {
-			expect(readdirSync(parent)).toEqual(["unrelated.txt"]);
-			expect(readFileSync(sibling, "utf8")).toBe("preserve");
-		},
 	};
 }
 
@@ -100,6 +113,74 @@ test("retains scratch only when explicitly requested and reports its path", asyn
 	expect(readFileSync(join(report.nested, "generated.c"), "utf8")).toContain("int main");
 	expect(run.output().stdout).toContain(`[test-artifacts] retained ${report.root}`);
 });
+
+test("reaps scratch left by a dead wrapper", async () => {
+	const workspace = testWorkspace();
+	const finished = start("success", false, workspace);
+	expect(await finished.done).toBe(0);
+	const abandoned = finished.report().root;
+	expect(dirname(abandoned)).toBe(workspace.scratch);
+	mkdirSync(abandoned);
+	writeFileSync(join(abandoned, "artifact"), "left behind");
+
+	expect(await start("success", false, workspace).done).toBe(0);
+	expect(existsSync(abandoned)).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")(
+	"preserves scratch from a live wrapper",
+	async () => {
+		const workspace = testWorkspace();
+		const live = start("wait", false, workspace);
+		await expect.poll(() => live.output().stdout).toContain("fixture-");
+		const { nested } = live.report();
+
+		expect(await start("success", false, workspace).done).toBe(0);
+		expect(existsSync(join(nested, "generated.c"))).toBe(true);
+	},
+);
+
+test("preserves retained scratch across later runs", async () => {
+	const workspace = testWorkspace();
+	const kept = start("success", true, workspace);
+	expect(await kept.done).toBe(0);
+	const { nested } = kept.report();
+
+	expect(await start("success", false, workspace).done).toBe(0);
+	expect(existsSync(join(nested, "generated.c"))).toBe(true);
+});
+
+test.each([
+	["reaps scratch without an owner tag after a day", 25, false],
+	["preserves fresh scratch without an owner tag", 0, true],
+] as const)("%s", async (_, hours, survives) => {
+	const workspace = testWorkspace();
+	const untagged = mkdtempSync(join(workspace.scratch, "maligator-tests-"));
+	const modified = new Date(Date.now() - hours * 60 * 60 * 1000);
+	utimesSync(untagged, modified, modified);
+
+	expect(await start("success", false, workspace).done).toBe(0);
+	expect(existsSync(untagged)).toBe(survives);
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"runs tests when abandoned scratch cannot be removed",
+	async () => {
+		const workspace = testWorkspace();
+		const locked = mkdtempSync(join(workspace.scratch, "maligator-tests-"));
+		const artifact = join(locked, "artifact");
+		writeFileSync(artifact, "left behind");
+		const modified = new Date(Date.now() - 25 * 60 * 60 * 1000);
+		utimesSync(locked, modified, modified);
+		chmodSync(locked, 0o500);
+		try {
+			expect(await start("success", false, workspace).done).toBe(0);
+			expect(existsSync(artifact)).toBe(true);
+		} finally {
+			chmodSync(locked, 0o700);
+		}
+	},
+);
 
 test.each([false, true])(
 	"bounds scratch to each native test file with keep-artifacts=%s",

@@ -1,9 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { maligatorCacheBaseDirectory } from "../src/cache-root.ts";
+import { processIsAlive } from "../src/process-state.ts";
 import { privateTestCacheEnvironment } from "./test-environment.ts";
 
 function stopTestProcesses(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -23,16 +25,45 @@ function stopTestProcesses(child: ChildProcess, signal: NodeJS.Signals): void {
 	}
 }
 
-// Locally, anything a crash leaves behind collects in one prunable directory; CI runners
-// are discarded after each job. Fixtures must not live inside a project, where module
-// resolution would find that project's package.json and node_modules.
-function testTemporaryRoot(): string {
-	// Modules are named by their real path, as in Node, and macOS's temporary directory
-	// sits behind the `/var` link; tests compare compiler paths with paths they create.
-	if (process.env.CI === "true") return realpathSync(os.tmpdir());
+async function sweepTestScratch(root: string): Promise<void> {
+	const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+	// A name without a PID has no owner to check. No test run lasts a day, so by then
+	// its wrapper is gone.
+	const unownedCutoff = Date.now() - 24 * 60 * 60 * 1000;
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const owner = /^([1-9]\d*)-maligator-tests-[a-zA-Z0-9]{6}$/.exec(entry.name);
+		const directory = path.join(root, entry.name);
+		try {
+			if (owner !== null) {
+				if (processIsAlive(Number(owner[1]))) continue;
+			} else {
+				if (!/^maligator-tests-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
+				if ((await lstat(directory)).mtimeMs >= unownedCutoff) continue;
+			}
+			await rm(directory, { recursive: true, force: true });
+		} catch {
+			// Another wrapper can remove it first, or permissions can prevent cleanup.
+		}
+	}
+}
+
+// Fixtures live outside the project so module resolution cannot find its dependencies.
+function createTestTemporaryDirectory(keepArtifacts: boolean): string {
+	const prefix = "maligator-tests-";
+	if (process.env.CI === "true") {
+		// Tests compare compiler paths with paths they create, and macOS's temp root is
+		// behind a symlink.
+		return mkdtempSync(path.join(realpathSync(os.tmpdir()), prefix));
+	}
 	const root = path.join(maligatorCacheBaseDirectory(), "test-tmp");
 	mkdirSync(root, { recursive: true });
-	return root;
+	// Put the keep marker in the name so it exists as soon as the directory does.
+	const marker = keepArtifacts ? "kept-" : "";
+	const temporary = mkdtempSync(path.join(root, `${process.pid}-${prefix}${marker}`));
+	// Recursive deletion can run alongside tests without delaying their start.
+	void sweepTestScratch(root);
+	return temporary;
 }
 
 /**
@@ -48,7 +79,7 @@ export async function runTestProcess(
 		sharedBuildJobs?: number;
 	},
 ): Promise<number> {
-	const temporary = mkdtempSync(path.join(testTemporaryRoot(), "maligator-tests-"));
+	const temporary = createTestTemporaryDirectory(options.keepArtifacts === true);
 	const sharedBuildJobs = options.sharedBuildJobs ?? 0;
 	const slots =
 		sharedBuildJobs > 0 ? mkdtempSync(path.join(temporary, "build-slots-")) : undefined;
