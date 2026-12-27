@@ -64,24 +64,6 @@ typedef enum MalGuardedBuiltinCallOp {
     MAL_GUARDED_BUILTIN_WEAK_SET_ADD,
 } MalGuardedBuiltinCallOp;
 
-/** Packed literal-template tags; mirrored by src/compiler/core/semantic-lowering.ts. */
-typedef enum MalLiteralTemplateTag {
-    MAL_LITERAL_NULL,
-    MAL_LITERAL_FALSE,
-    MAL_LITERAL_TRUE,
-    MAL_LITERAL_I32,
-    MAL_LITERAL_F64,
-    MAL_LITERAL_STRING,
-    MAL_LITERAL_BIGINT,
-    MAL_LITERAL_HOLE,
-    MAL_LITERAL_ARRAY,
-    MAL_LITERAL_OBJECT,
-    MAL_LITERAL_KEY,
-    MAL_LITERAL_UNDEFINED,
-    /** An object key that is an array index, stored as the index itself. */
-    MAL_LITERAL_INDEX_KEY,
-} MalLiteralTemplateTag;
-
 typedef enum MalBinaryOp {
     MAL_BIN_ADD,
     MAL_BIN_SUB,
@@ -307,7 +289,6 @@ typedef struct MalFunction {
      * worthwhile.
      */
     const MalClosureCaptureLayout *closure_captures;
-    const i32 *cache_seed_data;
     MalCompiledFunction compiled;
     /** Its entry for Numbers, or null. */
     MalNumbersFunction numbers;
@@ -331,12 +312,6 @@ typedef struct MalFunction {
     i32 captured_count;
     /** -1 retains the dynamic chain; otherwise the immutable external-owner layout. */
     i32 closure_capture_owner_count;
-    /** Dense VM-owned inline-cache rows used by this function's property sites. */
-    i32 property_ic_count;
-    /** Dense VM-owned shape memo rows used by this function's shaped literals. */
-    i32 literal_shape_count;
-    i32 cache_seed_data_count;
-
     /** Debug information for stack traces. `file_index` indexes MalRuntimeImage.files.
      * A negative position count gives the number of explicitly stored position IDs. */
     i32 file_index;
@@ -459,18 +434,6 @@ typedef struct MalAsset {
 } MalAsset;
 
 /**
- * VM-local shape requested by a guarded own-slot load. The descriptor contains
- * only portable indices; VM initialization interns the actual MalShape pointer
- * into the referenced function's literal-shape cache.
- */
-typedef struct MalPrecompiledLiteralShape {
-    i32 function_index;
-    i32 shape_cache_index;
-    i32 key_count;
-    const i32 *key_string_indices;
-} MalPrecompiledLiteralShape;
-
-/**
  * What the build's engine policy settles for a program: language features it withholds
  * and the host it runs as. The runtime archive is the same for every policy; the root
  * image carries the policy and mal_vm_init adopts it for the isolate. Zero is the full
@@ -540,21 +503,6 @@ typedef struct MalRuntimeImage {
      */
     i32 string_constant_count;
     MalString *string_constants;
-
-    /**
-     * Immortal BigInt constants borrow their complete limb storage from the
-     * image. CREATE_BIGINT returns their address without GC allocation.
-     */
-    i32 bigint_constant_count;
-    MalBigInt *bigint_constants;
-
-    /** Packed immutable static-data literal templates (MalLiteralTemplateTag). */
-    i32 literal_template_data_count;
-    const u32 *literal_template_data;
-
-    /** Deduplicated literal shapes needed before guarded own-slot execution. */
-    i32 precompiled_literal_shape_count;
-    const MalPrecompiledLiteralShape *precompiled_literal_shapes;
 
     i32 global_count;
 
@@ -1132,15 +1080,6 @@ typedef struct MalExactScriptCall {
     MalEnv *env;
 } MalExactScriptCall;
 
-enum { MAL_LITERAL_CACHE_CAPACITY = 32, MAL_LITERAL_CACHE_MAX_WORDS = 16384 };
-
-typedef struct {
-    i32 slot;
-#if MAL_REALMS
-    MalRealm *realm;
-#endif
-} MalLiteralCacheEntry;
-
 typedef struct MalShapeCopyCacheEntry {
     MalShape *source_shape;
     MalShapeAppendPlan append_plan;
@@ -1255,18 +1194,6 @@ typedef struct MalVm {
 
     /** Whether the live functions are still the program's own table, which other isolates read. */
     bool shares_functions;
-
-    /**
-     * Per-function, VM-owned property-site caches shared by compiled and
-     * interpreted execution. Dense rows are allocated with the VM so compiled
-     * function entry needs only one indexed pointer load.
-     * Consolidated native property regions hang their aggregate cache from the
-     * leading site's parallel region row.
-     */
-    struct MalPropertyCachePool *property_cache;
-
-    /** Per-function dense shaped-literal memo rows, shared by both backends. */
-    struct MalShape ***literal_shape_cache;
 
     /** Canonical property atom for each startup string constant. */
     struct MalString **string_constant_atoms;
@@ -1414,9 +1341,6 @@ typedef struct MalVm {
     MalValue *globals;
     MalValue intrinsics[MAL_INTRINSIC_COUNT];
 #endif
-    MalLiteralCacheEntry literal_cache_entries[MAL_LITERAL_CACHE_CAPACITY];
-    u32 literal_cache_count;
-    u32 literal_cache_cursor;
     /** Preallocated, permanently rooted exception used when allocation cannot continue. */
     MalValue allocation_error;
 
@@ -1570,8 +1494,6 @@ typedef struct MalVm {
     struct MalNodeStreamCaches *node_stream_caches;
     /** The native `emit` load sites, owned by node_events.c. */
     struct MalNodeEmitLoads *node_emit_loads;
-    /** Final shapes of flat object literal templates, owned by vm_ops.c. */
-    struct MalLiteralTemplateShapes *literal_template_shapes;
     /** JSON.parse's keys by source bytes and last record shape, owned by builtin_json.c. */
     struct MalJsonKeyCache *json_key_cache;
     /** JSON.stringify's escaped-key plans by shape, owned by builtin_json.c. */
@@ -1813,10 +1735,6 @@ static inline MalString *mal_vm_string_constant(const MalVm *vm, i32 index) {
     return &vm->live_runtime_image.string_constants[index];
 }
 
-static inline MalBigInt *mal_vm_bigint_constant(const MalVm *vm, i32 index) {
-    return &vm->runtime_image->bigint_constants[index];
-}
-
 /**
  * The first entry of the static slot cache set for `name` in `shape`. Both addresses
  * come from the process layout, so which reads share a set differs between builds
@@ -1859,9 +1777,6 @@ static inline MalPropertyLookup mal_object_get_own_static(
 static inline MalVm *mal_vm_from_heap(MalHeap *heap) {
     return (MalVm *) ((byte *) heap - offsetof(MalVm, heap));
 }
-
-/** Lazily materialize one function's property and shaped-literal cache rows. */
-void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index);
 
 /**
  * The result of a [[Construct]] call into compiled code: a non-object completion

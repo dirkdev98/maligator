@@ -1301,10 +1301,6 @@ void mal_vm_op_store_property_ic(MalVm *vm, MalValue object_value, MalValue key_
 void mal_vm_op_store_property_named(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict);
 
-typedef struct MalPropertyCachePool {
-    MalInlineCache *sites;
-} MalPropertyCachePool;
-
 /** Lazily allocate the shared megamorphic property stub array. */
 MalPropertyStubEntry *mal_vm_property_stub_cache(MalVm *vm);
 
@@ -1424,135 +1420,11 @@ static inline MalObject *mal_vm_as_own_slot_object(MalValue v) {
         ? (MalObject *) mal_value_to_heap(v) : nullptr;
 }
 
-/** Return the exact precompiled literal-shape case for a plain object, or -1. */
-static inline i32 mal_vm_select_shape_case(
-    MalVm *vm, MalValue receiver, i32 candidate_count, const i32 *candidates
-) {
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object == nullptr) {
-        return -1;
-    }
-    for (i32 index = 0; index < candidate_count; index++) {
-        i32 function_index = candidates[index * 2];
-        i32 shape_cache_index = candidates[index * 2 + 1];
-        if (function_index < 0 ||
-            function_index >= vm->runtime_image->function_count ||
-            shape_cache_index < 0 ||
-            shape_cache_index >=
-                vm->runtime_image->functions[function_index].literal_shape_count) {
-            continue;
-        }
-        MalShape **row = vm->literal_shape_cache[function_index];
-        MalShape *shape = row == nullptr ? nullptr : row[shape_cache_index];
-        if (shape != nullptr && object->shape == shape) {
-            return index;
-        }
-    }
-    return -1;
-}
-
-/** Read the slot licensed by a preceding, still-live exact shape case. */
-static inline bool mal_vm_try_load_shape_case(
-    MalValue receiver,
-    i32 shape_case,
-    i32 slot_count,
-    const i32 *slots,
-    MalValue *out
-) {
-    if (shape_case < 0 || shape_case >= slot_count) {
-        return false;
-    }
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object == nullptr) {
-        return false;
-    }
-    i32 slot = slots[shape_case];
-    if (slot < 0 || (u32) slot >= object->shape->inline_count) {
-        return false;
-    }
-    *out = mal_object_field_load_shaped(object, slot);
-    return true;
-}
-
 static inline bool mal_vm_object_try_load_static(
     const MalObject *object, MalInlineCache *ic, MalValue *out
 );
 
-/** Warm one empty property IC from portable compiler-certified shape rows. */
-static inline void mal_vm_seed_known_own_slot_ic(
-    MalVm *vm,
-    MalInlineCache *ic,
-    MalValue key,
-    i32 candidate_count,
-    const i32 *candidates
-) {
-    if (ic->key != 0) return;
-    for (i32 index = 0; index < candidate_count; index++) {
-        i32 shape_function_index = candidates[index * 3];
-        i32 shape_cache_index = candidates[index * 3 + 1];
-        i32 slot = candidates[index * 3 + 2];
-        if (shape_function_index < 0 ||
-            shape_function_index >= vm->runtime_image->function_count ||
-            shape_cache_index < 0 ||
-            shape_cache_index >=
-                vm->runtime_image->functions[shape_function_index].literal_shape_count ||
-            slot < 0 || slot >= UINT8_MAX) {
-            continue;
-        }
-        MalShape **row = vm->literal_shape_cache[shape_function_index];
-        MalShape *shape = row == nullptr ? nullptr : row[shape_cache_index];
-        if (shape == nullptr || (u32) slot >= shape->inline_count) continue;
-        if (ic->shape == nullptr) {
-            ic->shape = shape;
-            ic->key = key;
-            ic->slot = (u8) slot;
-            ic->prim_kind = 0;
-            ic->poly_count = 0;
-            ic->mode = MAL_IC_MODE_SHAPE;
-            ic->receiver_type = 0;
-            ic->megamorphic = false;
-#if MAL_REALMS
-            ic->realm = nullptr;
-#else
-            ic->obj = nullptr;
-#endif
-            continue;
-        }
-        bool duplicate = ic->shape == shape;
-        for (u8 candidate = 0; !duplicate && candidate < ic->poly_count; candidate++) {
-            duplicate = ic->poly_shape[candidate] == shape;
-        }
-        if (duplicate || ic->poly_count >= MAL_IC_POLY_EXTRA) continue;
-        ic->poly_shape[ic->poly_count] = shape;
-        mal_ic_set_poly_slot(ic, ic->poly_count, (u32) slot);
-        ic->poly_count++;
-    }
-}
-
 void mal_vm_record_own_slot(MalInlineCache *ic, const MalShape *shape, MalValue key, u32 slot);
-
-bool mal_vm_load_known_own_slot_miss(
-    MalVm *vm, MalObject *object, MalInlineCache *ic,
-    i32 candidate_count, const i32 *candidates, MalValue *out
-);
-
-// Literal candidates describe logical properties; hits must cache their physical layout.
-static inline __attribute__((always_inline)) bool mal_vm_try_load_known_own_slots(
-    MalVm *vm,
-    MalValue receiver,
-    MalInlineCache *ic,
-    i32 candidate_count,
-    const i32 *candidates,
-    MalValue *out
-) {
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object != nullptr && ic->mode == MAL_IC_MODE_SHAPE && object->shape == ic->shape) {
-        *out = mal_object_field_load_shaped(object, ic->slot);
-        mal_perf_ic_load_mono_hit();
-        return true;
-    }
-    return mal_vm_load_known_own_slot_miss(vm, object, ic, candidate_count, candidates, out);
-}
 
 /** `static_name` sites only name strings, so their rows skip the key-kind dispatch. */
 static inline bool mal_vm_own_table_row_try_load(
@@ -2389,35 +2261,6 @@ static inline __attribute__((always_inline)) void mal_vm_object_slot_store(
 ) {
     if (__builtin_expect(object->is_prototype, 0)) mal_vm_object_slot_store_prototype(object);
     mal_vm_object_store_hit(vm, object, slot, value);
-}
-
-/** Exact shaped-literal writable-slot overwrite with the ordinary store as fallback. */
-static inline bool mal_vm_try_store_known_own_slots(
-    MalVm *vm,
-    MalValue receiver,
-    MalValue value,
-    MalInlineCache *ic,
-    i32 candidate_count,
-    const i32 *candidates
-) {
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object != nullptr && mal_vm_object_try_store_static(vm, object, value, ic)) {
-        return true;
-    }
-    if (object != nullptr) {
-        for (i32 index = 0; index < candidate_count; index++) {
-            i32 shape_function_index = candidates[index * 3];
-            i32 shape_cache_index = candidates[index * 3 + 1];
-            i32 slot = candidates[index * 3 + 2];
-            MalShape **row = vm->literal_shape_cache[shape_function_index];
-            MalShape *expected = row == nullptr ? nullptr : row[shape_cache_index];
-            if (expected == nullptr || object->shape != expected) continue;
-            mal_vm_object_slot_store(vm, object, (u32) slot, value);
-            mal_vm_record_own_slot(ic, object->shape, expected->props[slot].key, (u32) slot);
-            return true;
-        }
-    }
-    return false;
 }
 
 static inline bool mal_vm_array_try_get_index(const MalArrayObject *arr, f64 index, MalValue *out);
@@ -3441,9 +3284,6 @@ u64 mal_vm_stack_object_materialization_count(void);
 MalValue mal_vm_create_object_shaped_slow(
     MalVm *vm, struct MalShape *shape, const MalValue *values, u32 count);
 
-MalShape *mal_vm_mixed_literal_shape(MalVm *vm, const i32 *key_indices, u32 count);
-MalValue mal_vm_create_object_shaped_compact(
-    MalVm *vm, struct MalShape **cache, const i32 *key_indices, const MalValue *values, u32 count);
 
 /**
  * Create a plain object directly in `shape` (built from the literal's static keys)
@@ -3479,9 +3319,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_array(Mal
     return mal_value_from_array_object(mal_array_object_new_with_length(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), (u32) length));
 }
-MalValue mal_vm_instantiate_literal_template(MalVm *vm, i32 template_offset, i32 cache_slot);
 #define MAL_STATIC_DATA_QUERY_POLL_INTERVAL 1024u
-MalValue mal_vm_query_static_data(MalVm *vm, i32 template_offset, i32 query_kind, MalValue needle, MalValue from_index);
 
 MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env);
 
@@ -3693,9 +3531,6 @@ void mal_vm_op_set_function_name(MalVm *vm, MalValue func, MalValue key, u8 pref
 
 /** Build (or return the cached) tagged-template strings object for one site. */
 void mal_vm_freeze_template_object(MalVm *vm, MalArrayObject *cooked, MalArrayObject *raw);
-MalValue mal_vm_op_create_template_object(
-    MalVm *vm, i32 cache_slot, i32 count, const i32 *cooked_indices, const i32 *raw_indices
-);
 
 /** Reuse a module namespace by cache slot; -1 creates an uncached deferred namespace. */
 MalValue mal_vm_op_create_module_namespace(

@@ -2090,7 +2090,6 @@
 				"tests/native/json-text-kinds.test.ts": [95.4, 95.4],
 				"tests/native/known-object-observation.test.ts": [5.8, 5.8],
 				"tests/native/known-reentry.test.ts": [18.9, 28.9],
-				"tests/native/literal-materialization.test.ts": [3, 4.8],
 				"tests/native/literal-object-assign.test.ts": [30.4, 46],
 				"tests/native/literal-template.test.ts": [5.4, 5.4],
 				"tests/native/map-region-entries.test.ts": [12, 12],

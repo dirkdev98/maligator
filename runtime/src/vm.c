@@ -54,68 +54,6 @@ extern uint8_t *getsectiondata(
 #define g_coroutine_buffer_peak_retained_bytes \
     (mal_isolate_locals()->coroutine_buffer_peak_retained_bytes)
 
-static MalShape **mal_vm_ensure_literal_shape_cache(
-    MalVm *vm, i32 function_index
-) {
-    const MalFunction *function = mal_vm_function(vm, function_index);
-    if (function->literal_shape_count > 0
-        && vm->literal_shape_cache[function_index] == nullptr) {
-        vm->literal_shape_cache[function_index] = calloc(
-            (usize) function->literal_shape_count, sizeof(MalShape *));
-    }
-    return vm->literal_shape_cache[function_index];
-}
-
-static void mal_vm_seed_function_known_own_slot_ics(
-    MalVm *vm, const MalFunction *function, MalPropertyCachePool *pool
-) {
-    // The compact stream starts with a seed count followed by site, string and candidate rows.
-    const i32 *data = function->cache_seed_data;
-    i32 count = function->cache_seed_data_count;
-    if (data == nullptr || count < 1 || data[0] < 0) return;
-    i32 seed_count = data[0];
-    i32 offset = 1;
-    for (i32 seed = 0; seed < seed_count; seed++) {
-        if (offset > count - 3) return;
-        i32 ic_index = data[offset++];
-        i32 string_index = data[offset++];
-        i32 candidate_count = data[offset++];
-        if (string_index < 0 || string_index >= vm->runtime_image->string_constant_count ||
-            candidate_count <= 0 || candidate_count > (count - offset) / 3 ||
-            ic_index < 0 || ic_index >= function->property_ic_count) {
-            return;
-        }
-        MalValue key = mal_value_from_string(vm->string_constant_atoms[string_index]);
-        mal_vm_seed_known_own_slot_ic(
-            vm, &pool->sites[ic_index], key, candidate_count, &data[offset]);
-        offset += candidate_count * 3;
-    }
-}
-
-void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index) {
-    MalPropertyCachePool *pool = &vm->property_cache[function_index];
-    const MalFunction *function = mal_vm_function(vm, function_index);
-    i32 property_count = function->property_ic_count;
-    bool created_property_cache = false;
-    if (property_count > 0 && pool->sites == nullptr) {
-        pool->sites = calloc((usize) property_count, sizeof(MalInlineCache));
-        created_property_cache = true;
-    }
-    mal_vm_ensure_literal_shape_cache(vm, function_index);
-    if (!created_property_cache) return;
-
-    // Compiler-certified own-slot sites already name every portable literal
-    // shape that can hit. Seed their ordinary IC rows once, when the function's
-    // dense cache pool is created, instead of rebuilding the key and checking
-    // for an empty row on every dynamic access. Precompiled shape rows exist
-    // before the startup functions execute. If a generic fallback replaces a
-    // row, the instruction's explicit candidates still guard it.
-    mal_vm_seed_function_known_own_slot_ics(vm, function, pool);
-}
-
-static void mal_vm_materialize_precompiled_literal_shapes(
-    MalVm *vm, const MalRuntimeImage *program);
-
 #define MAL_COROUTINE_POOL_MAX_BYTES ((usize) 1024 * 1024)
 #define MAL_COROUTINE_POOL_MAX_BUFFER_BYTES ((usize) 64 * 1024)
 #define MAL_COROUTINE_POOL_POWER_CLASS_COUNT 13
@@ -502,8 +440,6 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->dynamic_function_count = 0;
     vm->dynamic_function_capacity = 0;
     vm->dynamic_script_count = 0;
-    vm->literal_cache_count = 0;
-    vm->literal_cache_cursor = 0;
 #if !MAL_REALMS
     memset(vm->known_primordial_values, 0, sizeof(vm->known_primordial_values));
 #endif
@@ -564,22 +500,6 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     vm->live_runtime_image.string_constants = strings;
     vm->string_constant_atoms = calloc((usize) string_count, sizeof(MalString *));
 
-    i32 bigint_count = program->bigint_constant_count;
-    MalBigInt *bigints = malloc(sizeof(MalBigInt) * (usize) bigint_count);
-    if (bigint_count > 0) {
-        memcpy(bigints, program->bigint_constants, sizeof(MalBigInt) * (usize) bigint_count);
-    }
-    vm->live_runtime_image.bigint_constants = bigints;
-
-    i32 literal_template_count = program->literal_template_data_count;
-    i32 literal_template_capacity = literal_template_count > 0 ? literal_template_count : 1;
-    u32 *literal_templates = malloc(sizeof(u32) * (usize) literal_template_capacity);
-    if (literal_template_count > 0) {
-        memcpy(literal_templates, program->literal_template_data,
-               sizeof(u32) * (usize) literal_template_count);
-    }
-    vm->live_runtime_image.literal_template_data = literal_templates;
-
     i32 cjs_module_count = program->cjs_module_count;
     i32 cjs_module_capacity = cjs_module_count > 0 ? cjs_module_count : 1;
     i32 *cjs_module_function_indices =
@@ -629,10 +549,6 @@ void mal_closure_metadata_pool_free(MalClosureMetadataPool *pool) {
 
 /** Phase 3: allocate execution stacks, caches, queues, and host-neutral state. */
 static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *program) {
-	vm->property_cache =
-        calloc((usize) vm->function_capacity, sizeof(MalPropertyCachePool));
-    vm->literal_shape_cache =
-        calloc((usize) vm->function_capacity, sizeof(MalShape **));
 #if !MAL_REALMS
     vm->closure_metadata = (MalClosureMetadataPool) {0};
 #endif
@@ -811,10 +727,6 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
         vm->string_constant_atoms[i] = mal_atom_store_intern(
             &vm->atoms, (MalString *) mal_vm_string_constant(vm, i));
     }
-    // A guarded own-slot load may execute before its source allocation site.
-    // Build only those named literal shapes now, after their canonical atoms
-    // exist, so both compiled and interpreted guards can hit on first use.
-    mal_vm_materialize_precompiled_literal_shapes(vm, program);
     for (u32 i = 0; i < MAL_HOT_KEY_COUNT; i++) {
         vm->hot_intrinsic_keys[i] = nullptr;
     }
@@ -830,7 +742,6 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     vm->static_load_sites = nullptr;
     vm->node_stream_caches = nullptr;
     vm->node_emit_loads = nullptr;
-    vm->literal_template_shapes = nullptr;
     vm->json_key_cache = nullptr;
     vm->json_plan_cache = nullptr;
     for (u32 i = 0; i < MAL_WATCHED_LOOKUP_CACHE_CAPACITY; i++) {
@@ -1006,7 +917,6 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
 
     i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
     const MalFunction *function = mal_vm_function(vm, function_index);
-    mal_vm_ensure_function_caches(vm, function_index);
     function->compiled(
         vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,
         wrapper, nullptr
@@ -1118,24 +1028,6 @@ void mal_vm_free(MalVm *vm) {
 
     free(vm->kept_objects);
 
-    if (vm->property_cache != nullptr) {
-        for (i32 i = 0; i < vm->runtime_image->function_count; i++) {
-            MalPropertyCachePool *pool = &vm->property_cache[i];
-            if (pool->sites != nullptr) {
-                for (i32 j = 0; j < mal_vm_function(vm, i)->property_ic_count; j++) {
-                    mal_object_unregister_prototype_cache(&pool->sites[j]);
-                }
-            }
-            free(pool->sites);
-        }
-        free(vm->property_cache);
-    }
-    if (vm->literal_shape_cache != nullptr) {
-        for (i32 i = 0; i < vm->runtime_image->function_count; i++) {
-            free(vm->literal_shape_cache[i]);
-        }
-        free(vm->literal_shape_cache);
-    }
     free(vm->property_stub);
     if (vm->inherited_property_stub != nullptr) {
         for (usize i = 0; i < MAL_INHERITED_STUB_CACHE_ROW_COUNT; i++) {
@@ -1159,8 +1051,6 @@ void mal_vm_free(MalVm *vm) {
     if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
     free(vm->string_constant_atoms);
     free((MalString *) vm->live_runtime_image.string_constants);
-    free((MalBigInt *) vm->live_runtime_image.bigint_constants);
-    free((u32 *) vm->live_runtime_image.literal_template_data);
     free((i32 *) vm->live_runtime_image.cjs_module_function_indices);
     free(vm->file_string_atoms);
     free((char **) vm->live_runtime_image.files);
@@ -1730,7 +1620,6 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
 static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable) {
     i32 entry_index = callable->function_index;
     const MalFunction *entry = mal_vm_function(vm, entry_index);
-    mal_vm_ensure_function_caches(vm, entry_index);
     MalValue entry_this = mal_vm_callee_this(vm, entry, MAL_VALUE_UNDEFINED);
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
     MalValue value = entry->compiled(
@@ -3642,45 +3531,4 @@ MalString *mal_vm_callable_name(MalVm *vm, MalValue callee) {
     }
 
     return nullptr;
-}
-
-// Keep startup shape interning out of the hot call machinery's layout.
-static void mal_vm_materialize_precompiled_literal_shapes(
-    MalVm *vm, const MalRuntimeImage *program
-) {
-    for (i32 index = 0; index < program->precompiled_literal_shape_count; index++) {
-        const MalPrecompiledLiteralShape *descriptor =
-            &program->precompiled_literal_shapes[index];
-        i32 function_index = descriptor->function_index;
-        if (function_index < 0
-            || function_index >= vm->runtime_image->function_count
-            || descriptor->shape_cache_index < 0
-            || descriptor->key_count < 1
-            || descriptor->key_count > MAL_SHAPE_MAX_INLINE_SLOTS) {
-            continue;
-        }
-        const MalFunction *function = mal_vm_function(vm, function_index);
-        if (descriptor->shape_cache_index >= function->literal_shape_count) continue;
-        MalShape **row = vm->literal_shape_cache[function_index];
-        if (row != nullptr && row[descriptor->shape_cache_index] != nullptr) continue;
-
-        MalString *keys[MAL_SHAPE_MAX_INLINE_SLOTS];
-        bool valid = true;
-        for (i32 key = 0; key < descriptor->key_count; key++) {
-            i32 string_index = descriptor->key_string_indices[key];
-            if (string_index < 0
-                || string_index >= vm->runtime_image->string_constant_count
-                || vm->string_constant_atoms[string_index] == nullptr) {
-                valid = false;
-                break;
-            }
-            keys[key] = vm->string_constant_atoms[string_index];
-        }
-        if (!valid) continue;
-        row = mal_vm_ensure_literal_shape_cache(vm, function_index);
-        if (row != nullptr && row[descriptor->shape_cache_index] == nullptr) {
-            row[descriptor->shape_cache_index] = mal_shape_from_string_keys(
-                &vm->heap, keys, (u32) descriptor->key_count);
-        }
-    }
 }
