@@ -718,8 +718,13 @@ export class Binder {
 	/** Ends a pattern, with the `captures` and `held` from before it. */
 	release(mark: number, held: number): void {
 		if (this.#capturesEnd > mark)
-			for (let index = held; index < this.#held.length; index++)
-				this.#share(this.#held[index]!, mark, NEVER, NEVER);
+			for (let index = held; index < this.#held.length; index++) {
+				const name = this.#held[index]!;
+				// Code of an open class can't change the name that this has for itself.
+				const scope = this.#rows[this.#rowOf(name) + Row.scope]! * SCOPE_LENGTH;
+				if (this.#scopes[scope + Scope.kind] !== ScopeKind.class)
+					this.#share(name, mark, NEVER, NEVER);
+			}
 		this.#held.length = held;
 	}
 
@@ -742,8 +747,8 @@ export class Binder {
 		const tested = loops.at(-LOOP_LENGTH)!;
 		const updated = loops.at(-1)!;
 		if (this.#capturesEnd === loops.at(-2)) return;
+		if (!this.#hasNames(loops.length - LOOP_LENGTH)) return;
 		const scope = this.#scope * SCOPE_LENGTH;
-		if (this.#scopes[scope + Scope.kind] !== ScopeKind.loop) return;
 		const rows = this.#rows;
 		for (
 			let row = this.#scopes[scope + Scope.last]!;
@@ -761,6 +766,17 @@ export class Binder {
 				}
 	}
 
+	/** Whether the innermost scope has the names of the loop at `loop`, and not of one around it. */
+	#hasNames(loop: number): boolean {
+		const scope = this.#scope * SCOPE_LENGTH;
+		return (
+			this.#scopes[scope + Scope.kind] === ScopeKind.loop &&
+			// The scope is of a `for` from its start on, or else of what the loop goes over.
+			(this.#loops[loop + 1] === 4 * this.#scopes[scope + Scope.start]! ||
+				this.#loops[loop] === this.#scopes[scope + Scope.index])
+		);
+	}
+
 	/** Ends code that runs again: a function of one round sees what the next ones write. */
 	closeLoop(writer: BodyWriter): void {
 		const loops = this.#loops;
@@ -768,10 +784,9 @@ export class Binder {
 		const from = loops[at]!;
 		const time = loops[at + 1]!;
 		const mark = loops[at + 2]!;
+		const isHead = this.#hasNames(at);
 		loops.length = at;
 		if (this.#capturesEnd === mark) return;
-		const scope = this.#scope * SCOPE_LENGTH;
-		const isHead = this.#scopes[scope + Scope.kind] === ScopeKind.loop;
 		const captures = this.#captures;
 		// What a loop goes over runs once, before all rounds, though it is among their operations.
 		const iterates = ITERATES[writer.op(from - 1)] === 1;
@@ -958,6 +973,8 @@ export class Binder {
 		// A resource is registered before its name has it.
 		if (made > 0 && RESOURCES.has(writer.op(made))) made--;
 		if (made < 0 || writer.op(made) !== HirOp.Function) return;
+		// An object of a `with` can get the value instead, and then nothing gives it to the name.
+		if (writer.op(writer.length - 1) === HirOp.SetBinding) return;
 		const captures = this.#outers.length / OUTER_LENGTH;
 		this.tie(writer, this.#capturesEnd - captures * CAPTURE_LENGTH, name, end);
 	}
@@ -1270,7 +1287,16 @@ export class Binder {
 				functions: [],
 			});
 		if (blockCells.length > 0 || first.length > 0)
-			this.#addStep({ at: step, start, cells: blockCells, functions: first }, firstStep);
+			this.#addStep(
+				{
+					at: step,
+					start,
+					cells: blockCells,
+					functions: first,
+					...(first.length > 0 && { isStart: true }),
+				},
+				firstStep,
+			);
 		if (seesEval) this.#show(writer, ownCells, blockCells);
 		for (const { name, captured, time, written, isCell } of kept) {
 			const flags = CaptureFlag.unlinked | (isCell ? CaptureFlag.shared : 0);

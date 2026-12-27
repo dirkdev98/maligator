@@ -42,6 +42,9 @@ const ARGUMENTS_LABEL = "arguments-label-in-control";
 const CAUGHT_VAR_ARGUMENTS = "caught-var-maps-arguments";
 const SHADOWED_ARRAY_SLICE = "literal-array-slice-with-shadowed-array";
 export const DELETED_SUPER_CALL_NAME = "deleted-super-member-call-diagnostic-name";
+const CLASS_FIELD_BINDING_ORDER = "derived-constructor-field-binding-order";
+const CLASS_PATTERN_BINDING_ORDER = "class-pattern-binding-order";
+const STATIC_BLOCK_FUNCTION_VAR = "static-block-function-var-cell";
 
 /** Projects the control's appended asset text onto the coordinates of the original source. */
 export function embeddedModuleComparison(
@@ -84,6 +87,183 @@ export interface SourceInput {
 	readonly file: string;
 	readonly text: string;
 	readonly goal: Goal;
+}
+
+function classNames(node: ESTree.Node) {
+	const names = new Set<string>();
+	traverseEstree(node, (child) => {
+		if (child.type === "ClassExpression" && child.id !== null) names.add(child.id.name);
+	});
+	return names;
+}
+
+function classNumberingNames(root: ESTree.Program) {
+	const names = new Map<string, string>();
+	traverseEstree(root, (node) => {
+		if (
+			node.type === "VariableDeclarator" &&
+			(node.id.type === "ArrayPattern" || node.id.type === "ObjectPattern") &&
+			node.init !== null
+		) {
+			const value = classNames(node.init);
+			for (const name of classNames(node.id))
+				if (value.has(name)) names.set(name, CLASS_PATTERN_BINDING_ORDER);
+		}
+		if (
+			(node.type !== "ClassDeclaration" && node.type !== "ClassExpression") ||
+			node.superClass === null
+		)
+			return;
+		const fields = new Set<string>();
+		const constructor = node.body.body.find(
+			(member) => member.type === "MethodDefinition" && member.kind === "constructor",
+		);
+		if (constructor?.type !== "MethodDefinition" || !constructor.value.body) return;
+		for (const member of node.body.body)
+			if (
+				member.type === "PropertyDefinition" &&
+				!member.static &&
+				member.value?.type === "ClassExpression" &&
+				member.value.id !== null
+			)
+				fields.add(member.value.id.name);
+		if (fields.size === 0) return;
+		traverseEstree(constructor.value.body, (child) => {
+			if (
+				child.type === "FunctionDeclaration" ||
+				child.type === "FunctionExpression" ||
+				child.type === "ArrowFunctionExpression"
+			)
+				return false;
+			if (
+				child.type === "VariableDeclarator" &&
+				child.id.type === "Identifier" &&
+				fields.has(child.id.name)
+			)
+				names.set(child.id.name, CLASS_FIELD_BINDING_ORDER);
+		});
+	});
+	return names;
+}
+
+/** Reconciles only a consistent renumbering of the known class capture keys. */
+export function classBindingOrderComparison(
+	input: SourceInput,
+	candidate: LoweredDeclaration,
+	control: LoweredDeclaration,
+) {
+	if (!input.text.includes("class") || candidate.families.size !== control.families.size)
+		return undefined;
+	const spellings = new Map<string, string>();
+	const used = new Map<string, string>();
+	const changed = new Set<string>();
+	const pairs = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) => {
+		if (left.length !== right.length) return false;
+		for (const [index, before] of right.entries()) {
+			const after = left[index]!;
+			if (
+				(spellings.get(before) ?? after) !== after ||
+				(used.get(after) ?? before) !== before
+			)
+				return false;
+			if (before !== after) {
+				const name = before.replace(/#\d+$/, "");
+				if (name !== after.replace(/#\d+$/, "")) return false;
+				changed.add(name);
+			}
+			spellings.set(before, after);
+			used.set(after, before);
+		}
+		return true;
+	};
+	for (const [name, { ir }] of control.families) {
+		const actual = candidate.families.get(name)?.ir;
+		if (
+			actual === undefined ||
+			!pairs(actual.bindings, ir.bindings) ||
+			actual.vectors.length !== ir.vectors.length ||
+			!ir.vectors.every((vector, index) => pairs(actual.vectors[index]!, vector))
+		)
+			return undefined;
+	}
+	if (changed.size === 0) return undefined;
+	const parsed = observe(input, () => controlGrammar(input, input.text));
+	if (parsed.status !== "accepted") return undefined;
+	const names = classNumberingNames(parsed.value);
+	const exclusions = new Set<string>();
+	for (const name of changed) {
+		const exclusion = names.get(name);
+		if (exclusion === undefined) return undefined;
+		exclusions.add(exclusion);
+	}
+	const rename = (key: string) => spellings.get(key) ?? key;
+	const families = new Map(
+		[...control.families].map(([name, family]) => {
+			const { ir } = family;
+			return [
+				name,
+				{
+					...family,
+					ir: {
+						...ir,
+						bindings: ir.bindings.map(rename),
+						vectors: ir.vectors.map((vector) => vector.map(rename)),
+					},
+				},
+			];
+		}),
+	);
+	return { control: { ...control, families }, exclusions };
+}
+
+/** An initialized var of a static block's function names performs the same assignment. */
+export function staticBlockVarProjections(input: SourceInput) {
+	const projected: Array<{ name: string; text: string }> = [];
+	const text = input.text;
+	if (!/\bstatic\b/.test(text) || !/\bvar\b/.test(text) || !text.includes("function"))
+		return projected;
+	const parsed = observe(input, () => controlGrammar(input, text));
+	if (parsed.status !== "accepted") return projected;
+	traverseEstree(parsed.value, (node) => {
+		if (node.type !== "StaticBlock") return;
+		const functions = new Set(
+			node.body.flatMap((statement) =>
+				statement.type === "FunctionDeclaration" && statement.id !== null
+					? [statement.id.name]
+					: [],
+			),
+		);
+		if (functions.size === 0) return;
+		traverseEstree(node, (child) => {
+			if (
+				child.type === "FunctionDeclaration" ||
+				child.type === "FunctionExpression" ||
+				child.type === "ArrowFunctionExpression" ||
+				child.type === "ClassDeclaration" ||
+				child.type === "ClassExpression"
+			)
+				return false;
+			if (
+				child.type !== "VariableDeclaration" ||
+				child.kind !== "var" ||
+				child.declarations.length !== 1
+			)
+				return;
+			const declared = child.declarations[0]!;
+			if (
+				declared.id.type !== "Identifier" ||
+				!functions.has(declared.id.name) ||
+				declared.init === null
+			)
+				return;
+			const start = child.start!;
+			projected.push({
+				name: STATIC_BLOCK_FUNCTION_VAR,
+				text: `${text.slice(0, start)}   ${text.slice(start + 3)}`,
+			});
+		});
+	});
+	return projected;
 }
 
 /** A deleted super member does not contribute its property name to a call TypeError. */
@@ -492,15 +672,18 @@ export function diagnosticExclusion(
 		actual === expected.replace(/^Unexpected token: /, "Unexpected token ")
 	)
 		return "diagnostic-unexpected-token-wording";
-	const identifier =
-		/^Unexpected (?:token|identifier) '([$\p{ID_Start}][$\p{ID_Continue}]*)'$/u.exec(
+	const spelling =
+		/^Unexpected (?:token|identifier) '(#?[$\p{ID_Start}][$\p{ID_Continue}]*)'$/u.exec(
 			actual,
-		);
+		)?.[1];
 	if (
 		samePlace &&
-		expected === "Unexpected token: 'identifier'" &&
-		identifier !== null &&
-		token.startsWith(identifier[1]!)
+		spelling !== undefined &&
+		token.startsWith(spelling) &&
+		expected ===
+			(spelling.startsWith("#")
+				? "Unexpected token: 'PrivateField'"
+				: "Unexpected token: 'identifier'")
 	)
 		return "diagnostic-unexpected-identifier-wording";
 	if (

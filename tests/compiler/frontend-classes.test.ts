@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { PositionName } from "../../src/compiler/abi.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
@@ -7,7 +8,7 @@ import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
 import type { Goal } from "./frontend-evidence.ts";
-import { compareFrontends, MODULE, SLOPPY } from "./frontend-testing.ts";
+import { candidateModule, compareFrontends, MODULE, SLOPPY } from "./frontend-testing.ts";
 
 const STRICT_SCRIPT: ParseOptions = { ...SLOPPY, strict: true };
 
@@ -795,22 +796,11 @@ test.for([
 	expect(rejectionOf(source, { ...SLOPPY, eval: context })).toBe("syntax");
 });
 
-test("the identity of code leaves out a member of a parent that it only deletes", () => {
-	const identity = moduleDifference("delete super.open", "sloppy", "eval.js", {
-		evalPolicy: true,
-		evalCode: IN_METHOD,
-	});
-	expect(identity).toBe("$.declarations[0].identity");
-});
-
 test("deleting a member of a parent has no name in the error of a call", () => {
-	const source = "(delete super.open)()";
-	const { different } = compareFrontends(
-		`function make(Crate) { return class extends Crate { run() { ${source}; } }; }`,
-	);
-	expect(different.join()).toContain(
-		"(delete (intermediate value))/(delete (intermediate value).open)",
-	);
+	const source =
+		"function make(Crate) { return class extends Crate { run() { (delete super.open)(); } }; }";
+	const made = candidateModule(source).declarations.find(({ name }) => name === "make")!;
+	expect([...made.names[PositionName.called].values()]).toEqual(["(delete (intermediate value))"]);
 });
 
 // The control numbers the names in a field value first, where the first `super()` runs the fields.

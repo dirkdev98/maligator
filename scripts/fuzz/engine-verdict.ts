@@ -2,6 +2,8 @@ import { stripTypeScriptTypes } from "node:module";
 import * as vm from "node:vm";
 import type { ProgramGoal } from "./syntax.ts";
 
+/** As long as `await`, and no word of the language. */
+const ORDINARY_NAME = "a_ait";
 const WRAPPER = ["exports", "require", "module", "__filename", "__dirname"];
 
 /** A program as Node reads it, with blanks for its types, or nothing where Node can't tell. */
@@ -9,7 +11,19 @@ export function withoutTypes(
 	goal: ProgramGoal,
 	text: string,
 ): { readonly text?: string } | undefined {
-	// Node takes types out as in a module, which has no `return` or `new.target` of its own.
+	const erased = erase(goal, text);
+	// Node takes types out as in a module, where `await` is no name as it can be in a script.
+	const mayBeName =
+		goal !== "module" && /\bawait\b/.test(text) && !text.includes(ORDINARY_NAME);
+	if (erased === undefined || erased.text !== undefined || !mayBeName) return erased;
+	const renamed = erase(goal, text.replaceAll(/\bawait\b/g, ORDINARY_NAME))?.text;
+	if (renamed !== undefined) return { text: renamed.replaceAll(ORDINARY_NAME, "await") };
+	// A program can have both, one inside its async functions and the other outside.
+	return /\basync\b/.test(text) ? undefined : {};
+}
+
+function erase(goal: ProgramGoal, text: string): { readonly text?: string } | undefined {
+	// A module has no `return` or `new.target` of its own.
 	const [head, tail] = goal === "commonjs" ? ["(function(){", "\n})"] : ["", ""];
 	try {
 		const erased = stripTypeScriptTypes(head + text + tail, { mode: "strip" });

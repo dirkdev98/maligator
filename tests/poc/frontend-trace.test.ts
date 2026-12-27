@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { analyzeModule } from "../../src/compiler/source.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import { analyzeModule as analyzeControlModule } from "../../src/compiler/source.ts";
 import { BuildSession, build as buildImage } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { SourceProfile } from "../../src/driver/frontend-trace.ts";
@@ -291,26 +292,28 @@ describe("a single grammar entry with text screens", () => {
 	});
 });
 
-describe("a reused declaration lowered for emission", () => {
+function deferredLowering(analyze: typeof analyzeModule): SourceProfile {
+	const file = "read.mjs";
+	const text = "export function read() { var letter = 'café'; return letter; }";
+	const original = analyze(file, "entry", text, { digest: sha256 });
+	const profile = new SourceProfile(file);
+	const resident = analyze(
+		file,
+		"entry",
+		text,
+		{ digest: sha256, previous: original.outline.families },
+		profile,
+	);
+	profile.finishAnalysis();
+	profile.take();
+	resident.family("read");
+	return profile;
+}
+
+describe("a reused control declaration lowered for emission", () => {
 	let profile: SourceProfile;
 	beforeAll(() => {
-		const file = "read.mjs";
-		const text = "export function read() { var letter = 'café'; return letter; }";
-		const original = analyzeModule(file, "entry", text, { digest: sha256 });
-		profile = new SourceProfile(file);
-		const resident = analyzeModule(
-			file,
-			"entry",
-			text,
-			{
-				digest: sha256,
-				previous: original.outline.families,
-			},
-			profile,
-		);
-		profile.finishAnalysis();
-		profile.take();
-		resident.family("read");
+		profile = deferredLowering(analyzeControlModule);
 	});
 
 	test("counts the lowering walk and its visited nodes", () => {
@@ -326,11 +329,13 @@ describe("a reused declaration lowered for emission", () => {
 			offeredBytes: 2 * bytes,
 		});
 	});
+});
 
-	test("reports deferred lowering separately from initial analysis", () => {
-		expect(profile.data.analyzeStageMs).toEqual({});
-		expect(profile.data.deferredLoweringStageMs.finish).toBeGreaterThan(0);
-	});
+test("reports deferred lowering separately from initial analysis", () => {
+	const { analyzeStageMs, deferredLoweringStageMs } =
+		deferredLowering(analyzeModule).data;
+	expect(analyzeStageMs).toEqual({});
+	expect(deferredLoweringStageMs.optimize).toBeGreaterThan(0);
 });
 
 test("records an attempted grammar entry when analysis rejects it", () => {
@@ -362,7 +367,7 @@ test("counts the overlapping slices searched for a receiver and arguments", () =
 	const inner = "function inner() { return this.value + arguments[0]; }";
 	const outer = `function outer() { ${inner} return inner(1); }`;
 	const profile = new SourceProfile("nested.js");
-	analyzeModule(
+	analyzeControlModule(
 		"nested.js",
 		"entry",
 		`${outer}\nouter();`,

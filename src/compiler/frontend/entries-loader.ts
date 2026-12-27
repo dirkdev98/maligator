@@ -1,10 +1,8 @@
+import { analyzeModule } from "../analyzed-module.ts";
+import type { AnalyzedModule } from "../analyzed-module.ts";
 import type { DynamicSourcePolicy, SourceFiles } from "../dynamic-source.ts";
-import { analyzeLoweredModule } from "../source.ts";
-import type { AnalyzedModule } from "../source.ts";
-import { rejectionError } from "./entries-diagnostics.ts";
 import { fileGoal, parseModuleGoal } from "./module-goal.ts";
 import type { SelectedModule } from "./module-goal.ts";
-import { lowerCandidateModule } from "./module.ts";
 import { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 
@@ -61,20 +59,17 @@ export class LoadedFiles implements SourceFiles {
 			this.#drop(path);
 			parsed = found.parsed;
 		}
-		if (parsed instanceof Rejection)
-			throw rejectionError(parsed, { file: id, text, commonJS });
-		return analyzeLoweredModule(
-			lowerCandidateModule(
-				id,
-				"entry",
-				text,
-				{
-					loaded: true,
-					...(commonJS ? { commonJS: [] } : {}),
-					...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
-				},
-				{ parsed },
-			),
+		return analyzeModule(
+			id,
+			"entry",
+			text,
+			{
+				loaded: true,
+				...(commonJS ? { commonJS: [] } : {}),
+				...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
+			},
+			undefined,
+			{ parsed },
 		);
 	}
 

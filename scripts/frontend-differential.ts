@@ -428,6 +428,27 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		},
 	},
 	{
+		name: "the var in a catch that has its name assigns no other one",
+		covers: (input, _, policy) => {
+			const text = withoutCatchVariables(input);
+			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
+		},
+	},
+	{
+		name: "the object of a with can take what a var gets",
+		covers: (input, _, policy) => {
+			const text = withoutNamedFunctions(input);
+			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
+		},
+	},
+	{
+		name: "a CommonJS file that a loop opens has no place ahead of it",
+		covers: (input, _, policy) =>
+			input.goal === "commonjs" &&
+			/^(?:for|while|do)\b/.test(input.text) &&
+			differenceOf({ ...input, text: ` ${input.text}` }, policy) === undefined,
+	},
+	{
 		name: "the optimizer loses the flow of a function called __proto__",
 		covers: ({ text }, { group }) =>
 			group === "$..summaries[].flow.functions" && text.includes("__proto__"),
@@ -453,13 +474,56 @@ function withoutEmptyStatements(input: SourceInput, text: string): string {
 	return kept;
 }
 
+const isVariables = ({ text }: SourceInput, { kind, start }: SyntaxSpan) =>
+	kind === "VariableDeclaration" && /^var\b/.test(text.slice(start));
+
+/**
+ * The program with expressions for the `var`s in each `catch`, which leaves the same assignments,
+ * or nothing if there are none.
+ */
+function withoutCatchVariables(input: SourceInput): string | undefined {
+	const root = readSyntaxFor(input.file, input.goal)(input.text);
+	let { text } = input;
+	for (const clause of root === undefined ? [] : spansIn(root)) {
+		if (clause.kind !== "CatchClause") continue;
+		for (const { kind, children } of spansIn(clause))
+			for (const child of children)
+				if (!/^For(?:In|Of)Statement$/.test(kind) && isVariables(input, child))
+					text = `${text.slice(0, child.start)}0, ${text.slice(child.start + 3)}`;
+	}
+	return text === input.text ? undefined : text;
+}
+
+/**
+ * The program where each function that a `var` in a `with` starts with is the last of two
+ * expressions, so that it doesn't count as the value of its name, or nothing if there are none.
+ */
+function withoutNamedFunctions(input: SourceInput): string | undefined {
+	const root = readSyntaxFor(input.file, input.goal)(input.text);
+	const functions = new Map<number, SyntaxSpan>();
+	for (const statement of root === undefined ? [] : spansIn(root)) {
+		if (statement.kind !== "WithStatement") continue;
+		for (const declaration of spansIn(statement))
+			if (isVariables(input, declaration))
+				for (const { children } of declaration.children)
+					for (const child of children)
+						if (child.field === "init" && /Function/.test(child.kind))
+							functions.set(child.start, child);
+	}
+	let { text } = input;
+	for (const start of [...functions.keys()].sort((left, right) => right - left)) {
+		const { end } = functions.get(start)!;
+		text = `${text.slice(0, start)}(0, ${text.slice(start, end)})${text.slice(end)}`;
+	}
+	return functions.size === 0 ? undefined : text;
+}
+
 /** The program with `of` for the `in` of each loop that declares variables twice over. */
 function withoutKeyLoops(input: SourceInput): string | undefined {
 	const root = readSyntaxFor(input.file, input.goal)(input.text);
 	if (root === undefined) return undefined;
 	let { text } = input;
-	const isVariable = ({ kind, start }: SyntaxSpan) =>
-		kind === "VariableDeclaration" && /^var\b/.test(input.text.slice(start));
+	const isVariable = isVariables.bind(undefined, input);
 	for (const { kind, children } of spansIn(root)) {
 		if (kind !== "ForInStatement") continue;
 		const part = (field: string) => children.find((child) => child.field === field)!;

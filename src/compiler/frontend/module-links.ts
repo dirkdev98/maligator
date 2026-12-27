@@ -26,7 +26,7 @@ import {
 	aliasedRequest,
 	requestKey,
 } from "../request-names.ts";
-import type { AnalyzeOptions, ImportRecord, ModuleShape } from "../source.ts";
+import type { AnalyzeOptions, ImportRecord, ModuleShape } from "../analyzed-module.ts";
 import type { ModuleLink, ModuleRequest, ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 

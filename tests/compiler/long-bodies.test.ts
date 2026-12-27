@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import { familyInputs } from "../../src/compiler/facts.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { buildsNative, hostTarget, preparedPack } from "../poc/support.ts";

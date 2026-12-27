@@ -493,6 +493,7 @@ class Parser {
 	/** The nesting context for for-head restrictions and resident function reuse. */
 	#depth = 0;
 	#typeExpressionDepth = 0;
+	#typeExpressionNewTarget = false;
 	/** The depth of the `for` head that has an expression before its first `;`, while that is read. */
 	#headDepth = NO_HEAD;
 	#privateNames: PrivateNames | undefined;
@@ -647,6 +648,10 @@ class Parser {
 			dialect: "typescript",
 		}, scanner);
 		parser.#typeExpressionDepth = this.#typeExpressionDepth + 1;
+		const receiver = this.#receiverDepth;
+		parser.#typeExpressionNewTarget = receiver !== 0 ||
+			this.#open[receiver]!.initializer !== Initializer.none ||
+			this.#commonJS || this.#eval?.newTarget === true || this.#typeExpressionNewTarget;
 		const start = scanner.tokenStart;
 		parser.#openFunction(this.#emptyName, start, context === "arrow-body", this.#strict);
 		// It can be a probe of code in a class, whose real parse finds what is wrong with it.
@@ -857,7 +862,8 @@ class Parser {
 		if (resource === HirOp.AwaitUsing && this.#module) this.#current.suspends = true;
 		const declaration = token === Token.Const || token === Token.Var ||
 			token === Token.Class || resource !== undefined || (token === Token.Let && this.#startsDeclaration());
-		if (exported && !defaultExport && !declaration) throw this.#unexpected();
+		if (exported && !defaultExport && (!declaration || resource !== undefined))
+			throw this.#unexpected();
 		const from = this.#writer.length;
 		this.#binder.startStatement(this.#writer, start);
 		if (defaultExport && classDeclaration) this.#classDeclaration();
@@ -1527,8 +1533,12 @@ class Parser {
 	}
 
 	#formalPattern(start: number, count: number, prologue: number, arity: number, position: number, rest: boolean): number {
+		const optional = this.#types?.tryOptional();
 		this.#types?.annotation();
 		const hasDefault = this.#at(Token.Equals);
+		if (optional && hasDefault)
+			throw this.#invalid("An optional parameter cannot have an initializer");
+		if (rest && optional) throw this.#invalid("A rest parameter cannot be optional");
 		if (rest && hasDefault) throw this.#invalid("A rest parameter cannot have a default");
 		if (rest) this.#current.parameterFlags |= BodyFlag.restParameter;
 		if ((hasDefault || rest) && arity < 0) arity = count;
@@ -4130,7 +4140,7 @@ class Parser {
 		scanner.scan();
 		const owner = this.#receiverDepth;
 		const isOfClass = this.#open[owner]!.initializer !== Initializer.none;
-		if (owner === 0 && !isOfClass && !this.#commonJS && !this.#eval?.newTarget)
+		if (owner === 0 && !isOfClass && !this.#commonJS && !this.#eval?.newTarget && !this.#typeExpressionNewTarget)
 			throw new Rejection(
 				"syntax",
 				"new.target expression is not allowed here",

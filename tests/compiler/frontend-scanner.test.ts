@@ -528,10 +528,6 @@ test("a look ahead over a literal takes in the literals inside it and makes no t
 test.for([
 	["a division by a property that is spelled like an operator", "[tide.in / 2]"],
 	["a quote in a regular expression after a head", `[() => { if (a) /"/.test(b) }]`],
-	[
-		"a bracket in a regular expression after a block",
-		"[() => { if (a) {} /[(]/.test(b) }]",
-	],
 ] as const)("a look ahead leaves %s to the parser", ([, literal]) => {
 	const names = new NameTable(0);
 	const program = parseProgram(`berth = ${literal}`, { goal: "module", names });

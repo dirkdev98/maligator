@@ -25,7 +25,7 @@ import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hi
 import { BodyWriter } from "../../src/compiler/frontend/writer.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { VerificationError } from "../../src/compiler/verify-ssa.ts";
-import { controlModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
+import { candidateModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
 
 /** A writer in a function `f` that has no operations yet, at offset 0. */
 function writerOfF(): { names: NameTable; writer: BodyWriter } {
@@ -1158,7 +1158,7 @@ test("a function with any one word damaged is rejected or still lowers", () => {
 		"function j(a) { const g = (i, x) => i ? g(i - 1, function h(y) { return y ? h(y - 1) : a }) : x; var v = g(3); return (z) => () => z + v }",
 	].join("\n");
 	const { functions, names } = parsed(source);
-	const module = controlModule(source);
+	const module = candidateModule(source);
 	const wrong: Array<string> = [];
 	for (const { body, functions: written, start } of functions)
 		for (const [damage, damaged] of damagedOnce({ body, functions: written })) {

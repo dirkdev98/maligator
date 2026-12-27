@@ -26,7 +26,7 @@ import {
 	urlPath,
 } from "./posix-path.ts";
 import { ALIAS_REQUEST_PREFIX, requestKey } from "./request-names.ts";
-import type { AnalyzedModule, ModuleOutline } from "./source.ts";
+import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 
 /*
  * Loads modules from the disk while a program runs: it resolves requests, reads and

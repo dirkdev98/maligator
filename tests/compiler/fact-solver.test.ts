@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
 import {
 	bindingKey,
 	refreshConstants,
@@ -15,8 +17,6 @@ import type {
 	SolvedConstant,
 } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
-import type { ModuleOutline } from "../../src/compiler/source.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import { sha256 } from "./program.ts";
 

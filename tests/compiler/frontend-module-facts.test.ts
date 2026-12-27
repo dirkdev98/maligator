@@ -19,6 +19,7 @@ import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import { lockedWrites } from "../../src/compiler/locked-writes.ts";
 import { replaceModuleRequire } from "../../src/compiler/module-require.ts";
 import {
@@ -349,42 +350,61 @@ test("a closure created inside the module body reads the shared module binding",
 	expect(actual.moduleTarget("parcel")).toEqual(expected.moduleTarget("parcel"));
 });
 
+test("a var initialized inside a branch is shared with an exported function", () => {
+	const source =
+		"if (enabled) { var limit = 3; }\nexport function read() { return limit; }";
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const module = lower("parcel.mjs", "dependency", source, { digest: sha256 });
+		expect(module.moduleTarget("limit")).toMatchObject({
+			kind: "moduleCell",
+			mutable: true,
+			readFlags: { hoisted: true },
+		});
+		const read = module.declarations.find(({ name }) => name === "read")!;
+		expect(read.families.get("read")!.ir.op).toContain(Op.ModuleRead);
+	}
+});
+
 test.each([
-	["literal numbers", "2"],
-	["bigint literals", "2n"],
-	["regex literals", "/p/u"],
-	["template substitution", "`pack ${earlier}`"],
-	["null literals", "null"],
-	["a declared name", "earlier"],
-	["an immutable global name", "undefined"],
-	["a branch union", "choice ? 1 : 'tag'"],
-	["nested branch unions", "choice ? (other ? null : 1) : false"],
-	["a short-circuit union", "false || 'tag'"],
-	["a comma value", "(earlier, 4)"],
-	["a plain assignment", "(target = 4)"],
-	["a plain named member assignment", "(target.count = 4)"],
-	["a compound assignment", "(target += 4)"],
-	["a compound named member assignment", "(target.count += 4)"],
-	["a computed assignment", "(target['count'] = 4)"],
-	["a compound computed assignment", "(target[key] += 4)"],
-	["a numeric update", "target.count++"],
-	["a logical assignment", "(target ||= 4)"],
-	["construction", "new Parcel()"],
-	["a logical negation", "!earlier"],
-	["a deletion", "delete target.count"],
-	["a deletion through an optional chain", "delete target?.count"],
-	["a numeric unary operation", "~2"],
-	["a unary plus", "+2"],
-	["a typeof operation", "typeof earlier"],
-	["a void operation", "void earlier"],
-	["an addition", "earlier + other"],
-	["a comparison", "earlier instanceof other"],
-	["a non-additive binary operation", "earlier >>> other"],
-	["a global Symbol call", "Symbol('parcel')"],
-	["a global Object factory call", "Object.keys(earlier)"],
-	["a computed Object factory call", "Object['keys'](earlier)"],
-	["an unknown call", "measure(earlier)"],
-])("initializer kinds match for %s", (_behavior, expression) => {
+	["literal numbers", "2", Type.number],
+	["bigint literals", "2n", Type.bigint],
+	["regex literals", "/p/u", Type.object],
+	["template substitution", "`pack ${earlier}`", Type.string],
+	["null literals", "null", Type.null],
+	["a declared name", "earlier", Type.boolean],
+	["an immutable global name", "undefined", Type.undefined],
+	["a branch union", "choice ? 1 : 'tag'", Type.number | Type.string],
+	[
+		"nested branch unions",
+		"choice ? (other ? null : 1) : false",
+		Type.null | Type.number | Type.boolean,
+	],
+	["a short-circuit union", "false || 'tag'", Type.boolean | Type.string],
+	["a comma value", "(earlier, 4)", Type.number],
+	["a plain assignment", "(target = 4)", Type.number],
+	["a plain named member assignment", "(target.count = 4)", Type.number],
+	["a compound assignment", "(target += 4)", ANY],
+	["a compound named member assignment", "(target.count += 4)", ANY],
+	["a computed assignment", "(target['count'] = 4)", Type.number],
+	["a compound computed assignment", "(target[key] += 4)", ANY],
+	["a numeric update", "target.count++", Type.number | Type.bigint],
+	["a logical assignment", "(target ||= 4)", ANY],
+	["construction", "new Parcel()", Type.object],
+	["a logical negation", "!earlier", Type.boolean],
+	["a deletion", "delete target.count", Type.boolean],
+	["a deletion through an optional chain", "delete target?.count", Type.boolean],
+	["a numeric unary operation", "~2", Type.number | Type.bigint],
+	["a unary plus", "+2", Type.number],
+	["a typeof operation", "typeof earlier", Type.string],
+	["a void operation", "void earlier", Type.undefined],
+	["an addition", "earlier + other", Type.number | Type.bigint | Type.string],
+	["a comparison", "earlier instanceof other", Type.boolean],
+	["a non-additive binary operation", "earlier >>> other", Type.number | Type.bigint],
+	["a global Symbol call", "Symbol('parcel')", Type.symbol],
+	["a global Object factory call", "Object.keys(earlier)", Type.object],
+	["a computed Object factory call", "Object['keys'](earlier)", ANY],
+	["an unknown call", "measure(earlier)", ANY],
+] as const)("infers the initializer kinds for %s", (_behavior, expression, expected) => {
 	const source = `const parcel = ${expression};`;
 	const statement = control(source).body[0];
 	if (statement?.type !== "VariableDeclaration") throw new Error("Missing declaration");
@@ -392,11 +412,12 @@ test.each([
 	const known = new Map([["earlier", Type.boolean]]);
 	const isBuiltin = (name: string) => name === "Object" || name === "Symbol";
 	const isBound = (name: string) => name !== "undefined";
-	const expected = kindsGiven(
+	const controlKind = kindsGiven(
 		operand,
 		(name) => (name === "undefined" ? Type.undefined : (known.get(name) ?? ANY)),
 		isBuiltin,
 	);
+	expect(controlKind, "control initializer kind").toBe(expected);
 	const { program, names } = parse(source);
 	const { from, to } = program.declarators![0]!;
 	expect(
@@ -423,7 +444,8 @@ function identifiers(node: ESTree.Node): Set<string> {
 test("a statement keeps only identifiers that occur in that statement", () => {
 	const source = "use(tag); const box = { 'tag': 1, code: 2, message: 'code' };";
 	const { program, names } = parse(source);
-	const expected = identifiers(control(source).body[1]!);
+	const expected = new Set(["box", "code", "message"]);
+	expect(identifiers(control(source).body[1]!)).toEqual(expected);
 	expect(
 		moduleMentions(program, names, program.statements[1], undefined, undefined, source)
 			.names,
@@ -434,9 +456,9 @@ test("a statement identity includes labels and all recursively nested declaratio
 	const source =
 		"outer: inner: { function pick(item) { return item.code; } break outer; }";
 	const { program, names } = parse(source);
-	expect(moduleMentions(program, names, program.statements[0]).names).toEqual(
-		identifiers(control(source).body[0]!),
-	);
+	const expected = new Set(["outer", "inner", "pick", "item", "code"]);
+	expect(moduleMentions(program, names, program.statements[0]).names).toEqual(expected);
+	expect(identifiers(control(source).body[0]!)).toEqual(expected);
 });
 
 test("a destructuring initializer includes computed keys and defaults but excludes pattern names", () => {
@@ -463,7 +485,9 @@ test("class mentions distinguish quoted and private keys from written identifier
 		undefined,
 		source,
 	);
-	expect(actual.names).toEqual(identifiers(control(source).body[1]!));
+	const expected = new Set(["Parcel", "flag", "seed", "constructor"]);
+	expect(actual.names).toEqual(expected);
+	expect(identifiers(control(source).body[1]!)).toEqual(expected);
 });
 
 describe("first reads of module values", () => {
@@ -471,83 +495,106 @@ describe("first reads of module values", () => {
 		[
 			"through an inert container kept behind a variable",
 			"const packed = { code: () => later }; const later = 1; take(packed);",
+			["packed", "later"],
 		],
 		[
 			"through an inert container if its value is used first",
 			"const packed = [() => later, , 1]; take(packed); const later = 1;",
+			["packed"],
 		],
 		[
 			"from an initializer that directly copies another value",
 			"const copied = later; const later = 1;",
+			["copied"],
 		],
-		["from a computed object key", "const packed = { [later]: 1 }; const later = 1;"],
-		["from a spread array", "const packed = [...later]; const later = [];"],
-		["from template substitutions", "const packed = `${later}`; const later = 1;"],
+		[
+			"from a computed object key",
+			"const packed = { [later]: 1 }; const later = 1;",
+			["packed"],
+		],
+		["from a spread array", "const packed = [...later]; const later = [];", ["packed"]],
+		[
+			"from template substitutions",
+			"const packed = `${later}`; const later = 1;",
+			["packed"],
+		],
 		[
 			"through hoisted declarations called before initialization",
 			"take(pick); function pick() { return () => later; } const later = 1;",
+			[],
 		],
 		[
 			"through an identifier in class heritage",
 			"const packed = class extends Parent {}; const Parent = () => later; const later = 1;",
+			["packed"],
 		],
 		[
 			"skipping an instance field initializer",
 			"const packed = class { item = later; }; const later = 1;",
+			["packed", "later"],
 		],
 		[
 			"evaluating a static field initializer",
 			"const packed = class { static item = later; }; const later = 1;",
+			["packed"],
 		],
 		[
 			"evaluating a static block",
 			"const packed = class { static { inspect(later); } }; const later = 1;",
+			["packed"],
 		],
 		[
 			"evaluating a computed class key",
 			"const packed = class { [later]() {} }; const later = 1;",
+			["packed"],
 		],
-	])("keeps the control's order %s", (_behavior, source) => {
-		const statements = control(source).body;
-		const namesOf = new Map<ESTree.Node, Set<string>>();
-		const valueNames = new Map<ESTree.Node, Set<string>>();
-		for (const statement of statements) {
-			namesOf.set(statement, identifiers(statement));
-			if (statement.type === "VariableDeclaration")
-				for (const item of statement.declarations)
-					valueNames.set(item, item.init ? identifiers(item.init) : new Set());
-		}
-		const { program, functions, names } = parse(source);
-		const items: Array<FirstReadsItem> = functions.map((written) => {
-			const reader = new BodyReader(written.body, names);
-			return {
-				names: moduleMentions(written, names).names,
-				binds: [reader.name(reader.header(Header.name))],
-				hoisted: true,
-			};
-		});
-		const reader = new BodyReader(program.body, names);
-		for (const statement of program.statements) {
-			const bindings =
-				program.declarators?.filter(
-					({ start }) => statement.start <= start && start < statement.end,
-				) ?? [];
-			if (bindings.length === 0)
-				items.push({ binds: [], names: moduleMentions(program, names, statement).names });
-			for (const binding of bindings) {
-				const taken = new Set<string>();
-				const extended = new Set<string>();
-				items.push({
-					binds: [reader.bindingName(binding.slot)],
-					names: moduleMentions(program, names, binding).names,
-					inert: inertInitializer(reader, binding.from, binding.to, taken, extended),
-					taken,
-					extended,
-				});
+	] as const)(
+		"finds bindings initialized before their first read %s",
+		(_behavior, source, initializedFirst) => {
+			const statements = control(source).body;
+			const namesOf = new Map<ESTree.Node, Set<string>>();
+			const valueNames = new Map<ESTree.Node, Set<string>>();
+			for (const statement of statements) {
+				namesOf.set(statement, identifiers(statement));
+				if (statement.type === "VariableDeclaration")
+					for (const item of statement.declarations)
+						valueNames.set(item, item.init ? identifiers(item.init) : new Set());
 			}
-		}
-		expect(moduleFirstReads(items)).toEqual(
-			namesReadLater(statements, namesOf, valueNames),
-		);
-	});
+			const { program, functions, names } = parse(source);
+			const items: Array<FirstReadsItem> = functions.map((written) => {
+				const reader = new BodyReader(written.body, names);
+				return {
+					names: moduleMentions(written, names).names,
+					binds: [reader.name(reader.header(Header.name))],
+					hoisted: true,
+				};
+			});
+			const reader = new BodyReader(program.body, names);
+			for (const statement of program.statements) {
+				const bindings =
+					program.declarators?.filter(
+						({ start }) => statement.start <= start && start < statement.end,
+					) ?? [];
+				if (bindings.length === 0)
+					items.push({
+						binds: [],
+						names: moduleMentions(program, names, statement).names,
+					});
+				for (const binding of bindings) {
+					const taken = new Set<string>();
+					const extended = new Set<string>();
+					items.push({
+						binds: [reader.bindingName(binding.slot)],
+						names: moduleMentions(program, names, binding).names,
+						inert: inertInitializer(reader, binding.from, binding.to, taken, extended),
+						taken,
+						extended,
+					});
+				}
+			}
+			const expected = new Set(initializedFirst);
+			expect(moduleFirstReads(items)).toEqual(expected);
+			expect(namesReadLater(statements, namesOf, valueNames)).toEqual(expected);
+		},
+	);
 });

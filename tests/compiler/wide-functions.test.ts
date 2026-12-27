@@ -4,6 +4,7 @@ import {
 	observeAnalyses,
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import type { DeclaredFamily } from "../../src/compiler/calls.ts";
@@ -23,7 +24,6 @@ import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { describeFlow } from "../../src/compiler/value-flow.ts";
 import { countPaths } from "./paths.ts";
 import { analyzeProgram, sha256, watched } from "./program.ts";

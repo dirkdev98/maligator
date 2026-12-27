@@ -5,6 +5,12 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pinnedLinker } from "#driver/linker";
 import { macosSdk, sdkLinkArguments } from "../../src/apple-sdk.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import type {
+	AnalyzedModule,
+	AnalyzeOptions,
+	FamilySummary,
+} from "../../src/compiler/analyzed-module.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
@@ -16,12 +22,6 @@ import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import type { FamilyPlan, PlanOptions } from "../../src/compiler/plan.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
-import type {
-	AnalyzedModule,
-	AnalyzeOptions,
-	FamilySummary,
-} from "../../src/compiler/source.ts";
 import {
 	mergeGlobals,
 	reachedUses,

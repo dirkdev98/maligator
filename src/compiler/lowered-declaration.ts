@@ -34,7 +34,7 @@ import {
 } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import { RUNTIME } from "./runtime-operations.ts";
-import type { FamilySummary, ImportRecord, UseAt } from "./source.ts";
+import type { FamilySummary, ImportRecord, UseAt } from "./analyzed-module.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
 import { verifySsa } from "./verify-ssa.ts";

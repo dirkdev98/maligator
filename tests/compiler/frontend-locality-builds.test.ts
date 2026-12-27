@@ -204,6 +204,25 @@ describe("an edit of one private function", () => {
 		}),
 	);
 
+	test.each(modes)("emits nothing in a CommonJS module once it is undone (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			const sounding = (add: number) => `${leaf("sound", add)}exports.sound = sound;\n`;
+			const program = new Program({
+				"main.js": 'import { sound } from "./depth.cjs";\nconsole.log(sound(1));\n',
+				"depth.cjs": sounding(1),
+			});
+			await program.build(session);
+			const image = readFileSync(program.image);
+			const emitted: Array<number> = [];
+			for (const add of [2, 1]) {
+				program.save({ "depth.cjs": sounding(add) });
+				emitted.push((await program.build(session)).work.emitted);
+			}
+			expect(emitted).toEqual([1, 0]);
+			expect(readFileSync(program.image)).toEqual(image);
+		}),
+	);
+
 	test("reads the store for a module once in a session", () =>
 		inMode("watch", async (session) => {
 			const program = new Program(FILES);
@@ -329,6 +348,103 @@ describe("a restart without an edit", () => {
 		expect(trace.counters.bodyOpens).toBe(0);
 		expect(records.decodeResident).not.toHaveBeenCalled();
 	});
+});
+
+describe("a build that looks for its modules again", () => {
+	/** The modules that `build` had compiled, in the order of their names. */
+	async function compiledBy(build: () => Promise<unknown>): Promise<Array<string>> {
+		const compiled = new Set<string>();
+		const handle = Reflect.get(JobHandler.prototype, "handle");
+		const spy = vi.spyOn(JobHandler.prototype, "handle");
+		spy.mockImplementation(function (this: JobHandler, ...job) {
+			if (job[0].type === "compile") compiled.add(job[0].moduleId);
+			return handle.apply(this, job);
+		});
+		await build();
+		spy.mockRestore();
+		return [...compiled].sort();
+	}
+
+	const main = (...lines: ReadonlyArray<string>) =>
+		`import { sum } from "./harbour.js";
+import { assign } from "./berths.ts";
+import { red } from "./fleet.js";
+import { depth } from "./depth.cjs";
+${lines.join("\n")}
+console.log(sum(1), assign(2), red, depth);
+`;
+	/** Of a package that leaves it to each text whether that is CommonJS. */
+	const files = {
+		"package.json": "{}\n",
+		"main.js": main(),
+		"harbour.js": harbour(),
+		"berths.ts": "export const assign = (size: number): number => size * 2;\n",
+		"fleet.js": 'module.exports = require("./buoys.js");\n',
+		"buoys.js": 'exports.red = "red";\n',
+		"depth.cjs": "exports.depth = 4;\n",
+		"chart.js": 'console.log("chart");\n',
+	};
+
+	test.each(modes)("compiles none that stayed as it was (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			const program = new Program(files);
+			await program.build(session);
+			program.save({ "main.js": main('import "./chart.js";') });
+			const compiled = await compiledBy(() => program.build(session));
+			expect(compiled).toEqual(["chart.js", "main.js"]);
+			expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+		}),
+	);
+
+	test.each(modes)("asks for the names that another file has now (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			const program = new Program(files);
+			await program.build(session);
+			program.save({
+				"main.js": main('import { blue } from "./fleet.js";', "console.log(blue);"),
+				"buoys.js": 'exports.red = "red";\nexports.blue = "blue";\n',
+			});
+			const compiled = await compiledBy(() => program.build(session));
+			expect(compiled).toEqual(["buoys.js", "fleet.js", "main.js"]);
+			expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+		}),
+	);
+
+	test.each(modes)("does so after a build that had to look for them twice (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			// It learns that `both.js` starts a worker after it compiled that as an import.
+			const program = new Program({
+				...files,
+				"main.js": `import { Worker } from "node:worker_threads";
+import { add } from "./both.js";
+import * as fleet from "./fleet.js";
+console.log(add(1), Object.keys(fleet).join());
+new Worker(new URL("./both.js", import.meta.url));
+`,
+				"both.js": "export const add = (n) => n + 1;\n",
+			});
+			await program.build(session);
+			program.save({ "buoys.js": 'exports.red = "red";\nexports.blue = "blue";\n' });
+			await program.build(session);
+			expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+		}),
+	);
+
+	test.each(modes)("asks a text what it is once its package doesn't say (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			const program = new Program({
+				"main.js": 'import "./hull.js";\n',
+				"hull.js": "console.log(typeof this);\n",
+			});
+			await program.build(session);
+			const image = readFileSync(program.image);
+			program.save({ "package.json": "{}\n" });
+			const compiled = await compiledBy(() => program.build(session));
+			expect(compiled).toContain("hull.js");
+			expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+			expect(readFileSync(program.image)).not.toEqual(image);
+		}),
+	);
 });
 
 describe("the store", () => {

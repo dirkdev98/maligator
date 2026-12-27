@@ -12,7 +12,7 @@ import type {
 	OptimizeDeclarationInputs,
 	optimizeDeclaration,
 } from "./lowered-declaration.ts";
-import type { AnalyzedModule, FamilySummary, ModuleShape } from "./source.ts";
+import type { AnalyzedModule, FamilySummary, ModuleShape } from "./analyzed-module.ts";
 
 export type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 

@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
+import { DEFAULT_LOCAL } from "../../src/compiler/frontend/module-syntax.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
+import { MODULE_BODY } from "../../src/compiler/graph.ts";
 import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
 import {
 	analyzeLoweredModule,
@@ -52,7 +54,12 @@ test("reserves a cell for a body closure before assigning the exported cell", ()
 });
 
 test("keeps the complete default export in a lifted arrow's identity", () => {
-	compareModule("export default (value) => value;");
+	const text = 'notify("before"); export default (value) => value;';
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const module = lower("fixture.mjs", "dependency", text, analyzeOptions("module"));
+		const arrow = module.declarations.find(({ name }) => name === DEFAULT_LOCAL)!;
+		expect(text.slice(arrow.start, arrow.end)).toBe("export default (value) => value;");
+	}
 });
 
 test("keeps a default object expression out of the named constant object interface", () => {
@@ -60,7 +67,12 @@ test("keeps a default object expression out of the named constant object interfa
 });
 
 test("keeps an implicit derived constructor's receiver out of the module identity", () => {
-	compareModule("export class Parcel extends Base {}");
+	const text = "export class Parcel extends Base {}";
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const module = lower("fixture.mjs", "dependency", text, analyzeOptions("module"));
+		const body = module.declarations.find(({ name }) => name === MODULE_BODY)!;
+		expect(text.slice(body.start, body.end)).toBe("class Parcel extends Base {}");
+	}
 });
 
 test("describes mixed exported declarations through their module cells", () => {
@@ -113,11 +125,14 @@ test("folds enum members only in a direct sequence of expression statements", ()
 		'item.Dark = "dark";',
 		'item.Dark = "dark"; ;',
 		'{ item.Dark = "dark"; }',
-	]) compareModule(`export var Shade = (item => { ${statements} return item; })(Shade || {});`);
+	])
+		compareModule(
+			`export var Shade = (item => { ${statements} return item; })(Shade || {});`,
+		);
 });
 
-test("suppresses locked writes in guarded siblings while retaining declared functions", () => {
-	compareModule(`
+test("a guarded block skips its unreachable write and reports writes in reachable siblings", () => {
+	const text = `
 export function pick() {
 	{
 		if (Math.random) { return; }
@@ -126,7 +141,16 @@ export function pick() {
 	}
 	Object.keys = replacement;
 }
-`);
+`;
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const { outline } = analyzeLoweredModule(
+			lower("parcel.mjs", "dependency", text, analyzeOptions("module")),
+		);
+		expect(outline.lockedWrites?.map(({ target }) => target).sort()).toEqual([
+			"Array.isArray",
+			"Object.keys",
+		]);
+	}
 });
 
 test("keeps the locked write in a direct sibling of a static class guard", () => {

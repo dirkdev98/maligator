@@ -75,6 +75,8 @@ export interface PlanStep {
 	 * ever made, and one that nothing uses isn't made at all.
 	 */
 	readonly functions: ReadonlyArray<number>;
+	/** The functions are there from the start of their scope, ahead of its first statement. */
+	readonly isStart?: true;
 }
 
 /** The plan of a function that shares nothing with others and has none to make early. */
@@ -101,6 +103,8 @@ export interface DraftStep {
 	/** The slot of each cell, followed by its time. */
 	readonly cells: ReadonlyArray<number>;
 	readonly functions: ReadonlyArray<number>;
+	/** As in `PlanStep`. */
+	readonly isStart?: true;
 }
 
 /**
@@ -109,6 +113,7 @@ export interface DraftStep {
  * with cells and the same for each after where it starts, then the number of hoisted functions and
  * those, each with its operation and slot, then the number of visible scopes and each of those,
  * and then the steps, each with its operation, how many cells and functions it has, and those.
+ * The number of functions is inverted if they are there from the start of their scope.
  * Times count from `origin`.
  */
 export function sealPlan(
@@ -142,8 +147,8 @@ export function sealPlan(
 	words.push(hoisted.length / 2, ...hoisted, visible.length);
 	for (const { start, from, to, kind, slots } of visible)
 		words.push(start, from, to, kind, slots.length, ...slots);
-	for (const { at, cells, functions } of steps.slice(first)) {
-		words.push(at, cells.length / 2, functions.length);
+	for (const { at, cells, functions, isStart } of steps.slice(first)) {
+		words.push(at, cells.length / 2, isStart ? ~functions.length : functions.length);
 		addCells(cells);
 		words.push(...functions);
 	}
@@ -187,7 +192,11 @@ export function planOf(reader: BodyReader): ClosurePlan {
 		steps.push({
 			at: step,
 			cells: cells(cellCount),
-			functions: Array.from({ length: functionCount }, () => words[at++]!),
+			functions: Array.from(
+				{ length: functionCount < 0 ? ~functionCount : functionCount },
+				() => words[at++]!,
+			),
+			...(functionCount < 0 && { isStart: true }),
 		});
 	}
 	return { variables, innerVariables, hoisted, visible, steps };

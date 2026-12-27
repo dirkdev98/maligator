@@ -4,10 +4,10 @@ import {
 	observeAnalyses,
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { takeLiteralsApart } from "../../src/compiler/records.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256, watched } from "./program.ts";
 

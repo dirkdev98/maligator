@@ -1,4 +1,6 @@
 import { HELPER_MODULE } from "../../build-config-values.ts";
+import { runGrammar } from "../frontend-grammar.ts";
+import type { FrontendProfile } from "../frontend-profile.ts";
 import { FieldKind } from "./expressions-object.ts";
 import { BodyReader, HirOp } from "./hir.ts";
 import type { ModuleLink } from "./module-syntax.ts";
@@ -16,9 +18,14 @@ import { Rejection } from "./rejection.ts";
 export function readCandidateDefinition(
 	source: string,
 	helper: string,
+	frontend?: FrontendProfile,
 ): { value: unknown } | undefined {
 	const names = new NameTable(0);
-	const parsed = parseProgram(source, { goal: "module", dialect: "typescript", names });
+	const parsed = runGrammar(frontend, "definition-module", "module", source, parseProgram, {
+		goal: "module",
+		dialect: "typescript",
+		names,
+	});
 	if (parsed instanceof Rejection) return undefined;
 	const { program, functions } = parsed;
 	const [declaration, ...others] = program.statements;

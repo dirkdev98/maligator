@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { findLoops } from "../../src/compiler/loops.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";

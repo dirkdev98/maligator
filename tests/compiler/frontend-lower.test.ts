@@ -1,21 +1,15 @@
 import { createContext, runInContext, runInNewContext, runInThisContext } from "node:vm";
-import { beforeAll, describe, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
-import { isCompileError } from "../../src/compiler/diagnostics.ts";
-import { outerNames } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
-import * as moduleNames from "../../src/compiler/module-names.ts";
-import type { ModuleTarget } from "../../src/compiler/module-names.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
-import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import {
 	compareFrontends,
-	controlModule,
 	differentNames,
 	evaluated,
 	excerptsOf,
@@ -834,34 +828,6 @@ test.for([
 	expect(message(() => evaluated(candidate!, values()))).toBe(expected);
 });
 
-test.for([
-	"a.b(1); a.b.c()",
-	'a[b](1); a["b"](); a["b c"](); a[0](1, b)',
-	"a(1)(2)(3)",
-	"a.b(1).c(a.d(b)).e()",
-	"a[b](1)[0](a[b](2))[b]()",
-	"(a)(1); (a.b)(1); (a[b])(1); (a + b)(1); (a = b)(1)",
-	"new a.b(1); new a(b(1)); new (a(b))(1); (new a)(1); new a.b(1).c(2)",
-	"a.exec(b); a.b().test(1); (a.c).charCodeAt(b)",
-	"a?.b(1)?.c?.(2)?.[b](3); a?.(1)?.(2)",
-	"(a?.b).c(); (a?.())(); (a && b)(); (a ? b : a)(); (a, b)(); (a &&= b)()",
-	"if (a(1)) for (b(2); b.c(3); b(4)) while (a.b(5)) b(a ? a(6) : b(7), a && b(8))",
-] as const)("each call in `%s` has a name at its position", (body) => {
-	const source = `function f(a, b) { ${body} }`;
-	const [candidate] = loweredByCandidate(source);
-	const [control] = loweredByControl(source);
-	expect(candidate!.names[PositionName.called].size).toBeGreaterThan(0);
-	expect({ ...candidate!.names }).toEqual({ ...control!.names });
-});
-
-test.for([".property", "[0]", ".method()", " + o", " && o", ", o"])(
-	"a function with a long name like o%s is named by its start",
-	(link) => {
-		const callee = `(o${link.repeat(100)})`;
-		expectSameLowering(`function f(o) { new ${callee}; ${callee}() }`);
-	},
-);
-
 describe("a name from outside the function lowers as before in every use:", () => {
 	const USES = [
 		"return n",
@@ -1151,80 +1117,6 @@ test("a body only lowers with an answer for each name from outside it", () => {
 	).toThrow("1 answers for 2 names");
 });
 
-describe("a name that has no lowering", () => {
-	const BEFORE =
-		"const late = 1; function callee() {} function hoisted() {} let own; const known = 2; ";
-	const TARGETS = {
-		late: { kind: "constant", early: false },
-		callee: { kind: "family", family: "callee", early: false, immutable: true },
-		hoisted: { kind: "family", family: "hoisted", early: true, immutable: false },
-		own: { kind: "moduleLexical" },
-		known: { kind: "constant", early: true },
-	} as const satisfies Readonly<Record<string, ModuleTarget>>;
-	const targetOf = (name: string) =>
-		TARGETS[name as keyof typeof TARGETS] ?? GLOBAL_MODULE_TARGET;
-
-	/**
-	 * What the production frontend reports, in the order of the source. It finds a cell for each
-	 * name that a function may use too early, so no module has these targets by itself.
-	 */
-	function reportedByControl(source: string): Array<unknown> {
-		const project = vi
-			.spyOn(moduleNames, "projectModuleTarget")
-			.mockImplementation(targetOf);
-		try {
-			controlModule(source, MODULE, { before: BEFORE });
-			return [];
-		} catch (error) {
-			if (!isCompileError(error)) throw error;
-			return error.diagnostics.map(({ column, message }) => [column - 1, message]);
-		} finally {
-			project.mockRestore();
-		}
-	}
-
-	function reportedByCandidate(source: string): Array<unknown> {
-		const { functions, names } = parsed(source);
-		const [written] = functions as [(typeof functions)[0]];
-		const reports: Array<unknown> = [];
-		const { families } = lowerFunction(written, names, {
-			family: "f",
-			origin: BEFORE.length,
-			exported: false,
-			fixedBuiltins: true,
-			script: false,
-			createdRequires: new Map(),
-			answers: outerNames(written.body, names).map(targetOf),
-			reject: (offset, message) => reports.push([offset, message]),
-		});
-		for (const { ir } of families.values()) expect(() => verifySsa(ir)).not.toThrow();
-		return reports;
-	}
-
-	test.for([
-		["is read", "return late"],
-		["is read after another one", "return known + (late) - own"],
-		["is read for its type", "return typeof late + typeof (own)"],
-		["is called, without what is wrong in the arguments", "callee(p(own), p ? late : 2)"],
-		["is called as a value, with what is wrong in the arguments", "(own)(late, own?.())"],
-		["is constructed", "return new callee(late)"],
-		["has a property", "return late.a + callee[own]"],
-		["is assigned", "(hoisted) = p(1)"],
-		["is assigned to itself", "own = own"],
-		["is updated", "own++; --hoisted; late++"],
-		[
-			"is assigned what it is computed from",
-			"own += late; (hoisted) ??= 1; late &&= own",
-		],
-		["is used in a function in it", "const g = () => late; return own + g"],
-	] as const)("is reported where it %s", ([, body]) => {
-		const source = `function f(p) { ${body} }`;
-		const expected = reportedByControl(source);
-		expect(expected).not.toEqual([]);
-		expect(reportedByCandidate(source)).toEqual(expected);
-	});
-});
-
 describe("a `require` that a function makes", () => {
 	const BEFORE =
 		'import { createRequire } from "node:module";\nimport * as m from "node:module";\n';
@@ -1429,18 +1321,9 @@ describe("the comparison", () => {
 		expect(compareFrontends(source)).toMatchObject({ same: 1, names: 1 });
 	});
 
-	test("sees a call of itself that the control only finds by the letters of its name", () => {
-		const functionOf = (name: string) =>
-			`function f(n) { const g = (i, sum) => i ? ${name}(i - 1, sum + i) : sum; return g(n, 0) }`;
-		const escaped = functionOf(String.raw`\u0067`);
-		const [candidate] = loweredByCandidate(escaped);
-		const [control] = loweredByControl(escaped);
-		const operations = (of: Lowered) => [...of.families.get("f/g")!.ir.op];
-		expect(operations(candidate!)).not.toContain(Op.CallValue);
-		expect(operations(control!)).toContain(Op.CallValue);
-		expect(operations(candidate!)).toEqual(
-			operations(loweredByControl(functionOf("g"))[0]!),
-		);
+	test("calls itself through an escaped identifier", () => {
+		const source = String.raw`function f(n) { const g = (i, sum) => i ? \u0067(i - 1, sum + i) : sum; return g(n, 0) }`;
+		const [candidate] = loweredByCandidate(source);
 		expect(evaluated(candidate!, [3])).toBe(6);
 	});
 

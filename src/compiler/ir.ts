@@ -1,4 +1,4 @@
-import { PositionName } from "./abi.ts";
+import { doubleBits, PositionName } from "./abi.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
@@ -1838,10 +1838,9 @@ export function canonicalBytes(
 		body.set(column, at);
 		at += column.length;
 	}
-	bytes.set(
-		new Uint8Array(ir.constants.buffer, ir.constants.byteOffset, ir.constants.byteLength),
-		size * 4,
-	);
+	const constants = new DataView(bytes.buffer, size * 4);
+	for (const [index, constant] of ir.constants.entries())
+		constants.setBigUint64(index * 8, doubleBits(constant), true);
 	bytes.set(encodedText, size * 4 + ir.constants.byteLength);
 	return bytes;
 }

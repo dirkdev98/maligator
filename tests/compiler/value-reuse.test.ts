@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
 

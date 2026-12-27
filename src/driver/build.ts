@@ -17,6 +17,13 @@ import {
 } from "../build-config-values.ts";
 import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
+import type {
+	FamilySummary,
+	UseAt,
+	ImportRecord,
+	ModuleOutline,
+	ModuleShape,
+} from "../compiler/analyzed-module.ts";
 import {
 	detectCommonJSExports,
 	forwardsNames,
@@ -94,7 +101,7 @@ import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts"
 import { exportedMembers } from "../compiler/language-members.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import { literalLocaleOf } from "../compiler/literal-locales.ts";
-import type { LockedWrite } from "../compiler/locked-writes.ts";
+import type { LockedWrite } from "../compiler/locked-write-policy.ts";
 import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
@@ -123,13 +130,6 @@ import type { AllocationMode } from "../compiler/regalloc.ts";
 import { addonImport, moduleFile } from "../compiler/request-names.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
 import { detectsModuleSyntax } from "../compiler/source.ts";
-import type {
-	FamilySummary,
-	UseAt,
-	ImportRecord,
-	ModuleOutline,
-	ModuleShape,
-} from "../compiler/source.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import {
 	FFI_NATIVE_LINK_REQUIRED,
@@ -521,6 +521,13 @@ interface HeadModule {
 	readonly aliases?: ReadonlyArray<string>;
 	/** The other files whose exports the names of a CommonJS module include, as module ids. */
 	readonly reexports?: ReadonlyArray<string>;
+	/**
+	 * Its text told whether it is CommonJS, as its package doesn't. The answer holds for the
+	 * same text, and only as long as the package leaves it to that.
+	 */
+	readonly detected?: true;
+	/** The names in its own text, for a CommonJS module that asks for those of other files. */
+	readonly discovery?: CommonJSDiscovery;
 	/** The aliases its analysis applied, which belong to the key of its record. */
 	readonly requestAliases?: RequestAliases;
 	readonly digest: string;
@@ -1660,6 +1667,10 @@ interface Node {
 	commonJSExports?: ReadonlyArray<string>;
 	/** See `HeadModule.reexports`. */
 	reexports?: ReadonlyArray<string>;
+	/** See `HeadModule.detected`. */
+	readonly detected?: true;
+	/** See `HeadModule.discovery`. */
+	discovery?: CommonJSDiscovery;
 	readonly script?: "sloppy" | "strict";
 	/** See `HeadModule.reachedEarly`. */
 	readonly reachedEarly?: true;
@@ -2609,14 +2620,19 @@ class BuildRun {
 			path: file,
 			role,
 			...(candidateGoal === undefined ? {} : { candidateGoal }),
+			...((candidateGoal === undefined ? prior?.detected : candidateGoal === "detect")
+				? { detected: true }
+				: {}),
 			...(commonJS
 				? {
 						commonJS: true,
-						...(candidateGoal === undefined
+						...(!this.#c.candidate
 							? this.#commonJSExports(file, observed.bytes!)
 							: file.endsWith(".json")
 								? { commonJSExports: [], reexports: [] }
-								: {}),
+								: candidateGoal === undefined
+									? priorNames(prior!)
+									: {}),
 					}
 				: {}),
 			digest: observed.digest!,
@@ -2718,10 +2734,47 @@ class BuildRun {
 			commonJS,
 			candidateGoal,
 		);
-		const record =
-			candidateGoal === "detect" || (commonJS && node.commonJSExports === undefined)
-				? undefined
-				: this.#moduleRecord(node);
+		// The key of its record has what only a parse tells of some files: whether they are
+		// CommonJS, and the names that those export. The previous head has it of the same text.
+		const isTold =
+			candidateGoal !== "detect" && (!commonJS || node.commonJSExports !== undefined);
+		const isKnown =
+			prior?.digest === node.digest &&
+			(candidateGoal !== "detect" || prior.detected === true);
+		if (isTold || !isKnown || !prior.commonJS) {
+			this.#load(node, isTold || isKnown);
+			return;
+		}
+		node.discovery = prior.discovery;
+		// The other files that it has names of can have changed, or be others now.
+		this.#track(
+			this.#candidateCommonJSExports(
+				file,
+				this.#source(node),
+				prior.discovery ?? { exports: commonJSNames(prior), reexports: [] },
+			).then((names) => {
+				this.#nameCommonJSExports(node, names);
+				this.#load(node, true);
+			}),
+		);
+	}
+
+	/** The key of its record has the names, so one that was looked for before them isn't its own. */
+	#nameCommonJSExports(node: Node, names: CommonJSExports): void {
+		node.commonJS = true;
+		node.commonJSExports = names.commonJSExports;
+		node.reexports = names.reexports;
+		node.recordLoaded = false;
+		node.residentRecord = undefined;
+	}
+
+	/**
+	 * Takes what an earlier build has of a discovered module, or else compiles it. Until a node
+	 * `isKeyed`, no record can be told to be its own.
+	 */
+	#load(node: Node, isKeyed: boolean): void {
+		const { id, role, prior } = node;
+		const record = isKeyed ? this.#moduleRecord(node) : undefined;
 		if (record) {
 			this.#adoptOutline(node, record.outline);
 			return;
@@ -2737,6 +2790,9 @@ class BuildRun {
 			node.owner = compiled.owner;
 			node.compileJob = compiled.compileJob;
 			node.changed = compiled.changed;
+			node.commonJSExports ??= compiled.commonJSExports;
+			node.reexports ??= compiled.reexports;
+			node.discovery ??= compiled.discovery;
 			for (const [name, family] of compiled.emitted) node.emitted.set(name, family);
 			this.#adoptOutline(node, compiled.outline);
 			return;
@@ -2843,7 +2899,7 @@ class BuildRun {
 		file: string,
 		source: Uint8Array,
 		discovery: CommonJSDiscovery,
-		parent: number,
+		parent?: number,
 	): Promise<CommonJSExports> {
 		const walk = this.#walkCommonJSExports(file, source, discovery);
 		let next = walk.next();
@@ -2939,11 +2995,9 @@ class BuildRun {
 	#adoptShape(node: Node, shape: ModuleShape): void {
 		if (node.candidateGoal !== undefined) {
 			node.commonJS = shape.commonJS;
-			if (shape.commonJS) {
-				node.commonJSExports ??= shape.exports
-					.map(({ name }) => name)
-					.filter(isCommonJSNamedExport);
-				node.reexports ??= [];
+			if (shape.commonJS && node.commonJSExports === undefined) {
+				const names = shape.exports.map(({ name }) => name).filter(isCommonJSNamedExport);
+				this.#nameCommonJSExports(node, { commonJSExports: names, reexports: [] });
 			}
 		}
 		node.exports = shape.exports;
@@ -3444,15 +3498,16 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				async (result) => {
 					node.owner = result.participant;
 					if (result.reply.commonJSDiscovery !== undefined) {
-						node.commonJS = true;
-						const resolved = await this.#candidateCommonJSExports(
-							node.path,
-							this.#source(node),
-							result.reply.commonJSDiscovery,
-							job,
+						node.discovery = result.reply.commonJSDiscovery;
+						this.#nameCommonJSExports(
+							node,
+							await this.#candidateCommonJSExports(
+								node.path,
+								this.#source(node),
+								node.discovery,
+								job,
+							),
 						);
-						node.commonJSExports = resolved.commonJSExports;
-						node.reexports = resolved.reexports;
 						this.#compile(node, request, job, result.participant);
 						return;
 					}
@@ -5874,6 +5929,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			...factsOf(outline),
 			...(aliases.length === 0 ? {} : { aliases }),
 			...(node.reexports?.length ? { reexports: node.reexports } : {}),
+			...(node.detected ? { detected: true } : {}),
+			...(node.discovery ? { discovery: node.discovery } : {}),
 			...(node.requestAliases ? { requestAliases: node.requestAliases } : {}),
 			digest: node.digest,
 			imports: this.#importUses(node),
@@ -6202,6 +6259,16 @@ function requestsPool(record: ImportRecord, exports: ModuleOutline["exports"]): 
 /** The names that importers of a CommonJS module can use, as discovery found them. */
 function commonJSNames({ exports }: HeadModule): Array<string> {
 	return exports.map(({ name }) => name).filter(isCommonJSNamedExport);
+}
+
+/** What the previous head has of the names of a CommonJS module, for one that it still links. */
+function priorNames(prior: HeadModule): CommonJSExports & Pick<HeadModule, "discovery"> {
+	const { reexports = [], discovery } = prior;
+	return {
+		commonJSExports: commonJSNames(prior),
+		reexports,
+		...(discovery === undefined ? {} : { discovery }),
+	};
 }
 
 /**

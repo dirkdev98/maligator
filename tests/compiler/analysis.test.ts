@@ -11,6 +11,8 @@ import type {
 	AnalysisReport,
 	Question,
 } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import type { AnalyzedModule } from "../../src/compiler/analyzed-module.ts";
 import * as arm64Target from "../../src/compiler/arm64/target.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
@@ -27,8 +29,6 @@ import {
 import type { FamilyHeader, FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
-import type { AnalyzedModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { analyzeInt32, inferInt32 } from "../../src/compiler/types.ts";
 import { Type } from "../../src/compiler/value-types.ts";

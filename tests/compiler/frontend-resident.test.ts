@@ -434,7 +434,7 @@ class Session {
 			for (const slot of rebinding.slots)
 				this.changedAnswers.push(own.bindingName(~slot));
 			const module = {
-				source: "main.js",
+				inputs: { id: "main.js", mutablePrimordials: false, runtimeSource: false },
 				moduleTarget,
 				createdRequireSites: new Map(),
 				options: {},

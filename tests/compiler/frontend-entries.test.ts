@@ -24,8 +24,10 @@ import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import type { RejectionKind } from "../../src/compiler/frontend/rejection.ts";
-import { isTypeScript } from "../../src/compiler/graph.ts";
+import { isTypeScript, MODULE_BODY } from "../../src/compiler/graph.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import { loadsCommonJS } from "../../src/compiler/packages.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import {
 	detectsModuleSyntax,
 	lowerModuleDeclarations,
@@ -35,11 +37,6 @@ import {
 	parseDefinitionModule,
 	readLiteralDefinition,
 } from "../../src/definition-module.ts";
-import {
-	analyzeOptions,
-	firstDifference,
-	scriptVarOrderComparison,
-} from "./frontend-evidence.ts";
 
 type Goal = "module" | "commonjs" | "sloppy" | "strict";
 
@@ -134,6 +131,16 @@ describe("a diagnostic of a rejected source", () => {
 			earlyError: { phase: "parse", name: "SyntaxError" },
 			message:
 				"syntax error: Duplicate __proto__ fields are not allowed in object literals",
+		});
+	});
+
+	test("an unsupported auto-accessor diagnostic names its private identifier", () => {
+		expect(reported("class Shelf { accessor #slot; }", "sloppy")).toEqual({
+			file: "panel.js",
+			line: 1,
+			column: 24,
+			earlyError: { phase: "parse", name: "SyntaxError" },
+			message: "syntax error: Unexpected identifier '#slot'",
 		});
 	});
 
@@ -438,24 +445,21 @@ function sameRejection(request: DynamicSource, moved?: { column: number }): stri
 
 describe("a script that a running program compiles", () => {
 	test("global vars of a for-in statement are declared in source order", () => {
-		const input = {
-			file: "rows.js",
-			text: "for (var key in rows) { var label; }",
-			goal: "sloppy",
-		} as const;
-		const options = analyzeOptions(input.goal);
-		const candidate = lowerCandidateModule(input.file, "dependency", input.text, options);
-		const control = lowerModuleDeclarations(
-			input.file,
-			"dependency",
-			input.text,
-			options,
+		const source = "for (var key in rows) { var label; }";
+		const { declarations } = lowerCandidateModule("rows.js", "dependency", source, {
+			script: "sloppy",
+		});
+		const { ir } = declarations
+			.find(({ name }) => name === MODULE_BODY)!
+			.families.get(MODULE_BODY)!;
+		const call = ir.op.findIndex(
+			(op, at) => op === Op.Runtime && ir.a[at] === runtime("scriptDeclarations"),
 		);
-		const projected = scriptVarOrderComparison(input, candidate, control);
-		expect(projected).toBeDefined();
-		expect(
-			firstDifference(candidate.declarations, projected?.declarations),
-		).toBeUndefined();
+		const start = ir.b[call]!;
+		const names = [];
+		for (let argument = start + 2; argument < start + ir.c[call]!; argument += 3)
+			names.push(ir.names[ir.a[ir.operands[argument]!]!]);
+		expect(names).toEqual(["key", "label"]);
 	});
 
 	test.each([
@@ -493,6 +497,18 @@ describe("a script that a running program compiles", () => {
 });
 
 describe("code of an indirect eval", () => {
+	test("a shared function in eval contributes only its written binding to the identity", () => {
+		const source = "function load() {} load()";
+		const { declarations } = lowerCandidateModule("snippet.js", "dependency", source, {
+			script: "sloppy",
+			evalCode: true,
+			evalPolicy: true,
+			digest: (bytes) => new TextDecoder().decode(bytes),
+		});
+		const body = declarations.find(({ name }) => name === MODULE_BODY)!;
+		expect(JSON.parse(body.identity)).toContainEqual([["load", null]]);
+	});
+
 	test.each([
 		["a statement with a value", "1; var row; function f() {} ; let size; {}"],
 		["a jump out of a block", "near: { 1; break near }"],

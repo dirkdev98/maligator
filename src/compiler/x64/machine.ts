@@ -1,4 +1,4 @@
-import { INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
+import { doubleBits, INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
 import { divisionMagic, divisionMagic32 } from "../division.ts";
 import type {
 	DoubleRelation,
@@ -90,7 +90,6 @@ const SHIFT_OPS: Readonly<Record<Shift, ShiftOp>> = {
 	right: "sar",
 	rightUnsigned: "shr",
 };
-const WORD = new DataView(new ArrayBuffer(8));
 
 /** SSE2 and the System V integer calling convention. */
 export class X64Machine implements Machine<X64Relocation> {
@@ -259,8 +258,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	constantDouble(to: number, value: number): void {
 		if (Object.is(value, 0)) this.#asm.sse("xorpd", to, to);
 		else {
-			WORD.setFloat64(0, value, true);
-			this.constant64(TAG, WORD.getBigUint64(0, true));
+			this.constant64(TAG, doubleBits(value));
 			this.#bitsToDouble(to, TAG);
 		}
 	}

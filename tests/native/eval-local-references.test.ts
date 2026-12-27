@@ -6,7 +6,7 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	evalProgram,
 	evaluatesSource,
-	prepareHostPack,
+	prepareHostEvalPack,
 	removeProjects,
 } from "../poc/support.ts";
 
@@ -18,12 +18,7 @@ describe.skipIf(!evaluatesSource)("locally selected eval references", () => {
 	afterAll(removeProjects);
 	beforeAll(() => {
 		const sanitizer = sanitizerMode();
-		const pack = prepareHostPack({
-			sanitizer,
-			primordials: "mutable",
-			realmsEnabled: true,
-			runtimeCompiler: true,
-		}).packJson;
+		const pack = prepareHostEvalPack("mutable");
 		const target = evalProgram(
 			pack,
 			"mutable",
