@@ -223,9 +223,11 @@ The second command prints the runner. Start the image with `<runner> entry.image
 [arguments...]`.
 
 Production placement links the whole executable again, so its bytes don't depend on
-earlier builds. `maligator build`, `run` and `test` use it. Development placement leaves
-room between functions and patches an edit into the previous executable. `maligator dev`
-uses it on macOS when the project has no C libraries.
+earlier builds. `maligator build`, `run` and `test` use it. Development placement reserves
+room for code and the data each function uses for names, strings and object literals.
+It patches an edit into a copy of the previous executable and links again when the
+edit cannot fit or the patch cannot resolve a reference. `maligator dev` uses it on
+macOS when the project has no C libraries.
 
 ## Builtin lookup
 

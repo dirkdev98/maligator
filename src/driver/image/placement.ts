@@ -15,14 +15,13 @@ import { encodeVersion } from "../../compiler/macho.ts";
  *   moves code out of place.
  *
  * Grouped placement is the default. Small growth and shrinkage, the common edits,
- * repack one group and leave an image equal to a clean link's apart from the UUID,
- * function starts and signature, where compact placement moves the family and the
- * image drifts further from a clean layout with every edit. Free space stays spread
- * across the program, so a family that overflows its group moves into another group
- * within BL reach, where compact placement only has the reserve and must link again
- * once the program outgrows the reach. The price is the repack, which rewrites the
- * members behind the edited family and every reference to them, and on average half
- * a granule of text per group.
+ * repack one group and leave the text as a clean link lays it out, where compact
+ * placement moves the family and the text drifts further from a clean layout with
+ * every edit. Free space stays spread across the program, so a family that overflows
+ * its group moves into another group within BL reach, where compact placement only
+ * has the reserve and must link again once the program outgrows the reach. The price
+ * is the repack, which rewrites the members behind the edited family and every
+ * reference to them, and on average half a granule of text per group.
  */
 export type Placement =
 	| { readonly kind: "compact" }
@@ -44,6 +43,15 @@ export const RESERVE_SYMBOL = "_mal_watch_reserve";
 export const END_SYMBOL = "_mal_watch_end";
 /** Grouped placement starts each group at a marker named this plus the group's ordinal. */
 export const GROUP_PREFIX = "_mal_watch_group$";
+
+/**
+ * Development links add this zero-filled section, which a patch moves a family's site
+ * data into when the data outgrows the place the linker gave it.
+ */
+export const SITE_RESERVE_SEGMENT = "__TEXT";
+export const SITE_RESERVE_SECTION = "__mal_watch_data";
+export const SITE_RESERVE_BYTES = 64 * 1024;
+export const SITE_ALIGN = 8;
 
 /** Bytes of a marker object's text: what keeps two markers from sharing an address. */
 export const MARKER_BYTES = 16;

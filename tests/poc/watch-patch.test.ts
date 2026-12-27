@@ -69,6 +69,28 @@ console.log(probe(n), first(), second());
 	});
 }
 
+function siteModule(label: string, extra = ""): string {
+	return `export function step(n) {
+	${extra}
+	if (n < 0) return missingWeatherStation(n);
+	return { reading: ${JSON.stringify(label)} + n };
+}
+`;
+}
+
+function siteProgram(module: string): Project {
+	return sourceProject({
+		"main.js": `import { step } from "./lib.js";
+import { neighbor } from "./neighbor.js";
+const n = Number(process.argv[2]);
+if (n === 0) neighbor();
+else console.log(step(n).reading);
+`,
+		"lib.js": module,
+		"neighbor.js": `export function neighbor() { return missingWeatherReport(); }\n`,
+	});
+}
+
 interface Publication {
 	readonly path: "link" | "patch" | "kept";
 	readonly because?: string;
@@ -101,15 +123,16 @@ function isValidlySigned(target: Project): boolean {
 	return spawnSync("codesign", ["-v", target.output]).status === 0;
 }
 
+function run(command: string, args: ReadonlyArray<string>) {
+	// A damaged image can loop forever instead of crashing.
+	const result = spawnSync(command, args, { encoding: "utf8", timeout: 10_000 });
+	if (result.error !== undefined) throw result.error;
+	const { status, signal, stdout, stderr } = result;
+	return { status, signal, stdout, stderr };
+}
+
 function observations(command: string, prefix: ReadonlyArray<string> = []) {
-	return INPUTS.map((args) => {
-		// A damaged image can loop forever instead of crashing.
-		const result = spawnSync(command, [...prefix, ...args], {
-			encoding: "utf8",
-			timeout: 10_000,
-		});
-		return { status: result.status, stdout: result.stdout };
-	});
+	return INPUTS.map((args) => run(command, [...prefix, ...args]));
 }
 
 function nodeObservations(target: Project) {
@@ -165,6 +188,81 @@ describe.skipIf(!patchesMachO)("watch patches the previous executable", () => {
 			expect(observations(target.output)).toEqual(nodeObservations(target));
 		});
 	});
+
+	const shortSites = siteModule("temperature: ");
+	const moreSites = siteModule(
+		"temperature: ",
+		'console.log("Reading the outdoor sensor");',
+	);
+	test.each([
+		{
+			edit: "grows",
+			before: shortSites,
+			after: moreSites,
+			output: "Reading the outdoor sensor\ntemperature: 7\n",
+		},
+		{ edit: "shrinks", before: moreSites, after: shortSites, output: "temperature: 7\n" },
+	])("watch patches an edit that $edit site data", async ({ before, after, output }) => {
+		const target = siteProgram(before);
+		await withWatch(target, pack, async (watcher) => {
+			const report = await save(watcher, target, "lib.js", after);
+			expect(report.publication.path, report.publication.because).toBe("patch");
+			expect(report.counters).toMatchObject({ patchJobs: 1, linkJobs: 0 });
+			const clean = controlBuild(target, pack);
+			const actual = run(target.output, ["7"]);
+			expect(actual).toMatchObject({ status: 0, stdout: output, stderr: "" });
+			expect(actual).toEqual(run(clean.output, ["7"]));
+		});
+	});
+
+	test("site data reuses reserve space across edits and links when it runs out", async () => {
+		const target = siteProgram(shortSites);
+		await withWatch(target, pack, async (watcher) => {
+			for (const size of [8, 24, 48, 72]) {
+				const label = "a".repeat(size * 1024);
+				const report = await save(watcher, target, "lib.js", siteModule(label));
+				if (size === 72) {
+					expect(report.publication.path).toBe("link");
+					expect(report.publication.because).toMatch(
+						/no free space in the site data reserve/,
+					);
+					expect(report.counters).toMatchObject({ patchJobs: 0, linkJobs: 1 });
+				} else {
+					expect(report.publication.path, report.publication.because).toBe("patch");
+					expect(report.counters).toMatchObject({ patchJobs: 1, linkJobs: 0 });
+				}
+				const clean = controlBuild(target, pack);
+				const actual = run(target.output, ["7"]);
+				expect(actual).toMatchObject({ status: 0, stdout: `${label}7\n`, stderr: "" });
+				expect(actual).toEqual(run(clean.output, ["7"]));
+			}
+		});
+	});
+
+	test.each([
+		{ family: "edited", input: "-3", name: "missingWeatherStation", frame: "lib.js:3:" },
+		{
+			family: "unchanged",
+			input: "0",
+			name: "missingWeatherReport",
+			frame: "neighbor.js:1:",
+		},
+	])(
+		"the $family family reports the same error after site data moves",
+		async ({ input, name, frame }) => {
+			const target = siteProgram(shortSites);
+			await withWatch(target, pack, async (watcher) => {
+				const report = await save(watcher, target, "lib.js", moreSites);
+				expect(report.publication.path, report.publication.because).toBe("patch");
+				const clean = controlBuild(target, pack);
+				const actual = run(target.output, [input]);
+				expect(actual.status).toBe(1);
+				expect(actual.stderr).toContain(`ReferenceError: ${name} is not defined`);
+				expect(actual.stderr).toContain(frame);
+				expect(actual).toEqual(run(clean.output, [input]));
+			});
+		},
+	);
 
 	test("an edit of a copied body is patched in the function and in its callers", async () => {
 		const target = program();
@@ -409,21 +507,33 @@ console.log(probe(n), first());
 		expect(trace.stages.map(({ name }) => name)).not.toContain("model-image");
 	});
 
-	test("a session that starts over finds the model's index of the one before it", async () => {
-		const target = program();
+	test("a restarted session can grow site data already in the reserve", async () => {
+		const target = siteProgram(shortSites);
 		const options = developmentBuild(target);
 		const first = new BuildSession();
 		await driverBuild(options, new Trace(), first);
 		first.settle();
+		writeFileSync(path.join(target.graph.root, "lib.js"), moreSites);
+		const growth = new Trace();
+		await driverBuild(options, growth, first);
+		expect(growth.details.publication).toMatchObject({ path: "patch" });
+		first.settle();
 		await first.close();
 
-		writeFileSync(path.join(target.graph.root, "lib.js"), lib().replace("1000", "2000"));
+		writeFileSync(
+			path.join(target.graph.root, "lib.js"),
+			siteModule(
+				"outdoor temperature: ",
+				'console.log("Reading the outdoor sensor again");',
+			),
+		);
 		const second = new BuildSession();
 		const trace = new Trace();
 		await driverBuild(options, trace, second);
 		await second.close();
 		expect(trace.details.publication).toMatchObject({ path: "patch" });
 		expect(second.image?.indexSource).toEqual({ kind: "loaded" });
+		expect(behavesLikeCleanBuild(target, pack)).toBe(true);
 	});
 
 	test("a touch that changes no bytes settles without a build", async () => {
@@ -447,9 +557,9 @@ console.log(probe(n), first());
 	});
 
 	test("a production build after a patched watch session is byte-identical to a clean build", async () => {
-		const target = program();
+		const target = siteProgram(shortSites);
 		await withWatch(target, pack, async (watcher) => {
-			expect((await save(watcher, target, "lib.js", lib(24))).publication.path).toBe(
+			expect((await save(watcher, target, "lib.js", moreSites)).publication.path).toBe(
 				"patch",
 			);
 		});

@@ -60,6 +60,10 @@ import {
 	isPinned,
 	MARKER_BYTES,
 	RESERVE_SYMBOL,
+	SITE_ALIGN,
+	SITE_RESERVE_BYTES,
+	SITE_RESERVE_SECTION,
+	SITE_RESERVE_SEGMENT,
 } from "./placement.ts";
 import {
 	BRANCH,
@@ -115,6 +119,7 @@ export { END_SYMBOL, RESERVE_SYMBOL };
 const ALIGN = 16;
 /** `ld` places family code at 4-byte alignment, so a repacked group does too. */
 const CODE_ALIGN = 4;
+const SITE_HEADER = SITE_ALIGN;
 const roundUp = (value: number, to: number) => Math.ceil(value / to) * to;
 
 /** A family whose object differs from the one the published image holds. */
@@ -163,7 +168,7 @@ function decline(reason: string): never {
 }
 
 /**
- * Free program text: disjoint, non-adjacent, zero-filled ranges by ascending start,
+ * Free image space: disjoint, non-adjacent, zero-filled ranges by ascending start,
  * so neighbors merge and a range query is a binary search.
  */
 class FreeSpace {
@@ -208,7 +213,7 @@ class FreeSpace {
 		if (length === 0) return;
 		const at = this.#floor(start);
 		if (at < 0 || this.#ends[at]! < start + length)
-			throw new Error(`text at 0x${start.toString(16)} is not free`);
+			throw new Error(`space at 0x${start.toString(16)} is not free`);
 		const from = this.#starts[at]!;
 		const to = this.#ends[at]!;
 		const pieces: Array<[number, number]> = [];
@@ -239,10 +244,10 @@ class FreeSpace {
 		let to = start + length;
 		let at = this.#floor(start);
 		if (at >= 0 && this.#ends[at]! > start)
-			throw new Error(`text at 0x${start.toString(16)} is already free`);
+			throw new Error(`space at 0x${start.toString(16)} is already free`);
 		const next = at + 1;
 		if (next < this.#starts.length && this.#starts[next]! < to)
-			throw new Error(`text at 0x${start.toString(16)} overlaps free text`);
+			throw new Error(`space at 0x${start.toString(16)} overlaps free space`);
 		let remove = 0;
 		if (next < this.#starts.length && this.#starts[next] === to) {
 			to = this.#ends[next]!;
@@ -257,7 +262,7 @@ class FreeSpace {
 	}
 
 	/**
-	 * Takes `length` bytes at an `ALIGN`ed start within `[low, high]`, the one closest
+	 * Takes `length` bytes at an aligned start within `[low, high]`, the one closest
 	 * to `prefer`, or returns undefined when no free range holds them there.
 	 */
 	allocate(
@@ -265,14 +270,18 @@ class FreeSpace {
 		low: number,
 		high: number,
 		prefer: number,
+		alignment = ALIGN,
 	): number | undefined {
 		let best: number | undefined;
 		for (let i = 0; i < this.#starts.length; i++) {
-			const first = Math.max(roundUp(this.#starts[i]!, ALIGN), roundUp(low, ALIGN));
+			const first = Math.max(
+				roundUp(this.#starts[i]!, alignment),
+				roundUp(low, alignment),
+			);
 			const last = Math.min(this.#ends[i]! - length, high);
 			if (first > last) continue;
-			const near = Math.min(Math.max(roundUp(prefer, ALIGN), first), last);
-			const candidate = near % ALIGN === 0 ? near : near - (near % ALIGN);
+			const near = Math.min(Math.max(roundUp(prefer, alignment), first), last);
+			const candidate = near - (near % alignment);
 			if (candidate < first) continue;
 			if (best === undefined || Math.abs(candidate - prefer) < Math.abs(best - prefer))
 				best = candidate;
@@ -280,6 +289,33 @@ class FreeSpace {
 		if (best !== undefined) this.take(best, length);
 		return best;
 	}
+}
+
+/**
+ * Each occupied slot begins with its payload size, so the allocator can be rebuilt
+ * after a restart even when the relocation index is missing.
+ */
+function siteSpace(source: Source, section: ImageSection | undefined): FreeSpace {
+	const free = new FreeSpace();
+	if (section === undefined) return free;
+	if (section.address % SITE_ALIGN !== 0 || section.size !== SITE_RESERVE_BYTES)
+		decline("the site data reserve has an unexpected layout");
+	const bytes = source(section.fileOffset, section.size);
+	let cursor = 0;
+	for (let at = 0; at < bytes.length;) {
+		const size = bytes.readUInt32LE(at);
+		if (size === 0) {
+			at += SITE_ALIGN;
+			continue;
+		}
+		if (size % SITE_ALIGN !== 0 || at + SITE_HEADER + size > bytes.length)
+			decline("the site data reserve has an invalid slot size");
+		free.release(section.address + cursor, at - cursor);
+		at += SITE_HEADER + size;
+		cursor = at;
+	}
+	free.release(section.address + cursor, bytes.length - cursor);
+	return free;
 }
 
 interface FamilyObject {
@@ -342,6 +378,8 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 			definition = content;
 		} else if (section.segment === SITE_SEGMENT && section.name === SITE_SECTION) {
 			if (relocations.length > 0) decline(`${symbol} relocates its site data`);
+			if (content.length === 0 || content.length % SITE_ALIGN !== 0)
+				decline(`${symbol} has an invalid site data size`);
 			sites = content;
 		} else decline(`${symbol} has a ${section.segment},${section.name} section`);
 	}
@@ -427,6 +465,7 @@ export interface PreparedPatch {
 		>;
 		readonly sites: ReadonlyMap<number, ReadonlyArray<Site>>;
 		readonly free: FreeSpace;
+		readonly siteFree: FreeSpace;
 		readonly addresses: ReadonlyMap<string, number>;
 		readonly trie: Buffer | undefined;
 		readonly uuid: Buffer;
@@ -513,6 +552,7 @@ export class PublishedImage {
 	readonly #markers: Float64Array;
 	readonly #groups: ReadonlyArray<Group>;
 	readonly #sites: ImageSection | undefined;
+	readonly #siteReserve: ImageSection | undefined;
 	readonly #pointerFormat: PointerFormat | undefined;
 	#trie: Buffer | undefined;
 	#uuid: Buffer;
@@ -521,6 +561,7 @@ export class PublishedImage {
 	/** The last index this model loaded from or saved to a store. */
 	#persisted: { digest: string; root: string } | undefined;
 	#free: FreeSpace;
+	#siteFree: FreeSpace;
 	/** How this model came by its relocation index, most recently. */
 	indexSource: IndexSource;
 	/** Generations this model published since `ld` linked the image it opened. */
@@ -551,6 +592,8 @@ export class PublishedImage {
 		this.#text =
 			findSection(metadata, "__TEXT", "__text") ?? decline("no __text section");
 		this.#sites = findSection(metadata, SITE_SEGMENT, SITE_SECTION);
+		this.#siteReserve = findSection(metadata, SITE_RESERVE_SEGMENT, SITE_RESERVE_SECTION);
+		this.#siteFree = siteSpace(source, this.#siteReserve);
 		const definitions = findSection(metadata, DEFINITION_SEGMENT, DEFINITION_SECTION);
 		this.#pointerFormat =
 			definitions && chainedPointerFormat(source, metadata, definitions.segmentIndex);
@@ -800,6 +843,7 @@ export class PublishedImage {
 		this.#signature = prepared.signature;
 		this.#index.apply(prepared.digest, prepared.next.placed, prepared.next.sites);
 		this.#free = prepared.next.free;
+		this.#siteFree = prepared.next.siteFree;
 		for (const [symbol, address] of prepared.next.addresses)
 			this.#symbols.get(symbol)!.address = address;
 		this.#trie = prepared.next.trie;
@@ -818,12 +862,14 @@ export class PublishedImage {
 			groups: this.#groups,
 			markers: this.#markers,
 			sites: this.#sites,
+			siteReserve: this.#siteReserve,
 			pointerFormat: this.#pointerFormat,
 			trie: this.#trie,
 			uuid: this.#uuid,
 			unwind: this.#unwind,
 			index: this.#index,
 			free: this.#free,
+			siteFree: this.#siteFree,
 		};
 	}
 
@@ -920,6 +966,7 @@ class PatchPlan {
 	readonly #pages: Pages;
 	readonly #index: RelocationIndex;
 	readonly #free: FreeSpace;
+	readonly #siteFree: FreeSpace;
 	readonly #recomputed: boolean;
 	/** Next start and size of every family this patch places, changed or not. */
 	readonly #placed = new Map<number, { start: number; size: number }>();
@@ -938,6 +985,7 @@ class PatchPlan {
 		this.#pages = pages;
 		this.#index = this.#image.index;
 		this.#free = this.#image.free.clone();
+		this.#siteFree = this.#image.siteFree.clone();
 		this.#recomputed = recomputed;
 	}
 
@@ -1108,6 +1156,7 @@ class PatchPlan {
 				placed: this.#placed,
 				sites,
 				free: this.#free,
+				siteFree: this.#siteFree,
 				addresses,
 				trie: this.#trie ?? this.#image.trie,
 				uuid,
@@ -1173,9 +1222,15 @@ class PatchPlan {
 			else if (relocation.type === RelocationType.page21) {
 				if (low.get(relocation.offset + 4) !== relocation.symbol)
 					decline(`a PAGE21 at ${relocation.offset} has no PAGEOFF12 after it`);
+				low.delete(relocation.offset + 4);
 				kind = PAGE;
 			} else if (relocation.type === RelocationType.pageoff12) continue;
 			else decline(`a relocation of type ${relocation.type} cannot be patched`);
+			if (
+				relocation.symbol === SITE_SYMBOL &&
+				(kind !== PAGE || object.sites === undefined)
+			)
+				decline("a family has an invalid relocation to its site data");
 			const target = this.#index.byName.get(relocation.symbol) ?? -1;
 			sites.push({
 				offset: relocation.offset,
@@ -1189,6 +1244,8 @@ class PatchPlan {
 				symbol: relocation.symbol,
 			});
 		}
+		if ([...low.values()].includes(SITE_SYMBOL))
+			decline("a PAGEOFF12 to site data has no PAGE21 before it");
 		return sites.sort((left, right) => left.offset - right.offset);
 	}
 
@@ -1301,23 +1358,118 @@ class PatchPlan {
 		);
 		// The bytes on disk must be the previous object as `ld` or an earlier patch placed it.
 		if (!sameCode(before, previous)) decline(`${symbol} on disk differs from its record`);
-		return this.#sitesOf(symbol, previous, from, before);
+		let address: number | undefined;
+		for (const relocation of previous.relocations) {
+			if (relocation.symbol !== SITE_SYMBOL || relocation.type !== RelocationType.page21)
+				continue;
+			const target = decodeSite(before, { offset: relocation.offset, kind: PAGE }, from);
+			if (target === undefined || (address !== undefined && target !== address))
+				decline(`${symbol} has inconsistent references to its site data`);
+			address = target;
+		}
+		if (address === undefined) return undefined;
+		const bytes = previous.sites!;
+		const reserved = this.#inSiteReserve(address);
+		const section = reserved ? this.#image.siteReserve : this.#image.sites;
+		if (
+			section === undefined ||
+			address % SITE_ALIGN !== 0 ||
+			address < section.address + (reserved ? SITE_HEADER : 0) ||
+			address + bytes.length > section.address + section.size
+		)
+			decline(`${symbol} site data lies outside its section`);
+		if (
+			reserved &&
+			this.#pages
+				.read(this.#offset(address - SITE_HEADER, SITE_HEADER), SITE_HEADER)
+				.readUInt32LE(0) !== bytes.length
+		)
+			decline(`${symbol} has an unexpected site data slot size`);
+		if (
+			!this.#pages.read(this.#offset(address, bytes.length), bytes.length).equals(bytes)
+		)
+			decline(`${symbol} site data on disk differs from its record`);
+		return address;
+	}
+
+	#inSiteReserve(address: number): boolean {
+		const section = this.#image.siteReserve;
+		return (
+			section !== undefined &&
+			address >= section.address &&
+			address < section.address + section.size
+		);
 	}
 
 	/**
-	 * Writes a changed family's code at its next place, resolving every relocation of
-	 * its object, then its site data. Returns the references it resolved and its sites
-	 * for the index.
+	 * The linker owns the layout of its data section. Only the watch reserve can
+	 * give a vacated slot to another family.
+	 */
+	#writeSites(
+		change: ChangedFamily,
+		from: number | undefined,
+		bytes: Uint8Array | undefined,
+	): number | undefined {
+		const previous = change.previous.sites;
+		if (from !== undefined) {
+			const size = previous!.length;
+			const reserved = this.#inSiteReserve(from);
+			if (
+				bytes !== undefined &&
+				(bytes.length === size || (!reserved && bytes.length < size))
+			) {
+				if (Buffer.compare(previous!, bytes) !== 0)
+					this.#pages.write(this.#offset(from, bytes.length), bytes);
+				return from;
+			}
+			if (reserved) {
+				const start = from - SITE_HEADER;
+				const length = SITE_HEADER + size;
+				this.#siteFree.release(start, length);
+				this.#pages.write(this.#offset(start, length), new Uint8Array(length));
+			}
+		}
+		if (bytes === undefined) return undefined;
+		const reserve = this.#image.siteReserve;
+		if (reserve === undefined) decline("the executable has no site data reserve");
+		const length = SITE_HEADER + bytes.length;
+		const start =
+			this.#siteFree.allocate(
+				length,
+				reserve.address,
+				Infinity,
+				from === undefined ? reserve.address : from - SITE_HEADER,
+				SITE_ALIGN,
+			) ??
+			decline(
+				`no free space in the site data reserve for ${change.symbol} (${bytes.length} bytes)`,
+			);
+		const slot = Buffer.alloc(length);
+		slot.writeUInt32LE(bytes.length, 0);
+		slot.set(bytes, SITE_HEADER);
+		this.#pages.write(this.#offset(start, length), slot);
+		return start + SITE_HEADER;
+	}
+
+	/**
+	 * Places a changed family's site data and code, and records the resolved
+	 * relocations for the next generation's index.
 	 */
 	#place(
 		change: ChangedFamily,
 		from: number,
-		sitesAt: number | undefined,
+		previousSites: number | undefined,
 	): { resolved: number; sites: Array<Site> } {
-		const { symbol, previous, next, family } = change;
+		const { symbol, next, family } = change;
 		const pages = this.#pages;
 		const to = this.#start(family);
 		const code = Buffer.from(next.text);
+		const objectSites = this.#objectSites(next);
+		const sitesAt = this.#writeSites(
+			change,
+			previousSites,
+			objectSites.some(({ symbol }) => symbol === SITE_SYMBOL) ? next.sites : undefined,
+		);
 		for (const relocation of next.relocations) {
 			const site = to + relocation.offset;
 			const word = code.readUInt32LE(relocation.offset);
@@ -1352,51 +1504,13 @@ class PatchPlan {
 				this.#offset(to + code.length, size - code.length),
 				new Uint8Array(size - code.length),
 			);
-		if (next.sites !== undefined) {
-			if (sitesAt === undefined || previous.sites?.length !== next.sites.length)
-				decline(`${symbol} changed the size of its site data`);
-			pages.write(this.#offset(sitesAt, next.sites.length), next.sites);
-		}
-		const sites = this.#objectSites(next).map((site) => ({
+		const sites = objectSites.map((site) => ({
 			offset: site.offset,
 			kind: site.kind,
 			target: site.target,
 			address: site.target >= 0 ? this.#start(site.target) : (site.address ?? sitesAt!),
 		}));
 		return { resolved: next.relocations.length, sites };
-	}
-
-	/**
-	 * Where a family's site data lies: the target of the ADRP and ADD pair its previous
-	 * object relocated against `SITE_SYMBOL`, decoded from the placed code.
-	 */
-	#sitesOf(
-		symbol: string,
-		previous: FamilyObject,
-		start: number,
-		placed: Buffer,
-	): number | undefined {
-		if (previous.sites === undefined) return undefined;
-		const pair = (type: number) =>
-			previous.relocations.find(
-				(relocation) => relocation.symbol === SITE_SYMBOL && relocation.type === type,
-			);
-		const page = pair(RelocationType.page21);
-		const low = pair(RelocationType.pageoff12);
-		if (page === undefined || low === undefined) return undefined;
-		const adrp = placed.readUInt32LE(page.offset);
-		const add = placed.readUInt32LE(low.offset);
-		if (!a.isAdrp(adrp) || !a.isAddImm(add))
-			decline(`${symbol} does not address its site data`);
-		const address = a.addTarget(add, a.adrpTarget(adrp, start + page.offset));
-		const section = this.#image.sites;
-		if (
-			section === undefined ||
-			address < section.address ||
-			address + previous.sites.length > section.address + section.size
-		)
-			decline(`${symbol} site data lies outside ${SITE_SEGMENT},${SITE_SECTION}`);
-		return address;
 	}
 
 	/**
@@ -1524,7 +1638,11 @@ class PatchPlan {
 }
 
 /** The address the site at `site.offset` of `code`, placed at `start`, refers to. */
-function decodeSite(code: Buffer, site: Site, start: number): number | undefined {
+function decodeSite(
+	code: Buffer,
+	site: Pick<Site, "offset" | "kind">,
+	start: number,
+): number | undefined {
 	const word = code.readUInt32LE(site.offset);
 	const at = start + site.offset;
 	if (site.kind === BRANCH) return a.isBl(word) ? a.blTarget(word, at) : undefined;

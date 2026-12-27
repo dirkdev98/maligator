@@ -33,7 +33,14 @@ import {
 	INSTALLER_ROWS_SYMBOL,
 	installerTable,
 } from "./image/installers.ts";
-import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
+import {
+	DEFAULT_PLACEMENT,
+	planText,
+	SITE_ALIGN,
+	SITE_RESERVE_BYTES,
+	SITE_RESERVE_SECTION,
+	SITE_RESERVE_SEGMENT,
+} from "./image/placement.ts";
 import { intactLinker } from "./linker.ts";
 import type { RuntimePack } from "./pack.ts";
 import { launchInto } from "./tools.ts";
@@ -97,8 +104,7 @@ export interface LinkRequest extends Publication {
 	/** The linker's threads; it takes every core without it. */
 	readonly threads?: number;
 	/**
-	 * Links for patching: bytes of zero-filled text to place before the program, which
-	 * a watch session patches growing code into instead of linking again, with the
+	 * Links for patching: bytes to reserve for growing code and site data, with the
 	 * program's text laid out by `DEFAULT_PLACEMENT` between markers.
 	 */
 	readonly reserve?: number;
@@ -131,21 +137,38 @@ export function linkAndPublish(
 	trace.details.installers = request.installers;
 	const darwin = pack.target === "aarch64-apple-darwin";
 	if (!darwin && reserve !== undefined)
-		throw new Error("only an arm64 Mach-O link reserves text for patching");
+		throw new Error("only an arm64 Mach-O link reserves space for patching");
+	// Site data takes its share out of the reserve, so the image doesn't grow. A reserve
+	// too small to share stays text, and an edit that resizes site data links again.
+	const siteReserve =
+		reserve !== undefined && reserve >= 2 * SITE_RESERVE_BYTES ? SITE_RESERVE_BYTES : 0;
 	const plan =
 		darwin && reserve !== undefined
-			? planText(request.order, reserve, DEFAULT_PLACEMENT, {
+			? planText(request.order, reserve - siteReserve, DEFAULT_PLACEMENT, {
 					minimumOs: pack.minimumOs,
 					sdk: pack.sdk.version,
 				})
 			: undefined;
 	// `-u` keeps each marker through dead stripping, since nothing references it.
 	const markers =
-		plan?.markers.flatMap((marker) => [
-			store.putBlob(marker.object).path,
+		plan?.markers.flatMap(({ object, symbol }) => [
+			store.putBlob(object).path,
 			"-u",
-			marker.symbol,
+			symbol,
 		]) ?? [];
+	const siteSection =
+		siteReserve === 0
+			? []
+			: [
+					"-sectcreate",
+					SITE_RESERVE_SEGMENT,
+					SITE_RESERVE_SECTION,
+					store.putBlob(new Uint8Array(siteReserve)).path,
+					"-sectalign",
+					SITE_RESERVE_SEGMENT,
+					SITE_RESERVE_SECTION,
+					SITE_ALIGN.toString(16),
+				];
 	const order = plan?.order ?? request.order;
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
 	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
@@ -174,6 +197,7 @@ export function linkAndPublish(
 						root,
 						installers,
 						...markers,
+						...siteSection,
 						...pack.linkInputs,
 						...pack.linkArgs,
 						// Last, because a pack strips debugging information only and LLD's ELF
