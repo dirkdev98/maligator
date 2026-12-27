@@ -434,15 +434,6 @@ describe("the lowerer takes what the validator accepts:", () => {
 				writer.close(HirOp.EndCallAssignment);
 			},
 		],
-		[
-			"a default",
-			(writer) => {
-				number(writer);
-				writer.open(HirOp.DefaultValue, 1);
-				number(writer);
-				writer.close(HirOp.EndDefault);
-			},
-		],
 	];
 	/** The least code with each other region. */
 	const STATEMENTS: ReadonlyArray<readonly [string, (writer: BodyWriter) => void]> = [
@@ -590,6 +581,7 @@ describe("the lowerer takes what the validator accepts:", () => {
 			include(body, names);
 		}
 		for (const source of [
+			"function defaulted([item = 3]) {}",
 			"function collect(rows) { for (const key in rows) {} for (const row of rows) {} }",
 			"async function collect(rows) { for await (const row of rows) {} }",
 			"function dispose(resource) { { using held = resource; } }",

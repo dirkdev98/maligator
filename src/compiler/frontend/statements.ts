@@ -4,6 +4,7 @@ import type { SsaBuilder } from "../ssa.ts";
 import type { ControlFlow } from "./control-flow.ts";
 import { HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
+import type { ModuleBodyPlacement } from "./module-emission.ts";
 
 export interface KeyLoop {
 	readonly value: number;
@@ -23,6 +24,7 @@ export class Resources {
 		flow: ControlFlow,
 		reader: BodyReader,
 		origin: number,
+		module?: ModuleBodyPlacement,
 	) {
 		this.#builder = builder;
 		this.#flow = flow;
@@ -35,9 +37,17 @@ export class Resources {
 			else if (op === HirOp.Using && !kinds.has(operand)) kinds.set(operand, "using");
 			else if (op === HirOp.EndDisposal) {
 				const kind = kinds.get(reader.pc)!;
-				const scopes = this.#before.get(operand);
-				const scope = { kind, at: origin + reader.position };
-				if (scopes === undefined) this.#before.set(operand, [scope]);
+				// The scope of a module starts with the first statement that is left in its body.
+				let first = operand;
+				for (;;) {
+					const next = module?.skip.get(first);
+					if (next === undefined || next > reader.pc) break;
+					first = next;
+				}
+				const scopes = this.#before.get(first);
+				const at = Math.max(origin + reader.position, module?.entry ?? 0);
+				const scope = { kind, at };
+				if (scopes === undefined) this.#before.set(first, [scope]);
 				else scopes.push(scope);
 			}
 		}

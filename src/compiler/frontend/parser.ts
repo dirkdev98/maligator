@@ -462,7 +462,7 @@ class Parser {
 	#shape: Shape = Shape.value;
 	#closedFunction: FunctionHir | undefined;
 	#formalCount = 0;
-	#operandStep = Grammar.done as number;
+	#operandStep: number = Grammar.done;
 	#arrowStart = 0;
 	#arrowToken: Token | undefined;
 	#arrowName = 0;
@@ -1825,12 +1825,11 @@ class Parser {
 				if (this.#atPattern()) {
 					this.#continuations.push(tokenStart, Grammar.catchPattern);
 					return this.#pattern(LocalKind.let, undefined, true);
-				} else {
-					const name = this.#bindingName();
-					const slot = this.#declare(LocalKind.let, name, tokenStart, tokenEnd);
-					writer.emit(HirOp.Caught, 0, tokenStart);
-					this.#initialize(slot, name, tokenStart);
 				}
+				const name = this.#bindingName();
+				const slot = this.#declare(LocalKind.let, name, tokenStart, tokenEnd);
+				writer.emit(HirOp.Caught, 0, tokenStart);
+				this.#initialize(slot, name, tokenStart);
 			}
 			return this.#catchBlock(hasParam);
 		}
