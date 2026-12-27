@@ -314,7 +314,11 @@ class CellSearch {
 			this.#visit(statements);
 			return names;
 		}
-		for (const name of functions.keys()) names.add(name);
+		const declarationOrder = new Map<string, number>();
+		for (const name of functions.keys()) {
+			names.add(name);
+			declarationOrder.set(name, declarationOrder.size);
+		}
 		const waiting = new Map(functions);
 		const first = this.#make(
 			waiting,
@@ -322,6 +326,7 @@ class CellSearch {
 				? functions.keys()
 				: [...params].filter((name) => functions.has(name)),
 			before,
+			declarationOrder,
 		);
 		const late = new Map<ESTree.Statement | undefined, ReadonlySet<string>>([
 			[undefined, first],
@@ -332,7 +337,12 @@ class CellSearch {
 			let uses: Uses | undefined;
 			if (declared === undefined) uses = this.#within(() => this.#visit(statement));
 			else if (made !== "declaration or use") continue;
-			const batch = this.#make(waiting, uses?.keys() ?? [declared!.id!.name], start);
+			const batch = this.#make(
+				waiting,
+				uses?.keys() ?? [declared!.id!.name],
+				start,
+				declarationOrder,
+			);
 			if (batch.size > 0) late.set(statement, batch);
 			if (uses) this.#add(uses);
 		}
@@ -354,7 +364,12 @@ class CellSearch {
 	 * Makes the functions among `names`, and those that they use, right after a position. They
 	 * only find each other once the last one is there.
 	 */
-	#make(waiting: Map<string, Uses>, names: Iterable<string>, after: number): Set<string> {
+	#make(
+		waiting: Map<string, Uses>,
+		names: Iterable<string>,
+		after: number,
+		declarationOrder?: ReadonlyMap<string, number>,
+	): Set<string> {
 		const batch = new Map<string, Uses>();
 		if (waiting.size === 0) return new Set();
 		const take = (found: Iterable<string>) => {
@@ -367,10 +382,17 @@ class CellSearch {
 		};
 		take(names);
 		for (const uses of batch.values()) take(uses.keys());
-		const made = new Set(batch.keys());
-		for (const [name, uses] of batch) {
+		// A statement's unrelated names can change the order in which its use maps merge.
+		const made = new Set(
+			declarationOrder && batch.size > 1
+				? [...batch.keys()].sort(
+						(left, right) => declarationOrder.get(left)! - declarationOrder.get(right)!,
+					)
+				: batch.keys(),
+		);
+		for (const name of made) {
 			this.#write(name, after + 0.5);
-			this.#capture(uses, after + 0.25, { names: made, at: after + 0.75 });
+			this.#capture(batch.get(name)!, after + 0.25, { names: made, at: after + 0.75 });
 		}
 		return made;
 	}
