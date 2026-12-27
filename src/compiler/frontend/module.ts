@@ -78,6 +78,7 @@ import {
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem } from "./module-facts.ts";
+import { moduleStatementBoundaries } from "./module-goal.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
@@ -182,6 +183,8 @@ export function lowerCandidateModule(
 				names,
 				eval: evalContext(options.evalCode),
 				directEval: options.evalPolicy === true || runtimeSource,
+				statementBoundaries: !script && !runtimeSource && !options.mutablePrimordials &&
+					moduleStatementBoundaries(id, input, !options.commonJS && !options.evalPolicy),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
 			},
@@ -269,7 +272,10 @@ export function lowerCandidateModule(
 	let declarations = commonJS === undefined && !script ? declarators() : [];
 	const possibleEnums =
 		declarations.length > 0 && options.evalPolicy !== true && !runtimeSource
-			? moduleEnums(program, names, options.mutablePrimordials !== true, parsed.functions)
+			? moduleEnums(
+					program, names, options.mutablePrimordials !== true, parsed.functions,
+					parsed.statementBoundaries,
+				)
 			: [];
 	const enumLiterals = new Map<number, ModuleEnum>();
 	let enumSkips: ReadonlyMap<number, number> | undefined;
@@ -331,7 +337,7 @@ export function lowerCandidateModule(
 	}
 	for (const { name } of declarations) scope.set(name, { kind: "module-lexical" });
 	const requireSites =
-		commonJS === undefined || options.loaded || parsed.readsWrapperRequire || !program.loaderSyntax
+		commonJS === undefined || runtimeSource || !program.loaderSyntax
 			? undefined
 			: moduleRequires(input, program, names);
 	const loaders = moduleLoaders(program, parsed.functions, names, scope, lines, {
@@ -356,12 +362,7 @@ export function lowerCandidateModule(
 		linkedImports,
 		work: candidate.loaderWork,
 	});
-	const requires: typeof linkedImports = [];
-	for (const record of loaders.imports)
-		if (commonJS === undefined || (record.require === undefined && !record.resolveOnly))
-			linkedImports.push(record);
-		else requires.push(record);
-	const imports = requires.length === 0 ? linkedImports : requires.concat(linkedImports);
+	const imports = loaders.imports.length === 0 ? linkedImports : [...loaders.imports, ...linkedImports];
 	const commonJSExports = options.loaded ? undefined : commonJS;
 	for (const [slot, name] of (commonJSExports ?? []).entries())
 		exports.push({
@@ -812,9 +813,13 @@ export function lowerCandidateModule(
 		return projectModuleTarget(name, binding, slot);
 	}
 	const bodySlots = new Set<number>();
-	for (const item of declarations)
+	let lexicalVariables: Set<number> | undefined;
+	for (const item of declarations) {
+		if (item.kind === LocalKind.variable && effectiveKind(item) === LocalKind.const)
+			(lexicalVariables ??= new Set()).add(item.slot);
 		if (!secondNames.has(item) && bodySet.has(statementOf(item)))
 			bodySlots.add(item.slot);
+	}
 	for (let slot = 0; slot < reader.header(Header.locals); slot++) {
 		if (!reader.isOwnLocal(slot)) continue;
 		const name = reader.bindingName(slot);
@@ -1021,6 +1026,7 @@ export function lowerCandidateModule(
 			entry: bodyStatements[0]?.start ?? 0,
 			targets,
 			cells,
+			lexicalVariables,
 			skip,
 			enums: enumLiterals.size > 0 ? enumLiterals : undefined,
 			lifted: new Map(
@@ -1071,16 +1077,18 @@ export function lowerCandidateModule(
 				bodyStatements,
 				mentions,
 				() =>
-					commonJSExports === undefined
+					commonJS === undefined
 						? lower(program, MODULE_BODY, 0, false, plan)
-						: synthetic(MODULE_BODY, 0, (builder) =>
-								emitCommonJSBody(
-									builder,
-									moduleFile(id),
-									isEntryRole(role),
-									commonJSExports,
-								),
-							),
+						: synthetic(MODULE_BODY, 0, (builder) => {
+								// The program that loads a file runs its wrapper itself.
+								if (commonJSExports !== undefined)
+									emitCommonJSBody(
+										builder,
+										moduleFile(id),
+										isEntryRole(role),
+										commonJSExports,
+									);
+							}),
 				[
 					[...hostInitializers].sort(),
 					optionalInitializer,
@@ -1222,7 +1230,10 @@ export function lowerCandidateModule(
 	const refused =
 		runtimeSource || script || options.mutablePrimordials || !isProjectModule(id)
 			? []
-			: moduleLockedWrites(input, program, parsed.functions, names, scope);
+			: moduleLockedWrites(
+					input, program, parsed.functions, names, scope,
+					parsed.statementBoundaries,
+				);
 	const shape: ModuleShape = {
 		id,
 		role,

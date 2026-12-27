@@ -1,7 +1,12 @@
 import { describe, expect, test } from "vitest";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
+import type { Goal } from "./frontend-evidence.ts";
 import { foundPlans } from "./frontend-plans.ts";
 import {
 	controlModule,
+	evaluated,
 	loweredByCandidate,
 	loweredByControl,
 	MODULE,
@@ -246,13 +251,109 @@ describe("a function in a block of sloppy code", () => {
 			"return (c = a) => { { function f() { return c } } return f };",
 		],
 		["is in a loop", "while (a--) { b(f); function f() { return a } } return f;"],
+		[
+			"is in another clause of a `switch` than what has its name",
+			"switch (a) { case 1: let f = b; default: { function f() {} } }",
+		],
+		[
+			"is in a static block",
+			"return class { static { { function a() {} } } read() { return a } };",
+		],
+		[
+			"has its name twice around it, of which nothing uses one",
+			"function f() {} return class { static { function f() {} { let f = 1; { function f() {} } } } };",
+		],
 	])("%s", (_, body) => {
 		expectControlRecord(`function g(a, b) { ${body} }`);
 	});
 });
 
 test.each([
+	[
+		"a `var` that gets one function after another",
+		"function g() { var f = () => f; var f = () => 1; return f; }",
+	],
+	[
+		"a `var` that replaces a function",
+		"function g() { function f() {} var f = 1; return () => f; }",
+	],
+	[
+		"a function that is made after a use of another name",
+		"function g() { a; var f = 3; function f() {} }",
+	],
+	[
+		"a `var` that gives the parameter of a `catch` a function",
+		"function g() { try { a(); } catch (f) { var f = () => f; return f; } }",
+	],
+	[
+		"a `var` with the name of a class in a default",
+		"function g([a = class C {}, b]) { var C; return [a, b, C]; }",
+	],
+	[
+		"a parameter that a function in a block has the name of",
+		"function g(a, read = () => a) { { function a() {} } return read; }",
+	],
+	[
+		"`arguments` for a function in a block",
+		"function g(a, read = () => arguments[0]) { { function arguments() {} } return [arguments, read]; }",
+	],
+	[
+		"`arguments` for a function of the body, which nothing uses",
+		"function g() { function arguments() { return 1; } }",
+	],
+	[
+		"`arguments` for functions in each other",
+		"function g() { function arguments() { { function arguments() {} } } return arguments; }",
+	],
+])("records of %s", (_, source) => {
+	expectControlRecord(source);
+});
+
+test("a function and a `var` of one name in a static block share a cell, unlike in the control", () => {
+	const source =
+		"function g(b) { class A { static { function c() {} const read = () => c; b(read()); { var c = 4; } b(read()); } } }";
+	const [candidate, control] = [loweredByCandidate, loweredByControl].map((lower) => {
+		const lowered = lower(source, SLOPPY).at(-1)!;
+		const seen: Array<unknown> = [];
+		evaluated(lowered, [(value: unknown) => seen.push(value)]);
+		return { seen, cells: lowered.families.get("g/read")!.ir.bindings };
+	});
+	expect(candidate).toEqual({ seen: [expect.any(Function), 4], cells: ["c"] });
+	expect(control).toEqual({ seen: [expect.any(Function), 4], cells: ["c#2"] });
+});
+
+test("classes of one name in a pattern and its value are numbered as written, and as they run in the control", () => {
+	const source =
+		"function g() { const [a = class C { m() { return C; } }] = [class C { m() { return C; } }]; return a; }";
+	const [candidate, control] = [loweredByCandidate, loweredByControl].map((lower) => [
+		...lower(source, SLOPPY)[0]!.families.get("g")!.ir.bindings,
+	]);
+	// The class of the value runs first, so it comes first in both.
+	expect(candidate).toEqual(["C#2", "C"]);
+	expect(control).toEqual(["C", "C#2"]);
+});
+
+test.each<[string, Goal, string]>([
+	[
+		"functions that the first statement needs before what they use is declared",
+		"commonjs",
+		"b(); function b() { return d; } let d = 1;",
+	],
+	[
+		"a pattern of names that other code can reach",
+		"module",
+		"const [first, second] = a(); export function read() { return first + second; }",
+	],
+])("a whole file with %s", (_, goal, source) => {
+	const [candidate, control] = [lowerCandidateModule, lowerModuleDeclarations].map(
+		(lower) => lower("crate.js", "dependency", source, analyzeOptions(goal)).declarations,
+	);
+	expect(firstDifference(candidate, control)).toBeUndefined();
+});
+
+test.each([
 	["{ let f; function f() {} }", "Identifier 'f' has already been declared"],
+	["try {} catch (f) { { var f; let f; } }", "Identifier 'f' has already been declared"],
 	["{ function f() {} let f }", "Identifier 'f' has already been declared"],
 	[
 		"'use strict'; { function f() {} function f() {} }",

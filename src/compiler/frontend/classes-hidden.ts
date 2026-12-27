@@ -5,9 +5,9 @@ import type { LoweredFamily } from "../lowered-declaration.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import type { EvalCell, EvalLayout } from "./dynamic-scope.ts";
+import type { FunctionHir } from "./hir.ts";
 import type { Locals, OuterLocal } from "./locals.ts";
 import type { OuterAnswer } from "./outer-uses.ts";
-import type { FunctionHir } from "./hir.ts";
 
 /** A constant that only code of the compiler can name. */
 export interface HiddenValue {

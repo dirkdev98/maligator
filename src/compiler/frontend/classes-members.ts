@@ -53,7 +53,8 @@ export class HeldKeys {
 		brand: HiddenBinding | undefined,
 		position: number,
 	): number {
-		const read = (value: HiddenValue) => value.read(this.#builder, this.#locals, position);
+		const read = (value: HiddenValue) =>
+			value.read(this.#builder, this.#locals, position);
 		return this.#hold({
 			kind: "private",
 			object,

@@ -128,7 +128,8 @@ export class CallerEnvironment {
 		const { index, methods } = found;
 		return {
 			key: {
-				read: (builder, locals, position) => this.at({ builder, locals }, index, position),
+				read: (builder, locals, position) =>
+					this.at({ builder, locals }, index, position),
 			},
 			...(methods && {
 				functions: mapPrivateFunctions(methods, (cell) => ({

@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { Binder } from "../../src/compiler/frontend/binder.ts";
-import { Header, HEADER_LENGTH, HirOp } from "../../src/compiler/frontend/hir.ts";
+import {
+	BodyReader,
+	Header,
+	HEADER_LENGTH,
+	HirOp,
+} from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
@@ -443,23 +448,12 @@ export function count(x) {
 		expect(work.reused).toBe(1);
 	});
 
-	describe.each([
-		{
-			error: "for a number that strict code can't have",
-			before: "function mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n",
-			after:
-				'"use strict";\nfunction mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n',
-			suppress: ignoreText,
-		},
-		{
-			error: "for a private name that is gone",
-			before:
-				"export class Buoy {\n\t#light = 1;\n\tread() {\n\t\treturn this.#light;\n\t}\n}\n",
-			after:
-				"export class Buoy {\n\tlight = 1;\n\tread() {\n\t\treturn this.#light;\n\t}\n}\n",
-			suppress: ignorePrivateNames,
-		},
-	])("fails in a function that wasn't edited, $error", ({ before, after, suppress }) => {
+	describe("fails in a function that wasn't edited", () => {
+		const octal = "function mode() {\n\treturn 0644;\n}\nexports.mode = mode;\n";
+		const strict = `"use strict";\n${octal}`;
+		const lit =
+			"export class Buoy {\n\t#light = 1;\n\tread() {\n\t\treturn this.#light;\n\t}\n}\n";
+		const unlit = lit.replace("#light = 1", "light = 1");
 		const errorOf = (run: () => unknown) => {
 			try {
 				run();
@@ -469,18 +463,32 @@ export function count(x) {
 			}
 		};
 
-		test.each(["memory", "the store"] as const)(
-			"as a clean job does, from %s",
-			(from) => {
-				const expected = errorOf(() => clean(after));
-				expect(expected).toBeDefined();
-				expect(errorOf(() => edited(from, before, after))).toBe(expected);
-			},
-		);
+		test.each([
+			["a number that strict code can't have", "memory", octal, strict],
+			["a number that strict code can't have", "the store", octal, strict],
+			["a private name that is gone", "memory", lit, unlit],
+			["a private name that is gone", "the store", lit, unlit],
+		] as const)("as a clean job does for %s, from %s", (_, from, before, after) => {
+			const expected = errorOf(() => clean(after));
+			expect(expected).toBeDefined();
+			expect(errorOf(() => edited(from, before, after))).toBe(expected);
+		});
 
-		test("which it doesn't without its check", () => {
-			suppress();
-			expect(errorOf(() => edited("memory", before, after))).toBeUndefined();
+		test("which it doesn't for the number without a look at what is around it", () => {
+			ignoreText();
+			expect(errorOf(() => edited("memory", octal, strict))).toBeUndefined();
+		});
+
+		// The job has another way to find out: nothing lowers a private name without its class.
+		test("which the parser doesn't for the private name without asking for it again", () => {
+			const parse = () => {
+				const before = accepted(lit);
+				const resident = new ResidentBodies(before, unlit, before.options);
+				return parseProgram(unlit, { ...before.options, resident });
+			};
+			expect(parse()).toBeInstanceOf(Rejection);
+			ignorePrivateNames();
+			expect(parse()).not.toBeInstanceOf(Rejection);
 		});
 	});
 
@@ -529,6 +537,27 @@ export const moor = (ship: Ship) => fits(ship) || free(2)! || hoist();
 			expect(work.reused).toBeGreaterThan(0);
 		},
 	);
+
+	test("reads no operation of the functions that stay", () => {
+		/** How many operations it reads for an edit beside `count` other functions. */
+		const readBeside = (count: number) => {
+			const others = Array.from(
+				{ length: count },
+				(_, index) =>
+					`function berth${index}(x) {\n\treturn x.valueOf() + ${index};\n}\n`,
+			);
+			const text = `${others.join("")}export function port(x) {\n\treturn x.valueOf();\n}\n`;
+			const worker = participant();
+			const old = compile(worker, text, { keep: true });
+			const next = vi.spyOn(BodyReader.prototype, "next");
+			const after = text.replace("return x.valueOf();", "return x.valueOf() * 2;");
+			compile(worker, after, { keep: true }, old);
+			const { length } = next.mock.calls;
+			next.mockRestore();
+			return length;
+		};
+		expect(readBeside(128)).toBe(readBeside(8));
+	});
 
 	test("goes on from the last version that it accepted", () => {
 		const worker = participant();

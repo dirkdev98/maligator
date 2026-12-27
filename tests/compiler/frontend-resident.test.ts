@@ -152,6 +152,12 @@ describe("a function that didn't change is taken over", () => {
 		expect(takenOver(`a; ${kept}`, `a.b; ${kept}`, options)).toBe(1);
 	});
 
+	test("with a `module.require`, whose `require` can become another one", () => {
+		const kept = "function f() { return () => { return module.require('parcel') } }";
+		expect(takenOver(`a; ${kept}`, `a.b; ${kept}`, COMMON_JS)).toBe(1);
+		expect(takenOver(`a; ${kept}`, `var require; ${kept}`, COMMON_JS)).toBe(1);
+	});
+
 	test.for([
 		["parameters", "function f(x: number, y?: string): number { return x }"],
 		["an assertion around all it returns", "function f(x) { return { x } as Box }"],
@@ -427,7 +433,12 @@ class Session {
 			this.relowered.push(name);
 			for (const slot of rebinding.slots)
 				this.changedAnswers.push(own.bindingName(~slot));
-			const module = { moduleTarget, createdRequireSites: new Map(), options: {} };
+			const module = {
+				source: "main.js",
+				moduleTarget,
+				createdRequireSites: new Map(),
+				options: {},
+			};
 			this.#records.set(name, {
 				unit,
 				record: lowered(written, names, written.start, module),

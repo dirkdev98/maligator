@@ -6,11 +6,12 @@ import type { LiteralProperty } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "./emit.ts";
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind } from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import type { FunctionHir, SealedBody } from "./hir.ts";
 import { moduleConstant } from "./module-facts.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { ModuleStatement, ProgramBody, WrittenDeclarator } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
+import type { StatementBoundary } from "./parser.ts";
 
 export interface EnumMember {
 	readonly key: string;
@@ -116,6 +117,7 @@ export function moduleEnums(
 	names: NameTable,
 	fixedPrimordials: boolean,
 	topFunctions: ReadonlyArray<{ readonly start: number }> = [],
+	boundaries?: ReadonlyMap<SealedBody, ReadonlyArray<StatementBoundary>>,
 ): ReadonlyArray<ModuleEnum> {
 	if (!fixedPrimordials || !program.enumSyntax || program.declarators === undefined)
 		return [];
@@ -198,7 +200,7 @@ export function moduleEnums(
 				reader.pc !== end - 2
 			)
 				continue;
-			const members = enumMembers(body, names, following === undefined);
+			const members = enumMembers(body, names, following === undefined, boundaries?.get(body.body));
 			if (members === undefined) continue;
 			found.push({
 				declaration,
@@ -220,6 +222,7 @@ function enumMembers(
 	body: FunctionHir,
 	names: NameTable,
 	returnsObject: boolean,
+	boundaries: ReadonlyArray<StatementBoundary> | undefined,
 ): ReadonlyArray<EnumMember> | undefined {
 	const reader = new BodyReader(body.body, names);
 	const length = reader.header(Header.operations);
@@ -260,6 +263,8 @@ function enumMembers(
 		stack.leave(reader);
 	}
 	const last = steps.at(-1);
+	// A block or empty statement can have the same operations as the plain enum body.
+	if (boundaries?.length && boundaries.length !== steps.length) return undefined;
 	if (length > 0) {
 		reader.seek(length - 1);
 		if (reader.op !== HirOp.Drop && reader.op !== HirOp.Return) return undefined;

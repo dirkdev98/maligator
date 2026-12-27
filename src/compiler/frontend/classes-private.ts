@@ -76,7 +76,11 @@ export class PrivateNames {
 	open(): void {
 		const from = this.#uses.length;
 		this.#classes.push({
-			from, elements: from, declared: undefined, methods: undefined, seesEval: false,
+			from,
+			elements: from,
+			declared: undefined,
+			methods: undefined,
+			seesEval: false,
 		});
 	}
 
@@ -85,7 +89,13 @@ export class PrivateNames {
 	}
 
 	/** Declares `name`, which is from `start` to `end`, for a member of `MemberKind` `kind`. */
-	declare(name: number, kind: number, isStatic: boolean, start: number, end: number): void {
+	declare(
+		name: number,
+		kind: number,
+		isStatic: boolean,
+		start: number,
+		end: number,
+	): void {
 		this.count++;
 		const declared = (this.#classes.at(-1)!.declared ??= new Map<number, number>());
 		const part =

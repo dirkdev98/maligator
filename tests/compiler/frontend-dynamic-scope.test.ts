@@ -129,6 +129,10 @@ test.each([
 		'function display(label = eval("1")) { var label; return eval("label"); }',
 	],
 	[
+		"sees what the pattern of a parameter binds",
+		'function display({ label = eval("1"), ...rest }, [size]) { return () => eval("label"); }',
+	],
+	[
 		"supplies the home of an object method through an arrow",
 		'function display() { return { render() { return () => eval("super.label"); } }; }',
 	],

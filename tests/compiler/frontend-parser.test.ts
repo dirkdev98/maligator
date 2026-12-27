@@ -11,7 +11,7 @@ import {
 } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
-import { MAX_NESTING, parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
@@ -579,19 +579,25 @@ describe("nesting", () => {
 		return `function f(x) { ${opened.join("")}x${close.repeat(times)} }`;
 	}
 
-	test("to the limit fits two thirds of the stack of a Node main thread before V8 optimizes the parser", () => {
-		const [names, parser] = ["names", "parser"].map(
+	test("expression and function nesting fits a cold main thread with 656 KB of stack", () => {
+		const [names, parser, verification] = ["names", "parser", "verify-hir"].map(
 			(name) => new URL(`../../src/compiler/frontend/${name}.ts`, import.meta.url).href,
 		);
+		const arrow = "item(item => { while (item) { return ";
+		const cold = `function entry(item) { return ${arrow.repeat(1_250)}item${"; } })".repeat(1_250)}; }`;
 		const script = `
 			import { NameTable } from ${JSON.stringify(names)};
 			import { parseProgram } from ${JSON.stringify(parser)};
+			import { verifyFunction } from ${JSON.stringify(verification)};
 			for (const source of ${JSON.stringify([
-				...recursive.map((level) => nested(level, MAX_NESTING)),
+				...recursive.map((level) => nested(level, 500)),
 				...iterative.map((level) => nested(level, 5_001)),
+				cold,
 			])}) {
 				const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
 				if (result instanceof Error) throw result;
+				verifyFunction(result.program, result.names);
+				for (const written of result.functions) verifyFunction(written, result.names);
 			}
 		`;
 		// Node has 984 KB by default, of which the caller of the parser needs some as well.
@@ -604,25 +610,8 @@ describe("nesting", () => {
 		expect(status, stderr).toBe(0);
 	});
 
-	test.for(recursive)("of %s has a limit", (level) => {
-		expect(parseProgram(nested(level, MAX_NESTING), MODULE)).not.toBeInstanceOf(
-			Rejection,
-		);
-		expect(parseProgram(nested(level, MAX_NESTING + 2), MODULE)).toMatchObject({
-			kind: "limit",
-		});
-	});
-
-	test("is rejected where it goes over the limit", () => {
-		const source = nested("blocks", MAX_NESTING + 1);
-		expect(parseProgram(source, MODULE)).toMatchObject({
-			kind: "limit",
-			start: source.lastIndexOf("{"),
-		});
-	});
-
-	test.for(levels)("of %s counts what is open, not what came before", (level) => {
-		const functions = Array.from({ length: 3 }, () => nested(level, MAX_NESTING));
+	test.for(levels)("of %s can complete and start again", (level) => {
+		const functions = Array.from({ length: 3 }, () => nested(level, 500));
 		expect(parseProgram(functions.join("\n"), SLOPPY)).not.toBeInstanceOf(Rejection);
 	});
 

@@ -1,6 +1,7 @@
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
-import { isTypeScript } from "../graph.ts";
+import { isProjectModule, isTypeScript } from "../graph.ts";
+import { mayWriteLocked } from "../locked-write-policy.ts";
 import { loadsCommonJS } from "../packages.ts";
 import type { RequestAliases } from "../request-names.ts";
 import type { NameTable } from "./names.ts";
@@ -29,6 +30,15 @@ export function fileGoal(file: string, packageType: unknown): FileGoal {
 	return detect ? "detect" : commonJS ? "commonjs" : "module";
 }
 
+export function moduleStatementBoundaries(
+	file: string,
+	text: string,
+	enums: boolean,
+): boolean {
+	return (enums && text.includes("var") && text.includes("||")) ||
+		(isProjectModule(file) && text.includes("if") && mayWriteLocked(text));
+}
+
 /** An undecided file first uses the CommonJS wrapper, then has one syntax-driven Module attempt. */
 export function parseModuleGoal(
 	file: string,
@@ -39,6 +49,7 @@ export function parseModuleGoal(
 		readonly runtimeImports?: boolean;
 		/** Whether a call of `eval` can run code, so that it needs what is around it. */
 		readonly directEval?: boolean;
+		readonly mutablePrimordials?: boolean;
 		readonly aliases?: RequestAliases;
 		readonly frontend?: FrontendProfile;
 		/** An accepted version of the file, whose names are in `names`. */
@@ -72,6 +83,9 @@ export function parseModuleGoal(
 			dialect,
 			runtimeImports: options.runtimeImports,
 			directEval: options.directEval,
+			statementBoundaries:
+				!options.runtimeImports && !options.mutablePrimordials &&
+				moduleStatementBoundaries(file, text, format === "module" && !options.directEval),
 			aliases: options.aliases,
 		};
 		const resident =

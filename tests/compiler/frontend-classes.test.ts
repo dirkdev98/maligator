@@ -4,6 +4,7 @@ import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
 import type { Goal } from "./frontend-evidence.ts";
 import { compareFrontends, MODULE, SLOPPY } from "./frontend-testing.ts";
@@ -177,6 +178,7 @@ test.for([
 		"declares a var and a function of that name",
 		"var arguments; function arguments() {} return arguments;",
 	],
+	["declares a function of that name and uses none", "function arguments() {}"],
 	[
 		"declares a function of that name in a block",
 		"{ function arguments() {} } return arguments;",
@@ -223,14 +225,6 @@ test.for([
 			return [async function (a) { ${body} }, function* (a) { ${body} }];
 		}`;
 	expect(compareFrontends(source).different).toEqual([]);
-});
-
-test("only the control makes a function called arguments that nothing uses", () => {
-	const { different } = compareFrontends(
-		"function f() { function arguments() {} }",
-		SLOPPY,
-	);
-	expect(different.at(-1)).toMatch(/ makes f and not f\/arguments,f$/);
 });
 
 test("a parameter or function called arguments hides the object", () => {
@@ -316,9 +310,14 @@ test.for([
 	expect(rejectionOf(source, SLOPPY)).toBe("syntax");
 });
 
-function moduleDifference(source: string, goal: Goal = "module", file = "shelf.js") {
+function moduleDifference(
+	source: string,
+	goal: Goal = "module",
+	file = "shelf.js",
+	options: Pick<AnalyzeOptions, "evalPolicy" | "evalCode"> = {},
+) {
 	const [candidate, control] = [lowerCandidateModule, lowerModuleDeclarations].map(
-		(lower) => lower(file, "dependency", source, analyzeOptions(goal)),
+		(lower) => lower(file, "dependency", source, { ...analyzeOptions(goal), ...options }),
 	);
 	return (
 		firstDifference(candidate!.inputs, control!.inputs, "$.inputs") ??
@@ -404,6 +403,10 @@ const FIELDS = [
 	[
 		"has blocks with variables",
 		"static { var a, b; { var a; const c = () => a; c(); } function d() { return b; } d(); }",
+	],
+	[
+		"has blocks that replace their functions",
+		"static { let a = 1; function b() { b = a; a = 2; } b(); }",
 	],
 	[
 		"has blocks with loops and jumps",
@@ -582,6 +585,170 @@ test.for([
 	expect(moduleDifference(source)).toBeUndefined();
 });
 
+/** Classes with code that runs a direct `eval`, which can use all that there is around it. */
+const EVALS = [
+	["a method, for its private names", "#a = 1; #b() {} run() { return eval(key); }"],
+	["an accessor", "get #a() { return 1; } set #a(to) {} get b() { return eval(key); }"],
+	["an arrow function", "static #a() {} run() { return () => () => eval(key); }"],
+	[
+		"a method of a class in it",
+		"#a; run() { return class { #a; #b; b() { eval(key); } }; }",
+	],
+	["a method that suspends", "async a() { await eval(key); } *b() { yield eval(key); }"],
+	["a key", "#a() {} [eval(key)] = 1; run() { return this.#a(); }"],
+	["what a class in it extends", "#a() {} b = class extends eval(key) { #c() {} };"],
+	["a constructor", "a = 1; #b() {} constructor(c) { const d = 1; eval(key); }"],
+	["a constructor after its super", "a = 1; constructor(c) { super(c); eval(key); }"],
+	["an arrow function in a constructor", "a = 1; constructor() { (() => eval(key))(); }"],
+	["the default of a parameter of a constructor", "a = 1; constructor(b = eval(key)) {}"],
+	["two places in a constructor", "a = () => 1; constructor() { eval(key); eval(key); }"],
+	["the value of a field", "a = eval(key); constructor(b) { const c = b; super(c); }"],
+	["a field that an eval creates", "a = eval(key); constructor() { eval(key); }"],
+	["a function in a field", "a = () => eval(key); b = function () { eval(key); };"],
+	["a static field", "static a = eval(key); static b = () => eval(key);"],
+	[
+		"a static block",
+		"static #a; static { let b = 1; var c = 2; eval(key); function d() { eval(key); } }",
+	],
+] as const;
+
+test.for(EVALS)("a class with a direct eval in %s", ([, body]) => {
+	for (const source of [
+		`function make(Crate, key) { class Box extends Crate { ${body} } return Box; } make();`,
+		`function make(Crate, key) { return class extends Crate { ${body} }; } make();`,
+	])
+		for (const goal of ["module", "sloppy"] as const)
+			expect(
+				moduleDifference(source, goal, "shelf.js", { evalPolicy: true }),
+			).toBeUndefined();
+});
+
+test("a static block in the default of a parameter declares names of its own", () => {
+	const source = `
+		function make(Box = class {
+			static { var [a] = note; const { b } = a; for (const [c] of b) note(c); }
+		}) { return Box; }
+		make();`;
+	expect(moduleDifference(source)).toBeUndefined();
+});
+
+test("a class is strict in the middle of code with names that change", () => {
+	const source = `
+		function make(crate) {
+			with (crate) {
+				a = 1;
+				class Box { static { a = 2; eval(b); } static c = (a = 3); }
+				a = 4;
+			}
+		}`;
+	expect(
+		moduleDifference(source, "sloppy", "shelf.js", { evalPolicy: true }),
+	).toBeUndefined();
+});
+
+const EVAL_CODE = {
+	strict: false,
+	context: "function",
+	receiver: { index: 0 },
+	newTarget: 1,
+	environments: [{ variables: 2, bindings: [] }],
+	variableEnvironment: 0,
+} as const;
+const IN_METHOD = { ...EVAL_CODE, superHome: 3 };
+const IN_CONSTRUCTOR = {
+	...IN_METHOD,
+	receiver: { index: 0, slot: 1 },
+	superCall: { constructor: 4, invoke: 5 },
+};
+const IN_CLASS = {
+	...EVAL_CODE,
+	privateNames: [
+		{ name: "size", index: 3 },
+		{ name: "grow", index: 4, methods: { method: { index: 5, slot: 1 } } },
+		{
+			name: "area",
+			index: 4,
+			methods: { get: { index: 5, slot: 2 }, set: { index: 5, slot: 3 } },
+		},
+	],
+};
+
+test.for([
+	["reads a member of the parent", IN_METHOD, "super.open; () => super[key]"],
+	["calls one", IN_METHOD, "super.open(1); super.open?.(...list)"],
+	["assigns one", IN_METHOD, "super.a = 1; super.a++; super[key] ||= 2"],
+	[
+		"has a method with a parent of its own",
+		IN_METHOD,
+		"({ m() { super.a; } }).m(super.b)",
+	],
+	["runs eval for a member of the parent", IN_METHOD, "eval(key); () => eval(key)"],
+	["calls the parent", IN_CONSTRUCTOR, "super(1); super(...list); super(1, ...list, 2)"],
+	[
+		"calls the parent in an arrow function",
+		IN_CONSTRUCTOR,
+		"() => { super(); return this; }",
+	],
+	["calls the parent with a member of it", IN_CONSTRUCTOR, "super(super.a).b; this"],
+	["runs eval for a call of the parent", IN_CONSTRUCTOR, "eval(key); () => eval(key)"],
+	["reads a private field", IN_CLASS, "this.#size; () => list?.#size; #size in list"],
+	["assigns a private field", IN_CLASS, "this.#size = 1; list.#size++"],
+	["uses a private method", IN_CLASS, "this.#grow(1); list.#grow; list.#grow = 1"],
+	["uses private accessors", IN_CLASS, "this.#area += list.#area"],
+	["runs eval for a private name", IN_CLASS, "eval(key); () => eval(key)"],
+	[
+		"has a class that hides a private name",
+		IN_CLASS,
+		"(class { #grow() {} run() { return this.#grow() + this.#size; } })",
+	],
+	[
+		"has a class that uses private names in a key",
+		IN_CLASS,
+		"(class { [key.#size] = #area in key; })",
+	],
+] as const)("the code of a direct eval that %s", ([, layout, source]) => {
+	for (const strict of [false, true])
+		expect(
+			moduleDifference(source, strict ? "strict" : "sloppy", "eval.js", {
+				evalPolicy: true,
+				evalCode: { ...layout, strict },
+			}),
+		).toBeUndefined();
+});
+
+test.for([
+	["super() in a method", IN_METHOD, "super()"],
+	["super() in a function of its own", IN_CONSTRUCTOR, "(function () { super(); })"],
+	["a member of a parent in a function", EVAL_CODE, "super.a"],
+	[
+		"a member of a parent in a function of its own",
+		IN_METHOD,
+		"(function () { super.a; })",
+	],
+	["a private name that no class has", IN_CLASS, "this.#colour"],
+] as const)("the code of a direct eval can't have %s", ([, layout, source]) => {
+	const { superHome, superCall, privateNames } = {
+		superHome: undefined,
+		superCall: undefined,
+		privateNames: [],
+		...layout,
+	};
+	const context = {
+		superProperty: superHome !== undefined,
+		superCall: superCall !== undefined,
+		privateNames: privateNames.map(({ name }) => `#${name}`),
+	};
+	expect(rejectionOf(source, { ...SLOPPY, eval: context })).toBe("syntax");
+});
+
+test("the identity of code leaves out a member of a parent that it only deletes", () => {
+	const identity = moduleDifference("delete super.open", "sloppy", "eval.js", {
+		evalPolicy: true,
+		evalCode: IN_METHOD,
+	});
+	expect(identity).toBe("$.declarations[0].identity");
+});
+
 test("deleting a member of a parent has no name in the error of a call", () => {
 	const source = "(delete super.open)()";
 	const { different } = compareFrontends(
@@ -590,6 +757,41 @@ test("deleting a member of a parent has no name in the error of a call", () => {
 	expect(different.join()).toContain(
 		"(delete (intermediate value))/(delete (intermediate value).open)",
 	);
+});
+
+/** The names that the cells of a function have in the candidate, which number a name that comes back. */
+function cellNames(source: string, family: string): ReadonlyArray<string> {
+	const { declarations } = lowerCandidateModule(
+		"shelf.js",
+		"dependency",
+		source,
+		analyzeOptions("module"),
+	);
+	const [found] = declarations.flatMap(({ families }) => families.get(family) ?? []);
+	return found!.ir.bindings;
+}
+
+// The control counts the `var` and the function as two bindings, and names the cell `count#2`.
+test("a var and a function of one name in a static block are one binding", () => {
+	const source = `
+		function make(note) {
+			return class { static { var count; function count() { return (count = 1); } note(count); } };
+		}
+		make();`;
+	expect(cellNames(source, "make/count")).toEqual(["count"]);
+});
+
+// The control numbers the names in a field value first, where the first `super()` runs the fields.
+test("the names of a constructor count before those in the fields that it runs", () => {
+	const source = `
+		function make(Crate, note) {
+			return class extends Crate {
+				lid = class Tin { open() { return Tin; } };
+				constructor() { super(); { const Tin = 1; note(() => Tin); } super(); }
+			};
+		}
+		make();`;
+	expect(cellNames(source, "make/<class 1>")).toEqual(["Tin#2", "note", "Tin#3"]);
 });
 
 test.for([

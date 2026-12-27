@@ -9,8 +9,8 @@ import {
 import { Op } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import type { ClassFunction, HiddenBinding } from "./classes-hidden.ts";
-import { BodyFlag } from "./hir.ts";
 import type { EvalCell } from "./dynamic-scope.ts";
+import { BodyFlag } from "./hir.ts";
 import type { Locals } from "./locals.ts";
 
 /** What `Invocation` has to know of the function that it is of. */
@@ -80,11 +80,16 @@ export class Invocation {
 				caller?.receiver(position) ??
 				emitReceiver(builder, script ? "global" : "absent", position)
 			);
-		if (owner.#static !== undefined) return owner.#static.binding.read(builder, locals, position);
-		if (owner.#isDerived) return requireReceiver(builder, this.rawReceiver(position), position);
+		if (owner.#static !== undefined)
+			return owner.#static.binding.read(builder, locals, position);
+		if (owner.#isDerived)
+			return requireReceiver(builder, this.rawReceiver(position), position);
 		if (owner === this && this.#receiver === undefined)
 			return emitReceiver(builder, "direct", position);
-		return locals.take((owner.#receiver ??= owner.#captured("this", "receiver")), position);
+		return locals.take(
+			(owner.#receiver ??= owner.#captured("this", "receiver")),
+			position,
+		);
 	}
 
 	/** Has the code that comes next run with a class for its `this`. Returns what it had before. */
@@ -166,14 +171,18 @@ export class Invocation {
 		const { builder, locals } = this.#invoked;
 		if (this.#hasOwn) return emitInvocationValue(builder, "callee", position);
 		const owner = this.#owner()!;
-		return locals.take((owner.#callee ??= owner.#captured("<callee>", "callee")), position);
+		return locals.take(
+			(owner.#callee ??= owner.#captured("<callee>", "callee")),
+			position,
+		);
 	}
 
 	newTarget(position: number): number {
 		const { builder, locals, flags, caller } = this.#invoked;
 		// What resumes a function passes the value that it sends where `new.target` was.
 		const isLost = (flags & (BodyFlag.async | BodyFlag.generator)) !== 0;
-		if (this.#hasOwn && !isLost) return emitInvocationValue(builder, "newTarget", position);
+		if (this.#hasOwn && !isLost)
+			return emitInvocationValue(builder, "newTarget", position);
 		const owner = this.#hasOwn ? this : this.#owner();
 		return owner === undefined
 			? (caller?.newTarget(position) ?? builder.emit(Op.Undefined, position))

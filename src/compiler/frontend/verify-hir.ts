@@ -158,7 +158,8 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		if (kind > LocalKind.arguments) fail(`local ${slot} has no kind`);
 		if (kind === LocalKind.arguments) objects++;
 		if (kind === LocalKind.receiver) receivers++;
-		if (slot < field(Header.parameters) && kind !== LocalKind.variable)
+		// The name of a class in the default of a parameter has a slot between those of the parameters.
+		if (slot < field(Header.parameters) && kind !== LocalKind.variable && reader.isOwnLocal(slot))
 			fail(`parameter ${slot} is no variable`);
 		if (kind === LocalKind.self && (isArrow || slot !== locals - 1))
 			fail(`local ${slot} can't be the function itself`);

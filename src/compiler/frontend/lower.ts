@@ -88,12 +88,14 @@ import {
 import type { FunctionHir } from "./hir.ts";
 import { Locals } from "./locals.ts";
 import type { OuterLocal } from "./locals.ts";
-import { emitComputedImport, emitGeneratedCall, emitLiteralImport, generatedCall, planRequireProjection } from "./module-emission.ts";
-import type { GeneratedCall, ModuleBodyPlacement, ModulePlacement, RequireProjection } from "./module-emission.ts";
+import { emitComputedImport, emitGeneratedCall, emitLiteralImport, generatedCall } from "./module-emission.ts";
+import type { GeneratedCall, ModuleBodyPlacement, ModulePlacement } from "./module-emission.ts";
 import { emitModuleEnum } from "./module-enums.ts";
+import { requireReader } from "./module-require.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
+import { BodyWriter } from "./writer.ts";
 import {
 	argumentCount,
 	canCreateGlobal,
@@ -319,7 +321,6 @@ class FunctionLowering implements PrivateScope {
 	#families: Set<string> | undefined;
 	#anonymous = 0;
 	readonly #moduleBody: ModuleBodyPlacement | undefined;
-	readonly #requireProjection: RequireProjection | undefined;
 	#script: ScriptBody | undefined;
 	#dynamic: DynamicNames | undefined;
 	/** Intrinsic tests paired with the callee values still on the operand stack. */
@@ -354,7 +355,8 @@ class FunctionLowering implements PrivateScope {
 			member, value, isSuperInvoker = false,
 		}: Making,
 	) {
-		const reader = new BodyReader(written.body, declaration.names);
+		const reader = requireReader(written.body, declaration.names,
+			declaration.placement.module?.requireSites?.get(written.body));
 		const flags = reader.header(Header.flags);
 		const formals = (flags & BodyFlag.parameterPatterns) !== 0 ? patternedFormals(reader)
 			: (flags & (BodyFlag.parameterDefaults | BodyFlag.restParameter)) !== 0 ? formalParameters(reader)
@@ -392,8 +394,6 @@ class FunctionLowering implements PrivateScope {
 		this.#plan = planOf(reader);
 		this.#steps = stepsByOperation(this.#plan);
 		this.#reader = reader;
-		const requireSites = declaration.placement.module?.requireSites?.get(written.body);
-		this.#requireProjection = requireSites && planRequireProjection(reader, requireSites, origin);
 		this.#spreadCalls = (flags & (BodyFlag.spreadArguments | BodyFlag.chainedMethod | BodyFlag.arrayMethods)) !== 0
 			? planSpreadCalls(reader, declaration.placement.fixedBuiltins)
 			: undefined;
@@ -621,7 +621,8 @@ class FunctionLowering implements PrivateScope {
 		const reader = this.#reader;
 		const functions = bodyScope === 0 ? undefined : functionDeclarations(reader);
 		for (const slot of hoisted(reader, bodyScope)) {
-			if (this.#moduleBody?.targets.has(slot)) continue;
+			if (this.#moduleBody?.targets.has(slot) || this.#moduleBody?.lexicalVariables?.has(slot))
+				continue;
 			// A function in a block that is called `arguments` leaves that the object until it runs.
 			const parameter = bodyScope === 0 || reader.localKind(slot) === LocalKind.function ||
 				functions?.has(slot)
@@ -635,12 +636,21 @@ class FunctionLowering implements PrivateScope {
 		}
 	}
 
+	/** Has the function that the local `slot` just got find it there. */
+	#settle(slot: number): void {
+		if (this.#tied !== slot) return;
+		this.#locals.settle(slot);
+		this.#tied = NONE;
+	}
+
 	#bodyParameter(slot: number): number | undefined {
 		const reader = this.#reader;
 		const binding = reader.localName(slot);
 		const formals = reader.header(Header.parameters);
+		// The name of a class in a default is among them.
 		for (let parameter = 0; parameter < formals; parameter++)
-			if (reader.localName(parameter) === binding) return parameter;
+			if (reader.isOwnLocal(parameter) && reader.localName(parameter) === binding)
+				return parameter;
 		if ((this.#flags & BodyFlag.arguments) !== 0 && reader.bindingName(slot) === "arguments")
 			for (let parameter = formals; parameter < reader.header(Header.locals); parameter++)
 				if (reader.localKind(parameter) === LocalKind.arguments) return parameter;
@@ -759,7 +769,6 @@ class FunctionLowering implements PrivateScope {
 		const module = this.#declaration.placement.module;
 		const embedBindings = module?.embeds;
 		const embeds = embedBindings?.reads.get(this.#written.body);
-		const requireProjection = this.#requireProjection;
 		if (this.#isWaiting) {
 			const next = this.#goOn(this.#received);
 			if (next !== undefined) return next;
@@ -801,19 +810,6 @@ class FunctionLowering implements PrivateScope {
 				reader.seek(embed.end - 1);
 				continue;
 			}
-			const projected = requireProjection?.reads.get(reader.pc);
-			if (projected !== undefined) {
-				const position = origin + reader.position;
-				const target = this.#bindingTarget(projected.slot);
-				if (target !== undefined && target.kind !== "local")
-					throw new Error("A projected module.require must read the CommonJS wrapper binding");
-				if (projected.method) stack[height++] = UNREAD;
-				stack[height++] = target === undefined
-					? locals.read(locals, projected.slot, position)
-					: locals.read(target.locals, target.slot, position);
-				reader.seek(projected.end);
-				continue;
-			}
 			if (this.#spreadCalls) {
 				let args = this.#spreadArguments?.at(-1);
 				if (args?.after === reader.pc) {
@@ -840,7 +836,7 @@ class FunctionLowering implements PrivateScope {
 						this.#nameCalled(origin + plan.position, this.#textOf(0));
 					args = new SpreadArguments(
 						builder, plan, origin,
-						plan.method && !requireProjection?.calls.has(plan.pc) ? stack[height - 2] :
+						plan.method ? stack[height - 2] :
 							plan.construct || plan.directEval ? undefined :
 								this.#dynamic?.receiver(stack[height - 1]!),
 						plan.construct ? this.#textOf(0) : undefined,
@@ -1334,15 +1330,13 @@ class FunctionLowering implements PrivateScope {
 					else if (this.#formalValues !== undefined && operand < reader.header(Header.parameters))
 						locals.initialize(operand, value);
 					else if (
-						reader.localKind(operand) === LocalKind.variable ||
+						(reader.localKind(operand) === LocalKind.variable &&
+							!this.#moduleBody?.lexicalVariables?.has(operand)) ||
 						reader.localKind(operand) === LocalKind.arguments
 					)
 						locals.assign(locals, operand, value, storeAt, strict);
 					else locals.initialize(operand, value);
-					if (this.#tied === operand) {
-						locals.settle(operand);
-						this.#tied = NONE;
-					}
+					this.#settle(operand);
 					break;
 				}
 				case HirOp.WriteBinding:
@@ -1351,9 +1345,10 @@ class FunctionLowering implements PrivateScope {
 					const value = stack[height - 1]!;
 					const storeAt = this.#patterns?.storePosition(position) ?? position;
 					const target = this.#answerOf(operand);
-					if (target === undefined)
+					if (target === undefined) {
 						locals.assign(locals, operand, value, storeAt, strict);
-					else if (target.kind === "dynamic")
+						this.#settle(operand);
+					} else if (target.kind === "dynamic")
 						this.#writeDynamic(target, operand, value, position, storeAt, stack[height - 2]!);
 					else if (target.kind === "caller")
 						this.#declaration.caller!.write(this.#nameUser, target.binding, value,
@@ -1520,12 +1515,6 @@ class FunctionLowering implements PrivateScope {
 					if (this.#control?.skipsEntriesCall) break;
 					const isMethod = op === HirOp.CallMethod;
 					height -= isMethod ? operand + 1 : operand;
-					const requireAt = requireProjection?.calls.get(reader.pc);
-					if (requireAt !== undefined) {
-						stack.copyWithin(height - 1, height, height + operand + 1);
-						stack[height - 1] = this.#call(false, origin + requireAt, height, operand, "require");
-						break;
-					}
 					if (!this.#control?.protections?.length && tails?.has(reader.pc)) {
 						this.#callItself(position, height, operand);
 						break;
@@ -1566,7 +1555,14 @@ class FunctionLowering implements PrivateScope {
 						}
 						break;
 					}
-					const tied = reader.op === HirOp.InitializeBinding ? reader.operand : NONE;
+					// A `var` can store to the parameter of a `catch`, which finds it like its own.
+					const isTied =
+						reader.op === HirOp.InitializeBinding ||
+						(reader.op === HirOp.WriteBinding && reader.operand >= 0 &&
+							reader.localKind(reader.operand) === LocalKind.let);
+					const tied = isTied && !this.#moduleBody?.targets.has(reader.operand)
+						? reader.operand
+						: NONE;
 					if (tied !== NONE && locals.tie(tied)) this.#tied = tied;
 					if (reader.op === HirOp.EndDefault) reader.next();
 					const name = assignsFunction(reader.op)
@@ -1608,15 +1604,13 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.SpreadMethod:
 				case HirOp.SpreadConstruct: {
 					const args = this.#spreadArguments!.pop()!;
-					const requireAt = requireProjection?.calls.get(reader.pc);
-					const text = requireAt === undefined ? this.#textOf(operand) : "require";
+					const text = this.#textOf(operand);
 					const callee = stack[--height]!;
 					const receiver = args.plan.method ? stack[--height]! :
 						args.plan.construct ? undefined : this.#dynamic?.receiver(callee);
 					stack[height++] = this.#requiring(
 						this.#readArrayMethod(position, args.values[0]) ??
-							this.#finishSpread(args, callee, requireAt === undefined ? receiver : undefined,
-								text, requireAt === undefined ? position : origin + requireAt),
+							this.#finishSpread(args, callee, receiver, text, position),
 						position,
 					);
 					break;
@@ -2038,10 +2032,15 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	get #nameUser(): NameUser {
-		return (this.#user ??= {
+		if (this.#user !== undefined) return this.#user;
+		const isStrict = () => this.#strict;
+		return (this.#user = {
 			builder: this.#builder,
 			locals: this.#locals,
-			strict: this.#strict,
+			// A class is strict in the middle of code that isn't.
+			get strict() {
+				return isStrict();
+			},
 			reject: this.#declaration.placement.reject,
 		});
 	}
@@ -2081,9 +2080,10 @@ class FunctionLowering implements PrivateScope {
 		const { caller, placement } = this.#declaration;
 		if (!placement.script && placement.module !== undefined && placement.evalModuleScope === undefined)
 			throw new Rejection("unsupported", "Direct eval requires the module's live scope", position, position + 1);
-		let { pc: at } = this.#reader;
-		for (let scope: PrivateScope | undefined = this; scope; scope = scope.privatesAround) {
-			scope.show(layout, at, scope === this);
+		this.show(layout, this.#reader.pc, true);
+		let at = this.madeAt ?? 0;
+		for (let scope = this.privatesAround; scope; scope = scope.privatesAround) {
+			scope.show(layout, at, false);
 			at = scope.madeAt ?? 0;
 		}
 		return layout.finish(
@@ -2096,17 +2096,17 @@ class FunctionLowering implements PrivateScope {
 			this.#moduleBody !== undefined,
 			{
 				invocation: this.invocation,
-				isInitializer: this.#runsForClass,
+				isInitializer: FunctionLowering.#runsForClass(this),
 				superInvoker: () => this.#superInvoker(position),
 			},
 		);
 	}
 
-	/** Whether the code here runs as the value of a field or as a static element. */
-	get #runsForClass(): boolean {
-		for (let code: FunctionLowering | undefined = this; code; code = code.around) {
-			if (code.host !== undefined || code.invocation.isStatic) return true;
-			if ((code.#flags & BodyFlag.arrow) === 0) return false;
+	/** Whether `code` runs as the value of a field or as a static element. */
+	static #runsForClass(code: FunctionLowering): boolean {
+		for (let at: FunctionLowering | undefined = code; at; at = at.around) {
+			if (at.host !== undefined || at.invocation.isStatic) return true;
+			if ((at.#flags & BodyFlag.arrow) === 0) return false;
 		}
 		return false;
 	}

@@ -148,7 +148,10 @@ export class OpenClass<Made> {
 		const isShared =
 			(reader.operand & (ClassFlag.privateInKey | ClassFlag.containsDirectEval)) !== 0;
 		const elements = this.#elements();
-		const { functions, instanceBrand, staticBrand } = this.#declarePrivate(elements, isShared);
+		const { functions, instanceBrand, staticBrand } = this.#declarePrivate(
+			elements,
+			isShared,
+		);
 		const definition = beginClass(builder, this.parent, start);
 		let ownConstructor!: Element;
 		let count = 0;
@@ -171,17 +174,25 @@ export class OpenClass<Made> {
 		const settle = this.#tie(functions);
 		const local = this.#local;
 		// Its own name counts, or else the one that it gets from what it is assigned to.
-		const inferred = local === NONE ? this.#inferred : { name: reader.bindingName(local), key: undefined };
+		const inferred =
+			local === NONE
+				? this.#inferred
+				: { name: reader.bindingName(local), key: undefined };
 		const label = inferred.name ?? "";
-		const value = yield code.member(ownConstructor.at, `<class ${label || index}>`, label, {
-			constructorKind: definition.constructorKind,
-			ownClass: local === NONE ? undefined : locals.share(local),
-			instance: {
-				position: start,
-				brand: instanceBrand,
-				fields: elements.filter(isInstanceField).map((element) => this.#field(element)),
+		const value = yield code.member(
+			ownConstructor.at,
+			`<class ${label || index}>`,
+			label,
+			{
+				constructorKind: definition.constructorKind,
+				ownClass: local === NONE ? undefined : locals.share(local),
+				instance: {
+					position: start,
+					brand: instanceBrand,
+					fields: elements.filter(isInstanceField).map((element) => this.#field(element)),
+				},
 			},
-		});
+		);
 		this.value = value;
 		const prototype = linkClass(builder, definition, value, inferred.key);
 		if (local !== NONE) locals.initialize(local, value);
@@ -203,7 +214,12 @@ export class OpenClass<Made> {
 
 		for (const element of elements) {
 			const { kind, isPrivate, isStatic } = element;
-			if (isPrivate || kind === NONE || kind === MemberKind.constructor || kind === MemberKind.field)
+			if (
+				isPrivate ||
+				kind === NONE ||
+				kind === MemberKind.constructor ||
+				kind === MemberKind.field
+			)
 				continue;
 			const name = accessorName(element);
 			const method = yield code.member(
@@ -217,7 +233,11 @@ export class OpenClass<Made> {
 				isStatic ? value : prototype,
 				readKey(code, element),
 				method,
-				kind === MemberKind.getter ? "get" : kind === MemberKind.setter ? "set" : "method",
+				kind === MemberKind.getter
+					? "get"
+					: kind === MemberKind.setter
+						? "set"
+						: "method",
 				element.start,
 			);
 		}
@@ -262,8 +282,16 @@ export class OpenClass<Made> {
 			const isStatic = (flags & MemberFlag.static) !== 0;
 			const escapes = (flags & MemberFlag.escapes) !== 0;
 			elements.push({
-				kind, isStatic, escapes, start: origin + start, end: origin + end,
-				name, isPrivate, keyAt, at, key: undefined,
+				kind,
+				isStatic,
+				escapes,
+				start: origin + start,
+				end: origin + end,
+				name,
+				isPrivate,
+				keyAt,
+				at,
+				key: undefined,
 			});
 			name = undefined;
 			isPrivate = false;
@@ -293,7 +321,13 @@ export class OpenClass<Made> {
 				case HirOp.Static: {
 					reader.seek(pc + operand);
 					const isBlock = reader.op === HirOp.EndStaticBlock;
-					add(isBlock ? NONE : MemberKind.field, MemberFlag.static, position, reader.position, pc);
+					add(
+						isBlock ? NONE : MemberKind.field,
+						MemberFlag.static,
+						position,
+						reader.position,
+						pc,
+					);
 					break;
 				}
 				case HirOp.ClassName:
@@ -307,7 +341,10 @@ export class OpenClass<Made> {
 	/** Makes the private names, and a brand for each kind of object that has private methods. */
 	#declarePrivate(elements: ReadonlyArray<Element>, isShared: boolean) {
 		const functions: Array<PrivateFunction> = [];
-		const parts = new Map<string, Partial<Record<"method" | "get" | "set", HiddenBinding>>>();
+		const parts = new Map<
+			string,
+			Partial<Record<"method" | "get" | "set", HiddenBinding>>
+		>();
 		let instanceBrand: HiddenBinding | undefined;
 		let staticBrand: HiddenBinding | undefined;
 		const index = this.#index;
@@ -321,8 +358,14 @@ export class OpenClass<Made> {
 				continue;
 			}
 			const brand = isStatic
-				? (staticBrand ??= this.#declareName(`<class ${index} static brand>`, this.#start))
-				: (instanceBrand ??= this.#declareName(`<class ${index} instance brand>`, this.#start));
+				? (staticBrand ??= this.#declareName(
+						`<class ${index} static brand>`,
+						this.#start,
+					))
+				: (instanceBrand ??= this.#declareName(
+						`<class ${index} instance brand>`,
+						this.#start,
+					));
 			let known = parts.get(name);
 			if (known === undefined) {
 				this.#code.names.keyOf(label);
@@ -330,8 +373,15 @@ export class OpenClass<Made> {
 				this.privates.set(name, { key: brand, functions: known });
 			}
 			const part =
-				kind === MemberKind.getter ? "get" : kind === MemberKind.setter ? "set" : "method";
-			const binding = this.#declare(`<class ${index} ${accessorName(element)}>`, isShared);
+				kind === MemberKind.getter
+					? "get"
+					: kind === MemberKind.setter
+						? "set"
+						: "method";
+			const binding = this.#declare(
+				`<class ${index} ${accessorName(element)}>`,
+				isShared,
+			);
 			known[part] = binding;
 			functions.push({
 				element,
@@ -352,7 +402,11 @@ export class OpenClass<Made> {
 	/** A binding for the class alone, with the name of that in one context if it is in a cell. */
 	#declare(name: string, isCell = false): HiddenBinding {
 		const { builder, names, locals } = this.#code;
-		const variable = { owner: builder, variable: builder.newVariable(), key: names.keyOf(name) };
+		const variable = {
+			owner: builder,
+			variable: builder.newVariable(),
+			key: names.keyOf(name),
+		};
 		if (!isCell) return new HiddenBinding(name, variable);
 		const local = this.#local;
 		const shared = local === NONE ? undefined : locals.cell(local)?.context;
@@ -366,7 +420,10 @@ export class OpenClass<Made> {
 		if (this.#context === undefined) {
 			const size = builder.number(1, NO_SOURCE);
 			this.#context = { holder: new HiddenBinding(name, variable, place), size };
-			builder.write(variable.variable, emitRuntime(builder, "newContext", NO_SOURCE, [size]));
+			builder.write(
+				variable.variable,
+				emitRuntime(builder, "newContext", NO_SOURCE, [size]),
+			);
 			return this.#context.holder;
 		}
 		builder.setNumber(this.#context.size, this.#places);
@@ -474,7 +531,10 @@ export interface InstanceCode<Made> {
 }
 
 /** What `name`, with its `#`, stands for in `scope`, if a class of the program declares it. */
-export function privateNameIn(scope: PrivateScope, name: string): PrivateName | undefined {
+export function privateNameIn(
+	scope: PrivateScope,
+	name: string,
+): PrivateName | undefined {
 	for (let at: PrivateScope | undefined = scope; at !== undefined; at = at.privatesAround)
 		for (let index = at.classes.length - 1; index >= 0; index--) {
 			const found = at.classes[index]!.privates.get(name);

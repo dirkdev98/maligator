@@ -154,10 +154,7 @@ export class ResidentBodies {
 				Math.min(before.text.length, text.length) - this.#changed,
 			);
 		this.root =
-			names === options.names &&
-			// Whether `module.require` is that of the wrapper takes the whole module.
-			before.parsed.readsWrapperRequire === undefined &&
-			isSameGrammar(before.options, options)
+			names === options.names && isSameGrammar(before.options, options)
 				? {
 						written: program,
 						start: 0,

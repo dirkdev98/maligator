@@ -19,9 +19,12 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { isTypeScript, MODULE_BODY } from "../../src/compiler/graph.ts";
 import { locate } from "../../src/compiler/lowered-declaration.ts";
 import { loadsCommonJS } from "../../src/compiler/packages.ts";
-import { detectsModuleSyntax, nodeSyntaxMessage } from "../../src/compiler/source.ts";
-import type { AnalyzeOptions, lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import { lineStarts } from "../../src/compiler/source-locations.ts";
+import { detectsModuleSyntax, nodeSyntaxMessage } from "../../src/compiler/source.ts";
+import type {
+	AnalyzeOptions,
+	lowerModuleDeclarations,
+} from "../../src/compiler/source.ts";
 
 export const GOALS = ["module", "commonjs", "sloppy", "strict"] as const;
 export type Goal = (typeof GOALS)[number];
@@ -254,17 +257,40 @@ export function reportPath(tool: string): string {
 	);
 }
 
-/** Record maps have an emission order even though Node compares maps as unordered. */
+/**
+ * Where two values first differ, or undefined. Maps and sets have an emission order at every
+ * depth, which Node's deep equality ignores, so this walks them itself.
+ */
 export function firstDifference(
 	left: unknown,
 	right: unknown,
 	path = "$",
 ): string | undefined {
+	return (
+		orderedDifference(left, right, path) ??
+		(isDeepStrictEqual(left, right) ? undefined : path)
+	);
+}
+
+function orderedDifference(
+	left: unknown,
+	right: unknown,
+	path: string,
+): string | undefined {
+	if (left === right) return undefined;
+	if (
+		left === null ||
+		right === null ||
+		typeof left !== "object" ||
+		typeof right !== "object"
+	)
+		return Object.is(left, right) ? undefined : path;
+	if (Object.getPrototypeOf(left) !== Object.getPrototypeOf(right)) return path;
 	if (left instanceof Map && right instanceof Map) {
 		const keys = [...left.keys()];
 		if (!isDeepStrictEqual(keys, [...right.keys()])) return `${path}.keys`;
 		for (const key of keys) {
-			const nested = firstDifference(
+			const nested = orderedDifference(
 				left.get(key),
 				right.get(key),
 				`${path}[${JSON.stringify(key)}]`,
@@ -273,37 +299,25 @@ export function firstDifference(
 		}
 		return undefined;
 	}
-	if (isDeepStrictEqual(left, right)) return undefined;
-	if (
-		ArrayBuffer.isView(left) &&
-		ArrayBuffer.isView(right) &&
-		"length" in left &&
-		"length" in right &&
-		left.constructor === right.constructor
-	) {
+	if (left instanceof Set && right instanceof Set)
+		return orderedDifference([...left], [...right], `${path}.values`);
+	if (ArrayBuffer.isView(left) && ArrayBuffer.isView(right)) {
+		if (!("length" in left && "length" in right))
+			return isDeepStrictEqual(left, right) ? undefined : path;
 		if (left.length !== right.length) return `${path}.length`;
 		const a = left as NodeJS.TypedArray;
 		const b = right as NodeJS.TypedArray;
 		for (let index = 0; index < a.length; index++)
 			if (!Object.is(a[index], b[index])) return `${path}[${index}]`;
-		return path;
+		return undefined;
 	}
-	if (
-		left === null ||
-		right === null ||
-		typeof left !== "object" ||
-		typeof right !== "object" ||
-		Object.getPrototypeOf(left) !== Object.getPrototypeOf(right)
-	)
-		return path;
 	const a = left as Record<string, unknown>;
 	const b = right as Record<string, unknown>;
-	const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-	for (const key of keys) {
+	for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
 		const at = Array.isArray(left) ? `${path}[${key}]` : `${path}.${key}`;
 		if (!Object.hasOwn(a, key) || !Object.hasOwn(b, key)) return at;
-		const nested = firstDifference(a[key], b[key], at);
+		const nested = orderedDifference(a[key], b[key], at);
 		if (nested !== undefined) return nested;
 	}
-	return path;
+	return undefined;
 }
