@@ -166,7 +166,7 @@ export class Parcel {
 
 test("resolves a reused function's locked write against the current module scope", () => {
 	const text = "export function install() { Math.random = replacement; }";
-	const options = { ...MODULE, names: new NameTable(0) };
+	const options = { ...MODULE, lockedWriteSites: true, names: new NameTable(0) };
 	const before = parsed(text, options);
 	const revised = `const Math = chooser();\n${text}`;
 	const resident = new ResidentBodies(

@@ -38,6 +38,7 @@ import {
 } from "../tests/compiler/frontend-evidence.ts";
 import type { Goal, Outcome, SourceInput } from "../tests/compiler/frontend-evidence.ts";
 import { engineAccepts, withoutTypes } from "./fuzz/engine-verdict.ts";
+import { writeBuiltIns } from "./fuzz/syntax-built-ins.ts";
 import { mutate, reduceProgram, spansIn } from "./fuzz/syntax-mutation.ts";
 import type { SyntaxSpan } from "./fuzz/syntax-mutation.ts";
 import { writeVariables } from "./fuzz/syntax-variables.ts";
@@ -299,7 +300,8 @@ function withFile(module: LoweredModule, file: string, other: string): LoweredMo
 		) as Value;
 	};
 	return {
-		...module,
+		// An `import()` has the file that it is in.
+		...withFamilies(module, (ir) => ({ ...ir, names: renamed(ir.names) })),
 		inputs: renamed(module.inputs),
 		outline: (optimized) => {
 			const analyzed = module.outline(optimized);
@@ -468,7 +470,8 @@ function withoutSpans(module: LoweredModule): LoweredModule {
 
 /** Without the text and the places of code that calls for assets, and what tells of both. */
 export function withoutEmbedText(module: LoweredModule): LoweredModule {
-	const plain = (text: string) => text.replace(/\$_e\d+|\b[\w$.]+\(\.\.\.\)/g, "$$_e");
+	const plain = (text: string) =>
+		text.replace(/\$_e\d+|\b[\w$][\w$.]*\(\.\.\.\)/g, "$$_e");
 	const lowered = withFamilies(withoutSpans(module), (ir) => ({
 		...ir,
 		names: ir.names.map(plain),
@@ -511,6 +514,7 @@ interface Exclusion {
 	readonly without?: Comparison["without"];
 }
 
+const ENUM = /\b(?:export\s+)?(?:const\s+)?enum\s+([\w$]+)\s*\{[^{}]*\}/g;
 const isTyped = ({ file }: SourceInput) => file.endsWith(".ts");
 const isVerdict = ({ candidate, control }: Difference) =>
 	/^(?:accepts|rejects|crashes)/.test(candidate) && candidate !== control;
@@ -569,9 +573,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		covers: ({ text, ...input }, { path }) => {
 			if (path !== "$.goal") return false;
 			const isTypes = isTyped({ ...input, text });
-			const isCommonJS = engineAccepts("commonjs", text, isTypes);
+			// An enum takes a name as a class does, and the engine reads no enums.
+			const read = isTypes ? text.replace(ENUM, "class $1 {}") : text;
+			const isCommonJS = engineAccepts("commonjs", read, isTypes);
 			// The two only differ in what they say of a file that is neither.
-			if (isCommonJS === false && engineAccepts("module", text, isTypes) === false)
+			if (isCommonJS === false && engineAccepts("module", read, isTypes) === false)
 				return true;
 			const { format } = parseModuleGoal(input.file, text, "detect", new NameTable(0));
 			return isCommonJS !== undefined && isCommonJS === (format === "commonjs");
@@ -582,6 +588,17 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		covers: (input, found, policy) => {
 			const { goal, text } = input;
 			if (!isTyped(input) || isVerdict(found)) return false;
+			const enumless = text.replace(ENUM, (declaration) =>
+				declaration.replace(/\S/g, " "),
+			);
+			// An enum is code that no form without types has, so this is about the rest of the program.
+			if (enumless !== text) {
+				const rest = { ...input, text: enumless };
+				const left = differenceOf(rest, policy);
+				return (
+					left?.group === found.group && exclusionOf(rest, left, policy) !== undefined
+				);
+			}
 			const untyped = withoutTypes(goal, text)?.text ?? erasedSource(input);
 			const plain = { file: untypedFile(goal), goal, text: untyped };
 			if (
@@ -593,6 +610,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			const left = differenceOf(plain, policy);
 			return left === undefined || exclusionOf(plain, left, policy) !== undefined;
 		},
+	},
+	{
+		name: "a number as a key leaves the control the constant that an earlier key of that name had",
+		rewrite: withoutNumericKeys,
 	},
 	{
 		name: "a constant function in a block is that of the module in the control",
@@ -625,7 +646,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		name: "a variable of a CommonJS file called URL hides that of the host",
 		rewrite: ({ goal, text }) =>
 			goal === "commonjs"
-				? text.replace(/(?<=\b(?:var|let|const|class|function)\s+)URL\b/g, "URLS")
+				? text.replace(
+						/(?<=\b(?:class|function)\s+|\b(?:var|let|const)\b[^;=()]*)URL\b/g,
+						"URLS",
+					)
 				: undefined,
 	},
 	{
@@ -651,15 +675,39 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			goal === "commonjs" && /^(?:for|while|do)\b/.test(text) ? ` ${text}` : undefined,
 	},
 	{
+		name: "a private name as a value is no TypeScript, though a signature that has it is erased",
+		covers: (input, found) => isTyped(input) && isVerdict(found),
+		rewrite: ({ text }) => text.replace(/(?<![\w$.#]\s*)#[\w$]+(?=\s*[\])])/g, "0"),
+	},
+	{
+		name: "the text of a delete that always throws is never shown",
+		rewrite: ({ text }) => text.replace(/\bdelete(?=[\s(]*super\b)/g, "typeof"),
+	},
+	{
+		name: "an eval outside of a scope can't reach what a pattern in it declares",
+		covers: ({ text }) => /\beval\b/.test(text),
+		rewrite: withReachablePatterns,
+	},
+	{
+		name: "an optional link after arguments beside a spread keeps theirs to the parameters",
+		rewrite: ({ text }) =>
+			text.replace(/\barguments\s*\?\.(\s*\[)?/g, (_, key) => `arguments${key ?? "."}`),
+	},
+	{
 		name: "a load of any module is at another part of the code that does it",
 		without: withoutLoadPlaces,
+	},
+	{
+		name: "what is left of a list without its constants has no eval",
+		covers: ({ text }) => /\beval\b/.test(text),
+		rewrite: withoutConstantLists,
 	},
 	{
 		name: "a loader that the head of a for statement only reads goes nowhere",
 		rewrite: withoutLoopValues,
 	},
 	{
-		name: "a class, a function that is a var too, or what a catch gets can become a loader",
+		name: "a class, a function that is a var or a parameter of its own too, or what a catch gets can become a loader",
 		rewrite: withoutLoaderNames,
 	},
 	{
@@ -681,14 +729,19 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutParameterVariables,
 	},
 	{
-		name: "undefined, NaN or Infinity is a var of a block in a module",
+		name: "a built-in is a var of a block in a module",
+		// The name of a built-in starts with a capital, and what else does here is none.
 		rewrite: ({ goal, text }) =>
 			goal === "module" && /\bvar\b/.test(text)
-				? text
-						.replace(/\bundefined\b/g, "undefinez")
-						.replace(/\bNaN\b/g, "NaM")
-						.replace(/\bInfinity\b/g, "Infinitz")
+				? text.replace(
+						/\b(?:undefined|NaN|[A-Z][a-z]+)\b/g,
+						(name) => `${name.slice(0, -1)}_`,
+					)
 				: undefined,
+	},
+	{
+		name: "what is false is no reason for the control to skip what follows a ??",
+		rewrite: ({ text }) => text.replaceAll(/\?\?(?!=)/g, "||"),
 	},
 	{
 		name: "a class that gets another value still counts as a class where a variable gets it",
@@ -808,6 +861,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		without: withoutEmbedText,
 	},
 	{
+		name: "a function with a call for an asset seems to use the variables that its parameters hide",
+		covers: ({ text }) => text.includes(EMBED_SOURCE_MODULE),
+		rewrite: withoutHidingParameters,
+	},
+	{
 		name: "a var of a script called process is that of the host",
 		rewrite: ({ goal, text }) =>
 			(goal === "sloppy" || goal === "strict") && /\bvar\b/.test(text)
@@ -817,6 +875,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	{
 		name: "a pattern in a pattern checks its source ahead of a computed key",
 		rewrite: withoutComputedFirstKeys,
+	},
+	{
+		name: "a tag that starts with a call is called at its template",
+		rewrite: withoutCallsInTags,
 	},
 	{
 		name: "the optimizer loses the flow of a function called __proto__",
@@ -842,6 +904,16 @@ export function exclusionOf(
 		if (covers?.(input, found, policy) === false) continue;
 		if (rewrite === undefined && without === undefined) return name;
 		if (isEqualIn(input, [exclusion], policy)) return name;
+		if (isVerdict(found) && rounds > 0) {
+			// What one form explains can hide a difference of the records, or another verdict.
+			const text = rewrite?.(input);
+			const next = { ...input, text: text ?? input.text };
+			const left = text === undefined ? undefined : differenceOf(next, policy);
+			const isOther =
+				left?.candidate !== found.candidate || left.control !== found.control;
+			if (left !== undefined && isOther)
+				return exclusionOf(next, left, policy, rounds - 1) && SEVERAL;
+		}
 		others.push(exclusion);
 	}
 	if (isEqualIn(input, others, policy)) return SEVERAL;
@@ -929,6 +1001,11 @@ function withoutCatchVariables(input: SourceInput): string | undefined {
 	const root = readSyntaxFor(input.file, input.goal)(input.text);
 	let { text } = input;
 	let variables = "";
+	const functions = new Set(
+		(root?.children ?? [])
+			.filter(({ kind }) => kind === "FunctionDeclaration")
+			.map(({ children: [name] }) => input.text.slice(name!.start, name!.end)),
+	);
 	const exported = new Set(
 		Array.from(input.text.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from\b)/g), ([, names]) =>
 			names!.split(","),
@@ -937,9 +1014,8 @@ function withoutCatchVariables(input: SourceInput): string | undefined {
 			.map((name) => name.trim().split(/\s/)[0]!)
 			.filter(
 				(name) =>
-					!new RegExp(`\\bfunction ${name}\\b|\\bimport\\b[^;"']*\\b${name}\\b`).test(
-						input.text,
-					),
+					!functions.has(name) &&
+					!new RegExp(`\\bimport\\b[^;"']*\\b${name}\\b`).test(input.text),
 			),
 	);
 	for (const clause of root === undefined ? [] : spansIn(root)) {
@@ -961,23 +1037,21 @@ function withoutCatchVariables(input: SourceInput): string | undefined {
  * expressions, so that it doesn't count as the value of its name, or nothing if there are none.
  */
 function withoutNamedFunctions(input: SourceInput): string | undefined {
-	const root = readSyntaxFor(input.file, input.goal)(input.text);
-	const functions = new Map<number, SyntaxSpan>();
-	for (const statement of root === undefined ? [] : spansIn(root)) {
-		if (statement.kind !== "WithStatement") continue;
-		for (const declaration of spansIn(statement))
-			if (isVariables(input, declaration))
-				for (const { children } of declaration.children)
-					for (const child of children)
-						if (child.field === "init" && /Function/.test(child.kind))
-							functions.set(child.start, child);
-	}
-	let { text } = input;
-	for (const start of [...functions.keys()].sort((left, right) => right - left)) {
-		const { end } = functions.get(start)!;
-		text = `${text.slice(0, start)}(0, ${text.slice(start, end)})${text.slice(end)}`;
-	}
-	return functions.size === 0 ? undefined : text;
+	const seen = new Set<number>();
+	return edited(input, (statement, insert) => {
+		if (statement.kind !== "WithStatement") return;
+		for (const declaration of spansIn(statement)) {
+			if (!isVariables(input, declaration)) continue;
+			for (const { field, kind, start, end } of declaration.children.flatMap(
+				({ children }) => children,
+			)) {
+				if (field !== "init" || !/Function/.test(kind) || seen.has(start)) continue;
+				seen.add(start);
+				insert(start, "(0, ");
+				insert(end, ")");
+			}
+		}
+	});
 }
 
 /** The program where each function that a `using` declares is the last of two expressions. */
@@ -1038,11 +1112,11 @@ const NESTED = Array.from({ length: 5 }).reduce<string>(
 	"[^(){}]",
 );
 const OVERLOAD = new RegExp(
-	String.raw`(\bfunction\s*|[{;}]\s*(?:static\s+)?)(\*|[gs]et\b)(?=\s*(?:[\w$]+|"[^"]*"|'[^']*'|\[[^[\]]*\])\s*\(${NESTED}*\)\s*(?::[^{}=;]*)?(?:[;}\n]|$))`,
+	String.raw`(\bfunction\s*|[{;}](?:\s|//.*|/\*[^]*?\*/)*(?:static\s+)?)((?:async\s*)?\*|[gs]et\b)(?=\s*(?:[\w$]+|"[^"]*"|'[^']*'|\[(?:[^[\]]|\[[^[\]]*\])*\])\s*\(${NESTED}*\)\s*(?::(?:[^{}=;]|=>)*)?(?:[;}\n]|$))`,
 	"g",
 );
 
-/** The program without the `*`, `get` or `set` of each function that has no body. */
+/** The program without the `*`, `async *`, `get` or `set` of each function that has no body. */
 function withoutOverloads({ text }: SourceInput): string {
 	return text.replace(OVERLOAD, "$1 ");
 }
@@ -1060,11 +1134,18 @@ function withoutLoaderNames(input: SourceInput): string | undefined {
 		const name = part("id") ?? part("param");
 		if (name === undefined) return;
 		const written = input.text.slice(name.start, name.end);
-		if (kind === "FunctionDeclaration" && variables.has(written)) insert(name.end, "$0");
+		const isOther =
+			variables.has(written) ||
+			children.some(
+				(child) =>
+					child.field === "params" &&
+					new RegExp(`\\b${written}\\b`).test(input.text.slice(child.start, child.end)),
+			);
+		if (kind === "FunctionDeclaration" && isOther) insert(name.end, "$0");
 		if (kind === "ClassDeclaration") {
 			insert(start, `let ${written} = `);
 			insert(end, ";");
-		} else if (kind === "CatchClause") {
+		} else if (kind === "CatchClause" && !/\bcatch\b/.test(written)) {
 			insert(name.start, "$0", name.end);
 			insert(part("body")!.start + 1, ` let ${written} = $0;`);
 		}
@@ -1117,45 +1198,128 @@ function withoutClassDeclarations(input: SourceInput): string | undefined {
 	});
 }
 
+/** The program with an `eval` in each scope that starts with a pattern of its own names. */
+function withReachablePatterns(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, children }, insert) => {
+		for (const child of children) {
+			if (child.kind !== "VariableDeclaration" || isVariables(input, child)) continue;
+			if (!child.children.some(({ children: [id] }) => id?.kind === "ArrayPattern"))
+				continue;
+			const body = children.find(({ field }) => field === "body");
+			if (/^For/.test(kind) && body !== undefined) {
+				insert(body.start, "{ eval(); ");
+				insert(body.end, " }");
+			} else if (/^(?:Program|BlockStatement|StaticBlock|SwitchCase)$/.test(kind))
+				insert(child.end, "; eval();");
+		}
+	});
+}
+
+/** The module with other names for parameters that are called like one of its variables. */
+function withoutHidingParameters(input: SourceInput): string | undefined {
+	const written = ({ start, end }: SyntaxSpan) => input.text.slice(start, end);
+	const wordsIn = (spans: ReadonlyArray<SyntaxSpan>) =>
+		spans.flatMap((span) => written(span).match(/[\w$]+/g) ?? []);
+	const partsOf = (span: SyntaxSpan, name: string) =>
+		span.children.filter(({ field }) => field === name);
+	return edited(input, (program, insert) => {
+		if (program.kind !== "Program") return;
+		const declared = new Set(
+			program.children.flatMap((statement) =>
+				[
+					statement,
+					...statement.children,
+					...statement.children.flatMap((each) => each.children),
+				].flatMap((each) => wordsIn(partsOf(each, "id"))),
+			),
+		);
+		const renamed = new Set<number>();
+		for (const span of spansIn(program)) {
+			const hiding = wordsIn(partsOf(span, "params")).filter((name) =>
+				declared.has(name),
+			);
+			for (const inner of hiding.length === 0 ? [] : spansIn(span))
+				if (
+					inner.kind === "Identifier" &&
+					hiding.includes(written(inner)) &&
+					!partsOf(span, "id").includes(inner) &&
+					!renamed.has(inner.end)
+				) {
+					renamed.add(inner.end);
+					insert(inner.end, "$1");
+				}
+		}
+	});
+}
+
+/** The module with a statement for each constant that it declares. */
+function withoutConstantLists(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, children }, insert) => {
+		if (kind !== "Program") return;
+		for (const statement of children) {
+			const list = statement.kind.startsWith("Export")
+				? statement.children[0]
+				: statement;
+			if (list?.kind !== "VariableDeclaration") continue;
+			const [keywords] = /^(?:export\s+)?const\b|^/.exec(
+				input.text.slice(statement.start),
+			)!;
+			if (keywords === "") continue;
+			for (const [index, { end }] of list.children.slice(0, -1).entries()) {
+				const { start } = list.children[index + 1]!;
+				const comma = input.text.slice(end, start).replace(",", `; ${keywords} `);
+				insert(end, comma, start);
+			}
+		}
+	});
+}
+
 /** The program with a declaration of the `var` of each block function called as a built-in. */
 function withBlockFunctionVars(input: SourceInput): string | undefined {
 	if (input.goal !== "commonjs") return undefined;
+	const written = ({ start, end }: SyntaxSpan) => input.text.slice(start, end);
 	return edited(input, ({ kind, end, children }, insert) => {
 		const body = /Function/.test(kind)
 			? children.find(({ field }) => field === "body")
 			: undefined;
 		if (kind !== "Program" && body?.kind !== "BlockStatement") return;
-		const inner = (body?.children ?? children).flatMap((statement) =>
-			/Function/.test(statement.kind) ? [] : [statement],
-		);
-		for (const span of inner)
+		/** The statements of the function, each with the names that are lexical around it. */
+		const inner = (body?.children ?? children)
+			.filter((statement) => !/Function/.test(statement.kind))
+			.map((span) => ({ span, hidden: new Set<string>() }));
+		for (const { span, hidden } of inner)
 			if (/^(?:Function|Arrow|Method|Property|Static|Class)/.test(span.kind)) {
 				const name = span.children.find(({ field }) => field === "id");
 				if (span.kind !== "FunctionDeclaration" || name === undefined) continue;
-				const written = input.text.slice(name.start, name.end);
-				const isLexical = inner.some(
-					({ kind, start, end }) =>
-						kind === "VariableDeclaration" &&
-						new RegExp(`^(?:let|const)\\b[^;]*\\b${written}\\b`).test(
-							input.text.slice(start, end),
-						),
-				);
-				if ((LOCKED_MEMBERS.has(written) || LOADER_NAME.test(input.text)) && !isLexical)
-					insert(body === undefined ? end : body.end - 1, `;var ${written};`);
-			} else inner.push(...span.children);
+				if (hidden.has(written(name))) continue;
+				if (LOCKED_MEMBERS.has(written(name)) || LOADER_NAME.test(input.text))
+					insert(body === undefined ? end : body.end - 1, `;var ${written(name)};`);
+			} else {
+				const lexical = span.children
+					.filter((child) => child.kind === "VariableDeclaration")
+					.filter((child) => /^(?:let|const)\b/.test(written(child)))
+					.flatMap((child) => [...boundIn(input, child)]);
+				const around = new Set([...hidden, ...lexical]);
+				inner.push(...span.children.map((child) => ({ span: child, hidden: around })));
+			}
 	});
 }
 
 /** The program where each `var` that has the name `require` is only an assignment, if anything. */
 function withoutRequireVariables(input: SourceInput): string | undefined {
 	if (input.goal !== "commonjs") return undefined;
+	const isRequire = ({ children: [id] }: SyntaxSpan) =>
+		id !== undefined && /\brequire\b/.test(input.text.slice(id.start, id.end));
 	return edited(input, (span, insert) => {
-		for (const child of span.children)
-			if (
-				isVariables(input, child) &&
-				/\brequire\b/.test(input.text.slice(child.start, child.end))
-			)
-				insert(child.start, assignmentIn(span.kind), child.start + 3);
+		for (const child of span.children) {
+			if (!isVariables(input, child) || !child.children.some(isRequire)) continue;
+			insert(child.start, assignmentIn(span.kind), child.start + 3);
+			// What an assignment sets has no type.
+			for (const { field, start, end } of child.children.flatMap(({ children: [id] }) =>
+				id === undefined ? [] : id.children,
+			))
+				if (field === "typeAnnotation") insert(start, "", end);
+		}
 	});
 }
 
@@ -1248,6 +1412,15 @@ function withoutAsyncCalls(input: SourceInput): string | undefined {
 	});
 }
 
+/** The program where each key of an object that is a number is the text of that number. */
+function withoutNumericKeys(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, children: [key] }, insert) => {
+		if (kind !== "Property" || !key || !/^[.\d]/.test(input.text[key.start]!)) return;
+		const value = Number(input.text.slice(key.start, key.end).replace(/n$/, ""));
+		insert(key.start, JSON.stringify(String(value)), key.end);
+	});
+}
+
 /** The program with a name in each empty pattern of a `var`. */
 function withoutEmptyPatterns(input: SourceInput): string | undefined {
 	return edited(input, (declaration, insert) => {
@@ -1266,6 +1439,16 @@ function withoutComputedFirstKeys(input: SourceInput): string | undefined {
 	return edited(input, ({ kind, start, children: [first] }, insert) => {
 		if (kind === "ObjectPattern" && first && input.text[first.start] === "[")
 			insert(start + 1, "'': [], ");
+	});
+}
+
+/** The program with something ahead of each tag that can start with a call. */
+function withoutCallsInTags(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, children }, insert) => {
+		const tag = children.find(({ field }) => field === "tag");
+		if (kind !== "TaggedTemplateExpression" || !tag || tag.kind === "Identifier") return;
+		insert(tag.start, "(0, ");
+		insert(tag.end, ")");
 	});
 }
 
@@ -1302,7 +1485,7 @@ function withoutKeyLoops(input: SourceInput): string | undefined {
 		kind === "MetaProperty" ||
 		kind === "ImportExpression" ||
 		(kind === "Identifier" &&
-			/^(?:createRequire|require)$/.test(input.text.slice(start, end)));
+			/^(?:createRequire|getBuiltinModule|require)$/.test(input.text.slice(start, end)));
 	return edited(input, ({ kind, children }, insert) => {
 		if (kind !== "ForInStatement") return;
 		const part = (field: string) => children.find((child) => child.field === field)!;
@@ -1466,7 +1649,11 @@ function makeCase(
 	const withLoaders = isFile && from === undefined && choices.chance(0.2);
 	let text =
 		from === undefined
-			? (choices.chance(0.2) ? writeVariables : writeProgram)(choices, {
+			? choices.weighted([
+					[isFile ? 7 : 8, writeProgram],
+					[2, writeVariables],
+					[isFile ? 1 : 0, writeBuiltIns],
+				])(choices, {
 					goal,
 					isTyped,
 					size: 6 + choices.below(60),
@@ -1474,6 +1661,7 @@ function makeCase(
 					withSuspension: choices.chance(0.35),
 					withDynamicScope: choices.chance(0.12),
 					withLoaders,
+					withConstants: !withLoaders && choices.chance(0.15),
 				})
 			: excerpt(from.file, choices);
 	const read = readSyntaxFor(file, goal);

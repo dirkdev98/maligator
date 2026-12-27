@@ -1,8 +1,7 @@
 import { HELPER_MODULE } from "../../build-config-values.ts";
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
-import { FieldKind } from "./expressions-object.ts";
-import { BodyReader, HirOp } from "./hir.ts";
+import { BodyReader, FieldKind, HirOp } from "./hir.ts";
 import type { ModuleLink } from "./module-syntax.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import { NameTable } from "./names.ts";

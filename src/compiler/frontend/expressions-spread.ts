@@ -1,7 +1,7 @@
 import { Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { planArrayRead } from "./expressions-array-methods.ts";
 import type { ArrayRead } from "./expressions-array-methods.ts";
 import { arrayEntries, ArrayEmission } from "./expressions-array.ts";

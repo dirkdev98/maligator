@@ -1,7 +1,7 @@
 import { Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { arrayEntries } from "./expressions-array.ts";
 import { isArrayReader } from "./expressions-shape.ts";
 import { HirOp } from "./hir.ts";
@@ -22,7 +22,11 @@ export interface ArrayRead {
 	readonly skippedArgument?: MethodArgument;
 }
 
-/** Match only the literal shapes that the control can consume without making the array. */
+/**
+ * How the method that is called on a literal array can read its entries without the array. Nothing
+ * else can see that, unless reading an entry looks elsewhere: a hole asks the prototype and a
+ * spread its iterator. A separator that isn't a literal could run code as it becomes a string.
+ */
 export function planArrayRead(
 	reader: BodyReader,
 	array: number,

@@ -96,6 +96,9 @@ export function moduleObjectFields(
 			const value = moduleConstant(reader, pc + 2, end, scope, constants, embeds);
 			if (value === undefined) fields.delete(name);
 			else fields.set(name, value);
+		} else {
+			// Only a computed read asks for a number, but `1e309` is also the name `Infinity`.
+			fields.delete(name);
 		}
 		pc = end + 1;
 	}

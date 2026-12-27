@@ -44,7 +44,7 @@ import {
 	finishAsync,
 } from "../suspension-emission.ts";
 import type { AsyncEntry } from "../suspension-emission.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { sharesParameters } from "./arguments-mapping.ts";
 import { ClassNames } from "./classes-hidden.ts";
 import type { ClassField, ClassFunction, FieldCode, PrivateScope } from "./classes-hidden.ts";
@@ -110,7 +110,7 @@ import { patternedFormals, PatternLowering } from "./patterns.ts";
 import { Resources } from "./statements.ts";
 import { tailCalls } from "./tail-calls.ts";
 import type { TailCalls } from "./tail-calls.ts";
-import { valueText } from "./value-text.ts";
+import { ValueTexts } from "./value-text.ts";
 
 /** What a function doesn't say of what it becomes, as it depends on the code around it. */
 export interface Placement {
@@ -279,6 +279,13 @@ interface FieldValue {
 	readonly inferred: InferredName;
 }
 
+/** What the function of a tagged template gets. */
+interface TaggedArguments {
+	/** Where the template starts. */
+	readonly start: number;
+	readonly values: Array<number>;
+}
+
 /** What a function that ends with calls of itself has for those. */
 interface Loop {
 	readonly tails: TailCalls;
@@ -319,7 +326,7 @@ class FunctionLowering implements PrivateScope {
 	#async: AsyncEntry | undefined;
 	#arrays: Array<ArrayLiteral | SuperArguments> | undefined;
 	#objects: Array<ObjectLiteral> | undefined;
-	#templates: Array<TemplateLiteral | Array<number>> | undefined;
+	#templates: Array<TemplateLiteral | TaggedArguments> | undefined;
 	readonly #spreadCalls: SpreadCalls | undefined;
 	#consumers: Consumers | undefined;
 	#spreadArguments: Array<SpreadArguments> | undefined;
@@ -343,6 +350,7 @@ class FunctionLowering implements PrivateScope {
 	#batched = 0;
 	/** The local that functions wait for until its declaration gives it the last one. */
 	#tied = NONE;
+	#texts: ValueTexts | undefined;
 	#parametersByName: ReadonlyMap<number, number> | undefined;
 	/** By where a static block starts: the locals of its `var`s. */
 	#blockVariables: ReadonlyMap<number, Array<number>> | undefined;
@@ -1493,15 +1501,16 @@ class FunctionLowering implements PrivateScope {
 				if (cell === undefined)
 					throw new Rejection("unsupported", "The tagged template has no rebound site cell", quasi, quasi + 1);
 				const template = emitTemplateSite(builder, reader, cell, position, origin);
-				(this.#templates ??= []).push([template]);
+				(this.#templates ??= []).push({ start: quasi, values: [template] });
 				stack[height++] = 0;
 				break;
 			}
 			case HirOp.EndTemplateExpression: {
 				const template = this.#templates!.at(-1)!;
 				const value = stack[--height]!;
-				if (Array.isArray(template)) template.push(value);
-				else template.substitution(value, reader, position, origin);
+				if (template instanceof TemplateLiteral)
+					template.substitution(value, reader, position, origin);
+				else template.values.push(value);
 				break;
 			}
 			case HirOp.EndTemplate:
@@ -1509,8 +1518,15 @@ class FunctionLowering implements PrivateScope {
 				break;
 			case HirOp.EndTaggedTemplate:
 			case HirOp.EndTaggedMethod: {
-				this.#nameCalled(position, this.#textOf(1));
-				const args = this.#templates!.pop() as Array<number>;
+				const { start, values: args } = this.#templates!.pop() as TaggedArguments;
+				const text = this.#calleeText(1);
+				// A call in the tag can have the same position, which has one name. V8 has every tag
+				// where its template starts.
+				const known = this.#declaration.called;
+				const calledAt = known?.has(position) === true && known.get(position) !== text
+					? start
+					: position;
+				this.#nameCalled(calledAt, text);
 				height--;
 				const callee = stack[height - 1]!;
 				const method = op === HirOp.EndTaggedMethod;
@@ -1521,7 +1537,7 @@ class FunctionLowering implements PrivateScope {
 				} else if (object !== undefined) args.unshift(object);
 				stack[height - 1] = builder.emit(
 					method || object !== undefined ? Op.CallMethod : Op.CallValue,
-					position,
+					calledAt,
 					callee,
 					builder.operandList(args),
 					args.length,
@@ -1817,7 +1833,7 @@ class FunctionLowering implements PrivateScope {
 			case HirOp.SpreadMethod:
 			case HirOp.SpreadConstruct: {
 				const args = this.#spreadArguments!.pop()!;
-				const text = this.#textOf(operand);
+				const text = this.#calleeText(operand);
 				const callee = stack[--height]!;
 				const receiver = args.plan.method ? stack[--height]! :
 					args.plan.construct ? undefined : this.#dynamic?.receiver(callee);
@@ -2707,7 +2723,14 @@ class FunctionLowering implements PrivateScope {
 
 	/** How V8 names the value below the last `depth` ones. */
 	#textOf(depth: number): string {
-		return valueText(this.#reader, depth, this.#origin, this.#declaration.called);
+		return (this.#texts ??= new ValueTexts(this.#reader, this.#origin))
+			.at(depth, this.#declaration.called);
+	}
+
+	/** The same for the function of the current operation, for a call of what that returns. */
+	#calleeText(depth: number): string {
+		return (this.#texts ??= new ValueTexts(this.#reader, this.#origin))
+			.ofCallee(depth, this.#declaration.called);
 	}
 
 	#nameIterated(at: number, text: string): void {

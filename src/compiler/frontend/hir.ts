@@ -26,7 +26,7 @@ import type { NameTable } from "./names.ts";
  * The numbers are part of sealed bytes and mean nothing outside HIR. Zero is no operation, so
  * that a cleared word never passes for one.
  */
-export const HirOp = {
+const operations = {
 	// The position of an operator is that of its token, as V8 reports it.
 	Add: 1,
 	Sub: 2,
@@ -374,6 +374,12 @@ export const HirOp = {
 	With: 254,
 	EndWith: 255,
 } as const;
+
+/**
+ * The operations as a copy of the literal. V8 makes a hash table of a literal with 128 or more
+ * properties, so that each `HirOp.x` would be a lookup. In a copy it is a constant.
+ */
+export const HirOp: typeof operations = { ...operations };
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
 
@@ -745,7 +751,10 @@ export const OPERATIONS: ReadonlyArray<Operation | undefined> = (() => {
 	for (const [name, code] of Object.entries(HirOp)) {
 		if (code < 1 || code >= table.length || table[code] !== undefined)
 			throw new Error(`HIR operation ${name} can't have the code ${code}`);
-		table[code] = { name, ...effects[name as keyof typeof HirOp] };
+		const { pops, pushes, operand, ssa, symbol, takenBy, ends, within, isLoop } =
+			effects[name as keyof typeof HirOp];
+		// All rows have all properties, in one order, so that reading one is the same for each row.
+		table[code] = { name, pops, pushes, operand, ssa, symbol, takenBy, ends, within, isLoop };
 	}
 	return table;
 })();

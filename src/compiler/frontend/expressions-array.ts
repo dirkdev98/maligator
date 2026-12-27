@@ -1,7 +1,7 @@
 import { Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 

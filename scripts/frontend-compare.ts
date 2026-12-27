@@ -44,6 +44,7 @@ import { argumentsRecordComparison, staticBlockCellComparison } from "../tests/c
 import {
 	nestedPatternComparison,
 	overwrittenFamilyComparison,
+	tagPositionComparison,
 } from "../tests/compiler/frontend-evidence-lowering.ts";
 import type {
 	Goal,
@@ -466,7 +467,8 @@ function compareWhole(
 		if ("before" in row && row.before !== undefined) {
 			const lowered =
 				overwrittenFamilyComparison(left, reference) ??
-				nestedPatternComparison(input, left, reference);
+				nestedPatternComparison(input, left, reference) ??
+				tagPositionComparison(input, left, reference);
 			if (lowered !== undefined) {
 				recordExclusions(lowered);
 				row = compare(reference);

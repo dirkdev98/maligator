@@ -85,6 +85,10 @@ export class TypeEdits {
 	}
 
 	render(source: string): string {
+		return this.erase(source).text;
+	}
+
+	erase(source: string): ErasedText {
 		const ranges = this.#ranges;
 		const order = this.#replacements.map((_, index) => index);
 		// A declaration can be found to have no runtime body after its inner edits.
@@ -100,6 +104,7 @@ export class TypeEdits {
 		});
 		let at = 0;
 		let result = "";
+		const added: Array<number> = [];
 		for (const i of order) {
 			const start = ranges[i * 2]!;
 			const end = ranges[i * 2 + 1]!;
@@ -109,8 +114,41 @@ export class TypeEdits {
 				source.slice(at, start) +
 				replacement +
 				blank(source, Math.min(end, start + replacement.length), end);
+			if (replacement.length > end - start) added.push(start, result.length - end);
 			at = end;
 		}
-		return at === 0 && result === "" ? source : result + source.slice(at);
+		return new ErasedText(
+			at === 0 && result === "" ? source : result + source.slice(at),
+			added,
+		);
+	}
+}
+
+/** What is left of a source without its types. */
+export class ErasedText {
+	readonly text: string;
+	/** Where an edit left more than it took, and how much more there is of the text from there on. */
+	readonly #added: ReadonlyArray<number>;
+
+	constructor(text: string, added: ReadonlyArray<number> = []) {
+		this.text = text;
+		this.#added = added;
+	}
+
+	/** The code that was from `start` to `end` in the source. */
+	slice(start: number, end: number): string {
+		return this.text.slice(this.#offsetOf(start), this.#offsetOf(end));
+	}
+
+	#offsetOf(at: number): number {
+		const added = this.#added;
+		let low = 0;
+		let high = added.length / 2;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (added[2 * middle]! < at) low = middle + 1;
+			else high = middle;
+		}
+		return low === 0 ? at : at + added[2 * low - 1]!;
 	}
 }

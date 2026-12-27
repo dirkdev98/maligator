@@ -76,6 +76,8 @@ export class Locals {
 	#before: Map<string, number> | undefined;
 	/** The same for all code that is a part of this function. */
 	#parts: Map<string, number> | undefined;
+	/** By name: how many declarations of it this code has. */
+	#counts: Map<string, number> | undefined;
 
 	constructor(
 		builder: SsaBuilder,
@@ -117,9 +119,16 @@ export class Locals {
 	/** Has the numbers of its names go on from those of the code that comes before it. */
 	#numberAmong({ locals, isAhead }: HostLocals): void {
 		const parts = (locals.#parts ??= new Map<string, number>());
-		const before = (this.#before = new Map<string, number>(parts));
 		if (isAhead) locals.#before = parts;
-		else locals.#countNames(before);
+		else if (locals.#counts === undefined)
+			locals.#countNames((locals.#counts = new Map<string, number>()));
+		// A class can have as many fields as names, so this only looks at those of this code.
+		const before = (this.#before = new Map<string, number>());
+		const reader = this.#reader;
+		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
+			const name = reader.bindingName(slot);
+			before.set(name, (parts.get(name) ?? 0) + (isAhead ? 0 : (locals.#counts!.get(name) ?? 0)));
+		}
 		this.#countNames(parts);
 	}
 

@@ -18,7 +18,7 @@ import {
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { build, buildWithCandidate } from "../../src/driver/build.ts";
 import { Trace } from "../../src/driver/trace.ts";
-import { embeddedModuleComparison } from "./frontend-evidence.ts";
+import { analyzeOptions, embeddedModuleComparison } from "./frontend-evidence.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 function compare(
@@ -411,7 +411,10 @@ test.each(SOURCE_PARTS)("matches complete compiler source files, part %i", (part
 			const actual = analyzeLoweredModule(comparison.candidate);
 			const expected = analyzeLoweredModule(comparison.control);
 			if (
-				!isDeepStrictEqual(comparison.candidate.declarations, comparison.control.declarations)
+				!isDeepStrictEqual(
+					comparison.candidate.declarations,
+					comparison.control.declarations,
+				)
 			)
 				differences.push(`${file} declarations`);
 			else if (!isDeepStrictEqual(comparison.candidate.inputs, comparison.control.inputs))
@@ -449,4 +452,14 @@ test.each(SOURCE_PARTS)("matches complete compiler source files, part %i", (part
 	}
 	expect(accepted).toBeGreaterThan(0);
 	expect(differences, `${equal} of ${accepted} whole files agree`).toEqual([]);
+});
+
+test("an eval beside a constant is lowered again once that has another name", () => {
+	const options: AnalyzeOptions = { ...analyzeOptions("module"), evalPolicy: true };
+	const [first, second] = ["limit", "bound"].map((name) => {
+		const source = `const ${name} = 1, value = eval("limit");`;
+		const module = lowerCandidateModule("fixture.mjs", "dependency", source, options);
+		return module.declarations.find(({ name }) => name === MODULE_BODY)!.identity;
+	});
+	expect(first).not.toBe(second);
 });

@@ -113,6 +113,7 @@ import type { ParsedFunction, ParsedProgram } from "./parser.ts";
 import { Rejection } from "./rejection.ts";
 import { Context } from "./resident.ts";
 import type { ResidentModule } from "./resident.ts";
+import { ErasedText } from "./type-syntax-edits.ts";
 import { verifyFunction } from "./verify-hir.ts";
 
 interface Unit extends ModuleOutlineUnit {
@@ -187,7 +188,7 @@ export function lowerCandidateModule(
 	candidate: CandidateOptions = {},
 ): LoweredModule {
 	if (candidate.parsed instanceof Rejection) throw candidate.parsed;
-	let erased: string | undefined;
+	let erased: ErasedText | undefined;
 	const names = candidate.parsed?.names ?? candidate.names ?? new NameTable(0);
 	const script = options.script !== undefined;
 	const json = options.commonJS !== undefined && id.endsWith(".json");
@@ -230,6 +231,12 @@ export function lowerCandidateModule(
 						!options.commonJS && !options.evalPolicy,
 						writesLocked,
 					),
+				lockedWriteSites:
+					!script &&
+					!runtimeSource &&
+					!options.mutablePrimordials &&
+					isProjectModule(id) &&
+					writesLocked(),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
 			},
@@ -448,7 +455,9 @@ export function lowerCandidateModule(
 			) ||
 			program.dynamicImports?.some(
 				({ specifier }) => specifier !== undefined && canLoad(specifier),
-			) === true,
+			) === true ||
+			// The name can come from a variable, and then no property has it.
+			(input.includes("getBuiltinModule") && text().includes("getBuiltinModule")),
 		meta: program.importMeta !== undefined,
 		workers:
 			options.aliases !== undefined ||
@@ -986,7 +995,8 @@ export function lowerCandidateModule(
 					return true;
 				return items.some((item) => {
 					if (!item.initialized || item.enum !== undefined) return false;
-					if (item.pattern !== undefined) return true;
+					// Its declaration asks a resource for the method that disposes of it.
+					if (item.pattern !== undefined || item.resource) return true;
 					return !initializerRunsNoCode(
 						reader,
 						item.from,
@@ -1009,7 +1019,12 @@ export function lowerCandidateModule(
 			const kind = effectiveKind(item);
 			if (
 				kind !== LocalKind.const &&
-				!(kind === LocalKind.variable && table && !literal?.frozen)
+				!(
+					kind === LocalKind.variable &&
+					table &&
+					!literal?.frozen &&
+					single.has(item.name)
+				)
 			)
 				continue;
 			const fields =
@@ -1027,7 +1042,7 @@ export function lowerCandidateModule(
 				fields,
 			});
 		}
-		objects.push(...lateObjects);
+		for (const object of lateObjects) objects.push(object);
 	}
 	const objectNames = new Set(objects.map(({ name }) => name));
 	const loadedExports: Array<{ family: string; slot?: number }> = [];
@@ -1360,7 +1375,7 @@ export function lowerCandidateModule(
 					parsed.functions,
 					names,
 					scope,
-					parsed.statementBoundaries,
+					parsed,
 				);
 	const shape: ModuleShape = {
 		id,
@@ -1429,7 +1444,7 @@ export function lowerCandidateModule(
 		describesCalls: describesCallsIn(runtimeSource, lowered),
 		lap,
 		outline(optimized) {
-			candidate.frontend?.retainSource(input, erased ?? input);
+			candidate.frontend?.retainSource(input, erased?.text ?? input);
 			return finalizeModuleOutline(
 				{
 					shape,
@@ -1600,7 +1615,10 @@ export function lowerCandidateModule(
 				}
 				const taken = new Set<string>();
 				const extended = new Set<string>();
-				const inert = inertInitializer(reader, binding.from, binding.to, taken, extended);
+				// A resource is asked for its method right away, and a getter can answer that.
+				const inert =
+					!binding.resource &&
+					inertInitializer(reader, binding.from, binding.to, taken, extended);
 				items.push({
 					names: mentions,
 					binds: [binding.name],
@@ -1775,11 +1793,15 @@ export function lowerCandidateModule(
 	}
 
 	function text(): string {
-		return (erased ??= typeEdits?.render(input) ?? input);
+		return withoutTypes().text;
+	}
+
+	function withoutTypes(): ErasedText {
+		return (erased ??= typeEdits?.erase(input) ?? new ErasedText(input));
 	}
 
 	function identitySlice(start: number, end: number): string {
-		const source = text();
+		const source = withoutTypes();
 		const { requests } = embeds;
 		let first = 0;
 		let after = requests.length;

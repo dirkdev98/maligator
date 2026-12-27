@@ -1,0 +1,30 @@
+import { describe, expect, test } from "vitest";
+import { traceInEngine, traceOfRecords } from "../../scripts/fuzz/running.ts";
+import { RUNNING_GOALS, writeRunning } from "../../scripts/fuzz/syntax-running.ts";
+import { Choices } from "../../scripts/fuzz/syntax.ts";
+
+const PROGRAMS = 150;
+
+describe("the records of a program do what V8 does", () => {
+	test.each(RUNNING_GOALS)("with random programs: %s", (goal) => {
+		const different = [];
+		for (let seed = 1; seed <= PROGRAMS; seed++) {
+			const source = writeRunning(new Choices(seed), 6, goal);
+			const engine = traceInEngine(goal, source);
+			const records = traceOfRecords(goal, source);
+			if (engine.join() !== records.join())
+				different.push({ seed, source, engine, records });
+		}
+		expect(different).toStrictEqual([]);
+	});
+
+	test.each([
+		["module", "t(this); t(typeof exports)", ["undefined", '"undefined"']],
+		["commonjs", "t(this === exports); t(__filename)", ["true", '"written.js"']],
+		["script", "var a; t(this.a === a); let b; t('b' in this)", ["true", "false"]],
+	] as const)("in the scope of its file: %s", (goal, source, values) => {
+		const trace = [...values, "undefined"];
+		expect(traceOfRecords(goal, source)).toStrictEqual(trace);
+		expect(traceInEngine(goal, source)).toStrictEqual(trace);
+	});
+});

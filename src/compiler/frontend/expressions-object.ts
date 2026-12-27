@@ -10,11 +10,9 @@ import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { HiddenBinding } from "./classes-hidden.ts";
 import type { ClassFunction, ClassNames } from "./classes-hidden.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { BodyFlag, FieldKind, Header, HirOp } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
-
-export { FieldKind } from "./hir.ts";
 
 /** Whether the entry gives a function the method form of its name and invocation. */
 export function isMethod(kind: number): boolean {

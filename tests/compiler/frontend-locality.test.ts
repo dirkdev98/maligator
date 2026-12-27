@@ -775,6 +775,41 @@ export { crane };
 		},
 	);
 
+	const reads = "export function read() {return 1}";
+	// What is left of each type is longer than what was written there.
+	describe.each([
+		["a string that an assertion keeps from being a directive", '"harbour" as const;\n'],
+		[
+			"powers of values with an assertion",
+			"const a=-2 as number ** 2;\nconst b=-3 as number ** 2;\n",
+		],
+		[
+			"arrow functions with a return type of no ASCII on their line",
+			"type 文 = number;\nconst a = ():\n文 => 1;\nconst b = ():\n文 => 2;\n",
+		],
+	])("gives what a clean job gives after an edit of a function behind %s", (_, above) => {
+		const before = `interface Ship {}\n${above}${reads}`;
+		const after = before.replace("return 1", "return 7");
+
+		test.each(["memory", "the store"] as const)("from %s", (from) => {
+			const { outline, work } = edited(from, before, after);
+			expect(outline).toEqual(clean(after));
+			expect(work.lowered).toBe(1);
+		});
+
+		test("with the summaries of the version before only", () => {
+			const analyze = (text: string, previous?: Compiled["outline"]["families"]) =>
+				analyzeLoweredModule(
+					lowerCandidateModule("harbour.ts", "dependency", text, { digest: sha256, previous }),
+				);
+			const old = analyze(before);
+			const edit = analyze(after, old.outline.families);
+			expect(edit.outline).toEqual(analyze(after).outline);
+			// It throws if the record of the function isn't what the text gives now.
+			expect(() => edit.family("read")).not.toThrow();
+		});
+	});
+
 	test("keeps what an arrow function that stays uses of the one around it", () => {
 		const before = `export function ship(length) {
 	const read = () => {

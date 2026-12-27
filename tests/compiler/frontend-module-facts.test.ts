@@ -37,6 +37,7 @@ function parse(source: string, commonJS = false) {
 		goal: commonJS ? "script" : "module",
 		commonJS,
 		runtimeImports: commonJS,
+		lockedWriteSites: true,
 	});
 	if (parsed instanceof Rejection) throw parsed;
 	return parsed;
@@ -49,8 +50,9 @@ function control(source: string, commonJS = false): ESTree.Program {
 }
 
 function candidateWrites(source: string) {
-	const { program, functions, names } = parse(source);
-	return moduleLockedWrites(source, program, functions, names, new Map());
+	const parsed = parse(source);
+	const { program, functions, names } = parsed;
+	return moduleLockedWrites(source, program, functions, names, new Map(), parsed);
 }
 
 const writeSources = [

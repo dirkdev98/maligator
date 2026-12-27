@@ -1,7 +1,7 @@
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { NameTable } from "./names.ts";
-import { seekConsumer } from "./outer-uses.ts";
+import { Consumers } from "./outer-uses.ts";
 
 /**
  * The operations whose value the function returns from inside of an expression, so that the
@@ -19,9 +19,9 @@ export interface OwnNames {
 }
 
 /**
- * The tail calls of a strict function that is an expression, or undefined if it has none. As in
- * the production frontend, a call of something else with the name of the function counts for
- * whether it has any, though it stays a call.
+ * The tail calls of a strict function that is an expression, or undefined if it has none. A call
+ * of something else with the name of the function counts for whether it has any, though it stays
+ * a call. Nothing gains by that: it has the records equal those of the production frontend.
  */
 export function tailCalls(
 	written: FunctionHir,
@@ -35,12 +35,13 @@ export function tailCalls(
 	/** By the operation that ends a region of a value: the one that starts it. */
 	const starts = new Map<number, number>();
 	const returns: Array<number> = [];
+	const consumers = new Consumers();
 	while (reader.next()) {
 		const { op, operand, pc } = reader;
 		switch (op) {
 			case HirOp.CalleeBinding:
 				if (!isSpelled(operand)) break;
-				seekConsumer(reader);
+				consumers.seek(reader);
 				if (reader.op === HirOp.Call) calls.set(reader.pc, pc);
 				reader.seek(pc);
 				break;

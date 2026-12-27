@@ -1583,7 +1583,8 @@ class Parser {
 			(strict ? Context.strict : 0) |
 			(this.#embedCalls === undefined ? 0 : Context.embeds) |
 			(this.#isDynamic ? Context.dynamic : 0);
-		if (!isArrow) return context;
+		// An erased expression is parsed on its own, so no function is open around its arrow function.
+		if (!isArrow || this.#functionDepth === 0) return context;
 		const { classFlags, initializer, isMember } = this.#open[this.#receiverDepth]!;
 		return (
 			context |
@@ -1630,8 +1631,8 @@ class Parser {
 		scanner.scan();
 		const sites = resident.sites(found, start);
 		if (sites !== undefined) {
-			if (sites.templates.length > 0) (this.#templateSites ??= []).push(...sites.templates);
-			if (sites.dynamicImports.length > 0) (this.#dynamicImports ??= []).push(...sites.dynamicImports);
+			for (const site of sites.templates) (this.#templateSites ??= []).push(site);
+			for (const site of sites.dynamicImports) (this.#dynamicImports ??= []).push(site);
 			for (const [position, span] of sites.embedCalls) this.#embedCalls!.set(position, span);
 			this.#importMeta ??= sites.importMeta;
 		}
@@ -1825,7 +1826,7 @@ class Parser {
 			// Tail discovery is screened by the decoded name's raw spelling. That of a type doesn't
 			// count: the identity of a declaration has its text without them.
 			const { text } = this.#scanner;
-			const body = (this.#typeEdits?.render(text) ?? text).slice(bodyStart, end);
+			const body = (this.#typeEdits?.erase(text) ?? text).slice(bodyStart, end);
 			for (const [name, calls] of escapedCalls)
 				if (body.includes(this.#names.text(name)))
 					for (const at of calls) writer.changeOperation(at, HirOp.CalleeBinding);
@@ -3598,61 +3599,80 @@ class Parser {
 		return this.#shape;
 	}
 
+	/** Only the steps of nearly every file, for the same reason as `#runDrive`. */
 	#grammarStep(step: number): number {
 		const frames = this.#continuations;
 		switch (step) {
-			case Grammar.erasedExpression: return this.#startErasedExpression();
-			case Grammar.endErasedExpression: return this.#endErasedExpression();
-			case Grammar.functionDirectiveTypes: return this.#functionDirective();
-			case Grammar.asyncTypedIdentifier: {
-				const { probe, start, name } = this.#typedAsync!;
-				this.#typedAsync = undefined;
-				return this.#typeStep(probe, (arrow) => {
-					if (arrow) {
-						this.#queueArrow(start, undefined, NO_NAME, 0, start, BodyFlag.async);
-						return Grammar.arrow;
-					}
-					this.#name = name;
-					this.#escapedName = false;
-					this.#use(HirOp.ReadBinding, name, start);
-					this.#shape = Shape.name;
-					return Grammar.done;
-				});
-			}
-			case Grammar.formalsAfterType: {
-				const arity = frames.pop();
-				const prologue = frames.pop();
-				const count = frames.pop();
-				return this.#formals(frames.pop(), count, prologue, arity);
-			}
-			case Grammar.nextDeclarationAfterType: {
-				const resource = frames.pop() || undefined;
-				const start = frames.pop();
-				return this.#nextDeclaration(frames.pop() as LocalKind, start, resource as ResourceOp | undefined);
-			}
-			case Grammar.statement: return this.#startStatement(false, false);
-			case Grammar.singleStatement: return this.#startStatement(true, false);
-			case Grammar.clauseStatement: return this.#startStatement(false, true);
 			case Grammar.statementList: return this.#listItem(false);
-			case Grammar.clauseList: return this.#listItem(true);
-			case Grammar.endBlock: return this.#endBlock();
-			case Grammar.endResources:
-				this.#closeResources();
-				return Grammar.done;
+			case Grammar.statement: return this.#startStatement(false, false);
 			case Grammar.expressionStatement: {
 				const token = frames.pop() as Token;
 				const isPart = frames.pop() !== 0;
 				const end = frames.pop();
 				return this.#endExpressionStatement(frames.pop(), end, isPart, token);
 			}
-			case Grammar.returnValue: return this.#endValueStatement(HirOp.Return, frames.pop());
-			case Grammar.throwValue: return this.#endValueStatement(HirOp.Throw, frames.pop());
-			case Grammar.endPart:
-				this.#depth--;
+			case Grammar.declarationValue: {
+				const isTarget = frames.pop() !== 0;
+				const from = frames.pop();
+				const name = frames.pop();
+				const slot = frames.pop();
+				const start = frames.pop();
+				const resource = frames.pop() as ResourceOp | 0;
+				const statement = frames.pop();
+				return this.#endDeclarationValue(frames.pop() as LocalKind, statement, resource || undefined, start, slot, name, from, isTarget);
+			}
+			case Grammar.declarationEnd:
+				this.#semicolon();
 				return Grammar.done;
+			case Grammar.returnValue: return this.#endValueStatement(HirOp.Return, frames.pop());
+			case Grammar.endFunctionList: return this.#endFunctionList(frames.pop());
+			case Grammar.functionBody: {
+				const parametersStart = frames.pop();
+				const self = frames.pop();
+				return this.#startFunctionBody(frames.pop(), self, parametersStart);
+			}
+			case Grammar.endFunction: {
+				const parameters = frames.pop();
+				const parametersStart = frames.pop();
+				const self = frames.pop();
+				return this.#endFunction(frames.pop(), self, parametersStart, parameters);
+			}
+			case Grammar.arrow: return this.#arrow();
+			case Grammar.arrowHead: {
+				const inHead = frames.pop() !== 0;
+				const start = frames.pop();
+				const types = this.#types;
+				const count = this.#formalCount;
+				if (types !== undefined && this.#at(Token.Colon))
+					return this.#typeStep(types.arrowReturn(this.#scanner.previousEnd - 1),
+						() => this.#arrowBody(start, inHead, count));
+				return this.#arrowBody(start, inHead, count);
+			}
+			case Grammar.arrowValue: {
+				this.#headDepth = frames.pop();
+				const hasPrologue = frames.pop() !== 0;
+				const parameters = frames.pop();
+				const start = frames.pop();
+				this.#current.entry = hasPrologue ? start : this.#expressionEntry(this.#shape);
+				this.#writer.emit(HirOp.Return, 0, this.#start);
+				return this.#endArrow(this.#closeFunction(parameters, this.#scanner.previousEnd), start);
+			}
+			case Grammar.arrowBlock: {
+				const hasPrologue = frames.pop() !== 0;
+				const parameters = frames.pop();
+				const start = frames.pop();
+				if (hasPrologue) this.#current.entry = start;
+				const written = this.#closeFunction(parameters, this.#scanner.tokenEnd);
+				this.#scanner.scan();
+				return this.#endArrow(written, start);
+			}
 			case Grammar.endTest:
 				this.#expect(Token.CloseParen);
 				return Grammar.done;
+			case Grammar.endPart:
+				this.#depth--;
+				return Grammar.done;
+			case Grammar.singleStatement: return this.#startStatement(true, false);
 			case Grammar.ifTest: {
 				const links = frames.pop();
 				this.#writer.open(HirOp.If, frames.pop());
@@ -3660,6 +3680,32 @@ class Parser {
 				return this.#conditionalPart();
 			}
 			case Grammar.ifBody: return this.#afterIfBody(frames.pop());
+			case Grammar.endBlock: return this.#endBlock();
+			case Grammar.endResources:
+				this.#closeResources();
+				return Grammar.done;
+			case Grammar.endLoopBody:
+				this.#current.targets.pop();
+				return Grammar.done;
+			case Grammar.endTopLevelFunction: {
+				const exportedAs = frames.pop();
+				return this.#endTopLevelFunction(this.#closedFunction!, frames.pop(), exportedAs);
+			}
+			case Grammar.objectMethod: return this.#objectMethod(this.#methodMode);
+			case Grammar.endObjectMethod: {
+				const mode = frames.pop();
+				return this.#endObjectMethod(this.#closedFunction!, frames.pop(), mode);
+			}
+			default: return this.#controlStep(step);
+		}
+	}
+
+	#controlStep(step: number): number {
+		const frames = this.#continuations;
+		switch (step) {
+			case Grammar.clauseStatement: return this.#startStatement(false, true);
+			case Grammar.clauseList: return this.#listItem(true);
+			case Grammar.throwValue: return this.#endValueStatement(HirOp.Throw, frames.pop());
 			case Grammar.endIf: return this.#endIf(frames.pop());
 			case Grammar.whileTest:
 				this.#writer.turn(HirOp.WhileBody);
@@ -3679,9 +3725,6 @@ class Parser {
 				this.#accept(Token.Semicolon);
 				this.#writer.close(HirOp.EndDo);
 				this.#binder.closeLoop(this.#writer);
-				return Grammar.done;
-			case Grammar.endLoopBody:
-				this.#current.targets.pop();
 				return Grammar.done;
 			case Grammar.withTest: {
 				const nested = frames.pop();
@@ -3718,48 +3761,96 @@ class Parser {
 				this.#writer.close(HirOp.EndCaseBody);
 				return Grammar.done;
 			case Grammar.endLabel: return this.#endLabel(frames.pop() !== 0);
+			case Grammar.staticBlock: return this.#endStaticBlock();
+			case Grammar.effectEnd:
+				this.#writer.emit(HirOp.Drop, 0, frames.pop());
+				return Grammar.done;
+			case Grammar.forHead: {
+				const headDepth = frames.pop();
+				const flags = frames.pop();
+				return this.#afterForHead(frames.pop(), flags, headDepth);
+			}
+			case Grammar.forTest:
+				this.#writer.turn(HirOp.ForTest);
+				return this.#forUpdate(frames.pop());
+			case Grammar.forUpdate:
+				this.#binder.endUpdate(this.#writer);
+				return this.#forBody(frames.pop());
+			case Grammar.forEnd: return this.#endFor(frames.pop(), HirOp.EndFor);
+			case Grammar.iterationInit: {
+				this.#headDepth = frames.pop();
+				const legacyAt = frames.pop();
+				const legacySlot = frames.pop();
+				const legacyName = frames.pop();
+				const leftAt = frames.pop();
+				const flags = frames.pop();
+				const iteration = frames.pop() as Token;
+				const start = frames.pop();
+				this.#initializeLoopVar(legacySlot, legacyName, legacyAt, legacyAt, this.#isOnObject(legacySlot));
+				return this.#iterationHead(start, iteration, flags, LocalKind.variable, leftAt, undefined, legacyName, legacySlot, legacyAt);
+			}
+			case Grammar.iterationValue: {
+				const mark = frames.pop();
+				const loopPc = frames.pop();
+				const flags = frames.pop();
+				return this.#iterationBody(frames.pop(), flags, loopPc, mark);
+			}
+			case Grammar.iterationEnd: return this.#endFor(frames.pop(), HirOp.EndIteration);
+			case Grammar.iterationPattern: {
+				const iteration = frames.pop() as Token;
+				const leftAt = frames.pop();
+				this.#patternInput(leftAt, iteration);
+				this.#writer.emit(HirOp.LoopValue, 0, leftAt);
+				this.#endPattern();
+				this.#writer.emit(HirOp.Drop, 0, leftAt);
+				return Grammar.done;
+			}
+			case Grammar.iterationTarget: {
+				const loopPc = frames.pop();
+				const kind = this.#optionalLocalKind(frames.pop());
+				const flags = frames.pop();
+				const iteration = frames.pop() as Token;
+				const names = (flags & LoopFlag.lexical) !== 0 ? this.#iterationNames!.pop()! : undefined;
+				return this.#iterationSource(frames.pop(), iteration, flags, kind, loopPc, names);
+			}
+			default: return this.#rareStep(step);
+		}
+	}
+
+	#rareStep(step: number): number {
+		const frames = this.#continuations;
+		switch (step) {
+			case Grammar.erasedExpression: return this.#startErasedExpression();
+			case Grammar.endErasedExpression: return this.#endErasedExpression();
+			case Grammar.functionDirectiveTypes: return this.#functionDirective();
+			case Grammar.asyncTypedIdentifier: {
+				const { probe, start, name } = this.#typedAsync!;
+				this.#typedAsync = undefined;
+				return this.#typeStep(probe, (arrow) => {
+					if (arrow) {
+						this.#queueArrow(start, undefined, NO_NAME, 0, start, BodyFlag.async);
+						return Grammar.arrow;
+					}
+					this.#name = name;
+					this.#escapedName = false;
+					this.#use(HirOp.ReadBinding, name, start);
+					this.#shape = Shape.name;
+					return Grammar.done;
+				});
+			}
+			case Grammar.formalsAfterType: {
+				const arity = frames.pop();
+				const prologue = frames.pop();
+				const count = frames.pop();
+				return this.#formals(frames.pop(), count, prologue, arity);
+			}
+			case Grammar.nextDeclarationAfterType: {
+				const resource = frames.pop() || undefined;
+				const start = frames.pop();
+				return this.#nextDeclaration(frames.pop() as LocalKind, start, resource as ResourceOp | undefined);
+			}
 			case Grammar.functionExpression: return this.#functionExpression();
 			case Grammar.endFunctionExpression: return this.#endFunctionExpression(this.#closedFunction!, frames.pop());
-			case Grammar.arrow: return this.#arrow();
-			case Grammar.arrowHead: {
-				const inHead = frames.pop() !== 0;
-				const start = frames.pop();
-				const types = this.#types;
-				const count = this.#formalCount;
-				if (types !== undefined && this.#at(Token.Colon))
-					return this.#typeStep(types.arrowReturn(this.#scanner.previousEnd - 1),
-						() => this.#arrowBody(start, inHead, count));
-				return this.#arrowBody(start, inHead, count);
-			}
-			case Grammar.arrowBlock: {
-				const hasPrologue = frames.pop() !== 0;
-				const parameters = frames.pop();
-				const start = frames.pop();
-				if (hasPrologue) this.#current.entry = start;
-				const written = this.#closeFunction(parameters, this.#scanner.tokenEnd);
-				this.#scanner.scan();
-				return this.#endArrow(written, start);
-			}
-			case Grammar.arrowValue: {
-				this.#headDepth = frames.pop();
-				const hasPrologue = frames.pop() !== 0;
-				const parameters = frames.pop();
-				const start = frames.pop();
-				this.#current.entry = hasPrologue ? start : this.#expressionEntry(this.#shape);
-				this.#writer.emit(HirOp.Return, 0, this.#start);
-				return this.#endArrow(this.#closeFunction(parameters, this.#scanner.previousEnd), start);
-			}
-			case Grammar.functionBody: {
-				const parametersStart = frames.pop();
-				const self = frames.pop();
-				return this.#startFunctionBody(frames.pop(), self, parametersStart);
-			}
-			case Grammar.endFunction: {
-				const parameters = frames.pop();
-				const parametersStart = frames.pop();
-				const self = frames.pop();
-				return this.#endFunction(frames.pop(), self, parametersStart, parameters);
-			}
 			case Grammar.directive: {
 				const beforeTypes = frames.pop();
 				const before = frames.pop();
@@ -3767,7 +3858,6 @@ class Parser {
 				return this.#endDirective(frames.pop(), end, before, beforeTypes)
 					? this.#functionDirective() : this.#afterDirectives();
 			}
-			case Grammar.endFunctionList: return this.#endFunctionList(frames.pop());
 			case Grammar.endFunctionDeclaration: {
 				const isPlain = frames.pop() !== 0;
 				const nameStart = frames.pop();
@@ -3781,15 +3871,6 @@ class Parser {
 			case Grammar.endLabeledFunction:
 				for (const name of this.#labelGroups!.pop()!) this.#current.labels.delete(name);
 				return Grammar.done;
-			case Grammar.objectMethod: return this.#objectMethod(this.#methodMode);
-			case Grammar.endObjectMethod: {
-				const mode = frames.pop();
-				return this.#endObjectMethod(this.#closedFunction!, frames.pop(), mode);
-			}
-			case Grammar.endTopLevelFunction: {
-				const exportedAs = frames.pop();
-				return this.#endTopLevelFunction(this.#closedFunction!, frames.pop(), exportedAs);
-			}
 			case Grammar.formalDefault: {
 				const position = frames.pop();
 				const name = frames.pop();
@@ -3846,20 +3927,6 @@ class Parser {
 				const isModifier = frames.pop() !== 0;
 				return this.#endInstanceField(frames.pop(), valueStart, nameEnd, annotationAt, isModifier);
 			}
-			case Grammar.staticBlock: return this.#endStaticBlock();
-			case Grammar.declarationEnd:
-				this.#semicolon();
-				return Grammar.done;
-			case Grammar.declarationValue: {
-				const isTarget = frames.pop() !== 0;
-				const from = frames.pop();
-				const name = frames.pop();
-				const slot = frames.pop();
-				const start = frames.pop();
-				const resource = frames.pop() as ResourceOp | 0;
-				const statement = frames.pop();
-				return this.#endDeclarationValue(frames.pop() as LocalKind, statement, resource || undefined, start, slot, name, from, isTarget);
-			}
 			case Grammar.declarationPatternValue: {
 				const hasBindings = frames.pop() !== 0;
 				const from = frames.pop();
@@ -3868,40 +3935,6 @@ class Parser {
 				const statement = frames.pop();
 				return this.#endDeclarationPattern(frames.pop() as LocalKind, statement, start, patternStart, from, hasBindings);
 			}
-			case Grammar.effectEnd:
-				this.#writer.emit(HirOp.Drop, 0, frames.pop());
-				return Grammar.done;
-			case Grammar.forHead: {
-				const headDepth = frames.pop();
-				const flags = frames.pop();
-				return this.#afterForHead(frames.pop(), flags, headDepth);
-			}
-			case Grammar.forTest:
-				this.#writer.turn(HirOp.ForTest);
-				return this.#forUpdate(frames.pop());
-			case Grammar.forUpdate:
-				this.#binder.endUpdate(this.#writer);
-				return this.#forBody(frames.pop());
-			case Grammar.forEnd: return this.#endFor(frames.pop(), HirOp.EndFor);
-			case Grammar.iterationInit: {
-				this.#headDepth = frames.pop();
-				const legacyAt = frames.pop();
-				const legacySlot = frames.pop();
-				const legacyName = frames.pop();
-				const leftAt = frames.pop();
-				const flags = frames.pop();
-				const iteration = frames.pop() as Token;
-				const start = frames.pop();
-				this.#initializeLoopVar(legacySlot, legacyName, legacyAt, legacyAt, this.#isOnObject(legacySlot));
-				return this.#iterationHead(start, iteration, flags, LocalKind.variable, leftAt, undefined, legacyName, legacySlot, legacyAt);
-			}
-			case Grammar.iterationValue: {
-				const mark = frames.pop();
-				const loopPc = frames.pop();
-				const flags = frames.pop();
-				return this.#iterationBody(frames.pop(), flags, loopPc, mark);
-			}
-			case Grammar.iterationEnd: return this.#endFor(frames.pop(), HirOp.EndIteration);
 			case Grammar.patternItems: {
 				const pattern = frames.pop();
 				const catchBinding = frames.pop() !== 0;
@@ -3981,23 +4014,6 @@ class Parser {
 				const start = frames.pop();
 				const statement = frames.pop();
 				return this.#declarationPatternInput(frames.pop() as LocalKind, statement, start, patternStart, hasBindings);
-			}
-			case Grammar.iterationPattern: {
-				const iteration = frames.pop() as Token;
-				const leftAt = frames.pop();
-				this.#patternInput(leftAt, iteration);
-				this.#writer.emit(HirOp.LoopValue, 0, leftAt);
-				this.#endPattern();
-				this.#writer.emit(HirOp.Drop, 0, leftAt);
-				return Grammar.done;
-			}
-			case Grammar.iterationTarget: {
-				const loopPc = frames.pop();
-				const kind = this.#optionalLocalKind(frames.pop());
-				const flags = frames.pop();
-				const iteration = frames.pop() as Token;
-				const names = (flags & LoopFlag.lexical) !== 0 ? this.#iterationNames!.pop()! : undefined;
-				return this.#iterationSource(frames.pop(), iteration, flags, kind, loopPc, names);
 			}
 			case Grammar.import:
 			case Grammar.importConstructor:
@@ -6278,7 +6294,8 @@ class Parser {
 		this.#end = scanner.previousEnd;
 		if (isAsync && canBeArrow && !scanner.hasPrecedingLineBreak()) {
 			if (this.#isIdentifier() && this.#isBeforeArrow()) return this.#asyncArrow(tokenStart);
-			const isHead = this.#at(Token.OpenParen) || this.#at(Token.LessThan);
+			const isHead =
+				this.#at(Token.OpenParen) || (this.#types !== undefined && this.#at(Token.LessThan));
 			if (isHead) {
 				const found = this.#types?.looksLikeArrow(conditionalArm) ?? this.#startsArrow();
 				if (found === true)

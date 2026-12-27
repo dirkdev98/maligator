@@ -51,6 +51,8 @@ export interface ProgramShape {
 	readonly withDynamicScope: boolean;
 	/** Whether it loads modules by more than imports and `require`, which only files can. */
 	readonly withLoaders: boolean;
+	/** Whether it has constants, and objects of them, that code may read before it runs. */
+	readonly withConstants: boolean;
 }
 
 interface Scope {
@@ -128,6 +130,28 @@ const LITERALS = [
 	"/r/g",
 	"`t`",
 	"NaN",
+];
+/** Keys of constant objects: names, places in a list, and numbers that are written as a name too. */
+const CONSTANT_KEYS = [
+	"a",
+	"b",
+	"p",
+	"length",
+	'"a"',
+	'"p"',
+	"0",
+	"1",
+	'"0"',
+	"0x1",
+	"1.5",
+	".5",
+	'"0.5"',
+	"1e309",
+	"Infinity",
+	"NaN",
+	'"-1"',
+	"__proto__",
+	"toString",
 ];
 const TYPES = [
 	"number",
@@ -250,6 +274,8 @@ class ProgramWriter {
 		const { goal } = this.#shape;
 		if (this.#shape.withLoaders && this.#choices.chance(0.35))
 			return this.#loaderItem(place);
+		if (this.#shape.withConstants && this.#choices.chance(0.6))
+			return this.#constantItem(place);
 		if (goal === "module" && this.#choices.chance(0.3)) return this.#moduleItem(place);
 		if (goal === "commonjs" && this.#choices.chance(0.2))
 			return this.#commonJsItem(place);
@@ -373,6 +399,87 @@ class ProgramWriter {
 			made,
 			made,
 		])();
+	}
+
+	/** A constant, a use of one from a function, or what makes it none after all. */
+	#constantItem(place: Place): string {
+		const choices = this.#choices;
+		const isModule = this.#shape.goal === "module";
+		const known = [...place.scope.lexical, ...place.scope.variables];
+		const name = known.length > 0 ? choices.of(known) : this.#name(place);
+		const read = () => {
+			const key = choices.of(CONSTANT_KEYS);
+			return `${name}${/^[a-z_]+$/i.test(key) && choices.chance(0.8) ? `.${key}` : `[${key}]`}`;
+		};
+		return choices.weighted<() => string>([
+			[
+				8,
+				() => {
+					const kind = choices.of(["const", "const", "let", "var"]);
+					const value = this.#constant(place, 2);
+					const before = new Set(this.#exported);
+					const declared =
+						kind === "var" ? this.#variableName(place) : this.#lexicalName(place);
+					this.#exported.add(declared);
+					const isExported = isModule && !before.has(declared) && choices.chance(0.4);
+					if (this.#shape.isTyped && choices.chance(0.2))
+						return `${isExported ? "export " : ""}enum ${declared} { ${this.#members(place)} }`;
+					return `${isExported ? "export " : ""}${kind} ${declared} = ${value};`;
+				},
+			],
+			[3, () => `function ${this.#lexicalName(place)}() { return ${read()}; }`],
+			[2, () => `${this.#name(place)}(() => ${read()});`],
+			[1, () => `${this.#name(place)}(${read()});`],
+			[1, () => `${name} = ${this.#constant(place, 1)};`],
+			[1, () => `(() => { ${name} = ${this.#constant(place, 1)}; })();`],
+			[1, () => `${read()} = ${this.#constant(place, 1)};`],
+			[0.5, () => `[${name}] = [${this.#constant(place, 1)}];`],
+			[0.5, () => `delete ${read()};`],
+			[0.5, () => `var ${this.#variableName(place)};`],
+			[0.5, () => `for (${name} of []);`],
+			[isModule ? 0.5 : 0, () => `export default ${name};`],
+			[1, () => this.#statement(place, true)],
+		])();
+	}
+
+	/** What code can know before the program runs, or nearly so. */
+	#constant(place: Place, depth: number): string {
+		const choices = this.#choices;
+		const part = () => this.#constant(place, depth - 1);
+		if (depth <= 0) return choices.chance(0.6) ? choices.of(LITERALS) : this.#name(place);
+		const object = () => {
+			const items = Array.from({ length: 1 + choices.below(4) }, () =>
+				choices.weighted([
+					[12, `${choices.of(CONSTANT_KEYS)}: ${part()}`],
+					[1, `${choices.of(CONSTANT_KEYS)}() { return ${part()}; }`],
+					[0.5, `get ${choices.of(CONSTANT_KEYS)}() { return ${part()}; }`],
+					[0.5, `[${part()}]: ${part()}`],
+					[0.5, this.#name(place).replace(/^(?:arguments|eval)$/, "a")],
+				]),
+			);
+			return `{ ${items.join(", ")} }`;
+		};
+		return choices.weighted<() => string>([
+			[6, object],
+			[2, () => `Object.freeze(${object()})`],
+			[4, part],
+			[1, () => `${part()} ${choices.of([...BINARY, ...COMPARISONS])} ${part()}`],
+			[1, () => `(${part()} ? ${part()} : ${part()})`],
+			[1, () => `${choices.of(["!", "~", "typeof ", "void ", "- "])}${part()}`],
+			[1, () => `[${part()}, ${part()}]`],
+			[1, () => `(() => ${part()})`],
+			[1, () => `\`t${"$"}{${part()}}\``],
+		])();
+	}
+
+	#members(place: Place): string {
+		const count = 1 + this.#choices.below(3);
+		return Array.from({ length: count }, () => {
+			const name = this.#choices.of(["A", "B", "p", '"q"', '"0"']);
+			return this.#choices.chance(0.6)
+				? `${name} = ${this.#choices.of(["1", "-1", "1.5", '"s"', "A", "A | 2", "p.length", this.#name(place)])}`
+				: name;
+		}).join(", ");
 	}
 
 	/** An expression that can make a loader, hand it on or load with it. */

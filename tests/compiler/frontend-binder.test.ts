@@ -3,7 +3,13 @@ import { describe, expect, test } from "vitest";
 import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
 import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
 import { BodyFlag, BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
-import { evaluated, loweredByCandidate, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
+import {
+	evaluated,
+	loweredByCandidate,
+	MODULE,
+	parsed,
+	SLOPPY,
+} from "./frontend-testing.ts";
 
 /** What the last function of `source` returns, in Node and as the records of the frontend say. */
 function returned(source: string): { node: unknown; records: unknown } {
@@ -35,10 +41,26 @@ describe("a function that one in the block of a `catch` replaces", () => {
 	test.each([
 		["with only a name", "catch (stamp) { { function stamp() { return 2; } } }", 2],
 		["without a name", "catch { { function stamp() { return 2; } } }", 2],
-		["in a `catch` of the same name", "catch (stamp) { try { throw 0; } catch (stamp) { { function stamp() { return 2; } } } }", 2],
-		["in a clause", "catch (stamp) { switch (0) { case 0: function stamp() { return 2; } } }", 2],
-		["with the name in a pattern", "catch ({ stamp }) { { function stamp() { return 2; } } }", 1],
-		["with a `let` of the name in it", "catch (stamp) { { let stamp; { function stamp() { return 2; } } } }", 1],
+		[
+			"in a `catch` of the same name",
+			"catch (stamp) { try { throw 0; } catch (stamp) { { function stamp() { return 2; } } } }",
+			2,
+		],
+		[
+			"in a clause",
+			"catch (stamp) { switch (0) { case 0: function stamp() { return 2; } } }",
+			2,
+		],
+		[
+			"with the name in a pattern",
+			"catch ({ stamp }) { { function stamp() { return 2; } } }",
+			1,
+		],
+		[
+			"with a `let` of the name in it",
+			"catch (stamp) { { let stamp; { function stamp() { return 2; } } } }",
+			1,
+		],
 	])("is there before that block runs, %s", (_, clause, value) => {
 		expectReturned(
 			`function open() { function stamp() { return 1; } try { throw 0; } ${clause} return stamp(); }`,
@@ -67,17 +89,32 @@ test("a block can declare more functions than a call can have arguments", () => 
 });
 
 test.each([
-	["the block of the call", "{ let row = 3; eval = other; return eval('row'); function eval() {} }", true],
+	[
+		"the block of the call",
+		"{ let row = 3; eval = other; return eval('row'); function eval() {} }",
+		true,
+	],
 	["a block around that", "{ { return eval('row'); } function eval() {} }", true],
-	["a clause after that of the call", "switch (0) { case 0: return eval('row'); default: function eval() {} }", true],
-	["the block, with an escape in its name", "{ return eval('row'); function /* own */ ev\\u0061l() {} }", true],
+	[
+		"a clause after that of the call",
+		"switch (0) { case 0: return eval('row'); default: function eval() {} }",
+		true,
+	],
+	[
+		"the block, with an escape in its name",
+		"{ return eval('row'); function /* own */ ev\\u0061l() {} }",
+		true,
+	],
 	["no block", "{ return eval('row'); }", false],
-])("a call of a constant `eval` is direct if a function has the name in %s", (_, body, isDirect) => {
-	const source = `function open(other) { const eval = () => 0; ${body} }`;
-	const { functions, names } = parsed(source, { ...SLOPPY, directEval: true });
-	const flags = new BodyReader(functions[0]!.body, names).header(Header.flags);
-	expect((flags & BodyFlag.containsDirectEval) !== 0).toBe(isDirect);
-});
+])(
+	"a call of a constant `eval` is direct if a function has the name in %s",
+	(_, body, isDirect) => {
+		const source = `function open(other) { const eval = () => 0; ${body} }`;
+		const { functions, names } = parsed(source, { ...SLOPPY, directEval: true });
+		const flags = new BodyReader(functions[0]!.body, names).header(Header.flags);
+		expect((flags & BodyFlag.containsDirectEval) !== 0).toBe(isDirect);
+	},
+);
 
 test.each([
 	["using", "function open() { using tray = () => tray; }", ["tray"]],
@@ -113,7 +150,11 @@ describe("a difference that the generator of programs leaves out", () => {
 		const input = inputOf(source);
 		const found = differenceOf(input)!;
 		expect(exclusionOf(input, found)).toBe(name);
-		const failed = { ...found, candidate: "crashes: the closure plan", control: "accepts" };
+		const failed = {
+			...found,
+			candidate: "crashes: the closure plan",
+			control: "accepts",
+		};
 		expect(exclusionOf(input, failed)).toBeUndefined();
 	});
 });

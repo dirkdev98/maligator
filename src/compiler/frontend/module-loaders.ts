@@ -285,6 +285,10 @@ export function moduleLoaders(
 	/** The variables that their own declarations export, which others have as soon as those do. */
 	const exportedSlots = new Map<number, number>();
 	let passedWrapper = false;
+	/** Whether a `var` of the file has given `require` another value in the code read so far. */
+	let isReplaced = false;
+	/** Whether a function of the file is called `require`, once a request depends on it. */
+	let requireIsFunction: boolean | undefined;
 	let keptWrapper = false;
 	let computed = false;
 	let followLookups = false;
@@ -653,6 +657,8 @@ export function moduleLoaders(
 			else passedWrapper = true;
 		}
 		const to = binding(reader, frame, operand);
+		if (op === HirOp.InitializeBinding && (flags(to) & Flag.require) !== 0)
+			isReplaced = true;
 		if (isParameter) values.set(to, Value.flags, flags(to) | Flag.given);
 		if (patterns.end === 1 && !isParameter)
 			takeFunctions(from, op === HirOp.DeclareFunction || isVariable(to) ? to : nowhere);
@@ -676,12 +682,27 @@ export function moduleLoaders(
 
 	/** Whether the file declares the name of a parameter of its wrapper again. */
 	function isDeclared(parameter: number): boolean {
-		if (repeated.has(parameter)) return true;
+		return repeated.has(parameter) || isFunction(parameter);
+	}
+
+	/** Whether a function of the file has the name of a parameter of its wrapper. */
+	function isFunction(parameter: number): boolean {
 		// The declaration can come after the uses, as it is made before all of them.
 		const reader = requireReader(root.body, names, options.requireSites?.get(root.body));
 		while (reader.next())
 			if (reader.op === HirOp.DeclareFunction && reader.operand === parameter) return true;
 		return false;
+	}
+
+	/**
+	 * What a call of the wrapper's `require` asks for. Once a declaration has given that name
+	 * another value it can be any function, which has to get the text as it is written.
+	 */
+	function wrapperRequest(request: string): string {
+		const aliased = aliasedRequest(options.aliases, request, "require");
+		if (aliased === request || isReplaced) return request;
+		requireIsFunction ??= isFunction(CommonJSParameter.require);
+		return requireIsFunction ? request : aliased;
 	}
 
 	/** Whether all values of a variable come from its declaration and assignments in the module. */
@@ -1155,7 +1176,7 @@ export function moduleLoaders(
 					(calleeFlags & (Flag.require | Flag.identifier)) ===
 					(Flag.require | Flag.identifier)
 				) {
-					const aliased = aliasedRequest(options.aliases, request, "require");
+					const aliased = wrapperRequest(request);
 					rewrite(argument, aliased);
 					required.push({ text: aliased, at: requestedAt });
 					const loader = hostLoader(
@@ -1170,7 +1191,7 @@ export function moduleLoaders(
 				else if ((calleeFlags & (Flag.wrapperResolve | Flag.parameterResolve)) !== 0) {
 					const aliased =
 						(calleeFlags & Flag.wrapperResolve) !== 0
-							? aliasedRequest(options.aliases, request, "require")
+							? wrapperRequest(request)
 							: request;
 					rewrite(argument, aliased);
 					resolved.push({ specifier: aliased, at: requestedAt });

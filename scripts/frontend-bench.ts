@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { getHeapStatistics } from "node:v8";
 import { version as meriyahVersion } from "meriyah";
 import type { ESTree } from "meriyah";
 import { DEFAULT_GRAPH, writeGraph } from "../bench/poc/scaling/graph.ts";
@@ -53,6 +54,10 @@ const SIDES = ["candidate", "control"] as const;
 const STAGES = ["scan", "parse", "ssa"] as const;
 type Side = (typeof SIDES)[number];
 type Stage = (typeof STAGES)[number];
+/** Meriyah on JavaScript that has its types erased already. It is only a parser. */
+type Subject = Side | "meriyah";
+
+const WARM_PASSES = 4;
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -62,6 +67,7 @@ const { values, positionals } = parseArgs({
 		rounds: { type: "string", default: "5" },
 		warmup: { type: "string", default: "2" },
 		scope: { type: "string", default: "functions" },
+		fresh: { type: "boolean" },
 		profile: { type: "boolean" },
 		"baseline-json": { type: "string" },
 		images: { type: "boolean" },
@@ -81,11 +87,13 @@ if (
 )
 	throw new Error("Provide positive --rounds and nonnegative --warmup integers");
 if (values.help) {
-	console.log(`Usage: node scripts/frontend-bench.ts [--plan] [--scope=functions|whole] [--rounds=5] [--warmup=2] [--profile] [source files or directories...]
+	console.log(`Usage: node scripts/frontend-bench.ts [--plan] [--scope=functions|whole] [--rounds=5] [--warmup=2] [--fresh | --profile] [source files or directories...]
        node scripts/frontend-bench.ts --images [--baseline-json JSON] [workload names...]
 Scanner timing uses the same erased JavaScript and contextual token boundaries.
 The function scope times accepted top-level excerpts. The whole scope times intact files.
-SSA includes verification. V8 allocation sampling is a separate instrumented pass.`);
+SSA includes verification. V8 allocation sampling is a separate instrumented pass.
+--fresh takes each sample in a process of its own, sides in rotating order: a cold pass, then
+--warmup passes that don't count and ${WARM_PASSES} that do. It adds Meriyah alone to the parse stage.`);
 	process.exit(0);
 }
 
@@ -148,6 +156,8 @@ function prepareLex(input: SourceInput, text: string): LexPlan {
 	let previousEnd = 0;
 	let tokens = 0;
 	controlGrammar(input, text, (kind, start, end) => {
+		// Meriyah reads the token after a directive again, as `"use strict"` can change it.
+		if (start < previousEnd) return;
 		if (kind === "RegularExpression") {
 			regexAfter.push(previousEnd);
 			regexStarts.push(start);
@@ -297,14 +307,40 @@ interface Prepared {
 	ssa: Array<Unit>;
 }
 
-function diagnostic<T>(result: ReturnType<typeof observe<T>>) {
+type Verdict = ReturnType<typeof observe<unknown>>;
+
+interface Exclusion {
+	readonly file: string;
+	readonly stage: string;
+	readonly candidate?: unknown;
+	readonly control: unknown;
+	/** Whether neither side takes the source, which leaves nothing to measure. */
+	readonly agreed?: boolean;
+}
+
+function diagnostic(result: Verdict) {
 	return result.status === "accepted" ? { status: result.status } : result;
+}
+
+function exclusion(
+	file: string,
+	stage: string,
+	candidate: Verdict,
+	control: Verdict,
+): Exclusion {
+	return {
+		file,
+		stage,
+		candidate: diagnostic(candidate),
+		control: diagnostic(control),
+		agreed: candidate.status === "rejected" && control.status === "rejected",
+	};
 }
 
 function prepare(files: ReadonlyArray<string>) {
 	const inputs: Prepared = { scan: [], parse: [], ssa: [] };
 	const differences = [];
-	const excluded = [];
+	const excluded: Array<Exclusion> = [];
 	const offered = { files: files.length, functions: 0, bytes: 0, units: 0, unitBytes: 0 };
 	const counts = { scanTokens: 0, parseFunctions: 0, ssaFunctions: 0 };
 	let crashes = 0;
@@ -326,7 +362,8 @@ function prepare(files: ReadonlyArray<string>) {
 			return { ast, erased };
 		});
 		if (baseline.status !== "accepted") {
-			excluded.push({ file, stage: "control-grammar", control: baseline });
+			const candidate = observe(full, () => parseCandidate(full));
+			excluded.push(exclusion(file, "control-grammar", candidate, baseline));
 			crashes += Number(baseline.status === "crash");
 			continue;
 		}
@@ -349,12 +386,7 @@ function prepare(files: ReadonlyArray<string>) {
 				inputs.scan.push(scan);
 				counts.scanTokens += scan.plan.tokens;
 			} else {
-				excluded.push({
-					file,
-					stage: "scan",
-					candidate: diagnostic(candidate),
-					control: diagnostic(control),
-				});
+				excluded.push(exclusion(file, "scan", candidate, control));
 				crashes += Number(candidate.status === "crash" || control.status === "crash");
 			}
 		} else {
@@ -377,12 +409,7 @@ function prepare(files: ReadonlyArray<string>) {
 				estreeFunctions(controlGrammar(unit, erasedSource(unit))),
 			);
 			if (candidate.status !== "accepted" || control.status !== "accepted") {
-				excluded.push({
-					file: unit.key,
-					stage: "parse",
-					candidate: diagnostic(candidate),
-					control: diagnostic(control),
-				});
+				excluded.push(exclusion(unit.key, "parse", candidate, control));
 				crashes += Number(candidate.status === "crash" || control.status === "crash");
 				continue;
 			}
@@ -399,12 +426,7 @@ function prepare(files: ReadonlyArray<string>) {
 			const a = observe(unit, () => lower("candidate", unit));
 			const b = observe(unit, () => lower("control", unit));
 			if (a.status !== "accepted" || b.status !== "accepted") {
-				excluded.push({
-					file: unit.key,
-					stage: "ssa",
-					candidate: diagnostic(a),
-					control: diagnostic(b),
-				});
+				excluded.push(exclusion(unit.key, "ssa", a, b));
 				crashes += Number(a.status === "crash" || b.status === "crash");
 				continue;
 			}
@@ -424,7 +446,7 @@ function prepare(files: ReadonlyArray<string>) {
 	return { inputs, offered, counts, differences, excluded, crashes };
 }
 
-function runner(stage: Stage, side: Side, inputs: Prepared): () => void {
+function runner(stage: Stage, side: Subject, inputs: Prepared): () => void {
 	switch (stage) {
 		case "scan": {
 			const units = inputs.scan.map(scanning);
@@ -441,11 +463,18 @@ function runner(stage: Stage, side: Side, inputs: Prepared): () => void {
 						if (parsed instanceof Rejection) throw parsed;
 					}
 				};
+			if (side === "meriyah") {
+				const erased = inputs.parse.map((unit) => [unit, erasedSource(unit)] as const);
+				return () => {
+					for (const [unit, text] of erased) controlGrammar(unit, text);
+				};
+			}
 			return () => {
 				for (const unit of inputs.parse) controlGrammar(unit, erasedSource(unit));
 			};
 		}
 		case "ssa":
+			if (side === "meriyah") throw new Error("Meriyah alone has no records");
 			return () => {
 				for (const unit of inputs.ssa) lower(side, unit);
 			};
@@ -521,10 +550,53 @@ function perfControl(directory: string, command: "enable" | "disable") {
 	}
 }
 
+const MEASURES = [
+	"coldMainMs",
+	"coldProcessMs",
+	"coldMB",
+	"coldPeakMB",
+	"warmMainMs",
+	"warmProcessMs",
+	"warmMB",
+] as const;
+type FreshSample = Record<(typeof MEASURES)[number], number>;
+
+/** Compilation and collection run on V8's own threads, so the main thread is only a part of it. */
+function freshSample(run: () => void): FreshSample {
+	const pass = () => {
+		const allocated = getHeapStatistics().total_allocated_bytes;
+		const whole = process.cpuUsage();
+		const main = process.threadCpuUsage();
+		run();
+		const mainUsed = process.threadCpuUsage(main);
+		const wholeUsed = process.cpuUsage(whole);
+		return {
+			main: (mainUsed.user + mainUsed.system) / 1000,
+			process: (wholeUsed.user + wholeUsed.system) / 1000,
+			mb: (getHeapStatistics().total_allocated_bytes - allocated) / 2 ** 20,
+		};
+	};
+	const cold = pass();
+	const coldPeakMB = process.resourceUsage().maxRSS / 1024;
+	for (let index = 0; index < warmup; index++) run();
+	const warm = Array.from({ length: WARM_PASSES }, pass);
+	const mean = (of: keyof typeof cold) =>
+		warm.reduce((sum, each) => sum + each[of], 0) / warm.length;
+	return {
+		coldMainMs: cold.main,
+		coldProcessMs: cold.process,
+		coldMB: cold.mb,
+		coldPeakMB,
+		warmMainMs: mean("main"),
+		warmProcessMs: mean("process"),
+		warmMB: mean("mb"),
+	};
+}
+
 interface Worker {
-	readonly mode: "profile" | "perf";
+	readonly mode: "profile" | "perf" | "fresh";
 	readonly stage: Stage;
-	readonly side: Side;
+	readonly side: Subject;
 	readonly inputFile: string;
 	readonly directory: string;
 }
@@ -535,6 +607,10 @@ async function worker({ mode, stage, side, inputFile, directory }: Worker) {
 	const run = runner(stage, side, inputs);
 	if (mode === "profile") {
 		for (let index = 0; index < rounds; index++) run();
+		return;
+	}
+	if (mode === "fresh") {
+		console.log(JSON.stringify(freshSample(run)));
 		return;
 	}
 	for (let index = 0; index < warmup; index++) run();
@@ -556,6 +632,99 @@ function workerArgs(worker: Worker) {
 		"--warmup",
 		String(warmup),
 	];
+}
+
+function inFreshProcess(stage: Stage, side: Subject, inputFile: string): FreshSample {
+	const child = spawnSync(
+		process.execPath,
+		[
+			...process.execArgv,
+			...workerArgs({
+				mode: "fresh",
+				stage,
+				side,
+				inputFile,
+				directory: dirname(inputFile),
+			}),
+		],
+		{ encoding: "utf8", timeout: 120_000 },
+	);
+	if (child.status !== 0) throw new Error(child.error?.message ?? child.stderr);
+	return JSON.parse(child.stdout) as FreshSample;
+}
+
+/** Every side of every stage once a round, and what the lowering adds to the parse of its round. */
+function freshRows(inputs: Prepared, scratch: string, faults: Array<object>) {
+	const subjects: Record<Stage, ReadonlyArray<Subject>> = {
+		scan: SIDES,
+		parse: [...SIDES, "meriyah"],
+		ssa: SIDES,
+	};
+	const none: Prepared = { scan: [], parse: [], ssa: [] };
+	const stages = STAGES.filter((stage) => inputs[stage].length > 0).map((stage) => {
+		const inputFile = join(scratch, `${stage}.json`);
+		writeFileSync(inputFile, JSON.stringify({ ...none, [stage]: inputs[stage] }));
+		return { stage, inputFile };
+	});
+	const samples = new Map<string, Array<FreshSample>>();
+	const add = (stage: string, side: Subject, sample: FreshSample) => {
+		const key = `${stage} ${side}`;
+		samples.set(key, [...(samples.get(key) ?? []), sample]);
+	};
+	for (let round = 0; round < rounds; round++) {
+		for (const { stage, inputFile } of stages) {
+			const sides = subjects[stage];
+			const first = round % sides.length;
+			for (const side of [...sides.slice(first), ...sides.slice(0, first)])
+				try {
+					add(stage, side, inFreshProcess(stage, side, inputFile));
+				} catch (error) {
+					faults.push({ stage, side, round, message: String(error) });
+				}
+		}
+		for (const side of SIDES) {
+			const whole = samples.get(`ssa ${side}`)?.[round];
+			const parse = samples.get(`parse ${side}`)?.[round];
+			if (whole === undefined || parse === undefined) continue;
+			const rest = Object.fromEntries(
+				MEASURES.map((measure) => [measure, whole[measure] - parse[measure]]),
+			) as FreshSample;
+			add("ssa less parse", side, rest);
+		}
+	}
+	const rows = [...samples].map(([key, of]) => {
+		const stage = key.slice(0, key.lastIndexOf(" "));
+		const side = key.slice(key.lastIndexOf(" ") + 1) as Subject;
+		const candidate = samples.get(`${stage} candidate`)!;
+		const measures = MEASURES.map((measure) => {
+			const values = of.map((sample) => sample[measure]);
+			const candidateLower =
+				side === "candidate"
+					? undefined
+					: values.filter((value, round) => candidate[round]![measure] < value).length;
+			return [measure, { ...spread(values), candidateLower }] as const;
+		});
+		return { stage, side, samples: of, measures: Object.fromEntries(measures) };
+	});
+	console.log(
+		`Medians of ${rounds} processes, and in how many rounds the candidate was lower`,
+	);
+	console.table(
+		rows.map(({ stage, side, measures }) => ({
+			stage,
+			side,
+			...Object.fromEntries(
+				Object.entries(measures)
+					// The peaks of two processes have no meaningful difference.
+					.filter(([measure]) => stage !== "ssa less parse" || measure !== "coldPeakMB")
+					.map(([measure, { median, candidateLower }]) => [
+						measure,
+						`${median.toFixed(0)}${candidateLower === undefined ? "" : ` (${candidateLower}/${rounds})`}`,
+					]),
+			),
+		})),
+	);
+	return rows;
 }
 
 function retiredInstructions(
@@ -750,12 +919,14 @@ function preparationCoverage(
 	};
 }
 
-async function benchmark(output: string, scratch: string) {
-	const files = sourcePaths(roots);
-	await loadMeriyahLexer();
-	const { inputs, offered, counts, differences, excluded, crashes } = prepare(files);
-	const coverage = preparationCoverage(inputs, offered);
-	console.table(coverage);
+/** Both sides in this process, in alternating order, on top of what the optional tools count. */
+async function measureTogether(
+	{ inputs, counts }: ReturnType<typeof prepare>,
+	coverage: ReturnType<typeof preparationCoverage>,
+	output: string,
+	scratch: string,
+	faults: Array<object>,
+) {
 	const inputFile = join(scratch, "selection.json");
 	writeFileSync(inputFile, JSON.stringify(inputs));
 	const perf = perfAvailability();
@@ -766,7 +937,6 @@ async function benchmark(output: string, scratch: string) {
 		if (fifo.status !== 0) throw new Error(fifo.error?.message ?? fifo.stderr);
 	}
 	const rows = [];
-	const faults = [];
 	for (const stage of STAGES) {
 		if (!inputs[stage].length) continue;
 		const run = {
@@ -880,7 +1050,21 @@ async function benchmark(output: string, scratch: string) {
 		} catch (error) {
 			faults.push({ stage: "profile", message: String(error) });
 		}
-	const omittedWhole = scope === "whole" && excluded.length > 0;
+	return { rows, perf, tsgo, profile };
+}
+
+async function benchmark(output: string, scratch: string) {
+	const files = sourcePaths(roots);
+	await loadMeriyahLexer();
+	const prepared = prepare(files);
+	const { inputs, offered, counts, differences, excluded, crashes } = prepared;
+	const coverage = preparationCoverage(inputs, offered);
+	console.table(coverage);
+	const faults: Array<object> = [];
+	const { rows, perf, tsgo, profile } = values.fresh
+		? { rows: freshRows(inputs, scratch, faults) }
+		: await measureTogether(prepared, coverage, output, scratch, faults);
+	const omittedWhole = scope === "whole" && excluded.some(({ agreed }) => !agreed);
 	const omittedScan = excluded.some(
 		({ stage }) => stage === "scan" || stage === "scan-plan",
 	);
@@ -893,7 +1077,7 @@ async function benchmark(output: string, scratch: string) {
 		!inputs.scan.length ||
 		!inputs.parse.length ||
 		!inputs.ssa.length ||
-		(tsgo.faults?.length ?? 0) > 0;
+		(tsgo?.faults?.length ?? 0) > 0;
 	return {
 		failed,
 		scope,
@@ -971,22 +1155,35 @@ async function buildImages(directory: string) {
 				const frontend = trace.frontend?.report();
 				if (!frontend || !trace.recordsWork)
 					throw new Error("Missing verified-records trace");
-				const profiles = [...frontend.discovery, ...frontend.jobs.map(({ stats }) => stats)];
+				const profiles = [
+					...frontend.discovery,
+					...frontend.jobs.map(({ stats }) => stats),
+				];
 				if (side === "candidate") {
 					const modules = Map.groupBy(frontend.jobs, ({ module }) => module);
-					const missing = [...modules].find(([, jobs]) =>
-						!jobs.some(({ stats }) => stats.grammar.some(({ cause }) => cause === "candidate-module")),
+					const missing = [...modules].find(
+						([, jobs]) =>
+							!jobs.some(({ stats }) =>
+								stats.grammar.some(({ cause }) => cause === "candidate-module"),
+							),
 					);
 					const control = profiles.find(({ grammar }) =>
 						grammar.some(({ cause }) => cause === "parse"),
 					);
 					if (control !== undefined)
-						throw new Error(`The candidate build entered the control grammar for ${control.source}`);
+						throw new Error(
+							`The candidate build entered the control grammar for ${control.source}`,
+						);
 					if (modules.size === 0 || missing !== undefined)
-						throw new Error(`The candidate trace is missing a candidate parse for ${missing?.[0] ?? "any module"}`);
-				} else if (profiles.some(({ grammar }) =>
-					grammar.some(({ cause }) => cause === "candidate-module"),
-				)) throw new Error("The control trace entered the candidate grammar");
+						throw new Error(
+							`The candidate trace is missing a candidate parse for ${missing?.[0] ?? "any module"}`,
+						);
+				} else if (
+					profiles.some(({ grammar }) =>
+						grammar.some(({ cause }) => cause === "candidate-module"),
+					)
+				)
+					throw new Error("The control trace entered the candidate grammar");
 				const bytes = readFileSync(output);
 				built.push({
 					side,

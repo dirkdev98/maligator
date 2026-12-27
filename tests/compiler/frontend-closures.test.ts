@@ -1,6 +1,8 @@
+import { runInNewContext } from "node:vm";
 import { parseModule } from "meriyah";
 import { describe, expect, test } from "vitest";
 import { findCells } from "../../src/compiler/captured-bindings.ts";
+import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
 import { BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
@@ -519,78 +521,136 @@ test.each([
 
 test("a function without others in it has no plan", () => {
 	const { functions, names } = parsed("function f(a) { let b = a; b++; return b }");
-	expect(foundPlans(functions[0]!, names)).toEqual({
+	expect(planOf(new BodyReader(functions[0]!.body, names))).toEqual({
 		variables: [],
 		innerVariables: new Map(),
 		steps: [],
-		functions: [],
+		hoisted: new Map(),
+		visible: [],
 	});
 });
 
+/** A value, or for a function what that gives. */
+function told(value: unknown): unknown {
+	return typeof value === "function" ? { gives: told((value as () => unknown)()) } : value;
+}
+
+/** What `g(3, take)` gives to `take` one after another, and then what it returns. */
+function outcomeOf(g: (a: number, take: (value: unknown) => void) => unknown) {
+	const seen: Array<unknown> = [];
+	const result = g(3, (value) => {
+		seen.push(told(value));
+	});
+	return [...seen, told(result)];
+}
+
 describe("a function in a block of sloppy code", () => {
-	test.each([
-		["is a `var` too once its block runs", "if (a) { b(f); function f() {} } return f;"],
-		["has the `var` that is there", "var f = 1; { function f() {} } return f;"],
-		["has the function that is there", "{ function f() {} } return f; function f() {}"],
-		["leaves a parameter alone", "{ function a() {} } return a;"],
+	test.each<[string, string, ReadonlyArray<unknown>]>([
+		[
+			"is a `var` too once its block runs",
+			"if (a) { b(f); function f() { return 1; } } return f;",
+			[{ gives: 1 }, { gives: 1 }],
+		],
+		[
+			"has the `var` that is there",
+			"var f = 1; b(f); { function f() { return 2; } } return f;",
+			[1, { gives: 2 }],
+		],
+		[
+			"has the function that is there",
+			"b(f); { function f() { return 1; } } return f; function f() { return 2; }",
+			[{ gives: 2 }, { gives: 1 }],
+		],
+		["leaves a parameter alone", "{ function a() {} } return a;", [3]],
 		[
 			"leaves a lexical name around it alone",
-			"{ let f = 1; { function f() {} } b(f) } return f;",
+			"{ let f = 1; { function f() {} } b(f); } return typeof f;",
+			[1, "undefined"],
 		],
 		[
 			"leaves a lexical name of the function alone",
 			"let f = 1; { function f() {} } return f;",
+			[1],
 		],
 		[
 			"can be declared twice",
-			"{ function f() {} function f() { return 1 } b(f) } return f;",
+			"{ function f() {} function f() { return 1; } b(f); } return f;",
+			[{ gives: 1 }, { gives: 1 }],
 		],
 		[
 			"counts for each of its blocks",
-			"{ function f() {} } { function f() {} } return f;",
+			"{ function f() { return 1; } } b(f); { function f() { return 2; } } return f;",
+			[{ gives: 1 }, { gives: 2 }],
 		],
 		[
 			"is hidden by the one of a block around it",
-			"{ function f() {} { function f() {} } } return f;",
+			"{ function f() { return 1; } { function f() { return 2; } b(f); } b(f); }",
+			[{ gives: 2 }, { gives: 1 }, undefined],
 		],
-		["is captured", "{ function f() { return f } } return () => f;"],
-		["can change in its block", "{ f = 1; function f() {} b(f) } return f;"],
+		[
+			"is captured",
+			"{ function f() { return f === a; } } a = f; return () => f();",
+			[{ gives: true }],
+		],
+		["can change in its block", "{ f = 1; function f() {} b(f); } return f;", [1, 1]],
 		[
 			"is used from a function further out",
-			"return () => { { function f() {} } return f };",
+			"return () => { { function f() { return 1; } } return f; };",
+			[{ gives: { gives: 1 } }],
 		],
 		[
 			"is the body of an `if`",
-			"if (a) function f() { return a } else function f() {} return f;",
+			"if (a) function f() { return a; } else function f() {} return f;",
+			[{ gives: 3 }],
 		],
-		["has a label", "l: function f() {} { m: n: function f() { return a } } return f;"],
+		[
+			"has a label",
+			"l: function f() {} { m: n: function f() { return a; } } return f;",
+			[{ gives: 3 }],
+		],
 		[
 			"is in a `switch`",
-			"switch (a) { case 1: b(f); default: function f() { return a } } return f;",
+			"switch (a) { case 3: b(f); default: function f() { return a; } } return f;",
+			[{ gives: 3 }, { gives: 3 }],
 		],
 		[
 			"is in a `catch` of its name",
-			"try { a() } catch (f) { { function f() {} } b(f) } return f;",
+			"try { a(); } catch (f) { { function f() { return 1; } } b(typeof f); } return f;",
+			["object", { gives: 1 }],
 		],
 		[
 			"is in a body with a scope of its own",
-			"return (c = a) => { { function f() { return c } } return f };",
+			"return ((c = a) => { { function f() { return c; } } return f; })();",
+			[{ gives: 3 }],
 		],
-		["is in a loop", "while (a--) { b(f); function f() { return a } } return f;"],
+		[
+			"is in a loop",
+			"while (a--) { b(f); function f() { return a; } } return f;",
+			[{ gives: 2 }, { gives: 1 }, { gives: 0 }, { gives: -1 }],
+		],
 		[
 			"is in another clause of a `switch` than what has its name",
-			"switch (a) { case 1: let f = b; default: { function f() {} } }",
+			"switch (a) { case 1: let f = b; default: { function f() { return 1; } b(f); } }",
+			[{ gives: 1 }, undefined],
 		],
 		[
 			"is in a static block",
-			"return class { static { { function a() {} } } read() { return a } };",
+			"return class { static { { function a() {} } b(typeof a); } static read() { return a; } }.read();",
+			["number", 3],
 		],
 		[
 			"has its name twice around it, of which nothing uses one",
-			"function f() {} return class { static { function f() {} { let f = 1; { function f() {} } } } };",
+			"function f() { return 1; } class C { static { function f() { return 2; } b(f); { let f = 3; { function f() {} } b(f); } } } return f;",
+			[{ gives: 2 }, 3, { gives: 1 }],
 		],
-	])("%s", (_, body) => {
-		expectControlRecord(`function g(a, b) { ${body} }`);
+	])("%s", (_, body, expected) => {
+		const source = `function g(a, b) { ${body} }`;
+		expectControlRecord(source);
+		const [candidate] = loweredByCandidate(source, SLOPPY).slice(-1);
+		expect({
+			node: outcomeOf(runInNewContext(`(${source})`) as Parameters<typeof outcomeOf>[0]),
+			records: outcomeOf((a, take) => evaluated(candidate!, [a, take])),
+		}).toEqual({ node: expected, records: expected });
 	});
 });
 

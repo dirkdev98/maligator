@@ -206,11 +206,16 @@ const CASE_TEST = 1 << 15;
 const CONCISE_ARROW = 1 << 16;
 const ENCLOSING_AWAIT = 1 << 17;
 const ENCLOSING_YIELD = 1 << 18;
+/** In the type of what a function, a declared one or a member returns, ahead of its body. */
+const EXPRESSION_RETURN = 1 << 19;
+const DECLARATION_RETURN = 1 << 20;
+const MEMBER_RETURN = 1 << 21;
+const RETURN_TYPE = EXPRESSION_RETURN | DECLARATION_RETURN | MEMBER_RETURN;
 const SUSPENSION = SkimMode.await | SkimMode.yield;
 const FUNCTION_KIND = FUNCTION_ASYNC | FUNCTION_GENERATOR;
 const CONCISE_CONTEXT = CONCISE_ARROW | ENCLOSING_AWAIT | ENCLOSING_YIELD;
 const OWN_BRACKET_CONTEXT =
-	LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT;
+	LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT | RETURN_TYPE;
 
 // The first read of a property of `Before` in a branch has V8 drop the optimized code of `skim`,
 // and that of a constant does not.
@@ -243,6 +248,37 @@ function isMemberBefore(kind: number): boolean {
 	);
 }
 
+function returnTypeOf(body: number): number {
+	switch (body) {
+		case Before.functionExpressionBody:
+			return EXPRESSION_RETURN;
+		case Before.functionDeclarationBody:
+			return DECLARATION_RETURN;
+		case Before.memberBody:
+			return MEMBER_RETURN;
+		default:
+			return 0;
+	}
+}
+
+function bodyAfter(mode: number): number {
+	if (mode & EXPRESSION_RETURN) return Before.functionExpressionBody;
+	return mode & DECLARATION_RETURN ? Before.functionDeclarationBody : Before.memberBody;
+}
+
+/** Whether a type follows the word in a type, and not the body of the function it is for. */
+function isBeforeType(word: Token | undefined): boolean {
+	switch (word) {
+		case Token.Extends:
+		case Token.Is:
+		case Token.Keyof:
+		case Token.Readonly:
+			return true;
+		default:
+			return false;
+	}
+}
+
 function skimIdentifier(before: number, lineBreak: boolean): number {
 	if (before === Before.statement) return Before.label;
 	if (before === Before.asyncWord && !lineBreak) return Before.asyncParameters;
@@ -255,6 +291,8 @@ function skimWordContext(
 	mode: number,
 	lineBreak: boolean,
 ): number {
+	if (mode & RETURN_TYPE)
+		return mode | (isBeforeType(word) ? Before.operator : Before.literal);
 	if (before === Before.jump) return mode | Before.jumpLabel;
 	if (isMemberBefore(before)) {
 		if (before === Before.asyncMember && !lineBreak) mode |= FUNCTION_ASYNC;
@@ -731,7 +769,7 @@ export class Scanner {
 				case 44:
 					before = OPERATOR;
 					if (angles === 0) {
-						mode = exitConciseArrow(mode) & ~FUNCTION_KIND;
+						mode = exitConciseArrow(mode) & ~(FUNCTION_KIND | RETURN_TYPE);
 						questions = 0;
 						if (mode & MEMBERS) before = MEMBER;
 					}
@@ -833,8 +871,12 @@ export class Scanner {
 			case 61: // =
 				if (text.charCodeAt(at) === 62) {
 					at++;
-					before =
-						before === Before.asyncParameters ? Before.asyncArrowBody : Before.arrowBody;
+					if (mode & RETURN_TYPE) before = Before.operator;
+					else
+						before =
+							before === Before.asyncParameters
+								? Before.asyncArrowBody
+								: Before.arrowBody;
 				} else before = Before.operator;
 				break;
 			case 63: // ?
@@ -844,32 +886,44 @@ export class Scanner {
 					at++;
 					before = Before.property;
 				} else {
-					if (mode & CONCISE_ARROW) questions++;
+					if (mode & (CONCISE_ARROW | CASE_TEST)) questions++;
 					if (head) {
 						this.skimBoundary(start, 1, Token.Question, mode, angles, questions);
 						return STOP;
 					}
 				}
 				break;
-			case 58:
-				if (questions > 0) questions--;
-				else mode = exitConciseArrow(mode);
-				before =
-					before === Before.label || mode & CASE_TEST
-						? Before.statement
-						: Before.operator;
-				mode &= ~CASE_TEST;
+			case 58: {
+				const type = mode & SkimMode.types ? returnTypeOf(before) : 0;
+				if (type !== 0) {
+					mode |= type;
+					before = Before.operator;
+					break;
+				}
+				// The test of a `case` can have a conditional expression, whose own colon this is.
+				if (questions > 0) {
+					questions--;
+					before = Before.operator;
+				} else {
+					mode = exitConciseArrow(mode);
+					before =
+						before === Before.label || mode & CASE_TEST
+							? Before.statement
+							: Before.operator;
+					mode &= ~CASE_TEST;
+				}
 				if (head) {
 					this.skimBoundary(start, 1, Token.Colon, mode | before, angles, questions);
 					return STOP;
 				}
 				break;
+			}
 			case 59:
 				if (head) {
 					this.skimmed(start, 1, Token.Semicolon);
 					return STOP;
 				}
-				mode = exitConciseArrow(mode) & ~(FUNCTION_KIND | CASE_TEST);
+				mode = exitConciseArrow(mode) & ~(FUNCTION_KIND | CASE_TEST | RETURN_TYPE);
 				before = mode & MEMBERS ? Before.member : Before.statement;
 				break;
 			default:
@@ -975,6 +1029,15 @@ export class Scanner {
 		angles: number,
 		questions: number,
 	): Token {
+		if (mode & RETURN_TYPE) {
+			if (angles > 0 || before === Before.operator) {
+				this.skimInside = (mode & ~OWN_BRACKET_CONTEXT) | MEMBERS | Before.member;
+				const after = mode | Before.literal;
+				return this.skimBoundary(at, 1, Token.OpenBrace, after, angles, questions);
+			}
+			before = bodyAfter(mode);
+			mode &= ~RETURN_TYPE;
+		}
 		const functionBody =
 			before === Before.functionExpressionBody ||
 			before === Before.functionDeclarationBody ||

@@ -4,7 +4,7 @@ import { MAX_STRING_CONCAT_INPUTS } from "../runtime-operations.ts";
 import { beginCachedSite, finishCachedSite } from "../site-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 

@@ -40,7 +40,7 @@ export function needsModuleStatementBoundaries(
 	file: string,
 	text: string,
 	enums: boolean,
-	writesLocked = () => mayWriteLockedIn(file, text),
+	writesLocked: () => boolean,
 ): boolean {
 	return (
 		(enums && text.includes("||") && /\bvar\b/.test(text)) ||
@@ -66,6 +66,8 @@ export function parseModuleGoal(
 	} = {},
 ): SelectedModule {
 	const dialect = isTypeScript(file) ? "typescript" : "javascript";
+	let mayWrite: boolean | undefined;
+	const writesLocked = () => (mayWrite ??= mayWriteLockedIn(file, text));
 	if (goal === "module") return { format: "module", ...read("module") };
 	const commonJS = read("commonjs");
 	if (
@@ -99,7 +101,13 @@ export function parseModuleGoal(
 					file,
 					text,
 					format === "module" && !options.directEval,
+					writesLocked,
 				),
+			lockedWriteSites:
+				!options.runtimeImports &&
+				!options.mutablePrimordials &&
+				isProjectModule(file) &&
+				writesLocked(),
 			aliases: options.aliases,
 		};
 		const resident =
