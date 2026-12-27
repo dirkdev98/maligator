@@ -557,9 +557,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->kept_count = 0;
     vm->kept_capacity = 0;
 
-    vm->native_frames = nullptr;
-    vm->native_frame_count = 0;
-    vm->native_frame_capacity = 0;
     vm->root_frame_head = nullptr;
 #if MAL_PROFILE
 #endif
@@ -1000,10 +997,6 @@ void mal_vm_free(MalVm *vm) {
     vm->handle_uncaught = nullptr;
     vm->rejection_error = nullptr;
 
-    free(vm->native_frames);
-    vm->native_frames = nullptr;
-    vm->native_frame_count = 0;
-    vm->native_frame_capacity = 0;
 
     for (i32 i = 0; i < vm->captured_trace_count; i++) {
         mal_vm_free_stack_trace(vm->captured_traces[i]);
@@ -1699,30 +1692,6 @@ __attribute__((cold, noinline)) bool mal_vm_enter_compiled_frame_limit(
 }
 #endif
 
-__attribute__((cold, noinline)) MalNativeFrame *mal_vm_enter_compiled_slow(
-    MalVm *vm, i32 function_index
-) {
-    i32 count = vm->native_frame_count;
-    if (count >= MAL_NATIVE_CALL_DEPTH_LIMIT) {
-        mal_vm_throw_stack_overflow(vm);
-        return nullptr;
-    }
-    if (mal_vm_native_stack_address() < mal_vm_entry_stack_limit(vm) &&
-            !mal_vm_enter_compiled_limit(vm)) {
-        return nullptr;
-    }
-    if (vm->native_frames == nullptr) {
-        // Untouched rows stay uncommitted; full capacity keeps every live row in place.
-        vm->native_frames = calloc(MAL_NATIVE_CALL_DEPTH_LIMIT, sizeof(MalNativeFrame));
-        if (vm->native_frames == nullptr) {
-            mal_vm_throw_stack_overflow(vm);
-            return nullptr;
-        }
-        vm->native_frame_capacity = MAL_NATIVE_CALL_DEPTH_LIMIT;
-    }
-    return mal_vm_push_native_frame(vm, count, function_index);
-}
-
 static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
     usize frame_bytes;
     usize bytes;
@@ -1907,12 +1876,6 @@ bool mal_vm_innermost_compiled_frame(MalVm *vm, MalNativeFrame *out) {
         *out = frames[index].row;
         return true;
     }
-#else
-    for (i32 index = vm->native_frame_count - 1; index >= 0; index--) {
-        if (mal_native_frame_hidden(&vm->native_frames[index])) continue;
-        *out = vm->native_frames[index];
-        return true;
-    }
 #endif
     return false;
 }
@@ -2018,8 +1981,8 @@ static bool mal_stack_capture_native(MalStackCapture *capture, const MalNativeFr
 }
 
 static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
-    MalVm *vm = capture->vm;
 #if MAL_NATIVE_FRAME_WALK
+    MalVm *vm = capture->vm;
     MalWalkedFrame native[32];
     MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
     usize native_count = 0;
@@ -2037,10 +2000,6 @@ static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
         if (next_native == native_count) break;
         MalWalkedFrame *frame = &native[next_native++];
         if (!mal_stack_capture_native(capture, &frame->row, frame->constructor)) return false;
-    }
-#else
-    for (i32 native = vm->native_frame_count - 1; native >= 0 && !mal_stack_capture_full(capture); native--) {
-        if (!mal_stack_capture_native(capture, &vm->native_frames[native], false)) return false;
     }
 #endif
     return true;

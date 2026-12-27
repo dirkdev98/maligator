@@ -25,7 +25,6 @@
 typedef struct Stacks {
     MalRootSpan *spans;
     MalRootFrame *roots;
-    i32 native_frames;
     i32 values;
     i32 collector_frames;
 } Stacks;
@@ -82,7 +81,6 @@ static Stacks stacks_of(const MalVm *vm) {
     return (Stacks) {
         .spans = mal_isolate_locals()->root_span_head,
         .roots = vm->root_frame_head,
-        .native_frames = vm->native_frame_count,
         .values = vm->value_stack_size,
         .collector_frames = vm->gc_native_frames,
     };
@@ -92,7 +90,7 @@ static void require_balanced(const MalVm *vm, Stacks before, i32 index) {
     Stacks after = stacks_of(vm);
     calls++;
     if (before.spans == after.spans && before.roots == after.roots &&
-        before.native_frames == after.native_frames && before.values == after.values &&
+        before.values == after.values &&
         before.collector_frames == after.collector_frames)
         return;
     fprintf(stderr, "function %d left the root or frame stacks unbalanced\n", (int) index);

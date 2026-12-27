@@ -903,7 +903,6 @@ static void mal_poc_check_bitfields(void) {
 typedef struct MalPocStackDepths {
     MalRootSpan *root_span_head;
     MalRootFrame *root_frame_head;
-    i32 native_frame_count;
     i32 value_stack_size;
     i32 gc_native_frames;
 } MalPocStackDepths;
@@ -912,7 +911,6 @@ static MalPocStackDepths mal_poc_stack_depths(const MalVm *vm) {
     return (MalPocStackDepths) {
         .root_span_head = mal_root_span_head,
         .root_frame_head = vm->root_frame_head,
-        .native_frame_count = vm->native_frame_count,
         .value_stack_size = vm->value_stack_size,
         .gc_native_frames = vm->gc_native_frames,
     };
@@ -920,7 +918,6 @@ static MalPocStackDepths mal_poc_stack_depths(const MalVm *vm) {
 
 static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const MalPocStackDepths *after) {
     return before->root_span_head == after->root_span_head && before->root_frame_head == after->root_frame_head &&
-        before->native_frame_count == after->native_frame_count &&
         before->value_stack_size == after->value_stack_size &&
         before->gc_native_frames == after->gc_native_frames;
 }

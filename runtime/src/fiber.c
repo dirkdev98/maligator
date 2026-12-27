@@ -162,9 +162,6 @@ MalFiber *mal_fiber_create(
     f->exec.value_stack = malloc(sizeof(MalValue) * (usize) value_stack_capacity);
     f->exec.value_stack_capacity = value_stack_capacity;
     f->exec.value_stack_size = 0;
-    f->exec.native_frames = nullptr;
-    f->exec.native_frame_count = 0;
-    f->exec.native_frame_capacity = 0;
     f->exec.proxy_dispatch_depth = 0;
     f->exec.exact_script_call = nullptr;
     f->exec.stack_limit = (uptr) base + page + MAL_FIBER_STACK_MARGIN;
@@ -215,7 +212,6 @@ void mal_fiber_destroy(MalVm *vm, MalFiber *fiber) {
 
     if (!fiber->is_main) {
         free(fiber->exec.value_stack);
-        free(fiber->exec.native_frames);
     }
     if (fiber->stack_base != nullptr) {
         munmap(fiber->stack_base, fiber->stack_size);
@@ -234,9 +230,6 @@ void mal_fiber_save_exec(MalFiber *f, MalVm *vm) {
     f->exec.value_stack = vm->value_stack;
     f->exec.value_stack_size = vm->value_stack_size;
     f->exec.value_stack_capacity = vm->value_stack_capacity;
-    f->exec.native_frames = vm->native_frames;
-    f->exec.native_frame_count = vm->native_frame_count;
-    f->exec.native_frame_capacity = vm->native_frame_capacity;
     f->exec.proxy_dispatch_depth = vm->proxy_dispatch_depth;
     f->exec.exact_script_call = vm->exact_script_call;
     f->exec.stack_limit = vm->stack_limit;
@@ -255,9 +248,6 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
     vm->value_stack = f->exec.value_stack;
     vm->value_stack_size = f->exec.value_stack_size;
     vm->value_stack_capacity = f->exec.value_stack_capacity;
-    vm->native_frames = f->exec.native_frames;
-    vm->native_frame_count = f->exec.native_frame_count;
-    vm->native_frame_capacity = f->exec.native_frame_capacity;
     vm->proxy_dispatch_depth = f->exec.proxy_dispatch_depth;
     vm->exact_script_call = f->exec.exact_script_call;
     vm->stack_limit = f->exec.stack_limit;

@@ -238,7 +238,6 @@ __attribute__((noinline, disable_tail_calls)) static MalValue read_owner(
 typedef struct BoundarySnapshot {
     MalRootSpan *root_span_head;
     MalRootFrame *root_frame_head;
-    i32 native_frame_count;
     i32 value_stack_size;
     i32 gc_native_frames;
 } BoundarySnapshot;
@@ -247,7 +246,6 @@ static BoundarySnapshot boundary_snapshot(const MalVm *vm) {
     return (BoundarySnapshot) {
         .root_span_head = mal_root_span_head,
         .root_frame_head = vm->root_frame_head,
-        .native_frame_count = vm->native_frame_count,
         .value_stack_size = vm->value_stack_size,
         .gc_native_frames = vm->gc_native_frames,
     };
@@ -256,7 +254,6 @@ static BoundarySnapshot boundary_snapshot(const MalVm *vm) {
 static bool snapshots_equal(const BoundarySnapshot *before, const BoundarySnapshot *after) {
     return before->root_span_head == after->root_span_head &&
         before->root_frame_head == after->root_frame_head &&
-        before->native_frame_count == after->native_frame_count &&
         before->value_stack_size == after->value_stack_size &&
         before->gc_native_frames == after->gc_native_frames;
 }

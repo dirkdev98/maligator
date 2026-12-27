@@ -44,7 +44,7 @@ int main(void) {
     mal_gc_request_safepoint(mal_gc_current_poll_target());
     MalCompletion completion = mal_vm_call_value(
         &vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
-    if (!saw_spin_poll || completion.kind != MAL_COMPLETION_THROW || vm.native_frame_count != 0)
+    if (!saw_spin_poll || completion.kind != MAL_COMPLETION_THROW)
         return 3;
     mal_gc_unroot(&root);
     mal_vm_free_callable(entry);

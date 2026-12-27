@@ -533,7 +533,6 @@ static inline __attribute__((always_inline)) void mal_env_slot_store(
 /*
  * Compiled frames keep their stack-trace record on their own C stack, and a capture
  * finds it by walking frame-pointer chains, so a call stores nothing into the VM.
- * Targets that cannot walk their stack keep one row per call in vm->native_frames.
  * The sampling timer only requests a poll. Its owning mutator reads the same
  * records at a safepoint, while frame data and source-position IDs are stable.
  */
@@ -879,15 +878,6 @@ typedef struct MalVm {
      * when unknown; the main fiber's conservative root scan ends here. */
     uptr native_stack_top;
 
-    /**
-     * Native (compiled-backend) call frames, for stack traces — see
-     * MalNativeFrame. The array is allocated at MAL_NATIVE_CALL_DEPTH_LIMIT and
-     * never moves, so a running entry
-     * keeps a pointer to its own row.
-     */
-    MalNativeFrame *native_frames;
-    i32 native_frame_count;
-    i32 native_frame_capacity;
     /** Innermost compiled-function root frame; a field, not a thread-local, so
      * generated prologues and epilogues need no thread-local lookup. */
     struct MalRootFrame *root_frame_head;
@@ -1730,16 +1720,6 @@ static inline void mal_gc_callee_roots_end(MalVm *vm, MalCalleeRoots *roots) {
     vm->isolate->root_span_head = roots->span.prev;
 }
 
-/**
- * Cap on nested compiled-function calls in row builds, whose rows are allocated
- * once at this depth. Each level holds a real C frame (the compiled function plus
- * the dispatch helper), so this is kept well below what an 8 MiB stack tolerates
- * while staying far deeper than any realistic non-tail recursion. Walked frames
- * are bounded by the stack limit alone.
- */
-#define MAL_NATIVE_CALL_DEPTH_LIMIT 6000
-static_assert(MAL_NATIVE_CALL_DEPTH_LIMIT <= UINT16_MAX, "MalVmFrame.native_depth is 16 bits");
-
 void mal_vm_throw_stack_overflow(MalVm *vm);
 
 static inline uptr mal_vm_entry_stack_limit(const MalVm *vm) {
@@ -1779,9 +1759,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_poll_returned(
  */
 bool mal_vm_enter_compiled_frame_limit(MalVm *vm, const MalNativeFrame *record);
 #endif
-/** Allocate the frame rows or report the overflow; the entry's row when it proceeds. */
-MalNativeFrame *mal_vm_enter_compiled_slow(MalVm *vm, i32 function_index);
-
 #if UINTPTR_MAX != UINT64_MAX || (!defined(__aarch64__) && !defined(__x86_64__))
 uptr mal_vm_native_stack_address(void);
 #else
@@ -1795,39 +1772,6 @@ static inline uptr mal_vm_native_stack_address(void) {
 #endif
     return address;
 }
-#endif
-
-/** The row count is the call depth. Rows are allocated once at MAL_NATIVE_CALL_DEPTH_LIMIT,
- * so one comparison sends both allocation and the depth limit to the slow path, and an
- * entry's row never moves while it runs. */
-static inline MalNativeFrame *mal_vm_push_native_frame(
-    MalVm *vm, i32 count, i32 function_index
-) {
-    MalNativeFrame *row = &vm->native_frames[count];
-    *row = (MalNativeFrame) {
-        .function_index = function_index,
-        .position_entry = 0,
-    };
-    vm->native_frame_count = count + 1;
-    return row;
-}
-
-/** The entry's own frame row, which publishes its source position, or nullptr after
- * recording a RangeError. A successful entry requires a matching leave. */
-static inline MalNativeFrame *mal_vm_enter_compiled_row(MalVm *vm, i32 function_index) {
-    i32 count = vm->native_frame_count;
-    // A zero limit admits every address.
-    if (__builtin_expect(mal_vm_native_stack_address() < mal_vm_entry_stack_limit(vm) ||
-                             count >= vm->native_frame_capacity, 0))
-        return mal_vm_enter_compiled_slow(vm, function_index);
-    return mal_vm_push_native_frame(vm, count, function_index);
-}
-
-static inline bool mal_vm_enter_compiled(MalVm *vm, i32 function_index) {
-    return mal_vm_enter_compiled_row(vm, function_index) != nullptr;
-}
-
-#if MAL_NATIVE_FRAME_WALK
 #endif
 
 /** Copies the innermost visible compiled frame on the running stack, or returns false without one. */
@@ -1855,16 +1799,15 @@ static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFra
         mal_vm_function(vm, frame->function_index), frame->position_entry - 1);
 }
 
-static inline void mal_vm_leave_compiled(MalVm *vm) {
-    vm->native_frame_count--;
-}
 // A numeric leaf cannot throw, call or poll, so only the sampling profiler sees its frame.
 static inline bool mal_vm_leaf_unobserved(const MalVm *vm) {
     (void) vm;
     return !MAL_PROFILE;
 }
-/** A leaf needs no depth or frame row, but its caller's frame may have used the margin;
- * below the limit it takes its full entry, which reports the overflow. */
+/**
+ * The caller may have already used the stack margin. Below the limit,
+ * the full entry reports the overflow.
+ */
 static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
     const uptr stack_limit = vm->stack_limit;
     return stack_limit == 0 || mal_vm_native_stack_address() >= stack_limit;

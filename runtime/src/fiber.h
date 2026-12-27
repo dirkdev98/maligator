@@ -12,8 +12,8 @@
  * friendly": a tight compute loop still hits the poll sites the compiler already
  * emits at loop back-edges / call returns, and yields there.
  *
- * A fiber also owns its argument staging, native frame records, completion, GC
- * root chains and stack limit. The scheduler swaps these into the isolate's
+ * A fiber also owns its argument staging, completion, GC root chains and stack
+ * limit. The scheduler swaps these into the isolate's
  * active VM state so reentrant calls and collections see the running fiber.
  *
  * GC correctness: the collector runs only at a safepoint, i.e. only in the
@@ -47,11 +47,6 @@ typedef struct MalFiberExec {
     MalValue *value_stack;
     i32 value_stack_size;
     i32 value_stack_capacity;
-
-
-    MalNativeFrame *native_frames;
-    i32 native_frame_count;
-    i32 native_frame_capacity;
 
     i32 proxy_dispatch_depth;
     MalExactScriptCall *exact_script_call;

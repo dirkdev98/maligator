@@ -165,43 +165,7 @@ static MalProfileStackCopy mal_profile_copy_stack(MalProfileState *state, MalVm 
         .omission = omission | (omitted & MAL_PROFILE_FRAME_COUNT_MASK),
     };
 #else
-    u32 visible_native = 0;
-    for (i32 index = 0; index < vm->native_frame_count; index++) {
-        if (!mal_native_frame_hidden(&vm->native_frames[index])) visible_native++;
-    }
-    u32 total = visible_native;
-    u32 target = total > MAL_PROFILE_MAX_STACK ? MAL_PROFILE_MAX_STACK : total;
-    u32 omission_flags = total > target ? MAL_PROFILE_FRAME_DEPTH_TRUNCATED : 0;
-    u32 available = MAL_PROFILE_MAX_FRAMES - state->frame_count;
-    if (target > available) {
-        target = available;
-        omission_flags |= MAL_PROFILE_FRAME_CAPACITY_TRUNCATED;
-    }
-    if (!mal_profile_grow(
-            (void **) &state->frames, &state->frame_capacity,
-            state->frame_count + target, MAL_PROFILE_MAX_FRAMES,
-            sizeof(MalProfileFrame))) {
-        target = 0;
-        omission_flags |= MAL_PROFILE_FRAME_CAPACITY_TRUNCATED;
-    }
-
-    u32 start = state->frame_count;
-    u32 skip = total - target;
-    u32 seen = 0;
-    for (i32 native = 0; native < vm->native_frame_count && state->frame_count - start < target; native++) {
-        const MalNativeFrame *frame = &vm->native_frames[native];
-        if (mal_native_frame_hidden(frame) || seen++ < skip) continue;
-        MalProfileFrame *output = &state->frames[state->frame_count++];
-        output->function_index = frame->function_index;
-        output->position_id = mal_vm_native_frame_pos_id(vm, frame);
-    }
-    u32 count = state->frame_count - start;
-    u32 omitted = total - count;
-    state->dropped_frames += omitted;
-    return (MalProfileStackCopy) {
-        .count = count,
-        .omission = omission_flags | (omitted & MAL_PROFILE_FRAME_COUNT_MASK),
-    };
+    return (MalProfileStackCopy) {0};
 #endif
 }
 

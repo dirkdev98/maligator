@@ -106,13 +106,13 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * The pack fills the array before the isolate runs any code and frees it with the
  * VM, so a function loads its block from the VM it runs on, once per entry.
  */
-#define MAL_POC_VM_COMPILED_STATE_OFFSET 72
+#define MAL_POC_VM_COMPILED_STATE_OFFSET 56
 /*
  * offsetof(MalVm, call_entries), a table by function index of what an ordinary call may
  * enter or null, and offsetof(MalVm, function_capacity), its int32_t length.
  */
-#define MAL_POC_VM_CALL_ENTRIES_OFFSET 80
-#define MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET 88
+#define MAL_POC_VM_CALL_ENTRIES_OFFSET 64
+#define MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET 72
 /* From that array back to the pointer to the isolate's module cells, indexed like it. */
 #define MAL_POC_STATE_MODULE_CELLS_OFFSET (-40)
 
@@ -122,7 +122,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 108792
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 108776
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -194,24 +194,24 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_INLINE_ELEMENTS_OFFSET 48
 #define MAL_POC_ARRAY_LEAST_INLINE_CAPACITY 4
 
-#define MAL_POC_VM_CELL_CURSORS_OFFSET 52048
-#define MAL_POC_VM_FRESH_MARK_OFFSET 54036
+#define MAL_POC_VM_CELL_CURSORS_OFFSET 52032
+#define MAL_POC_VM_FRESH_MARK_OFFSET 54020
 #define MAL_POC_CELL_CURSOR_SIZE 24
 #define MAL_POC_CELL_CURSOR_BLOCK_OFFSET 8
 #define MAL_POC_CELL_UNIT_SHIFT 4
 #define MAL_POC_SMALL_CELL_LIMIT 128
-#define MAL_POC_VM_SHAPE_ROOT_OFFSET 54048
-#define MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET 54776
+#define MAL_POC_VM_SHAPE_ROOT_OFFSET 54032
+#define MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET 54760
 #define MAL_POC_CAPTURE_COUNT_OFFSET 16
 #define MAL_POC_CAPTURE_PARENT_OFFSET 8
 #define MAL_POC_FUNCTION_SIZE 48
 
-#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 54792
-#define MAL_POC_VM_ARRAY_PUSH_OFFSET 54800
-#define MAL_POC_VM_ARRAY_POP_OFFSET 57368
-#define MAL_POC_VM_FUNCTION_CALL_OFFSET 54832
-#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 108728
-#define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 108760
+#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 54776
+#define MAL_POC_VM_ARRAY_PUSH_OFFSET 54784
+#define MAL_POC_VM_ARRAY_POP_OFFSET 57352
+#define MAL_POC_VM_FUNCTION_CALL_OFFSET 54816
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 108712
+#define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 108744
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -268,7 +268,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_TYPED_ARRAY_LENGTH 10
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
-#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 108744
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 108728
 #define MAL_POC_CACHE_MODE_TRANSITION 8
 #define MAL_POC_CACHE_CHILD_OFFSET 32
 #define MAL_POC_CACHE_PROTOTYPES_OFFSET 40
