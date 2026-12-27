@@ -11,10 +11,10 @@ import type { Checkpoints } from "./columns.ts";
 import { idPartRanges, idStartRanges } from "./identifier-tables.ts";
 import { hashUnit } from "./names.ts";
 import type { NameTable } from "./names.ts";
-import { Token, TokenFlag, wordToken } from "./tokens.ts";
+import { keywords, Token, TokenFlag, wordToken } from "./tokens.ts";
 
 /** Receives every scanner diagnostic. `start` and `end` are UTF-16 offsets into the source. */
-export type ScanErrorHandler = (message: string, start: number, end: number) => void;
+type ScanErrorHandler = (message: string, start: number, end: number) => void;
 
 /** True when `cp` lies in one of the sorted inclusive pairs of `ranges`. */
 function inRanges(ranges: ReadonlyArray<number>, cp: number): boolean {
@@ -87,36 +87,44 @@ function hexValue(ch: number): number {
 	return -1;
 }
 
-/** What comes before a point in a skim, where that isn't a word or brackets; see `Scanner.skim`. */
+/** The grammatical context a skim carries forward from its last token. */
 export const Before = {
-	/** An operator or an opening bracket: anything that a value still has to follow. */
-	operator: -1,
-	/** A string, a template or a regular expression. */
-	literal: -2,
+	operator: 0,
+	literal: 1,
+	statement: 2,
+	property: 3,
+	head: 4,
+	forHead: 5,
+	functionExpression: 6,
+	functionDeclaration: 7,
+	functionExpressionBody: 8,
+	functionDeclarationBody: 9,
+	classExpression: 10,
+	classDeclaration: 11,
+	arrowBody: 12,
+	asyncArrowBody: 13,
+	asyncWord: 14,
+	asyncStatement: 15,
+	asyncParameters: 16,
+	paren: 17,
+	catchHead: 18,
 } as const;
 
-/** The reserved words that a value follows. */
-const reservedOperators: ReadonlyArray<string> =
-	"case delete do else in instanceof new return throw typeof void".split(" ");
-const reservedOperatorWords: ReadonlySet<string> = new Set(reservedOperators);
-/** Those after which an `of` is a name. */
-const wordsBeforeNames: ReadonlySet<string> = new Set([
-	...reservedOperators,
-	"class",
-	"extends",
-	"function",
-]);
-/** The words that are an operator in some functions and a name in others. */
-const contextualOperatorWords: ReadonlySet<string> = new Set(["await", "yield"]);
-/** Also those that can be names, which a `/` rarely comes after. */
-const operatorWords: ReadonlySet<string> = new Set([
-	...reservedOperators,
-	"await",
-	"of",
-	"yield",
-]);
-/** The words with a head in parentheses that a statement follows. */
-const headWords: ReadonlySet<string> = new Set(["for", "if", "while", "with"]);
+export const SkimMode = {
+	await: 1 << 8,
+	yield: 1 << 9,
+	types: 1 << 10,
+} as const;
+
+const SKIM_KIND = 0xff;
+const LOOP_HEAD = 1 << 11;
+const FUNCTION_ASYNC = 1 << 12;
+const FUNCTION_GENERATOR = 1 << 13;
+
+function isValueBefore(kind: number): boolean {
+	return kind === Before.literal || kind === Before.paren || kind === Before.asyncParameters ||
+		kind === Before.asyncWord || kind === Before.asyncStatement;
+}
 
 /** Where a comment that no line terminator ends stops, or the text. */
 function lineCommentEnd(text: string, start: number): number {
@@ -126,12 +134,14 @@ function lineCommentEnd(text: string, start: number): number {
 }
 
 /** Where the word or number at `start` ends. The dots of a number belong to it. */
-function wordEnd(text: string, start: number): number {
+function wordEnd(text: string, start: number, trackEscapes = false): number {
 	const isNumber = isDigit(text.charCodeAt(start));
 	let at = start;
+	let escaped = false;
 	while (at < text.length) {
 		const ch = text.charCodeAt(at);
 		if (ch === 92) {
+			escaped = true;
 			at += 2;
 			if (text.charCodeAt(at) === 123)
 				while (at < text.length && text.charCodeAt(at++) !== 125);
@@ -143,25 +153,7 @@ function wordEnd(text: string, start: number): number {
 			at++;
 		else break;
 	}
-	return at;
-}
-
-/** Where the word that ends at `end` starts, or `end` if none does. */
-function wordStart(text: string, end: number): number {
-	let at = end;
-	while (at > 0 && ASCII_ID_PART[text.charCodeAt(at - 1)] === 1) at--;
-	return at;
-}
-
-/** Where the last character before `at` ends that is no whitespace. */
-function endBefore(text: string, at: number): number {
-	let end = at;
-	while (end > 0) {
-		const ch = text.charCodeAt(end - 1);
-		if (!isWhitespace(ch) && !isLineTerminator(ch)) break;
-		end--;
-	}
-	return end;
+	return trackEscapes && escaped ? ~at : at;
 }
 
 /** Where the string that `quote` starts right before `start` ends, or its line. */
@@ -191,7 +183,7 @@ function templatePieceEnd(text: string, start: number): number {
 
 /**
  * Where the body of the regular expression from `start` on ends, with the `/` after it, or `start`
- * if the line has no such `/`.
+ * the bitwise complement of the stopping offset if it is unterminated.
  */
 function regExpBodyEnd(text: string, start: number): number {
 	let inClass = false;
@@ -200,12 +192,14 @@ function regExpBodyEnd(text: string, start: number): number {
 		const ch = text.charCodeAt(at);
 		if (isLineTerminator(ch)) break;
 		at++;
-		if (ch === 92) at++;
+		if (ch === 92) {
+			if (at < text.length && !isLineTerminator(text.charCodeAt(at))) at++;
+		}
 		else if (ch === 91) inClass = true;
 		else if (ch === 93) inClass = false;
 		else if (ch === 47 && !inClass) return at;
 	}
-	return start;
+	return ~at;
 }
 
 /**
@@ -228,6 +222,9 @@ export class Scanner {
 	flags = 0;
 	/** What `names` calls the current identifier, keyword or private name, which has its `#`. */
 	name = 0;
+	/** Lexical contexts immediately inside and after the bracket found by `skim`. */
+	skimInside: number = Before.operator;
+	skimAfter: number = Before.literal;
 	/** Offsets at which each line starts; `lineStarts[0]` is 0. */
 	readonly lineStarts: Array<number> = [0];
 
@@ -483,47 +480,153 @@ export class Scanner {
 	 * end. It names nothing, records no lines and reports no errors, as the parser scans all of it
 	 * afterwards. In valid code it finds the same brackets as `scan`.
 	 *
-	 * `before` is what is right before `pos`, which tells a division from a regular expression:
-	 * where the word there starts, or the bracket that one there closed, or else a `Before`. In
-	 * the `head` of a loop it also stops at `;`, `?`, `:` and the operators `in` and `of`.
+	 * `before` carries a `Before` context and the surrounding `SkimMode` bits. In a loop head the
+	 * caller can also ask to stop at `;`, `?`, `:` and the operators `in` and `of`.
 	 */
 	skim(before: number, head: boolean): Token {
 		const { text } = this;
+		let mode = before & ~SKIM_KIND;
+		before &= SKIM_KIND;
 		let at = this.pos;
+		let angles = 0;
 		for (;;) {
 			at = this.skipTrivia(at);
 			if (at >= text.length) return this.skimmed(at, 0, Token.EndOfFile);
 			const ch = text.charCodeAt(at);
 			if (ch >= 128 || ASCII_ID_PART[ch] === 1 || ch === 35 || ch === 92) {
 				const start = at;
-				at = wordEnd(text, start);
-				if (head && before !== Before.operator) {
-					const operator = this.iterationOperator(start, at);
-					if (
-						operator !== undefined &&
-						!this.isWordOf(wordsBeforeNames, before) &&
-						// What a loop goes over starts with none of these.
-						!(
-							";,)=".includes(text.charAt(this.skipTrivia(at))) &&
-							this.isWordOf(contextualOperatorWords, before)
-						)
-					)
-						return this.skimmed(start, at - start, operator);
+				const end = wordEnd(text, start, true);
+				at = end < 0 ? ~end : end;
+				if (before === Before.property) {
+					before = Before.literal;
+					continue;
 				}
-				before = start;
+				if (before === Before.functionExpression || before === Before.functionDeclaration ||
+					before === Before.classExpression || before === Before.classDeclaration)
+					continue;
+				const word = at - start <= 10 && ch >= 97 && ch <= 122
+					? keywords.get(text.slice(start, at))
+					: undefined;
+				if (before === Before.forHead && word === Token.Await) continue;
+				const loopHead = head || (mode & LOOP_HEAD) !== 0;
+				const operator = loopHead && angles === 0 && isValueBefore(before)
+					? word === Token.Of || word === Token.In ? word :
+						end < 0 ? this.escapedIterationOperator(start, at) : undefined
+					: undefined;
+				if (operator !== undefined) {
+					// `async of =>` has a parameter named `of`, even in a classic for initializer.
+					if (operator !== Token.Of ||
+						(before !== Before.asyncWord && before !== Before.asyncStatement) ||
+						!text.startsWith("=>", this.skipTrivia(at))) {
+						if (head) return this.skimmed(start, at - start, operator);
+						before = Before.operator;
+						continue;
+					}
+					before = Before.asyncParameters;
+					continue;
+				}
+				switch (word) {
+					case Token.If:
+					case Token.While:
+					case Token.Switch:
+					case Token.With:
+						before = Before.head;
+						break;
+					case Token.For:
+						before = Before.forHead;
+						break;
+					case Token.Catch:
+						before = Before.catchHead;
+						break;
+					case Token.Class:
+						before = before === Before.statement ? Before.classDeclaration : Before.classExpression;
+						break;
+					case Token.Function: {
+						const async = !this.hasPrecedingLineBreak() &&
+							(before === Before.asyncWord || before === Before.asyncStatement);
+						mode &= ~(FUNCTION_ASYNC | FUNCTION_GENERATOR);
+						if (async) mode |= FUNCTION_ASYNC;
+						before = before === Before.statement || (async && before === Before.asyncStatement)
+							? Before.functionDeclaration
+							: Before.functionExpression;
+						break;
+					}
+					case Token.Async:
+						before = before === Before.statement ? Before.asyncStatement : Before.asyncWord;
+						break;
+					case Token.Await:
+						before = mode & SkimMode.await ? Before.operator : Before.literal;
+						break;
+					case Token.Yield:
+						before = mode & SkimMode.yield ? Before.operator : Before.literal;
+						break;
+					case Token.Do:
+					case Token.Else:
+					case Token.Try:
+					case Token.Finally:
+						before = Before.statement;
+						break;
+					case Token.Case:
+					case Token.Delete:
+					case Token.In:
+					case Token.Instanceof:
+					case Token.New:
+					case Token.Return:
+					case Token.Throw:
+					case Token.Typeof:
+					case Token.Void:
+						before = Before.operator;
+						break;
+					default:
+						before = before === Before.asyncWord && !this.hasPrecedingLineBreak()
+							? Before.asyncParameters : Before.literal;
+				}
 				continue;
 			}
 			switch (ch) {
-				case 40:
+				case 40: {
+					const inside = mode & ~(LOOP_HEAD | FUNCTION_ASYNC | FUNCTION_GENERATOR);
+					this.skimInside = inside | (before === Before.forHead ? LOOP_HEAD : 0);
+					this.skimAfter =
+						before === Before.functionExpression ? mode | Before.functionExpressionBody :
+						before === Before.functionDeclaration ? mode | Before.functionDeclarationBody :
+						before === Before.head || before === Before.forHead || before === Before.catchHead
+							? mode | Before.statement :
+						before === Before.classExpression || before === Before.classDeclaration ? mode | before :
+						before === Before.asyncWord || before === Before.asyncStatement
+							? mode | Before.asyncParameters : mode | Before.paren;
 					return this.skimmed(at, 1, Token.OpenParen);
+				}
 				case 41:
 					return this.skimmed(at, 1, Token.CloseParen);
 				case 91:
+					this.skimInside = mode & ~LOOP_HEAD;
+					this.skimAfter = mode | Before.literal;
 					return this.skimmed(at, 1, Token.OpenBracket);
 				case 93:
 					return this.skimmed(at, 1, Token.CloseBracket);
-				case 123:
+				case 123: {
+					const functionBody = before === Before.functionExpressionBody ||
+						before === Before.functionDeclarationBody;
+					const arrowBody = before === Before.arrowBody || before === Before.asyncArrowBody;
+					const block = functionBody || arrowBody || before === Before.statement ||
+						before === Before.paren || before === Before.asyncParameters ||
+						before === Before.classExpression || before === Before.classDeclaration ||
+						before === Before.catchHead;
+					let inside = mode & ~(LOOP_HEAD | FUNCTION_ASYNC | FUNCTION_GENERATOR);
+					if (functionBody || arrowBody) {
+						inside &= ~(SkimMode.await | SkimMode.yield);
+						if (before === Before.asyncArrowBody || (functionBody && mode & FUNCTION_ASYNC))
+							inside |= SkimMode.await;
+						if (functionBody && mode & FUNCTION_GENERATOR) inside |= SkimMode.yield;
+					}
+					this.skimInside = inside | (block ? Before.statement : Before.operator);
+					const declaration = before === Before.functionDeclarationBody ||
+						before === Before.classDeclaration || before === Before.statement || before === Before.catchHead;
+					this.skimAfter = (mode & ~(FUNCTION_ASYNC | FUNCTION_GENERATOR)) |
+						(declaration ? Before.statement : Before.literal);
 					return this.skimmed(at, 1, Token.OpenBrace);
+				}
 				case 125:
 					return this.skimmed(at, 1, Token.CloseBrace);
 				case 34:
@@ -534,42 +637,71 @@ export class Scanner {
 				case 96: {
 					const start = at;
 					at = templatePieceEnd(text, start + 1);
-					if (text.charCodeAt(at - 1) === 123)
+					if (text.charCodeAt(at - 1) === 123) {
+						this.skimInside = mode & ~LOOP_HEAD;
+						this.skimAfter = mode | Before.literal;
 						return this.skimmed(start, at - start, Token.TemplateHead);
+					}
 					before = Before.literal;
 					continue;
 				}
 				case 47: // /
 					at++;
-					if (!this.isDividedAfter(before)) {
+					if (!isValueBefore(before)) {
 						const end = regExpBodyEnd(text, at);
-						// Without an end it is a division after a name such as `yield`.
-						if (end > at) {
-							at = end;
-							before = Before.literal;
-							continue;
-						}
+						at = end < 0 ? ~end : wordEnd(text, end);
+						before = Before.literal;
+					} else {
+						if (text.charCodeAt(at) === 61) at++;
+						before = Before.operator;
 					}
-					before = Before.operator;
+					angles = 0;
 					continue;
+				case 42: // *
+					if (before === Before.functionExpression || before === Before.functionDeclaration)
+						mode |= FUNCTION_GENERATOR;
+					else before = Before.operator;
+					break;
 				case 43: // +
 				case 45: // -
 					// `++` and `--` can be on either side of a value.
 					if (text.charCodeAt(at + 1) === ch) at++;
 					else before = Before.operator;
+					angles = 0;
 					break;
 				case 33: // !
-					// After a value on the same line it is an assertion of TypeScript.
-					if (this.hasPrecedingLineBreak()) before = Before.operator;
+					if (!(mode & SkimMode.types) || this.hasPrecedingLineBreak() ||
+						text.charCodeAt(at + 1) === 61)
+						before = Before.operator;
+					break;
+				case 46: // .
+					if (text.startsWith("...", at)) {
+						at += 2;
+						before = Before.operator;
+					} else before = Before.property;
+					break;
+				case 60: // <
+					if ((mode & SkimMode.types) && (angles > 0 || isValueBefore(before)) &&
+						text.charCodeAt(at + 1) !== 61)
+						angles++;
+					before = Before.operator;
+					break;
+				case 62: // >
+					before = angles > 0 ? (--angles === 0 ? Before.literal : Before.operator) : Before.operator;
+					break;
+				case 61: // =
+					if (text.charCodeAt(at + 1) === 62) {
+						at++;
+						before = before === Before.asyncParameters ? Before.asyncArrowBody : Before.arrowBody;
+					} else before = Before.operator;
 					break;
 				case 63: // ?
 					before = Before.operator;
 					if (text.charCodeAt(at + 1) === 63) at++;
-					else if (
-						head &&
-						(text.charCodeAt(at + 1) !== 46 || isDigit(text.charCodeAt(at + 2)))
-					)
-						return this.skimmed(at, 1, Token.Question);
+					else if (text.charCodeAt(at + 1) === 46 && !isDigit(text.charCodeAt(at + 2))) {
+						at++;
+						before = Before.property;
+					} else if (head) return this.skimmed(at, 1, Token.Question);
 					break;
 				case 58:
 					if (head) return this.skimmed(at, 1, Token.Colon);
@@ -577,7 +709,7 @@ export class Scanner {
 					break;
 				case 59:
 					if (head) return this.skimmed(at, 1, Token.Semicolon);
-					before = Before.operator;
+					before = Before.statement;
 					break;
 				default:
 					before = Before.operator;
@@ -586,15 +718,11 @@ export class Scanner {
 		}
 	}
 
-	/** `in` or `of` if the word from `start` to `end` is that, also with an escape in it. */
-	private iterationOperator(start: number, end: number): Token | undefined {
-		let word = this.text.slice(start, end);
-		if (word.includes("\\")) {
-			// The parser stops at an escaped operator to report it, which it can't if it's missed here.
-			this.skimmed(start, end - start, Token.Identifier);
-			this.flags |= TokenFlag.Escaped;
-			word = this.identifierName();
-		}
+	/** The parser reports an escaped iteration operator only if it can find that boundary. */
+	private escapedIterationOperator(start: number, end: number): Token | undefined {
+		this.skimmed(start, end - start, Token.Identifier);
+		this.flags |= TokenFlag.Escaped;
+		const word = this.identifierName();
 		return word === "in" ? Token.In : word === "of" ? Token.Of : undefined;
 	}
 
@@ -681,40 +809,6 @@ export class Scanner {
 			else return at;
 		}
 		return at;
-	}
-
-	/** Whether a `/` divides what is `before` it, which `skim` explains. */
-	private isDividedAfter(before: number): boolean {
-		if (before < 0) return before === Before.literal;
-		const { text } = this;
-		const ch = text.charCodeAt(before);
-		const end = endBefore(text, before);
-		const start = wordStart(text, end);
-		if (ch !== 40 && ch !== 123)
-			return (
-				!this.isWordOf(operatorWords, before) ||
-				// The `of` of a loop comes after a target, and any other is a name.
-				(text.startsWith("of", before) &&
-					(start < end
-						? this.isWordOf(reservedOperatorWords, start)
-						: !")]}".includes(text[end - 1] ?? ";")))
-			);
-		if (ch === 40) return !this.isWordOf(headWords, start);
-		// Brackets of a block or a body, unless they are where a value has to be.
-		if (start < end) {
-			const word = text.slice(start, end);
-			return word !== "do" && word !== "else" && this.isWordOf(operatorWords, start);
-		}
-		return !");{}>".includes(text[end - 1] ?? ";");
-	}
-
-	/** Whether one of `words` starts at `start`, and not as the name of a property. */
-	private isWordOf(words: ReadonlySet<string>, start: number): boolean {
-		if (start < 0) return false;
-		const { text } = this;
-		if (!words.has(text.slice(start, wordEnd(text, start)))) return false;
-		const end = endBefore(text, start);
-		return text.charCodeAt(end - 1) !== 46 || text.charCodeAt(end - 2) === 46;
 	}
 
 	private fixed(length: number, kind: Token): Token {
@@ -1281,32 +1375,12 @@ export class Scanner {
 	/** Rescans the current `/` or `/=` as a RegExp literal, at a primary-expression position. */
 	rescanSlash(): Token {
 		if (this.token !== Token.Slash && this.token !== Token.SlashEquals) return this.token;
-		const text = this.text;
-		let p = this.tokenStart + 1;
-		let inClass = false;
-		for (;;) {
-			if (p >= text.length || isLineTerminator(text.charCodeAt(p))) {
-				this.flags |= TokenFlag.Unterminated;
-				this.error("Unterminated regular expression literal", this.tokenStart, p);
-				break;
-			}
-			const ch = text.charCodeAt(p);
-			if (ch === 92) {
-				p++;
-				if (p < text.length && !isLineTerminator(text.charCodeAt(p))) p++;
-				continue;
-			}
-			// Classes do not nest: `[` inside a class is literal.
-			if (ch === 91) inClass = true;
-			else if (ch === 93) inClass = false;
-			else if (ch === 47 && !inClass) {
-				p++;
-				break;
-			}
-			p++;
-		}
-		this.pos = p;
-		if (!(this.flags & TokenFlag.Unterminated)) {
+		const end = regExpBodyEnd(this.text, this.tokenStart + 1);
+		this.pos = end < 0 ? ~end : end;
+		if (end < 0) {
+			this.flags |= TokenFlag.Unterminated;
+			this.error("Unterminated regular expression literal", this.tokenStart, this.pos);
+		} else {
 			let seen = 0;
 			for (;;) {
 				const cp = this.codePointAt(this.pos);

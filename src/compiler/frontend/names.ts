@@ -48,8 +48,8 @@ for (const [name, word] of words.entries())
  * single lookup gives the scanner both the name of a word and its kind.
  *
  * Numbers follow the order in which a table first sees the names, so they never belong in a
- * durable key. A table only grows: parsing a changed module with the table of the version
- * before it gives every name it had the same number.
+ * durable key. Parsing a changed module with the table of the version before it gives every name
+ * it had the same number, and what a rejected one added is all that can leave a table again.
  */
 export class NameTable {
 	/**
@@ -59,6 +59,8 @@ export class NameTable {
 	 */
 	readonly id: number;
 	readonly #texts = [...words];
+	/** How many code units the names have together. */
+	#units = 0;
 	/**
 	 * Finds a name by its hash, with open addressing. It is no `Map`, as that needs a string to
 	 * look for: most words of a source were in it before, and a string for each of those would
@@ -81,6 +83,22 @@ export class NameTable {
 		return this.#texts.length;
 	}
 
+	/** How much memory it takes, if no name is a slice of a longer text. */
+	get bytes(): number {
+		return 2 * this.#units + 8 * this.#texts.length + this.#slots.byteLength;
+	}
+
+	/** Forgets the names from number `size` on, which nothing may go on to use. */
+	truncate(size: number): void {
+		for (const text of this.#texts.splice(size)) this.#units -= text.length;
+		const slots = this.#slots;
+		// A free slot ends the search for a name, so the others can't just stay where they are.
+		this.#slots = new Int32Array(slots.length);
+		for (let slot = 0; slot < slots.length; slot += SLOT_LENGTH)
+			if (slots[slot]! > 0 && slots[slot]! <= size)
+				place(this.#slots, slots[slot]! - 1, slots[slot + 1]!);
+	}
+
 	/**
 	 * The number of what `text` has from `start` to `end`, which becomes a string only if it is
 	 * new. A `hash` has to be the one that `hashUnit` gives for these code units.
@@ -101,6 +119,7 @@ export class NameTable {
 		}
 		const name = this.#texts.length;
 		this.#texts.push(text.slice(start, end));
+		this.#units += end - start;
 		slots[slot] = name + 1;
 		slots[slot + 1] = hash;
 		// A table that is at most half full has a free slot near every hash.

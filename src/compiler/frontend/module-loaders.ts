@@ -13,11 +13,21 @@ import {
 import { joinPath } from "../posix-path.ts";
 import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
-import { BodyFlag, Header, HirOp, LocalKind, OPERATIONS, popsOf } from "./hir.ts";
-import type { BodyReader, FunctionHir } from "./hir.ts";
+import {
+	BodyFlag,
+	BodyReader,
+	Header,
+	HirOp,
+	isLexical,
+	LocalKind,
+	OPERATIONS,
+	popsOf,
+} from "./hir.ts";
+import type { FunctionHir } from "./hir.ts";
 import { requireReader } from "./module-require.ts";
 import type { ModuleRequires } from "./module-require.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
+import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 
 const Value = {
@@ -173,7 +183,7 @@ const NO_LOADERS: LoaderFacts = {
 
 /** Propagates loader values through bound aliases without interpreting unrelated JavaScript values. */
 export function moduleLoaders(
-	root: FunctionHir,
+	root: ProgramBody,
 	functions: ReadonlyArray<FunctionHir & { readonly start: number }>,
 	names: NameTable,
 	scope: ReadonlyMap<string, ModuleBinding>,
@@ -181,6 +191,8 @@ export function moduleLoaders(
 	options: {
 		readonly commonJS: boolean;
 		readonly runtimeSource: boolean;
+		/** Whether it's a script, which has no place whose modules a `require` could find. */
+		readonly script: boolean;
 		readonly possibleLoaders: boolean;
 		readonly meta: boolean;
 		readonly workers: boolean;
@@ -260,6 +272,8 @@ export function moduleLoaders(
 	let enclosing = 0;
 	/** Stands for what takes a function and lets no code call it by a name. */
 	const nowhere = value(0);
+	const repeated = new Set(root.repeatedVariables?.map(({ slot }) => slot));
+	const scriptNames = options.script ? scriptVariables() : undefined;
 
 	addBody(root, 0, 0, 0);
 	for (const written of functions) addBody(written, written.start, 0, 0);
@@ -324,7 +338,7 @@ export function moduleLoaders(
 		const loader = hostLoader(slot);
 		if (loader !== 0 && escapes(loader)) recordComputed(read);
 	}
-	for (const node of named.sort(byPosition)) start(node, namedLoader(text(node)));
+	for (const node of named.sort(outsideIn)) start(node, namedLoader(text(node)));
 	if (followLookups)
 		for (const name of ["process", "globalThis", "global"]) {
 			if (scope.has(name)) continue;
@@ -332,11 +346,11 @@ export function moduleLoaders(
 			if (slot !== undefined)
 				start(slot, name === "process" ? Loader.process : Loader.global, true);
 		}
-	for (const node of dynamic.sort(byPosition)) {
+	for (const node of dynamic.sort(outsideIn)) {
 		const loader = values.get(node, Value.constant);
 		if (followLookups || loader !== Loader.importedProcess) start(node, loader);
 	}
-	for (const node of wrapperLoads.sort(byPosition)) {
+	for (const node of wrapperLoads.sort(outsideIn)) {
 		const loader = values.get(node, Value.constant);
 		if (followLookups || loader !== Loader.process) start(node, loader);
 	}
@@ -344,7 +358,7 @@ export function moduleLoaders(
 		propagate(queue.get(next), queue.get(next + 1));
 	for (const node of workers) reportWorker(node);
 	const metaSpecifiers = new Set<string>();
-	for (const node of metaRequests) {
+	for (const node of metaRequests.sort(byPosition)) {
 		// Only by now it's known which of them are a loader's, whose requests have aliases too.
 		const specifier = literals.get(position(node)) ?? literal(node)!;
 		if (
@@ -401,6 +415,11 @@ export function moduleLoaders(
 		return position(left) - position(right);
 	}
 
+	/** By position, with an expression ahead of the one that it starts with. */
+	function outsideIn(left: number, right: number): number {
+		return byPosition(left, right) || right - left;
+	}
+
 	function give(node: number, at: number): void {
 		operands.push(node);
 		starts.push(at);
@@ -446,7 +465,11 @@ export function moduleLoaders(
 			let traits: number = Flag.slot;
 			const kind = reader.localKind(operand);
 			if (
-				(operand < reader.header(Header.parameters) && !root) ||
+				// Only a `var` of its name makes a variable of a parameter of the wrapper.
+				(operand < reader.header(Header.parameters) &&
+					!(root && repeated.has(operand))) ||
+				// The object of the arguments is at the start of its function, unlike a `var` for it.
+				(kind === LocalKind.arguments && reader.localPosition(operand) === 0) ||
 				kind === LocalKind.function ||
 				kind === LocalKind.blockFunction ||
 				kind === LocalKind.self
@@ -486,6 +509,16 @@ export function moduleLoaders(
 		return slot;
 	}
 
+	/** The names that a script declares itself, other than those of its functions. */
+	function scriptVariables(): Set<string> {
+		const found = new Set(root.shared?.variables.map((name) => names.text(name)));
+		const reader = new BodyReader(root.body, names);
+		for (let slot = 0; slot < reader.header(Header.locals); slot++)
+			if (reader.isOwnLocal(slot) && isLexical(reader.localKind(slot)))
+				found.add(reader.bindingName(slot));
+		return found;
+	}
+
 	function read(slot: number, at: number): number {
 		const node = value(
 			at,
@@ -506,6 +539,11 @@ export function moduleLoaders(
 		if (namedLoader(text(node)) !== 0) named.push(node);
 		values.set(pattern, Value.receiver, node);
 		follow(pattern, node, Follow.member);
+	}
+
+	/** Whether the key at `at` is written as a number, which counts as a computed one. */
+	function isNumberKey(name: string, at: number): boolean {
+		return /^(?:\d|Infinity$)/.test(name) && /[\d.]/.test(options.source().charAt(at));
 	}
 
 	/** Whether the `EndLogical` of the operator at the current one is that of `&&=` and the like. */
@@ -568,7 +606,8 @@ export function moduleLoaders(
 		return (
 			(flags(slot) & Flag.given) === 0 &&
 			((flags(slot) & Flag.moduleSlot) === 0 ||
-				scope.get(text(slot)!)?.kind === "module-lexical")
+				(scriptNames?.has(text(slot)!) ??
+					scope.get(text(slot)!)?.kind === "module-lexical"))
 		);
 	}
 
@@ -664,9 +703,11 @@ export function moduleLoaders(
 					values.set(patterns.get(patterns.end - 1), Value.flags, Flag.arrayPattern);
 					break;
 				case HirOp.PatternName:
-				case HirOp.PatternKey:
-					patternProperty(reader.tableName(operand) + 1, at);
+				case HirOp.PatternKey: {
+					const name = reader.tableName(operand);
+					patternProperty(isNumberKey(names.text(name), at) ? 0 : name + 1, at);
 					break;
+				}
 				case HirOp.ComputedPatternKey: {
 					const key = take();
 					handOn(key);
@@ -1290,9 +1331,10 @@ export function moduleLoaders(
 		const start = position(values.get(call, Value.receiver));
 		const request = literal(argument);
 		if (loader === Loader.factory) {
-			const base =
-				request ??
-				((flags(argument) & (Flag.metaFile | Flag.filename)) !== 0 ? "" : undefined);
+			const base = options.script
+				? undefined
+				: (request ??
+					((flags(argument) & (Flag.metaFile | Flag.filename)) !== 0 ? "" : undefined));
 			if (base !== undefined) createdRequires.set(values.get(call, Value.site), base);
 			return createdLoader(base);
 		}

@@ -99,8 +99,12 @@ describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 			file === path.join(compiler, "abi.ts") ? names : [],
 		);
 		expect(names).not.toEqual([]);
-		expect(["INT32_CLASS", "STATIC_CLASS_HIGH", "Value", "FrameRecord"]).toEqual(
-			expect.arrayContaining(names),
-		);
+		expect([
+			"INT32_CLASS",
+			"STATIC_CLASS_HIGH",
+			"Value",
+			"doubleBits",
+			"FrameRecord",
+		]).toEqual(expect.arrayContaining(names));
 	});
 });

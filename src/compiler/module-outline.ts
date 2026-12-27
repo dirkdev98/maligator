@@ -38,6 +38,67 @@ export interface ModuleOutlineFinalization<Unit extends ModuleOutlineUnit> {
 
 const encoder = new TextEncoder();
 
+/** What the analysis of a module found for places in it, each by its offset. */
+export interface ModuleSites {
+	/** The cell of each tagged template, by where its text starts. */
+	readonly templates: ReadonlyMap<number, { readonly slot: number }>;
+	/** The path that each call of a `createRequire` gives its loader, if that is known. */
+	readonly createdRequires: ReadonlyMap<number, string>;
+	/** What each literal request asks for that has an alias. */
+	readonly requests: ReadonlyMap<number, string>;
+	/** The cell of `import.meta`. */
+	readonly meta: { readonly slot: number } | undefined;
+}
+
+type SiteFact = readonly [position: number, ...fact: ReadonlyArray<number | string>];
+
+/**
+ * Gives what the sites in the spans of a declaration add to its identity, if it has any. An edit
+ * elsewhere can change such an answer, while the text around the site stays as it is. Positions
+ * count from the start of their span, as a declaration that only moved lowers to the same code.
+ */
+export function declarationSites({
+	templates,
+	createdRequires,
+	requests,
+	meta,
+}: ModuleSites): (
+	spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+	readsMeta: boolean,
+) => ReadonlyArray<unknown> {
+	const sites: ReadonlyArray<SiteFact> = [
+		...Array.from(templates, ([position, { slot }]): SiteFact => [position, slot]),
+		...Array.from(createdRequires, ([position, base]): SiteFact => [
+			position,
+			"require",
+			base,
+		]),
+		...Array.from(requests, ([position, request]): SiteFact => [
+			position,
+			"request",
+			request,
+		]),
+	].sort(([left], [right]) => left - right);
+	return (spans, readsMeta) => {
+		const found: Array<readonly [span: number, ...SiteFact]> = [];
+		if (sites.length > 0)
+			for (const [index, { start, end }] of spans.entries()) {
+				let next = 0;
+				for (let after = sites.length; next < after;) {
+					const middle = (next + after) >>> 1;
+					if (sites[middle]![0] < start) next = middle + 1;
+					else after = middle;
+				}
+				for (; next < sites.length && sites[next]![0] < end; next++) {
+					const [position, ...fact] = sites[next]!;
+					found.push([index, position - start, ...fact]);
+				}
+			}
+		const cell = readsMeta ? meta?.slot : undefined;
+		return found.length === 0 && cell === undefined ? [] : [[cell ?? null, found]];
+	};
+}
+
 /** Reuse the previous summaries without their positions or their caller-selected private entries. */
 export function selectPendingDeclarations<Unit extends ModuleOutlineUnit>(
 	units: ReadonlyArray<Unit>,

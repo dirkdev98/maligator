@@ -1149,7 +1149,7 @@ export function outerNames(body: SealedBody, table: NameTable): ReadonlyArray<st
 }
 
 /** A body that belongs to no table, for another worker or for storage. */
-export interface DetachedBody {
+interface DetachedBody {
 	/** The same for the same function text, whichever table it came from. */
 	readonly body: SealedBody;
 	/** The names of the body, which has none itself, by their index. */
@@ -1181,10 +1181,10 @@ export function detach(body: SealedBody, table: NameTable): DetachedBody {
  */
 export function attach({ body, names }: DetachedBody, table: NameTable): SealedBody {
 	verifyLayout(body);
-	if (!Array.isArray(names) || !names.every((text) => typeof text === "string"))
-		fail("the names aren't all texts");
+	if (!Array.isArray(names)) fail("the names aren't an array");
 	if (names.length !== body[Header.names])
 		fail(`${names.length} texts for ${body[Header.names]} names`);
+	for (const text of names) if (typeof text !== "string") fail("the names aren't all texts");
 	const attached = Int32Array.from(body);
 	attached[Header.table] = table.id;
 	const { names: first } = new BodyReader(attached, table);

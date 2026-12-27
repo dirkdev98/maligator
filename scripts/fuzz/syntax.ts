@@ -620,7 +620,7 @@ class ProgramWriter {
 		if (isEach) {
 			const target =
 				kind === ""
-					? this.#target(place)
+					? this.#assertedTarget(place)
 					: `${kind} ${choices.chance(0.25) ? this.#bindingPattern(head, name, 2) : name()}`;
 			const isAwait = place.isAsync && choices.chance(0.2);
 			const isOf = isAwait || choices.chance(0.6);
@@ -733,6 +733,20 @@ class ProgramWriter {
 			],
 			[place.hasSuper ? 1 : 0, () => `super.${choices.of(KEYS)}`],
 		])();
+	}
+
+	/** A target in a pattern or a loop, where TypeScript also takes one with an assertion. */
+	#assertedTarget(place: Place): string {
+		const target = this.#target(place);
+		if (!this.#shape.isTyped || !this.#choices.chance(0.1)) return target;
+		// Without its type `for (async as any of rows)` is no loop any more.
+		if (target === "async") return `(${target} as any)`;
+		return this.#choices.of([
+			`${target} as any`,
+			`(${target} as any)`,
+			`${target} satisfies any`,
+			`${target}!`,
+		]);
 	}
 
 	#assignable(place: Place): string {
@@ -883,10 +897,7 @@ class ProgramWriter {
 	#assign(place: Place): string {
 		const choices = this.#choices;
 		if (choices.chance(0.25)) {
-			const pattern = this.#pattern(place, 1, () => {
-				const target = this.#target(place);
-				return target;
-			});
+			const pattern = this.#pattern(place, 1, () => this.#assertedTarget(place));
 			return `(${pattern} = ${this.#assignment(place)})`;
 		}
 		const operator = choices.of(choices.chance(0.15) ? LOGICAL_ASSIGNMENTS : ASSIGNMENTS);

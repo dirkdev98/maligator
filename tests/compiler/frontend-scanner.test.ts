@@ -4,7 +4,7 @@ import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { Before, Scanner } from "../../src/compiler/frontend/scanner.ts";
+import { Before, Scanner, SkimMode } from "../../src/compiler/frontend/scanner.ts";
 import { PatternProbe } from "../../src/compiler/frontend/statements-scan.ts";
 import { Token, TokenFlag } from "../../src/compiler/frontend/tokens.ts";
 
@@ -449,13 +449,13 @@ function skimmed(text: string, module = true): string {
 	const { scanner: s, errors } = scanner(text, module);
 	const opened: Array<number> = [];
 	let found = "";
-	let before: number = Before.operator;
+	let before: number = Before.statement | SkimMode.types;
 	while (s.skim(before, false) !== Token.EndOfFile) {
 		const bracket = text[s.tokenStart]!;
 		found += bracket;
 		if ("([{".includes(bracket)) {
-			opened.push(s.tokenStart);
-			before = Before.operator;
+			opened.push(s.skimAfter);
+			before = s.skimInside;
 		} else before = opened.pop()!;
 	}
 	expect(errors).toEqual([]);
@@ -549,4 +549,50 @@ test.for([
 	const checkpoints = new Checkpoints();
 	expect(new PatternProbe().iteration(s, checkpoints, false)).toBe(iteration);
 	expect([s.tokenStart, checkpoints.length]).toEqual([5, 0]);
+});
+
+test.for([
+	["a function expression in an arrow default", "(x = function() {} / a) => x / b", "javascript"],
+	["a class expression in an arrow default", "(x = class {} / a) => x / b", "javascript"],
+	["a sloppy yield identifier in an arrow default", "(x = yield / a) => x / b", "javascript"],
+	["a sloppy await identifier in an arrow default", "(x = await / a) => x / b", "javascript"],
+	["a division in an array assignment pattern", "[c = yield / a] = b / c", "javascript"],
+	["a division in an object assignment pattern", "({v: c = function() {} / a} = b / c)", "javascript"],
+	["a division in an iteration pattern", "for ([c = function() {} / a] of b / c);", "javascript"],
+	["type arguments before division", "const f = (x = fn<T> / a) => x / b", "typescript"],
+	["a type assertion before division", "const f = (x: number = a as Foo<number> / 2) => x / 2", "typescript"],
+	["a comment after a control keyword", '(x = () => {if /**/ (a) /"/}) => x', "javascript"],
+	["a non-ASCII prefix on a call", "(x = πif(a) / b) => x / c", "javascript"],
+	["a non-ASCII iteration target", "(x = () => {for(π of /]/) {}}) => x", "javascript"],
+	["a comment after a property access", "for (obj./**/in of xs);", "javascript"],
+	["an async arrow parameter named of", "for (let x = async of => of; ;);", "javascript"],
+	["an await operand named of", "async function f(){for (a = await of();;);}", "javascript"],
+	["a yield operand named of", "function* f(){for (a = yield of + x;;);}", "javascript"],
+	["a regexp awaited in a concise async arrow", '(x = [async () => await /"/]) => x', "javascript"],
+	["a regexp awaited in an object method", '(x = { async f(){ await /"/ } }) => x', "javascript"],
+	["a regexp yielded in an object method", '(x = { *f(){ yield /"/ } }) => x', "javascript"],
+	["a regexp after a labeled block", '(x = () => { quay: {} /"/ }) => x', "javascript"],
+	["a regexp after a switch case block", '(x = () => { switch(i){ case 1: {} /"/ }}) => x', "javascript"],
+	["a regexp expression after a labeled break", '(x = () => { quay: while(true){ break quay\n /"/ } }) => x', "javascript"],
+	["a class expression extending a property", "(x = class extends pier.base {} / a) => x / b", "javascript"],
+	["object type arguments before division", "const f = (x = fn<{ n: number }> / a) => x / b", "typescript"],
+] as const)("the parser accepts %s", ([, source, dialect]) => {
+	expect(parseProgram(source, { goal: "script", names: new NameTable(0), dialect }))
+		.not.toBeInstanceOf(Rejection);
+});
+
+test("one bracket lookahead reads nested divisions in linear work", () => {
+	const depth = 128;
+	const source = `[${"yield / [".repeat(depth)}1${"]".repeat(depth + 1)}`;
+	let reads = 0;
+	const text = Object.assign(Object(source) as object, {
+		charCodeAt(at: number) {
+			reads++;
+			return source.charCodeAt(at);
+		},
+	}) as unknown as string;
+	const { scanner: s } = scanner(text, false);
+	s.scan();
+	expect(new PatternProbe().assignment(s, new Checkpoints())).toBe(false);
+	expect(reads).toBeLessThan(source.length * 12);
 });

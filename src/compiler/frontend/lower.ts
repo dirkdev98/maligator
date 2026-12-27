@@ -769,14 +769,8 @@ class FunctionLowering implements PrivateScope {
 		const builder = this.#builder;
 		const origin = this.#origin;
 		const stack = this.#stack;
-		if (this.#isWaiting) {
-			const next = this.#goOn(this.#received);
-			if (next !== undefined) return next;
-		}
-		if (this.#stepping !== undefined) {
-			const next = this.#nextOf(this.#stepping);
-			if (next !== undefined) return next;
-		}
+		const waited = this.#goOnWaiting();
+		if (waited !== undefined) return waited;
 		const resources = (reader.header(Header.flags) & BodyFlag.resources) === 0 ? undefined
 			: (this.#resources ??= new Resources(builder, this.#controlFlow, reader, origin, this.#moduleBody));
 		const due = (this.#due ??= this.#dueOperations(resources));
@@ -795,51 +789,18 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.SmallInt:
 					stack[height++] = builder.number(operand, position);
 					break;
-				case HirOp.Number:
-					stack[height++] = builder.number(reader.constant(operand), position);
-					break;
-				case HirOp.Boolean:
-					stack[height++] = builder.emit(Op.Boolean, position, operand);
-					break;
-				case HirOp.Null:
-					stack[height++] = builder.emit(Op.Null, position);
-					break;
 				case HirOp.This:
 				case HirOp.DerivedThis:
 					stack[height++] = this.invocation.receiver(position);
 					break;
-				case HirOp.PrivateKey: {
-					const name = reader.name(operand);
-					stack[height] = this.#held.holdPrivate(
-						stack[height - 1] ?? 0,
-						name,
-						privateNameIn(this, name) ?? this.#declaration.caller!.privateName(name)!,
-						isReceiver(reader) ? this.invocation.brand : undefined,
-						position,
-					);
-					height++;
-					break;
-				}
 				case HirOp.RepeatParameter:
 					break;
 				case HirOp.BeginParameters:
-					break;
-				case HirOp.ParameterInput:
-					stack[height++] = this.#formalValues![operand]!;
 					break;
 				case HirOp.TemplateText:
 				case HirOp.TemplateRaw:
 				case HirOp.TemplateInvalid:
 				case HirOp.TemplateExpression:
-					break;
-				case HirOp.Undefined:
-					stack[height++] = builder.emit(Op.Undefined, position);
-					break;
-				case HirOp.Void:
-					stack[height - 1] = builder.emit(Op.Undefined, position);
-					break;
-				case HirOp.DeleteValue:
-					stack[height - 1] = builder.emit(Op.Boolean, position, 1);
 					break;
 				case HirOp.ReadBinding:
 				case HirOp.PeekBinding:
@@ -866,25 +827,6 @@ class FunctionLowering implements PrivateScope {
 						builder.propertyName(reader.name(operand)),
 					);
 					break;
-				case HirOp.PeekNamed: {
-					if (stack[height - 1] === UNREAD) {
-						stack[height++] = UNREAD;
-						break;
-					}
-					const receiver = this.#methodReceivers?.get(reader.pc + 1);
-					if (receiver !== undefined) builder.write(receiver, stack[height - 1]!);
-					const name = reader.name(operand);
-					const value = builder.emit(
-						Op.GetNamed,
-						position,
-						stack[height - 1],
-						builder.propertyName(name),
-					);
-					const fastCall = receiver === undefined ? singleArgumentMethodCall(name) : undefined;
-					if (fastCall) (this.#fastCalls ??= new Map()).set(value, fastCall);
-					stack[height++] = value;
-					break;
-				}
 				case HirOp.NamedTarget:
 					builder.propertyName(reader.name(operand));
 					break;
@@ -893,15 +835,6 @@ class FunctionLowering implements PrivateScope {
 					stack[height - 1] = HeldKeys.isHeld(key)
 						? this.#held.read(key, position)
 						: builder.emit(Op.GetElement, position, stack[height - 1], key);
-					break;
-				}
-				case HirOp.ElementMethod: {
-					const receiver = this.#methodReceivers?.get(reader.pc + 1);
-					if (receiver !== undefined) builder.write(receiver, stack[height - 2]!);
-					const key = stack[height - 1]!;
-					stack[height - 1] = HeldKeys.isHeld(key)
-						? this.#held.read(key, position)
-						: builder.emit(Op.GetElement, position, stack[height - 2], key);
 					break;
 				}
 				case HirOp.Call:
@@ -923,26 +856,6 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.SpreadCallText:
 				case HirOp.ArrayMethodText:
 					break;
-				case HirOp.Not: {
-					const first = reader.pc;
-					while (reader.next() && reader.op === HirOp.Not);
-					const end = reader.pc;
-					if (isControlFlow(reader.op)) {
-						if (this.#controlFlow.negate(end - first)) {
-							reader.seek(end - 1);
-							break;
-						}
-					}
-					for (let pc = first; pc < end; pc++) {
-						reader.seek(pc);
-						stack[height - 1] = builder.emit(
-							Op.Not,
-							origin + reader.position,
-							stack[height - 1],
-						);
-					}
-					break;
-				}
 				case HirOp.Comma:
 					height--;
 					stack[height - 1] = stack[height]!;
@@ -980,6 +893,10 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.EndDefault:
 					height = this.#patternLowering.lower(height, position);
 					break;
+				case HirOp.Number:
+				case HirOp.Boolean:
+				case HirOp.Null:
+				case HirOp.Undefined:
 				case HirOp.String:
 				case HirOp.TemplateString:
 				case HirOp.RegExpPattern:
@@ -1009,6 +926,9 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.EndTaggedMethod:
 					height = this.#lowerLiteral(op, operand, position, height);
 					break;
+				case HirOp.PrivateKey:
+				case HirOp.PeekNamed:
+				case HirOp.ElementMethod:
 				case HirOp.EvalCallee:
 				case HirOp.BindingTarget:
 				case HirOp.DeleteBinding:
@@ -1055,6 +975,10 @@ class FunctionLowering implements PrivateScope {
 					height = this.#height;
 					break;
 				}
+				case HirOp.ParameterInput:
+				case HirOp.Void:
+				case HirOp.DeleteValue:
+				case HirOp.Not:
 				case HirOp.ImportLiteral:
 				case HirOp.DynamicImport:
 				case HirOp.SourceImport:
@@ -1099,6 +1023,15 @@ class FunctionLowering implements PrivateScope {
 			}
 		}
 		return undefined;
+	}
+
+	/** Goes on with what waits for the function that is there now, up to the next that has to be. */
+	#goOnWaiting(): FunctionLowering | undefined {
+		if (this.#isWaiting) {
+			const next = this.#goOn(this.#received);
+			if (next !== undefined) return next;
+		}
+		return this.#stepping === undefined ? undefined : this.#nextOf(this.#stepping);
 	}
 
 	/** Reads a name, or leaves what a call of it needs to `#known`. */
@@ -1293,6 +1226,18 @@ class FunctionLowering implements PrivateScope {
 		const stack = this.#stack;
 		const { fixedBuiltins } = this.#declaration.placement;
 		switch (op) {
+			case HirOp.Number:
+				stack[height++] = builder.number(reader.constant(operand), position);
+				break;
+			case HirOp.Boolean:
+				stack[height++] = builder.emit(Op.Boolean, position, operand);
+				break;
+			case HirOp.Null:
+				stack[height++] = builder.emit(Op.Null, position);
+				break;
+			case HirOp.Undefined:
+				stack[height++] = builder.emit(Op.Undefined, position);
+				break;
 			case HirOp.String:
 				stack[height++] = emitString(builder, this.#declaration.placement.module?.requestLiterals?.get(position) ?? reader.name(operand), position);
 				break;
@@ -1561,6 +1506,46 @@ class FunctionLowering implements PrivateScope {
 		const stack = this.#stack;
 		const { script } = this.#declaration.placement;
 		switch (op) {
+			case HirOp.PrivateKey: {
+				const name = reader.name(operand);
+				stack[height] = this.#held.holdPrivate(
+					stack[height - 1] ?? 0,
+					name,
+					privateNameIn(this, name) ?? this.#declaration.caller!.privateName(name)!,
+					isReceiver(reader) ? this.invocation.brand : undefined,
+					position,
+				);
+				height++;
+				break;
+			}
+			case HirOp.PeekNamed: {
+				if (stack[height - 1] === UNREAD) {
+					stack[height++] = UNREAD;
+					break;
+				}
+				const receiver = this.#methodReceivers?.get(reader.pc + 1);
+				if (receiver !== undefined) builder.write(receiver, stack[height - 1]!);
+				const name = reader.name(operand);
+				const value = builder.emit(
+					Op.GetNamed,
+					position,
+					stack[height - 1],
+					builder.propertyName(name),
+				);
+				const fastCall = receiver === undefined ? singleArgumentMethodCall(name) : undefined;
+				if (fastCall) (this.#fastCalls ??= new Map()).set(value, fastCall);
+				stack[height++] = value;
+				break;
+			}
+			case HirOp.ElementMethod: {
+				const receiver = this.#methodReceivers?.get(reader.pc + 1);
+				if (receiver !== undefined) builder.write(receiver, stack[height - 2]!);
+				const key = stack[height - 1]!;
+				stack[height - 1] = HeldKeys.isHeld(key)
+					? this.#held.read(key, position)
+					: builder.emit(Op.GetElement, position, stack[height - 2], key);
+				break;
+			}
 			case HirOp.EvalCallee: {
 				const target = this.#answerOf(operand);
 				const callee = target?.kind === "dynamic"
@@ -1757,6 +1742,35 @@ class FunctionLowering implements PrivateScope {
 		const stack = this.#stack;
 		const { fixedBuiltins } = this.#declaration.placement;
 		switch (op) {
+			case HirOp.ParameterInput:
+				stack[height++] = this.#formalValues![operand]!;
+				break;
+			case HirOp.Void:
+				stack[height - 1] = builder.emit(Op.Undefined, position);
+				break;
+			case HirOp.DeleteValue:
+				stack[height - 1] = builder.emit(Op.Boolean, position, 1);
+				break;
+			case HirOp.Not: {
+				const first = reader.pc;
+				while (reader.next() && reader.op === HirOp.Not);
+				const end = reader.pc;
+				if (isControlFlow(reader.op)) {
+					if (this.#controlFlow.negate(end - first)) {
+						reader.seek(end - 1);
+						break;
+					}
+				}
+				for (let pc = first; pc < end; pc++) {
+					reader.seek(pc);
+					stack[height - 1] = builder.emit(
+						Op.Not,
+						this.#origin + reader.position,
+						stack[height - 1],
+					);
+				}
+				break;
+			}
 			case HirOp.ImportLiteral:
 				stack[height++] = emitLiteralImport(builder, reader.name(operand), position);
 				break;
@@ -1938,6 +1952,8 @@ class FunctionLowering implements PrivateScope {
 				return next;
 			}
 		}
+		// A block opens before the call that is its first statement does.
+		resources?.enter(reader.pc);
 		const chains = this.#spreadCalls?.methodChains.get(reader.pc);
 		if (chains !== undefined) {
 			const receivers = (this.#methodReceivers ??= new Map());
@@ -1948,7 +1964,6 @@ class FunctionLowering implements PrivateScope {
 				receivers.set(end, receiver);
 			}
 		}
-		resources?.enter(reader.pc);
 		return true;
 	}
 

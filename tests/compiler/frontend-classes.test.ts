@@ -4,6 +4,8 @@ import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
@@ -283,7 +285,6 @@ test.for([
 	["returns it", "return arguments;"],
 	["writes a parameter and catches arguments", "a = 1; try {} catch (arguments) {}"],
 	["writes a parameter and takes arguments apart", "a = 1; { let { arguments } = b; }"],
-	["gives it to a parameter", "if (b) { var a = arguments; } return a[0];"],
 	[
 		"writes a parameter in a function called arguments",
 		"var arguments = 1; { function arguments() { a = 5; } }",
@@ -309,6 +310,17 @@ test.for([
 		function f(a, b) { ${body} }
 		function g(a, b, a) { ${body} }`;
 	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
+});
+
+test("an arguments object assigned to a parameter maps the last occurrence", () => {
+	const body = "if (b) { var a = arguments; } return a[0];";
+	const source = `function f(a, b) { ${body} } function g(a, b, a) { ${body} }`;
+	for (const [family, entries, first] of [["f", 5, Op.Runtime], ["g", 6, Op.Undefined]] as const) {
+		const ir = candidateCode(source, family, "sloppy");
+		const object = ir.op.findIndex((op, index) => op === Op.Runtime && ir.a[index] === runtime("argumentsObject"));
+		expect(ir.c[object]).toBe(entries);
+		expect(ir.op[ir.operands[ir.b[object]! + 3]!]).toBe(first);
+	}
 });
 
 /** A function of the candidate, by its name with those around it. */

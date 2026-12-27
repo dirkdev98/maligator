@@ -1,0 +1,319 @@
+import { describe, expect, test } from "vitest";
+import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
+import { parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { cellKinds, Op } from "../../src/compiler/ir.ts";
+import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
+import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
+import type { AnalyzeOptions } from "../../src/compiler/source.ts";
+import { Type } from "../../src/compiler/value-types.ts";
+import {
+	analyzeOptions,
+	evaluated,
+	loweredByCandidate,
+	SLOPPY,
+} from "./frontend-testing.ts";
+import type { Goal } from "./frontend-testing.ts";
+
+// Programs that `scripts/frontend-differential.ts` found, reduced to what was wrong in them.
+
+const FILES = {
+	module: "crate.mjs",
+	commonjs: "crate.cjs",
+	sloppy: "crate.js",
+	strict: "crate.js",
+};
+
+function candidate(goal: Goal, source: string, options: AnalyzeOptions = {}) {
+	return lowerCandidateModule(FILES[goal], "dependency", source, {
+		...analyzeOptions(goal),
+		...options,
+	});
+}
+
+function familiesOf(goal: Goal, source: string, options?: AnalyzeOptions) {
+	const { declarations } = candidate(goal, source, options);
+	return new Map(
+		declarations.flatMap(({ families }) =>
+			Array.from(families, ([name, { ir }]) => [name, ir] as const),
+		),
+	);
+}
+
+/** The files and host modules that a module asks for, without the places where it does. */
+function requests(goal: Goal, source: string, options?: AnalyzeOptions): Array<string> {
+	const { imports } = candidate(goal, source, options).inputs;
+	return imports.map((record) => {
+		const { specifier = "" }: Partial<ImportRecord> = record;
+		return record.require ?? specifier;
+	});
+}
+
+/** The operands of each call of the runtime operation `name`. */
+function runtimeCalls(ir: FamilyIr, name: string): Array<ReadonlyArray<number>> {
+	return Array.from(ir.op, (op, index) => ({ op, index })).flatMap(({ op, index }) =>
+		op === Op.Runtime && RUNTIME[ir.a[index]!]!.name === name
+			? [Array.from(ir.operands.subarray(ir.b[index]!, ir.b[index]! + ir.c[index]!))]
+			: [],
+	);
+}
+
+/** The variables that a function reads from a cell, so with what they are given later. */
+function cellsRead(ir: FamilyIr): Array<string> {
+	return runtimeCalls(ir, "readContext").map(([, , name]) => ir.names[ir.a[name!]!]!);
+}
+
+test.each<[string, string, ReadonlyArray<unknown>, unknown]>([
+	[
+		"a parameter after a class in a default",
+		"function f(first = class Crate {}, second) { return second; }",
+		[1, 5],
+		5,
+	],
+	[
+		"a loop in one whose variable a closure keeps",
+		"function f() { let read; for (let count = 0; count < 1;) while (count < 2) { ++count; read = () => count; } return read(); }",
+		[],
+		2,
+	],
+])("%s gives what the source says", (_, source, values, expected) => {
+	expect(evaluated(loweredByCandidate(source, SLOPPY)[0]!, values)).toEqual(expected);
+});
+
+test.each<[string, string, string, string]>([
+	[
+		"in a list ahead of its declaration",
+		"const size = 1; let reads = [() => count]; let count = 1; use(size, reads);",
+		"<module>/<arrow 1>",
+		"count",
+	],
+	[
+		"of a variable that is assigned again after its use",
+		"var read = () => count; var count = 1; use(read); read = 2;",
+		"<module>/read",
+		"count",
+	],
+	[
+		"in a loop over what the head assigns to its variable",
+		"function each(use) { for (var count of (count = [1, 2])) use(() => count); }",
+		"each/<arrow 1>",
+		"count",
+	],
+	[
+		"in the update of a loop that a class in its test assigns to",
+		"function each(use) { for (let count = 0; class { static { count = 1; } }; use(() => count)); }",
+		"each/<arrow 1>",
+		"count",
+	],
+])("a function %s sees what its variable gets later", (_, source, family, name) => {
+	expect(cellsRead(familiesOf("module", source).get(family)!)).toEqual([name]);
+});
+
+test.each([
+	[
+		"in a loop over what assigns its variable",
+		"function each(size, use) { for (entry of [size = 2]) use(() => size); }",
+		"each/<arrow 1>",
+	],
+	[
+		"in what a loop goes over that assigns to the class around it",
+		"class Crate { static { for (Crate of [() => Crate]); } }",
+		"<module>/<arrow 1>",
+	],
+])("a function %s has the value itself", (_, source, family) => {
+	expect(cellsRead(familiesOf("sloppy", source).get(family)!)).toEqual([]);
+});
+
+test("a pattern in a spread argument keeps what it assigns", () => {
+	const source =
+		"function f(add, parts) { let last; add(1, ...[last] = parts); return last; }";
+	const ir = familiesOf("sloppy", source).get("f")!;
+	const returned = ir.a[ir.op.lastIndexOf(Op.Return)]!;
+	expect(ir.op[returned]).not.toBe(Op.Undefined);
+});
+
+test("a function that a `var` in a `with` starts with looks in the object first", () => {
+	const families = familiesOf("sloppy", "with (crate) var read = () => read");
+	expect(families.get("<module>/read")!.bindings).toEqual(["<with object>"]);
+});
+
+test("an empty pattern among constants still needs an object", () => {
+	const source = "const size = 1, {} = null, total = 2; export { size, total };";
+	const ir = familiesOf("module", source).get("<module>")!;
+	const [[value]] = runtimeCalls(ir, "requireDestructurable") as [[number]];
+	expect(ir.op[value]).toBe(Op.Null);
+});
+
+test("a direct `eval` sees the last of two parameters with one name", () => {
+	const source = 'function f(size, size) { return eval("size"); }';
+	const ir = familiesOf("sloppy", source, { evalPolicy: true }).get("f")!;
+	const kept = runtimeCalls(ir, "initializeContext").map(([, , value]) => value!);
+	const parameters = kept.filter((value) => ir.op[value] === Op.Param);
+	expect(parameters.map((value) => ir.a[value])).toContain(1);
+});
+
+type Verdict = [goal: Goal, dialect: "javascript" | "typescript", source: string];
+
+function verdict([goal, dialect, source]: Verdict) {
+	const program = parseProgram(source, {
+		goal: goal === "module" ? "module" : "script",
+		strict: goal === "strict",
+		commonJS: goal === "commonjs",
+		dialect,
+		names: new NameTable(0),
+	});
+	return program instanceof Rejection ? program.message : "accepted";
+}
+
+test.each<Verdict>([
+	["sloppy", "javascript", "function of() {} class Crate extends of {}"],
+	["sloppy", "javascript", "class of {}"],
+	["sloppy", "javascript", "function* pack() { yield of; }"],
+	["sloppy", "javascript", "[count = of / size] = list;"],
+	["sloppy", "typescript", "(await) => {};"],
+	["sloppy", "typescript", "let later: await;"],
+	["sloppy", "typescript", "await!;"],
+	["sloppy", "typescript", "if (size) !read();"],
+	["sloppy", "typescript", "switch (size) { case (limit): }"],
+	["sloppy", "typescript", "function pack([size]?: number[]) {}"],
+	[
+		"sloppy",
+		"typescript",
+		"function pack() { return (made = (): void => new.target) => made; }",
+	],
+])("accepts valid code: %s %s %s", (...given) => {
+	expect(verdict(given)).toBe("accepted");
+});
+
+test.each<Verdict>([
+	["module", "javascript", "export using crate = open();"],
+	["commonjs", "javascript", "let exports = {};"],
+	["commonjs", "javascript", "const size = 1, module = size;"],
+	["module", "typescript", "function* pack(): void;"],
+	["module", "typescript", "class Crate { get size() }"],
+	["module", "typescript", "class Crate { constructor() with () }"],
+	["module", "typescript", "crate as any = size;"],
+	["module", "typescript", "[crate as any = size] = list;"],
+])("rejects what an engine or TypeScript doesn't take: %s %s %s", (...given) => {
+	expect(verdict(given)).not.toBe("accepted");
+});
+
+test.each(["let exports = {};", "const size = 1, module = size;"])(
+	"takes a file for a module as Node can't load it as CommonJS: %s",
+	(source) => {
+		const { format } = parseModuleGoal("crate.js", source, "detect", new NameTable(0));
+		expect(format).toBe("module");
+	},
+);
+
+// The control says something else of these, because it is wrong or more careful, until it goes.
+describe("where the frontends differ", () => {
+	const LOADER = 'require("module").createRequire(__filename)';
+
+	test.each<[string, Goal, string, ReadonlyArray<string>]>([
+		[
+			"a class whose name gets a loader",
+			"commonjs",
+			`class Load {} Load = ${LOADER}; Load("./parcel.cjs");`,
+			["module", "./parcel.cjs"],
+		],
+		[
+			"a `catch` whose parameter gets a loader",
+			"commonjs",
+			`try {} catch (load) { load = ${LOADER}; load("./parcel.cjs"); }`,
+			["module", "./parcel.cjs"],
+		],
+		[
+			"the head of a loop that only reads a loader",
+			"commonjs",
+			`var load = ${LOADER}; for (load; ;) break;`,
+			["module"],
+		],
+		[
+			"a `var` that declares `require` again",
+			"commonjs",
+			'{ var require; require("./parcel.cjs"); }',
+			["./parcel.cjs"],
+		],
+		[
+			"a function called `require` that calls itself",
+			"commonjs",
+			'function require() { require("./parcel.cjs"); }',
+			["./parcel.cjs"],
+		],
+		[
+			"a `for-in` loop with a request ahead of its body",
+			"commonjs",
+			'for (name in require("./first.cjs")) require("./second.cjs");',
+			["./first.cjs", "./second.cjs"],
+		],
+		[
+			"an export with the local name of a loader",
+			"module",
+			'import { getBuiltinModule as load } from "node:process"; export * as load from "./parcel.mjs";',
+			["./parcel.mjs"],
+		],
+	])("%s asks for what it says", (_, goal, source, expected) => {
+		expect(requests(goal, source)).toEqual(expected);
+	});
+
+	test("a `var` in a script called `process` is the object of the host", () => {
+		const source = 'var process; process[key](crate.getBuiltinModule("fs"));';
+		expect(requests("sloppy", source)).toEqual(sourceNodeModuleIds);
+	});
+
+	test("a parameter that is a `var` too hands on the loader that it gets", () => {
+		const source = "function pack(load) { var load = crate.getBuiltinModule; }";
+		expect(requests("module", source)).toEqual(sourceNodeModuleIds);
+	});
+
+	test("a constant that starts out as a `var` called `undefined` has the value of that", () => {
+		const source =
+			"{ var undefined = 5; } const size = undefined; export function read() { return size; }";
+		expect([...familiesOf("module", source).get("read")!.op]).toContain(Op.ModuleRead);
+	});
+
+	test("a variable that gets a class can get what the class was replaced with", () => {
+		const source =
+			"class Crate {} Crate = 5; const size = Crate; export function read() { return size; }";
+		const { op, c } = familiesOf("module", source).get("read")!;
+		expect(cellKinds(c[op.indexOf(Op.ModuleRead)]!) & Type.number).toBe(Type.number);
+	});
+
+	test("requests have their aliases where a `var` declares `require` again", () => {
+		const aliases = { "#depot": "node:fs" };
+		expect(requests("commonjs", 'var require = require("#depot");', { aliases })).toEqual(
+			["node:fs"],
+		);
+	});
+
+	test("a constant function in a block is not that of the module", () => {
+		const source = "{ const size = () => 1; use(size); } function size() {}";
+		expect(familiesOf("module", source).get("<module>")!.closures).toEqual([
+			"<module>/size",
+		]);
+	});
+
+	test("what follows the first argument of `async()` is at its own place", () => {
+		const source = "async(0, () => size);";
+		const ir = familiesOf("sloppy", source).get("<module>")!;
+		const at = ir.op.indexOf(Op.Closure);
+		expect(ir.position[at]).toBe(source.indexOf("() =>"));
+	});
+
+	test.each<[string, Goal, string]>([
+		["a label", "strict", "function pack() { arguments: ; }"],
+		[
+			"a variable that an `eval` can name",
+			"sloppy",
+			"function pack() { let arguments; eval(size); }",
+		],
+	])("%s called `arguments` makes no such object", (_, goal, source) => {
+		const ir = familiesOf(goal, source, { evalPolicy: true }).get("pack")!;
+		expect(runtimeCalls(ir, "argumentsObject")).toEqual([]);
+	});
+});

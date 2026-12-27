@@ -203,6 +203,7 @@ import type {
 	RejectName,
 } from "./module-names.ts";
 import {
+	declarationSites,
 	describesCallsIn,
 	finalizeModuleOutline,
 	selectPendingDeclarations,
@@ -702,6 +703,7 @@ function lowerModule(
 	const stageProfile = options.profile ?? frontend;
 	const lap = stageProfile && stageTimer(stageProfile);
 	let program: ESTree.Program;
+	let aliasedRequests = new Map<number, string>();
 	try {
 		if (json)
 			program = {
@@ -722,7 +724,7 @@ function lowerModule(
 			);
 			// A module that a program loads at run time has Node's `Module.prototype.require`.
 			if (!options.loaded) replaceModuleRequire(program, text, frontend);
-			if (aliases) replaceAliasedRequests(program, aliases, true);
+			if (aliases) aliasedRequests = replaceAliasedRequests(program, aliases, true);
 		} else if (options.script) {
 			const scriptOptions = {
 				...controlGrammarOptions(options.script),
@@ -750,7 +752,7 @@ function lowerModule(
 					parseModule,
 					controlGrammarOptions("module"),
 				);
-				if (aliases) replaceAliasedRequests(parsed, aliases, false);
+				if (aliases) aliasedRequests = replaceAliasedRequests(parsed, aliases, false);
 				return parsed;
 			};
 			program = parse("parse");
@@ -1309,6 +1311,7 @@ function lowerModule(
 		aliases,
 		// A module loaded at run time finds its files on the disk.
 		sites: script || loaded ? undefined : createdRequireSites,
+		aliasedRequests,
 		commonJS: commonJS !== undefined,
 		followModules: !runtimeSource && requestsNodeModule,
 		names: runtimeSource
@@ -1580,6 +1583,7 @@ function lowerModule(
 
 	const templates = new Map<number, ModuleCell>();
 	let meta: ModuleCell | undefined;
+	const metaPositions: Array<number> = [];
 	const siteCell = (): ModuleCell => ({
 		kind: "state",
 		slot: moduleCells++,
@@ -1595,8 +1599,10 @@ function lowerModule(
 		walkSyntax(statements, (node) => {
 			if (node.type === "TaggedTemplateExpression")
 				templates.set(node.quasi.start ?? 0, siteCell());
-			else if (node.type === "MetaProperty" && node.meta.name === "import")
+			else if (node.type === "MetaProperty" && node.meta.name === "import") {
 				meta ??= siteCell();
+				metaPositions.push(node.start ?? 0);
+			}
 		});
 	const metaSpecifiers = new Set<string>();
 	if (meta)
@@ -1619,13 +1625,12 @@ function lowerModule(
 				metaSpecifiers.add(first.value);
 		});
 
-	const siteLayout =
-		templates.size || meta
-			? [
-					meta?.slot,
-					Array.from(templates, ([position, binding]) => [position, binding.slot]),
-				]
-			: undefined;
+	const sitesIn = declarationSites({
+		templates,
+		createdRequires: createdRequireSites,
+		requests: aliasedRequests,
+		meta,
+	});
 
 	const constants: Array<ModuleConstant> = constantDeclarators.map(
 		({ node, exported }, ordinal) => ({
@@ -2061,9 +2066,10 @@ function lowerModule(
 	}
 
 	/**
-	 * What lowering a declaration reads: its source text and export, and the module
+	 * What lowering a declaration reads: its source text and export, the module
 	 * binding of every name it mentions, a name with no module binding included, since
-	 * declaring that name later changes what the body refers to.
+	 * declaring that name later changes what the body refers to, and what the analysis
+	 * of the module found for the sites in it.
 	 */
 	function loweringUnit(
 		name: string,
@@ -2078,14 +2084,16 @@ function lowerModule(
 		const origin = locate(lines, start);
 		const identity = digestOf(() => {
 			const names = new Set<string>();
-			const slices = nodes.map((node) => {
-				if (node.start === undefined || node.end === undefined)
+			const spans = nodes.map((node) => {
+				const { start, end } = node;
+				if (start === undefined || end === undefined)
 					throw new Error(`${id}: ${node.type} has no source range`);
 				const scanned = namesOf.get(node);
 				if (scanned) for (const bound of scanned) names.add(bound);
 				else collectNames(node, names);
-				return text.slice(node.start, node.end);
+				return { start, end };
 			});
+			const slices = spans.map(({ start, end }) => text.slice(start, end));
 			const seesModule =
 				dynamicSites !== undefined &&
 				nodes.some((node) => dynamicSites.contains.has(node));
@@ -2107,7 +2115,13 @@ function lowerModule(
 				slices,
 				layout,
 				bindings,
-				...(siteLayout === undefined ? [] : [siteLayout]),
+				...sitesIn(
+					spans,
+					kind === "module" ||
+						metaPositions.some((position) =>
+							spans.some(({ start, end }) => start <= position && position < end),
+						),
+				),
 				...(kind === "module"
 					? [moduleCells, ...(commonJS ? [commonJS.exports] : [])]
 					: []),
@@ -3445,6 +3459,8 @@ interface LoaderAnalysis {
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly imports: Array<ImportRecord>;
 	readonly aliases: RequestAliases | undefined;
+	/** Takes the requests that have another text by their alias. */
+	readonly aliasedRequests: Map<number, string>;
 	/** Takes the `createRequire` calls whose base is known, with that base. */
 	readonly sites: Map<number, string> | undefined;
 	/** A CommonJS module's free `require` returns the modules it names. */
@@ -3482,6 +3498,7 @@ function collectLoaders({
 	imports,
 	sites,
 	aliases,
+	aliasedRequests,
 	commonJS,
 	followModules,
 	names,
@@ -3611,7 +3628,9 @@ function collectLoaders({
 		const request = literalRequest(call, at);
 		if (request !== undefined && !replaced.has(request)) {
 			replaced.add(request);
-			request.value = aliasedRequest(aliases, request.value, "require");
+			const { value } = request;
+			request.value = aliasedRequest(aliases, value, "require");
+			if (request.value !== value) aliasedRequests.set(request.start ?? 0, request.value);
 		}
 		return request;
 	};

@@ -9,7 +9,7 @@ import {
 import type { PrivateReference, SuperReference } from "../class-emission.ts";
 import { Op } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import type { HiddenBinding, HiddenValue, PrivateName } from "./classes-hidden.ts";
+import type { HiddenBinding, PrivateName } from "./classes-hidden.ts";
 import type { Locals } from "./locals.ts";
 
 /** What the stack has for the first held key, and one less for each after that. */
@@ -53,20 +53,21 @@ export class HeldKeys {
 		brand: HiddenBinding | undefined,
 		position: number,
 	): number {
-		const read = (value: HiddenValue) =>
-			value.read(this.#builder, this.#locals, position);
+		const builder = this.#builder;
+		const locals = this.#locals;
+		const value = key.read(builder, locals, position);
+		// Most private names are those of fields, and code has an access to one nearly everywhere.
+		if (functions === undefined)
+			return this.#hold({ kind: "private", object, key: value, name, position });
 		return this.#hold({
 			kind: "private",
 			object,
-			key: read(key),
+			key: value,
 			name,
 			position,
-			...(functions === undefined
-				? {}
-				: {
-						methods: mapPrivateFunctions(functions, (value) => () => read(value)),
-						branded: brand === key,
-					}),
+			methods: mapPrivateFunctions(functions, (hidden) => () =>
+				hidden.read(builder, locals, position)),
+			branded: brand === key,
 		});
 	}
 

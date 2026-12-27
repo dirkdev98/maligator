@@ -129,7 +129,11 @@ export class ResidentBodies {
 	 */
 	readonly counts = { checked: 0, functions: 0, codeUnits: 0 };
 	readonly #taken: Array<ResidentFunction> = [];
-	#editsByStart: Int32Array | undefined;
+	readonly #typeEdits: RowsByStart;
+	readonly #templates: RowsByStart;
+	readonly #dynamicImports: RowsByStart;
+	readonly #embedCalls: ReadonlyArray<readonly [number, EmbedCallSpan]>;
+	readonly #embedCallsByStart: RowsByStart;
 	readonly root: ResidentFunction | undefined;
 	readonly #before: ResidentModule;
 	readonly #text: string;
@@ -141,7 +145,23 @@ export class ResidentBodies {
 	readonly #shift: number;
 
 	constructor(before: ResidentModule, text: string, options: ParseOptions) {
-		const { program, names } = before.parsed;
+		const { program, names, templateSites = [], typeEdits } = before.parsed;
+		const { dynamicImports = [], embedCalls = NO_CALLS } = program;
+		const calls = (this.#embedCalls = [...embedCalls]);
+		const { ranges } = typeEdits?.columns ?? NO_EDITS;
+		this.#typeEdits = new RowsByStart(ranges.length / 2, (edit) => ranges[2 * edit]!);
+		this.#templates = new RowsByStart(
+			templateSites.length,
+			(site) => templateSites[site]!.quasi,
+		);
+		this.#dynamicImports = new RowsByStart(
+			dynamicImports.length,
+			(site) => dynamicImports[site]!.start,
+		);
+		this.#embedCallsByStart = new RowsByStart(
+			calls.length,
+			(call) => calls[call]![1].start,
+		);
 		this.#before = before;
 		this.#text = text;
 		this.#shift = text.length - before.text.length;
@@ -238,34 +258,37 @@ export class ResidentBodies {
 	): ModuleSites | undefined {
 		const { program, templateSites = [], names } = this.#before.parsed;
 		const hasMeta = (written.context! & Context.importMeta) !== 0;
-		const { dynamicImports = [], embedCalls = NO_CALLS } = program;
+		const { dynamicImports = [] } = program;
+		const to = from + written.body[Header.length]!;
+		// Its tag can be the function itself, which then has the same position.
+		const templates = this.#templates.within(from, to);
+		const imports = this.#dynamicImports.within(from, to);
+		const calls = this.#embedCallsByStart.within(from, to);
 		if (
 			!hasMeta &&
-			templateSites.length === 0 &&
-			dynamicImports.length === 0 &&
-			embedCalls === NO_CALLS
+			templates.length === 0 &&
+			imports.length === 0 &&
+			calls.length === 0
 		)
 			return undefined;
-		const to = from + written.body[Header.length]!;
 		const shift = start - from;
 		return {
-			templates: templateSites
-				// Its tag can be the function itself, which then has the same position.
-				.filter(({ quasi }) => quasi >= from && quasi < to)
-				.map(({ position, quasi }) => ({
-					position: position + shift,
-					quasi: quasi + shift,
-				})),
-			dynamicImports: dynamicImports
-				.filter(({ start }) => start >= from && start < to)
-				.map((site) => ({
+			templates: templates.map((site) => {
+				const { position, quasi } = templateSites[site]!;
+				return { position: position + shift, quasi: quasi + shift };
+			}),
+			dynamicImports: imports.map((index) => {
+				const site = dynamicImports[index]!;
+				return {
 					...site,
 					start: site.start + shift,
 					sourceStart: site.sourceStart + shift,
-				})),
+				};
+			}),
 			importMeta: hasMeta ? start + firstImportMeta(written, names) : undefined,
-			embedCalls: [...embedCalls]
-				.filter(([, span]) => span.start >= from && span.end <= to)
+			embedCalls: calls
+				.map((call) => this.#embedCalls[call]!)
+				.filter(([, span]) => span.end <= to)
 				.map(([position, span]) => [
 					position + shift,
 					{ ...span, start: span.start + shift, end: span.end + shift },
@@ -282,35 +305,15 @@ export class ResidentBodies {
 		const { typeEdits } = this.#before.parsed;
 		if (typeEdits === undefined || typeEdits.length === 0) return;
 		const { ranges, replacements } = typeEdits.columns;
-		this.#editsByStart ??= Int32Array.from(replacements, (_, index) => index).sort(
-			(left, right) => ranges[2 * left]! - ranges[2 * right]!,
-		);
-		const byStart = this.#editsByStart;
-		let first = 0;
-		for (let end = byStart.length; first < end;) {
-			const middle = (first + end) >> 1;
-			if (ranges[2 * byStart[middle]!]! < from) first = middle + 1;
-			else end = middle;
-		}
 		const to = from + written.body[Header.length]!;
-		const found: Array<number> = [];
-		for (; first < byStart.length; first++) {
-			const edit = byStart[first]!;
+		const shift = start - from;
+		for (const edit of this.#typeEdits.within(from, to)) {
 			const editStart = ranges[2 * edit]!;
-			if (editStart >= to) break;
 			const editEnd = ranges[2 * edit + 1]!;
 			// One that only adds something at its start is of the code around it.
-			if (editEnd <= to && (editStart > from || editEnd > editStart)) found.push(edit);
+			if (editEnd <= to && (editStart > from || editEnd > editStart))
+				edits.add(editStart + shift, editEnd + shift, replacements[edit]);
 		}
-		// Of two at one place, the order in which the parse came upon them counts.
-		found.sort((left, right) => left - right);
-		const shift = start - from;
-		for (const edit of found)
-			edits.add(
-				ranges[2 * edit]! + shift,
-				ranges[2 * edit + 1]! + shift,
-				replacements[edit],
-			);
 	}
 
 	/**
@@ -399,10 +402,14 @@ export class ResidentBodies {
 
 	#childrenOf(parent: ResidentFunction): Children {
 		const { written, start } = parent;
-		const { parsed } = this.#before;
+		const { parsed, text } = this.#before;
 		const byStart = new Map<number, ResidentFunction>();
 		const byKey = new Map<number, ResidentFunction | undefined>();
+		const end = written === parsed.program ? text.length : start + written.body[Header.length]!;
 		const add = (child: FunctionHir, at: number, madeAt: number, member?: Role) => {
+			// Going on after one that ends too late would skip code that isn't in it.
+			if (at < start || at + child.body[Header.length]! > end)
+				throw new Error("a function of the version before is outside of the one around it");
 			const reader = new BodyReader(child.body, parsed.names);
 			const name = reader.tableName(reader.header(Header.name));
 			const key = keyOf(name, member ?? roleOf(reader));
@@ -438,6 +445,38 @@ export class ResidentBodies {
 }
 
 const NO_CALLS: ReadonlyMap<number, EmbedCallSpan> = new Map();
+const NO_EDITS: Pick<TypeEdits["columns"], "ranges"> = { ranges: [] };
+
+/** Finds the rows of a list that start in a function, without a look at those of the others. */
+class RowsByStart {
+	readonly #startOf: (row: number) => number;
+	#rows: Int32Array | undefined;
+	readonly #length: number;
+
+	constructor(length: number, startOf: (row: number) => number) {
+		this.#length = length;
+		this.#startOf = startOf;
+	}
+
+	/** In the order of the list: of two at one place, that in which a parse found them counts. */
+	within(from: number, to: number): Array<number> {
+		if (this.#length === 0) return [];
+		const startOf = this.#startOf;
+		const rows = (this.#rows ??= Int32Array.from(
+			{ length: this.#length },
+			(_, row) => row,
+		).sort((left, right) => startOf(left) - startOf(right)));
+		let first = 0;
+		for (let end = rows.length; first < end;) {
+			const middle = (first + end) >> 1;
+			if (startOf(rows[middle]!) < from) first = middle + 1;
+			else end = middle;
+		}
+		let end = first;
+		while (end < rows.length && startOf(rows[end]!) < to) end++;
+		return [...rows.subarray(first, end)].sort((left, right) => left - right);
+	}
+}
 
 /** A function in the one that has it, with the operation that makes it there. */
 interface Placed {
@@ -613,20 +652,23 @@ export function isSameFunction(before: FunctionHir, after: FunctionHir): boolean
 }
 
 /**
- * How much memory a version holds on to: its text, bodies and names. The bodies of a restored
- * version are views of one buffer, which any of them keeps whole.
+ * How much memory a version holds on to: its text, bodies, names and what it knows of places in
+ * the text. The bodies of a restored version are views of one buffer, which any of them keeps
+ * whole.
  */
 export function residentBytes({ text, parsed }: ResidentModule): number {
-	let bytes = 2 * text.length;
-	const buffers = new Set<ArrayBufferLike>();
+	const { names, typeEdits, statementBoundaries, lockedWriteSites } = parsed;
+	let bytes = 2 * text.length + names.bytes + 24 * (typeEdits?.length ?? 0);
+	for (const rowsOf of [statementBoundaries, lockedWriteSites])
+		for (const rows of rowsOf?.values() ?? [])
+			for (const row of rows) bytes += 8 * row.length;
+	const buffers = new Set<ArrayBufferLike>([parsed.program.lineStarts.buffer]);
 	const pending: Array<FunctionHir> = [parsed.program, ...parsed.functions];
 	for (const { body, functions } of pending) {
 		buffers.add(body.buffer);
 		for (const inner of functions) pending.push(inner);
 	}
 	for (const { byteLength } of buffers) bytes += byteLength;
-	for (let name = 0; name < parsed.names.size; name++)
-		bytes += 2 * parsed.names.text(name).length;
 	return bytes;
 }
 

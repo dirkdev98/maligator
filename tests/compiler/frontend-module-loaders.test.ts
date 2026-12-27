@@ -152,6 +152,41 @@ test("discovers worker paths by the written noncomputed callee name", () => {
 	expect(candidate!.shape.workerRequests).toEqual(control!.shape.workerRequests);
 });
 
+test.each([
+	["a name of the wrapper", "exports = LOADER;", sourceNodeModuleIds],
+	["the arguments of a function", "() => { arguments = LOADER; };", sourceNodeModuleIds],
+	["a `var` with a name of the wrapper", "var exports = LOADER;", []],
+	["the variable of a loop", "var load; for (load of [LOADER]);", sourceNodeModuleIds],
+])("a loader that %s gets links what its uses can load", (_target, source, expected) => {
+	const factory = 'crate.createRequire("/parcel.cjs")';
+	for (const { shape } of load(source.replace("LOADER", factory), true))
+		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(expected);
+});
+
+test("a script creates no loader for a file", () => {
+	const source =
+		'const { createRequire } = crate; createRequire("/parcel.cjs")("./tray.cjs");';
+	const options = { digest: sha256, script: "sloppy" } as const;
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const { inputs, createdRequireSites } = lower(
+			"crate.js",
+			"dependency",
+			source,
+			options,
+		);
+		expect(inputs.imports).toEqual([]);
+		expect(createdRequireSites.size).toBe(0);
+	}
+});
+
+test("a file that is only resolved has its last request", () => {
+	const source = 'require.resolve("./tray.cjs"); require.resolve("./tray.cjs");';
+	for (const { shape } of load(source, true))
+		expect(shape.imports).toEqual([
+			{ specifier: "./tray.cjs", resolveOnly: true, names: [], line: 1, column: 48 },
+		]);
+});
+
 const HOST_ALIASES: RequestAliases = {
 	"loader-kit": "node:module",
 	"runtime-kit": "node:process",

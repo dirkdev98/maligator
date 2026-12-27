@@ -4,16 +4,12 @@ import type { ResidentModule } from "../compiler/frontend/resident.ts";
 /** What a participant keeps of the modules it parsed, over all of them. */
 const RETAINED_BYTES = 64 * 1024 * 1024;
 /**
- * How many texts one table of names can have names of. Nearly every name is a slice of the text
- * it was first in, and an engine keeps all of that text for it.
+ * How many texts one table of names can have names of, also of those that came with it from the
+ * store. Nothing takes a name out that later versions no longer have, and nearly every name is a
+ * slice of the text it was first in, which an engine keeps all of for it.
  */
 const TEXTS_PER_TABLE = 16;
 const BYTES_PER_UNIT = 2;
-/**
- * What a version takes for each code unit of its text, nearly always at most, with that text. A
- * job that only leaves one for the store goes by this: counting it means a look at each name.
- */
-const UNSAVED_BYTES_PER_UNIT = 5;
 
 /** An accepted version of a module that a later one can take functions from. */
 export interface EarlierVersion {
@@ -25,6 +21,13 @@ export interface EarlierVersion {
 	readonly isRestored: boolean;
 	/** The key that the store has it under, once that was asked to. */
 	readonly storedAs?: string;
+	/** How many other texts its table has names of. */
+	readonly texts?: number;
+}
+
+/** Whether a table with names of `texts` texts is one for the next version to do without. */
+export function isCrowded(texts: number): boolean {
+	return texts >= TEXTS_PER_TABLE;
 }
 
 /** What has to become of an accepted version. */
@@ -39,11 +42,15 @@ interface Held {
 	version: EarlierVersion;
 	/** Whether it stays when the store has it. */
 	readonly isKept: boolean;
-	readonly bytes: number;
+	bytes: number;
 	/** How many names there were when `texts` was counted. */
 	names: number;
-	/** How many other texts the names may hold on to, also of versions that were rejected. */
+	/** How many other texts have names in the table, also of versions that were rejected. */
 	texts: number;
+	/** How many code units those have that the names may be slices of. */
+	units: number;
+	/** Whether some names are of its own text, which the next version then has to count. */
+	readonly gaveNames: boolean;
 }
 
 /**
@@ -76,8 +83,23 @@ export class ResidentSources {
 	get(moduleId: string): EarlierVersion | undefined {
 		const held = this.#held.get(moduleId);
 		if (held === undefined) return undefined;
-		countTexts(held);
-		if (held.texts < TEXTS_PER_TABLE) return held.version;
+		const { names } = held.version.module.parsed;
+		if (names.size !== held.names) {
+			// A version that nobody accepted left them, whose text is about as long.
+			held.names = names.size;
+			held.texts++;
+			held.units += held.version.module.text.length;
+			this.#bytes -= held.bytes;
+			this.#bytes += held.bytes = bytesOf(held);
+		}
+		const texts = held.texts + Number(held.gaveNames);
+		if (!isCrowded(held.texts) && held.bytes <= this.#limit) {
+			// Now it was used last, so the others make room for it first.
+			this.#held.delete(moduleId);
+			this.#held.set(moduleId, held);
+			this.#makeRoom();
+			return { ...held.version, texts };
+		}
 		this.drop(moduleId);
 		return undefined;
 	}
@@ -86,36 +108,56 @@ export class ResidentSources {
 	keep(moduleId: string, version: EarlierVersion, { keep, store }: Retention): void {
 		const isUnsaved = store !== undefined && version.storedAs !== store;
 		if (!keep && !isUnsaved) return;
-		const { text, parsed } = version.module;
+		const { size } = version.module.parsed.names;
 		const before = this.#held.get(moduleId);
-		let texts = 0;
-		if (before?.version.module.parsed.names === parsed.names) {
-			countTexts(before);
-			({ texts } = before);
-		}
+		const isSameTable =
+			before?.version.module.parsed.names === version.module.parsed.names;
 		this.drop(moduleId);
-		const bytes = keep
-			? residentBytes(version.module) + texts * BYTES_PER_UNIT * text.length
-			: UNSAVED_BYTES_PER_UNIT * text.length;
-		if (bytes > this.#limit) return;
-		const isKept = keep === true;
-		this.#held.set(moduleId, { version, isKept, bytes, names: parsed.names.size, texts });
+		const held: Held = {
+			version,
+			isKept: keep === true,
+			bytes: 0,
+			names: size,
+			texts: isSameTable
+				? before!.texts + Number(before!.gaveNames)
+				: (version.texts ?? 0),
+			units: isSameTable
+				? before!.units + (before!.gaveNames ? before!.version.module.text.length : 0)
+				: 0,
+			gaveNames: !isSameTable || size !== before!.names,
+		};
+		held.bytes = bytesOf(held);
+		if (held.bytes > this.#limit) return;
+		this.#held.set(moduleId, held);
 		if (isUnsaved) this.#unsaved.set(moduleId, store);
-		this.#bytes += bytes;
+		this.#bytes += held.bytes;
+		this.#makeRoom();
+	}
+
+	#makeRoom(): void {
 		for (const oldest of this.#held.keys()) {
 			if (this.#bytes <= this.#limit) break;
 			this.drop(oldest);
 		}
 	}
 
-	/** The next version that the store doesn't have. From now on it counts as one that it has. */
-	takeUnsaved(): { readonly key: string; readonly module: ResidentModule } | undefined {
+	/**
+	 * The next version that the store doesn't have, with how many texts have names in its table.
+	 * From now on it counts as one that the store has.
+	 */
+	takeUnsaved():
+		| { readonly key: string; readonly module: ResidentModule; readonly texts: number }
+		| undefined {
 		for (const [moduleId, key] of this.#unsaved) {
 			this.#unsaved.delete(moduleId);
 			const held = this.#held.get(moduleId)!;
 			if (held.isKept) held.version = { ...held.version, storedAs: key };
 			else this.drop(moduleId);
-			return { key, module: held.version.module };
+			return {
+				key,
+				module: held.version.module,
+				texts: held.texts + Number(held.gaveNames),
+			};
 		}
 		return undefined;
 	}
@@ -129,9 +171,6 @@ export class ResidentSources {
 	}
 }
 
-function countTexts(held: Held): void {
-	const { size } = held.version.module.parsed.names;
-	if (size === held.names) return;
-	held.names = size;
-	held.texts++;
+function bytesOf({ version, units }: Held): number {
+	return residentBytes(version.module) + BYTES_PER_UNIT * units;
 }
