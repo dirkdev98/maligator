@@ -1325,7 +1325,7 @@ test.for(["this.lid", "new.target.lid"])(
 		const source = `function f(lid) { this.lid = lid; new.target.lid = lid; this.open = ${"() => ".repeat(10_000)}${operand} }`;
 		const [candidate] = loweredByCandidate(`function make(lid) { ${source} return new f(lid).open }`);
 		let opened = evaluated(candidate!, [4]);
-		while (typeof opened === "function") opened = opened();
+		while (typeof opened === "function") opened = (opened as () => unknown)();
 		expect(opened).toBe(4);
 	},
 );
