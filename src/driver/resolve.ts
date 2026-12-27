@@ -9,8 +9,8 @@ import type { FrontendProfile } from "../compiler/frontend-profile.ts";
 import { isBuiltinModule } from "../compiler/node-host.ts";
 import { PackageResolutionError } from "../compiler/packages.ts";
 import type { PackageInputs, Packages } from "../compiler/packages.ts";
-import { ALIAS_REQUEST_PREFIX } from "../compiler/request-aliases.ts";
-import type { RequestAliases } from "../compiler/request-aliases.ts";
+import { ALIAS_REQUEST_PREFIX } from "../compiler/request-names.ts";
+import type { RequestAliases } from "../compiler/request-names.ts";
 import { spelledIn } from "../compiler/source.ts";
 
 /** A symbolic link a resolution followed, with the target text it held. */

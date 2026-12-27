@@ -1,4 +1,4 @@
-import { PositionInitializer } from "./abi.ts";
+import { PositionInitializer, PrivateRefusal } from "./abi.ts";
 import { Op } from "./ir.ts";
 import type { LoweredFamily } from "./lowered-declaration.ts";
 import { emitRuntime } from "./ssa.ts";
@@ -319,4 +319,99 @@ export function emitSuperSet(
 		value,
 		builder.emit(Op.Boolean, position, Number(strict)),
 	]);
+}
+
+/** The functions that a private method or accessor stands for. */
+export type PrivateFunctions<Value> = Partial<Record<"method" | "get" | "set", Value>>;
+
+/** What reads each of those functions. */
+type PrivateReads = PrivateFunctions<() => number>;
+
+/** The reference of a resolved private field, method or accessor. */
+export interface PrivateReference {
+	readonly kind: "private";
+	readonly name: string;
+	readonly object: number;
+	/** The name of a field, or the brand of an object that has the methods. */
+	readonly key: number;
+	readonly methods?: PrivateReads;
+	/** The receiver can only be an object with the brand. */
+	readonly branded?: boolean;
+}
+
+export function mapPrivateFunctions<From, To>(
+	{ method, get, set }: PrivateFunctions<From>,
+	to: (value: From) => To,
+): PrivateFunctions<To> {
+	return {
+		...(method === undefined ? {} : { method: to(method) }),
+		...(get === undefined ? {} : { get: to(get) }),
+		...(set === undefined ? {} : { set: to(set) }),
+	};
+}
+
+/** A getter or setter is reached through its check. An ordinary method can also escape as a value. */
+export function privateMethodReceiver<Brand>(
+	kind: keyof PrivateFunctions<unknown>,
+	brand: Brand,
+	escapes: boolean | undefined,
+): Brand | undefined {
+	return kind !== "method" || escapes === false ? brand : undefined;
+}
+
+type RememberPrivateName = (position: number, name: string) => void;
+
+function requirePrivate(
+	builder: SsaBuilder,
+	{ object, key, name, branded }: PrivateReference,
+	writes: boolean,
+	position: number,
+	rememberName: RememberPrivateName,
+): void {
+	if (branded) return;
+	rememberName(position, name);
+	emitPrivateCheck(builder, object, key, writes, position);
+}
+
+/** Check the receiver before reading the shared function or invoking an accessor. */
+export function readPrivateMember(
+	builder: SsaBuilder,
+	member: PrivateReference,
+	position: number,
+	rememberName: RememberPrivateName,
+): number {
+	const { methods, object, key, name } = member;
+	if (methods) {
+		requirePrivate(builder, member, false, position, rememberName);
+		if (methods.method) return methods.method();
+		return methods.get
+			? emitPrivateAccessor(builder, methods.get(), object, position)
+			: emitPrivateRefusal(builder, name, PrivateRefusal.get, position);
+	}
+	rememberName(position, name);
+	return emitPrivateRead(builder, object, key, position);
+}
+
+export function writePrivateMember(
+	builder: SsaBuilder,
+	member: PrivateReference,
+	value: number,
+	position: number,
+	rememberName: RememberPrivateName,
+): void {
+	const { methods, object, key, name } = member;
+	if (methods) {
+		requirePrivate(builder, member, true, position, rememberName);
+		if (methods.set) emitPrivateAccessor(builder, methods.set(), object, position, value);
+		else
+			emitPrivateRefusal(
+				builder,
+				name,
+				methods.method ? PrivateRefusal.assign : PrivateRefusal.set,
+				position,
+			);
+		return;
+	}
+	rememberName(position, name);
+	emitPrivateWrite(builder, object, key, value, position);
 }
