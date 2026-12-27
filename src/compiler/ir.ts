@@ -1291,6 +1291,102 @@ function waysOut(terminator: number): number {
 	return terminator === Op.Branch || terminator === Op.Check ? 2 : 0;
 }
 
+const identityValue = (value: number): number => value;
+
+function isIndex(value: number, length: number): boolean {
+	return value === value >>> 0 && value < length;
+}
+
+/** When the graph's numbering survives compaction, only the typed columns need packing. */
+function compactInOrder(
+	graph: Graph,
+	order?: ReadonlyArray<number>,
+): FamilyIr | undefined {
+	const { op, a, b, c, position, blocks, operands, callees, constantRefs } = graph;
+	const { length } = op;
+	if (order !== undefined && order.length !== blocks.length) return;
+	if (
+		a.length !== length ||
+		b.length !== length ||
+		c.length !== length ||
+		position.length !== length
+	)
+		return;
+
+	let next = 0;
+	for (let block = 0; block < blocks.length; block++) {
+		if (order !== undefined && order[block] !== block) return;
+		const body = blocks[block]!;
+		// Inserting at entry gives an operation a new index but an earlier position in its block.
+		for (let entry = 0; entry < body.length; entry++) if (body[entry] !== next++) return;
+	}
+	if (next !== length) return;
+
+	let operand = 0;
+	let callee = 0;
+	let constantRef = 0;
+	for (let index = 0; index < length; index++) {
+		const code = op[index]!;
+		if (code === Op.Phi) return;
+		const shape = OPERAND_SHAPE[code]!;
+		const first = a[index]!;
+		const second = b[index]!;
+		const third = c[index]!;
+		if ((shape & A) !== 0 && !isIndex(first, length)) return;
+		if ((shape & B) !== 0 && !isIndex(second, length)) return;
+		if ((shape & C) !== 0 && !isIndex(third, length)) return;
+		if (code === Op.Jump && !isIndex(first, blocks.length)) return;
+		if (
+			(code === Op.Branch || code === Op.Check) &&
+			(!isIndex(second, blocks.length) || !isIndex(third, blocks.length))
+		)
+			return;
+		// The canonical pool visits every list in layout order, including empty lists.
+		if ((shape & LIST) !== 0) {
+			if (second !== operand || !isIndex(third, operands.length - operand + 1)) return;
+			const end = operand + third;
+			for (; operand < end; operand++) if (!isIndex(operands[operand]!, length)) return;
+		}
+		// Compaction orders these tables by first use and removes unreferenced entries.
+		if (namesCallee(code)) {
+			if (!isIndex(first, callee + 1) || callees[first] === undefined) return;
+			if (first === callee) callee++;
+		} else if (code === Op.ConstantRead) {
+			if (!isIndex(first, constantRef + 1) || constantRefs[first] === undefined) return;
+			if (first === constantRef) constantRef++;
+		}
+	}
+	if (
+		operand !== operands.length ||
+		callee !== callees.length ||
+		constantRef !== constantRefs.length
+	)
+		return;
+
+	const blockStart = new Int32Array(blocks.length + 1);
+	for (let block = 0; block < blocks.length; block++)
+		blockStart[block + 1] = blockStart[block]! + blocks[block]!.length;
+	return familyIr(graph, {
+		length,
+		op: new Uint8Array(op),
+		a: new Int32Array(a),
+		b: new Int32Array(b),
+		c: new Int32Array(c),
+		position: new Int32Array(position),
+		blocks: blocks.length,
+		blockStart,
+		operands: new Int32Array(operands),
+		constants: new Float64Array(graph.constants),
+		callees: callees.slice(),
+		bindings: graph.bindings,
+		closures: graph.closures,
+		vectors: graph.vectors,
+		constantRefs: constantRefs.slice(),
+		names: graph.names,
+		literals: graph.literals,
+	});
+}
+
 /**
  * Lays a graph out as compact SSA. `replace` forwards removed values (collapsed
  * phis, folded operations) to their replacement. A phi's inputs come from
@@ -1303,12 +1399,24 @@ function waysOut(terminator: number): number {
  */
 export function compact(
 	graph: Graph,
-	replace: (value: number) => number = (value) => value,
+	replace: (value: number) => number = identityValue,
 	placed?: (index: Int32Array) => void,
 ): FamilyIr {
 	const { op, a, b, c, position, operands, blocks, phiInputs } = graph;
+	const canKeepOrder =
+		replace === identityValue && placed === undefined && phiInputs.size === 0;
+	const straightLine =
+		canKeepOrder && blocks.length === 1 && waysOut(op[terminatorOf(graph, 0)]!) === 0;
+	if (straightLine) {
+		const packed = compactInOrder(graph);
+		if (packed !== undefined) return packed;
+	}
 	const reached = new Uint8Array(blocks.length);
 	const order = reversePostorder(graph, reached);
+	if (canKeepOrder && !straightLine) {
+		const packed = compactInOrder(graph, order);
+		if (packed !== undefined) return packed;
+	}
 
 	/** What a jump passes on, where that isn't its own list. */
 	const jumpArguments = new Map<number, ReadonlyArray<number>>();

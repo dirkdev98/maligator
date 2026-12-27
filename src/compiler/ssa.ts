@@ -2,6 +2,7 @@ import {
 	compact,
 	constantRefKind,
 	emptyGraph,
+	Forwarding,
 	isConstant,
 	isTerminator,
 	mayThrow,
@@ -34,31 +35,29 @@ import type {
  */
 export class SsaBuilder {
 	readonly #graph: Graph;
-	readonly #definitions: Array<Map<number, number>> = [];
+	readonly #definitions: Array<Map<number, number> | undefined> = [];
 	readonly #sealed: Array<boolean> = [];
-	readonly #incomplete: Array<Map<number, number>> = [];
-	readonly #forward: Array<number> = [];
-	readonly #regions = new Regions();
-	/** Per block: how many phis it starts with. */
-	readonly #phiCounts: Array<number> = [];
-	readonly #phiBlock = new Map<number, number>();
+	#incomplete: Array<Map<number, number> | undefined> | undefined;
+	#forward: Forwarding | undefined;
+	#regions: Regions | undefined;
+	/** Per block with phis: how many it starts with. */
+	#phiCounts: Array<number> | undefined;
 	/** Blocks with one predecessor that a walk waits in, innermost last. */
-	readonly #waitingChain: Array<number> = [];
+	#waitingChain: Array<number> | undefined;
 	/** Joins a walk waits in, innermost last. Walks never nest, so every read shares both. */
-	readonly #waitingJoins: Array<WaitingJoin> = [];
-	readonly #calleeKeys = new Map<string, number>();
-	readonly #bindingKeys = new Map<string, number>();
-	readonly #constantKeys = new Map<string, number>();
-	readonly #nameKeys = new Map<string, number>();
+	#waitingJoins: Array<WaitingJoin> | undefined;
+	#calleeKeys: Map<string, number> | undefined;
+	#bindingKeys: Map<string, number> | undefined;
+	#constantKeys: Map<string, number> | undefined;
+	#nameKeys: Map<string, number> | undefined;
 	#current = 0;
 	#variables = 0;
 	#handler: number | undefined;
 
 	constructor(header: FamilyHeader) {
 		this.#graph = emptyGraph(header);
-		this.#current = this.newBlock();
-		this.seal(this.#current);
-		this.#regions.start(this.#current);
+		this.newBlock();
+		this.seal(0);
 	}
 
 	get name(): string {
@@ -86,19 +85,22 @@ export class SsaBuilder {
 	}
 
 	newBlock(): number {
-		this.#graph.blocks.push([]);
-		this.#graph.edges.push([]);
-		this.#definitions.push(new Map());
-		this.#phiCounts.push(0);
-		this.#sealed.push(false);
-		this.#incomplete.push(new Map());
-		return this.#graph.blocks.length - 1;
+		const { blocks, edges } = this.#graph;
+		const block = blocks.push([]) - 1;
+		edges.push([]);
+		if (block === 1) {
+			// Earlier writes are all in entry, so no search can have skipped over them.
+			const regions = (this.#regions = new Regions());
+			regions.seal(0, edges[0]!);
+			regions.start(0);
+		}
+		return block;
 	}
 
 	/** Continues in `block`. Code after a terminator goes to a fresh block without predecessors. */
 	switchTo(block: number): void {
 		this.#current = block;
-		this.#regions.enter(block);
+		this.#regions?.enter(block);
 	}
 
 	/**
@@ -110,7 +112,7 @@ export class SsaBuilder {
 		if (this.terminated) this.switchTo(this.#unreachableBlock());
 		const header = this.newBlock();
 		this.jump(header, position);
-		this.#regions.loop(header, this.#current);
+		this.#regions!.loop(header, this.#current);
 		this.switchTo(header);
 		return header;
 	}
@@ -122,11 +124,13 @@ export class SsaBuilder {
 
 	/** Declares that every predecessor of `block` is known. */
 	seal(block: number): void {
-		for (const [variable, phi] of this.#incomplete[block]!)
-			this.#addPhiInputs(variable, phi);
-		this.#incomplete[block]!.clear();
+		const incomplete = this.#incomplete?.[block];
+		if (incomplete !== undefined) {
+			for (const [variable, phi] of incomplete) this.#addPhiInputs(block, variable, phi);
+			this.#incomplete![block] = undefined;
+		}
 		this.#sealed[block] = true;
-		this.#regions.seal(block, this.#graph.edges[block]!);
+		this.#regions?.seal(block, this.#graph.edges[block]!);
 	}
 
 	emit(op: OpCode, position: number, a = 0, b = 0, c = 0): number {
@@ -139,7 +143,6 @@ export class SsaBuilder {
 		graph.position.push(position);
 		const index = graph.op.length - 1;
 		graph.blocks[this.#current]!.push(index);
-		this.#forward.push(index);
 		if (this.#handler !== undefined && mayThrow(op)) this.#check(position);
 		return index;
 	}
@@ -160,10 +163,9 @@ export class SsaBuilder {
 		graph.position.push(position);
 		const index = graph.op.length - 1;
 		graph.blocks[this.#current]!.push(index);
-		this.#forward.push(index);
 		graph.edges[next]!.push({ from: this.#current, slot: 0 });
 		graph.edges[handler]!.push({ from: this.#current, slot: 1 });
-		this.#regions.leave(this.#current, next, handler);
+		this.#regions!.leave(this.#current, next, handler);
 		this.seal(next);
 		this.switchTo(next);
 	}
@@ -221,16 +223,26 @@ export class SsaBuilder {
 				: ref.kind === "local"
 					? `l\0${ref.family}`
 					: `s\0${ref.symbol}`;
-		return intern(this.#calleeKeys, this.#graph.callees, key, ref);
+		return intern(
+			(this.#calleeKeys ??= new Map<string, number>()),
+			this.#graph.callees,
+			key,
+			ref,
+		);
 	}
 
 	binding(key: string): number {
-		return intern(this.#bindingKeys, this.#graph.bindings, key, key);
+		return intern(
+			(this.#bindingKeys ??= new Map<string, number>()),
+			this.#graph.bindings,
+			key,
+			key,
+		);
 	}
 
 	constantRef(ref: ConstantRef): number {
 		return intern(
-			this.#constantKeys,
+			(this.#constantKeys ??= new Map<string, number>()),
 			this.#graph.constantRefs,
 			`${ref.specifier ?? ""}\0${constantRefKind(ref)}\0${ref.name}\0${ref.local ?? ""}`,
 			ref,
@@ -247,7 +259,12 @@ export class SsaBuilder {
 	}
 
 	propertyName(text: string): number {
-		return intern(this.#nameKeys, this.#graph.names, text, text);
+		return intern(
+			(this.#nameKeys ??= new Map<string, number>()),
+			this.#graph.names,
+			text,
+			text,
+		);
 	}
 
 	literal(properties: ReadonlyArray<LiteralProperty>): number {
@@ -259,22 +276,22 @@ export class SsaBuilder {
 		if (this.terminated) return;
 		this.emit(Op.Jump, position, target);
 		this.#graph.edges[target]!.push({ from: this.#current, slot: 0 });
-		this.#regions.leave(this.#current, target);
+		this.#regions?.leave(this.#current, target);
 	}
 
 	branch(condition: number, then: number, otherwise: number, position: number): void {
 		this.emit(Op.Branch, position, condition, then, otherwise);
 		this.#graph.edges[then]!.push({ from: this.#current, slot: 0 });
 		this.#graph.edges[otherwise]!.push({ from: this.#current, slot: 1 });
-		this.#regions.leave(this.#current, then, otherwise);
+		this.#regions?.leave(this.#current, then, otherwise);
 	}
 
 	write(variable: number, value: number): void {
 		// A write emits nothing that would go on elsewhere, and what follows an ended block
 		// may not change the values that it passed on.
 		if (this.terminated) this.switchTo(this.#unreachableBlock());
-		this.#definitions[this.#current]!.set(variable, value);
-		this.#regions.write(variable, this.#current);
+		this.#define(this.#current, variable, value);
+		this.#regions?.write(variable, this.#current);
 	}
 
 	/**
@@ -282,7 +299,11 @@ export class SsaBuilder {
 	 * the lowering: every later read finds this definition through the entry block.
 	 */
 	writeAtEntry(variable: number, value: number): void {
-		this.#definitions[0]!.set(variable, value);
+		this.#define(0, variable, value);
+	}
+
+	#define(block: number, variable: number, value: number): void {
+		(this.#definitions[block] ??= new Map<number, number>()).set(variable, value);
 	}
 
 	read(variable: number, position: number): number {
@@ -290,7 +311,7 @@ export class SsaBuilder {
 	}
 
 	#read(variable: number, block: number, position: number): number {
-		const known = this.#definitions[block]!.get(variable);
+		const known = this.#definitions[block]?.get(variable);
 		if (known !== undefined) return this.#find(known);
 		return this.#walk(variable, block, position);
 	}
@@ -307,18 +328,19 @@ export class SsaBuilder {
 	 */
 	#walk(variable: number, block: number, position: number): number {
 		const definitions = this.#definitions;
-		const chain = this.#waitingChain;
-		const joins = this.#waitingJoins;
+		const chain = (this.#waitingChain ??= []);
+		const joins = (this.#waitingJoins ??= []);
 		let at = block;
 		for (;;) {
-			let value = definitions[at]!.get(variable);
+			let value = definitions[at]?.get(variable);
 			if (value !== undefined) value = this.#find(value);
 			else if (!this.#sealed[at]) {
 				value = this.#phi(at, position);
-				this.#incomplete[at]!.set(variable, value);
-				definitions[at]!.set(variable, value);
+				const incomplete = (this.#incomplete ??= []);
+				(incomplete[at] ??= new Map<number, number>()).set(variable, value);
+				this.#define(at, variable, value);
 			} else {
-				const same = this.#regions.unwrittenSince(variable, at);
+				const same = this.#regions?.unwrittenSince(variable, at) ?? at;
 				if (same !== at) {
 					// Keeping it in each block on the way would take as much as the phis did.
 					if (at === block) chain.push(at);
@@ -333,19 +355,19 @@ export class SsaBuilder {
 				}
 				if (edges.length > 1) {
 					const phi = this.#phi(at, position);
-					definitions[at]!.set(variable, phi);
+					this.#define(at, variable, phi);
 					this.#waitForInputs(at, phi, true);
 					at = edges[0]!.from;
 					continue;
 				}
 				// Only an unreachable block reads a variable no predecessor defined.
 				value = this.#leading(at, Op.Undefined, position);
-				definitions[at]!.set(variable, value);
+				this.#define(at, variable, value);
 			}
 			for (;;) {
 				const join = joins.length === 0 ? undefined : joins[joins.length - 1]!;
 				const below = join === undefined ? 0 : join.below;
-				while (chain.length > below) definitions[chain.pop()!]!.set(variable, value);
+				while (chain.length > below) this.#define(chain.pop()!, variable, value);
 				if (join === undefined) return value;
 				join.inputs.push(value);
 				if (join.inputs.length < join.edges.length) {
@@ -354,26 +376,25 @@ export class SsaBuilder {
 				}
 				joins.pop();
 				value = this.#collapse(join.phi);
-				if (join.define) definitions[join.block]!.set(variable, value);
+				if (join.define) this.#define(join.block, variable, value);
 			}
 		}
 	}
 
 	/** Makes the join `block` wait for the inputs of `phi`, which has none yet. */
 	#waitForInputs(block: number, phi: number, define: boolean): void {
-		this.#waitingJoins.push({
+		(this.#waitingJoins ??= []).push({
 			block,
 			phi,
 			edges: this.#graph.edges[block]!,
 			inputs: this.#graph.phiInputs.get(phi)!,
-			below: this.#waitingChain.length,
+			below: this.#waitingChain?.length ?? 0,
 			define,
 		});
 	}
 
 	#phi(block: number, position: number): number {
 		const index = this.#leading(block, Op.Phi, position);
-		this.#phiBlock.set(index, block);
 		this.#graph.phiInputs.set(index, []);
 		return index;
 	}
@@ -387,14 +408,13 @@ export class SsaBuilder {
 		graph.c.push(0);
 		graph.position.push(position);
 		const index = graph.op.length - 1;
-		graph.blocks[block]!.splice(this.#phiCounts[block]!, 0, index);
-		if (op === Op.Phi) this.#phiCounts[block]!++;
-		this.#forward.push(index);
+		const phis = this.#phiCounts?.[block] ?? 0;
+		graph.blocks[block]!.splice(phis, 0, index);
+		if (op === Op.Phi) (this.#phiCounts ??= [])[block] = phis + 1;
 		return index;
 	}
 
-	#addPhiInputs(variable: number, phi: number): number {
-		const block = this.#phiBlock.get(phi)!;
+	#addPhiInputs(block: number, variable: number, phi: number): number {
 		const edges = this.#graph.edges[block]!;
 		if (edges.length === 0) return this.#collapse(phi);
 		// The read that made the phi recorded it as the join's value; its forwarding
@@ -413,19 +433,12 @@ export class SsaBuilder {
 			same = value;
 		}
 		if (same === -1) return phi;
-		this.#forward[phi] = same;
+		(this.#forward ??= new Forwarding()).set(phi, same);
 		return same;
 	}
 
 	#find(value: number): number {
-		let root = value;
-		while (this.#forward[root] !== root) root = this.#forward[root]!;
-		while (this.#forward[value] !== root) {
-			const next = this.#forward[value]!;
-			this.#forward[value] = root;
-			value = next;
-		}
-		return root;
+		return this.#forward?.find(value) ?? value;
 	}
 
 	#unreachableBlock(): number {
@@ -441,6 +454,7 @@ export class SsaBuilder {
 		for (let block = 0; block < graph.blocks.length; block++) {
 			if (!this.#sealed[block]) this.seal(block);
 		}
+		if (graph.phiInputs.size === 0) return compact(graph, this.#forward?.find);
 		let changed = true;
 		while (changed) {
 			changed = false;
@@ -460,7 +474,7 @@ export class SsaBuilder {
 			if (this.#find(phi) !== phi) graph.phiInputs.delete(phi);
 			else inputs.forEach((input, index) => (inputs[index] = this.#find(input)));
 		}
-		return compact(graph, (value) => this.#find(value));
+		return compact(graph, this.#forward?.find);
 	}
 }
 
