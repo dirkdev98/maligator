@@ -13,14 +13,12 @@
 // before main, such as the initializers of linked libraries. A field read before
 // initialization then sees a wild pointer or count instead of a lucky zero.
 extern const MalRuntimeImage mal_runtime_image;
-__attribute__((weak)) void mal_register_compiled_worker_entries(void) {}
 
 int main(int argc, char **argv) {
     MalVm *vm = malloc(sizeof(MalVm));
     if (vm == nullptr) return 2;
     memset(vm, 0xa5, sizeof(MalVm));
     mal_vm_init(vm, &mal_runtime_image);
-    mal_register_compiled_worker_entries();
     if (mal_host_attach(vm) == nullptr) return 2;
     // The image's install table applies its host personality.
     mal_atomics_async_install(vm, false);

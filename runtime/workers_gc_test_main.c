@@ -7,12 +7,10 @@
 #include <stdlib.h>
 
 extern const MalRuntimeImage mal_runtime_image;
-__attribute__((weak)) void mal_register_compiled_worker_entries(void) {}
 
 int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
-    mal_register_compiled_worker_entries();
     if (mal_host_attach(&vm) == nullptr) abort();
     mal_atomics_async_install(&vm, false);
     const MalHostLaunchContext launch = {.script_path = mal_runtime_image.entry_path};
