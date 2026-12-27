@@ -7,6 +7,7 @@ import {
 	encode,
 	Header,
 	HirOp,
+	isControlFlow,
 	LocalKind,
 	MAX_OPERAND,
 	NameTableError,
@@ -14,7 +15,7 @@ import {
 	OPERATIONS,
 	popsOf,
 } from "../../src/compiler/frontend/hir.ts";
-import type { Operation } from "../../src/compiler/frontend/hir.ts";
+import type { Operation, SealedBody } from "../../src/compiler/frontend/hir.ts";
 import { lowerBody } from "../../src/compiler/frontend/lower.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
@@ -26,7 +27,7 @@ import { lowered, MODULE, parsed } from "./frontend-testing.ts";
 
 /** A writer in a function `f` that has no operations yet, at offset 0. */
 function writerOfF(): { names: NameTable; writer: BodyWriter } {
-	const names = new NameTable();
+	const names = new NameTable(0);
 	const writer = new BodyWriter(names);
 	writer.begin(names.intern("f"), 0);
 	return { names, writer };
@@ -71,6 +72,19 @@ test.for([
 	},
 );
 
+test("an operation that is taken back leaves the stack size of those that stay", () => {
+	const { names, writer } = writerOfF();
+	writer.emit(HirOp.SmallInt, 1, 1);
+	writer.emit(HirOp.SmallInt, 1, 1);
+	writer.takeBack();
+	writer.emit(HirOp.Neg, 0, 1);
+	writer.takeBack();
+	writer.emit(HirOp.Drop, 0, 1);
+	const body = writer.seal(FACTS);
+	expect(body[Header.stack]).toBe(1);
+	expect(() => verifyHir(body, names)).not.toThrow();
+});
+
 test("a body larger than any before it keeps every operation", () => {
 	const terms = Array.from({ length: 2_000 }, (_, index) => `a${index}`);
 	const { functions, names } = parsed(
@@ -95,7 +109,7 @@ describe("the names of a body", () => {
 	test("attach to a table with other numbers for the same SSA", () => {
 		const { functions, names } = parsed(`function first() { return "A" }\n${F}`);
 		const { body, start } = functions[1]!;
-		const others = new NameTable();
+		const others = new NameTable(0);
 		for (const text of ["x", "A", "y"]) others.intern(text);
 		const attached = attach(detach(body, names), others);
 		expect(attached).not.toEqual(body);
@@ -120,8 +134,12 @@ describe("the names of a body", () => {
 	] as const satisfies ReadonlyArray<
 		readonly [string, (...args: Parameters<typeof verifyHir>) => unknown]
 	>)("are an error for whoever %s it with another table", ([, read]) => {
-		const before = parsed(`function pad() { return "A" }\n${F}`);
-		const after = parsed(`function pad() { return "B" }\n${F}`);
+		const parsedWith = (text: string) =>
+			parsed(`function pad() { return "${text}" }\n${F}`, {
+				...MODULE,
+				names: new NameTable(0),
+			});
+		const [before, after] = [parsedWith("A"), parsedWith("B")];
 		expect(() => read(before.functions[1]!.body, before.names)).not.toThrow();
 		expect(() => read(before.functions[1]!.body, after.names)).toThrow(NameTableError);
 	});
@@ -133,7 +151,7 @@ describe("the names of a body", () => {
 		const cutOff = longer.slice(0, 3);
 		longer[Header.operations] = 1_000_000;
 		for (const body of [longer, cutOff, new Int32Array()])
-			expect(() => attach({ ...detached, body }, new NameTable())).toThrow(
+			expect(() => attach({ ...detached, body }, new NameTable(0))).toThrow(
 				VerificationError,
 			);
 	});
@@ -141,9 +159,24 @@ describe("the names of a body", () => {
 	test("don't attach without a text for each", () => {
 		const { functions, names } = parsed(F);
 		const detached = detach(functions[0]!.body, names);
-		expect(() =>
-			attach({ ...detached, names: detached.names.slice(1) }, new NameTable()),
-		).toThrow(VerificationError);
+		const [, ...rest] = detached.names;
+		// A record from storage can have anything in this place.
+		for (const damaged of [rest, [undefined, ...rest], [1, ...rest], "fBA", undefined])
+			expect(() =>
+				attach(
+					{ ...detached, names: damaged as ReadonlyArray<string> },
+					new NameTable(0),
+				),
+			).toThrow(VerificationError);
+	});
+
+	test("don't detach from a damaged body", () => {
+		const { functions, names } = parsed(F);
+		const cutOff = functions[0]!.body.slice(0, -1);
+		const unknownName = Int32Array.from(functions[0]!.body);
+		unknownName[new BodyReader(unknownName, names).names] = names.size;
+		for (const body of [cutOff, unknownName])
+			expect(() => detach(body, names)).toThrow(VerificationError);
 	});
 });
 
@@ -167,6 +200,9 @@ describe("the lowerer takes what the validator accepts:", () => {
 			[OperandKind.boolean]: 1,
 			[OperandKind.arguments]: 2,
 			[OperandKind.depth]: 1,
+			// Only what makes blocks has these.
+			[OperandKind.span]: 0,
+			[OperandKind.target]: 0,
 		}[operation.operand];
 		// A depth is of a value that stays where it is, under as many others.
 		const kept = operation.operand === OperandKind.depth ? operand + 1 : 0;
@@ -181,7 +217,9 @@ describe("the lowerer takes what the validator accepts:", () => {
 	}
 
 	const operations = OPERATIONS.flatMap((operation, code) =>
-		operation === undefined ? [] : [[operation.name, code, operation] as const],
+		operation === undefined || isControlFlow(code)
+			? []
+			: [[operation.name, code, operation] as const],
 	);
 
 	test.for(operations)("%s", ([, code, operation]) => {
@@ -197,6 +235,139 @@ describe("the lowerer takes what the validator accepts:", () => {
 			writer.emit(HirOp.Construct, 0, 1);
 		});
 		expect(() => lowered(body, names, 0)).not.toThrow();
+	});
+
+	const number = (writer: BodyWriter) => writer.emit(HirOp.SmallInt, 1, 1);
+	const logical = (op: HirOp) => (writer: BodyWriter) => {
+		number(writer);
+		writer.open(op, 1);
+		number(writer);
+		writer.close(HirOp.EndLogical);
+	};
+	const loop = (test: typeof HirOp.ForTest | typeof HirOp.ForEver) => {
+		return (writer: BodyWriter) => {
+			writer.open(HirOp.For, 1);
+			if (test === HirOp.ForTest) number(writer);
+			writer.turn(test);
+			writer.turn(HirOp.ForBody);
+			writer.emit(HirOp.Continue, 0, 1);
+			writer.close(HirOp.EndFor);
+		};
+	};
+	/** The least code with each region that leaves a value. */
+	const VALUES: ReadonlyArray<readonly [string, (writer: BodyWriter) => void]> = [
+		["and", logical(HirOp.And)],
+		["or", logical(HirOp.Or)],
+		["coalesce", logical(HirOp.Coalesce)],
+		[
+			"conditional",
+			(writer) => {
+				number(writer);
+				writer.open(HirOp.Choose, 1);
+				number(writer);
+				writer.turn(HirOp.Otherwise);
+				number(writer);
+				writer.close(HirOp.EndChoose);
+			},
+		],
+		[
+			"optional chain",
+			(writer) => {
+				number(writer);
+				writer.open(HirOp.Chain, 1);
+				writer.emit(HirOp.ChainLink, 0, 1);
+				writer.close(HirOp.EndChain);
+			},
+		],
+		[
+			"`delete` of an optional chain",
+			(writer) => {
+				number(writer);
+				writer.open(HirOp.Chain, 1);
+				number(writer);
+				writer.emit(HirOp.DeleteProperty, 0, 1);
+				writer.close(HirOp.EndDeleteChain);
+			},
+		],
+	];
+	/** The least code with each other region. */
+	const STATEMENTS: ReadonlyArray<readonly [string, (writer: BodyWriter) => void]> = [
+		[
+			"branch",
+			(writer) => {
+				number(writer);
+				writer.open(HirOp.If, 1);
+				writer.turn(HirOp.Else);
+				writer.close(HirOp.EndIf);
+			},
+		],
+		[
+			"`while` loop",
+			(writer) => {
+				writer.open(HirOp.While, 1);
+				number(writer);
+				writer.turn(HirOp.WhileBody);
+				writer.close(HirOp.EndWhile);
+			},
+		],
+		[
+			"`do` loop",
+			(writer) => {
+				writer.open(HirOp.Do, 1);
+				writer.turn(HirOp.DoTest);
+				number(writer);
+				writer.close(HirOp.EndDo);
+			},
+		],
+		["`for` loop", loop(HirOp.ForTest)],
+		["`for` loop without a test", loop(HirOp.ForEver)],
+		[
+			"label",
+			(writer) => {
+				writer.open(HirOp.Label, 1);
+				writer.emit(HirOp.Break, 0, 1);
+				writer.close(HirOp.EndLabel);
+			},
+		],
+	];
+
+	/** The body with what `write` writes, which leaves `left` values. */
+	function bodyOf(write: (writer: BodyWriter) => void, left: number) {
+		const { names, writer } = writerOfF();
+		write(writer);
+		if (left > 0) writer.emit(HirOp.Drop, 0, 1);
+		return { body: writer.seal(FACTS), names };
+	}
+
+	const regions = [
+		...VALUES.map(([name, write]) => [name, write, 1] as const),
+		...STATEMENTS.map(([name, write]) => [name, write, 0] as const),
+	];
+
+	test.for(regions)("a function of one %s", ([, write, left]) => {
+		const { body, names } = bodyOf(write, left);
+		expect(() => lowered(body, names, 0)).not.toThrow();
+	});
+
+	test.for(VALUES)("a construction of one %s", ([, write]) => {
+		const { body, names } = bodyOf((writer) => {
+			write(writer);
+			writer.emit(HirOp.ConstructorText, 0, 1);
+			writer.emit(HirOp.Construct, 0, 1);
+		}, 1);
+		expect(() => lowered(body, names, 0)).not.toThrow();
+	});
+
+	test("the least code of every region has every operation that makes blocks", () => {
+		const used = new Set<number>();
+		for (const [, write, left] of regions) {
+			const { body, names } = bodyOf(write, left);
+			const reader = new BodyReader(body, names);
+			while (reader.next()) if (isControlFlow(reader.op)) used.add(reader.op);
+		}
+		expect([...used].sort((left, right) => left - right)).toEqual(
+			Object.values(HirOp).filter(isControlFlow),
+		);
 	});
 });
 
@@ -227,6 +398,14 @@ describe("the validator rejects a body with", () => {
 
 	test.for([0, 3])("%d words of its header", (length) => {
 		expectViolation(({ body }) => body.slice(0, length));
+	});
+
+	test("words that aren't integers", () => {
+		expectViolation(({ body, reader }) => {
+			const words = Array.from(body);
+			words[reader.names] = 1.5;
+			return words as unknown as Int32Array;
+		});
 	});
 
 	test("an unknown operation", () => {
@@ -356,6 +535,140 @@ describe("the validator rejects a body with", () => {
 		expectVerdict(true, named("a\ud83d\ude00"));
 	});
 
+	const number = (writer: BodyWriter) => writer.emit(HirOp.SmallInt, 1, 1);
+	/** An `if` around what `write` writes. */
+	const branch = (writer: BodyWriter, write: () => void) => {
+		number(writer);
+		writer.open(HirOp.If, 1);
+		write();
+		writer.close(HirOp.EndIf);
+	};
+
+	test("a region that another kind of end closes", () => {
+		const region = (end: HirOp) => (writer: BodyWriter) => {
+			writer.open(HirOp.Label, 1);
+			writer.close(end);
+		};
+		expectVerdict(false, region(HirOp.EndIf));
+		expectVerdict(true, region(HirOp.EndLabel));
+	});
+
+	test("the end of a region that nothing starts", () => {
+		expectVerdict(false, (writer) => writer.emit(HirOp.EndIf, 0, 1));
+	});
+
+	test("a region that nothing ends", () => {
+		expectVerdict(false, (writer) => {
+			writer.open(HirOp.Label, 1);
+			writer.settle(0, 1);
+		});
+	});
+
+	test("a region that ends before or after its start says", () => {
+		const region = (span: number) => (writer: BodyWriter) => {
+			writer.open(HirOp.Label, 1);
+			branch(writer, () => {});
+			writer.close(HirOp.EndLabel);
+			writer.settle(0, span);
+		};
+		expectVerdict(true, region(4));
+		for (const span of [-1, 0, 3, 5, 100]) expectVerdict(false, region(span));
+	});
+
+	test("a region that takes a value from before it", () => {
+		const region = (write: (writer: BodyWriter) => void) => (writer: BodyWriter) => {
+			number(writer);
+			number(writer);
+			writer.open(HirOp.And, 1);
+			write(writer);
+			writer.close(HirOp.EndLogical);
+			writer.emit(HirOp.StrictEq, 0, 1);
+			writer.emit(HirOp.Drop, 0, 1);
+		};
+		expectVerdict(true, region(number));
+		expectVerdict(
+			false,
+			region((writer) => {
+				writer.emit(HirOp.StrictEq, 0, 1);
+				number(writer);
+				number(writer);
+			}),
+		);
+	});
+
+	test("a region that takes a value from before the one around it", () => {
+		const region = (takes: boolean) => (writer: BodyWriter) => {
+			number(writer);
+			number(writer);
+			writer.open(HirOp.Chain, 1);
+			writer.open(HirOp.And, 1);
+			if (takes) writer.emit(HirOp.StrictEq, 0, 1);
+			number(writer);
+			writer.close(HirOp.EndLogical);
+			if (takes) number(writer);
+			writer.close(HirOp.EndChain);
+			writer.emit(HirOp.StrictEq, 0, 1);
+			writer.emit(HirOp.Drop, 0, 1);
+		};
+		expectVerdict(true, region(false));
+		expectVerdict(false, region(true));
+	});
+
+	test("a link of an optional chain outside of one", () => {
+		const link = (op: HirOp, end: HirOp) => (writer: BodyWriter) => {
+			number(writer);
+			writer.open(op, 1);
+			writer.emit(HirOp.ChainLink, 0, 1);
+			if (end === HirOp.EndLogical) number(writer);
+			writer.close(end);
+			writer.emit(HirOp.Drop, 0, 1);
+		};
+		expectVerdict(true, link(HirOp.Chain, HirOp.EndChain));
+		expectVerdict(false, link(HirOp.And, HirOp.EndLogical));
+		expectVerdict(false, (writer) => {
+			number(writer);
+			writer.emit(HirOp.ChainLink, 0, 1);
+			writer.emit(HirOp.Drop, 0, 1);
+		});
+	});
+
+	/** A loop in a statement with a label, and in that a branch that jumps to `target`. */
+	const jump = (op: HirOp, target: number) => (writer: BodyWriter) => {
+		writer.open(HirOp.Label, 1);
+		writer.open(HirOp.While, 1);
+		number(writer);
+		writer.turn(HirOp.WhileBody);
+		branch(writer, () => writer.emit(op, target, 1));
+		writer.close(HirOp.EndWhile);
+		writer.close(HirOp.EndLabel);
+	};
+
+	test.for([
+		["a `break` out of more than is around it", HirOp.Break, 2, 1],
+		["a `break` further in", HirOp.Break, -1, 0],
+		["a `continue` of what is no loop", HirOp.Continue, 1, 0],
+	] as const)("%s", ([, op, target, allowed]) => {
+		expectVerdict(false, jump(op, target));
+		expectVerdict(true, jump(op, allowed));
+	});
+
+	test("a jump to a loop that has ended", () => {
+		expectVerdict(false, (writer) => {
+			jump(HirOp.Break, 0)(writer);
+			writer.emit(HirOp.Break, 0, 1);
+		});
+	});
+
+	test("a jump to a loop from its test", () => {
+		expectVerdict(false, (writer) => {
+			writer.open(HirOp.While, 1);
+			writer.emit(HirOp.Break, 0, 1);
+			number(writer);
+			writer.turn(HirOp.WhileBody);
+			writer.close(HirOp.EndWhile);
+		});
+	});
+
 	test.for([
 		["a call without its callee", HirOp.Call, 1],
 		["a method call without its method", HirOp.CallMethod, 0],
@@ -371,40 +684,46 @@ describe("the validator rejects a body with", () => {
 
 test("a body with any one word damaged is rejected or still lowers", () => {
 	const { functions, names } = parsed(
-		`function f(a) { "s"; let b = a.c, d = 10n; { const e = 1.5; d += e } b[a](d, "t").c++; return new a.b(typeof b) }`,
+		[
+			`function f(a) { "s"; let b = a.c, d = 10n; { const e = 1.5; d += e } b[a](d, "t").c++; return new a.b(typeof b) }`,
+			"function g(a, b) { x: for (let i = 0; !(a && i) || b; i++) { if (a?.b?.[i](b)) continue; else break x } do { a.c ??= (a, b) } while (!a); while (b) { throw a ? b : 1 } delete a?.b; new (a || b?.c)() }",
+		].join("\n"),
 	);
-	const { body } = functions[0]!;
 	const wrong: Array<string> = [];
-	for (let index = 0; index < body.length; index++) {
-		const word = body[index]!;
-		// Another operand, another operation, and what no field can be.
-		for (const damage of [
-			word + 1,
-			word - 1,
-			word + 256,
-			word - 256,
-			0,
-			-1,
-			2 ** 31 - 1,
-		]) {
-			const damaged = Int32Array.from(body);
-			damaged[index] = damage;
-			try {
-				verifyHir(damaged, names);
-			} catch (error) {
-				if (error instanceof VerificationError || error instanceof NameTableError)
+	for (const { body } of functions) damageWords(body);
+	expect(wrong).toEqual([]);
+
+	function damageWords(body: SealedBody): void {
+		for (let index = 0; index < body.length; index++) {
+			const word = body[index]!;
+			// Another operand, another operation, and what no field can be.
+			for (const damage of [
+				word + 1,
+				word - 1,
+				word + 256,
+				word - 256,
+				0,
+				-1,
+				2 ** 31 - 1,
+			]) {
+				const damaged = Int32Array.from(body);
+				damaged[index] = damage;
+				try {
+					verifyHir(damaged, names);
+				} catch (error) {
+					if (error instanceof VerificationError || error instanceof NameTableError)
+						continue;
+					wrong.push(`${index}=${damage}: verifying throws ${String(error)}`);
 					continue;
-				wrong.push(`${index}=${damage}: verifying throws ${String(error)}`);
-				continue;
-			}
-			try {
-				lowered(damaged, names, 0);
-			} catch (error) {
-				wrong.push(`${index}=${damage}: lowering throws ${String(error)}`);
+				}
+				try {
+					lowered(damaged, names, 0);
+				} catch (error) {
+					wrong.push(`${index}=${damage}: lowering throws ${String(error)}`);
+				}
 			}
 		}
 	}
-	expect(wrong).toEqual([]);
 });
 
 describe("the id of a name table", () => {
@@ -425,13 +744,17 @@ describe("the id of a name table", () => {
 
 	test("is never one of another thread", async () => {
 		const threads = await Promise.all([idsOfThread(), idsOfThread()]);
-		const ids = [new NameTable().id, new NameTable().id, ...threads.flat()];
+		const ids = [new NameTable(0).id, new NameTable(0).id, ...threads.flat()];
 		expect(new Set(ids).size).toBe(ids.length);
 	});
 
-	test.for([1, 2_047, 2_048, 1_000_000])("fits in a body on thread %d", (thread) => {
-		const names = new NameTable(thread);
+	test("fits in a body on the last thread that has any", () => {
+		const names = new NameTable(2_047);
 		const { functions } = parsed("function f(x) { return x }", { ...MODULE, names });
 		expect(() => verifyHir(functions[0]!.body, names)).not.toThrow();
+	});
+
+	test.for([2_048, -1, 1.5, undefined])("doesn't exist on thread %s", (thread) => {
+		expect(() => new NameTable(thread as number)).toThrow(RangeError);
 	});
 });

@@ -12,7 +12,7 @@ interface ScanError {
 function scanner(
 	text: string,
 	module = true,
-	names = new NameTable(),
+	names = new NameTable(0),
 ): { scanner: Scanner; errors: Array<ScanError> } {
 	const errors: Array<ScanError> = [];
 	const result = new Scanner(text, {
@@ -199,7 +199,7 @@ test("neither a token nor an error ends past a text that stops anywhere", () => 
 		const ends: Array<number> = [];
 		const s = new Scanner(text.slice(0, length), {
 			module: true,
-			names: new NameTable(),
+			names: new NameTable(0),
 			onError: (_message, _start, end) => ends.push(end),
 		});
 		do {
@@ -299,7 +299,7 @@ test("identifiers of the Unicode version Test262 pins scan as names", () => {
 });
 
 test("a word has one name however it is spelled", () => {
-	const names = new NameTable();
+	const names = new NameTable(0);
 	const { scanner: s } = scanner("ab \\u0061b #x \\u0061b l\\u0065t let", true, names);
 	const found: Array<string> = [];
 	while (s.scan() !== Token.EndOfFile)

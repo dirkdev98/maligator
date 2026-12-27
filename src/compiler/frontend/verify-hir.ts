@@ -13,13 +13,23 @@ import {
 import type { SealedBody } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 
+interface Region {
+	/** The operation that starts it. */
+	readonly start: HirOp;
+	readonly end: number;
+	/** The fewest values on the stack in it, so far. */
+	lowest: number;
+	readonly isLoop: boolean | undefined;
+}
+
 /**
  * Checks what the lowerer takes for granted of a sealed body: its tables fill it exactly, all
  * positions lie in the function, every operand names something that exists, every name that
- * isn't the value of a string is well-formed text, every lexical local has one declaration, and
- * each operation finds the values it takes, with none left over at the end of a statement. A
- * violation is a compiler defect or a damaged record, never an error in the source. `names` has
- * to be the table of the body, or it throws a `NameTableError`.
+ * isn't the value of a string is well-formed text, every lexical local has one declaration,
+ * each operation finds the values it takes, with none left over at the end of a statement, and
+ * the regions nest, end where their start says and leave the same values whether their code runs
+ * or not. A violation is a compiler defect or a damaged record, never an error in the source.
+ * `names` has to be the table of the body, or it throws a `NameTableError`.
  *
  * A body that passes needn't be one that the parser makes. The early errors are the parser's
  * alone, and so is spelling a function in only one way: nothing here notices a parameter that
@@ -72,7 +82,12 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		[OperandKind.boolean]: 2,
 		[OperandKind.arguments]: Infinity,
 		[OperandKind.depth]: Infinity,
+		[OperandKind.span]: field(Header.operations),
 	};
+	/** The open regions, innermost last. */
+	const regions: Array<Region> = [];
+	/** Those that a jump can leave. */
+	const targets: Array<Region> = [];
 	let height = 0;
 	let highest = 0;
 	while (reader.next()) {
@@ -80,7 +95,11 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		const operation = OPERATIONS[op];
 		if (operation === undefined) return fail(`@${pc}: no operation ${op}`);
 		const { name } = operation;
-		if (!inRange(operand, sizes[operation.operand])) fail(`@${pc}: ${name} ${operand}`);
+		const size =
+			operation.operand === OperandKind.target
+				? targets.length
+				: sizes[operation.operand];
+		if (!inRange(operand, size)) fail(`@${pc}: ${name} ${operand}`);
 		if (!inRange(reader.position, length)) fail(`@${pc}: outside the function`);
 		const pops = popsOf(operation, operand);
 		if (height < pops) fail(`@${pc}: ${name} finds ${height} values`);
@@ -97,11 +116,35 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			!undeclared.delete(operand)
 		)
 			fail(`@${pc}: local ${operand} is declared twice`);
+		if (op === HirOp.Continue && !targets.at(-1 - operand)!.isLoop)
+			fail(`@${pc}: ${name} to what is no loop`);
+		if (operation.within !== undefined && regions.at(-1)?.start !== operation.within)
+			fail(`@${pc}: ${name} in no region of its own`);
+		const around = regions.at(-1);
+		if (around) around.lowest = Math.min(around.lowest, height - pops);
 		height += operation.pushes - pops;
 		highest = Math.max(highest, height);
 		if (operation.pushes === 0 && height !== 0)
 			fail(`@${pc}: ${name} leaves ${height} values`);
+		if (operation.ends) {
+			const region = regions.pop();
+			if (region === undefined || !operation.ends.includes(region.start))
+				return fail(`@${pc}: ${name} ends no region of its own`);
+			if (region.end !== pc) fail(`@${pc}: ${name} ends a region to @${region.end}`);
+			if (region.isLoop !== undefined) targets.pop();
+			// Without the code of the region only its last value would be another one.
+			if (region.lowest < height - 1) fail(`@${pc}: ${name} misses values from before`);
+			const outer = regions.at(-1);
+			if (outer) outer.lowest = Math.min(outer.lowest, region.lowest);
+		}
+		if (operation.operand === OperandKind.span) {
+			const { isLoop } = operation;
+			const region = { start: op as HirOp, end: pc + operand, lowest: height, isLoop };
+			regions.push(region);
+			if (isLoop !== undefined) targets.push(region);
+		}
 	}
+	if (regions.length > 0) fail(`the region to @${regions.at(-1)!.end} has no end`);
 	if (height !== 0) fail(`the end leaves ${height} values`);
 	if (undeclared.size > 0) fail(`local ${[...undeclared][0]} is never declared`);
 	if (highest !== field(Header.stack)) fail(`the stack holds ${highest} values`);

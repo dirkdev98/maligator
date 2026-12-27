@@ -13,7 +13,7 @@ export function printHir(body: SealedBody, names: NameTable): string {
 	const lines = [
 		`${strict}function ${reader.name(reader.header(Header.name))}(${parameters})`,
 	];
-	const operandText = (kind: number | undefined, operand: number): string => {
+	const operandText = (kind: number | undefined, operand: number, pc: number): string => {
 		switch (kind) {
 			case OperandKind.none:
 				return "";
@@ -23,6 +23,8 @@ export function printHir(body: SealedBody, names: NameTable): string {
 				return ` ${reader.constant(operand)}`;
 			case OperandKind.name:
 				return ` ${JSON.stringify(reader.name(operand))}`;
+			case OperandKind.span:
+				return ` to ${pc + operand}`;
 			default:
 				return ` ${operand}`;
 		}
@@ -31,7 +33,7 @@ export function printHir(body: SealedBody, names: NameTable): string {
 		const { pc, op, operand, position } = reader;
 		const operation = OPERATIONS[op];
 		lines.push(
-			`${pc} ${operation?.name ?? `?${op}`}${operandText(operation?.operand, operand)} @${position}`,
+			`${pc} ${operation?.name ?? `?${op}`}${operandText(operation?.operand, operand, pc)} @${position}`,
 		);
 	}
 	return lines.join("\n");

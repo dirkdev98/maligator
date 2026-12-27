@@ -1,16 +1,20 @@
 import { runInNewContext, runInThisContext } from "node:vm";
 import { beforeAll, describe, expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
+import type { LoweredBody } from "../../src/compiler/frontend/lower.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import {
 	compareFrontends,
+	differentNames,
 	evaluated,
 	excerptsOf,
 	loweredByCandidate,
 	loweredByControl,
 	MODULE,
+	parsed,
 	SLOPPY,
 } from "./frontend-testing.ts";
 import type { Excerpts } from "./frontend-testing.ts";
@@ -146,6 +150,76 @@ test.for([
 		"names of other functions",
 		"function g(a) { a; b; var b }\nfunction f(b) { { let a = b; b = a } return b }",
 	],
+	[
+		"branches",
+		"function f(a, b) { if (a) b(1); if (a) return 1; else b(2); if (a) if (b) a(); else b(); else if (b) return 2; else { } return 3 }",
+	],
+	[
+		"branches that all return",
+		"function f(a) { if (a) return 1; else if (a.b) return 2; else return 3 }",
+	],
+	[
+		"loops",
+		"function f(a, b) { while (a) a = b(a); do b(); while (a--); for (var c = 0; c < a; c++) b(c); for (; a; ); for (;;) if (b()) break }",
+	],
+	[
+		"loops that never end or never repeat",
+		"function f(a) { while (a) return a; do { a(); return a } while (a); for (;;) a() }",
+	],
+	[
+		"loops with declarations in their head",
+		"function f(a, b) { for (let c = a, d; c; c = d) { let d = c; b(d) } for (const c = a, d = c; c; ) b(c); { for (let a = 1; ; ) return a } }",
+	],
+	[
+		"jumps",
+		"function f(a, b) { x: for (;;) { y: while (a) { if (b) continue x; if (a) break x; if (a.b) continue y; if (b.a) continue; break } } }",
+	],
+	[
+		"labels of what is no loop",
+		"function f(a, b) { x: { if (a) break x; y: z: if (b) break y; else break z; b() } x: b(); y: ; return a }",
+	],
+	["only labels", "function f() { a: b: ; c: { } }"],
+	["code after a jump", "function f(a) { while (a) { break; a(); let b = a; b() } }"],
+	["throws", 'function f(a) { if (a) throw a; throw "b"; a() }'],
+	["a branch as its entry", "function f(a) { if (a) return 1 }"],
+	["a loop with a declaration as its entry", "function f() { for (let a = 1; a; ); }"],
+	[
+		"logical operators",
+		"function f(a, b, c) { return a && b || c && (a ?? b) || (a || b) && !(b && c) }",
+	],
+	[
+		"tests of logical operators and their opposites",
+		"function f(a, b, c) { if (!!a) b(); if (!!!a) b(); if (!(a && !b) || !!(b || !(c && a))) b(); while (!(a || b && !c)) c(); do a(); while (a && (b || c)); for (; !a && !(b || !c); ); return (a || b) && c ? !(a && b) ? 1 : 2 : 3 }",
+	],
+	[
+		"tests that need the value of a logical operator",
+		"function f(a, b, c) { if ((a && b) ?? c) b(); if ((a || b) === c) b(); if (a &&= b || c) b(); if (-(a && b)) b(); if ((a, b && c)) b(); if (a ? b && c : !c) b() }",
+	],
+	[
+		"operands of logical operators that are tests of their own",
+		"function f(a, b, c) { return (a && (b || c ? a && b : b || c)) || b((a || b) && c, !(a && c)) }",
+	],
+	[
+		"conditionals",
+		"function f(a, b) { return a ? b : a ? b(1) ? 2 : 3 : a = b ? 4 : 5 }",
+	],
+	["commas", "function f(a, b) { a(), b(); return a(1), (b, a.b), b(a, (a, b)) }"],
+	[
+		"logical assignments",
+		"function f(a, b) { a &&= b; a ||= b ??= a; a.b &&= b.c ||= 1; a[b] ??= b[a] &&= 2; (a) ??= 1; (a.b.c) ||= b, a[b()][b(1)] &&= a }",
+	],
+	[
+		"optional chains",
+		"function f(a, b) { a?.b; a?.[b].c?.d; a?.(b)?.(a)(b); a.b?.(1).c(2); a?.b(1)?.c?.[2]?.(); (a?.b).c; (a?.(1))(2); (a) /* a */ ?. b; new (a?.b)(1); (a + b)?.c; (a * (b))?.c; (-a)?.[b]; (a, b)?.c; (a ? b : a)?.c; (new a)?.b; (a++)?.b }",
+	],
+	[
+		"deleted optional chains",
+		"function f(a, b) { return delete a?.b, delete (a?.[b]), delete a?.b?.c.d, delete a?.() }",
+	],
+	[
+		"fast calls in optional chains",
+		"function f(a, b) { a?.exec(b); a.test?.(b); a?.b.charCodeAt(1) }",
+	],
 ] as const)("a function with %s lowers as before", ([, source]) => {
 	expectSameLowering(source);
 	expectSameLowering(source, SLOPPY);
@@ -272,6 +346,95 @@ describe.for([
 			"record(new o.Pair(1).values, new o.Pair.Inner(2).values[0], new (record(o.Pair))(3))",
 		],
 		["a statement per line", "let a = n\nn\n++a\nrecord\n(a)"],
+		[
+			"branches",
+			"if (n) record(1); if (!n) record(2); else record(3); if (o.none) record(4); else if (n > 5) record(5); else record(6)",
+		],
+		["a `while` loop", "while (n) { record(n); n-- } return n"],
+		["a `do` loop", "do { record(n) } while (n-- > 1); return n"],
+		["a `for` loop", "for (let i = 0, j = n; i < j; i++, j--) record(i, j)"],
+		["a `for` loop with a `var`", "for (var i = 0; i < 2; i++); return i"],
+		["a loop without a head", "for (;;) { record(n); if (n-- < 2) break } return n"],
+		[
+			"jumps between loops",
+			"let i = 0; a: while (i++ < n) { b: for (let j = 0; ; j++) { if (j === i) continue a; if (j > 1) break a; record(i, j); if (i === 2) break b } record('b') }",
+		],
+		[
+			"a `continue` that still updates",
+			"for (let i = 0; i < n; i++) { if (i === 1) continue; record(i) }",
+		],
+		[
+			"a `continue` that still tests",
+			"do { if (n === 2) continue; record(n) } while (--n)",
+		],
+		["a jump out of a block", "a: { record(1); if (n) break a; record(2) } record(3)"],
+		["a throw", "if (n > 2) throw record(n); record(1)"],
+		[
+			"the value of logical operators",
+			"record(n && 0, n || 1, null ?? n, 0 && record(1), 1 || record(2), 0 ?? record(3), !(n && 0))",
+		],
+		[
+			"operands of tests in their order",
+			"if (!(record(1) && !record(0)) || record(2) && (record(0) || record(3))) record(4)",
+		],
+		["conditionals", "return record(n ? 1 : record(2), n > 3 ? 4 : n > 2 ? 5 : 6)"],
+		["commas", "return record((n = 1, n + 1), n), n"],
+		[
+			"logical assignments that assign",
+			"record(n &&= 0, n ||= 4, o.none ??= 5, o[o.key] &&= 6, o.none, o.a, n)",
+		],
+		[
+			"logical assignments that don't assign",
+			"o.fixed.a ??= record(1); o.fixed.a ||= record(2); n ??= record(3); const a = 0; a &&= record(4); return a",
+		],
+		["a logical assignment to a constant", "const a = 1; a &&= record(2)"],
+		[
+			"the key of a logical assignment only once",
+			"o.list[record(0)] ??= record(1); o.list[record(3)] ??= record(2)",
+		],
+		[
+			"optional chains that end",
+			"record(o.none?.a, o.none?.[record(1)].b.c(record(2)), o.none?.(record(3)), o.a.none?.().a)",
+		],
+		[
+			"optional chains that go on",
+			"record(o?.a, o?.inner?.b, o?.[o.key], o.record?.(1), o?.record(2), record?.(3))",
+		],
+		["what follows an optional chain in parentheses", "(o.none?.a).b"],
+		["deleting an optional chain", "record(delete o?.a, delete o.none?.[record(1)], o)"],
+		[
+			"a declaration in one arm and a use after it",
+			"if (n) { let a = 1; record(a) } return a; let a",
+		],
+		[
+			"a declaration that only one arm reaches",
+			"if (n) record(1); else record(a); let a = 2; return a",
+		],
+		[
+			"a use in a loop body before its declaration",
+			"while (n) { record(1); if (n < 3) a; let a = n--; record(a) }",
+		],
+		[
+			"a use before a declaration in the next round",
+			"for (let i = 0; i < 2; i++) { if (i) record(a); let a = i; record(a) }",
+		],
+		[
+			"a `continue` past a declaration",
+			"while (n--) { if (n === 1) continue; let a = n; record(a) } return n",
+		],
+		[
+			"a `break` past a declaration",
+			"a: { if (n) break a; let b = 1; record(b) } let b = 2; return b",
+		],
+		["a head that uses its own name", "for (let a = a; ; ) return a"],
+		[
+			"a body that shadows the name of its head",
+			"for (let a = 0; a < 2; a++) { let a = 5; record(a) }",
+		],
+		[
+			"a head that shadows a name around it",
+			"let a = 7; for (let a = 0; a < 1; a++) record(a); return a",
+		],
 	] as const)("%s", ([, body]) => {
 		const source = `function f(o, n, record) { ${body} }`;
 		expectSameLowering(source, options);
@@ -324,6 +487,24 @@ describe.for([
 		"o[n] += 2",
 		"o[n]++",
 		"o.a in o",
+		"n && 1",
+		"n || o.a",
+		"o.a ?? n",
+		"n && o.a && 1",
+		"n && (o.a && 1)",
+		"n || o.a && 1",
+		"!(n && o.a)",
+		"n ? 1 : 2",
+		"n, o.a",
+		"n, o.a, 1, o[n]",
+		"n &&= 1",
+		"o.a &&= 1",
+		"o[n] ??= 1",
+		"delete o?.a",
+		"(n && o).b",
+		"(n && o)[n || 1]",
+		"(o?.inner).b",
+		"record(n && o, n ? 1 : 2, o?.a).b",
 	] as const)("%s", (callee) => {
 		const source = `function f(o, n, record) { ${prefix}(${callee})(n, o.a) }`;
 		expectSameLowering(source);
@@ -354,6 +535,37 @@ describe.for([
 });
 
 test.for([
+	"o?.a()",
+	"o?.inner.b()",
+	"o.inner?.b()",
+	'o?.["a"]()',
+	"o?.[n]()",
+	"o?.a?.()",
+	"o.record?.(1).a()",
+	"n?.()",
+	"o?.inner?.b(o?.a, n && 1)",
+])("a failing call in the optional chain %s names its function as Node does", (chain) => {
+	const source = `function f(o, n) { ${chain} }`;
+	expectSameLowering(source);
+	const [candidate] = loweredByCandidate(source);
+	const inNode = runInThisContext(`"use strict"; (${source})`) as (
+		...values: ReadonlyArray<unknown>
+	) => unknown;
+	const values = () => [{ a: 1, inner: { b: 2 }, record: () => ({ a: 1 }) }, 3];
+	const message = (call: () => unknown) => {
+		try {
+			call();
+		} catch (error) {
+			return String(error);
+		}
+		return undefined;
+	};
+	const expected = message(() => inNode(...values()));
+	expect(expected).toMatch(/ is not a function$/);
+	expect(message(() => evaluated(candidate!, values()))).toBe(expected);
+});
+
+test.for([
 	"a.b(1); a.b.c()",
 	'a[b](1); a["b"](); a["b c"](); a[0](1, b)',
 	"a(1)(2)(3)",
@@ -362,25 +574,64 @@ test.for([
 	"(a)(1); (a.b)(1); (a[b])(1); (a + b)(1); (a = b)(1)",
 	"new a.b(1); new a(b(1)); new (a(b))(1); (new a)(1); new a.b(1).c(2)",
 	"a.exec(b); a.b().test(1); (a.c).charCodeAt(b)",
+	"a?.b(1)?.c?.(2)?.[b](3); a?.(1)?.(2)",
+	"(a?.b).c(); (a?.())(); (a && b)(); (a ? b : a)(); (a, b)(); (a &&= b)()",
+	"if (a(1)) for (b(2); b.c(3); b(4)) while (a.b(5)) b(a ? a(6) : b(7), a && b(8))",
 ] as const)("each call in `%s` has a name at its position", (body) => {
 	const source = `function f(a, b) { ${body} }`;
 	const [candidate] = loweredByCandidate(source);
 	const [control] = loweredByControl(source);
-	const names = Array.from(candidate!.names[PositionName.called], ([offset, text]) => ({
-		kind: PositionName.called,
-		offset,
-		text,
-	}));
-	expect(names.sort((left, right) => left.offset - right.offset)).toEqual(control!.names);
+	expect(candidate!.names[PositionName.called].size).toBeGreaterThan(0);
+	expect({ ...candidate!.names }).toEqual({ ...control!.names });
 });
 
-test.for([".property", "[0]", ".method()", " + o"])(
+test.for([".property", "[0]", ".method()", " + o", " && o", ", o"])(
 	"a function with a long name like o%s is named by its start",
 	(link) => {
 		const callee = `(o${link.repeat(100)})`;
 		expectSameLowering(`function f(o) { new ${callee}; ${callee}() }`);
 	},
 );
+
+test("a label called `arguments` is no use of the arguments", () => {
+	const labeled = (name: string) =>
+		loweredByCandidate(`function f(x) { ${name}: while (x) break ${name} }`, SLOPPY);
+	expect(labeled("arguments")).toStrictEqual(labeled("argumentz"));
+});
+
+describe("generated code with 10,000 links in a chain of", () => {
+	const LINKS = 10_000;
+	/** By what they are: code of one function with so many of them. */
+	const chains = {
+		"`else if`": (count: number) =>
+			`${Array.from({ length: count }, (_, index) => `if (x === ${index}) return ${index + 1};`).join(" else ")} else return 0`,
+		conditionals: (count: number) =>
+			`return ${Array.from({ length: count }, (_, index) => `x === ${index} ? ${index + 1} : `).join("")}0`,
+		"calls of conditionals": (count: number) =>
+			`return (${Array.from({ length: count }, (_, index) => `x === ${index} ? ${index + 1} : `).join("")}0)()`,
+		"`&&` in a test": (count: number) =>
+			`if (${Array.from({ length: count }, (_, index) => `x !== -${index + 1}`).join(" && ")}) return x + 1`,
+		"`!`": (count: number) => `if (${"!".repeat(count)}(x && 1)) return x + 1`,
+	} as const satisfies Readonly<Record<string, (count: number) => string>>;
+	const kinds = Object.keys(chains) as Array<keyof typeof chains>;
+
+	test.for(kinds)("%s compiles", (kind) => {
+		const source = `function f(x) { ${chains[kind](LINKS)} }`;
+		const { names, functions } = parsed(source);
+		expect(printHir(functions[0]!.body, names).split("\n").length).toBeGreaterThan(LINKS);
+		const [candidate] = loweredByCandidate(source);
+		const last = LINKS - 1;
+		if (kind === "calls of conditionals")
+			expect(() => evaluated(candidate!, [last])).toThrow(
+				"(intermediate value)(intermediate value)(intermediate value) is not a function",
+			);
+		else expect(evaluated(candidate!, [last])).toBe(LINKS);
+	});
+
+	test.for(kinds)("%s lowers as before where the production frontend can", (kind) => {
+		expectSameLowering(`function f(x) { ${chains[kind](50)} }`);
+	});
+});
 
 describe("the comparison", () => {
 	test("tells two declarations of one name apart", () => {
@@ -416,7 +667,7 @@ describe("the comparison", () => {
 	});
 
 	test.for(["0128.1", "08e1_2"])(
-		"leaves out a sloppy function for %s, which only the control misreads",
+		"leaves out only %s in a sloppy function, which the control misreads",
 		(literal) => {
 			const source = `function f() { return ${literal} }`;
 			const [candidate] = loweredByCandidate(source, SLOPPY).map(({ ir }) => ir);
@@ -424,15 +675,50 @@ describe("the comparison", () => {
 			const inNode = runInNewContext(literal) as number;
 			expect(Array.from(candidate!.constants)).toEqual([inNode]);
 			expect(Array.from(control!.constants)).not.toEqual([inNode]);
-			expect(compareFrontends(source, SLOPPY)).toEqual({
-				same: 0,
-				withoutReceiver: 0,
+			expect(compareFrontends(source, SLOPPY)).toMatchObject({
+				same: 1,
 				misreadDecimal: 1,
-				names: 0,
 				different: [],
 			});
 		},
 	);
+
+	test("compares the rest of a function with a decimal that the control misreads", () => {
+		// The control makes an object of the arguments for the label.
+		const [rest, other] = ["b", "arguments"].map((label) =>
+			compareFrontends(
+				`function f(o) { ${label}: o.a(0128.1); (0128.1)(); return new (o[0128.1])() }`,
+				SLOPPY,
+			),
+		);
+		expect(rest).toMatchObject({ same: 1, misreadDecimal: 1, names: 2, different: [] });
+		expect(other).toMatchObject({ same: 0, misreadDecimal: 0 });
+	});
+
+	test("finds a name that one function lacks or has another text for", () => {
+		const [{ ir, names }] = loweredByCandidate("function f(o) { o.a() }") as [
+			LoweredBody,
+		];
+		const [at] = names[PositionName.called].keys();
+		const named = (...called: ReadonlyArray<[number, string | undefined]>) => ({
+			ir,
+			names: { ...names, [PositionName.called]: new Map(called) },
+		});
+		const versions = [
+			named(),
+			named([at!, "o.a"]),
+			named([at!, "b"]),
+			named([at!, undefined]),
+		];
+		for (const first of versions)
+			for (const second of versions)
+				expect(differentNames(first, second)).toHaveLength(first === second ? 0 : 1);
+	});
+
+	test("has the names of calls that never run", () => {
+		const source = "function f(o) { return 1; o.a.b(2) }";
+		expect(compareFrontends(source)).toMatchObject({ same: 1, names: 1 });
+	});
 
 	test.for([
 		["a legacy decimal without octal digits in front", "return 089.5 + 0018.5"],
@@ -457,12 +743,13 @@ describe("on the code of the compiler", () => {
 		["module", MODULE],
 		["sloppy script", SLOPPY],
 	] as const)("in a %s", ([, options]) => {
+		// The least of each that the compiler has, with room for it to change.
 		test.for([
-			["function that only uses its own names", "declarations"],
-			["function, given the other names that it uses", "functions"],
-			["run of statements", "statements"],
-			["expression", "expressions"],
-		] as const)("every supported %s lowers as before", ([, group]) => {
+			["function that only uses its own names", "declarations", 100],
+			["function, given the other names that it uses", "functions", 2_200],
+			["run of statements", "statements", 7_800],
+			["expression", "expressions", 15_000],
+		] as const)("every supported %s lowers as before", ([, group, least]) => {
 			const sources = excerpts[group].map(({ source }) => source);
 			// Declarations keep their names, which can be the same in two files.
 			const programs = group === "declarations" ? sources : [sources.join("\n")];
@@ -470,9 +757,8 @@ describe("on the code of the compiler", () => {
 			const total = (count: "same" | "withoutReceiver" | "misreadDecimal" | "names") =>
 				comparisons.reduce((sum, comparison) => sum + comparison[count], 0);
 			expect(comparisons.flatMap(({ different }) => different)).toEqual([]);
-			expect(sources).not.toEqual([]);
+			expect(sources.length).toBeGreaterThan(least);
 			expect(total("same")).toBe(sources.length);
-			expect(total("misreadDecimal")).toBe(0);
 			expect(total("names")).toBeGreaterThan(0);
 			expect(total("withoutReceiver")).toBe(
 				options === SLOPPY

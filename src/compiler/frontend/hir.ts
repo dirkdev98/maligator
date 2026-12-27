@@ -11,9 +11,15 @@ import type { NameTable } from "./names.ts";
  * the function. The sign is for slots that the function doesn't own. There is no wide form: a
  * body that needs a larger operand is rejected as too large.
  *
+ * Code that runs only sometimes, or again, is a region: a run of operations that one operation
+ * starts and another one ends, which can start the next region at once. The first has the
+ * distance to the last as its operand. The operations of a region follow each other as they are
+ * written, also where they run later than that.
+ *
  * Whatever an expression puts on the stack comes from one unbroken run of operations, and only
  * the end of a statement throws a value away. Who needs the source of a value can then find its
- * first operation by walking back.
+ * first operation by walking back. For that, a region in an expression leaves the value that
+ * it depends on below its own, until it ends.
  *
  * Only this module and `BodyWriter` know how a body is laid out.
  *
@@ -113,9 +119,66 @@ export const HirOp = {
 	/** Takes the constructor, its arguments and then its `ConstructorText`. */
 	Construct: 58,
 
+	/** Gives the last of two values. Its operand is 1 if the first one is of the same list. */
+	Comma: 59,
+	/**
+	 * Store the value of a logical assignment, which stays where it is. They take what they
+	 * store to from below the value that decided about it.
+	 */
+	AssignNamed: 60,
+	AssignElement: 61,
+
 	/** The end of an expression whose value nothing uses. */
-	Drop: 59,
-	Return: 60,
+	Drop: 62,
+	Return: 63,
+	Throw: 64,
+
+	// Every operation from here on makes blocks. What they do is at the position of the whole
+	// expression or statement, but for a link of an optional chain.
+	/** Goes on with the right operand, or skips it for the value on the left. */
+	And: 65,
+	Or: 66,
+	Coalesce: 67,
+	/** Its operand is 1 if the right operand is an assignment to the left one. */
+	EndLogical: 68,
+	/** `test ? value : value`, where the test comes first. */
+	Choose: 69,
+	Otherwise: 70,
+	EndChoose: 71,
+	/** Skips the rest of an optional chain for a value that is null or undefined. */
+	Chain: 72,
+	/** Does so for another value further on in the chain. */
+	ChainLink: 73,
+	/** The value of a chain, which is undefined if something skipped the rest of it. */
+	EndChain: 74,
+	/** The value of a chain that ends in a `DeleteProperty`, right before this. */
+	EndDeleteChain: 75,
+
+	If: 76,
+	Else: 77,
+	EndIf: 78,
+	/** The test comes first. */
+	While: 79,
+	WhileBody: 80,
+	EndWhile: 81,
+	/** The body comes first. */
+	Do: 82,
+	DoTest: 83,
+	EndDo: 84,
+	/** The test comes first, if there is one, and then the update, which runs after the body. */
+	For: 85,
+	ForTest: 86,
+	/** In place of `ForTest` without a test. */
+	ForEver: 87,
+	ForBody: 88,
+	EndFor: 89,
+	/** A statement that isn't a loop and that has labels. */
+	Label: 90,
+	EndLabel: 91,
+	/** To the end of a loop or of a statement with a label. */
+	Break: 92,
+	/** To what a loop does after its body. */
+	Continue: 93,
 } as const;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
@@ -138,6 +201,10 @@ export const OperandKind = {
 	arguments: 6,
 	/** How many arguments lie above what the operation is about. It takes none of them. */
 	depth: 7,
+	/** How many operations further on the region ends that the operation starts. */
+	span: 8,
+	/** How many of the statements that a jump can leave are around the operation and inside its own. */
+	target: 9,
 } as const;
 
 export interface Operation {
@@ -153,6 +220,12 @@ export interface Operation {
 	readonly ssa?: keyof typeof Op;
 	/** An operator as it is spelled in the source. */
 	readonly symbol?: string;
+	/** For the end of a region: the operations that can have started it. */
+	readonly ends?: ReadonlyArray<HirOp>;
+	/** The operation that has to have started the innermost region around this one. */
+	readonly within?: HirOp;
+	/** For the start of a region that jumps can leave: whether that is the body of a loop. */
+	readonly isLoop?: boolean;
 }
 
 type Effect = Omit<Operation, "name">;
@@ -172,6 +245,19 @@ const unary = (symbol: string, ssa?: Operation["ssa"]): Effect => ({
 const binary = (symbol: string, ssa?: Operation["ssa"]): Effect => ({
 	...effect(2, 1, OperandKind.none, ssa),
 	symbol,
+});
+
+/** The start of a region. */
+const start = (pops: number, pushes: number): Effect =>
+	effect(pops, pushes, OperandKind.span);
+/** The end of a region that one of `ends` started, which starts another one itself. */
+const turn = (pops: number, pushes: number, ...ends: ReadonlyArray<HirOp>): Effect => ({
+	...start(pops, pushes),
+	ends,
+});
+const end = (pops: number, pushes: number, ...ends: ReadonlyArray<HirOp>): Effect => ({
+	...effect(pops, pushes),
+	ends,
 });
 
 const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
@@ -233,8 +319,44 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	CallMethod: effect(2, 1, OperandKind.arguments),
 	ConstructorText: value(OperandKind.depth),
 	Construct: effect(2, 1, OperandKind.arguments),
+	Comma: effect(2, 1, OperandKind.boolean),
+	AssignNamed: effect(3, 2, OperandKind.name),
+	AssignElement: effect(4, 2),
 	Drop: effect(1, 0),
 	Return: effect(1, 0),
+	Throw: effect(1, 0),
+	And: { ...start(1, 1), symbol: "&&" },
+	Or: { ...start(1, 1), symbol: "||" },
+	Coalesce: { ...start(1, 1), symbol: "??" },
+	EndLogical: {
+		...end(2, 1, HirOp.And, HirOp.Or, HirOp.Coalesce),
+		operand: OperandKind.boolean,
+	},
+	Choose: start(1, 1),
+	Otherwise: turn(2, 1, HirOp.Choose),
+	EndChoose: end(2, 1, HirOp.Otherwise),
+	Chain: start(1, 1),
+	ChainLink: { ...effect(1, 1), within: HirOp.Chain },
+	EndChain: end(1, 1, HirOp.Chain),
+	EndDeleteChain: end(1, 1, HirOp.Chain),
+	If: start(1, 0),
+	Else: turn(0, 0, HirOp.If),
+	EndIf: end(0, 0, HirOp.If, HirOp.Else),
+	While: start(0, 0),
+	WhileBody: { ...turn(1, 0, HirOp.While), isLoop: true },
+	EndWhile: end(0, 0, HirOp.WhileBody),
+	Do: { ...start(0, 0), isLoop: true },
+	DoTest: turn(0, 0, HirOp.Do),
+	EndDo: end(1, 0, HirOp.DoTest),
+	For: start(0, 0),
+	ForTest: turn(1, 0, HirOp.For),
+	ForEver: turn(0, 0, HirOp.For),
+	ForBody: { ...turn(0, 0, HirOp.ForTest, HirOp.ForEver), isLoop: true },
+	EndFor: end(0, 0, HirOp.ForBody),
+	Label: { ...start(0, 0), isLoop: false },
+	EndLabel: end(0, 0, HirOp.Label),
+	Break: effect(0, 0, OperandKind.target),
+	Continue: effect(0, 0, OperandKind.target),
 };
 
 /**
@@ -251,6 +373,11 @@ export const OPERATIONS: ReadonlyArray<Operation | undefined> = (() => {
 	}
 	return table;
 })();
+
+/** Whether an operation makes blocks, so that not all code around it always runs in order. */
+export function isControlFlow(op: number): boolean {
+	return op >= HirOp.And;
+}
 
 /** How many values an operation takes, which for a call depends on its operand. */
 export function popsOf({ pops, operand: kind }: Operation, operand: number): number {
@@ -321,7 +448,7 @@ export function encodeLocalName(name: number, kind: LocalKind): number {
  * it uses, so the same text gives the same body wherever it is in a module. Only the names
  * themselves are numbers of a table that others share, which `detach` replaces by their text.
  */
-export type SealedBody = ArrayLike<number>;
+export type SealedBody = Readonly<Int32Array>;
 
 const double = new Float64Array(1);
 const halves = new Int32Array(double.buffer);
@@ -342,11 +469,14 @@ function layoutOf(body: SealedBody) {
 	return { positions, locals, names, constants, length };
 }
 
+function fail(rule: string): never {
+	throw new VerificationError("the HIR of a function", rule);
+}
+
 /** Checks that `body` has the parts that its header says, which a `BodyReader` relies on. */
 export function verifyLayout(body: SealedBody): void {
-	const fail = (rule: string): never => {
-		throw new VerificationError("the HIR of a function", rule);
-	};
+	// A record from storage can be of any type, and only this one has nothing but integers.
+	if (!(body instanceof Int32Array)) fail("the body isn't made of 32-bit integers");
 	if (body.length < HEADER_LENGTH) fail("the header is cut off");
 	for (let field = 0; field < HEADER_LENGTH; field++)
 		if (body[field]! < 0) fail(`header field ${field} is negative`);
@@ -461,8 +591,12 @@ export interface DetachedBody {
 
 const NO_TABLE = 0;
 
+/** Takes a body out of `table`, which has to be its own. Checks what it needs for that. */
 export function detach(body: SealedBody, table: NameTable): DetachedBody {
+	verifyLayout(body);
 	const reader = new BodyReader(body, table);
+	for (const name of body.subarray(reader.names, reader.constants))
+		if (name < 0 || name >= table.size) fail(`name ${name} isn't in the table`);
 	const names = Array.from({ length: reader.header(Header.names) }, (_, index) =>
 		reader.name(index),
 	);
@@ -478,11 +612,10 @@ export function detach(body: SealedBody, table: NameTable): DetachedBody {
  */
 export function attach({ body, names }: DetachedBody, table: NameTable): SealedBody {
 	verifyLayout(body);
+	if (!Array.isArray(names) || !names.every((text) => typeof text === "string"))
+		fail("the names aren't all texts");
 	if (names.length !== body[Header.names])
-		throw new VerificationError(
-			"the HIR of a function",
-			`${names.length} texts for ${body[Header.names]} names`,
-		);
+		fail(`${names.length} texts for ${body[Header.names]} names`);
 	const attached = Int32Array.from(body);
 	attached[Header.table] = table.id;
 	attached.set(

@@ -1,3 +1,4 @@
+import { NameTable } from "../src/compiler/frontend/names.ts";
 import { parseProgram } from "../src/compiler/frontend/parser.ts";
 import { Rejection } from "../src/compiler/frontend/rejection.ts";
 import type { ParserGoal } from "./parser-conformance.ts";
@@ -10,6 +11,7 @@ export function parse(text: string, goal: ParserGoal): void {
 	const result = parseProgram(text, {
 		goal: goal === "module" ? "module" : "script",
 		strict: goal === "strict",
+		names: new NameTable(0),
 	});
 	if (!(result instanceof Rejection)) return;
 	if (result.kind === "limit") throw result;
