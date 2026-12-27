@@ -1,13 +1,24 @@
 import { expect, test } from "vitest";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
-import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import {
+	analyzeLoweredModule,
+	lowerModuleDeclarations,
+} from "../../src/compiler/source.ts";
+import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
 import type { Goal } from "./frontend-evidence.ts";
+import { MODULE, parsed } from "./frontend-testing.ts";
 
-function compareModule(source: string, goal: Goal = "module"): void {
+function compareModule(
+	source: string,
+	goal: Goal = "module",
+	overrides: AnalyzeOptions = {},
+): void {
 	const file = goal === "commonjs" ? "fixture.cjs" : "fixture.mjs";
-	const options = analyzeOptions(goal);
+	const options = { ...analyzeOptions(goal), ...overrides };
 	const actual = lowerCandidateModule(file, "dependency", source, options);
 	const expected = lowerModuleDeclarations(file, "dependency", source, options);
 	expect(
@@ -56,4 +67,50 @@ test("describes mixed exported declarations through their module cells", () => {
 
 test("keeps the conservative receiver setup of a CommonJS wrapper", () => {
 	compareModule('const tag = "this"; exports.tag = tag;', "commonjs");
+});
+
+test("makes a module cell for a mutable binding reached only through eval", () => {
+	compareModule(
+		'let parcel = 1; export function read() { return eval("parcel"); }',
+		"module",
+		{
+			evalPolicy: true,
+		},
+	);
+});
+
+test("gives module eval a live reader for a later import declaration", () => {
+	compareModule(
+		'let version = 1; export function read() { return eval("parcel + version"); } import { value as parcel } from "./catalog.mjs";',
+		"module",
+		{ evalPolicy: true },
+	);
+});
+
+test("reads live module cells from top-level direct eval", () => {
+	compareModule('let parcel = 1; notify(eval("parcel"));', "module", {
+		evalPolicy: true,
+	});
+});
+
+test("resolves a reused function's locked write against the current module scope", () => {
+	const text = "export function install() { Math.random = replacement; }";
+	const options = { ...MODULE, names: new NameTable(0) };
+	const before = parsed(text, options);
+	const revised = `const Math = chooser();\n${text}`;
+	const resident = new ResidentBodies(
+		{ text, options, parsed: before },
+		revised,
+		options,
+	);
+	const after = parsed(revised, { ...options, resident });
+	expect(after.functions[0]?.body).toBe(before.functions[0]?.body);
+	const outline = (source: string, version: typeof before) =>
+		analyzeLoweredModule(
+			lowerCandidateModule("fixture.mjs", "dependency", source, {}, { parsed: version }),
+		).outline;
+	expect(outline(text, before).lockedWrites?.map(({ target }) => target)).toEqual([
+		"Math.random",
+	]);
+	expect(outline(revised, after).lockedWrites).toBeUndefined();
 });

@@ -1,4 +1,4 @@
-import type { DynamicSourcePolicy } from "../dynamic-source.ts";
+import type { DynamicSourcePolicy, SourceFiles } from "../dynamic-source.ts";
 import { analyzeLoweredModule } from "../source.ts";
 import type { AnalyzedModule } from "../source.ts";
 import { rejectionError } from "./entries-diagnostics.ts";
@@ -20,7 +20,7 @@ interface WaitingFile extends SelectedModule {
  * how to load a file, so that has to be parsed before it is compiled, which for a CommonJS file
  * is only when it runs. Its parse waits here for that.
  */
-export class LoadedFiles {
+export class LoadedFiles implements SourceFiles {
 	/** By path, the one that waits longest first. */
 	readonly #waiting = new Map<string, WaitingFile>();
 	#waitingLength = 0;

@@ -285,6 +285,17 @@ describe("the lowerer takes what the validator accepts:", () => {
 					[`${name} of an outer name`, code, operation, true],
 				]
 			: [[name, code, operation, false]];
+	}).filter(([, code, operation, isOuter]) => {
+		// An operation that is only valid inside a region or after another makes no function of
+		// its own here. Its cases are with the grammar that writes it.
+		const { written, names } = minimalBody(code, operation, isOuter);
+		try {
+			verifyFunction(written, names);
+			return true;
+		} catch (error) {
+			if (error instanceof VerificationError) return false;
+			throw error;
+		}
 	});
 
 	test.for(operations)("%s", ([, code, operation, isOuter]) => {
@@ -707,6 +718,20 @@ describe("the validator rejects a body with", () => {
 		expectVerdict(true, onOuterNames([HirOp.BindingTarget], ...rest));
 		expectVerdict(false, onOuterNames([HirOp.BindingTarget, 1], ...rest));
 		expectVerdict(false, onOuterNames([HirOp.ReadBinding], ...rest));
+	});
+
+	test("the value of a script that doesn't start as one", () => {
+		const scriptAfter =
+			(...before: ReadonlyArray<HirOp>) =>
+			(writer: BodyWriter) => {
+				for (const op of before) writer.emit(op, 0, 1);
+				number(writer);
+				writer.emit(HirOp.Complete, 0, 1);
+				writer.emit(HirOp.CompleteEmpty, 0, 1);
+			};
+		expectVerdict(true, scriptAfter(HirOp.DeclareScript));
+		expectVerdict(false, scriptAfter());
+		expectVerdict(false, scriptAfter(HirOp.CompleteEmpty, HirOp.DeclareScript));
 	});
 
 	/** An `if` around what `write` writes. */

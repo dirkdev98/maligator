@@ -4,16 +4,22 @@ import { NO_SOURCE, Op } from "../ir.ts";
 import type { LoweredFamily } from "../lowered-declaration.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
+import type { EvalCell, EvalLayout } from "./dynamic-scope.ts";
 import type { Locals, OuterLocal } from "./locals.ts";
-
 import type { OuterAnswer } from "./outer-uses.ts";
 import type { FunctionHir } from "./hir.ts";
+
+/** A constant that only code of the compiler can name. */
+export interface HiddenValue {
+	/** Reads it in the function of `locals`, which can be one in that which has it. */
+	read(builder: SsaBuilder, locals: Locals, position: number): number;
+}
 
 /**
  * A constant that a class or an object has for the functions in it and that the source has no
  * name for, such as a computed key or the object that `super` starts from.
  */
-export class HiddenBinding {
+export class HiddenBinding implements HiddenValue {
 	readonly name: string;
 	/** Its variable, or the one that holds the context with it. */
 	readonly variable: CaptureBinding;
@@ -31,6 +37,12 @@ export class HiddenBinding {
 		return this.#place !== undefined;
 	}
 
+	/** Where one that is in a cell is. */
+	get cell(): EvalCell {
+		if (this.#place === undefined) throw new Error(`${this.name} has no cell`);
+		return { context: this.variable, slot: this.#place };
+	}
+
 	initialize(builder: SsaBuilder, value: number): void {
 		const { variable } = this.variable;
 		if (this.#place === undefined) builder.write(variable, value);
@@ -42,7 +54,6 @@ export class HiddenBinding {
 			]);
 	}
 
-	/** Reads it in the function of `locals`, which can be one in that which has it. */
 	read(builder: SsaBuilder, locals: Locals, position: number): number {
 		if (this.#place === undefined) return locals.take(this.variable, position);
 		const name = builder.emit(Op.String, position, builder.propertyName(this.name));
@@ -70,10 +81,19 @@ export class ClassNames {
 }
 
 /** What a private name of a class stands for. */
-export interface PrivateName {
+export interface PrivateName<Value extends HiddenValue = HiddenValue> {
 	/** The name of a field, or the brand of the objects that have the functions. */
-	readonly key: HiddenBinding;
-	readonly functions?: PrivateFunctions<HiddenBinding>;
+	readonly key: Value;
+	readonly functions?: PrivateFunctions<Value>;
+}
+
+/** The private names of a class for the code that is in it. */
+export interface PrivateNamesOf {
+	/** Where the class starts in its function. */
+	readonly start: number;
+	/** Whether the class has a name, which has a scope that starts there too. */
+	readonly hasName: boolean;
+	readonly privates: ReadonlyMap<string, PrivateName<HiddenBinding>>;
 }
 
 /** What a function is to the class or object that has it. */
@@ -117,11 +137,17 @@ export interface FieldCode {
 	readonly answers: ReadonlyArray<OuterAnswer>;
 	/** The code that has the class, and not that of the constructor. */
 	readonly scope: PrivateScope;
+	/** The operation there that has the value. */
+	readonly pc: number;
 }
 
 /** Where the private names of the classes around some code are. */
 export interface PrivateScope {
 	/** The classes that are open in it, from the outside in. */
-	readonly classes: ReadonlyArray<{ readonly privates: ReadonlyMap<string, PrivateName> }>;
+	readonly classes: ReadonlyArray<PrivateNamesOf>;
 	readonly privatesAround: PrivateScope | undefined;
+	/** The operation there that has this code, if that or code in it has a direct `eval`. */
+	readonly madeAt: number | undefined;
+	/** Adds to `layout` what an `eval` at its operation `at` can name of it. */
+	show(layout: EvalLayout, at: number, isCurrent: boolean): void;
 }

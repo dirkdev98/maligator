@@ -14,7 +14,7 @@ import {
 	OPERATIONS,
 } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
-import type { ModuleEmbeds } from "./module-embed.ts";
+import type { EmbedRead, ModuleEmbeds } from "./module-embed.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
 
@@ -23,6 +23,7 @@ interface Mentions {
 	readonly writes: Set<string>;
 	readonly nestedWrites: Set<string>;
 	readonly captures?: ReadonlySet<string>;
+	readonly directEval: boolean;
 }
 
 interface MentionRange {
@@ -33,7 +34,19 @@ interface MentionRange {
 	readonly exported?: boolean;
 }
 
+interface ScannedMentions {
+	readonly names: ReadonlySet<string>;
+	readonly writes?: ReadonlySet<string>;
+	readonly nestedWrites?: ReadonlySet<string>;
+	readonly captures?: ReadonlySet<string>;
+	readonly directEval: boolean;
+	readonly children?: ReadonlyArray<readonly [index: number, position: number]>;
+	readonly constructors?: ReadonlyArray<number>;
+}
+
 const localsByPosition = new WeakMap<SealedBody, Int32Array>();
+// Whole bodies keep their source-relative facts when resident parsing moves a function.
+const wholeMentions = new WeakMap<SealedBody, ScannedMentions>();
 
 function positionedLocals(
 	body: SealedBody,
@@ -72,135 +85,172 @@ export function moduleMentions(
 	const names = new Set<string>();
 	const writes = new Set<string>();
 	const nestedWrites = new Set<string>();
-	let captures: Set<string> | undefined;
+	let captures: ReadonlySet<string> | undefined;
+	let directEval = false;
 	const pending = [{ written: root, origin }];
 	while (pending.length > 0) {
 		const { written, origin } = pending.pop()!;
-		const reader = new BodyReader(written.body, table);
+		const own = written === root;
+		const within = own ? range : undefined;
+		const skipped = own ? skip : undefined;
 		const rewritten = embeds?.get(written.body);
-		const whole = written !== root || range === undefined;
-		const skipped = written === root ? skip : undefined;
-		const complete = whole && rewritten === undefined && skipped === undefined;
-		if (complete) {
-			for (let index = 0; index < reader.header(Header.names); index++)
-				if (reader.isIdentifier(index)) {
-					const name = reader.name(index);
-					if (!name.startsWith("#")) names.add(name);
-				}
-		} else if (whole) {
-			const index = reader.header(Header.name);
-			if (reader.isIdentifier(index)) names.add(reader.name(index));
-		} else if (
-			range.exported !== undefined &&
-			range.start !== undefined &&
-			range.end !== undefined
-		) {
-			for (const slot of positionedLocals(written.body, reader, range.start)) {
-				const at = reader.localPosition(slot);
-				if (at >= range.end) break;
-				if (reader.isIdentifier(reader.localName(slot)))
-					names.add(reader.bindingName(slot));
-			}
+		const complete = within === undefined && rewritten === undefined && skipped === undefined;
+		let facts = complete ? wholeMentions.get(written.body) : undefined;
+		if (facts === undefined) {
+			facts = scanMentions(written, table, within, rewritten, skipped, source, origin);
+			if (complete) wholeMentions.set(written.body, facts);
 		}
-		if (!whole) reader.seek(range.from - 1);
-		let classes: Array<boolean> | undefined;
-		let inClass = 0;
-		let implicitConstructor = false;
-		while (reader.next() && (whole || reader.pc < range.to)) {
-			const next = skipped?.get(reader.pc);
-			if (next !== undefined) {
-				reader.seek(next - 1);
-				continue;
+		directEval ||= facts.directEval;
+		for (const name of facts.names) names.add(name);
+		if (facts.constructors?.some((at) => identifierKey(source, origin + at)))
+			names.add("constructor");
+		if (facts.writes !== undefined)
+			for (const name of facts.writes) (own ? writes : nestedWrites).add(name);
+		if (facts.nestedWrites !== undefined)
+			for (const name of facts.nestedWrites) nestedWrites.add(name);
+		if (own) captures = facts.captures;
+		if (facts.children !== undefined)
+			for (const [index, position] of facts.children)
+				pending.push({ written: written.functions[index]!, origin: origin + position });
+	}
+	return { names, writes, nestedWrites, captures, directEval };
+}
+
+function scanMentions(
+	written: FunctionHir,
+	table: NameTable,
+	range: MentionRange | undefined,
+	rewritten: ReadonlyMap<number, EmbedRead> | undefined,
+	skipped: ReadonlyMap<number, number> | undefined,
+	source: string | undefined,
+	origin: number,
+): ScannedMentions {
+	const reader = new BodyReader(written.body, table);
+	const whole = range === undefined;
+	const complete = whole && rewritten === undefined && skipped === undefined;
+	const names = new Set<string>();
+	let writes: Set<string> | undefined;
+	let nestedWrites: Set<string> | undefined;
+	let captures: Set<string> | undefined;
+	let directEval = false;
+	let children: Array<readonly [number, number]> | undefined;
+	let constructors: Array<number> | undefined;
+	if (complete) {
+		for (let index = 0; index < reader.header(Header.names); index++)
+			if (reader.isIdentifier(index)) {
+				const name = reader.name(index);
+				if (!name.startsWith("#")) names.add(name);
 			}
-			const embed = rewritten?.get(reader.pc);
-			if (embed !== undefined) {
-				names.add(embed.request.local);
-				reader.seek(embed.end - 1);
-				continue;
-			}
-			const { op, operand } = reader;
-			if (op === HirOp.Function) {
-				const child = written.functions[operand]!;
-				implicitConstructor =
-					(child.body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
-				// An implicit constructor has no source spelling for its receiver binding.
-				if (!implicitConstructor)
-					pending.push({ written: child, origin: origin + reader.position });
-			}
-			if (op === HirOp.Class) (classes ??= []).push(false);
-			if (op === HirOp.ClassBody && classes !== undefined) {
-				classes[classes.length - 1] = true;
-				inClass++;
-			}
-			if (op === HirOp.EndClass && classes?.pop()) inClass--;
-			if (
-				op === HirOp.Member &&
-				(operand & 7) === MemberKind.constructor &&
-				!implicitConstructor &&
-				identifierKey(source, origin + reader.position)
-			)
-				names.add("constructor");
-			if (op === HirOp.ImportMeta) {
-				names.add("import");
-				names.add("meta");
-			} else if (op === HirOp.NewTarget) {
-				names.add("new");
-				names.add("target");
-			}
-			const kind = OPERATIONS[op]!.operand;
-			if (kind === OperandKind.binding) {
-				const name = reader.bindingName(operand);
-				if (op === HirOp.Link) {
-					if (
-						range === undefined &&
-						written === root &&
-						operand >= 0 &&
-						reader.isOwnLocal(operand)
-					)
-						(captures ??= new Set()).add(name);
-				} else if (!complete) names.add(name);
-				if (
-					(op === HirOp.WriteBinding ||
-						op === HirOp.SetBinding ||
-						op === HirOp.UpdateBinding) &&
-					reader.isAssigned(operand)
-				)
-					(written === root && inClass === 0 ? writes : nestedWrites).add(name);
-			} else if (!complete) {
-				if (kind === OperandKind.local && reader.isIdentifier(reader.localName(operand)))
-					names.add(reader.bindingName(operand));
-				else if (
-					op === HirOp.String &&
-					source !== undefined &&
-					reader.isIdentifier(operand) &&
-					identifierKey(source, origin + reader.position)
-				) {
-					const pc = reader.pc;
-					if (
-						pc + 1 < reader.header(Header.operations) &&
-						moduleOpAt(reader, pc + 1) === HirOp.DeleteProperty
-					)
-						names.add(reader.name(operand));
-					reader.seek(pc);
-				} else if (
-					kind === OperandKind.name &&
-					reader.isIdentifier(operand) &&
-					(op === HirOp.GetNamed ||
-						op === HirOp.PeekNamed ||
-						op === HirOp.NamedTarget ||
-						op === HirOp.SetNamed ||
-						op === HirOp.UpdateNamed ||
-						op === HirOp.AssignNamed ||
-						((op === HirOp.ObjectName || op === HirOp.MemberName) &&
-							identifierKey(source, origin + reader.position)) ||
-						op === HirOp.PatternName ||
-						op === HirOp.LabelName)
-				)
-					names.add(reader.name(operand));
-			}
+	} else if (whole) {
+		const index = reader.header(Header.name);
+		if (reader.isIdentifier(index)) names.add(reader.name(index));
+	} else if (
+		range.exported !== undefined &&
+		range.start !== undefined &&
+		range.end !== undefined
+	) {
+		for (const slot of positionedLocals(written.body, reader, range.start)) {
+			const at = reader.localPosition(slot);
+			if (at >= range.end) break;
+			if (reader.isIdentifier(reader.localName(slot)))
+				names.add(reader.bindingName(slot));
 		}
 	}
-	return { names, writes, nestedWrites, captures };
+	if (!whole) reader.seek(range.from - 1);
+	let classes: Array<boolean> | undefined;
+	let inClass = 0;
+	let implicitConstructor = false;
+	while (reader.next() && (whole || reader.pc < range.to)) {
+		const next = skipped?.get(reader.pc);
+		if (next !== undefined) {
+			reader.seek(next - 1);
+			continue;
+		}
+		const embed = rewritten?.get(reader.pc);
+		if (embed !== undefined) {
+			names.add(embed.request.local);
+			reader.seek(embed.end - 1);
+			continue;
+		}
+		const { op, operand } = reader;
+		if (op === HirOp.EvalCallee) directEval = true;
+		if (op === HirOp.Function) {
+			const child = written.functions[operand]!;
+			implicitConstructor =
+				(child.body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
+			// An implicit constructor has no source spelling for its receiver binding.
+			if (!implicitConstructor)
+				(children ??= []).push([operand, reader.position]);
+		}
+		if (op === HirOp.Class) (classes ??= []).push(false);
+		if (op === HirOp.ClassBody && classes !== undefined) {
+			classes[classes.length - 1] = true;
+			inClass++;
+		}
+		if (op === HirOp.EndClass && classes?.pop()) inClass--;
+		if (
+			op === HirOp.Member &&
+			(operand & 7) === MemberKind.constructor &&
+			!implicitConstructor
+		)
+			(constructors ??= []).push(reader.position);
+		if (op === HirOp.ImportMeta) {
+			names.add("import");
+			names.add("meta");
+		} else if (op === HirOp.NewTarget) {
+			names.add("new");
+			names.add("target");
+		}
+		const kind = OPERATIONS[op]!.operand;
+		if (kind === OperandKind.binding) {
+			const name = reader.bindingName(operand);
+			if (op === HirOp.Link) {
+				if (whole && operand >= 0 && reader.isOwnLocal(operand))
+					(captures ??= new Set()).add(name);
+			} else if (!complete) names.add(name);
+			if (
+				(op === HirOp.WriteBinding ||
+					op === HirOp.SetBinding ||
+					op === HirOp.UpdateBinding) &&
+				reader.isAssigned(operand)
+			) {
+				if (inClass === 0) (writes ??= new Set()).add(name);
+				else (nestedWrites ??= new Set()).add(name);
+			}
+		} else if (!complete) {
+			if (kind === OperandKind.local && reader.isIdentifier(reader.localName(operand)))
+				names.add(reader.bindingName(operand));
+			else if (
+				op === HirOp.String &&
+				source !== undefined &&
+				reader.isIdentifier(operand) &&
+				identifierKey(source, origin + reader.position)
+			) {
+				const pc = reader.pc;
+				if (
+					pc + 1 < reader.header(Header.operations) &&
+					moduleOpAt(reader, pc + 1) === HirOp.DeleteProperty
+				)
+					names.add(reader.name(operand));
+				reader.seek(pc);
+			} else if (
+				kind === OperandKind.name &&
+				reader.isIdentifier(operand) &&
+				(op === HirOp.GetNamed ||
+					op === HirOp.PeekNamed ||
+					op === HirOp.NamedTarget ||
+					op === HirOp.SetNamed ||
+					op === HirOp.UpdateNamed ||
+					op === HirOp.AssignNamed ||
+					((op === HirOp.ObjectName || op === HirOp.MemberName) &&
+						identifierKey(source, origin + reader.position)) ||
+					op === HirOp.PatternName ||
+					op === HirOp.LabelName)
+			)
+				names.add(reader.name(operand));
+		}
+	}
+	return { names, writes, nestedWrites, captures, directEval, children, constructors };
 }
 
 function identifierKey(source: string | undefined, at: number): boolean {

@@ -251,6 +251,7 @@ function operationEffect(
 		case HirOp.ConstructorText:
 		case HirOp.Function:
 		case HirOp.This:
+		case HirOp.DerivedThis:
 		case HirOp.NewTarget:
 		case HirOp.Array:
 		case HirOp.Object:

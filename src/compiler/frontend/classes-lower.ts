@@ -99,7 +99,9 @@ interface PrivateFunction {
  */
 export class OpenClass<Made> {
 	/** What a private name in the class stands for. What it extends doesn't have those yet. */
-	readonly privates = new Map<string, PrivateName>();
+	readonly privates = new Map<string, PrivateName<HiddenBinding>>();
+	/** Where it starts in the function. */
+	readonly start: number;
 	/** The operation that ends the class. */
 	readonly end: number;
 	/** Whether the code around it is strict, as that of a class always is. */
@@ -124,11 +126,17 @@ export class OpenClass<Made> {
 	constructor(code: ClassCode<Made>, inferred: InferredName, isInStrict: boolean) {
 		const { reader, origin } = code;
 		this.#code = code;
+		this.start = reader.position;
 		this.#start = origin + reader.position;
 		this.#index = ++code.names.classes;
 		this.#inferred = inferred;
 		this.end = reader.pc + reader.operand;
 		this.isInStrict = isInStrict;
+	}
+
+	/** Whether it has a name of its own, which is known once its elements are. */
+	get hasName(): boolean {
+		return this.#local !== NONE;
 	}
 
 	/** Defines the class from its `ClassBody` on, which the reader is at. */
@@ -137,7 +145,8 @@ export class OpenClass<Made> {
 		const { builder, reader, locals, origin, invocation, names } = code;
 		const index = this.#index;
 		const start = this.#start;
-		const isShared = (reader.operand & ClassFlag.privateInKey) !== 0;
+		const isShared =
+			(reader.operand & (ClassFlag.privateInKey | ClassFlag.containsDirectEval)) !== 0;
 		const elements = this.#elements();
 		const { functions, instanceBrand, staticBrand } = this.#declarePrivate(elements, isShared);
 		const definition = beginClass(builder, this.parent, start);
@@ -168,7 +177,6 @@ export class OpenClass<Made> {
 			constructorKind: definition.constructorKind,
 			ownClass: local === NONE ? undefined : locals.share(local),
 			instance: {
-
 				position: start,
 				brand: instanceBrand,
 				fields: elements.filter(isInstanceField).map((element) => this.#field(element)),
@@ -465,14 +473,14 @@ export interface InstanceCode<Made> {
 	readonly anonymous: AnonymousValue;
 }
 
-/** What `name`, with its `#`, stands for in `scope`. The parser has rejected one that is nowhere. */
-export function privateNameIn(scope: PrivateScope, name: string): PrivateName {
+/** What `name`, with its `#`, stands for in `scope`, if a class of the program declares it. */
+export function privateNameIn(scope: PrivateScope, name: string): PrivateName | undefined {
 	for (let at: PrivateScope | undefined = scope; at !== undefined; at = at.privatesAround)
 		for (let index = at.classes.length - 1; index >= 0; index--) {
 			const found = at.classes[index]!.privates.get(name);
 			if (found !== undefined) return found;
 		}
-	throw new Error(`No class declares ${name}`);
+	return undefined;
 }
 
 /** Gives the object `receiver` the brand and the fields that its class has for it. */
@@ -514,8 +522,15 @@ export class SuperArguments {
 	/**
 	 * Starts at the `Array` with the arguments of the call at `position`. To `flatten` has it take
 	 * the elements of an array that is spread, which needs the array iterator of the engine.
+	 * What `isPacked` always gets one array.
 	 */
-	constructor(builder: SsaBuilder, reader: BodyReader, position: number, flatten: boolean) {
+	constructor(
+		builder: SsaBuilder,
+		reader: BodyReader,
+		position: number,
+		flatten: boolean,
+		isPacked = false,
+	) {
 		this.#position = position;
 		this.#end = reader.pc + reader.operand;
 		const entries = (this.#entries = arrayEntries(reader, flatten));
@@ -526,8 +541,13 @@ export class SuperArguments {
 			return reader.op === HirOp.ArraySpread;
 		});
 		reader.seek(pc);
-		this.mode =
-			spread < 0 ? "fixed" : spread === entries.length - 1 ? "iterable" : "spread";
+		this.mode = isPacked
+			? "spread"
+			: spread < 0
+				? "fixed"
+				: spread === entries.length - 1
+					? "iterable"
+					: "spread";
 		if (this.mode === "spread") this.#array = new ArrayEmission(builder, position, true);
 	}
 

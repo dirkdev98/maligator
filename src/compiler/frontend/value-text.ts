@@ -406,6 +406,7 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push("");
 				break;
 			case HirOp.SuperCall:
+			case HirOp.InheritedSuperCall:
 				values.length -= 3;
 				push(`${INTERMEDIATE}(...)`);
 				break;
@@ -428,7 +429,6 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push(`(delete ${INTERMEDIATE})`);
 				break;
 			case HirOp.NewTarget:
-
 				push(".new.target");
 				break;
 			case HirOp.Await:
@@ -438,7 +438,6 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push(INTERMEDIATE);
 				break;
 			default:
-
 				push(operatorText(op, pop(), OPERATIONS[op]!.pops === 2 ? pop() : undefined));
 		}
 	}

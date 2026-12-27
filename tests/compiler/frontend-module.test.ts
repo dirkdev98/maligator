@@ -9,7 +9,7 @@ import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { COMMONJS_WRAPPER } from "../../src/compiler/graph.ts";
+import { COMMONJS_WRAPPER, MODULE_BODY } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import {
 	analyzeLoweredModule,
@@ -18,6 +18,7 @@ import {
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { build, buildWithCandidate } from "../../src/driver/build.ts";
 import { Trace } from "../../src/driver/trace.ts";
+import { embeddedModuleComparison } from "./frontend-evidence.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 function compare(
@@ -34,11 +35,17 @@ function compare(
 		const name = names.text(index);
 		expect(candidate.moduleTarget(name), name).toEqual(control.moduleTarget(name));
 	}
-	expect(candidate.inputs).toEqual(control.inputs);
-	expect(candidate.createdRequireSites).toEqual(control.createdRequireSites);
-	expect(candidate.declarations).toEqual(control.declarations);
-	const actual = analyzeLoweredModule(candidate);
-	const expected = analyzeLoweredModule(control);
+	const comparison = embeddedModuleComparison(source, candidate, control) ?? {
+		candidate,
+		control,
+	};
+	expect(comparison.candidate.inputs).toEqual(comparison.control.inputs);
+	expect(comparison.candidate.createdRequireSites).toEqual(
+		comparison.control.createdRequireSites,
+	);
+	expect(comparison.candidate.declarations).toEqual(comparison.control.declarations);
+	const actual = analyzeLoweredModule(comparison.candidate);
+	const expected = analyzeLoweredModule(comparison.control);
 	expect(actual.outline).toEqual(expected.outline);
 	return candidate;
 }
@@ -265,18 +272,16 @@ test("discovers a worker file formed from a module-directory template", () => {
 	compare("notify(`${import.meta.dirname}/worker.js`);", "entry");
 });
 
-test("binds an asset call before its static import", () => {
+test("keeps the original source coordinates for an asset call before its static import", () => {
 	const source = [
 		'notify(materialize("./payload.bin"));',
 		'import { embedFile as materialize } from "maligator:assets";',
 	].join("\n");
-	const options = { digest: sha256 };
-	const candidate = lowerCandidateModule("fixture.js", "entry", source, options);
-	const control = lowerModuleDeclarations("fixture.js", "entry", source, options);
-	expect(analyzeLoweredModule(candidate).outline.imports).toEqual(
-		analyzeLoweredModule(control).outline.imports,
-	);
+	const candidate = compare(source, "entry");
 	expect(candidate.inputs.lineStarts).toEqual(Int32Array.of(0, source.indexOf("\n") + 1));
+	expect(candidate.declarations.find(({ name }) => name === MODULE_BODY)?.end).toBe(
+		source.indexOf("\n"),
+	);
 });
 
 test("rejects re-exporting a bound compile-time asset helper", () => {
@@ -393,11 +398,17 @@ test("matches complete compiler source files accepted by the candidate", () => {
 			const control = lowerModuleDeclarations(id, "dependency", source, {
 				digest: sha256,
 			});
-			const actual = analyzeLoweredModule(candidate);
-			const expected = analyzeLoweredModule(control);
-			if (!isDeepStrictEqual(candidate.declarations, control.declarations))
+			const comparison = embeddedModuleComparison(source, candidate, control) ?? {
+				candidate,
+				control,
+			};
+			const actual = analyzeLoweredModule(comparison.candidate);
+			const expected = analyzeLoweredModule(comparison.control);
+			if (
+				!isDeepStrictEqual(comparison.candidate.declarations, comparison.control.declarations)
+			)
 				differences.push(`${file} declarations`);
-			else if (!isDeepStrictEqual(candidate.inputs, control.inputs))
+			else if (!isDeepStrictEqual(comparison.candidate.inputs, comparison.control.inputs))
 				differences.push(`${file} optimization inputs`);
 			else if (candidate.describesCalls !== control.describesCalls)
 				differences.push(`${file} call descriptions`);

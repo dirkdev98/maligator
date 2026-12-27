@@ -3,16 +3,14 @@ import {
 	forwardsNames,
 	isCommonJSNamedExport,
 } from "./commonjs-exports.ts";
-import { stripCompactTypes } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
-import { analyzeLoaded, emitImage } from "./dynamic-source.ts";
-import type { DynamicSourcePolicy } from "./dynamic-source.ts";
+import { emitImage } from "./dynamic-source.ts";
+import type { DynamicSourcePolicy, SourceFiles } from "./dynamic-source.ts";
 import { exportedNames, moduleLinkDiagnostics, resolveExport } from "./facts.ts";
 import type { ExportScope } from "./facts.ts";
-import { importsSource, isTypeScript } from "./graph.ts";
+import { importsSource } from "./graph.ts";
 import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {
-	loadsCommonJS,
 	PackageResolutionError,
 	Packages,
 	publishedContents,
@@ -28,7 +26,6 @@ import {
 	urlPath,
 } from "./posix-path.ts";
 import { ALIAS_REQUEST_PREFIX, requestKey } from "./request-names.ts";
-import { detectsModuleSyntax } from "./source.ts";
 import type { AnalyzedModule, ModuleOutline } from "./source.ts";
 
 /*
@@ -187,6 +184,7 @@ interface FreshModule {
 
 export class ModuleLoader {
 	readonly #host: ModuleHost;
+	readonly #files: SourceFiles;
 	readonly #program: HostProgram;
 	readonly #disk: PackageInputs;
 	readonly #imports: Packages;
@@ -204,8 +202,9 @@ export class ModuleLoader {
 	#held: ProgramModules | undefined;
 	#home: boolean | undefined;
 
-	constructor(host: ModuleHost) {
+	constructor(host: ModuleHost, files: SourceFiles) {
 		this.#host = host;
+		this.#files = files;
 		this.#program = host.program();
 		this.#disk = {
 			resolve: (file) => {
@@ -317,7 +316,7 @@ export class ModuleLoader {
 	compileCommonJS(text: string, path: string): Uint8Array | LoadFailure {
 		return reported(() =>
 			emitImage(
-				analyzeLoaded(path.slice(1), text, this.#program, true),
+				this.#files.analyze(path.slice(1), path, text, this.#program, true),
 				this.#program,
 				"/",
 			),
@@ -904,8 +903,9 @@ export class ModuleLoader {
 		if (known !== undefined) return known;
 		const analyzed =
 			kind === "module"
-				? analyzeLoaded(
+				? this.#files.analyze(
 						data === undefined ? path.slice(1) : url,
+						path,
 						data?.text ?? this.#read(path),
 						this.#program,
 						false,
@@ -963,13 +963,7 @@ export class ModuleLoader {
 				`Unknown file extension "${extension}" for ${path}`,
 			);
 		const type = this.#imports.scope(path, this.#disk)?.manifest.type;
-		return loadsCommonJS(path, type, () => {
-			const text = this.#read(path);
-			return detectsModuleSyntax(
-				text,
-				isTypeScript(path) ? () => stripCompactTypes(text, path) : undefined,
-			);
-		})
+		return this.#files.loadsCommonJS(path, type, () => this.#read(path))
 			? "commonjs"
 			: "module";
 	}
@@ -979,10 +973,9 @@ export class ModuleLoader {
 		const names = new Set<string>();
 		const files = [path];
 		for (const file of files) {
-			const { exports, reexports } = detectCommonJSExports(file, () => {
-				const text = this.#read(file);
-				return isTypeScript(file) ? stripCompactTypes(text, file) : text;
-			});
+			const { exports, reexports } = detectCommonJSExports(file, () =>
+				this.#files.javaScript(file, this.#read(file)),
+			);
 			for (const name of exports) if (isCommonJSNamedExport(name)) names.add(name);
 			for (const specifier of reexports) {
 				if (namesBuiltin(specifier)) continue;

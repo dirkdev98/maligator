@@ -170,9 +170,20 @@ export function lowerFunction(
 	const outers = root.body[Header.outers]!;
 	if (answers.length !== outers)
 		throw new Error(`${family}: ${answers.length} answers for ${outers} names`);
-	const declaration: Declaration = { names, placement, called: undefined };
 	const families = new Map<string, LoweredFamily>();
-	let current = new FunctionLowering(declaration, root, { family, origin, answers });
+	const declaration: Declaration = { names, placement, families, called: undefined };
+	lowerAll(new FunctionLowering(declaration, root, { family, origin, answers }), families, exported);
+	const { called, iterated, privates } = declaration;
+	return { families, names: [called ?? NO_NAMES, iterated ?? NO_NAMES, privates ?? NO_NAMES] };
+}
+
+/** Lowers `first` and all functions in it to `families`. */
+function lowerAll(
+	first: FunctionLowering,
+	families: Map<string, LoweredFamily>,
+	exported: boolean,
+): void {
+	let current = first;
 	for (;;) {
 		const made = current.run();
 		if (made !== undefined) {
@@ -190,18 +201,18 @@ export function lowerFunction(
 			exported: around === undefined && exported,
 			initializers: current.initializers,
 		});
-		if (around === undefined) break;
-		around.close(current);
-		current = around;
+		if (current === first) return;
+		around!.close(current);
+		current = around!;
 	}
-	const { called, iterated, privates } = declaration;
-	return { families, names: [called ?? NO_NAMES, iterated ?? NO_NAMES, privates ?? NO_NAMES] };
 }
 
 /** What a function has in common with those in it. */
 interface Declaration {
 	readonly names: NameTable;
 	readonly placement: Placement;
+	/** Those that are done. */
+	readonly families: Map<string, LoweredFamily>;
 	/**
 	 * By the position of a call: the text of its function. Optimization keeps nearly every call,
 	 * so putting this off until something asks would save no texts.
@@ -229,6 +240,8 @@ interface Making {
 	/** What it is to the class or object that it is of. */
 	readonly member?: ClassFunction;
 	readonly value?: FieldValue;
+	/** Whether it finishes a `super()` in the code of an `eval` in the function around it. */
+	readonly isSuperInvoker?: boolean;
 }
 
 /** What the value of a field has besides its code, which is a part of a constructor. */
@@ -338,7 +351,7 @@ class FunctionLowering implements PrivateScope {
 		written: FunctionHir,
 		{
 			family, origin, answers, name = "", method = false, constant = NONE, around, parentPc,
-			member, value,
+			member, value, isSuperInvoker = false,
 		}: Making,
 	) {
 		const reader = new BodyReader(written.body, declaration.names);
@@ -404,7 +417,10 @@ class FunctionLowering implements PrivateScope {
 		this.#stack = new Int32Array(reader.header(Header.stack));
 		this.#isMapped = this.#sharesParameters();
 		if (value !== undefined) return;
-		if (member?.instance === undefined) this.#start(constant);
+		if (isSuperInvoker) {
+			this.#tasks = [this.#invokeSuper()];
+			this.#isWaiting = true;
+		} else if (member?.instance === undefined) this.#start(constant);
 		else {
 			this.#tasks = [this.#construct(member)];
 			this.#isWaiting = true;
@@ -423,6 +439,19 @@ class FunctionLowering implements PrivateScope {
 		const values = [this.#builder.emit(Op.Rest, position, 0)];
 		const receiver = this.#constructSuper(parent, target, values, "spread", position);
 		yield* initializeInstance(this.#instance, instance!, receiver);
+	}
+
+	/** Calls the parent that it gets with an array of arguments, for the constructor around it. */
+	*#invokeSuper(): ClassTask<FunctionLowering> {
+		const { invocation } = this;
+		const builder = this.#builder;
+		const position = this.#origin;
+		const parent = builder.emit(Op.Param, position, 0);
+		const values = [builder.emit(Op.Param, position, 1)];
+		const target = invocation.newTarget(position);
+		const receiver = this.#constructSuper(parent, target, values, "spread", position);
+		yield* initializeInstance(this.#instance, invocation.constructed.instance!, receiver);
+		ControlFlow.returnValue(undefined, builder, receiver, position);
 	}
 
 	#superTarget(position: number): { readonly parent: number; readonly target: number } {
@@ -593,7 +622,8 @@ class FunctionLowering implements PrivateScope {
 		const functions = bodyScope === 0 ? undefined : functionDeclarations(reader);
 		for (const slot of hoisted(reader, bodyScope)) {
 			if (this.#moduleBody?.targets.has(slot)) continue;
-			const parameter = bodyScope === 0 || reader.localKind(slot) !== LocalKind.variable ||
+			// A function in a block that is called `arguments` leaves that the object until it runs.
+			const parameter = bodyScope === 0 || reader.localKind(slot) === LocalKind.function ||
 				functions?.has(slot)
 				? undefined
 				: this.#bodyParameter(slot);
@@ -959,13 +989,14 @@ class FunctionLowering implements PrivateScope {
 					break;
 				}
 				case HirOp.SuperTarget: {
-					const { parent, target } = this.#superTarget(position);
+					const inherited = this.#inheritedSuper(position);
+					const { parent, target } = inherited ?? this.#superTarget(position);
 					stack[height++] = parent;
 					stack[height++] = target;
 					reader.next();
-					const args = new SuperArguments(builder, reader, position, fixedBuiltins);
-
-
+					const args = new SuperArguments(
+						builder, reader, position, fixedBuiltins, inherited !== undefined,
+					);
 					(this.#superArguments ??= []).push(args);
 					(this.#arrays ??= []).push(args);
 					stack[height++] = 0;
@@ -986,8 +1017,20 @@ class FunctionLowering implements PrivateScope {
 					if (next !== undefined) return next;
 					break;
 				}
+				case HirOp.InheritedSuperCall: {
+					height -= 2;
+					const { values: [args] } = this.#superArguments!.pop()!;
+					stack[height - 1] = builder.emit(
+						Op.CallValue,
+						position,
+						stack[height],
+						builder.operandList([stack[height - 1]!, args!]),
+						2,
+					);
+					break;
+				}
 				case HirOp.SuperKey: {
-					const home = this.invocation.superHome(position);
+					const home = this.#superHome(position);
 					stack[height - 1] = this.#held.holdSuper(
 						stack[height - 2]!, stack[height - 1]!, home, position,
 					);
@@ -1001,7 +1044,7 @@ class FunctionLowering implements PrivateScope {
 					stack[height] = this.#held.holdPrivate(
 						stack[height - 1] ?? 0,
 						name,
-						privateNameIn(this, name),
+						privateNameIn(this, name) ?? this.#declaration.caller!.privateName(name)!,
 						isReceiver(reader) ? this.invocation.brand : undefined,
 						position,
 					);
@@ -1606,6 +1649,7 @@ class FunctionLowering implements PrivateScope {
 					height--;
 					break;
 				case HirOp.LabelName:
+				case HirOp.RequireName:
 					break;
 				case HirOp.With:
 					this.#dynamicNames.enterObject(
@@ -1749,6 +1793,39 @@ class FunctionLowering implements PrivateScope {
 		return this.#value?.scope ?? this.around;
 	}
 
+	get madeAt(): number | undefined {
+		return this.#parentPc;
+	}
+
+	show(layout: EvalLayout, at: number, isCurrent: boolean): void {
+		layout.frame({
+			reader: this.#reader, scopes: this.#plan.visible, records: this.#dynamic?.records,
+			locals: this.#locals, projected: this.#moduleBody?.targets,
+			separateParameterVariables: (this.#flags & BodyFlag.parameterDefaults) !== 0,
+			classes: this.classes,
+		}, at, isCurrent);
+	}
+
+	/** The object that `super` starts from, which the code of an `eval` can have from its caller. */
+	#superHome(position: number): number {
+		const { invocation } = this;
+		return invocation.isOwned
+			? invocation.superHome(position)
+			: this.#ofCaller(this.#declaration.caller!.layout.superHome!, position);
+	}
+
+	/** What a `super()` in the code of an `eval` calls: the constructor and what goes on after it. */
+	#inheritedSuper(position: number): { readonly parent: number; readonly target: number } | undefined {
+		if (this.invocation.isOwned) return undefined;
+		const { constructor, invoke } = this.#declaration.caller!.layout.superCall!;
+		const parent = emitSuperBase(this.#builder, this.#ofCaller(constructor, position), position);
+		return { parent, target: this.#ofCaller(invoke, position) };
+	}
+
+	#ofCaller(index: number, position: number): number {
+		return this.#declaration.caller!.at(this.#nameUser, index, position);
+	}
+
 	/** What the classes in it say of its positions, in the order in which it gets to them. */
 	get initializers(): LoweredFamily["initializers"] {
 		return this.#names?.initializers ?? NO_INITIALIZERS;
@@ -1781,9 +1858,10 @@ class FunctionLowering implements PrivateScope {
 					name,
 					method: member.constructorKind === undefined,
 					around: this,
+					parentPc: pc,
 					member,
 				}),
-			field: (pc) => ({ written: this.#writtenAt(pc), ...this.#codeAt(pc), scope: this }),
+			field: (pc) => ({ written: this.#writtenAt(pc), ...this.#codeAt(pc), scope: this, pc }),
 			isAnonymous: (written) => this.#isAnonymous(written),
 			enterBlock: (start) => this.#enterStaticBlock(start),
 		});
@@ -1793,12 +1871,13 @@ class FunctionLowering implements PrivateScope {
 	get #instance(): InstanceCode<FunctionLowering> {
 		if (this.#instanceCode !== undefined) return this.#instanceCode;
 		const value = ({ value, name, key }: ClassField, read: number) => {
-			const { written, origin, answers, scope } = value as FieldCode;
+			const { written, origin, answers, scope, pc } = value as FieldCode;
 			return new FunctionLowering(this.#declaration, written, {
 				family: this.family,
 				origin,
 				answers,
 				...(this.around === undefined ? {} : { around: this.around }),
+				parentPc: pc,
 				value: {
 					host: this,
 					scope,
@@ -2002,24 +2081,11 @@ class FunctionLowering implements PrivateScope {
 		const { caller, placement } = this.#declaration;
 		if (!placement.script && placement.module !== undefined && placement.evalModuleScope === undefined)
 			throw new Rejection("unsupported", "Direct eval requires the module's live scope", position, position + 1);
-		let invocation = this.#evalInvocationFlags();
-		let member = invocation === undefined ? undefined : this.#member;
-		let receiverCell = invocation === undefined ? undefined : this.#evalReceiverCell();
-		this.#appendEvalFrame(layout, this.#reader.pc, true);
-		let at = this.#parentPc ?? 0;
-		for (let frame = this.around; frame; frame = frame.around) {
-			if (invocation === undefined) {
-				invocation = frame.#evalInvocationFlags();
-				if (invocation !== undefined) {
-					member = frame.#member;
-					receiverCell = frame.#evalReceiverCell();
-				}
-			}
-			frame.#appendEvalFrame(layout, at, false);
-			at = frame.#parentPc ?? 0;
+		let { pc: at } = this.#reader;
+		for (let scope: PrivateScope | undefined = this; scope; scope = scope.privatesAround) {
+			scope.show(layout, at, scope === this);
+			at = scope.madeAt ?? 0;
 		}
-		if (((invocation ?? 0) & BodyFlag.method) !== 0 && member?.home === undefined)
-			throw new Rejection("unsupported", "Direct eval in an object method requires its home object", position, position + 1);
 		return layout.finish(
 			placement.moduleBody?.script?.isEval ? "dynamic"
 				: layout.hasWith ? "with"
@@ -2030,31 +2096,42 @@ class FunctionLowering implements PrivateScope {
 			this.#moduleBody !== undefined,
 			{
 				invocation: this.invocation,
-				hasOwn: invocation !== undefined,
-				isInitializer: ((invocation ?? 0) & BodyFlag.fieldInitializer) !== 0,
-				hasSuperHome: member?.home !== undefined || member?.constructorKind !== undefined,
-				receiverCell,
+				isInitializer: this.#runsForClass,
+				superInvoker: () => this.#superInvoker(position),
 			},
 		);
 	}
 
-	#evalInvocationFlags(): number | undefined {
-		return (this.#flags & BodyFlag.arrow) === 0 && this.#moduleBody === undefined
-			? this.#flags : undefined;
+	/** Whether the code here runs as the value of a field or as a static element. */
+	get #runsForClass(): boolean {
+		for (let code: FunctionLowering | undefined = this; code; code = code.around) {
+			if (code.host !== undefined || code.invocation.isStatic) return true;
+			if ((code.#flags & BodyFlag.arrow) === 0) return false;
+		}
+		return false;
 	}
 
-	#evalReceiverCell(): ReturnType<Locals["cell"]> {
-		const owner = this.host ?? this;
-		const slot = owner.#receiverSlot;
-		return slot === undefined ? undefined : owner.#locals.cell(slot);
-	}
-
-	#appendEvalFrame(layout: EvalLayout, at: number, current: boolean): void {
-		layout.frame({
-			reader: this.#reader, scopes: this.#plan.visible, records: this.#dynamic?.records,
-			locals: this.#locals, projected: this.#moduleBody?.targets,
-			separateParameterVariables: (this.#flags & BodyFlag.parameterDefaults) !== 0,
-		}, at, current);
+	/**
+	 * The function that the code of an `eval` calls for a `super()` in it, as only code of the
+	 * constructor can give an object its fields.
+	 */
+	#superInvoker(position: number): number {
+		const { names, families } = this.#declaration;
+		const writer = new BodyWriter(names);
+		writer.begin(names.intern(""), position);
+		const body = writer.seal({
+			flags: BodyFlag.arrow | BodyFlag.strict,
+			parameters: 2, entry: position, end: position, functions: 0,
+		});
+		const invoker = new FunctionLowering(this.#declaration, { body, functions: [] }, {
+			family: this.#familyCalled(`<eval super ${this.#families?.size ?? 0}>`),
+			origin: position,
+			answers: [],
+			around: this,
+			isSuperInvoker: true,
+		});
+		lowerAll(invoker, families, false);
+		return this.#locals.close(invoker.#locals, position);
 	}
 
 	/** Reads a local of a function around this one. A constructor knows its own class without that. */

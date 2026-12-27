@@ -3,6 +3,7 @@ import type { ConstantObject } from "../constant-objects.ts";
 import { CompileError } from "../diagnostics.ts";
 import type { Diagnostic } from "../diagnostics.ts";
 import { EMBED_MODULE_PREFIX } from "../embed-requests.ts";
+import { evalImportReader } from "../eval-call-emission.ts";
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
 import {
@@ -17,7 +18,7 @@ import {
 	MODULE_INSTANTIATE,
 } from "../graph.ts";
 import type { ExportInterface, ModuleRole } from "../graph.ts";
-import { moduleCell, NO_SOURCE, Op } from "../ir.ts";
+import { GlobalRead, moduleCell, NO_SOURCE, Op } from "../ir.ts";
 import { jsonErrorOffset } from "../json-diagnostics.ts";
 import { LIMITS } from "../limits.ts";
 import { locate, optimizeDeclaration, relativePosition } from "../lowered-declaration.ts";
@@ -34,7 +35,7 @@ import {
 	emitModuleLauncher,
 	moduleExportSlot,
 } from "../module-body-emission.ts";
-import { GLOBAL_MODULE_TARGET, projectModuleTarget } from "../module-names.ts";
+import { emitModuleNameRead, GLOBAL_MODULE_TARGET, projectModuleTarget } from "../module-names.ts";
 import type { ModuleBinding, ModuleCell, ModuleTarget } from "../module-names.ts";
 import {
 	describesCallsIn,
@@ -80,6 +81,7 @@ import type { FirstReadsItem } from "./module-facts.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
+import type { LoaderWork } from "./module-loaders.ts";
 import { moduleLockedWrites } from "./module-locked-writes.ts";
 import {
 	initializerRunsNoCode,
@@ -129,6 +131,7 @@ interface CandidateOptions {
 	readonly names?: NameTable;
 	readonly parsed?: ParsedProgram;
 	readonly frontend?: FrontendProfile;
+	readonly loaderWork?: LoaderWork;
 	/** The version that the parse could take functions from. */
 	readonly before?: ResidentModule;
 	/** Whether functions of `before` come from storage, where nothing checked what is in them. */
@@ -328,7 +331,7 @@ export function lowerCandidateModule(
 	}
 	for (const { name } of declarations) scope.set(name, { kind: "module-lexical" });
 	const requireSites =
-		commonJS === undefined || options.loaded || parsed.readsWrapperRequire
+		commonJS === undefined || options.loaded || parsed.readsWrapperRequire || !program.loaderSyntax
 			? undefined
 			: moduleRequires(input, program, names);
 	const loaders = moduleLoaders(program, parsed.functions, names, scope, lines, {
@@ -350,6 +353,8 @@ export function lowerCandidateModule(
 		aliases: options.aliases,
 		computed: options.evalPolicy === true ? () => {} : links.recordBuiltins,
 		onHost: (specifier) => hostInitializers.add(specifier),
+		linkedImports,
+		work: candidate.loaderWork,
 	});
 	const requires: typeof linkedImports = [];
 	for (const record of loaders.imports)
@@ -407,6 +412,7 @@ export function lowerCandidateModule(
 	);
 	const writes = bodyFacts.writes;
 	const nestedWrites = bodyFacts.nestedWrites;
+	const moduleEval = bodyFacts.directEval || facts.some(({ directEval }) => directEval);
 	const mentioned = new Set(localExports.values());
 	if (bodyFacts.captures !== undefined)
 		for (const name of bodyFacts.captures) mentioned.add(name);
@@ -416,15 +422,16 @@ export function lowerCandidateModule(
 		for (const name of fact.nestedWrites) nestedWrites.add(name);
 	}
 	const single = new Set<string>();
-	const repeated = new Set<string>();
-	for (const declaration of declarations) {
-		const { name, initialized } = declaration;
-		if (single.has(name) || !initialized) repeated.add(name);
-		single.add(name);
+	if (!moduleEval) {
+		const repeated = new Set<string>();
+		for (const { name, initialized } of declarations) {
+			if (single.has(name) || !initialized) repeated.add(name);
+			single.add(name);
+		}
+		for (const name of single)
+			if (repeated.has(name) || writes.has(name) || nestedWrites.has(name))
+				single.delete(name);
 	}
-	for (const name of single)
-		if (repeated.has(name) || writes.has(name) || nestedWrites.has(name))
-			single.delete(name);
 	const maybeEarly =
 		options.reachedEarly === true ||
 		imports.some((record) => !record.dynamicOnly && !record.resolveOnly);
@@ -434,7 +441,7 @@ export function lowerCandidateModule(
 		declarations.filter(({ pattern }) => pattern !== undefined),
 		({ start }) => start,
 	);
-	const readLater = isAlone ? firstReads() : new Set<string>();
+	const readLater = isAlone && single.size > 0 ? firstReads() : new Set<string>();
 	const filled = (name: string) => isAlone && single.has(name) && readLater.has(name);
 	const effectiveKind = (item: Declarator) => {
 		const group = patternBindings.get(item.start);
@@ -480,6 +487,7 @@ export function lowerCandidateModule(
 			readonly written: FunctionHir;
 			readonly origin: number;
 			readonly mentions: Set<string>;
+			readonly directEval: boolean;
 		}
 	>();
 	for (const item of declarations) {
@@ -495,7 +503,7 @@ export function lowerCandidateModule(
 		if (reader.op !== HirOp.Function) continue;
 		const written = program.functions[reader.operand]!;
 		if (item.to - item.from !== written.body[Header.outers]! + 1) continue;
-		const mentions = moduleMentions(
+		const { names: mentions, directEval } = moduleMentions(
 			written,
 			names,
 			undefined,
@@ -503,10 +511,10 @@ export function lowerCandidateModule(
 			undefined,
 			input,
 			reader.position,
-		).names;
+		);
 		for (const name of mentions) mentioned.add(name);
 		mentions.add(item.name);
-		lifted.set(item, { written, origin: reader.position, mentions });
+		lifted.set(item, { written, origin: reader.position, mentions, directEval });
 	}
 	const constantData = new Map<
 		Declarator,
@@ -672,7 +680,7 @@ export function lowerCandidateModule(
 		if (
 			kind !== LocalKind.variable &&
 			!(maybeEarly && (constantNames.has(name) || lifted.has(item))) &&
-			!(late && mentioned.has(name))
+			!(late && (moduleEval || mentioned.has(name)))
 		)
 			continue;
 		const known = kinds.get(name) ?? ANY;
@@ -683,7 +691,9 @@ export function lowerCandidateModule(
 			mutable: kind !== LocalKind.const,
 			settled:
 				kind === LocalKind.const ||
-				(!nestedWrites.has(name) && (kind === LocalKind.variable || !writes.has(name))),
+				(!moduleEval &&
+					!nestedWrites.has(name) &&
+					(kind === LocalKind.variable || !writes.has(name))),
 			...(filled(name) ? { filled: true } : {}),
 			...(known === ANY ? {} : { kinds: known }),
 			...(tableOf.has(name) ? { name: tableOf.get(name) } : {}),
@@ -725,7 +735,7 @@ export function lowerCandidateModule(
 	}
 	const hoisted = script
 		? []
-		: facts.filter(({ name }) => writes.has(name) || nestedWrites.has(name));
+		: facts.filter(({ name }) => moduleEval || writes.has(name) || nestedWrites.has(name));
 	for (const { name } of hoisted)
 		scope.set(name, { kind: "state", slot: moduleCells++, hoisted: true, mutable: true });
 	for (const [name, original] of sameAs) {
@@ -847,6 +857,7 @@ export function lowerCandidateModule(
 		(enumLiterals.size > 0 || objectInitializers.size > 0) &&
 		!runtimeSource &&
 		!script &&
+		!moduleEval &&
 		!commonJS &&
 		!options.mutablePrimordials &&
 		options.sourceBuiltin === undefined
@@ -985,6 +996,7 @@ export function lowerCandidateModule(
 		loaders.workerRequests.length > 0 ||
 		hostInitializers.has("node:worker_threads");
 	const units: Array<Unit> = [];
+	const evalScope = moduleEval ? (script ? scope : orderedEvalScope()) : undefined;
 	const sourceBuiltinName =
 		options.sourceBuiltin === undefined ? undefined : localExports.get("default");
 	if (options.sourceBuiltin !== undefined && sourceBuiltinName === undefined)
@@ -1033,18 +1045,21 @@ export function lowerCandidateModule(
 					: undefined,
 		};
 		const mentions = new Set<string>();
+		let directEval = false;
 		const mentionSkips =
 			sameAs.size === 0 ? enumSkips : new Map([...(enumSkips ?? []), ...secondNameSkips]);
-		for (const statement of bodyStatements)
-			for (const name of moduleMentions(
+		for (const statement of bodyStatements) {
+			const facts = moduleMentions(
 				program,
 				names,
 				statement,
 				embeds.reads,
 				mentionSkips,
 				input,
-			).names)
-				mentions.add(name);
+			);
+			directEval ||= facts.directEval;
+			for (const name of facts.names) mentions.add(name);
+		}
 		for (const item of declarations)
 			if (!secondNames.has(item) && bodySet.has(statementOf(item)))
 				mentions.add(item.name);
@@ -1077,6 +1092,7 @@ export function lowerCandidateModule(
 							]),
 					...(scriptDeclarations === undefined ? [] : [scriptDeclarations.functions]),
 				],
+				directEval,
 			),
 		);
 	}
@@ -1135,28 +1151,73 @@ export function lowerCandidateModule(
 							emitHoistedModuleFunction(builder, name, binding, written.start);
 						}
 					}),
+				[],
+				hoisted.some(({ directEval }) => directEval),
 			),
 		);
-	for (const { written, name, names: mentioned } of facts) {
+	for (const { written, name, names: mentioned, directEval } of facts) {
 		const exported = written.exportedAs !== undefined;
 		units.push(
-			unit(name, "function", exported, [written], mentioned, () =>
-				json
-					? synthetic(name, NO_SOURCE, (builder) =>
-							emitCommonJSJson(builder, input, 0, candidate.frontend),
-						)
-					: lower(written, name, written.start, exported),
+			unit(
+				name,
+				"function",
+				exported,
+				[written],
+				mentioned,
+				() =>
+					json
+						? synthetic(name, NO_SOURCE, (builder) =>
+								emitCommonJSJson(builder, input, 0, candidate.frontend),
+							)
+						: lower(written, name, written.start, exported),
+				[],
+				directEval,
 			),
 		);
 	}
-	for (const [item, { written, origin, mentions }] of lifted) {
+	for (const [item, { written, origin, mentions, directEval }] of lifted) {
 		const exported = item.statement.exported;
 		const functionName = item.name === DEFAULT_LOCAL ? "default" : item.name;
 		units.push(
-			unit(item.name, "function", exported, [item], mentions, () =>
-				lower(written, item.name, origin, exported, undefined, functionName),
+			unit(
+				item.name,
+				"function",
+				exported,
+				[item],
+				mentions,
+				() => lower(written, item.name, origin, exported, undefined, functionName),
+				[],
+				directEval,
 			),
 		);
+	}
+	if (evalScope !== undefined && !script) {
+		for (const [local, binding] of evalScope) {
+			if (binding.kind !== "import" && binding.kind !== "namespace") continue;
+			const name = evalImportReader(local);
+			const read = (builder: SsaBuilder) => {
+				const value = emitModuleNameRead(
+					builder,
+					moduleTarget(local),
+					local,
+					NO_SOURCE,
+					GlobalRead.strict,
+					reject,
+				);
+				builder.emit(Op.Return, NO_SOURCE, value);
+			};
+			units.push(
+				unit(
+					name,
+					"function",
+					false,
+					[],
+					new Set(),
+					() => synthetic(name, NO_SOURCE, read, false, "function"),
+					[binding],
+				),
+			);
+		}
 	}
 	const refused =
 		runtimeSource || script || options.mutablePrimordials || !isProjectModule(id)
@@ -1397,6 +1458,24 @@ export function lowerCandidateModule(
 		return moduleFirstReads(items);
 	}
 
+	function orderedEvalScope(): ReadonlyMap<string, ModuleBinding> {
+		const positions = new Map<string, number>();
+		for (const link of program.links)
+			if (link.kind === "import")
+				for (const { local } of link.bindings)
+					positions.set(names.text(local.name), local.start);
+		for (const { local } of embeds.requests) positions.set(local, input.length);
+		for (const { name, written } of facts) positions.set(name, written.start);
+		for (const { name, start, statement } of declarations)
+			if (statement.kind !== "statement" && !positions.has(name)) positions.set(name, start);
+		return new Map(
+			[...scope].sort(
+				([left], [right]) =>
+					(positions.get(left) ?? Infinity) - (positions.get(right) ?? Infinity),
+			),
+		);
+	}
+
 	function unit(
 		name: string,
 		kind: "module" | "function",
@@ -1405,6 +1484,7 @@ export function lowerCandidateModule(
 		mentions: ReadonlySet<string>,
 		run: Unit["run"],
 		extra: ReadonlyArray<unknown> = [],
+		seesModule = false,
 	): Unit {
 		const start = spans[0]?.start ?? 0;
 		const origin = locate(lines, start);
@@ -1417,12 +1497,12 @@ export function lowerCandidateModule(
 			strict,
 			spans.map(({ start, end }) => identitySlice(start, end)),
 			spans.slice(1).map(({ start }) => relativePosition(lines, origin, start)),
-			[...mentions]
-				.sort()
-				.map((name) => [
-					name,
-					candidate.ignoresBindings ? null : (scope.get(name) ?? null),
-				]),
+			seesModule && !candidate.ignoresBindings && evalScope !== undefined
+				? [...evalScope]
+				: [...mentions].sort().map((name) => [
+						name,
+						candidate.ignoresBindings ? null : (scope.get(name) ?? null),
+					]),
 			...(siteLayout === undefined ? [] : [siteLayout]),
 			...(kind === "module"
 				? [moduleCells, ...(commonJS === undefined ? [] : [commonJS])]
@@ -1466,6 +1546,7 @@ export function lowerCandidateModule(
 			createdRequires: loaders.createdRequires,
 			reject,
 			module: placement,
+			evalModuleScope: evalScope,
 			moduleBody,
 			functionName,
 		});
@@ -1476,10 +1557,11 @@ export function lowerCandidateModule(
 		entry: number,
 		run: (builder: SsaBuilder) => void,
 		moduleEntry = false,
+		kind: "module" | "function" = name === COMMONJS_WRAPPER ? "function" : "module",
 	): LoweredFunction {
 		const builder = new SsaBuilder({
 			name,
-			kind: name === COMMONJS_WRAPPER ? "function" : "module",
+			kind,
 			params:
 				name === COMMONJS_WRAPPER
 					? CommonJSParameter.__dirname + 1

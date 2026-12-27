@@ -1,4 +1,5 @@
 import type { CaptureBinding } from "../capture-transport.ts";
+import { mapPrivateFunctions } from "../class-emission.ts";
 import {
 	emitEvalLayout,
 	emitEvalModuleEnvironment,
@@ -12,6 +13,7 @@ import type {
 import { Op } from "../ir.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { VerificationError } from "../verify-ssa.ts";
+import type { PrivateNamesOf } from "./classes-hidden.ts";
 import type { Invocation } from "./classes-invocation.ts";
 import { VisibleKind } from "./closure-plan.ts";
 import type { VisibleScope } from "./closure-plan.ts";
@@ -34,6 +36,8 @@ interface EvalFrame {
 	readonly locals: Locals;
 	readonly projected: Pick<ReadonlyMap<number, unknown>, "has"> | undefined;
 	readonly separateParameterVariables: boolean;
+	/** The classes around the code, from the outside in. */
+	readonly classes: ReadonlyArray<PrivateNamesOf>;
 }
 
 type PrivateName = NonNullable<EvalScopeLayout["privateNames"]>[number];
@@ -43,14 +47,15 @@ interface LiveScope {
 	readonly scope?: VisibleScope;
 	readonly object?: CaptureBinding;
 	variables?: CaptureBinding;
+	privates?: PrivateNamesOf["privates"];
 }
 
 interface EvalInvocation {
 	readonly invocation: Invocation;
-	readonly hasOwn: boolean;
+	/** Whether the code runs for a class: as the value of a field or as a static element. */
 	readonly isInitializer: boolean;
-	readonly hasSuperHome: boolean;
-	readonly receiverCell: EvalCell | undefined;
+	/** Makes the function that does what comes after the arguments of a `super()`. */
+	readonly superInvoker: () => number;
 }
 
 /** Gives a direct eval a way to reach each live location, even one shared by several names. */
@@ -88,7 +93,9 @@ export class EvalLayout {
 
 	/** A child sees the scopes at its declaration even when the closure is made early. */
 	frame(
-		{ reader, scopes, records, locals, projected, separateParameterVariables }: EvalFrame,
+		{
+			reader, scopes, records, locals, projected, separateParameterVariables, classes,
+		}: EvalFrame,
 		at: number,
 		isCurrent: boolean,
 	): void {
@@ -112,8 +119,15 @@ export class EvalLayout {
 				ownRecord = record.at;
 			}
 		}
+		for (const { start, hasName, privates } of classes) {
+			if (privates.size === 0) continue;
+			// Of what starts at the same place, the class is the innermost.
+			const named = hasName ? open.find(({ scope }) => scope?.start === start) : undefined;
+			if (named === undefined) open.unshift({ start, privates });
+			else named.privates = privates;
+		}
 		open.sort((left, right) => right.start - left.start);
-		for (const { scope, object, variables } of open) {
+		for (const { scope, object, variables, privates } of open) {
 			const bindings: Array<EvalScopeBinding> = [];
 			for (const slot of scope?.slots ?? []) {
 				const name = reader.bindingName(slot);
@@ -144,6 +158,23 @@ export class EvalLayout {
 				scope?.kind === VisibleKind.catchName,
 				isCurrent && variables !== undefined && variables === ownRecord,
 			);
+			if (privates !== undefined) this.#addPrivate(privates);
+		}
+	}
+
+	/** Adds the private names that no class further in has as well. */
+	#addPrivate(privates: PrivateNamesOf["privates"]): void {
+		const { builder, locals } = this.#user;
+		for (const [spelling, { key, functions }] of privates) {
+			const name = spelling.slice(1);
+			if (this.privateNames.has(name)) continue;
+			this.privateNames.set(name, {
+				name,
+				index: this.add(key.read(builder, locals, this.#position)),
+				...(functions === undefined
+					? {}
+					: { methods: mapPrivateFunctions(functions, ({ cell }) => this.cell(cell)) }),
+			});
 		}
 	}
 
@@ -171,9 +202,10 @@ export class EvalLayout {
 		moduleScope: ReadonlyMap<string, ModuleBinding> | undefined,
 		caller: CallerEnvironment | undefined,
 		isProgram: boolean,
-		{ invocation, hasOwn, isInitializer, hasSuperHome, receiverCell }: EvalInvocation,
+		{ invocation, isInitializer, superInvoker }: EvalInvocation,
 	): readonly [number, number] {
 		const { builder, strict } = this.#user;
+		const { isOwned: hasOwn, receiverCell } = invocation;
 		const position = this.#position;
 		if (moduleScope !== undefined) {
 			const environment = emitEvalModuleEnvironment(
@@ -208,13 +240,23 @@ export class EvalLayout {
 				: inherited?.newTarget === undefined
 					? undefined
 					: inherit(inherited.newTarget);
-		const superHome = hasSuperHome
+		const superHome = invocation.hasSuperHome
 			? this.add(invocation.superHome(position))
 			: hasOwn || inherited?.superHome === undefined
 				? undefined
 				: inherit(inherited.superHome);
 		const inheritedSuper =
 			!hasOwn && !classInitializer ? inherited?.superCall : undefined;
+		const superCall =
+			receiverCell !== undefined && !classInitializer
+				? {
+						constructor: this.add(invocation.callee(position)),
+						invoke: this.add(superInvoker()),
+					}
+				: inheritedSuper && {
+						constructor: inherit(inheritedSuper.constructor),
+						invoke: inherit(inheritedSuper.invoke),
+					};
 		const descriptor: EvalScopeLayout = {
 			strict,
 			context,
@@ -224,10 +266,7 @@ export class EvalLayout {
 			classInitializer,
 			variableEnvironment: this.variableEnvironment,
 			superHome,
-			superCall: inheritedSuper && {
-				constructor: inherit(inheritedSuper.constructor),
-				invoke: inherit(inheritedSuper.invoke),
-			},
+			superCall,
 			...(this.privateNames.size > 0
 				? { privateNames: [...this.privateNames.values()] }
 				: {}),

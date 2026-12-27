@@ -7,7 +7,7 @@ import { parseProgram } from "../src/compiler/frontend/parser.ts";
 import { Rejection } from "../src/compiler/frontend/rejection.ts";
 import { locate, optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
 import type { LoweredDeclaration } from "../src/compiler/lowered-declaration.ts";
-import { lowerModuleDeclarations } from "../src/compiler/source.ts";
+import { analyzeLoweredModule, lowerModuleDeclarations } from "../src/compiler/source.ts";
 import { hashCompilerSources } from "../src/driver/identity.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
 import { test262Checkout } from "../src/test262/files.ts";
@@ -18,6 +18,8 @@ import { test262Expectation } from "../src/test262/verdict.ts";
 import {
 	analyzeOptions,
 	controlGrammar,
+	EMBED_SOURCE_COORDINATES,
+	embeddedModuleComparison,
 	erasedSource,
 	evidenceDigest,
 	firstDifference,
@@ -307,19 +309,29 @@ function compareWhole(input: SourceInput, totals: Totals) {
 		if (file.status !== "bothAccepted") totals[file.status] += count;
 		return file;
 	}
-	const candidate = pair.candidate.value;
-	const control = pair.control.value;
+	const embedded = embeddedModuleComparison(
+		input.text,
+		pair.candidate.value,
+		pair.control.value,
+	);
+	const candidate = embedded?.candidate ?? pair.candidate.value;
+	const control = embedded?.control ?? pair.control.value;
 	const actual = new Map(
 		candidate.declarations.map((record) => [declarationKey(record), record]),
 	);
 	const expected = new Map(
 		control.declarations.map((record) => [declarationKey(record), record]),
 	);
-	const before = firstDifference(
-		[...actual.keys()],
-		[...expected.keys()],
-		"$.declarations.keys",
-	);
+	const before =
+		firstDifference([...actual.keys()], [...expected.keys()], "$.declarations.keys") ??
+		(embedded === undefined
+			? undefined
+			: firstDifference(candidate.inputs, control.inputs, "$.inputs") ??
+				firstDifference(
+					candidate.createdRequireSites,
+					control.createdRequireSites,
+					"$.createdRequireSites",
+				));
 	const rows = [];
 	for (const name of new Set([...actual.keys(), ...expected.keys()])) {
 		const left = actual.get(name);
@@ -347,7 +359,22 @@ function compareWhole(input: SourceInput, totals: Totals) {
 		accountFunctions(totals, row, countFunctions(right));
 		rows.push({ name, ...row });
 	}
-	return fileRow(file, rows, before);
+	const report = fileRow(file, rows, before);
+	if (embedded === undefined || report.status !== "bothAccepted") return report;
+	const outlines = {
+		candidate: observe(input, () => analyzeLoweredModule(candidate).outline),
+		control: observe(input, () => analyzeLoweredModule(control).outline),
+	};
+	return {
+		...report,
+		...verdict(outlines),
+		after:
+			report.after ??
+			(outlines.candidate.status === "accepted" && outlines.control.status === "accepted"
+				? firstDifference(outlines.candidate.value, outlines.control.value, "$.outline")
+				: undefined),
+		exclusions: [EMBED_SOURCE_COORDINATES],
+	};
 }
 
 function accountFunctions(

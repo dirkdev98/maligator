@@ -346,6 +346,14 @@ export const HirOp = {
 	DeleteSuper: 217,
 	/** `#name in object`. */
 	HasPrivate: 218,
+	/** `SuperCall` in the code of an `eval`, whose caller has what gives `this` its value. */
+	InheritedSuperCall: 219,
+	/**
+	 * The `require` that a CommonJS wrapper has, right before the read of its `module` for a
+	 * `module.require`. Only the end of the file tells whether the two are the same, so this uses
+	 * nothing by itself.
+	 */
+	RequireName: 236,
 	ImportLiteral: 230,
 	DynamicImport: 231,
 	SourceImport: 232,
@@ -383,6 +391,8 @@ export const FieldKind = {
 export const ClassFlag = {
 	/** The code of a computed key has a private name in it, also one of another class. */
 	privateInKey: 1,
+	/** A direct `eval` is anywhere in it, whose code can use all private names of the class. */
+	containsDirectEval: 2,
 } as const;
 
 export const MemberKind = { constructor: 0, method: 1, getter: 2, setter: 3, field: 4 } as const;
@@ -588,6 +598,7 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	EndFor: end(0, 0, HirOp.ForBody),
 	Label: { ...start(0, 0), isLoop: false },
 	LabelName: effect(0, 0, OperandKind.name),
+	RequireName: effect(0, 0, OperandKind.binding),
 	EndLabel: end(0, 0, HirOp.Label),
 	Break: effect(0, 0, OperandKind.target),
 	Continue: effect(0, 0, OperandKind.target),
@@ -705,6 +716,7 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	SuperKey: effect(2, 2),
 	DeleteSuper: effect(1, 1),
 	HasPrivate: binary("in"),
+	InheritedSuperCall: effect(3, 1),
 	ImportLiteral: value(OperandKind.name),
 	DynamicImport: effect(1, 1, OperandKind.arguments),
 	SourceImport: effect(1, 1, OperandKind.arguments),
@@ -844,7 +856,6 @@ export const BodyFlag = {
 /** The flags that are of one function only, as far as `verifyHir` knows them. */
 export const BODY_FLAGS = Object.values(BodyFlag).reduce((all, flag) => all | flag, 0);
 
-
 export const LocalKind = {
 	/** A parameter or a `var`. */
 	variable: 0,
@@ -864,7 +875,6 @@ export const LocalKind = {
  a function has of its arguments, which can also be one of its `var`s. */
 	arguments: 7,
 } as const;
-
 
 export type LocalKind = (typeof LocalKind)[keyof typeof LocalKind];
 

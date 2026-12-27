@@ -11,18 +11,61 @@ import {
 } from "../../src/compiler/compact-type-strip.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
+import { EMBED_REQUEST_PREFIX } from "../../src/compiler/embed-requests.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { isTypeScript } from "../../src/compiler/graph.ts";
+import { isTypeScript, MODULE_BODY } from "../../src/compiler/graph.ts";
 import { locate } from "../../src/compiler/lowered-declaration.ts";
 import { loadsCommonJS } from "../../src/compiler/packages.ts";
 import { detectsModuleSyntax, nodeSyntaxMessage } from "../../src/compiler/source.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
+import type { AnalyzeOptions, lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { lineStarts } from "../../src/compiler/source-locations.ts";
 
 export const GOALS = ["module", "commonjs", "sloppy", "strict"] as const;
 export type Goal = (typeof GOALS)[number];
+
+type LoweredModule = ReturnType<typeof lowerModuleDeclarations>;
+
+export const EMBED_SOURCE_COORDINATES = "embed-original-source-coordinates";
+
+/** Projects the control's appended asset text onto the coordinates of the original source. */
+export function embeddedModuleComparison(
+	source: string,
+	candidate: LoweredModule,
+	control: LoweredModule,
+) {
+	const candidateBody = candidate.declarations.find(({ name }) => name === MODULE_BODY);
+	const controlBody = control.declarations.find(({ name }) => name === MODULE_BODY);
+	if (
+		candidateBody === undefined ||
+		controlBody === undefined ||
+		controlBody.end <= source.length ||
+		!candidate.inputs.imports.some(
+			(record) =>
+				"specifier" in record &&
+				typeof record.specifier === "string" &&
+				record.specifier.startsWith(EMBED_REQUEST_PREFIX),
+		)
+	)
+		return undefined;
+	return {
+		candidate: {
+			...candidate,
+			declarations: candidate.declarations.map((record) => ({ ...record, identity: "" })),
+		},
+		control: {
+			...control,
+			inputs: { ...control.inputs, lineStarts: lineStarts(source) },
+			declarations: control.declarations.map((record) => ({
+				...record,
+				identity: "",
+				end: record === controlBody ? candidateBody.end : record.end,
+			})),
+		},
+	};
+}
 
 export interface SourceInput {
 	readonly file: string;
