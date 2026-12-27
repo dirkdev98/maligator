@@ -2599,14 +2599,6 @@ bool mal_node_util_format_into(
     return true;
 }
 
-bool mal_node_util_format_single_into(
-    MalVm *vm, MalTextBuffer *out, MalValue options, bool colors, const MalValue *args, i32 argc) {
-    assert(argc <= 1);
-    MalNodeInspectOptions inspect = {.options = options, .colors = colors};
-    return vm->completion.kind != MAL_COMPLETION_THROW
-        && (argc == 0 || util_format_arg(vm, out, &inspect, args[0]));
-}
-
 MalValue mal_node_util_inspect(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
