@@ -1,11 +1,17 @@
-import { runInNewContext, runInThisContext } from "node:vm";
+import { createContext, runInContext, runInNewContext, runInThisContext } from "node:vm";
 import { beforeAll, describe, expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
+import { outerNames } from "../../src/compiler/frontend/hir.ts";
+import { lowerBody } from "../../src/compiler/frontend/lower.ts";
 import type { LoweredBody } from "../../src/compiler/frontend/lower.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { Op } from "../../src/compiler/ir.ts";
+import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
+import type { ModuleTarget } from "../../src/compiler/module-names.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
+import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import {
 	compareFrontends,
 	differentNames,
@@ -13,21 +19,26 @@ import {
 	excerptsOf,
 	loweredByCandidate,
 	loweredByControl,
+	matchOf,
 	MODULE,
 	parsed,
 	SLOPPY,
 } from "./frontend-testing.ts";
-import type { Excerpts } from "./frontend-testing.ts";
+import type { Excerpts, Surroundings } from "./frontend-testing.ts";
 
 /**
  * Expects both frontends to declare the same functions in `source`, with the same header,
  * operations, tables and positions, and the same names for what their operations use.
  */
-function expectSameLowering(source: string, options = MODULE): void {
-	expect(loweredByCandidate(source, options).map(({ ir }) => ir)).toStrictEqual(
-		loweredByControl(source, options).map(({ ir }) => ir),
+function expectSameLowering(
+	source: string,
+	options = MODULE,
+	around: Surroundings = {},
+): void {
+	expect(loweredByCandidate(source, options, around).map(({ ir }) => ir)).toStrictEqual(
+		loweredByControl(source, options, around).map(({ ir }) => ir),
 	);
-	expect(compareFrontends(source, options).different).toEqual([]);
+	expect(compareFrontends(source, options, around).different).toEqual([]);
 }
 
 test("a leaf function keeps generic addition", () => {
@@ -593,10 +604,334 @@ test.for([".property", "[0]", ".method()", " + o", " && o", ", o"])(
 	},
 );
 
-test("a label called `arguments` is no use of the arguments", () => {
-	const labeled = (name: string) =>
-		loweredByCandidate(`function f(x) { ${name}: while (x) break ${name} }`, SLOPPY);
-	expect(labeled("arguments")).toStrictEqual(labeled("argumentz"));
+describe("a name from outside the function lowers as before in every use:", () => {
+	const USES = [
+		"return n",
+		"n = p",
+		"return n = p(1)",
+		"(n) = 1",
+		"n += p",
+		"((n)) *= p",
+		"n ??= p",
+		"(n) &&= p(n)",
+		"return n++",
+		"--n",
+		"return typeof n",
+		"return typeof (n)",
+		"return n(p, 1)",
+		"return (n)(p(2))",
+		"return n?.(p)",
+		"return n()()",
+		"return new n(p)",
+		"(n = p)()",
+		"(typeof n)(); new (n++)",
+		"return n.max(p, 1)",
+		"return n?.isInteger(p)",
+		"return n.exec(p) + n[p](1)",
+		"n.a = p",
+		"n[p]++",
+		"while (n) p = n ? n || p : 1",
+		"{ n; let n = 1; n } n",
+		"return delete n.a",
+	];
+	const SLOPPY_USES = [...USES, "return delete n", "return delete (n)", "(delete n)()"];
+
+	/** The uses that don't lower as before, by themselves, after `before`. */
+	function differentUses(name: string, around: Surroundings, isScript: boolean) {
+		const uses = isScript ? SLOPPY_USES : USES;
+		return uses.filter((use) => {
+			const source = `function f(p) { ${use.replaceAll(/\bn\b/g, name)} }`;
+			const options = isScript ? SLOPPY : MODULE;
+			return compareFrontends(source, options, around).different.length > 0;
+		});
+	}
+
+	test.for([
+		["a function", "function n(a) { return a }"],
+		["a function that something assigns", "function n() {} n = sample();"],
+		["a constant", "const n = 1;"],
+		["a constant that has its value late", "f(1); const n = 1;"],
+		["a computed constant", "const n = sample();"],
+		["a constant function", "const n = () => 1;"],
+		["a constant function that has its value late", "f(1); const n = () => 1;"],
+		["a `let`", "let n = 1;"],
+		["a `let` without a value", "f(1); let n;"],
+		["a `var`", "var n = sample();"],
+		["a class", "class n {}"],
+		["a name that something exports", "let n = 1; export { n as other };"],
+		["an import", 'import { value as n } from "./data.js";'],
+		["a default import", 'import n from "./data.js";'],
+		["a namespace", 'import * as n from "./data.js";'],
+		["a deferred namespace", 'import defer * as n from "./data.js";'],
+		["an import of a host", 'import { readFile as n } from "node:fs";'],
+	] as const)("%s", ([, before]) => {
+		expect(differentUses("n", { before }, false)).toEqual([]);
+		expect(differentUses("n", { before, control: { loaded: true } }, false)).toEqual([]);
+		if (!/import|export/.test(before))
+			expect(differentUses("n", { before }, true)).toEqual([]);
+	});
+
+	test.for([
+		"missing",
+		"undefined",
+		"NaN",
+		"Infinity",
+		"Number",
+		"Boolean",
+		"String",
+		"Math",
+		"Object",
+		"f",
+	])("%s without a declaration", (name) => {
+		for (const mutablePrimordials of [false, true]) {
+			const around = { control: { mutablePrimordials } };
+			expect(differentUses(name, around, false)).toEqual([]);
+			expect(differentUses(name, around, true)).toEqual([]);
+		}
+	});
+});
+
+describe("a strict assignment to a global that nothing declares", () => {
+	const BEFORE =
+		'import { imported } from "./data.js"; const one = 1, computed = sample(); function g() {}';
+	/** Whether it does for a value that could create the global, going by what the names in it are. */
+	const asksFirst = (value: string) => {
+		const source = `function f(p, q) { n = ${value} }`;
+		expectSameLowering(source, MODULE, { before: BEFORE });
+		const [{ ir }] = loweredByCandidate(source, MODULE, { before: BEFORE }) as [
+			LoweredBody,
+		];
+		return ir.op.some((op, at) => op === Op.Runtime && ir.a[at] === runtime("hasGlobal"));
+	};
+
+	test.for([
+		"p()",
+		"p.a",
+		"p[q]",
+		"new p",
+		"imported",
+		"m",
+		"typeof m",
+		"p + 1",
+		"-p",
+		"p in q",
+		"p instanceof q",
+		'"p" === p.a',
+		"(p, m)",
+		"p ? m : 1",
+		"p ? 1 : (m, 2)",
+		"p && q()",
+		"p?.a",
+		"p++",
+		"p = 1",
+		"m = 1",
+		"p &&= 1",
+		"delete p.a",
+		"delete 1",
+		"m && n",
+		"p ? n : 1",
+		"typeof n",
+		"typeof undefined",
+		"n &&= 1",
+		"n?.a",
+	])("asks before the value %s whether the global is there", (value) => {
+		expect(asksFirst(value)).toBe(true);
+	});
+
+	test.for([
+		"1",
+		"p",
+		"one",
+		"computed",
+		"g",
+		"undefined",
+		"NaN",
+		"typeof p",
+		"void p",
+		"!p",
+		"p === q",
+		'"a" + 1',
+		"-1 * !p",
+		"(p, q)",
+		"p ? q : 1",
+		"p && q || 1",
+		"n",
+		"n.a",
+		"n()",
+		"n(m)",
+		"n + m",
+		"n && m",
+		"n ? m : p()",
+		"n[m]",
+	])("leaves that to the store for the value %s", (value) => {
+		expect(asksFirst(value)).toBe(false);
+	});
+
+	test("throws even if its value creates the global", () => {
+		// V8 only looks at the time of the store, and has the assignment succeed.
+		const source = "function f(create) { n = create(); return n }";
+		const run = (options: typeof MODULE) => {
+			const context = createContext({});
+			const outside = (script: string): unknown => runInContext(script, context);
+			const create = outside("() => { globalThis.n = 1; return 2 }");
+			return evaluated(loweredByCandidate(source, options)[0]!, [create], outside);
+		};
+		expect(() => run(MODULE)).toThrow(new ReferenceError("n is not defined"));
+		expect(run(SLOPPY)).toBe(2);
+	});
+});
+
+describe.for([
+	["module", MODULE],
+	["sloppy script", SLOPPY],
+] as const)(
+	"in a %s, a function does what Node does with outer names in",
+	([, options]) => {
+		const BEFORE = `let m = 1; var v = 2; const k = 3, late = record(4), o = { a: 1 };
+		function h(a, b) { return a + b } class C { constructor(a) { this.a = a } }`;
+
+		/** What `f` does after `BEFORE` in a world of its own, or the error that it throws. */
+		function outcome(run: (outside: (script: string) => unknown) => unknown) {
+			const calls: Array<unknown> = [];
+			const record = (...values: ReadonlyArray<unknown>) => {
+				calls.push(values);
+				return values[0];
+			};
+			const context = createContext({ record, g: 5 });
+			const outside = (script: string): unknown => runInContext(script, context);
+			outside(BEFORE);
+			let end: unknown;
+			try {
+				end = { result: run(outside) };
+			} catch (error) {
+				end = String(error);
+			}
+			const state = ["m", "v", "o.a", "typeof g", "typeof missing"].map(outside);
+			return { end, calls, state };
+		}
+
+		test.for([
+			["reads", "record(m, v, k, late, o.a, g, undefined, NaN, Infinity)"],
+			[
+				"`typeof`",
+				"record(typeof m, typeof late, typeof h, typeof C, typeof g, typeof missing)",
+			],
+			["a read of what nothing declares", "record(1); missing; record(2)"],
+			["assignments", "m = v = 6; g = m + 1; o.a = g; return record(m, v, g)"],
+			["an assignment to a constant", "k = record(1)"],
+			["an assignment to a computed constant", "late = record(1)"],
+			["an assignment to what nothing declares", "missing = record(1); return missing"],
+			["an assignment to `undefined`", "undefined = record(1); return undefined"],
+			[
+				"compound assignments",
+				"m += 2; (v) *= m; g ||= record(1); g &&= 7; m ??= record(2); return record(m, v, g)",
+			],
+			["a compound assignment to a constant", "k += record(1)"],
+			["a compound assignment to what nothing declares", "missing += record(1)"],
+			["updates", "return record(m++, ++m, v--, --v, g++, m, v, g)"],
+			["an update of what nothing declares", "missing++"],
+			["calls", "return record(h(1, 2), h(m, h(v, k)), (h)(3, 4), h?.(5, 6))"],
+			["a call of what isn't a function", "m(record(1))"],
+			["a call of what nothing declares", "missing(record(1))"],
+			["constructions", "return record(new C(m).a, new C().a)"],
+			["a construction of what isn't a constructor", "new k(record(1))"],
+			[
+				"built-in functions",
+				'return record(Math.max(1, m), Math?.min(3, v), Math.max?.(1, 2), Number("3"), Number(2n), Number(), Boolean(""), Boolean(), String(1n), String(), Number.isInteger(m))',
+			],
+			[
+				"calls of built-in functions in their order",
+				"return Math.max(record(2), String(record(1)))",
+			],
+			["a missing method of a built-in object", "Math.missing(record(1))"],
+			[
+				"loops and branches",
+				"while (m < 4) if (m++ === v) record(m); else g = m; return g ? m : v",
+			],
+			[
+				"a block that declares the name as well",
+				"m = 2; { let m = 3; m++; record(m) } return m",
+			],
+		] as const)("%s", ([, body]) => {
+			const source = `function f() { ${body} }`;
+			const around = { before: BEFORE };
+			expectSameLowering(source, options, around);
+			const [candidate] = loweredByCandidate(source, options, around);
+			const strict = options === MODULE ? '"use strict"; ' : "";
+			expect(outcome((outside) => evaluated(candidate!, [], outside))).toEqual(
+				outcome((outside) => (outside(`${strict}(${source})`) as () => unknown)()),
+			);
+		});
+	},
+);
+
+test("a body only lowers with an answer for each name from outside it", () => {
+	const { functions, names } = parsed("function f() { return a + b }");
+	const answers = [GLOBAL_MODULE_TARGET];
+	expect(() =>
+		lowerBody(functions[0]!.body, names, {
+			family: "f",
+			origin: 0,
+			fixedBuiltins: true,
+			script: false,
+			answers,
+			reject: () => {},
+		}),
+	).toThrow("1 answers for 2 names");
+});
+
+describe("a name that has no lowering", () => {
+	const REJECTED = {
+		late: { kind: "constant", early: false },
+		callee: { kind: "family", family: "callee", early: false, immutable: true },
+		hoisted: { kind: "family", family: "hoisted", early: true, immutable: false },
+		own: { kind: "moduleLexical" },
+	} as const satisfies Readonly<Record<string, ModuleTarget>>;
+
+	test.for([
+		["is read", "return ¦late", ["unsupported read of `late`"]],
+		[
+			"is called, without what is wrong in the arguments",
+			"return ¦callee(p(own), p ? late : 2) + 1",
+			["unsupported read of `callee`"],
+		],
+		[
+			"is assigned",
+			"(¦hoisted) = p(1)",
+			["unsupported assignment to module binding `hoisted`"],
+		],
+		[
+			"is updated",
+			"¦own++",
+			[
+				"unsupported read of module binding `own`",
+				"unsupported assignment to module binding `own`",
+			],
+		],
+	] as const)("is reported where it %s", ([, marked, messages]) => {
+		const source = `function f(p) { ${marked} }`;
+		const origin = 100;
+		const { functions, names } = parsed(source.replace("¦", ""));
+		const [{ body }] = functions as [(typeof functions)[0]];
+		const reports: Array<unknown> = [];
+		const { ir } = lowerBody(body, names, {
+			family: "f",
+			origin,
+			fixedBuiltins: true,
+			script: false,
+			answers: outerNames(body, names).map(
+				(name) => REJECTED[name as keyof typeof REJECTED],
+			),
+			reject: (offset, message) => reports.push([offset, message]),
+		});
+		expect(reports).toEqual(
+			messages.map((message) => [
+				origin + source.indexOf("¦"),
+				expect.stringContaining(message) as string,
+			]),
+		);
+		expect(() => verifySsa(ir)).not.toThrow();
+	});
 });
 
 describe("generated code with 10,000 links in a chain of", () => {
@@ -634,13 +969,30 @@ describe("generated code with 10,000 links in a chain of", () => {
 });
 
 describe("the comparison", () => {
-	test("tells two declarations of one name apart", () => {
-		const source = "function f(a) { return a }\nfunction f() { return 2 }";
-		expect(compareFrontends(source, SLOPPY)).toMatchObject({
-			same: 1,
-			different: [`f@${source.indexOf("return a")}`],
-		});
+	test("takes the last of two declarations of one name, as a script does", () => {
+		const source = "function f(a) { if (a) return 1 }\nfunction f(a) { return 2 }";
+		expect(compareFrontends(source, SLOPPY)).toMatchObject({ same: 1, different: [] });
 	});
+
+	test.for([MODULE, SLOPPY])(
+		"leaves out only what the control makes for a label called `arguments` in a $goal",
+		(options) => {
+			const source = "function f(x) { arguments: while (x) { x(); break arguments } }";
+			const [candidate] = loweredByCandidate(source, options);
+			const [control] = loweredByControl(source, options);
+			const [relabeled] = loweredByControl(
+				source.replaceAll("arguments", "argumentz"),
+				options,
+			);
+			expect(control!.ir).not.toEqual(candidate!.ir);
+			expect(relabeled!.ir).toEqual(candidate!.ir);
+			expect(compareFrontends(source, options)).toMatchObject({
+				same: 1,
+				argumentsLabel: 1,
+				different: [],
+			});
+		},
+	);
 
 	test.for([
 		'function f(x) { return "this" }',
@@ -684,15 +1036,20 @@ describe("the comparison", () => {
 	);
 
 	test("compares the rest of a function with a decimal that the control misreads", () => {
-		// The control makes an object of the arguments for the label.
-		const [rest, other] = ["b", "arguments"].map((label) =>
-			compareFrontends(
-				`function f(o) { ${label}: o.a(0128.1); (0128.1)(); return new (o[0128.1])() }`,
-				SLOPPY,
-			),
-		);
-		expect(rest).toMatchObject({ same: 1, misreadDecimal: 1, names: 2, different: [] });
-		expect(other).toMatchObject({ same: 0, misreadDecimal: 0 });
+		const functionOf = (method: string) =>
+			`function f(o) { o.${method}(0128.1); (0128.1)(); return new (o[0128.1])() }`;
+		const source = functionOf("a");
+		const [candidate] = loweredByCandidate(source, SLOPPY);
+		const [same] = loweredByControl(source, SLOPPY);
+		const [other] = loweredByControl(functionOf("b"), SLOPPY);
+		expect(matchOf(candidate!, same!, source)).toMatchObject({
+			isSame: true,
+			misreadDecimal: true,
+		});
+		expect(matchOf(candidate!, other!, source)).toMatchObject({
+			isSame: false,
+			differentNames: [expect.stringContaining("o.a/o.b")],
+		});
 	});
 
 	test("finds a name that one function lacks or has another text for", () => {
@@ -745,12 +1102,15 @@ describe("on the code of the compiler", () => {
 	] as const)("in a %s", ([, options]) => {
 		// The least of each that the compiler has, with room for it to change.
 		test.for([
-			["function that only uses its own names", "declarations", 100],
-			["function, given the other names that it uses", "functions", 2_200],
-			["run of statements", "statements", 7_800],
-			["expression", "expressions", 15_000],
-		] as const)("every supported %s lowers as before", ([, group, least]) => {
-			const sources = excerpts[group].map(({ source }) => source);
+			["function declaration", "declarations", "source", 600],
+			["function, given the other names that it uses", "functions", "source", 2_200],
+			["function", "functions", "open", 2_200],
+			["run of statements, given its names", "statements", "source", 7_800],
+			["run of statements", "statements", "open", 7_800],
+			["expression, given its names", "expressions", "source", 15_000],
+			["expression", "expressions", "open", 15_000],
+		] as const)("every supported %s lowers as before", ([, group, field, least]) => {
+			const sources = excerpts[group].map((excerpt) => excerpt[field]!);
 			// Declarations keep their names, which can be the same in two files.
 			const programs = group === "declarations" ? sources : [sources.join("\n")];
 			const comparisons = programs.map((source) => compareFrontends(source, options));

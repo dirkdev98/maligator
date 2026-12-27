@@ -5,10 +5,9 @@ import type { NameTable } from "./names.ts";
 /** A sealed body as text, an operation a line, for tests and debugging. */
 export function printHir(body: SealedBody, names: NameTable): string {
 	const reader = new BodyReader(body, names);
-	const locals = Array.from({ length: reader.header(Header.locals) }, (_, slot) =>
-		reader.name(reader.localName(slot)),
-	);
-	const parameters = locals.slice(0, reader.header(Header.parameters)).join(", ");
+	const parameters = Array.from({ length: reader.header(Header.parameters) }, (_, slot) =>
+		reader.bindingName(slot),
+	).join(", ");
 	const strict = reader.header(Header.flags) & BodyFlag.strict ? "strict " : "";
 	const lines = [
 		`${strict}function ${reader.name(reader.header(Header.name))}(${parameters})`,
@@ -18,7 +17,8 @@ export function printHir(body: SealedBody, names: NameTable): string {
 			case OperandKind.none:
 				return "";
 			case OperandKind.local:
-				return ` ${operand}=${locals[operand]}`;
+			case OperandKind.binding:
+				return ` ${operand}=${reader.bindingName(operand)}`;
 			case OperandKind.constant:
 				return ` ${reader.constant(operand)}`;
 			case OperandKind.name:

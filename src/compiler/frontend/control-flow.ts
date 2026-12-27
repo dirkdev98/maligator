@@ -5,6 +5,8 @@ import type { BodyReader } from "./hir.ts";
 
 /** Stands for a block or variable that there is no need for. */
 const NONE = -1;
+/** What the stack has for a function, or for an object with a method, that no code has to read. */
+export const UNREAD = -1;
 
 /**
  * Lowers the operations that make blocks. It knows where the regions around the current
@@ -123,7 +125,8 @@ export class ControlFlow {
 			}
 			case HirOp.Chain:
 				regions.push(builder.newBlock());
-				this.#link(last, position);
+				// What is known without a read is never null or undefined.
+				if (last !== UNREAD) this.#link(last, position);
 				break;
 			case HirOp.ChainLink:
 				this.#link(last, position);

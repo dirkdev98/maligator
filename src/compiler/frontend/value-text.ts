@@ -57,8 +57,8 @@ function pathText(
 	for (let pc = last; ; pc--) {
 		reader.seek(pc);
 		const { op, operand } = reader;
-		if (op === HirOp.ReadBinding)
-			return cut(reader.name(reader.localName(operand)) + links);
+		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding)
+			return cut(reader.bindingName(operand) + links);
 		if (op === HirOp.Call || op === HirOp.CallMethod) {
 			const callee = called?.get(origin + reader.position);
 			return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
@@ -86,7 +86,7 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 	const values: Array<ValueText> = [];
 	const push = (text: string, op = reader.op) => values.push({ text, op });
 	const pop = () => values.pop()!;
-	const local = () => reader.name(reader.localName(reader.operand));
+	const binding = () => reader.bindingName(reader.operand);
 	const named = (object: ValueText) => linkText(object, reader.name(reader.operand));
 	/** An update keeps its own text when it stores its value. Any other store has the target's. */
 	const store = (value: ValueText, target: string) =>
@@ -117,13 +117,21 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push("undefined");
 				break;
 			case HirOp.ReadBinding:
-				push(local());
+			case HirOp.ProbeBinding:
+			case HirOp.CalleeBinding:
+			case HirOp.BindingTarget:
+				push(binding());
 				break;
 			case HirOp.DeleteBinding:
-				push(`(delete ${local()})`);
+				push(`(delete ${pop().text})`);
 				break;
 			case HirOp.WriteBinding:
-				store(pop(), local());
+				store(pop(), binding());
+				break;
+			case HirOp.SetBinding:
+				store(pop(), pop().text);
+				break;
+			case HirOp.BindingName:
 				break;
 			case HirOp.GetNamed:
 				push(named(pop()));

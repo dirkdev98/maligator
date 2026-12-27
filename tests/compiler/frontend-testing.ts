@@ -5,9 +5,15 @@ import { runInThisContext } from "node:vm";
 import { parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import { PositionName } from "../../src/compiler/abi.ts";
+import { BUILTINS } from "../../src/compiler/builtins.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
-import { BodyFlag, BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
+import {
+	BodyFlag,
+	BodyReader,
+	Header,
+	outerNames,
+} from "../../src/compiler/frontend/hir.ts";
 import type { SealedBody } from "../../src/compiler/frontend/hir.ts";
 import { lowerBody } from "../../src/compiler/frontend/lower.ts";
 import type { LoweredBody } from "../../src/compiler/frontend/lower.ts";
@@ -18,15 +24,20 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
 import {
 	BINARY_OPERATORS,
+	GlobalRead,
+	GlobalWrite,
 	namedKind,
 	Op,
 	OPERAND_SHAPE,
 	OperandColumn,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
+import type { ModuleTarget } from "../../src/compiler/module-names.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
 import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
@@ -44,23 +55,60 @@ export function parsed(source: string, options = MODULE): ParsedProgram {
 	return program;
 }
 
+/** What a function is in, besides its place in that. */
+export interface Surroundings {
+	/** The code before it, which only the production frontend reads. */
+	readonly before?: string;
+	readonly control?: AnalyzeOptions;
+}
+
+/** The answers and the options that the production frontend has for a module. */
+interface Module {
+	readonly moduleTarget: (name: string) => ModuleTarget;
+	readonly options: AnalyzeOptions;
+}
+
+/** A module that declares nothing. */
+const EMPTY: Module = { moduleTarget: () => GLOBAL_MODULE_TARGET, options: {} };
+
 /** What a body whose function is at offset `origin` lowers to, checked at both levels. */
-export function lowered(body: SealedBody, names: NameTable, origin: number): LoweredBody {
+export function lowered(
+	body: SealedBody,
+	names: NameTable,
+	origin: number,
+	{ moduleTarget, options }: Module = EMPTY,
+): LoweredBody {
 	verifyHir(body, names);
 	const reader = new BodyReader(body, names);
 	const result = lowerBody(body, names, {
 		family: reader.name(reader.header(Header.name)),
 		origin,
-		fixedBuiltins: true,
+		fixedBuiltins: options.mutablePrimordials !== true,
+		script: options.script !== undefined,
+		answers: outerNames(body, names).map((name) => moduleTarget(name)),
+		reject: (offset, message) => {
+			throw new Error(`${message} @${offset}`);
+		},
 	});
 	verifySsa(result.ir);
 	return result;
 }
 
-/** The functions that `source` declares, in its order, through the new frontend. */
-export function loweredByCandidate(source: string, options = MODULE): Array<LoweredBody> {
+/**
+ * The functions that `source` declares, in its order, through the new frontend. The production
+ * frontend has the answers for the names from outside them.
+ */
+export function loweredByCandidate(
+	source: string,
+	options = MODULE,
+	around: Surroundings = {},
+): Array<LoweredBody> {
 	const { names, functions } = parsed(source, options);
-	return functions.map(({ body, start }) => lowered(body, names, start));
+	// The production frontend can't take the largest functions, which use no such names.
+	const hasOuterNames = functions.some(({ body }) => body[Header.outers]! > 0);
+	const module = hasOuterNames ? controlModule(source, options, around) : EMPTY;
+	const origin = around.before?.length ?? 0;
+	return functions.map(({ body, start }) => lowered(body, names, origin + start, module));
 }
 
 type ControlDeclaration = ReturnType<
@@ -73,18 +121,42 @@ interface ControlFunction {
 	readonly names: ControlDeclaration["names"];
 }
 
-/** The same functions through the production frontend. */
-export function loweredByControl(
+/** A module of the production frontend that ends in `source`, which starts at `start`. */
+export function controlModule(
 	source: string,
 	options = MODULE,
-): Array<ControlFunction> {
-	const { declarations } = lowerModuleDeclarations("main.js", "dependency", source, {
+	{ before = "", control = {} }: Surroundings = {},
+) {
+	const analyzeOptions: AnalyzeOptions = {
 		digest: sha256,
 		...(options.goal === "script"
 			? { script: options.strict ? "strict" : "sloppy" }
 			: {}),
-	});
+		...control,
+	};
+	const text = before + source;
+	return {
+		...lowerModuleDeclarations("main.js", "dependency", text, analyzeOptions),
+		options: analyzeOptions,
+		start: before.length,
+	};
+}
+
+/** The same functions through the production frontend. */
+export function loweredByControl(
+	source: string,
+	options = MODULE,
+	around: Surroundings = {},
+): Array<ControlFunction> {
+	return functionsOf(controlModule(source, options, around));
+}
+
+function functionsOf({
+	declarations,
+	start,
+}: ReturnType<typeof controlModule>): Array<ControlFunction> {
 	return declarations
+		.filter((declaration) => declaration.start >= start)
 		.flatMap(({ families, names }) =>
 			Array.from(families.values(), ({ ir }) => ({ ir, names })),
 		)
@@ -155,6 +227,9 @@ const RUNTIME_OPERATIONS: Partial<Record<RuntimeName, Evaluate>> = {
 	assignConstant: () => {
 		throw new TypeError("Assignment to constant variable.");
 	},
+	referenceError: (message) => {
+		throw new ReferenceError(String(message));
+	},
 	// A proxy can be constructed when its target can, which doesn't run for that.
 	construct: inStrictCode(`(type, text, ...values) => {
 		try {
@@ -169,14 +244,33 @@ const RUNTIME_OPERATIONS: Partial<Record<RuntimeName, Evaluate>> = {
 	stringCharCodeAtCall: inStrictCode(CALL_WITH_ONE),
 };
 
+/** Those that need the global object of the program: the source of a function that does it. */
+const GLOBAL_OPERATIONS: Partial<Record<RuntimeName, string>> = {
+	globalObject: "() => globalThis",
+	hasGlobal: "(name) => name in globalThis",
+	deleteGlobal: "(name) => delete globalThis[name]",
+};
+
 /** How many operations `evaluated` runs before it takes a function for one that never ends. */
 const STEPS = 100_000;
 
-/** Runs a function on `values`, as its SSA says and not its source. */
+/**
+ * Runs a function on `values`, as its SSA says and not its source. For the names from outside
+ * it, `outside` evaluates a script where those are declared.
+ */
 export function evaluated(
 	{ ir, names }: LoweredBody,
 	values: ReadonlyArray<unknown>,
+	outside: (script: string) => unknown = (script) => runInThisContext(script),
 ): unknown {
+	const inScope = (source: string) => outside(source) as Evaluate;
+	const assign = (name: string, value: unknown, isStrict: boolean) =>
+		inScope(`${isStrict ? '"use strict"; ' : ""}(value) => { ${name} = value }`)(value);
+	const localFunction = (index: number) => {
+		const callee = ir.callees[index]!;
+		if (callee.kind !== "local") throw new Error(`${ir.name} calls a ${callee.kind}`);
+		return inScope(callee.family);
+	};
 	const results = new Array<unknown>(ir.length);
 	let index = 0;
 	for (let step = 0; step < STEPS; step++) {
@@ -204,8 +298,38 @@ export function evaluated(
 					return null;
 				case Op.Undefined:
 					return undefined;
-				case Op.Runtime:
-					return RUNTIME_OPERATIONS[RUNTIME[a]!.name]!(...list());
+				case Op.Runtime: {
+					const { name } = RUNTIME[a]!;
+					const operation = RUNTIME_OPERATIONS[name] ?? inScope(GLOBAL_OPERATIONS[name]!);
+					return operation(...list());
+				}
+				case Op.Global: {
+					const name = ir.names[a]!;
+					return outside(
+						b === GlobalRead.typeof ? `"${name}" in globalThis ? ${name} : void 0` : name,
+					);
+				}
+				case Op.SetGlobal:
+					return assign(ir.names[a]!, results[c], b === GlobalWrite.strict);
+				case Op.ModuleRead:
+					return outside(ir.names[b]!);
+				case Op.ModuleAssign: {
+					const [, name, value] = list();
+					return assign(name as string, value, true);
+				}
+				case Op.ConstantRead:
+					return outside(ir.constantRefs[a]!.name);
+				case Op.FunctionValue:
+					return localFunction(a);
+				case Op.Call:
+					return localFunction(a)(...list());
+				case Op.BuiltinCall: {
+					const { owner, name } = BUILTINS[a]!;
+					return inScope(`${owner}.${name}`)(...list());
+				}
+				case Op.ToNumber:
+					// Unlike the operator, a call of `Number` converts a BigInt.
+					return b === 1 ? Number(results[a]) : OPERATORS.get(op)!(results[a]);
 				case Op.GetNamed:
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:
@@ -319,14 +443,70 @@ export function withoutReceiver(ir: FamilyIr): FamilyIr {
 	};
 }
 
+/**
+ * `source` with another name for its labels called `arguments`, if it has any. The control takes
+ * such a name for a use of the arguments, and makes the object of them for it.
+ */
+function withoutArgumentsLabels(source: string, options: ParseOptions): string {
+	if (!/arguments|\\u/.test(source)) return source;
+	const isModule = options.goal === "module";
+	const parse = isModule ? parseModule : parseScript;
+	let text = source;
+	const program = parse(source, { ranges: true, next: true, webcompat: !isModule });
+	traverseEstree(program, (node) => {
+		const isJump = node.type === "BreakStatement" || node.type === "ContinueStatement";
+		const label = isJump || node.type === "LabeledStatement" ? node.label : undefined;
+		if (label?.name === "arguments") {
+			const { start = 0, end = 0 } = label;
+			text = `${text.slice(0, start)}${"argumentz".padEnd(end - start)}${text.slice(end)}`;
+		}
+		return true;
+	});
+	return text;
+}
+
 function numericLiterals(text: string): Array<string> {
 	const literals: Array<string> = [];
 	parseScript(text, {
+		webcompat: true,
 		onToken: (kind: string, start: number, end: number) => {
 			if (kind === "NumericLiteral") literals.push(text.slice(start, end));
 		},
 	});
 	return literals;
+}
+
+interface Match {
+	readonly isSame: boolean;
+	/** Whether it is the same without a receiver that only the control makes. */
+	readonly withoutReceiver: boolean;
+	/** Whether it is compared without the decimals that the control misreads. */
+	readonly misreadDecimal: boolean;
+	/** The names of values that differ. */
+	readonly differentNames: ReadonlyArray<string>;
+}
+
+/** Compares one function in both frontends. `sloppyText` is its source if it isn't strict. */
+export function matchOf(
+	candidate: ControlFunction,
+	control: ControlFunction,
+	sloppyText = "",
+): Match {
+	const misread = misreadDecimals(sloppyText);
+	const [actual, expected] =
+		misread.size > 0 ? withoutMisread(candidate, control, misread) : [candidate, control];
+	const isSame = isDeepStrictEqual(actual.ir, expected.ir);
+	const isSameButReceiver =
+		!isSame &&
+		!actual.ir.op.includes(Op.This) &&
+		isDeepStrictEqual(actual.ir, withoutReceiver(expected.ir));
+	const names = differentNames(actual, expected);
+	return {
+		isSame: (isSame || isSameButReceiver) && names.length === 0,
+		withoutReceiver: isSameButReceiver,
+		misreadDecimal: misread.size > 0,
+		differentNames: names,
+	};
 }
 
 export interface Comparison {
@@ -336,6 +516,8 @@ export interface Comparison {
 	withoutReceiver: number;
 	/** How many of those are the same but for a decimal that the control misreads. */
 	misreadDecimal: number;
+	/** How many of those are the same but for what the control makes for a label. */
+	argumentsLabel: number;
 	/** How many names of values the functions that are the same have. */
 	names: number;
 	/**
@@ -345,49 +527,63 @@ export interface Comparison {
 	readonly different: Array<string>;
 }
 
-/** Compares each declaration in `source` with the same one in the other frontend. */
-export function compareFrontends(source: string, options = MODULE): Comparison {
+/**
+ * Compares each declaration in `source` with the same one in the other frontend. A script can
+ * declare a name twice. It then only ever runs the last one, which is all that the control has,
+ * so the others are only checked.
+ */
+export function compareFrontends(
+	source: string,
+	options = MODULE,
+	around: Surroundings = {},
+): Comparison {
 	const identity = ({ name, entry }: FamilyIr) => `${name}@${entry}`;
 	const { names, functions } = parsed(source, options);
-	const control = new Map(
-		loweredByControl(source, options).map((each) => [identity(each.ir), each]),
+	const module = controlModule(source, options, around);
+	const byIdentity = (of: ReturnType<typeof controlModule>) =>
+		new Map(functionsOf(of).map((each) => [identity(each.ir), each]));
+	const control = byIdentity(module);
+	const relabeled = withoutArgumentsLabels(source, options);
+	const controlWithoutLabels =
+		relabeled === source
+			? control
+			: byIdentity(controlModule(relabeled, options, around));
+	const declarations = new Map(
+		functions.map(({ body, start }) => {
+			const result = lowered(body, names, module.start + start, module);
+			return [result.ir.name, { result, body, start }];
+		}),
 	);
 	const comparison: Comparison = {
 		same: 0,
 		withoutReceiver: 0,
 		misreadDecimal: 0,
+		argumentsLabel: 0,
 		names: 0,
 		different: [],
 	};
-	for (const { body, start } of functions) {
-		let candidate: ControlFunction = lowered(body, names, start);
-		const id = identity(candidate.ir);
-		let expected = control.get(id);
+	for (const { result, body, start } of declarations.values()) {
+		const id = identity(result.ir);
+		const original = control.get(id);
+		const expected = controlWithoutLabels.get(id);
 		control.delete(id);
-		if (expected === undefined) {
+		if (original === undefined || expected === undefined) {
 			comparison.different.push(id);
 			continue;
 		}
-		let misread = false;
-		if ((body[Header.flags]! & BodyFlag.strict) === 0) {
-			const values = misreadDecimals(source.slice(start, start + body[Header.length]!));
-			misread = values.size > 0;
-			if (misread) [candidate, expected] = withoutMisread(candidate, expected, values);
+		const isStrict = (body[Header.flags]! & BodyFlag.strict) !== 0;
+		const text = source.slice(start, start + body[Header.length]!);
+		const match = matchOf(result, expected, isStrict ? "" : text);
+		if (!match.isSame) {
+			comparison.different.push([id, ...match.differentNames].join());
+			continue;
 		}
-		const { ir } = candidate;
-		const isSame = isDeepStrictEqual(ir, expected.ir);
-		const isSameButReceiver =
-			!isSame &&
-			!ir.op.includes(Op.This) &&
-			isDeepStrictEqual(ir, withoutReceiver(expected.ir));
-		const wrongNames = differentNames(candidate, expected);
-		if ((isSame || isSameButReceiver) && wrongNames.length === 0) {
-			comparison.same++;
-			for (const kind of Object.values(PositionName))
-				comparison.names += candidate.names[kind].size;
-			if (isSameButReceiver) comparison.withoutReceiver++;
-			if (misread) comparison.misreadDecimal++;
-		} else comparison.different.push([id, ...wrongNames].join());
+		comparison.same++;
+		for (const kind of Object.values(PositionName))
+			comparison.names += result.names[kind].size;
+		if (match.withoutReceiver) comparison.withoutReceiver++;
+		if (match.misreadDecimal) comparison.misreadDecimal++;
+		if (!isDeepStrictEqual(original.ir, expected.ir)) comparison.argumentsLabel++;
 	}
 	comparison.different.push(...control.keys());
 	return comparison;
@@ -410,6 +606,8 @@ export function differentNames(
 export interface Excerpt {
 	readonly at: string;
 	readonly source: string;
+	/** For respelled code: the same with the names from around it left out of its parameters. */
+	readonly open?: string;
 }
 
 /**
@@ -418,7 +616,7 @@ export interface Excerpt {
  * code, only the first with the same text is here.
  */
 export interface Excerpts {
-	/** Function declarations that need nothing besides what the frontend supports. */
+	/** Function declarations that only need what the frontend supports, as they are. */
 	readonly declarations: Array<Excerpt>;
 	/** All other function declarations, as they are. */
 	readonly others: Array<Excerpt>;
@@ -482,8 +680,8 @@ function collect(
 		return {
 			at,
 			source: `function ${name}${code}`,
+			open: `function ${name}(${parameters.join(", ")}) ${body}`,
 			code,
-			hasOutside: outside.length > 0,
 		};
 	};
 	const add = (group: Array<Excerpt>, excerpt: Respelled) => {
@@ -524,9 +722,10 @@ function collect(
 					body!.type === "BlockStatement" ? slice(body) : `{ return ${slice(body!)}; }`;
 				const excerpt = isPlain ? excerptOf([body!], code, parameters) : undefined;
 				if (node.type === "FunctionDeclaration")
-					(excerpt && !excerpt.hasOutside ? excerpts.declarations : excerpts.others).push(
-						{ at: `${file}:${node.start}`, source: slice(node) },
-					);
+					(excerpt ? excerpts.declarations : excerpts.others).push({
+						at: `${file}:${node.start}`,
+						source: slice(node),
+					});
 				if (excerpt === undefined) return true;
 				add(excerpts.functions, excerpt);
 				return false;
@@ -563,7 +762,6 @@ function collect(
 interface Respelled extends Excerpt {
 	/** What follows the name of the function. */
 	readonly code: string;
-	readonly hasOutside: boolean;
 }
 
 /** What is around a node in an excerpt, and what is found in it. */

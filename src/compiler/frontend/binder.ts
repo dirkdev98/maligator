@@ -108,26 +108,30 @@ export class Binder {
 	}
 
 	/**
-	 * Closes the scope of a function. Returns the position of its first use of a name that it
-	 * doesn't declare, if there is one, and forgets those uses.
+	 * Closes the scope of a function. Each name that it uses and doesn't declare gets one slot
+	 * outside it, whatever is around the function. Returns where `implicit`, which every
+	 * function has without a declaration, is used first if it is such a name.
 	 */
-	closeFunction(writer: BodyWriter): number | undefined {
+	closeFunction(writer: BodyWriter, implicit: number): number | undefined {
 		// Not when a block closes: a `var` in it has its row among those of the block.
 		this.#rowsEnd = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.rows]!;
 		this.closeScope(writer);
 		let first: number | undefined;
 		// An iterator would be two objects for every function, most of which use only their own names.
 		for (let index = 0; index < this.#waiting.length; index++) {
-			const at = this.#waiting[index]! * NAME_LENGTH + Name.use;
-			for (
-				let use = this.#names[at]!;
-				use !== 0;
-				use = earlier(use, writer.operand(use - 1))
-			) {
-				const position = writer.position(use - 1);
-				if (first === undefined || position < first) first = position;
-			}
+			const name = this.#waiting[index]!;
+			const at = name * NAME_LENGTH + Name.use;
+			let use = this.#names[at]!;
+			// A scope declared the name, or it was a label.
+			if (use === 0) continue;
 			this.#names[at] = 0;
+			const operand = writer.outer(name, writer.position(use - 1));
+			do {
+				const position = writer.position(use - 1);
+				if (name === implicit && (first === undefined || position < first))
+					first = position;
+				use = earlier(use, writer.settle(use - 1, operand));
+			} while (use !== 0);
 		}
 		this.#waiting.length = 0;
 		return first;
