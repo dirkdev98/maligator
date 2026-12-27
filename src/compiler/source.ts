@@ -1,5 +1,5 @@
 import { isParseError, parseModule, parseScript } from "meriyah";
-import type { ESTree, ParseError } from "meriyah";
+import type { ESTree, Options as MeriyahOptions, ParseError } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
@@ -120,6 +120,7 @@ import {
 	finishArrayIteration,
 	finishForOf,
 } from "./iteration-emission.ts";
+import { jsonErrorOffset } from "./json-diagnostics.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
 import type { LimitsName } from "./limits.ts";
@@ -133,12 +134,29 @@ import type {
 } from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
+	appendScriptDeclaration,
+	emitEvalBlockFunction,
+	emitEvalRecord,
+	emitEvalRecordDeclaration,
+	emitGlobalEvalDeclarations,
+	emitScriptCompletion,
+	emitCommonJSBody,
+	emitCommonJSJson,
+	emitHoistedModuleFunction,
+	emitLoadedModule,
+	emitModuleLauncher,
+	emitScriptBlockFunction,
+	emitScriptDeclarations,
+	emitSourceBuiltinPublication,
+	moduleExportSlot,
+} from "./module-body-emission.ts";
+import type { LoadedExport, ScriptDeclarationPlan } from "./module-body-emission.ts";
+import {
 	GLOBAL_MODULE_TARGET,
 	IMMUTABLE_GLOBALS,
 	emitCreatedRequire,
 	emitGlobalWrite,
 	emitModuleCellInitialize,
-	emitModuleCellRead,
 	emitModuleNameDelete,
 	emitModuleNameRead,
 	emitModuleNameWrite,
@@ -196,19 +214,18 @@ import type {
 	JumpTarget,
 	ProtectionStack,
 } from "./protected-regions.ts";
-import {
-	ALIAS_REQUEST_PREFIX,
-	aliasedRequest,
-	replaceAliasedRequests,
-} from "./request-aliases.ts";
-import type { RequestAliases } from "./request-aliases.ts";
+import { replaceAliasedRequests } from "./request-aliases.ts";
+import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "./request-names.ts";
+import type { RequestAliases } from "./request-names.ts";
 import {
 	MAX_STRING_CONCAT_INPUTS,
 	runtime,
 	singleArgumentMethodCall,
 } from "./runtime-operations.ts";
 import { beginCachedSite, emitImportMeta, finishCachedSite } from "./site-emission.ts";
+import { isLineTerminator, lineStarts } from "./source-locations.ts";
 import { emitRuntime, SsaBuilder } from "./ssa.ts";
+import { emitString } from "./string-emission.ts";
 import {
 	beginAsync,
 	emitAsyncReturn,
@@ -512,7 +529,7 @@ interface LoadedLinks {
 	readonly namespaces: Map<string, number>;
 	readonly instantiates: () => boolean;
 	/** What holds each export the module defines itself, in the order of its outline. */
-	readonly exports: Array<{ readonly family: string; readonly slot?: number }>;
+	readonly exports: Array<LoadedExport>;
 }
 
 /** Names a request apart from an `import defer` of the same module. */
@@ -558,20 +575,7 @@ interface ModuleContext {
  * the specification creates its bindings. Lexical bindings and the Annex B flags of
  * block functions live in cells of the body; the rest are global object properties.
  */
-interface ScriptDeclarations {
-	readonly lexical: ReadonlyArray<{
-		readonly name: string;
-		readonly slot: number;
-		readonly constant: boolean;
-	}>;
-	readonly functions: ReadonlyArray<string>;
-	readonly vars: ReadonlyArray<string>;
-	/**
-	 * The names of block functions Annex B may also bind as global vars, where the
-	 * script declares no var or function of that name, with the cell that tells
-	 * whether instantiation bound it.
-	 */
-	readonly blockVars: ReadonlyArray<{ readonly name: string; readonly slot: number }>;
+interface ScriptDeclarations extends ScriptDeclarationPlan {
 	/**
 	 * The block functions whose evaluation assigns the global var, with the cell of
 	 * their name in `blockVars`, or undefined where a var or function declaration
@@ -710,6 +714,29 @@ function isNeverNullish(node: ESTree.Expression): boolean {
 
 /** Meriyah's internal phase bits avoid enabling unrelated syntax via `next`. */
 const IMPORT_PHASE_FEATURES = 2 | 4;
+
+/** The grammar shared by control compilation and original-source diagnostics. */
+export function controlGrammarOptions(
+	goal: "commonjs" | "module" | "sloppy" | "strict",
+	onToken?: MeriyahOptions["onToken"],
+): MeriyahOptions & { readonly features: number } {
+	// Lexical checking catches the redeclaration early errors before lowering.
+	return {
+		loc: true,
+		ranges: true,
+		lexical: true,
+		features: IMPORT_PHASE_FEATURES,
+		...(goal === "module"
+			? {}
+			: {
+					webcompat: true,
+					...(goal === "commonjs"
+						? { globalReturn: true }
+						: { impliedStrict: goal === "strict" }),
+				}),
+		...(onToken === undefined ? {} : { onToken }),
+	};
+}
 
 interface JumpScope {
 	readonly break: JumpTarget;
@@ -952,13 +979,6 @@ function lowerModule(
 	const lap = stageProfile && stageTimer(stageProfile);
 	let program: ESTree.Program;
 	try {
-		// `lexical` reports the redeclaration early errors, which Node raises as well.
-		const parseOptions = {
-			loc: true,
-			ranges: true,
-			lexical: true,
-			features: IMPORT_PHASE_FEATURES,
-		};
 		if (json)
 			program = {
 				type: "Program",
@@ -968,19 +988,20 @@ function lowerModule(
 				end: text.length,
 			};
 		else if (options.commonJS) {
-			program = runGrammar(frontend, "parse", "commonjs", text, parseScript, {
-				...parseOptions,
-				globalReturn: true,
-				webcompat: true,
-			});
+			program = runGrammar(
+				frontend,
+				"parse",
+				"commonjs",
+				text,
+				parseScript,
+				controlGrammarOptions("commonjs"),
+			);
 			// A module that a program loads at run time has Node's `Module.prototype.require`.
 			if (!options.loaded) replaceModuleRequire(program, text, frontend);
 			if (aliases) replaceAliasedRequests(program, aliases, true);
 		} else if (options.script) {
 			const scriptOptions = {
-				...parseOptions,
-				webcompat: true,
-				impliedStrict: options.script === "strict",
+				...controlGrammarOptions(options.script),
 			};
 			program = runGrammar(frontend, "parse", "script", text, parseScript, {
 				...scriptOptions,
@@ -1003,7 +1024,7 @@ function lowerModule(
 					"module",
 					text,
 					parseModule,
-					parseOptions,
+					controlGrammarOptions("module"),
 				);
 				if (aliases) replaceAliasedRequests(parsed, aliases, false);
 				return parsed;
@@ -1941,13 +1962,7 @@ function lowerModule(
 				entry = {
 					kind: "state",
 					symbol: familySymbol(id, role, MODULE_BODY),
-					// A function of another module can have a deferred one evaluated.
-					slot: moduleCell(
-						binding.slot,
-						binding.hoisted && binding.filled !== true
-							? { ...binding, settled: false }
-							: binding,
-					),
+					slot: moduleExportSlot(binding),
 					local,
 					...secondName,
 					...(constantNames.has(local) ? { definitions } : {}),
@@ -3492,23 +3507,6 @@ function callPosition(text: string, { callee, optional }: ESTree.CallExpression)
 	return bracketAt(text, callee.end, optional, "(");
 }
 
-function isLineTerminator(code: number): boolean {
-	return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
-}
-
-/** Where each line of `text` starts, by ECMAScript's line terminators, as V8 counts lines. */
-function lineStarts(text: string): Int32Array {
-	const starts = [0];
-	const { length } = text;
-	for (let at = 0; at < length; at++) {
-		const code = text.charCodeAt(at);
-		if ((code > 0x0d && code < 0x2028) || !isLineTerminator(code)) continue;
-		if (code === 0x0d && text.charCodeAt(at + 1) === 0x0a) at++;
-		starts.push(at + 1);
-	}
-	return Int32Array.from(starts);
-}
-
 function exportName(node: ESTree.Identifier | ESTree.Literal): string {
 	return node.type === "Identifier" ? node.name : String(node.value);
 }
@@ -3526,67 +3524,6 @@ function onlyProperty(
 		exportName(property.key as ESTree.PropertyName) === name
 		? (property.value as ESTree.Expression)
 		: undefined;
-}
-
-const JSON_SPACE = /[\t\n\r ]*/y;
-const JSON_TOKEN =
-	/([{}[\],:])|("[ !#-[\]-\uFFFF]*(?:\\(?:["\\/bfnrt]|u[\dA-Fa-f]{4})[ !#-[\]-\uFFFF]*)*")|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?|true|false|null/y;
-
-/**
- * Where the first token starts that keeps `text` from being JSON, if any. `JSON.parse`
- * decides whether it is, but engines word its error differently and only some of them
- * give a position.
- */
-function jsonErrorOffset(text: string): number | undefined {
-	try {
-		runGrammar(syntaxProfile, "json-validation", "json", text, JSON.parse, undefined);
-		return undefined;
-	} catch {
-		return runGrammar(
-			syntaxProfile,
-			"json-diagnostic",
-			"json",
-			text,
-			invalidJsonOffset,
-			undefined,
-		);
-	}
-}
-
-function invalidJsonOffset(text: string): number {
-	const closers: Array<string> = [];
-	let expected: "value" | "element" | "key" | "member" | "colon" | "separator" = "value";
-	for (let offset = 0; ;) {
-		JSON_SPACE.lastIndex = offset;
-		JSON_SPACE.test(text);
-		offset = JSON_TOKEN.lastIndex = JSON_SPACE.lastIndex;
-		const [token, mark, string] = JSON_TOKEN.exec(text) ?? [];
-		if (token === undefined) return offset;
-		const closes =
-			mark !== undefined &&
-			mark === closers.at(-1) &&
-			(expected === "separator" || expected === "element" || expected === "member");
-		if (closes) {
-			closers.pop();
-			expected = "separator";
-		} else if (expected === "value" || expected === "element") {
-			if (mark === "{" || mark === "[") {
-				closers.push(mark === "{" ? "}" : "]");
-				expected = mark === "{" ? "member" : "element";
-			} else if (mark === undefined) expected = "separator";
-			else return offset;
-		} else if (expected === "key" || expected === "member") {
-			if (string === undefined) return offset;
-			expected = "colon";
-		} else if (expected === "colon") {
-			if (mark !== ":") return offset;
-			expected = "value";
-		} else {
-			if (mark !== "," || closers.length === 0) return offset;
-			expected = closers.at(-1) === "}" ? "key" : "value";
-		}
-		offset += token.length;
-	}
 }
 
 /**
@@ -5345,59 +5282,17 @@ class FamilyLowering {
 			this.#initialize("<eval environment>", this.builder.emit(Op.Param, NO_SOURCE, 0));
 		}
 		if (topLevelAwait) this.#startAsync(statements[0]?.start ?? 0);
-		if (script && !this.#context.evalCode)
-			this.#instantiateScript(script, statements[0]?.start ?? 0);
-		if (commonJSExports) {
-			const builder = this.builder;
-			const wrapper = builder.emit(
-				Op.FunctionValue,
-				NO_SOURCE,
-				builder.callee({ kind: "local", family: COMMONJS_WRAPPER }),
-			);
-			const value = emitRuntime(this.builder, "requireCommonJS", NO_SOURCE, [wrapper]);
-			let done: number | undefined;
-			if (this.#context.entry) {
-				// Running a CommonJS entry by itself does not read its own exported properties.
-				const path = builder.emit(
-					Op.String,
-					NO_SOURCE,
-					builder.propertyName(moduleFile(this.#context.id)),
-				);
-				const requested = emitRuntime(this.builder, "hasModuleNamespace", NO_SOURCE, [
-					path,
-				]);
-				const snapshot = builder.newBlock();
-				done = builder.newBlock();
-				builder.branch(requested, snapshot, done, NO_SOURCE);
-				builder.seal(snapshot);
-				builder.switchTo(snapshot);
-			}
-			for (const [slot, name] of commonJSExports.entries()) {
-				const result =
-					name === "default" || name === "module.exports"
-						? value
-						: emitRuntime(this.builder, "snapshotCommonJSExport", NO_SOURCE, [
-								value,
-								builder.emit(Op.String, NO_SOURCE, builder.propertyName(name)),
-							]);
-				emitModuleCellInitialize(
-					builder,
-					{
-						kind: "state",
-						slot,
-						hoisted: false,
-						mutable: false,
-					},
-					NO_SOURCE,
-					result,
-				);
-			}
-			if (done !== undefined) {
-				builder.jump(done, NO_SOURCE);
-				builder.seal(done);
-				builder.switchTo(done);
-			}
+		if (script && !this.#context.evalCode) {
+			emitScriptDeclarations(this.builder, script, statements[0]?.start ?? 0);
+			this.#scriptBlockFunctions = script.blockFunctions;
 		}
+		if (commonJSExports)
+			emitCommonJSBody(
+				this.builder,
+				moduleFile(this.#context.id),
+				this.#context.entry,
+				commonJSExports,
+			);
 		if (this.#context.evalCode || this.#context.runtimeScript) {
 			this.#completion = this.builder.newVariable();
 			writeCompletion(
@@ -5419,69 +5314,16 @@ class FamilyLowering {
 			this.#instantiateEval(script, statements, statements[0]?.start ?? 0);
 			this.#run(statements);
 		} else this.#statements(statements);
-		if (this.#completion !== undefined && !this.builder.terminated)
-			this.builder.emit(
-				Op.Return,
-				NO_SOURCE,
-				this.builder.read(this.#completion, NO_SOURCE),
+		emitScriptCompletion(this.builder, this.#completion);
+		if (sourceBuiltin !== undefined && !this.builder.terminated)
+			emitSourceBuiltinPublication(this.builder, sourceBuiltin.id, () =>
+				this.#staticIdentifier(
+					{ type: "Identifier", name: sourceBuiltin.commonJSExport },
+					GlobalRead.strict,
+				),
 			);
-		if (sourceBuiltin !== undefined && !this.builder.terminated) {
-			const name = this.builder.emit(
-				Op.String,
-				NO_SOURCE,
-				this.builder.propertyName(sourceBuiltin.id),
-			);
-			const value = this.#staticIdentifier(
-				{ type: "Identifier", name: sourceBuiltin.commonJSExport },
-				GlobalRead.strict,
-			);
-			emitRuntime(this.builder, "publishSourceBuiltin", NO_SOURCE, [name, value]);
-		}
 		if (this.#async) finishAsync(this.builder, this.#protections!, this.#async);
 		this.#finish(false);
-	}
-
-	/**
-	 * GlobalDeclarationInstantiation, which the runtime performs, since what a script
-	 * may declare depends on the global object and on the scripts that ran before it.
-	 */
-	#instantiateScript(script: ScriptDeclarations, position: number): void {
-		const builder = this.builder;
-		const callee = (family: string) =>
-			builder.emit(Op.FunctionValue, position, builder.callee({ kind: "local", family }));
-		const operands: Array<number> = [];
-		const declare = (kind: number, name: string, value: number) =>
-			operands.push(
-				builder.number(kind, position),
-				builder.emit(Op.String, position, builder.propertyName(name)),
-				value,
-			);
-		operands.push(callee(MODULE_BODY));
-		for (const { name, slot, constant } of script.lexical)
-			declare(
-				constant ? ScriptDeclaration.const : ScriptDeclaration.let,
-				name,
-				builder.number(slot, position),
-			);
-		for (const name of script.functions)
-			declare(ScriptDeclaration.function, name, callee(name));
-		for (const name of script.vars)
-			declare(ScriptDeclaration.var, name, builder.emit(Op.Undefined, position));
-		for (const { name, slot } of script.blockVars)
-			declare(ScriptDeclaration.blockFunction, name, builder.number(slot, position));
-		emitRuntime(this.builder, "scriptDeclarations", position, operands);
-		this.#scriptBlockFunctions = script.blockFunctions;
-	}
-
-	#nullPrototypeObject(position: number): number {
-		const builder = this.builder;
-		return builder.emit(
-			Op.Object,
-			position,
-			builder.literal([{ kind: "prototype", name: "" }]),
-			builder.operandList([builder.emit(Op.Null, position)]),
-			1,
-		);
 	}
 
 	#instantiateEval(
@@ -5507,22 +5349,7 @@ class FamilyLowering {
 				...annexB.map(({ id }) => id!.name),
 			])) {
 				if (existing.has(name)) continue;
-				const builder = this.builder;
-				const key = builder.emit(Op.String, position, builder.propertyName(name));
-				const found = emitRuntime(this.builder, "hasProperty", position, [key, record]);
-				const create = builder.newBlock();
-				const done = builder.newBlock();
-				builder.branch(found, done, create, position);
-				builder.seal(create);
-				builder.switchTo(create);
-				emitRuntime(this.builder, "defineField", position, [
-					record,
-					key,
-					builder.emit(Op.Undefined, position),
-				]);
-				builder.jump(done, position);
-				builder.seal(done);
-				builder.switchTo(done);
+				emitEvalRecordDeclaration(this.builder, record, name, position);
 			}
 			for (const statement of statements) {
 				const fn = declaredFunction(statement);
@@ -5535,33 +5362,26 @@ class FamilyLowering {
 			}
 			return;
 		}
-		const builder = this.builder;
 		const operands: Array<number> = [];
-		const declare = (kind: number, name: string, value: number) =>
-			operands.push(
-				builder.number(kind, position),
-				builder.emit(Op.String, position, builder.propertyName(name)),
-				value,
-			);
 		for (const statement of statements) {
 			const fn = declaredFunction(statement);
 			if (fn)
-				declare(
+				appendScriptDeclaration(
+					this.builder,
+					operands,
 					ScriptDeclaration.function,
 					fn.id!.name,
 					this.#ordinaryFunction(fn, fn.id!.name),
+					position,
 				);
 		}
-		const absent = builder.emit(Op.Undefined, position);
-		for (const name of declarations.vars) declare(ScriptDeclaration.var, name, absent);
-		for (const name of new Set(annexB.map(({ id }) => id!.name)))
-			declare(ScriptDeclaration.blockFunction, name, absent);
-		if (annexB.length > 0) this.#evalBlockFlags = this.#nullPrototypeObject(position);
-		if (operands.length > 0)
-			emitRuntime(this.builder, "evalDeclarations", position, [
-				this.#evalBlockFlags ?? absent,
-				...operands,
-			]);
+		this.#evalBlockFlags = emitGlobalEvalDeclarations(
+			this.builder,
+			operands,
+			declarations.vars,
+			new Set(annexB.map(({ id }) => id!.name)),
+			position,
+		);
 	}
 
 	#assignEvalVariable(name: ESTree.Identifier, value: number, position: number): void {
@@ -5585,67 +5405,18 @@ class FamilyLowering {
 
 	#bindEvalBlockFunction(node: ESTree.FunctionDeclaration, position: number): void {
 		const name = node.id!;
-		if (this.#evalBlockFlags === undefined) {
-			this.#assignEvalVariable(
-				name,
-				this.#readBinding(this.#lookup(name.name)!, position),
-				position,
-			);
-			return;
-		}
-		const builder = this.builder;
-		const allowed = emitRuntime(this.builder, "hasProperty", position, [
-			this.#string(name, name.name),
+		emitEvalBlockFunction(
+			this.builder,
+			name.name,
 			this.#evalBlockFlags,
-		]);
-		const assign = builder.newBlock();
-		const join = builder.newBlock();
-		builder.branch(allowed, assign, join, position);
-		builder.seal(assign);
-		builder.switchTo(assign);
-		this.#assignEvalVariable(
-			name,
-			this.#readBinding(this.#lookup(name.name)!, position),
+			name.start ?? 0,
+			() =>
+				this.#assignEvalVariable(
+					name,
+					this.#readBinding(this.#lookup(name.name)!, position),
+					position,
+				),
 			position,
-		);
-		builder.jump(join, position);
-		builder.seal(join);
-		builder.switchTo(join);
-	}
-
-	/**
-	 * What the loader of a module read at run time links and evaluates: the wrapper of a
-	 * CommonJS file. Of an ES module, an array of its body, its instantiation if it has
-	 * one, and a value with a cell slot for each export it defines itself, in order.
-	 */
-	#returnLoaded({ exports, instantiates }: LoadedLinks): void {
-		const builder = this.builder;
-		const family = (name: string) =>
-			builder.emit(
-				Op.FunctionValue,
-				NO_SOURCE,
-				builder.callee({ kind: "local", family: name }),
-			);
-		const values: Array<number> = [];
-		if (this.#context.scope.has(COMMONJS_WRAPPER)) {
-			builder.emit(Op.Return, NO_SOURCE, family(COMMONJS_WRAPPER));
-			return;
-		}
-		values.push(
-			family(MODULE_BODY),
-			instantiates() ? family(MODULE_INSTANTIATE) : builder.emit(Op.Undefined, NO_SOURCE),
-		);
-		for (const { family: name, slot } of exports)
-			values.push(
-				family(name),
-				slot === undefined
-					? builder.emit(Op.Undefined, NO_SOURCE)
-					: builder.number(slot, NO_SOURCE),
-			);
-		builder.emit(
-			Op.Return,
-			NO_SOURCE,
-			builder.emit(Op.Array, NO_SOURCE, 0, builder.operandList(values), values.length),
 		);
 	}
 
@@ -5654,24 +5425,20 @@ class FamilyLowering {
 	 * linking puts ahead of it. Eval code's launcher returns the body's completion value.
 	 */
 	lowerLauncher(): void {
-		const builder = this.builder;
-		if (this.#context.loaded) {
-			this.#returnLoaded(this.#context.loaded);
-			this.#finish(false);
-			return;
-		}
-		const values = this.#context.evalBindings
-			? [builder.emit(Op.Param, NO_SOURCE, 0)]
-			: [];
-		const value = builder.emit(
-			Op.Call,
-			NO_SOURCE,
-			builder.callee({ kind: "local", family: MODULE_BODY }),
-			builder.operandList(values),
-			values.length,
-		);
-		if (this.#context.evalCode || this.#context.runtimeScript)
-			builder.emit(Op.Return, NO_SOURCE, value);
+		const { loaded } = this.#context;
+		if (loaded)
+			emitLoadedModule(
+				this.builder,
+				this.#context.scope.has(COMMONJS_WRAPPER),
+				loaded.instantiates(),
+				loaded.exports,
+			);
+		else
+			emitModuleLauncher(
+				this.builder,
+				this.#context.evalBindings !== undefined,
+				this.#context.evalCode || this.#context.runtimeScript,
+			);
 		this.#finish(false);
 	}
 
@@ -5696,36 +5463,7 @@ class FamilyLowering {
 		exported: boolean,
 	): void {
 		if (this.#context.json && this.name === COMMONJS_WRAPPER) {
-			const builder = this.builder;
-			const module = builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module);
-			const text = this.#context.text.replace(/^\uFEFF/u, "");
-			const broken = jsonErrorOffset(text);
-			if (broken !== undefined) {
-				const { line, column } = locate(lineStarts(text), broken);
-				emitRuntime(this.builder, "syntaxError", NO_SOURCE, [
-					builder.emit(
-						Op.Add,
-						NO_SOURCE,
-						builder.emit(
-							Op.GetNamed,
-							NO_SOURCE,
-							module,
-							builder.propertyName("filename"),
-						),
-						this.#string(node, `: invalid JSON at line ${line}, column ${column + 1}`),
-					),
-				]);
-			}
-			const value = emitRuntime(this.builder, "jsonModule", NO_SOURCE, [
-				this.#string(node, text),
-			]);
-			builder.emit(
-				Op.SetNamed,
-				NO_SOURCE,
-				module,
-				builder.propertyName("exports"),
-				value,
-			);
+			emitCommonJSJson(this.builder, this.#context.text, node.start ?? 0, syntaxProfile);
 			this.#finish(exported);
 			return;
 		}
@@ -6290,7 +6028,7 @@ class FamilyLowering {
 		this.#variableScope = scope;
 		this.#observesEvalVariables = true;
 		this.#declare(EVAL_VARIABLES, "const", false);
-		this.#initialize(EVAL_VARIABLES, this.#nullPrototypeObject(NO_SOURCE));
+		this.#initialize(EVAL_VARIABLES, emitEvalRecord(this.builder, NO_SOURCE));
 	}
 
 	#markEvalScope(nodes: ReadonlyArray<ESTree.Node>): void {
@@ -6334,12 +6072,10 @@ class FamilyLowering {
 	lowerInstantiation(functions: ReadonlyArray<ESTree.FunctionDeclaration>): void {
 		for (const declaration of functions) {
 			const name = declaration.id!.name;
-			const value = this.builder.emit(
-				Op.FunctionValue,
-				declaration.start ?? 0,
-				this.builder.callee({ kind: "local", family: name }),
-			);
-			this.#initialize(name, value);
+			const cell = this.#context.scope.get(name);
+			if (cell?.kind !== "state")
+				throw new Error(`${this.name}: \`${name}\` was not declared`);
+			emitHoistedModuleFunction(this.builder, name, cell, declaration.start ?? 0);
 		}
 		this.#finish(false);
 	}
@@ -6659,30 +6395,15 @@ class FamilyLowering {
 		flag: number | undefined,
 		position: number,
 	): void {
-		const builder = this.builder;
-		const name = node.id!;
-		const assign = () =>
-			emitGlobalWrite(
-				builder,
-				name.name,
-				position,
-				this.#readBinding(this.#lookup(name.name)!, position),
-				this.#strict,
-			);
-		if (flag === undefined) {
-			assign();
-			return;
-		}
-		const bound = emitModuleCellRead(builder, flag, { hoisted: true }, position);
-		const then = builder.newBlock();
-		const join = builder.newBlock();
-		builder.branch(bound, then, join, position);
-		builder.seal(then);
-		builder.switchTo(then);
-		assign();
-		builder.jump(join, position);
-		builder.seal(join);
-		builder.switchTo(join);
+		const name = node.id!.name;
+		emitScriptBlockFunction(
+			this.builder,
+			name,
+			flag,
+			() => this.#readBinding(this.#lookup(name)!, position),
+			this.#strict,
+			position,
+		);
 	}
 
 	#labeled(statement: ESTree.LabeledStatement): void {
@@ -8002,18 +7723,7 @@ class FamilyLowering {
 	}
 
 	#string(node: ESTree._Node, text: string): number {
-		const position = node.start ?? 0;
-		const builder = this.builder;
-		if (text.isWellFormed())
-			return builder.emit(Op.String, position, builder.propertyName(text));
-		// The site name table is UTF-8. Encode each UTF-16 unit separately so an
-		// unpaired surrogate survives the trip through a native or portable image.
-		let hex = "";
-		for (let index = 0; index < text.length; index++)
-			hex += text.charCodeAt(index).toString(16).padStart(4, "0");
-		return emitRuntime(this.builder, "stringCodeUnits", position, [
-			builder.emit(Op.String, position, builder.propertyName(hex)),
-		]);
+		return emitString(this.builder, text, node.start ?? 0);
 	}
 
 	/**
@@ -9475,7 +9185,7 @@ class FamilyLowering {
 				);
 			if (this.#context.dataModule && callee.name === "__maligator_json") {
 				const [{ value: text }] = node.arguments as [ESTree.StringLiteral];
-				const offset = jsonErrorOffset(text);
+				const offset = jsonErrorOffset(text, syntaxProfile);
 				if (offset !== undefined) {
 					// The driver generated this call, so its own position says nothing about the file.
 					const start = locate(lineStarts(text), offset);
