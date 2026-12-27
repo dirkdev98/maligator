@@ -13,6 +13,7 @@ import {
 	ExpressionResume,
 	ExpressionStack,
 	ExpressionStage,
+	Grammar,
 } from "./expressions-stack.ts";
 import {
 	BodyFlag,
@@ -29,7 +30,7 @@ import {
 	OPERATIONS,
 	PatternBinding,
 } from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import type { FunctionHir, SealedBody } from "./hir.ts";
 import { DEFAULT_LOCAL, importDataType, ModuleSyntax } from "./module-syntax.ts";
 import type { DynamicImport, EmbedCallSpan, ImportPhase, ModuleStatement, ProgramBody, WrittenDeclarator } from "./module-syntax.ts";
 import { PrivateNames } from "./classes-private.ts";
@@ -52,8 +53,6 @@ import {
 	wordToken,
 } from "./tokens.ts";
 import { TypeEdits, TypeSyntax } from "./type-syntax.ts";
-import { visibleRequires, wrapperRequires } from "./wrapper-require.ts";
-import type { RequireReads } from "./wrapper-require.ts";
 import { BodyWriter, limit } from "./writer.ts";
 
 export interface ParseOptions {
@@ -79,10 +78,12 @@ export interface ParseOptions {
 	readonly names: NameTable;
 	/** Gets what the parse did, for a build that is traced. */
 	readonly work?: ParseWork;
-	/** Which `module.require` to read as the name `require`. */
-	readonly requireReads?: RequireReads;
 	/** What this one can take from the version before it, whose `names` it has to share. */
 	readonly resident?: ResidentBodies;
+	/** Collects lexical statement boundaries for module analysis. */
+	readonly statementBoundaries?: boolean;
+	/** Collects source sites for module analysis of writes to locked globals. */
+	readonly lockedWriteSites?: boolean;
 }
 
 export interface ParsedFunction extends FunctionHir {
@@ -98,6 +99,10 @@ export interface TemplateSite {
 	readonly quasi: number;
 }
 
+/** Source offsets are relative to the body, and operation indices form a half-open range. */
+export type StatementBoundary = readonly [list: number, start: number, end: number, from: number, to: number];
+export type LockedWriteBoundary = readonly [pc: number, start: number, end: number];
+
 export interface ParsedProgram {
 	/** The table that the bodies are attached to. */
 	readonly names: NameTable;
@@ -106,8 +111,8 @@ export interface ParsedProgram {
 	readonly program: ProgramBody;
 	readonly typeEdits?: TypeEdits;
 	readonly templateSites?: ReadonlyArray<TemplateSite>;
-	/** Whether a function in it reads `module.require` as a use of `require`. */
-	readonly readsWrapperRequire?: true;
+	readonly statementBoundaries?: ReadonlyMap<SealedBody, ReadonlyArray<StatementBoundary>>;
+	readonly lockedWriteSites?: ReadonlyMap<SealedBody, ReadonlyArray<LockedWriteBoundary>>;
 }
 
 /**
@@ -119,31 +124,11 @@ export function parseProgram(
 	options: ParseOptions,
 ): ParsedProgram | Rejection {
 	try {
-		const parsed = new Parser(text, options).program();
-		return options.commonJS && !options.runtimeImports && parsed.program.loaderSyntax === true
-			? withWrapperRequires(parsed, text, options)
-			: parsed;
+		return new Parser(text, options).program();
 	} catch (error) {
 		if (error instanceof Rejection) return error;
 		throw error;
 	}
-}
-
-/**
- * Has `module.require` in a CommonJS module be the `require` of its wrapper, as both load a request
- * the same way and only the name can bundle it. Whether that is what it reads, and what the
- * functions around it have to capture then, takes the whole module. As next to none has such a
- * read, those are parsed again.
- */
-function withWrapperRequires(parsed: ParsedProgram, text: string, options: ParseOptions): ParsedProgram {
-	let requireReads = wrapperRequires(text, parsed.program, options.names);
-	while (requireReads !== undefined) {
-		const { program, ...rest } = new Parser(text, { ...options, resident: undefined, requireReads }).program();
-		const visible = visibleRequires(requireReads, program, options.names);
-		if (visible.size === requireReads.size) return { ...rest, program, readsWrapperRequire: true };
-		requireReads = visible.size > 0 ? visible : undefined;
-	}
-	return parsed;
 }
 
 /**
@@ -167,6 +152,7 @@ const Shape = {
 	special: 7,
 } as const;
 type Shape = (typeof Shape)[keyof typeof Shape];
+const PENDING_OPERAND = 8;
 
 /** What the code at the current token runs for, if that is no call of the function around it. */
 const Initializer = {
@@ -192,6 +178,15 @@ interface WrittenClass {
 	readonly marks: Array<number>;
 }
 
+interface StaticBlockState {
+	readonly initializer: Initializer;
+	readonly targets: Array<number>;
+	readonly labels: Map<number, number>;
+	readonly inParameters: boolean;
+	readonly shared: SharedNames | undefined;
+	readonly completes: boolean;
+}
+
 const FIELD_MEMBERS: Readonly<Record<number, number>> = {
 	[FieldKind.data]: MemberKind.field,
 	[FieldKind.getter]: MemberKind.getter,
@@ -209,8 +204,9 @@ function isValue(shape: Shape): boolean {
 	return shape <= Shape.optional;
 }
 
-/** Bounds native stack use by statements and functions until they use the expression driver. */
+/** The former parser budget, retained while resident contexts still use nesting depth. */
 export const MAX_NESTING = 500;
+const MAX_TYPE_EXPRESSION_NESTING = 64;
 /** How many of those a function counts for, as it is an expression with statements in it. */
 const FUNCTION_LEVELS = 2;
 
@@ -309,12 +305,23 @@ const UNARY: ReadonlyMap<Token, HirOp> = new Map<Token, HirOp>([
 const NO_HEAD = -1;
 const PATTERN_VALUE_RESUME = 32;
 const JumpRegion = { label: 0, loop: 1, selection: 2 } as const;
+const LoopFlag = { lexical: 1, resource: 2, awaits: 4, startsWithLet: 8 } as const;
+const IMPORT_PHASES = [undefined, "source", "defer"] as const satisfies ReadonlyArray<ImportPhase | undefined>;
 type ResourceOp = typeof HirOp.Using | typeof HirOp.AwaitUsing;
 /** Where a name would be, for a function that doesn't call itself anything. */
 const NO_NAME = -1;
 /** The slot of what a script declares for code outside of it, which is no local. */
 const SHARED = -2;
 const NO_FUNCTIONS: ReadonlyArray<FunctionHir> = [];
+const NO_BOUNDARIES: ReadonlyArray<StatementBoundary> = [];
+const NO_WRITE_SITES: ReadonlyArray<LockedWriteBoundary> = [];
+let residentBoundaries: WeakMap<SealedBody, ReadonlyArray<StatementBoundary>> | undefined;
+let residentWriteSites: WeakMap<SealedBody, ReadonlyArray<LockedWriteBoundary>> | undefined;
+
+function sameRows(rows: ReadonlyArray<ReadonlyArray<number>>, before: ReadonlyArray<ReadonlyArray<number>> | undefined): boolean {
+	return before?.length === rows.length &&
+		before.every((row, index) => row.every((value, field) => value === rows[index]![field]));
+}
 
 const RESTRICTED = "Unexpected eval or arguments in strict mode";
 const INVALID_ASSIGNMENT = "Invalid left-hand side in assignment";
@@ -380,6 +387,8 @@ class OpenFunction {
 	labels = new Map<number, number>();
 	resourceScopes: Array<number> | undefined;
 	patternMarks: Array<number> | undefined;
+	statementBoundaries: Array<StatementBoundary> | undefined;
+	lockedWriteSites: Array<LockedWriteBoundary> | undefined;
 	hasResources = false;
 
 	constructor(names: NameTable) {
@@ -415,6 +424,8 @@ class OpenFunction {
 		this.bodyStart = start;
 		this.suspends = false;
 		this.hasResources = false;
+		this.statementBoundaries = undefined;
+		this.lockedWriteSites = undefined;
 		if (this.resourceScopes !== undefined) this.resourceScopes.length = 0;
 		if (this.patternMarks !== undefined) this.patternMarks.length = 0;
 		this.strict = strict;
@@ -422,11 +433,7 @@ class OpenFunction {
 	}
 }
 
-/**
- * A recursive descent over the tokens that emits each operation as soon as its operands are
- * read. It decides by the current token, and goes back from a look at the next one only where
- * the grammar needs that.
- */
+/** Emits operations from the token stream and resumes suspended grammar at its child boundaries. */
 class Parser {
 	readonly #mayUseResources: boolean;
 	readonly #scanner: Scanner;
@@ -451,8 +458,27 @@ class Parser {
 	 */
 	readonly #waiting = new ExpressionStack();
 	readonly #continuations = new ExpressionStack();
-	/** How much of what can nest is around the current token. */
+	/** The shape of the expression that just completed. */
+	#shape: Shape = Shape.value;
+	#closedFunction: FunctionHir | undefined;
+	#formalCount = 0;
+	#operandStep = Grammar.done as number;
+	#arrowStart = 0;
+	#arrowToken: Token | undefined;
+	#arrowName = 0;
+	#arrowEnd = 0;
+	#arrowFrom = 0;
+	#arrowKind = 0;
+	#methodMode = 0;
+	#classes: Array<WrittenClass> | undefined;
+	#staticBlocks: Array<StaticBlockState> | undefined;
+	#declarationBindings: Array<Array<number>> | undefined;
+	#patternNames: Array<Array<number> | undefined> | undefined;
+	#iterationNames: Array<Array<number>> | undefined;
+	#labelGroups: Array<Array<number>> | undefined;
+	/** The nesting context for for-head restrictions and resident function reuse. */
 	#depth = 0;
+	#typeExpressionDepth = 0;
 	/** The depth of the `for` head that has an expression before its first `;`, while that is read. */
 	#headDepth = NO_HEAD;
 	#privateNames: PrivateNames | undefined;
@@ -491,14 +517,17 @@ class Parser {
 	readonly #runtimeImports: boolean;
 	readonly #aliases: RequestAliases | undefined;
 	readonly #moduleSyntax: ModuleSyntax;
+	#exportDeclaration = false;
 	#dynamicImports: Array<DynamicImport> | undefined;
 	#moduleDeclarators: Array<WrittenDeclarator> | undefined;
 	#enumSyntax: true | undefined;
 	#embedCalls: Map<number, EmbedCallSpan> | undefined;
-	readonly #requireReads: RequireReads | undefined;
 	#importMeta: number | undefined;
 	#templateSites: Array<TemplateSite> | undefined;
 	readonly #resident: ResidentBodies | undefined;
+	readonly #statementBoundaries: Map<SealedBody, ReadonlyArray<StatementBoundary>> | undefined;
+	readonly #lockedWriteSites: Map<SealedBody, ReadonlyArray<LockedWriteBoundary>> | undefined;
+	#statementListAt = -1;
 	/** What the function that opens next was in the version before. */
 	#found: ResidentFunction | undefined;
 	#mayHaveArrow: boolean | undefined;
@@ -516,7 +545,7 @@ class Parser {
 
 	constructor(
 		text: string,
-		{ goal, strict = false, names, dialect, commonJS = false, runtimeImports = false, aliases, eval: evalContext, directEval = evalContext !== undefined, completes = false, isDynamicFunction = false, work, resident, requireReads }: ParseOptions,
+		{ goal, strict = false, names, dialect, commonJS = false, runtimeImports = false, aliases, eval: evalContext, directEval = evalContext !== undefined, completes = false, isDynamicFunction = false, work, resident, statementBoundaries, lockedWriteSites }: ParseOptions,
 		scanner?: Scanner,
 	) {
 		this.#names = names;
@@ -538,11 +567,12 @@ class Parser {
 				(typeof entry === "string" ? entry : entry.import) === EMBED_SOURCE_MODULE))))
 			this.#embedCalls = new Map();
 		this.#resident = resident;
+		if (statementBoundaries) this.#statementBoundaries = new Map();
+		if (lockedWriteSites) this.#lockedWriteSites = new Map();
 		this.#found = resident?.root;
 		this.#strictProgram = this.#module || strict;
 		this.#eval = evalContext;
 		this.#directEval = directEval;
-		this.#requireReads = requireReads;
 		this.#completes = completes;
 		// A later eval can supply the target of an earlier assignment on the next call.
 		this.#isDynamic = evalContext?.hasObjects === true ||
@@ -592,12 +622,16 @@ class Parser {
 		// Computed names and ambient heritage can contain ordinary expressions. Their
 		// grammar still applies, but they must never touch the live function or its binder.
 		const scanner = this.#scanner;
+		if (this.#typeExpressionDepth === MAX_TYPE_EXPRESSION_NESTING)
+			throw new Rejection("limit", "TypeScript erased expressions nest too deeply",
+				scanner.tokenStart, scanner.tokenEnd, true);
 		const parser = new Parser(scanner.text, {
 			goal: this.#module ? "module" : "script",
 			strict: this.#strict,
 			names: this.#names,
 			dialect: "typescript",
 		}, scanner);
+		parser.#typeExpressionDepth = this.#typeExpressionDepth + 1;
 		const start = scanner.tokenStart;
 		parser.#openFunction(this.#emptyName, start, context === "arrow-body", this.#strict);
 		// It can be a probe of code in a class, whose real parse finds what is wrong with it.
@@ -647,6 +681,7 @@ class Parser {
 				kind: "statement", start, end: scanner.previousEnd, from,
 				to: this.#writer.length, exported: false,
 			});
+			if (this.#statementBoundaries !== undefined) this.#recordStatement(-1, start, from);
 			if (!directive) break;
 			directives.push(this.#names.intern(scanner.text.slice(start + 1, tokenEnd - 1)));
 		}
@@ -676,6 +711,8 @@ class Parser {
 					this.#current.classFlags,
 				parameters: 0, entry, end, functions: functions.length,
 			});
+			this.#sealStatementBoundaries(body, this.#current.statementBoundaries);
+			this.#sealWriteSites(body, this.#current.lockedWriteSites);
 		}
 		const reader = new BodyReader(body, this.#names);
 		let statement = 0;
@@ -686,7 +723,7 @@ class Parser {
 			const start = reader.localPosition(slot);
 			while (statements[statement] && statements[statement]!.end <= start) statement++;
 			const item = statements[statement];
-			if (item?.kind === "declaration" && item.exported && item.start <= start) {
+			if (item?.kind === "declaration" && item.classDeclaration && item.exported && item.start <= start) {
 				const binding = { name, start, end: start + this.#names.text(name).length };
 				this.#moduleSyntax.exportName(binding, binding);
 			}
@@ -703,6 +740,8 @@ class Parser {
 			functions: this.#functions,
 			typeEdits: this.#typeEdits,
 			templateSites,
+			statementBoundaries: this.#statementBoundaries,
+			lockedWriteSites: this.#lockedWriteSites,
 			program: {
 				body, functions, statements, directives,
 				links: this.#moduleSyntax.links,
@@ -790,7 +829,9 @@ class Parser {
 			}
 		}
 		if (!this.#commonJS && this.#eval === undefined && (this.#at(Token.Function) || (this.#at(Token.Async) && syntax.asyncFunction()))) {
+			const from = this.#writer.length;
 			this.#topLevelFunction(exported, defaultName);
+			if (this.#statementBoundaries !== undefined) this.#recordStatement(-1, itemStart, from);
 			return;
 		}
 		this.#types?.tryAbstractClass();
@@ -813,7 +854,11 @@ class Parser {
 			(this.#moduleDeclarators ??= []).push({ slot, start: itemStart, end: scanner.previousEnd, from, to: this.#writer.length });
 			if (!isClass) this.#semicolon();
 			this.#initialize(slot, name, start);
-		} else this.#statement();
+		} else {
+			this.#exportDeclaration = exported && !classDeclaration;
+			this.#statement();
+			this.#exportDeclaration = false;
+		}
 		statements.push({
 			kind: defaultExport ? "default" : declaration ? "declaration" : "statement",
 			start: defaultExport && !classDeclaration ? itemStart : start,
@@ -823,9 +868,15 @@ class Parser {
 			exported,
 			classDeclaration: classDeclaration ? true : undefined,
 		});
+		if (this.#statementBoundaries !== undefined) this.#recordStatement(-1, itemStart, from);
 	}
 
 	#topLevelFunction(exported: boolean, defaultName: number): void {
+		const base = this.#continuations.length;
+		this.#drive(this.#startTopLevelFunction(exported, defaultName), base);
+	}
+
+	#startTopLevelFunction(exported: boolean, defaultName: number): number {
 		const scanner = this.#scanner;
 		const start = scanner.tokenStart;
 		const kind = this.#functionKeyword();
@@ -840,17 +891,24 @@ class Parser {
 			const binding = { name, start: nameStart, end: nameEnd };
 			this.#moduleSyntax.exportName(binding, binding);
 		}
-		let written = this.#reuse(name, start, Role.declaration, kind);
+		const written = this.#reuse(name, start, Role.declaration, kind);
+		const exportedAs = exported ? (defaultName === NO_NAME ? name : defaultName) : NO_NAME;
 		if (written === undefined) {
 			this.#openFunction(name, start, false, undefined, kind);
 			if (!anonymous) this.#checkName(token, name, nameStart, nameEnd);
-			written = this.#restOfFunction(start, NO_NAME);
+			this.#continuations.push(start, exportedAs, Grammar.endTopLevelFunction);
+			return this.#startRestOfFunction(start, NO_NAME);
 		}
+		return this.#endTopLevelFunction(written, start, exportedAs);
+	}
+
+	#endTopLevelFunction(written: FunctionHir, start: number, exportedAs: number): number {
 		const { body, functions, context } = written;
 		this.#functions.push({
-			start, end: scanner.previousEnd, body, functions, context,
-			exportedAs: exported ? (defaultName === NO_NAME ? name : defaultName) : undefined,
+			start, end: this.#scanner.previousEnd, body, functions, context,
+			exportedAs: exportedAs === NO_NAME ? undefined : exportedAs,
 		});
+		return Grammar.done;
 	}
 
 	/** Takes the words that start a function. Returns its `kind`. */
@@ -862,7 +920,7 @@ class Parser {
 	}
 
 	/** Takes a declaration of a function in another one. */
-	#functionDeclaration(): void {
+	#functionDeclaration(): number {
 		const scanner = this.#scanner;
 		const start = scanner.tokenStart;
 		const kind = this.#functionKeyword();
@@ -877,18 +935,25 @@ class Parser {
 			slot = this.#declareLocal(LocalKind.function, local, nameStart, nameEnd);
 		}
 		this.#enterNesting(FUNCTION_LEVELS);
-		let written = this.#reuse(name, start, Role.declaration, kind);
+		const written = this.#reuse(name, start, Role.declaration, kind);
 		if (written === undefined) {
 			this.#openFunction(name, start, false, undefined, kind);
 			this.#checkName(token, name, nameStart, nameEnd);
-			written = this.#restOfFunction(start, NO_NAME);
+			this.#continuations.push(start, slot, local, nameStart);
+			this.#continuations.push(Number(isPlain), Grammar.endFunctionDeclaration);
+			return this.#startRestOfFunction(start, NO_NAME);
 		}
+		return this.#endFunctionDeclaration(written, start, slot, local, nameStart, isPlain);
+	}
+
+	#endFunctionDeclaration(written: FunctionHir, start: number, slot: number, local: number, nameStart: number, isPlain: boolean): number {
 		this.#closure(written, start);
 		this.#depth -= FUNCTION_LEVELS;
 		this.#writer.emit(HirOp.DeclareFunction, slot, start);
 		this.#binder.declareFunction(this.#writer, local, nameStart, isPlain);
 		if (local === this.#argumentsName && this.#replacesArguments())
 			this.#binder.makeFirst(local);
+		return Grammar.done;
 	}
 
 	/** Whether a function declared here has the place of the object that a call makes first. */
@@ -901,7 +966,7 @@ class Parser {
 		);
 	}
 
-	#functionExpression(): Shape {
+	#functionExpression(): number {
 		const scanner = this.#scanner;
 		const start = scanner.tokenStart;
 		const kind = this.#functionKeyword();
@@ -911,70 +976,89 @@ class Parser {
 		this.#enterNesting(FUNCTION_LEVELS);
 		const ownName = hasName ? name : this.#emptyName;
 		const role = hasName ? Role.named : Role.declaration;
-		let written = this.#reuse(ownName, start, role, kind);
+		const written = this.#reuse(ownName, start, role, kind);
 		if (written === undefined) {
 			this.#openFunction(ownName, start, false, undefined, kind);
 			if (hasName) this.#bindingName();
 			// The text around the parameters and the body puts it right after the first parenthesis.
 			const bindsName = hasName && !(this.#isDynamicFunction && start === 1);
-			written = this.#restOfFunction(start, bindsName ? name : NO_NAME);
+			this.#continuations.push(start, Grammar.endFunctionExpression);
+			return this.#startRestOfFunction(start, bindsName ? name : NO_NAME);
 		}
+		return this.#endFunctionExpression(written, start);
+	}
+
+	#endFunctionExpression(written: FunctionHir, start: number): number {
 		this.#closure(written, start);
 		this.#depth -= FUNCTION_LEVELS;
 		this.#start = start;
-		this.#end = scanner.previousEnd;
-		return Shape.value;
+		this.#end = this.#scanner.previousEnd;
+		this.#shape = Shape.value;
+		return Grammar.done;
 	}
 
 	/**
 	 * Takes an arrow function from its parameters on, which are only names. Without parentheses
 	 * the caller has taken the only one already: `name`, which was the token from `from` to `end`.
 	 */
-	#arrow(start: number, token?: Token, name = NO_NAME, end = 0, from = start, kind = 0): Shape {
+	#queueArrow(start: number, token?: Token, name = NO_NAME, end = 0, from = start, kind = 0): typeof PENDING_OPERAND {
+		this.#arrowStart = start;
+		this.#arrowToken = token;
+		this.#arrowName = name;
+		this.#arrowEnd = end;
+		this.#arrowFrom = from;
+		this.#arrowKind = kind;
+		this.#operandStep = Grammar.arrow;
+		return PENDING_OPERAND;
+	}
+
+	#arrow(): number {
 		const scanner = this.#scanner;
+		const start = this.#arrowStart;
+		const token = this.#arrowToken;
+		const kind = this.#arrowKind;
 		const isInHead = this.#headDepth === this.#depth;
 		this.#enterNesting(FUNCTION_LEVELS);
 		const same = this.#reuse(this.#emptyName, start, Role.arrow, kind | BodyFlag.arrow);
 		if (same !== undefined) return this.#endArrow(same, start);
 		this.#openFunction(this.#emptyName, start, true, undefined, kind);
 		this.#current.inParameters = true;
-		let parameters = 1;
 		if (token === undefined) {
 			this.#types?.arrowTypeParameters((kind & BodyFlag.async) !== 0 ? scanner.previousEnd : undefined);
-			parameters = this.#parameters();
-			this.#types?.arrowReturn(scanner.previousEnd - 1);
-		} else this.#parameter(token, name, from, end);
+			this.#continuations.push(start, Number(isInHead), Grammar.arrowHead);
+			return this.#startFormals();
+		}
+		this.#parameter(token, this.#arrowName, this.#arrowFrom, this.#arrowEnd);
+		return this.#arrowBody(start, isInHead, 1);
+	}
+
+	#arrowBody(start: number, isInHead: boolean, parameters: number): number {
+		const scanner = this.#scanner;
 		this.#current.inParameters = false;
 		this.#expect(Token.EqualsGreaterThan);
 		this.#beginFunctionBody();
-		let result: FunctionHir;
 		this.#binder.enterScope(this.#writer, scanner.tokenStart);
 		const hasParameterPrologue = this.#current.parameterFlags !== 0;
 		if (this.#accept(Token.OpenBrace)) {
 			this.#current.context |= Context.braces;
-			this.#statements(start);
-			if (hasParameterPrologue) this.#current.entry = start;
-			result = this.#closeFunction(parameters, scanner.tokenEnd);
-			scanner.scan();
-		} else {
-			// The body is still in the head of a `for`, where it can't have an `in`.
-			const headDepth = this.#headDepth;
-			if (isInHead) this.#headDepth = this.#depth;
-			const shape = this.#assignment();
-			this.#headDepth = headDepth;
-			this.#current.entry = hasParameterPrologue ? start : this.#expressionEntry(shape);
-			this.#writer.emit(HirOp.Return, 0, this.#start);
-			result = this.#closeFunction(parameters, scanner.previousEnd);
+			this.#continuations.push(start, parameters, Number(hasParameterPrologue), Grammar.arrowBlock);
+			return this.#startFunctionList(start);
 		}
-		return this.#endArrow(result, start);
+		// The body is still in the head of a `for`, where it can't have an `in`.
+		const headDepth = this.#headDepth;
+		if (isInHead) this.#headDepth = this.#depth;
+		this.#continuations.push(start, parameters, Number(hasParameterPrologue), headDepth);
+		this.#continuations.push(Grammar.arrowValue);
+		return ExpressionMode.assignment;
 	}
 
-	#endArrow(written: FunctionHir, start: number): Shape {
+	#endArrow(written: FunctionHir, start: number): number {
 		this.#closure(written, start);
 		this.#depth -= FUNCTION_LEVELS;
 		this.#start = start;
 		this.#end = this.#scanner.previousEnd;
-		return Shape.arrow;
+		this.#shape = Shape.arrow;
+		return Grammar.done;
 	}
 
 	/**
@@ -1020,7 +1104,8 @@ class Parser {
 
 	/** The `Context` bits for what a function here takes from the code around it. */
 	#surroundings(isArrow: boolean, strict: boolean): number {
-		const context = (this.#depth << DEPTH_SHIFT) | (strict ? Context.strict : 0) |
+		const context = (Math.min(this.#depth, 0x7fff_ffff >>> DEPTH_SHIFT) << DEPTH_SHIFT) |
+			(strict ? Context.strict : 0) |
 			(this.#embedCalls === undefined ? 0 : Context.embeds) |
 			(this.#isDynamic ? Context.dynamic : 0);
 		if (!isArrow) return context;
@@ -1049,6 +1134,11 @@ class Parser {
 		const context = this.#surroundings(role === Role.arrow, strict);
 		if (!resident.isSame(found, start, context, kind)) return undefined;
 		const { written } = found;
+		// A persisted body may predate the request for syntax boundaries.
+		if (this.#statementBoundaries !== undefined && !residentBoundaries?.has(written.body))
+			return undefined;
+		if (this.#lockedWriteSites !== undefined && !residentWriteSites?.has(written.body))
+			return undefined;
 		if (
 			this.#privateNames?.isOpen === true &&
 			// An `eval` in it sees the private names of the classes around it.
@@ -1071,6 +1161,8 @@ class Parser {
 			this.#importMeta ??= sites.importMeta;
 		}
 		if (this.#typeEdits !== undefined) resident.retype(found, start, this.#typeEdits);
+		if (this.#statementBoundaries !== undefined || this.#lockedWriteSites !== undefined)
+			this.#recallSourceFacts(written);
 		this.#binder.recall(new BodyReader(written.body, this.#names), start);
 		this.#passOn(written);
 		return written;
@@ -1114,12 +1206,18 @@ class Parser {
 	}
 
 	/** Takes a function, which is open, after its name. `self` is that of an expression. */
-	#restOfFunction(start: number, self: number): FunctionHir {
+	#startRestOfFunction(start: number, self: number): number {
 		const scanner = this.#scanner;
 		this.#types?.typeParameters();
 		const parametersStart = scanner.tokenStart;
 		this.#current.inParameters = true;
-		const parameters = this.#parameters();
+		this.#continuations.push(start, self, parametersStart, Grammar.functionBody);
+		return this.#startFormals();
+	}
+
+	#startFunctionBody(start: number, self: number, parametersStart: number): number {
+		const scanner = this.#scanner;
+		const parameters = this.#formalCount;
 		this.#current.inParameters = false;
 		this.#types?.annotation("return");
 		this.#beginFunctionBody();
@@ -1128,32 +1226,100 @@ class Parser {
 		this.#binder.enterScope(this.#writer, scanner.tokenStart);
 		this.#expect(Token.OpenBrace);
 		this.#current.context |= Context.braces;
-		this.#statements(parametersStart);
+		this.#continuations.push(start, self, parametersStart, parameters);
+		this.#continuations.push(Grammar.endFunction);
+		return this.#startFunctionList(parametersStart);
+	}
+
+	#endFunction(start: number, self: number, parametersStart: number, parameters: number): number {
+		const scanner = this.#scanner;
 		if (this.#current.parameterFlags !== 0) this.#current.entry = parametersStart;
-		const result = this.#closeFunction(parameters, scanner.tokenEnd, self, start);
+		this.#closedFunction = this.#closeFunction(parameters, scanner.tokenEnd, self, start);
 		scanner.scan();
-		return result;
+		return Grammar.done;
 	}
 
 	/** Takes the statements of a function up to its `}`. Without any its entry is at `start`. */
 	#statements(start: number): void {
+		const base = this.#continuations.length;
+		this.#drive(this.#startFunctionList(start), base);
+	}
+
+	#startFunctionList(start: number): number {
 		// Where V8 reports it: at the first statement, or at the parameters without one.
 		this.#current.entry = this.#at(Token.CloseBrace) ? start : this.#scanner.tokenStart;
 		this.#openResources(this.#scanner.tokenStart);
-		this.#directives();
-		this.#list(true);
-		this.#closeResources();
-		if (this.#current.entry === this.#scanner.tokenStart) this.#current.entry = start;
+		this.#continuations.push(start, Grammar.endFunctionList);
+		this.#openBoundaryList(this.#scanner.previousEnd - 1);
+		return this.#functionDirective();
 	}
 
-	/** Takes the statements up to a `}`. */
-	#list(resources = false): void {
-		if (!resources) this.#openResources(this.#scanner.tokenStart);
-		while (!this.#at(Token.CloseBrace)) {
-			this.#binder.startStatement(this.#writer, this.#scanner.tokenStart);
-			this.#statement();
+	#endFunctionList(start: number): number {
+		this.#closeResources();
+		if (this.#current.entry === this.#scanner.tokenStart) this.#current.entry = start;
+		return Grammar.done;
+	}
+
+	#startList(at: number): number {
+		this.#openResources(this.#scanner.tokenStart);
+		this.#continuations.push(Grammar.endResources);
+		this.#openBoundaryList(at);
+		return Grammar.statementList;
+	}
+
+	#listItem(inCase: boolean): number {
+		if (this.#at(Token.CloseBrace) || (inCase && (this.#at(Token.Case) || this.#at(Token.Default))))
+			return Grammar.done;
+		const start = this.#scanner.tokenStart;
+		this.#binder.startStatement(this.#writer, start);
+		this.#continuations.push(inCase ? Grammar.clauseList : Grammar.statementList);
+		if (this.#statementBoundaries !== undefined)
+			this.#continuations.push(this.#statementListAt, start, this.#writer.length, Grammar.statementBoundary);
+		return inCase ? Grammar.clauseStatement : Grammar.statement;
+	}
+
+	#openBoundaryList(at: number): void {
+		if (this.#statementBoundaries === undefined) return;
+		this.#continuations.push(this.#statementListAt, Grammar.endBoundaryList);
+		this.#statementListAt = at;
+	}
+
+	#recordStatement(list: number, start: number, from: number): void {
+		const writer = this.#writer;
+		const origin = writer.start;
+		(this.#current.statementBoundaries ??= []).push([
+			list === -1 ? -1 : list - origin, start - origin, this.#scanner.previousEnd - origin,
+			from, writer.length,
+		]);
+	}
+
+	#sealStatementBoundaries(body: SealedBody, rows = NO_BOUNDARIES): void {
+		const boundaries = this.#statementBoundaries;
+		if (boundaries === undefined) return;
+		boundaries.set(body, rows);
+		(residentBoundaries ??= new WeakMap()).set(body, rows);
+	}
+
+	#recallSourceFacts(root: FunctionHir): void {
+		const written = [root];
+		for (const { body, functions } of written) {
+			this.#statementBoundaries?.set(body, residentBoundaries!.get(body)!);
+			this.#lockedWriteSites?.set(body, residentWriteSites!.get(body)!);
+			for (const child of functions) written.push(child);
 		}
-		if (!resources) this.#closeResources();
+	}
+
+	#sealWriteSites(body: SealedBody, rows = NO_WRITE_SITES): void {
+		const sites = this.#lockedWriteSites;
+		if (sites === undefined) return;
+		sites.set(body, rows);
+		(residentWriteSites ??= new WeakMap()).set(body, rows);
+	}
+
+	#noteWriteSite(start: number, end: number): void {
+		const writer = this.#writer;
+		const origin = writer.start;
+		(this.#current.lockedWriteSites ??= []).push([writer.length - 1, start - origin, end - origin]);
 	}
 
 	/** Seals the function up to `end`. A function expression from `start` calls itself `self`. */
@@ -1183,8 +1349,11 @@ class Parser {
 		}
 		const binder = this.#binder;
 		const spellsReceiver = writer.isIdentifier(this.#thisName);
-		const hasArguments = !isArrow && this.#declareArguments(seesEval);
-		if ((this.#current.classFlags & BodyFlag.derivedConstructor) !== 0) {
+		const { classFlags } = this.#current;
+		// The value of a field has none, which the code of an `eval` in it finds out as well.
+		const hasArguments = !isArrow && (classFlags & BodyFlag.fieldInitializer) === 0 &&
+			this.#declareArguments(seesEval);
+		if ((classFlags & BodyFlag.derivedConstructor) !== 0) {
 			binder.closeBody(writer);
 			const receiver = writer.local(this.#thisName, LocalKind.receiver, writer.start);
 			binder.declareReceiver(this.#thisName, receiver, writer.start);
@@ -1221,7 +1390,7 @@ class Parser {
 			end,
 			functions: functions.length,
 		});
-		const { before } = this.#current;
+		const { before, statementBoundaries, lockedWriteSites } = this.#current;
 		const context = this.#current.context | (usesReceiver ? Context.receiver : 0) |
 			(mentionsArguments ? Context.arguments : 0);
 		const written = { body, functions, context };
@@ -1230,7 +1399,15 @@ class Parser {
 		this.#passOn(written);
 		// The code of a file is always parsed, and only in CommonJS a function here.
 		if (this.#work !== undefined && this.#functionDepth > 0) this.#work.parsedBodies++;
-		return before === undefined ? written : this.#resident!.settle(before, written);
+		const retained = before === undefined ||
+			(this.#statementBoundaries !== undefined &&
+				!sameRows(statementBoundaries ?? NO_BOUNDARIES, residentBoundaries?.get(before.written.body))) ||
+			(this.#lockedWriteSites !== undefined &&
+				!sameRows(lockedWriteSites ?? NO_WRITE_SITES, residentWriteSites?.get(before.written.body)))
+			? written : this.#resident!.settle(before, written);
+		this.#sealStatementBoundaries(retained.body, statementBoundaries);
+		this.#sealWriteSites(retained.body, lockedWriteSites);
+		return retained;
 	}
 
 	#hasReceiverSpelling(start: number, end: number): boolean {
@@ -1263,7 +1440,7 @@ class Parser {
 		if (argumentsSlot === UNRESOLVED) {
 			const { start } = writer;
 			const slot = writer.local(name, LocalKind.arguments, start);
-			binder.declareVariable(name, slot, start);
+			binder.declareArguments(name, slot, start);
 		}
 		return true;
 	}
@@ -1282,16 +1459,17 @@ class Parser {
 	}
 
 	/** Declares the parameters, from `(` to `)`, and returns how many there are. */
-	#parameters(): number {
+	#startFormals(): number {
+		const start = this.#scanner.tokenStart;
+		this.#expect(Token.OpenParen);
+		if (!this.#current.isArrow) this.#types?.tryThisParameter();
+		return this.#formals(start, 0, -1, -1);
+	}
+
+	#formals(start: number, count: number, prologue: number, arity: number): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const current = this.#current;
-		const start = scanner.tokenStart;
-		let count = 0;
-		let prologue = -1;
-		let arity = -1;
-		this.#expect(Token.OpenParen);
-		if (!this.#current.isArrow) this.#types?.tryThisParameter();
 		while (!this.#at(Token.CloseParen)) {
 			if (current.isConstructor) this.#types?.rejectParameterProperty();
 			const position = scanner.tokenStart;
@@ -1299,20 +1477,9 @@ class Parser {
 			if (this.#atPattern()) {
 				if (prologue < 0) prologue = this.#startParameters(count, start);
 				current.parameterFlags |= BodyFlag.parameterPatterns;
-				this.#pattern(LocalKind.variable);
-				this.#types?.annotation();
-				const hasDefault = this.#at(Token.Equals);
-				if (rest && hasDefault) throw this.#invalid("A rest parameter cannot have a default");
-				if (rest) current.parameterFlags |= BodyFlag.restParameter;
-				if ((hasDefault || rest) && arity < 0) arity = count;
-				this.#patternInput(position);
-				writer.emit(HirOp.ParameterInput, count++, position);
-				this.#patternDefault(position);
-				this.#endPattern();
-				writer.emit(HirOp.Drop, 0, position);
-				if (rest && !this.#at(Token.CloseParen)) throw this.#invalid("A rest parameter must be last");
-				if (!this.#accept(Token.Comma)) break;
-				continue;
+				this.#continuations.push(start, count, prologue, arity);
+				this.#continuations.push(position, Number(rest), Grammar.formalPattern);
+				return this.#pattern(LocalKind.variable);
 			}
 			const { token, name, tokenStart, tokenEnd } = scanner;
 			if (!this.#isIdentifier()) throw this.#unexpected();
@@ -1334,8 +1501,9 @@ class Parser {
 				if (hasDefault) {
 					scanner.scan();
 					writer.open(HirOp.DefaultValue, position);
-					this.#assignment();
-					writer.close(HirOp.EndDefault);
+					this.#continuations.push(start, count, prologue, arity);
+					this.#continuations.push(name, position, Grammar.formalDefault);
+					return ExpressionMode.assignment;
 				}
 				this.#initialize(current.parameters - 1, name, position);
 			}
@@ -1344,11 +1512,50 @@ class Parser {
 				throw this.#invalid("A rest parameter must be last");
 			if (!this.#accept(Token.Comma)) break;
 		}
+		return this.#endFormals(count, prologue, arity);
+	}
+
+	#formalPattern(start: number, count: number, prologue: number, arity: number, position: number, rest: boolean): number {
+		this.#types?.annotation();
+		const hasDefault = this.#at(Token.Equals);
+		if (rest && hasDefault) throw this.#invalid("A rest parameter cannot have a default");
+		if (rest) this.#current.parameterFlags |= BodyFlag.restParameter;
+		if ((hasDefault || rest) && arity < 0) arity = count;
+		this.#patternInput(position);
+		this.#writer.emit(HirOp.ParameterInput, count++, position);
+		if (hasDefault) {
+			this.#continuations.push(start, count, prologue, arity);
+			this.#continuations.push(position, Number(rest), Grammar.formalPatternValue);
+			return this.#patternDefault(position);
+		}
+		return this.#endFormalPattern(start, count, prologue, arity, position, rest);
+	}
+
+	#endFormalPattern(start: number, count: number, prologue: number, arity: number, position: number, rest: boolean): number {
+		this.#endPattern();
+		this.#writer.emit(HirOp.Drop, 0, position);
+		if (rest && !this.#at(Token.CloseParen)) throw this.#invalid("A rest parameter must be last");
+		return this.#accept(Token.Comma)
+			? this.#formals(start, count, prologue, arity)
+			: this.#endFormals(count, prologue, arity);
+	}
+
+	#endFormalDefault(start: number, count: number, prologue: number, arity: number, name: number, position: number): number {
+		this.#writer.close(HirOp.EndDefault);
+		this.#initialize(this.#current.parameters - 1, name, position);
+		return this.#accept(Token.Comma)
+			? this.#formals(start, count + 1, prologue, arity)
+			: this.#endFormals(count + 1, prologue, arity);
+	}
+
+	#endFormals(count: number, prologue: number, arity: number): number {
+		const current = this.#current;
 		this.#expect(Token.CloseParen);
-		if (prologue >= 0) writer.settle(prologue, arity < 0 ? count : arity);
+		if (prologue >= 0) this.#writer.settle(prologue, arity < 0 ? count : arity);
 		if (current.parameterFlags !== 0 && current.duplicateParameter)
 			throw current.duplicateParameter;
-		return count;
+		this.#formalCount = count;
+		return Grammar.done;
 	}
 
 	#startParameters(count: number, position: number): number {
@@ -1414,22 +1621,34 @@ class Parser {
 		return text === "eval" || text === "arguments";
 	}
 
-	#directives(): void {
-		while (this.#at(Token.StringLiteral)) {
-			this.#binder.startStatement(this.#writer, this.#scanner.tokenStart);
-			if (!this.#directive()) break;
-		}
+	#functionDirective(): number {
+		if (!this.#at(Token.StringLiteral)) return this.#afterDirectives();
+		const { tokenStart, tokenEnd } = this.#scanner;
+		this.#binder.startStatement(this.#writer, tokenStart);
+		this.#continuations.push(tokenStart, tokenEnd, this.#writer.length, this.#typeEdits?.length ?? -1);
+		this.#continuations.push(Grammar.directive);
+		if (this.#statementBoundaries !== undefined)
+			this.#continuations.push(this.#statementListAt, tokenStart, this.#writer.length, Grammar.statementBoundary);
+		return Grammar.statement;
+	}
+
+	#afterDirectives(): number {
 		const { strict, sloppyOnly } = this.#current;
 		if (strict && sloppyOnly) throw sloppyOnly;
+		return Grammar.statementList;
 	}
 
 	/** Takes a statement that starts with a string. Returns whether it is a directive. */
 	#directive(): boolean {
-		const { text, tokenStart, tokenEnd } = this.#scanner;
+		const { tokenStart, tokenEnd } = this.#scanner;
 		const before = this.#writer.length;
-		const edits = this.#typeEdits;
-		const beforeTypes = edits?.length;
+		const beforeTypes = this.#typeEdits?.length ?? -1;
 		this.#statement();
+		return this.#endDirective(tokenStart, tokenEnd, before, beforeTypes);
+	}
+
+	#endDirective(tokenStart: number, tokenEnd: number, before: number, beforeTypes: number): boolean {
+		const edits = this.#typeEdits;
 		// A string alone is two operations: its value and the end of the statement.
 		if (this.#writer.length - before !== 2) return false;
 		if (edits !== undefined && edits.length !== beforeTypes) {
@@ -1437,7 +1656,7 @@ class Parser {
 			edits.add(tokenEnd, tokenEnd, ")");
 			return false;
 		}
-		if (text.slice(tokenStart + 1, tokenEnd - 1) === "use strict") {
+		if (this.#scanner.text.slice(tokenStart + 1, tokenEnd - 1) === "use strict") {
 			if (this.#current.parameterFlags !== 0)
 				throw new Rejection("syntax", "Illegal 'use strict' directive in a function with non-simple parameters", tokenStart, tokenEnd);
 			this.#current.strict = true;
@@ -1446,34 +1665,34 @@ class Parser {
 	}
 
 	/** Takes a statement, which a statement that has it for a part doesn't let be a declaration. */
-	#statement(isPart = false, inCase = false): void {
+	#statement(): void {
+		this.#drive(Grammar.statement);
+	}
+
+	#startStatement(isPart: boolean, inCase: boolean): number {
 		const scanner = this.#scanner;
 		const { token, tokenStart: start, tokenEnd: end } = scanner;
 		if (!isPart && this.#skipTypeDeclaration()) {
 			if (this.#current.entry === start) this.#current.entry = scanner.tokenStart;
-			return;
+			return Grammar.done;
 		}
 		if (!isPart && this.#types?.tryAbstractClass()) {
 			if (this.#current.entry === start) this.#current.entry = scanner.tokenStart;
-			this.#classDeclaration();
-			return;
+			return this.#startClassDeclaration();
 		}
 		switch (token) {
 			case Token.OpenBrace:
-				this.#block();
-				return;
+				return this.#startBlock();
 			case Token.Semicolon:
 				scanner.scan();
-				return;
+				return Grammar.done;
 			case Token.Var:
-				this.#declaration(LocalKind.variable);
-				return;
+				return this.#declaration(LocalKind.variable);
 			case Token.Const:
 			case Token.Class:
 				if (isPart) throw this.#unexpected();
-				if (token === Token.Class) this.#classDeclaration();
-				else this.#declaration(LocalKind.const);
-				return;
+				if (token === Token.Class) return this.#startClassDeclaration();
+				return this.#declaration(LocalKind.const);
 			case Token.Let:
 				if (!this.#startsDeclaration(isPart)) {
 					if (this.#strict && !(scanner.flags & TokenFlag.Escaped)) {
@@ -1486,8 +1705,7 @@ class Parser {
 					throw this.#invalid(
 						"Lexical declaration cannot appear in a single-statement context",
 					);
-				this.#declaration(LocalKind.let);
-				return;
+				return this.#declaration(LocalKind.let);
 			case Token.Using:
 			case Token.Await: {
 				const resource = isPart ? undefined : this.#resourceOp();
@@ -1497,43 +1715,35 @@ class Parser {
 					throw this.#invalid("Unexpected token: 'identifier'");
 				}
 				if (inCase) throw this.#invalid("A resource declaration in a switch clause needs a block");
-				this.#declarations(LocalKind.const, resource);
-				this.#semicolon();
-				return;
+				return this.#declaration(LocalKind.const, resource);
 			}
 			case Token.Function:
 				if (isPart) throw this.#functionAsPart();
-				this.#functionDeclaration();
-				return;
+				return this.#functionDeclaration();
 			case Token.Async:
 				if (!this.#moduleSyntax.asyncFunction()) break;
 				if (isPart)
 					throw this.#invalid(
 						"Async functions can only be declared at the top level or inside a block.",
 					);
-				this.#functionDeclaration();
-				return;
+				return this.#functionDeclaration();
 			case Token.If:
-				this.#if();
-				return;
+				return this.#if();
 			case Token.While:
 				this.#completeEmpty(start);
-				this.#while();
-				return;
+				return this.#while();
 			case Token.Do:
 				this.#completeEmpty(start);
-				this.#doWhile();
-				return;
+				return this.#doWhile();
 			case Token.For:
 				this.#completeEmpty(start);
-				this.#for();
-				return;
+				return this.#for();
 			case Token.Break:
 				this.#jump(HirOp.Break);
-				return;
+				return Grammar.done;
 			case Token.Continue:
 				this.#jump(HirOp.Continue);
-				return;
+				return Grammar.done;
 			case Token.Return:
 				if (
 					(this.#functionDepth === 1 && !this.#commonJS) ||
@@ -1541,44 +1751,49 @@ class Parser {
 				)
 					throw this.#invalid("Illegal return statement");
 				this.#keyword();
-				if (this.#endsStatement()) this.#writer.emit(HirOp.Undefined, 0, start);
-				else this.#expression();
-				this.#semicolon();
-				this.#writer.emit(HirOp.Return, 0, start);
-				return;
+				if (this.#endsStatement()) {
+					this.#writer.emit(HirOp.Undefined, 0, start);
+					return this.#endValueStatement(HirOp.Return, start);
+				}
+				this.#continuations.push(start, Grammar.returnValue);
+				return ExpressionMode.comma;
 			case Token.Throw:
 				this.#keyword();
 				if (scanner.hasPrecedingLineBreak())
 					throw new Rejection("syntax", "Illegal newline after throw", start, end);
-				this.#expression();
-				this.#semicolon();
-				this.#writer.emit(HirOp.Throw, 0, start);
-				return;
+				this.#continuations.push(start, Grammar.throwValue);
+				return ExpressionMode.comma;
 			case Token.Try:
-				this.#tryStatement(start);
-				return;
+				return this.#tryStatement(start);
 			case Token.Switch:
 				this.#completeEmpty(start);
-				this.#switchStatement(start);
-				return;
+				return this.#switchStatement(start);
 			case Token.Debugger:
 				this.#keyword();
 				this.#semicolon();
-				return;
+				return Grammar.done;
 			case Token.With:
 				if (this.#strict) throw this.#invalid("Strict mode code may not include a with statement");
-				this.#with(start);
-				return;
+				return this.#with(start);
 		}
 		this.#expressionStatementAt = start;
-		const shape = this.#expression();
-		if (shape === Shape.name && isIdentifierOrKeyword(token) && this.#at(Token.Colon)) {
-			this.#labeled(start, end, isPart);
-			return;
+		this.#continuations.push(start, end, Number(isPart), token);
+		this.#continuations.push(Grammar.expressionStatement);
+		return ExpressionMode.comma;
+	}
+
+	#endExpressionStatement(start: number, end: number, isPart: boolean, token: Token): number {
+		if (this.#shape === Shape.name && isIdentifierOrKeyword(token) && this.#at(Token.Colon)) {
+			return this.#labeled(start, end, isPart);
 		}
-		this.#semicolon();
 		const isValue = this.#completes && this.#functionDepth === 1;
-		this.#writer.emit(isValue ? HirOp.Complete : HirOp.Drop, 0, start);
+		return this.#endValueStatement(isValue ? HirOp.Complete : HirOp.Drop, start);
+	}
+
+	#endValueStatement(op: HirOp, start: number): number {
+		this.#semicolon();
+		this.#writer.emit(op, 0, start);
+		return Grammar.done;
 	}
 
 	/** Says that a statement of the program ends with undefined, unless something in it has a value. */
@@ -1587,15 +1802,18 @@ class Parser {
 			this.#writer.emit(HirOp.CompleteEmpty, 0, start);
 	}
 
-	#tryStatement(start: number): void {
-		const scanner = this.#scanner;
-		const writer = this.#writer;
+	#tryStatement(start: number): number {
 		this.#keyword();
 		if (!this.#at(Token.OpenBrace)) throw this.#unexpected();
-		writer.open(HirOp.Try, start);
-		this.#block();
-		const hasCatch = this.#at(Token.Catch);
-		if (hasCatch) {
+		this.#writer.open(HirOp.Try, start);
+		this.#continuations.push(Grammar.tryBody);
+		return this.#startBlock();
+	}
+
+	#afterTryBody(): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		if (this.#at(Token.Catch)) {
 			const catchStart = scanner.tokenStart;
 			this.#keyword();
 			writer.turn(HirOp.Catch);
@@ -1605,31 +1823,40 @@ class Parser {
 			if (hasParam) {
 				const { tokenStart, tokenEnd } = scanner;
 				if (this.#atPattern()) {
-					this.#pattern(LocalKind.let, undefined, true);
-					this.#patternInput(tokenStart);
-					writer.emit(HirOp.Caught, 0, tokenStart);
-					this.#endPattern();
-					writer.emit(HirOp.Drop, 0, tokenStart);
+					this.#continuations.push(tokenStart, Grammar.catchPattern);
+					return this.#pattern(LocalKind.let, undefined, true);
 				} else {
 					const name = this.#bindingName();
 					const slot = this.#declare(LocalKind.let, name, tokenStart, tokenEnd);
 					writer.emit(HirOp.Caught, 0, tokenStart);
 					this.#initialize(slot, name, tokenStart);
 				}
-				this.#types?.annotation();
-				this.#expect(Token.CloseParen);
 			}
-			if (!this.#at(Token.OpenBrace)) throw this.#unexpected();
-			this.#block();
-			this.#binder.closeScope(writer);
+			return this.#catchBlock(hasParam);
 		}
+		return this.#finally(false);
+	}
+
+	#catchBlock(hasParam: boolean): number {
+		if (hasParam) {
+			this.#types?.annotation();
+			this.#expect(Token.CloseParen);
+		}
+		if (!this.#at(Token.OpenBrace)) throw this.#unexpected();
+		this.#continuations.push(Grammar.catchBody);
+		return this.#startBlock();
+	}
+
+	#finally(hasCatch: boolean): number {
 		if (this.#at(Token.Finally)) {
 			this.#keyword();
 			if (!this.#at(Token.OpenBrace)) throw this.#unexpected();
-			writer.turn(HirOp.Finally);
-			this.#block();
+			this.#writer.turn(HirOp.Finally);
+			this.#continuations.push(Grammar.endTry);
+			return this.#startBlock();
 		} else if (!hasCatch) throw this.#invalid("Missing catch or finally after try");
-		writer.close(HirOp.EndTry);
+		this.#writer.close(HirOp.EndTry);
+		return Grammar.done;
 	}
 
 	/** Only some statements of sloppy code can have a function for a part. */
@@ -1653,29 +1880,23 @@ class Parser {
 	}
 
 	/** Takes a statement that is a part of another one. */
-	#part(): void {
-		if (this.#at(Token.OpenBrace)) {
-			this.#block();
-			return;
-		}
+	#startPart(): number {
+		if (this.#at(Token.OpenBrace)) return this.#startBlock();
 		this.#enterNesting();
-		this.#statement(true);
-		this.#depth--;
+		this.#continuations.push(Grammar.endPart);
+		return Grammar.singleStatement;
 	}
 
-	#conditionalPart(): void {
-		if (!this.#at(Token.Function) || this.#strict) {
-			this.#part();
-			return;
-		}
+	#conditionalPart(): number {
+		if (!this.#at(Token.Function) || this.#strict) return this.#startPart();
 		const at = this.#scanner.tokenStart;
 		this.#binder.openScope(this.#writer, at);
 		this.#binder.startStatement(this.#writer, at);
-		this.#sloppyStatementFunction();
-		this.#binder.closeScope(this.#writer);
+		this.#continuations.push(Grammar.endConditionalFunction);
+		return this.#sloppyStatementFunction();
 	}
 
-	#sloppyStatementFunction(): void {
+	#sloppyStatementFunction(): number {
 		if (this.#strict) throw this.#functionAsPart();
 		const scanner = this.#scanner;
 		scanner.mark(this.#checkpoints);
@@ -1683,118 +1904,109 @@ class Parser {
 		scanner.rewind(this.#checkpoints);
 		if (generator) throw this.#functionAsPart();
 		if (this.#shared !== undefined && this.#eval === undefined && this.#functionDepth === 1 && !this.#binder.isInBlock)
-			this.#topLevelFunction(false, NO_NAME);
-		else this.#functionDeclaration();
+			return this.#startTopLevelFunction(false, NO_NAME);
+		return this.#functionDeclaration();
 	}
 
-	#block(): void {
+	#startBlock(): number {
 		this.#enterNesting();
-		this.#binder.openScope(this.#writer, this.#scanner.tokenStart);
+		const at = this.#scanner.tokenStart;
+		this.#binder.openScope(this.#writer, at);
 		this.#scanner.scan();
-		this.#list();
+		this.#continuations.push(Grammar.endBlock);
+		return this.#startList(at);
+	}
+
+	#endBlock(): number {
 		this.#binder.closeScope(this.#writer);
 		this.#scanner.scan();
 		this.#depth--;
+		return Grammar.done;
 	}
 
-	#declaration(kind: LocalKind): void {
-		this.#declarations(kind);
-		this.#semicolon();
+	#declaration(kind: LocalKind, resource?: ResourceOp): number {
+		this.#continuations.push(Grammar.declarationEnd);
+		return this.#declarations(kind, resource);
 	}
 
-	#switchStatement(start: number): void {
-		const writer = this.#writer;
-		const binder = this.#binder;
+	#switchStatement(start: number): number {
 		this.#keyword();
-		this.#test();
+		this.#continuations.push(start, Grammar.switchTest);
+		return this.#startTest();
+	}
+
+	#afterSwitchTest(start: number): number {
+		const writer = this.#writer;
 		const entered = this.#end;
 		this.#expect(Token.OpenBrace);
 		this.#enterNesting();
-		binder.openScope(writer, start, ScopeKind.switch);
+		this.#binder.openScope(writer, start, ScopeKind.switch);
 		const head = writer.length;
 		writer.open(HirOp.Switch, start);
-		const targets = this.#current.targets;
-		targets.push(JumpRegion.selection);
-		let defaultSeen = false;
-		while (!this.#at(Token.CloseBrace)) {
-			const at = this.#scanner.tokenStart;
-			binder.startClause(writer);
-			if (this.#at(Token.Case)) {
-				this.#keyword();
-				writer.open(HirOp.Case, at);
-				const mark = binder.captures;
-				this.#expression();
-				binder.ahead(mark, head, entered);
-				writer.turn(HirOp.CaseBody, this.#start);
-			} else if (this.#at(Token.Default)) {
-				if (defaultSeen) throw this.#invalid("More than one default clause in switch statement");
-				defaultSeen = true;
-				this.#keyword();
-				writer.open(HirOp.DefaultBody, at);
-			} else throw this.#unexpected();
-			this.#expect(Token.Colon);
-			while (!this.#at(Token.Case) && !this.#at(Token.Default) && !this.#at(Token.CloseBrace)) {
-				binder.startStatement(writer, this.#scanner.tokenStart);
-				this.#statement(false, true);
-			}
-			writer.close(HirOp.EndCaseBody);
+		this.#current.targets.push(JumpRegion.selection);
+		return this.#switchClause(head, entered, false);
+	}
+
+	#switchClause(head: number, entered: number, defaultSeen: boolean): number {
+		const writer = this.#writer;
+		const binder = this.#binder;
+		if (this.#accept(Token.CloseBrace)) {
+			this.#current.targets.pop();
+			writer.close(HirOp.EndSwitch);
+			binder.closeScope(writer);
+			this.#depth--;
+			return Grammar.done;
 		}
-		this.#expect(Token.CloseBrace);
-		targets.pop();
-		writer.close(HirOp.EndSwitch);
-		binder.closeScope(writer);
-		this.#depth--;
+		const at = this.#scanner.tokenStart;
+		binder.startClause(writer);
+		if (this.#at(Token.Case)) {
+			this.#keyword();
+			writer.open(HirOp.Case, at);
+			this.#continuations.push(head, entered, Number(defaultSeen), binder.captures);
+			this.#continuations.push(Grammar.switchCase);
+			return ExpressionMode.comma;
+		}
+		if (!this.#at(Token.Default)) throw this.#unexpected();
+		if (defaultSeen) throw this.#invalid("More than one default clause in switch statement");
+		this.#keyword();
+		writer.open(HirOp.DefaultBody, at);
+		return this.#switchClauseBody(head, entered, true);
+	}
+
+	#switchClauseBody(head: number, entered: number, defaultSeen: boolean): number {
+		const at = this.#scanner.tokenStart;
+		this.#expect(Token.Colon);
+		this.#continuations.push(head, entered, Number(defaultSeen), Grammar.switchClause);
+		this.#continuations.push(Grammar.switchClauseBody);
+		this.#openBoundaryList(at);
+		return Grammar.clauseList;
 	}
 
 	/** Takes a declaration up to where it ends, which in the head of a `for` is at another place. */
-	#declarations(kind: LocalKind, resource?: ResourceOp): void {
+	#declarations(kind: LocalKind, resource?: ResourceOp): number {
 		const scanner = this.#scanner;
-		const writer = this.#writer;
 		const statement = scanner.tokenStart;
 		if (resource === HirOp.AwaitUsing) {
 			if (!this.#awaits()) throw this.#invalid("Unexpected await using outside an async body");
 			this.#keyword();
 		}
 		this.#keyword();
+		return this.#nextDeclaration(kind, statement, resource);
+	}
+
+	#nextDeclaration(kind: LocalKind, statement: number, resource?: ResourceOp): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
 		do {
 			const start = scanner.tokenStart;
 			if (this.#atPattern()) {
 				if (resource !== undefined) throw this.#invalid("A resource declaration needs a binding name");
 				const patternStart = writer.length;
 				const bindings = this.#isOfProgram && this.#module ? new Array<number>() : undefined;
-				this.#pattern(kind, bindings);
-				this.#types?.annotation();
-				if (this.#atIteration()) throw this.#unsupported("An iteration binding pattern");
-				if (!this.#accept(Token.Equals)) throw this.#invalid("Missing initializer in destructuring declaration");
-				this.#patternInput(scanner.tokenStart);
-				const from = writer.length;
-				this.#assignment();
-				const to = writer.length;
-				this.#endPattern();
-				writer.emit(HirOp.Drop, 0, start);
-				if (bindings?.length) {
-					const pattern: Array<readonly [number, number]> = [];
-					for (let pc = patternStart; pc < from - 1; pc++) {
-						const op = writer.op(pc);
-						if (op === HirOp.DefaultValue) {
-							const end = pc + writer.operand(pc);
-							pattern.push([pc + 1, end]);
-							pc = end;
-						} else if (op === HirOp.ComputedPatternKey)
-							pattern.push([writer.startOf(pc), pc]);
-					}
-					for (const name of bindings)
-						(this.#moduleDeclarators ??= []).push({
-							slot: this.#binder.resolve(name),
-							start,
-							end: scanner.previousEnd,
-							from,
-							to,
-							pattern,
-						});
-				}
-				if (this.#current.entry === statement) this.#current.entry = this.#start;
-				continue;
+				if (bindings !== undefined) (this.#declarationBindings ??= []).push(bindings);
+				this.#continuations.push(kind, statement, start, patternStart);
+				this.#continuations.push(Number(bindings !== undefined), Grammar.declarationPattern);
+				return this.#pattern(kind, bindings);
 			}
 			const end = scanner.tokenEnd;
 			if (kind !== LocalKind.variable && this.#at(Token.Let))
@@ -1807,22 +2019,16 @@ class Parser {
 			if (annotated && this.#atIteration())
 				throw this.#invalid("An iteration binding cannot have a type annotation");
 			const slot = this.#declare(kind, name, start, end);
-			let entry = start;
 			const from = writer.length;
-			let to = from;
 			if (this.#accept(Token.Equals)) {
 				const isTarget = this.#isDynamic
 					? kind === LocalKind.variable
 					: slot === SHARED && this.#strict;
 				if (isTarget) this.#use(HirOp.BindingTarget, name, start);
-				this.#assignment();
-				to = writer.length;
-				entry = this.#start;
-				if (resource !== undefined) this.#registerResource(resource, start);
-				if (isTarget || (kind === LocalKind.variable && this.#binder.isCaught(name))) {
-					this.#use(isTarget ? HirOp.SetBinding : HirOp.WriteBinding, name, start);
-					writer.emit(HirOp.Drop, 0, start);
-				} else this.#initialize(slot, name, start);
+				this.#continuations.push(kind, statement, resource ?? 0, start);
+				this.#continuations.push(slot, name, from, Number(isTarget));
+				this.#continuations.push(Grammar.declarationValue);
+				return ExpressionMode.assignment;
 			} else if (kind === LocalKind.const && !this.#atIteration()) {
 				throw this.#invalid("Missing initializer in const declaration");
 			} else if (kind !== LocalKind.variable) {
@@ -1831,20 +2037,76 @@ class Parser {
 			} else if (slot !== SHARED && slot < this.#current.parameters) {
 				writer.emit(HirOp.RepeatParameter, slot, start);
 			}
-			if (slot !== SHARED && this.#isOfProgram && !this.#commonJS) {
-				const enumCall = kind === LocalKind.variable && from < to &&
-					writer.op(from) === HirOp.Function && writer.op(to - 1) === HirOp.Call;
-				(this.#moduleDeclarators ??= []).push({
-					slot, start, end: scanner.previousEnd, from, to,
-					resource: resource === undefined ? undefined : true,
-					enumCallStart: enumCall ? entry : undefined,
-				});
-				if (enumCall || (kind === LocalKind.variable && from === to))
-					this.#enumSyntax = true;
-			}
-			// Where V8 reports the entry if a declaration comes first.
-			if (this.#current.entry === statement) this.#current.entry = entry;
+			this.#recordDeclarator(kind, statement, resource, slot, start, start, from, from);
 		} while (this.#accept(Token.Comma));
+		return Grammar.done;
+	}
+
+	#endDeclarationValue(kind: LocalKind, statement: number, resource: ResourceOp | undefined, start: number, slot: number, name: number, from: number, isTarget: boolean): number {
+		const writer = this.#writer;
+		const to = writer.length;
+		const entry = this.#start;
+		if (resource !== undefined) this.#registerResource(resource, start);
+		if (isTarget || (kind === LocalKind.variable && this.#binder.isCaught(name))) {
+			this.#use(isTarget ? HirOp.SetBinding : HirOp.WriteBinding, name, start);
+			this.#binder.assigned(writer, name, this.#scanner.previousEnd);
+			writer.emit(HirOp.Drop, 0, start);
+		} else this.#initialize(slot, name, start);
+		this.#recordDeclarator(kind, statement, resource, slot, start, entry, from, to);
+		return this.#accept(Token.Comma) ? this.#nextDeclaration(kind, statement, resource) : Grammar.done;
+	}
+
+	#recordDeclarator(kind: LocalKind, statement: number, resource: ResourceOp | undefined, slot: number, start: number, entry: number, from: number, to: number): void {
+		const writer = this.#writer;
+		if (slot !== SHARED && this.#isOfProgram && !this.#commonJS) {
+			const enumCall = kind === LocalKind.variable && from < to &&
+				writer.op(from) === HirOp.Function && writer.op(to - 1) === HirOp.Call;
+			(this.#moduleDeclarators ??= []).push({
+				slot, start, end: this.#scanner.previousEnd, from, to,
+				resource: resource === undefined ? undefined : true,
+				enumCallStart: enumCall ? entry : undefined,
+			});
+			if (enumCall || (kind === LocalKind.variable && from === to)) this.#enumSyntax = true;
+		}
+		// Where V8 reports the entry if a declaration comes first.
+		if (this.#current.entry === statement) this.#current.entry = entry;
+	}
+
+	#declarationPatternInput(kind: LocalKind, statement: number, start: number, patternStart: number, hasBindings: boolean): number {
+		this.#types?.annotation();
+		if (this.#atIteration()) throw this.#unsupported("An iteration binding pattern");
+		if (!this.#accept(Token.Equals)) throw this.#invalid("Missing initializer in destructuring declaration");
+		this.#patternInput(this.#scanner.tokenStart);
+		this.#continuations.push(kind, statement, start, patternStart);
+		this.#continuations.push(this.#writer.length, Number(hasBindings), Grammar.declarationPatternValue);
+		return ExpressionMode.assignment;
+	}
+
+	#endDeclarationPattern(kind: LocalKind, statement: number, start: number, patternStart: number, from: number, hasBindings: boolean): number {
+		const writer = this.#writer;
+		const to = writer.length;
+		this.#endPattern();
+		writer.emit(HirOp.Drop, 0, start);
+		const bindings = hasBindings ? this.#declarationBindings!.pop()! : undefined;
+		if (bindings?.length) {
+			const pattern: Array<readonly [number, number]> = [];
+			for (let pc = patternStart; pc < from - 1; pc++) {
+				const op = writer.op(pc);
+				if (op === HirOp.DefaultValue) {
+					const end = pc + writer.operand(pc);
+					pattern.push([pc + 1, end]);
+					pc = end;
+				} else if (op === HirOp.ComputedPatternKey)
+					pattern.push([writer.startOf(pc), pc]);
+			}
+			for (const name of bindings)
+				(this.#moduleDeclarators ??= []).push({
+					slot: this.#binder.resolve(name), start, end: this.#scanner.previousEnd,
+					from, to, pattern,
+				});
+		}
+		if (this.#current.entry === statement) this.#current.entry = this.#start;
+		return this.#accept(Token.Comma) ? this.#nextDeclaration(kind, statement) : Grammar.done;
 	}
 
 	#resourceOp(): ResourceOp | undefined {
@@ -1893,87 +2155,107 @@ class Parser {
 	}
 
 	/** Leaves the outer pattern region open for its input. Nested targets bind in source order. */
-	#pattern(kind: LocalKind | undefined, names?: Array<number>, catchBinding = false): void {
-		const scanner = this.#scanner;
+	#pattern(kind: LocalKind | undefined, names?: Array<number>, catchBinding = false): number {
 		const writer = this.#writer;
 		const binder = this.#binder;
 		(this.#current.patternMarks ??= []).push(binder.captures, binder.held, writer.length, 0);
-		const parents: Array<number> = [];
-		let pattern = this.#openPattern(kind);
-		for (;;) {
-			const array = writer.op(pattern) === HirOp.ArrayPattern;
-			const close = array ? Token.CloseBracket : Token.CloseBrace;
-			if (this.#accept(close)) {
-				if (parents.length === 0) return;
-				const head = parents.pop()!;
-				const load = parents.pop()! as HirOp;
-				const at = parents.pop()!;
-				const targetAt = parents.pop()!;
-				pattern = parents.pop()!;
-				const input = binder.captures;
-				writer.turn(HirOp.PatternSource, at);
-				writer.emit(load, 0, at);
-				if (load !== HirOp.PatternRest) this.#patternDefault(targetAt);
-				binder.ahead(input, head, targetAt);
-				writer.close(HirOp.EndPattern);
-				writer.emit(HirOp.Drop, 0, targetAt);
-				const parentClose = writer.op(pattern) === HirOp.ArrayPattern ? Token.CloseBracket : Token.CloseBrace;
-				this.#patternSeparator(parentClose, load);
-				continue;
+		(this.#patternNames ??= []).push(names);
+		this.#continuations.push(Grammar.patternDone);
+		return this.#patternItems(kind, catchBinding, this.#openPattern(kind));
+	}
+
+	#patternItems(kind: LocalKind | undefined, catchBinding: boolean, pattern: number): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const array = writer.op(pattern) === HirOp.ArrayPattern;
+		const close = array ? Token.CloseBracket : Token.CloseBrace;
+		while (array && this.#accept(Token.Comma)) writer.emit(HirOp.PatternHole, 0, writer.position(pattern));
+		if (this.#accept(close)) return Grammar.done;
+		const { token, tokenStart: start, tokenEnd: end, name } = scanner;
+		const rest = this.#accept(Token.DotDotDot);
+		const load = rest ? HirOp.PatternRest : HirOp.PatternElement;
+		if (!array && !rest && this.#accept(Token.OpenBracket)) {
+			if (this.#current.inParameters) this.#current.parameterFlags |= BodyFlag.parameterDefaults;
+			const first = writer.length === pattern + 1;
+			this.#enterNesting();
+			this.#continuations.push(kind ?? -1, Number(catchBinding), pattern, Number(first));
+			this.#continuations.push(Grammar.patternKey);
+			return ExpressionMode.assignment;
+		}
+		if (!array && !rest) {
+			const shorthand = this.#isIdentifier();
+			let key: number;
+			if (isIdentifierOrKeyword(token)) key = name;
+			else {
+				this.#rejectOctal();
+				const text = token === Token.StringLiteral ? scanner.stringValue()
+					: token === Token.NumericLiteral ? String(scanner.numberValue())
+					: token === Token.BigIntLiteral ? scanner.bigIntValue().toString() : undefined;
+				if (text === undefined) throw this.#unexpected();
+				key = this.#names.intern(text);
 			}
-			const { token, tokenStart: start, tokenEnd: end, name } = scanner;
-			if (array && this.#accept(Token.Comma)) {
-				writer.emit(HirOp.PatternHole, 0, writer.position(pattern));
-				continue;
-			}
-			const rest = this.#accept(Token.DotDotDot);
-			const load = rest ? HirOp.PatternRest : HirOp.PatternElement;
-			if (!array && !rest && this.#accept(Token.OpenBracket)) {
-				if (this.#current.inParameters) this.#current.parameterFlags |= BodyFlag.parameterDefaults;
-				const first = writer.length === pattern + 1;
-				this.#enterNesting();
-				this.#assignment();
-				const keyAt = this.#start;
-				this.#depth--;
-				if (first) writer.movePosition(pattern, keyAt);
-				this.#expect(Token.CloseBracket);
-				this.#expect(Token.Colon);
-				if (writer.op(writer.length - 1) === HirOp.String)
-					this.#noteLoaderProperty(writer.nameText(writer.operand(writer.length - 1)));
-				writer.emit(HirOp.ComputedPatternKey, 0, keyAt);
-			} else if (!array && !rest) {
-				const shorthand = this.#isIdentifier();
-				let key: number;
-				if (isIdentifierOrKeyword(token)) key = name;
-				else {
-					this.#rejectOctal();
-					const text = token === Token.StringLiteral ? scanner.stringValue()
-						: token === Token.NumericLiteral ? String(scanner.numberValue())
-						: token === Token.BigIntLiteral ? scanner.bigIntValue().toString() : undefined;
-					if (text === undefined) throw this.#unexpected();
-					key = this.#names.intern(text);
-				}
-				this.#noteLoaderProperty(this.#names.text(key));
-				if (isIdentifierOrKeyword(token)) writer.emit(HirOp.PatternName, writer.name(key, start), start);
-				else writer.emit(HirOp.PatternKey, writer.text(key, start), start);
-				scanner.scan();
-				if (!this.#accept(Token.Colon)) {
-					if (!shorthand) throw this.#unexpected();
-					this.#checkName(token, name, start, end);
-					this.#patternTarget(kind, HirOp.PatternElement, start, name, end, names, catchBinding);
-					this.#patternSeparator(close, load);
-					continue;
-				}
-			}
-			if (this.#atPattern(kind !== undefined)) {
-				if (rest && !array) throw this.#invalid("Invalid object rest target");
-				parents.push(pattern, scanner.tokenStart, rest ? start : scanner.tokenStart, load, writer.length);
-				pattern = this.#openPattern(kind);
-			} else {
-				this.#patternTarget(kind, load, rest ? start : scanner.tokenStart, NO_NAME, 0, names, catchBinding);
-				this.#patternSeparator(close, load);
+			this.#noteLoaderProperty(this.#names.text(key));
+			if (isIdentifierOrKeyword(token)) writer.emit(HirOp.PatternName, writer.name(key, start), start);
+			else writer.emit(HirOp.PatternKey, writer.text(key, start), start);
+			scanner.scan();
+			if (!this.#accept(Token.Colon)) {
+				if (!shorthand) throw this.#unexpected();
+				this.#checkName(token, name, start, end);
+				this.#resumePattern(kind, catchBinding, pattern, load);
+				return this.#patternTarget(kind, load, start, name, end, this.#patternNames!.at(-1), catchBinding);
 			}
 		}
+		return this.#patternItemTarget(kind, catchBinding, pattern, load, rest ? start : scanner.tokenStart, array);
+	}
+
+	#endPatternKey(kind: LocalKind | undefined, catchBinding: boolean, pattern: number, first: boolean): number {
+		const writer = this.#writer;
+		const keyAt = this.#start;
+		this.#depth--;
+		if (first) writer.movePosition(pattern, keyAt);
+		this.#expect(Token.CloseBracket);
+		this.#expect(Token.Colon);
+		if (writer.op(writer.length - 1) === HirOp.String)
+			this.#noteLoaderProperty(writer.nameText(writer.operand(writer.length - 1)));
+		writer.emit(HirOp.ComputedPatternKey, 0, keyAt);
+		return this.#patternItemTarget(kind, catchBinding, pattern, HirOp.PatternElement, this.#scanner.tokenStart, false);
+	}
+
+	#patternItemTarget(kind: LocalKind | undefined, catchBinding: boolean, pattern: number, load: HirOp, at: number, array: boolean): number {
+		const frames = this.#continuations;
+		this.#resumePattern(kind, catchBinding, pattern, load);
+		if (this.#atPattern(kind !== undefined)) {
+			if (load === HirOp.PatternRest && !array) throw this.#invalid("Invalid object rest target");
+			frames.push(this.#scanner.tokenStart, at, load, this.#writer.length);
+			frames.push(Grammar.patternChild);
+			frames.push(kind ?? -1, Number(catchBinding), this.#openPattern(kind), Grammar.patternItems);
+			return Grammar.done;
+		}
+		return this.#patternTarget(kind, load, at, NO_NAME, 0, this.#patternNames!.at(-1), catchBinding);
+	}
+
+	#resumePattern(kind: LocalKind | undefined, catchBinding: boolean, pattern: number, load: HirOp): void {
+		this.#continuations.push(kind ?? -1, Number(catchBinding), pattern, load);
+		this.#continuations.push(Grammar.patternElement);
+	}
+
+	#patternChildInput(targetAt: number, at: number, load: HirOp, head: number): number {
+		const writer = this.#writer;
+		const input = this.#binder.captures;
+		writer.turn(HirOp.PatternSource, at);
+		writer.emit(load, 0, at);
+		if (load !== HirOp.PatternRest && this.#at(Token.Equals)) {
+			this.#continuations.push(targetAt, head, input, Grammar.patternChildValue);
+			return this.#patternDefault(targetAt);
+		}
+		return this.#endPatternChild(targetAt, head, input);
+	}
+
+	#endPatternChild(targetAt: number, head: number, input: number): number {
+		this.#binder.ahead(input, head, targetAt);
+		this.#writer.close(HirOp.EndPattern);
+		this.#writer.emit(HirOp.Drop, 0, targetAt);
+		return Grammar.done;
 	}
 
 	#patternInput(position: number, iteration?: Token): void {
@@ -2022,13 +2304,11 @@ class Parser {
 		return pattern;
 	}
 
-	#patternTarget(kind: LocalKind | undefined, load: HirOp, at: number, name = NO_NAME, end = 0, names?: Array<number>, catchBinding = false): void {
-		const writer = this.#writer;
-		let targetAt = name === NO_NAME ? this.#scanner.tokenStart : at;
-		let store: HirOp;
-		let key: number;
-		let parenthesized = false;
+	#patternTarget(kind: LocalKind | undefined, load: HirOp, at: number, name = NO_NAME, end = 0, names?: Array<number>, catchBinding = false): number {
+		const targetAt = name === NO_NAME ? this.#scanner.tokenStart : at;
 		if (kind !== undefined) {
+			let store: HirOp = HirOp.InitializeBinding;
+			let key: number;
 			const token = name === NO_NAME ? this.#scanner.token : wordToken(name);
 			if (name === NO_NAME) {
 				end = this.#scanner.tokenEnd;
@@ -2036,13 +2316,13 @@ class Parser {
 			}
 			if (!catchBinding && kind !== LocalKind.variable && this.#names.text(name) === "let")
 				throw new Rejection("syntax", "let is disallowed as a lexically bound name", targetAt, end);
-			store = HirOp.InitializeBinding;
 			if (this.#current.inParameters) {
 				this.#parameter(token, name, targetAt, end);
 				key = this.#current.parameters - 1;
 			} else key = this.#declare(kind, name, targetAt, end);
+			// A parameter gets its first value, whatever else has its name by then.
 			const isTarget = this.#isDynamic
-				? kind === LocalKind.variable
+				? kind === LocalKind.variable && !this.#current.inParameters
 				: key === SHARED && this.#strict;
 			if (isTarget && load !== HirOp.LoopValue) {
 				store = HirOp.SetBinding;
@@ -2053,47 +2333,69 @@ class Parser {
 				key = name;
 			}
 			names?.push(name);
-		} else {
-			const shape = name === NO_NAME ? this.#operand(false) : Shape.name;
-			if (name === NO_NAME) {
-				if (shape === Shape.call) {
-					if (load !== HirOp.LoopValue) {
-						this.#patternCall(load, targetAt);
-						return;
-					}
-					if (!this.#strict) {
-						writer.emit(HirOp.LoopCallTarget, 0, this.#start);
-						return;
-					}
-					throw this.#invalid(this.#at(Token.In)
-						? "Invalid left-hand side in for-in" : "Invalid left-hand side in for-of");
-				}
-				this.#checkTarget(shape, INVALID_ASSIGNMENT);
-				targetAt = this.#start;
-			}
-			if (shape === Shape.name) {
-				if (name === NO_NAME) {
-					parenthesized = this.#scanner.text[this.#scanner.previousEnd - 1] === ")";
-					name = this.#name;
-					const operand = writer.takeBack();
-					this.#binder.withdraw(name, writer.length, operand);
-				}
-				store = load !== HirOp.LoopValue && this.#needsTarget(name)
-					? HirOp.SetBinding : HirOp.WriteBinding;
-				if (store === HirOp.SetBinding) this.#use(HirOp.BindingTarget, name, targetAt);
-				key = name;
-			} else if (shape === Shape.named) {
-				writer.flip(HirOp.NamedTarget, this.#lastPosition());
-				store = HirOp.SetNamed;
-				key = writer.operand(writer.length - 1);
-			} else if (shape === Shape.element || shape === Shape.special) {
-				writer.takeBack();
-				store = HirOp.SetElement;
-				key = 0;
-			} else throw this.#invalid(INVALID_ASSIGNMENT);
+			return this.#patternValue(load, at, targetAt, store, key, name, false);
 		}
+		if (name !== NO_NAME) return this.#patternReference(Shape.name, load, at, targetAt, name);
+		this.#continuations.push(load, at, targetAt, Grammar.patternReference);
+		return ExpressionMode.heritage;
+	}
+
+	#patternReference(shape: Shape, load: HirOp, at: number, targetAt: number, name: number): number {
+		const writer = this.#writer;
+		let store: HirOp;
+		let key: number;
+		let parenthesized = false;
+		if (name === NO_NAME) {
+			if (shape === Shape.call) {
+				if (load !== HirOp.LoopValue) {
+					this.#patternCall(load, targetAt);
+					return Grammar.done;
+				}
+				if (!this.#strict) {
+					writer.emit(HirOp.LoopCallTarget, 0, this.#start);
+					return Grammar.done;
+				}
+				throw this.#invalid(this.#at(Token.In)
+					? "Invalid left-hand side in for-in" : "Invalid left-hand side in for-of");
+			}
+			this.#checkTarget(shape, INVALID_ASSIGNMENT);
+			targetAt = this.#start;
+		}
+		if (shape === Shape.name) {
+			if (name === NO_NAME) {
+				parenthesized = this.#scanner.text[this.#scanner.previousEnd - 1] === ")";
+				name = this.#name;
+				const operand = writer.takeBack();
+				this.#binder.withdraw(name, writer.length, operand);
+			}
+			store = load !== HirOp.LoopValue && this.#needsTarget(name) ? HirOp.SetBinding : HirOp.WriteBinding;
+			if (store === HirOp.SetBinding) this.#use(HirOp.BindingTarget, name, targetAt);
+			key = name;
+		} else if (shape === Shape.named) {
+			writer.flip(HirOp.NamedTarget, this.#lastPosition());
+			store = HirOp.SetNamed;
+			key = writer.operand(writer.length - 1);
+		} else if (shape === Shape.element || shape === Shape.special) {
+			writer.takeBack();
+			store = HirOp.SetElement;
+			key = 0;
+		} else throw this.#invalid(INVALID_ASSIGNMENT);
+		return this.#patternValue(load, at, targetAt, store, key, name, parenthesized);
+	}
+
+	#patternValue(load: HirOp, at: number, targetAt: number, store: HirOp, key: number, name: number, parenthesized: boolean): number {
+		const writer = this.#writer;
 		writer.emit(load, 0, at);
-		if (load === HirOp.PatternElement) this.#patternDefault(targetAt);
+		if (load === HirOp.PatternElement && this.#at(Token.Equals)) {
+			this.#continuations.push(load, at, targetAt, store);
+			this.#continuations.push(key, name, Number(parenthesized), Grammar.patternStore);
+			return this.#patternDefault(targetAt);
+		}
+		return this.#endPatternTarget(load, at, targetAt, store, key, name, parenthesized);
+	}
+
+	#endPatternTarget(load: HirOp, at: number, targetAt: number, store: HirOp, key: number, name: number, parenthesized: boolean): number {
+		const writer = this.#writer;
 		const storeAt = load === HirOp.LoopValue ? at : targetAt;
 		if (store === HirOp.WriteBinding || store === HirOp.SetBinding) {
 			if (storeAt !== targetAt || parenthesized) writer.emit(HirOp.BindingName, 0, targetAt);
@@ -2102,6 +2404,7 @@ class Parser {
 		else writer.emit(store, key, storeAt);
 		if (name !== NO_NAME && load !== HirOp.LoopValue) this.#binder.hold(name);
 		if (store !== HirOp.InitializeBinding) writer.emit(HirOp.Drop, 0, targetAt);
+		return Grammar.done;
 	}
 
 	#patternCall(load: HirOp, position: number): void {
@@ -2118,15 +2421,14 @@ class Parser {
 		this.#writer.emit(HirOp.Drop, 0, position);
 	}
 
-	#patternDefault(position: number): void {
-		if (!this.#accept(Token.Equals)) return;
+	#patternDefault(position: number): number {
+		this.#expect(Token.Equals);
 		if (this.#current.inParameters) this.#current.parameterFlags |= BodyFlag.parameterDefaults;
 		const writer = this.#writer;
 		writer.open(HirOp.DefaultValue, position);
 		this.#enterNesting();
-		this.#assignment();
-		this.#depth--;
-		writer.close(HirOp.EndDefault);
+		this.#continuations.push(Grammar.patternDefault);
+		return ExpressionMode.assignment;
 	}
 
 	/** Declares `name`, which is from `start` to `end`, and returns its slot. */
@@ -2138,8 +2440,15 @@ class Parser {
 		canRepeat = false,
 	): number {
 		const shared = this.#shared;
-		if (shared === undefined || this.#functionDepth !== 1)
-			return this.#declareLocal(kind, name, start, end, canRepeat);
+		if (shared === undefined || this.#functionDepth !== 1) {
+			const slot = this.#declareLocal(kind, name, start, end, canRepeat);
+			// Several written `var` bindings can share the same local slot.
+			if (this.#exportDeclaration && this.#isOfProgram) {
+				const binding = { name, start, end };
+				this.#moduleSyntax.exportName(binding, binding);
+			}
+			return slot;
+		}
 		const binder = this.#binder;
 		const isFunction = kind === LocalKind.function;
 		if (isFunction ? binder.isInBlock : kind !== LocalKind.variable) {
@@ -2228,89 +2537,80 @@ class Parser {
 	}
 
 	/** Takes the test of a statement, in its parentheses. */
-	#test(): void {
+	#startTest(): number {
 		this.#expect(Token.OpenParen);
-		this.#expression();
-		this.#expect(Token.CloseParen);
+		this.#continuations.push(Grammar.endTest);
+		return ExpressionMode.comma;
 	}
 
-	#if(): void {
-		const writer = this.#writer;
-		let links = 0;
+	#if(links = 0): number {
 		// An `else if` is no deeper than the `if` before it.
-		do {
-			const start = this.#scanner.tokenStart;
-			this.#completeEmpty(start);
-			this.#keyword();
-			this.#test();
-			writer.open(HirOp.If, start);
-			this.#conditionalPart();
-			links++;
-		} while (this.#else());
-		for (; links > 0; links--) writer.close(HirOp.EndIf);
+		const start = this.#scanner.tokenStart;
+		this.#completeEmpty(start);
+		this.#keyword();
+		this.#continuations.push(start, links, Grammar.ifTest);
+		return this.#startTest();
 	}
 
-	/** Takes an `else`, but leaves the `if` that can follow it. Returns whether there is one. */
-	#else(): boolean {
-		if (!this.#at(Token.Else)) return false;
+	#afterIfBody(links: number): number {
+		if (!this.#at(Token.Else)) return this.#endIf(links);
 		this.#keyword();
 		this.#writer.turn(HirOp.Else);
-		if (this.#at(Token.If)) return true;
-		this.#conditionalPart();
-		return false;
+		if (this.#at(Token.If)) return this.#if(links);
+		this.#continuations.push(links, Grammar.endIf);
+		return this.#conditionalPart();
 	}
 
-	#while(): void {
+	#endIf(links: number): number {
+		for (; links > 0; links--) this.#writer.close(HirOp.EndIf);
+		return Grammar.done;
+	}
+
+	#while(): number {
 		const writer = this.#writer;
 		this.#binder.openLoop(writer, this.#scanner.tokenStart);
 		writer.open(HirOp.While, this.#scanner.tokenStart);
 		this.#keyword();
-		this.#test();
-		writer.turn(HirOp.WhileBody);
-		this.#loopBody();
-		writer.close(HirOp.EndWhile);
-		this.#binder.closeLoop(writer);
+		this.#continuations.push(Grammar.whileTest);
+		return this.#startTest();
 	}
 
-	#with(start: number): void {
-		const writer = this.#writer;
+	#with(start: number, isDynamic = this.#isDynamic, nested = 0): number {
 		this.#current.kind |= BodyFlag.containsWith;
-		const isDynamic = this.#isDynamic;
-		let nested = 0;
-		for (;;) {
-			this.#completeEmpty(start);
-			this.#keyword();
-			this.#test();
-			writer.open(HirOp.With, start);
-			this.#isDynamic = true;
-			if (!this.#at(Token.With)) break;
+		this.#completeEmpty(start);
+		this.#keyword();
+		this.#continuations.push(start, Number(isDynamic), nested, Grammar.withTest);
+		return this.#startTest();
+	}
+
+	#afterWithTest(start: number, isDynamic: boolean, nested: number): number {
+		this.#writer.open(HirOp.With, start);
+		this.#isDynamic = true;
+		if (this.#at(Token.With)) {
 			this.#enterNesting();
-			start = this.#scanner.tokenStart;
-			nested++;
+			return this.#with(this.#scanner.tokenStart, isDynamic, nested + 1);
 		}
-		this.#part();
-		for (let remaining = nested; remaining >= 0; remaining--) writer.close(HirOp.EndWith);
+		this.#continuations.push(Number(isDynamic), nested, Grammar.endWith);
+		return this.#startPart();
+	}
+
+	#endWith(isDynamic: boolean, nested: number): number {
+		for (let remaining = nested; remaining >= 0; remaining--) this.#writer.close(HirOp.EndWith);
 		this.#depth -= nested;
 		this.#isDynamic = isDynamic;
+		return Grammar.done;
 	}
 
-	#doWhile(): void {
+	#doWhile(): number {
 		const writer = this.#writer;
 		this.#binder.openLoop(writer, this.#scanner.tokenStart);
 		writer.open(HirOp.Do, this.#scanner.tokenStart);
 		this.#keyword();
-		this.#loopBody();
-		writer.turn(HirOp.DoTest);
-		if (!this.#at(Token.While)) throw this.#unexpected();
-		this.#keyword();
-		this.#test();
-		// What follows can be on the same line.
-		this.#accept(Token.Semicolon);
-		writer.close(HirOp.EndDo);
-		this.#binder.closeLoop(writer);
+		this.#continuations.push(Grammar.doBody);
+		return this.#startLoopBody();
 	}
 
-	#for(): void {
+	#for(): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const start = scanner.tokenStart;
@@ -2327,8 +2627,7 @@ class Parser {
 		const iteration = (this.#patternProbe ??= new PatternProbe()).iteration(scanner, this.#checkpoints, isLexical || isVar);
 		if (iteration !== Token.Semicolon &&
 			!(iteration === Token.Of && !isAwait && !isLexical && !isVar && this.#asyncForHead())) {
-			this.#forEach(start, iteration, isAwait, isLexical, isVar, resource);
-			return;
+			return this.#forEach(start, iteration, isAwait, isLexical, isVar, resource);
 		}
 		if (isAwait) throw this.#invalid("Expected of in for await");
 		if (isLexical) {
@@ -2337,10 +2636,17 @@ class Parser {
 		if (resource !== undefined) this.#openResources(start);
 		const headDepth = this.#headDepth;
 		this.#headDepth = this.#depth;
-		if (resource !== undefined || this.#at(Token.Const)) this.#declarations(LocalKind.const, resource);
-		else if (isLexical) this.#declarations(LocalKind.let);
-		else if (this.#at(Token.Var)) this.#declarations(LocalKind.variable);
-		else if (!this.#at(Token.Semicolon)) this.#effect();
+		const flags = (isLexical ? LoopFlag.lexical : 0) | (resource !== undefined ? LoopFlag.resource : 0);
+		if (this.#at(Token.Semicolon)) return this.#afterForHead(start, flags, headDepth);
+		this.#continuations.push(start, flags, headDepth, Grammar.forHead);
+		if (resource !== undefined || this.#at(Token.Const)) return this.#declarations(LocalKind.const, resource);
+		if (isLexical) return this.#declarations(LocalKind.let);
+		if (this.#at(Token.Var)) return this.#declarations(LocalKind.variable);
+		return this.#effect();
+	}
+
+	#afterForHead(start: number, flags: number, headDepth: number): number {
+		const writer = this.#writer;
 		if (this.#atIteration()) throw this.#unsupported("A loop over what something has");
 		this.#headDepth = headDepth;
 		this.#expect(Token.Semicolon);
@@ -2348,22 +2654,27 @@ class Parser {
 		writer.open(HirOp.For, start);
 		if (this.#at(Token.Semicolon)) writer.turn(HirOp.ForEver);
 		else {
-			this.#expression();
-			writer.turn(HirOp.ForTest);
+			this.#continuations.push(flags, Grammar.forTest);
+			return ExpressionMode.comma;
 		}
+		return this.#forUpdate(flags);
+	}
+
+	#forUpdate(flags: number): number {
 		this.#expect(Token.Semicolon);
 		if (!this.#at(Token.CloseParen)) {
-			this.#binder.startUpdate(writer);
-			this.#effect();
-			this.#binder.endUpdate(writer);
+			this.#binder.startUpdate(this.#writer);
+			this.#continuations.push(flags, Grammar.forUpdate);
+			return this.#effect();
 		}
+		return this.#forBody(flags);
+	}
+
+	#forBody(flags: number): number {
 		this.#expect(Token.CloseParen);
-		writer.turn(HirOp.ForBody);
-		this.#loopBody();
-		writer.close(HirOp.EndFor);
-		if (resource !== undefined) this.#closeResources();
-		this.#binder.closeLoop(writer);
-		if (isLexical) this.#binder.closeScope(writer);
+		this.#writer.turn(HirOp.ForBody);
+		this.#continuations.push(flags, Grammar.forEnd);
+		return this.#startLoopBody();
 	}
 
 	#asyncForHead(): boolean {
@@ -2382,10 +2693,8 @@ class Parser {
 		}
 	}
 
-	#forEach(start: number, iteration: Token, isAwait: boolean, lexical: boolean, variable: boolean, resource?: ResourceOp): void {
+	#forEach(start: number, iteration: Token, isAwait: boolean, lexical: boolean, variable: boolean, resource?: ResourceOp): number {
 		const scanner = this.#scanner;
-		const writer = this.#writer;
-		const binder = this.#binder;
 		const leftAt = scanner.tokenStart;
 		const isIn = iteration === Token.In;
 		const assignmentStartsWithLet = !lexical && !variable && this.#at(Token.Let) &&
@@ -2402,27 +2711,36 @@ class Parser {
 		const kind = lexical ? resource !== undefined || this.#at(Token.Const) ? LocalKind.const : LocalKind.let
 			: variable ? LocalKind.variable : undefined;
 		if (kind !== undefined) this.#keyword();
-		let legacyName = NO_NAME;
-		let legacySlot = UNRESOLVED;
-		let legacyAt = leftAt;
+		const flags = (lexical ? LoopFlag.lexical : 0) | (resource !== undefined ? LoopFlag.resource : 0) |
+			(isAwait ? LoopFlag.awaits : 0) | (assignmentStartsWithLet ? LoopFlag.startsWithLet : 0);
 		if (variable && isIn && !this.#strict && this.#isIdentifier()) {
 			scanner.mark(this.#checkpoints);
 			const initialized = scanner.scan() === Token.Equals;
 			scanner.rewind(this.#checkpoints);
 			if (initialized) {
 				const { tokenStart, tokenEnd } = scanner;
-				legacyAt = tokenStart;
-				legacyName = this.#bindingName();
-				legacySlot = this.#declare(LocalKind.variable, legacyName, tokenStart, tokenEnd);
+				const name = this.#bindingName();
+				const slot = this.#declare(LocalKind.variable, name, tokenStart, tokenEnd);
 				this.#expect(Token.Equals);
-				if (this.#isDynamic) this.#use(HirOp.BindingTarget, legacyName, legacyAt);
+				if (this.#isDynamic) this.#use(HirOp.BindingTarget, name, tokenStart);
 				const headDepth = this.#headDepth;
 				this.#headDepth = this.#depth;
-				this.#assignment();
-				this.#headDepth = headDepth;
-				this.#initializeLoopVar(legacySlot, legacyName, legacyAt, legacyAt, this.#isDynamic);
+				this.#continuations.push(start, iteration, flags, leftAt);
+				this.#continuations.push(name, slot, tokenStart, headDepth);
+				this.#continuations.push(Grammar.iterationInit);
+				return ExpressionMode.assignment;
 			}
 		}
+		return this.#iterationHead(start, iteration, flags, kind, leftAt, resource, NO_NAME, UNRESOLVED, leftAt);
+	}
+
+	#iterationHead(start: number, iteration: Token, flags: number, kind: LocalKind | undefined, leftAt: number, resource: ResourceOp | undefined, legacyName: number, legacySlot: number, legacyAt: number): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const binder = this.#binder;
+		const isIn = iteration === Token.In;
+		const isAwait = (flags & LoopFlag.awaits) !== 0;
+		const lexical = (flags & LoopFlag.lexical) !== 0;
 		const loopPc = writer.length;
 		writer.open(isAwait ? HirOp.ForAwaitOf : isIn ? HirOp.ForIn : HirOp.ForOf, start);
 		binder.openLoop(writer, start);
@@ -2443,17 +2761,32 @@ class Parser {
 			this.#registerResource(resource, leftAt);
 			this.#initialize(slot, name, leftAt);
 		} else if (this.#atPattern(kind !== undefined)) {
-			this.#pattern(kind, names);
-			this.#patternInput(leftAt, iteration);
-			writer.emit(HirOp.LoopValue, 0, leftAt);
-			this.#endPattern();
-			writer.emit(HirOp.Drop, 0, leftAt);
-		} else this.#patternTarget(kind, HirOp.LoopValue, leftAt, NO_NAME, 0, names);
+			this.#resumeIterationTarget(start, iteration, flags, kind, loopPc, names);
+			this.#continuations.push(leftAt, iteration, Grammar.iterationPattern);
+			return this.#pattern(kind, names);
+		} else {
+			this.#resumeIterationTarget(start, iteration, flags, kind, loopPc, names);
+			return this.#patternTarget(kind, HirOp.LoopValue, leftAt, NO_NAME, 0, names);
+		}
+		return this.#iterationSource(start, iteration, flags, kind, loopPc, names);
+	}
+
+	#resumeIterationTarget(start: number, iteration: Token, flags: number, kind: LocalKind | undefined, loopPc: number, names: Array<number> | undefined): void {
+		if (names !== undefined) (this.#iterationNames ??= []).push(names);
+		this.#continuations.push(start, iteration, flags, kind ?? -1);
+		this.#continuations.push(loopPc, Grammar.iterationTarget);
+	}
+
+	#iterationSource(start: number, iteration: Token, flags: number, kind: LocalKind | undefined, loopPc: number, names: Array<number> | undefined): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const binder = this.#binder;
+		const isIn = iteration === Token.In;
 		if (!this.#at(iteration)) throw this.#unexpected();
-		if (assignmentStartsWithLet && !isIn)
+		if ((flags & LoopFlag.startsWithLet) !== 0 && !isIn)
 			throw this.#invalid("The left-hand side of a for-of loop may not start with 'let'");
 		const escaped = (scanner.flags & TokenFlag.Escaped) !== 0;
-		if (isAwait && (isIn || escaped)) {
+		if ((flags & LoopFlag.awaits) !== 0 && (isIn || escaped)) {
 			if (isIn && !escaped) this.#keyword();
 			throw this.#invalid("for await (... of ...) is only valid in async functions and async generators");
 		}
@@ -2461,7 +2794,7 @@ class Parser {
 		this.#keyword();
 		writer.turn(HirOp.LoopObject, start);
 		const rightAt = scanner.tokenStart;
-		if (lexical) {
+		if ((flags & LoopFlag.lexical) !== 0) {
 			binder.openScope(writer, start, ScopeKind.iterated);
 			for (const name of names!) {
 				const slot = writer.local(name, kind!, rightAt, start);
@@ -2470,18 +2803,30 @@ class Parser {
 			}
 		}
 		const mark = binder.captures;
-		if (isIn) this.#expression();
-		else this.#assignment();
+		this.#continuations.push(start, flags, loopPc, mark);
+		this.#continuations.push(Grammar.iterationValue);
+		return isIn ? ExpressionMode.comma : ExpressionMode.assignment;
+	}
+
+	#iterationBody(start: number, flags: number, loopPc: number, mark: number): number {
+		const writer = this.#writer;
+		const binder = this.#binder;
 		const source = this.#start;
-		if (lexical) binder.closeScope(writer);
+		if ((flags & LoopFlag.lexical) !== 0) binder.closeScope(writer);
 		binder.ahead(mark, loopPc, start);
 		this.#expect(Token.CloseParen);
 		writer.turn(HirOp.LoopBody, source);
-		this.#loopBody();
-		if (resource !== undefined) this.#closeResources();
-		writer.close(HirOp.EndIteration);
-		binder.closeLoop(writer);
-		if (lexical) binder.closeScope(writer);
+		this.#continuations.push(flags, Grammar.iterationEnd);
+		return this.#startLoopBody();
+	}
+
+	#endFor(flags: number, end: typeof HirOp.EndFor | typeof HirOp.EndIteration): number {
+		if (end === HirOp.EndFor) this.#writer.close(end);
+		if ((flags & LoopFlag.resource) !== 0) this.#closeResources();
+		if (end === HirOp.EndIteration) this.#writer.close(end);
+		this.#binder.closeLoop(this.#writer);
+		if ((flags & LoopFlag.lexical) !== 0) this.#binder.closeScope(this.#writer);
+		return Grammar.done;
 	}
 
 	#initializeLoopVar(slot: number, name: number, position: number, nameAt: number, reference: boolean): void {
@@ -2500,17 +2845,15 @@ class Parser {
 	}
 
 	/** Takes an expression in the head of a `for` that has a value which nothing uses. */
-	#effect(): void {
-		const { tokenStart } = this.#scanner;
-		this.#expression();
-		this.#writer.emit(HirOp.Drop, 0, tokenStart);
+	#effect(): number {
+		this.#continuations.push(this.#scanner.tokenStart, Grammar.effectEnd);
+		return ExpressionMode.comma;
 	}
 
-	#loopBody(): void {
-		const { targets } = this.#current;
-		targets.push(JumpRegion.loop);
-		this.#part();
-		targets.pop();
+	#startLoopBody(): number {
+		this.#current.targets.push(JumpRegion.loop);
+		this.#continuations.push(Grammar.endLoopBody);
+		return this.#startPart();
 	}
 
 	/** Takes a `break` or `continue`, whose operation is `op`. */
@@ -2552,9 +2895,9 @@ class Parser {
 	 * `start` to `end`, and was just read as an expression. A loop is what its labels name by
 	 * itself, as `continue` needs. Any other statement is made one.
 	 */
-	#labeled(start: number, end: number, isPart: boolean): void {
+	#labeled(start: number, end: number, isPart: boolean): number {
 		const scanner = this.#scanner;
-		const { writer, targets, labels } = this.#current;
+		const { writer, targets } = this.#current;
 		const operand = writer.takeBack();
 		this.#binder.withdraw(this.#name, writer.length, operand);
 		const names: Array<number> = [];
@@ -2571,22 +2914,30 @@ class Parser {
 		const isLoop = this.#at(Token.While) || this.#at(Token.Do) || this.#at(Token.For);
 		if (this.#at(Token.Function)) {
 			if (isPart) throw this.#functionAsPart();
-			this.#sloppyStatementFunction();
-			for (const name of names) labels.delete(name);
-			return;
+			(this.#labelGroups ??= []).push(names);
+			this.#continuations.push(Grammar.endLabeledFunction);
+			return this.#sloppyStatementFunction();
 		}
 		if (!isLoop) {
 			writer.open(HirOp.Label, start);
 			targets.push(JumpRegion.label);
 		}
 		this.#enterNesting();
-		this.#statement(true);
+		(this.#labelGroups ??= []).push(names);
+		this.#continuations.push(Number(isLoop), Grammar.endLabel);
+		return Grammar.singleStatement;
+	}
+
+	#endLabel(isLoop: boolean): number {
+		const { targets, labels, writer } = this.#current;
+		const names = this.#labelGroups!.pop()!;
 		this.#depth--;
 		if (!isLoop) {
 			targets.pop();
 			writer.close(HirOp.EndLabel);
 		}
 		for (const name of names) labels.delete(name);
+		return Grammar.done;
 	}
 
 	/** Adds a label of the next statement, whose `:` is the current token, to its `names`. */
@@ -2610,19 +2961,444 @@ class Parser {
 		writer.emit(HirOp.LabelName, writer.name(name, position), position);
 	}
 
-	#expression(): Shape {
-		return this.#assignment(ExpressionMode.comma);
+	#assignment(mode: number = ExpressionMode.assignment): Shape {
+		this.#drive(mode);
+		return this.#shape;
 	}
 
-	/** One reducer with a continuation for each grammar production that reads a child. */
-	#assignment(mode: number = ExpressionMode.assignment): Shape {
+	#grammarStep(step: number): number {
+		const frames = this.#continuations;
+		switch (step) {
+			case Grammar.statement: return this.#startStatement(false, false);
+			case Grammar.singleStatement: return this.#startStatement(true, false);
+			case Grammar.clauseStatement: return this.#startStatement(false, true);
+			case Grammar.statementList: return this.#listItem(false);
+			case Grammar.clauseList: return this.#listItem(true);
+			case Grammar.endBlock: return this.#endBlock();
+			case Grammar.endResources:
+				this.#closeResources();
+				return Grammar.done;
+			case Grammar.expressionStatement: {
+				const token = frames.pop() as Token;
+				const isPart = frames.pop() !== 0;
+				const end = frames.pop();
+				return this.#endExpressionStatement(frames.pop(), end, isPart, token);
+			}
+			case Grammar.returnValue: return this.#endValueStatement(HirOp.Return, frames.pop());
+			case Grammar.throwValue: return this.#endValueStatement(HirOp.Throw, frames.pop());
+			case Grammar.endPart:
+				this.#depth--;
+				return Grammar.done;
+			case Grammar.endTest:
+				this.#expect(Token.CloseParen);
+				return Grammar.done;
+			case Grammar.ifTest: {
+				const links = frames.pop();
+				this.#writer.open(HirOp.If, frames.pop());
+				frames.push(links + 1, Grammar.ifBody);
+				return this.#conditionalPart();
+			}
+			case Grammar.ifBody: return this.#afterIfBody(frames.pop());
+			case Grammar.endIf: return this.#endIf(frames.pop());
+			case Grammar.whileTest:
+				this.#writer.turn(HirOp.WhileBody);
+				frames.push(Grammar.endWhile);
+				return this.#startLoopBody();
+			case Grammar.endWhile:
+				this.#writer.close(HirOp.EndWhile);
+				this.#binder.closeLoop(this.#writer);
+				return Grammar.done;
+			case Grammar.doBody:
+				this.#writer.turn(HirOp.DoTest);
+				if (!this.#at(Token.While)) throw this.#unexpected();
+				this.#keyword();
+				frames.push(Grammar.endDo);
+				return this.#startTest();
+			case Grammar.endDo:
+				this.#accept(Token.Semicolon);
+				this.#writer.close(HirOp.EndDo);
+				this.#binder.closeLoop(this.#writer);
+				return Grammar.done;
+			case Grammar.endLoopBody:
+				this.#current.targets.pop();
+				return Grammar.done;
+			case Grammar.withTest: {
+				const nested = frames.pop();
+				const isDynamic = frames.pop() !== 0;
+				return this.#afterWithTest(frames.pop(), isDynamic, nested);
+			}
+			case Grammar.endWith: {
+				const nested = frames.pop();
+				return this.#endWith(frames.pop() !== 0, nested);
+			}
+			case Grammar.tryBody: return this.#afterTryBody();
+			case Grammar.catchBody:
+				this.#binder.closeScope(this.#writer);
+				return this.#finally(true);
+			case Grammar.endTry:
+				this.#writer.close(HirOp.EndTry);
+				return Grammar.done;
+			case Grammar.switchTest: return this.#afterSwitchTest(frames.pop());
+			case Grammar.switchClause: {
+				const defaultSeen = frames.pop() !== 0;
+				const entered = frames.pop();
+				return this.#switchClause(frames.pop(), entered, defaultSeen);
+			}
+			case Grammar.switchCase: {
+				const mark = frames.pop();
+				const defaultSeen = frames.pop() !== 0;
+				const entered = frames.pop();
+				const head = frames.pop();
+				this.#binder.ahead(mark, head, entered);
+				this.#writer.turn(HirOp.CaseBody, this.#start);
+				return this.#switchClauseBody(head, entered, defaultSeen);
+			}
+			case Grammar.switchClauseBody:
+				this.#writer.close(HirOp.EndCaseBody);
+				return Grammar.done;
+			case Grammar.endLabel: return this.#endLabel(frames.pop() !== 0);
+			case Grammar.functionExpression: return this.#functionExpression();
+			case Grammar.endFunctionExpression: return this.#endFunctionExpression(this.#closedFunction!, frames.pop());
+			case Grammar.arrow: return this.#arrow();
+			case Grammar.arrowHead: {
+				const inHead = frames.pop() !== 0;
+				const start = frames.pop();
+				this.#types?.arrowReturn(this.#scanner.previousEnd - 1);
+				return this.#arrowBody(start, inHead, this.#formalCount);
+			}
+			case Grammar.arrowBlock: {
+				const hasPrologue = frames.pop() !== 0;
+				const parameters = frames.pop();
+				const start = frames.pop();
+				if (hasPrologue) this.#current.entry = start;
+				const written = this.#closeFunction(parameters, this.#scanner.tokenEnd);
+				this.#scanner.scan();
+				return this.#endArrow(written, start);
+			}
+			case Grammar.arrowValue: {
+				this.#headDepth = frames.pop();
+				const hasPrologue = frames.pop() !== 0;
+				const parameters = frames.pop();
+				const start = frames.pop();
+				this.#current.entry = hasPrologue ? start : this.#expressionEntry(this.#shape);
+				this.#writer.emit(HirOp.Return, 0, this.#start);
+				return this.#endArrow(this.#closeFunction(parameters, this.#scanner.previousEnd), start);
+			}
+			case Grammar.functionBody: {
+				const parametersStart = frames.pop();
+				const self = frames.pop();
+				return this.#startFunctionBody(frames.pop(), self, parametersStart);
+			}
+			case Grammar.endFunction: {
+				const parameters = frames.pop();
+				const parametersStart = frames.pop();
+				const self = frames.pop();
+				return this.#endFunction(frames.pop(), self, parametersStart, parameters);
+			}
+			case Grammar.directive: {
+				const beforeTypes = frames.pop();
+				const before = frames.pop();
+				const end = frames.pop();
+				return this.#endDirective(frames.pop(), end, before, beforeTypes)
+					? this.#functionDirective() : this.#afterDirectives();
+			}
+			case Grammar.endFunctionList: return this.#endFunctionList(frames.pop());
+			case Grammar.endFunctionDeclaration: {
+				const isPlain = frames.pop() !== 0;
+				const nameStart = frames.pop();
+				const local = frames.pop();
+				const slot = frames.pop();
+				return this.#endFunctionDeclaration(this.#closedFunction!, frames.pop(), slot, local, nameStart, isPlain);
+			}
+			case Grammar.endConditionalFunction:
+				this.#binder.closeScope(this.#writer);
+				return Grammar.done;
+			case Grammar.endLabeledFunction:
+				for (const name of this.#labelGroups!.pop()!) this.#current.labels.delete(name);
+				return Grammar.done;
+			case Grammar.objectMethod: return this.#objectMethod(this.#methodMode);
+			case Grammar.endObjectMethod: {
+				const mode = frames.pop();
+				return this.#endObjectMethod(this.#closedFunction!, frames.pop(), mode);
+			}
+			case Grammar.endTopLevelFunction: {
+				const exportedAs = frames.pop();
+				return this.#endTopLevelFunction(this.#closedFunction!, frames.pop(), exportedAs);
+			}
+			case Grammar.formalDefault: {
+				const position = frames.pop();
+				const name = frames.pop();
+				const arity = frames.pop();
+				const prologue = frames.pop();
+				const count = frames.pop();
+				return this.#endFormalDefault(frames.pop(), count, prologue, arity, name, position);
+			}
+			case Grammar.classExpression: return this.#startClassExpression();
+			case Grammar.endClassDeclaration: {
+				const nameAt = frames.pop();
+				const name = frames.pop();
+				this.#initialize(frames.pop(), name, nameAt);
+				return Grammar.done;
+			}
+			case Grammar.classHeritage: {
+				const index = frames.pop();
+				const strict = frames.pop() !== 0;
+				const slot = frames.pop();
+				const name = frames.pop();
+				return this.#classBody(frames.pop(), name, slot, strict, index, true);
+			}
+			case Grammar.classElements: return this.#classElements();
+			case Grammar.endClass: {
+				const body = frames.pop();
+				const strict = frames.pop() !== 0;
+				const slot = frames.pop();
+				return this.#endClass(frames.pop(), slot, strict, body);
+			}
+			case Grammar.memberKey: {
+				const count = frames.pop();
+				this.#endMemberKey(frames.pop(), count);
+				const mode = frames.pop();
+				const isStatic = frames.pop() !== 0;
+				return this.#classElementAfterKey(frames.pop(), isStatic, mode, Token.OpenBracket, NO_NAME, 0, 0);
+			}
+			case Grammar.classMethod: {
+				const privateMethod = frames.pop();
+				const member = frames.pop();
+				const mode = frames.pop();
+				const start = frames.pop();
+				return this.#endClassMethod(this.#closedFunction!, frames.pop(), start, mode, member, privateMethod);
+			}
+			case Grammar.staticField: {
+				const initializer = frames.pop() as Initializer;
+				const annotationAt = frames.pop();
+				const nameEnd = frames.pop();
+				return this.#endStaticField(initializer, nameEnd, annotationAt, frames.pop() !== 0, true);
+			}
+			case Grammar.instanceField: {
+				const valueStart = frames.pop();
+				const annotationAt = frames.pop();
+				const nameEnd = frames.pop();
+				const isModifier = frames.pop() !== 0;
+				return this.#endInstanceField(frames.pop(), valueStart, nameEnd, annotationAt, isModifier);
+			}
+			case Grammar.staticBlock: return this.#endStaticBlock();
+			case Grammar.declarationEnd:
+				this.#semicolon();
+				return Grammar.done;
+			case Grammar.declarationValue: {
+				const isTarget = frames.pop() !== 0;
+				const from = frames.pop();
+				const name = frames.pop();
+				const slot = frames.pop();
+				const start = frames.pop();
+				const resource = frames.pop() as ResourceOp | 0;
+				const statement = frames.pop();
+				return this.#endDeclarationValue(frames.pop() as LocalKind, statement, resource || undefined, start, slot, name, from, isTarget);
+			}
+			case Grammar.declarationPatternValue: {
+				const hasBindings = frames.pop() !== 0;
+				const from = frames.pop();
+				const patternStart = frames.pop();
+				const start = frames.pop();
+				const statement = frames.pop();
+				return this.#endDeclarationPattern(frames.pop() as LocalKind, statement, start, patternStart, from, hasBindings);
+			}
+			case Grammar.effectEnd:
+				this.#writer.emit(HirOp.Drop, 0, frames.pop());
+				return Grammar.done;
+			case Grammar.forHead: {
+				const headDepth = frames.pop();
+				const flags = frames.pop();
+				return this.#afterForHead(frames.pop(), flags, headDepth);
+			}
+			case Grammar.forTest:
+				this.#writer.turn(HirOp.ForTest);
+				return this.#forUpdate(frames.pop());
+			case Grammar.forUpdate:
+				this.#binder.endUpdate(this.#writer);
+				return this.#forBody(frames.pop());
+			case Grammar.forEnd: return this.#endFor(frames.pop(), HirOp.EndFor);
+			case Grammar.iterationInit: {
+				this.#headDepth = frames.pop();
+				const legacyAt = frames.pop();
+				const legacySlot = frames.pop();
+				const legacyName = frames.pop();
+				const leftAt = frames.pop();
+				const flags = frames.pop();
+				const iteration = frames.pop() as Token;
+				const start = frames.pop();
+				this.#initializeLoopVar(legacySlot, legacyName, legacyAt, legacyAt, this.#isDynamic);
+				return this.#iterationHead(start, iteration, flags, LocalKind.variable, leftAt, undefined, legacyName, legacySlot, legacyAt);
+			}
+			case Grammar.iterationValue: {
+				const mark = frames.pop();
+				const loopPc = frames.pop();
+				const flags = frames.pop();
+				return this.#iterationBody(frames.pop(), flags, loopPc, mark);
+			}
+			case Grammar.iterationEnd: return this.#endFor(frames.pop(), HirOp.EndIteration);
+			case Grammar.patternItems: {
+				const pattern = frames.pop();
+				const catchBinding = frames.pop() !== 0;
+				return this.#patternItems(this.#optionalLocalKind(frames.pop()), catchBinding, pattern);
+			}
+			case Grammar.patternDone:
+				this.#patternNames!.pop();
+				return Grammar.done;
+			case Grammar.patternChild: {
+				const head = frames.pop();
+				const load = frames.pop() as HirOp;
+				const at = frames.pop();
+				return this.#patternChildInput(frames.pop(), at, load, head);
+			}
+			case Grammar.patternChildValue: {
+				const input = frames.pop();
+				const head = frames.pop();
+				return this.#endPatternChild(frames.pop(), head, input);
+			}
+			case Grammar.patternKey: {
+				const first = frames.pop() !== 0;
+				const pattern = frames.pop();
+				const catchBinding = frames.pop() !== 0;
+				return this.#endPatternKey(this.#optionalLocalKind(frames.pop()), catchBinding, pattern, first);
+			}
+			case Grammar.patternElement: {
+				const load = frames.pop() as HirOp;
+				const pattern = frames.pop();
+				const catchBinding = frames.pop() !== 0;
+				const kind = this.#optionalLocalKind(frames.pop());
+				const close = this.#writer.op(pattern) === HirOp.ArrayPattern ? Token.CloseBracket : Token.CloseBrace;
+				this.#patternSeparator(close, load);
+				return this.#patternItems(kind, catchBinding, pattern);
+			}
+			case Grammar.patternReference: {
+				const targetAt = frames.pop();
+				const at = frames.pop();
+				return this.#patternReference(this.#shape, frames.pop() as HirOp, at, targetAt, NO_NAME);
+			}
+			case Grammar.patternStore: {
+				const parenthesized = frames.pop() !== 0;
+				const name = frames.pop();
+				const key = frames.pop();
+				const store = frames.pop() as HirOp;
+				const targetAt = frames.pop();
+				const at = frames.pop();
+				return this.#endPatternTarget(frames.pop() as HirOp, at, targetAt, store, key, name, parenthesized);
+			}
+			case Grammar.patternDefault:
+				this.#depth--;
+				this.#writer.close(HirOp.EndDefault);
+				return Grammar.done;
+			case Grammar.assignmentPattern: return this.#pattern(undefined);
+			case Grammar.catchPattern: {
+				const start = frames.pop();
+				this.#patternInput(start);
+				this.#writer.emit(HirOp.Caught, 0, start);
+				this.#endPattern();
+				this.#writer.emit(HirOp.Drop, 0, start);
+				return this.#catchBlock(true);
+			}
+			case Grammar.formalPattern:
+			case Grammar.formalPatternValue: {
+				const rest = frames.pop() !== 0;
+				const position = frames.pop();
+				const arity = frames.pop();
+				const prologue = frames.pop();
+				const count = frames.pop();
+				const start = frames.pop();
+				return step === Grammar.formalPattern
+					? this.#formalPattern(start, count, prologue, arity, position, rest)
+					: this.#endFormalPattern(start, count, prologue, arity, position, rest);
+			}
+			case Grammar.declarationPattern: {
+				const hasBindings = frames.pop() !== 0;
+				const patternStart = frames.pop();
+				const start = frames.pop();
+				const statement = frames.pop();
+				return this.#declarationPatternInput(frames.pop() as LocalKind, statement, start, patternStart, hasBindings);
+			}
+			case Grammar.iterationPattern: {
+				const iteration = frames.pop() as Token;
+				const leftAt = frames.pop();
+				this.#patternInput(leftAt, iteration);
+				this.#writer.emit(HirOp.LoopValue, 0, leftAt);
+				this.#endPattern();
+				this.#writer.emit(HirOp.Drop, 0, leftAt);
+				return Grammar.done;
+			}
+			case Grammar.iterationTarget: {
+				const loopPc = frames.pop();
+				const kind = this.#optionalLocalKind(frames.pop());
+				const flags = frames.pop();
+				const iteration = frames.pop() as Token;
+				const names = (flags & LoopFlag.lexical) !== 0 ? this.#iterationNames!.pop()! : undefined;
+				return this.#iterationSource(frames.pop(), iteration, flags, kind, loopPc, names);
+			}
+			case Grammar.import:
+			case Grammar.importConstructor:
+				return this.#importExpression(this.#scanner.tokenStart, step === Grammar.importConstructor);
+			case Grammar.importSource: {
+				const phase = frames.pop();
+				const before = frames.pop();
+				return this.#importSource(frames.pop(), before, phase);
+			}
+			case Grammar.importOptions: {
+				const from = frames.pop();
+				const name = frames.pop();
+				const phase = frames.pop();
+				const sourceStart = frames.pop();
+				const dataType = name === NO_NAME ? undefined : importDataType(this.#writer, from);
+				const specifier = name === NO_NAME ? undefined : this.#writer.nameText(name);
+				this.#accept(Token.Comma);
+				return this.#endImport(frames.pop(), sourceStart, specifier, phase, true, dataType);
+			}
+			case Grammar.super:
+			case Grammar.superConstructor:
+				this.#current.kind |= BodyFlag.containsSuper;
+				return this.#superReference(step === Grammar.superConstructor);
+			case Grammar.superKey: {
+				const accessAt = frames.pop();
+				const at = frames.pop();
+				const start = frames.pop();
+				const readAt = this.#position(this.#shape);
+				this.#depth--;
+				this.#storeAt = this.#scanner.tokenStart;
+				this.#expect(Token.CloseBracket);
+				return this.#endSuperReference(start, at, accessAt, readAt, accessAt, Shape.element);
+			}
+			case Grammar.superArgument: {
+				this.#writer.close(HirOp.EndArrayValue, this.#start, frames.pop());
+				if (!this.#accept(Token.Comma) && !this.#at(Token.CloseParen)) throw this.#unexpected();
+				const derived = frames.pop() !== 0;
+				return this.#superArguments(frames.pop(), derived);
+			}
+			case Grammar.statementBoundary: {
+				const from = frames.pop();
+				const start = frames.pop();
+				this.#recordStatement(frames.pop(), start, from);
+				return Grammar.done;
+			}
+			case Grammar.endBoundaryList:
+				this.#statementListAt = frames.pop();
+				return Grammar.done;
+			default: throw new Error("Unknown grammar continuation");
+		}
+	}
+
+	#optionalLocalKind(kind: number): LocalKind | undefined {
+		return kind === -1 ? undefined : kind as LocalKind;
+	}
+
+	/** Suspended expressions own an operator fence even when a child changes the active writer. */
+	#drive(step: number, frameBase = this.#continuations.length): void {
 		const scanner = this.#scanner;
-		const writer = this.#writer;
+		let writer = this.#writer;
 		const waiting = this.#waiting;
 		const frames = this.#continuations;
-		const frameBase = frames.length;
 		let outer = waiting.length;
-		let stage: number = ExpressionStage.operand;
+		let mode = step;
+		let stage: number = step === Grammar.done || step >= Grammar.statement
+			? ExpressionStage.grammar : ExpressionStage.operand;
 		let shape: Shape = Shape.value;
 		let start = scanner.tokenStart;
 		let end = scanner.tokenEnd;
@@ -2636,8 +3412,32 @@ class Parser {
 		let calleeAt = 0;
 		for (;;) {
 			let resume = 0;
+			let grammar: number = Grammar.done;
 			let childMode: number = ExpressionMode.assignment;
 			switch (stage) {
+				case ExpressionStage.grammar:
+					if (step === Grammar.done) {
+						if (frames.length === frameBase) return;
+						if (frames.at(-1) < Grammar.statement) {
+							writer = this.#writer;
+							shape = this.#shape;
+							stage = ExpressionStage.resume;
+							continue;
+						}
+						step = frames.pop();
+					}
+					if (step >= Grammar.statement) {
+						step = this.#grammarStep(step);
+						continue;
+					}
+					writer = this.#writer;
+					outer = waiting.length;
+					mode = step;
+					sequenceStart = scanner.tokenStart;
+					commaAt = -1;
+					commas = 0;
+					stage = ExpressionStage.operand;
+					continue;
 				case ExpressionStage.operand: {
 					const isAssignment = mode < ExpressionMode.constructor;
 					const conditionalArm = frames.length > frameBase &&
@@ -2689,17 +3489,15 @@ class Parser {
 					if (genericArrow) {
 						this.#types!.arrowTypeParameters();
 						start = scanner.tokenStart;
-						shape = this.#arrow(start);
-						stage = ExpressionStage.reduce;
-						continue;
+						this.#queueArrow(start);
+						resume = ExpressionResume.operand;
+						grammar = Grammar.arrow;
+						break;
 					}
 					if (canBeArrow && this.#atPattern() &&
 						(this.#patternProbe ??= new PatternProbe()).assignment(scanner, this.#checkpoints)) {
-						this.#pattern(undefined);
-						formAt = scanner.tokenStart;
-						this.#expect(Token.Equals);
-						this.#patternInput(scanner.tokenStart);
-						resume = PATTERN_VALUE_RESUME;
+						resume = ExpressionResume.assignmentPattern;
+						grammar = Grammar.assignmentPattern;
 						break;
 					}
 					if (this.#at(Token.OpenParen) && !(canBeArrow &&
@@ -2742,7 +3540,14 @@ class Parser {
 						childMode = ExpressionMode.constructor;
 						break;
 					}
-					shape = this.#at(Token.OpenParen) ? this.#arrow(start) : this.#primary(canBeArrow, conditionalArm, mode === ExpressionMode.constructor);
+					const primary = this.#at(Token.OpenParen)
+						? this.#queueArrow(start) : this.#primary(canBeArrow, conditionalArm, mode === ExpressionMode.constructor);
+					if (primary === PENDING_OPERAND) {
+						resume = ExpressionResume.operand;
+						grammar = this.#operandStep;
+						break;
+					}
+					shape = primary;
 					stage = shape === Shape.arrow ? ExpressionStage.reduce : ExpressionStage.suffix;
 					continue;
 				}
@@ -2750,10 +3555,8 @@ class Parser {
 					const hasCalls = mode !== ExpressionMode.constructor;
 					if (this.#types?.tryNonNull()) continue;
 					this.#types?.tryExpressionTypeArguments();
-					if (shape === Shape.name && this.#name === this.#moduleName) {
-						if (this.#requireReads !== undefined && this.#readsRequire(shape, start)) continue;
+					if (shape === Shape.name && this.#name === this.#moduleName)
 						this.#nameRequire(start);
-					}
 					const isOptional = this.#at(Token.QuestionDot);
 					if (isOptional) {
 						if (!hasCalls) throw this.#invalid("Invalid optional chain from new expression");
@@ -2913,7 +3716,10 @@ class Parser {
 					if (formCount !== FieldKind.data || this.#at(Token.OpenParen) ||
 						(this.#types !== undefined && this.#at(Token.LessThan))) {
 						if (formCount === FieldKind.data) formCount = FieldKind.method;
-						this.#objectMethod(formCount);
+						this.#methodMode = formCount;
+						resume = ExpressionResume.objectMethod;
+						grammar = Grammar.objectMethod;
+						break;
 					} else if (this.#accept(Token.Colon)) {
 						if (this.#names.text(key) === "__proto__") {
 							if (formFlags !== 0)
@@ -3015,7 +3821,7 @@ class Parser {
 						else if (operator === Token.Yield) writer.emit(HirOp.Yield, 0, position);
 						else if (waited === Precedence.assignment && operator === Token.Asterisk)
 							writer.emit(HirOp.YieldDelegate, 0, position);
-						else if (waited === Precedence.assignment) this.#store(operator, position);
+						else if (waited === Precedence.assignment) this.#store(operator, position, first);
 						else if (waited <= Precedence.and) {
 							writer.close(HirOp.EndLogical);
 							this.#operatorAt = position;
@@ -3061,8 +3867,20 @@ class Parser {
 						stage = ExpressionStage.operand;
 						continue;
 					}
-					if (frames.length === frameBase) return shape;
-
+					if (frames.length === frameBase) {
+						this.#shape = shape;
+						return;
+					}
+					if (frames.at(-1) >= Grammar.statement) {
+						this.#shape = shape;
+						step = Grammar.done;
+						stage = ExpressionStage.grammar;
+						continue;
+					}
+					stage = ExpressionStage.resume;
+					continue;
+				}
+				case ExpressionStage.resume: {
 					const ending = frames.pop();
 					calleeAt = frames.pop();
 					this.#headDepth = frames.pop();
@@ -3079,6 +3897,12 @@ class Parser {
 					outer = frames.pop();
 					stage = ExpressionStage.suffix;
 					switch (ending) {
+						case ExpressionResume.assignmentPattern:
+							formAt = scanner.tokenStart;
+							this.#expect(Token.Equals);
+							this.#patternInput(scanner.tokenStart);
+							resume = PATTERN_VALUE_RESUME;
+							break;
 						case PATTERN_VALUE_RESUME:
 							this.#endPattern();
 							this.#start = start;
@@ -3144,9 +3968,16 @@ class Parser {
 								break;
 							}
 							if (formCount === FieldKind.data) formCount = FieldKind.method;
-							this.#objectMethod(formCount);
+							this.#methodMode = formCount;
+							resume = ExpressionResume.objectMethod;
+							grammar = Grammar.objectMethod;
+							break;
+						case ExpressionResume.objectMethod:
 							this.#endObjectField(formAt, formCount);
 							stage = ExpressionStage.object;
+							break;
+						case ExpressionResume.operand:
+							stage = shape === Shape.arrow ? ExpressionStage.reduce : ExpressionStage.suffix;
 							break;
 						case ExpressionResume.objectValue:
 							this.#endObjectField(formAt, formCount);
@@ -3159,7 +3990,7 @@ class Parser {
 							stage = ExpressionStage.template;
 							break;
 					}
-					if (ending !== ExpressionResume.objectKey || stage === ExpressionStage.object) continue;
+					if (resume === 0) continue;
 					break;
 				}
 				default:
@@ -3169,6 +4000,11 @@ class Parser {
 			frames.push(chain, sequenceStart, commaAt, commas);
 			frames.push(formFlags, formAt, formCount, this.#headDepth);
 			frames.push(calleeAt, resume);
+			if (grammar !== Grammar.done) {
+				step = grammar;
+				stage = ExpressionStage.grammar;
+				continue;
+			}
 			if (resume !== PATTERN_VALUE_RESUME) this.#headDepth = NO_HEAD;
 			outer = waiting.length;
 			mode = childMode;
@@ -3325,6 +4161,7 @@ class Parser {
 				);
 			writer.flip(HirOp.BindingTarget, this.#lastPosition());
 			this.#use(HirOp.DeleteBinding, this.#name, position);
+			if (this.#lockedWriteSites !== undefined) this.#noteWriteSite(position, this.#scanner.previousEnd);
 		} else if (shape === Shape.optional) {
 			const chain = this.#lastPosition();
 			writer.reopen();
@@ -3341,6 +4178,7 @@ class Parser {
 		if (writer.op(writer.length - 1) === HirOp.GetNamed) {
 			writer.flip(HirOp.String, this.#lastPosition());
 			writer.emit(HirOp.DeleteProperty, 0, position);
+			if (this.#lockedWriteSites !== undefined) this.#noteWriteSite(position, this.#scanner.previousEnd);
 			return;
 		}
 		const key = writer.length - 2;
@@ -3351,6 +4189,7 @@ class Parser {
 		}
 		if (writer.op(key) !== HirOp.SuperKey) {
 			writer.flip(HirOp.DeleteProperty, position);
+			if (this.#lockedWriteSites !== undefined) this.#noteWriteSite(position, this.#scanner.previousEnd);
 			return;
 		}
 		writer.takeBack();
@@ -3420,7 +4259,7 @@ class Parser {
 	}
 
 	/** Ends the assignment by `operator` at `position`, whose target `#target` left waiting. */
-	#store(operator: Token, position: number): void {
+	#store(operator: Token, position: number, start: number): void {
 		const writer = this.#writer;
 		const nameAt = this.#waiting.pop();
 		const readAt = this.#waiting.pop();
@@ -3438,6 +4277,7 @@ class Parser {
 			if (nameAt !== readAt) writer.emit(HirOp.BindingName, 0, nameAt);
 			this.#use(op, operand, readAt);
 		} else writer.emit(op, operand, position);
+		if (this.#lockedWriteSites !== undefined) this.#noteWriteSite(start, this.#scanner.previousEnd);
 		if (isLogical) writer.close(HirOp.EndLogical, undefined, 1);
 		this.#operatorAt = position;
 	}
@@ -3475,6 +4315,8 @@ class Parser {
 			if (this.#isDynamic) writer.flip(HirOp.PeekBinding, this.#lastPosition());
 			writer.emit(update, isIncrement, start);
 			this.#use(isPrefix ? HirOp.WriteBinding : HirOp.UpdateBinding, this.#name, start);
+			if (this.#lockedWriteSites !== undefined)
+				this.#noteWriteSite(start, isPrefix ? this.#scanner.previousEnd : this.#scanner.tokenEnd);
 			return;
 		}
 		const storeAt = isPrefix ? this.#storeAt : position;
@@ -3490,11 +4332,8 @@ class Parser {
 			writer.emit(update, isIncrement, readAt);
 			writer.emit(isPrefix ? HirOp.SetElement : HirOp.UpdateElement, 0, storeAt);
 		}
-	}
-
-	/** A left-hand-side expression inside an assignment pattern. */
-	#operand(_canBeArrow: false): Shape {
-		return this.#assignment(ExpressionMode.heritage);
+		if (this.#lockedWriteSites !== undefined)
+			this.#noteWriteSite(start, isPrefix ? this.#scanner.previousEnd : this.#scanner.tokenEnd);
 	}
 
 	/** Goes on with an optional chain, which is one already if `isChain`, for the value just read. */
@@ -3549,28 +4388,6 @@ class Parser {
 				: isIdentifierOrKeyword(token) && scanner.name === this.#requireName;
 		scanner.rewind(this.#checkpoints);
 		return isRequire;
-	}
-
-	/** Turns the `module` just read, from `start` on, and the `.require` after it into a use of `require`. */
-	#readsRequire(shape: Shape, start: number): boolean {
-		const scanner = this.#scanner;
-		if (shape !== Shape.name || this.#at(Token.CloseParen)) return false;
-		const reads = this.#requireReads!;
-		const receiver = this.#lastPosition();
-		if (!reads.has(receiver) || this.#names.text(this.#name) !== "module") return false;
-		reads.set(receiver, start);
-		const writer = this.#writer;
-		const operand = writer.takeBack();
-		this.#binder.withdraw(this.#name, writer.length, operand);
-		if (!this.#accept(Token.QuestionDot)) this.#accept(Token.Dot);
-		if (this.#accept(Token.OpenBracket)) while (!this.#accept(Token.CloseBracket)) scanner.scan();
-		else scanner.scan();
-		this.#name = this.#names.intern("require");
-		this.#escapedName = false;
-		this.#use(HirOp.ReadBinding, this.#name, start);
-		this.#start = start;
-		this.#end = scanner.previousEnd;
-		return true;
 	}
 
 	/** Whether the `eval` just read is always a function that this one declares with `const`. */
@@ -3684,6 +4501,7 @@ class Parser {
 				return Shape.value;
 			}
 			writer.emit((flags & CallFlag.method) !== 0 ? HirOp.SpreadMethod : HirOp.SpreadCall, count, position);
+			if (this.#lockedWriteSites !== undefined) this.#noteWriteSite(start, this.#scanner.previousEnd);
 			return Shape.call;
 		}
 		if ((flags & CallFlag.construct) !== 0) {
@@ -3693,17 +4511,20 @@ class Parser {
 		}
 		if ((flags & CallFlag.arrayMethod) !== 0) writer.emit(HirOp.ArrayMethodText, 0, start);
 		writer.emit((flags & CallFlag.method) !== 0 ? HirOp.CallMethod : HirOp.Call, count, position);
+		if (this.#lockedWriteSites !== undefined) this.#noteWriteSite(start, this.#scanner.previousEnd);
 		return Shape.call;
 	}
 
 	/** Leaves `#start` and `#end` of what is in parentheses, as those are no part of it. */
-	#primary(canBeArrow: boolean, conditionalArm: boolean, constructorOperand: boolean): Shape {
+	#primary(canBeArrow: boolean, conditionalArm: boolean, constructorOperand: boolean): Shape | typeof PENDING_OPERAND {
 		const scanner = this.#scanner;
 		const { token, tokenStart } = scanner;
 		const writer = this.#writer;
 		this.#start = tokenStart;
-		if (token === Token.Async && this.#moduleSyntax.asyncFunction())
-			return this.#functionExpression();
+		if (token === Token.Async && this.#moduleSyntax.asyncFunction()) {
+			this.#operandStep = Grammar.functionExpression;
+			return PENDING_OPERAND;
+		}
 		if (this.#isIdentifier()) return this.#identifier(canBeArrow, conditionalArm);
 		switch (token) {
 			case Token.NumericLiteral: {
@@ -3755,14 +4576,17 @@ class Parser {
 				this.#receiver(tokenStart);
 				break;
 			case Token.Class:
-				return this.#classExpression();
+				this.#operandStep = Grammar.classExpression;
+				return PENDING_OPERAND;
 			case Token.Import:
-				return this.#importExpression(tokenStart, constructorOperand);
+				this.#operandStep = constructorOperand ? Grammar.importConstructor : Grammar.import;
+				return PENDING_OPERAND;
 			case Token.Function:
-				return this.#functionExpression();
+				this.#operandStep = Grammar.functionExpression;
+				return PENDING_OPERAND;
 			case Token.Super:
-				this.#current.kind |= BodyFlag.containsSuper;
-				return this.#superReference(constructorOperand);
+				this.#operandStep = constructorOperand ? Grammar.superConstructor : Grammar.super;
+				return PENDING_OPERAND;
 			default:
 				throw this.#unexpected();
 		}
@@ -3771,11 +4595,11 @@ class Parser {
 		return Shape.value;
 	}
 
-	#importExpression(start: number, constructorOperand: boolean): Shape {
+	#importExpression(start: number, constructorOperand: boolean): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		this.#keyword();
-		let phase: ImportPhase | undefined;
+		let phase = 0;
 		if (this.#accept(Token.Dot)) {
 			if (scanner.flags & TokenFlag.Escaped) throw this.#unexpected();
 			if (this.#at(Token.Meta)) {
@@ -3786,10 +4610,11 @@ class Parser {
 				writer.emit(HirOp.ImportMeta, 0, start);
 				this.#start = start;
 				this.#end = scanner.previousEnd;
-				return Shape.value;
+				this.#shape = Shape.value;
+				return Grammar.done;
 			}
-			if (this.#at(Token.Source)) phase = "source";
-			else if (this.#at(Token.Defer)) phase = "defer";
+			if (this.#at(Token.Source)) phase = 1;
+			else if (this.#at(Token.Defer)) phase = 2;
 			else throw this.#unexpected();
 			scanner.scan();
 		}
@@ -3797,8 +4622,12 @@ class Parser {
 			throw this.#invalid("Cannot use new with import(...)");
 		this.#enterNesting();
 		this.#expect(Token.OpenParen);
-		const before = writer.length;
-		this.#assignment();
+		this.#continuations.push(start, writer.length, phase, Grammar.importSource);
+		return ExpressionMode.assignment;
+	}
+
+	#importSource(start: number, before: number, phase: number): number {
+		const writer = this.#writer;
 		const literal = writer.length === before + 1 && writer.op(before) === HirOp.String
 			? writer.nameText(writer.operand(before)) : undefined;
 		const sourceStart = this.#start;
@@ -3808,13 +4637,19 @@ class Parser {
 			writer.emit(HirOp.String, writer.text(this.#names.intern(specifier), sourceStart), sourceStart);
 		}
 		const options = this.#accept(Token.Comma) && !this.#at(Token.CloseParen);
-		let dataType: string | undefined;
 		if (options) {
-			const start = writer.length;
-			this.#assignment();
-			if (specifier !== undefined) dataType = importDataType(writer, start);
-			this.#accept(Token.Comma);
+			const name = specifier === undefined ? NO_NAME : writer.operand(before);
+			this.#continuations.push(start, sourceStart, phase, name);
+			this.#continuations.push(writer.length, Grammar.importOptions);
+			return ExpressionMode.assignment;
 		}
+		return this.#endImport(start, sourceStart, specifier, phase, false);
+	}
+
+	#endImport(start: number, sourceStart: number, specifier: string | undefined, phaseIndex: number, options: boolean, dataType?: string): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const phase = IMPORT_PHASES[phaseIndex];
 		this.#expect(Token.CloseParen);
 		this.#depth--;
 		(this.#dynamicImports ??= []).push({ start, sourceStart, specifier, phase, options, dataType });
@@ -3828,7 +4663,8 @@ class Parser {
 		);
 		this.#start = start;
 		this.#end = scanner.previousEnd;
-		return Shape.value;
+		this.#shape = Shape.value;
+		return Grammar.done;
 	}
 
 	#beginTaggedTemplate(shape: Shape, position: number, quasi: number): number {
@@ -3927,7 +4763,7 @@ class Parser {
 	}
 
 	/** Takes a call of `super`, or an access to a property of it. */
-	#superReference(isConstructor: boolean): Shape {
+	#superReference(isConstructor: boolean): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const { tokenStart: start, tokenEnd: end } = scanner;
@@ -3942,45 +4778,43 @@ class Parser {
 		if (this.#at(Token.OpenParen)) {
 			const isDerived = !isOfClass && (classFlags & BodyFlag.derivedConstructor) !== 0;
 			if (isConstructor || (!isDerived && !caller?.superCall)) throw unexpected();
-			this.#superCall(start, isDerived);
-			return Shape.value;
+			return this.#superCall(start, isDerived);
 		}
 		if (!this.#at(Token.Dot) && !this.#at(Token.OpenBracket)) throw unexpected();
 		if (!isOfClass && !isMember && !caller?.superProperty) throw unexpected();
 		const { tokenStart: accessAt } = scanner;
 		const at = writer.length;
 		this.#receiver(start);
-		const isNamed = this.#accept(Token.Dot);
-		let readAt = start;
-		let position = accessAt;
-		if (isNamed) {
+		if (this.#accept(Token.Dot)) {
 			const { token, name, tokenStart } = scanner;
 			if (token === Token.PrivateName) throw this.#invalid("Unexpected private field");
 			if (!isIdentifierOrKeyword(token)) throw this.#unexpected();
 			writer.emit(HirOp.String, writer.name(name, tokenStart), tokenStart);
-			position = tokenStart;
 			this.#storeAt = tokenStart;
 			scanner.scan();
-		} else {
-			scanner.scan();
-			this.#enterNesting();
-			readAt = this.#position(this.#expression());
-			this.#depth--;
-			this.#storeAt = scanner.tokenStart;
-			this.#expect(Token.CloseBracket);
+			return this.#endSuperReference(start, at, accessAt, start, tokenStart, Shape.special);
 		}
+		scanner.scan();
+		this.#enterNesting();
+		this.#continuations.push(start, at, accessAt, Grammar.superKey);
+		return ExpressionMode.comma;
+	}
+
+	#endSuperReference(start: number, at: number, accessAt: number, readAt: number, position: number, shape: Shape): number {
+		const writer = this.#writer;
 		writer.emit(HirOp.SuperKey, 0, start);
 		writer.emit(HirOp.GetElement, 0, position);
 		this.#superAt = at;
 		this.#dotAt = accessAt;
 		this.#readAt = readAt;
 		this.#start = start;
-		this.#end = scanner.previousEnd;
-		return isNamed ? Shape.special : Shape.element;
+		this.#end = this.#scanner.previousEnd;
+		this.#shape = shape;
+		return Grammar.done;
 	}
 
 	/** Takes the arguments of a `super` at `start` and calls it, for a constructor or an `eval`. */
-	#superCall(start: number, isOfConstructor: boolean): void {
+	#superCall(start: number, isOfConstructor: boolean): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		this.#current.usesReceiver = true;
@@ -3988,12 +4822,17 @@ class Parser {
 		this.#enterNesting();
 		writer.open(HirOp.Array, scanner.tokenStart);
 		scanner.scan();
-		while (!this.#at(Token.CloseParen)) {
+		return this.#superArguments(start, isOfConstructor);
+	}
+
+	#superArguments(start: number, isOfConstructor: boolean): number {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		if (!this.#at(Token.CloseParen)) {
 			const isSpread = this.#accept(Token.DotDotDot);
 			writer.open(isSpread ? HirOp.ArraySpread : HirOp.ArrayValue, scanner.tokenStart);
-			this.#assignment();
-			writer.close(HirOp.EndArrayValue, this.#start, Number(isSpread));
-			if (!this.#accept(Token.Comma) && !this.#at(Token.CloseParen)) throw this.#unexpected();
+			this.#continuations.push(start, Number(isOfConstructor), Number(isSpread), Grammar.superArgument);
+			return ExpressionMode.assignment;
 		}
 		scanner.scan();
 		writer.close(HirOp.EndArray);
@@ -4002,6 +4841,8 @@ class Parser {
 		else writer.emit(HirOp.InheritedSuperCall, 0, start);
 		this.#start = start;
 		this.#end = scanner.previousEnd;
+		this.#shape = Shape.value;
+		return Grammar.done;
 	}
 
 	/** The number of the private name at the current token, with its `#`. */
@@ -4055,29 +4896,37 @@ class Parser {
 	}
 
 	#classDeclaration(): void {
+		const base = this.#continuations.length;
+		this.#drive(this.#startClassDeclaration(), base);
+	}
+
+	#startClassDeclaration(): number {
 		const scanner = this.#scanner;
 		const { tokenStart: start } = scanner;
 		this.#keyword();
 		const { tokenStart, tokenEnd } = scanner;
 		const name = this.#className();
 		const slot = this.#declare(LocalKind.let, name, tokenStart, tokenEnd);
-		this.#classDefinition(start, name, tokenStart);
-		this.#initialize(slot, name, tokenStart);
+		this.#continuations.push(slot, name, tokenStart, Grammar.endClassDeclaration);
+		return this.#classDefinition(start, name, tokenStart);
 	}
 
-	#classExpression(): Shape {
+	#classExpression(): void {
+		const base = this.#continuations.length;
+		this.#drive(this.#startClassExpression(), base);
+	}
+
+	#startClassExpression(): number {
 		const scanner = this.#scanner;
 		const { tokenStart: start } = scanner;
 		this.#keyword();
 		const { tokenStart } = scanner;
 		const name = this.#atClassName() ? this.#className() : NO_NAME;
-		this.#classDefinition(start, name, tokenStart);
-		return Shape.value;
+		return this.#classDefinition(start, name, tokenStart);
 	}
 
 	/** Takes a class that starts at `start` from after its name on, which its own code can use. */
-	#classDefinition(start: number, name: number, nameStart: number): void {
-		const scanner = this.#scanner;
+	#classDefinition(start: number, name: number, nameStart: number): number {
 		const writer = this.#writer;
 		const binder = this.#binder;
 		const types = this.#types;
@@ -4099,20 +4948,50 @@ class Parser {
 		const isDerived = this.#at(Token.Extends);
 		if (isDerived) {
 			this.#keyword();
-			this.#assignment(ExpressionMode.heritage);
-			types?.typeArguments();
+			this.#continuations.push(start, name, slot, Number(strict));
+			this.#continuations.push(index, Grammar.classHeritage);
+			return ExpressionMode.heritage;
+		}
+		return this.#classBody(start, name, slot, strict, index, false);
+	}
+
+	#classBody(start: number, name: number, slot: number, strict: boolean, index: number, isDerived: boolean): number {
+		const writer = this.#writer;
+		if (isDerived) {
+			this.#types?.typeArguments();
 			writer.emit(HirOp.Extends, 0, this.#start);
 		}
-		types?.tryImplements();
+		this.#types?.tryImplements();
 		const body = writer.length;
-		writer.emit(HirOp.ClassBody, 0, scanner.tokenStart);
+		writer.emit(HirOp.ClassBody, 0, this.#scanner.tokenStart);
 		this.#expect(Token.OpenBrace);
-		privateNames.startElements();
-		const open: WrittenClass = {
-			start, index, isDerived, flags: 0, hasConstructor: false, marks: [binder.captures],
-		};
-		while (!this.#at(Token.CloseBrace))
-			if (!this.#accept(Token.Semicolon)) this.#classElement(open);
+		this.#privateNames!.startElements();
+		(this.#classes ??= []).push({
+			start, index, isDerived, flags: 0, hasConstructor: false, marks: [this.#binder.captures],
+		});
+		this.#continuations.push(name, slot, Number(strict), body);
+		this.#continuations.push(Grammar.endClass);
+		return Grammar.classElements;
+	}
+
+	get #openClass(): WrittenClass {
+		return this.#classes!.at(-1)!;
+	}
+
+	#classElements(): number {
+		while (this.#at(Token.Semicolon)) this.#scanner.scan();
+		if (this.#at(Token.CloseBrace)) return Grammar.done;
+		this.#continuations.push(Grammar.classElements);
+		return this.#classElement();
+	}
+
+	#endClass(name: number, slot: number, strict: boolean, body: number): number {
+		const open = this.#classes!.pop()!;
+		const { start } = open;
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const binder = this.#binder;
+		const privateNames = this.#privateNames!;
 		if (!open.hasConstructor) this.#implicitConstructor(open);
 		writer.settle(body, open.flags | (privateNames.seesEval ? ClassFlag.containsDirectEval : 0));
 		if (name !== NO_NAME) {
@@ -4127,16 +5006,17 @@ class Parser {
 		}
 		writer.close(HirOp.EndClass);
 		privateNames.close(writer);
-		current.strict = strict;
+		this.#current.strict = strict;
 		this.#depth -= FUNCTION_LEVELS;
 		scanner.scan();
 		this.#start = start;
 		this.#end = scanner.previousEnd;
+		this.#shape = Shape.value;
+		return Grammar.done;
 	}
 
-	#classElement(open: WrittenClass): void {
+	#classElement(): number {
 		const scanner = this.#scanner;
-		const writer = this.#writer;
 		const types = this.#types;
 		const { tokenStart: written } = scanner;
 		// Where it starts without the type syntax in front of it.
@@ -4158,26 +5038,30 @@ class Parser {
 		types?.rejectRuntimeSyntax();
 		if (erased !== undefined) {
 			types!.eraseMember(written, erased, isReadonly);
-			return;
+			return Grammar.done;
 		}
 		if (types !== undefined && this.#at(Token.OpenBracket) && types.tryIndexSignature(written))
-			return;
-		if (isStatic && this.#at(Token.OpenBrace)) {
-			this.#staticBlock(start);
-			return;
-		}
-		if (types?.tryMemberOverload(written) === true) return;
+			return Grammar.done;
+		if (isStatic && this.#at(Token.OpenBrace)) return this.#staticBlock(start);
+		if (types?.tryMemberOverload(written) === true) return Grammar.done;
 		const mode = this.#objectFieldKind();
 
 		const { token, tokenStart: keyStart, tokenEnd: keyEnd } = scanner;
+		if (token === Token.OpenBracket) {
+			this.#continuations.push(start, Number(isStatic), mode);
+			return this.#memberKey();
+		}
+		const key = token === Token.PrivateName ? this.#privateName() : this.#objectKeyName();
+		if (token === Token.PrivateName) scanner.scan();
+		return this.#classElementAfterKey(start, isStatic, mode, token, key, keyStart, keyEnd);
+	}
+
+	#classElementAfterKey(start: number, isStatic: boolean, mode: number, token: Token, key: number, keyStart: number, keyEnd: number): number {
+		const open = this.#openClass;
+		const writer = this.#writer;
+		const types = this.#types;
 		const isPrivate = token === Token.PrivateName;
-		let key = NO_NAME;
-		if (isPrivate) {
-			key = this.#privateName();
-			scanner.scan();
-		} else if (token === Token.OpenBracket) this.#memberKey(open);
-		else key = this.#objectKeyName();
-		const { previousEnd } = scanner;
+		const { previousEnd } = this.#scanner;
 		types?.tryOptional();
 		const isPlain = (mode & 7) === FieldKind.data;
 		const isMethod = !isPlain || this.#at(Token.OpenParen) ||
@@ -4216,13 +5100,9 @@ class Parser {
 					keyStart,
 				);
 		}
-		if (!isMethod) {
-			this.#classField(open, start, isStatic, previousEnd);
-			return;
-		}
-		this.#classMethod(open, start, mode, kind | (isStatic ? MemberFlag.static : 0));
-		if (isPrivate && kind === MemberKind.method)
-			this.#privateNames!.method(key, writer.length - 1);
+		if (!isMethod) return this.#classField(start, isStatic, previousEnd);
+		return this.#classMethod(start, mode, kind | (isStatic ? MemberFlag.static : 0),
+			isPrivate && kind === MemberKind.method ? key : NO_NAME);
 	}
 
 	/** Whether the current token says that an element is static, which can be the name of one too. */
@@ -4238,7 +5118,7 @@ class Parser {
 	}
 
 	/** Takes a computed key, which the class needs before it can have any function. */
-	#memberKey(open: WrittenClass): void {
+	#memberKey(): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const binder = this.#binder;
@@ -4247,16 +5127,24 @@ class Parser {
 		const { count } = privateNames;
 		scanner.scan();
 		writer.open(HirOp.MemberKey, scanner.tokenStart);
-		this.#assignment();
+		this.#continuations.push(captures, count, Grammar.memberKey);
+		return ExpressionMode.assignment;
+	}
+
+	#endMemberKey(captures: number, count: number): void {
+		const writer = this.#writer;
+		const binder = this.#binder;
+		const open = this.#openClass;
 		writer.close(HirOp.EndMemberKey, this.#start);
 		this.#expect(Token.CloseBracket);
 		binder.ahead(captures, open.index, open.start);
 		if (binder.captures !== captures) open.marks.push(captures, binder.captures);
-		if (privateNames.count !== count) open.flags |= ClassFlag.privateInKey;
+		if (this.#privateNames!.count !== count) open.flags |= ClassFlag.privateInKey;
 	}
 
 	/** Takes a method from its parameters on. `mode` is that of `#objectFieldKind`. */
-	#classMethod(open: WrittenClass, start: number, mode: number, member: number): void {
+	#classMethod(start: number, mode: number, member: number, privateMethod: number): number {
+		const open = this.#openClass;
 		this.#types?.typeParameters();
 		const { tokenStart: at } = this.#scanner;
 		const kind = mode >>> 3;
@@ -4264,7 +5152,7 @@ class Parser {
 		const classFlags = isConstructor && open.isDerived ? BodyFlag.derivedConstructor : 0;
 		const role = isConstructor ? Role.constructor : Role.member;
 		const flags = kind | classFlags | (isConstructor ? 0 : BodyFlag.method);
-		let written = this.#reuse(this.#emptyName, at, role, flags);
+		const written = this.#reuse(this.#emptyName, at, role, flags);
 		if (written === undefined) {
 			this.#openFunction(this.#emptyName, at, false, true, kind);
 			const method = this.#current;
@@ -4272,10 +5160,19 @@ class Parser {
 			method.isConstructor = isConstructor;
 			method.isMethod = !isConstructor;
 			method.classFlags = classFlags;
-			written = this.#restOfFunction(at, NO_NAME);
+			this.#continuations.push(at, start, mode, member);
+			this.#continuations.push(privateMethod, Grammar.classMethod);
+			return this.#startRestOfFunction(at, NO_NAME);
 		}
+		return this.#endClassMethod(written, at, start, mode, member, privateMethod);
+	}
+
+	#endClassMethod(written: FunctionHir, at: number, start: number, mode: number, member: number, privateMethod: number): number {
 		this.#checkAccessor(written, mode, at);
-		this.#member(open, written, at, member, start);
+		this.#member(this.#openClass, written, at, member, start);
+		if (privateMethod !== NO_NAME)
+			this.#privateNames!.method(privateMethod, this.#writer.length - 1);
+		return Grammar.done;
 	}
 
 	/** Has the class make the function that closed last, once it has all of its keys. */
@@ -4300,7 +5197,7 @@ class Parser {
 	}
 
 	/** Takes a field from after its name on, which ends at `nameEnd`. */
-	#classField(open: WrittenClass, start: number, isStatic: boolean, nameEnd: number): void {
+	#classField(start: number, isStatic: boolean, nameEnd: number): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const current = this.#current;
@@ -4315,27 +5212,21 @@ class Parser {
 		types?.annotation(isModifier ? "field" : "type");
 		const hasValue = this.#accept(Token.Equals);
 		const { tokenStart: valueStart } = scanner;
-		const endField = () => {
-			if (!this.#endsStatement()) throw this.#unexpected();
-			if (this.#accept(Token.Semicolon)) return scanner.previousEnd;
-			const { previousEnd: end } = scanner;
-			if (hasValue) return this.#typeEdits?.endWithout(scanner.text, end) ?? end;
-			// There a semicolon takes the place of the annotation.
-			return isModifier && !this.#at(Token.CloseBrace) ? annotationAt + 1 : nameEnd;
-		};
 		if (isStatic) {
 			const { initializer } = current;
 			current.initializer = Initializer.staticField;
 			writer.open(HirOp.Static, start);
-			if (hasValue) this.#assignment();
-			else writer.emit(HirOp.Undefined, 0, start);
-			current.initializer = initializer;
-			writer.close(HirOp.EndStaticField, endField());
-			return;
+			if (hasValue) {
+				this.#continuations.push(Number(isModifier), nameEnd, annotationAt, initializer);
+				this.#continuations.push(Grammar.staticField);
+				return ExpressionMode.assignment;
+			}
+			writer.emit(HirOp.Undefined, 0, start);
+			return this.#endStaticField(initializer, nameEnd, annotationAt, isModifier, false);
 		}
 		if (!hasValue) {
-			writer.emit(HirOp.Field, endField() - start, start);
-			return;
+			writer.emit(HirOp.Field, this.#fieldEnd(nameEnd, annotationAt, isModifier, false) - start, start);
+			return Grammar.done;
 		}
 		// Only its end tells whether it is the one of before.
 		this.#reuse(this.#emptyName, valueStart, Role.field, 0);
@@ -4344,26 +5235,49 @@ class Parser {
 		value.classFlags = BodyFlag.fieldInitializer;
 		value.initializer = Initializer.field;
 		value.entry = valueStart;
-		this.#assignment();
-		value.writer.emit(HirOp.FieldValue, 0, this.#start);
-		const written = this.#closeFunction(0, endField());
+		this.#continuations.push(start, Number(isModifier), nameEnd, annotationAt);
+		this.#continuations.push(valueStart, Grammar.instanceField);
+		return ExpressionMode.assignment;
+	}
+
+	#fieldEnd(nameEnd: number, annotationAt: number, isModifier: boolean, hasValue: boolean): number {
+		const scanner = this.#scanner;
+		if (!this.#endsStatement()) throw this.#unexpected();
+		if (this.#accept(Token.Semicolon)) return scanner.previousEnd;
+		const { previousEnd: end } = scanner;
+		if (hasValue) return this.#typeEdits?.endWithout(scanner.text, end) ?? end;
+		// There a semicolon takes the place of the annotation.
+		return isModifier && !this.#at(Token.CloseBrace) ? annotationAt + 1 : nameEnd;
+	}
+
+	#endStaticField(initializer: Initializer, nameEnd: number, annotationAt: number, isModifier: boolean, hasValue: boolean): number {
+		this.#current.initializer = initializer;
+		this.#writer.close(HirOp.EndStaticField, this.#fieldEnd(nameEnd, annotationAt, isModifier, hasValue));
+		return Grammar.done;
+	}
+
+	#endInstanceField(start: number, valueStart: number, nameEnd: number, annotationAt: number, isModifier: boolean): number {
+		this.#writer.emit(HirOp.FieldValue, 0, this.#start);
+		const written = this.#closeFunction(0, this.#fieldEnd(nameEnd, annotationAt, isModifier, true));
 		// The control looks for these in all that a function has around it.
 		if ((written.body[Header.flags]! & BodyFlag.readsInvocation) !== 0)
-			current.readsInvocation = true;
-		this.#member(open, written, valueStart, MemberKind.field, start);
+			this.#current.readsInvocation = true;
+		this.#member(this.#openClass, written, valueStart, MemberKind.field, start);
+		return Grammar.done;
 	}
 
 	/** Takes a static block, whose names are its own though it runs with the code around the class. */
-	#staticBlock(start: number): void {
+	#staticBlock(start: number): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const binder = this.#binder;
 		const current = this.#current;
-		const { initializer, targets, labels } = current;
-		const shared = this.#shared;
-		const completes = this.#completes;
+		const { initializer, targets, labels, inParameters } = current;
+		(this.#staticBlocks ??= []).push({ initializer, targets, labels, inParameters, shared: this.#shared, completes: this.#completes });
 		current.classFlags |= BodyFlag.staticBlocks;
 		current.initializer = Initializer.staticBlock;
+		// What it declares is its own, also in the default of a parameter.
+		current.inParameters = false;
 		current.targets = [];
 		current.labels = new Map<number, number>();
 		this.#shared = undefined;
@@ -4371,9 +5285,18 @@ class Parser {
 		this.#enterNesting();
 		writer.open(HirOp.Static, start);
 		binder.openStaticBlock(writer, start);
+		const at = scanner.tokenStart;
 		scanner.scan();
-		this.#list();
-		binder.closeStaticBlock(writer);
+		this.#continuations.push(Grammar.staticBlock);
+		return this.#startList(at);
+	}
+
+	#endStaticBlock(): number {
+		const { initializer, targets, labels, inParameters, shared, completes } = this.#staticBlocks!.pop()!;
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const current = this.#current;
+		this.#binder.closeStaticBlock(writer);
 		const { tokenEnd } = scanner;
 		scanner.scan();
 		writer.close(HirOp.EndStaticBlock, tokenEnd);
@@ -4381,8 +5304,10 @@ class Parser {
 		this.#shared = shared;
 		this.#completes = completes;
 		current.initializer = initializer;
+		current.inParameters = inParameters;
 		current.targets = targets;
 		current.labels = labels;
+		return Grammar.done;
 	}
 
 	#objectKeyName(): number {
@@ -4401,20 +5326,26 @@ class Parser {
 		return name;
 	}
 
-	#objectMethod(mode: number): void {
+	#objectMethod(mode: number): number {
 		const { tokenStart: start } = this.#scanner;
 		this.#enterNesting(FUNCTION_LEVELS);
 		const flags = mode >>> 3;
-		let written = this.#reuse(this.#emptyName, start, Role.method, flags | BodyFlag.method);
+		const written = this.#reuse(this.#emptyName, start, Role.method, flags | BodyFlag.method);
 		if (written === undefined) {
 			this.#openFunction(this.#emptyName, start, false, undefined, flags);
 			this.#current.isMethod = true;
 			this.#current.isMember = true;
-			written = this.#restOfFunction(start, NO_NAME);
+			this.#continuations.push(start, mode, Grammar.endObjectMethod);
+			return this.#startRestOfFunction(start, NO_NAME);
 		}
+		return this.#endObjectMethod(written, start, mode);
+	}
+
+	#endObjectMethod(written: FunctionHir, start: number, mode: number): number {
 		this.#checkAccessor(written, mode, start);
 		this.#closure(written, start);
 		this.#depth -= FUNCTION_LEVELS;
+		return Grammar.done;
 	}
 
 	/** Checks the parameters of a function from `start` that `mode` can say to be an accessor. */
@@ -4472,14 +5403,6 @@ class Parser {
 
 	#enterNesting(levels = 1): void {
 		this.#depth += levels;
-		if (this.#depth <= MAX_NESTING) return;
-		const { tokenStart, tokenEnd } = this.#scanner;
-		throw new Rejection(
-			"limit",
-			`Code can be nested at most ${MAX_NESTING} deep`,
-			tokenStart,
-			tokenEnd,
-		);
 	}
 
 	/** Emits the literal at the current token, whose value is `text`. */
@@ -4489,7 +5412,7 @@ class Parser {
 		this.#writer.emit(op, name, tokenStart);
 	}
 
-	#identifier(canBeArrow: boolean, conditionalArm = false): Shape {
+	#identifier(canBeArrow: boolean, conditionalArm = false): Shape | typeof PENDING_OPERAND {
 		const scanner = this.#scanner;
 		const { token, name, tokenStart, tokenEnd } = scanner;
 		const escaped = (scanner.flags & TokenFlag.Escaped) !== 0;
@@ -4500,10 +5423,10 @@ class Parser {
 			if (this.#isIdentifier() && this.#isBeforeArrow()) return this.#asyncArrow(tokenStart);
 			const isHead = this.#at(Token.OpenParen) || this.#at(Token.LessThan);
 			if (isHead && (this.#types?.looksLikeArrow(conditionalArm) ?? this.#startsArrow()))
-				return this.#arrow(tokenStart, undefined, NO_NAME, 0, tokenStart, BodyFlag.async);
+				return this.#queueArrow(tokenStart, undefined, NO_NAME, 0, tokenStart, BodyFlag.async);
 		}
 		if (canBeArrow && this.#atArrow())
-			return this.#arrow(tokenStart, token, name, tokenEnd);
+			return this.#queueArrow(tokenStart, token, name, tokenEnd);
 		this.#name = name;
 		this.#escapedName = escaped;
 		this.#use(HirOp.ReadBinding, name, tokenStart);
@@ -4511,11 +5434,11 @@ class Parser {
 	}
 
 	/** Takes an async arrow function from `start` whose only parameter, without parentheses, is next. */
-	#asyncArrow(start: number): Shape {
+	#asyncArrow(start: number): typeof PENDING_OPERAND {
 		const { token, name, tokenStart, tokenEnd } = this.#scanner;
 		if (token === Token.Await) throw this.#unexpected();
 		this.#scanner.scan();
-		return this.#arrow(start, token, name, tokenEnd, tokenStart, BodyFlag.async);
+		return this.#queueArrow(start, token, name, tokenEnd, tokenStart, BodyFlag.async);
 	}
 
 	#isBeforeArrow(): boolean {

@@ -74,6 +74,7 @@ interface Module {
 	readonly moduleTarget: (name: string) => ModuleTarget;
 	readonly createdRequireSites: ReadonlyMap<number, string>;
 	readonly options: AnalyzeOptions;
+	readonly source: string;
 }
 
 /** A module that declares nothing. */
@@ -81,6 +82,7 @@ const EMPTY: Module = {
 	moduleTarget: () => GLOBAL_MODULE_TARGET,
 	createdRequireSites: new Map(),
 	options: {},
+	source: "main.js",
 };
 
 /** What a function has in the SSA of a frontend, before anything optimizes that. */
@@ -108,6 +110,13 @@ export function lowered(
 		exported,
 		fixedBuiltins: options.mutablePrimordials !== true,
 		script: options.script !== undefined,
+		module: {
+			source: module.source,
+			entry: false,
+			runtimeImports: false,
+			meta: { kind: "state", slot: 0, hoisted: true, mutable: true },
+		},
+		evalModuleScope: new Map(),
 		answers: outerNames(body, names).map((name) => moduleTarget(name)),
 		createdRequires: createdRequireSites,
 		reject: (offset, message) => {
@@ -168,6 +177,7 @@ export function controlModule(
 	return {
 		...lowerModuleDeclarations(id, role, text, analyzeOptions),
 		options: analyzeOptions,
+		source: id,
 		start: before.length,
 		plans: (written: FunctionHir, names: NameTable, origin: number) =>
 			projectedPlans(written, names, functionAt(origin)),

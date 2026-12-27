@@ -65,6 +65,17 @@ test("describes mixed exported declarations through their module cells", () => {
 	);
 });
 
+test("initializes a module var at its declaration when every read follows it", () => {
+	compareModule("notify(); var parcel = prepare(); notify(parcel);");
+});
+
+test("keeps a strict Script's shared constant outside local tail-loop lowering", () => {
+	compareModule(
+		"const echo = (count = 1) => count === 0 ? 0 : echo(count - 1); notify(echo());",
+		"strict",
+	);
+});
+
 test("keeps the conservative receiver setup of a CommonJS wrapper", () => {
 	compareModule('const tag = "this"; exports.tag = tag;', "commonjs");
 });
@@ -91,6 +102,27 @@ test("reads live module cells from top-level direct eval", () => {
 	compareModule('let parcel = 1; notify(eval("parcel"));', "module", {
 		evalPolicy: true,
 	});
+});
+
+test("folds enum members only in a direct sequence of expression statements", () => {
+	for (const statements of [
+		'item.Dark = "dark";',
+		'item.Dark = "dark"; ;',
+		'{ item.Dark = "dark"; }',
+	]) compareModule(`export var Shade = (item => { ${statements} return item; })(Shade || {});`);
+});
+
+test("suppresses locked writes in guarded siblings while retaining declared functions", () => {
+	compareModule(`
+export function pick() {
+	{
+		if (Math.random) { return; }
+		Math.random = replacement;
+		function install() { Array.isArray = replacement; }
+	}
+	Object.keys = replacement;
+}
+`);
 });
 
 test("resolves a reused function's locked write against the current module scope", () => {

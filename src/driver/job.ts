@@ -402,6 +402,7 @@ export class JobHandler {
 				} = parseModuleGoal(id, source, request.candidateGoal!, names, {
 					aliases: options.aliases,
 					directEval: options.evalPolicy === true,
+					mutablePrimordials: options.mutablePrimordials,
 					frontend,
 					before: before?.module,
 				});

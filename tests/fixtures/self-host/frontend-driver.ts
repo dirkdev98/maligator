@@ -27,9 +27,8 @@ async function buildUsing(
 	const grammar = [...report.discovery, ...report.jobs.map(({ stats }) => stats)].flatMap(
 		({ grammar }) => grammar,
 	);
-	// A build that takes everything from its store parses nothing.
 	const parsedByCandidate = grammar.some(({ cause }) => cause === "candidate-module");
-	if (grammar.length > 0 && parsedByCandidate !== (frontend === "candidate"))
+	if (grammar.length === 0 || parsedByCandidate !== (frontend === "candidate"))
 		throw new Error(`the ${frontend} frontend didn't build ${options.entry}`);
 	return trace;
 }

@@ -227,11 +227,11 @@ function scanMentions(
 				identifierKey(source, origin + reader.position)
 			) {
 				const pc = reader.pc;
-				if (
-					pc + 1 < reader.header(Header.operations) &&
-					moduleOpAt(reader, pc + 1) === HirOp.DeleteProperty
-				)
-					names.add(reader.name(operand));
+				if (pc + 1 < reader.header(Header.operations)) {
+					const taker = moduleOpAt(reader, pc + 1);
+					if (taker === HirOp.DeleteProperty || taker === HirOp.SuperKey)
+						names.add(reader.name(operand));
+				}
 				reader.seek(pc);
 			} else if (
 				kind === OperandKind.name &&

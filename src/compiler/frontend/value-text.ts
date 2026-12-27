@@ -73,7 +73,7 @@ function pathText(
 			if (links !== "") links = `?${links}`;
 			continue;
 		}
-		if (op === HirOp.FastMethodName) continue;
+		if (op === HirOp.FastMethodName || op === HirOp.RequireName) continue;
 		if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
 		links = `.${reader.name(operand)}${links}`;
 	}
@@ -396,6 +396,7 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 			case HirOp.SpreadCallText:
 			case HirOp.ArrayMethodText:
 			case HirOp.FastMethodName:
+			case HirOp.RequireName:
 				break;
 			case HirOp.SpreadConstruct:
 				values.length -= operand + 1;

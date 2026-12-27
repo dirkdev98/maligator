@@ -13,16 +13,9 @@ import { joinPath } from "../posix-path.ts";
 import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
 import type { ImportRecord, WorkerRequest } from "../source.ts";
-import {
-	BodyFlag,
-	BodyReader,
-	Header,
-	HirOp,
-	LocalKind,
-	OPERATIONS,
-	popsOf,
-} from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import { BodyFlag, Header, HirOp, LocalKind, OPERATIONS, popsOf } from "./hir.ts";
+import type { BodyReader, FunctionHir } from "./hir.ts";
+import { requireReader } from "./module-require.ts";
 import type { ModuleRequires } from "./module-require.ts";
 import type { NameTable } from "./names.ts";
 
@@ -64,6 +57,7 @@ const Flag = {
 	template: 131072,
 	construct: 262144,
 	sequence: 524288,
+	functionValue: 1048576,
 } as const;
 
 const Use = { next: 0, target: 1, kind: 2, at: 3, width: 4 } as const;
@@ -214,15 +208,7 @@ export function moduleLoaders(
 	let computed = false;
 
 	addBody(root, 0, 0, 0);
-	for (const written of functions) {
-		const reader = new BodyReader(written.body, names);
-		addBody(
-			written,
-			written.start,
-			0,
-			moduleSlot(reader.tableName(reader.header(Header.name))),
-		);
-	}
+	for (const written of functions) addBody(written, written.start, 0, 0);
 	for (let index = 0; index < bodies.length; index++) collect(bodies[index]!, index);
 	// Imported bindings queue their uses before the syntax seeds are classified. Within a seed, an
 	// expression is followed immediately, and each binding it assigns queues its uses in turn.
@@ -427,10 +413,19 @@ export function moduleLoaders(
 	}
 
 	function collect(written: FunctionHir, index: number): void {
-		const reader = new BodyReader(written.body, names);
+		const reader = requireReader(
+			written.body,
+			names,
+			options.requireSites?.get(written.body),
+		);
 		const frame = (index + 1) * Frame.width;
+		if (index > 0 && index <= functions.length)
+			frames.set(
+				frame,
+				Frame.callable,
+				moduleSlot(reader.tableName(reader.header(Header.name))),
+			);
 		const origin = frames.get(frame, Frame.start);
-		const requires = options.requireSites?.get(written.body);
 		operands.end = 1;
 		conditionals.end = 1;
 		slots.end = 1;
@@ -450,7 +445,7 @@ export function moduleLoaders(
 					links.push(binding(reader, frame, operand));
 					break;
 				case HirOp.Function: {
-					const node = value(at);
+					const node = value(at, Flag.functionValue);
 					addBody(written.functions[operand]!, at, captured, node);
 					captured = links.end;
 					operands.push(node);
@@ -482,14 +477,7 @@ export function moduleLoaders(
 							: 0;
 					const object = operands.pop();
 					if (op === HirOp.PeekNamed || op === HirOp.ElementMethod) operands.push(object);
-					const projected = requires?.get(reader.pc);
-					operands.push(
-						projected === undefined
-							? member(object, key, named, at)
-							: projected.require !== undefined
-								? read(binding(reader, frame, projected.require), position(object))
-								: value(position(object), Flag.require | Flag.identifier),
-					);
+					operands.push(member(object, key, named, at));
 					break;
 				}
 				case HirOp.Call:
@@ -635,7 +623,7 @@ export function moduleLoaders(
 				case HirOp.Throw: {
 					const input = operands.pop();
 					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
-					handOn(input, at);
+					handOn(input, at, frames.get(frame, Frame.callable));
 					break;
 				}
 				case HirOp.FastMethodName:
@@ -709,6 +697,8 @@ export function moduleLoaders(
 		const calleeFlags = flags(callee);
 		const worker = options.workers && workerCandidate(callee, argument, construct, count);
 		const node = callee === 0 && !worker ? 0 : value(at, construct ? Flag.construct : 0);
+		if (!construct && (calleeFlags & Flag.functionValue) !== 0)
+			values.set(callee, Value.owner, node);
 		if (node !== 0) {
 			const first = args.reserve(count);
 			for (let index = 0; index < count; index++)
@@ -805,8 +795,8 @@ export function moduleLoaders(
 		values.set(from, Value.uses, use);
 	}
 
-	function handOn(node: number, at: number): void {
-		follow(node, 0, Follow.escape, node === 0 ? at : position(node));
+	function handOn(node: number, at: number, callable = 0): void {
+		follow(node, callable, Follow.escape, node === 0 ? at : position(node));
 	}
 
 	function recordComputed(at: number): void {
@@ -911,9 +901,13 @@ export function moduleLoaders(
 					push(to, loader === Loader.importedModule ? Loader.module : Loader.process);
 				else if (escapes(loader)) recordComputed(uses.get(use, Use.at));
 				break;
-			case Follow.escape:
+			case Follow.escape: {
 				if (escapes(loader)) recordComputed(uses.get(use, Use.at));
+				const route = created[loader - Loader.created];
+				if (to !== 0 && route?.base !== undefined && route.forward < 0 && !route.resolve)
+					push(values.get(to, Value.owner) || to, createdLoader(route.base, false, 0));
 				break;
+			}
 		}
 	}
 

@@ -343,11 +343,32 @@ describe("the lowerer takes what the validator accepts:", () => {
 			writer.close(HirOp.EndFor);
 		};
 	};
+	type WriteRegion = (writer: BodyWriter, names: NameTable) => void;
 	/** The least code with each region that leaves a value. */
-	const VALUES: ReadonlyArray<readonly [string, (writer: BodyWriter) => void]> = [
+	const VALUES: ReadonlyArray<readonly [string, WriteRegion, number?]> = [
 		["and", logical(HirOp.And)],
 		["or", logical(HirOp.Or)],
 		["coalesce", logical(HirOp.Coalesce)],
+		["`import.meta`", (writer) => writer.emit(HirOp.ImportMeta, 0, 1)],
+		[
+			"direct eval",
+			(writer, names) => {
+				writer.emit(HirOp.EvalCallee, writer.outer(names.intern("eval"), 1), 1);
+				writer.emit(HirOp.EvalCall, 0, 1);
+			},
+			BodyFlag.containsDirectEval,
+		],
+		[
+			"direct eval with spread",
+			(writer, names) => {
+				writer.emit(HirOp.EvalCallee, writer.outer(names.intern("eval"), 1), 1);
+				number(writer);
+				writer.emit(HirOp.SpreadArgument, 0, 1);
+				writer.emit(HirOp.SpreadCallText, 0, 1);
+				writer.emit(HirOp.EvalSpreadCall, 1, 1);
+			},
+			BodyFlag.containsDirectEval | BodyFlag.spreadArguments,
+		],
 		[
 			"conditional",
 			(writer) => {
@@ -420,30 +441,52 @@ describe("the lowerer takes what the validator accepts:", () => {
 		],
 	];
 
+	const generates = (op: HirOp) => (writer: BodyWriter) => {
+		writer.emit(HirOp.StartGenerator, 0, 1);
+		number(writer);
+		writer.emit(op, 0, 1);
+	};
+	/** The least code with each value that a function waits for, in the only kind that can. */
+	const SUSPENSIONS: ReadonlyArray<
+		readonly [string, (writer: BodyWriter) => void, number]
+	> = [
+		[
+			"`await`",
+			(writer) => {
+				number(writer);
+				writer.emit(HirOp.Await, 0, 1);
+			},
+			BodyFlag.async,
+		],
+		["`yield`", generates(HirOp.Yield), BodyFlag.generator],
+		["`yield*`", generates(HirOp.YieldDelegate), BodyFlag.generator],
+	];
+
 	/** The body with what `write` writes, which leaves `left` values. */
-	function bodyOf(write: (writer: BodyWriter) => void, left: number) {
+	function bodyOf(write: WriteRegion, left: number, flags = 0) {
 		const { names, writer } = writerOfF();
-		write(writer);
+		write(writer, names);
 		if (left > 0) writer.emit(HirOp.Drop, 0, 1);
-		return { body: writer.seal(FACTS), names };
+		return { body: writer.seal({ ...FACTS, flags: FACTS.flags | flags }), names };
 	}
 
 	const regions = [
-		...VALUES.map(([name, write]) => [name, write, 1] as const),
-		...STATEMENTS.map(([name, write]) => [name, write, 0] as const),
+		...VALUES.map(([name, write, flags]) => [name, write, 1, flags] as const),
+		...STATEMENTS.map(([name, write]) => [name, write, 0, 0] as const),
+		...SUSPENSIONS.map(([name, write, flags]) => [name, write, 1, flags] as const),
 	];
 
-	test.for(regions)("a function of one %s", ([, write, left]) => {
-		const { body, names } = bodyOf(write, left);
+	test.for(regions)("a function of one %s", ([, write, left, flags]) => {
+		const { body, names } = bodyOf(write, left, flags);
 		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
 	});
 
-	test.for(VALUES)("a construction of one %s", ([, write]) => {
-		const { body, names } = bodyOf((writer) => {
-			write(writer);
+	test.for(VALUES)("a construction of one %s", ([, write, flags]) => {
+		const { body, names } = bodyOf((writer, names) => {
+			write(writer, names);
 			writer.emit(HirOp.ConstructorText, 0, 1);
 			writer.emit(HirOp.Construct, 0, 1);
-		}, 1);
+		}, 1, flags);
 		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
 	});
 
@@ -469,13 +512,15 @@ describe("the lowerer takes what the validator accepts:", () => {
 
 	test("the least code of every region has every operation that makes blocks", () => {
 		const used = new Set<number>();
-		for (const [, write, left] of regions) {
-			const { body, names } = bodyOf(write, left);
+		for (const [, write, left, flags] of regions) {
+			const { body, names } = bodyOf(write, left, flags);
 			const reader = new BodyReader(body, names);
 			while (reader.next()) if (isControlFlow(reader.op)) used.add(reader.op);
 		}
 		expect([...used].sort((left, right) => left - right)).toEqual(
-			Object.values(HirOp).filter(isControlFlow),
+			Object.values(HirOp)
+				.filter(isControlFlow)
+				.sort((left, right) => left - right),
 		);
 	});
 });

@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { ModuleShape } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
@@ -29,6 +33,21 @@ test("ordinary CommonJS never allocates a loader flow", () => {
 	expect(loaderWork.flows).toBe(0);
 });
 
+test("parses nested module.require bodies once", () => {
+	const work = noParseWork();
+	const parsed = parseProgram(
+		'exports.load = () => () => module.require("./parcel.cjs");',
+		{
+			goal: "script",
+			commonJS: true,
+			names: new NameTable(0),
+			work,
+		},
+	);
+	expect(parsed).not.toBeInstanceOf(Rejection);
+	expect(work.parsedBodies).toBe(2);
+});
+
 test("records a created loader's literal file before a later computed builtin fallback", () => {
 	const [candidate, control] = load(`
 		import { createRequire } from "node:module";
@@ -46,6 +65,18 @@ test("visits named factory seeds before the uses of imported factories", () => {
 		const second = holder.createRequire("/depot/second.cjs");
 	`);
 	expect([...candidate!.createdRequireSites]).toEqual([...control!.createdRequireSites]);
+});
+
+test("links a guessed file through a bundler loader returned by an immediately called function", () => {
+	const [candidate, control] = load(`
+		import { createRequire } from "node:module";
+		const load = createRequire(import.meta.url);
+		const bundled = ((fallback) => useLoader ? load : fallback)(handler);
+		bundled("./parcel.cjs");
+	`);
+	const guessed = (shape: ModuleShape) => shape.imports.filter(({ guessed }) => guessed);
+	expect(guessed(control!.shape)).toHaveLength(1);
+	expect(guessed(candidate!.shape)).toEqual(guessed(control!.shape));
 });
 
 test("keeps the written wrapper request when an alias asks for the same module", () => {

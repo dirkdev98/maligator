@@ -887,6 +887,7 @@ describe("a file that a running program loads", () => {
 		["/app/panel.ts", "const row: string = require('./shelf')\nexports.row = row as any"],
 		["/app/panel.ts", "import type { Row } from './row.ts'\nexport let row: Row | 1 = 1"],
 		["/app/panel.js", "exports.make = (text) => eval(text)"],
+		["/app/panel.js", "exports.row = this.mark`row`"],
 	])("is the image of the control: %s with %s", (path, text) => {
 		const files = new LoadedFiles();
 		const commonJS = files.loadsCommonJS(path, undefined, () => text);

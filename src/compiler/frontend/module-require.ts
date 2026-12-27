@@ -3,12 +3,12 @@ import { BodyReader, Header, HirOp } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
+import { seekConsumer } from "./outer-uses.ts";
 
 export interface ModuleRequireSite {
 	readonly receiver: number;
 	readonly key?: number;
-	/** The wrapper binding may need a new capture if this body only mentions `module`. */
-	readonly require?: number;
+	readonly require: number;
 }
 
 export type ModuleRequires = ReadonlyMap<
@@ -24,6 +24,7 @@ interface RequireMember {
 	readonly pc: number;
 	readonly receiver: number;
 	readonly slot: number;
+	readonly alternate?: number;
 	readonly key?: number;
 	readonly writes: boolean;
 }
@@ -37,8 +38,6 @@ interface RequireFacts {
 	readonly children: ReadonlyArray<RequireChild>;
 	readonly members: ReadonlyArray<RequireMember>;
 	readonly rebindings: ReadonlyArray<number>;
-	readonly localRequire: boolean;
-	readonly otherLocalRequire: boolean;
 }
 
 const requireFacts = new WeakMap<SealedBody, RequireFacts>();
@@ -48,24 +47,20 @@ export function moduleRequires(
 	source: string,
 	wrapper: FunctionHir,
 	names: NameTable,
-	shadowedAt?: (body: SealedBody, pc: number) => boolean,
 ): ModuleRequires | undefined {
 	if (!MODULE_REQUIRE.test(source)) return undefined;
 	const sites = new Map<SealedBody, Map<number, ModuleRequireSite>>();
 	const pending: Array<{
 		readonly written: FunctionHir;
 		readonly outer?: ReadonlyArray<number>;
-		readonly hidesRequire?: boolean;
 	}> = [{ written: wrapper }];
-	for (const { written, outer, hidesRequire } of pending) {
+	for (const { written, outer } of pending) {
 		const reader = new BodyReader(written.body, names);
 		const root = written === wrapper;
-		let require: number | undefined = root ? CommonJSParameter.require : undefined;
 		if (outer !== undefined)
 			for (let slot = 0; slot < reader.header(Header.outers); slot++) {
 				if (!outer[slot]) continue;
 				if (reader.isAssigned(~slot)) return undefined;
-				if (outer[slot] === WRAPPER_REQUIRE) require = ~slot;
 			}
 		if (
 			root &&
@@ -85,23 +80,19 @@ export function moduleRequires(
 			requireFacts.set(written.body, facts);
 		}
 		if (facts.rebindings.some((slot) => resolves(slot) !== 0)) return undefined;
-		const localRequire = root ? facts.otherLocalRequire : facts.localRequire;
-		for (const { pc, receiver, slot, key, writes } of facts.members) {
+		for (const { pc, receiver, slot, key, writes, alternate } of facts.members) {
 			if (resolves(slot) !== WRAPPER_MODULE) continue;
 			if (writes) return undefined;
-			if (shadowedAt?.(written.body, pc) ?? (localRequire || hidesRequire)) continue;
+			if (alternate === undefined || resolves(alternate) !== WRAPPER_REQUIRE) continue;
 			let bodySites = sites.get(written.body);
-			if (bodySites === undefined) sites.set(written.body, (bodySites = new Map()));
-			bodySites.set(
-				pc,
-				key === undefined ? { receiver, require } : { receiver, key, require },
-			);
+			if (bodySites === undefined)
+				sites.set(written.body, (bodySites = new Map<number, ModuleRequireSite>()));
+			bodySites.set(pc, { receiver, key, require: alternate });
 		}
 		for (const { index, links } of facts.children)
 			pending.push({
 				written: written.functions[index]!,
 				outer: links.map(resolves),
-				hidesRequire: hidesRequire || localRequire,
 			});
 	}
 	return sites.size === 0 ? undefined : sites;
@@ -119,13 +110,6 @@ function scanRequireFacts(
 	const producers = new ModuleOperands();
 	const peek = new BodyReader(body, names);
 	let links: Array<number> = [];
-	let localRequire = false;
-	let otherLocalRequire = false;
-	for (let slot = 0; slot < reader.header(Header.locals); slot++) {
-		if (reader.bindingName(slot) !== "require") continue;
-		localRequire = true;
-		otherLocalRequire ||= slot !== CommonJSParameter.require;
-	}
 	while (reader.next()) {
 		const { op, operand, pc } = reader;
 		producers.enter(reader);
@@ -185,11 +169,135 @@ function scanRequireFacts(
 					op !== HirOp.PeekNamed &&
 					op !== HirOp.GetElement &&
 					op !== HirOp.ElementMethod;
-				members.push({ pc, receiver, slot, key, writes });
+				const alternate = receiver > 0 && moduleOpAt(peek, receiver - 1) === HirOp.RequireName
+					? peek.operand : undefined;
+				members.push({ pc, receiver, slot, key, writes, alternate });
 				break;
 			}
 		}
 		producers.leave(reader);
 	}
-	return { children, members, rebindings, localRequire, otherLocalRequire };
+	return { children, members, rebindings };
+}
+
+interface ProjectedOperation {
+	readonly op: number;
+	readonly operand: number;
+	readonly position: number;
+}
+
+const projections = new WeakMap<
+	ReadonlyMap<number, ModuleRequireSite>,
+	ReadonlyMap<number, ProjectedOperation>
+>();
+
+/** Keeps operation indices stable for the closure plan and for the body's other sparse facts. */
+class RequireReader extends BodyReader {
+	readonly #projection: ReadonlyMap<number, ProjectedOperation>;
+
+	constructor(
+		body: SealedBody,
+		names: NameTable,
+		projection: ReadonlyMap<number, ProjectedOperation>,
+	) {
+		super(body, names);
+		this.#projection = projection;
+	}
+
+	override get op(): number {
+		return this.#projection.get(this.pc)?.op ?? super.op;
+	}
+
+	override get operand(): number {
+		return this.#projection.get(this.pc)?.operand ?? super.operand;
+	}
+
+	override get position(): number {
+		return this.#projection.get(this.pc)?.position ?? super.position;
+	}
+}
+
+/** Projects only reads whose two names resolve to the original, unwritten wrapper parameters. */
+export function requireReader(
+	body: SealedBody,
+	names: NameTable,
+	sites: ReadonlyMap<number, ModuleRequireSite> | undefined,
+): BodyReader {
+	if (sites === undefined) return new BodyReader(body, names);
+	let projection = projections.get(sites);
+	if (projection === undefined) {
+		projection = projectReads(new BodyReader(body, names), sites);
+		projections.set(sites, projection);
+	}
+	return new RequireReader(body, names, projection);
+}
+
+function projectReads(
+	reader: BodyReader,
+	sites: ReadonlyMap<number, ModuleRequireSite>,
+): ReadonlyMap<number, ProjectedOperation> {
+	const projection = new Map<number, ProjectedOperation>();
+	for (const [member, { receiver, key, require }] of sites) {
+		reader.seek(receiver - 1);
+		const start = reader.position;
+		const memberOp = moduleOpAt(reader, member);
+		const method = memberOp === HirOp.PeekNamed || memberOp === HirOp.ElementMethod;
+		const memberChain = moduleOpAt(reader, receiver + 1) === HirOp.Chain ? receiver + 1 : undefined;
+		let direct = false;
+		let optionalCall: number | undefined;
+		if (method) {
+			const afterMember = moduleOpAt(reader, member + 1);
+			if (afterMember === HirOp.Chain || afterMember === HirOp.ChainLink) optionalCall = reader.pc;
+			if (afterMember === HirOp.TaggedMethod) {
+				const end = reader.pc + reader.operand;
+				edit(reader.pc, HirOp.TaggedTemplate, reader.operand, start);
+				edit(end, HirOp.EndTaggedTemplate);
+			} else {
+				if (optionalCall === undefined && afterMember !== HirOp.EndMethodChain)
+					reader.seek(member);
+				const count = seekConsumer(reader);
+				if (reader.op === HirOp.CallMethod && reader.operand === count) {
+					edit(reader.pc, HirOp.Call, reader.operand, start);
+					direct = optionalCall === undefined;
+				} else if (reader.op === HirOp.SpreadMethod) {
+					edit(reader.pc, HirOp.SpreadCall, reader.operand, start);
+					direct = optionalCall === undefined;
+				}
+			}
+		}
+		if (memberChain !== undefined) {
+			reader.seek(memberChain);
+			const end = memberChain + reader.operand;
+			let firstLink: number | undefined;
+			for (let pc = member + 1; pc < end; pc++) {
+				const op = moduleOpAt(reader, pc);
+				if (op === HirOp.Chain) pc += reader.operand;
+				else if (op === HirOp.ChainLink) {
+					firstLink = pc;
+					break;
+				}
+			}
+			if (firstLink === undefined) edit(end, HirOp.RequireName);
+			else {
+				reader.seek(firstLink);
+				edit(firstLink, HirOp.Chain, end - firstLink, firstLink === optionalCall ? start : reader.position);
+			}
+			edit(memberChain, HirOp.RequireName);
+		} else if (optionalCall !== undefined) {
+			reader.seek(optionalCall);
+			edit(optionalCall, reader.op, reader.operand, start);
+		}
+		edit(receiver - 1, direct ? HirOp.CalleeBinding : HirOp.ReadBinding, require, start);
+		edit(receiver, HirOp.RequireName);
+		if (key !== undefined) edit(key, HirOp.RequireName);
+		edit(member, HirOp.RequireName);
+	}
+	return projection;
+
+	function edit(pc: number, op: number, operand = 0, position?: number): void {
+		const restore = reader.pc;
+		reader.seek(pc);
+		projection.set(pc, { op, operand, position: position ?? reader.position });
+		reader.seek(restore);
+	}
 }

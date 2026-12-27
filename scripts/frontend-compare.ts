@@ -324,14 +324,12 @@ function compareWhole(input: SourceInput, totals: Totals) {
 	);
 	const before =
 		firstDifference([...actual.keys()], [...expected.keys()], "$.declarations.keys") ??
-		(embedded === undefined
-			? undefined
-			: firstDifference(candidate.inputs, control.inputs, "$.inputs") ??
-				firstDifference(
-					candidate.createdRequireSites,
-					control.createdRequireSites,
-					"$.createdRequireSites",
-				));
+		firstDifference(candidate.inputs, control.inputs, "$.inputs") ??
+		firstDifference(
+			candidate.createdRequireSites,
+			control.createdRequireSites,
+			"$.createdRequireSites",
+		);
 	const rows = [];
 	for (const name of new Set([...actual.keys(), ...expected.keys()])) {
 		const left = actual.get(name);
@@ -360,7 +358,7 @@ function compareWhole(input: SourceInput, totals: Totals) {
 		rows.push({ name, ...row });
 	}
 	const report = fileRow(file, rows, before);
-	if (embedded === undefined || report.status !== "bothAccepted") return report;
+	if (report.status !== "bothAccepted") return report;
 	const outlines = {
 		candidate: observe(input, () => analyzeLoweredModule(candidate).outline),
 		control: observe(input, () => analyzeLoweredModule(control).outline),
@@ -373,7 +371,7 @@ function compareWhole(input: SourceInput, totals: Totals) {
 			(outlines.candidate.status === "accepted" && outlines.control.status === "accepted"
 				? firstDifference(outlines.candidate.value, outlines.control.value, "$.outline")
 				: undefined),
-		exclusions: [EMBED_SOURCE_COORDINATES],
+		...(embedded === undefined ? {} : { exclusions: [EMBED_SOURCE_COORDINATES] }),
 	};
 }
 

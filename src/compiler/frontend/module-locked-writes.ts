@@ -3,15 +3,16 @@ import {
 	LOCKED_MEMBERS,
 	LOCKED_PROTOTYPES,
 } from "../locked-members.generated.ts";
+import { mayWriteLocked } from "../locked-write-policy.ts";
 import type { LockedWrite } from "../locked-writes.ts";
 import { locate } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
-import { BodyReader, Header, HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import { BodyReader, Header, HirOp, OPERATIONS, OperandKind, popsOf } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import { moduleOpAt } from "./module-operands.ts";
 import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
-import type { ParsedFunction } from "./parser.ts";
+import type { ParsedFunction, ParsedProgram, StatementBoundary } from "./parser.ts";
 
 type Truth = boolean | undefined;
 
@@ -38,16 +39,6 @@ const DEFINES = new Set([
 ]);
 const EXTENDS = new Set(["Object.assign", "Object.defineProperties"]);
 const REPARENTS = new Set(["Object.setPrototypeOf", "Reflect.setPrototypeOf"]);
-const INITIALS = new Set([...LOCKED_MEMBERS.keys()].map((name) => name[0]));
-const NAME = `([${[...INITIALS].join("")}]\\w*)`;
-const MEMBERS = String.raw`(?:\s*\.\s*\w+|\s*\[\s*["'][^"'\]]*["']\s*\])*`;
-const WRITE = new RegExp(
-	[
-		String.raw`(?:\+\+|--|\bdelete\b|\b(?:Object|Reflect)\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)\s*\()\s*${NAME}`,
-		String.raw`\b${NAME}${MEMBERS}\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
-	].join("|"),
-	"g",
-);
 
 function member(object: string | undefined, key: string | undefined): string | undefined {
 	if (object === undefined || key === undefined) return undefined;
@@ -106,6 +97,7 @@ export interface LockedWriteSite {
 
 interface LockedFrame {
 	readonly outer: ReadonlyArray<string | undefined>;
+	readonly boundaries?: ReadonlyArray<StatementBoundary>;
 	readonly writes: ReadonlyArray<{ target: string; start: number; pc: number }>;
 	readonly children: ReadonlyArray<{
 		index: number;
@@ -123,15 +115,10 @@ export function moduleLockedWrites(
 	functions: ReadonlyArray<ParsedFunction>,
 	names: NameTable,
 	scope: ReadonlyMap<string, ModuleBinding>,
+	boundaries?: ParsedProgram["statementBoundaries"],
 	sites?: ReadonlyMap<SealedBody, ReadonlyMap<number, LockedWriteSite>>,
 ): ReadonlyArray<LockedWrite> {
-	let possible = false;
-	for (const [, target, assigned] of source.matchAll(WRITE))
-		if (LOCKED_MEMBERS.has(target ?? assigned ?? "")) {
-			possible = true;
-			break;
-		}
-	if (!possible) return [];
+	if (!mayWriteLocked(source)) return [];
 	const writes: Array<
 		LockedWrite & {
 			readonly at: number;
@@ -155,14 +142,16 @@ export function moduleLockedWrites(
 				const name = reader.bindingName(~slot);
 				return !scope.has(name) && LOCKED_MEMBERS.has(name) ? name : undefined;
 			});
+		const rows = boundaries?.get(written.body);
 		let facts = lockedFrames.get(written.body);
 		// A detached body can keep its code while one of its outer names changes meaning.
 		if (
 			facts === undefined ||
+			facts.boundaries !== rows ||
 			facts.outer.length !== paths.length ||
 			!facts.outer.every((path, slot) => path === paths[slot])
 		) {
-			facts = scanLockedFrame(reader, paths);
+			facts = scanLockedFrame(reader, paths, rows, source, origin);
 			lockedFrames.set(written.body, facts);
 		}
 		const bodySites = sites?.get(written.body);
@@ -188,6 +177,9 @@ export function moduleLockedWrites(
 function scanLockedFrame(
 	reader: BodyReader,
 	outer: ReadonlyArray<string | undefined>,
+	boundaries: ReadonlyArray<StatementBoundary> | undefined,
+	source: string,
+	origin: number,
 ): LockedFrame {
 	const writes: Array<LockedFrame["writes"][number]> = [];
 	const children: Array<LockedFrame["children"][number]> = [];
@@ -196,27 +188,53 @@ function scanLockedFrame(
 	const guards: Array<{
 		readonly start: number;
 		readonly test: Truth;
+		leaves: boolean;
 		skipped: boolean;
 		readonly prior: number;
 	}> = [];
+	const regions: Array<number> | undefined = boundaries?.length ? [] : undefined;
+	let siblingsByStart: Map<number, StatementBoundary> | undefined;
+	let listEnds: Map<number, number> | undefined;
+	let mutedList = -1;
+	let mutedUntil = -1;
 
 	let skipped = 0;
 	const pop = () => stack.pop() ?? UNKNOWN;
 	const pathOf = (slot: number) => (slot < 0 ? outer[~slot] : undefined);
 	const report = (target: string | undefined, start: number, pc: number) => {
-		if (target !== undefined && skipped === 0) writes.push({ target, start, pc });
+		if (target !== undefined && skipped === 0 && pc >= mutedUntil)
+			writes.push({ target, start, pc });
 	};
 	while (reader.next()) {
 		const { op, operand, pc } = reader;
 		const at = reader.position;
+		if (regions !== undefined) {
+			while (regions.length > 0 && regions.at(-1)! <= pc) regions.length -= 2;
+			if (OPERATIONS[op]!.operand === OperandKind.span) regions.push(pc, pc + operand);
+		}
 		switch (op) {
 			case HirOp.Link:
 				links.push(pathOf(operand));
 				break;
 			case HirOp.Function: {
 				const outer = links.splice(0);
-				if (skipped === 0) children.push({ index: operand, position: at, outer });
+				// A direct sibling function declaration is visible before the guard runs.
+				let visible = pc >= mutedUntil;
+				if (!visible && siblingsByStart?.get(at)?.[0] === mutedList) {
+					visible = moduleOpAt(reader, pc + 1) === HirOp.DeclareFunction;
+					reader.seek(pc);
+				}
+				if (skipped === 0 && visible)
+					children.push({ index: operand, position: at, outer });
 				stack.push(UNKNOWN);
+				break;
+			}
+			case HirOp.Return:
+			case HirOp.Throw: {
+				const guard = guards.at(-1);
+				if (guard?.test === true && !guard.skipped && regions?.at(-2) === guard.start)
+					guard.leaves = true;
+				pop();
 				break;
 			}
 			case HirOp.ReadBinding:
@@ -326,7 +344,7 @@ function scanLockedFrame(
 				const test = truth(value);
 				const hides =
 					op === HirOp.Coalesce ? test !== undefined : test === (op === HirOp.Or);
-				guards.push({ start: pc, test, skipped: hides, prior: skipped });
+				guards.push({ start: pc, test, leaves: false, skipped: hides, prior: skipped });
 				skipped += Number(hides);
 				if (op !== HirOp.If) stack.push(value);
 				break;
@@ -348,7 +366,25 @@ function scanLockedFrame(
 			case HirOp.EndLogical: {
 				const guard = guards.pop()!;
 				skipped = guard.prior;
-				if (op !== HirOp.EndIf) {
+				if (op === HirOp.EndIf) {
+					if (!guard.leaves || skipped !== 0 || pc < mutedUntil) break;
+					if (siblingsByStart === undefined) {
+						siblingsByStart = new Map();
+						listEnds = new Map();
+						for (const row of boundaries!) {
+							const [list, start, , , to] = row;
+							if (list < 0 || source[origin + list] !== "{") continue;
+							siblingsByStart.set(start, row);
+							listEnds.set(list, Math.max(to, listEnds.get(list) ?? 0));
+						}
+					}
+					reader.seek(guard.start);
+					const row = siblingsByStart.get(reader.position);
+					reader.seek(pc);
+					if (row?.[4] !== pc + 1) break;
+					mutedList = row[0];
+					mutedUntil = listEnds!.get(mutedList)!;
+				} else {
 					const right = pop();
 					const left = pop();
 					const rightTruth = truth(right);
@@ -478,5 +514,5 @@ function scanLockedFrame(
 			}
 		}
 	}
-	return { outer, writes, children };
+	return { outer, boundaries, writes, children };
 }
