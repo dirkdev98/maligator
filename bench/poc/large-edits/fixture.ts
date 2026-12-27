@@ -1,55 +1,46 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
-import { drawSample } from "../forecast/sample.ts";
-import { synthesize } from "../forecast/synthesize.ts";
-import type { Calibration } from "../forecast/synthesize.ts";
-import { repositoryRoot } from "../manifest.ts";
+import { brotliDecompressSync } from "node:zlib";
 import { matchesOracle, oracle } from "../scaling/harness.ts";
 
 const editModule = "lib/m1.js";
 const captureModule = "pair.js";
 
-/** Pinned, so runs from different revisions edit the same program. */
-const calibration: Calibration = {
-	base: [
-		{ operations: 6, blocks: 1 },
-		{ operations: 11, blocks: 1 },
-		{ operations: 16, blocks: 1 },
-		{ operations: 22, blocks: 1 },
-	],
-	arithmetic: 7,
-	branch: { operations: 13, blocks: 3 },
-	loop: { operations: 17, blocks: 4 },
-	guard: { operations: 5.95, blocks: 3 },
-	call: 4.05,
-	capture: 2,
-};
+// Keep the initial source identical across benchmark runs.
 const programSha256 = "4d5ce7e0bf776bb0776fe0804fb91173095e5ffb2540120c59ca6bb9fd978eae";
 const inputs = [["7"], ["-3"], ["123456"]];
 
 export function fixture(scratch: string) {
-	const graph = readLegacyGraph(
-		path.join(repositoryRoot, "bench/poc/fixtures/legacy-graph/graph.json"),
-	);
-	const sample = drawSample(graph, 1, 1);
-	const program = synthesize(graph, sample, path.join(scratch, "program"), {
-		calibration,
-		inputs: inputs.length,
-	});
-	if (program.sourceSha256 !== programSha256)
-		throw new Error(
-			`synthesized program differs from the pinned one: ${program.sourceSha256}`,
-		);
-	const module = path.join(program.root, editModule);
-	const pair = path.join(program.root, captureModule);
+	// The archive preserves source bytes and the file order used by the digest.
+	const archive = readFileSync(new URL("./program.json.br", import.meta.url));
+	const program = JSON.parse(brotliDecompressSync(archive).toString("utf8")) as {
+		readonly files: ReadonlyArray<readonly [name: string, text: string]>;
+		readonly functions: number;
+		readonly modules: number;
+		readonly depthGuard: number;
+	};
+	const root = path.join(scratch, "program");
+	mkdirSync(path.join(root, "lib"), { recursive: true });
+	const hash = createHash("sha256");
+	let sourceBytes = 0;
+	for (const [file, text] of program.files) {
+		writeFileSync(path.join(root, file), text, { flag: "wx" });
+		hash.update(file).update("\0").update(text);
+		sourceBytes += Buffer.byteLength(text);
+	}
+	const sourceSha256 = hash.digest("hex");
+	if (sourceSha256 !== programSha256)
+		throw new Error(`fixture program differs from the pinned one: ${sourceSha256}`);
+	const entry = path.join(root, "main.js");
+	const module = path.join(root, editModule);
+	const pair = path.join(root, captureModule);
 	const originalModule = readFileSync(module, "utf8");
 	const firstFunction = originalModule.indexOf("function f3(");
-	if (firstFunction < 0)
-		throw new Error("forecast module no longer has the insertion anchor");
-	const main = readFileSync(program.entry, "utf8");
+	if (firstFunction < 0) throw new Error("fixture module has no insertion anchor");
+	const main = readFileSync(entry, "utf8");
 	writeFileSync(
-		program.entry,
+		entry,
 		'import { editProbe } from "./lib/m1.js";\nimport { pair } from "./pair.js";\n' +
 			main +
 			"const [first, sibling] = pair(2, 7);\nconsole.log(editProbe(n), first(), sibling());\n",
@@ -73,15 +64,15 @@ export function fixture(scratch: string) {
 		);
 	}
 	const fixtureEvidence = {
-		functions: sample.functions.length,
-		modules: sample.modules.length,
-		sourceSha256: program.sourceSha256,
-		sourceBytes: program.sourceBytes,
+		functions: program.functions,
+		modules: program.modules,
+		sourceSha256,
+		sourceBytes,
 		depthGuard: program.depthGuard,
 		editModule,
 		captureModule,
 	};
-	return { entry: program.entry, module, pair, moduleSource, fixtureEvidence };
+	return { entry, module, pair, moduleSource, fixtureEvidence };
 }
 
 export function captureSource(moved = false, value = 0) {
