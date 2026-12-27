@@ -44,9 +44,6 @@ bool mal_builtin_array_try_get(MalVm *vm, MalValue this_value, u32 index, MalVal
  */
 bool mal_builtin_array_this_length(MalVm *vm, MalValue this_value, u32 *length_out);
 
-/** Array literal spread semantics with a packed ordinary-Array fast path. */
-MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source);
-
 /**
  * Dispatch an already-read `.push(...)` method. Append directly while the callee
  * is the builtin and the receiver admits a dense write. On a guard miss, call
@@ -92,12 +89,6 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_pop_dense(
     return false;
 }
 
-/**
- * The `__arrayIterationEligible` guard over its four arguments: the loaded
- * method, the receiver, the method id and a callable. Side-effect free.
- */
-bool mal_builtin_array_iteration_eligible_values(MalVm *vm, const MalValue *args);
-
 enum MalArrayIterationMethod {
     MAL_ARRAY_ITERATION_FOR_EACH = 0,
     MAL_ARRAY_ITERATION_SOME,
@@ -120,15 +111,15 @@ static inline bool mal_array_iteration_uses_species(u32 index) {
            index == MAL_ARRAY_ITERATION_FLAT_MAP;
 }
 
-/** The builtin each `__arrayIterationEligible` method id stands for. */
+/** Native callback identities indexed by MalArrayIterationMethod. */
 extern MalNativeFunctionCallback const
     mal_builtin_array_iteration_callbacks[MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT];
 /** Whether ArraySpeciesCreate on an exact Array receiver builds a plain Array. */
 bool mal_builtin_array_default_species(MalVm *vm, MalValue receiver);
 
 /**
- * mal_builtin_array_iteration_eligible_values over separate operands, for generated
- * code: a constant method id folds to one callback comparison.
+ * Guard the already-read method against the receiver's realm and species before
+ * inlining iteration. A constant method id folds to one callback comparison.
  */
 static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_eligible_known(
     MalVm *vm, MalValue method, MalValue receiver, MalValue method_id, MalValue callback
@@ -160,20 +151,6 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_el
     }
 #endif
     return mal_builtin_array_default_species(vm, receiver);
-}
-
-/** 0 falls back; 1 admits a scalar; 2 admits a non-reentrant Array snapshot. */
-u32 mal_builtin_array_flat_iteration_guard(MalVm *vm, MalValue element, u32 method);
-
-/** Shares the internal guard intrinsic without adding observable primordial objects. */
-static inline __attribute__((always_inline)) MalValue mal_builtin_array_iteration_guard_known(
-    MalVm *vm, MalValue method, MalValue receiver, MalValue method_id, MalValue callback
-) {
-    f64 id = mal_ops_number_as_f64(method_id);
-    if (id >= 16 && id <= 20) {
-        return mal_ops_number_value((f64) mal_builtin_array_flat_iteration_guard(vm, receiver, (u32) id - 16));
-    }
-    return mal_value_new_boolean(mal_builtin_array_iteration_eligible_known(vm, method, receiver, method_id, callback));
 }
 
 MalValue mal_builtin_array_at(

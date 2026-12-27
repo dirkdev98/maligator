@@ -679,147 +679,6 @@ bool mal_builtin_typed_array_is_byte_length_getter(MalValue getter) {
         mal_native_function_object_callback(mal_value_to_native_function_object(getter)) == mal_ta_get_byte_length;
 }
 
-// A private result starts directly on its kind's prototype. The watched
-// chain can answer without a lookup while its installed identities hold.
-static bool mal_ta_result_extent_intact(
-    MalVm *vm, MalTypedArrayKind kind, bool byte_length
-) {
-    if (mal_vm_watched_methods_intact(vm)) return true;
-    MalObject *prototype = mal_ta_kind_prototype(vm, kind);
-    MalObject *base = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE]);
-    MalKey key = mal_intrinsic_static_string_key(vm, byte_length ? "byteLength" : "length");
-    if (mal_object_prototype(prototype) != base || mal_object_get_own(prototype, key).present) {
-        return false;
-    }
-    MalPropertyLookup lookup = mal_object_get_own(base, key);
-    return lookup.present && (lookup.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-        (byte_length ? mal_builtin_typed_array_is_byte_length_getter(lookup.desc.getter)
-                     : mal_builtin_typed_array_is_length_getter(lookup.desc.getter));
-}
-
-static MalValue mal_ta_read_result_extent(
-    MalVm *vm, MalCompletion result, const byte *name
-) {
-    if (result.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = result;
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalRootSpan root;
-    mal_gc_root(&root, &result.value, 1);
-    MalValue extent = MAL_VALUE_UNDEFINED;
-    mal_vm_get_property(vm, result.value, mal_intrinsic_static_string_key(vm, name), &extent);
-    mal_gc_unroot(&root);
-    return extent;
-}
-
-static MalValue mal_ta_constructor_byte_length(
-    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    if (arg_count == 1 &&
-        constructor == vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR] &&
-        mal_value_is_array_buffer_object(args[0])) {
-        const MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(args[0]);
-        if (!buffer->detached && !buffer->resizable && !buffer->shared &&
-            mal_ta_result_extent_intact(vm, MAL_TA_UINT8, true)) {
-            return mal_value_from_u32(buffer->byte_length);
-        }
-    }
-    return mal_ta_read_result_extent(
-        vm, mal_vm_construct_value(vm, constructor, args, arg_count), "byteLength");
-}
-
-// Constant read flags keep each single-extent entry on its original checks.
-static inline __attribute__((always_inline)) bool mal_ta_try_subarray_extent(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
-    bool read_length, bool read_byte_length, u32 *extent
-) {
-    MalValue method = args[0];
-    MalValue start = arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
-    MalValue end = arg_count > 2 ? args[2] : MAL_VALUE_UNDEFINED;
-    if (method == vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY] &&
-        mal_value_is_native_function_object(method) && mal_value_is_typed_array_object(receiver) &&
-        (mal_value_is_int32(start) || mal_value_is_undefined(start)) &&
-        (mal_value_is_int32(end) || mal_value_is_undefined(end))) {
-        MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-        const MalArrayBufferObject *buffer = array->buffer;
-        if (!buffer->detached && mal_ta_default_species(vm, array) &&
-            (!read_length || mal_ta_result_extent_intact(vm, array->kind, false)) &&
-            (!read_byte_length || mal_ta_result_extent_intact(vm, array->kind, true))) {
-            u32 length = array->length;
-            if (!array->fixed_element_bounds) {
-                // Primitive bounds and intact builtins leave no opportunity to resize
-                // between clipping and the result reads, except from another agent.
-                u32 current_length;
-                if ((buffer->shared && buffer->resizable) ||
-                    !mal_typed_array_object_extent(array, &current_length)) return false;
-                length = current_length;
-            }
-            u32 begin = mal_value_is_undefined(start)
-                ? 0 : (u32) mal_ops_number_clamp_relative(mal_value_to_i32(start), length);
-            u32 final = mal_value_is_undefined(end)
-                ? length : (u32) mal_ops_number_clamp_relative(mal_value_to_i32(end), length);
-            *extent = final > begin ? final - begin : 0;
-            return true;
-        }
-    }
-    return false;
-}
-
-static inline __attribute__((always_inline)) MalValue mal_ta_subarray_extent(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count, bool byte_length
-) {
-    if (arg_count < 1) return MAL_VALUE_UNDEFINED;
-    u32 extent;
-    if (mal_ta_try_subarray_extent(vm, receiver, args, arg_count, !byte_length, byte_length, &extent)) {
-        if (byte_length) {
-            extent *= mal_typed_array_element_size(mal_value_to_typed_array_object(receiver)->kind);
-        }
-        return mal_value_from_u32(extent);
-    }
-    return mal_ta_read_result_extent(
-        vm, mal_vm_call_value(vm, args[0], receiver, args + 1, arg_count - 1),
-        byte_length ? "byteLength" : "length");
-}
-
-static MalValue mal_ta_subarray_length(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    return mal_ta_subarray_extent(vm, receiver, args, arg_count, false);
-}
-
-static MalValue mal_ta_subarray_byte_length(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    return mal_ta_subarray_extent(vm, receiver, args, arg_count, true);
-}
-
-static MalValue mal_ta_try_subarray_extents(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    u32 extent;
-    if (arg_count < 1 ||
-        !mal_ta_try_subarray_extent(vm, receiver, args, arg_count, true, true, &extent) ||
-        extent > (UINT32_MAX >> 2)) {
-        return MAL_VALUE_UNDEFINED;
-    }
-    // Keep both extents in one scalar across the native call boundary. The
-    // clipped element count leaves two bits for log2 of the element width.
-    u32 width = mal_typed_array_element_size(mal_value_to_typed_array_object(receiver)->kind);
-    return mal_value_from_u32((extent << 2) | (u32) __builtin_ctz(width));
-}
-
 static MalValue mal_ta_get_byte_offset(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -3220,22 +3079,6 @@ void mal_builtin_typed_array_install(MalVm *vm) {
     mal_ta_define_getter(vm, ta_prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), "get [Symbol.toStringTag]", mal_ta_get_to_string_tag);
 
     mal_builtin_members_define(vm, ta_prototype, MAL_BUILTIN_MEMBER_typed_array_members_1);
-    MalPropertyLookup set = mal_object_get_own(ta_prototype, mal_intrinsic_string_key(vm, "set"));
-    if (set.present) vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET] = set.desc.value;
-    MalPropertyLookup subarray = mal_object_get_own(ta_prototype, mal_intrinsic_string_key(vm, "subarray"));
-    if (subarray.present) vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY] = subarray.desc.value;
-    vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH] =
-        mal_value_from_native_function_object(mal_native_function_object_new_arity(
-            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__typedArraySubarrayLength"),
-            1, mal_ta_subarray_length));
-    vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH] =
-        mal_value_from_native_function_object(mal_native_function_object_new_arity(
-            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__typedArraySubarrayByteLength"),
-            1, mal_ta_subarray_byte_length));
-    vm->intrinsics[MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS] =
-        mal_value_from_native_function_object(mal_native_function_object_new_arity(
-            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__tryTypedArraySubarrayExtents"),
-            1, mal_ta_try_subarray_extents));
     MalPropertyLookup array_to_string = mal_object_get_own(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
         mal_intrinsic_string_key(vm, "toString"));
@@ -3274,11 +3117,6 @@ void mal_builtin_typed_array_install(MalVm *vm) {
         // Each concrete constructor inherits from %TypedArray%.
         mal_object_set_prototype((MalObject *) constructor, (MalObject *) ta_constructor);
     }
-
-    vm->intrinsics[MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH] =
-        mal_value_from_native_function_object(mal_native_function_object_new_arity(
-            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__uint8ArrayConstructorByteLength"),
-            1, mal_ta_constructor_byte_length));
 
     // Uint8Array base64/hex (Uint8Array-to/from-base64 proposal): statics on the
     // Uint8Array constructor and methods on Uint8Array.prototype.

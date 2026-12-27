@@ -1,13 +1,4 @@
 #include "vm.h"
-MalValue mal_known_native_mal_builtin_add_disposable_resource(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
-    return mal_builtin_add_disposable_resource(vm, receiver, args, count, target, callee);
-}
-MalValue mal_known_native_mal_builtin_dispose_resources(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
-    return mal_builtin_dispose_resources(vm, receiver, args, count, target, callee);
-}
-MalValue mal_known_native_mal_builtin_new_dispose_capability(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
-    return mal_builtin_new_dispose_capability(vm, receiver, args, count, target, callee);
-}
 MalValue mal_known_native_mal_builtin_async_disposable_stack_constructor(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_builtin_async_disposable_stack_constructor(vm, receiver, args, count, target, callee);
 }

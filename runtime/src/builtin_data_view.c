@@ -562,24 +562,6 @@ static MAL_DV_SET(mal_dv_set_float16, DV_FLOAT16)
 MAL_DV_SET(mal_dv_set_float32, DV_FLOAT32)
 MAL_DV_SET(mal_dv_set_float64, DV_FLOAT64)
 
-const MalNativeFunctionCallback mal_data_view_accessor_callbacks[MAL_DATA_VIEW_ACCESSOR_COUNT] = {
-    [MAL_DATA_VIEW_GET_INT8] = mal_dv_get_int8,
-    [MAL_DATA_VIEW_GET_UINT8] = mal_dv_get_uint8,
-    [MAL_DATA_VIEW_GET_INT16] = mal_dv_get_int16,
-    [MAL_DATA_VIEW_GET_UINT16] = mal_dv_get_uint16,
-    [MAL_DATA_VIEW_GET_INT32] = mal_dv_get_int32,
-    [MAL_DATA_VIEW_GET_UINT32] = mal_dv_get_uint32,
-    [MAL_DATA_VIEW_GET_FLOAT32] = mal_dv_get_float32,
-    [MAL_DATA_VIEW_GET_FLOAT64] = mal_dv_get_float64,
-    [MAL_DATA_VIEW_SET_INT8] = mal_dv_set_int8,
-    [MAL_DATA_VIEW_SET_UINT8] = mal_dv_set_uint8,
-    [MAL_DATA_VIEW_SET_INT16] = mal_dv_set_int16,
-    [MAL_DATA_VIEW_SET_UINT16] = mal_dv_set_uint16,
-    [MAL_DATA_VIEW_SET_INT32] = mal_dv_set_int32,
-    [MAL_DATA_VIEW_SET_UINT32] = mal_dv_set_uint32,
-    [MAL_DATA_VIEW_SET_FLOAT32] = mal_dv_set_float32,
-    [MAL_DATA_VIEW_SET_FLOAT64] = mal_dv_set_float64,
-};
 static MAL_DV_SET(mal_dv_set_bigint64, DV_BIGINT64)
 static MAL_DV_SET(mal_dv_set_biguint64, DV_BIGUINT64)
 
@@ -653,70 +635,6 @@ static void mal_dv_define_getter(MalVm *vm, MalObject *object, const byte *name,
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(data_view_methods, MAL_DATA_VIEW_METHODS)
 #undef MAL_DATA_VIEW_METHODS
 
-static MalValue mal_builtin_data_view_constructor_read(
-    MalVm *vm, MalValue constructor, const MalValue *args, i32 count,
-    MalValue new_target, MalValue callee
-) {
-    static const byte *const names[] = {
-        [MAL_DATA_VIEW_GET_INT8] = "getInt8",
-        [MAL_DATA_VIEW_GET_UINT8] = "getUint8",
-        [MAL_DATA_VIEW_GET_INT16] = "getInt16",
-        [MAL_DATA_VIEW_GET_UINT16] = "getUint16",
-        [MAL_DATA_VIEW_GET_INT32] = "getInt32",
-        [MAL_DATA_VIEW_GET_UINT32] = "getUint32",
-        [MAL_DATA_VIEW_GET_FLOAT32] = "getFloat32",
-        [MAL_DATA_VIEW_GET_FLOAT64] = "getFloat64",
-    };
-    static const u8 widths[] = {1, 1, 2, 2, 4, 4, 4, 8};
-    if (count < 2 || !mal_value_is_int32(args[1]) ||
-        (u32) mal_value_to_i32(args[1]) >= sizeof widths) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid DataView read");
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalDataViewAccessor accessor = (MalDataViewAccessor) mal_value_to_i32(args[1]);
-    MalValue index = count >= 3 ? args[2] : mal_value_from_i32(0);
-    if (constructor == vm->intrinsics[MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR] &&
-        mal_value_is_array_buffer_object(args[0]) && mal_value_is_int32(index)) {
-        MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(args[0]);
-        u32 offset = (u32) mal_value_to_i32(index);
-        if (!buffer->detached && !buffer->resizable && buffer->shared_memory == nullptr &&
-            offset <= INT32_MAX && (u64) offset + widths[accessor] <= buffer->byte_length) {
-            // The intrinsic constructor's prototype is fixed. The watched epoch
-            // certifies its original getters without looking up a property.
-            bool original = mal_vm_watched_methods_intact(vm);
-            if (!original) {
-                MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_DATA_VIEW_PROTOTYPE]);
-                MalKey key = mal_intrinsic_static_string_key(vm, names[accessor]);
-                MalPropertyLookup method = mal_object_get_own(prototype, key);
-                original = method.present && !(method.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-                    mal_data_view_accessor_is(method.desc.value, accessor);
-            }
-            if (original) {
-                bool little = count >= 4 && mal_value_is_truthy(args[3]);
-                return mal_value_from_f64_convert_nan(mal_data_view_read(buffer->data + offset, accessor, little));
-            }
-        }
-    }
-
-    MalCompletion constructed = mal_vm_construct_value(vm, constructor, args, 1);
-    if (constructed.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = constructed;
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalRootSpan root;
-    mal_gc_root(&root, &constructed.value, 1);
-    MalValue method;
-    MalValue result = MAL_VALUE_UNDEFINED;
-    MalKey key = mal_intrinsic_static_string_key(vm, names[accessor]);
-    if (mal_vm_get_property(vm, constructed.value, key, &method)) {
-        MalCompletion completion = mal_vm_call_cached(vm, method, constructed.value, args + 2, count - 2);
-        if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
-        result = completion.value;
-    }
-    mal_gc_unroot(&root);
-    return result;
-}
-
 void mal_builtin_data_view_install(MalVm *vm) {
     MalObject *object_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
@@ -736,11 +654,6 @@ void mal_builtin_data_view_install(MalVm *vm) {
     mal_dv_define_getter(vm, prototype, "byteOffset", mal_dv_get_byte_offset);
 
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_data_view_methods);
-
-    vm->intrinsics[MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ] =
-        mal_value_from_native_function_object(mal_native_function_object_new_arity(
-            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__dataViewConstructorRead"),
-            2, mal_builtin_data_view_constructor_read));
 
     MalPropertyDesc tag = mal_intrinsic_data_desc(mal_value_from_string(mal_intrinsic_ascii(vm, "DataView")), MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag);

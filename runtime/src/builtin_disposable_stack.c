@@ -1024,82 +1024,6 @@ MalValue mal_dispose_capability_step(MalVm *vm, MalValue capability, bool has_er
     return roots[1];
 }
 
-static MalValue mal_builtin_new_dispose_capability(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue new_target,
-    MalValue callee
-) {
-    (void) this_value;
-    (void) args;
-    (void) arg_count;
-    (void) new_target;
-    (void) callee;
-    return mal_dispose_capability_new(vm);
-}
-
-static MalValue mal_builtin_add_disposable_resource(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue new_target,
-    MalValue callee
-) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    MalValue stack_value = arg_count >= 1
-        ? args[0]
-        : mal_value_new_undefined();
-    MalValue value = arg_count >= 2 ? args[1] : mal_value_new_undefined();
-    bool async = arg_count >= 3 && mal_value_is_boolean(args[2]) &&
-        mal_value_to_boolean(args[2]);
-    return mal_dispose_capability_add(vm, stack_value, value, async);
-}
-
-static MalValue mal_builtin_dispose_resources(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue new_target,
-    MalValue callee
-) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    MalValue stack_value = arg_count >= 1
-        ? args[0]
-        : mal_value_new_undefined();
-    MalDisposableStackObject *stack =
-        mal_disposable_stack_require(vm, stack_value, false);
-    if (stack == nullptr) return mal_value_new_undefined();
-    bool has_error = arg_count >= 2 && mal_value_is_boolean(args[1]) &&
-        mal_value_to_boolean(args[1]);
-    MalValue error = arg_count >= 3 ? args[2] : mal_value_new_undefined();
-    if (stack->has_async_resource) {
-        MalValue result_promise;
-        MalValue direct_resolve;
-        MalValue realm_anchor;
-        mal_promise_new_direct_capability(
-            vm, &result_promise, &direct_resolve, &realm_anchor);
-        (void) direct_resolve;
-        return mal_disposable_stack_dispose_resources_async(
-            vm,
-            stack_value,
-            stack,
-            has_error,
-            error,
-            result_promise,
-            realm_anchor);
-    }
-    return mal_disposable_stack_dispose_resources(
-        vm, stack_value, stack, has_error, error);
-}
-
 void mal_builtin_disposable_stack_install(MalVm *vm) {
     mal_gc_register_tracer(
         MAL_HEAP_DISPOSABLE_STACK_OBJECT, mal_disposable_stack_trace);
@@ -1108,32 +1032,6 @@ void mal_builtin_disposable_stack_install(MalVm *vm) {
 
     MalObject *function_prototype =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
-    vm->intrinsics[MAL_INTRINSIC_NEW_DISPOSE_CAPABILITY] =
-        mal_value_from_native_function_object(
-            mal_native_function_object_new(
-                &vm->heap,
-                function_prototype,
-                mal_intrinsic_ascii(vm, "__newDisposeCapability"),
-                mal_builtin_new_dispose_capability
-            ));
-    vm->intrinsics[MAL_INTRINSIC_ADD_DISPOSABLE_RESOURCE] =
-        mal_value_from_native_function_object(
-            mal_native_function_object_new_arity(
-                &vm->heap,
-                function_prototype,
-                mal_intrinsic_ascii(vm, "__addDisposableResource"),
-                3,
-                mal_builtin_add_disposable_resource
-            ));
-    vm->intrinsics[MAL_INTRINSIC_DISPOSE_RESOURCES] =
-        mal_value_from_native_function_object(
-            mal_native_function_object_new_arity(
-                &vm->heap,
-                function_prototype,
-                mal_intrinsic_ascii(vm, "__disposeResources"),
-                3,
-                mal_builtin_dispose_resources
-            ));
 
     MalObject *prototype = mal_object_new(
         &vm->heap,

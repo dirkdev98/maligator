@@ -121,17 +121,6 @@ MalValue mal_dv_set_uint32(MalVm *vm, MalValue this_value, const MalValue *args,
 MalValue mal_dv_set_float32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
 MalValue mal_dv_set_float64(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
 
-/** Each accessor's callback, which identifies a loaded method as the primordial one. */
-extern const MalNativeFunctionCallback mal_data_view_accessor_callbacks[MAL_DATA_VIEW_ACCESSOR_COUNT];
-
-static inline __attribute__((always_inline)) bool mal_data_view_accessor_is(
-    MalValue callee, MalDataViewAccessor accessor
-) {
-    return mal_value_is_heap_type(callee, MAL_HEAP_NATIVE_FUNCTION_OBJECT) &&
-        ((const MalNativeFunctionObject *) mal_value_to_heap(callee))->callback ==
-            mal_data_view_accessor_callbacks[accessor];
-}
-
 /**
  * The bytes an access of `size` at `index` covers, for a fixed view over an attached,
  * unshared buffer it lies inside. Null leaves the access, and every error it might
@@ -154,33 +143,6 @@ static inline __attribute__((always_inline)) byte *mal_data_view_try_bytes(
         return nullptr;
     }
     return buffer->data + view->byte_offset + offset;
-}
-
-static inline __attribute__((always_inline)) f64 mal_data_view_read(
-    const byte *at, MalDataViewAccessor accessor, bool little_endian
-) {
-    switch (accessor) {
-        case MAL_DATA_VIEW_GET_INT8:
-            return mal_scalar_i8_from_bits(mal_scalar_load_native_u8(at));
-        case MAL_DATA_VIEW_GET_UINT8:
-            return mal_scalar_load_native_u8(at);
-        case MAL_DATA_VIEW_GET_INT16:
-            return mal_scalar_i16_from_bits(
-                little_endian ? mal_load_u16_le(at) : mal_load_u16_be(at));
-        case MAL_DATA_VIEW_GET_UINT16:
-            return little_endian ? mal_load_u16_le(at) : mal_load_u16_be(at);
-        case MAL_DATA_VIEW_GET_INT32:
-            return mal_scalar_i32_from_bits(
-                little_endian ? mal_load_u32_le(at) : mal_load_u32_be(at));
-        case MAL_DATA_VIEW_GET_UINT32:
-            return little_endian ? mal_load_u32_le(at) : mal_load_u32_be(at);
-        case MAL_DATA_VIEW_GET_FLOAT32:
-            return mal_scalar_f32_from_bits(
-                little_endian ? mal_load_u32_le(at) : mal_load_u32_be(at));
-        default:
-            return mal_scalar_f64_from_bits(
-                little_endian ? mal_load_u64_le(at) : mal_load_u64_be(at));
-    }
 }
 
 /** Store the low bits of an integer setter or the encoded bits of a Float32 setter. */

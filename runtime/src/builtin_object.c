@@ -3071,8 +3071,7 @@ void mal_builtin_object_install(MalVm *vm) {
     mal_intrinsic_define_data(vm, constructor_object, "prototype", vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, prototype, "constructor", vm->intrinsics[MAL_INTRINSIC_OBJECT_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
 
-    vm->intrinsics[MAL_INTRINSIC_OBJECT_DEFINE_PROPERTY] =
-        mal_intrinsic_define_method_n(vm, constructor_object, "defineProperty", 3, mal_builtin_object_define_property);
+    mal_intrinsic_define_method_n(vm, constructor_object, "defineProperty", 3, mal_builtin_object_define_property);
     mal_builtin_members_define(vm, constructor_object, MAL_BUILTIN_MEMBER_object_members_1);
 
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_object_members_2);

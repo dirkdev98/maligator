@@ -34,30 +34,6 @@ static MalValue mal_builtin_weak_set_prototype_add(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee);
 
-bool mal_builtin_set_dense_distinct_count(MalVm *vm, MalValue source, MalValue *out) {
-    if (!mal_value_is_array_object(source)) return false;
-    const MalArrayObject *array = mal_value_to_array_object(source);
-    enum { DISTINCT_LIMIT = 16 };
-    if (array->length > DISTINCT_LIMIT || array->dense_deopted ||
-        array->dense_maybe_holey || array->dense_count != array->length) return false;
-    MalDeferredValuesCursor cursor;
-    if (!mal_vm_deferred_array_values_begin(vm, source, &cursor)) return false;
-
-    // Canonical keys use the same equality as Set storage, and no comparison runs JS.
-    MalValue unique[DISTINCT_LIMIT];
-    u32 count = 0;
-    for (u32 i = 0; i < array->length; i++) {
-        MalValue key = array->elements[i];
-        if (mal_value_is_object(key)) return false;
-        key = mal_collection_canonical_value(key);
-        u32 index = 0;
-        while (index < count && !mal_key_value_equals(unique[index], key)) index++;
-        if (index == count) unique[count++] = key;
-    }
-    *out = mal_value_from_i32((i32) count);
-    return true;
-}
-
 static MalValue mal_builtin_set_construct(
     MalVm *vm,
     MalValue new_target,
@@ -1374,9 +1350,8 @@ void mal_builtin_set_install(MalVm *vm) {
     vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS] =
         mal_intrinsic_define_direct_method(
             vm, prototype, "has", 1, mal_builtin_set_prototype_has, mal_builtin_set_has_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_direct_method(
-            vm, prototype, "delete", 1, mal_builtin_set_prototype_delete, mal_builtin_set_delete_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, prototype, "delete", 1, mal_builtin_set_prototype_delete, mal_builtin_set_delete_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_set_methods);
     MalValue values = mal_intrinsic_define_method_n(
         vm, prototype, "values", 0, mal_builtin_set_prototype_values);
@@ -1403,12 +1378,10 @@ void mal_builtin_set_install(MalVm *vm) {
     vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD] =
         mal_intrinsic_define_direct_method(
             vm, weak_prototype, "add", 1, mal_builtin_weak_set_prototype_add, mal_builtin_weak_set_add_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS] =
-        mal_intrinsic_define_direct_method(
-            vm, weak_prototype, "has", 1, mal_builtin_weak_set_prototype_has, mal_builtin_weak_set_has_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_direct_method(
-            vm, weak_prototype, "delete", 1, mal_builtin_weak_set_prototype_delete, mal_builtin_weak_set_delete_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, weak_prototype, "has", 1, mal_builtin_weak_set_prototype_has, mal_builtin_weak_set_has_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, weak_prototype, "delete", 1, mal_builtin_weak_set_prototype_delete, mal_builtin_weak_set_delete_direct_entry);
 }
 
 #include "generated/known_native_builtin_set_c.inc"

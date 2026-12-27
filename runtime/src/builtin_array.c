@@ -9,7 +9,6 @@
 #include "builtin_async_iterator.h"
 #include "builtin_iterator.h"
 #include "builtin_math.h"
-#include "builtin_map.h"
 #include "builtin_object.h"
 #include "builtin_promise.h"
 #include "builtin_set.h"
@@ -1178,213 +1177,6 @@ static bool mal_builtin_array_create_data_property(MalVm *vm, MalValue target, u
  * prefix into one literal-sized Array: the Array iterator yields each index in
  * order, and a hole reads as undefined while the prototype chain holds no elements.
  */
-static inline __attribute__((always_inline)) bool mal_builtin_array_spread_small(
-    MalVm *vm, MalValue source, const MalValue *prefix, u32 prefix_count, u32 reserve,
-    MalValue *out
-) {
-    if (!mal_value_is_array_object(source) || !mal_vm_array_elements_intact(vm)) return false;
-    const MalArrayObject *array = mal_value_to_array_object(source);
-    if (array->dense_deopted || prefix_count > MAL_ARRAY_INLINE_CAPACITY_MAX ||
-        reserve > MAL_ARRAY_INLINE_CAPACITY_MAX - prefix_count ||
-        array->length > MAL_ARRAY_INLINE_CAPACITY_MAX - prefix_count - reserve) {
-        return false;
-    }
-    MalDeferredValuesCursor cursor;
-    if (!mal_vm_deferred_array_values_begin(vm, source, &cursor)) return false;
-    MalValue items[MAL_ARRAY_INLINE_CAPACITY_MAX];
-    for (u32 index = 0; index < prefix_count; index++) items[index] = prefix[index];
-    for (u32 index = 0; index < array->length; index++) {
-        MalValue value = index < array->dense_count
-            ? array->elements[index] : mal_value_new_array_hole();
-        items[prefix_count + index] =
-            mal_value_is_array_hole(value) ? mal_value_new_undefined() : value;
-    }
-    u32 count = prefix_count + array->length;
-    u32 capacity = count + reserve;
-    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
-    // Items are the caller's rooted prefix and the source's own elements, and only
-    // this allocation separates reading them from publishing them.
-    *out = mal_value_from_array_object(reserve == 0
-        ? mal_array_object_new_from_values(&vm->heap, prototype, items, count)
-        : count == 0
-        ? mal_array_object_new_reserved(&vm->heap, prototype, capacity)
-        : mal_array_object_new_inline_values(
-            &vm->heap, prototype, count, capacity <= 4 ? 4 : (capacity + 1) & ~1u, items));
-    return true;
-}
-
-/* The caller keeps the prefix rooted. */
-static MalValue mal_builtin_array_build_through_spread(
-    MalVm *vm, MalValue source, const MalValue *prefix, u32 prefix_count, u32 reserve
-) {
-    MalValue roots[4] = {
-        source,
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-    };
-    MalRootSpan roots_span;
-    mal_gc_root(&roots_span, roots, countof(roots));
-    roots[1] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
-
-    if (!mal_vm_get_iterator_method(vm, roots[0], &roots[2])) {
-        mal_gc_unroot(&roots_span);
-        return mal_value_new_undefined();
-    }
-
-    MalArrayObject *source_array = mal_builtin_array_clean_dense(vm, roots[0]);
-    bool direct_copy = source_array != nullptr &&
-        mal_value_is_native_function_object(roots[2]) &&
-        mal_native_function_object_callback(
-            mal_value_to_native_function_object(roots[2])) ==
-            mal_array_values_callback &&
-        mal_builtin_array_iterator_protocol_guard(vm);
-#if MAL_REALMS
-    direct_copy = direct_copy &&
-        mal_value_to_native_function_object(roots[2])->realm == vm->current_realm;
-#endif
-    MalArrayObject *fresh = mal_value_to_array_object(roots[1]);
-    if (direct_copy) {
-        u64 total = (u64) prefix_count + source_array->length + reserve;
-        // Reserving is only a capacity hint; the build below still grows if it fails.
-        if (total <= UINT32_MAX) (void) mal_array_object_fresh_dense_reserve_exact(fresh, (u32) total);
-        if (mal_array_object_dense_build_values(fresh, 0, prefix, prefix_count) &&
-            mal_array_object_dense_build_range(
-                fresh, prefix_count, source_array, 0, source_array->length, false, true)) {
-            MalValue result = roots[1];
-            mal_gc_unroot(&roots_span);
-            return result;
-        }
-    }
-
-    // The collection copies fill an empty result from index zero.
-    if (prefix_count == 0 && fresh->dense_count == 0 &&
-        (mal_builtin_array_copy_set_members(vm, roots[2], roots[0], fresh) ||
-         (vm->url_search_params_copy != nullptr && mal_value_is_url_search_params_object(roots[0]) &&
-          vm->url_search_params_copy(vm, mal_value_to_url_search_params_object(roots[0]), roots[2], fresh)))) {
-        MalValue copied = roots[1];
-        mal_gc_unroot(&roots_span);
-        return copied;
-    }
-
-    MalIteratorRecord record;
-    if (!mal_vm_get_iterator_from_method(vm, roots[0], roots[2], &record)) {
-        mal_gc_unroot(&roots_span);
-        return mal_value_new_undefined();
-    }
-    MalRootSpan record_span;
-    mal_gc_root(&record_span, &record.iterator, 2);
-    mal_gc_native_rooted_begin(vm);
-
-    // A failed direct copy above leaves the prefix in place: both builders publish
-    // only after reserving, so the result holds either nothing or the whole prefix.
-    fresh = mal_value_to_array_object(roots[1]);
-    if (fresh->dense_count != prefix_count &&
-        !mal_array_object_dense_build_values(fresh, 0, prefix, prefix_count)) {
-        abort();
-    }
-    f64 index = prefix_count;
-    while (true) {
-        bool done;
-        if (!mal_vm_iterator_step_fast(vm, &record, &roots[3], &done)) {
-            break;
-        }
-        if (done) {
-            MalValue result = roots[1];
-            mal_gc_native_rooted_end(vm);
-            mal_gc_unroot(&record_span);
-            mal_gc_unroot(&roots_span);
-            return result;
-        }
-
-        bool stored = false;
-        if (index < (f64) UINT32_MAX) {
-            stored = mal_array_object_fresh_dense_append(
-                mal_value_to_array_object(roots[1]), roots[3]);
-        }
-        if (!stored && !mal_builtin_array_create_data_property_wide(
-                vm, roots[1], index, roots[3])) {
-            break;
-        }
-        index += 1;
-    }
-
-    mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&record_span);
-    mal_gc_unroot(&roots_span);
-    return mal_value_new_undefined();
-}
-
-MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
-    MalValue array;
-    return mal_builtin_array_spread_small(vm, source, nullptr, 0, 0, &array)
-        ? array : mal_builtin_array_build_through_spread(vm, source, nullptr, 0, 0);
-}
-
-static MalValue mal_builtin_array_spread_count(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    MalValue source = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    MalArrayObject *array = mal_builtin_array_clean_dense(vm, source);
-    MalDeferredValuesCursor cursor;
-    if (array != nullptr && !array->dense_maybe_holey &&
-        array->dense_count == array->length &&
-        mal_vm_deferred_array_values_begin(vm, source, &cursor)) {
-        return mal_ops_number_value((f64) array->length);
-    }
-
-    MalValue result = mal_builtin_array_from_iterable(vm, source);
-    if (!mal_value_is_array_object(result)) return result;
-    return mal_ops_number_value((f64) mal_value_to_array_object(result)->length);
-}
-
-static MalValue mal_builtin_iterator_rest_count(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    if (arg_count < 2) return MAL_VALUE_UNDEFINED;
-
-    MalIteratorRecord record = {.iterator = args[0], .next_method = args[1]};
-    MalIteratorObject *cursor = mal_vm_iterator_protocol_cursor(
-        &record, MAL_ITERATOR_CURSOR_ARRAY_VALUES);
-    if (cursor != nullptr && mal_vm_array_iteration_intact(vm)) {
-        MalArrayObject *array = mal_builtin_array_clean_dense(vm, cursor->target);
-        if (array != nullptr && !array->dense_maybe_holey && array->dense_count == array->length) {
-            u32 count = 0;
-            if (!cursor->done && cursor->index < array->length) {
-                count = array->length - (u32) cursor->index;
-                cursor->index = array->length;
-            }
-            cursor->done = true;
-            return mal_ops_number_value((f64) count);
-        }
-    }
-
-    // IteratorStepValue observes the value getter even though only the count escapes.
-    MalRootSpan record_span;
-    mal_gc_root(&record_span, &record.iterator, 2);
-    mal_gc_native_rooted_begin(vm);
-    u32 count = 0;
-    for (;;) {
-        bool done;
-        MalValue value;
-        if (!mal_vm_iterator_step_fast(vm, &record, &value, &done) || done) break;
-        // Array index 2^32 - 1 is an ordinary property and stops growing length.
-        if (count < UINT32_MAX) count++;
-    }
-    mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&record_span);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? MAL_VALUE_UNDEFINED : mal_ops_number_value((f64) count);
-}
-
 /**
  * ArraySpeciesCreate(originalArray, length) (9.4.2.3): a non-Array original
  * returns a default array without reading `constructor`. Otherwise read
@@ -4520,41 +4312,6 @@ bool mal_builtin_array_slice_arguments(
     return true;
 }
 
-static MalValue mal_builtin_array_slice_last_element(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    MalValue slice = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    if (mal_value_is_native_function_object(slice) &&
-        mal_value_to_native_function_object(slice)->callback == mal_builtin_array_slice
-#if MAL_REALMS
-        && mal_vm_callee_realm(vm, slice) == vm->current_realm
-#endif
-    ) {
-        MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
-        MalValue item;
-        if (array != nullptr && array->length != 0 &&
-            mal_builtin_array_default_species(vm, receiver) &&
-            mal_array_object_dense_get(array, array->length - 1, &item)) {
-            return item;
-        }
-    }
-
-    MalValue start = mal_value_from_i32(-1);
-    MalCompletion result = mal_vm_call_cached_checked(vm, slice, receiver, &start, 1);
-    if (result.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = result;
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalRootSpan result_span;
-    mal_gc_root(&result_span, &result.value, 1);
-    MalValue item = mal_vm_op_load_property(vm, result.value, mal_value_from_i32(0));
-    mal_gc_unroot(&result_span);
-    return item;
-}
-
 static MalValue mal_builtin_array_to_spliced(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
@@ -4970,37 +4727,6 @@ static MalValue mal_builtin_array_keys(MalVm *vm, MalValue this_value, const Mal
     (void) args;
     (void) arg_count;
     return mal_builtin_array_prototype_iterator(vm, this_value, MAL_ITERATOR_ARRAY_KEYS);
-}
-
-static MalValue mal_builtin_array_keys_spread_count(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    MalValue method = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(method) &&
-        mal_value_to_native_function_object(method)->callback == mal_builtin_array_keys &&
-        mal_vm_array_iteration_intact(vm) && mal_vm_iterator_lookups_intact(vm)
-#if MAL_REALMS
-        && mal_vm_callee_realm(vm, method) == vm->current_realm
-#endif
-    ) {
-        // The keys iterator only reads length, so holes and indexed accessors are inert.
-        return mal_ops_number_value((f64) mal_value_to_array_object(receiver)->length);
-    }
-
-    MalValue map_count;
-    if (mal_builtin_map_iterator_count(vm, receiver, method, &map_count)) return map_count;
-
-    MalCompletion iterator = mal_vm_call_cached_checked(vm, method, receiver, nullptr, 0);
-    if (iterator.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = iterator;
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalValue result = mal_builtin_array_from_iterable(vm, iterator.value);
-    if (!mal_value_is_array_object(result)) return result;
-    return mal_ops_number_value((f64) mal_value_to_array_object(result)->length);
 }
 
 static MalValue mal_builtin_array_entries(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -5537,22 +5263,6 @@ static bool mal_array_default_species(MalVm *vm, MalValue recv) {
 #endif
 }
 
-u32 mal_builtin_array_flat_iteration_guard(MalVm *vm, MalValue element, u32 method) {
-    // A private wrapper is created in the executing realm. The VM-wide watched
-    // epoch covers every realm's Array.prototype methods, constructor and species;
-    // while intact, their original callees therefore also belong to this realm.
-    // The elements epoch additionally rules out inherited indices and reparenting.
-    if (method > 4 || !mal_vm_watched_methods_intact(vm) ||
-        !mal_vm_array_elements_intact(vm)) return 0;
-    // Proxy IsArray can throw, and flattening a Proxy can run arbitrary traps.
-    // Defer both to the original sequence, before callback argument evaluation.
-    if (mal_value_is_proxy_object(element)) return 0;
-    if (!mal_value_is_array_object(element)) return 1;
-    // Complete the snapshot before iteration. Accessors, foreign prototypes and
-    // subclasses stay generic because their reads can invalidate the site guard.
-    return mal_builtin_array_clean_dense(vm, element) != nullptr ? 2 : 0;
-}
-
 /**
  * Guard an inlined iteration using the method the caller already read. This
  * preserves Get-before-arguments evaluation order and avoids a second lookup.
@@ -5577,61 +5287,6 @@ MalNativeFunctionCallback const
 
 bool mal_builtin_array_default_species(MalVm *vm, MalValue receiver) {
     return mal_array_default_species(vm, receiver);
-}
-
-bool mal_builtin_array_iteration_eligible_values(MalVm *vm, const MalValue *args) {
-    if (!mal_value_is_array_object(args[1]) ||
-		!mal_value_is_native_function_object(args[0]) ||
-		!mal_value_is_callable(args[3])) {
-        return false;
-    }
-    MalValue loaded_method = args[0];
-    MalValue recv = args[1];
-    i32 method_id = (i32) mal_ops_number_as_f64(args[2]);
-    MalObject *receiver = (MalObject *) mal_value_to_array_object(recv);
-    MalValue prototype_value = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE];
-    if (!mal_value_is_object(prototype_value) ||
-        mal_object_prototype(receiver) != mal_value_to_object(prototype_value)) {
-        return false;
-    }
-
-    if (method_id < 0 || method_id >= MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT) return false;
-    MalNativeFunctionCallback expected = mal_builtin_array_iteration_callbacks[method_id];
-    bool eligible =
-        mal_native_function_object_callback(
-            mal_value_to_native_function_object(loaded_method)) == expected;
-#if MAL_REALMS
-    eligible = eligible && mal_vm_callee_realm(vm, loaded_method) == vm->current_realm;
-#endif
-    if (eligible && mal_array_iteration_uses_species((u32) method_id)) {
-        eligible = mal_array_default_species(vm, recv);
-    }
-    return eligible;
-}
-
-static MalValue mal_builtin_array_iteration_eligible(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    if (arg_count < 4) return mal_value_new_boolean(false);
-    return mal_builtin_array_iteration_guard_known(vm, args[0], args[1], args[2], args[3]);
-}
-
-/**
- * Append one mapped flatMap value, flattening it one level. The result length
- * is the append cursor because flatMap leaves no holes. A property access can
- * leave a pending throw on the VM.
- */
-static MalValue mal_builtin_array_flat_map_append_intrinsic(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    if (arg_count < 2 || !mal_value_is_array_object(args[0])) {
-        return mal_value_new_undefined();
-    }
-    u32 count = mal_array_object_length(mal_value_to_array_object(args[0]));
-    mal_array_flat_map_append(vm, args[0], &count, args[1]);
-    return mal_value_new_undefined();
 }
 
 // What compiled code enters, which only answers for an Array whose elements are all it has to read.
@@ -5739,73 +5394,13 @@ void mal_builtin_array_install(MalVm *vm) {
 
     mal_builtin_members_define(vm, constructor_object, MAL_BUILTIN_MEMBER_array_constructor);
 
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_MAP] =
-        mal_intrinsic_define_method_n(vm, prototype, "map", 1, mal_builtin_array_map);
-    // Internal helper for guarded array-iteration inlining (not attached to any object).
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__arrayIterationEligible"),
-            2,
-            mal_builtin_array_iteration_eligible
-        )
-    );
-    // Internal flatMap append helper for guarded inlining (not attached to any object).
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_FLAT_MAP_APPEND] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__arrayFlatMapAppend"),
-            2,
-            mal_builtin_array_flat_map_append_intrinsic
-        )
-    );
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_SPREAD_COUNT] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__arraySpreadCount"),
-            1,
-            mal_builtin_array_spread_count
-        )
-    );
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__arrayKeysSpreadCount"),
-            1,
-            mal_builtin_array_keys_spread_count
-        )
-    );
-    vm->intrinsics[MAL_INTRINSIC_ITERATOR_REST_COUNT] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__iteratorRestCount"),
-            2,
-            mal_builtin_iterator_rest_count
-        )
-    );
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__arraySliceLastElement"),
-            1,
-            mal_builtin_array_slice_last_element
-        )
-    );
+    mal_intrinsic_define_method_n(vm, prototype, "map", 1, mal_builtin_array_map);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_iteration);
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INDEX_OF] =
-        mal_intrinsic_define_direct_method(
-            vm, prototype, "indexOf", 1, mal_builtin_array_index_of, mal_builtin_array_index_of_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_LAST_INDEX_OF] =
-        mal_intrinsic_define_method_n(vm, prototype, "lastIndexOf", 1, mal_builtin_array_last_index_of);
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INCLUDES] =
-        mal_intrinsic_define_direct_method(
-            vm, prototype, "includes", 1, mal_builtin_array_includes, mal_builtin_array_includes_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, prototype, "indexOf", 1, mal_builtin_array_index_of, mal_builtin_array_index_of_direct_entry);
+    mal_intrinsic_define_method_n(vm, prototype, "lastIndexOf", 1, mal_builtin_array_last_index_of);
+    mal_intrinsic_define_direct_method(
+        vm, prototype, "includes", 1, mal_builtin_array_includes, mal_builtin_array_includes_direct_entry);
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH] =
         mal_intrinsic_define_direct_method(
             vm, prototype, "push", 1, mal_builtin_array_push, mal_builtin_array_push_direct_entry);

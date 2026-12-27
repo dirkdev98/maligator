@@ -3,7 +3,6 @@
 
 #include "array_object.h"
 #include "builtin_iterator.h"
-#include "builtin_set.h"
 #include "error_text.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
@@ -592,23 +591,6 @@ static MalValue mal_builtin_map_prototype_values(MalVm *vm, MalValue this_value,
     return mal_builtin_map_prototype_iterator(vm, this_value, MAL_ITERATOR_MAP_VALUES);
 }
 
-bool mal_builtin_map_iterator_count(MalVm *vm, MalValue receiver, MalValue method, MalValue *out) {
-    if (!mal_value_is_map_object(receiver) || !mal_value_is_native_function_object(method) ||
-        !mal_vm_collection_iteration_intact(vm) || !mal_vm_iterator_lookups_intact(vm)
-#if MAL_REALMS
-        || mal_vm_callee_realm(vm, method) != vm->current_realm
-#endif
-    ) return false;
-    MalNativeFunctionCallback callback =
-        mal_native_function_object_callback(mal_value_to_native_function_object(method));
-    if (callback != mal_builtin_map_prototype_keys &&
-        callback != mal_builtin_map_prototype_values &&
-        callback != mal_builtin_map_prototype_entries) return false;
-
-    *out = mal_ops_number_value((f64) mal_map_object_size(mal_value_to_map_object(receiver)));
-    return true;
-}
-
 MalValue mal_builtin_weak_map_set_holdable_key_value(MalValue receiver, MalValue key, MalValue value) {
     mal_weak_map_object_set(mal_value_to_weak_map_object(receiver), key, value);
     return receiver;
@@ -783,46 +765,6 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(map_members_3, MAL_MAP_MEMBERS_3)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(map_members_4, MAL_MAP_MEMBERS_4)
 #undef MAL_MAP_MEMBERS_4
 
-static MalValue mal_builtin_collection_constructor_size(
-    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-    MalValue source = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    if (constructor == vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR] &&
-        mal_value_is_map_object(source) && mal_vm_watched_methods_intact(vm) &&
-        mal_vm_collection_iteration_intact(vm)) {
-        MalObject *map = mal_value_to_object(source);
-        // The source must use the protected entries iterator of this realm.
-        if (mal_object_prototype(map) == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE]) &&
-            (map->storage_kind == MAL_OBJECT_DEFERRED ||
-             !mal_object_get_own(map, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR)).present)) {
-            return mal_value_from_i32((i32) mal_map_object_size(mal_value_to_map_object(source)));
-        }
-    }
-
-    MalValue distinct_count;
-    if (constructor == vm->intrinsics[MAL_INTRINSIC_SET_CONSTRUCTOR] &&
-        mal_vm_watched_methods_intact(vm) &&
-        mal_builtin_set_dense_distinct_count(vm, source, &distinct_count)) {
-        return distinct_count;
-    }
-
-    MalCompletion constructed = mal_vm_construct_value(vm, constructor, args, arg_count);
-    if (constructed.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = constructed;
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalRootSpan span;
-    mal_gc_root(&span, &constructed.value, 1);
-    MalValue size = MAL_VALUE_UNDEFINED;
-    mal_vm_get_property(vm, constructed.value,
-        mal_intrinsic_static_string_key(vm, "size"), &size);
-    mal_gc_unroot(&span);
-    return size;
-}
-
 // What compiled code enters, which only answers for a Map and the arguments that the method reads.
 static MalValue mal_builtin_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
@@ -879,19 +821,16 @@ void mal_builtin_map_install(MalVm *vm) {
 
     mal_builtin_members_define(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR]), MAL_BUILTIN_MEMBER_map_members_1);
 
-    vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET] =
-        mal_intrinsic_define_direct_method(
-            vm, prototype, "get", 1, mal_builtin_map_prototype_get, mal_builtin_map_get_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, prototype, "get", 1, mal_builtin_map_prototype_get, mal_builtin_map_get_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_map_members_2);
     vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_SET] =
         mal_intrinsic_define_direct_method(
             vm, prototype, "set", 2, mal_builtin_map_prototype_set, mal_builtin_map_set_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS] =
-        mal_intrinsic_define_direct_method(
-            vm, prototype, "has", 1, mal_builtin_map_prototype_has, mal_builtin_map_has_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_direct_method(
-            vm, prototype, "delete", 1, mal_builtin_map_prototype_delete, mal_builtin_map_delete_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, prototype, "has", 1, mal_builtin_map_prototype_has, mal_builtin_map_has_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, prototype, "delete", 1, mal_builtin_map_prototype_delete, mal_builtin_map_delete_direct_entry);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_map_members_3);
     MalValue entries = mal_intrinsic_define_method_n(vm, prototype, "entries", 0, mal_builtin_map_prototype_entries);
 
@@ -900,15 +839,6 @@ void mal_builtin_map_install(MalVm *vm) {
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &iterator_desc);
 
     mal_builtin_map_define_size(vm, prototype, mal_builtin_map_prototype_size_getter);
-    vm->intrinsics[MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "__collectionConstructorSize"),
-            1,
-            mal_builtin_collection_constructor_size
-        )
-    );
     mal_intrinsic_define_species(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR]));
 
     MalObject *weak_prototype = mal_builtin_map_scaffold(
@@ -920,19 +850,16 @@ void mal_builtin_map_install(MalVm *vm) {
         "WeakMap"
     );
 
-    vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET] =
-        mal_intrinsic_define_direct_method(
-            vm, weak_prototype, "get", 1, mal_builtin_weak_map_prototype_get, mal_builtin_weak_map_get_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, weak_prototype, "get", 1, mal_builtin_weak_map_prototype_get, mal_builtin_weak_map_get_direct_entry);
     mal_builtin_members_define(vm, weak_prototype, MAL_BUILTIN_MEMBER_map_members_4);
     vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET] =
         mal_intrinsic_define_direct_method(
             vm, weak_prototype, "set", 2, mal_builtin_weak_map_prototype_set, mal_builtin_weak_map_set_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS] =
-        mal_intrinsic_define_direct_method(
-            vm, weak_prototype, "has", 1, mal_builtin_weak_map_prototype_has, mal_builtin_weak_map_has_direct_entry);
-    vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE] =
-        mal_intrinsic_define_direct_method(
-            vm, weak_prototype, "delete", 1, mal_builtin_weak_map_prototype_delete, mal_builtin_weak_map_delete_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, weak_prototype, "has", 1, mal_builtin_weak_map_prototype_has, mal_builtin_weak_map_has_direct_entry);
+    mal_intrinsic_define_direct_method(
+        vm, weak_prototype, "delete", 1, mal_builtin_weak_map_prototype_delete, mal_builtin_weak_map_delete_direct_entry);
 }
 
 #include "generated/known_native_builtin_map_c.inc"

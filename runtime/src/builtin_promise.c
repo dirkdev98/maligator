@@ -1475,49 +1475,6 @@ done:
     return ret;
 }
 
-static MalValue mal_promise_race(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-);
-
-static MalValue mal_promise_all_fixed(
-    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target;
-    (void) callee;
-
-    if (arg_count < 1) return MAL_VALUE_UNDEFINED;
-    MalValue target = args[0];
-    const MalValue *inputs = args + 1;
-    u32 count = (u32) (arg_count - 1);
-    MalValue result;
-    MalRootSpan inputs_span;
-    mal_gc_root(&inputs_span, (MalValue *) args, arg_count);
-    MalNativeFunctionCallback callback = mal_value_is_native_function_object(target)
-        ? mal_native_function_object_callback(mal_value_to_native_function_object(target))
-        : nullptr;
-    bool exact = callback == mal_promise_all || callback == mal_promise_race;
-#if MAL_REALMS
-    exact = exact && mal_vm_callee_realm(vm, target) == vm->current_realm;
-#endif
-    MalPromiseCombinatorKind kind = callback == mal_promise_race
-        ? MAL_PROMISE_COMBINATOR_RACE : MAL_PROMISE_COMBINATOR_ALL;
-    if (!exact || !mal_promise_combinator_try_inputs(
-            vm, constructor, MAL_VALUE_UNDEFINED, inputs, count, kind, &result)) {
-        // The captured call target can observe the literal Array on a guard miss.
-        MalValue array = mal_value_from_array_object(mal_array_object_new_from_values_slow(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
-            inputs, count));
-        MalRootSpan array_span;
-        mal_gc_root(&array_span, &array, 1);
-        result = mal_vm_call_value(vm, target, constructor, &array, 1).value;
-        mal_gc_unroot(&array_span);
-    }
-    mal_gc_unroot(&inputs_span);
-    return result;
-}
-
 static MalValue mal_promise_race(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
@@ -2314,10 +2271,6 @@ void mal_builtin_promise_install(MalVm *vm) {
 
     mal_builtin_members_define(vm, (MalObject *) constructor, MAL_BUILTIN_MEMBER_promise_members_2);
     mal_intrinsic_define_species(vm, (MalObject *) constructor);
-    vm->intrinsics[MAL_INTRINSIC_PROMISE_ALL_FIXED] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(
-            &vm->heap, mal_promise_function_prototype(vm),
-            mal_intrinsic_ascii(vm, "__promiseAllFixed"), 1, mal_promise_all_fixed));
 }
 
 #include "generated/known_native_builtin_promise_c.inc"

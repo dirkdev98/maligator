@@ -107,17 +107,14 @@ typedef enum MalHotIntrinsicKey {
 typedef enum MalIntrinsic {
     MAL_INTRINSIC_OBJECT_CONSTRUCTOR,
     MAL_INTRINSIC_OBJECT_PROTOTYPE,
-    MAL_INTRINSIC_OBJECT_DEFINE_PROPERTY,
     MAL_INTRINSIC_ARRAY_CONSTRUCTOR,
     MAL_INTRINSIC_ARRAY_PROTOTYPE,
-    MAL_INTRINSIC_ARRAY_PROTOTYPE_MAP,
     MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH,
     MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES,
     MAL_INTRINSIC_FUNCTION_CONSTRUCTOR,
     MAL_INTRINSIC_FUNCTION_PROTOTYPE,
     MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL,
     MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY,
-    MAL_INTRINSIC_FUNCTION_PROTOTYPE_BIND,
     MAL_INTRINSIC_ERROR_CONSTRUCTOR,
     MAL_INTRINSIC_ERROR_PROTOTYPE,
     MAL_INTRINSIC_ERROR_CALLSITE_PROTOTYPE,
@@ -170,27 +167,18 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_SYMBOL_ASYNC_DISPOSE,
     MAL_INTRINSIC_MAP_CONSTRUCTOR,
     MAL_INTRINSIC_MAP_PROTOTYPE,
-    MAL_INTRINSIC_MAP_PROTOTYPE_GET,
     MAL_INTRINSIC_MAP_PROTOTYPE_SET,
-    MAL_INTRINSIC_MAP_PROTOTYPE_HAS,
-    MAL_INTRINSIC_MAP_PROTOTYPE_DELETE,
     MAL_INTRINSIC_SET_CONSTRUCTOR,
     MAL_INTRINSIC_SET_PROTOTYPE,
     MAL_INTRINSIC_SET_PROTOTYPE_ADD,
     MAL_INTRINSIC_SET_PROTOTYPE_HAS,
-    MAL_INTRINSIC_SET_PROTOTYPE_DELETE,
     MAL_INTRINSIC_SET_PROTOTYPE_VALUES,
     MAL_INTRINSIC_WEAK_MAP_CONSTRUCTOR,
     MAL_INTRINSIC_WEAK_MAP_PROTOTYPE,
-    MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET,
     MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET,
-    MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS,
-    MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE,
     MAL_INTRINSIC_WEAK_SET_CONSTRUCTOR,
     MAL_INTRINSIC_WEAK_SET_PROTOTYPE,
-    MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS,
     MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD,
-    MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE,
     MAL_INTRINSIC_WEAK_REF_CONSTRUCTOR,
     MAL_INTRINSIC_WEAK_REF_PROTOTYPE,
     MAL_INTRINSIC_FINALIZATION_REGISTRY_CONSTRUCTOR,
@@ -340,10 +328,6 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_DECODE_URI_COMPONENT,
     MAL_INTRINSIC_ENCODE_URI,
     MAL_INTRINSIC_ENCODE_URI_COMPONENT,
-    /** Compiler-only explicit-resource-management operations. */
-    MAL_INTRINSIC_NEW_DISPOSE_CAPABILITY,
-    MAL_INTRINSIC_ADD_DISPOSABLE_RESOURCE,
-    MAL_INTRINSIC_DISPOSE_RESOURCES,
     /**
      * The CommonJS `require` handed to module wrappers. It loads bundled
      * modules by id and throws a TypeError for runtime string specifiers.
@@ -355,34 +339,11 @@ typedef enum MalIntrinsic {
      * %Function.prototype% (and strict mapped-arguments `callee`).
      */
     MAL_INTRINSIC_THROW_TYPE_ERROR,
-    /**
-     * The array-iteration guard checks the already-read callee and the receiver.
-     * Checking the captured callee preserves method lookup order.
-     */
-    MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE,
-    /*
-     * The flatMap append helper uses the result array's length as the next write
-     * index because the flattened result has no holes.
-     */
-    MAL_INTRINSIC_ARRAY_FLAT_MAP_APPEND,
     /*
      * The global eval function invokes the runtime source hooks. The pack starts
      * its embedded compiler on demand in a private realm.
      */
     MAL_INTRINSIC_EVAL,
-    /*
-     * The direct-eval intrinsic (builtin_eval.c). Not exposed on globalThis;
-     * the compiler emits it as the callee of a direct `eval(...)` call, passing
-     * the source and a scope object marshaled from the caller's visible bindings.
-     */
-    MAL_INTRINSIC_DIRECT_EVAL,
-    /*
-     * HostImportModuleDynamically entry point emitted for `import(specifier)`.
-     * Not exposed on globalThis.
-     */
-    MAL_INTRINSIC_DYNAMIC_IMPORT,
-    MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE,
-    MAL_INTRINSIC_EVALUATE_MODULE_SYNC,
     /*
      * node:module's helper attaching a module's resolved require edges to its
      * createRequire(import.meta.url) result. Undefined until node:module installs.
@@ -541,9 +502,6 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_ERROR_PREPARE_STACK_TRACE_VALUE,
     MAL_INTRINSIC_ERROR_STACK_TRACE_LIMIT_VALUE,
     MAL_INTRINSIC_NODE_BUILTIN_MODULES,
-    MAL_INTRINSIC_ARRAY_PROTOTYPE_INCLUDES,
-    MAL_INTRINSIC_ARRAY_PROTOTYPE_INDEX_OF,
-    MAL_INTRINSIC_ARRAY_PROTOTYPE_LAST_INDEX_OF,
     // One exports object per MalWebGroup (web_surface.h), in group order.
     MAL_INTRINSIC_WEB_GROUP_EVENTS,
     MAL_INTRINSIC_WEB_GROUP_ENCODING,
@@ -556,20 +514,7 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_WEB_GROUP_FETCH_CLIENT,
     MAL_INTRINSIC_WEB_GROUP_URL_PATTERN,
     MAL_INTRINSIC_URL_PATTERN_PROTOTYPE,
-    MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET,
     MAL_INTRINSIC_ARRAY_PROTOTYPE_POP,
-    MAL_INTRINSIC_ARRAY_SPREAD_COUNT,
-    MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT,
-    MAL_INTRINSIC_ITERATOR_REST_COUNT,
-    MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT,
-    MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE,
-    MAL_INTRINSIC_PROMISE_ALL_FIXED,
-    MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH,
-    MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ,
-    MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH,
-    MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY,
-    MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH,
-    MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS,
     /* The CommonJS entry's module, shared by wrapper and created require functions. */
     MAL_INTRINSIC_CJS_MAIN_MODULE,
     // %WrapForValidIteratorPrototype%, the prototype of what `Iterator.from` wraps.

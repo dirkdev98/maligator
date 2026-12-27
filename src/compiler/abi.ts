@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 138;
+export const PACK_ABI_VERSION = 139;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -312,7 +312,7 @@ export const RootFrame = {
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 109_112;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 108_816;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
@@ -326,10 +326,10 @@ export const RealmVm = {
 	intrinsics: 22_000,
 	currentRealm: 22_016,
 	objectPrototype: 8,
-	arrayPrototype: 32,
-	arrayPush: 48,
-	arrayPop: 2_800,
-	functionCall: 80,
+	arrayPrototype: 24,
+	arrayPush: 32,
+	arrayPop: 2_600,
+	functionCall: 64,
 } as const;
 
 /**
@@ -457,7 +457,7 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 109_064;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 108_768;
 /**
  * A store that gives an object of the row's shape its next field, with the shape at
  * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at
@@ -509,13 +509,13 @@ export const CAPTURE_PARENT_OFFSET = 8;
 export const FUNCTION_SIZE = 48;
 
 /** State read by dense array mutation guards. */
-export const VM_ARRAY_PROTOTYPE_OFFSET = 54_816;
-export const VM_ARRAY_PUSH_OFFSET = 54_832;
-export const VM_ARRAY_POP_OFFSET = 57_584;
-export const VM_FUNCTION_CALL_OFFSET = 54_864;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 109_048;
+export const VM_ARRAY_PROTOTYPE_OFFSET = 54_808;
+export const VM_ARRAY_PUSH_OFFSET = 54_816;
+export const VM_ARRAY_POP_OFFSET = 57_384;
+export const VM_FUNCTION_CALL_OFFSET = 54_848;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 108_752;
 /** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
-export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 109_080;
+export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 108_784;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;
