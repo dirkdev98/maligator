@@ -13,7 +13,6 @@
 #include "profile.h"
 #include "shape.h"
 #include "value.h"
-#include "generated/known_primordials.inc"
 
 #define MAL_COROUTINE_POOL_CLASS_COUNT 14
 #define MAL_ASYNC_FUNCTION_STATE_POOL_LIMIT 64
@@ -897,14 +896,6 @@ typedef struct MalVm {
     MalCompiledFunction *call_entries;
     i32 function_capacity;
 
-#if !MAL_REALMS
-    /**
-     * Sized by the rounded catalog capacity, not the node count: every generated
-     * unit's cache key includes this declaration, so a catalog refresh that appends
-     * nodes must leave it unchanged.
-     */
-    MalValue known_primordial_values[MAL_KNOWN_PRIMORDIAL_CAPACITY];
-#endif
     const MalRuntimeImage *runtime_image;
 
     /** Initial immutable string table retained for native code's direct constants. */

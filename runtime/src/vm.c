@@ -372,9 +372,6 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->dynamic_function_count = 0;
     vm->dynamic_function_capacity = 0;
     vm->dynamic_script_count = 0;
-#if !MAL_REALMS
-    memset(vm->known_primordial_values, 0, sizeof(vm->known_primordial_values));
-#endif
     vm->error_stack_marker = mal_value_new_undefined();
     vm->error_callsite_marker = mal_value_new_undefined();
     vm->blob_url_store = mal_value_new_undefined();

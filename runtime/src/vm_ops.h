@@ -543,8 +543,6 @@ static inline bool mal_vm_typeof_compare(MalValue value, MalTypeofResult expecte
     return false;
 }
 
-MalValue mal_vm_load_primordial(MalVm *vm, i32 node);
-
 struct MalInlineCache;
 
 // The old slot is atomic. Load it only while the snapshot-at-the-beginning barrier needs it.
