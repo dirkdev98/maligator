@@ -1,64 +1,201 @@
 import { grown } from "./columns.ts";
+import type { BodyWriter } from "./writer.ts";
 
-/** What `resolve` answers for a name that the innermost scope doesn't declare. */
+/** What the binder answers for a name without a slot, or without one yet. */
 export const UNRESOLVED = -1;
+/** What it answers for a `var` whose name a lexical declaration around it has. */
+export const CONFLICT = -2;
 
 /** The columns of a declaration. */
-const Row = { name: 0, slot: 1, shadowed: 2 } as const;
-const ROW_LENGTH = 3;
-/** Row 0 stands for no declaration. */
+const Row = {
+	name: 0,
+	slot: 1,
+	/** The scope it is in, by how many are around that one. */
+	scope: 2,
+	/** The declaration that the name had before. */
+	shadowed: 3,
+	/** The declaration before it in its scope. */
+	previous: 4,
+	/** Where a `var` or parameter was declared last. `LEXICAL` for any other. */
+	variableAt: 5,
+} as const;
+const ROW_LENGTH = 6;
+/** Row 0 stands for no declaration, in no scope. */
 const FIRST_ROW = ROW_LENGTH;
+const NO_SCOPE = -1;
+const LEXICAL = -1;
+
+/** The columns of an open scope. */
+const Scope = {
+	start: 0,
+	/** Its last declaration. */
+	last: 1,
+	/** Where the rows ended before it. */
+	rows: 2,
+} as const;
+const SCOPE_LENGTH = 3;
+/** The scope with the parameters and `var`s of a function. Around it is only the program. */
+const FUNCTION_SCOPE = 1;
+
+/** The columns of a name. */
+const Name = {
+	/** Its innermost declaration. */
+	row: 0,
+	/** One more than the index of the last operation that waits for its slot, or 0. */
+	use: 1,
+} as const;
+const NAME_LENGTH = 2;
 
 /**
- * Resolves names while the parser reads them. The declarations of all open scopes are rows of
- * one stack, and each name knows its innermost one, which knows the one it shadows. Opening or
- * closing a scope then costs what it declares and nothing for what it doesn't.
+ * Resolves names while the parser reads them. Each name knows its innermost declaration, which
+ * knows the one it shadows. Opening or closing a scope then costs what it declares and nothing
+ * for what it doesn't.
  *
- * Only a use directly in the scope that declares its name resolves at once: anywhere deeper,
- * a declaration further on in the source can still come between the two.
+ * Only a use directly in the scope that declares its name resolves at once: anywhere deeper, or
+ * earlier, a declaration further on in the source can still come between the two. Such a use
+ * waits for the scopes around it to close. Its operand has the waiting use of the same name
+ * before it, so a scope finds the uses of what it declares and never sees any other.
+ *
+ * Positions are offsets in the source.
  */
 export class Binder {
-	/** By name: the row of its innermost declaration, or 0. */
-	#innermost = new Int32Array(256);
-	#rows = new Int32Array(64);
-	#end = FIRST_ROW;
-	/** Per open scope: the first row that is its own. */
-	readonly #scopes: Array<number> = [];
+	#names = new Int32Array(512);
+	#rows = new Int32Array(128);
+	#rowsEnd = FIRST_ROW;
+	#scopes = new Int32Array(24);
+	/** The innermost scope. */
+	#scope = NO_SCOPE;
+	/** The names that uses wait for, and some that they no longer do. */
+	readonly #waiting: Array<number> = [];
 
-	openScope(): void {
-		this.#scopes.push(this.#end);
+	constructor() {
+		this.#rows[Row.scope] = NO_SCOPE;
+		this.#rows[Row.variableAt] = LEXICAL;
 	}
 
-	closeScope(): void {
-		const first = this.#scopes.pop()!;
+	openScope(start: number): void {
+		const at = ++this.#scope * SCOPE_LENGTH;
+		if (at === this.#scopes.length) this.#scopes = grown(this.#scopes, at + 1);
+		this.#scopes[at + Scope.start] = start;
+		this.#scopes[at + Scope.last] = 0;
+		this.#scopes[at + Scope.rows] = this.#rowsEnd;
+	}
+
+	/** Gives the uses in the scope that wait for what it declares their slot in `writer`. */
+	closeScope(writer: BodyWriter): void {
 		const rows = this.#rows;
-		while (this.#end > first) {
-			this.#end -= ROW_LENGTH;
-			this.#innermost[rows[this.#end + Row.name]!] = rows[this.#end + Row.shadowed]!;
+		const names = this.#names;
+		const scope = this.#scope-- * SCOPE_LENGTH;
+		const start = this.#scopes[scope + Scope.start]!;
+		for (let row = this.#scopes[scope + Scope.last]!; row !== 0;) {
+			const name = rows[row + Row.name]! * NAME_LENGTH;
+			let use = names[name + Name.use]!;
+			while (use !== 0 && writer.position(use - 1) >= start)
+				use = writer.settle(use - 1, rows[row + Row.slot]!);
+			names[name + Name.use] = use;
+			names[name + Name.row] = rows[row + Row.shadowed]!;
+			row = rows[row + Row.previous]!;
 		}
 	}
 
 	/**
-	 * Declares `name` in the innermost scope, as `slot` of what the scope belongs to. The last
-	 * declaration of a name holds. Returns whether the scope had one already, which is up to
-	 * the parser to allow.
+	 * Closes the scope of a function. Returns the position of its first use of a name that it
+	 * doesn't declare, if there is one, and forgets those uses.
 	 */
-	declare(name: number, slot: number): boolean {
-		if (name >= this.#innermost.length)
-			this.#innermost = grown(this.#innermost, name + 1);
-		const at = this.#end;
-		this.#end += ROW_LENGTH;
-		if (this.#end > this.#rows.length) this.#rows = grown(this.#rows, this.#end);
-		const shadowed = this.#innermost[name]!;
-		this.#rows[at + Row.name] = name;
-		this.#rows[at + Row.slot] = slot;
-		this.#rows[at + Row.shadowed] = shadowed;
-		this.#innermost[name] = at;
-		return shadowed >= this.#scopes.at(-1)!;
+	closeFunction(writer: BodyWriter): number | undefined {
+		// Not when a block closes: a `var` in it has its row among those of the block.
+		this.#rowsEnd = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.rows]!;
+		this.closeScope(writer);
+		let first: number | undefined;
+		// An iterator would be two objects for every function, most of which use only their own names.
+		for (let index = 0; index < this.#waiting.length; index++) {
+			const at = this.#waiting[index]! * NAME_LENGTH + Name.use;
+			for (let use = this.#names[at]!; use !== 0; use = writer.operand(use - 1)) {
+				const position = writer.position(use - 1);
+				if (first === undefined || position < first) first = position;
+			}
+			this.#names[at] = 0;
+		}
+		this.#waiting.length = 0;
+		return first;
 	}
 
+	/**
+	 * Declares `name` in the innermost scope, as `slot` of what the scope belongs to: a
+	 * parameter at `variableAt`, or something lexical. The last declaration of a name holds.
+	 * Returns whether the scope has another one, or a `var` of that name inside it, which is
+	 * up to the parser to allow.
+	 */
+	declare(name: number, slot: number, variableAt = LEXICAL): boolean {
+		const row = this.#rowOf(name);
+		const start = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.start]!;
+		const isTaken =
+			this.#rows[row + Row.scope] === this.#scope ||
+			this.#rows[row + Row.variableAt]! >= start;
+		this.#declareIn(this.#scope, name, slot, variableAt);
+		return isTaken;
+	}
+
+	/**
+	 * The slot that the function already has for a `var` of `name` at `position`. Without one,
+	 * `declareVariable` has to follow, unless the answer is a `CONFLICT`.
+	 */
+	variable(name: number, position: number): number {
+		const row = this.#rowOf(name);
+		if (this.#rows[row + Row.scope]! < FUNCTION_SCOPE) return UNRESOLVED;
+		if (this.#rows[row + Row.variableAt] === LEXICAL) return CONFLICT;
+		this.#rows[row + Row.variableAt] = position;
+		return this.#rows[row + Row.slot]!;
+	}
+
+	/** Declares `name` in the scope of the function, from any scope in it. */
+	declareVariable(name: number, slot: number, position: number): void {
+		this.#declareIn(FUNCTION_SCOPE, name, slot, position);
+	}
+
+	/** The slot of `name` if it is certain, for a use in the innermost scope. */
 	resolve(name: number): number {
-		const row = this.#innermost[name] ?? 0;
-		return row >= this.#scopes.at(-1)! ? this.#rows[row + Row.slot]! : UNRESOLVED;
+		const row = this.#rowOf(name);
+		return this.#rows[row + Row.scope] === this.#scope
+			? this.#rows[row + Row.slot]!
+			: UNRESOLVED;
+	}
+
+	/** Makes the operation at index `use` wait for the slot of `name`. Returns its operand. */
+	wait(name: number, use: number): number {
+		const at = name * NAME_LENGTH + Name.use;
+		if (at >= this.#names.length) this.#names = grown(this.#names, at + 1);
+		const before = this.#names[at]!;
+		if (before === 0) this.#waiting.push(name);
+		this.#names[at] = use + 1;
+		return before;
+	}
+
+	/** Forgets the last use of `name`, at index `use` with `operand`, if that waits. */
+	withdraw(name: number, use: number, operand: number): void {
+		const at = name * NAME_LENGTH + Name.use;
+		if (this.#names[at] === use + 1) this.#names[at] = operand;
+	}
+
+	#rowOf(name: number): number {
+		return this.#names[name * NAME_LENGTH + Name.row] ?? 0;
+	}
+
+	#declareIn(scope: number, name: number, slot: number, variableAt: number): void {
+		const at = name * NAME_LENGTH + Name.row;
+		if (at >= this.#names.length) this.#names = grown(this.#names, at + 1);
+		const row = this.#rowsEnd;
+		this.#rowsEnd += ROW_LENGTH;
+		if (this.#rowsEnd > this.#rows.length) this.#rows = grown(this.#rows, this.#rowsEnd);
+		const rows = this.#rows;
+		const last = scope * SCOPE_LENGTH + Scope.last;
+		rows[row + Row.name] = name;
+		rows[row + Row.slot] = slot;
+		rows[row + Row.scope] = scope;
+		rows[row + Row.shadowed] = this.#names[at]!;
+		rows[row + Row.previous] = this.#scopes[last]!;
+		rows[row + Row.variableAt] = variableAt;
+		this.#scopes[last] = row;
+		this.#names[at] = row;
 	}
 }

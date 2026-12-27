@@ -1,4 +1,5 @@
 import type { Op } from "../ir.ts";
+import { VerificationError } from "../verify-ssa.ts";
 import type { NameTable } from "./names.ts";
 
 /**
@@ -9,6 +10,10 @@ import type { NameTable } from "./names.ts";
  * the low 8 bits and a signed 24-bit operand above them, and a UTF-16 offset from the start of
  * the function. The sign is for slots that the function doesn't own. There is no wide form: a
  * body that needs a larger operand is rejected as too large.
+ *
+ * Whatever an expression puts on the stack comes from one unbroken run of operations, and only
+ * the end of a statement throws a value away. Who needs the source of a value can then find its
+ * first operation by walking back.
  *
  * Only this module and `BodyWriter` know how a body is laid out.
  *
@@ -45,10 +50,10 @@ export const HirOp = {
 	/** `key in object`. */
 	HasProperty: 26,
 	InstanceOf: 27,
+	Void: 28,
+	/** `delete` of what is no reference. */
+	DeleteValue: 29,
 
-	ReadBinding: 28,
-	/** `delete` of a binding, which `ReadBinding` turns into. */
-	DeleteBinding: 29,
 	/** An integer that fits the operand. */
 	SmallInt: 30,
 	/** Any other number. */
@@ -60,9 +65,57 @@ export const HirOp = {
 	Null: 35,
 	Undefined: 36,
 
+	// A reference starts out as the operation that reads it, which `BodyWriter.flip` turns into
+	// another one when the source after it or around it turns out to use it in another way.
+	ReadBinding: 37,
+	/** `delete` of a binding. */
+	DeleteBinding: 38,
+	/** The declaration of a binding gives it its first value. */
+	InitializeBinding: 39,
+	/** An assignment, whose value is what it assigns. */
+	WriteBinding: 40,
+	/** The assignment of a postfix update, whose value is the old one below the new one. */
+	UpdateBinding: 41,
+
+	GetNamed: 42,
+	/** Reads a property and leaves the object below its value: a receiver, or to store to. */
+	PeekNamed: 43,
+	/**
+	 * Comes before the value that `SetNamed` assigns, to a property that isn't read. It gives
+	 * the names in the SSA the order of the source.
+	 */
+	NamedTarget: 44,
+	/** Store to a property as `WriteBinding` and `UpdateBinding` do to a binding. */
+	SetNamed: 45,
+	UpdateNamed: 46,
+
+	GetElement: 47,
+	/** Reads a property and leaves the object and the key that it converted below its value. */
+	PeekElement: 48,
+	/** Reads a property and leaves only the object below its value, as the receiver of a call. */
+	ElementMethod: 49,
+	SetElement: 50,
+	UpdateElement: 51,
+	/** Takes the object and the key, whether that is a name or not. */
+	DeleteProperty: 52,
+
+	/** The new value of `++` or `--` in front of its operand, on the value of that. */
+	PrefixUpdate: 53,
+	/** The old value, converted to a number, and above it the new one. */
+	PostfixUpdate: 54,
+
+	/** Takes the function and then its arguments. */
+	Call: 55,
+	/** Takes the receiver, the function and then its arguments. */
+	CallMethod: 56,
+	/** How an error names the constructor that comes before the arguments, for `Construct`. */
+	ConstructorText: 57,
+	/** Takes the constructor, its arguments and then its `ConstructorText`. */
+	Construct: 58,
+
 	/** The end of an expression whose value nothing uses. */
-	Drop: 37,
-	Return: 38,
+	Drop: 59,
+	Return: 60,
 } as const;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
@@ -81,71 +134,76 @@ export const OperandKind = {
 	name: 4,
 	/** 0 or 1. */
 	boolean: 5,
+	/** How many arguments the operation takes, besides what it always does. */
+	arguments: 6,
+	/** How many arguments lie above what the operation is about. It takes none of them. */
+	depth: 7,
 } as const;
 
 export interface Operation {
 	readonly name: string;
+	/** What it always takes. See `popsOf` for what it takes in all. */
 	readonly pops: number;
 	readonly pushes: number;
 	readonly operand: (typeof OperandKind)[keyof typeof OperandKind];
 	/**
-	 * What an operator is in SSA, on the one or two values it takes. The lowerer has a case of
-	 * its own for each operation without it.
+	 * What it is in SSA, on nothing but the one or two values it takes. The lowerer has a case
+	 * of its own for each operation without it.
 	 */
 	readonly ssa?: keyof typeof Op;
+	/** An operator as it is spelled in the source. */
+	readonly symbol?: string;
 }
 
 type Effect = Omit<Operation, "name">;
 
-const value = (operand: Operation["operand"]): Effect => ({
-	pops: 0,
-	pushes: 1,
-	operand,
+const effect = (
+	pops: number,
+	pushes: number,
+	operand: Operation["operand"] = OperandKind.none,
+	ssa?: Operation["ssa"],
+): Effect => ({ pops, pushes, operand, ssa });
+
+const value = (operand: Operation["operand"]) => effect(0, 1, operand);
+const unary = (symbol: string, ssa?: Operation["ssa"]): Effect => ({
+	...effect(1, 1, OperandKind.none, ssa),
+	symbol,
 });
-const unary = (ssa: Operation["ssa"]): Effect => ({
-	pops: 1,
-	pushes: 1,
-	operand: OperandKind.none,
-	ssa,
+const binary = (symbol: string, ssa?: Operation["ssa"]): Effect => ({
+	...effect(2, 1, OperandKind.none, ssa),
+	symbol,
 });
-const binary = (ssa?: Operation["ssa"]): Effect => ({
-	pops: 2,
-	pushes: 1,
-	operand: OperandKind.none,
-	ssa,
-});
-const consumer: Effect = { pops: 1, pushes: 0, operand: OperandKind.none };
 
 const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
-	Add: binary("Add"),
-	Sub: binary("Sub"),
-	Mul: binary("Mul"),
-	Div: binary("Div"),
-	Mod: binary("Mod"),
-	Pow: binary("Pow"),
-	BitAnd: binary("BitAnd"),
-	BitOr: binary("BitOr"),
-	BitXor: binary("BitXor"),
-	ShiftLeft: binary("ShiftLeft"),
-	ShiftRight: binary("ShiftRight"),
-	ShiftRightUnsigned: binary("ShiftRightUnsigned"),
-	Lt: binary("Lt"),
-	Le: binary("Le"),
-	Gt: binary("Gt"),
-	Ge: binary("Ge"),
-	Eq: binary("Eq"),
-	Ne: binary("Ne"),
-	StrictEq: binary("StrictEq"),
-	StrictNe: binary("StrictNe"),
-	Neg: unary("Neg"),
-	Not: unary("Not"),
-	ToNumber: unary("ToNumber"),
-	BitNot: unary("BitNot"),
-	TypeOf: unary("TypeOf"),
-	HasProperty: binary(),
-	InstanceOf: binary(),
-	ReadBinding: value(OperandKind.local),
-	DeleteBinding: value(OperandKind.local),
+	Add: binary("+", "Add"),
+	Sub: binary("-", "Sub"),
+	Mul: binary("*", "Mul"),
+	Div: binary("/", "Div"),
+	Mod: binary("%", "Mod"),
+	Pow: binary("**", "Pow"),
+	BitAnd: binary("&", "BitAnd"),
+	BitOr: binary("|", "BitOr"),
+	BitXor: binary("^", "BitXor"),
+	ShiftLeft: binary("<<", "ShiftLeft"),
+	ShiftRight: binary(">>", "ShiftRight"),
+	ShiftRightUnsigned: binary(">>>", "ShiftRightUnsigned"),
+	Lt: binary("<", "Lt"),
+	Le: binary("<=", "Le"),
+	Gt: binary(">", "Gt"),
+	Ge: binary(">=", "Ge"),
+	Eq: binary("==", "Eq"),
+	Ne: binary("!=", "Ne"),
+	StrictEq: binary("===", "StrictEq"),
+	StrictNe: binary("!==", "StrictNe"),
+	Neg: unary("-", "Neg"),
+	Not: unary("!", "Not"),
+	ToNumber: unary("+", "ToNumber"),
+	BitNot: unary("~", "BitNot"),
+	TypeOf: unary("typeof", "TypeOf"),
+	HasProperty: binary("in"),
+	InstanceOf: binary("instanceof"),
+	Void: unary("void"),
+	DeleteValue: unary("delete"),
 	SmallInt: value(OperandKind.integer),
 	Number: value(OperandKind.constant),
 	String: value(OperandKind.name),
@@ -153,8 +211,30 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	Boolean: value(OperandKind.boolean),
 	Null: value(OperandKind.none),
 	Undefined: value(OperandKind.none),
-	Drop: consumer,
-	Return: consumer,
+	ReadBinding: value(OperandKind.local),
+	DeleteBinding: value(OperandKind.local),
+	InitializeBinding: effect(1, 0, OperandKind.local),
+	WriteBinding: effect(1, 1, OperandKind.local),
+	UpdateBinding: effect(2, 1, OperandKind.local),
+	GetNamed: effect(1, 1, OperandKind.name),
+	PeekNamed: effect(1, 2, OperandKind.name),
+	NamedTarget: effect(1, 1, OperandKind.name),
+	SetNamed: effect(2, 1, OperandKind.name),
+	UpdateNamed: effect(3, 1, OperandKind.name),
+	GetElement: effect(2, 1, OperandKind.none, "GetElement"),
+	PeekElement: effect(2, 3),
+	ElementMethod: effect(2, 2),
+	SetElement: effect(3, 1),
+	UpdateElement: effect(4, 1),
+	DeleteProperty: effect(2, 1),
+	PrefixUpdate: effect(1, 1, OperandKind.boolean),
+	PostfixUpdate: effect(1, 2, OperandKind.boolean),
+	Call: effect(1, 1, OperandKind.arguments),
+	CallMethod: effect(2, 1, OperandKind.arguments),
+	ConstructorText: value(OperandKind.depth),
+	Construct: effect(2, 1, OperandKind.arguments),
+	Drop: effect(1, 0),
+	Return: effect(1, 0),
 };
 
 /**
@@ -171,6 +251,11 @@ export const OPERATIONS: ReadonlyArray<Operation | undefined> = (() => {
 	}
 	return table;
 })();
+
+/** How many values an operation takes, which for a call depends on its operand. */
+export function popsOf({ pops, operand: kind }: Operation, operand: number): number {
+	return kind === OperandKind.arguments ? pops + operand : pops;
+}
 
 export const MAX_OPERAND = 2 ** 23 - 1;
 
@@ -206,10 +291,29 @@ export const HEADER_LENGTH = 11;
 
 export const BodyFlag = { strict: 1 } as const;
 
-/** The fields of a local, whose name is an index into the names of the body. */
-export const Local = { name: 0, position: 1 } as const;
+export const LocalKind = {
+	/** A parameter or a `var`. */
+	variable: 0,
+	/** Has no value until its declaration is reached. */
+	let: 1,
+	/** A `let` that only its declaration assigns. */
+	const: 2,
+} as const;
+
+export type LocalKind = (typeof LocalKind)[keyof typeof LocalKind];
+
+/** The fields of a local. */
+export const Local = {
+	/** Its kind in the low 2 bits, and above them the index of its name in the body. */
+	name: 0,
+	position: 1,
+} as const;
 
 export const LOCAL_LENGTH = 2;
+
+export function encodeLocalName(name: number, kind: LocalKind): number {
+	return (name << 2) | kind;
+}
 
 /**
  * The finished HIR of one function: header, words, positions, locals, names and constants in
@@ -228,6 +332,37 @@ export function writeConstant(to: Int32Array, at: number, constant: number): voi
 	to[at + 1] = halves[1]!;
 }
 
+/** Where each part of a body starts after its operations, and how long it is, by its header. */
+function layoutOf(body: SealedBody) {
+	const positions = HEADER_LENGTH + body[Header.operations]!;
+	const locals = positions + body[Header.operations]!;
+	const names = locals + LOCAL_LENGTH * body[Header.locals]!;
+	const constants = names + body[Header.names]!;
+	const length = constants + 2 * body[Header.constants]!;
+	return { positions, locals, names, constants, length };
+}
+
+/** Checks that `body` has the parts that its header says, which a `BodyReader` relies on. */
+export function verifyLayout(body: SealedBody): void {
+	const fail = (rule: string): never => {
+		throw new VerificationError("the HIR of a function", rule);
+	};
+	if (body.length < HEADER_LENGTH) fail("the header is cut off");
+	for (let field = 0; field < HEADER_LENGTH; field++)
+		if (body[field]! < 0) fail(`header field ${field} is negative`);
+	if (body.length !== layoutOf(body).length) fail("the tables don't fill the body");
+}
+
+/** A body was read with another name table than the one that its names are in. */
+export class NameTableError extends Error {
+	constructor(body: SealedBody, table: NameTable) {
+		super(
+			`a body of name table ${body[Header.table]} can't be read with table ${table.id}`,
+		);
+		this.name = "NameTableError";
+	}
+}
+
 /** Decodes a sealed body, one operation at a time. */
 export class BodyReader {
 	readonly #body: SealedBody;
@@ -238,27 +373,27 @@ export class BodyReader {
 	readonly locals: number;
 	readonly names: number;
 	readonly constants: number;
-	/** How long the body is, going by its header. */
-	readonly length: number;
 	#at = HEADER_LENGTH - 1;
 
 	constructor(body: SealedBody, table: NameTable) {
-		if (body[Header.table] !== table.id)
-			throw new Error(
-				`a body of name table ${body[Header.table]} can't be read with table ${table.id}`,
-			);
+		if (body[Header.table] !== table.id) throw new NameTableError(body, table);
+		const { positions, locals, names, constants } = layoutOf(body);
 		this.#body = body;
 		this.#table = table;
-		this.positions = this.operations + body[Header.operations]!;
-		this.locals = this.positions + body[Header.operations]!;
-		this.names = this.locals + LOCAL_LENGTH * body[Header.locals]!;
-		this.constants = this.names + body[Header.names]!;
-		this.length = this.constants + 2 * body[Header.constants]!;
+		this.positions = positions;
+		this.locals = locals;
+		this.names = names;
+		this.constants = constants;
 	}
 
 	/** Goes on to the next operation, if there is one. */
 	next(): boolean {
 		return ++this.#at < this.positions;
+	}
+
+	/** Makes the operation at index `pc` the current one. */
+	seek(pc: number): void {
+		this.#at = this.operations + pc;
 	}
 
 	/** The index of the current operation. */
@@ -282,7 +417,20 @@ export class BodyReader {
 		return this.#body[field]!;
 	}
 
-	local(slot: number, field: number): number {
+	localKind(slot: number): number {
+		return this.#local(slot, Local.name) & 3;
+	}
+
+	/** The index in the body of the name of a local. */
+	localName(slot: number): number {
+		return this.#local(slot, Local.name) >> 2;
+	}
+
+	localPosition(slot: number): number {
+		return this.#local(slot, Local.position);
+	}
+
+	#local(slot: number, field: number): number {
 		return this.#body[this.locals + LOCAL_LENGTH * slot + field]!;
 	}
 
@@ -324,9 +472,17 @@ export function detach(body: SealedBody, table: NameTable): DetachedBody {
 	return { body: detached, names };
 }
 
+/**
+ * Puts the names of a body in `table`. It checks that the parts of the record fit each other,
+ * as one from storage can be damaged. `verifyHir` checks what is in them.
+ */
 export function attach({ body, names }: DetachedBody, table: NameTable): SealedBody {
+	verifyLayout(body);
 	if (names.length !== body[Header.names])
-		throw new Error(`${names.length} texts for ${body[Header.names]} names of a body`);
+		throw new VerificationError(
+			"the HIR of a function",
+			`${names.length} texts for ${body[Header.names]} names`,
+		);
 	const attached = Int32Array.from(body);
 	attached[Header.table] = table.id;
 	attached.set(

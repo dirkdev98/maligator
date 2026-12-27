@@ -1,20 +1,20 @@
-import { Binder, UNRESOLVED } from "./binder.ts";
+import { Binder, CONFLICT, UNRESOLVED } from "./binder.ts";
 import { Checkpoints } from "./columns.ts";
-import { BodyFlag, HirOp, MAX_OPERAND } from "./hir.ts";
+import { BodyFlag, HirOp, LocalKind, MAX_OPERAND } from "./hir.ts";
 import type { SealedBody } from "./hir.ts";
 import { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 import { Scanner } from "./scanner.ts";
 import {
-	isAssignmentOperator,
 	isContextualKeyword,
 	isIdentifierOrKeyword,
 	isReservedWord,
 	isStrictReservedWord,
 	Token,
 	TokenFlag,
+	wordToken,
 } from "./tokens.ts";
-import { BodyWriter } from "./writer.ts";
+import { BodyWriter, limit } from "./writer.ts";
 
 export interface ParseOptions {
 	readonly goal: "module" | "script";
@@ -56,39 +56,50 @@ export function parseProgram(
 	}
 }
 
-/** What an expression is besides a value, where the source around it can depend on that. */
+/**
+ * What an expression is besides a value, in parentheses or not. All but `value` say that its
+ * last operation is the one that the source around it may have to change.
+ */
 const Shape = {
 	value: 0,
-	/** A name, in parentheses or not. The last operation reads it. */
+	/** A name, which `#name` still holds. */
 	name: 1,
+	/** `object.name`. */
+	named: 2,
+	/** `object[key]`. */
+	element: 3,
+	call: 4,
 } as const;
 type Shape = (typeof Shape)[keyof typeof Shape];
 
 /**
- * How deep expressions can nest. A level is a few calls that take about 700 bytes of stack
- * until V8 optimizes them, so this is some 700 of the 984 KB that Node has by default. The rest
- * is for the caller.
+ * How deep blocks, expressions and arguments can nest. A level is a few calls that take up to
+ * 1 KB of stack until V8 optimizes them, so this is about half of the 984 KB that Node has by
+ * default. The rest is for the caller.
  */
-export const MAX_NESTING = 1_000;
+export const MAX_NESTING = 500;
 
 /** Operators by how tightly they bind. */
 const Precedence = {
-	bitOr: 1,
-	bitXor: 2,
-	bitAnd: 3,
-	equality: 4,
-	relational: 5,
-	shift: 6,
-	additive: 7,
-	multiplicative: 8,
-	exponent: 9,
-	unary: 10,
+	/** Not of an operator: everything that waits for its last operand has it. */
+	none: 0,
+	assignment: 1,
+	bitOr: 2,
+	bitXor: 3,
+	bitAnd: 4,
+	equality: 5,
+	relational: 6,
+	shift: 7,
+	additive: 8,
+	multiplicative: 9,
+	exponent: 10,
+	unary: 11,
 } as const;
 
 const TOKEN_KINDS = 256;
 const PRECEDENCE = new Uint8Array(TOKEN_KINDS);
-/** The operation of each binary operator. */
-const BINARY = new Array<HirOp>(TOKEN_KINDS);
+/** The operation of each binary operator, and of each assignment that computes its value. */
+const BINARY = new Array<HirOp | undefined>(TOKEN_KINDS).fill(undefined);
 for (const [token, precedence, op] of [
 	[Token.Bar, Precedence.bitOr, HirOp.BitOr],
 	[Token.Caret, Precedence.bitXor, HirOp.BitXor],
@@ -116,6 +127,22 @@ for (const [token, precedence, op] of [
 	PRECEDENCE[token] = precedence;
 	BINARY[token] = op;
 }
+PRECEDENCE.fill(Precedence.assignment, Token.Equals, Token.QuestionQuestionEquals + 1);
+for (const [token, op] of [
+	[Token.PlusEquals, HirOp.Add],
+	[Token.MinusEquals, HirOp.Sub],
+	[Token.AsteriskEquals, HirOp.Mul],
+	[Token.AsteriskAsteriskEquals, HirOp.Pow],
+	[Token.SlashEquals, HirOp.Div],
+	[Token.PercentEquals, HirOp.Mod],
+	[Token.LessThanLessThanEquals, HirOp.ShiftLeft],
+	[Token.GreaterThanGreaterThanEquals, HirOp.ShiftRight],
+	[Token.GreaterThanGreaterThanGreaterThanEquals, HirOp.ShiftRightUnsigned],
+	[Token.AmpersandEquals, HirOp.BitAnd],
+	[Token.BarEquals, HirOp.BitOr],
+	[Token.CaretEquals, HirOp.BitXor],
+] as const)
+	BINARY[token] = op;
 
 /** The operation of each unary operator that is one operation on the value of its operand. */
 const UNARY: ReadonlyMap<Token, HirOp> = new Map<Token, HirOp>([
@@ -124,14 +151,11 @@ const UNARY: ReadonlyMap<Token, HirOp> = new Map<Token, HirOp>([
 	[Token.Exclamation, HirOp.Not],
 	[Token.Tilde, HirOp.BitNot],
 	[Token.Typeof, HirOp.TypeOf],
+	[Token.Void, HirOp.Void],
 ]);
 
 /** Syntax that starts with these tokens is valid JavaScript without HIR. */
 const UNSUPPORTED_STATEMENTS: ReadonlyMap<Token, string> = new Map<Token, string>([
-	[Token.OpenBrace, "A block"],
-	[Token.Semicolon, "An empty statement"],
-	[Token.Var, "A variable declaration"],
-	[Token.Const, "A variable declaration"],
 	[Token.Class, "A class"],
 	[Token.Function, "A nested function"],
 	[Token.If, "A branch"],
@@ -151,7 +175,6 @@ const UNSUPPORTED_OPERANDS: ReadonlyMap<Token, string> = new Map<Token, string>(
 	[Token.OpenBracket, "An array literal"],
 	[Token.Function, "A nested function"],
 	[Token.Class, "A class"],
-	[Token.New, "A construction"],
 	[Token.This, "`this`"],
 	[Token.Import, "An import"],
 	[Token.Slash, "A regular expression"],
@@ -159,15 +182,10 @@ const UNSUPPORTED_OPERANDS: ReadonlyMap<Token, string> = new Map<Token, string>(
 	[Token.NoSubstitutionTemplate, "A template"],
 	[Token.TemplateHead, "A template"],
 	[Token.PrivateName, "A private name"],
-	[Token.PlusPlus, "An update"],
-	[Token.MinusMinus, "An update"],
 ]);
 /** What continues any operand. */
 const UNSUPPORTED_SUFFIXES: ReadonlyMap<Token, string> = new Map<Token, string>([
-	[Token.Dot, "A property access"],
-	[Token.QuestionDot, "A property access"],
-	[Token.OpenBracket, "A property access"],
-	[Token.OpenParen, "A call"],
+	[Token.QuestionDot, "Optional chaining"],
 	[Token.NoSubstitutionTemplate, "A tagged template"],
 	[Token.TemplateHead, "A tagged template"],
 ]);
@@ -177,8 +195,10 @@ const UNSUPPORTED_OPERATORS: ReadonlyMap<Token, string> = new Map<Token, string>
 	[Token.AmpersandAmpersand, "A branch"],
 	[Token.BarBar, "A branch"],
 	[Token.QuestionQuestion, "A branch"],
-	[Token.Comma, "A comma operator"],
 ]);
+
+const RESTRICTED = "Unexpected eval or arguments in strict mode";
+const INVALID_ASSIGNMENT = "Invalid left-hand side in assignment";
 
 /**
  * A recursive descent over the tokens that emits each operation as soon as its operands are
@@ -191,10 +211,27 @@ class Parser {
 	readonly #binder = new Binder();
 	readonly #writer: BodyWriter;
 	readonly #checkpoints = new Checkpoints();
-	/** Per operator that still waits for its last operand: precedence, token and position. */
+	/**
+	 * Per operator that still waits for its last operand: precedence, token and position. For
+	 * an assignment, what it stores to comes before that: the operation that stores, the name
+	 * or operand of that, and where V8 reads the target.
+	 */
 	readonly #waiting: Array<number> = [];
-	/** How many expressions the current one is nested in. */
+	/** How much of what can nest is around the current token. */
 	#depth = 0;
+
+	// What there is to know of the expression that ended last, besides its shape.
+	/** Where it starts, without parentheses around all of it. */
+	#start = 0;
+	/** The name that was read last, by its number in the table. */
+	#name = 0;
+	/** After a property access: where V8 reads the property to update it. */
+	#readAt = 0;
+	/** After a property access: where V8 stores a prefix update of it. */
+	#storeAt = 0;
+
+	/** Where the entry of the function is, which starts out as its first statement. */
+	#entry = 0;
 	readonly #functions: Array<ParsedFunction> = [];
 	readonly #module: boolean;
 	#strict: boolean;
@@ -228,13 +265,13 @@ class Parser {
 
 	program(): ParsedProgram {
 		this.#scanner.scan();
-		this.#binder.openScope();
+		this.#binder.openScope(0);
 		while (!this.#at(Token.EndOfFile)) {
 			if (!this.#at(Token.Function))
 				throw this.#unsupported("Top-level code besides function declarations");
 			this.#function();
 		}
-		this.#binder.closeScope();
+		this.#binder.closeScope(this.#writer);
 		if (this.#outsideName) throw this.#outsideName;
 		return { names: this.#names, functions: this.#functions };
 	}
@@ -254,25 +291,33 @@ class Parser {
 			throw this.#redeclared(name, nameStart, nameEnd);
 
 		this.#writer.begin(name, start);
-		this.#binder.openScope();
+		this.#binder.openScope(start);
 		const parametersStart = scanner.tokenStart;
 		const parameters = this.#parameters();
 		this.#expect(Token.OpenBrace);
 		// Where V8 reports it: at the first statement, or at the parameters without one.
-		const entry = this.#at(Token.CloseBrace) ? parametersStart : scanner.tokenStart;
+		this.#entry = this.#at(Token.CloseBrace) ? parametersStart : scanner.tokenStart;
 		this.#directives();
 		while (!this.#at(Token.CloseBrace)) this.#statement();
 		const end = scanner.tokenEnd;
+		const outside = this.#binder.closeFunction(this.#writer);
+		if (outside !== undefined) this.#outsideName ??= this.#outside(outside);
 		const body = this.#writer.seal({
 			flags: this.#strict ? BodyFlag.strict : 0,
 			parameters,
-			entry,
+			entry: this.#entry,
 			end,
 		});
 		this.#functions.push({ start, body });
-		this.#binder.closeScope();
 		this.#strict = strictAround;
 		scanner.scan();
+	}
+
+	/** Its own method because a closure costs every call of the function around it a context. */
+	#outside(position: number): Rejection {
+		return this.#atWord(position, (start, end) =>
+			this.#unsupported("A name from outside the function", start, end),
+		);
 	}
 
 	/** Declares the parameters, from `(` to `)`, and returns how many there are. */
@@ -288,7 +333,8 @@ class Parser {
 			const end = scanner.tokenEnd;
 			const name = this.#bindingName();
 			if (this.#at(Token.Equals)) throw this.#unsupported("A default value");
-			if (this.#binder.declare(name, this.#writer.local(name, start)))
+			const slot = this.#writer.local(name, LocalKind.variable, start);
+			if (this.#binder.declare(name, slot, start))
 				this.#rejectStrict(
 					"Duplicate parameter name not allowed in this context",
 					start,
@@ -307,15 +353,15 @@ class Parser {
 		if (!this.#isIdentifier()) throw this.#unexpected();
 		if (isStrictReservedWord(token))
 			this.#rejectStrict("Unexpected strict mode reserved word", tokenStart, tokenEnd);
-		const text = this.#names.text(name);
-		if (text === "eval" || text === "arguments")
-			this.#rejectStrict(
-				"Unexpected eval or arguments in strict mode",
-				tokenStart,
-				tokenEnd,
-			);
+		if (this.#isRestricted(name)) this.#rejectStrict(RESTRICTED, tokenStart, tokenEnd);
 		this.#scanner.scan();
 		return name;
+	}
+
+	/** Whether strict code can't declare or assign `name`. */
+	#isRestricted(name: number): boolean {
+		const text = this.#names.text(name);
+		return text === "eval" || text === "arguments";
 	}
 
 	#directives(): void {
@@ -337,22 +383,99 @@ class Parser {
 	#statement(): void {
 		const scanner = this.#scanner;
 		const start = scanner.tokenStart;
-		if (this.#startsDeclaration()) throw this.#unsupported("A variable declaration");
-		this.#rejectUnsupported(UNSUPPORTED_STATEMENTS);
-		if (this.#at(Token.Return)) {
-			this.#keyword();
-			if (this.#endsStatement()) this.#writer.emit(HirOp.Undefined, 0, start);
-			else this.#expression();
-			this.#semicolon();
-			this.#writer.emit(HirOp.Return, 0, start);
-			return;
+		switch (scanner.token) {
+			case Token.OpenBrace:
+				this.#block();
+				return;
+			case Token.Semicolon:
+				scanner.scan();
+				return;
+			case Token.Var:
+				this.#declarations(LocalKind.variable);
+				return;
+			case Token.Const:
+				this.#declarations(LocalKind.const);
+				return;
+			case Token.Let:
+			case Token.Using:
+				if (!this.#startsDeclaration()) break;
+				if (this.#at(Token.Using)) throw this.#unsupported("A `using` declaration");
+				this.#declarations(LocalKind.let);
+				return;
+			case Token.Return:
+				this.#keyword();
+				if (this.#endsStatement()) this.#writer.emit(HirOp.Undefined, 0, start);
+				else this.#expression();
+				this.#semicolon();
+				this.#writer.emit(HirOp.Return, 0, start);
+				return;
 		}
+		this.#rejectUnsupported(UNSUPPORTED_STATEMENTS);
 		const isWord = isIdentifierOrKeyword(scanner.token);
 		const shape = this.#expression();
 		if (isWord && shape === Shape.name && this.#at(Token.Colon))
 			throw this.#unsupported("A label");
 		this.#semicolon();
 		this.#writer.emit(HirOp.Drop, 0, start);
+	}
+
+	#block(): void {
+		this.#enterNesting();
+		this.#binder.openScope(this.#scanner.tokenStart);
+		this.#scanner.scan();
+		while (!this.#at(Token.CloseBrace)) this.#statement();
+		this.#binder.closeScope(this.#writer);
+		this.#scanner.scan();
+		this.#depth--;
+	}
+
+	#declarations(kind: LocalKind): void {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		const statement = scanner.tokenStart;
+		this.#keyword();
+		do {
+			if (this.#at(Token.OpenBrace) || this.#at(Token.OpenBracket))
+				throw this.#unsupported("Destructuring");
+			const start = scanner.tokenStart;
+			const end = scanner.tokenEnd;
+			if (kind !== LocalKind.variable && this.#at(Token.Let))
+				throw this.#invalid("let is disallowed as a lexically bound name");
+			const name = this.#bindingName();
+			if (this.#names.text(name) === "arguments")
+				throw this.#unsupported("A binding called `arguments`", start, end);
+			const slot = this.#declare(kind, name, start, end);
+			let entry = start;
+			if (this.#accept(Token.Equals)) {
+				this.#assignment();
+				entry = this.#start;
+				writer.emit(HirOp.InitializeBinding, slot, start);
+			} else if (kind === LocalKind.const) {
+				throw this.#invalid("Missing initializer in const declaration");
+			} else if (kind === LocalKind.let) {
+				writer.emit(HirOp.Undefined, 0, start);
+				writer.emit(HirOp.InitializeBinding, slot, start);
+			}
+			// Where V8 reports the entry if a declaration comes first.
+			if (this.#entry === statement) this.#entry = entry;
+		} while (this.#accept(Token.Comma));
+		this.#semicolon();
+	}
+
+	/** Declares `name`, which is from `start` to `end`, and returns its slot. */
+	#declare(kind: LocalKind, name: number, start: number, end: number): number {
+		const binder = this.#binder;
+		if (kind !== LocalKind.variable) {
+			const slot = this.#writer.local(name, kind, start);
+			if (binder.declare(name, slot)) throw this.#redeclared(name, start, end);
+			return slot;
+		}
+		const known = binder.variable(name, start);
+		if (known === CONFLICT) throw this.#redeclared(name, start, end);
+		if (known !== UNRESOLVED) return known;
+		const slot = this.#writer.local(name, kind, start);
+		binder.declareVariable(name, slot, start);
+		return slot;
 	}
 
 	/**
@@ -376,50 +499,60 @@ class Parser {
 	}
 
 	#expression(): Shape {
-		const shape = this.#operators();
-		const { token } = this.#scanner;
-		this.#rejectUnsupported(UNSUPPORTED_OPERATORS);
-		if (isAssignmentOperator(token)) {
-			if (shape === Shape.name) throw this.#unsupported("An assignment");
-			throw this.#invalid("Invalid left-hand side in assignment");
-		}
+		const shape = this.#assignment();
+		if (this.#at(Token.Comma)) throw this.#unsupported("A comma operator");
 		return shape;
 	}
 
 	/**
-	 * Takes operands with the unary and binary operators between them. An operator waits on a
-	 * stack until its last operand is complete, so a long chain needs no calls inside calls.
+	 * Takes operands with the unary, binary and assignment operators between them. An operator
+	 * waits on a stack until its last operand is complete, so a long chain needs no calls
+	 * inside calls.
 	 */
-	#operators(): Shape {
+	#assignment(): Shape {
 		const scanner = this.#scanner;
 		const waiting = this.#waiting;
 		const outer = waiting.length;
+		const first = scanner.tokenStart;
 		for (;;) {
 			while (this.#atUnary()) {
 				waiting.push(Precedence.unary, scanner.token, scanner.tokenStart);
 				this.#keyword();
 			}
-			const { tokenStart: start, tokenEnd: end } = scanner;
+			let { tokenStart: start } = scanner;
+			const { tokenEnd: end } = scanner;
 			let shape = this.#operand();
 			// The scanner leaves `>` alone, as it can't tell the end of type arguments.
 			if (this.#at(Token.GreaterThan)) scanner.rescanGreaterThan();
 			const { token, tokenStart } = scanner;
 			const precedence = PRECEDENCE[token]!;
-			// What waits is complete unless this operator binds tighter. Powers group to the right.
-			const complete = precedence === Precedence.exponent ? precedence + 1 : precedence;
+			// What waits is complete unless this operator binds tighter. Powers and assignments
+			// group to the right.
+			const groupsRight =
+				precedence === Precedence.exponent || precedence === Precedence.assignment;
+			const complete = groupsRight ? precedence + 1 : precedence;
 			while (waiting.length > outer && waiting.at(-3)! >= complete) {
 				const position = waiting.pop()!;
 				const operator = waiting.pop() as Token;
-				if (waiting.pop() === Precedence.unary) {
+				const waited = waiting.pop();
+				if (waited === Precedence.unary) {
 					this.#unary(operator, position, shape, start, end);
-					if (token === Token.AsteriskAsterisk)
+					if (token === Token.AsteriskAsterisk && !isUpdate(operator))
 						throw this.#invalid(
 							"Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence",
 						);
-				} else this.#writer.emit(BINARY[operator]!, 0, position);
+					start = position;
+				} else if (waited === Precedence.assignment) this.#store(operator, position);
+				else this.#writer.emit(BINARY[operator]!, 0, position);
 				shape = Shape.value;
+				// The last one is around all of the expression.
+				this.#start = first;
 			}
-			if (precedence === 0) return shape;
+			if (precedence === Precedence.none) {
+				this.#rejectUnsupported(UNSUPPORTED_OPERATORS);
+				return shape;
+			}
+			if (precedence === Precedence.assignment) this.#target(shape, start);
 			this.#keyword();
 			waiting.push(precedence, token, tokenStart);
 		}
@@ -427,12 +560,12 @@ class Parser {
 
 	#atUnary(): boolean {
 		const { token } = this.#scanner;
-		return UNARY.has(token) || token === Token.Void || token === Token.Delete;
+		return UNARY.has(token) || token === Token.Delete || isUpdate(token);
 	}
 
 	/**
-	 * Applies the unary `operator` at `position` to the operand just read, which has `shape` and
-	 * whose first token is from `start` to `end`.
+	 * Applies the unary `operator` at `position` to the operand just read, which has `shape`. An
+	 * error is from `start`, where the operand starts, to `end`.
 	 */
 	#unary(
 		operator: Token,
@@ -442,7 +575,17 @@ class Parser {
 		end: number,
 	): void {
 		const writer = this.#writer;
-		if (operator === Token.Delete && shape === Shape.name) {
+		if (isUpdate(operator)) {
+			if (shape === Shape.value)
+				throw new Rejection(
+					"syntax",
+					"Invalid left-hand side expression in prefix operation",
+					start,
+					end,
+				);
+			this.#update(operator, shape, position, true, position);
+		} else if (operator !== Token.Delete) writer.emit(UNARY.get(operator)!, 0, position);
+		else if (shape === Shape.name) {
 			if (this.#strict)
 				throw new Rejection(
 					"syntax",
@@ -451,34 +594,234 @@ class Parser {
 					end,
 				);
 			writer.flip(HirOp.DeleteBinding, position);
-		} else if (operator === Token.Delete) {
-			writer.emit(HirOp.Drop, 0, position);
-			writer.emit(HirOp.Boolean, 1, position);
-		} else if (operator === Token.Void) {
-			writer.emit(HirOp.Drop, 0, position);
-			writer.emit(HirOp.Undefined, 0, position);
-		} else writer.emit(UNARY.get(operator)!, 0, position);
+		} else if (shape === Shape.named) {
+			writer.flip(HirOp.String, this.#lastPosition());
+			writer.emit(HirOp.DeleteProperty, 0, position);
+		} else if (shape === Shape.element) writer.flip(HirOp.DeleteProperty, position);
+		else writer.emit(HirOp.DeleteValue, 0, position);
+	}
+
+	/**
+	 * Makes the operand just read what the assignment operator at the current token stores to.
+	 * The operand has `shape` and starts at `start`, with parentheses around it.
+	 */
+	#target(shape: Shape, start: number): void {
+		const writer = this.#writer;
+		const waiting = this.#waiting;
+		const { token } = this.#scanner;
+		const isLogical = token >= Token.AmpersandAmpersandEquals;
+		if (shape === Shape.value || (shape === Shape.call && isLogical))
+			throw this.#invalid(INVALID_ASSIGNMENT);
+		this.#checkTarget(shape, INVALID_ASSIGNMENT);
+		if (isLogical) throw this.#unsupported("A logical assignment");
+		const isRead = token !== Token.Equals;
+		if (shape === Shape.name) {
+			if (!isRead) {
+				const operand = writer.takeBack();
+				this.#binder.withdraw(this.#name, writer.length, operand);
+			}
+			waiting.push(HirOp.WriteBinding, this.#name, start);
+		} else if (shape === Shape.named) {
+			writer.flip(
+				isRead ? HirOp.PeekNamed : HirOp.NamedTarget,
+				isRead ? this.#readAt : this.#lastPosition(),
+			);
+			waiting.push(HirOp.SetNamed, writer.operand(writer.length - 1), this.#readAt);
+		} else {
+			if (isRead) writer.flip(HirOp.PeekElement, this.#readAt);
+			else writer.takeBack();
+			waiting.push(HirOp.SetElement, 0, this.#readAt);
+		}
+	}
+
+	/** Ends the assignment by `operator` at `position`, whose target `#target` left waiting. */
+	#store(operator: Token, position: number): void {
+		const writer = this.#writer;
+		const readAt = this.#waiting.pop()!;
+		const operand = this.#waiting.pop()!;
+		const op = this.#waiting.pop() as HirOp;
+		const compute = BINARY[operator];
+		if (compute !== undefined) writer.emit(compute, 0, readAt);
+		if (op === HirOp.WriteBinding) this.#use(op, operand, readAt);
+		else writer.emit(op, operand, position);
+	}
+
+	/** Rejects a target of `shape` that can't be assigned, `message` saying why. */
+	#checkTarget(shape: Shape, message: string): void {
+		if (shape === Shape.name && this.#strict && this.#isRestricted(this.#name))
+			throw this.#atWord(
+				this.#lastPosition(),
+				(start, end) => new Rejection("syntax", RESTRICTED, start, end),
+			);
+		if (shape !== Shape.call) return;
+		if (this.#strict) throw this.#invalid(message);
+		// For compatibility with the web that is an error of the program when it runs.
+		throw this.#unsupported("A call as the target of an assignment");
+	}
+
+	/**
+	 * Adds one to the reference just read or takes one off, as the `operator` at `position`
+	 * says. The whole expression starts at `start`.
+	 */
+	#update(
+		operator: Token,
+		shape: Shape,
+		start: number,
+		isPrefix: boolean,
+		position: number,
+	): void {
+		const writer = this.#writer;
+		this.#checkTarget(
+			shape,
+			`Invalid left-hand side expression in ${isPrefix ? "prefix" : "postfix"} operation`,
+		);
+		const update = isPrefix ? HirOp.PrefixUpdate : HirOp.PostfixUpdate;
+		const isIncrement = operator === Token.PlusPlus ? 1 : 0;
+		if (shape === Shape.name) {
+			writer.emit(update, isIncrement, start);
+			this.#use(isPrefix ? HirOp.WriteBinding : HirOp.UpdateBinding, this.#name, start);
+			return;
+		}
+		const storeAt = isPrefix ? this.#storeAt : position;
+		if (shape === Shape.named) {
+			const readAt = isPrefix ? position : this.#readAt;
+			writer.flip(HirOp.PeekNamed, readAt);
+			const name = writer.operand(writer.length - 1);
+			writer.emit(update, isIncrement, readAt);
+			writer.emit(isPrefix ? HirOp.SetNamed : HirOp.UpdateNamed, name, storeAt);
+		} else {
+			writer.flip(HirOp.PeekElement, this.#readAt);
+			writer.emit(update, isIncrement, this.#readAt);
+			writer.emit(isPrefix ? HirOp.SetElement : HirOp.UpdateElement, 0, storeAt);
+		}
 	}
 
 	#operand(): Shape {
-		const shape = this.#primary();
-		const { token } = this.#scanner;
-		this.#rejectUnsupported(UNSUPPORTED_SUFFIXES);
-		if (this.#scanner.hasPrecedingLineBreak()) return shape;
-		if (token === Token.PlusPlus || token === Token.MinusMinus) {
-			if (shape === Shape.name) throw this.#unsupported("An update");
+		const scanner = this.#scanner;
+		const { tokenStart: start } = scanner;
+		const shape = this.#suffixes(this.#primary(), start, true);
+		const { token, tokenStart } = scanner;
+		if (!isUpdate(token) || scanner.hasPrecedingLineBreak()) return shape;
+		if (shape === Shape.value)
 			throw this.#invalid("Invalid left-hand side expression in postfix operation");
-		}
-		if (token === Token.EqualsGreaterThan && shape === Shape.name)
-			throw this.#unsupported("An arrow function");
-		return shape;
+		this.#update(token, shape, start, false, tokenStart);
+		scanner.scan();
+		this.#start = start;
+		return Shape.value;
 	}
 
+	/**
+	 * Takes the property accesses and calls that follow the operand of `shape` which starts at
+	 * `start`. The first arguments after a constructor are not a call of it.
+	 */
+	#suffixes(shape: Shape, start: number, hasCalls: boolean): Shape {
+		const scanner = this.#scanner;
+		const writer = this.#writer;
+		for (;;) {
+			const { token, tokenStart } = scanner;
+			if (token === Token.Dot) {
+				const readAt = this.#position(shape);
+				scanner.scan();
+				const { name, tokenStart: nameStart } = scanner;
+				if (this.#at(Token.PrivateName)) throw this.#unsupported("A private name");
+				if (!isIdentifierOrKeyword(scanner.token)) throw this.#unexpected();
+				writer.emit(HirOp.GetNamed, writer.name(name, nameStart), nameStart);
+				scanner.scan();
+				this.#readAt = readAt;
+				this.#storeAt = nameStart;
+				shape = Shape.named;
+			} else if (token === Token.OpenBracket) {
+				this.#enterNesting();
+				scanner.scan();
+				const key = this.#expression();
+				this.#readAt = this.#position(key);
+				this.#storeAt = scanner.tokenStart;
+				this.#expect(Token.CloseBracket);
+				this.#depth--;
+				writer.emit(HirOp.GetElement, 0, tokenStart);
+				shape = Shape.element;
+			} else if (token === Token.OpenParen && hasCalls) {
+				this.#call(shape);
+				shape = Shape.call;
+			} else {
+				this.#rejectUnsupported(UNSUPPORTED_SUFFIXES);
+				return shape;
+			}
+			this.#start = start;
+		}
+	}
+
+	/** Where V8 has the value of the expression just read: an access or call at its name. */
+	#position(shape: Shape): number {
+		return shape === Shape.value ? this.#start : this.#lastPosition();
+	}
+
+	#lastPosition(): number {
+		return this.#writer.position(this.#writer.length - 1);
+	}
+
+	/** Takes the arguments at the current token, for a call of the expression just read. */
+	#call(shape: Shape): void {
+		const writer = this.#writer;
+		const isNamed = shape === Shape.name || shape === Shape.named;
+		const position = isNamed ? this.#lastPosition() : this.#scanner.tokenStart;
+		const isMethod = shape === Shape.named || shape === Shape.element;
+		let isAsync = false;
+		if (shape === Shape.named) writer.flip(HirOp.PeekNamed, position);
+		else if (shape === Shape.element)
+			writer.flip(HirOp.ElementMethod, this.#lastPosition());
+		else if (shape === Shape.name) {
+			// It could be the built-in one, which sees every scope around the call.
+			if (this.#names.text(this.#name) === "eval")
+				throw this.#unsupported("A call of `eval`");
+			isAsync = wordToken(this.#name) === Token.Async;
+		}
+		const count = this.#arguments();
+		if (isAsync) this.#rejectArrow();
+		writer.emit(isMethod ? HirOp.CallMethod : HirOp.Call, count, position);
+	}
+
+	/** Takes arguments, from `(` to `)`, and returns how many there are. */
+	#arguments(): number {
+		const { tokenStart } = this.#scanner;
+		this.#enterNesting();
+		this.#scanner.scan();
+		let count = 0;
+		while (!this.#at(Token.CloseParen)) {
+			if (this.#at(Token.DotDotDot)) throw this.#unsupported("A spread argument");
+			this.#assignment();
+			limit(++count, "arguments in a call", tokenStart);
+			if (!this.#accept(Token.Comma)) break;
+		}
+		this.#expect(Token.CloseParen);
+		this.#depth--;
+		return count;
+	}
+
+	#construction(): Shape {
+		const scanner = this.#scanner;
+		const { tokenStart: position } = scanner;
+		this.#enterNesting();
+		this.#keyword();
+		if (this.#at(Token.Dot)) throw this.#unsupported("`new.target`");
+		const { tokenStart: start } = scanner;
+		this.#suffixes(this.#primary(), start, false);
+		const constructorStart = this.#start;
+		const count = this.#at(Token.OpenParen) ? this.#arguments() : 0;
+		this.#writer.emit(HirOp.ConstructorText, count, constructorStart);
+		this.#writer.emit(HirOp.Construct, count, position);
+		this.#depth--;
+		this.#start = position;
+		return Shape.value;
+	}
+
+	/** Leaves the expression that it takes at `#start`, as the parentheses are no part of it. */
 	#primary(): Shape {
 		const scanner = this.#scanner;
 		const { token, tokenStart } = scanner;
 		const writer = this.#writer;
-		if (this.#isIdentifier()) return this.#name();
+		this.#start = tokenStart;
+		if (this.#isIdentifier()) return this.#identifier();
 		switch (token) {
 			case Token.NumericLiteral: {
 				this.#rejectOctal();
@@ -502,20 +845,17 @@ class Parser {
 			case Token.Null:
 				writer.emit(HirOp.Null, 0, tokenStart);
 				break;
+			case Token.New:
+				return this.#construction();
 			case Token.OpenParen: {
-				if (++this.#depth > MAX_NESTING)
-					throw new Rejection(
-						"limit",
-						`Expressions can be nested at most ${MAX_NESTING} deep`,
-						tokenStart,
-						scanner.tokenEnd,
-					);
+				this.#enterNesting();
 				scanner.scan();
 				if (this.#at(Token.CloseParen) || this.#at(Token.DotDotDot))
 					throw this.#unsupported("An arrow function");
 				const shape = this.#expression();
 				this.#expect(Token.CloseParen);
 				this.#depth--;
+				this.#rejectArrow();
 				return shape;
 			}
 			default:
@@ -526,6 +866,23 @@ class Parser {
 		return Shape.value;
 	}
 
+	/** Rejects what turns out to be the parameters of an arrow function. */
+	#rejectArrow(): void {
+		if (this.#at(Token.EqualsGreaterThan) && !this.#scanner.hasPrecedingLineBreak())
+			throw this.#unsupported("An arrow function");
+	}
+
+	#enterNesting(): void {
+		if (++this.#depth <= MAX_NESTING) return;
+		const { tokenStart, tokenEnd } = this.#scanner;
+		throw new Rejection(
+			"limit",
+			`Code can be nested at most ${MAX_NESTING} deep`,
+			tokenStart,
+			tokenEnd,
+		);
+	}
+
 	/** Emits the literal at the current token, whose value is `text`. */
 	#text(op: HirOp, text: string): void {
 		const { tokenStart } = this.#scanner;
@@ -533,7 +890,7 @@ class Parser {
 		this.#writer.emit(op, name, tokenStart);
 	}
 
-	#name(): Shape {
+	#identifier(): Shape {
 		const scanner = this.#scanner;
 		const { token, name, tokenStart, tokenEnd } = scanner;
 		const isAsync = token === Token.Async && (scanner.flags & TokenFlag.Escaped) === 0;
@@ -544,15 +901,21 @@ class Parser {
 			(this.#at(Token.Function) || this.#isIdentifier())
 		)
 			throw this.#unsupported("An async function", tokenStart, tokenEnd);
-		const slot = this.#binder.resolve(name);
-		if (slot === UNRESOLVED)
-			this.#outsideName ??= this.#unsupported(
-				"A name from outside the function",
-				tokenStart,
-				tokenEnd,
-			);
-		this.#writer.emit(HirOp.ReadBinding, slot, tokenStart);
+		this.#rejectArrow();
+		this.#name = name;
+		this.#use(HirOp.ReadBinding, name, tokenStart);
 		return Shape.name;
+	}
+
+	/** Emits an operation on the slot of `name`, or on what stands for that until it is known. */
+	#use(op: HirOp, name: number, position: number): void {
+		let slot = this.#binder.resolve(name);
+		if (slot === UNRESOLVED) {
+			const index = this.#writer.length;
+			limit(index + 1, "operations", position);
+			slot = this.#binder.wait(name, index);
+		}
+		this.#writer.emit(op, slot, position);
 	}
 
 	/** Whether the current token can be an identifier here. */
@@ -645,6 +1008,20 @@ class Parser {
 		);
 	}
 
+	/** What `rejection` makes of where the first word at or after `position` is. */
+	#atWord(
+		position: number,
+		rejection: (start: number, end: number) => Rejection,
+	): Rejection {
+		const scanner = this.#scanner;
+		scanner.mark(this.#checkpoints);
+		scanner.pos = position;
+		while (!isIdentifierOrKeyword(scanner.scan()));
+		const result = rejection(scanner.tokenStart, scanner.tokenEnd);
+		scanner.rewind(this.#checkpoints);
+		return result;
+	}
+
 	/** Rejects the current token when `syntax` says what it starts. */
 	#rejectUnsupported(syntax: ReadonlyMap<Token, string>): void {
 		const what = syntax.get(this.#scanner.token);
@@ -660,4 +1037,8 @@ class Parser {
 	): Rejection {
 		return new Rejection("unsupported", `${what} is not supported yet`, start, end);
 	}
+}
+
+function isUpdate(token: Token): boolean {
+	return token === Token.PlusPlus || token === Token.MinusMinus;
 }

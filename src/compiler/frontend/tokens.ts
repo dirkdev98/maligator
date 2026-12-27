@@ -209,10 +209,6 @@ export function isStrictReservedWord(kind: Token): boolean {
 	return kind >= Token.Yield && kind <= Token.Static;
 }
 
-export function isAssignmentOperator(kind: Token): boolean {
-	return kind >= Token.Equals && kind <= Token.QuestionQuestionEquals;
-}
-
 /** True for any identifier-like token, including every keyword. */
 export function isIdentifierOrKeyword(kind: Token): boolean {
 	return kind === Token.Identifier || isKeyword(kind);

@@ -1,0 +1,218 @@
+import { HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import type { BodyReader, Operation } from "./hir.ts";
+
+/** V8 prints what has no short text of its own like this. */
+const INTERMEDIATE = "(intermediate value)";
+/** Enough to recognize an expression by, and what bounds the work for a long one. */
+const TEXT_LENGTH = 240;
+
+/** The text of a value, and the operation that it is the result of. */
+interface ValueText {
+	readonly text: string;
+	readonly op: number;
+}
+
+/**
+ * How V8 names a value in an error, such as `a.b(...).c`: the one below the last `depth` values
+ * before the operation that `reader` is at. A body has no text of its source, so it is put
+ * together from the operations. `called` has the text of the function of each call before that
+ * operation, by its position in the module, where the body starts at `origin`.
+ */
+export function valueText(
+	reader: BodyReader,
+	depth: number,
+	origin: number,
+	called: ReadonlyMap<number, string> | undefined,
+): string {
+	const { pc } = reader;
+	// The operation that the value is a result of, with `above` of its results above that one.
+	let above = depth;
+	let last = pc - 1;
+	for (let from = seek(reader, last); above >= from.pushes; from = seek(reader, --last))
+		above += popsOf(from, reader.operand) - from.pushes;
+	const text =
+		(above === 0 ? pathText(reader, last, origin, called) : undefined) ??
+		textUpTo(reader, last, above);
+	reader.seek(pc);
+	return text;
+}
+
+function seek(reader: BodyReader, pc: number): Operation {
+	reader.seek(pc);
+	return OPERATIONS[reader.op]!;
+}
+
+/**
+ * The text of the last result of the operation at `last` if that is a name or a call with only
+ * names of properties after it. Nearly every function that is called is. This makes no objects,
+ * and it never goes back further than one call, however long a chain of them is.
+ */
+function pathText(
+	reader: BodyReader,
+	last: number,
+	origin: number,
+	called: ReadonlyMap<number, string> | undefined,
+): string | undefined {
+	let links = "";
+	for (let pc = last; ; pc--) {
+		reader.seek(pc);
+		const { op, operand } = reader;
+		if (op === HirOp.ReadBinding)
+			return cut(reader.name(reader.localName(operand)) + links);
+		if (op === HirOp.Call || op === HirOp.CallMethod) {
+			const callee = called?.get(origin + reader.position);
+			return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
+		}
+		if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
+		links = `.${reader.name(operand)}${links}`;
+	}
+}
+
+/** The text of the result of the operation at `last` that has `above` others above it. */
+function textUpTo(reader: BodyReader, last: number, above: number): string {
+	// The first of the operations that its operands come from.
+	let first = last;
+	for (let missing = popsOf(seek(reader, first), reader.operand); missing > 0;) {
+		const from = seek(reader, --first);
+		missing = Math.max(missing - from.pushes, 0) + popsOf(from, reader.operand);
+	}
+	reader.seek(first - 1);
+
+	const values: Array<ValueText> = [];
+	const push = (text: string, op = reader.op) => values.push({ text, op });
+	const pop = () => values.pop()!;
+	const local = () => reader.name(reader.localName(reader.operand));
+	const named = (object: ValueText) => linked(object, `.${reader.name(reader.operand)}`);
+	/** An update keeps its own text when it stores its value. Any other store has the target's. */
+	const store = (value: ValueText, target: string) =>
+		push(value.op === HirOp.PrefixUpdate ? value.text : target);
+
+	while (reader.next() && reader.pc <= last) {
+		const { op, operand } = reader;
+		switch (op) {
+			case HirOp.SmallInt:
+				push(String(operand));
+				break;
+			case HirOp.Number:
+				push(String(reader.constant(operand)));
+				break;
+			case HirOp.String:
+				push(`"${reader.name(operand)}"`);
+				break;
+			case HirOp.BigInt:
+				push(INTERMEDIATE);
+				break;
+			case HirOp.Boolean:
+				push(operand === 1 ? "true" : "false");
+				break;
+			case HirOp.Null:
+				push("null");
+				break;
+			case HirOp.Undefined:
+				push("undefined");
+				break;
+			case HirOp.ReadBinding:
+				push(local());
+				break;
+			case HirOp.DeleteBinding:
+				push(`(delete ${local()})`);
+				break;
+			case HirOp.WriteBinding:
+				store(pop(), local());
+				break;
+			case HirOp.GetNamed:
+				push(named(pop()));
+				break;
+			case HirOp.PeekNamed:
+				push(named(values.at(-1)!));
+				break;
+			case HirOp.NamedTarget:
+				break;
+			case HirOp.SetNamed:
+				store(pop(), named(pop()));
+				break;
+			case HirOp.GetElement:
+			case HirOp.DeleteProperty: {
+				const key = pop();
+				const text = elementText(pop(), key);
+				push(op === HirOp.GetElement ? text : `(delete ${cut(text)})`);
+				break;
+			}
+			case HirOp.PeekElement:
+				push(elementText(values.at(-2)!, values.at(-1)!));
+				break;
+			case HirOp.ElementMethod: {
+				const key = pop();
+				push(elementText(values.at(-1)!, key));
+				break;
+			}
+			case HirOp.SetElement: {
+				const value = pop();
+				const key = pop();
+				store(value, elementText(pop(), key));
+				break;
+			}
+			case HirOp.PrefixUpdate:
+				push(`(${operand === 1 ? "++" : "--"}${cut(pop().text)})`);
+				break;
+			case HirOp.PostfixUpdate: {
+				const text = `(${cut(pop().text)}${operand === 1 ? "++" : "--"})`;
+				push(text);
+				push(text);
+				break;
+			}
+			case HirOp.UpdateBinding:
+			case HirOp.UpdateNamed:
+			case HirOp.UpdateElement: {
+				const { text } = pop();
+				values.length -= OPERATIONS[op]!.pops - 1;
+				push(text);
+				break;
+			}
+			case HirOp.Call:
+			case HirOp.CallMethod: {
+				values.length -= operand;
+				const callee = pop();
+				if (op === HirOp.CallMethod) pop();
+				push(linked(callee, "(...)"));
+				break;
+			}
+			case HirOp.ConstructorText:
+				push("");
+				break;
+			case HirOp.Construct:
+				values.length -= operand + 2;
+				push(INTERMEDIATE);
+				break;
+			default:
+				push(operatorText(op, pop(), OPERATIONS[op]!.pops === 2 ? pop() : undefined));
+		}
+	}
+	return cut(values.at(-1 - above)!.text);
+}
+
+function operatorText(op: number, last: ValueText, first?: ValueText): string {
+	const { name, symbol } = OPERATIONS[op]!;
+	if (symbol === undefined) throw new Error(`${name} is no part of an expression`);
+	const text = cut(last.text);
+	if (first !== undefined) {
+		const left = cut(first.text);
+		// V8 merges a chain of one operator into one operation.
+		return `(${first.op === op ? left.slice(1, -1) : left} ${symbol} ${text})`;
+	}
+	if (op === HirOp.Neg && last.op >= HirOp.SmallInt && last.op <= HirOp.Null)
+		return `-${text}`;
+	return `(${symbol}${symbol.length > 1 ? " " : ""}${text})`;
+}
+
+function elementText(object: ValueText, { text, op }: ValueText): string {
+	return linked(object, op === HirOp.String ? `.${text.slice(1, -1)}` : `[${cut(text)}]`);
+}
+
+function linked({ text }: ValueText, link: string): string {
+	return text.length < TEXT_LENGTH ? text + link : text;
+}
+
+function cut(text: string): string {
+	return text.slice(0, TEXT_LENGTH);
+}

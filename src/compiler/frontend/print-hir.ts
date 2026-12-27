@@ -1,4 +1,4 @@
-import { BodyFlag, BodyReader, Header, Local, OperandKind, OPERATIONS } from "./hir.ts";
+import { BodyFlag, BodyReader, Header, OperandKind, OPERATIONS } from "./hir.ts";
 import type { SealedBody } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 
@@ -6,7 +6,7 @@ import type { NameTable } from "./names.ts";
 export function printHir(body: SealedBody, names: NameTable): string {
 	const reader = new BodyReader(body, names);
 	const locals = Array.from({ length: reader.header(Header.locals) }, (_, slot) =>
-		reader.name(reader.local(slot, Local.name)),
+		reader.name(reader.localName(slot)),
 	);
 	const parameters = locals.slice(0, reader.header(Header.parameters)).join(", ");
 	const strict = reader.header(Header.flags) & BodyFlag.strict ? "strict " : "";

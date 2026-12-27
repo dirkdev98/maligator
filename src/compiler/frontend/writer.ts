@@ -1,21 +1,31 @@
 import { grown } from "./columns.ts";
 import {
 	encode,
+	encodeLocalName,
 	Header,
 	HEADER_LENGTH,
 	Local,
 	LOCAL_LENGTH,
 	MAX_OPERAND,
 	OPERATIONS,
+	popsOf,
 	writeConstant,
 } from "./hir.ts";
-import type { HirOp, SealedBody } from "./hir.ts";
+import type { HirOp, LocalKind, SealedBody } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 
-const stackChange = Int8Array.from(OPERATIONS, (operation) =>
+const fixedChange = Int8Array.from(OPERATIONS, (operation) =>
 	operation === undefined ? 0 : operation.pushes - operation.pops,
 );
+const takesArguments = OPERATIONS.map(
+	(operation) => operation !== undefined && popsOf(operation, 1) !== operation.pops,
+);
+
+/** By how much an operation makes the operand stack higher. */
+function stackChange(op: number, operand: number): number {
+	return takesArguments[op]! ? fixedChange[op]! - operand : fixedChange[op]!;
+}
 
 /** What only the parser knows of a body it finishes. Positions are offsets in the module. */
 export interface BodyFacts {
@@ -78,18 +88,44 @@ export class BodyWriter {
 		}
 		this.#words[at] = encode(op, operand);
 		this.#positions[at] = position - this.#start;
-		this.#height += stackChange[op]!;
+		this.#height += stackChange(op, operand);
 		if (this.#height > this.#highest) this.#highest = this.#height;
 	}
 
 	/**
-	 * Makes the last operation `op`, once the source after it or around it turns out to use
-	 * what it reads in another way. Both leave as much on the stack.
+	 * Makes the last operation `op` with the same operand, once the source after it or around
+	 * it turns out to use what it reads in another way.
 	 */
 	flip(op: HirOp, position: number): void {
-		const at = this.#length - 1;
-		this.#words[at] = encode(op, this.#words[at]! >> 8);
-		this.#positions[at] = position - this.#start;
+		const operand = this.takeBack();
+		this.emit(op, operand, position);
+	}
+
+	/**
+	 * Takes the last operation off again, and returns its operand. For a reference that isn't
+	 * read, where the operation that stores to it says all that there is to say.
+	 */
+	takeBack(): number {
+		const word = this.#words[--this.#length]!;
+		this.#height -= stackChange(word & 0xff, word >> 8);
+		return word >> 8;
+	}
+
+	/** The operand of the operation at index `at`. */
+	operand(at: number): number {
+		return this.#words[at]! >> 8;
+	}
+
+	/** Where the operation at index `at` is, as an offset in the module. */
+	position(at: number): number {
+		return this.#positions[at]! + this.#start;
+	}
+
+	/** Gives the operation at index `at` another operand, and returns the one it had. */
+	settle(at: number, operand: number): number {
+		const word = this.#words[at]!;
+		this.#words[at] = encode((word & 0xff) as HirOp, operand);
+		return word >> 8;
 	}
 
 	/** The index in the body of what the table calls `name`, used at `position`. */
@@ -106,15 +142,15 @@ export class BodyWriter {
 		return index;
 	}
 
-	/** Adds a local and returns its slot. */
-	local(name: number, position: number): number {
+	/** Adds a local and returns its slot. The parameters have to come first. */
+	local(name: number, kind: LocalKind, position: number): number {
 		const at = this.#localsLength;
 		const slot = at / LOCAL_LENGTH;
 		limit(slot, "bindings", position);
 		this.#localsLength += LOCAL_LENGTH;
 		if (this.#localsLength > this.#locals.length)
 			this.#locals = grown(this.#locals, this.#localsLength);
-		this.#locals[at + Local.name] = this.name(name, position);
+		this.#locals[at + Local.name] = encodeLocalName(this.name(name, position), kind);
 		this.#locals[at + Local.position] = position - this.#start;
 		return slot;
 	}
@@ -162,7 +198,7 @@ export class BodyWriter {
 }
 
 /** Rejects a function with so many of something that `index`, its last, fits no operand. */
-function limit(index: number, what: string, position: number): void {
+export function limit(index: number, what: string, position: number): void {
 	if (index > MAX_OPERAND)
 		throw new Rejection(
 			"limit",
