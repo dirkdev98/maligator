@@ -140,6 +140,32 @@ import { joinPath } from "./posix-path.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import {
+	beginCatch,
+	beginCleanup,
+	beginFinally,
+	beginTry,
+	completeNormally,
+	Completion,
+	createCatchProtection,
+	dispatchFinally,
+	emitJump,
+	emitThrow,
+	enterProtection,
+	finishTry,
+	landProtection,
+	leaveProtection,
+	routeReturn,
+	selectLanding,
+	writeCompletion,
+} from "./protected-regions.ts";
+import type {
+	CatchProtection,
+	EmitReturn,
+	FinallyProtection,
+	JumpTarget,
+	ProtectionStack,
+} from "./protected-regions.ts";
+import {
 	ALIAS_REQUEST_PREFIX,
 	aliasedRequest,
 	replaceAliasedRequests,
@@ -649,52 +675,9 @@ function isNeverNullish(node: ESTree.Expression): boolean {
 /** Meriyah's internal phase bits avoid enabling unrelated syntax via `next`. */
 const IMPORT_PHASE_FEATURES = 2 | 4;
 
-/**
- * How control reaches a `finally` block, which it resumes once the block completes
- * normally: a break or continue target `k` has code `jump + k`.
- */
-const Completion = { normal: 0, return: 1, throw: 2, jump: 3 } as const;
-
 interface JumpScope {
 	readonly break: JumpTarget;
 	readonly continue: JumpTarget | undefined;
-}
-
-/** A break or continue target, and the protections in force where its loop starts. */
-interface JumpTarget {
-	readonly block: number;
-	readonly depth: number;
-}
-
-/**
- * A handler of the code a `try` statement protects. Operations that may throw
- * there enter `landing` through exceptional edges, and it takes the pending
- * exception; a `throw` statement jumps to `entry` with its value directly.
- */
-type Protection = CatchProtection | FinallyProtection;
-
-interface CatchProtection {
-	readonly kind: "catch";
-	/** Whether a `try` statement wrote it, so the function goes on with its locals. */
-	readonly written?: true;
-	readonly landing: number;
-	/** The catch clause, entered with the thrown value in variable `thrown`. */
-	readonly entry: number;
-	readonly thrown: number;
-}
-
-interface FinallyProtection {
-	readonly kind: "finally";
-	/** Whether a `try` statement wrote it, so the function goes on with its locals. */
-	readonly written?: true;
-	readonly landing: number;
-	/** The finally block, entered with a `Completion` code and, for a return or throw, its value. */
-	readonly entry: number;
-	readonly completion: number;
-	readonly value: number;
-	/** The codes that enter it. */
-	readonly codes: Set<number>;
-	readonly targets: Array<JumpTarget>;
 }
 
 interface EnvironmentReference {
@@ -5340,7 +5323,8 @@ class FamilyLowering {
 	 * The `try` statements protecting the code being lowered, innermost last. An
 	 * async function's body sits inside one more, which rejects its result promise.
 	 */
-	readonly #protections: Array<Protection> = [];
+	#protections: ProtectionStack | undefined;
+	#resumedReturn: EmitReturn | undefined;
 	#disposeCapability: number | undefined;
 	/** In an async function: its result promise and the handler that rejects it. */
 	#async: { readonly promise: number; readonly rescue: CatchProtection } | undefined;
@@ -5483,7 +5467,12 @@ class FamilyLowering {
 		}
 		if (this.#context.evalCode || this.#context.runtimeScript) {
 			this.#completion = this.builder.newVariable();
-			this.#completeWith(undefined, statements[0]?.start ?? 0);
+			writeCompletion(
+				this.builder,
+				this.#completion,
+				undefined,
+				statements[0]?.start ?? 0,
+			);
 		}
 		// Strict eval has its own declarative variable environment. Its function
 		// declarations close over the lexical scope before any statement runs. Like a
@@ -6015,7 +6004,7 @@ class FamilyLowering {
 	 */
 	#returnTail(node: ESTree.Expression, position: number): boolean {
 		const loop = this.#tailLoop;
-		if (!loop?.tails.has(node) || this.#protections.length > 0) return false;
+		if (!loop?.tails.has(node) || this.#protections?.length) return false;
 		const builder = this.builder;
 		const arm = (block: number, expression: ESTree.Expression) => {
 			builder.seal(block);
@@ -6074,19 +6063,8 @@ class FamilyLowering {
 		builder.seal(start);
 		builder.switchTo(start);
 		const promise = this.#runtime("asyncStart", position, []);
-		const rescue: CatchProtection = {
-			kind: "catch",
-			landing: builder.newBlock(),
-			entry: builder.newBlock(),
-			thrown: builder.newVariable(),
-		};
-		this.#protections.push(rescue);
-		// A checked block throws only at its end, so the protected body starts its own.
-		const body = builder.newBlock();
-		builder.jump(body, position);
-		builder.seal(body);
-		builder.switchTo(body);
-		builder.protect(rescue.landing);
+		const rescue = createCatchProtection(builder);
+		enterProtection(builder, (this.#protections ??= []), rescue, position);
 		this.#async = { promise, rescue };
 	}
 
@@ -6096,9 +6074,8 @@ class FamilyLowering {
 		const { promise, rescue } = this.#async!;
 		if (!builder.terminated)
 			this.#return(builder.emit(Op.Undefined, NO_SOURCE), NO_SOURCE);
-		this.#protections.pop();
-		builder.protect(undefined);
-		this.#land(rescue, NO_SOURCE);
+		leaveProtection(builder, this.#protections!);
+		landProtection(builder, rescue, NO_SOURCE);
 		builder.seal(rescue.entry);
 		if (!builder.entered(rescue.entry)) return;
 		builder.switchTo(rescue.entry);
@@ -6563,14 +6540,6 @@ class FamilyLowering {
 		});
 	}
 
-	#completeWith(value: number | undefined, position: number): void {
-		if (this.#completion === undefined || this.builder.terminated) return;
-		this.builder.write(
-			this.#completion,
-			value ?? this.builder.emit(Op.Undefined, position),
-		);
-	}
-
 	#statement(statement: ESTree.Statement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = statement.start ?? 0;
@@ -6583,14 +6552,16 @@ class FamilyLowering {
 			case "ForOfStatement":
 			case "SwitchStatement":
 			case "WithStatement":
-				this.#completeWith(undefined, position);
+				writeCompletion(builder, this.#completion, undefined, position);
 		}
 		switch (statement.type) {
 			case "EmptyStatement":
 				return;
-			case "ExpressionStatement":
-				this.#completeWith(this.#expression(statement.expression), position);
+			case "ExpressionStatement": {
+				const value = this.#expression(statement.expression);
+				writeCompletion(builder, this.#completion, value, position);
 				return;
+			}
 			case "BlockStatement":
 				this.#block(statement.body);
 				return;
@@ -6611,9 +6582,11 @@ class FamilyLowering {
 				);
 				return;
 			}
-			case "ThrowStatement":
-				this.#throw(this.#expression(statement.argument), position);
+			case "ThrowStatement": {
+				const value = this.#expression(statement.argument);
+				emitThrow(builder, this.#protections, value, position);
 				return;
+			}
 			case "WithStatement": {
 				const object = this.#runtime("withObject", position, [
 					this.#expression(statement.object),
@@ -6744,7 +6717,7 @@ class FamilyLowering {
 					this.#reject(statement, `unsupported ${statement.type} without a target`);
 					return;
 				}
-				this.#jumpTo(target, position);
+				emitJump(this.builder, this.#protections, target, position);
 				return;
 			}
 			case "SwitchStatement":
@@ -6847,7 +6820,7 @@ class FamilyLowering {
 		const exit = builder.newBlock();
 		const scopes = (this.#labels ??= new Map());
 		const scope = {
-			break: { block: exit, depth: this.#protections.length },
+			break: { block: exit, depth: this.#protections?.length ?? 0 },
 			continue: undefined,
 		};
 		for (const label of labels) scopes.set(label, scope);
@@ -6889,7 +6862,7 @@ class FamilyLowering {
 			const fallback = node.cases.findIndex((switchCase) => switchCase.test === null);
 			builder.jump(fallback < 0 ? exit : bodies[fallback]!, position);
 			this.#loops.push({
-				break: { block: exit, depth: this.#protections.length },
+				break: { block: exit, depth: this.#protections?.length ?? 0 },
 				continue: this.#loops.at(-1)?.continue,
 			});
 			node.cases.forEach((switchCase, index) => {
@@ -7063,7 +7036,7 @@ class FamilyLowering {
 		builder.seal(body);
 		builder.switchTo(body);
 		const next = node.await ? this.#iteratorField(result, "value", at) : result;
-		const cleanup = this.#enterFinally();
+		const cleanup = beginCleanup(builder, (this.#protections ??= []), NO_SOURCE);
 		this.#enterScope(node);
 		this.#markEvalScope([node.left, node.body]);
 		const depth = this.#protections.length;
@@ -7073,8 +7046,8 @@ class FamilyLowering {
 		});
 		this.#scopes.pop();
 		builder.jump(header, position);
-		this.#leaveFinally();
-		this.#land(cleanup, position);
+		leaveProtection(builder, this.#protections);
+		landProtection(builder, cleanup, position);
 		builder.seal(header);
 		this.#closeOnExit(cleanup, record, position, undefined, node.await);
 		builder.seal(closing);
@@ -7100,7 +7073,7 @@ class FamilyLowering {
 		breakTarget: number,
 		continueTarget: number,
 		labels?: ReadonlyArray<string>,
-		depth = this.#protections.length,
+		depth = this.#protections?.length ?? 0,
 	): void {
 		const scope = {
 			break: { block: breakTarget, depth },
@@ -7114,65 +7087,34 @@ class FamilyLowering {
 		this.#loops.pop();
 	}
 
-	/**
-	 * `try` with its catch clause, finally block or both. The finally block is
-	 * lowered once: every way into it sets a completion code, and after the block
-	 * completes normally a dispatch on that code resumes the return, throw, break or
-	 * continue it interrupted, from the finally's own position, so further finally
-	 * blocks on the way run in turn. An abrupt finally block never reaches the
-	 * dispatch, so its own completion replaces the one it interrupted.
-	 */
 	#try(node: ESTree.TryStatement): void {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const { handler, finalizer } = node;
-		const param = handler?.param ?? null;
-		const cleanup: FinallyProtection | undefined = finalizer
-			? {
-					kind: "finally",
-					written: true,
-					landing: builder.newBlock(),
-					entry: builder.newBlock(),
-					completion: builder.newVariable(),
-					value: builder.newVariable(),
-					codes: new Set(),
-					targets: [],
-				}
-			: undefined;
-		const rescue: CatchProtection | undefined = handler
-			? {
-					kind: "catch",
-					written: true,
-					landing: builder.newBlock(),
-					entry: builder.newBlock(),
-					thrown: builder.newVariable(),
-				}
-			: undefined;
-		const after = builder.newBlock();
-		if (cleanup) this.#protections.push(cleanup);
-		if (rescue) this.#protections.push(rescue);
-		// The entry block takes operations placed at the function's start, so protected
-		// code starts a block of its own.
-		const body = builder.newBlock();
-		builder.jump(body, position);
-		builder.seal(body);
-		builder.switchTo(body);
-		builder.protect(this.#protections.at(-1)!.landing);
-		this.#completeWith(undefined, position);
+		const protections = (this.#protections ??= []);
+		const after = beginTry(
+			builder,
+			protections,
+			Boolean(handler),
+			Boolean(finalizer),
+			this.#completion,
+			position,
+		);
 		this.#block(node.block.body);
-		this.#leave(cleanup, after, position);
-		if (handler && rescue) {
-			this.#protections.pop();
-			builder.protect(this.#protections.at(-1)?.landing);
-			this.#land(rescue, position);
-			builder.seal(rescue.entry);
-			builder.switchTo(rescue.entry);
-			this.#completeWith(undefined, position);
+		if (handler) {
+			const thrownVariable = beginCatch(
+				builder,
+				protections,
+				after,
+				this.#completion,
+				position,
+			);
+			const param = handler.param ?? null;
 			this.#enterScope(handler);
 			this.#markEvalScope([handler]);
 			if (param?.type === "Identifier") this.#simpleCatchScopes.add(this.#scopes.at(-1)!);
 			if (param !== null) {
-				const thrown = builder.read(rescue.thrown, position);
+				const thrown = builder.read(thrownVariable, position);
 				for (const name of boundNames(param)) this.#declare(name, "let");
 				// Binding runs under the outer protection, so a throw from a default
 				// value or a non-object thrown value leaves this try statement. V8 reads
@@ -7186,135 +7128,42 @@ class FamilyLowering {
 			}
 			this.#block(handler.body.body);
 			this.#scopes.pop();
-			this.#leave(cleanup, after, position);
 		}
-		if (finalizer && cleanup) {
-			this.#protections.pop();
-			builder.protect(this.#protections.at(-1)?.landing);
-			this.#land(cleanup, position);
-			builder.seal(cleanup.entry);
-			builder.switchTo(cleanup.entry);
-			// A finally block that completes normally keeps the completion it interrupted.
-			const interrupted =
-				this.#completion === undefined
-					? undefined
-					: builder.read(this.#completion, position);
-			this.#completeWith(undefined, position);
+		let cleanup: FinallyProtection | undefined;
+		if (finalizer) {
+			cleanup = beginFinally(builder, protections, after, this.#completion, position);
 			this.#block(finalizer.body);
-			if (interrupted !== undefined) this.#completeWith(interrupted, position);
-			this.#dispatch(cleanup, after, position);
 		}
-		builder.seal(after);
-		builder.switchTo(after);
-	}
-
-	/** Completes a protected block or catch clause normally. */
-	#leave(cleanup: FinallyProtection | undefined, after: number, position: number): void {
-		if (cleanup) this.#complete(cleanup, Completion.normal, undefined, position);
-		else this.builder.jump(after, position);
-	}
-
-	/** Lowers a handler's landing, once every exceptional edge into it exists. */
-	#land(protection: Protection, position: number): void {
-		const builder = this.builder;
-		builder.seal(protection.landing);
-		if (!builder.entered(protection.landing)) return;
-		builder.switchTo(protection.landing);
-		this.#complete(
-			protection,
-			Completion.throw,
-			builder.emit(Op.Exception, position),
+		finishTry(
+			builder,
+			protections,
+			after,
 			position,
+			cleanup,
+			this.#completion,
+			cleanup && this.#returnPolicy(),
 		);
 	}
 
-	/** Enters a handler with a completion, from the current block. */
-	#complete(
-		protection: Protection,
-		code: number,
-		value: number | undefined,
-		position: number,
-	): void {
-		const builder = this.builder;
-		if (builder.terminated) return;
-		if (protection.kind === "catch") {
-			if (code !== Completion.throw || value === undefined)
-				throw new Error(`${this.name}: a catch clause entered without an exception`);
-			builder.write(protection.thrown, value);
-		} else {
-			builder.write(protection.completion, builder.number(code, position));
-			if (value !== undefined) builder.write(protection.value, value);
-			protection.codes.add(code);
-		}
-		builder.jump(protection.entry, position);
-	}
-
-	/**
-	 * After a finally block that completed normally: resumes what entered it, or
-	 * continues at `after` for a normal completion.
-	 */
-	#dispatch(
-		cleanup: FinallyProtection,
-		after: number | undefined,
-		position: number,
-	): void {
-		const builder = this.builder;
-		if (builder.terminated) return;
-		const codes = [...cleanup.codes].sort((left, right) => left - right);
-		const normal = codes[0] === Completion.normal;
-		const arms = normal ? codes.slice(1) : codes;
-		const completion = arms.length > 0 ? builder.read(cleanup.completion, position) : -1;
-		arms.forEach((code, at) => {
-			if (!normal && at === arms.length - 1) {
-				this.#resume(cleanup, code, position);
-				return;
-			}
-			const taken = builder.newBlock();
-			const rest = builder.newBlock();
-			const matches = builder.emit(
-				Op.StrictEq,
-				position,
-				completion,
-				builder.number(code, position),
-			);
-			builder.branch(matches, taken, rest, position);
-			builder.seal(taken);
-			builder.switchTo(taken);
-			this.#resume(cleanup, code, position);
-			builder.seal(rest);
-			builder.switchTo(rest);
-		});
-		if (!normal) return;
-		if (after === undefined)
-			throw new Error(`${this.name}: a normal completion entered an iterator cleanup`);
-		builder.jump(after, position);
-	}
-
-	#resume(cleanup: FinallyProtection, code: number, position: number): void {
-		const builder = this.builder;
-		if (code === Completion.return)
-			this.#return(builder.read(cleanup.value, position), position);
-		else if (code === Completion.throw)
-			this.#throw(builder.read(cleanup.value, position), position);
-		else this.#jumpTo(cleanup.targets[code - Completion.jump]!, position);
-	}
-
-	/** `return value`, through every finally block on the way out. */
 	#return(value: number, position: number): void {
-		for (let at = this.#protections.length - 1; at >= 0; at--) {
-			const protection = this.#protections[at]!;
-			if (protection.kind === "finally") {
-				this.#complete(protection, Completion.return, value, position);
-				return;
-			}
-		}
+		if (!routeReturn(this.builder, this.#protections, value, position))
+			this.#finishReturn(value, position);
+	}
+
+	#returnPolicy(): EmitReturn | undefined {
+		if (this.#async || this.#classFunction?.constructorKind === "derived")
+			return (this.#resumedReturn ??= this.#finishReturn.bind(this));
+		return undefined;
+	}
+
+	#finishReturn(value: number, position: number): void {
 		if (this.#async) {
 			// Resolving never throws: a thenable's `then` that throws rejects the promise.
 			const builder = this.builder;
 			builder.protect(undefined);
 			this.#runtime("asyncResolve", position, [this.#async.promise, value]);
 			builder.emit(Op.Return, position, this.#async.promise);
-			builder.protect(this.#protections.at(-1)?.landing);
+			selectLanding(builder, this.#protections);
 			return;
 		}
 		// [[Construct]] checks a derived constructor's result only once the caller's
@@ -7324,26 +7173,6 @@ class FamilyLowering {
 		if (this.#classFunction?.constructorKind === "derived")
 			value = this.#runtime("derivedReturn", position, [value, this.#thisRaw(position)]);
 		this.builder.emit(Op.Return, position, value);
-	}
-
-	/** `throw value`: to the innermost handler, or out of the function. */
-	#throw(value: number, position: number): void {
-		const protection = this.#protections.at(-1);
-		if (protection) this.#complete(protection, Completion.throw, value, position);
-		else this.builder.emit(Op.Throw, position, value);
-	}
-
-	/** A break or continue, through every finally block between it and its loop. */
-	#jumpTo(target: JumpTarget, position: number): void {
-		for (let at = this.#protections.length - 1; at >= target.depth; at--) {
-			const protection = this.#protections[at]!;
-			if (protection.kind !== "finally") continue;
-			let index = protection.targets.findIndex((entry) => entry.block === target.block);
-			if (index < 0) index = protection.targets.push(target) - 1;
-			this.#complete(protection, Completion.jump + index, undefined, position);
-			return;
-		}
-		this.builder.jump(target.block, position);
 	}
 
 	#resourceScope(
@@ -7360,13 +7189,13 @@ class FamilyLowering {
 		const capability = this.#runtime("newDisposeCapability", position, []);
 		const outer = this.#disposeCapability;
 		this.#disposeCapability = capability;
-		const cleanup = this.#enterFinally();
+		const cleanup = beginCleanup(builder, (this.#protections ??= []), NO_SOURCE);
 		const after = builder.newBlock();
 		body();
-		this.#leave(cleanup, after, position);
+		completeNormally(builder, cleanup, position);
 		this.#disposeCapability = outer;
-		this.#leaveFinally();
-		this.#land(cleanup, position);
+		leaveProtection(builder, this.#protections);
+		landProtection(builder, cleanup, position);
 		builder.seal(cleanup.entry);
 		if (builder.entered(cleanup.entry)) {
 			builder.switchTo(cleanup.entry);
@@ -7385,7 +7214,14 @@ class FamilyLowering {
 			if (disposal === "await using")
 				this.#disposeAsync(capability, hasError, error, position);
 			else this.#runtime("disposeScope", position, [capability, hasError, error]);
-			this.#dispatch(cleanup, after, position);
+			dispatchFinally(
+				builder,
+				this.#protections,
+				cleanup,
+				after,
+				position,
+				this.#returnPolicy(),
+			);
 		}
 		builder.seal(after);
 		builder.switchTo(after);
@@ -7416,12 +7252,7 @@ class FamilyLowering {
 		const header = builder.enterLoop(position);
 		const pending = builder.newBlock();
 		const done = builder.newBlock();
-		const rescue: CatchProtection = {
-			kind: "catch",
-			landing: builder.newBlock(),
-			entry: builder.newBlock(),
-			thrown: builder.newVariable(),
-		};
+		const rescue = createCatchProtection(builder);
 		const next = this.#runtime("disposeScopeStep", position, [
 			capability,
 			builder.read(rejected, position),
@@ -7430,14 +7261,13 @@ class FamilyLowering {
 		builder.branch(builder.emit(Op.IsEmpty, position, next), done, pending, position);
 		builder.seal(pending);
 		builder.switchTo(pending);
-		this.#protections.push(rescue);
-		builder.protect(rescue.landing);
+		enterProtection(builder, (this.#protections ??= []), rescue);
 		this.#suspend(next, position);
-		this.#leaveFinally();
+		leaveProtection(builder, this.#protections);
 		builder.write(rejected, builder.emit(Op.Boolean, position, 0));
 		builder.write(reason, builder.emit(Op.Undefined, position));
 		builder.jump(header, position);
-		this.#land(rescue, position);
+		landProtection(builder, rescue, position);
 		builder.seal(rescue.entry);
 		builder.switchTo(rescue.entry);
 		builder.write(rejected, builder.emit(Op.Boolean, position, 1));
@@ -7762,7 +7592,7 @@ class FamilyLowering {
 		pattern: ESTree.ArrayPattern,
 		{ assignment }: PatternSource,
 	): boolean {
-		if (assignment && this.#protections.some(({ written }) => written)) return false;
+		if (assignment && this.#protections?.some(({ written }) => written)) return false;
 		const position = pattern.start ?? 0;
 		const isPrivate = (target: ESTree.Node) =>
 			target.type === "Identifier" &&
@@ -7828,7 +7658,7 @@ class FamilyLowering {
 		const record = this.#runtime("getIterator", at, [value]);
 		const done = builder.newVariable();
 		builder.write(done, builder.emit(Op.Boolean, position, 0));
-		const cleanup = this.#enterFinally();
+		const cleanup = beginCleanup(builder, (this.#protections ??= []), NO_SOURCE);
 		const step = (
 			where: number,
 			operation: "iteratorStep" | "iteratorSkip" = "iteratorStep",
@@ -7840,15 +7670,15 @@ class FamilyLowering {
 			builder.branch(builder.read(done, where), after, live, where);
 			builder.seal(live);
 			builder.switchTo(live);
-			const next = this.#unprotected(() =>
-				builder.emit(
-					Op.Runtime,
-					where,
-					runtime(operation),
-					builder.operandList([record]),
-					1,
-				),
+			selectLanding(builder, this.#protections, 1);
+			const next = builder.emit(
+				Op.Runtime,
+				where,
+				runtime(operation),
+				builder.operandList([record]),
+				1,
 			);
+			selectLanding(builder, this.#protections);
 			const finished = builder.newBlock();
 			const yielded = builder.newBlock();
 			builder.branch(builder.emit(Op.IsEmpty, where, next), finished, yielded, where);
@@ -7890,10 +7720,10 @@ class FamilyLowering {
 			builder.branch(builder.read(done, where), empty, live, where);
 			builder.seal(live);
 			builder.switchTo(live);
-			builder.write(
-				collected,
-				this.#unprotected(() => this.#runtime("iteratorRest", where, [record])),
-			);
+			selectLanding(builder, this.#protections, 1);
+			const restValue = this.#runtime("iteratorRest", where, [record]);
+			selectLanding(builder, this.#protections);
+			builder.write(collected, restValue);
 			builder.write(done, builder.emit(Op.Boolean, where, 1));
 			builder.jump(after, where);
 			builder.seal(empty);
@@ -7911,7 +7741,7 @@ class FamilyLowering {
 				this.#writeTarget(element.argument, rest, where, reference);
 			else this.#bind(element.argument, rest, nestedSource(source, where));
 		}
-		this.#leaveFinally();
+		leaveProtection(builder, this.#protections);
 		const open = builder.newBlock();
 		const after = builder.newBlock();
 		builder.branch(builder.read(done, position), after, open, position);
@@ -7925,50 +7755,10 @@ class FamilyLowering {
 			1,
 		);
 		builder.jump(after, position);
-		this.#land(cleanup, position);
+		landProtection(builder, cleanup, position);
 		this.#closeOnExit(cleanup, record, position, done);
 		builder.seal(after);
 		builder.switchTo(after);
-	}
-
-	/**
-	 * Starts a protected region whose cleanup runs before control leaves it abruptly.
-	 */
-	#enterFinally(): FinallyProtection {
-		const builder = this.builder;
-		const cleanup: FinallyProtection = {
-			kind: "finally",
-			landing: builder.newBlock(),
-			entry: builder.newBlock(),
-			completion: builder.newVariable(),
-			value: builder.newVariable(),
-			codes: new Set(),
-			targets: [],
-		};
-		this.#protections.push(cleanup);
-		// The entry block takes operations placed at the function's start, so protected
-		// code starts a block of its own.
-		const body = builder.newBlock();
-		builder.jump(body, NO_SOURCE);
-		builder.seal(body);
-		builder.switchTo(body);
-		builder.protect(cleanup.landing);
-		return cleanup;
-	}
-
-	/** Ends the protected code; the normal completion continues outside it. */
-	#leaveFinally(): void {
-		this.#protections.pop();
-		this.builder.protect(this.#protections.at(-1)?.landing);
-	}
-
-	/** Runs `emit` under the handler outside the innermost protection. */
-	#unprotected<T>(emit: () => T): T {
-		const builder = this.builder;
-		builder.protect(this.#protections.at(-2)?.landing);
-		const result = emit();
-		builder.protect(this.#protections.at(-1)?.landing);
-		return result;
 	}
 
 	#iteratorClose(
@@ -7987,21 +7777,13 @@ class FamilyLowering {
 		const builder = this.builder;
 		const done = builder.newBlock();
 		const close = builder.newBlock();
-		const rescue: CatchProtection | undefined = quietly
-			? {
-					kind: "catch",
-					landing: builder.newBlock(),
-					entry: done,
-					thrown: builder.newVariable(),
-				}
-			: undefined;
+		const rescue = quietly ? createCatchProtection(builder, done) : undefined;
 		if (rescue) {
 			const attempt = builder.newBlock();
 			builder.jump(attempt, position);
 			builder.seal(attempt);
 			builder.switchTo(attempt);
-			this.#protections.push(rescue);
-			builder.protect(rescue.landing);
+			enterProtection(builder, (this.#protections ??= []), rescue);
 		}
 		const result = this.#iteratorInvoke(
 			record,
@@ -8016,9 +7798,8 @@ class FamilyLowering {
 		this.#runtime("iteratorResult", position, [this.#suspend(result, position)]);
 		builder.jump(done, position);
 		if (rescue) {
-			this.#protections.pop();
-			builder.protect(this.#protections.at(-1)?.landing);
-			this.#land(rescue, position);
+			leaveProtection(builder, this.#protections!);
+			landProtection(builder, rescue, position);
 		}
 		builder.seal(done);
 		builder.switchTo(done);
@@ -8073,7 +7854,12 @@ class FamilyLowering {
 				builder.switchTo(quiet);
 			}
 			close(true);
-			this.#throw(builder.read(cleanup.value, position), position);
+			emitThrow(
+				this.builder,
+				this.#protections,
+				builder.read(cleanup.value, position),
+				position,
+			);
 			if (rest !== undefined) {
 				builder.seal(rest);
 				builder.switchTo(rest);
@@ -8081,7 +7867,14 @@ class FamilyLowering {
 		}
 		if (cleanup.codes.size > 0) {
 			close(false);
-			this.#dispatch(cleanup, undefined, position);
+			dispatchFinally(
+				builder,
+				this.#protections!,
+				cleanup,
+				undefined,
+				position,
+				this.#returnPolicy(),
+			);
 		}
 	}
 
@@ -8490,7 +8283,7 @@ class FamilyLowering {
 	#suspend(value: number, position: number, kind: number = Suspension.await): number {
 		const builder = this.builder;
 		const resumed = builder.emit(Op.Await, position, value, kind);
-		if (this.#protections.length === 0) {
+		if (!this.#protections?.length) {
 			const next = builder.newBlock();
 			builder.jump(next, position);
 			builder.seal(next);
@@ -8569,7 +8362,7 @@ class FamilyLowering {
 		);
 		builder.seal(thrown);
 		builder.switchTo(thrown);
-		this.#throw(sent, position);
+		emitThrow(this.builder, this.#protections, sent, position);
 		builder.seal(next);
 		builder.switchTo(next);
 		return sent;
@@ -8627,7 +8420,7 @@ class FamilyLowering {
 		builder.switchTo(missingThrow);
 		this.#iteratorClose(record, position, !!async);
 		this.#runtime("missingIteratorThrow", position, []);
-		this.#throw(undefinedValue, position);
+		emitThrow(this.builder, this.#protections, undefinedValue, position);
 
 		builder.seal(resultBlock);
 		builder.switchTo(resultBlock);
@@ -8700,20 +8493,13 @@ class FamilyLowering {
 		position: number,
 	): void {
 		const builder = this.builder;
-		const rescue: CatchProtection = {
-			kind: "catch",
-			landing: builder.newBlock(),
-			entry: builder.newBlock(),
-			thrown: builder.newVariable(),
-		};
-		this.#protections.push(rescue);
-		builder.protect(rescue.landing);
+		const rescue = createCatchProtection(builder);
+		enterProtection(builder, (this.#protections ??= []), rescue);
 		builder.write(sent, this.#suspend(value, position));
 		builder.write(mode, builder.number(ResumeMode.return, position));
 		builder.jump(header, position);
-		this.#protections.pop();
-		builder.protect(this.#protections.at(-1)?.landing);
-		this.#land(rescue, position);
+		leaveProtection(builder, this.#protections);
+		landProtection(builder, rescue, position);
 		builder.seal(rescue.entry);
 		builder.switchTo(rescue.entry);
 		builder.write(sent, builder.read(rescue.thrown, position));
