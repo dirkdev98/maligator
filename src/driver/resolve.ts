@@ -81,11 +81,14 @@ export class ModuleAliases {
 	 * What the front end needs to know of the aliases that a module may request, added to
 	 * what its package's `imports` already say.
 	 */
-	requestsIn(source: Uint8Array, imports?: RequestAliases): RequestAliases | undefined {
+	requestsIn(
+		source: { readonly bytes: Uint8Array | null },
+		imports?: RequestAliases,
+	): RequestAliases | undefined {
 		if (this.#requests.size === 0) return imports;
 		const quoted = (specifier: string) => [`"${specifier}"`, `'${specifier}'`];
 		const spelled = spelledIn(
-			decoder.decode(source),
+			decoder.decode(source.bytes!),
 			[...this.#requests.keys()].flatMap(quoted),
 		);
 		if (spelled.size === 0) return imports;
@@ -125,7 +128,7 @@ export function importedBuiltins(
 	imports: Packages,
 	requires: Packages,
 	file: string,
-	source: Uint8Array,
+	source: { readonly bytes: Uint8Array | null },
 	inputs: PackageInputs,
 ): RequestAliases | undefined {
 	if (imports.scope(file, inputs)?.manifest.imports === undefined) return undefined;
@@ -139,7 +142,7 @@ export function importedBuiltins(
 		}
 	};
 	const found: Record<string, RequestAliases[string]> = {};
-	const spelled = decoder.decode(source).matchAll(/(["'])(#[^"'\\\s]+)\1/gu);
+	const spelled = decoder.decode(source.bytes!).matchAll(/(["'])(#[^"'\\\s]+)\1/gu);
 	for (const specifier of new Set(Array.from(spelled, ([, , text]) => text!))) {
 		const imported = builtin(imports, specifier);
 		const required = builtin(requires, specifier);

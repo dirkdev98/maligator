@@ -22,6 +22,7 @@ export interface Observation {
 export interface ObservedSource {
 	readonly bytes: Uint8Array | null;
 	readonly digest: string | null;
+	readonly deferred?: true;
 }
 
 /** An input whose identity vouches for its digest while this machine runs; see `unchangedInput`. */
@@ -220,6 +221,22 @@ export class Observer {
 
 	read(file: string): ObservedSource {
 		return this.#observe(file, true) as InputState & ObservedSource;
+	}
+
+	/** Records the digest now and opens the same source revision if a caller needs its bytes. */
+	lazySource(file: string): ObservedSource {
+		const state = this.#observe(file, false);
+		if (state.bytes !== undefined) return state as InputState & ObservedSource;
+		const readBytes = () => this.read(file).bytes;
+		let bytes: Uint8Array | null | undefined;
+		return {
+			digest: state.digest,
+			deferred: true,
+			get bytes() {
+				if (bytes === undefined) bytes = readBytes();
+				return bytes;
+			},
+		};
 	}
 
 	readText(file: string): string | null {

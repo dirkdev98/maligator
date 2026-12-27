@@ -235,6 +235,7 @@ export const COUNTERS = [
 	"publishWaits",
 	"bytesHashed",
 	"temporariesReclaimed",
+	"moduleRecordMemoryHits",
 ] as const;
 
 export type Counter = (typeof COUNTERS)[number];

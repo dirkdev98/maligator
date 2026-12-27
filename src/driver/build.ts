@@ -444,6 +444,11 @@ interface ModuleRecord {
 	readonly asked?: Asked;
 }
 
+interface ResidentModuleRecord {
+	readonly key: string;
+	readonly value: ModuleRecord;
+}
+
 /**
  * Who asked what when a module was resolved, so that a changed answer leads to the
  * families that rest on it without a look at the others. The record can come from a
@@ -751,6 +756,13 @@ interface VerifiedProduct {
  */
 export class BuildSession {
 	#committed: { readonly key: string; readonly stored: StoredHead } | undefined;
+	/**
+	 * The record each module of the committed head last read or wrote. A graph change
+	 * visits every module, and reading and parsing their records again cost more than
+	 * the rest of that walk: 240 ms for the 47 MB of a 454-module program. They hold
+	 * about 2.7 times their size on disk in heap.
+	 */
+	readonly #moduleRecords = new Map<string, ResidentModuleRecord>();
 	/** Lookups into the committed head by path, built on first use. */
 	#watched: CommittedPaths | undefined;
 	readonly inputs = new Map<string, InputState>();
@@ -800,7 +812,28 @@ export class BuildSession {
 	}
 
 	commit(key: string, stored: StoredHead | undefined): void {
+		if (!stored || this.#committed?.key !== key) this.#moduleRecords.clear();
 		this.#committed = stored && { key, stored };
+	}
+
+	residentModuleRecord(id: string, key: string): ModuleRecord | undefined {
+		const record = this.#moduleRecords.get(id);
+		return record?.key === key ? record.value : undefined;
+	}
+
+	rememberModuleRecords(
+		nodes: ReadonlyMap<string, Node>,
+		{ index: { positions } }: ProductHead,
+		rediscovered: boolean,
+	): void {
+		if (rediscovered)
+			for (const id of this.#moduleRecords.keys())
+				if (own(positions, id) === undefined) this.#moduleRecords.delete(id);
+		for (const { id, residentRecord, recordLoaded } of nodes.values()) {
+			if (own(positions, id) === undefined) continue;
+			if (residentRecord !== undefined) this.#moduleRecords.set(id, residentRecord);
+			else if (recordLoaded) this.#moduleRecords.delete(id);
+		}
 	}
 
 	/**
@@ -1180,11 +1213,11 @@ export async function build(
 			productKey,
 			destination,
 			previous,
+			keepModuleRecords: !ownSession && persist === "full",
 			changedConfig,
 			contradicted: [],
 		};
-		const { outcome, committed } = await runWithKeptEntries(context);
-		if (persist === "full") active.commit(productKey, committed);
+		const outcome = await runWithKeptEntries(context);
 		published = true;
 		return outcome;
 	} finally {
@@ -1215,9 +1248,7 @@ export async function build(
  * finds the same entries, but whether an edit makes one hold again can't be told from its
  * module alone: such a build reads no records and leaves none.
  */
-async function runWithKeptEntries(
-	context: RunContext,
-): Promise<{ outcome: BuildOutcome; committed: StoredHead | undefined }> {
+async function runWithKeptEntries(context: RunContext): Promise<BuildOutcome> {
 	const contradicted: Array<string> = [];
 	for (;;) {
 		const run = new BuildRun(
@@ -1233,7 +1264,8 @@ async function runWithKeptEntries(
 		);
 		try {
 			const outcome = await run.execute();
-			return { outcome, committed: run.committed };
+			if (context.options.persistence === "full") run.commit();
+			return outcome;
 		} catch (error) {
 			if (!(error instanceof EntryContradiction) || contradicted.includes(error.symbol))
 				throw error;
@@ -1597,7 +1629,7 @@ interface Node {
 	/** See `HeadModule.requestAliases`. */
 	readonly requestAliases?: RequestAliases;
 	readonly digest: string;
-	readonly source: Uint8Array;
+	source: Uint8Array | undefined;
 	/** From the previous head; undefined for a module this build discovered. */
 	readonly prior: HeadModule | undefined;
 	outline: ModuleOutline | undefined;
@@ -1615,6 +1647,7 @@ interface Node {
 	record: ModuleRecord | undefined;
 	installerUse?: InstallerUse;
 	recordLoaded: boolean;
+	residentRecord?: ResidentModuleRecord;
 	/** The record of the revision the previous head linked, when the source changed since. */
 	priorRecord: ModuleRecord | undefined;
 	priorRecordLoaded: boolean;
@@ -1674,6 +1707,7 @@ interface RunContext {
 	readonly changedConfig: (() => string | undefined) | undefined;
 	readonly destination: Destination;
 	readonly previous: StoredHead | undefined;
+	readonly keepModuleRecords: boolean;
 	/** The private entries that an earlier run of this build found it can't keep. */
 	readonly contradicted: ReadonlyArray<string>;
 }
@@ -1807,7 +1841,7 @@ class BuildRun {
 	#productCheck: VerifiedProduct | null | undefined;
 	/** The head this build committed, until its identities are recorded. */
 	#head: Omit<StoredHead, "identities"> | undefined;
-	committed: StoredHead | undefined;
+	#committed: StoredHead | undefined;
 
 	constructor(context: RunContext) {
 		this.#c = context;
@@ -1821,6 +1855,13 @@ class BuildRun {
 			context.session.inputs,
 			context.session.resolutions,
 		);
+	}
+
+	commit(): void {
+		const { session, productKey, keepModuleRecords } = this.#c;
+		session.commit(productKey, this.#committed);
+		if (keepModuleRecords && this.#head !== undefined && this.#committed !== undefined)
+			session.rememberModuleRecords(this.#nodes, this.#committed.head, !this.#headGraph);
 	}
 
 	async execute(): Promise<BuildOutcome> {
@@ -1922,7 +1963,7 @@ class BuildRun {
 				// `touch`, gets the new one recorded, so the next build need not read it.
 				if (verified.hashed || this.#observer.learned)
 					this.#recordIdentities(stored, verified.product, trustedArchives(stored));
-				else this.committed = stored;
+				else this.#committed = stored;
 				trace.mark("records");
 				trace.mark("published");
 				return this.#finish("unchanged", verified.product);
@@ -1997,7 +2038,7 @@ class BuildRun {
 			if (
 				dataModule(prior.id) === undefined &&
 				/\.[jt]s$/.test(prior.path) &&
-				this.#loadsCommonJS(prior.path, observed.bytes) !== (prior.commonJS === true)
+				this.#loadsCommonJS(prior.path, observed) !== (prior.commonJS === true)
 			) {
 				trace.details.rediscoverBecause = `${prior.id} changed module format`;
 				return await this.#rediscover();
@@ -2475,14 +2516,14 @@ class BuildRun {
 		const requestAliases = observed.generated
 			? undefined
 			: this.#aliasesOfRole(file, role).requestsIn(
-					observed.bytes!,
+					observed,
 					file.startsWith(LIBRARY_ROOT)
 						? undefined
 						: importedBuiltins(
 								this.#packages,
 								this.#requiredPackages,
 								file,
-								observed.bytes!,
+								observed,
 								this.#observer,
 							),
 				);
@@ -2501,7 +2542,7 @@ class BuildRun {
 					}
 				: {}),
 			digest: observed.digest!,
-			source: observed.bytes!,
+			source: observed.deferred ? undefined : observed.bytes!,
 			prior,
 			outline: undefined,
 			exports: undefined,
@@ -2544,8 +2585,12 @@ class BuildRun {
 			? LIBRARY_ROOT + fileId.slice(LIBRARY_MODULE_PREFIX.length)
 			: path.join(this.#rootDirectory, fileId);
 		const at = importer ?? { id, line: 1, column: 1, specifier: fileId };
-		const observed = this.#moduleSource(id, () => this.#observer.read(file));
-		if (observed.bytes === null || observed.digest === null) {
+		const observed = this.#moduleSource(id, () =>
+			data === undefined && this.#c.previous !== undefined
+				? this.#observer.lazySource(file)
+				: this.#observer.read(file),
+		);
+		if (observed.digest === null) {
 			const meant = importer && this.#meantImport(file, importer.specifier);
 			const missing = notFound(
 				at,
@@ -2569,7 +2614,7 @@ class BuildRun {
 			});
 			return;
 		}
-		const commonJS = json || (sourceFile && this.#loadsCommonJS(file, observed.bytes));
+		const commonJS = json || (sourceFile && this.#loadsCommonJS(file, observed));
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
 			previous?.role === role && (previous.commonJS === true) === commonJS
@@ -2601,6 +2646,10 @@ class BuildRun {
 		this.#compile(node, {
 			want: prior || (role !== "dependency" && role !== "entry") ? [] : null,
 		});
+	}
+
+	#source(node: Node): Uint8Array {
+		return (node.source ??= this.#observer.read(node.path).bytes!);
 	}
 
 	/**
@@ -2638,10 +2687,11 @@ class BuildRun {
 	 * Node decides by extension, then by the package's `type`, and in a package without
 	 * one by whether the file has module syntax.
 	 */
-	#loadsCommonJS(file: string, bytes: Uint8Array): boolean {
+	#loadsCommonJS(file: string, observed: Pick<ObservedSource, "bytes">): boolean {
 		if (this.#c.options.scriptGoals !== undefined) return false;
 		const { type } = packageScope(file, this.#observer);
 		return loadsCommonJS(file, type, () => {
+			const bytes = observed.bytes!;
 			const source = new TextDecoder().decode(bytes);
 			return detectsModuleSyntax(
 				source,
@@ -2681,7 +2731,7 @@ class BuildRun {
 				if (
 					current !== file &&
 					!current.endsWith(".js") &&
-					!this.#loadsCommonJS(current, bytes)
+					!this.#loadsCommonJS(current, { bytes })
 				)
 					continue;
 				const { exports, reexports } = detectCommonJSExports(current, () => {
@@ -3194,7 +3244,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			this.#run(
 				this.#compileRequest(node, job, request.want, request.facts),
 				{
-					costUs: estimateCompileUs(node.source),
+					costUs: estimateCompileUs(this.#source(node)),
 					...(parent === undefined ? {} : { parent }),
 				},
 				(shape) => {
@@ -3241,6 +3291,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		want: ReadonlyArray<string> | null,
 		facts: Readonly<Record<string, FamilyInputs>> = {},
 	): CompileRequest {
+		const source = this.#source(node);
 		return {
 			type: "compile",
 			job,
@@ -3252,8 +3303,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			sourceBuiltin: sourceBuiltins.get(node.path),
 			...(this.#c.options.ffi?.modules.has(node.id) ? { ffiModule: true as const } : {}),
 			digest: node.digest,
-			source: node.source,
-			erasedSource: this.#erasedSources.get(node.source),
+			source,
+			erasedSource: this.#erasedSources.get(source),
 			...(node.requestAliases ? { aliases: node.requestAliases } : {}),
 			previous: this.#previousSummaries(node),
 			...(this.#c.contradicted.length === 0
@@ -3578,7 +3629,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					{
 						owner: node.owner,
 						costUs:
-							(EMIT_SHARE * estimateCompileUs(node.source) * names.length) /
+							(EMIT_SHARE * estimateCompileUs(this.#source(node)) * names.length) /
 							node.outline.families.length,
 						...(node.compileJob === undefined ? {} : { parent: node.compileJob }),
 					},
@@ -3591,7 +3642,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		node.compileJob = job;
 		this.#track(
 			this.#run(this.#compileRequest(node, job, names, missing), {
-				costUs: estimateCompileUs(node.source),
+				costUs: estimateCompileUs(this.#source(node)),
 			}).then((result) => {
 				node.owner = result.participant;
 				complete(result.reply.emitted);
@@ -3910,7 +3961,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	#moduleRecord(node: Node): ModuleRecord | undefined {
 		if (!node.recordLoaded) {
 			node.recordLoaded = true;
-			node.record = this.#readModuleRecord(node);
+			if (this.#c.durable !== undefined) {
+				const key = moduleKey(this.#c.compiler, node);
+				node.record = this.#readModuleRecord(node.id, key);
+				if (this.#c.keepModuleRecords && node.record !== undefined)
+					node.residentRecord = { key, value: node.record };
+			}
 		}
 		return node.record;
 	}
@@ -3927,7 +3983,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 
 	/** The record of a module as the previous head linked it. */
 	#readHeadRecord(prior: HeadModule): ModuleRecord | undefined {
-		return this.#readModuleRecord(
+		if (this.#c.durable === undefined) return undefined;
+		const key = moduleKey(
+			this.#c.compiler,
 			prior.commonJS
 				? {
 						...prior,
@@ -3935,23 +3993,22 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					}
 				: prior,
 		);
+		return this.#readModuleRecord(prior.id, key);
 	}
 
-	#readModuleRecord(module: {
-		id: string;
-		path: string;
-		role: ModuleRole;
-		commonJSExports?: ReadonlyArray<string>;
-		requestAliases?: RequestAliases;
-		script?: string;
-		reachedEarly?: true;
-		digest: string;
-	}): ModuleRecord | undefined {
-		const record = this.#c.durable?.getRecord<ModuleRecord>(
-			"module",
-			moduleKey(this.#c.compiler, module),
-		);
-		if (record !== undefined) this.#c.trace.count("moduleRecordReads");
+	#readModuleRecord(id: string, key: string): ModuleRecord | undefined {
+		const { session, durable, trace, keepModuleRecords } = this.#c;
+		// The module key fixes the outline. Family keys and the head's asked digest
+		// still decide which of the record's families and read sets apply.
+		const resident = keepModuleRecords
+			? session.residentModuleRecord(id, key)
+			: undefined;
+		if (resident !== undefined) {
+			trace.count("moduleRecordMemoryHits");
+			return resident;
+		}
+		const record = durable!.getRecord<ModuleRecord>("module", key);
+		if (record !== undefined) trace.count("moduleRecordReads");
 		return record;
 	}
 
@@ -4014,7 +4071,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const result = await this.#c.scheduler.run(
 				retry,
 				{
-					costUs: estimateCompileUs(node.source),
+					costUs: estimateCompileUs(this.#source(node)),
 					attempt: 2,
 					...(placement.parent === undefined ? {} : { parent: placement.parent }),
 				},
@@ -5357,7 +5414,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				families: [...current, ...older].slice(0, current.length * 2 + 16),
 				...(node.asked === undefined ? {} : { asked: node.asked }),
 			};
-			records.push({ kind: "module", key: moduleKey(compiler, node), value: record });
+			const key = moduleKey(compiler, node);
+			records.push({ kind: "module", key, value: record });
+			if (this.#c.keepModuleRecords) node.residentRecord = { key, value: record };
 		}
 		this.#writeRecords(records);
 	}
@@ -5409,14 +5468,17 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				if (!isNode(module)) throw new Error(`${module.id} has no build node`);
 				return module;
 			});
-			modules = nodes.map((node) => this.#headEntry(node));
+			const entries = nodes.map((node) => this.#headEntry(node));
+			modules = entries;
 			trace.count("indexRebuilds");
-			index = graphIndex(
-				modules,
-				nodes.map(({ asked }) => asked?.by ?? {}),
-				resolutions,
-				this.#program?.evaluation,
-				trace,
+			index = trace.stage("graph-index", () =>
+				graphIndex(
+					entries,
+					nodes.map(({ asked }) => asked?.by ?? {}),
+					resolutions,
+					this.#program?.evaluation,
+					trace,
+				),
 			);
 		}
 		const reach = this.#objectReach();
@@ -5511,13 +5573,15 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	#writeGraph(graph: HeadGraph): StoredGraph {
 		const { options, store, trace } = this.#c;
 		const base: GraphBase = { schema: HEAD_SCHEMA, ...graph };
-		const bytes = new TextEncoder().encode(JSON.stringify(base));
+		const bytes = trace.stage("graph-encode", () =>
+			new TextEncoder().encode(JSON.stringify(base)),
+		);
 		const stored = { size: bytes.length, base, changes: undefined };
 		if (options.persistence === "keys") {
 			this.#countEncoded(bytes.length);
 			return { ...stored, digest: sha256(bytes) };
 		}
-		const { digest, written } = store.putBlob(bytes);
+		const { digest, written } = trace.stage("graph-write", () => store.putBlob(bytes));
 		if (written) trace.count("graphBytesWritten", bytes.length);
 		return { ...stored, digest };
 	}
@@ -5636,11 +5700,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			if (BigInt(identity.ctimeNs) > changed) changed = BigInt(identity.ctimeNs);
 		try {
 			const writtenNs = durable.putLocal("identities", productKey, value, changed);
-			this.committed = { head, graph, identities: { value, writtenNs } };
+			this.#committed = { head, graph, identities: { value, writtenNs } };
 		} catch (error) {
 			trace.details.identitiesNotRecorded =
 				error instanceof Error ? error.message : String(error);
-			this.committed = { head, graph, identities: undefined };
+			this.#committed = { head, graph, identities: undefined };
 		}
 	}
 
