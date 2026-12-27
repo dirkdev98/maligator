@@ -1,8 +1,6 @@
 import type { GeneratedFile } from "../contracts/drift.ts";
 import type { PrimordialFeature } from "../contracts/runtime/primordial-registry.ts";
 import {
-	DIRECT_BUILTIN_OPERATION_IDS,
-	DIRECT_BUILTIN_OPERATIONS,
 	PRIMORDIAL_EXCLUDED_INTRINSICS,
 	PRIMORDIAL_GLOBAL_BINDINGS,
 } from "../contracts/runtime/primordial-registry.ts";
@@ -26,12 +24,6 @@ export function builtinRegistryFiles(): Array<GeneratedFile> {
 		if (names.has(name)) throw new Error(`Duplicate primordial global: ${name}`);
 		names.add(name);
 	}
-	const operations = new Set<string>();
-	for (const cOperation of Object.values(DIRECT_BUILTIN_OPERATIONS)) {
-		if (operations.has(cOperation))
-			throw new Error(`Duplicate direct builtin operation: ${cOperation}`);
-		operations.add(cOperation);
-	}
 	return [
 		{
 			path: "runtime/src/generated/primordial_registry.inc",
@@ -51,13 +43,6 @@ export function builtinRegistryFiles(): Array<GeneratedFile> {
 					(intrinsic) => `MAL_PRIMORDIAL_EXCLUDED_INTRINSIC(${intrinsic})`,
 				),
 				"#undef MAL_PRIMORDIAL_EXCLUDED_INTRINSIC",
-				"#endif",
-				"",
-				"#ifdef MAL_DIRECT_BUILTIN_OP",
-				...DIRECT_BUILTIN_OPERATION_IDS.map(
-					(id) => `MAL_DIRECT_BUILTIN_OP(${DIRECT_BUILTIN_OPERATIONS[id]})`,
-				),
-				"#undef MAL_DIRECT_BUILTIN_OP",
 				"#endif",
 				"",
 			].join("\n"),

@@ -1,10 +1,3 @@
-/**
- * The realm's primordial bindings and the direct builtin operations the runtime
- * dispatches by ordinal. The runtime defines its global bindings, its excluded
- * intrinsics and its `MalDirectBuiltinOp` enum in declaration order, so a
- * reorder of `DIRECT_BUILTIN_OPERATIONS` changes the image format and bumps the
- * version.
- */
 export const PRIMORDIAL_REGISTRY_VERSION = 1;
 
 /**
@@ -120,46 +113,3 @@ export const PRIMORDIAL_EXCLUDED_INTRINSICS = [
 	// The module loader publishes the entry module on this function.
 	"MAL_INTRINSIC_CJS_REQUIRE",
 ] as const;
-
-/** C enum members keyed by canonical builtin ID, ordered by direct-call ordinal. */
-export const DIRECT_BUILTIN_OPERATIONS = {
-	"String.prototype.split": "MAL_DIRECT_BUILTIN_STRING_SPLIT",
-	"Array.prototype.push": "MAL_DIRECT_BUILTIN_ARRAY_PUSH",
-	"Array.prototype.pop": "MAL_DIRECT_BUILTIN_ARRAY_POP",
-	"Object.hasOwn": "MAL_DIRECT_BUILTIN_OBJECT_HAS_OWN",
-	"Object.is": "MAL_DIRECT_BUILTIN_OBJECT_IS",
-	"String.prototype.charCodeAt": "MAL_DIRECT_BUILTIN_STRING_CHAR_CODE_AT",
-	"Map.prototype.get": "MAL_DIRECT_BUILTIN_MAP_GET",
-	"Map.prototype.set": "MAL_DIRECT_BUILTIN_MAP_SET",
-	"Map.prototype.has": "MAL_DIRECT_BUILTIN_MAP_HAS",
-	"Map.prototype.delete": "MAL_DIRECT_BUILTIN_MAP_DELETE",
-	"Set.prototype.add": "MAL_DIRECT_BUILTIN_SET_ADD",
-	"Set.prototype.has": "MAL_DIRECT_BUILTIN_SET_HAS",
-	"Set.prototype.delete": "MAL_DIRECT_BUILTIN_SET_DELETE",
-	"WeakMap.prototype.get": "MAL_DIRECT_BUILTIN_WEAK_MAP_GET",
-	"WeakMap.prototype.set": "MAL_DIRECT_BUILTIN_WEAK_MAP_SET",
-	"WeakMap.prototype.has": "MAL_DIRECT_BUILTIN_WEAK_MAP_HAS",
-	"WeakMap.prototype.delete": "MAL_DIRECT_BUILTIN_WEAK_MAP_DELETE",
-	"WeakSet.prototype.has": "MAL_DIRECT_BUILTIN_WEAK_SET_HAS",
-	"WeakSet.prototype.add": "MAL_DIRECT_BUILTIN_WEAK_SET_ADD",
-	"WeakSet.prototype.delete": "MAL_DIRECT_BUILTIN_WEAK_SET_DELETE",
-	"Object.keys": "MAL_DIRECT_BUILTIN_OBJECT_KEYS",
-	"Object.values": "MAL_DIRECT_BUILTIN_OBJECT_VALUES",
-	"Number.isNaN": "MAL_DIRECT_BUILTIN_NUMBER_IS_NAN",
-	"Number.isFinite": "MAL_DIRECT_BUILTIN_NUMBER_IS_FINITE",
-	"Number.isInteger": "MAL_DIRECT_BUILTIN_NUMBER_IS_INTEGER",
-	"Number.isSafeInteger": "MAL_DIRECT_BUILTIN_NUMBER_IS_SAFE_INTEGER",
-	"Number.prototype.valueOf": "MAL_DIRECT_BUILTIN_NUMBER_VALUE_OF",
-	"Boolean.prototype.valueOf": "MAL_DIRECT_BUILTIN_BOOLEAN_VALUE_OF",
-	"Date.now": "MAL_DIRECT_BUILTIN_DATE_NOW",
-	"Date.parse": "MAL_DIRECT_BUILTIN_DATE_PARSE",
-	"Date.UTC": "MAL_DIRECT_BUILTIN_DATE_UTC",
-	"ArrayBuffer.isView": "MAL_DIRECT_BUILTIN_ARRAY_BUFFER_IS_VIEW",
-	"JSON.isRawJSON": "MAL_DIRECT_BUILTIN_JSON_IS_RAW_JSON",
-} as const;
-
-export type DirectBuiltinOperationId = keyof typeof DIRECT_BUILTIN_OPERATIONS;
-
-export const DIRECT_BUILTIN_OPERATION_IDS = Object.keys(
-	DIRECT_BUILTIN_OPERATIONS,
-) as ReadonlyArray<DirectBuiltinOperationId>;
