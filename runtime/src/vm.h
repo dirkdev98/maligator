@@ -1041,10 +1041,6 @@ typedef f64 (*MalNumbersFunction)(
 typedef MalCompiledFunction MalNumbersFunction;
 #endif
 
-MalValue mal_vm_unreachable_native_entry(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalEnv *env, MalValue callee, void *entry_state);
-
 typedef f64 (*MalNumericSortComparator)(
     MalVm *vm, MalValue this_value, f64 left, f64 right, MalEnv *env, MalValue callee);
 
@@ -3643,14 +3639,6 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
 
 // Native entries with a certified closure layout already know the parent policy.
 MalEnv *mal_env_new_compact(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
-/**
- * A native activation's environment created after its body already ran, with slots
- * copied from `values`. They must stay rooted: the allocation may collect.
- * `compact` selects mal_env_new_compact's parent policy, otherwise mal_env_new's.
- */
-MalEnv *mal_env_new_from_frame(
-    MalVm *vm, MalEnv *parent, i32 function_index, i32 count, bool compact, const MalValue *values
-);
 
 // Allocate a `with` object environment record (function_index MAL_ENV_WITH_OBJECT,
 // slots[0] = object) and link it onto `parent`. Pushed onto the env chain by

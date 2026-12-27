@@ -971,28 +971,6 @@ static inline __attribute__((always_inline)) bool mal_vm_array_take_element_pair
     return true;
 }
 
-bool mal_vm_iterator_step_entry_pair_protocol_cursor(
-    MalVm *vm,
-    const MalIteratorRecord *record,
-    MalIteratorObject *retained_cursor,
-    MalValue *first_out,
-    MalValue *second_out,
-    bool *done_out
-) {
-    MalIteratorObject *cursor = retained_cursor != nullptr
-        ? retained_cursor
-        : mal_vm_iterator_exact_cursor(record);
-    if (cursor == nullptr) return false;
-    if (cursor->kind != MAL_ITERATOR_ARRAY_VALUES) {
-        return mal_vm_iterator_cursor_entry_pair(
-            vm, record, cursor, first_out, second_out, done_out);
-    }
-    return mal_value_is_array_object(cursor->target) && !cursor->done &&
-        mal_vm_array_take_element_pair(
-            vm, mal_value_to_array_object(cursor->target), &cursor->index,
-            first_out, second_out, done_out);
-}
-
 bool mal_vm_deferred_values_entry_pair_step(
     MalVm *vm,
     MalValue source,

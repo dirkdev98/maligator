@@ -597,48 +597,6 @@ MalValue mal_vm_string_concat_length_slow(
 // Joins primitives. Converted operands stay rooted until the result is built.
 MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count, bool template);
 
-/** UTF-16 units a compiled function's string accumulator keeps outside the heap. */
-#define MAL_LOCAL_STRING_BUILDER_CAPACITY ((u32) 128)
-
-/**
- * A compiled function's string accumulator. While `active`, the units are the value of
- * the one live register that holds the accumulator, and `synced` says whether that
- * register already holds an equal heap string; an inactive builder leaves the value in
- * the register. Units take one byte each until a unit above Latin-1 arrives. The
- * compiler proves that a reset precedes every other use, so the state starts
- * uninitialized.
- */
-typedef struct MalLocalStringBuilder {
-    u32 length;
-    bool active;
-    bool synced;
-    bool wide;
-    union {
-        u8 latin1[MAL_LOCAL_STRING_BUILDER_CAPACITY];
-        c16 utf16[MAL_LOCAL_STRING_BUILDER_CAPACITY];
-    } units;
-} MalLocalStringBuilder;
-
-/** Start from the empty string, which the register holds. */
-static inline void mal_local_string_builder_clear(MalLocalStringBuilder *builder) {
-    builder->length = 0;
-    builder->wide = false;
-    builder->active = true;
-    builder->synced = true;
-}
-
-bool mal_local_string_builder_adopt_string(MalLocalStringBuilder *builder, MalString *string);
-
-bool mal_local_string_builder_append_string(MalLocalStringBuilder *builder, MalString *string);
-
-/** The builder's value as a heap string, which the caller stores in the live register. */
-MalValue mal_local_string_builder_materialize(MalVm *vm, MalLocalStringBuilder *builder);
-
-MalValue mal_vm_string_from_code_point(MalVm *vm, u32 point);
-
-bool mal_local_string_builder_equals_string(
-    const MalLocalStringBuilder *builder, MalString *string);
-
 /**
  * Spec InstanceofOperator(value, target): `value instanceof target`, deciding by
  * target's @@hasInstance when it has one and by OrdinaryHasInstance otherwise.
@@ -793,8 +751,6 @@ static inline bool mal_vm_rest_arguments_can_forward(
 #endif
     return mal_value_is_callable(this_value);
 }
-
-MalCompletion mal_vm_op_call_rest_arguments(MalVm *vm, MalValue callee, MalValue this_value, MalValue receiver, const MalValue *args, i32 arg_count, i32 start, i32 flags, MalValue *state, const MalValue *prefix, i32 prefix_count, MalValue owner_callee, MalEnv *owner_env, i32 owner_index);
 
 void mal_op_call_spread_iterable(
     MalCallable *callable, const MalInstruction *instruction);
@@ -1788,15 +1744,6 @@ static inline __attribute__((always_inline)) bool mal_vm_builtin_chain_missing(
 }
 
 /**
- * Inline dense-array index access for the native backend (render-native-c), so a `obj[i]`
- * read/write of a dense array is a direct vector load/store rather than a nested
- * runtime call. A non-array object, a non-int32 key, or a dense miss falls back to
- * the inline-cached op (which handles every other case identically). At -O2 the
- * C compiler inlines the dense check into the caller; the fallback call survives only
- * on the slow path. These mirror the runtime fast paths in mal_vm_op_store_property_keyed
- * / mal_vm_get_property_with_receiver, so the interpreter and native backends agree.
- */
-/**
  * Plain-object (`MAL_HEAP_OBJECT`) guard for a property-access region: returns the
  * object pointer, or null for any non-plain-object receiver (array/function/primitive
  * wrapper/…), which then takes the general IC path. Like mal_vm_as_array, the guard is
@@ -2077,8 +2024,6 @@ static inline bool mal_vm_object_try_load_static(const MalObject *object,
                                                  MalInlineCache *ic, MalValue *out) {
     return mal_vm_object_try_load(object, ic->key, ic, out);
 }
-
-MalValue mal_vm_load_known_own_data_miss(MalObject *object, MalValue key, MalInlineCache *ic);
 
 // Every inherited-method hit outside the inline probe runs this check. The inherited
 // value rows keep the plain public-overflow test instead of the key-aware
@@ -2762,16 +2707,6 @@ static inline __attribute__((always_inline)) bool mal_vm_object_try_store_static
     return mal_vm_object_try_store_static_remaining(object, value, ic);
 }
 
-/**
- * The static store probe's tier for a callable receiver, such as a class constructor
- * whose static field is updated. Functions keep named own properties under their shape
- * like plain objects, so a shape row's writable slot is overwritten the same way. Only
- * overwrite rows answer; the plain-object probe's transition rows could add a key the
- * function holds lazily. Out of line, so plain-object store sites don't grow.
- */
-__attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_callable_try_store_static(
-    MalValue receiver, MalValue value, MalInlineCache *ic);
-
 /** Apply only a proven writable-slot overwrite or fresh-property transition. */
 static inline bool mal_vm_property_try_store(MalValue receiver, MalValue key, MalValue value,
                                              MalInlineCache *ic) {
@@ -2806,9 +2741,6 @@ static inline __attribute__((always_inline)) void mal_vm_object_slot_store(
     if (__builtin_expect(object->is_prototype, 0)) mal_vm_object_slot_store_prototype(object);
     mal_vm_object_store_hit(vm, object, slot, value);
 }
-
-void mal_vm_store_known_own_data_miss(
-    const MalVm *vm, MalObject *object, MalValue key, MalValue value, MalInlineCache *ic);
 
 /** Exact shaped-literal writable-slot overwrite with the ordinary store as fallback. */
 static inline bool mal_vm_try_store_known_own_slots(
@@ -3427,9 +3359,6 @@ static inline bool mal_vm_array_try_define_index(MalArrayObject *arr, f64 index,
     return true;
 }
 
-/** Reserve the final capacity of a compiler-proven pristine indexed-fill Array. */
-bool mal_vm_try_fresh_dense_indexed_fill_reserve(MalVm *vm, MalValue array_value, u32 needed);
-
 /**
  * Non-calling dense Array-values step shared by native code and interpreter dispatch.
  * The actual iterator record proves the observed @@iterator and captured next method
@@ -3525,11 +3454,6 @@ static inline bool mal_vm_iterator_try_dense_array_cursor_step(
     // Hole / beyond the dense region (still < length): fall back for the Get.
     return false;
 }
-
-/** Done states and entry into the next flat rope leaf; like the inline path, never allocates. */
-bool mal_vm_iterator_try_string_cursor_step_full(
-    MalVm *vm, MalIteratorObject *iterator, MalValue *value_out, bool *done_out
-);
 
 /**
  * A Set value, Map key or value, or dense or typed array element step that allocates nothing
@@ -3860,26 +3784,12 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
     return mal_value_from_ordinary_object(object);
 }
 
-/**
- * Clone a compiler-emitted ordinary stack object into one managed cell before
- * it escapes through a return. On OOM, leaves an allocation-error completion.
- */
-MalValue mal_vm_materialize_stack_object(MalVm *vm, const struct MalObject *source);
-
 // Explicit fields may come from typed C storage; the helper roots them before allocation.
 MalValue mal_vm_materialize_stack_object_fields(
     MalVm *vm, const struct MalObject *source, MalValue *values, u32 count);
 
 /** Successful stack-object return materializations (benchmark telemetry). */
 u64 mal_vm_stack_object_materialization_count(void);
-
-/**
- * Create the object of a record kept in caller storage, once some use needs it, from
- * `values` in the order of `keys`. `producer` is the callee whose literal a record
- * entry returned there, or the prototype of a literal created there.
- */
-MalValue mal_vm_materialize_record(
-    MalVm *vm, MalValue producer, struct MalString **keys, MalValue *values, u32 count);
 
 MalValue mal_vm_create_object_shaped_slow(
     MalVm *vm, struct MalShape *shape, const MalValue *values, u32 count);
@@ -3927,17 +3837,6 @@ MalValue mal_vm_instantiate_literal_template(MalVm *vm, i32 template_offset, i32
 MalValue mal_vm_query_static_data(MalVm *vm, i32 template_offset, i32 query_kind, MalValue needle, MalValue from_index);
 
 MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env);
-/** Copy certified immutable captures from rooted activation slots into the closure cell. */
-MalValue mal_vm_create_function_from_frame(MalVm *vm, i32 function_index, const MalValue *values);
-
-/**
- * Whether the scope chain from `creation_env` starts with every capture owner of
- * `function_index`, innermost first, with only the outermost a tagged single
- * owner. A native caller can then enter the closure with `creation_env` itself,
- * which its owner initialization walks like an exact chain, so the function
- * object and its capture vector are never needed.
- */
-bool mal_vm_closure_chain_has_owners(MalVm *vm, i32 function_index, MalEnv *creation_env);
 
 /**
  * Define an own data property (the object-literal / define-semantics path),
@@ -3959,30 +3858,6 @@ void mal_vm_op_define_property_static(MalVm *vm, MalValue object_value,
                                       i32 string_index, MalValue value,
                                       bool enumerable, bool writable,
                                       bool configurable);
-
-typedef struct MalDefinePropertyCache {
-    MalShapeAppendPlan append;
-    u64 heap_identity;
-    u32 heap_epoch;
-} MalDefinePropertyCache;
-
-/** A construct site's shape for the fields its class declares, valid for one heap. */
-typedef struct MalReceiverFieldsCache {
-    struct MalShape *shape;
-    u64 heap_identity;
-    u32 heap_epoch;
-} MalReceiverFieldsCache;
-
-/** Define `count` declared fields as `undefined` on a receiver nothing else holds yet. */
-void mal_vm_receiver_fields_define(
-    MalVm *vm, MalValue receiver, MalReceiverFieldsCache *cache, struct MalString **keys,
-    u32 count);
-
-/** Define a static-name property through a VM-lifetime guarded shape transition. */
-void mal_vm_op_define_property_static_cached(
-    MalVm *vm, MalDefinePropertyCache *cache, MalValue object_value,
-    i32 string_index, MalValue value, bool enumerable, bool writable,
-    bool configurable);
 
 /**
  * Throw "<name> is not defined" (ReferenceError), shared by MAL_OP_LOAD_UNDECLARED
@@ -4090,14 +3965,6 @@ static inline bool mal_vm_global_name_absent_cached(MalVm *vm, i32 name_string_i
 
 /** Lexical bindings, the global object's own and inherited properties, and the cache fill. */
 MalValue mal_vm_op_load_global_property_slow(MalVm *vm, i32 name_string_index);
-
-/**
- * A numeric loop region's entry load of a global name. Only an initialized lexical
- * binding or an own data property of the global object answers, since reading either
- * runs no code; nothing in a region stores a global name, so every iteration would read
- * this value. Anything else answers empty, and the region declines.
- */
-MalValue mal_vm_loop_invariant_global(MalVm *vm, i32 name_string_index);
 
 /**
  * Sloppy-mode read of an unresolved name: return the global object's property
@@ -4213,11 +4080,6 @@ void mal_vm_op_create_private_names(
 
 /** AddPrivateName: install a private element on a new instance; dup install throws. */
 void mal_vm_op_define_private(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value);
-
-/** Install an ordered run of undefined-valued private instance fields. */
-void mal_vm_op_init_private_fields(
-    MalVm *vm, MalValue object_value, i32 count, const MalValue *keys
-);
 
 /** Reads the receiver's private field named by the getter's final internal slot. */
 MalValue mal_vm_native_private_getter(
@@ -4614,10 +4476,6 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
         mal_vm_probe_accessor_read_miss(vm, receiver, string_index, ic, setter, out);
 }
 
-bool mal_vm_probe_super_home_getter_miss(
-    MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
-);
-
 // An ordinary script function's own data method is the entire GetMethod result.
 // A miss must leave the observable property access to InstanceofOperator.
 static inline bool mal_vm_probe_has_instance(MalVm *vm, MalValue target, MalValue *out) {
@@ -4975,11 +4833,6 @@ void mal_vm_op_yield_compiled(
     bool await_operand, i32 value_dst, i32 mode_dst, i32 resume_ip, i32 suspend_position_entry,
     MalEnv *env);
 
-// TERMINAL_YIELD (compiled): preserve a final done:false result while completing
-// the generator. The emitted caller unlinks its root frame, then releases storage.
-void mal_vm_op_terminal_yield_compiled(
-    MalVm *vm, MalGeneratorObject *generator, MalValue yielded);
-
 // Coroutine RETURN (compiled): mark COMPLETED (before freeing, so the finalizer's
 // suspended-only free avoids a double-free), free the register buffer, and route
 // the value: an async generator settles its request, while a plain generator
@@ -5006,13 +4859,6 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
 void mal_vm_op_await_compiled(
     MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 value_dst, i32 mode_dst,
     i32 resume_ip, i32 suspend_position_entry, MalEnv *env);
-
-// AWAIT (compiled) of a for-await request that mal_async_iterator_next_awaited
-// bound to this state: suspend as mal_vm_op_await_compiled does; the request's
-// settlement queues the resumption.
-void mal_vm_op_await_bound_compiled(
-    MalVm *vm, MalHeapHeader *state, i32 value_dst, i32 mode_dst, i32 resume_ip,
-    i32 suspend_position_entry, MalEnv *env);
 
 // A throw during parameter initialization propagates before a generator exists.
 // A resumed generator releases its frame and an async generator rejects its request.

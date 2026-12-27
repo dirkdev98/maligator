@@ -151,20 +151,6 @@ bool mal_vm_iterator_step_collection_entry_pair(
     MalValue *second_out,
     bool *done_out);
 
-/**
- * The `[first, second]` destructuring of one for-of step: collection entries, or
- * an Array element that destructures as a dense pair. A retained cursor belongs
- * to the same iterator record. On a miss, the ordinary step resumes there
- * unless a collection step threw.
- */
-bool mal_vm_iterator_step_entry_pair_protocol_cursor(
-    MalVm *vm,
-    const MalIteratorRecord *record,
-    MalIteratorObject *retained_cursor,
-    MalValue *first_out,
-    MalValue *second_out,
-    bool *done_out);
-
 /** Advance an already-validated exact Map entries cursor. */
 void mal_vm_iterator_step_map_entries_cursor(
     MalIteratorObject *cursor,

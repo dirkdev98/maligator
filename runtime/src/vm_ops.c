@@ -97,25 +97,6 @@ u64 mal_vm_stack_object_materialization_count(void) {
     return g_stack_object_materializations;
 }
 
-bool mal_vm_try_fresh_dense_indexed_fill_reserve(
-    MalVm *vm, MalValue array_value, u32 needed
-) {
-    if (!mal_vm_array_elements_intact(vm) || !mal_value_is_array_object(array_value)) {
-        return false;
-    }
-    MalArrayObject *array = mal_value_to_array_object(array_value);
-    MalValue prototype = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE];
-    if (!mal_value_is_array_object(prototype) ||
-        mal_object_prototype(&array->object) != mal_value_to_object(prototype)) {
-        return false;
-    }
-    if (!mal_array_object_fresh_dense_reserve_exact(array, needed)) {
-        return false;
-    }
-
-    return true;
-}
-
 static const i32 *mal_op_instruction_data(MalCallable *callable, i32 offset) {
     return callable->function->instruction_data + offset;
 }
@@ -260,67 +241,6 @@ MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count, b
     MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, operands, count, template);
     if (flat != nullptr) return mal_value_from_string(flat);
     return mal_vm_concat_strings_rooted(vm, operands, count, template);
-}
-
-static bool mal_local_string_builder_copy(MalLocalStringBuilder *builder, MalString *string) {
-    usize length = string->length;
-    if (length > MAL_LOCAL_STRING_BUILDER_CAPACITY - builder->length) return false;
-    if (builder->wide) {
-        mal_string_copy_range_to(string, 0, length, builder->units.utf16 + builder->length);
-    } else if (string->latin1) {
-        mal_string_copy_latin1_to(string, builder->units.latin1 + builder->length);
-    } else {
-        // Descending order reads each narrow unit before its widened slot overwrites it.
-        for (u32 index = builder->length; index-- > 0;)
-            builder->units.utf16[index] = builder->units.latin1[index];
-        builder->wide = true;
-        mal_string_copy_range_to(string, 0, length, builder->units.utf16 + builder->length);
-    }
-    builder->length += (u32) length;
-    return true;
-}
-
-bool mal_local_string_builder_adopt_string(MalLocalStringBuilder *builder, MalString *string) {
-    mal_local_string_builder_clear(builder);
-    builder->active = mal_local_string_builder_copy(builder, string);
-    return builder->active;
-}
-
-bool mal_local_string_builder_append_string(MalLocalStringBuilder *builder, MalString *string) {
-    if (!mal_local_string_builder_copy(builder, string)) return false;
-    builder->synced = false;
-    return true;
-}
-
-MalValue mal_local_string_builder_materialize(MalVm *vm, MalLocalStringBuilder *builder) {
-    builder->synced = true;
-    if (builder->wide)
-        return mal_value_from_string(
-            mal_string_new_copy(&vm->heap, builder->units.utf16, builder->length));
-    if (builder->length == 1) {
-        MalString *character = vm->code_unit_strings[builder->units.latin1[0]];
-        if (character != nullptr) return mal_value_from_string(character);
-    }
-    return mal_value_from_string(
-        mal_string_new_latin1_copy(&vm->heap, builder->units.latin1, builder->length));
-}
-
-MalValue mal_vm_string_from_code_point(MalVm *vm, u32 point) {
-    if (point <= UINT16_MAX)
-        return mal_value_from_string(mal_intrinsic_code_unit(vm, (c16) point));
-    c16 units[2];
-    mal_utf16_emit_pair(point, units);
-    return mal_value_from_string(mal_string_new_copy(&vm->heap, units, 2));
-}
-
-bool mal_local_string_builder_equals_string(
-    const MalLocalStringBuilder *builder, MalString *string
-) {
-    for (u32 index = 0; index < builder->length; index++) {
-        c16 unit = builder->wide ? builder->units.utf16[index] : builder->units.latin1[index];
-        if (mal_string_code_unit_at(string, index) != unit) return false;
-    }
-    return true;
 }
 
 /**
@@ -1229,17 +1149,6 @@ MalValue mal_vm_create_base_construct_receiver_slow(
         mal_vm_construct_receiver_reserve(mal_vm_construct_slack(new_target), capacity)));
 }
 
-MalValue mal_vm_materialize_stack_object(MalVm *vm, const MalObject *source) {
-    assert((source->shape->inline_count == 0) == (mal_object_fields(source) == nullptr));
-    MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
-    u32 count = source->shape->inline_count;
-    assert(count <= MAL_SHAPE_MAX_INLINE_SLOTS);
-    for (u32 i = 0; i < count; i++) {
-        values[i] = mal_object_field_load(source, i);
-    }
-    return mal_vm_materialize_stack_object_fields(vm, source, values, count);
-}
-
 MalValue mal_vm_materialize_stack_object_fields(
     MalVm *vm, const MalObject *source, MalValue *values, u32 count) {
     assert(source->header.type == MAL_HEAP_OBJECT);
@@ -1284,34 +1193,6 @@ MalValue mal_vm_create_object_shaped_slow(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalObject *object = mal_object_try_new_shaped(
         &vm->heap, prototype, shape, values, count);
-    if (object == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return MAL_VALUE_UNDEFINED;
-    }
-    return mal_value_from_ordinary_object(object);
-}
-
-MalValue mal_vm_materialize_record(
-    MalVm *vm, MalValue producer, MalString **keys, MalValue *values, u32 count) {
-    assert(count >= 1 && count <= MAL_SHAPE_MAX_INLINE_SLOTS);
-#if MAL_REALMS
-    // A callee's literal would have taken its prototype from the callee's realm.
-    MalValue prototype =
-        mal_value_is_function_object(producer) || mal_value_is_native_function_object(producer) ||
-                mal_value_is_empty(producer)
-            ? mal_vm_callee_realm(vm, producer)->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]
-            : producer;
-#else
-    (void) producer;
-    MalValue prototype = vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE];
-#endif
-    // A union record's values arrive in a temporary array that only this span roots.
-    MalRootSpan roots;
-    mal_gc_root(&roots, values, (i32) count);
-    MalShape *shape = mal_shape_from_string_keys(&vm->heap, keys, count);
-    MalObject *object = mal_object_try_new_shaped(
-        &vm->heap, mal_value_to_object(prototype), shape, values, count);
-    mal_gc_unroot(&roots);
     if (object == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return MAL_VALUE_UNDEFINED;
@@ -2309,9 +2190,8 @@ void mal_op_create_empty(MalCallable *callable, const MalInstruction *instructio
     callable->registers[instruction->as.create_empty.dst] = mal_value_new_empty();
 }
 
-// Shared by the interpreter op and the native (render-native-c) backend: throw a
-// ReferenceError naming the binding when `value` is the uninitialized sentinel.
-// A no-op (no completion change) otherwise; callers check vm->completion.
+// Throw a ReferenceError for the uninitialized binding. Callers read the
+// completion to propagate the throw.
 void mal_vm_op_throw_if_tdz(MalVm *vm, MalValue value, i32 name_string_index) {
     if (mal_value_is_empty(value)) mal_vm_throw_uninitialized(vm, mal_vm_string_constant(vm, name_string_index));
 }
@@ -2453,21 +2333,6 @@ static bool mal_vm_capture_chain_is_complete(MalEnv *env, const i32 *owners, i32
         env = scope->parent;
     }
     return env == nullptr;
-}
-
-bool mal_vm_closure_chain_has_owners(MalVm *vm, i32 function_index, MalEnv *creation_env) {
-    const MalFunction *definition = mal_vm_function(vm, function_index);
-    if (definition->closure_captures == nullptr) return false;
-    const i32 *owners = definition->closure_captures->owners;
-    MalEnv *env = creation_env;
-    for (i32 index = definition->closure_capture_owner_count - 1; index >= 0; index--) {
-        if (env == nullptr) return false;
-        bool terminal = mal_env_is_single_owner(env);
-        MalEnv *scope = terminal ? mal_env_untag_single_owner(env) : env;
-        if (scope->function_index != owners[index] || (terminal && index != 0)) return false;
-        env = scope->parent;
-    }
-    return true;
 }
 
 // A value display is terminal; its parent is the allocating function object.
@@ -2853,65 +2718,6 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
     }
     function->creation_env = env;
     return mal_value_from_function_object(function);
-}
-
-static __attribute__((noinline)) MalValue mal_vm_remember_closure(MalFunctionObject *function) {
-    mal_gc_remember_if_old(&function->object.header);
-    return mal_value_from_function_object(function);
-}
-
-static inline __attribute__((always_inline)) MalValue mal_vm_fill_frame_copy(
-    MalFunctionObject *function, const MalClosureCaptureValue *layout, i32 value_count,
-    const MalValue *values
-) {
-    MalEnv *captures = (MalEnv *) (function + 1);
-    captures->parent = (MalEnv *) function;
-    captures->function_index = MAL_ENV_CAPTURE_VALUES;
-    captures->slot_count = value_count;
-    captures->compact_parent = false;
-    captures->compact_chain_length = 0;
-    ((const MalClosureCaptureValue **)(void *) captures->slots)[0] = layout;
-    for (i32 i = 0; i < value_count; i++) {
-        MalValue value = values[layout[i].captured_index];
-        assert(!mal_value_is_empty(value));
-        atomic_init(&captures->slots[i + 1], value);
-    }
-    function->creation_env = captures;
-    // A cell born old remembers the values in its display. The call stays a tail
-    // call, so the fast path keeps no register live across it.
-    if (__builtin_expect(mal_heap_mark_is_old(mal_heap_mark_load(&function->object.header)), 0)) {
-        return mal_vm_remember_closure(function);
-    }
-    return mal_value_from_function_object(function);
-}
-
-static __attribute__((noinline)) MalValue mal_vm_create_function_from_frame_slow(
-    MalVm *vm, i32 function_index, const MalValue *values
-) {
-    const MalFunction *definition = mal_vm_function(vm, function_index);
-    const MalClosureCaptureLayout *layout = definition->closure_captures;
-    assert(layout != nullptr && layout->values != nullptr);
-    i32 value_count = layout->value_count;
-    assert(value_count > 0 && value_count <= 16);
-    MalFunctionObject *function = mal_vm_new_closure(
-        vm, function_index, definition,
-        sizeof(MalEnv) + ((usize) value_count + 1) * sizeof(MalValue));
-    return mal_vm_fill_frame_copy(function, layout->values, value_count, values);
-}
-
-// The compiler emits a frame copy only for a closure whose every capture is an
-// initialized immutable value in this frame, so the display is always complete
-// and the cell needs no room for an owner vector fallback.
-MalValue mal_vm_create_function_from_frame(MalVm *vm, i32 function_index, const MalValue *values) {
-    MalClosureMetadata *metadata = mal_vm_closure_metadata_row(vm, function_index);
-    MalFunctionObject *function = metadata != nullptr && metadata->capture_values != nullptr
-        ? mal_vm_try_take_closure(vm, function_index, metadata, metadata->frame_copy_size_class)
-        : nullptr;
-    if (__builtin_expect(function == nullptr, 0)) {
-        return mal_vm_create_function_from_frame_slow(vm, function_index, values);
-    }
-    return mal_vm_fill_frame_copy(
-        function, metadata->capture_values, metadata->capture_value_count, values);
 }
 
 void mal_op_create_function(MalCallable *callable, const MalInstruction *instruction) {
@@ -5444,68 +5250,6 @@ static MalValue mal_vm_rest_forward_argument(
     return slot < 0 ? args[index] : parameter_env->slots[slot];
 }
 
-MalCompletion mal_vm_op_call_rest_arguments(
-    MalVm *vm, MalValue callee, MalValue this_value, MalValue receiver,
-    const MalValue *args, i32 arg_count, i32 start, i32 flags,
-    MalValue *state, const MalValue *prefix, i32 prefix_count,
-    MalValue owner_callee, MalEnv *owner_env, i32 owner_index) {
-    bool apply = (flags & MAL_REST_FORWARD_APPLY) != 0;
-    bool construct = (flags & MAL_REST_FORWARD_CONSTRUCT) != 0;
-    bool mapped = (flags & MAL_REST_FORWARD_MAPPED) != 0;
-    const MalFunction *owner = mapped ? mal_vm_function(vm, owner_index) : nullptr;
-    bool mapped_values = mapped && owner->mapped_argument_count > 0;
-    MalEnv *parameter_env = mapped_values ? mal_vm_capture_owner(owner_env, owner_index) : nullptr;
-    i32 count = arg_count > start ? arg_count - start : 0;
-    i32 base = vm->value_stack_size;
-    if (mal_value_is_undefined(*state)
-        && prefix_count <= vm->value_stack_capacity - base
-        && count <= vm->value_stack_capacity - base - prefix_count
-        && mal_vm_rest_arguments_can_forward(vm, callee, this_value, apply)) {
-        if (prefix_count == 0 && !mapped_values) return construct
-            ? mal_vm_construct_value(vm, callee, count > 0 ? args + start : nullptr, count)
-            : mal_vm_call_value(vm, apply ? this_value : callee,
-                apply ? receiver : this_value, count > 0 ? args + start : nullptr, count);
-        for (i32 i = 0; i < prefix_count; i++) vm->value_stack[base + i] = prefix[i];
-        if (mapped_values) {
-            for (i32 i = 0; i < count; i++)
-                vm->value_stack[base + prefix_count + i] =
-                    mal_vm_rest_forward_argument(args, start + i, owner, parameter_env);
-        } else if (count > 0) {
-            memcpy(&vm->value_stack[base + prefix_count], args + start, (usize) count * sizeof(MalValue));
-        }
-        vm->value_stack_size = base + prefix_count + count;
-        MalCompletion completion = construct
-            ? mal_vm_construct_value(vm, callee, &vm->value_stack[base], prefix_count + count)
-            : mal_vm_call_value(vm, apply ? this_value : callee, apply ? receiver : this_value,
-                &vm->value_stack[base], prefix_count + count);
-        vm->value_stack_size = base;
-        return completion;
-    }
-
-    MalValue roots[4] = {callee, this_value, receiver, owner_callee};
-    MalRootSpan root, state_root, prefix_root;
-    mal_gc_root(&root, roots, countof(roots));
-    mal_gc_root(&state_root, state, 1);
-    mal_gc_root(&prefix_root, (MalValue *) prefix, prefix_count);
-    // Exposure makes the same object authoritative, including after a protocol guard recovers.
-    if (mal_value_is_undefined(*state))
-        *state = mal_vm_rest_forward_state(vm, args, arg_count, start, flags,
-            owner_callee, owner_env, owner_index);
-    MalCompletion completion;
-    if (apply) {
-        MalValue call_args[2] = {receiver, *state};
-        completion = mal_vm_call_value(vm, callee, this_value, call_args, 2);
-    } else if (construct) {
-        completion = mal_vm_op_construct_spread_iterable(vm, callee, *state, prefix, prefix_count);
-    } else {
-        completion = mal_vm_op_call_spread_iterable(vm, callee, this_value, *state, prefix, prefix_count);
-    }
-    mal_gc_unroot(&prefix_root);
-    mal_gc_unroot(&state_root);
-    mal_gc_unroot(&root);
-    return completion;
-}
-
 void mal_op_call_rest_arguments(MalCallable *callable, const MalInstruction *instruction) {
     MalVm *vm = callable->vm;
     MalValue callee = callable->registers[instruction->as.call_rest_arguments.callee];
@@ -7659,9 +7403,8 @@ static MalValue mal_vm_op_load_property_keyed(MalVm *vm, MalValue object_value, 
     return mal_value_new_undefined();
 }
 
-// Spec Get over a value with an already-evaluated key value, returning the
-// result (undefined on a non-coercible key or a throw — the caller propagates
-// vm->completion). Shared by the interpreter op and the native-C backend.
+// Get with an already-evaluated key. A conversion or lookup can throw, so
+// callers check vm->completion before using the returned value.
 MalValue mal_vm_op_load_property(MalVm *vm, MalValue object_value, MalValue key_value) {
     if (mal_value_is_nil(object_value)) {
         mal_error_throw_nullish(vm, object_value, key_value, false);
@@ -7881,66 +7624,6 @@ __attribute__((noinline)) MalValue mal_vm_loop_invariant_load_miss(
         return mal_object_field_load(holder, prop->slot);
     }
     return MAL_VALUE_EMPTY;
-}
-
-MalValue mal_vm_load_known_own_data_miss(MalObject *object, MalValue key_value, MalInlineCache *ic) {
-    assert(object->header.type == MAL_HEAP_OBJECT);
-    assert(mal_value_is_string(key_value));
-    MalKey key = mal_key_from_value(key_value);
-    u32 index;
-    if (mal_vm_string_to_array_index(mal_value_to_string(key_value), &index)) {
-        key = mal_key_index(index);
-    }
-    if (key.kind == MAL_KEY_STRING) {
-        i32 found = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
-        if (found >= 0) {
-            const MalShapeProp *prop = &object->shape->props[found];
-            if (prop->attrs & MAL_SHAPE_DEFERRED_DATA) {
-                return mal_object_materialize_deferred_data(object, prop->slot);
-            }
-            assert(!(prop->attrs & MAL_PROPERTY_ACCESSOR));
-            if (ic != nullptr) mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
-            return mal_object_field_load(object, prop->slot);
-        }
-    }
-    MalPropertyLookup own = mal_object_get_own(object, key);
-    assert(own.present && !(own.desc.flags & MAL_PROPERTY_ACCESSOR));
-    return own.desc.value;
-}
-
-void mal_vm_store_known_own_data_miss(
-    const MalVm *vm, MalObject *object, MalValue key_value, MalValue value, MalInlineCache *ic
-) {
-    assert(object->header.type == MAL_HEAP_OBJECT);
-    assert(mal_value_is_string(key_value));
-    MalKey key = mal_key_from_value(key_value);
-    u32 index;
-    if (mal_vm_string_to_array_index(mal_value_to_string(key_value), &index)) {
-        key = mal_key_index(index);
-    }
-    if (key.kind == MAL_KEY_STRING) {
-        i32 found = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_SET_OWN);
-        if (found >= 0) {
-            const MalShapeProp *prop = &object->shape->props[found];
-            if (prop->attrs & MAL_SHAPE_DEFERRED_DATA) {
-                MalPropertyDesc desc = mal_object_shaped_descriptor(object, prop);
-                desc.value = value;
-                mal_object_define_own(object, key, &desc);
-                return;
-            }
-            assert(!(prop->attrs & MAL_PROPERTY_ACCESSOR) && (prop->attrs & MAL_PROPERTY_WRITABLE));
-            mal_vm_object_slot_store(vm, object, prop->slot, value);
-            if (ic != nullptr) mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
-            return;
-        }
-    }
-    MalPropertyLookup own = mal_object_get_own(object, key);
-    assert(own.present && own.entry != nullptr && !(own.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-           (own.desc.flags & MAL_PROPERTY_WRITABLE));
-    mal_object_note_prototype_mutation(object);
-    own.desc.value = value;
-    mal_property_write_entry(mal_object_overflow(object), own.entry, &own.desc);
-    mal_gc_card(&object->header, value);
 }
 
 bool mal_vm_load_known_own_slot_miss(
@@ -8957,13 +8640,6 @@ bool mal_vm_probe_accessor_read_miss(
     return mal_vm_inherited_accessor_row_holds(receiver, key_value, ic, out);
 }
 
-bool mal_vm_probe_super_home_getter_miss(
-    MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
-) {
-    return mal_vm_probe_accessor_read(
-        vm, mal_vm_op_load_prototype(home), string_index, ic, false, out);
-}
-
 static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
     return ic->mode == MAL_IC_MODE_INHERITED_GETTER || ic->mode == MAL_IC_MODE_OWN_GETTER;
 }
@@ -9869,18 +9545,6 @@ static void mal_vm_callable_store_slot(MalObject *object, u32 slot, MalValue val
     mal_object_field_store_shaped(object, slot, value);
 }
 
-MAL_PRESERVE_MOST bool mal_vm_callable_try_store_static(
-    MalValue receiver, MalValue value, MalInlineCache *ic
-) {
-    if ((receiver & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE) return false;
-    MalObject *object = (MalObject *) mal_value_to_heap(receiver);
-    u32 slot;
-    if (!mal_vm_callable_store_row_slot(object, ic, &slot)) return false;
-    mal_perf_ic_store_mono_hit();
-    mal_vm_callable_store_slot(object, slot, value);
-    return true;
-}
-
 /*
  * A callable keeps its named own properties in shaped MalObject storage like a plain
  * object, so overwriting a writable data slot its shape lists is the whole [[Set]], and
@@ -10244,9 +9908,8 @@ void mal_vm_throw_refused_element(MalVm *vm, MalValue object, MalValue index) {
     mal_error_throw_refused(vm, object, mal_key_from_value(index), MAL_REFUSED_SET);
 }
 
-// Spec Set over a value with an already-evaluated key value, signalling a throw
-// through vm->completion. Shared by the interpreter op and the native-C backend
-// (which passes its statically-known strictness).
+// Set with an already-evaluated key and the assignment site's strictness.
+// Callers propagate any throw through vm->completion.
 void mal_vm_op_store_property(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict) {
     if (mal_value_is_nil(object_value)) {
         mal_error_throw_nullish(vm, object_value, key_value, true);
@@ -11145,21 +10808,6 @@ static void mal_vm_global_note_absent(MalVm *vm, i32 name_string_index) {
             .absent_prototype = mal_object_prototype(global_object),
             .absent_rows = table->entry_count,
         };
-}
-
-MalValue mal_vm_loop_invariant_global(MalVm *vm, i32 name_string_index) {
-    MalValue value;
-    if (mal_vm_global_data_property_cached(vm, name_string_index, &value)) return value;
-    MalGlobalBinding *binding = mal_vm_global_binding(vm, name_string_index);
-    // A lexical binding in its dead zone holds the empty value.
-    if (binding != nullptr) return *mal_vm_global_binding_slot(vm, binding);
-    MalObject *global_object;
-    MalKey key;
-    MalPropertyLookup own = mal_vm_global_dictionary_lookup(
-        vm, name_string_index, &global_object, &key);
-    return own.present && !(own.desc.flags & MAL_PROPERTY_ACCESSOR)
-        ? own.desc.value
-        : MAL_VALUE_EMPTY;
 }
 
 /*
@@ -12121,72 +11769,6 @@ void mal_vm_op_define_property_static(MalVm *vm, MalValue object_value,
         vm, object_value, key, value, enumerable, writable, configurable);
 }
 
-void mal_vm_receiver_fields_define(
-    MalVm *vm, MalValue receiver, MalReceiverFieldsCache *cache, MalString **keys, u32 count
-) {
-    MalObject *object = mal_value_to_object(receiver);
-    if (object->shape == mal_shape_root(&vm->heap) && count <= object->slot_capacity &&
-        mal_object_fields(object) != nullptr) {
-        MalShape *shape = mal_shape_from_string_keys(&vm->heap, keys, count);
-        bool inline_slots = shape != nullptr && shape->inline_count == count;
-        for (u32 index = 0; inline_slots && index < count; index++)
-            inline_slots = shape->props[index].slot == index;
-        if (inline_slots) {
-            *cache = (MalReceiverFieldsCache) {
-                .shape = shape,
-                .heap_identity = vm->heap.identity,
-                .heap_epoch = vm->heap.epoch,
-            };
-            MalValue *fields = mal_object_fields(object);
-            for (u32 index = 0; index < count; index++) fields[index] = MAL_VALUE_UNDEFINED;
-            object->shape = shape;
-            return;
-        }
-    }
-    for (u32 index = 0; index < count; index++) {
-        MalKey key = {.kind = MAL_KEY_STRING, .value = mal_value_from_string(keys[index])};
-        mal_vm_define_property_key(vm, receiver, key, MAL_VALUE_UNDEFINED, true, true, true);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    }
-}
-
-void mal_vm_op_define_property_static_cached(
-    MalVm *vm, MalDefinePropertyCache *cache, MalValue object_value,
-    i32 string_index, MalValue value, bool enumerable, bool writable,
-    bool configurable
-) {
-    if (!mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) ||
-        !enumerable || !writable || !configurable) {
-        mal_vm_op_define_property_static(
-            vm, object_value, string_index, value,
-            enumerable, writable, configurable);
-        return;
-    }
-
-    MalObject *object = mal_value_to_object(object_value);
-    if (cache->heap_identity == vm->heap.identity &&
-        cache->heap_epoch == vm->heap.epoch &&
-        mal_object_try_append_shaped_values(object, &cache->append, &value, 1)) {
-        return;
-    }
-
-    MalShape *source = object->shape;
-    MalKey key = {
-        .kind = MAL_KEY_STRING,
-        .value = mal_value_from_string(vm->string_constant_atoms[string_index]),
-    };
-    mal_vm_define_property_key(
-        vm, object_value, key, value, enumerable, writable, configurable);
-    if (vm->completion.kind == MAL_COMPLETION_THROW || object->shape == source ||
-        object->shape->inline_count == 0 ||
-        object->shape->props[object->shape->inline_count - 1].key != key.value ||
-        !mal_object_append_plan_init(&cache->append, source, object->shape, 1)) {
-        return;
-    }
-    cache->heap_identity = vm->heap.identity;
-    cache->heap_epoch = vm->heap.epoch;
-}
-
 void mal_op_define_property(MalCallable *callable, const MalInstruction *instruction) {
     mal_vm_op_define_property(
         callable->vm,
@@ -12310,13 +11892,6 @@ void mal_op_define_private(MalCallable *callable, const MalInstruction *instruct
         callable->registers[instruction->as.define_private.key],
         callable->registers[instruction->as.define_private.value]
     );
-}
-
-void mal_vm_op_init_private_fields(
-    MalVm *vm, MalValue object_value, i32 count, const MalValue *keys
-) {
-    if (count <= 0 || !mal_value_is_object(object_value)) return;
-    mal_vm_append_private_elements(vm, mal_value_to_object(object_value), (u32) count, keys, nullptr);
 }
 
 void mal_op_init_private_fields(MalCallable *callable, const MalInstruction *instruction) {
@@ -12585,16 +12160,6 @@ void mal_vm_op_yield_compiled(
     }
 }
 
-void mal_vm_op_terminal_yield_compiled(
-    MalVm *vm, MalGeneratorObject *generator, MalValue yielded) {
-    mal_gc_write_barrier(generator->activation.yielded_value);
-    generator->activation.yielded_value = yielded;
-    generator->activation.state = MAL_GENERATOR_COMPLETED;
-    generator->activation.terminal_yield_pending = true;
-    mal_gc_remember_if_old(&generator->object.header);
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-}
-
 void mal_vm_op_coroutine_return_compiled(MalVm *vm, MalGeneratorObject *generator, MalValue value) {
     MalValue roots[] = {mal_value_from_object((MalObject *) generator), value};
     MalRootSpan root_span;
@@ -12759,74 +12324,4 @@ void mal_vm_op_await_compiled(
     // a throw — a nested resume of the same compiled function, which then returns.)
     mal_async_function_await(vm, state, awaited);
     mal_gc_unroot(&root_span);
-}
-
-void mal_vm_op_await_bound_compiled(
-    MalVm *vm, MalHeapHeader *state, i32 value_dst, i32 mode_dst, i32 resume_ip,
-    i32 suspend_position_entry, MalEnv *env) {
-    // The suspension half of mal_vm_op_await_compiled. Keep the two in step; a
-    // shared helper changed how LTO inlined the await into the hot op.
-    MalCoroutineActivation *activation = mal_coroutine_activation(state);
-    activation->resume_value_register = value_dst;
-    activation->resume_mode_register = mode_dst;
-    activation->state = MAL_GENERATOR_SUSPENDED_YIELD;
-    activation->frame.instruction_pointer = resume_ip;
-    activation->frame.compiled_suspend_position_entry = suspend_position_entry + 1;
-    if (activation->frame.env != nullptr) {
-        mal_gc_write_barrier_env(activation->frame.env);
-    }
-    activation->frame.env = env;
-    mal_gc_remember_if_old(state);
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-}
-
-bool mal_vm_iterator_try_string_cursor_step_full(
-    MalVm *vm, MalIteratorObject *iterator, MalValue *value_out, bool *done_out
-) {
-    if (iterator->done) {
-        *value_out = MAL_VALUE_UNDEFINED;
-        *done_out = true;
-        return true;
-    }
-    MalString *string = mal_value_to_string(iterator->target);
-    MalStringCursor *cursor = iterator->string_cursor;
-    if (iterator->index >= string->length) {
-        if (cursor != nullptr) return false;
-        iterator->done = true;
-        *value_out = MAL_VALUE_UNDEFINED;
-        *done_out = true;
-        return true;
-    }
-    c16 unit;
-    if (cursor != nullptr) {
-        MalStringIterator *frontier = cursor->iterator;
-        if (frontier == nullptr) return false;
-        if (cursor->local >= frontier->current.length) {
-            // Enter only a flat leaf whose first unit hits: popping it pushes nothing, so
-            // hits stay allocation-free and misses leave the frontier untouched.
-            if (frontier->count == 0) return false;
-            const MalStringIteratorPart *next = &frontier->stack[frontier->count - 1];
-            if (next->string->storage >= MAL_STRING_STORAGE_DEPENDENT) return false;
-            c16 first = mal_string_flat_code_unit_at(next->string, next->offset);
-            if (mal_utf16_is_lead_surrogate(first) || mal_vm_cached_code_unit(vm, first) == nullptr) return false;
-            MalStringSegment segment;
-            if (!mal_string_cursor_segment(cursor, &segment)) return false;
-        }
-        MalStringIteratorPart *part = &frontier->current;
-        unit = mal_string_flat_code_unit_at(part->string, part->offset + cursor->local);
-    } else {
-        if (string->storage == MAL_STRING_STORAGE_CONS) return false;
-        unit = mal_string_code_unit_at(string, (usize) iterator->index);
-    }
-    if (mal_utf16_is_lead_surrogate(unit)) return false;
-    MalString *character = mal_vm_cached_code_unit(vm, unit);
-    if (character == nullptr) return false;
-    iterator->index++;
-    if (cursor != nullptr) {
-        cursor->local++;
-        cursor->position++;
-    }
-    *value_out = mal_value_from_string(character);
-    *done_out = false;
-    return true;
 }

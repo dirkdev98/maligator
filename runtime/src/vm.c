@@ -500,14 +500,6 @@ MalEnv *mal_env_new_compact(MalVm *vm, MalEnv *parent, i32 function_index, i32 c
     return mal_env_new_storage(vm, parent, function_index, count, true, nullptr);
 }
 
-MalEnv *mal_env_new_from_frame(
-    MalVm *vm, MalEnv *parent, i32 function_index, i32 count, bool compact, const MalValue *values
-) {
-    return mal_env_new_storage(
-        vm, parent, function_index, count,
-        compact || mal_env_inherits_compact_parent(vm, parent, function_index), values);
-}
-
 MalEnv *mal_env_new_with_object(MalVm *vm, MalEnv *parent, MalValue object,
     i32 function_index, i32 scope_index, i32 record_kind) {
     MalEnv *env = mal_env_new(vm, parent, MAL_ENV_WITH_OBJECT, MAL_ENV_RECORD_SLOTS);
@@ -4470,22 +4462,6 @@ static inline void mal_vm_dispatch_bytecode(
         , outer_realm
 #endif
     );
-}
-
-MalValue mal_vm_unreachable_native_entry(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalEnv *env, MalValue callee, void *entry_state
-) {
-    (void) vm;
-    (void) this_value;
-    (void) args;
-    (void) arg_count;
-    (void) new_target;
-    (void) env;
-    (void) callee;
-    (void) entry_state;
-    fputs("Maligator internal error: entered an unreachable native function\n", stderr);
-    abort();
 }
 
 /**
