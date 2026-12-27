@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, hash, randomUUID } from "node:crypto";
 import {
-	chmodSync,
 	closeSync,
 	constants,
 	copyFileSync,
@@ -468,21 +467,6 @@ export function artifactOutput(action: ArtifactAction, name: string): ArtifactOu
 	const output = action.outputs.find((candidate) => candidate.name === name);
 	if (output === undefined) throw new Error(`artifact action has no ${name} output`);
 	return output;
-}
-
-export function materializeArtifact(output: ArtifactOutput, destination: string): void {
-	mkdirSync(path.dirname(destination), { recursive: true });
-	const temporary = path.join(
-		path.dirname(destination),
-		`.materialize-${process.pid}-${randomUUID()}`,
-	);
-	try {
-		copyPrivately(output.path, temporary, output.size);
-		chmodSync(temporary, output.mode);
-		renameSync(temporary, destination);
-	} finally {
-		rmSync(temporary, { force: true });
-	}
 }
 
 function removeLockOwner(lock: string, owner: string): void {
