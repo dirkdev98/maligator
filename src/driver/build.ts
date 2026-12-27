@@ -2094,13 +2094,7 @@ class BuildRun {
 				trace.details.rediscoverBecause = `${prior.id} changed module format`;
 				return await this.#rediscover();
 			}
-			const candidateGoal = !this.#c.candidate
-				? undefined
-				: prior.path.endsWith(".json") && prior.commonJS
-					? "commonjs"
-					: dataModule(prior.id) !== undefined || scriptFile(prior.id) !== undefined
-						? "module"
-						: this.#fileGoal(prior.path);
+			const candidateGoal = this.#candidateGoal(prior, observed, prior.commonJS === true);
 			const node = this.#createNode(
 				prior.id,
 				prior.path,
@@ -2708,13 +2702,7 @@ class BuildRun {
 			});
 			return;
 		}
-		const candidateGoal = !this.#c.candidate
-			? undefined
-			: json
-				? "commonjs"
-				: !sourceFile || this.#c.options.scriptGoals !== undefined
-					? "module"
-					: this.#fileGoal(file);
+		const candidateGoal = this.#candidateGoal({ id, path: file }, observed, json);
 		const commonJS =
 			candidateGoal === undefined
 				? json || (sourceFile && this.#loadsCommonJS(file, observed))
@@ -2855,6 +2843,26 @@ class BuildRun {
 				this.#c.trace.frontend?.source(file),
 			);
 		});
+	}
+
+	/**
+	 * What the candidate parses a module as. Every way to its compile job has to ask this, as a
+	 * file that a build discovered as one goal would otherwise be edited as another. `isRequired`
+	 * tells the data that a CommonJS file loads from that of an import.
+	 */
+	#candidateGoal(
+		{ id, path: file }: Pick<HeadModule, "id" | "path">,
+		{ generated = false }: { readonly generated?: boolean },
+		isRequired: boolean,
+	): FileGoal | undefined {
+		if (!this.#c.candidate) return undefined;
+		if (file.endsWith(".json") && isRequired) return "commonjs";
+		// A build that is given the goals of its scripts has no CommonJS files.
+		return generated ||
+			dataModule(id) !== undefined ||
+			this.#c.options.scriptGoals !== undefined
+			? "module"
+			: this.#fileGoal(file);
 	}
 
 	#fileGoal(file: string): FileGoal {
@@ -3563,7 +3571,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						candidateGoal: node.commonJS
 							? "commonjs"
 							: (node.candidateGoal ??
-								(node.script ? "module" : this.#fileGoal(node.path))),
+								this.#candidateGoal(
+									node,
+									{ generated: this.#generatedSource(node.id) !== undefined },
+									false,
+								)),
 					}
 				: {}),
 			sourceBuiltin: sourceBuiltins.get(node.path),

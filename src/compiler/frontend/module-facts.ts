@@ -19,7 +19,7 @@ import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
 
 interface Mentions {
-	readonly names: Set<string>;
+	readonly names: ReadonlySet<string>;
 	readonly writes?: ReadonlySet<string>;
 	readonly nestedWrites?: ReadonlySet<string>;
 	readonly directEval: boolean;
@@ -36,6 +36,15 @@ interface MentionRange {
 }
 
 const localsByPosition = new WeakMap<SealedBody, Int32Array>();
+
+/**
+ * What a whole function mentions, which is the same for each version of the module that has its
+ * body. `constructors` are the offsets in it of keys that only its text tells the spelling of.
+ */
+interface WholeMentions extends Mentions {
+	readonly constructors: ReadonlyArray<number>;
+}
+const wholeMentions = new WeakMap<SealedBody, WholeMentions>();
 
 /**
  * By the number of a name: the last collection that has it. The functions of a module repeat most
@@ -78,6 +87,10 @@ export function moduleMentions(
 	source?: string,
 	origin = 0,
 ): Mentions {
+	const isWhole =
+		range === undefined && skip === undefined && !hasRewritten(root, embeds);
+	const known = isWhole ? wholeMentions.get(root.body) : undefined;
+	if (known !== undefined) return spelled(known, source, origin);
 	const found = new FoundMentions(table, source);
 	found.pending.push({ written: root, origin });
 	for (let own = true; found.pending.length > 0; own = false) {
@@ -88,12 +101,107 @@ export function moduleMentions(
 		else if (own) found.addPart(written, origin, range, rewritten, skip);
 		else found.addPart(written, origin, undefined, rewritten, undefined, false);
 	}
-	return found;
+	const { names, writes, nestedWrites, directEval } = found;
+	const constructors = found.constructors.map((at) => at - origin);
+	const mentions = { names, writes, nestedWrites, directEval, constructors };
+	if (isWhole) wholeMentions.set(root.body, mentions);
+	return spelled(mentions, source, origin);
+}
+
+/** Adds the keys to `mentions` of which `source` tells that they are identifiers. */
+function spelled(
+	mentions: WholeMentions,
+	source: string | undefined,
+	origin: number,
+): Mentions {
+	const { names, constructors } = mentions;
+	const isAdded =
+		!names.has("constructor") &&
+		constructors.some((at) => identifierKey(source, origin + at));
+	return isAdded ? { ...mentions, names: new Set(names).add("constructor") } : mentions;
+}
+
+/** Whether a function or one in it has a read of an asset, whose name is another one there. */
+function hasRewritten(
+	root: FunctionHir,
+	embeds: ModuleEmbeds["reads"] | undefined,
+): boolean {
+	if (embeds === undefined || embeds.size === 0) return false;
+	const pending = [root];
+	for (const { body, functions } of pending) {
+		if (embeds.has(body)) return true;
+		for (const written of functions) pending.push(written);
+	}
+	return false;
+}
+
+interface ModuleWrites {
+	/** The names that the code of the module assigns itself, outside of its classes. */
+	readonly writes: Set<string>;
+	/** Those that a class or function in that code assigns. */
+	readonly nestedWrites: Set<string>;
+	readonly directEval: boolean;
+}
+
+/**
+ * What the code of a module assigns, but for the operations that `skip` leaves out. A function has
+ * in its tables what it assigns, so the only operations that this reads are those of the module.
+ */
+export function moduleWrites(
+	program: FunctionHir,
+	table: NameTable,
+	skip?: ReadonlyMap<number, number>,
+): ModuleWrites {
+	const writes = new Set<string>();
+	const nestedWrites = new Set<string>();
+	let directEval = false;
+	const pending: Array<FunctionHir> = [];
+	const elements = new ClassElements();
+	const reader = new BodyReader(program.body, table);
+	while (reader.next()) {
+		const next = skip?.get(reader.pc);
+		if (next !== undefined) {
+			reader.seek(next - 1);
+			continue;
+		}
+		const { op, operand } = reader;
+		switch (op) {
+			case HirOp.Function:
+				pending.push(program.functions[operand]!);
+				break;
+			case HirOp.Class:
+			case HirOp.ClassBody:
+			case HirOp.EndClass:
+				elements.enter(op);
+				break;
+			case HirOp.WriteBinding:
+			case HirOp.SetBinding:
+			case HirOp.UpdateBinding:
+				if (reader.isAssigned(operand))
+					(elements.isInside ? nestedWrites : writes).add(reader.bindingName(operand));
+				break;
+			case HirOp.EvalCallee:
+				directEval = true;
+				break;
+		}
+	}
+	while (pending.length > 0) {
+		const { body, functions } = pending.pop()!;
+		const reader = new BodyReader(body, table);
+		directEval ||= (reader.header(Header.flags) & BodyFlag.containsDirectEval) !== 0;
+		const locals = reader.header(Header.locals);
+		for (let operand = -reader.header(Header.outers); operand < locals; operand++)
+			if (reader.isAssigned(operand)) nestedWrites.add(reader.bindingName(operand));
+		for (const written of functions) pending.push(written);
+	}
+	return { writes, nestedWrites, directEval };
 }
 
 /** Collects the mentions of a function or a part of one, and of the functions in it. */
 class FoundMentions implements Mentions {
 	readonly names = new Set<string>();
+	/** Where the keys called `constructor` are. */
+	readonly constructors: Array<number> = [];
 	writes: Set<string> | undefined;
 	nestedWrites: Set<string> | undefined;
 	directEval = false;
@@ -127,7 +235,7 @@ class FoundMentions implements Mentions {
 					break;
 				case HirOp.Member:
 					if (elements.isConstructor(reader.operand))
-						this.#addKey("constructor", origin + reader.position);
+						this.constructors.push(origin + reader.position);
 					break;
 				case HirOp.Class:
 				case HirOp.ClassBody:
@@ -198,7 +306,7 @@ class FoundMentions implements Mentions {
 					break;
 				case HirOp.Member:
 					if (elements.isConstructor(operand))
-						this.#addKey("constructor", origin + reader.position);
+						this.constructors.push(origin + reader.position);
 					break;
 				case HirOp.Class:
 				case HirOp.ClassBody:
@@ -277,10 +385,6 @@ class FoundMentions implements Mentions {
 		collected[name] = this.#collection;
 		const text = this.#table.text(name);
 		if (!text.startsWith("#")) this.names.add(text);
-	}
-
-	#addKey(name: string, at: number): void {
-		if (identifierKey(this.#source, at)) this.names.add(name);
 	}
 
 	#addMeta(op: number): void {

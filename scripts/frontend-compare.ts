@@ -19,7 +19,6 @@ import { parseTest262Manifest } from "../src/test262/selection.ts";
 import { test262Expectation } from "../src/test262/verdict.ts";
 import {
 	analyzeOptions,
-	argumentsSourceProjections,
 	classBindingOrderComparison,
 	controlGrammar,
 	DELETED_SUPER_CALL_NAME,
@@ -40,8 +39,8 @@ import {
 	reportPath,
 	scriptVarOrderComparison,
 	sourcePaths,
-	staticBlockVarProjections,
 } from "../tests/compiler/frontend-evidence.ts";
+import { argumentsRecordComparison, staticBlockCellComparison } from "../tests/compiler/frontend-evidence-cells.ts";
 import type {
 	Goal,
 	Outcome,
@@ -425,7 +424,12 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 				},
 				{ candidate, control },
 			);
-		const reference = deletedSuper ?? right;
+		let reference = deletedSuper ?? right;
+		const recordExclusions = (projected: { control: LoweredDeclaration; exclusions: ReadonlySet<string> }) => {
+			reference = projected.control;
+			for (const name of projected.exclusions)
+				if (!exclusions.includes(name)) exclusions.push(name);
+		};
 		let row = compare(reference);
 		if (
 			"before" in row &&
@@ -434,9 +438,16 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 		) {
 			const numbered = classBindingOrderComparison(input, left, reference);
 			if (numbered !== undefined) {
-				row = compare(numbered.control);
-				for (const name of numbered.exclusions)
-					if (!exclusions.includes(name)) exclusions.push(name);
+				recordExclusions(numbered);
+				row = compare(reference);
+			}
+		}
+		if ("before" in row && row.before !== undefined && /\.ir\./.test(row.before)) {
+			const mapped = argumentsRecordComparison(input, left, reference) ??
+				staticBlockCellComparison(input, left, reference);
+			if (mapped !== undefined) {
+				recordExclusions(mapped);
+				row = compare(reference);
 			}
 		}
 		accountFunctions(totals, row, countFunctions(right));
@@ -697,22 +708,7 @@ function differenceGroup(path: string) {
 }
 
 function compareTest262Record(input: SourceInput) {
-	const original = compareWhole(input, emptyTotals(), true);
-	if (
-		original.status !== "bothAccepted" ||
-		(original.before === undefined && original.after === undefined)
-	)
-		return original;
-	for (const { name, text } of [
-		...argumentsSourceProjections(input),
-		...staticBlockVarProjections(input),
-	]) {
-		const projected = compareWhole({ ...input, text }, emptyTotals(), true);
-		if (projected.status === "bothAccepted" &&
-			projected.before === undefined && projected.after === undefined)
-			return { ...projected, exclusions: [...projected.exclusions, name] };
-	}
-	return original;
+	return compareWhole(input, emptyTotals(), true);
 }
 
 function recordSweep(

@@ -4,6 +4,7 @@ import { isProjectModule, isTypeScript } from "../graph.ts";
 import { mayWriteLocked } from "../locked-write-policy.ts";
 import { loadsCommonJS } from "../packages.ts";
 import type { RequestAliases } from "../request-names.ts";
+import { mayWriteLockedTyped } from "./module-locked-writes.ts";
 import type { NameTable } from "./names.ts";
 import { parseProgram } from "./parser.ts";
 import type { ParsedProgram, ParseOptions } from "./parser.ts";
@@ -30,14 +31,21 @@ export function fileGoal(file: string, packageType: unknown): FileGoal {
 	return detect ? "detect" : commonJS ? "commonjs" : "module";
 }
 
+/** Whether a file can write to a locked name, with its types if it has any. */
+export function mayWriteLockedIn(file: string, text: string): boolean {
+	return isTypeScript(file) ? mayWriteLockedTyped(text) : mayWriteLocked(text);
+}
+
 export function needsModuleStatementBoundaries(
 	file: string,
 	text: string,
 	enums: boolean,
-	writesLocked = () => mayWriteLocked(text),
+	writesLocked = () => mayWriteLockedIn(file, text),
 ): boolean {
-	return (enums && text.includes("||") && /\bvar\b/.test(text)) ||
-		(isProjectModule(file) && /\bif\b/.test(text) && writesLocked());
+	return (
+		(enums && text.includes("||") && /\bvar\b/.test(text)) ||
+		(isProjectModule(file) && /\bif\b/.test(text) && writesLocked())
+	);
 }
 
 /** An undecided file first uses the CommonJS wrapper, then has one syntax-driven Module attempt. */
@@ -85,8 +93,13 @@ export function parseModuleGoal(
 			runtimeImports: options.runtimeImports,
 			directEval: options.directEval,
 			statementBoundaries:
-				!options.runtimeImports && !options.mutablePrimordials &&
-				needsModuleStatementBoundaries(file, text, format === "module" && !options.directEval),
+				!options.runtimeImports &&
+				!options.mutablePrimordials &&
+				needsModuleStatementBoundaries(
+					file,
+					text,
+					format === "module" && !options.directEval,
+				),
 			aliases: options.aliases,
 		};
 		const resident =

@@ -732,10 +732,7 @@ export class Binder {
 		if (this.#capturesEnd > mark)
 			for (let index = held; index < this.#held.length; index++) {
 				const name = this.#held[index]!;
-				// Code of an open class can't change the name that this has for itself.
-				const scope = this.#rows[this.#rowOf(name) + Row.scope]! * SCOPE_LENGTH;
-				if (this.#scopes[scope + Scope.kind] !== ScopeKind.class)
-					this.#share(name, mark, NEVER, NEVER);
+				if (!this.#isOwnClassName(name)) this.#share(name, mark, NEVER, NEVER);
 			}
 		this.#held.length = held;
 	}
@@ -767,15 +764,27 @@ export class Binder {
 			row !== 0;
 			row = rows[row + Row.previous]!
 		)
-			for (let op = tested; op < updated; op++)
-				if (
-					ASSIGNS[writer.op(op)] === 1 &&
-					writer.operand(op) === rows[row + Row.slot] &&
-					!this.#waitingFrom(writer, tested).has(op)
-				) {
-					rows[row + Row.written] = writer.length;
-					break;
-				}
+			if (this.#isAssignedIn(writer, row, tested, updated))
+				rows[row + Row.written] = writer.length;
+	}
+
+	/** Whether an operation from `index` on, and before `end`, assigns what `row` declares. */
+	#isAssignedIn(writer: BodyWriter, row: number, index: number, end: number): boolean {
+		const slot = this.#rows[row + Row.slot];
+		for (let op = index; op < end; op++)
+			if (
+				ASSIGNS[writer.op(op)] === 1 &&
+				writer.operand(op) === slot &&
+				!this.#waitingFrom(writer, index).has(op)
+			)
+				return true;
+		// A block of a class can have a `var` of the name later on, so its uses wait for their slot.
+		const at = this.#rows[row + Row.name]! * NAME_LENGTH;
+		if (this.#names[at + Name.function] !== this.#level) return false;
+		let use = this.#names[at + Name.use]!;
+		for (; use > index; use = writer.operand(use - 1))
+			if (use <= end && ASSIGNS[writer.op(use - 1)] === 1) return true;
+		return false;
 	}
 
 	/** Whether the innermost scope has the names of the loop at `loop`, and not of one around it. */
@@ -813,9 +822,21 @@ export class Binder {
 			// The last capture of a name stands for all of them.
 			if (this.#names[name * NAME_LENGTH + Name.capture] !== entry) continue;
 			const isFresh = isHead && this.#rows[this.#rowOf(name) + Row.scope] === this.#scope;
-			if (!isFresh && this.#isWritten(writer, name, from, head, body))
-				this.#share(name, mark, from, time);
+			if (isFresh || !this.#isWritten(writer, name, from, head, body)) continue;
+			if (this.#isOwnClassName(name)) {
+				let last = entry;
+				while (last >= mark && captures[last + Capture.op]! > head && captures[last + Capture.op]! <= body)
+					last = captures[last + Capture.previous]!;
+				if (last < mark) continue;
+			}
+			this.#share(name, mark, from, time);
 		}
+	}
+
+	/** Whether `name` is that of an open class for itself, which code in it can't change. */
+	#isOwnClassName(name: number): boolean {
+		const scope = this.#rows[this.#rowOf(name) + Row.scope]! * SCOPE_LENGTH;
+		return this.#scopes[scope + Scope.kind] === ScopeKind.class;
 	}
 
 	/**
@@ -1139,7 +1160,8 @@ export class Binder {
 			for (let op = from; op < head; op++)
 				if (
 					(ASSIGNS[writer.op(op)] === 1 || writer.op(op) === HirOp.InitializeBinding) &&
-					writer.operand(op) === this.#rows[row + Row.slot]
+					writer.operand(op) === this.#rows[row + Row.slot] &&
+					!this.#waitingFrom(writer, from).has(op)
 				)
 					return true;
 		}

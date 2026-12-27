@@ -4,6 +4,7 @@ import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram } from "../compiler/frontend/parser.ts";
 import type { ResidentModule } from "../compiler/frontend/resident.ts";
 import { TypeEdits } from "../compiler/frontend/type-syntax-edits.ts";
+import { lineStarts } from "../compiler/source-locations.ts";
 
 /**
  * One accepted version of a module as bytes, for a worker that doesn't have it: one of another
@@ -115,9 +116,9 @@ export class DamagedResident extends Error {
 }
 
 /**
- * Reads what `encodeResident` wrote. It checks that the parts fit each other. What is in a body is
- * for `verifyFunction` to check before anything lowers it, so that one which stays as it is costs
- * nothing per operation.
+ * Reads what `encodeResident` wrote. It checks that the parts fit each other and the text. What is
+ * in a body is for `verifyFunction` to check before anything lowers it, so that one which stays as
+ * it is costs nothing per operation.
  */
 export function decodeResident(bytes: Uint8Array, names: NameTable): ResidentModule {
 	if (bytes.length < PREFIX * WORD) throw new DamagedResident("it is cut off");
@@ -147,10 +148,11 @@ export function decodeResident(bytes: Uint8Array, names: NameTable): ResidentMod
 	const columns: Array<Int32Array> = [];
 	let end = 0;
 	for (const length of data.lengths) {
-		if (length < 0 || end + length > words.length)
+		if (!Number.isInteger(length) || length < 0 || end + length > words.length)
 			throw new DamagedResident("a column is outside of the words");
 		columns.push(words.subarray(end, (end += length)));
 	}
+	if (end !== words.length) throw new DamagedResident("no column has the last words");
 	const parsed = restored(data.parsed, columns, names.id) as Omit<
 		ParsedProgram,
 		"names" | "typeEdits"
@@ -162,8 +164,10 @@ export function decodeResident(bytes: Uint8Array, names: NameTable): ResidentMod
 		ResidentModule["options"],
 		"names"
 	>;
+	const text = decoder.decode(bytes.subarray(textStart));
+	verifyPlaces(text, parsed, typeEdits);
 	return {
-		text: decoder.decode(bytes.subarray(textStart)),
+		text,
 		options: { ...options, names },
 		parsed: {
 			...parsed,
@@ -171,6 +175,51 @@ export function decodeResident(bytes: Uint8Array, names: NameTable): ResidentMod
 			...(typeEdits === undefined ? {} : { typeEdits: TypeEdits.of(typeEdits) }),
 		},
 	};
+}
+
+/**
+ * Checks the places that a parse goes by when it takes functions over. It doesn't look at their
+ * text then, so one that ends too late would take the code after it out of the program.
+ */
+function verifyPlaces(
+	text: string,
+	{ functions, program, templateSites = [] }: Omit<ParsedProgram, "names" | "typeEdits">,
+	typeEdits: TypeEdits["columns"] | undefined,
+): void {
+	const isAscending = (...places: ReadonlyArray<number>) =>
+		places.every(
+			(place, index) =>
+				Number.isInteger(place) &&
+				place >= (places[index - 1] ?? 0) &&
+				place <= text.length,
+		);
+	let last = 0;
+	for (const { body, start, end } of functions) {
+		if (!isAscending(last, start, end) || start + body[Header.length]! !== end)
+			throw new DamagedResident("a function isn't where it says");
+		last = end;
+	}
+	const lines = lineStarts(text);
+	if (
+		lines.length !== program.lineStarts.length ||
+		!lines.every((start, line) => start === program.lineStarts[line])
+	)
+		throw new DamagedResident("the lines aren't those of the text");
+	const { ranges, replacements } = typeEdits ?? { ranges: [], replacements: [] };
+	if (
+		ranges.length !== 2 * replacements.length ||
+		!replacements.every((_, edit) => isAscending(ranges[2 * edit]!, ranges[2 * edit + 1]!))
+	)
+		throw new DamagedResident("a type is outside of the text");
+	if (
+		!templateSites.every(({ quasi }) => text[quasi] === "`") ||
+		!(program.dynamicImports ?? []).every(
+			({ start, sourceStart }) =>
+				isAscending(start, sourceStart) && text.startsWith("import", start),
+		) ||
+		![...(program.embedCalls ?? [])].every(([, { start, end }]) => isAscending(start, end))
+	)
+		throw new DamagedResident("a site isn't where it says");
 }
 
 /**

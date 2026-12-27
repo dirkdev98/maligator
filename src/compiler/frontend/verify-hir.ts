@@ -1,3 +1,4 @@
+import { COMMONJS_WRAPPER } from "../graph.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { VisibleKind } from "./closure-plan.ts";
 import {
@@ -33,6 +34,9 @@ interface Region {
 	hasSubstitution: boolean;
 	/** How far a class is, as a `ClassState`. */
 	classState: number;
+	hasConstructor?: boolean;
+	readonly superArguments: boolean;
+	patternKind?: HirOp;
 }
 
 const ClassState = {
@@ -62,7 +66,7 @@ export function verifyFunction(root: FunctionHir, names: NameTable): void {
 	const functions = [root];
 	for (const { body, functions: written } of functions) {
 		verifyHir(body, names);
-		functions.push(...written);
+		for (const child of written) functions.push(child);
 	}
 	for (const { body, functions: written } of functions) {
 		const reader = new BodyReader(body, names);
@@ -129,6 +133,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	const hasPatternParameters = (flags & BodyFlag.parameterPatterns) !== 0;
 	const resourceEnds = (flags & BodyFlag.resources) !== 0 ? new Set<number>() : undefined;
 	const hasParameterPrologue = hasPatternParameters || (flags & (BodyFlag.parameterDefaults | BodyFlag.restParameter)) !== 0;
+	if (hasParameterPrologue && field(Header.operations) === 0) fail("missing formal parameters");
 	if (flags & ~BODY_FLAGS) fail("unknown flags");
 	const notOfArrow =
 		BodyFlag.generator | BodyFlag.method | BodyFlag.boxesReceiver | BodyFlag.arguments;
@@ -144,7 +149,9 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	let hasStarted = !isGenerator;
 	if (!isName(field(Header.name))) fail("the function has no name");
 	if (field(Header.parameters) > locals) fail("more parameters than locals");
-	if (field(Header.entry) >= length) fail("the entry lies outside the function");
+	const emptyWrapper = length === 0 && reader.name(field(Header.name)) === COMMONJS_WRAPPER;
+	if (emptyWrapper ? field(Header.entry) !== 0 : field(Header.entry) >= length)
+		fail("the entry lies outside the function");
 	/** How many locals are the object of the arguments. */
 	let objects = 0;
 	/** How many are the `this` of a derived constructor. */
@@ -166,7 +173,8 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		if (isLexical(kind) || kind === LocalKind.function) undeclared.add(slot);
 		else if (!reader.isOwnLocal(slot) && (flags & (BodyFlag.parameterDefaults | BodyFlag.staticBlocks)) === 0)
 			fail(`local ${slot} is in a block`);
-		if (!inRange(reader.localPosition(slot), length))
+		if (!inRange(reader.localPosition(slot), length) &&
+			!(emptyWrapper && slot < field(Header.parameters) && reader.localPosition(slot) === 0))
 			fail(`local ${slot} lies outside the function`);
 		if (!inRange(scope, reader.localPosition(slot) + 1))
 			fail(`local ${slot} lies outside its scope`);
@@ -178,10 +186,13 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		fail(`${receivers} locals are the receiver`);
 
 	const outside = new Set<number>();
-	for (let slot = 0; slot < outers; slot++) {
+	const outerCount = outers + field(Header.mentions);
+	for (let slot = 0; slot < outerCount; slot++) {
 		const name = reader.outerName(slot);
 		if (!isName(name)) fail(`outer slot ${slot} has no name`);
-		if (outside.size === outside.add(reader.tableName(name)).size)
+		if (!inRange(reader.outerPosition(slot), length))
+			fail(`outer slot ${slot} lies outside the function`);
+		if (slot < outers && outside.size === outside.add(reader.tableName(name)).size)
 			fail(`outer slot ${slot} has the name of another one`);
 	}
 
@@ -203,6 +214,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	let made = 0;
 	/** The operation before the current one. */
 	let before = 0;
+	let closedSuperArguments = false;
 	/** The open regions, innermost last. */
 	const regions: Array<Region> = [];
 	/** Those that a jump can leave. */
@@ -262,6 +274,9 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		const isOuter = operation.operand === OperandKind.binding && operand < 0;
 		if (isOuter ? !inRange(~operand, outers) : !inRange(operand, size))
 			fail(`@${pc}: ${name} ${operand}`);
+		if ((op === HirOp.DynamicImport || op === HirOp.SourceImport || op === HirOp.DeferImport) &&
+			operand > 1)
+			fail(`@${pc}: ${name} has too many arguments`);
 		if (op === HirOp.EvalCallee && reader.bindingName(operand) !== "eval")
 			fail(`@${pc}: ${name} without an eval identifier`);
 		if (op === HirOp.With &&
@@ -272,7 +287,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		if (height < pops) fail(`@${pc}: ${name} finds ${height} values`);
 		if (operation.operand === OperandKind.depth && height <= operand)
 			fail(`@${pc}: ${name} looks below ${height} values`);
-		if (operation.operand === OperandKind.name && op !== HirOp.String &&
+		if (operation.operand === OperandKind.name && op !== HirOp.String && op !== HirOp.ImportLiteral &&
 			op !== HirOp.ObjectName && op !== HirOp.MemberName && op !== HirOp.PatternKey &&
 			op !== HirOp.TemplateString &&
 			op !== HirOp.TemplateText && op !== HirOp.TemplateRaw && op !== HirOp.RegExpPattern &&
@@ -287,6 +302,9 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			reader.seek(operand);
 			if (reader.op !== HirOp.EndDisposal || reader.operand > pc)
 				fail(`@${pc}: ${name} outside a disposal scope`);
+			reader.seek(pc + 1);
+			if (reader.op !== HirOp.InitializeBinding || !inRange(reader.operand, locals))
+				fail(`@${pc}: ${name} without a resource binding`);
 			reader.seek(pc);
 			resourceEnds.add(operand);
 		}
@@ -294,11 +312,14 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			fail(`@${pc}: ${name} without a disposal scope`);
 		if (op === HirOp.ArrayPattern && operand > PatternBinding.assign)
 			fail(`@${pc}: ${name} has no binding mode`);
-		if (op === HirOp.CallUpdate && (operand < 0 || operand > 3))
+		if (op === HirOp.CallUpdate && operand > 3)
 			fail(`@${pc}: ${name} has no update mode`);
+		let patternKind: HirOp | undefined;
 		if (op === HirOp.Pattern) {
 			reader.next();
-			if (reader.op !== HirOp.ObjectPattern && reader.op !== HirOp.ArrayPattern)
+			if (reader.op === HirOp.ObjectPattern || reader.op === HirOp.ArrayPattern)
+				patternKind = reader.op;
+			else
 				fail(`@${pc}: ${name} has no object or array`);
 			reader.seek(pc);
 		}
@@ -311,7 +332,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			if (!isReceiver) fail(`@${pc}: ${name} of another binding`);
 		}
 		if ((before === HirOp.SuperTarget && op !== HirOp.Array) ||
-			((op === HirOp.SuperCall || op === HirOp.InheritedSuperCall) && before !== HirOp.EndArray))
+			((op === HirOp.SuperCall || op === HirOp.InheritedSuperCall) !== closedSuperArguments))
 			fail(`@${pc}: ${name} has no arguments of super`);
 		if ((op === HirOp.FieldValue) !== ((flags & BodyFlag.fieldInitializer) !== 0 && pc === field(Header.operations) - 1))
 			fail(`@${pc}: ${name} at the end of an initializer`);
@@ -342,13 +363,13 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 				fail(`@${pc}: ${name} for a lexical local`);
 			undeclared.delete(operand);
 		}
-		before = op;
 		if (op === HirOp.StartGenerator) {
 			if (hasStarted) fail(`@${pc}: ${name} in no generator, or twice`);
 			hasStarted = true;
 		}
 		const isYield = op === HirOp.Yield || op === HirOp.YieldDelegate;
-		if (isYield ? !isGenerator || !hasStarted : op === HirOp.Await && !(flags & BodyFlag.async))
+		const isAwait = op === HirOp.Await || op === HirOp.ForAwaitOf || op === HirOp.AwaitUsing;
+		if (isYield ? !isGenerator || !hasStarted : isAwait && !(flags & BodyFlag.async))
 			fail(`@${pc}: ${name} in a function that can't suspend there`);
 		if (op === HirOp.Continue && !targets.at(-1 - operand)!.isLoop)
 			fail(`@${pc}: ${name} to what is no loop`);
@@ -391,7 +412,11 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		const region = regions.at(-1);
 		if ((op >= HirOp.Array && op <= HirOp.EndTaggedMethod) || region?.literalState !== undefined)
 			checkLiteralOp(reader, region, fail);
-		if (region?.start === HirOp.Class) checkClassOp(reader, region, fail);
+		if (region?.start === HirOp.Class) checkClassOp(reader, region, before, fail);
+		if (op === HirOp.PatternHole && region?.patternKind !== HirOp.ArrayPattern ||
+			(op === HirOp.PatternKey || op === HirOp.ComputedPatternKey) &&
+				region?.patternKind !== HirOp.ObjectPattern)
+			fail(`@${pc}: ${name} in the wrong kind of pattern`);
 		if (region?.start === HirOp.Switch && op !== HirOp.Case && op !== HirOp.DefaultBody && op !== HirOp.EndSwitch)
 			fail(`@${pc}: ${name} outside a switch clause`);
 		if (op === HirOp.PatternElement || op === HirOp.PatternRest || op === HirOp.LoopValue || op === HirOp.LoopCallTarget) {
@@ -409,7 +434,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		height += operation.pushes - pops;
 		highest = Math.max(highest, height);
 		if (operation.pushes === 0 && height !== (region?.statementBase ?? 0) &&
-			op !== HirOp.Link && op !== HirOp.Pattern)
+			op !== HirOp.Link && op !== HirOp.Pattern && op !== HirOp.RequireName)
 			fail(`@${pc}: ${name} leaves ${height} values`);
 		if (operation.ends) {
 			if (region === undefined || !operation.ends.includes(region.start))
@@ -420,6 +445,14 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			// What a region depends on stays below it for its end. Only the rest of a chain and a
 			// logical assignment take that themselves, and leave one value in place of it.
 			const isAssignment = op === HirOp.EndLogical && operand === 1;
+			if (op === HirOp.EndLogical || op === HirOp.Otherwise || op === HirOp.EndChoose) {
+				const saved = isAssignment
+					? before === HirOp.AssignElement ? 2 :
+						before === HirOp.AssignNamed || before === HirOp.SetBinding ? 1 : 0
+					: 0;
+				if (height !== region.height - saved)
+					fail(`@${pc}: ${name} has no single result`);
+			}
 			const takesValue =
 				region.start === HirOp.Chain || region.start === HirOp.Array ||
 				region.start === HirOp.Object || region.start === HirOp.ObjectField ||
@@ -442,13 +475,19 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 				statementBase: op === HirOp.Pattern || op === HirOp.Static ? height : region?.statementBase ?? 0,
 				literalState: op === HirOp.Array || op === HirOp.Object || op === HirOp.Template ||
 					op === HirOp.TaggedTemplate || op === HirOp.TaggedMethod ? 0 : undefined,
+				superArguments: op === HirOp.Array && before === HirOp.SuperTarget,
 				hasSubstitution: false,
 				classState: ClassState.heritage,
+				patternKind,
 			};
 			regions.push(started);
 			if (isLoop !== undefined) targets.push(started);
 		}
+		closedSuperArguments = op === HirOp.EndArray && region?.superArguments === true;
+		before = op;
 	}
+	if (before === HirOp.Link) fail("a trailing link has no function");
+	if (before === HirOp.SuperTarget || closedSuperArguments) fail("an unfinished super call");
 	if (regions.length > 0) fail(`the region to @${regions.at(-1)!.end} has no end`);
 	if (height !== 0) fail(`the end leaves ${height} values`);
 	if (inParameterPrologue) fail("the formal parameter prologue has no end");
@@ -522,6 +561,7 @@ function takesKey(op: number): boolean {
 function checkClassOp(
 	reader: BodyReader,
 	region: Region,
+	before: number,
 	fail: (rule: string) => never,
 ): void {
 	const { op, operand, pc } = reader;
@@ -543,6 +583,11 @@ function checkClassOp(
 			const kind = operand & 7;
 			if (kind > MemberKind.field) fail(`@${pc}: no member of kind ${kind}`);
 			const isNamed = kind !== MemberKind.constructor;
+			if (!isNamed) {
+				if (region.hasConstructor || before !== HirOp.Function)
+					fail(`@${pc}: invalid constructor in a class`);
+				region.hasConstructor = true;
+			}
 			move(isNamed ? ClassState.named : ClassState.elements, ClassState.elements);
 			return;
 		}
@@ -560,6 +605,7 @@ function checkClassOp(
 			move(ClassState.elements, ClassState.complete);
 			return;
 		case HirOp.EndClass:
+			if (!region.hasConstructor) fail(`@${pc}: a class has no constructor`);
 			if (state !== ClassState.complete) move(ClassState.elements, ClassState.complete);
 			return;
 		case HirOp.Link:
@@ -591,8 +637,11 @@ function planMistake(reader: BodyReader): string | undefined {
 	const isCell = () => {
 		const slot = words[at++]!;
 		const time = words[at++]!;
-		if (!inRange(slot, locals) || time < 0) return false;
-		return reader.localKind(slot) !== LocalKind.self && !planned.has(slot) && !!planned.add(slot);
+		if (!inRange(slot, locals) || time < 0 ||
+			reader.localKind(slot) === LocalKind.self || planned.has(slot))
+			return false;
+		planned.add(slot);
+		return true;
 	};
 	const operationAt = (op: number): number => {
 		if (!inRange(op, reader.header(Header.operations))) return 0;

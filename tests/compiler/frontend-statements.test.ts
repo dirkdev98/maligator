@@ -226,6 +226,54 @@ test.for([
 	expect(printHir(program.body, names)).toContain(store);
 });
 
+test("a destructuring step reads at the binding inside parentheses", () => {
+	const source = "function fill(value, rows) { [(value)] = rows; }";
+	const { functions: [written], names } = parsed(source);
+	expect(printHir(written!.body, names)).toContain("PatternElement @31");
+	expect(compareFrontends(source).different).toEqual([]);
+});
+
+test("a defaulted destructuring target stores at its opening parenthesis", () => {
+	const source = "function fill(value, rows) { [(value) = 1] = rows; }";
+	const { functions: [written], names } = parsed(source);
+	expect(printHir(written!.body, names)).toContain("WriteBinding 0=value @30");
+	expect(compareFrontends(source).different).toEqual([]);
+});
+
+test.for([
+	"[(value as unknown)] = rows",
+	"[value as unknown] = rows",
+	"({ field: value as unknown } = rows)",
+	"[...value as unknown] = rows",
+	"({ ...value as unknown } = rows)",
+	"[value.field as unknown, value[0] satisfies unknown] = rows",
+	"[[value as unknown]] = rows",
+	"for ([value as unknown] of rows);",
+	"for ({ field: value as unknown } of rows);",
+])("preserves the records of an asserted pattern target in %s", (statement) => {
+	const source = `function fill(value, rows) { ${statement}; }`;
+	const options = { ...MODULE, dialect: "typescript" } as const;
+	const { functions: [written], names } = parsed(source, options);
+	expect(printHir(written!.body, names)).toMatch(/\bPatternSource to \d+ @\d+/);
+	expect(compareFrontends(source, options, { id: "targets.ts" }).different).toEqual([]);
+});
+
+test("an asserted pattern target cannot take an ungrouped default", () => {
+	const source = "[value as unknown = 1] = rows;";
+	expect(parseProgram(source, { ...MODULE, dialect: "typescript" })).toMatchObject({
+		kind: "syntax",
+		start: 18,
+	});
+});
+
+test("an array pattern iterates a generic arrow from its surviving parenthesis", () => {
+	const source = "function fill(value) { const [first] = <T>(item: T) => value; return first; }";
+	const options = { ...MODULE, dialect: "typescript" } as const;
+	const { functions: [written], names } = parsed(source, options);
+	expect(printHir(written!.body, names)).toMatch(/\bPatternSource to \d+ @42\b/);
+	expect(compareFrontends(source, options, { id: "pattern.ts" }).different).toEqual([]);
+});
+
 test("a for-of assigns to an identifier spelled using before an iterable named of", () => {
 	const source = "function take(using, of) { for (using of of [0, 1, 2]) {} return using; }";
 	const { functions: [written], names } = parsed(source, SLOPPY);
@@ -233,6 +281,16 @@ test("a for-of assigns to an identifier spelled using before an iterable named o
 	expect(hir).toContain("WriteBinding 0=using @32");
 	expect(hir).toContain("GetElement @44");
 	expect(hir).not.toContain("EndDisposal");
+	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
+});
+
+test.for([
+	"function collect() { for (let value = async of => of; ;); }",
+	"async function collect() { for (value = await of(); ;); }",
+	"function* collect() { for (value = yield of + offset; ;); }",
+])("an identifier named of leaves a classic loop in %s", (source) => {
+	const { functions: [written], names } = parsed(source, SLOPPY);
+	expect(printHir(written!.body, names)).toContain("EndFor @");
 	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
 });
 

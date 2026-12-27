@@ -3,6 +3,7 @@ import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import {
 	compareFrontends,
 	controlModule,
@@ -300,6 +301,18 @@ test("new accepts import.meta and a parenthesized import call as constructors", 
 	);
 	verifyFunction(program.functions[0]!, program.names);
 });
+
+test.for(["!", " as string"])(
+	"an optional check after a concise arrow uses the last position before %s",
+	(suffix) => {
+		const source = `function inspect(value: string) { return ((item) => value${suffix})?.field; }`;
+		const options = { ...MODULE, dialect: "typescript" } as const;
+		const [lowered] = loweredByCandidate(source, options);
+		const { ir } = lowered!;
+		expect(ir.position[ir.op.indexOf(Op.IsNullish)]).toBe(57);
+		expect(compareFrontends(source, options, { id: "arrow.ts" }).different).toEqual([]);
+	},
+);
 
 test("a self call with only an escaped spelling retains the control's ordinary call", () => {
 	const source =

@@ -18,8 +18,10 @@ import {
 } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir, Operation } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
 import { BodyWriter } from "../../src/compiler/frontend/writer.ts";
@@ -36,6 +38,108 @@ function writerOfF(): { names: NameTable; writer: BodyWriter } {
 }
 
 const FACTS = { flags: 0, parameters: 0, functions: 0, entry: 0, end: 100 };
+
+test.for([
+	["x=>a+b+([c]=d)", false],
+	["x=>a&&b&&([c]=d)", false],
+	['x=>a+b+module.require("x")', true],
+] as const)("the arrow entry in %s starts at the left operand", ([source, commonJS]) => {
+	const { program: { functions } } = parsed(source, { ...MODULE, goal: commonJS ? "script" : "module", commonJS });
+	expect(functions[0]!.body[Header.entry]).toBe(3);
+});
+
+test.for([
+	'foo(module.require("x"))',
+	'function f(){ return 1 + module.require("x") }',
+])("a restored CommonJS require can open above an existing value in %s", (source) => {
+	expect(() => lowerCandidateModule("f.cjs", "dependency", source, { commonJS: [] }, { isRestored: true }))
+		.not.toThrow();
+});
+
+test("a restored empty CommonJS wrapper has a zero-width entry and parameters", () => {
+	expect(() => lowerCandidateModule("f.cjs", "dependency", "", { commonJS: [] }, { isRestored: true }))
+		.not.toThrow();
+});
+
+test("a restored dynamic import literal can contain an unpaired surrogate", () => {
+	const source = String.raw`function f(){ return import("\ud800") }`;
+	expect(() => lowerCandidateModule("f.mjs", "dependency", source, {}, { isRestored: true }))
+		.not.toThrow();
+});
+
+test("a field span beyond the HIR operand budget reports a source limit", () => {
+	const source = `class X { x${" ".repeat(8388606)}; }`;
+	expect(parseProgram(source, MODULE)).toMatchObject({ kind: "limit", start: 10 });
+});
+
+test("verifying sibling functions is independent of the host argument count", () => {
+	const { names, writer } = writerOfF();
+	const child = { body: writer.seal(FACTS), functions: [] };
+	const count = 150_000;
+	for (let index = 0; index < count; index++) {
+		writer.emit(HirOp.Function, index, 1);
+		writer.emit(HirOp.Drop, 0, 1);
+	}
+	const body = writer.seal({ ...FACTS, functions: count });
+	const functions = Array.from({ length: count }, () => child);
+	expect(() => verifyFunction({ body, functions }, names)).not.toThrow();
+});
+
+test.for([
+	["dynamic import with excess arguments", 0, [[HirOp.SmallInt, 9], [HirOp.SmallInt, 8], [HirOp.SmallInt, 7], [HirOp.SmallInt, 6], [HirOp.DynamicImport, 2], [HirOp.Add], [HirOp.Return]]],
+	["an array hole in an object pattern", 0, [[HirOp.Pattern, 3], [HirOp.ObjectPattern], [HirOp.PatternHole], [HirOp.PatternSource, 2], [HirOp.Null], [HirOp.EndPattern], [HirOp.Drop]]],
+	["an object key in an array pattern", 0, [[HirOp.Pattern, 3], [HirOp.ArrayPattern], [HirOp.PatternKey], [HirOp.PatternSource, 2], [HirOp.Null], [HirOp.EndPattern], [HirOp.Drop]]],
+	["a class without a constructor", 0, [[HirOp.Class, 2], [HirOp.ClassBody], [HirOp.EndClass], [HirOp.Return]]],
+	["a regular array passed as super arguments", 0, [[HirOp.Null], [HirOp.Null], [HirOp.Array, 1], [HirOp.EndArray], [HirOp.InheritedSuperCall], [HirOp.Return]]],
+	["resource registration without a binding", BodyFlag.resources, [[HirOp.Null], [HirOp.Using, 3], [HirOp.Drop], [HirOp.EndDisposal]]],
+	["async iteration inside a synchronous function", 0, [[HirOp.ForAwaitOf, 1], [HirOp.LoopObject, 2], [HirOp.Null], [HirOp.LoopBody, 1], [HirOp.EndIteration]]],
+	["an empty logical right branch", 0, [[HirOp.SmallInt, 1], [HirOp.SmallInt, 2], [HirOp.And, 1], [HirOp.EndLogical], [HirOp.Return]]],
+	["an empty conditional first arm", 0, [[HirOp.Null], [HirOp.Null], [HirOp.Choose, 1], [HirOp.Otherwise, 2], [HirOp.Null], [HirOp.EndChoose], [HirOp.Return]]],
+	["an empty body requiring a formal parameter prologue", BodyFlag.parameterDefaults, []],
+] as const)("verification rejects %s", ([, flags, operations]) => {
+	const { names, writer } = writerOfF();
+	for (const [op, operand = 0] of operations) writer.emit(op, operand, 1);
+	const body = writer.seal({ ...FACTS, flags });
+	expect(() => verifyHir(body, names)).toThrow(VerificationError);
+});
+
+test("an outer slot has its first use within the function", () => {
+	const { names, writer } = writerOfF();
+	writer.describeOuter(writer.outer(names.intern("o"), 1), 12345, 0);
+	expect(() => verifyHir(writer.seal(FACTS), names)).toThrow(VerificationError);
+});
+
+test("an outer mention refers to a name in its body", () => {
+	const { names, writer } = writerOfF();
+	writer.mentionOuter(names.intern("p"), 0);
+	const body = Int32Array.from(writer.seal(FACTS));
+	const reader = new BodyReader(body, names);
+	body[reader.outers] = body[Header.names]! << 3;
+	expect(() => verifyHir(body, names)).toThrow(VerificationError);
+});
+
+test("a trailing link without a function fails verification", () => {
+	const { names, writer } = writerOfF();
+	writer.emit(HirOp.Link, writer.outer(names.intern("p"), 1), 1);
+	expect(() => verifyHir(writer.seal(FACTS), names)).toThrow(VerificationError);
+});
+
+test.for([
+	["two successive peaks", [HirOp.Null, HirOp.Null]],
+	["a peak produced by one operation that pushes twice", [HirOp.SuperTarget]],
+] as const)("taking back %s restores the earlier maximum stack height", ([, ops]) => {
+	const { writer } = writerOfF();
+	for (const op of ops) writer.emit(op, 0, 1);
+	for (const _ of ops) writer.takeBack();
+	expect(writer.seal(FACTS)[Header.stack]).toBe(0);
+});
+
+test("attaching a detached body rejects a missing name even in a sparse array", () => {
+	const { names, writer } = writerOfF();
+	const detached = detach(writer.seal(FACTS), names);
+	expect(() => attach({ ...detached, names: Array<string>(1) }, new NameTable(0)))
+		.toThrow(VerificationError);
+});
 
 test("the smallest and the largest operand survive in 24 bits", () => {
 	const { names, writer } = writerOfF();
@@ -97,6 +201,20 @@ test("a body larger than any before it keeps every operation", () => {
 	expect(() => verifyHir(body, names)).not.toThrow();
 	expect(body[Header.operations]).toBe(2 * terms.length);
 	expect(body[Header.stack]).toBe(2);
+});
+
+test("small function bodies with high name ids allocate space for their own names", () => {
+	const names = new NameTable(0);
+	for (let index = 0; index < 100_000; index++) names.intern(`literal${index}`);
+	const name = names.intern("quay");
+	const before = process.memoryUsage().arrayBuffers;
+	const writers = Array.from({ length: 64 }, () => {
+		const writer = new BodyWriter(names);
+		writer.begin(name, 0);
+		return writer;
+	});
+	expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(1024 * 1024);
+	expect(writers.map((writer) => writer.nameText(0))).toEqual(Array<string>(64).fill("quay"));
 });
 
 describe("the names of a body", () => {
@@ -222,7 +340,8 @@ describe("the lowerer takes what the validator accepts:", () => {
 			[OperandKind.constant]: writer.constant(1.5, 1),
 			[OperandKind.name]: writer.name(names.intern("1"), 1),
 			[OperandKind.boolean]: 1,
-			[OperandKind.arguments]: 2,
+			[OperandKind.arguments]:
+				code === HirOp.DynamicImport || code === HirOp.SourceImport || code === HirOp.DeferImport ? 1 : 2,
 			[OperandKind.depth]: 1,
 			// Only what makes blocks has these.
 			[OperandKind.span]: 0,

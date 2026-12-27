@@ -13,6 +13,29 @@ import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 import type { ParsedFunction, ParsedProgram, StatementBoundary } from "./parser.ts";
 
+const TYPES = "(?:<[^()=]*>\\s*)?";
+const ASSERTED = "(?:\\s*!(?!=))?";
+const INITIALS = new Set([...LOCKED_MEMBERS.keys()].map((name) => name[0]));
+const NAME = `([${[...INITIALS].join("")}]\\w*)`;
+/** What `mayWriteLocked` looks for with the types that can stand in it, or something close to that. */
+const TYPED_WRITE = new RegExp(
+	[
+		String.raw`(?:\+\+|--|\bdelete\b|\b(?:Object|Reflect)${ASSERTED}\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)${ASSERTED}\s*${TYPES}\()\s*${TYPES}${NAME}`,
+		String.raw`\b${NAME}${ASSERTED}(?:\s*\.\s*\w+${ASSERTED}|\s*\[\s*["'][^"'\]]*["'][^\]]*\]${ASSERTED})*\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
+	].join("|"),
+	"g",
+);
+
+/**
+ * `mayWriteLocked` for a text that can have types, before they are gone. It is also true of
+ * types that look like a write, such as `let found: Found | undefined = first()`.
+ */
+export function mayWriteLockedTyped(text: string): boolean {
+	for (const [, target, assigned] of text.matchAll(TYPED_WRITE))
+		if (LOCKED_MEMBERS.has((target ?? assigned)!)) return true;
+	return false;
+}
+
 type Truth = boolean | undefined;
 
 interface Value {
@@ -76,6 +99,14 @@ function kind(path: string | undefined): string | undefined {
 
 function has(object: Value, key: Value): Truth {
 	return kind(member(object.path, key.text)) === undefined ? undefined : true;
+}
+
+/**
+ * Whether `found` is known and is `wanted`. Compared as literals: V8 throws code that compares
+ * `undefined` with a boolean variable out each time it optimizes it.
+ */
+function isKnown(found: Truth, wanted: boolean): boolean {
+	return wanted ? found === true : found === false;
 }
 
 function truth(value: Value): Truth {
@@ -355,7 +386,7 @@ function scanLockedFrame(
 				const value = pop();
 				const test = truth(value);
 				const decides =
-					op === HirOp.Coalesce ? test !== undefined : test === (op === HirOp.Or);
+					op === HirOp.Coalesce ? test !== undefined : isKnown(test, op === HirOp.Or);
 				// `Math ||= value` tests for no built-in, whatever its value then writes.
 				const hides = decides && !isLogicalAssignment(reader, pc + operand);
 				guards.push({ start: pc, test, leaves: false, skipped: hides, prior: skipped });
@@ -415,9 +446,9 @@ function scanLockedFrame(
 						reader.seek(pc);
 						const decides = logical === HirOp.Or;
 						value =
-							logical === HirOp.Coalesce || leftTruth === decides
+							logical === HirOp.Coalesce || isKnown(leftTruth, decides)
 								? leftTruth
-								: leftTruth !== undefined || rightTruth === decides
+								: leftTruth !== undefined || isKnown(rightTruth, decides)
 									? rightTruth
 									: undefined;
 					}

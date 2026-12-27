@@ -102,6 +102,8 @@ export interface DynamicImport {
 	readonly sourceStart: number;
 	/** The literal request, after the aliases of the module. */
 	readonly specifier?: string;
+	/** Whether one of them changed it, which the text of the function around it doesn't show. */
+	readonly isAliased?: true;
 	readonly phase?: ImportPhase;
 	readonly options: boolean;
 	readonly dataType?: string;
@@ -111,7 +113,10 @@ export interface ProgramBody extends FunctionHir {
 	readonly statements: ReadonlyArray<ModuleStatement>;
 	readonly directives: ReadonlyArray<number>;
 	readonly declarators?: ReadonlyArray<WrittenDeclarator>;
-	/** Each `var` of a module after the first of its name, also those in blocks and loops. */
+	/**
+	 * Each `var` of a module after the first of its name, also those in blocks and loops. In a
+	 * CommonJS file the first can be a parameter of the wrapper.
+	 */
 	readonly repeatedVariables?: ReadonlyArray<{
 		readonly slot: number;
 		readonly start: number;

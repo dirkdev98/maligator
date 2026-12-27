@@ -40,7 +40,7 @@ function popsAt(word: number): number {
 const NO_PLAN: ReadonlyArray<number> = [];
 
 /** What only the parser knows of a body it finishes. Positions are offsets in the module. */
-export interface BodyFacts {
+interface BodyFacts {
 	readonly flags: number;
 	readonly parameters: number;
 	readonly entry: number;
@@ -68,18 +68,20 @@ export class BodyWriter {
 	/** Per name of the body: its number in the table, above whether an identifier spells it. */
 	#names = new Int32Array(32);
 	#namesLength = 0;
-	/** By the number of a name in the table: one more than its index in the body, or 0. */
-	#nameIndexes = new Int32Array(256);
+	/** By hash of the table name: one more than its index in the body, or 0. */
+	#nameIndexes = new Int32Array(64);
 	readonly #constants: Array<number> = [];
 	/** The operations that started the open regions, innermost last. */
 	readonly #regions: Array<number> = [];
 	/** The operation that started the region that ended last. */
 	#endedRegion = 0;
+	/** The start of a pattern, indexed by its source marker or its closing operation. */
+	#patternStarts: Map<number, number> | undefined;
 	#start = 0;
 	#height = 0;
 	#highest = 0;
-	/** The operation that made the stack as high as `#highest`, unless that was taken back. */
-	#highestAt = -1;
+	/** Operation and previous height for each increase of the maximum. */
+	readonly #peaks: Array<number> = [];
 
 	constructor(table: NameTable) {
 		this.#table = table;
@@ -87,8 +89,8 @@ export class BodyWriter {
 
 	/** Starts the body of the function `name` at offset `start` of the module. */
 	begin(name: number, start: number): void {
-		for (let index = 0; index < this.#namesLength; index++)
-			this.#nameIndexes[this.#names[index]! >> 1] = 0;
+		if (this.#nameIndexes.length > 256) this.#nameIndexes = new Int32Array(64);
+		else this.#nameIndexes.fill(0);
 		this.#namesLength = 0;
 		this.#start = start;
 		this.#length = 0;
@@ -98,9 +100,10 @@ export class BodyWriter {
 		this.#plan = NO_PLAN;
 		this.#constants.length = 0;
 		this.#regions.length = 0;
+		this.#patternStarts?.clear();
 		this.#height = 0;
 		this.#highest = 0;
-		this.#highestAt = -1;
+		this.#peaks.length = 0;
 		// Nothing spells the name of a function that has none.
 		if (this.#table.text(name) === "") this.text(name, start);
 		else this.name(name, start);
@@ -127,8 +130,8 @@ export class BodyWriter {
 		this.#positions[at] = position - this.#start;
 		this.#height += stackChange(op, operand);
 		if (this.#height > this.#highest) {
+			this.#peaks.push(this.#highest, at);
 			this.#highest = this.#height;
-			this.#highestAt = at;
 		}
 	}
 
@@ -145,6 +148,10 @@ export class BodyWriter {
 		limit(span, "operations", position);
 		this.settle(start, span);
 		this.#endedRegion = start;
+		if (op === HirOp.PatternSource)
+			(this.#patternStarts ??= new Map()).set(this.#length, start);
+		else if (op === HirOp.EndPattern)
+			this.#patternStarts!.set(this.#length, this.#patternStarts!.get(start)!);
 		this.emit(op, operand, position);
 	}
 
@@ -179,10 +186,9 @@ export class BodyWriter {
 	 */
 	takeBack(): number {
 		const word = this.#words[--this.#length]!;
-		if (this.#length === this.#highestAt) {
-			// No operation adds more than one value.
-			this.#highest--;
-			this.#highestAt = -1;
+		if (this.#length === this.#peaks.at(-1)) {
+			this.#peaks.pop();
+			this.#highest = this.#peaks.pop()!;
 		}
 		this.#height -= stackChange(word & 0xff, word >> 8);
 		return word >> 8;
@@ -190,12 +196,20 @@ export class BodyWriter {
 
 	/** The first of the operations that give the one at index `at` its value, or that itself. */
 	startOf(at: number): number {
+		if (this.op(at) === HirOp.EndPattern) return this.#patternStarts!.get(at)!;
 		let first = at;
 		for (let missing = popsAt(this.#words[first]!); missing > 0;) {
 			const word = this.#words[--first]!;
-			missing = Math.max(missing - OPERATIONS[word & 0xff]!.pushes, 0) + popsAt(word);
+			const op = word & 0xff;
+			missing = Math.max(missing - OPERATIONS[op]!.pushes, 0);
+			if (op === HirOp.EndPattern) first = this.#patternStarts!.get(first)!;
+			else missing += popsAt(word);
 		}
-		while (first > 0 && this.op(first - 1) === HirOp.Link) first--;
+		while (first > 0) {
+			const before = this.op(first - 1);
+			if (before !== HirOp.Link && before !== HirOp.RequireName) break;
+			first--;
+		}
 		return first;
 	}
 
@@ -241,28 +255,46 @@ export class BodyWriter {
 
 	/** Whether an identifier in the body spells `name`. */
 	isIdentifier(name: number): boolean {
-		const index = (this.#nameIndexes[name] ?? 0) - 1;
+		const index = this.#nameIndexes[this.#nameSlot(name)]! - 1;
 		return index >= 0 && (this.#names[index]! & 1) !== 0;
 	}
 
 	/** Says that no identifier spells `name`, though something has a slot with it. */
 	hideName(name: number): void {
-		const index = (this.#nameIndexes[name] ?? 0) - 1;
+		const index = this.#nameIndexes[this.#nameSlot(name)]! - 1;
 		if (index >= 0) this.#names[index]! &= ~1;
 	}
 
 	/** The index in the body of what the table calls `name`, for a text at `position`. */
 	text(name: number, position: number): number {
-		if (name >= this.#nameIndexes.length)
-			this.#nameIndexes = grown(this.#nameIndexes, name + 1);
-		const known = this.#nameIndexes[name]!;
+		let slot = this.#nameSlot(name);
+		const known = this.#nameIndexes[slot]!;
 		if (known !== 0) return known - 1;
-		const index = this.#namesLength++;
+		const index = this.#namesLength;
 		limit(index, "names", position);
+		if (index * 2 === this.#nameIndexes.length) {
+			this.#nameIndexes = new Int32Array(index * 4);
+			for (let previous = 0; previous < index; previous++)
+				this.#nameIndexes[this.#nameSlot(this.#names[previous]! >> 1)] = previous + 1;
+			slot = this.#nameSlot(name);
+		}
+		this.#namesLength++;
 		if (index === this.#names.length) this.#names = grown(this.#names, index + 1);
 		this.#names[index] = name << 1;
-		this.#nameIndexes[name] = index + 1;
+		this.#nameIndexes[slot] = index + 1;
 		return index;
+	}
+
+	#nameSlot(name: number): number {
+		const indexes = this.#nameIndexes;
+		const mask = indexes.length - 1;
+		const hash = Math.imul(name ^ (name >>> 16), 0x45d9f3b);
+		let slot = (hash ^ (hash >>> 16)) & mask;
+		for (;;) {
+			const index = indexes[slot]!;
+			if (index === 0 || this.#names[index - 1]! >> 1 === name) return slot;
+			slot = (slot + 1) & mask;
+		}
 	}
 
 	nameText(index: number): string {

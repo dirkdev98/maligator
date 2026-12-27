@@ -143,6 +143,28 @@ test("publishes refused writes in the module outline", () => {
 	);
 });
 
+test.each([
+	["an assertion on the member", "Math.random! = patch;", "Math.random"],
+	["an assertion on the object", "Math!.random = patch;", "Math.random"],
+	["a key with a type", 'Array.prototype["at" as string] = patch;', "Array.prototype.at"],
+	["type arguments", "Object.defineProperty<object>(Math, 'PI', patch);", "Math.PI"],
+	["a condition around it", "if (!crate) Math.random! = patch;", "Math.random"],
+])("publishes a refused write in TypeScript with %s", (_types, source, target) => {
+	const options = { digest: sha256 };
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const { outline } = analyzeLoweredModule(
+			lower("parcel.ts", "dependency", source, options),
+		);
+		expect(outline.lockedWrites?.map((write) => write.target)).toEqual([target]);
+	}
+});
+
+test("a logical assignment counts the write in its own value", () => {
+	expect(candidateWrites("Object ||= Object--;")).toEqual([
+		{ line: 1, column: 12, target: "Object" },
+	]);
+});
+
 const requireSources = [
 	["named and quoted reads", "module.require('parcel'); module['require']('tote');"],
 	["a read taken as a value", "const take = module.require; take('parcel');"],
@@ -466,7 +488,7 @@ test("a destructuring initializer includes computed keys and defaults but exclud
 	const { program, names } = parse(source);
 	const [item, sibling] = program.declarators ?? [];
 	expect(sibling?.pattern).toEqual(item?.pattern);
-	const actual = moduleMentions(program, names, item).names;
+	const actual = new Set(moduleMentions(program, names, item).names);
 	for (const [from, to] of item?.pattern ?? [])
 		for (const name of moduleMentions(program, names, { from, to }).names)
 			actual.add(name);

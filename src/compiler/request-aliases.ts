@@ -33,19 +33,24 @@ export function aliasedRequest(
 /**
  * Rewrites the literal requests of `program` in place, before anything classifies them.
  * Requests through a loader that `createRequire` returns are known only once its uses are
- * followed, so `collectLoaders` rewrites those.
+ * followed, so `collectLoaders` rewrites those. Returns what the changed ones ask for now, by
+ * where they are.
  */
 export function replaceAliasedRequests(
 	program: ESTree.Program,
 	aliases: RequestAliases,
 	commonJS: boolean,
-): void {
+): Map<number, string> {
+	const changed = new Map<number, string>();
 	const replace = (
 		node: ESTree.Node | null | undefined,
 		mode: RequestMode = "import",
 	) => {
-		if (node?.type === "Literal" && typeof node.value === "string")
-			node.value = aliasedRequest(aliases, node.value, mode);
+		if (node?.type !== "Literal" || typeof node.value !== "string") return;
+		const request = aliasedRequest(aliases, node.value, mode);
+		if (request === node.value) return;
+		changed.set(node.start ?? 0, request);
+		node.value = request;
 	};
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const requires: Array<{ name: ESTree.Node; request: ESTree.Node | undefined }> = [];
@@ -76,4 +81,5 @@ export function replaceAliasedRequests(
 	// Bundled code often passes a `require` of its own to each of its modules.
 	for (const { name, request } of requires)
 		if (bindingAt(parents, name, "require") === undefined) replace(request, "require");
+	return changed;
 }

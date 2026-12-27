@@ -196,6 +196,22 @@ test("a typed arrow with a block body can be the consequent of a conditional", (
 	);
 });
 
+test.for(["() => key", "(key) => key", "lookup((key: number) => key)"])(
+	"reads the arrow in a computed method key written as %s",
+	(key) => {
+		const source = `export class Box { [${key}]() {} }`;
+		const options = { goal: "module", dialect: "typescript", names: new NameTable(0) } as const;
+		const { program, names } = parsed(source, options);
+		verifyFunction(program, names);
+		expect(
+			program.functions.filter(({ body }) => (body[Header.flags]! & BodyFlag.arrow) !== 0),
+		).toHaveLength(1);
+		const candidate = lowerCandidateModule("computed.ts", "dependency", source, {});
+		const control = lowerModuleDeclarations("computed.ts", "dependency", source, {});
+		expect(firstDifference(candidate.declarations, control.declarations)).toBeUndefined();
+	},
+);
+
 test("accepts a TypeScript optional destructuring parameter", () => {
 	const { functions, names } = parsed(
 		"function show([shade]?: Color) { return shade; }",
@@ -206,6 +222,16 @@ test("accepts a TypeScript optional destructuring parameter", () => {
 		},
 	);
 	verifyFunction(functions[0]!, names);
+});
+
+test("returns a limit rejection at a field whose span cannot fit in HIR", () => {
+	const source = `class X { x${" ".repeat(8_388_606)}; }`;
+	const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
+	expect(result).toMatchObject({
+		kind: "limit",
+		start: 10,
+		message: "A field can span at most 8388607 UTF-16 code units",
+	});
 });
 
 test.for([

@@ -40,7 +40,7 @@ import type {
 	SavedVersion,
 } from "./protocol.ts";
 import { decodeResident, encodeResident } from "./resident-record.ts";
-import { ResidentSources } from "./resident-sources.ts";
+import { isCrowded, ResidentSources } from "./resident-sources.ts";
 import type { EarlierVersion } from "./resident-sources.ts";
 
 /** A CommonJS module that is parsed, while the build looks for the names it re-exports. */
@@ -52,6 +52,8 @@ interface AwaitingCommonJS {
 /** Which blob has a version of a module, by the key of that. */
 interface StoredVersion {
 	readonly blob: string;
+	/** How many texts its table has names of. */
+	readonly texts: number;
 }
 const STORED_VERSION = "bodies";
 
@@ -344,6 +346,8 @@ export class JobHandler {
 		const before = awaiting ? awaiting.before : this.#earlierVersion(request, frontend);
 		if (before === undefined)
 			return this.#compileCandidate(key, request, source, options, frontend, awaiting);
+		const { names } = before.module.parsed;
+		const { size } = names;
 		const { onShape } = options;
 		let isShaped = false;
 		const reportShape =
@@ -363,6 +367,9 @@ export class JobHandler {
 				before,
 			);
 		} catch {
+			// Only what was rejected uses the names that it added, unless it was parsed by an earlier
+			// job: others can have added theirs since.
+			if (awaiting === undefined) names.truncate(size);
 			// What a source is told never depends on the version before it, nor does it matter
 			// what is wrong with that.
 			return this.#compileCandidate(
@@ -444,6 +451,7 @@ export class JobHandler {
 				{
 					module: { text: source, ...selected },
 					isRestored: before?.isRestored ?? false,
+					...(before?.texts === undefined ? {} : { texts: before.texts }),
 					// The same revision again, which then is there already.
 					...(before !== undefined && before.storedAs === request.resident.store
 						? { storedAs: before.storedAs }
@@ -464,17 +472,18 @@ export class JobHandler {
 		if (held !== undefined) return held;
 		const { stored: storedAs } = resident;
 		if (storedAs === undefined) return undefined;
-		const stored = this.#store.getRecord<StoredVersion>(STORED_VERSION, storedAs);
-		const bytes = stored && this.#store.readBlob(stored.blob);
-		if (bytes === undefined) return undefined;
+		// The source has everything that the version could give, so nothing that is wrong with it
+		// or keeps it from being read is a reason for the job to fail.
 		try {
+			const stored = this.#store.getRecord<StoredVersion>(STORED_VERSION, storedAs);
+			if (stored === undefined || isCrowded(stored.texts)) return undefined;
+			const bytes = this.#store.readBlob(stored.blob);
+			if (bytes === undefined) return undefined;
 			const module = decodeResident(bytes, new NameTable(0));
 			retainParserSourceFacts(module.parsed);
 			if (frontend) frontend.bodies().restoredBodies += module.parsed.functions.length;
-			return { module, isRestored: true, storedAs };
+			return { module, isRestored: true, storedAs, texts: stored.texts };
 		} catch {
-			// Its bytes are as they were written, so only a defect in what wrote them gets here.
-			// The source has everything that the version could give.
 			return undefined;
 		}
 	}
@@ -509,7 +518,10 @@ export class JobHandler {
 			const bytes = encodeResident(version.module);
 			const { digest } = this.#store.putBlob(bytes);
 			// The blob comes first, so that nothing names one that isn't there.
-			this.#store.putRecord<StoredVersion>(STORED_VERSION, version.key, { blob: digest });
+			this.#store.putRecord<StoredVersion>(STORED_VERSION, version.key, {
+				blob: digest,
+				texts: version.texts,
+			});
 			return { bytes: bytes.length };
 		} catch {
 			// Such as a full disk. The build has all it needs, so this is no reason for it to fail.

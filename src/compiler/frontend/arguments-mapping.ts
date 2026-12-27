@@ -81,8 +81,12 @@ export function sharesParameters(
 		while (reader.next()) {
 			const { op, operand } = reader;
 			const name = bindingOf(reader);
-			if (op === HirOp.InitializeBinding && isObject && !parameters.has(name))
+			if (op === HirOp.InitializeBinding && isObject) {
+				// The initializer can target the parameter itself or an alias in an inner scope.
+				// In either case the initializer alone doesn't say how the object will be used.
+				if (parameters.has(name)) return true;
 				aliases.add(name);
+			}
 			// A resource is registered before its name has it.
 			isObject =
 				(op === HirOp.ReadBinding && name === object) ||
@@ -106,6 +110,7 @@ export function sharesParameters(
 		const reader = new BodyReader(body, names);
 		/** Per value on the stack: the method that it is, by the operation that reads that. */
 		const methods: Array<number> = [];
+		const deferred: Array<{ start: number; end: number }> = [];
 		let loops = 0;
 		let patternEnd = -1;
 		let lastHandedOverAt = -1;
@@ -118,6 +123,15 @@ export function sharesParameters(
 		}
 		while (reader.next()) {
 			const { op, operand, pc } = reader;
+			while (deferred.length > 0 && deferred.at(-1)!.end <= pc) deferred.pop();
+			if (op === HirOp.Class || op === HirOp.Switch)
+				deferred.push({ start: pc, end: pc + operand });
+			else if (op === HirOp.Pattern) {
+				const source = pc + operand;
+				reader.seek(source);
+				deferred.push({ start: pc, end: source + reader.operand });
+				reader.seek(pc);
+			}
 			// What a `for` starts with counts as in the loop, though its operations come first.
 			if (op === HirOp.For && lastHandedOverAt > reader.position) return true;
 			if (LOOPS.has(op)) loops++;
@@ -150,10 +164,13 @@ export function sharesParameters(
 						const text = method < 0 ? "" : nameAt(reader, method);
 						const isFirst = text === "call" && position.index === 0;
 						const isSlice =
-							isFirst && fixed && !bindsArray && isArraySlice(reader, method, array);
+							isFirst && fixed && isArraySlice(reader, method, bindsArray ? -1 : array);
 						if (!isSlice) {
 							const handsOver = isFirst || (text === "apply" && position.index === 1);
 							if (!handsOver || isNested || loops > 0) return true;
+							// Keys, pattern sources and case tests can run before earlier operations
+							// in the same class, pattern or switch.
+							if (lastRead > (deferred[0]?.start ?? Infinity)) return true;
 							lastHandedOverAt = Math.max(lastHandedOverAt, reader.position);
 							if (position.call < handedOver) {
 								handedOver = position.call;
