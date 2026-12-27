@@ -779,7 +779,7 @@ class FunctionLowering implements PrivateScope {
 		}
 		const steps = this.#steps;
 		const resources = (reader.header(Header.flags) & BodyFlag.resources) === 0 ? undefined
-			: (this.#resources ??= new Resources(builder, this.#controlFlow, reader, origin));
+			: (this.#resources ??= new Resources(builder, this.#controlFlow, reader, origin, this.#moduleBody));
 		let height = this.#height;
 		while (reader.next()) {
 			const skip = this.#moduleBody?.skip.get(reader.pc);
@@ -789,6 +789,7 @@ class FunctionLowering implements PrivateScope {
 			}
 			const foldedEnum = this.#moduleBody?.enums?.get(reader.pc);
 			if (foldedEnum !== undefined) {
+				resources?.enter(reader.pc);
 				const value = emitModuleEnum(builder, foldedEnum, this.#declaration.names);
 				if (foldedEnum.following === undefined) {
 					stack[height++] = value;
@@ -1555,6 +1556,7 @@ class FunctionLowering implements PrivateScope {
 						}
 						break;
 					}
+					skipResource(reader);
 					// A `var` can store to the parameter of a `catch`, which finds it like its own.
 					const isTied =
 						reader.op === HirOp.InitializeBinding ||
@@ -1564,10 +1566,13 @@ class FunctionLowering implements PrivateScope {
 						? reader.operand
 						: NONE;
 					if (tied !== NONE && locals.tie(tied)) this.#tied = tied;
-					if (reader.op === HirOp.EndDefault) reader.next();
+					const isDefault = reader.op === HirOp.EndDefault;
+					if (isDefault) reader.next();
 					const name = assignsFunction(reader.op)
 						? reader.bindingName(reader.operand)
-						: this.#fieldName(reader.op)?.name;
+						: isDefault && this.#isOfParameter(pc)
+							? ""
+							: this.#fieldName(reader.op)?.name;
 					const constant =
 						tied !== NONE && reader.localKind(tied) === LocalKind.const ? tied : NONE;
 					reader.seek(pc);
@@ -1902,6 +1907,7 @@ class FunctionLowering implements PrivateScope {
 		const reader = this.#reader;
 		const at = reader.pc;
 		reader.seek(end + 1);
+		skipResource(reader);
 		if (reader.op === HirOp.EndDefault) reader.next();
 		const { op, operand } = reader;
 		let name: string | undefined;
@@ -2253,6 +2259,19 @@ class FunctionLowering implements PrivateScope {
 		});
 	}
 
+	/**
+	 * Whether the function made at `pc` is the default of a whole parameter that is a pattern. It
+	 * counts as named by that, with nothing.
+	 */
+	#isOfParameter(pc: number): boolean {
+		const reader = this.#reader;
+		const at = reader.pc;
+		reader.seek(pc - this.#writtenAt(pc).body[Header.outers]! - 2);
+		const { op } = reader;
+		reader.seek(at);
+		return op === HirOp.ParameterInput;
+	}
+
 	#writtenAt(pc: number): FunctionHir {
 		const reader = this.#reader;
 		const at = reader.pc;
@@ -2532,6 +2551,12 @@ function assignsFunction(op: number): boolean {
 	return (
 		op === HirOp.InitializeBinding || op === HirOp.WriteBinding || op === HirOp.SetBinding
 	);
+}
+
+/** Goes from the operation after a value to the one that stores it, if that is a resource. */
+function skipResource(reader: BodyReader): void {
+	const { op } = reader;
+	if (op === HirOp.Using || op === HirOp.AwaitUsing) reader.next();
 }
 
 function functionDeclarations(reader: BodyReader): ReadonlySet<number> {

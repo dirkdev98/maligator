@@ -135,12 +135,14 @@ for (let at = 0; at < words.length; at++) {
 			...(show === "records" ? {} : { hir: hirOf(word, text, goal) }),
 			...(show === "hir" || !lowers ? {} : { records: recordsOf(word, text, goal) }),
 		};
-		if (show !== undefined) console.log(Object.values(made).join("\n"));
+		if (show !== undefined) process.stdout.write(`${Object.values(made).join("\n")}\n`);
 		else {
 			const digests = Object.values(made).map((text) => hash("sha256", text));
 			totals.push(...digests);
-			console.log(`${digests.map((digest) => digest.slice(0, 16)).join(" ")} ${word}`);
+			process.stdout.write(
+				`${digests.map((digest) => digest.slice(0, 16)).join(" ")} ${word}\n`,
+			);
 		}
 	}
 }
-if (show === undefined) console.log(`total ${hash("sha256", totals.join())}`);
+if (show === undefined) process.stdout.write(`total ${hash("sha256", totals.join())}\n`);

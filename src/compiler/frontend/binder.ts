@@ -20,6 +20,8 @@ for (const op of [
 ])
 	ASSIGNS[op] = 1;
 
+const RESOURCES: ReadonlySet<number> = new Set([HirOp.Using, HirOp.AwaitUsing]);
+
 /** What a scope is of, as far as the names in it are concerned. */
 export const ScopeKind = {
 	/** A list of statements in braces. */
@@ -942,7 +944,10 @@ export class Binder {
 
 	/** Says that the last operation gives `name` a value at `end`, in the declaration of it. */
 	assigned(writer: BodyWriter, name: number, end: number): void {
-		if (writer.length < 2 || writer.op(writer.length - 2) !== HirOp.Function) return;
+		let made = writer.length - 2;
+		// A resource is registered before its name has it.
+		if (made > 0 && RESOURCES.has(writer.op(made))) made--;
+		if (made < 0 || writer.op(made) !== HirOp.Function) return;
 		const captures = this.#outers.length / OUTER_LENGTH;
 		this.tie(writer, this.#capturesEnd - captures * CAPTURE_LENGTH, name, end);
 	}

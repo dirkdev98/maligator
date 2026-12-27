@@ -55,7 +55,11 @@ function shown(value: unknown): string {
 					? "<undefined>"
 					: each,
 	);
-	return text === undefined ? "<undefined>" : text.length > 300 ? `${text.slice(0, 300)}...` : text;
+	return text === undefined
+		? "<undefined>"
+		: text.length > 300
+			? `${text.slice(0, 300)}...`
+			: text;
 }
 
 function valueAt(root: unknown, path: string): unknown {
@@ -65,7 +69,13 @@ function valueAt(root: unknown, path: string): unknown {
 	)) {
 		if (value === null || value === undefined) return undefined;
 		const key = quoted === undefined ? (index ?? field) : (JSON.parse(quoted) as string);
-		if (value instanceof Map) value = step === ".keys" ? [...value.keys()] : value.get(Number.isNaN(Number(key)) || quoted !== undefined ? key : Number(key)) ?? value.get(key);
+		if (value instanceof Map)
+			value =
+				step === ".keys"
+					? [...value.keys()]
+					: (value.get(
+							Number.isNaN(Number(key)) || quoted !== undefined ? key : Number(key),
+						) ?? value.get(key));
 		else if (value instanceof Set) value = [...value];
 		else value = (value as Record<string, unknown>)[key!];
 	}
@@ -74,10 +84,16 @@ function valueAt(root: unknown, path: string): unknown {
 
 /** Paths without the names and numbers that belong to one program. */
 function grouped(path: string): string {
-	return path.replace(/\[(?:"(?:[^"\\]|\\.)*"|\d+)\]/g, "[]").replace(/^\$\.(<\w+>)?[^.]*@\d+/, "$$.$1");
+	return path
+		.replace(/\[(?:"(?:[^"\\]|\\.)*"|\d+)\]/g, "[]")
+		.replace(/^\$\.(<\w+>)?[^.]*@\d+/, "$$.$1");
 }
 
-function differenceIn(left: unknown, right: unknown, root: string): Difference | undefined {
+function differenceIn(
+	left: unknown,
+	right: unknown,
+	root: string,
+): Difference | undefined {
 	const path = firstDifference(left, right, root);
 	if (path === undefined) return undefined;
 	const at = path.slice(root.length);
@@ -103,7 +119,9 @@ function operation(ir: FamilyIr, index: number): string {
 
 /** The operations of a function, for reading a difference. */
 export function listing(ir: FamilyIr): Array<string> {
-	const starts = new Map(Array.from(ir.blockStart.slice(0, ir.blocks), (start, block) => [start, block]));
+	const starts = new Map(
+		Array.from(ir.blockStart.slice(0, ir.blocks), (start, block) => [start, block]),
+	);
 	const lines = Array.from({ length: ir.length }, (_, index) => {
 		const block = starts.get(index);
 		return `${block === undefined ? "  " : `${block}:`} v${index} ${operation(ir, index)}`;
@@ -115,10 +133,16 @@ export function listing(ir: FamilyIr): Array<string> {
 }
 
 /** The first operations that differ say more of a function than the first column that does. */
-function familyDifference(left: FamilyIr, right: FamilyIr, root: string): Difference | undefined {
+function familyDifference(
+	left: FamilyIr,
+	right: FamilyIr,
+	root: string,
+): Difference | undefined {
 	const most = Math.max(left.length, right.length);
 	for (let index = 0; index < most; index++) {
-		const [a, b] = [left, right].map((ir) => (index < ir.length ? operation(ir, index) : "end"));
+		const [a, b] = [left, right].map((ir) =>
+			index < ir.length ? operation(ir, index) : "end",
+		);
 		if (a === b) continue;
 		const name = (text: string) => /^\w+(?:\(\w*[a-zA-Z]\w*)?/.exec(text)![0];
 		const [first, second] = [name(a!), name(b!)];
@@ -142,7 +166,11 @@ function declarationDifference(
 	right: LoweredDeclaration,
 	root: string,
 ): Difference | undefined {
-	const keys = differenceIn([...left.families.keys()], [...right.families.keys()], `${root}.families.keys`);
+	const keys = differenceIn(
+		[...left.families.keys()],
+		[...right.families.keys()],
+		`${root}.families.keys`,
+	);
 	if (keys !== undefined) return keys;
 	for (const [name, family] of left.families) {
 		const other = right.families.get(name)!;
@@ -163,7 +191,11 @@ function moduleDifference(
 	left: LoweredModule,
 	right: LoweredModule,
 ): Difference | undefined {
-	const names = differenceIn(left.declarations.map(key), right.declarations.map(key), "$.declarations");
+	const names = differenceIn(
+		left.declarations.map(key),
+		right.declarations.map(key),
+		"$.declarations",
+	);
 	if (names !== undefined) return names;
 	const pairs = left.declarations.map(
 		(declaration, index) => [declaration, right.declarations[index]!] as const,
@@ -174,7 +206,11 @@ function moduleDifference(
 	}
 	const before =
 		differenceIn(left.inputs, right.inputs, "$.inputs") ??
-		differenceIn(left.createdRequireSites, right.createdRequireSites, "$.createdRequireSites");
+		differenceIn(
+			left.createdRequireSites,
+			right.createdRequireSites,
+			"$.createdRequireSites",
+		);
 	if (before !== undefined) return before;
 	const optimized = (module: LoweredModule) => (declaration: LoweredDeclaration) =>
 		optimizeDeclaration(declaration, module.inputs, module.describesCalls);
@@ -212,7 +248,8 @@ function outcomeDifference(
 			: outcome.status === "accepted"
 				? "accepts"
 				: `crashes: ${outcome.message.replace(/\d+/g, "0").replace(/"[^"]*"|'[^']*'/g, "''")}`;
-	if (candidate.status === control.status && kind(candidate) === kind(control)) return undefined;
+	if (candidate.status === control.status && kind(candidate) === kind(control))
+		return undefined;
 	const isVerdict = candidate.status === "accepted" || control.status === "accepted";
 	const message = (outcome: Outcome<unknown>) =>
 		isVerdict && outcome.status === "rejected"
@@ -227,10 +264,14 @@ function outcomeDifference(
 }
 
 /** The first difference between what both frontends make of a program, before and after optimization. */
-export function differenceOf(input: SourceInput, policy: Policy = {}): Difference | undefined {
+export function differenceOf(
+	input: SourceInput,
+	policy: Policy = {},
+): Difference | undefined {
 	const options = { ...analyzeOptions(input.goal), ...policy };
-	const lower = (frontend: typeof lowerModuleDeclarations | typeof lowerCandidateModule) =>
-		observe(input, () => frontend(input.file, "dependency", input.text, options));
+	const lower = (
+		frontend: typeof lowerModuleDeclarations | typeof lowerCandidateModule,
+	) => observe(input, () => frontend(input.file, "dependency", input.text, options));
 	const candidate = lower(lowerCandidateModule);
 	const control = lower(lowerModuleDeclarations);
 	if (candidate.status === "accepted" && control.status === "accepted") {
@@ -242,7 +283,10 @@ export function differenceOf(input: SourceInput, policy: Policy = {}): Differenc
 	}
 	if (input.goal !== "module" && input.goal !== "commonjs") return undefined;
 	return outcomeDifference(
-		observe(input, () => parseModuleGoal(input.file, input.text, "detect", new NameTable(0)).format),
+		observe(
+			input,
+			() => parseModuleGoal(input.file, input.text, "detect", new NameTable(0)).format,
+		),
 		observe(input, () => detectGoal(input.file, input.text)),
 		"$.goal",
 	);
@@ -266,7 +310,12 @@ function spanOf(node: object, field: string): SyntaxSpan {
 	const children: Array<SyntaxSpan> = [];
 	for (const [name, value] of Object.entries(node))
 		for (const child of Array.isArray(value) ? (value as Array<unknown>) : [value])
-			if (typeof child === "object" && child !== null && "type" in child && "start" in child)
+			if (
+				typeof child === "object" &&
+				child !== null &&
+				"type" in child &&
+				"start" in child
+			)
 				children.push(spanOf(child, name));
 	children.sort((a, b) => a.start - b.start);
 	return { kind: type, field, start, end, children };
@@ -291,9 +340,15 @@ function reduced(found: Case, difference: Difference): Finding {
 		return next !== undefined && next.group === difference.group;
 	};
 	let { policy } = found;
-	if (Object.keys(policy).length > 0 && differenceOf(found)?.group === difference.group) policy = {};
-	const source = reduceProgram(found.text, readSyntaxFor(found.file, found.goal), (text) =>
-		policy === found.policy ? same(text) : differenceOf({ ...found, text })?.group === difference.group,
+	if (Object.keys(policy).length > 0 && differenceOf(found)?.group === difference.group)
+		policy = {};
+	const source = reduceProgram(
+		found.text,
+		readSyntaxFor(found.file, found.goal),
+		(text) =>
+			policy === found.policy
+				? same(text)
+				: differenceOf({ ...found, text })?.group === difference.group,
 	);
 	return {
 		...differenceOf({ ...found, text: source }, policy)!,
@@ -323,7 +378,10 @@ const MAX_SEED_LENGTH = 6000;
 
 /** A seed's code without its header, or one of its functions if it's long. */
 function excerpt(file: string, choices: Choices): string {
-	const text = readFileSync(file, "utf8").replace(/^\s*(?:\/\/.*\n|\/\*[^]*?\*\/\s*)+/, "");
+	const text = readFileSync(file, "utf8").replace(
+		/^\s*(?:\/\/.*\n|\/\*[^]*?\*\/\s*)+/,
+		"",
+	);
 	if (text.length <= MAX_SEED_LENGTH) return text;
 	const root = readSyntaxFor(file, "module")(text) ?? readSyntaxFor(file, "sloppy")(text);
 	if (root === undefined) return "";
@@ -367,13 +425,20 @@ function makeCase(
 				})
 			: excerpt(from.file, choices);
 	const read = readSyntaxFor(file, goal);
-	const count = from === undefined ? choices.below(mutations + 1) : 1 + choices.below(mutations);
+	const count =
+		from === undefined ? choices.below(mutations + 1) : 1 + choices.below(mutations);
 	for (let index = 0; index < count; index++) {
 		const next = mutate(text, read, choices);
 		// Most mutations that break a program break it for good, so only a few go on.
 		if (read(next) !== undefined || choices.chance(0.05)) text = next;
 	}
-	return { file, goal, text, policy, origin: `seed ${seed}${from ? ` ${from.file}` : ""}` };
+	return {
+		file,
+		goal,
+		text,
+		policy,
+		origin: `seed ${seed}${from ? ` ${from.file}` : ""}`,
+	};
 }
 
 function main() {
@@ -409,11 +474,22 @@ function main() {
 With files, compares those in the goal given or the one of their extension.`);
 		return;
 	}
-	const goals = values.goal === undefined ? PROGRAM_GOALS : PROGRAM_GOALS.filter((each) => each === values.goal);
-	if (goals.length === 0) throw new Error("--goal must be module, commonjs, sloppy or strict");
+	const goals =
+		values.goal === undefined
+			? PROGRAM_GOALS
+			: PROGRAM_GOALS.filter((each) => each === values.goal);
+	if (goals.length === 0)
+		throw new Error("--goal must be module, commonjs, sloppy or strict");
 	if (positionals.length > 0) {
 		for (const file of positionals) {
-			const goal = values.goal === undefined ? (/\.cjs$/.test(file) ? "commonjs" : /\.js$/.test(file) ? "sloppy" : "module") : goals[0]!;
+			const goal =
+				values.goal === undefined
+					? /\.cjs$/.test(file)
+						? "commonjs"
+						: /\.js$/.test(file)
+							? "sloppy"
+							: "module"
+					: goals[0]!;
 			const input = { file, goal, text: readFileSync(file, "utf8") };
 			const found = differenceOf(input);
 			console.log(file, found ?? "equal");
@@ -425,10 +501,14 @@ With files, compares those in the goal given or the one of their extension.`);
 	const first = Number(values.seed);
 	const sources = values.from === undefined ? [] : seedSources(values.from);
 	const until = performance.now() + Number(values.seconds) * 1000;
-	const totals = new Map(goals.map((goal) => [goal, { programs: 0, accepted: 0, different: 0 }]));
+	const totals = new Map(
+		goals.map((goal) => [goal, { programs: 0, accepted: 0, different: 0 }]),
+	);
 	const known = new Set<string>();
 	if (values.known !== undefined)
-		for (const { source } of (JSON.parse(readFileSync(values.known, "utf8")) as { findings: Array<Finding> }).findings)
+		for (const { source } of (
+			JSON.parse(readFileSync(values.known, "utf8")) as { findings: Array<Finding> }
+		).findings)
 			known.add(source);
 	const findings: Array<Finding> = [];
 	const seen = new Map<string, number>();
@@ -439,7 +519,9 @@ With files, compares those in the goal given or the one of their extension.`);
 		const total = totals.get(made.goal)!;
 		total.programs++;
 		const difference = differenceOf(made, made.policy);
-		total.accepted += Number(readSyntaxFor(made.file, made.goal)(made.text) !== undefined);
+		total.accepted += Number(
+			readSyntaxFor(made.file, made.goal)(made.text) !== undefined,
+		);
 		if (difference === undefined) continue;
 		total.different++;
 		const times = seen.get(difference.group) ?? 0;
@@ -447,22 +529,55 @@ With files, compares those in the goal given or the one of their extension.`);
 		// One cause has many programs, so a group gets a few of them reduced and not all.
 		if (times >= 4 || findings.length >= Number(values.most)) continue;
 		const finding = reduced(made, difference);
-		if (!known.has(finding.source) && !findings.some(({ source }) => source === finding.source))
+		if (
+			!known.has(finding.source) &&
+			!findings.some(({ source }) => source === finding.source)
+		)
 			findings.push(finding);
 	}
 	console.table([...totals].map(([goal, total]) => ({ goal, ...total })));
 	console.log(`seeds ${first} to ${next - 1}`);
-	findings.sort((a, b) => a.group.localeCompare(b.group) || a.source.length - b.source.length);
-	for (const { group, goal, file, policy, source, candidate, control, origin } of findings)
+	findings.sort(
+		(a, b) => a.group.localeCompare(b.group) || a.source.length - b.source.length,
+	);
+	for (const {
+		group,
+		goal,
+		file,
+		policy,
+		source,
+		candidate,
+		control,
+		origin,
+	} of findings)
 		console.log(
-			`\n${group}  (${seen.get(group) ?? 0}x) [${goal}${file.endsWith("ts") ? " ts" : ""}${Object.keys(policy).map((name) => ` ${name}`).join("")}] ${origin}\n  ${source}\n  candidate ${candidate}\n  control   ${control}`,
+			`\n${group}  (${seen.get(group) ?? 0}x) [${goal}${file.endsWith("ts") ? " ts" : ""}${Object.keys(
+				policy,
+			)
+				.map((name) => ` ${name}`)
+				.join(
+					"",
+				)}] ${origin}\n  ${source}\n  candidate ${candidate}\n  control   ${control}`,
 		);
 	const directory = join(".cache", "parser-rewrite", "differential");
 	mkdirSync(directory, { recursive: true });
-	const report = join(directory, `${values.from?.replace(/\W+/g, "-") ?? "generated"}-${first}.json`);
+	const report = join(
+		directory,
+		`${values.from?.replace(/\W+/g, "-") ?? "generated"}-${first}.json`,
+	);
 	writeFileSync(
 		report,
-		JSON.stringify({ seeds: [first, next - 1], from: values.from, totals: Object.fromEntries(totals), groups: Object.fromEntries(seen), findings }, null, 2),
+		JSON.stringify(
+			{
+				seeds: [first, next - 1],
+				from: values.from,
+				totals: Object.fromEntries(totals),
+				groups: Object.fromEntries(seen),
+				findings,
+			},
+			null,
+			2,
+		),
 	);
 	console.log(`\n${report}`);
 	process.exitCode = Number(findings.length > 0);

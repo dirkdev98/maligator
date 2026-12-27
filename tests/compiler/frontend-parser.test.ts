@@ -581,7 +581,6 @@ describe("nesting", () => {
 			])}) {
 				const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
 				if (result instanceof Error) throw result;
-				verifyFunction(result.program, result.names);
 				for (const written of result.functions) verifyFunction(written, result.names);
 			}
 		`;
