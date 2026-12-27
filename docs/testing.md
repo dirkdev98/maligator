@@ -1136,6 +1136,27 @@ keeps a fixed sample in the driver lane.
 node bench/poc/regalloc-fuzz/run.ts --seed 42 --count 200
 ```
 
+A build after an edit takes over functions and records from the previous version of a
+module, and a stale one never shows in a clean build. The edit differential looks for
+those. It writes modules, edits each a few times and compiles every version in the
+session that has the previous one, on a new worker that only has what was stored of it,
+and from nothing. All three must give the same outline, code and errors. Run it after a
+change to what a build reuses, or to what the code of a function depends on.
+
+```sh
+node scripts/frontend-edit-differential.ts --seed 42 --seconds 45
+node scripts/frontend-edit-differential.ts --from src/compiler,tests/local
+```
+
+`--from` edits the sources in those directories instead of written modules. A finding
+names the worker with the other answer and the first place that differs, such as
+`session $.outline.families[].body`, and the run exits with 1. The report under
+`.cache/frontend-edits/` has the seed, both answers and the versions of the module,
+reduced for as long as the difference stays. Turn the versions into a case of
+[`frontend-locality.test.ts`](../tests/compiler/frontend-locality.test.ts) with the fix.
+[`frontend-locality-edits.test.ts`](../tests/compiler/frontend-locality-edits.test.ts)
+keeps a fixed sample in the unit tests.
+
 ## Manual Diagnostics
 
 These investigation tools are intentionally not gates because they require a
