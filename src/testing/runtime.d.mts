@@ -1,7 +1,6 @@
 export * from "maligator:test";
 
 export interface RuntimeRunOptions {
-	files?: Array<string>;
 	nameFilter?: string;
 	shuffleSeed?: number;
 	repeat: number;
@@ -51,5 +50,3 @@ export function __run(options: RuntimeRunOptions): Promise<RuntimeRunResult>;
 export function __beginFile(file: string): void;
 export function __endFile(): void;
 export function __reset(): void;
-
-export function __initializeRunner(): void;

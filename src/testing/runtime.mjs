@@ -441,9 +441,8 @@ let currentSuite = root;
 let currentFile;
 
 /**
- * Establish the implicit top-level suite for one test-image entry. These
- * globals are intentionally internal: the compiler-injected file boundary is
- * independent from the public matcher/registration API.
+ * Open the test file's implicit suite before its dynamic import so top-level
+ * hooks and tests belong to that file.
  */
 export function __beginFile(file) {
 	if (typeof file !== "string" || file.length === 0) {
@@ -561,18 +560,13 @@ function collectTests(suite, output = []) {
 	return output;
 }
 
-function hasOnly(selectedFiles) {
+function hasOnly() {
 	return collectTests(root).some(
-		(testCase) =>
-			(selectedFiles === undefined || selectedFiles.has(testCase.suite.file)) &&
-			(testCase.mode === "only" || suiteOrAncestorMode(testCase.suite, "only")),
+		(testCase) => testCase.mode === "only" || suiteOrAncestorMode(testCase.suite, "only"),
 	);
 }
 
-function selected(testCase, options, focused, selectedFiles) {
-	if (selectedFiles !== undefined && !selectedFiles.has(testCase.suite.file)) {
-		return false;
-	}
+function selected(testCase, options, focused) {
 	if (
 		options.nameFilter !== undefined &&
 		!fullTestName(testCase).includes(options.nameFilter)
@@ -684,7 +678,6 @@ export async function __run(options) {
 		events.push(recorded);
 		options.onEvent?.(recorded);
 	};
-	const selectedFiles = options.files === undefined ? undefined : new Set(options.files);
 	const result = {
 		events,
 		files: [],
@@ -693,7 +686,7 @@ export async function __run(options) {
 		skipped: 0,
 		todo: 0,
 		durationMs: 0,
-		focused: hasOnly(selectedFiles),
+		focused: hasOnly(),
 	};
 	const random =
 		options.shuffleSeed === undefined ? undefined : seededRandom(options.shuffleSeed);
@@ -828,12 +821,12 @@ export async function __run(options) {
 			].sort((left, right) => left.value.index - right.value.index);
 			for (const entry of shuffled(entries, random)) {
 				if (entry.kind === "test") {
-					if (selected(entry.value, options, result.focused, selectedFiles)) {
+					if (selected(entry.value, options, result.focused)) {
 						await runTest(entry.value);
 					}
 				} else {
 					const selectedDescendants = collectTests(entry.value).some((testCase) =>
-						selected(testCase, options, result.focused, selectedFiles),
+						selected(testCase, options, result.focused),
 					);
 					if (selectedDescendants) await runSuite(entry.value);
 				}
@@ -879,22 +872,4 @@ export function __reset() {
 	root = createSuite("", null);
 	currentSuite = root;
 	currentFile = undefined;
-}
-
-export function __initializeRunner() {
-	globalThis.__maligatorTestBeginFile = __beginFile;
-	globalThis.__maligatorTestEndFile = __endFile;
-	globalThis.__maligatorTestApi = {
-		afterAll,
-		afterEach,
-		beforeAll,
-		beforeEach,
-		describe,
-		expect,
-		test,
-		__beginFile,
-		__endFile,
-		__reset,
-		__run,
-	};
 }
