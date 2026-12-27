@@ -20,15 +20,18 @@ export type ParserGoal = "module" | "sloppy" | "strict" | "commonjs";
 
 /**
  * A parser adapter module exports `parse`. It returns when the parser accepts the text and
- * throws an error carrying a UTF-16 `offset` and a `message` when the parser rejects it.
- * Anything else it throws is a crash: a finding in every mode, so that a parser failing on a
- * text never passes for one that rejects it.
+ * throws an error carrying a UTF-16 `offset` and a `message` when the parser rejects it. With
+ * `unsupported: true` on that error, the parser stopped at syntax it doesn't implement, which
+ * is no verdict: such a text is counted, and never a finding. Anything else it throws is a
+ * crash: a finding in every mode, so that a parser failing on a text never passes for one that
+ * rejects it.
  */
 export type ParserAdapter = (text: string, goal: ParserGoal) => void;
 
 type Outcome =
-	| { accepted: true }
-	| { accepted: false; offset: number | undefined; message: string };
+	| { kind: "accepted" }
+	| { kind: "rejected" | "unsupported"; offset: number; message: string }
+	| { kind: "crashed"; message: string };
 
 interface Finding {
 	key: string;
@@ -86,19 +89,21 @@ const output = path.resolve(
 function run(adapter: ParserAdapter, text: string, goal: ParserGoal): Outcome {
 	try {
 		adapter(text, goal);
-		return { accepted: true };
+		return { kind: "accepted" };
 	} catch (error) {
-		const offset =
-			error !== null &&
-			typeof error === "object" &&
-			"offset" in error &&
-			typeof error.offset === "number"
-				? error.offset
-				: undefined;
+		const message = error instanceof Error ? error.message : String(error);
+		if (
+			error === null ||
+			typeof error !== "object" ||
+			!("offset" in error) ||
+			typeof error.offset !== "number"
+		)
+			return { kind: "crashed", message };
+		const unsupported = "unsupported" in error && error.unsupported === true;
 		return {
-			accepted: false,
-			offset,
-			message: error instanceof Error ? error.message : String(error),
+			kind: unsupported ? "unsupported" : "rejected",
+			offset: error.offset,
+			message,
 		};
 	}
 }
@@ -145,15 +150,15 @@ function goalFor(file: string, text: string): ParserGoal {
 	return detectsModuleSyntax(text) ? "module" : "commonjs";
 }
 
-function crashed(outcome: Outcome): boolean {
-	return !outcome.accepted && outcome.offset === undefined;
-}
-
 function describe(outcome: Outcome): string {
-	if (outcome.accepted) return "accepted";
-	return outcome.offset === undefined
-		? `crashed: ${outcome.message}`
-		: `rejected at ${outcome.offset}: ${outcome.message}`;
+	switch (outcome.kind) {
+		case "accepted":
+			return "accepted";
+		case "crashed":
+			return `crashed: ${outcome.message}`;
+		default:
+			return `${outcome.kind} at ${outcome.offset}: ${outcome.message}`;
+	}
 }
 
 const expectations: Record<string, string> =
@@ -161,7 +166,13 @@ const expectations: Record<string, string> =
 		? {}
 		: (JSON.parse(readFileSync(values.expectations, "utf8")) as Record<string, string>);
 const findings: Array<Finding> = [];
-let checked = 0;
+/** Per goal: how often the candidate had each outcome. */
+const outcomes: Partial<Record<ParserGoal, Record<Outcome["kind"], number>>> = {};
+
+function count(goal: ParserGoal, { kind }: Outcome): void {
+	outcomes[goal] ??= { accepted: 0, rejected: 0, unsupported: 0, crashed: 0 };
+	outcomes[goal][kind]++;
+}
 
 if (mode === "test262") {
 	const corpus = path.resolve(values.corpus ?? TEST262_METADATA.path);
@@ -211,15 +222,20 @@ if (mode === "test262") {
 					? "strict"
 					: "sloppy";
 			const outcome = run(candidate, source, goal);
-			checked++;
-			if (!crashed(outcome) && outcome.accepted === !negative) continue;
+			count(goal, outcome);
+			if (
+				outcome.kind === "unsupported" ||
+				outcome.kind === (negative ? "rejected" : "accepted")
+			)
+				continue;
 			findings.push({
 				key: `${relative}:${variant}`,
-				kind: crashed(outcome)
-					? "crash"
-					: negative
-						? "unexpected-acceptance"
-						: "unexpected-rejection",
+				kind:
+					outcome.kind === "crashed"
+						? "crash"
+						: negative
+							? "unexpected-acceptance"
+							: "unexpected-rejection",
 				detail: describe(outcome),
 				features: frontmatter.features ?? [],
 			});
@@ -255,30 +271,12 @@ if (mode === "test262") {
 			const goal = goalFor(file, text);
 			const expected = run(control, text, goal);
 			const actual = run(candidate, text, goal);
-			checked++;
-			const key = `${path.relative(root, file)}:${goal}`;
-			if (crashed(expected) || crashed(actual))
+			count(goal, actual);
+			const kind = differenceBetween(expected, actual);
+			if (kind !== undefined)
 				findings.push({
-					key,
-					kind: crashed(actual) ? "crash" : "control-crash",
-					detail: describe(actual),
-					expected: describe(expected),
-				});
-			else if (expected.accepted !== actual.accepted)
-				findings.push({
-					key,
-					kind: actual.accepted ? "candidate-accepts" : "candidate-rejects",
-					detail: describe(actual),
-					expected: describe(expected),
-				});
-			else if (
-				!expected.accepted &&
-				!actual.accepted &&
-				expected.offset !== actual.offset
-			)
-				findings.push({
-					key,
-					kind: "offset",
+					key: `${path.relative(root, file)}:${goal}`,
+					kind,
 					detail: describe(actual),
 					expected: describe(expected),
 				});
@@ -286,19 +284,44 @@ if (mode === "test262") {
 	}
 }
 
+/** What is wrong with the candidate's outcome next to the control's, if anything. */
+function differenceBetween(expected: Outcome, actual: Outcome): string | undefined {
+	if (actual.kind === "crashed") return "crash";
+	if (expected.kind === "crashed") return "control-crash";
+	if (actual.kind === "unsupported" || expected.kind === "unsupported") return undefined;
+	if (actual.kind !== expected.kind)
+		return actual.kind === "accepted" ? "candidate-accepts" : "candidate-rejects";
+	return actual.kind === "rejected" &&
+		expected.kind === "rejected" &&
+		actual.offset !== expected.offset
+		? "offset"
+		: undefined;
+}
+
 const unexpected = findings.filter((finding) => expectations[finding.key] === undefined);
+const totals = { accepted: 0, rejected: 0, unsupported: 0, crashed: 0 };
+for (const byKind of Object.values(outcomes))
+	for (const kind of Object.keys(totals) as Array<keyof typeof totals>)
+		totals[kind] += byKind[kind];
+const checked = Object.values(totals).reduce((sum, total) => sum + total, 0);
 const counts: Record<string, number> = {};
 for (const finding of findings) counts[finding.kind] = (counts[finding.kind] ?? 0) + 1;
 mkdirSync(output, { recursive: true });
 const report = path.join(output, "report.json");
 writeFileSync(
 	report,
-	`${JSON.stringify({ mode, control: controlPath, candidate: candidatePath, checked, counts, unexpected: unexpected.length, findings }, null, "\t")}\n`,
+	`${JSON.stringify({ mode, control: controlPath, candidate: candidatePath, checked, totals, outcomes, counts, unexpected: unexpected.length, findings }, null, "\t")}\n`,
 );
 console.log(
 	`${mode}: ${checked} parses, ${findings.length} findings, ${unexpected.length} unexpected`,
 );
-for (const [kind, count] of Object.entries(counts)) console.log(`  ${kind}: ${count}`);
+for (const [scope, byKind] of [["all", totals], ...Object.entries(outcomes)] as const)
+	console.log(
+		`  ${scope}: ${Object.entries(byKind)
+			.map(([kind, total]) => `${total} ${kind}`)
+			.join(", ")}`,
+	);
+for (const [kind, total] of Object.entries(counts)) console.log(`  ${kind}: ${total}`);
 for (const finding of unexpected.slice(0, limit))
 	console.log(
 		`  ${finding.kind} ${finding.key}: ${finding.detail}${finding.expected ? ` (control: ${finding.expected})` : ""}`,
