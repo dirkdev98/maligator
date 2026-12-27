@@ -56,7 +56,7 @@ describe("compiler identity", () => {
 
 	it.each([
 		["a module the compiler imports from outside its directories", "src/build-flags.ts"],
-		["a module that only such a module imports", "contracts/platform/effects.ts"],
+		["a module the compiler imports only transitively", "src/atomic-file.ts"],
 	])("changes when %s changes", (_module, file) => {
 		const before = identity();
 		appendFileSync(path.join(checkout, file), "\n// edited\n");

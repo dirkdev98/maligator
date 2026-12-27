@@ -1,10 +1,5 @@
 import { ASSET_PRODUCER_MODES } from "../../contracts/platform/asset-producer-use.ts";
 import type { ProducerCommand } from "../../contracts/platform/asset-producer-use.ts";
-import {
-	EVERY_PLATFORM_EFFECT,
-	NO_PLATFORM_EFFECTS,
-} from "../../contracts/platform/effects.ts";
-import type { PlatformEffects } from "../../contracts/platform/effects.ts";
 
 const assetProducerDefaults = {
 	build: "build",
@@ -61,23 +56,11 @@ export interface PlatformExport extends PlatformDocumentation {
 	 * that file alone, so a program links only the runtime parts its own imports need.
 	 */
 	readonly sourceFile?: string;
-	readonly contract: {
-		readonly phase: "preparation" | "runtime";
-		readonly value: "deep-frozen-data" | "callable" | "runtime-data";
-		readonly identity: "application-context" | "module";
-		readonly provider?: "execution";
-		/** The compiler replaces each literal call with what it declares. */
-		readonly declaration?: "worker-entry" | "embed";
-		readonly workerSource?: string;
-		/** Omitted means `EVERY_PLATFORM_EFFECT`; see `platformExportEffects`. */
-		readonly effects?: PlatformEffects;
-	};
 }
 
 interface PlatformModuleDefinition extends PlatformDocumentation {
 	readonly id: `maligator:${string}`;
 	readonly stability: "experimental";
-	readonly evaluation: "side-effect-free";
 	readonly declarationFile: string;
 	readonly internal?: true;
 	readonly typeImports?: ReadonlyArray<{
@@ -88,14 +71,9 @@ interface PlatformModuleDefinition extends PlatformDocumentation {
 	readonly exports: ReadonlyArray<PlatformExport>;
 }
 
-export interface NativeHostInstaller {
-	readonly installer: string;
-	readonly requiresUrlParser?: true;
-}
-
 export type PlatformModule = PlatformModuleDefinition &
 	(
-		| ({ readonly kind: "native" } & NativeHostInstaller)
+		| { readonly kind: "native"; readonly installer: string }
 		| { readonly kind: "source"; readonly sourceFile: string }
 	);
 
@@ -566,13 +544,6 @@ function embedExport(
 		type: { kind: "signature", source },
 		description,
 		examples,
-		contract: {
-			phase: "preparation",
-			value: "callable",
-			identity: "module",
-			effects: NO_PLATFORM_EFFECTS,
-			declaration: "embed",
-		},
 	};
 }
 
@@ -923,7 +894,6 @@ function workerExport(
 	name: string,
 	source: string,
 	description: string,
-	declaration = false,
 	examples?: ReadonlyArray<string>,
 ): PlatformExport {
 	return {
@@ -931,12 +901,6 @@ function workerExport(
 		type: { kind: "signature", source },
 		description,
 		...(examples === undefined ? {} : { examples }),
-		contract: {
-			phase: "runtime",
-			value: "callable",
-			identity: "module",
-			...(declaration ? { declaration: "worker-entry" as const } : {}),
-		},
 	};
 }
 
@@ -945,7 +909,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "native",
 		id: "maligator:application",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_application",
 		declarationFile: "application-api.d.ts",
 		description:
@@ -960,11 +923,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				examples: [
 					'import { ready } from "maligator:application";\nimport { createServer } from "node:http";\n\ncreateServer((_request, response) => response.end("hello")).listen(3000, () => ready());',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 		],
 	},
@@ -972,7 +930,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "source",
 		id: "maligator:workers",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		sourceFile: "workers/runtime.ts",
 		declarationFile: "workers-api.d.ts",
 		description:
@@ -983,56 +940,48 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"createWorkerUrl",
 				"<Module = unknown>(specifier: string, base: string) => WorkerUrl<Module>",
 				"Declare an entry using a static string literal and explicit import.meta.url base. The immutable href projection can be passed to existing worker libraries.",
-				true,
 				[workerExamples.declaration, workerExamples.sum],
 			),
 			workerExport(
 				"createPool",
 				"<Module>(entry: WorkerUrl<Module>, options?: PoolOptions) => WorkerPool<Module>",
 				"Create a bounded pool of persistent workers for a declared entry. Submission failures throw synchronously; admitted tasks settle asynchronously. Await ready before submitting startup-dependent work and close the pool when finished. Throws NotSupportedError without threads and RangeError for invalid bounds.",
-				false,
 				[workerExamples.pool, workerExamples.tasks],
 			),
 			workerExport(
 				"transfer",
 				"<Value>(value: Value, transfer: ReadonlyArray<Transferable>) => TransferResult<Value>",
 				"Wrap a result for transfer when the worker publishes it.",
-				false,
 				[workerExamples.transferTask, workerExamples.transfer],
 			),
 			workerExport(
 				"Worker",
 				"{ new<Send = unknown, Receive = unknown>(entry: WorkerUrl, options?: WorkerOptions): Worker<Send, Receive> }",
 				"Start a declared isolated module and expose its ordered port and complete lifecycle.",
-				false,
 				[workerExamples.worker, workerExamples.echo],
 			),
 			workerExport(
 				"MessageChannel",
 				"{ new(options?: MessageChannelOptions): MessageChannel }",
 				"Create two transferable endpoints independently of worker startup.",
-				false,
 				[workerExamples.channel],
 			),
 			workerExport(
 				"MessagePort",
 				"{ readonly prototype: MessagePort }",
 				"The port prototype for type and identity checks. Ports are created by channels and workers.",
-				false,
 				[workerExamples.port],
 			),
 			workerExport(
 				"receiveMessageOnPort",
 				"<Receive>(port: MessagePort<unknown, Receive>) => { message: Receive } | undefined",
 				"Synchronously dequeue one pending message without running unrelated callbacks.",
-				false,
 				[workerExamples.receive],
 			),
 			workerExport(
 				"capabilities",
 				"() => { readonly threads: boolean; readonly sharedMemory: boolean; readonly parallelism: number; readonly maxWorkers: number }",
 				"Report the running host's worker facilities and capacity.",
-				false,
 				[workerExamples.capabilities],
 			),
 			{
@@ -1040,24 +989,12 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				type: { kind: "signature", source: "MessagePort | null" },
 				description: "The worker's parent endpoint; null in the main isolate.",
 				examples: [workerExamples.echo],
-				contract: {
-					phase: "runtime",
-					value: "runtime-data",
-					identity: "module",
-					effects: NO_PLATFORM_EFFECTS,
-				},
 			},
 			{
 				name: "workerData",
 				type: { kind: "signature", source: "unknown" },
 				description: "The worker-owned clone of startup data.",
 				examples: [workerExamples.workerData, workerExamples.configuration],
-				contract: {
-					phase: "runtime",
-					value: "runtime-data",
-					identity: "module",
-					effects: NO_PLATFORM_EFFECTS,
-				},
 			},
 		],
 	},
@@ -1066,7 +1003,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/workers",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_workers",
 		declarationFile: "workers-host-api.d.ts",
 		typeImports: [{ namespace: "Workers", from: "maligator:workers" }],
@@ -1113,7 +1049,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"createWorkerUrl",
 				"(specifier: string, base: string) => { readonly href: string }",
 				"Internal static entry declaration.",
-				true,
 			),
 			...[
 				{ name: "parentPort", source: "MessagePort | null" },
@@ -1122,25 +1057,11 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				name,
 				type: { kind: "signature", source },
 				description: "Isolate-owned worker state.",
-				contract: {
-					phase: "runtime",
-					value: "runtime-data",
-					identity: "module",
-					effects: NO_PLATFORM_EFFECTS,
-				},
 			})),
 			{
 				name: "poolEntry",
 				type: { kind: "signature", source: "{ readonly href: string }" },
 				description: "The task-pool bootstrap entry.",
-				contract: {
-					phase: "runtime",
-					value: "runtime-data",
-					identity: "module",
-					effects: NO_PLATFORM_EFFECTS,
-					declaration: "worker-entry",
-					workerSource: "workers/pool-worker.ts",
-				},
 			},
 		],
 	},
@@ -1148,7 +1069,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "source",
 		id: "maligator:assets",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		sourceFile: "assets/runtime.ts",
 		declarationFile: "assets-api.d.ts",
 		description:
@@ -1177,7 +1097,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "source",
 		id: "maligator:http",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		sourceFile: "http/runtime.ts",
 		declarationFile: "http-api.d.ts",
 		typeImports: [{ namespace: "Assets", from: "maligator:assets" }],
@@ -1194,11 +1113,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				examples: [
 					'import { serve } from "maligator:http";\n\nconst server = serve({\n  hostname: "127.0.0.1",\n  port: 3000,\n  fetch: () => new Response("hello"),\n});\nconsole.log(server.url);',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 			{
 				name: "serveAsset",
@@ -1213,11 +1127,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				examples: [
 					'import { embedDirectory } from "maligator:assets";\nimport { serve, serveAsset } from "maligator:http";\n\nconst files = serveAsset(embedDirectory("./public"), { fallback: "index.html" });\nserve({ port: 3000, fetch: files });',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 			{
 				name: "proxy",
@@ -1225,11 +1134,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				type: { kind: "signature", source: "(target: string) => Handler" },
 				description:
 					"A handler that forwards each request to the same path below `target` and returns the answer.",
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 			{
 				name: "fetch",
@@ -1240,11 +1144,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				examples: [
 					'import { fetch } from "maligator:http";\n\nconst response = await fetch("https://example.com/");\nconsole.log(response.status);',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 		],
 	},
@@ -1253,9 +1152,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/fetch",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_fetch",
-		requiresUrlParser: true,
 		declarationFile: "fetch-host-api.d.ts",
 		description: "The native fetch behind `maligator:http`'s `fetch` export.",
 		types: [],
@@ -1272,9 +1169,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/http",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_http",
-		requiresUrlParser: true,
 		declarationFile: "http-host-api.d.ts",
 		typeImports: [
 			{ namespace: "Http", from: "maligator:http" },
@@ -1300,7 +1195,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/http2",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_http2",
 		declarationFile: "http2-host-api.d.ts",
 		description:
@@ -1344,7 +1238,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "source",
 		id: "maligator:fs",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		sourceFile: "fs/runtime.ts",
 		declarationFile: "fs-api.d.ts",
 		description:
@@ -1360,11 +1253,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					'import { file } from "maligator:fs";\n\nconst settings = file("settings.json");\nif (await settings.exists()) console.log(await settings.json());\nawait file("out/report.txt").write("done\\n", { atomic: true, createDirectories: true });',
 					'import { file } from "maligator:fs";\n\nawait using output = file("copy.bin").writer();\nfor await (const chunk of file("input.bin").stream()) await output.write(chunk);',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 			{
 				name: "directory",
@@ -1374,11 +1262,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				examples: [
 					'import { directory } from "maligator:fs";\n\nconst reports = directory("out/reports");\nawait reports.create({ recursive: true });\nawait reports.file("latest.txt").write("done\\n");\nfor (const report of await reports.files({ include: ["*.txt"] })) console.log(report.path);',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 			workerExport(
 				"realpath",
@@ -1399,7 +1282,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"temporaryDirectory",
 				"(options?: TemporaryDirectoryOptions) => Promise<DiskDirectory>",
 				"Create a directory accessible only by its owner and return its absolute handle. Call `delete()` when done.",
-				false,
 				[
 					'import { temporaryDirectory } from "maligator:fs";\n\nconst scratch = await temporaryDirectory({ prefix: "report-" });\ntry {\n  await scratch.file("report.txt").write("done");\n} finally {\n  await scratch.delete({ recursive: true, missingOk: true });\n}',
 				],
@@ -1408,7 +1290,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"watch",
 				"(path: FilePath, options?: WatchOptions) => AsyncIterableIterator<FileChange>",
 				"Watch a file or directory using an async iterator. The first `next()` starts the watch. Breaking out of the loop, calling `return()`, or aborting the signal closes it.",
-				false,
 				[
 					'import { watch } from "maligator:fs";\n\nfor await (const change of watch("inbox", { recursive: true })) {\n  console.log(change.kind, change.path);\n  if (change.kind === "create") break;\n}',
 				],
@@ -1424,11 +1305,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				examples: [
 					'import { file, FileSystemError } from "maligator:fs";\n\ntry {\n  console.log(await file("notes.txt").text());\n} catch (error) {\n  if (!(error instanceof FileSystemError) || error.code !== "ENOENT") throw error;\n  console.log("no notes yet");\n}',
 				],
-				contract: {
-					phase: "runtime",
-					value: "callable",
-					identity: "module",
-				},
 			},
 		],
 	},
@@ -1437,7 +1313,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/fs",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_fs",
 		declarationFile: "fs-host-api.d.ts",
 		description:
@@ -1527,7 +1402,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/fs-descriptor",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_fs_descriptor",
 		declarationFile: "fs-descriptor-host-api.d.ts",
 		description: "Descriptor operations for incremental I/O on the blocking-work pool.",
@@ -1571,7 +1445,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/fs-stream",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_fs_stream",
 		declarationFile: "fs-stream-host-api.d.ts",
 		description: "The filesystem's access to the runtime's readable stream constructor.",
@@ -1589,7 +1462,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		id: "maligator:internal/fs-watch",
 		internal: true,
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_internal_fs_watch",
 		declarationFile: "fs-watch-host-api.d.ts",
 		description: "Reactor-backed filesystem change notifications.",
@@ -1617,7 +1489,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "native",
 		id: "maligator:process",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		installer: "mal_host_install_maligator_process",
 		declarationFile: "process-api.d.ts",
 		description:
@@ -1633,13 +1504,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					'import { execution } from "maligator:process";\n\nif (execution.compiled && execution.production) {\n  console.log("native production application");\n}',
 					'import { execution } from "maligator:process";\n\nif (execution.command === "test") {\n  console.log(execution.options.repeat);\n}',
 				],
-				contract: {
-					phase: "preparation",
-					value: "deep-frozen-data",
-					identity: "application-context",
-					provider: "execution",
-					effects: NO_PLATFORM_EFFECTS,
-				},
 			},
 		],
 	},
@@ -1648,7 +1512,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		kind: "source",
 		id: "maligator:test",
 		stability: "experimental",
-		evaluation: "side-effect-free",
 		sourceFile: "testing/runtime.mjs",
 		declarationFile: "test-api.d.ts",
 		description:
@@ -1797,15 +1660,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				description:
 					"Run after every selected descendant test. Nested-suite hooks run before\nancestor hooks.",
 			},
-		].map((entry): PlatformExport => ({
-			...entry,
-			type: entry.type as PlatformType,
-			contract: {
-				phase: "runtime",
-				value: "callable",
-				identity: "module",
-			},
-		})),
+		],
 	},
 ];
 
@@ -1818,10 +1673,6 @@ export function publicPlatformModuleIds(): Array<string> {
 
 export function lookupPlatformModule(specifier: string): PlatformModule | undefined {
 	return PLATFORM_MODULES.find((module) => module.id === specifier);
-}
-
-export function platformExportEffects(entry: PlatformExport): PlatformEffects {
-	return entry.contract.effects ?? EVERY_PLATFORM_EFFECT;
 }
 
 /** Validate provider data against the same schema that generates the public types. */
