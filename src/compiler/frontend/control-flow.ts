@@ -1,14 +1,42 @@
 import { Op } from "../ir.ts";
+import { beginForOf, finishForOf } from "../iteration-emission.ts";
+import type { ForOfLoop } from "../iteration-emission.ts";
+import { beginCatch, beginFinally, beginTry, emitJump, finishTry, routeReturn } from "../protected-regions.ts";
+import type { EmitReturn, FinallyProtection, ProtectionStack } from "../protected-regions.ts";
 import type { SsaBuilder } from "../ssa.ts";
+import { beginSwitch, beginSwitchCase, emitSwitchTest, finishSwitch, finishSwitchCase, finishSwitchTests } from "../switch-emission.ts";
+import type { SwitchDispatch } from "../switch-emission.ts";
 import { HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { Locals } from "./locals.ts";
+import { emitSuspension } from "./async-suspension.ts";
+import type { GeneratorKind } from "./async-suspension.ts";
+import { emitGeneratorReturn } from "../suspension-emission.ts";
 import type { TailCalls } from "./tail-calls.ts";
+import { beginKeyLoop, entriesInput, finishKeyLoop } from "./statements.ts";
+import type { EntriesInput, KeyLoop } from "./statements.ts";
 
 /** Stands for a block or variable that there is no need for. */
 const NONE = -1;
 /** What the stack has for a function, or for an object with a method, that no code has to read. */
 export const UNREAD = -1;
+
+interface Iteration {
+	readonly head: number;
+	readonly body: number;
+	readonly position: number;
+	readonly mode: "keys" | "sync" | "async" | "entries";
+	readonly entries: EntriesInput | undefined;
+	loop?: ForOfLoop | KeyLoop;
+}
+
+interface Selection {
+	readonly first: number;
+	readonly dispatch: SwitchDispatch;
+	readonly fallback: number;
+	index: number;
+	tests: boolean;
+}
 
 /**
  * Lowers the operations that make blocks. It knows where the regions around the current
@@ -31,8 +59,19 @@ export class ControlFlow {
 	readonly #tails: TailCalls | undefined;
 	/** Per open region, innermost last: what its end needs, which the start of each pushes. */
 	readonly #regions: Array<number> = [];
-	/** Per open region that a jump can leave: the block after it, and the one of `continue`. */
+	/** Per jump region: its break and continue block, each followed by its protection depth. */
 	readonly #targets: Array<number> = [];
+	protections: ProtectionStack | undefined;
+	terminalReturn: EmitReturn | undefined;
+	/** The variable for the value of a script, which a `try` keeps across its `finally`. */
+	completion: number | undefined;
+	/** Set for the body of a generator, which its returns depend on. */
+	generator: GeneratorKind | undefined;
+	/** Per try statement: its continuation, start position and variable for the caught value. */
+	#tries: Array<number> | undefined;
+	#finalizers: Array<FinallyProtection> | undefined;
+	#iterations: Array<Iteration> | undefined;
+	#switches: Array<Selection> | undefined;
 	/**
 	 * Per operation further on that a look ahead passed, the next one last: the blocks for when
 	 * its value holds and for when it doesn't, or `NONE` if something needs the value itself, the
@@ -66,7 +105,7 @@ export class ControlFlow {
 	 * Lowers the current operation of the reader, which it can move, with `height` values on the
 	 * stack. Returns how many there are after it.
 	 */
-	lower(height: number): number {
+	lower(height: number, methodReceiver = NONE): number {
 		const builder = this.#builder;
 		const reader = this.#reader;
 		const stack = this.#stack;
@@ -95,6 +134,18 @@ export class ControlFlow {
 				regions.push(NONE, NONE, then, otherwise, at);
 				break;
 			}
+			case HirOp.Await:
+			case HirOp.Yield:
+			case HirOp.YieldDelegate:
+				stack[height - 1] = emitSuspension(
+					builder,
+					this.protections,
+					this.generator,
+					op,
+					stack[height - 1]!,
+					position,
+				);
+				break;
 			case HirOp.Coalesce:
 				this.#startValue(op, stack[height - 1]!, position);
 				break;
@@ -115,7 +166,8 @@ export class ControlFlow {
 			}
 			case HirOp.Choose: {
 				const otherwise = this.#test(stack[height - 1]!, position);
-				if (this.#tails?.has(reader.pc)) regions.push(NONE, NONE, otherwise);
+				if (!this.protections?.length && this.#tails?.has(reader.pc))
+					regions.push(NONE, NONE, otherwise);
 				else regions.push(builder.newVariable(), builder.newBlock(), otherwise);
 				break;
 			}
@@ -150,6 +202,7 @@ export class ControlFlow {
 				this.#link(stack[height - 1]!, position);
 				break;
 			case HirOp.EndChain:
+			case HirOp.EndMethodChain:
 			case HirOp.EndDeleteChain: {
 				const skipped = regions.pop()!;
 				const result = builder.newVariable();
@@ -160,12 +213,13 @@ export class ControlFlow {
 				stack[height - 1] = this.#join(
 					join,
 					result,
-					op === HirOp.EndChain
-						? builder.emit(Op.Undefined, position)
-						: // There is nothing to delete, which counts as done where the `delete` is.
-							builder.emit(Op.Boolean, this.#positionBefore(), 1),
+					op === HirOp.EndDeleteChain
+						? builder.emit(Op.Boolean, this.#positionBefore(), 1)
+						: builder.emit(Op.Undefined, position),
 					position,
 				);
+				if (op === HirOp.EndMethodChain)
+					stack[height - 2] = builder.read(methodReceiver, position);
 				break;
 			}
 			case HirOp.If:
@@ -186,22 +240,26 @@ export class ControlFlow {
 				regions.push(builder.enterLoop(position));
 				break;
 			case HirOp.WhileBody:
-				targets.push(this.#test(stack[--height]!, position), regions.pop()!);
+				this.#pushTargets(this.#test(stack[--height]!, position), regions.pop()!);
 				break;
 			case HirOp.EndWhile: {
+				targets.pop();
 				const header = targets.pop()!;
 				builder.jump(header, position);
 				builder.seal(header);
+				targets.pop();
 				this.#enter(targets.pop()!);
 				break;
 			}
 			case HirOp.Do:
 				regions.push(builder.enterLoop(position));
-				targets.push(builder.newBlock(), builder.newBlock());
+				this.#pushTargets(builder.newBlock(), builder.newBlock());
 				break;
 			case HirOp.DoTest: {
 				// The test isn't in the loop: a jump in it can only be to something around that.
+				targets.pop();
 				const test = targets.pop()!;
+				targets.pop();
 				regions.push(targets.pop()!);
 				this.#leave(test, position);
 				break;
@@ -228,14 +286,14 @@ export class ControlFlow {
 				}
 				const { pc } = reader;
 				regions.push(exit, pc);
-				targets.push(exit, builder.newBlock());
+				this.#pushTargets(exit, builder.newBlock());
 				// The body runs before the update that comes first here: `EndFor` goes back to that.
 				reader.seek(pc + operand);
 				break;
 			}
 			case HirOp.EndFor: {
-				const update = targets.pop()!;
-				targets.pop();
+				const update = targets.at(-2)!;
+				targets.length -= 4;
 				this.#leave(update, position);
 				this.#locals.startRound(reader.position, position);
 				reader.seek(regions.at(-1)!);
@@ -252,22 +310,178 @@ export class ControlFlow {
 				break;
 			}
 			case HirOp.Label:
-				targets.push(builder.newBlock(), NONE);
+				this.#pushTargets(builder.newBlock(), NONE);
 				break;
-			case HirOp.EndLabel:
-				targets.pop();
-				this.#leave(targets.pop()!, position);
+			case HirOp.EndLabel: {
+				const exit = targets.at(-4)!;
+				targets.length -= 4;
+				this.#leave(exit, position);
 				break;
+			}
 			case HirOp.Break:
-				builder.jump(targets.at(-2 * operand - 2)!, position);
+				this.#jump(targets.length - 4 * operand - 4, position);
 				break;
 			case HirOp.Continue:
-				builder.jump(targets.at(-2 * operand - 1)!, position);
+				this.#jump(targets.length - 4 * operand - 2, position);
 				break;
+			case HirOp.Try: {
+				const { pc } = reader;
+				reader.seek(pc + operand);
+				const hasCatch = reader.op === HirOp.Catch;
+				if (hasCatch) reader.seek(reader.pc + reader.operand);
+				const hasFinally = reader.op === HirOp.Finally;
+				reader.seek(pc);
+				const after = beginTry(
+					builder, this.protections ??= [], hasCatch, hasFinally, this.completion, position,
+				);
+				(this.#tries ??= []).push(after, position, NONE);
+				break;
+			}
+			case HirOp.Catch: {
+				const tries = this.#tries!;
+				tries[tries.length - 1] = beginCatch(
+					builder, this.protections!, tries.at(-3)!, this.completion, position,
+				);
+				break;
+			}
+			case HirOp.Caught:
+				stack[height++] = builder.read(this.#tries!.at(-1)!, this.#tries!.at(-2)!);
+				break;
+			case HirOp.Finally:
+				(this.#finalizers ??= []).push(beginFinally(
+					builder, this.protections!, this.#tries!.at(-3)!, this.completion, position,
+				));
+				break;
+			case HirOp.EndTry: {
+				const tries = this.#tries!;
+				const after = tries.at(-3)!;
+				tries.length -= 3;
+				const finalizer = this.#finalizers?.at(-1);
+				finishTry(
+					builder, this.protections!, after, position,
+					finalizer?.after === after ? this.#finalizers!.pop() : undefined,
+					this.completion, this.terminalReturn,
+				);
+				break;
+			}
+			case HirOp.LoopObject:
+				reader.seek(this.#iterations!.at(-1)!.body);
+				break;
+			case HirOp.LoopTdz:
+				break;
+			case HirOp.LoopValue:
+				stack[height++] = this.#iterations!.at(-1)!.loop!.value;
+				break;
+			case HirOp.EndIteration: {
+				const iteration = this.#iterations!.pop()!;
+				const loop = iteration.loop!;
+				targets.length -= 4;
+				if ("cleanup" in loop) finishForOf(builder, this.protections!, loop, this.terminalReturn);
+				else finishKeyLoop(builder, loop, iteration.position);
+				break;
+			}
+			case HirOp.Switch:
+				this.#openSwitch(stack[--height]!, position);
+				break;
+			case HirOp.Case:
+				break;
+			case HirOp.CaseBody:
+			case HirOp.DefaultBody: {
+				const selection = this.#switches!.at(-1)!;
+				const { dispatch, index, tests } = selection;
+				if (tests) {
+					if (op === HirOp.CaseBody)
+						emitSwitchTest(builder, dispatch, index, stack[--height]!, position);
+					reader.seek(reader.pc + operand);
+					selection.index++;
+				} else beginSwitchCase(builder, dispatch, index);
+				break;
+			}
+			case HirOp.EndCaseBody: {
+				const selection = this.#switches!.at(-1)!;
+				finishSwitchCase(builder, selection.dispatch, selection.index++);
+				this.#seekCaseBody(reader.pc + 1);
+				break;
+			}
+			case HirOp.EndSwitch: {
+				const selection = this.#switches!.at(-1)!;
+				if (selection.tests) {
+					finishSwitchTests(builder, selection.dispatch, selection.fallback);
+					selection.index = 0;
+					selection.tests = false;
+					this.#seekCaseBody(selection.first);
+				} else {
+					finishSwitch(builder, selection.dispatch);
+					this.#switches!.pop();
+					targets.length -= 4;
+				}
+				break;
+			}
 			default:
 				throw new Error(`HIR operation ${op} has no lowering`);
 		}
 		return height;
+	}
+
+	openIteration(fixed: boolean, isGlobal: (operand: number) => boolean): void {
+		const reader = this.#reader;
+		const { pc: head, operand, op } = reader;
+		const position = this.#position;
+		const source = head + operand;
+		reader.seek(source);
+		const body = source + reader.operand;
+		const entries = op === HirOp.ForOf && fixed ? entriesInput(reader, source, body, isGlobal) : undefined;
+		const mode = op === HirOp.ForIn ? "keys" : op === HirOp.ForAwaitOf ? "async" : entries ? "entries" : "sync";
+		(this.#iterations ??= []).push({ head, body, position, mode, entries });
+		reader.seek(entries === undefined ? source : entries.receiver + 1);
+	}
+
+	get skipsEntriesCall(): boolean {
+		return this.#iterations?.at(-1)?.entries?.call === this.#reader.pc;
+	}
+
+	get namesIteration(): boolean {
+		const { mode } = this.#iterations!.at(-1)!;
+		return mode !== "keys" && mode !== "entries";
+	}
+
+	enterIteration(value: number): void {
+		const builder = this.#builder;
+		const iteration = this.#iterations!.at(-1)!;
+		const { entries, mode, position } = iteration;
+		const at = this.#position;
+		const loop = mode === "keys" ? beginKeyLoop(builder, value, position)
+			: beginForOf(builder, this.protections ??= [], value, mode, position, at,
+				entries === undefined ? at : this.#origin + entries.at);
+		iteration.loop = loop;
+		this.#pushTargets(loop.breakTarget, loop.continueTarget);
+		this.#reader.seek(iteration.head);
+	}
+
+	#openSwitch(discriminant: number, position: number): void {
+		const reader = this.#reader;
+		const { pc, operand } = reader;
+		const first = pc + 1;
+		const end = pc + operand;
+		let count = 0;
+		let fallback = -1;
+		for (let clause = first; clause < end; count++) {
+			reader.seek(clause);
+			if (reader.op === HirOp.DefaultBody) fallback = count;
+			else reader.seek(clause + reader.operand);
+			clause = reader.pc + reader.operand + 1;
+		}
+		reader.seek(pc);
+		const depth = this.protections?.length ?? 0;
+		const dispatch = beginSwitch(this.#builder, discriminant, count, depth, position);
+		(this.#switches ??= []).push({ first, dispatch, fallback, index: 0, tests: true });
+		this.#pushTargets(dispatch.block, NONE, depth);
+	}
+
+	#seekCaseBody(pc: number): void {
+		const reader = this.#reader;
+		reader.seek(pc);
+		reader.seek((reader.op === HirOp.Case ? pc + reader.operand : pc) - 1);
 	}
 
 	/**
@@ -387,7 +601,7 @@ export class ControlFlow {
 	/** Goes on with the right operand of `op`, or to its end with `left` as the value. */
 	#startValue(op: number, left: number, position: number): void {
 		const builder = this.#builder;
-		const isTail = this.#tails?.has(this.#reader.pc) === true;
+		const isTail = !this.protections?.length && this.#tails?.has(this.#reader.pc) === true;
 		const result = isTail ? NONE : builder.newVariable();
 		const right = builder.newBlock();
 		const join = builder.newBlock();
@@ -412,7 +626,26 @@ export class ControlFlow {
 		const { pc } = this.#reader;
 		const tails = this.#tails!;
 		if (!tails.has(pc - 1))
-			this.#builder.emit(Op.Return, this.#origin + tails.get(pc)!, value);
+			ControlFlow.returnValue(this, this.#builder, value, this.#origin + tails.get(pc)!);
+	}
+
+	/** `hasOperand` is whether the source has the value, and doesn't leave it out. */
+	static returnValue(
+		flow: ControlFlow | undefined,
+		builder: SsaBuilder,
+		value: number,
+		position: number,
+		hasOperand = true,
+	): void {
+		if (flow?.generator !== undefined) {
+			const awaits = flow.generator === "async" && hasOperand;
+			emitGeneratorReturn(builder, flow.protections, value, awaits, position);
+			return;
+		}
+
+		if (routeReturn(builder, flow?.protections, value, position)) return;
+		if (flow?.terminalReturn) flow.terminalReturn(value, position);
+		else builder.emit(Op.Return, position, value);
 	}
 
 	/** Ends the last branch to `join`, where `result` is `value`, and returns that of them all. */
@@ -445,6 +678,18 @@ export class ControlFlow {
 	#leave(block: number, position: number): void {
 		this.#builder.jump(block, position);
 		this.#enter(block);
+	}
+
+	#pushTargets(exit: number, next: number, depth = this.protections?.length ?? 0): void {
+		this.#targets.push(exit, depth, next, depth);
+	}
+
+	#jump(at: number, position: number): void {
+		const block = this.#targets[at]!;
+		const depth = this.#targets[at + 1]!;
+		if (this.protections && this.protections.length > depth)
+			emitJump(this.#builder, this.protections, { block, depth }, position);
+		else this.#builder.jump(block, position);
 	}
 
 	/** Where the current operation is, as an offset in the module. */

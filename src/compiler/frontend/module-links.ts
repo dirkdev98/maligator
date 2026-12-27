@@ -1,0 +1,369 @@
+import { ffiModuleName } from "../../ffi/module-contract.ts";
+import { publicPlatformModuleIds } from "../../platform/catalog.ts";
+import { NO_SOURCE_OBJECT } from "../diagnostics.ts";
+import type { EarlyError } from "../diagnostics.ts";
+import { EMBED_REQUEST_PREFIX } from "../embed-declarations.ts";
+import { DATA_TYPES, importsSource, isEntryRole } from "../graph.ts";
+import type { ModuleRole } from "../graph.ts";
+import { locate } from "../lowered-declaration.ts";
+import type { ModuleBinding } from "../module-names.ts";
+import {
+	canonicalHostSpecifier,
+	EMBED_SOURCE_MODULE,
+	hostImportForPlatform,
+	hostImportSlot,
+	isPlatformSourceModule,
+	NODE_HOST_MODULES,
+	NODE_HOST_NAMESPACE,
+	PLATFORM_FILE_PREFIX,
+	platformExportRequest,
+	sourceNodeModule,
+	sourceNodeModuleIds,
+} from "../node-host.ts";
+import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "../request-aliases.ts";
+import { addonImport, requestKey } from "../source.ts";
+import type { AnalyzeOptions, ImportRecord, ModuleShape } from "../source.ts";
+import type { ModuleLink, ModuleRequest, ProgramBody } from "./module-syntax.ts";
+import type { NameTable } from "./names.ts";
+import { Rejection } from "./rejection.ts";
+
+export type RejectModule = (
+	offset: number,
+	message: string,
+	earlyError?: EarlyError,
+) => void;
+
+export interface ModuleLinks {
+	readonly imports: Array<ImportRecord>;
+	readonly exports: Array<ModuleShape["exports"][number]>;
+	readonly hostInitializers: Set<string>;
+	readonly requestCells: Map<string, number> | undefined;
+	readonly computedImports: boolean;
+	readonly computedDefer: boolean;
+	readonly recordBuiltins: (start: number) => void;
+}
+
+const RESOLUTION_SYNTAX: EarlyError = { phase: "resolution", name: "SyntaxError" };
+const RESOLUTION_ATTRIBUTE: EarlyError = {
+	phase: "resolution",
+	name: "TypeError",
+	code: "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+};
+
+/** Resolves the order-sensitive request and re-export facts from committed module items. */
+export function bindModuleLinks(
+	program: ProgramBody,
+	names: NameTable,
+	scope: Map<string, ModuleBinding>,
+	role: ModuleRole,
+	options: AnalyzeOptions,
+	reject: RejectModule,
+): ModuleLinks {
+	const imports: Array<ImportRecord> = [];
+	const exports: ModuleLinks["exports"] = [];
+	const hostInitializers = new Set<string>();
+	const requestCells = options.loaded ? new Map<string, number>() : undefined;
+	const records = new Map<string, number>();
+	for (const item of program.links) {
+		if (item.request === undefined) continue;
+		const request = item.request;
+		const specifier = requestName(item, request);
+		if (specifier === undefined) continue;
+		if (specifier === EMBED_SOURCE_MODULE)
+			throw new Rejection(
+				"unsupported",
+				"Asset declaration binding",
+				item.start,
+				request.start,
+			);
+		const host = !options.loaded && hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0;
+		if (item.kind === "import") {
+			if (host) {
+				if (item.phase === "source")
+					reject(item.start, NO_SOURCE_OBJECT, RESOLUTION_SYNTAX);
+				else if (item.phase === "defer")
+					reject(
+						item.start,
+						`unsupported \`import defer\` of built-in module ${JSON.stringify(specifier)}`,
+					);
+				else {
+					if (
+						specifier.startsWith("maligator:") ||
+						NODE_HOST_MODULES.some((module) => module.specifier === specifier)
+					)
+						hostInitializers.add(specifier);
+					for (const { local, imported, start } of item.bindings) {
+						const name =
+							imported === undefined ? NODE_HOST_NAMESPACE : names.text(imported);
+						if (validateHost(specifier, name, start))
+							scope.set(names.text(local.name), {
+								kind: "host",
+								slot: hostImportForPlatform(specifier, name, options.nodeSurfacePlatform),
+							});
+					}
+				}
+				continue;
+			}
+			const named: Array<string> = [];
+			let namespace: true | undefined;
+			for (const { local, imported } of item.bindings) {
+				const name = names.text(local.name);
+				if (imported === undefined) {
+					namespace = true;
+					scope.set(name, {
+						kind: "namespace",
+						specifier,
+						...(item.phase === "defer" ? { deferred: true } : {}),
+					});
+				} else {
+					const importedName = names.text(imported);
+					named.push(importedName);
+					scope.set(name, {
+						kind: "import",
+						specifier: provider(specifier, importedName),
+						imported: importedName,
+					});
+				}
+			}
+			if (item.phase === "source")
+				record(request, specifier, [], undefined, undefined, "source");
+			else if (namespace)
+				record(request, specifier, named, namespace, undefined, item.phase);
+			else recordNames(request, specifier, named);
+		} else if (item.kind === "named") {
+			if (host) hostInitializers.add(specifier);
+			else
+				recordNames(
+					request,
+					specifier,
+					item.bindings.map(({ local }) => names.text(local.name)),
+				);
+			for (const { local, exported } of item.bindings) {
+				const name = names.text(local.name);
+				if (host && !validateHost(specifier, name, item.start)) continue;
+				exports.push({
+					name: names.text(exported.name),
+					interface: host
+						? { kind: "host", slot: hostImportSlot(specifier, name) }
+						: { kind: "reexport", specifier: provider(specifier, name), name },
+				});
+			}
+		} else {
+			if (host) hostInitializers.add(specifier);
+			else record(request, specifier, [], item.exported && true);
+			if (
+				host &&
+				item.exported &&
+				!validateHost(specifier, NODE_HOST_NAMESPACE, item.start)
+			)
+				continue;
+			exports.push(
+				item.exported
+					? {
+							name: names.text(item.exported.name),
+							interface: host
+								? { kind: "host", slot: hostImportSlot(specifier, NODE_HOST_NAMESPACE) }
+								: { kind: "namespace", specifier },
+						}
+					: { name: "", interface: { kind: "star", specifier } },
+			);
+		}
+	}
+
+	let computedImports = options.evalPolicy === true && isEntryRole(role);
+	let computedDefer = false;
+	if (!options.loaded && !options.evalCode && !options.runtimeScript)
+		for (const {
+			specifier: literal,
+			start,
+			sourceStart,
+			phase,
+			options: hasOptions,
+			dataType,
+		} of (program.dynamicImports ?? [])
+			.slice()
+			.sort((left, right) => left.start - right.start)) {
+			const linkPhase = phase === "defer" ? "defer" : undefined;
+			if (literal === undefined || hasOptions || phase || literal.endsWith(".json"))
+				computedImports = true;
+			if (literal === undefined) {
+				computedDefer ||= linkPhase !== undefined;
+				if (options.evalPolicy !== true) recordBuiltins(start);
+				continue;
+			}
+			const specifier = canonicalHostSpecifier(literal);
+			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
+				if (specifier === "node:worker_threads" || specifier.startsWith("maligator:"))
+					hostInitializers.add(specifier);
+				continue;
+			}
+			const request = { specifier: literal, start: sourceStart };
+			record(request, specifier, [], true, true, linkPhase);
+			const type = DATA_TYPES.find((supported) => supported === dataType);
+			const types = hasOptions
+				? type === undefined
+					? DATA_TYPES
+					: [type]
+				: literal.endsWith(".json")
+					? ["json"]
+					: [];
+			for (const type of types)
+				record(request, `\0data:${type}:${specifier}`, [], true, true, linkPhase);
+		}
+	return {
+		imports,
+		exports,
+		hostInitializers,
+		requestCells,
+		computedImports,
+		computedDefer,
+		recordBuiltins,
+	};
+
+	function provider(specifier: string, name: string): string {
+		return options.loaded ? specifier : platformExportRequest(specifier, name);
+	}
+
+	function validateHost(specifier: string, name: string, start: number): boolean {
+		if (hostImportForPlatform(specifier, name, options.nodeSurfacePlatform) >= 0)
+			return true;
+		reject(
+			start,
+			`unsupported host export ${JSON.stringify(name)} from ${JSON.stringify(specifier)}`,
+		);
+		return false;
+	}
+
+	function requestName(item: ModuleLink, request: ModuleRequest): string | undefined {
+		const specifier = canonicalHostSpecifier(
+			aliasedRequest(options.aliases, request.specifier, "import"),
+		);
+		for (const key of request.attributes?.keys() ?? []) {
+			if (key === "type") continue;
+			reject(
+				item.start,
+				`unsupported import attribute ${JSON.stringify(key)}`,
+				RESOLUTION_SYNTAX,
+			);
+			return undefined;
+		}
+		const type = request.attributes?.get("type");
+		if (type === undefined) return specifier;
+		if (!DATA_TYPES.some((supported) => supported === type)) {
+			reject(
+				item.start,
+				`unsupported import type ${JSON.stringify(type)}`,
+				RESOLUTION_ATTRIBUTE,
+			);
+			return undefined;
+		}
+		if (
+			hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0 ||
+			sourceNodeModule(specifier) !== undefined
+		) {
+			reject(
+				item.start,
+				`built-in module ${JSON.stringify(specifier)} is not of type ${JSON.stringify(type)}`,
+				{
+					...RESOLUTION_ATTRIBUTE,
+					code: "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+				},
+			);
+			return undefined;
+		}
+		return `\0data:${type}:${specifier}`;
+	}
+
+	function recordNames(
+		request: ModuleRequest,
+		specifier: string,
+		named: ReadonlyArray<string>,
+	): void {
+		const grouped = new Map<string, Array<string>>();
+		for (const name of named) {
+			const key = provider(specifier, name);
+			const group = grouped.get(key);
+			if (group) group.push(name);
+			else grouped.set(key, [name]);
+		}
+		if (grouped.size === 0) record(request, specifier, named);
+		for (const [key, group] of grouped) record(request, key, group);
+	}
+
+	function record(
+		request: ModuleRequest,
+		specifier: string,
+		named: ReadonlyArray<string>,
+		namespace?: true,
+		dynamic?: true,
+		phase?: ImportRecord["phase"],
+	): void {
+		const requested = aliasedRequest(options.aliases, request.specifier, "import");
+		const path = /^(?:\.\.?\/|\/|file:)/u.test(requested);
+		if (
+			!dynamic &&
+			!options.loaded &&
+			!specifier.startsWith("\0data:") &&
+			sourceNodeModule(specifier) === undefined &&
+			!isPlatformSourceModule(specifier) &&
+			!specifier.startsWith(PLATFORM_FILE_PREFIX) &&
+			!specifier.startsWith(EMBED_REQUEST_PREFIX) &&
+			!specifier.startsWith(ALIAS_REQUEST_PREFIX) &&
+			(path
+				? !importsSource(specifier)
+				: ffiModuleName(specifier) === undefined &&
+					(!specifier || /^[/.]|:/.test(specifier)))
+		) {
+			const name = JSON.stringify(specifier);
+			reject(
+				request.start,
+				specifier.startsWith("maligator:")
+					? `unknown Maligator module ${name}; the modules are ${publicPlatformModuleIds().join(", ")}`
+					: specifier.startsWith("node:")
+						? `no such built-in module ${name}`
+						: specifier.endsWith(".node")
+							? addonImport(specifier)
+							: path && specifier.endsWith(".json")
+								? `importing ${name} needs the attribute with { type: "json" }`
+								: `unsupported import specifier ${name}`,
+			);
+			return;
+		}
+		const key =
+			phase === "source"
+				? `\0source:${specifier}`
+				: requestKey(specifier, phase === "defer");
+		const index = records.get(key);
+		if (index === undefined) {
+			records.set(key, imports.length);
+			if (requestCells)
+				requestCells.set(requestKey(specifier, phase === "defer"), imports.length);
+			const { line, column } = locate(program.lineStarts, request.start);
+			imports.push({
+				specifier,
+				line,
+				column: column + 1,
+				names: named,
+				...(namespace ? { namespace } : {}),
+				...(dynamic ? { dynamic, dynamicOnly: true } : {}),
+				...(phase === undefined ? {} : { phase }),
+			});
+		} else {
+			const { dynamicOnly, ...previous } = imports[index]!;
+			imports[index] = {
+				...previous,
+				...(namespace ? { namespace } : {}),
+				...(dynamic ? { dynamic, dynamicOnly } : {}),
+				names: [...previous.names, ...named],
+			};
+		}
+	}
+
+	function recordBuiltins(start: number): void {
+		for (const specifier of sourceNodeModuleIds) {
+			const index = imports.findIndex((entry) => entry.specifier === specifier);
+			if (index < 0) record({ specifier, start }, specifier, [], true, true);
+			else imports[index] = { ...imports[index]!, namespace: true, dynamic: true };
+		}
+	}
+}

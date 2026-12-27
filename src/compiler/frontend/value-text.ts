@@ -22,7 +22,7 @@ export function valueText(
 	reader: BodyReader,
 	depth: number,
 	origin: number,
-	called: ReadonlyMap<number, string> | undefined,
+	called: ReadonlyMap<number, string | undefined> | undefined,
 ): string {
 	const { pc } = reader;
 	// The operation that the value is a result of, with `above` of its results above that one.
@@ -51,14 +51,17 @@ function pathText(
 	reader: BodyReader,
 	last: number,
 	origin: number,
-	called: ReadonlyMap<number, string> | undefined,
+	called: ReadonlyMap<number, string | undefined> | undefined,
 ): string | undefined {
 	let links = "";
 	for (let pc = last; ; pc--) {
 		reader.seek(pc);
 		const { op, operand } = reader;
-		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding)
+		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding)
 			return cut(reader.bindingName(operand) + links);
+		if (op === HirOp.Construct || op === HirOp.SpreadConstruct ||
+			op === HirOp.EndChain || op === HirOp.EndMethodChain)
+			return cut(INTERMEDIATE + links);
 		if (op === HirOp.Call || op === HirOp.CallMethod) {
 			const callee = called?.get(origin + reader.position);
 			return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
@@ -102,10 +105,20 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push(String(reader.constant(operand)));
 				break;
 			case HirOp.String:
+			case HirOp.TemplateString:
 				push(`"${reader.name(operand)}"`);
 				break;
 			case HirOp.BigInt:
 				push(INTERMEDIATE);
+				break;
+			case HirOp.RegExpPattern:
+				push(reader.name(operand));
+				break;
+			case HirOp.RegExp:
+			case HirOp.RuntimeRegExp:
+			case HirOp.SharedRegExp:
+			case HirOp.ReceiverRegExp:
+				push(`/${pop().text}/${reader.name(operand)}`);
 				break;
 			case HirOp.Boolean:
 				push(operand === 1 ? "true" : "false");
@@ -113,12 +126,75 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 			case HirOp.Null:
 				push("null");
 				break;
+			case HirOp.Array:
+				push("[");
+				break;
+			case HirOp.ArrayValue:
+			case HirOp.ArraySpread:
+				push(pop().text);
+				break;
+			case HirOp.ArrayHoles:
+				push(linked(pop(), ",".repeat(Math.min(operand, TEXT_LENGTH))));
+				break;
+			case HirOp.EndArrayValue: {
+				const value = cut(pop().text);
+				const array = pop();
+				const element = array.op === HirOp.ArraySpread ? `(...${value})` : value;
+				push(linked(array, `${element},`));
+				break;
+			}
+			case HirOp.EndArray:
+				push(`${pop().text.replace(/,$/, "")}]`);
+				break;
+			case HirOp.Object:
+				push("{");
+				break;
+			case HirOp.ObjectField:
+			case HirOp.ObjectName:
+				break;
+			case HirOp.ObjectKey:
+				pop();
+				break;
+			case HirOp.EndObjectField:
+				pop();
+				push(linked(pop(), INTERMEDIATE));
+				break;
+			case HirOp.EndObject:
+				push(`${pop().text}}`);
+				break;
+			case HirOp.Template:
+			case HirOp.TaggedTemplate:
+			case HirOp.TaggedMethod:
+				push("");
+				break;
+			case HirOp.TemplateText:
+			case HirOp.TemplateRaw:
+			case HirOp.TemplateInvalid:
+			case HirOp.TemplateExpression:
+				break;
+			case HirOp.EndTemplateExpression: {
+				const value = cut(pop().text);
+				push(linked(pop(), value));
+				break;
+			}
+			case HirOp.EndTemplate:
+				push(pop().text);
+				break;
+			case HirOp.EndTaggedTemplate:
+			case HirOp.EndTaggedMethod: {
+				pop();
+				const tag = pop();
+				if (op === HirOp.EndTaggedMethod) pop();
+				push(linked(tag, "(...)"));
+				break;
+			}
 			case HirOp.Undefined:
 				push("undefined");
 				break;
 			case HirOp.ReadBinding:
 			case HirOp.ProbeBinding:
 			case HirOp.CalleeBinding:
+			case HirOp.EscapedCalleeBinding:
 			case HirOp.BindingTarget:
 				push(binding());
 				break;
@@ -183,10 +259,12 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				break;
 			}
 			case HirOp.Call:
-			case HirOp.CallMethod: {
+			case HirOp.CallMethod:
+			case HirOp.SpreadCall:
+			case HirOp.SpreadMethod: {
 				values.length -= operand;
 				const callee = pop();
-				if (op === HirOp.CallMethod) pop();
+				if (op === HirOp.CallMethod || op === HirOp.SpreadMethod) pop();
 				push(linked(callee, "(...)"));
 				break;
 			}
@@ -213,6 +291,13 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 					push(list.length > TEXT_LENGTH ? list : `${list.slice(0, -1)} , ${cut(text)})`);
 				break;
 			}
+			case HirOp.Pattern:
+				reader.seek(reader.pc + operand);
+				break;
+			case HirOp.EndPattern:
+				pop();
+				push(INTERMEDIATE);
+				break;
 			// The text of the left operand and the operator waits for that of the right one.
 			case HirOp.And:
 			case HirOp.Or:
@@ -243,6 +328,12 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				pop();
 				push(INTERMEDIATE);
 				break;
+			case HirOp.EndMethodChain:
+				pop();
+				pop();
+				push("");
+				push(INTERMEDIATE);
+				break;
 			case HirOp.EndDeleteChain:
 				pop();
 				push(`(delete ${INTERMEDIATE})`);
@@ -254,12 +345,33 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				values.length -= operand + 2;
 				push(INTERMEDIATE);
 				break;
+			case HirOp.SpreadArgument:
+			case HirOp.SpreadCallText:
+			case HirOp.ArrayMethodText:
+				break;
+			case HirOp.SpreadConstruct:
+				values.length -= operand + 1;
+				push(INTERMEDIATE);
+				break;
 			case HirOp.Link:
 				break;
 			case HirOp.Function:
 				push(INTERMEDIATE);
 				break;
+			case HirOp.This:
+				push("this");
+				break;
+			case HirOp.NewTarget:
+				push(".new.target");
+				break;
+			case HirOp.Await:
+			case HirOp.Yield:
+			case HirOp.YieldDelegate:
+				pop();
+				push(INTERMEDIATE);
+				break;
 			default:
+
 				push(operatorText(op, pop(), OPERATIONS[op]!.pops === 2 ? pop() : undefined));
 		}
 	}
@@ -271,7 +383,9 @@ function operatorText(op: number, last: ValueText, first?: ValueText): string {
 	if (symbol === undefined) throw new Error(`${name} is no part of an expression`);
 	const text = cut(last.text);
 	if (first !== undefined) return `(${leftText(op, first)} ${text})`;
-	if (op === HirOp.Neg && last.op >= HirOp.SmallInt && last.op <= HirOp.Null)
+	if (op === HirOp.Neg && ((last.op >= HirOp.SmallInt && last.op <= HirOp.Null) ||
+		last.op === HirOp.RegExp || last.op === HirOp.RuntimeRegExp ||
+		last.op === HirOp.SharedRegExp || last.op === HirOp.ReceiverRegExp))
 		return `-${text}`;
 	return `(${symbol}${symbol.length > 1 ? " " : ""}${text})`;
 }
@@ -284,7 +398,7 @@ function leftText(op: number, left: ValueText): string {
 }
 
 function elementText(object: ValueText, { text, op }: ValueText): string {
-	return op === HirOp.String
+	return op === HirOp.String || op === HirOp.TemplateString
 		? linkText(object, text.slice(1, -1))
 		: linked(object, `${isOptional(object) ? "?." : ""}[${cut(text)}]`);
 }

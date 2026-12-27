@@ -1,0 +1,87 @@
+function blank(source: string, start: number, end: number): string {
+	let text = "";
+	let keep = start;
+	for (let at = start; at < end; at++) {
+		const ch = source.charCodeAt(at);
+		if (
+			ch === 32 ||
+			(ch >= 9 && ch <= 13) ||
+			ch === 0xa0 ||
+			ch === 0x1680 ||
+			(ch >= 0x2000 && ch <= 0x200a) ||
+			ch === 0x2028 ||
+			ch === 0x2029 ||
+			ch === 0x202f ||
+			ch === 0x205f ||
+			ch === 0x3000 ||
+			ch === 0xfeff
+		)
+			continue;
+		text += source.slice(keep, at);
+		if (ch < 0x80) text += " ";
+		else if (ch < 0x800) text += "\u00a0";
+		else if (
+			ch >= 0xd800 &&
+			ch <= 0xdbff &&
+			at + 1 < end &&
+			source.charCodeAt(at + 1) >= 0xdc00 &&
+			source.charCodeAt(at + 1) <= 0xdfff
+		) {
+			text += " \ufeff";
+			at++;
+		} else text += "\u2002";
+		keep = at + 1;
+	}
+	return keep === start ? source.slice(start, end) : text + source.slice(keep, end);
+}
+
+/** Original-offset ranges and their optional ASCII replacement, stored only on TS inputs. */
+export class TypeEdits {
+	readonly #ranges: Array<number> = [];
+	readonly #replacements: Array<string | undefined> = [];
+
+	get length(): number {
+		return this.#replacements.length;
+	}
+
+	add(start: number, end: number, replacement?: string): void {
+		if (start === end && replacement === undefined) return;
+		this.#ranges.push(start, end);
+		this.#replacements.push(replacement);
+	}
+
+	rewind(length: number): void {
+		this.#ranges.length = length * 2;
+		this.#replacements.length = length;
+	}
+
+	render(source: string): string {
+		const ranges = this.#ranges;
+		const order = this.#replacements.map((_, index) => index);
+		// A declaration can be found to have no runtime body after its inner edits.
+		order.sort((a, b) => {
+			const start = ranges[a * 2]!;
+			const offset = start - ranges[b * 2]!;
+			if (offset !== 0) return offset;
+			const aEnd = ranges[a * 2 + 1]!;
+			const bEnd = ranges[b * 2 + 1]!;
+			if (aEnd === start && bEnd !== start) return -1;
+			if (bEnd === start && aEnd !== start) return 1;
+			return bEnd - aEnd || (aEnd === start ? a - b : b - a);
+		});
+		let at = 0;
+		let result = "";
+		for (const i of order) {
+			const start = ranges[i * 2]!;
+			const end = ranges[i * 2 + 1]!;
+			if (start < at) continue;
+			const replacement = this.#replacements[i] ?? "";
+			result +=
+				source.slice(at, start) +
+				replacement +
+				blank(source, Math.min(end, start + replacement.length), end);
+			at = end;
+		}
+		return at === 0 && result === "" ? source : result + source.slice(at);
+	}
+}

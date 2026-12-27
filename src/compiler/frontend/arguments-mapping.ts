@@ -1,0 +1,337 @@
+import {
+	BodyFlag,
+	BodyReader,
+	Header,
+	HirOp,
+	isLexical,
+	LocalKind,
+	OperandKind,
+	OPERATIONS,
+	popsOf,
+} from "./hir.ts";
+import type { FunctionHir } from "./hir.ts";
+import type { NameTable } from "./names.ts";
+
+/** What the code around a function says of the built-in functions that it uses. */
+export interface ArgumentBuiltins {
+	/** Whether the program can't replace those of a prototype. */
+	readonly fixed: boolean;
+	/** Whether `Array` is the global one in the code around the function. */
+	readonly hasArray: boolean;
+}
+
+/** One of the functions whose code can get at the parameters, with how that is nested. */
+interface Reached {
+	readonly body: FunctionHir["body"];
+	readonly isNested: boolean;
+	/** Whether `arguments` is still that of the outermost one, as in an arrow function. */
+	readonly sharesArguments: boolean;
+}
+
+/**
+ * Whether a write to a parameter of a sloppy function can be seen in its `arguments`, or one to
+ * an element of that in a parameter. If neither can, the parameters need no cells for the object
+ * to point to, and it holds nothing but the incoming values.
+ *
+ * As in the production frontend, names stand for bindings here, so shadowing only makes the
+ * answer more careful:
+ * - The only thing read of `arguments`, or of a variable that starts out as it, is the length,
+ *   which no write to a parameter changes.
+ * - Otherwise no parameter is written, and it is only read by element or name. With built-ins
+ *   that can change, an inherited getter can get hold of the object that way.
+ * - Or it goes to `Array.prototype.slice.call`, which fixed built-ins keep the original.
+ * - Or it goes to another method through `call` or `apply`. That code can write to it, but no
+ *   parameter is read any more by then.
+ */
+export function sharesParameters(
+	written: FunctionHir,
+	names: NameTable,
+	{ fixed, hasArray }: ArgumentBuiltins,
+): boolean {
+	const own = new BodyReader(written.body, names);
+	const count = own.header(Header.parameters);
+	if (count === 0) return false;
+	const parameters = new Set<number>();
+	for (let slot = 0; slot < count; slot++)
+		parameters.add(own.tableName(own.localName(slot)));
+	const object = names.intern("arguments");
+	const array = names.intern("Array");
+	const aliases = new Set([object]);
+	const reached = reachedFrom(written);
+	let isWritten = false;
+	let isCaptured = false;
+	let bindsArray = !hasArray;
+	for (const { body, isNested } of reached) {
+		const reader = new BodyReader(body, names);
+		const formals = reader.header(Header.parameters);
+		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
+			const name = reader.tableName(reader.localName(slot));
+			if (name === array) bindsArray = true;
+			if (!isNested || !parameters.has(name)) continue;
+			isCaptured = true;
+			const kind = reader.localKind(slot);
+			const isVariable = kind === LocalKind.variable && slot >= formals;
+			isWritten ||= isVariable || (kind !== LocalKind.self && FUNCTIONS.has(kind));
+		}
+		if (isNested)
+			for (let slot = 0; slot < reader.header(Header.outers); slot++)
+				isCaptured ||= parameters.has(reader.tableName(reader.outerName(slot)));
+		let isObject = false;
+		let inParameters = false;
+		while (reader.next()) {
+			const { op, operand } = reader;
+			const name = bindingOf(reader);
+			if (op === HirOp.InitializeBinding && isObject) aliases.add(name);
+			isObject = op === HirOp.ReadBinding && name === object;
+			if (op === HirOp.BeginParameters) inParameters = true;
+			else if (op === HirOp.EndParameters) inParameters = false;
+			if (!parameters.has(name)) continue;
+			const isDeclared =
+				(op === HirOp.InitializeBinding || op === HirOp.DeclareFunction) &&
+				!inParameters &&
+				!isLexical(reader.localKind(operand));
+			isWritten ||= isDeclared || WRITES.has(op);
+		}
+	}
+	let lastRead = -1;
+	let handedOver = Infinity;
+	for (const { body, isNested, sharesArguments } of reached) {
+		const reader = new BodyReader(body, names);
+		/** Per value on the stack: the method that it is, by the operation that reads that. */
+		const methods: Array<number> = [];
+		let loops = 0;
+		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
+			const name = reader.tableName(reader.localName(slot));
+			if (!aliases.has(name) || (name === object && !sharesArguments)) continue;
+			// Any declaration but that of a variable counts as a use.
+			const isParameter = isNested && slot < reader.header(Header.parameters);
+			if (isParameter || FUNCTIONS.has(reader.localKind(slot))) return true;
+		}
+		while (reader.next()) {
+			const { op, operand, pc } = reader;
+			if (LOOPS.has(op)) loops++;
+			else if (LOOP_ENDS.has(op)) loops--;
+			const name = bindingOf(reader);
+			if (!isNested && name >= 0 && parameters.has(name)) lastRead = pc;
+			const isAlias = READS.has(op) && aliases.has(name);
+			if (isAlias && (name !== object || sharesArguments)) {
+				const depth = methods.length;
+				switch (useOf(reader, name === object)) {
+					case Use.none:
+						break;
+					case Use.member:
+						if (isWritten || !fixed) return true;
+						break;
+					case Use.argument: {
+						if (isWritten) return true;
+						const position = argumentOf(reader, pc, depth);
+						const method = methods[position.method] ?? -1;
+						const text = method < 0 ? "" : nameAt(reader, method);
+						const isFirst = text === "call" && position.index === 0;
+						const isSlice =
+							isFirst && fixed && !bindsArray && isArraySlice(reader, method, array);
+						if (!isSlice) {
+							const handsOver = isFirst || (text === "apply" && position.index === 1);
+							if (!handsOver || isNested || loops > 0) return true;
+							handedOver = Math.min(handedOver, position.call);
+						}
+						break;
+					}
+					default:
+						return true;
+				}
+				reader.seek(pc);
+			}
+			const { pops, pushes } = effectOf(op, operand);
+			methods.length -= Math.min(pops, methods.length);
+			for (let each = 0; each < pushes; each++) methods.push(-1);
+			// The method is on top of the object that it is of.
+			if (op === HirOp.PeekNamed) methods[methods.length - 1] = pc;
+		}
+	}
+	return handedOver < Infinity && (isCaptured || lastRead > handedOver);
+}
+
+/** What code does with a value. */
+const Use = {
+	/** Nothing that can tell the object from a copy of the values. */
+	none: 0,
+	/** It reads a property of it, or one that it is the key of. */
+	member: 1,
+	/** It hands it to a function. */
+	argument: 2,
+	other: 3,
+} as const;
+type Use = (typeof Use)[keyof typeof Use];
+
+const READS: ReadonlySet<number> = new Set([
+	HirOp.ReadBinding,
+	HirOp.ProbeBinding,
+	HirOp.CalleeBinding,
+	HirOp.BindingTarget,
+	HirOp.WriteBinding,
+	HirOp.SetBinding,
+	HirOp.UpdateBinding,
+]);
+const WRITES: ReadonlySet<number> = new Set([
+	HirOp.WriteBinding,
+	HirOp.SetBinding,
+	HirOp.UpdateBinding,
+	HirOp.RepeatParameter,
+]);
+const FUNCTIONS: ReadonlySet<number> = new Set([
+	LocalKind.function,
+	LocalKind.blockFunction,
+	LocalKind.self,
+]);
+const LOOPS: ReadonlySet<number> = new Set([
+	HirOp.While,
+	HirOp.Do,
+	HirOp.For,
+	HirOp.ForIn,
+	HirOp.ForOf,
+	HirOp.ForAwaitOf,
+]);
+const LOOP_ENDS: ReadonlySet<number> = new Set([
+	HirOp.EndWhile,
+	HirOp.EndDo,
+	HirOp.EndFor,
+	HirOp.EndIteration,
+]);
+
+/** The function and those in it, outermost first. */
+function reachedFrom(written: FunctionHir): ReadonlyArray<Reached> {
+	const reached: Array<Reached> = [
+		{ body: written.body, isNested: false, sharesArguments: true },
+	];
+	const waiting = [{ inner: written.functions, sharesArguments: true }];
+	for (const { inner, sharesArguments } of waiting)
+		for (const { body, functions } of inner) {
+			const isArrow = (body[Header.flags]! & BodyFlag.arrow) !== 0;
+			const shares = sharesArguments && isArrow;
+			reached.push({ body, isNested: true, sharesArguments: shares });
+			waiting.push({ inner: functions, sharesArguments: shares });
+		}
+	return reached;
+}
+
+/** The number in the table of the name that the current operation is about, or -1. */
+function bindingOf(reader: BodyReader): number {
+	const kind = OPERATIONS[reader.op]!.operand;
+	if (kind !== OperandKind.binding && kind !== OperandKind.local) return -1;
+	const { operand } = reader;
+	return reader.tableName(
+		operand >= 0 ? reader.localName(operand) : reader.outerName(~operand),
+	);
+}
+
+function effectOf(op: number, operand: number): { pops: number; pushes: number } {
+	const operation = OPERATIONS[op]!;
+	return { pops: popsOf(operation, operand), pushes: operation.pushes };
+}
+
+/**
+ * What happens to the value of the current operation. The reader is then at the operation that
+ * says so. `isObject` tells `arguments` from a variable that has it.
+ */
+function useOf(reader: BodyReader, isObject: boolean): Use {
+	const read: number = reader.op;
+	if (read !== HirOp.ReadBinding) return Use.other;
+	let above = 0;
+	while (reader.next()) {
+		const { op, operand } = reader;
+		const { pops, pushes } = effectOf(op, operand);
+		if (pops <= above) {
+			above += pushes - pops;
+			continue;
+		}
+		switch (op) {
+			case HirOp.Chain:
+				above = 0;
+				continue;
+			case HirOp.InitializeBinding:
+				return isObject ? Use.none : Use.other;
+			case HirOp.GetNamed:
+			case HirOp.GetElement: {
+				const isLength = op === HirOp.GetNamed && reader.name(operand) === "length";
+				return isCalledChain(reader) ? Use.other : isLength ? Use.none : Use.member;
+			}
+			case HirOp.CallMethod:
+			case HirOp.SpreadMethod:
+				return above < operand ? Use.argument : Use.other;
+			default:
+				return Use.other;
+		}
+	}
+	return Use.other;
+}
+
+/** Whether the value of the current operation ends a chain that a call takes. */
+function isCalledChain(reader: BodyReader): boolean {
+	reader.next();
+	if (reader.op !== HirOp.EndChain) return false;
+	let above = 0;
+	while (reader.next()) {
+		const { pops, pushes } = effectOf(reader.op, reader.operand);
+		if (pops > above) break;
+		above += pushes - pops;
+	}
+	return CALLS.has(reader.op);
+}
+
+const CALLS: ReadonlySet<number> = new Set([
+	HirOp.Call,
+	HirOp.CallMethod,
+	HirOp.SpreadCall,
+	HirOp.SpreadMethod,
+]);
+
+/**
+ * Which argument the value of the operation `from` is for the call that the reader is at, and
+ * where on the stack its method is. The value went to `depth`.
+ */
+function argumentOf(
+	reader: BodyReader,
+	from: number,
+	depth: number,
+): { readonly index: number; readonly method: number; readonly call: number } {
+	const call = reader.pc;
+	const count = reader.operand;
+	reader.seek(from);
+	let above = 0;
+	while (reader.next() && reader.pc < call) {
+		const { pops, pushes } = effectOf(reader.op, reader.operand);
+		above += pushes - pops;
+	}
+	const index = count - 1 - above;
+	return { index, method: depth - index - 1, call };
+}
+
+/** The name that the operation at `pc` has for its operand. */
+function nameAt(reader: BodyReader, pc: number): string {
+	const at = reader.pc;
+	reader.seek(pc);
+	const text = reader.name(reader.operand);
+	reader.seek(at);
+	return text;
+}
+
+/** Whether the method read at `method` is of `Array.prototype.slice` or `[].slice`, as spelled. */
+function isArraySlice(reader: BodyReader, method: number, array: number): boolean {
+	const at = reader.pc;
+	const isNamed = (pc: number, name: string) => {
+		reader.seek(pc);
+		return reader.op === HirOp.GetNamed && reader.name(reader.operand) === name;
+	};
+	const isOp = (pc: number, op: number) => {
+		reader.seek(pc);
+		return reader.op === op;
+	};
+	const isSlice =
+		isNamed(method - 1, "slice") &&
+		(isNamed(method - 2, "prototype")
+			? isOp(method - 3, HirOp.ReadBinding) && bindingOf(reader) === array
+			: isOp(method - 2, HirOp.EndArray) && isOp(method - 3, HirOp.Array));
+	reader.seek(at);
+	return isSlice;
+}

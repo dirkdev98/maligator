@@ -1,10 +1,49 @@
+import { AT_ENTRY, AT_PART, NEVER, sealPlan } from "./closure-plan.ts";
+import type { DraftStep } from "./closure-plan.ts";
 import { grown } from "./columns.ts";
+import { HirOp, LocalKind, OperandKind, OPERATIONS, OuterFlag } from "./hir.ts";
 import type { BodyWriter } from "./writer.ts";
 
 /** What the binder answers for a name without a slot, or without one yet. */
 export const UNRESOLVED = -1;
 /** What it answers for a `var` whose name a lexical declaration around it has. */
 export const CONFLICT = -2;
+
+/** By operation: whether it assigns a binding that something else declares. */
+const ASSIGNS = new Uint8Array(256);
+for (const op of [HirOp.WriteBinding, HirOp.SetBinding, HirOp.UpdateBinding])
+	ASSIGNS[op] = 1;
+
+/** What a scope is of, as far as the names in it are concerned. */
+export const ScopeKind = {
+	/** A list of statements in braces. */
+	block: 0,
+	/** The parameters of a function, and unless those run code also its body. */
+	function: 1,
+	/** The body of a function whose parameters run code. */
+	body: 2,
+	/** The names in the head of a loop, which are others in each round. */
+	loop: 3,
+	/** All clauses of a `switch`. */
+	switch: 4,
+	/** A `catch` with only a name, which a `var` in its block can have as well. */
+	catchName: 5,
+	catchPattern: 6,
+	/** The name that a class has for itself. */
+	class: 7,
+	/** A static block of a class, which has its own `var`s. */
+	staticBlock: 8,
+} as const;
+export type ScopeKind = (typeof ScopeKind)[keyof typeof ScopeKind];
+
+/** Whether a scope of `kind` has the `var`s in it. */
+function hasVariables(kind: number): boolean {
+	return (
+		kind === ScopeKind.function ||
+		kind === ScopeKind.body ||
+		kind === ScopeKind.staticBlock
+	);
+}
 
 /** The columns of a declaration. */
 const Row = {
@@ -18,12 +57,32 @@ const Row = {
 	previous: 4,
 	/** Where a `var` or parameter was declared last. `LEXICAL` for any other. */
 	variableAt: 5,
+	/** The scope in which a use of it is certain, which is its own or none. */
+	certainIn: 6,
+	/** One more than the last operation that gives it a value, as far as that is certain. */
+	written: 7,
+	/** `RowFlag` bits. */
+	flags: 8,
+	/** What it is sorted by among those of its scope: its slot, or that of a parameter it repeats. */
+	order: 9,
 } as const;
-const ROW_LENGTH = 6;
+const ROW_LENGTH = 10;
 /** Row 0 stands for no declaration, in no scope. */
 const FIRST_ROW = ROW_LENGTH;
 const NO_SCOPE = -1;
 const LEXICAL = -1;
+
+const RowFlag = {
+	parameter: 1,
+	/** A statement with `var` declares it. */
+	variable: 2,
+	/** A declaration of a function gives it its value. Its uses say when that has to be there. */
+	function: 4,
+	/** Some uses were certain before a function turned out to have its name. */
+	usedEarly: 8,
+	/** A function in a block that another one of its name can replace, in sloppy code. */
+	repeatable: 16,
+} as const;
 
 /** The columns of an open scope. */
 const Scope = {
@@ -32,8 +91,19 @@ const Scope = {
 	last: 1,
 	/** Where the rows ended before it. */
 	rows: 2,
+	/** How many operations came before it. */
+	index: 3,
+	kind: 4,
+	/** The first operation of the code that has its names, and where that starts. */
+	entry: 5,
+	entryStart: 6,
+	/** How much there was of each of these before it. */
+	captures: 7,
+	statements: 8,
+	declared: 9,
+	hoists: 10,
 } as const;
-const SCOPE_LENGTH = 3;
+const SCOPE_LENGTH = 11;
 
 /** The columns of a name. */
 const Name = {
@@ -43,12 +113,71 @@ const Name = {
 	use: 1,
 	/** The function that this operation is in, by its number: one more than are around it. */
 	function: 2,
+	/** Its last capture that is still about an unknown declaration, or 0. */
+	capture: 3,
 } as const;
-const NAME_LENGTH = 3;
+const NAME_LENGTH = 4;
 const NO_FUNCTION = 0;
 
 /** What `#waiting` has for a name: that, and its use and function from before this one. */
 const WAITING_LENGTH = 3;
+
+/**
+ * The columns of a capture: a use of a name by a function that the code makes. Times are four
+ * times an offset in the source, so that what happens right after it has one of its own.
+ */
+const Capture = {
+	name: 0,
+	/** The capture of the same name before it. */
+	previous: 1,
+	/** The operation that it is at, which is a `Link` unless its flags say otherwise. */
+	op: 2,
+	/** The first operation that runs once the function can exist. */
+	index: 3,
+	time: 4,
+	/** `CaptureFlag` bits. */
+	flags: 5,
+} as const;
+const CAPTURE_LENGTH = 6;
+const FIRST_CAPTURE = CAPTURE_LENGTH;
+
+const CaptureFlag = {
+	/** The binding can get another value while the function exists. */
+	shared: 1,
+	/** Nothing ever makes the function. */
+	dead: 2,
+	/** No operation links the name. It only counts as a use. */
+	unlinked: 4,
+	/** No function has the name either. */
+	mention: 8,
+} as const;
+
+/** What `#outers` has for each name: that, its first position and `OuterFlag` bits. */
+const OUTER_LENGTH = 3;
+/** Per open loop: the first operation that runs again, its time, and the captures before it. */
+const LOOP_LENGTH = 4;
+/** What `#declared` has for a function declaration; see `Declared`. */
+const DECLARED_LENGTH = 5;
+/** Per function in a block: its name, operation, position, and the scope of its declaration. */
+const HOIST_LENGTH = 4;
+
+/** A function that a statement list declares, while the binder finds out where it is made. */
+interface Declared {
+	readonly name: number;
+	/** Its place among those of the list, by the first declaration of its name. */
+	readonly order: number;
+	/** Its first `Link`, and its `Function`. */
+	first: number;
+	op: number;
+	/** Its captures, from the first one up to the last. */
+	captures: number;
+	capturesEnd: number;
+	/** The operations before which it has to be there, if any. */
+	needed: number;
+	/** Those of the same list that it uses, in order. */
+	readonly uses: Array<{ readonly at: number; readonly used: Declared }>;
+	isMade: boolean;
+}
 
 /**
  * The use that waits before `use`. One that isn't earlier is of an operation that was taken back
@@ -72,44 +201,115 @@ function earlier(use: number, before: number): number {
  * Each function has such uses of its own. What still waits when it closes gets a slot outside
  * it, and that counts as one use by the function around it.
  *
+ * It finds the `ClosurePlan` of each function on the way. A name needs a cell if a function that
+ * uses it can exist while something else gives it a value. The uses of a name are in the order of
+ * the operations, which is that in which the code runs but for loops and what the parser reports
+ * as running `ahead`. So the plan falls out of a comparison of indexes when a scope closes. Only
+ * captures are written down for it, which a function without others in it has none of.
+ *
  * Positions are offsets in the source.
  */
 export class Binder {
 	#names = new Int32Array(512);
-	#rows = new Int32Array(128);
+	#rows = new Int32Array(256);
 	#rowsEnd = FIRST_ROW;
-	#scopes = new Int32Array(24);
+	#scopes = new Int32Array(8 * SCOPE_LENGTH);
 	/** The innermost scope. */
 	#scope = NO_SCOPE;
 	/** The innermost function, by its number. */
 	#level = NO_FUNCTION;
-	/** By function: the scope with its parameters and `var`s, and what waited before it. */
+	/** By function: the scope with its `var`s, and what waited and what was captured before it. */
 	readonly #functionScopes = [NO_SCOPE];
+	/** Those with the `var`s of what is around the open static blocks. */
+	readonly #variableScopes: Array<number> = [];
 	readonly #waitingBefore = [0];
+	readonly #capturesBefore = [FIRST_CAPTURE];
 	/** The names that uses wait for, and some that they no longer do; see `WAITING_LENGTH`. */
 	readonly #waiting: Array<number> = [];
-	/** By outer slot of the function that closed last: its name and its first position. */
+	#captures = new Int32Array(32 * CAPTURE_LENGTH);
+	#capturesEnd = FIRST_CAPTURE;
+	/** Per statement of the open lists: its first operation and where it starts. */
+	readonly #statements: Array<number> = [];
+	readonly #loops: Array<number> = [];
+	/** The names of open patterns. */
+	readonly #held: Array<number> = [];
+	readonly #declared: Array<number> = [];
+	/** The functions in blocks that sloppy code may also give to a `var`. */
+	readonly #hoists: Array<number> = [];
+	/** By function: the steps of its plan so far, and the `var`s for functions in blocks. */
+	readonly #steps: Array<Array<DraftStep> | undefined> = [];
+	readonly #hoisted: Array<Array<number> | undefined> = [];
+	/** The names that the function which closed last uses from outside it; see `OUTER_LENGTH`. */
 	readonly #outers: Array<number> = [];
+	/** How many of those have a slot. The rest only count as uses. */
+	#outerSlots = 0;
+	/**
+	 * Whether the `var`s and functions of the program are those of code outside of it, as in
+	 * sloppy `eval`. It then makes all of its functions before its first statement.
+	 */
+	sharesVariables = false;
 
 	constructor() {
 		this.#rows[Row.scope] = NO_SCOPE;
+		this.#rows[Row.certainIn] = UNRESOLVED;
 		this.#rows[Row.variableAt] = LEXICAL;
 	}
 
-	openScope(start: number): void {
+	/** Opens a scope that starts at `start`, before the next operation of `writer`. */
+	openScope(writer: BodyWriter, start: number, kind: ScopeKind = ScopeKind.block): void {
 		const at = ++this.#scope * SCOPE_LENGTH;
 		if (at === this.#scopes.length) this.#scopes = grown(this.#scopes, at + 1);
-		this.#scopes[at + Scope.start] = start;
-		this.#scopes[at + Scope.last] = 0;
-		this.#scopes[at + Scope.rows] = this.#rowsEnd;
+		const scopes = this.#scopes;
+		scopes[at + Scope.start] = start;
+		scopes[at + Scope.last] = 0;
+		scopes[at + Scope.rows] = this.#rowsEnd;
+		scopes[at + Scope.index] = writer.length;
+		scopes[at + Scope.kind] = kind;
+		scopes[at + Scope.entry] = writer.length;
+		scopes[at + Scope.entryStart] = start;
+		scopes[at + Scope.captures] = this.#capturesEnd;
+		scopes[at + Scope.statements] = this.#statements.length;
+		scopes[at + Scope.declared] = this.#declared.length;
+		scopes[at + Scope.hoists] = this.#hoists.length;
+	}
+
+	/** Has the code of the innermost scope start with the next operation, at `start`. */
+	enterScope(writer: BodyWriter, start = this.scopeStart): void {
+		const at = this.#scope * SCOPE_LENGTH;
+		this.#scopes[at + Scope.entry] = writer.length;
+		this.#scopes[at + Scope.entryStart] = start;
 	}
 
 	/** Opens the scope with the parameters and `var`s of a function, which starts at `start`. */
-	openFunction(start: number): void {
-		this.openScope(start);
-		this.#level++;
+	openFunction(writer: BodyWriter, start: number): void {
+		this.openScope(writer, start, ScopeKind.function);
+		const level = ++this.#level;
+		this.#functionScopes[level] = this.#scope;
+		this.#waitingBefore[level] = this.#waiting.length;
+		this.#capturesBefore[level] = this.#capturesEnd;
+		this.#steps[level] = undefined;
+		this.#hoisted[level] = undefined;
+	}
+
+	/**
+	 * Goes on with the body of a function whose parameters run code, at its `start`. Its `var`s
+	 * are then others than the parameters, as that code can keep those. `closeFunction` closes it.
+	 */
+	openBody(writer: BodyWriter, start: number): void {
+		this.openScope(writer, start, ScopeKind.body);
 		this.#functionScopes[this.#level] = this.#scope;
-		this.#waitingBefore[this.#level] = this.#waiting.length;
+	}
+
+	/** Opens the scope of a static block, which runs as a part of the innermost function. */
+	openStaticBlock(writer: BodyWriter, start: number): void {
+		this.#variableScopes.push(this.#functionScopes[this.#level]!);
+		this.openScope(writer, start, ScopeKind.staticBlock);
+		this.#functionScopes[this.#level] = this.#scope;
+	}
+
+	closeStaticBlock(writer: BodyWriter): void {
+		this.closeScope(writer);
+		this.#functionScopes[this.#level] = this.#variableScopes.pop()!;
 	}
 
 	/** Where the innermost scope starts. */
@@ -117,28 +317,89 @@ export class Binder {
 		return this.#scopes[this.#scope * SCOPE_LENGTH + Scope.start]!;
 	}
 
+	/** Where the scope starts that `var`s of the innermost function are in. */
+	get variableStart(): number {
+		return this.#scopes[this.#functionScopes[this.#level]! * SCOPE_LENGTH + Scope.start]!;
+	}
+
 	/** Whether the innermost scope isn't that of a function. */
 	get isInBlock(): boolean {
 		return this.#scope !== this.#functionScopes[this.#level];
+	}
+
+	/** Starts the next statement of a list, at `start` and with the next operation. */
+	startStatement(writer: BodyWriter, start: number): void {
+		this.#statements.push(writer.length, start);
+	}
+
+	/** Starts the next clause of the `switch` whose scope is the innermost one, with its test. */
+	startClause(writer: BodyWriter): void {
+		// It starts a statement too, so the last one before an operation tells its clause.
+		this.#statements.push(writer.length, CLAUSE);
 	}
 
 	/** Gives the uses in the scope that wait for what it declares their slot in `writer`. */
 	closeScope(writer: BodyWriter): void {
 		const rows = this.#rows;
 		const names = this.#names;
-		const scope = this.#scope-- * SCOPE_LENGTH;
-		const start = this.#scopes[scope + Scope.start]!;
-		for (let row = this.#scopes[scope + Scope.last]!; row !== 0;) {
+		const scopes = this.#scopes;
+		const scope = this.#scope * SCOPE_LENGTH;
+		const index = scopes[scope + Scope.index]!;
+		const isPlanned =
+			this.#capturesEnd > scopes[scope + Scope.captures]! ||
+			this.#declared.length > scopes[scope + Scope.declared]! ||
+			scopes[scope + Scope.kind] === ScopeKind.switch;
+		if (isPlanned) this.#planScope(writer);
+		if (this.#hoists.length > scopes[scope + Scope.hoists]!) this.#passHoists();
+		for (let row = scopes[scope + Scope.last]!; row !== 0;) {
 			const name = rows[row + Row.name]! * NAME_LENGTH;
 			if (names[name + Name.function] === this.#level) {
 				let use = names[name + Name.use]!;
-				while (use !== 0 && writer.position(use - 1) >= start)
-					use = earlier(use, writer.settle(use - 1, rows[row + Row.slot]!));
+				const slot = rows[row + Row.slot]!;
+				while (use > index) {
+					if (ASSIGNS[writer.op(use - 1)] === 1) writer.assign(slot);
+					use = earlier(use, writer.settle(use - 1, slot));
+				}
 				names[name + Name.use] = use;
 			}
 			names[name + Name.row] = rows[row + Row.shadowed]!;
 			row = rows[row + Row.previous]!;
 		}
+		this.#statements.length = scopes[scope + Scope.statements]!;
+		if (isPlanned) this.#mentionFunctions(writer);
+		this.#scope--;
+	}
+
+	/**
+	 * Adds the `var`s of the innermost function for functions in its blocks, which sloppy code
+	 * has unless something around the function can't be a `var` of its name. They are its last
+	 * locals but for the name of the function itself.
+	 */
+	declareBlockFunctions(writer: BodyWriter): void {
+		const scope = this.#functionScopes[this.#level]!;
+		const at = scope * SCOPE_LENGTH;
+		const hoists = this.#hoists;
+		const from = this.#scopes[at + Scope.hoists]!;
+		if (hoists.length === from) return;
+		const parameters =
+			this.#scopes[at + Scope.kind] === ScopeKind.body ? scope - 1 : scope;
+		const hoisted: Array<number> = [];
+		for (let hoist = from; hoist < hoists.length; hoist += HOIST_LENGTH) {
+			const name = hoists[hoist]!;
+			const row = this.#rowOf(name);
+			if (this.#isParameter(row, parameters)) continue;
+			let slot: number;
+			if (this.#rows[row + Row.scope]! < parameters) {
+				const position = hoists[hoist + 2]!;
+				const start = this.#scopes[at + Scope.start]!;
+				slot = writer.local(name, LocalKind.blockFunction, position, start);
+				this.#declareIn(scope, name, slot, position, 0);
+			} else if (this.#rows[row + Row.variableAt] === LEXICAL) continue;
+			else slot = this.#rows[row + Row.slot]!;
+			hoisted.push(hoists[hoist + 1]!, slot);
+		}
+		hoists.length = from;
+		if (hoisted.length > 0) this.#hoisted[this.#level] = hoisted;
 	}
 
 	/**
@@ -147,13 +408,21 @@ export class Binder {
 	 * calls itself: that has the local at `selfSlot`.
 	 */
 	closeFunction(writer: BodyWriter, self: number, selfSlot: number): void {
+		this.declareBlockFunctions(writer);
+		if (this.#scopes[this.#scope * SCOPE_LENGTH + Scope.kind] === ScopeKind.body) {
+			this.closeScope(writer);
+			this.#functionScopes[this.#level] = this.#scope;
+		}
 		// Not when a block closes: a `var` in it has its row among those of the block.
 		this.#rowsEnd = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.rows]!;
 		this.closeScope(writer);
 		const names = this.#names;
 		const waiting = this.#waiting;
-		const before = this.#waitingBefore[this.#level--]!;
-		this.#outers.length = 0;
+		const outers = this.#outers;
+		const before = this.#waitingBefore[this.#level]!;
+		const captures = this.#capturesBefore[this.#level]!;
+		const hasCaptures = this.#capturesEnd > captures;
+		outers.length = 0;
 		for (let index = before; index < waiting.length; index += WAITING_LENGTH) {
 			const name = waiting[index]!;
 			const at = name * NAME_LENGTH;
@@ -164,28 +433,211 @@ export class Binder {
 			if (use === 0) continue;
 			let first = writer.position(use - 1);
 			const operand = name === self ? selfSlot : writer.outer(name, first);
+			let flags = 0;
 			do {
 				first = Math.min(first, writer.position(use - 1));
+				const op = writer.op(use - 1);
+				if (ASSIGNS[op] === 1) flags |= OuterFlag.assigned | OuterFlag.shared;
+				if (op !== HirOp.Link) flags |= OuterFlag.used;
 				use = earlier(use, writer.settle(use - 1, operand));
 			} while (use !== 0);
-			if (operand < 0) this.#outers.push(name, first);
+			if (operand >= 0) {
+				if (flags & OuterFlag.assigned) writer.assign(operand);
+				continue;
+			}
+			if (hasCaptures) flags |= this.#captureFlags(name, captures);
+			writer.describeOuter(operand, first, flags);
+			outers.push(name, first, flags);
 		}
 		waiting.length = before;
+		this.#outerSlots = outers.length / OUTER_LENGTH;
+		if (hasCaptures) this.#dropCaptures(writer, captures, self);
+		const steps = this.#steps[this.#level];
+		const hoisted = this.#hoisted[this.#level];
+		if (steps !== undefined || hoisted !== undefined)
+			writer.plan(sealPlan(steps ?? [], hoisted ?? NO_FUNCTIONS, 4 * writer.start));
+		this.#level--;
+	}
+
+	/**
+	 * Closes the scope that `openBody` opened, if any. What the function declares from here on is
+	 * there for its parameters as well. All blocks have to be closed.
+	 */
+	closeBody(writer: BodyWriter): void {
+		if (this.#scopes[this.#scope * SCOPE_LENGTH + Scope.kind] !== ScopeKind.body) return;
+		this.declareBlockFunctions(writer);
+		this.closeScope(writer);
+		this.#functionScopes[this.#level] = this.#scope;
 	}
 
 	/** How many outer slots the function has that closed last. */
 	get outers(): number {
-		return this.#outers.length / 2;
+		return this.#outerSlots;
 	}
 
 	/** The name of an outer slot of that function. */
 	outerName(slot: number): number {
-		return this.#outers[2 * slot]!;
+		return this.#outers[OUTER_LENGTH * slot]!;
 	}
 
 	/** Where it uses that name first. */
 	outerPosition(slot: number): number {
-		return this.#outers[2 * slot + 1]!;
+		return this.#outers[OUTER_LENGTH * slot + 1]!;
+	}
+
+	/**
+	 * Has the function that closed last use its outer names from the innermost scope on, whose
+	 * `Link`s are the last operations. The `Function` that makes it is at `start` and comes next.
+	 */
+	capture(writer: BodyWriter, start: number): void {
+		const outers = this.#outers;
+		const index = writer.length;
+		const links = index - this.#outerSlots;
+		for (let slot = 0; OUTER_LENGTH * slot < outers.length; slot++) {
+			const flags = outers[OUTER_LENGTH * slot + 2]!;
+			const isLinked = slot < this.#outerSlots;
+			this.#addCapture(
+				outers[OUTER_LENGTH * slot]!,
+				isLinked ? links + slot : index,
+				index,
+				4 * start,
+				(flags & OuterFlag.shared ? CaptureFlag.shared : 0) |
+					(flags & OuterFlag.used ? 0 : CaptureFlag.dead) |
+					(isLinked ? 0 : CaptureFlag.unlinked),
+			);
+		}
+	}
+
+	/**
+	 * Says that the function declaration `name`, whose name is at `position`, is complete: its
+	 * `Function` is the last operation but one. In a block of `sloppy` code, a `var` can get it.
+	 */
+	declareFunction(
+		writer: BodyWriter,
+		name: number,
+		position: number,
+		sloppy: boolean,
+	): void {
+		const op = writer.length - 2;
+		const captures = this.#outers.length / OUTER_LENGTH;
+		this.#declared.push(
+			name,
+			op - this.#outerSlots,
+			op,
+			this.#capturesEnd - captures * CAPTURE_LENGTH,
+			this.#capturesEnd,
+		);
+		if (!sloppy || !this.isInBlock) return;
+		this.#rows[this.#rowOf(name) + Row.flags]! |= RowFlag.repeatable;
+		this.#hoists.push(name, op, position, this.#scope);
+	}
+
+	/** How many captures there are so far, for `ahead`, `tie` and `release`. */
+	get captures(): number {
+		return this.#capturesEnd;
+	}
+
+	/** How many names the open patterns have so far. */
+	get held(): number {
+		return this.#held.length;
+	}
+
+	/**
+	 * Says that the code since `mark`, which are captures from before it, runs ahead of the
+	 * operation `index` at `position`.
+	 */
+	ahead(mark: number, index: number, position: number): void {
+		const captures = this.#captures;
+		for (let at = mark; at < this.#capturesEnd; at += CAPTURE_LENGTH) {
+			if (captures[at + Capture.flags]! & CaptureFlag.mention) continue;
+			captures[at + Capture.index] = Math.min(captures[at + Capture.index]!, index);
+			captures[at + Capture.time] = Math.min(captures[at + Capture.time]!, 4 * position);
+		}
+	}
+
+	/**
+	 * Says that no function made since `mark` runs before `name` has its value, which the last
+	 * operation has given it, at `end`.
+	 */
+	tie(writer: BodyWriter, mark: number, name: number, end: number): void {
+		const captures = this.#captures;
+		for (let at = mark; at < this.#capturesEnd; at += CAPTURE_LENGTH) {
+			if (captures[at + Capture.name] !== name) continue;
+			captures[at + Capture.index] = writer.length;
+			captures[at + Capture.time] = 4 * end;
+		}
+	}
+
+	/** Says that a pattern gives `name` a value, which counts as done with the whole pattern. */
+	hold(name: number): void {
+		this.#held.push(name);
+	}
+
+	/** Ends a pattern, with the `captures` and `held` from before it. */
+	release(mark: number, held: number): void {
+		if (this.#capturesEnd > mark)
+			for (let index = held; index < this.#held.length; index++)
+				this.#share(this.#held[index]!, mark, NEVER, NEVER);
+		this.#held.length = held;
+	}
+
+	/** Starts code that runs again, in a loop that is at `start`. */
+	openLoop(writer: BodyWriter, start: number): void {
+		this.#loops.push(writer.length, 4 * start, this.#capturesEnd, 0);
+	}
+
+	/** Goes from the test of a `for` to its update. */
+	startUpdate(writer: BodyWriter): void {
+		this.#loops[this.#loops.length - 1] = writer.length;
+	}
+
+	/**
+	 * Ends the update of a `for`. The next round tests a copy of the variables that this one
+	 * leaves, so what the test writes to them comes after the functions of the update.
+	 */
+	endUpdate(writer: BodyWriter): void {
+		const loops = this.#loops;
+		const tested = loops.at(-LOOP_LENGTH)!;
+		const updated = loops.at(-1)!;
+		if (this.#capturesEnd === loops.at(-2)) return;
+		const scope = this.#scope * SCOPE_LENGTH;
+		if (this.#scopes[scope + Scope.kind] !== ScopeKind.loop) return;
+		const rows = this.#rows;
+		for (
+			let row = this.#scopes[scope + Scope.last]!;
+			row !== 0;
+			row = rows[row + Row.previous]!
+		)
+			for (let op = tested; op < updated; op++)
+				if (ASSIGNS[writer.op(op)] === 1 && writer.operand(op) === rows[row + Row.slot]) {
+					rows[row + Row.written] = writer.length;
+					break;
+				}
+	}
+
+	/** Ends code that runs again: a function of one round sees what the next ones write. */
+	closeLoop(writer: BodyWriter): void {
+		const loops = this.#loops;
+		const at = loops.length - LOOP_LENGTH;
+		const from = loops[at]!;
+		const time = loops[at + 1]!;
+		const mark = loops[at + 2]!;
+		loops.length = at;
+		const scope = this.#scope * SCOPE_LENGTH;
+		const isHead = this.#scopes[scope + Scope.kind] === ScopeKind.loop;
+		const captures = this.#captures;
+		for (
+			let entry = this.#capturesEnd - CAPTURE_LENGTH;
+			entry >= mark;
+			entry -= CAPTURE_LENGTH
+		) {
+			const name = captures[entry + Capture.name]!;
+			// The last capture of a name stands for all of them.
+			if (this.#names[name * NAME_LENGTH + Name.capture] !== entry) continue;
+			const isFresh = isHead && this.#rows[this.#rowOf(name) + Row.scope] === this.#scope;
+			if (!isFresh && this.#isWritten(writer, name, from))
+				this.#share(name, mark, from, time);
+		}
 	}
 
 	/**
@@ -194,50 +646,135 @@ export class Binder {
 	 * Returns whether the scope has another one, or a `var` of that name inside it, which is
 	 * up to the parser to allow.
 	 */
-	declare(name: number, slot: number, variableAt = LEXICAL): boolean {
+	declare(name: number, slot: number, variableAt = LEXICAL, isFunction = false): boolean {
+		const rows = this.#rows;
 		const row = this.#rowOf(name);
-		const scope = this.#rows[row + Row.scope]!;
-		const start = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.start]!;
+		const scope = rows[row + Row.scope]!;
+		const at = this.#scope * SCOPE_LENGTH;
+		const start = this.#scopes[at + Scope.start]!;
+		const kind = this.#scopes[at + Scope.kind];
 		// The name of a function is from the scope around it, though further on than its start.
 		const isTaken =
 			scope === this.#scope ||
 			(scope >= this.#functionScopes[this.#level]! &&
-				this.#rows[row + Row.variableAt]! >= start);
-		this.#declareIn(this.#scope, name, slot, variableAt);
+				rows[row + Row.variableAt]! >= start) ||
+			// The block of a `catch` can't declare its parameter again.
+			(kind === ScopeKind.block && scope === this.#scope - 1 && this.#isCatch(scope)) ||
+			(kind === ScopeKind.body && scope === this.#scope - 1 && variableAt === LEXICAL);
+		const order =
+			scope === this.#scope && variableAt !== LEXICAL ? rows[row + Row.order]! : slot;
+		const declared = this.#declareIn(
+			this.#scope,
+			name,
+			slot,
+			variableAt,
+			variableAt === LEXICAL ? (isFunction ? RowFlag.function : 0) : RowFlag.parameter,
+		);
+		this.#rows[declared + Row.order] = order;
 		return isTaken;
 	}
 
-	/**
-	 * The slot that the function already has for a `var` of `name` at `position`. Without one,
-	 * `declareVariable` has to follow, unless the answer is a `CONFLICT`.
-	 */
-	variable(name: number, position: number): number {
+	/** The slot of a function in the innermost scope, a block, that another one can replace. */
+	blockFunction(name: number): number {
 		const row = this.#rowOf(name);
-		if (this.#rows[row + Row.scope]! < this.#functionScopes[this.#level]!)
-			return UNRESOLVED;
-		if (this.#rows[row + Row.variableAt] === LEXICAL) return CONFLICT;
-		this.#rows[row + Row.variableAt] = position;
-		return this.#rows[row + Row.slot]!;
+		return this.#rows[row + Row.scope] === this.#scope &&
+			this.#rows[row + Row.flags]! & RowFlag.repeatable
+			? this.#rows[row + Row.slot]!
+			: UNRESOLVED;
+	}
+
+	/**
+	 * The slot that the function already has for a `var` of `name` at `position`, or for a
+	 * function of its statements. Without one, `declareVariable` has to follow, unless the answer
+	 * is a `CONFLICT`.
+	 */
+	variable(name: number, position: number, isFunction = false): number {
+		const rows = this.#rows;
+		let row = this.#rowOf(name);
+		while (this.#isCaughtBy(row)) row = rows[row + Row.shadowed]!;
+		if (rows[row + Row.scope]! < this.#functionScopes[this.#level]!) return UNRESOLVED;
+		if (rows[row + Row.variableAt] === LEXICAL) return CONFLICT;
+		rows[row + Row.variableAt] = position;
+		if (!isFunction) rows[row + Row.flags]! |= RowFlag.variable;
+		else if ((rows[row + Row.flags]! & RowFlag.function) === 0) {
+			rows[row + Row.flags]! |= RowFlag.function | RowFlag.usedEarly;
+			rows[row + Row.certainIn] = UNRESOLVED;
+		}
+		return rows[row + Row.slot]!;
 	}
 
 	/** Declares `name` in the scope of the function, from any scope in it. */
-	declareVariable(name: number, slot: number, position: number): void {
-		this.#declareIn(this.#functionScopes[this.#level]!, name, slot, position);
+	declareVariable(
+		name: number,
+		slot: number,
+		position: number,
+		isFunction = false,
+	): void {
+		this.#declareIn(
+			this.#functionScopes[this.#level]!,
+			name,
+			slot,
+			position,
+			isFunction ? RowFlag.function : RowFlag.variable,
+		);
+	}
+
+	/** Whether `name` is that of a `catch` around the current token, which a `var` can repeat. */
+	isCaught(name: number): boolean {
+		return this.#isCaughtBy(this.#rowOf(name));
+	}
+
+	/** Whether a use in the innermost function, all of whose blocks are closed, waits for `name`. */
+	awaits(name: number): boolean {
+		const at = name * NAME_LENGTH;
+		return (
+			this.#names[at + Name.function] === this.#level && this.#names[at + Name.use] !== 0
+		);
 	}
 
 	/** The slot of `name` if it is certain, for a use in the innermost scope. */
 	resolve(name: number): number {
 		const row = this.#rowOf(name);
-		return this.#rows[row + Row.scope] === this.#scope
+		return this.#rows[row + Row.certainIn] === this.#scope
 			? this.#rows[row + Row.slot]!
 			: UNRESOLVED;
 	}
 
+	/** The operand of the next operation `op` of `writer`, which uses `name`. */
+	use(writer: BodyWriter, op: HirOp, name: number): number {
+		const row = this.#rowOf(name);
+		if (this.#rows[row + Row.certainIn] !== this.#scope)
+			return this.wait(name, writer.length);
+		const slot = this.#rows[row + Row.slot]!;
+		if (ASSIGNS[op] === 1) {
+			this.#rows[row + Row.written] = writer.length + 1;
+			writer.assign(slot);
+		}
+		return slot;
+	}
+
+	/** Says that the last operation is the declaration of `name` that gives it a value, at `end`. */
+	initialized(writer: BodyWriter, name: number, end: number): void {
+		const row = this.#rowOf(name);
+		// Nothing can use a local that the binder doesn't know.
+		if (row === 0) return;
+		const index = writer.length - 1;
+		this.#rows[row + Row.written] = index + 1;
+		// It is a use of the function that has the same name.
+		if (this.#rows[row + Row.flags]! & RowFlag.function) this.#mention(name, index);
+		if (index === 0 || writer.op(index - 1) !== HirOp.Function) return;
+		let mark = this.#capturesEnd;
+		while (
+			mark > FIRST_CAPTURE &&
+			this.#captures[mark - CAPTURE_LENGTH + Capture.index] === index - 1
+		)
+			mark -= CAPTURE_LENGTH;
+		this.tie(writer, mark, name, end);
+	}
+
 	/** Makes the operation at index `use` wait for the slot of `name`. Returns its operand. */
 	wait(name: number, use: number): number {
-		const at = name * NAME_LENGTH;
-		if (at + NAME_LENGTH > this.#names.length)
-			this.#names = grown(this.#names, at + NAME_LENGTH);
+		const at = this.#nameAt(name);
 		const names = this.#names;
 		const isFirst = names[at + Name.function] !== this.#level;
 		const before = isFirst ? 0 : names[at + Name.use]!;
@@ -262,21 +799,573 @@ export class Binder {
 		return this.#names[name * NAME_LENGTH + Name.row] ?? 0;
 	}
 
-	#declareIn(scope: number, name: number, slot: number, variableAt: number): void {
-		const at = name * NAME_LENGTH + Name.row;
+	/** Where the columns of `name` are, for which it makes room. */
+	#nameAt(name: number): number {
+		const at = name * NAME_LENGTH;
 		if (at >= this.#names.length) this.#names = grown(this.#names, at + NAME_LENGTH);
+		return at;
+	}
+
+	#declareIn(
+		scope: number,
+		name: number,
+		slot: number,
+		variableAt: number,
+		flags: number,
+	): number {
+		const at = this.#nameAt(name) + Name.row;
 		const row = this.#rowsEnd;
 		this.#rowsEnd += ROW_LENGTH;
 		if (this.#rowsEnd > this.#rows.length) this.#rows = grown(this.#rows, this.#rowsEnd);
 		const rows = this.#rows;
 		const last = scope * SCOPE_LENGTH + Scope.last;
+		// A `var` goes below the parameters of `catch` that hide it.
+		let hidden = 0;
+		let shadowed = this.#names[at]!;
+		while (scope !== this.#scope && this.#isCaughtBy(shadowed)) {
+			hidden = shadowed;
+			shadowed = rows[shadowed + Row.shadowed]!;
+		}
+		const isCertain =
+			(flags & RowFlag.function) === 0 &&
+			this.#scopes[scope * SCOPE_LENGTH + Scope.kind] !== ScopeKind.switch;
 		rows[row + Row.name] = name;
 		rows[row + Row.slot] = slot;
 		rows[row + Row.scope] = scope;
-		rows[row + Row.shadowed] = this.#names[at]!;
+		rows[row + Row.shadowed] = shadowed;
 		rows[row + Row.previous] = this.#scopes[last]!;
 		rows[row + Row.variableAt] = variableAt;
+		rows[row + Row.certainIn] = isCertain ? scope : UNRESOLVED;
+		rows[row + Row.written] = 0;
+		rows[row + Row.flags] = flags;
+		rows[row + Row.order] = slot;
 		this.#scopes[last] = row;
-		this.#names[at] = row;
+		if (hidden === 0) this.#names[at] = row;
+		else rows[hidden + Row.shadowed] = row;
+		return row;
+	}
+
+	#isCatch(scope: number): boolean {
+		const kind = this.#scopes[scope * SCOPE_LENGTH + Scope.kind];
+		return kind === ScopeKind.catchName || kind === ScopeKind.catchPattern;
+	}
+
+	/** Whether `row`, or one that it shadows, is a parameter of the function whose are in `scope`. */
+	#isParameter(row: number, scope: number): boolean {
+		const rows = this.#rows;
+		for (let at = row; rows[at + Row.scope]! >= scope; at = rows[at + Row.shadowed]!)
+			if (rows[at + Row.flags]! & RowFlag.parameter) return true;
+		return false;
+	}
+
+	/** Whether `row` is the parameter of a `catch` in the innermost function that is only a name. */
+	#isCaughtBy(row: number): boolean {
+		const scope = this.#rows[row + Row.scope]!;
+		return (
+			scope > this.#functionScopes[this.#level]! &&
+			this.#scopes[scope * SCOPE_LENGTH + Scope.kind] === ScopeKind.catchName
+		);
+	}
+
+	// The plan of closures.
+
+	#addCapture(
+		name: number,
+		op: number,
+		index: number,
+		time: number,
+		flags: number,
+	): void {
+		const at = this.#nameAt(name) + Name.capture;
+		const entry = this.#capturesEnd;
+		this.#capturesEnd += CAPTURE_LENGTH;
+		if (this.#capturesEnd > this.#captures.length)
+			this.#captures = grown(this.#captures, this.#capturesEnd);
+		const captures = this.#captures;
+		captures[entry + Capture.name] = name;
+		captures[entry + Capture.previous] = this.#names[at]!;
+		captures[entry + Capture.op] = op;
+		captures[entry + Capture.index] = index;
+		captures[entry + Capture.time] = time;
+		captures[entry + Capture.flags] = flags;
+		this.#names[at] = entry;
+	}
+
+	/** Counts something at the operation `op` as a use of `name`, which no operation is for. */
+	#mention(name: number, op: number): void {
+		const flags = CaptureFlag.mention | CaptureFlag.unlinked;
+		this.#addCapture(name, op, NEVER, NEVER, flags);
+	}
+
+	/** Whether something gives `name` a value in the innermost function, from operation `from` on. */
+	#isWritten(writer: BodyWriter, name: number, from: number): boolean {
+		const at = name * NAME_LENGTH;
+		const row = this.#rowOf(name);
+		const isOwn = this.#rows[row + Row.scope]! >= this.#functionScopes[this.#level]!;
+		if (isOwn && this.#rows[row + Row.written]! > from) return true;
+		if (this.#names[at + Name.function] !== this.#level) return false;
+		let use = this.#names[at + Name.use]!;
+		while (use > from) {
+			if (ASSIGNS[writer.op(use - 1)] === 1) return true;
+			use = writer.operand(use - 1);
+		}
+		return false;
+	}
+
+	/** Has the captures of `name` since `mark` need a cell, from `index` and `time` on. */
+	#share(name: number, mark: number, index: number, time: number): void {
+		const captures = this.#captures;
+		let entry = this.#names[name * NAME_LENGTH + Name.capture] ?? 0;
+		for (; entry >= mark; entry = captures[entry + Capture.previous]!) {
+			const flags = captures[entry + Capture.flags]!;
+			if (flags & (CaptureFlag.dead | CaptureFlag.mention)) continue;
+			captures[entry + Capture.flags] = flags | CaptureFlag.shared;
+			captures[entry + Capture.index] = Math.min(captures[entry + Capture.index]!, index);
+			captures[entry + Capture.time] = Math.min(captures[entry + Capture.time]!, time);
+		}
+	}
+
+	/** `OuterFlag` bits for what the captures of `name` since `mark` say of it. */
+	#captureFlags(name: number, mark: number): number {
+		const captures = this.#captures;
+		let result = 0;
+		let entry = this.#names[name * NAME_LENGTH + Name.capture]!;
+		for (; entry >= mark; entry = captures[entry + Capture.previous]!) {
+			const flags = captures[entry + Capture.flags]!;
+			if (flags & CaptureFlag.dead) continue;
+			result |= OuterFlag.used;
+			if (flags & CaptureFlag.shared) result |= OuterFlag.shared;
+		}
+		return result;
+	}
+
+	/**
+	 * Forgets the captures since `mark` when their function closes. Names that have no operation
+	 * here, but that count as used, go on as such in the function around it.
+	 */
+	#dropCaptures(writer: BodyWriter, mark: number, self: number): void {
+		const captures = this.#captures;
+		const names = this.#names;
+		const outers = this.#outers;
+		for (
+			let entry = this.#capturesEnd - CAPTURE_LENGTH;
+			entry >= mark;
+			entry -= CAPTURE_LENGTH
+		) {
+			const name = captures[entry + Capture.name]!;
+			const at = name * NAME_LENGTH + Name.capture;
+			if (names[at] !== entry) continue;
+			let hasSlot = name === self;
+			for (let outer = 0; outer < outers.length && !hasSlot; outer += OUTER_LENGTH)
+				hasSlot = outers[outer] === name;
+			if (!hasSlot) {
+				const flags = this.#captureFlags(name, mark);
+				if (flags !== 0) {
+					outers.push(name, writer.start, flags);
+					writer.mentionOuter(name, flags);
+				}
+			}
+			let before = entry;
+			while (before >= mark) before = captures[before + Capture.previous]!;
+			names[at] = before;
+		}
+		this.#capturesEnd = mark;
+	}
+
+	/** Takes the uses of the innermost scope apart, before those get their slots. */
+	#planScope(writer: BodyWriter): void {
+		const rows = this.#rows;
+		const names = this.#names;
+		const captures = this.#captures;
+		const scope = this.#scope * SCOPE_LENGTH;
+		const kind = this.#scopes[scope + Scope.kind]!;
+		const index = this.#scopes[scope + Scope.index]!;
+		const mark = this.#scopes[scope + Scope.captures]!;
+		const isOfFunction = hasVariables(kind);
+		const first = this.#makeFunctions(writer);
+		const kept = isOfFunction ? this.#keepMentions(writer, mark) : NO_FUNCTIONS;
+		const variables: Array<number> = [];
+		const cells: Array<number> = [];
+		for (
+			let row = this.#scopes[scope + Scope.last]!;
+			row !== 0;
+			row = rows[row + Row.previous]!
+		) {
+			const name = rows[row + Row.name]!;
+			const at = name * NAME_LENGTH;
+			let written = rows[row + Row.written]!;
+			let isCell = kind === ScopeKind.switch && this.#crossesClauses(writer, row, index);
+			let captured = NEVER;
+			let time = NEVER;
+			let entry = names[at + Name.capture]!;
+			for (; entry >= mark; entry = captures[entry + Capture.previous]!) {
+				const flags = captures[entry + Capture.flags]!;
+				if (flags & (CaptureFlag.dead | CaptureFlag.mention)) continue;
+				if (flags & CaptureFlag.shared) isCell = true;
+				captured = Math.min(captured, captures[entry + Capture.index]!);
+				time = Math.min(time, captures[entry + Capture.time]!);
+			}
+			names[at + Name.capture] = entry;
+			if (!isCell && captured !== NEVER && names[at + Name.function] === this.#level) {
+				let use = names[at + Name.use]!;
+				while (use > index && ASSIGNS[writer.op(use - 1)] !== 1)
+					use = writer.operand(use - 1);
+				if (use > index) written = Math.max(written, use);
+			}
+			if (!isCell && (captured === NEVER || captured >= written)) continue;
+			const isVariable = isOfFunction && rows[row + Row.variableAt] !== LEXICAL;
+			(isVariable ? variables : cells).push(row, time);
+		}
+		const step = this.#scopes[scope + Scope.entry]!;
+		const start = this.#scopes[scope + Scope.start]!;
+		if (variables.length > 0)
+			this.#addStep({
+				at: kind === ScopeKind.function ? AT_ENTRY : AT_PART,
+				start,
+				cells: this.#sorted(writer, variables),
+				functions: [],
+			});
+		if (cells.length > 0 || first.length > 0)
+			this.#addStep({
+				at: step,
+				start,
+				cells: this.#sorted(writer, cells),
+				functions: first,
+			});
+		for (let at = 0; at < kept.length; at += 2)
+			this.#addCapture(kept[at]!, index, index, 4 * start, kept[at + 1]!);
+	}
+
+	#addStep(step: Omit<DraftStep, "depth">): void {
+		(this.#steps[this.#level] ??= []).push({ ...step, depth: this.#scope });
+	}
+
+	/** The slot and time of each cell, in the order in which the scope declares them. */
+	#sorted(writer: BodyWriter, cells: ReadonlyArray<number>): ReadonlyArray<number> {
+		if (cells.length <= 2)
+			return cells.length === 0 ? cells : [this.#slotOf(cells[0]!), cells[1]!];
+		const rows = this.#rows;
+		const found = Array.from({ length: cells.length / 2 }, (_, index) => {
+			const row = cells[2 * index]!;
+			const slot = this.#slotOf(row);
+			const kind = writer.localKind(slot);
+			const isParameter = (rows[row + Row.flags]! & RowFlag.parameter) !== 0;
+			return {
+				slot,
+				time: cells[2 * index + 1]!,
+				rank: isParameter ? 0 : DECLARED_ORDER.indexOf(kind) + 1,
+				// A function that turned out to be a `var` too has a slot from before that one.
+				order:
+					kind === LocalKind.variable && !isParameter
+						? writer.localPosition(slot)
+						: rows[row + Row.order]!,
+			};
+		});
+		found.sort((left, right) => left.rank - right.rank || left.order - right.order);
+		return found.flatMap(({ slot, time }) => [slot, time]);
+	}
+
+	#slotOf(row: number): number {
+		return this.#rows[row + Row.slot]!;
+	}
+
+	/**
+	 * Whether a clause of a `switch` uses the lexical `row` that another one declares. Only a cell
+	 * tells then that it has no value yet.
+	 */
+	#crossesClauses(writer: BodyWriter, row: number, index: number): boolean {
+		const rows = this.#rows;
+		if (rows[row + Row.flags]! & RowFlag.function) return false;
+		const at = rows[row + Row.name]! * NAME_LENGTH;
+		if (this.#names[at + Name.function] !== this.#level) return false;
+		// Its declaration is in the clause that gives it a value, which each clause does itself.
+		const own = this.#clauseOf(rows[row + Row.written]! - 1);
+		let use = this.#names[at + Name.use]!;
+		for (; use > index; use = writer.operand(use - 1))
+			if (this.#clauseOf(use - 1) !== own && this.#declaredAt(use - 1) < 0) return true;
+		return false;
+	}
+
+	/** The clause that the operation `op` is in, by its place among the statements. */
+	#clauseOf(op: number): number {
+		const statements = this.#statements;
+		let at = this.#statementOf(op);
+		while (statements[at + 1] !== CLAUSE) at -= 2;
+		return at;
+	}
+
+	/** The statement of the innermost list that the operation `op` is in, by its place. */
+	#statementOf(op: number): number {
+		const statements = this.#statements;
+		let low = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.statements]! / 2;
+		let high = statements.length / 2 - 1;
+		while (low < high) {
+			const middle = (low + high + 1) >> 1;
+			if (statements[2 * middle]! <= op) low = middle;
+			else high = middle - 1;
+		}
+		return 2 * low;
+	}
+
+	/** Which function declaration of the innermost scope links or makes at `op`, or -1. */
+	#declaredAt(op: number): number {
+		const declared = this.#declared;
+		const from = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.declared]!;
+		let low = from / DECLARED_LENGTH;
+		let high = declared.length / DECLARED_LENGTH - 1;
+		while (low <= high) {
+			const middle = (low + high) >> 1;
+			if (op < declared[DECLARED_LENGTH * middle + 1]!) high = middle - 1;
+			else if (op > declared[DECLARED_LENGTH * middle + 2]!) low = middle + 1;
+			else return DECLARED_LENGTH * middle;
+		}
+		return -1;
+	}
+
+	/**
+	 * Finds where the functions are made that the innermost scope declares: ahead of the first
+	 * statement that can get at them, also by way of each other. Nothing can then tell that they
+	 * weren't there from the start, and what comes before it needs no cells for them. Returns the
+	 * operations of those that have to be there from the start.
+	 */
+	#makeFunctions(writer: BodyWriter): ReadonlyArray<number> {
+		const declared = this.#declared;
+		const scope = this.#scope * SCOPE_LENGTH;
+		const from = this.#scopes[scope + Scope.declared]!;
+		if (declared.length === from) return NO_FUNCTIONS;
+		const kind = this.#scopes[scope + Scope.kind]!;
+		const isList = hasVariables(kind);
+		const functions = new Map<number, Declared>();
+		for (let at = from; at < declared.length; at += DECLARED_LENGTH) {
+			const [name, first, op, captures, capturesEnd] = declared.slice(
+				at,
+				at + DECLARED_LENGTH,
+			) as [number, number, number, number, number];
+			const before = functions.get(name);
+			if (before === undefined)
+				functions.set(name, {
+					name,
+					order: functions.size,
+					first,
+					op,
+					captures,
+					capturesEnd,
+					// One in a block is there for its `var` where it is declared at the latest.
+					needed: isList ? NEVER : first,
+					uses: [],
+					isMade: false,
+				});
+			else {
+				// Only the last one of a name is ever made.
+				this.#drop(before);
+				Object.assign(before, { first, op, captures, capturesEnd });
+			}
+		}
+		const start = this.#scopes[scope + Scope.entryStart]!;
+		const entry = this.#scopes[scope + Scope.entry]!;
+		const isEarly = kind === ScopeKind.switch;
+		const first = isEarly ? [...functions.values()] : [];
+		if (!isEarly) {
+			this.#findUses(writer, functions);
+			for (const each of functions.values())
+				if (this.#rows[this.#rowOf(each.name) + Row.flags]! & RowFlag.parameter)
+					first.push(each);
+		}
+		this.#makeBatch(first, entry, start);
+		const needed = [...functions.values()].filter((each) => !each.isMade);
+		needed.sort((left, right) => left.needed - right.needed);
+		for (let at = 0; at < needed.length && needed[at]!.needed !== NEVER;) {
+			const statement = this.#statementOf(needed[at]!.needed);
+			const batch: Array<Declared> = [];
+			for (; at < needed.length; at++) {
+				const each = needed[at]!;
+				if (each.needed === NEVER || this.#statementOf(each.needed) !== statement) break;
+				if (!each.isMade) batch.push(each);
+			}
+			if (batch.length === 0) continue;
+			const index = this.#statements[statement]!;
+			const position = this.#statements[statement + 1]!;
+			this.#makeBatch(batch, index, position);
+			this.#addStep({
+				at: index,
+				start: position,
+				cells: [],
+				functions: batch.map(({ op }) => op),
+			});
+		}
+		for (const each of functions.values()) if (!each.isMade) this.#drop(each);
+		return first.map(({ op }) => op);
+	}
+
+	/** Nothing ever makes `declared`, so what it uses says nothing. */
+	#drop({ captures: from, capturesEnd }: Declared): void {
+		for (let entry = from; entry < capturesEnd; entry += CAPTURE_LENGTH)
+			this.#captures[entry + Capture.flags]! |= CaptureFlag.dead;
+	}
+
+	/**
+	 * Adds to `batch` what its functions use, and has them all be there right before the
+	 * operation `index` at `position`. They can only use each other once the last one is there.
+	 * They are made in the order of their declarations, which an edit of a use can't change.
+	 */
+	#makeBatch(batch: Array<Declared>, index: number, position: number): void {
+		for (const each of batch) each.isMade = true;
+		for (const { uses } of batch)
+			for (const { used } of uses)
+				if (!used.isMade) {
+					used.isMade = true;
+					batch.push(used);
+				}
+		batch.sort((left, right) => left.order - right.order);
+		const captures = this.#captures;
+		const made = new Set(batch.map(({ name }) => name));
+		for (const { captures: from, capturesEnd } of batch)
+			for (let entry = from; entry < capturesEnd; entry += CAPTURE_LENGTH) {
+				const isTied = made.has(captures[entry + Capture.name]!);
+				captures[entry + Capture.index] = index;
+				captures[entry + Capture.time] = 4 * position + (isTied ? 3 : 1);
+			}
+	}
+
+	/** Finds the first use of each of `functions`, and which of them use each other. */
+	#findUses(writer: BodyWriter, functions: ReadonlyMap<number, Declared>): void {
+		const names = this.#names;
+		const rows = this.#rows;
+		const captures = this.#captures;
+		const scope = this.#scope * SCOPE_LENGTH;
+		const index = this.#scopes[scope + Scope.index]!;
+		const mark = this.#scopes[scope + Scope.captures]!;
+		const add = (used: Declared, at: number) => {
+			const by = this.#declaredAt(at);
+			if (by < 0) {
+				used.needed = Math.min(used.needed, at);
+				return;
+			}
+			const user = functions.get(this.#declared[by]!)!;
+			// One that another declaration replaces uses nothing.
+			if (user.op === this.#declared[by + 2]) user.uses.push({ at, used });
+		};
+		const early = new Map<number, Declared>();
+		let earlyEnd = 0;
+		for (const each of functions.values()) {
+			const at = each.name * NAME_LENGTH;
+			if (names[at + Name.function] === this.#level)
+				for (let use = names[at + Name.use]!; use > index; use = writer.operand(use - 1))
+					if (!this.#isDeadLink(writer, use - 1, each.name, mark)) add(each, use - 1);
+			let entry = names[at + Name.capture]!;
+			for (; entry >= mark; entry = captures[entry + Capture.previous]!)
+				if (captures[entry + Capture.flags]! & CaptureFlag.unlinked)
+					add(each, captures[entry + Capture.op]!);
+			const row = this.#rowOf(each.name);
+			if (rows[row + Row.flags]! & RowFlag.usedEarly) {
+				early.set(rows[row + Row.slot]!, each);
+				earlyEnd = Math.max(earlyEnd, each.first);
+			}
+		}
+		if (early.size > 0)
+			for (let op = index; op < earlyEnd; op++) {
+				const { operand } = OPERATIONS[writer.op(op)]!;
+				if (operand !== OperandKind.binding && operand !== OperandKind.local) continue;
+				const used = early.get(writer.operand(op));
+				if (used === undefined || writer.op(op) === HirOp.DeclareFunction) continue;
+				if (!this.#isDeadLink(writer, op, used.name, mark)) add(used, op);
+			}
+		for (const { uses } of functions.values())
+			uses.sort((left, right) => left.at - right.at);
+	}
+
+	/** Whether the operation `op` links `name` for a function that never uses it. */
+	#isDeadLink(writer: BodyWriter, op: number, name: number, mark: number): boolean {
+		if (writer.op(op) !== HirOp.Link) return false;
+		const captures = this.#captures;
+		let entry = this.#names[name * NAME_LENGTH + Name.capture]!;
+		for (; entry >= mark; entry = captures[entry + Capture.previous]!)
+			if (captures[entry + Capture.op] === op)
+				return (captures[entry + Capture.flags]! & CaptureFlag.dead) !== 0;
+		return false;
+	}
+
+	/**
+	 * Has the functions of the block that just closed count as uses of their names around it,
+	 * where sloppy code may give them to a `var`.
+	 */
+	#mentionFunctions(writer: BodyWriter): void {
+		const scope = this.#scope * SCOPE_LENGTH;
+		const from = this.#scopes[scope + Scope.declared]!;
+		if (!hasVariables(this.#scopes[scope + Scope.kind]!))
+			for (let at = from; at < this.#declared.length; at += DECLARED_LENGTH)
+				this.#mention(this.#declared[at]!, writer.length - 1);
+		this.#declared.length = from;
+	}
+
+	/**
+	 * Handles the names of functions in blocks when the function around those closes, whether it
+	 * has a `var` for them or not. A capture of such a `var` always needs a cell, as nothing here
+	 * follows when it gets its value. Unless a statement with `var` declares it, the name also
+	 * counts as used further out: returns those, each with its `CaptureFlag` bits.
+	 */
+	#keepMentions(writer: BodyWriter, mark: number): ReadonlyArray<number> {
+		const captures = this.#captures;
+		const rows = this.#rows;
+		let mentioned: Set<number> | undefined;
+		for (let entry = mark; entry < this.#capturesEnd; entry += CAPTURE_LENGTH) {
+			if ((captures[entry + Capture.flags]! & CaptureFlag.mention) === 0) continue;
+			const name = captures[entry + Capture.name]!;
+			// Without a declaration here it goes further out by itself.
+			if (rows[this.#rowOf(name) + Row.scope] === this.#scope)
+				(mentioned ??= new Set()).add(name);
+		}
+		if (mentioned === undefined) return NO_FUNCTIONS;
+		const kept: Array<number> = [];
+		for (const name of mentioned) {
+			const flags = rows[this.#rowOf(name) + Row.flags]!;
+			const isShared =
+				(flags & RowFlag.function) !== 0 ||
+				(this.#captureFlags(name, mark) & OuterFlag.shared) !== 0 ||
+				this.#isWritten(writer, name, 0);
+			if ((flags & RowFlag.variable) === 0)
+				kept.push(name, CaptureFlag.unlinked | (isShared ? CaptureFlag.shared : 0));
+			this.#share(name, mark, NEVER, NEVER);
+		}
+		return kept;
+	}
+
+	/**
+	 * Has the functions in blocks of the innermost scope go on to the one around it, but for
+	 * those that can't be a `var` out there as this scope has their name for something else.
+	 */
+	#passHoists(): void {
+		const scope = this.#scope;
+		const at = scope * SCOPE_LENGTH;
+		const kind = this.#scopes[at + Scope.kind]!;
+		if (hasVariables(kind)) return;
+		const hoists = this.#hoists;
+		const from = this.#scopes[at + Scope.hoists]!;
+		/** Those of the scope itself come before those of blocks in it. */
+		const own: Array<number> = [];
+		const inner: Array<number> = [];
+		for (let hoist = from; hoist < hoists.length; hoist += HOIST_LENGTH) {
+			const isOwn = hoists[hoist + 3] === scope;
+			const isBlocked =
+				!isOwn &&
+				kind !== ScopeKind.catchName &&
+				this.#rows[this.#rowOf(hoists[hoist]!) + Row.scope] === scope;
+			if (isBlocked) continue;
+			(isOwn ? own : inner).push(...hoists.slice(hoist, hoist + 3), PASSED);
+		}
+		hoists.length = from;
+		hoists.push(...own, ...inner);
 	}
 }
+
+const NO_FUNCTIONS: ReadonlyArray<number> = [];
+/** The kinds of locals that a scope declares after others, in that order. */
+const DECLARED_ORDER: ReadonlyArray<number> = [
+	LocalKind.variable,
+	LocalKind.function,
+	LocalKind.blockFunction,
+];
+/** Where a statement would start, for the start of a clause. */
+const CLAUSE = -1;
+/** The scope of a function in a block that is closed. */
+const PASSED = -1;

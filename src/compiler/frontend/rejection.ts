@@ -14,12 +14,24 @@ export class Rejection extends Error {
 	/** The UTF-16 offsets in the source of what is rejected. */
 	readonly start: number;
 	readonly end: number;
+	/**
+	 * Whether the grammar of types rejects it, and not that of JavaScript. A build reports such
+	 * a file as one that it can't erase, also if only a dynamic import loads it.
+	 */
+	readonly inTypes: boolean;
 
-	constructor(kind: RejectionKind, message: string, start: number, end: number) {
+	constructor(
+		kind: RejectionKind,
+		message: string,
+		start: number,
+		end: number,
+		inTypes = false,
+	) {
 		super(message);
 		this.name = "Rejection";
 		this.kind = kind;
 		this.start = start;
 		this.end = end;
+		this.inTypes = inTypes;
 	}
 }

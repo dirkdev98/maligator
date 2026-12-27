@@ -8,7 +8,6 @@ import { PositionName } from "../../src/compiler/abi.ts";
 import { BUILTINS } from "../../src/compiler/builtins.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
-import type { PlannedFunction } from "../../src/compiler/frontend/closure-plan.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -41,7 +40,8 @@ import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
-import { planned, topLevelFunctions, unplanned } from "./frontend-plans.ts";
+import { firstDifference } from "./frontend-evidence.ts";
+import { projectedPlans, topLevelFunctions } from "./frontend-plans.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 /** The names of every program that a test doesn't give a table of its own. */
@@ -65,6 +65,7 @@ export interface Surroundings {
 	readonly control?: AnalyzeOptions;
 	readonly id?: string;
 	readonly role?: ModuleRole;
+	readonly program?: ESTree.Program;
 }
 
 /** What the production frontend knows of a module that the new one needs. */
@@ -72,11 +73,6 @@ interface Module {
 	readonly moduleTarget: (name: string) => ModuleTarget;
 	readonly createdRequireSites: ReadonlyMap<number, string>;
 	readonly options: AnalyzeOptions;
-	readonly plan: (
-		written: FunctionHir,
-		names: NameTable,
-		origin: number,
-	) => PlannedFunction;
 }
 
 /** A module that declares nothing. */
@@ -84,7 +80,6 @@ const EMPTY: Module = {
 	moduleTarget: () => GLOBAL_MODULE_TARGET,
 	createdRequireSites: new Map(),
 	options: {},
-	plan: unplanned,
 };
 
 /** What a function has in the SSA of a frontend, before anything optimizes that. */
@@ -103,10 +98,10 @@ export function lowered(
 ): Lowered {
 	verifyFunction(written, names);
 	const { body } = written;
-	const { moduleTarget, options, createdRequireSites, plan } = module;
+	const { moduleTarget, options, createdRequireSites } = module;
 	const reader = new BodyReader(body, names);
 	const family = reader.name(reader.header(Header.name));
-	const result = lowerFunction(plan(written, names, origin), names, {
+	const result = lowerFunction(written, names, {
 		family,
 		origin,
 		exported,
@@ -145,7 +140,7 @@ export function loweredByCandidate(
 export function controlModule(
 	source: string,
 	options = MODULE,
-	{ before = "", control = {}, id = "main.js", role = "dependency" }: Surroundings = {},
+	{ before = "", control = {}, id = "main.js", role = "dependency", program }: Surroundings = {},
 ) {
 	const analyzeOptions: AnalyzeOptions = {
 		digest: sha256,
@@ -158,14 +153,14 @@ export function controlModule(
 	let nodes: ReturnType<typeof topLevelFunctions> | undefined;
 	const functionAt = (start: number) => {
 		nodes ??= topLevelFunctions(
-			options.goal === "module"
+			program ?? (options.goal === "module"
 				? parseModule(text, { ranges: true, next: true })
 				: parseScript(text, {
 						ranges: true,
 						next: true,
 						webcompat: true,
 						impliedStrict: options.strict === true,
-					}),
+					})),
 		);
 		return nodes.get(start)!;
 	};
@@ -173,8 +168,8 @@ export function controlModule(
 		...lowerModuleDeclarations(id, role, text, analyzeOptions),
 		options: analyzeOptions,
 		start: before.length,
-		plan: (written: FunctionHir, names: NameTable, origin: number) =>
-			planned(written, names, functionAt(origin)),
+		plans: (written: FunctionHir, names: NameTable, origin: number) =>
+			projectedPlans(written, names, functionAt(origin)),
 	};
 }
 
@@ -628,7 +623,7 @@ export function matchOf(candidate: Compared, control: Compared, sloppyText = "")
 	const misread = misreadDecimals(sloppyText);
 	const [actual, expected] =
 		misread.size > 0 ? withoutMisread(candidate, control, misread) : [candidate, control];
-	const isSame = isDeepStrictEqual(actual.ir, expected.ir);
+	const isSame = firstDifference(actual.ir, expected.ir) === undefined;
 	const isSameButReceiver =
 		!isSame &&
 		!actual.ir.op.includes(Op.This) &&
