@@ -30,6 +30,8 @@ const label = "function open(a) { arguments: { break arguments; } return a; }";
 const mappingAlias = "function open(a) { { let a = arguments; a[0] = 42; } return a; }";
 const deferredRead =
 	"function change() { this[0] = 4; } function open(a) { class Shelf { static size = a; [change.call(arguments)]() {} } return Shelf.size; }";
+const destructuringDefault =
+	"function change() { this[0] = 4; return [] } function open(a) { let [x = a] = change.call(arguments); return x } open(1)";
 
 function compared(input: SourceInput) {
 	return [lowerCandidateModule, lowerModuleDeclarations].map((lower) =>
@@ -129,6 +131,12 @@ test.each([
 		deferredRead,
 		argumentsRecordComparison,
 		"mapped-arguments-deferred-read",
+	],
+	[
+		"a mapped parameter read in a destructuring default",
+		destructuringDefault,
+		argumentsRecordComparison,
+		"mapped-arguments-destructuring-default",
 	],
 ])("projects only the original records for %s", (_, source, project, name) => {
 	const { input, candidate, control } = declarations(source);
@@ -239,6 +247,16 @@ test("a deferred parameter read exclusion preserves the field being defined", ()
 		...ir,
 		names: ir.names.map((name) => (name === "size" ? "other" : name)),
 	}));
+	expect(argumentsRecordComparison(input, changed, control)).toBeUndefined();
+});
+
+test("the mapped destructuring default exclusion preserves the returned value", () => {
+	const { input, candidate, control } = declarations(destructuringDefault);
+	const changed = patchIr(candidate, "open", (ir) => {
+		const a = ir.a.slice();
+		a[ir.op.indexOf(Op.Return)] = ir.op.indexOf(Op.Param);
+		return { ...ir, a };
+	});
 	expect(argumentsRecordComparison(input, changed, control)).toBeUndefined();
 });
 

@@ -4,17 +4,40 @@ import {
 	isPropertyName,
 	isTypeModifier,
 	isTypeName,
+	NOTHING,
 	TypeGrammar,
 } from "./type-syntax-grammar.ts";
+import type { TypeResult, TypeTask } from "./type-syntax-grammar.ts";
 
 export class TypeDeclarations extends TypeGrammar {
 	readonly #namespaces = new ExpressionStack();
 
-	tryDeclaration(prologue = false): boolean {
+	tryDeclaration(prologue = false): TypeResult<boolean> {
+		return this.#mayDeclare() && this.#declarationStatement(prologue);
+	}
+
+	/** Whether the current token can start a declaration that is only types. */
+	#mayDeclare(): boolean {
+		switch (this.token) {
+			case Token.Type:
+			case Token.Interface:
+			case Token.Namespace:
+			case Token.Module:
+			case Token.Declare:
+			case Token.Enum:
+				return true;
+			case Token.Const:
+				return this.scanner.followsWord("enum", true);
+			default:
+				return false;
+		}
+	}
+
+	*#declarationStatement(prologue: boolean): TypeTask<boolean> {
 		const start = this.start;
 		const base = this.#namespaces.length;
-		if (!this.declaration(false)) return false;
-		this.#namespaceMembers(base);
+		if (!(yield* this.declaration(false))) return false;
+		yield* this.#namespaceMembers(base);
 		this.eraseStatement(start, prologue);
 		return true;
 	}
@@ -33,14 +56,22 @@ export class TypeDeclarations extends TypeGrammar {
 		return false;
 	}
 
-	tryExportDeclaration(start: number, isDefault = false, prologue = false): boolean {
+	tryExportDeclaration(
+		start: number,
+		isDefault = false,
+		prologue = false,
+	): TypeResult<boolean> {
 		if (this.at(Token.Equals)) this.unsupported("export assignment", start);
 		if (this.word(Token.Function) || this.word(Token.Async))
 			return this.tryFunctionOverload(start, isDefault, prologue);
 		if (isDefault && !this.word(Token.Interface)) return false;
+		return this.#mayDeclare() && this.#exportStatement(start, prologue);
+	}
+
+	*#exportStatement(start: number, prologue: boolean): TypeTask<boolean> {
 		const base = this.#namespaces.length;
-		if (!this.erasedExport(false, undefined, start)) return false;
-		this.#namespaceMembers(base);
+		if (!(yield* this.erasedExport(false, undefined, start))) return false;
+		yield* this.#namespaceMembers(base);
 		this.eraseStatement(start, prologue);
 		return true;
 	}
@@ -55,20 +86,20 @@ export class TypeDeclarations extends TypeGrammar {
 		return true;
 	}
 
-	tryIndexSignature(start: number): boolean {
+	*tryIndexSignature(start: number): TypeTask<boolean> {
 		if (!this.indexSignatureStart()) return false;
-		this.indexSignature();
+		yield* this.indexSignature() ?? NOTHING;
 		this.statementEnd();
 		this.erase(start);
 		return true;
 	}
 
-	eraseMember(
+	*eraseMember(
 		start: number,
 		modifier: typeof Token.Abstract | typeof Token.Declare,
 		readonly = false,
-	): void {
-		this.erasedMember(modifier, readonly);
+	): TypeTask<void> {
+		yield* this.erasedMember(modifier, readonly);
 		this.erase(start);
 	}
 
@@ -86,79 +117,149 @@ export class TypeDeclarations extends TypeGrammar {
 		return true;
 	}
 
-	/** The same for a method of a class that starts at `start`, from its name on. */
-	tryMemberOverload(start: number): boolean {
-		if (
-			!this.lookAhead(() => {
-				if (this.at(Token.OpenBracket)) {
-					if (!this.host.skipBrackets()) return false;
-				} else if (isPropertyName(this.token) || this.at(Token.PrivateName)) this.scan();
-				else return false;
-				this.take(Token.Question);
-				return this.#couldBeOverload();
-			})
-		)
-			return false;
-		return this.guess(() => {
-			const isConstructor = this.word(Token.Constructor) && this.signatureFollower();
-			this.propertyName(true);
-			this.take(Token.Question);
-			if (!this.at(Token.OpenParen) && !this.at(Token.LessThan)) return false;
-			this.signature(true, isConstructor);
-			return this.tryOverload(start);
-		});
+	/** A method signature is erased only when it has no implementation. */
+	tryMemberOverload(start: number): TypeResult<boolean> {
+		const found = this.#probeMemberOverload();
+		return found !== false && this.#memberOverload(found, start);
+	}
+
+	#probeMemberOverload(): TypeResult<boolean> {
+		return this.lookAheadTask(() => this.#memberOverloadHead());
+	}
+
+	*#memberOverload(found: TypeResult<boolean>, start: number): TypeTask<boolean> {
+		if (!(yield* this.finish(found))) return false;
+		return yield* this.finish(this.guessTask(() => this.#memberOverloadSignature(start)));
+	}
+
+	#memberOverloadHead(): TypeResult<boolean> {
+		this.#takeAsync();
+		if (this.at(Token.OpenBracket)) {
+			if (!this.host.skipBrackets()) return false;
+		} else if (isPropertyName(this.token) || this.at(Token.PrivateName)) this.scan();
+		else return false;
+		this.take(Token.Question);
+		return this.#couldBeOverload();
+	}
+
+	/** Takes the `async` of a method, unless that is its name. */
+	#takeAsync(): void {
+		if (!this.word(Token.Async)) return;
+		const next = this.peek(true);
+		if (next === undefined) return;
+		if (next === Token.OpenBracket || next === Token.PrivateName || isPropertyName(next))
+			this.scan();
+	}
+
+	*#memberOverloadSignature(start: number): TypeTask<boolean> {
+		this.#takeAsync();
+		const isConstructor = this.word(Token.Constructor) && this.signatureFollower();
+		yield* this.propertyName(true) ?? NOTHING;
+		this.take(Token.Question);
+		if (!this.at(Token.OpenParen) && !this.at(Token.LessThan)) return false;
+		yield* this.signature(true, isConstructor) ?? NOTHING;
+		return this.tryOverload(start);
 	}
 
 	/** Signatures never introduce a JavaScript binding. */
-	tryFunctionOverload(start = this.start, anonymous = false, prologue = false): boolean {
+	tryFunctionOverload(
+		start = this.start,
+		anonymous = false,
+		prologue = false,
+	): TypeResult<boolean> {
 		const async = this.word(Token.Async);
 		if (!this.word(Token.Function) && !(async && this.peek(true) === Token.Function))
 			return false;
-		if (
-			!this.lookAhead(() => {
-				if (async) this.scan();
-				this.scan();
-				if (isTypeName(this.token)) this.scan();
-				else if (!anonymous) return false;
-				return this.#couldBeOverload();
-			})
-		)
-			return false;
-		return this.guess(() => {
-			if (async) this.scan();
-			this.expectWord(Token.Function, "Expected 'function' in overload");
-			if (!anonymous || isTypeName(this.token)) this.name("Expected a function name");
-			this.signature();
-			return this.tryOverload(start, prologue);
-		});
+		const found = this.#probeFunctionOverload(async, anonymous);
+		return found !== false && this.#functionOverload(found, start, async, anonymous, prologue);
 	}
 
-	#couldBeOverload(): boolean {
-		if (
-			this.at(Token.LessThan) &&
-			!this.guess(() => {
-				this.typeParametersRaw();
-				return true;
-			})
-		)
-			return false;
+	#probeFunctionOverload(async: boolean, anonymous: boolean): TypeResult<boolean> {
+		return this.lookAheadTask(() => this.#functionOverloadHead(async, anonymous));
+	}
+
+	*#functionOverload(
+		found: TypeResult<boolean>,
+		start: number,
+		async: boolean,
+		anonymous: boolean,
+		prologue: boolean,
+	): TypeTask<boolean> {
+		if (!(yield* this.finish(found))) return false;
+		return yield* this.finish(
+			this.guessTask(() => this.#functionOverloadSignature(start, async, anonymous, prologue)),
+		);
+	}
+
+	#functionOverloadHead(async: boolean, anonymous: boolean): TypeResult<boolean> {
+		if (async) this.scan();
+		this.scan();
+		if (isTypeName(this.token)) this.scan();
+		else if (!anonymous) return false;
+		return this.#couldBeOverload();
+	}
+
+	*#functionOverloadSignature(
+		start: number,
+		async: boolean,
+		anonymous: boolean,
+		prologue: boolean,
+	): TypeTask<boolean> {
+		if (async) this.scan();
+		this.expectWord(Token.Function, "Expected 'function' in overload");
+		if (!anonymous || isTypeName(this.token)) this.name("Expected a function name");
+		yield* this.signature() ?? NOTHING;
+		return this.tryOverload(start, prologue);
+	}
+
+	#couldBeOverload(): TypeResult<boolean> {
+		return this.at(Token.LessThan) ? this.#couldBeGenericOverload() : this.#overloadFollows();
+	}
+
+	*#couldBeGenericOverload(): TypeTask<boolean> {
+		return (yield* this.finish(this.guessTask(() => this.#overloadTypeParameters()))) &&
+			(yield* this.finish(this.#overloadFollows()));
+	}
+
+	#overloadFollows(): TypeResult<boolean> {
 		if (!this.at(Token.OpenParen)) return false;
 		const follower = this.host.parenFollower();
 		if (follower === Token.OpenBrace) return false;
 		if (follower !== Token.Colon) return true;
-		return !this.guess(() => {
-			if (!this.host.skipBrackets()) return false;
-			this.expect(Token.Colon, "Expected ':' before the return type");
-			this.probeReturnType();
-			return this.at(Token.OpenBrace);
-		});
+		const returns = this.#probeReturn();
+		return typeof returns === "boolean" ? !returns : this.#restIsOverload(returns);
 	}
 
-	protected implementsClause(): void {
+	*#restIsOverload(returns: TypeTask<boolean>): TypeTask<boolean> {
+		return !(yield* returns);
+	}
+
+	#probeReturn(): TypeResult<boolean> {
+		return this.guessTask(() => this.#returnsIntoBody());
+	}
+
+	*#overloadTypeParameters(): TypeTask<boolean> {
+		yield* this.typeParametersRaw() ?? NOTHING;
+		return true;
+	}
+
+	#returnsIntoBody(): TypeResult<boolean> {
+		if (!this.host.skipBrackets()) return false;
+		this.expect(Token.Colon, "Expected ':' before the return type");
+		const rest = this.probeReturnType(Token.OpenBrace);
+		return rest === undefined ? this.at(Token.OpenBrace) : this.#restReturnsIntoBody(rest);
+	}
+
+	*#restReturnsIntoBody(rest: TypeTask): TypeTask<boolean> {
+		yield* rest;
+		return this.at(Token.OpenBrace);
+	}
+
+	protected *implementsClause(): TypeTask<void> {
 		this.expectWord(Token.Implements, "Expected 'implements'");
 		do {
 			this.entityName();
-			if (!this.lineBreak && this.angle()) this.typeArgumentsRaw();
+			if (!this.lineBreak && this.angle()) yield* this.typeArgumentsRaw() ?? NOTHING;
 		} while (this.take(Token.Comma) && !this.at(Token.OpenBrace));
 	}
 
@@ -178,24 +279,24 @@ export class TypeDeclarations extends TypeGrammar {
 		this.erase(start, this.end, separator ? ";" : undefined);
 	}
 
-	private declaration(
+	private *declaration(
 		ambient: boolean,
 		namespaceStart?: number,
 		declarationStart = this.start,
-	): boolean {
+	): TypeTask<boolean> {
 		if (!this.word(Token.Declare) || !this.ambientFollows())
-			return this.#bareDeclaration(ambient, namespaceStart, declarationStart);
+			return yield* this.#bareDeclaration(ambient, namespaceStart, declarationStart);
 		this.scan();
-		if (!this.#bareDeclaration(true, namespaceStart, declarationStart))
+		if (!(yield* this.#bareDeclaration(true, namespaceStart, declarationStart)))
 			this.fail("Expected an ambient declaration");
 		return true;
 	}
 
-	#bareDeclaration(
+	*#bareDeclaration(
 		ambient: boolean,
 		namespaceStart: number | undefined,
 		declarationStart: number,
-	): boolean {
+	): TypeTask<boolean> {
 		if ((this.scanner.flags & TokenFlag.Escaped) !== 0) return false;
 		const token = this.token;
 		if (
@@ -214,15 +315,15 @@ export class TypeDeclarations extends TypeGrammar {
 				if (!this.nameFollows()) return false;
 				this.scan();
 				this.name();
-				if (this.at(Token.LessThan)) this.typeParametersRaw();
+				if (this.at(Token.LessThan)) yield* this.typeParametersRaw() ?? NOTHING;
 				this.expect(Token.Equals, "Expected '=' in type alias");
-				this.readType();
+				yield* this.readType() ?? NOTHING;
 				this.statementEnd();
 				return true;
 			case Token.Interface:
 				if (!this.nameFollows(false)) return false;
 				this.scan();
-				this.interfaceDeclaration();
+				yield* this.interfaceDeclaration();
 				return true;
 			case Token.Namespace:
 			case Token.Module: {
@@ -247,30 +348,30 @@ export class TypeDeclarations extends TypeGrammar {
 				if (this.scanner.followsWord("enum", true)) {
 					if (!ambient) this.unsupported("enum");
 					this.scan();
-					this.enumDeclaration();
+					yield* this.enumDeclaration();
 					return true;
 				}
 				break;
 			case Token.Enum:
 				if (!ambient) this.unsupported("enum");
-				this.enumDeclaration();
+				yield* this.enumDeclaration();
 				return true;
 			case Token.Abstract:
 				if (!ambient || !this.scanner.followsWord("class", true)) return false;
 				this.scan();
-				this.ambientClass();
+				yield* this.ambientClass();
 				return true;
 			case Token.Class:
 				if (!ambient) return false;
-				this.ambientClass();
+				yield* this.ambientClass();
 				return true;
 			case Token.Function:
 				if (!ambient) return false;
-				this.ambientFunction();
+				yield* this.ambientFunction();
 				return true;
 		}
 		if (ambient && (this.at(Token.Var) || this.at(Token.Let) || this.at(Token.Const))) {
-			this.ambientVariables();
+			yield* this.ambientVariables();
 			return true;
 		}
 		return false;
@@ -301,17 +402,17 @@ export class TypeDeclarations extends TypeGrammar {
 		}
 	}
 
-	private interfaceDeclaration(): void {
+	private *interfaceDeclaration(): TypeTask<void> {
 		this.name();
-		if (this.at(Token.LessThan)) this.typeParametersRaw();
+		if (this.at(Token.LessThan)) yield* this.typeParametersRaw() ?? NOTHING;
 		if (this.takeWord(Token.Extends)) {
 			do {
 				this.entityName();
-				if (!this.lineBreak && this.angle()) this.typeArgumentsRaw();
+				if (!this.lineBreak && this.angle()) yield* this.typeArgumentsRaw() ?? NOTHING;
 			} while (this.take(Token.Comma) && !this.at(Token.OpenBrace));
 		}
 		this.expect(Token.OpenBrace, "Expected '{' for the interface body");
-		this.typeMembers();
+		yield* this.typeMembers() ?? NOTHING;
 	}
 
 	private namespaceDeclaration(
@@ -344,7 +445,7 @@ export class TypeDeclarations extends TypeGrammar {
 		this.#namespaces.push(namespaceStart ?? -1, Number(ambient));
 	}
 
-	#namespaceMembers(base: number): void {
+	*#namespaceMembers(base: number): TypeTask<void> {
 		const namespaces = this.#namespaces;
 		try {
 			while (namespaces.length > base) {
@@ -363,7 +464,7 @@ export class TypeDeclarations extends TypeGrammar {
 					continue;
 				}
 				if (this.takeWord(Token.Export)) {
-					if (this.erasedExport(ambient, namespaceStart)) continue;
+					if (yield* this.erasedExport(ambient, namespaceStart)) continue;
 				} else if (this.takeWord(Token.Import)) {
 					if (this.typeImportStart()) {
 						this.scan();
@@ -375,7 +476,7 @@ export class TypeDeclarations extends TypeGrammar {
 						continue;
 					}
 					this.unsupported("namespace declaration", namespaceStart);
-				} else if (this.declaration(ambient, namespaceStart)) continue;
+				} else if (yield* this.declaration(ambient, namespaceStart)) continue;
 				if (ambient) this.fail("Expected a declaration in ambient namespace");
 				this.unsupported("namespace declaration", namespaceStart);
 			}
@@ -399,11 +500,11 @@ export class TypeDeclarations extends TypeGrammar {
 		this.statementEnd();
 	}
 
-	private erasedExport(
+	private *erasedExport(
 		ambient: boolean,
 		namespaceStart?: number,
 		declarationStart = this.start,
-	): boolean {
+	): TypeTask<boolean> {
 		if (this.word(Token.Type)) {
 			const next = this.peek();
 			if (next === Token.OpenBrace || next === Token.Asterisk) {
@@ -447,16 +548,17 @@ export class TypeDeclarations extends TypeGrammar {
 				return true;
 			}
 			if (this.takeWord(Token.Default)) {
-				if (this.word(Token.Interface)) return this.declaration(true, namespaceStart);
+				if (this.word(Token.Interface))
+					return yield* this.declaration(true, namespaceStart);
 				if (namespaceStart !== undefined)
 					this.unsupported("namespace declaration", namespaceStart);
-				if (this.word(Token.Function)) this.ambientFunction(true);
+				if (this.word(Token.Function)) yield* this.ambientFunction(true);
 				else if (
 					this.word(Token.Class) ||
 					(this.word(Token.Abstract) && this.scanner.followsWord("class", true))
 				) {
 					this.takeWord(Token.Abstract);
-					this.ambientClass(true);
+					yield* this.ambientClass(true);
 				} else {
 					this.entityName();
 					this.statementEnd();
@@ -464,7 +566,7 @@ export class TypeDeclarations extends TypeGrammar {
 				return true;
 			}
 		}
-		return this.declaration(ambient, namespaceStart, declarationStart);
+		return yield* this.declaration(ambient, namespaceStart, declarationStart);
 	}
 
 	private typeImportStart(): boolean {
@@ -563,13 +665,13 @@ export class TypeDeclarations extends TypeGrammar {
 			this.attributes();
 	}
 
-	private ambientVariables(): void {
+	private *ambientVariables(): TypeTask<void> {
 		const constant = this.at(Token.Const);
 		this.scan();
 		do {
 			this.name("Expected a name in ambient variable declaration");
 			const annotated = this.take(Token.Colon);
-			if (annotated) this.readType();
+			if (annotated) yield* this.readType() ?? NOTHING;
 			if (this.at(Token.Equals)) {
 				if (!constant || annotated)
 					this.fail("Unexpected initializer in ambient variable declaration");
@@ -607,23 +709,23 @@ export class TypeDeclarations extends TypeGrammar {
 		}
 	}
 
-	private ambientFunction(anonymous = false): void {
+	private *ambientFunction(anonymous = false): TypeTask<void> {
 		this.scan();
 		if (!anonymous || isTypeName(this.token)) this.name();
-		this.signature();
+		yield* this.signature() ?? NOTHING;
 		this.statementEnd();
 	}
 
-	private ambientClass(anonymous = false): void {
+	private *ambientClass(anonymous = false): TypeTask<void> {
 		this.scan();
 		if (!anonymous || (isTypeName(this.token) && !this.word(Token.Implements)))
 			this.name("Expected an ambient class name");
-		if (this.at(Token.LessThan)) this.typeParametersRaw();
+		if (this.at(Token.LessThan)) yield* this.typeParametersRaw() ?? NOTHING;
 		if (this.takeWord(Token.Extends)) {
-			this.host.erasedExpression("heritage");
-			if (this.angle()) this.typeArgumentsRaw();
+			yield "heritage";
+			if (this.angle()) yield* this.typeArgumentsRaw() ?? NOTHING;
 		}
-		if (this.word(Token.Implements)) this.implementsClause();
+		if (this.word(Token.Implements)) yield* this.implementsClause();
 		this.expect(Token.OpenBrace, "Expected '{' for ambient class body");
 		while (!this.take(Token.CloseBrace)) {
 			if (this.take(Token.Semicolon)) continue;
@@ -635,19 +737,19 @@ export class TypeDeclarations extends TypeGrammar {
 				readonly ||= this.word(Token.Readonly);
 				this.scan();
 			}
-			this.erasedMember(Token.Declare, readonly);
+			yield* this.erasedMember(Token.Declare, readonly);
 		}
 	}
 
-	private erasedMember(
+	private *erasedMember(
 		modifier: typeof Token.Abstract | typeof Token.Declare,
 		readonly: boolean,
-	): void {
+	): TypeTask<void> {
 		let annotated = true;
-		if (this.indexSignatureStart()) this.indexSignature();
+		if (this.indexSignatureStart()) yield* this.indexSignature() ?? NOTHING;
 		else {
 			if (this.word(Token.Accessor) && this.modifierFollower()) this.scan();
-			annotated = this.propertySignature(true);
+			annotated = yield* this.propertySignature(true);
 		}
 		if (this.at(Token.Equals)) {
 			if (modifier === Token.Abstract)
@@ -660,14 +762,14 @@ export class TypeDeclarations extends TypeGrammar {
 		this.statementEnd();
 	}
 
-	private enumDeclaration(): void {
+	private *enumDeclaration(): TypeTask<void> {
 		this.expectWord(Token.Enum, "Expected 'enum'");
 		this.name("Expected an enum name");
 		this.expect(Token.OpenBrace, "Expected '{' for ambient enum body");
 		while (!this.at(Token.CloseBrace)) {
 			if (!isPropertyName(this.token)) this.fail("Expected an enum member");
 			this.scan();
-			if (this.take(Token.Equals)) this.host.erasedExpression("assignment");
+			if (this.take(Token.Equals)) yield "assignment";
 			if (!this.take(Token.Comma)) break;
 		}
 		this.expect(Token.CloseBrace, "Expected '}' after enum body");

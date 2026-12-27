@@ -1,3 +1,4 @@
+import { HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 
 /**
@@ -144,13 +145,21 @@ export function sealPlan(
 		words.push(start - origin / 4, cells.length / 2);
 		addCells(cells);
 	}
-	words.push(hoisted.length / 2, ...hoisted, visible.length);
-	for (const { start, from, to, kind, slots } of visible)
-		words.push(start, from, to, kind, slots.length, ...slots);
+	// A scope can have more names than a call can have arguments.
+	const addAll = (each: ReadonlyArray<number>) => {
+		for (const word of each) words.push(word);
+	};
+	words.push(hoisted.length / 2);
+	addAll(hoisted);
+	words.push(visible.length);
+	for (const { start, from, to, kind, slots } of visible) {
+		words.push(start, from, to, kind, slots.length);
+		addAll(slots);
+	}
 	for (const { at, cells, functions, isStart } of steps.slice(first)) {
 		words.push(at, cells.length / 2, isStart ? ~functions.length : functions.length);
 		addCells(cells);
-		words.push(...functions);
+		addAll(functions);
 	}
 	return words;
 }
@@ -170,24 +179,101 @@ export function planInModule(
 	const start = plan.steps.find(
 		({ cells }) => cells.length > 0 && reader.isOwnLocal(cells[0]!.slot),
 	);
-	const cells = [...plan.variables.filter(isLexical), ...(start?.cells ?? [])];
-	if (cells.length === 0) return plan;
-	let at = 0;
-	for (let next = skip.get(at); next !== undefined; next = skip.get(at)) at = next;
+	const planned = [...plan.variables.filter(isLexical), ...(start?.cells ?? [])];
+	if (planned.length === 0) return plan;
+	const cells = plan.visible.length > 0 ? planned : cellsLeft(planned, reader, skip);
+	const { functions = [] } = start ?? {};
+	const steps = plan.steps.filter((step) => step !== start);
+	if (cells.length > 0 || functions.length > 0) {
+		let at = 0;
+		for (let next = skip.get(at); next !== undefined; next = skip.get(at)) at = next;
+		cells.sort((left, right) => left.slot - right.slot);
+		steps.unshift({ ...start, at, cells, functions });
+	}
 	return {
 		...plan,
 		variables: plan.variables.filter((cell) => !isLexical(cell)),
-		steps: [
-			{
-				functions: [],
-				...start,
-				at,
-				cells: cells.sort((left, right) => left.slot - right.slot),
-			},
-			...plan.steps.filter((step) => step !== start),
-		],
+		steps,
 	};
 }
+
+/**
+ * Those of `cells` that the statements left in the body of a module still need. The plan tells
+ * where a function of the whole body first takes a variable. When that is in a statement that
+ * `skip` leaves out, the ones that are left can all come after the variable has its only value.
+ */
+function cellsLeft(
+	cells: ReadonlyArray<Cell>,
+	reader: BodyReader,
+	skip: ReadonlyMap<number, number>,
+): Array<Cell> {
+	/** By slot, the operation and the position of the first function left that takes it. */
+	const taken = new Map<number, { readonly pc: number; readonly position: number }>();
+	/** By slot, the operation that gives it its value, or nothing where that can change. */
+	const settled = new Map<number, number | undefined>();
+	const linked: Array<number> = [];
+	const { pc: before } = reader;
+	let loops = 0;
+	/** The function that the next operation can give to a variable. */
+	let made = -1;
+	reader.seek(-1);
+	while (reader.next()) {
+		const { pc, op, operand } = reader;
+		const next = skip.get(pc);
+		if (next !== undefined) {
+			reader.seek(next - 1);
+			continue;
+		}
+		loops += LOOPS.get(op) ?? 0;
+		if (op === HirOp.Link) linked.push(operand);
+		else if (op === HirOp.Function) {
+			for (const slot of linked)
+				if (!taken.has(slot)) taken.set(slot, { pc, position: reader.position });
+			linked.length = 0;
+			made = pc;
+			continue;
+		} else if (GIVES.has(op)) {
+			settled.set(operand, loops > 0 || settled.has(operand) ? undefined : pc);
+			// Nothing can call a function before the variable that it is the value of has it.
+			if (made >= 0 && taken.get(operand)?.pc === made)
+				taken.set(operand, { pc: pc + 1, position: reader.position });
+		}
+		made = -1;
+	}
+	reader.seek(before);
+	return cells.flatMap((cell) => {
+		const first = taken.get(cell.slot);
+		if (first === undefined) return [];
+		if (first.position <= cell.captured) return [cell];
+		const value = settled.get(cell.slot);
+		return value !== undefined && value < first.pc
+			? []
+			: [{ slot: cell.slot, captured: first.position }];
+	});
+}
+
+/** The operations that give a local a value. */
+const GIVES: ReadonlySet<number> = new Set([
+	HirOp.InitializeBinding,
+	HirOp.DeclareFunction,
+	HirOp.WriteBinding,
+	HirOp.SetBinding,
+	HirOp.UpdateBinding,
+]);
+
+/** How many more loops are around the code after an operation. */
+const LOOPS: ReadonlyMap<number, number> = new Map([
+	[HirOp.For, 1],
+	[HirOp.ForIn, 1],
+	[HirOp.ForOf, 1],
+	[HirOp.ForAwaitOf, 1],
+	[HirOp.While, 1],
+	[HirOp.Do, 1],
+	[HirOp.EndFor, -1],
+	[HirOp.EndIteration, -1],
+	[HirOp.EndWhile, -1],
+	[HirOp.EndDo, -1],
+]);
 
 /** The plan in the body of `reader`, which most functions have none in. */
 export function planOf(reader: BodyReader): ClosurePlan {

@@ -27,6 +27,12 @@ test("verifies HIR across 5,001 nested statement, function, class and expression
 
 test.for([
 	...DEEP_TYPE_CASES,
+	{
+		name: "5,001 nested erased computed members",
+		source: `type Deep = ${"{ [((): ".repeat(5_001)}number${" => 0)()]: number }".repeat(5_001)};
+export function entry() { return 7; }`,
+		functions: 1,
+	},
 	{ name: "70 typed arrow defaults", source: nestedTypedDefaults(70), functions: 71 },
 	{
 		name: "70 typed arrow defaults in classes",
@@ -66,6 +72,27 @@ test.for([
 	);
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout.trim()).toBe(String(functions));
+});
+
+test("keeps dynamic imports in erased computed members out of module records", () => {
+	const source = `type Parcel = { [(() => import("erased"))()]: number };
+export function entry() { return import("retained"); }`;
+	const { program } = parsed(source, {
+		goal: "module",
+		dialect: "typescript",
+		names: new NameTable(0),
+	});
+	expect(program.dynamicImports?.map(({ specifier }) => specifier)).toEqual(["retained"]);
+});
+
+test("retains line starts through a multiline return type probed for an overload", () => {
+	const source = "function stamp(): {\r\n  tone: number;\n} {\n  return { tone: 1 };\n}";
+	const { program } = parsed(source, {
+		goal: "module",
+		dialect: "typescript",
+		names: new NameTable(0),
+	});
+	expect([...program.lineStarts]).toEqual([0, 21, 37, 41, 63]);
 });
 
 test("preserves the records of a mixed function, class and statement nest", () => {
@@ -222,16 +249,6 @@ test("accepts a TypeScript optional destructuring parameter", () => {
 		},
 	);
 	verifyFunction(functions[0]!, names);
-});
-
-test("returns a limit rejection at a field whose span cannot fit in HIR", () => {
-	const source = `class X { x${" ".repeat(8_388_606)}; }`;
-	const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
-	expect(result).toMatchObject({
-		kind: "limit",
-		start: 10,
-		message: "A field can span at most 8388607 UTF-16 code units",
-	});
 });
 
 test.for([

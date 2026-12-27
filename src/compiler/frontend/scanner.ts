@@ -87,6 +87,79 @@ function hexValue(ch: number): number {
 	return -1;
 }
 
+/**
+ * The punctuators that `scan` takes as long as it can. `>` never merges there, see
+ * `rescanGreaterThan`, and the ones that start with a dot or have one depend on more.
+ */
+const PUNCTUATORS: ReadonlyArray<readonly [string, Token]> = [
+	["{", Token.OpenBrace],
+	["}", Token.CloseBrace],
+	["(", Token.OpenParen],
+	[")", Token.CloseParen],
+	["[", Token.OpenBracket],
+	["]", Token.CloseBracket],
+	[".", Token.Dot],
+	[";", Token.Semicolon],
+	[",", Token.Comma],
+	[":", Token.Colon],
+	["~", Token.Tilde],
+	["@", Token.At],
+	["?", Token.Question],
+	["??", Token.QuestionQuestion],
+	["??=", Token.QuestionQuestionEquals],
+	["<", Token.LessThan],
+	["<=", Token.LessThanEquals],
+	["<<", Token.LessThanLessThan],
+	["<<=", Token.LessThanLessThanEquals],
+	[">", Token.GreaterThan],
+	["=", Token.Equals],
+	["=>", Token.EqualsGreaterThan],
+	["==", Token.EqualsEquals],
+	["===", Token.EqualsEqualsEquals],
+	["!", Token.Exclamation],
+	["!=", Token.ExclamationEquals],
+	["!==", Token.ExclamationEqualsEquals],
+	["+", Token.Plus],
+	["++", Token.PlusPlus],
+	["+=", Token.PlusEquals],
+	["-", Token.Minus],
+	["--", Token.MinusMinus],
+	["-=", Token.MinusEquals],
+	["*", Token.Asterisk],
+	["*=", Token.AsteriskEquals],
+	["**", Token.AsteriskAsterisk],
+	["**=", Token.AsteriskAsteriskEquals],
+	["/", Token.Slash],
+	["/=", Token.SlashEquals],
+	["%", Token.Percent],
+	["%=", Token.PercentEquals],
+	["^", Token.Caret],
+	["^=", Token.CaretEquals],
+	["&", Token.Ampersand],
+	["&=", Token.AmpersandEquals],
+	["&&", Token.AmpersandAmpersand],
+	["&&=", Token.AmpersandAmpersandEquals],
+	["|", Token.Bar],
+	["|=", Token.BarEquals],
+	["||", Token.BarBar],
+	["||=", Token.BarBarEquals],
+];
+
+// These are data because V8 drops the optimized code of a function when a branch in it runs for
+// the first time. With a branch for each punctuator, every process compiled `scan` over and over.
+/** By an ASCII code unit: the punctuator that it is, or 0. */
+const PUNCTUATOR = new Uint8Array(128);
+/** By a punctuator and the ASCII code unit after it: the longer one they are together, or 0. */
+const LONGER = new Uint8Array(128 * 128);
+for (const [text, token] of PUNCTUATORS) {
+	const last = text.charCodeAt(text.length - 1);
+	if (text.length === 1) PUNCTUATOR[last] = token;
+	else {
+		const shorter = PUNCTUATORS.find(([other]) => other === text.slice(0, -1))![1];
+		LONGER[(shorter << 7) | last] = token;
+	}
+}
+
 /** The grammatical context a skim carries forward from its last token. */
 export const Before = {
 	operator: 0,
@@ -139,6 +212,20 @@ const CONCISE_CONTEXT = CONCISE_ARROW | ENCLOSING_AWAIT | ENCLOSING_YIELD;
 const OWN_BRACKET_CONTEXT =
 	LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT;
 
+// The first read of a property of `Before` in a branch has V8 drop the optimized code of `skim`,
+// and that of a constant does not.
+const {
+	operator: OPERATOR,
+	literal: LITERAL,
+	statement: STATEMENT,
+	property: PROPERTY,
+	member: MEMBER,
+} = Before;
+
+/** What the parts of a skim return when it ends, or when the word was nothing to them. */
+const STOP = -1;
+const GO_ON = -2;
+
 function isValueBefore(kind: number): boolean {
 	return (
 		kind === Before.literal ||
@@ -177,16 +264,9 @@ function skimWordContext(
 			return mode | Before.staticMember;
 		return mode | Before.memberName;
 	}
+	const context = word === undefined ? 0 : WORD_CONTEXT[word]!;
+	if (context !== 0) return mode | context;
 	switch (word) {
-		case Token.If:
-		case Token.While:
-		case Token.Switch:
-		case Token.With:
-			return mode | Before.head;
-		case Token.For:
-			return mode | Before.forHead;
-		case Token.Catch:
-			return mode | Before.catchHead;
 		case Token.Class:
 			return (
 				mode |
@@ -211,18 +291,9 @@ function skimWordContext(
 			return mode | (mode & SkimMode.await ? Before.operator : Before.literal);
 		case Token.Yield:
 			return mode | (mode & SkimMode.yield ? Before.operator : Before.literal);
-		case Token.Do:
-		case Token.Else:
-		case Token.Try:
-		case Token.Finally:
-			return mode | Before.statement;
 		case Token.Case:
 		case Token.Default:
 			return mode | CASE_TEST | Before.operator;
-		case Token.Break:
-		case Token.Continue:
-		case Token.Debugger:
-			return mode | Before.jump;
 		case Token.As:
 		case Token.Satisfies:
 			return (
@@ -243,6 +314,26 @@ function skimWordContext(
 		default:
 			return mode | skimIdentifier(before, lineBreak);
 	}
+}
+
+/** The context after the words that always have the same one, and 0 for the others. */
+const WORD_CONTEXT = new Uint8Array(256);
+for (const [context, words] of [
+	[Before.head, [Token.If, Token.While, Token.Switch, Token.With]],
+	[Before.forHead, [Token.For]],
+	[Before.catchHead, [Token.Catch]],
+	[Before.statement, [Token.Do, Token.Else, Token.Try, Token.Finally]],
+	[Before.jump, [Token.Break, Token.Continue, Token.Debugger]],
+] as const)
+	for (const word of words) WORD_CONTEXT[word] = context;
+
+function enterConciseArrow(mode: number, async: boolean): number {
+	if (!(mode & CONCISE_ARROW))
+		mode |=
+			CONCISE_ARROW |
+			(mode & SkimMode.await ? ENCLOSING_AWAIT : 0) |
+			(mode & SkimMode.yield ? ENCLOSING_YIELD : 0);
+	return (mode & ~SUSPENSION) | (async ? SkimMode.await : 0);
 }
 
 function exitConciseArrow(mode: number): number {
@@ -472,146 +563,45 @@ export class Scanner {
 				this.pos++;
 				continue;
 			}
+			const next = text.charCodeAt(this.pos + 1);
 			switch (ch) {
 				case 47: // /
-					if (text.charCodeAt(this.pos + 1) === 47) {
+					if (next === 47) {
 						this.skipLineComment(this.pos + 2);
 						continue;
 					}
-					if (text.charCodeAt(this.pos + 1) === 42) {
+					if (next === 42) {
 						this.skipBlockComment();
 						continue;
 					}
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.SlashEquals)
-						: this.fixed(1, Token.Slash);
+					break;
 				case 60: // <
-					if (
-						!this.module &&
-						text.charCodeAt(this.pos + 1) === 33 &&
-						text.startsWith("--", this.pos + 2)
-					) {
+					if (!this.module && text.startsWith("<!--", this.pos)) {
 						this.skipLineComment(this.pos + 4);
 						continue;
 					}
-					if (text.charCodeAt(this.pos + 1) === 60)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.LessThanLessThanEquals)
-							: this.fixed(2, Token.LessThanLessThan);
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.LessThanEquals)
-						: this.fixed(1, Token.LessThan);
+					break;
 				case 45: // -
 					if (
 						!this.module &&
-						text.charCodeAt(this.pos + 1) === 45 &&
-						text.charCodeAt(this.pos + 2) === 62 &&
+						text.startsWith("-->", this.pos) &&
 						(this.previousEnd === 0 || this.hasPrecedingLineBreak())
 					) {
 						// Only whitespace and comments may come before `-->` on its line.
 						this.skipLineComment(this.pos + 3);
 						continue;
 					}
-					if (text.charCodeAt(this.pos + 1) === 45)
-						return this.fixed(2, Token.MinusMinus);
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.MinusEquals)
-						: this.fixed(1, Token.Minus);
-				case 62: // > never merges here; see `rescanGreaterThan`.
-					return this.fixed(1, Token.GreaterThan);
-				case 123:
-					return this.fixed(1, Token.OpenBrace);
-				case 125:
-					return this.fixed(1, Token.CloseBrace);
-				case 40:
-					return this.fixed(1, Token.OpenParen);
-				case 41:
-					return this.fixed(1, Token.CloseParen);
-				case 91:
-					return this.fixed(1, Token.OpenBracket);
-				case 93:
-					return this.fixed(1, Token.CloseBracket);
-				case 59:
-					return this.fixed(1, Token.Semicolon);
-				case 44:
-					return this.fixed(1, Token.Comma);
-				case 58:
-					return this.fixed(1, Token.Colon);
-				case 126:
-					return this.fixed(1, Token.Tilde);
-				case 64:
-					return this.fixed(1, Token.At);
+					break;
 				case 46: // .
-					if (isDigit(text.charCodeAt(this.pos + 1))) return this.scanNumber();
-					if (
-						text.charCodeAt(this.pos + 1) === 46 &&
-						text.charCodeAt(this.pos + 2) === 46
-					)
+					if (isDigit(next)) return this.scanNumber();
+					if (next === 46 && text.charCodeAt(this.pos + 2) === 46)
 						return this.fixed(3, Token.DotDotDot);
-					return this.fixed(1, Token.Dot);
-				case 61: // =
-					if (text.charCodeAt(this.pos + 1) === 62)
-						return this.fixed(2, Token.EqualsGreaterThan);
-					if (text.charCodeAt(this.pos + 1) === 61)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.EqualsEqualsEquals)
-							: this.fixed(2, Token.EqualsEquals);
-					return this.fixed(1, Token.Equals);
-				case 33: // !
-					if (text.charCodeAt(this.pos + 1) === 61)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.ExclamationEqualsEquals)
-							: this.fixed(2, Token.ExclamationEquals);
-					return this.fixed(1, Token.Exclamation);
-				case 43: // +
-					if (text.charCodeAt(this.pos + 1) === 43) return this.fixed(2, Token.PlusPlus);
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.PlusEquals)
-						: this.fixed(1, Token.Plus);
-				case 42: // *
-					if (text.charCodeAt(this.pos + 1) === 42)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.AsteriskAsteriskEquals)
-							: this.fixed(2, Token.AsteriskAsterisk);
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.AsteriskEquals)
-						: this.fixed(1, Token.Asterisk);
-				case 37:
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.PercentEquals)
-						: this.fixed(1, Token.Percent);
-				case 94:
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.CaretEquals)
-						: this.fixed(1, Token.Caret);
-				case 38: // &
-					if (text.charCodeAt(this.pos + 1) === 38)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.AmpersandAmpersandEquals)
-							: this.fixed(2, Token.AmpersandAmpersand);
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.AmpersandEquals)
-						: this.fixed(1, Token.Ampersand);
-				case 124: // |
-					if (text.charCodeAt(this.pos + 1) === 124)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.BarBarEquals)
-							: this.fixed(2, Token.BarBar);
-					return text.charCodeAt(this.pos + 1) === 61
-						? this.fixed(2, Token.BarEquals)
-						: this.fixed(1, Token.Bar);
+					break;
 				case 63: // ?
-					if (text.charCodeAt(this.pos + 1) === 63)
-						return text.charCodeAt(this.pos + 2) === 61
-							? this.fixed(3, Token.QuestionQuestionEquals)
-							: this.fixed(2, Token.QuestionQuestion);
 					// `a?.5:b` is a conditional, not optional chaining.
-					if (
-						text.charCodeAt(this.pos + 1) === 46 &&
-						!isDigit(text.charCodeAt(this.pos + 2))
-					)
+					if (next === 46 && !isDigit(text.charCodeAt(this.pos + 2)))
 						return this.fixed(2, Token.QuestionDot);
-					return this.fixed(1, Token.Question);
+					break;
 				case 34:
 				case 39:
 					return this.scanString(ch);
@@ -620,11 +610,24 @@ export class Scanner {
 					return this.scanTemplatePiece(true);
 				case 35: // #
 					return this.scanPrivateName();
-				default:
-					if (isDigit(ch)) return this.scanNumber();
-					return this.scanIdentifierOrKeyword();
 			}
+			const punctuator = ch < 128 ? PUNCTUATOR[ch]! : 0;
+			if (punctuator !== 0) return this.scanPunctuator(punctuator, next);
+			return isDigit(ch) ? this.scanNumber() : this.scanIdentifierOrKeyword();
 		}
+	}
+
+	/** Takes the longest punctuator that starts with `token`, which `next` comes after. */
+	private scanPunctuator(token: number, next: number): Token {
+		let end = this.pos + 1;
+		while (next < 128) {
+			const longer = LONGER[(token << 7) | next]!;
+			if (longer === 0) break;
+			token = longer;
+			next = this.text.charCodeAt(++end);
+		}
+		this.pos = end;
+		return (this.token = token as Token);
 	}
 
 	/**
@@ -646,19 +649,13 @@ export class Scanner {
 			const ch = text.charCodeAt(at);
 			const lineBreak = this.hasPrecedingLineBreak();
 			if (lineBreak && (before === Before.jump || before === Before.jumpLabel))
-				before = Before.statement;
+				before = STATEMENT;
 			if (
 				ch !== 123 &&
 				(before === Before.arrowBody || before === Before.asyncArrowBody)
 			) {
-				if (!(mode & CONCISE_ARROW))
-					mode |=
-						CONCISE_ARROW |
-						(mode & SkimMode.await ? ENCLOSING_AWAIT : 0) |
-						(mode & SkimMode.yield ? ENCLOSING_YIELD : 0);
-				mode =
-					(mode & ~SUSPENSION) | (before === Before.asyncArrowBody ? SkimMode.await : 0);
-				before = Before.operator;
+				mode = enterConciseArrow(mode, before === Before.asyncArrowBody);
+				before = OPERATOR;
 				questions = 0;
 			}
 			if (ch >= 128 || ASCII_ID_PART[ch] === 1 || ch === 35 || ch === 92) {
@@ -667,7 +664,7 @@ export class Scanner {
 				at = end < 0 ? ~end : end;
 				if (at === start) at++;
 				if (before === Before.property) {
-					before = Before.literal;
+					before = LITERAL;
 					continue;
 				}
 				if (
@@ -679,36 +676,22 @@ export class Scanner {
 					continue;
 				const word = skimKeyword(text, start, at, ch);
 				if (before === Before.forHead && word === Token.Await) continue;
-				const loopHead = head || (mode & LOOP_HEAD) !== 0;
-				const operator =
-					loopHead && angles === 0 && isValueBefore(before)
-						? word === Token.Of || word === Token.In
-							? word
-							: end < 0
-								? this.escapedIterationOperator(start, at)
-								: undefined
-						: undefined;
-				if (operator !== undefined) {
-					// `async of =>` has a parameter named `of`, even in a classic for initializer.
-					if (
-						operator !== Token.Of ||
-						(before !== Before.asyncWord && before !== Before.asyncStatement) ||
-						!text.startsWith("=>", this.skipTrivia(at))
-					) {
-						if (head)
-							return this.skimBoundary(
-								start,
-								at - start,
-								operator,
-								mode,
-								angles,
-								questions,
-							);
-						before = Before.operator;
+				if ((head || (mode & LOOP_HEAD) !== 0) && angles === 0 && isValueBefore(before)) {
+					const next = this.skimLoopWord(
+						word,
+						start,
+						at,
+						end < 0,
+						before,
+						mode,
+						head,
+						questions,
+					);
+					if (next === STOP) return this.token;
+					if (next !== GO_ON) {
+						before = next;
 						continue;
 					}
-					before = Before.asyncParameters;
-					continue;
 				}
 				if (word === undefined && before !== Before.jump && !isMemberBefore(before)) {
 					before = skimIdentifier(before, lineBreak);
@@ -722,157 +705,213 @@ export class Scanner {
 			switch (ch) {
 				case 40:
 					return this.skimParen(at, before, mode, angles, questions);
-				case 41:
-					return this.skimmed(at, 1, Token.CloseParen);
 				case 91:
 					return this.skimBracket(at, before, mode, angles, questions);
-				case 93:
-					return this.skimmed(at, 1, Token.CloseBracket);
 				case 123:
 					return this.skimBrace(at, before, mode, angles, questions);
+				case 41:
+				case 93:
 				case 125:
-					return this.skimmed(at, 1, Token.CloseBrace);
+					return this.skimmed(at, 1, PUNCTUATOR[ch] as Token);
 				case 34:
 				case 39:
 					at = stringEnd(text, at + 1, ch);
-					before = Before.literal;
+					before = LITERAL;
 					continue;
-				case 96: {
-					const start = at;
-					at = templatePieceEnd(text, start + 1);
-					if (text.charCodeAt(at - 1) === 123) {
-						this.skimInside = mode & ~OWN_BRACKET_CONTEXT;
-						return this.skimBoundary(
-							start,
-							at - start,
-							Token.TemplateHead,
-							mode | Before.literal,
-							angles,
-							questions,
-						);
-					}
-					before = Before.literal;
-					continue;
-				}
-				case 47: // /
-					at++;
-					if (!isValueBefore(before)) {
-						const end = regExpBodyEnd(text, at);
-						at = end < 0 ? ~end : wordEnd(text, end);
-						before = Before.literal;
-					} else {
-						if (text.charCodeAt(at) === 61) at++;
-						before = Before.operator;
-					}
-					angles = 0;
-					continue;
-				case 42: // *
-					if (
-						before === Before.functionExpression ||
-						before === Before.functionDeclaration ||
-						isMemberBefore(before)
-					)
-						mode |= FUNCTION_GENERATOR;
-					else before = Before.operator;
-					break;
-				case 43: // +
-				case 45: // -
-					// `++` and `--` can be on either side of a value.
-					if (text.charCodeAt(at + 1) === ch) at++;
-					else before = Before.operator;
-					angles = 0;
-					break;
-				case 33: // !
-					if (
-						!(mode & SkimMode.types) ||
-						this.hasPrecedingLineBreak() ||
-						text.charCodeAt(at + 1) === 61
-					)
-						before = Before.operator;
-					break;
 				case 46: // .
 					if (text.startsWith("...", at)) {
 						at += 2;
-						before = Before.operator;
+						before = OPERATOR;
 					} else if (
 						before !== Before.classExpression &&
 						before !== Before.classDeclaration
 					)
-						before = Before.property;
-					break;
-				case 60: // <
-					if (
-						mode & SkimMode.types &&
-						(angles > 0 || isValueBefore(before)) &&
-						text.charCodeAt(at + 1) !== 61
-					)
-						angles++;
-					before = Before.operator;
-					break;
-				case 62: // >
-					before =
-						angles > 0
-							? --angles === 0
-								? Before.literal
-								: Before.operator
-							: Before.operator;
-					break;
-				case 61: // =
-					if (text.charCodeAt(at + 1) === 62) {
-						at++;
-						before =
-							before === Before.asyncParameters
-								? Before.asyncArrowBody
-								: Before.arrowBody;
-					} else before = Before.operator;
-					break;
-				case 63: // ?
-					before = Before.operator;
-					if (text.charCodeAt(at + 1) === 63) at++;
-					else if (text.charCodeAt(at + 1) === 46 && !isDigit(text.charCodeAt(at + 2))) {
-						at++;
-						before = Before.property;
-					} else {
-						if (mode & CONCISE_ARROW) questions++;
-						if (head)
-							return this.skimBoundary(at, 1, Token.Question, mode, angles, questions);
-					}
-					break;
-				case 58:
-					if (questions > 0) questions--;
-					else mode = exitConciseArrow(mode);
-					before =
-						before === Before.label || mode & CASE_TEST
-							? Before.statement
-							: Before.operator;
-					mode &= ~CASE_TEST;
-					if (head)
-						return this.skimBoundary(
-							at,
-							1,
-							Token.Colon,
-							mode | before,
-							angles,
-							questions,
-						);
-					break;
-				case 59:
-					if (head) return this.skimmed(at, 1, Token.Semicolon);
-					mode = exitConciseArrow(mode) & ~(FUNCTION_KIND | CASE_TEST);
-					before = mode & MEMBERS ? Before.member : Before.statement;
+						before = PROPERTY;
 					break;
 				case 44:
+					before = OPERATOR;
 					if (angles === 0) {
 						mode = exitConciseArrow(mode) & ~FUNCTION_KIND;
 						questions = 0;
-						before = mode & MEMBERS ? Before.member : Before.operator;
-					} else before = Before.operator;
+						if (mode & MEMBERS) before = MEMBER;
+					}
 					break;
 				default:
-					before = Before.operator;
+					at = this.skimOperator(ch, at, before, mode, head, angles, questions);
+					if (at === STOP) return this.token;
+					before = this.skimAfter & SKIM_KIND;
+					mode = this.skimAfter & ~SKIM_KIND;
+					angles = this.skimAngles;
+					questions = this.skimQuestions;
+					continue;
 			}
 			at++;
 		}
+	}
+
+	/**
+	 * Goes past a token that few skims meet, or that asks more than one question. Returns where it
+	 * ends and leaves the context in the fields for a bracket, or returns `STOP` if the skim ends.
+	 */
+	private skimOperator(
+		ch: number,
+		at: number,
+		before: number,
+		mode: number,
+		head: boolean,
+		angles: number,
+		questions: number,
+	): number {
+		const { text } = this;
+		const start = at++;
+		switch (ch) {
+			case 96:
+				at = templatePieceEnd(text, at);
+				if (text.charCodeAt(at - 1) === 123) {
+					this.skimInside = mode & ~OWN_BRACKET_CONTEXT;
+					mode |= Before.literal;
+					this.skimBoundary(
+						start,
+						at - start,
+						Token.TemplateHead,
+						mode,
+						angles,
+						questions,
+					);
+					return STOP;
+				}
+				before = Before.literal;
+				break;
+			case 47: // /
+				if (!isValueBefore(before)) {
+					const end = regExpBodyEnd(text, at);
+					at = end < 0 ? ~end : wordEnd(text, end);
+					before = Before.literal;
+				} else {
+					if (text.charCodeAt(at) === 61) at++;
+					before = Before.operator;
+				}
+				angles = 0;
+				break;
+			case 42: // *
+				if (
+					before === Before.functionExpression ||
+					before === Before.functionDeclaration ||
+					isMemberBefore(before)
+				)
+					mode |= FUNCTION_GENERATOR;
+				else before = Before.operator;
+				break;
+			case 43: // +
+			case 45: // -
+				// `++` and `--` can be on either side of a value.
+				if (text.charCodeAt(at) === ch) at++;
+				else before = Before.operator;
+				angles = 0;
+				break;
+			case 33: // !
+				if (
+					!(mode & SkimMode.types) ||
+					this.hasPrecedingLineBreak() ||
+					text.charCodeAt(at) === 61
+				)
+					before = Before.operator;
+				break;
+			case 60: // <
+				if (
+					mode & SkimMode.types &&
+					(angles > 0 || isValueBefore(before)) &&
+					text.charCodeAt(at) !== 61
+				)
+					angles++;
+				before = Before.operator;
+				break;
+			case 62: // >
+				before = angles === 1 ? Before.literal : Before.operator;
+				if (angles > 0) angles--;
+				break;
+			case 61: // =
+				if (text.charCodeAt(at) === 62) {
+					at++;
+					before =
+						before === Before.asyncParameters ? Before.asyncArrowBody : Before.arrowBody;
+				} else before = Before.operator;
+				break;
+			case 63: // ?
+				before = Before.operator;
+				if (text.charCodeAt(at) === 63) at++;
+				else if (text.charCodeAt(at) === 46 && !isDigit(text.charCodeAt(at + 1))) {
+					at++;
+					before = Before.property;
+				} else {
+					if (mode & CONCISE_ARROW) questions++;
+					if (head) {
+						this.skimBoundary(start, 1, Token.Question, mode, angles, questions);
+						return STOP;
+					}
+				}
+				break;
+			case 58:
+				if (questions > 0) questions--;
+				else mode = exitConciseArrow(mode);
+				before =
+					before === Before.label || mode & CASE_TEST
+						? Before.statement
+						: Before.operator;
+				mode &= ~CASE_TEST;
+				if (head) {
+					this.skimBoundary(start, 1, Token.Colon, mode | before, angles, questions);
+					return STOP;
+				}
+				break;
+			case 59:
+				if (head) {
+					this.skimmed(start, 1, Token.Semicolon);
+					return STOP;
+				}
+				mode = exitConciseArrow(mode) & ~(FUNCTION_KIND | CASE_TEST);
+				before = mode & MEMBERS ? Before.member : Before.statement;
+				break;
+			default:
+				before = Before.operator;
+		}
+		this.skimAfter = mode | before;
+		this.skimAngles = angles;
+		this.skimQuestions = questions;
+		return at;
+	}
+
+	/**
+	 * Decides whether the word in `[start, end)` is the operator of a loop head. Returns the
+	 * context after it if it is, `GO_ON` if not, and `STOP` if the skim ends there.
+	 */
+	private skimLoopWord(
+		word: Token | undefined,
+		start: number,
+		end: number,
+		escaped: boolean,
+		before: number,
+		mode: number,
+		head: boolean,
+		questions: number,
+	): number {
+		const operator =
+			word === Token.Of || word === Token.In
+				? word
+				: escaped
+					? this.escapedIterationOperator(start, end)
+					: undefined;
+		if (operator === undefined) return GO_ON;
+		// `async of =>` has a parameter named `of`, even in a classic for initializer.
+		if (
+			operator === Token.Of &&
+			(before === Before.asyncWord || before === Before.asyncStatement) &&
+			this.text.startsWith("=>", this.skipTrivia(end))
+		)
+			return Before.asyncParameters;
+		if (!head) return Before.operator;
+		this.skimBoundary(start, end - start, operator, mode, 0, questions);
+		return STOP;
 	}
 
 	private skimParen(

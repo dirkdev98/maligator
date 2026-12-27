@@ -369,13 +369,19 @@ test("rejects exports of absent bindings after reading the complete file", () =>
 	expect(parsed).toMatchObject({ kind: "syntax", start: source.lastIndexOf("missing") });
 });
 
-test("matches complete compiler source files accepted by the candidate", () => {
+/** One test for all files takes longer than a test may on the slowest host. */
+const SOURCE_PARTS = [0, 1, 2, 3, 4, 5];
+
+test.each(SOURCE_PARTS)("matches complete compiler source files, part %i", (part) => {
 	const root = join(repositoryRoot, "src");
 	const differences: Array<string> = [];
 	let accepted = 0;
 	let equal = 0;
-	for (const file of readdirSync(root, { recursive: true, encoding: "utf8" }).sort()) {
-		if (!/\.[cm]?[jt]s$/.test(file) || /\.d\.[cm]?ts$/.test(file)) continue;
+	const files = readdirSync(root, { recursive: true, encoding: "utf8" })
+		.filter((file) => /(?<!\.d)\.[cm]?[jt]s$/.test(file))
+		.sort();
+	for (const [index, file] of files.entries()) {
+		if (index % SOURCE_PARTS.length !== part) continue;
 		const source = readFileSync(join(root, file), "utf8");
 		const id = `src/${file}`;
 		const names = new NameTable(0);

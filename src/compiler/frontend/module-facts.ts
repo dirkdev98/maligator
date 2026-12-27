@@ -469,9 +469,17 @@ export function moduleConstant(
 	to: number,
 	scope: ReadonlyMap<string, ModuleBinding>,
 	constants: ReadonlySet<string>,
+	embeds?: ReadonlyMap<number, EmbedRead>,
 ): ConstantExpression | undefined {
 	const values: Array<ConstantExpression | undefined> = [];
 	for (let pc = from; pc < to; pc++) {
+		const embed = embeds?.get(pc);
+		if (embed !== undefined) {
+			const { specifier } = embed.request.binding;
+			values.push({ kind: "read", specifier, name: "default" });
+			pc = embed.end - 1;
+			continue;
+		}
 		reader.seek(pc);
 		const { op, operand } = reader;
 		switch (op) {

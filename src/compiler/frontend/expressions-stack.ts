@@ -18,6 +18,10 @@ export const ExpressionStage = {
 	template: 6,
 	grammar: 7,
 	resume: 8,
+	suspend: 9,
+	afterTypeArguments: 10,
+	assertion: 11,
+	assertedReduce: 12,
 } as const;
 
 /** Expression modes occupy the low values. Grammar continuations and entries use these tags. */
@@ -117,6 +121,12 @@ export const Grammar = {
 	superArgument: 156,
 	statementBoundary: 157,
 	endBoundaryList: 158,
+	erasedExpression: 159,
+	endErasedExpression: 160,
+	functionDirectiveTypes: 161,
+	formalsAfterType: 162,
+	nextDeclarationAfterType: 163,
+	asyncTypedIdentifier: 164,
 } as const;
 
 export const ExpressionResume = {
@@ -132,6 +142,12 @@ export const ExpressionResume = {
 	operand: 10,
 	objectMethod: 11,
 	assignmentPattern: 12,
+	genericArrow: 13,
+	parenHead: 14,
+	typeArguments: 15,
+	optionalTypeArguments: 16,
+	assertionEnd: 17,
+	patternValue: 18,
 } as const;
 
 /** Reused across nested expressions and across functions in the same parser. */

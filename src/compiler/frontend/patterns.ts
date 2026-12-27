@@ -447,7 +447,7 @@ export class PatternLowering {
 			return operand >= 0
 				? this.#context.locals.isPlainInput(operand) && !this.#context.isDynamic(operand)
 				: this.#context.answers[~operand]!.kind === "global" &&
-						reader.bindingName(operand) === "undefined";
+						reader.bindingName(operand) === "undefined" && !this.#context.isDynamic(operand);
 		if (reader.pc === first) return op >= HirOp.SmallInt && op <= HirOp.Null;
 		if (
 			reader.pc === first + 1 &&
@@ -527,9 +527,13 @@ export class PatternLowering {
 			reader.op === HirOp.PatternKey || reader.op === HirOp.PatternName
 				? reader.name(reader.operand)
 				: undefined;
-		const empty = reader.op === HirOp.PatternSource;
+		const isEmpty = reader.op === HirOp.PatternSource;
+		// Reading a written key throws by itself. A computed one runs code before that, and as V8 has
+		// it, only one that comes first can do so.
+		const isChecked = !pattern.nested || isEmpty ||
+			(key === undefined && startsWithComputedKey(reader));
 		reader.seek(pc);
-		if (!pattern.nested || empty) {
+		if (isChecked) {
 			const text = (value: string | undefined) =>
 				value === undefined
 					? builder.emit(Op.Undefined, position)
@@ -558,6 +562,21 @@ export class PatternLowering {
 		object.key = object.named ? builder.propertyName(key) : (index ?? text);
 		object.keyAt = position;
 		object.excluded.push(text);
+	}
+}
+
+/** Whether the operations from the current one on, the first of a pattern, make a key for it. */
+function startsWithComputedKey(reader: BodyReader): boolean {
+	for (;;) {
+		const { op, operand } = reader;
+		if (op === HirOp.ComputedPatternKey) return true;
+		// The target of a rest is all else that can come before the first load.
+		if (op === HirOp.PatternRest) return false;
+		if (op === HirOp.Pattern) {
+			reader.seek(reader.pc + operand);
+			reader.seek(reader.pc + reader.operand);
+		}
+		reader.next();
 	}
 }
 

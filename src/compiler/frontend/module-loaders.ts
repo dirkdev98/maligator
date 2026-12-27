@@ -23,12 +23,13 @@ import {
 	OPERATIONS,
 	popsOf,
 } from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import type { FunctionHir, SealedBody } from "./hir.ts";
 import { requireReader } from "./module-require.ts";
 import type { ModuleRequires } from "./module-require.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
+import { Context } from "./resident.ts";
 
 const Value = {
 	uses: 0,
@@ -80,7 +81,7 @@ const Flag = {
 
 const Use = { next: 0, target: 1, kind: 2, at: 3, width: 4 } as const;
 const Follow = { value: 0, member: 1, call: 2, await: 3, escape: 4, pattern: 5 } as const;
-const Frame = { start: 0, links: 1, callable: 2, width: 3 } as const;
+const Frame = { start: 0, links: 1, callable: 2, isRead: 3, width: 4 } as const;
 const Loader = {
 	factory: 1,
 	module: 2,
@@ -110,6 +111,23 @@ const TESTS: ReadonlySet<number> = new Set([
 	HirOp.EndDo,
 	HirOp.ForTest,
 ]);
+
+/** What the wrapper of a CommonJS file gives it that counts wherever a function names it. */
+const WRAPPER = Flag.require | Flag.module | Flag.filename;
+
+/** Names with which a function can have a loader or a request of its own. */
+const SITE_NAMES: ReadonlySet<string> = new Set([
+	"createRequire",
+	"getBuiltinModule",
+	"require",
+	"Worker",
+]);
+
+/**
+ * Whether a function or one in it has something that counts whatever the names around it are. That
+ * is the same for each version of the module that has its body.
+ */
+const sites = new WeakMap<SealedBody, boolean>();
 
 /** Properties of a `require` that lead to no loader. */
 const REQUIRE_DATA: ReadonlySet<string> = new Set(["cache", "extensions", "main"]);
@@ -154,6 +172,8 @@ class Words {
 
 export interface LoaderWork {
 	flows: number;
+	/** How many bodies it read, counting that of the module. */
+	bodies: number;
 }
 
 export interface LoaderFacts {
@@ -227,6 +247,8 @@ export function moduleLoaders(
 	const uses = new Words(Use.width);
 	const frames = new Words(Frame.width);
 	const bodies: Array<FunctionHir> = [];
+	/** By a variable from around them: the functions that are read once that has a loader. */
+	const waitingFor = new Map<number, Array<number>>();
 	const operands = new Words();
 	/** Where the source of each operand starts. */
 	const starts = new Words();
@@ -277,7 +299,12 @@ export function moduleLoaders(
 
 	addBody(root, 0, 0, 0);
 	for (const written of functions) addBody(written, written.start, 0, 0);
-	for (let index = 0; index < bodies.length; index++) collect(bodies[index]!, index);
+	collect(root, 0);
+	const outermost = bodies.length;
+	for (let index = 1; index < bodies.length; index++)
+		if (index >= outermost || isNeeded(index)) collect(bodies[index]!, index);
+	// What the module exports is in none of its functions.
+	enclosing = 0;
 	for (const { text, at, guessed } of required.sort(
 		(left, right) => left.at - right.at,
 	)) {
@@ -390,6 +417,51 @@ export function moduleLoaders(
 		frames.set(frame, Frame.callable, callable);
 	}
 
+	/**
+	 * Whether a function has something that counts, or a name from around it that gives it that.
+	 * Without either, only a loader that gets to one of those names can make a difference in it.
+	 */
+	function isNeeded(index: number): boolean {
+		const written = bodies[index]!;
+		if (hasSite(written, names)) return true;
+		const reader = new BodyReader(written.body, names);
+		const frame = (index + 1) * Frame.width;
+		const count = reader.header(Header.outers);
+		for (let outer = 0; outer < count; outer++) {
+			const slot = binding(reader, frame, ~outer);
+			if (
+				(flags(slot) & WRAPPER) !== 0 ||
+				values.get(slot, Value.path) !== 0 ||
+				pathOf(values.get(slot, Value.constant)) !== undefined
+			)
+				return true;
+		}
+		if (tracksLoaders)
+			for (let outer = 0; outer < count; outer++) {
+				const slot = binding(reader, frame, ~outer);
+				const waiting = waitingFor.get(slot);
+				if (waiting === undefined) waitingFor.set(slot, [index]);
+				else waiting.push(index);
+			}
+		return false;
+	}
+
+	/** Reads the functions that have `slot` from around them, as a loader is about to get there. */
+	function readWaiting(slot: number): void {
+		const waiting = waitingFor.get(slot);
+		if (waiting === undefined) return;
+		waitingFor.delete(slot);
+		for (const outermost of waiting) {
+			const frame = (outermost + 1) * Frame.width;
+			// Another of its names had a loader before.
+			if (frames.get(frame, Frame.isRead) !== 0) continue;
+			const inner = bodies.length;
+			collect(bodies[outermost]!, outermost);
+			for (let index = inner; index < bodies.length; index++)
+				collect(bodies[index]!, index);
+		}
+	}
+
 	function value(at: number, traits = 0, name = -1): number {
 		const node = values.reserve(Value.width);
 		values.set(node, Value.at, at);
@@ -478,7 +550,8 @@ export function moduleLoaders(
 			if (root && options.commonJS) {
 				if (operand === CommonJSParameter.require) traits |= Flag.require;
 				if (operand === CommonJSParameter.module) traits |= Flag.module;
-				if (operand === CommonJSParameter.__filename) traits |= Flag.filename;
+				if (operand === CommonJSParameter.__filename && !isDeclared(operand))
+					traits |= Flag.filename;
 			} else if (
 				options.commonJS &&
 				operand < reader.header(Header.parameters) &&
@@ -601,6 +674,16 @@ export function moduleLoaders(
 		if (op === HirOp.SetBinding || op === HirOp.WriteBinding) give(same(input, at), at);
 	}
 
+	/** Whether the file declares the name of a parameter of its wrapper again. */
+	function isDeclared(parameter: number): boolean {
+		if (repeated.has(parameter)) return true;
+		// The declaration can come after the uses, as it is made before all of them.
+		const reader = requireReader(root.body, names, options.requireSites?.get(root.body));
+		while (reader.next())
+			if (reader.op === HirOp.DeclareFunction && reader.operand === parameter) return true;
+		return false;
+	}
+
 	/** Whether all values of a variable come from its declaration and assignments in the module. */
 	function isVariable(slot: number): boolean {
 		return (
@@ -646,6 +729,8 @@ export function moduleLoaders(
 			options.requireSites?.get(written.body),
 		);
 		const frame = (index + 1) * Frame.width;
+		frames.set(frame, Frame.isRead, 1);
+		if (options.work !== undefined) options.work.bodies++;
 		if (index > 0 && index <= functions.length)
 			frames.set(
 				frame,
@@ -1209,6 +1294,7 @@ export function moduleLoaders(
 	}
 
 	function propagate(slot: number, loader: number): void {
+		readWaiting(slot);
 		orderedUses.length = 0;
 		for (let use = values.get(slot, Value.uses); use !== 0; use = uses.get(use, Use.next))
 			orderedUses.push(use);
@@ -1590,6 +1676,40 @@ export function moduleLoaders(
 			...(factory === undefined ? {} : { factory }),
 		});
 	}
+}
+
+/** Whether `sites` has it for a function. It looks at each function in it only once. */
+function hasSite(written: FunctionHir, names: NameTable): boolean {
+	let has = sites.get(written.body);
+	if (has === undefined) {
+		const pending = [written];
+		for (const { functions } of pending)
+			for (const inner of functions) pending.push(inner);
+		has = pending.some((inner) => hasOwnSite(inner, names));
+		sites.set(written.body, has);
+	}
+	return has;
+}
+
+function hasOwnSite(
+	{ body, context = Context.importMeta }: FunctionHir,
+	names: NameTable,
+): boolean {
+	if ((context & Context.importMeta) !== 0) return true;
+	const reader = new BodyReader(body, names);
+	for (let index = 0; index < reader.header(Header.names); index++)
+		if (SITE_NAMES.has(reader.name(index))) return true;
+	while (reader.next()) {
+		const { op, operand } = reader;
+		// Whether its object is an `import.meta` that a variable has isn't known.
+		if (op === HirOp.GetNamed || op === HirOp.PeekNamed) {
+			if (reader.name(operand) === "resolve") return true;
+		} else if (op === HirOp.ImportLiteral) {
+			const module = canonicalHostSpecifier(reader.name(operand));
+			if (hostLoader(hostImportSlot(module, NODE_HOST_NAMESPACE)) !== 0) return true;
+		}
+	}
+	return false;
 }
 
 function namedLoader(name: string | undefined): number {

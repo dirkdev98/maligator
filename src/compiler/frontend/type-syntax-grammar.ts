@@ -4,6 +4,18 @@ import type { RejectionKind } from "./rejection.ts";
 import type { Scanner } from "./scanner.ts";
 import { isIdentifierOrKeyword, Token, TokenFlag } from "./tokens.ts";
 
+export type ErasedExpression = "assignment" | "heritage" | "arrow-body";
+/** What is left of an entry of the type grammar when an expression has to be parsed first. */
+export type TypeTask<T = void> = Generator<ErasedExpression, T, void>;
+/**
+ * What an entry gives right away, or the rest of it. Hardly any type has an expression in it, and
+ * a generator for each of them was half of what a parse allocates.
+ */
+export type TypeResult<T> = T | TypeTask<T>;
+
+/** For `yield*` on an entry that has nothing left. */
+export const NOTHING: ReadonlyArray<never> = [];
+
 export interface TypeSyntaxHost {
 	readonly scanner: Pick<
 		Scanner,
@@ -18,6 +30,7 @@ export interface TypeSyntaxHost {
 		| "rescanTemplateContinuation"
 		| "reportInvalidTemplateEscape"
 		| "followsWord"
+		| "lineStarts"
 	>;
 	mark(): void;
 	reset(): void;
@@ -26,7 +39,8 @@ export interface TypeSyntaxHost {
 	reject(kind: RejectionKind, message: string, start: number, end: number): never;
 	parenFollower(): Token | undefined;
 	skipBrackets(): boolean;
-	erasedExpression(context: "assignment" | "heritage" | "arrow-body"): void;
+	rememberReturnType?(start: number): void;
+	resumeReturnType?(start: number): boolean;
 }
 
 const noMatch = new Error("Type syntax did not match");
@@ -70,6 +84,8 @@ const TypeFrame = {
 	indexResult: 37,
 	propertyAnnotation: 38,
 	propertyEnd: 39,
+	computedPropertyEnd: 40,
+	bindingAfterDefault: 41,
 } as const;
 
 /** A type is outside any async function for TypeScript, so `await` names one everywhere. */
@@ -124,7 +140,9 @@ export class TypeGrammar {
 	readonly #inferMarks = new ExpressionStack();
 	#annotated = false;
 	#guessing = 0;
-	#probingReturn = 0;
+	#probingReturn = false;
+	#skippedReturnExpression = false;
+	#erased: ErasedExpression | undefined;
 
 	constructor(host: TypeSyntaxHost) {
 		this.host = host;
@@ -225,6 +243,25 @@ export class TypeGrammar {
 		}
 	}
 
+	protected lookAheadTask(read: () => TypeResult<boolean>): TypeResult<boolean> {
+		let found: TypeResult<boolean> = false;
+		this.host.mark();
+		try {
+			found = read();
+		} finally {
+			if (typeof found === "boolean") this.host.reset();
+		}
+		return typeof found === "boolean" ? found : this.#restOfLookAhead(found);
+	}
+
+	*#restOfLookAhead(task: TypeTask<boolean>): TypeTask<boolean> {
+		try {
+			return yield* task;
+		} finally {
+			this.host.reset();
+		}
+	}
+
 	protected peek(sameLine = false): Token | undefined {
 		this.host.mark();
 		try {
@@ -236,22 +273,45 @@ export class TypeGrammar {
 	}
 
 	/** The sentinel keeps a losing grammar branch out of the diagnostic sink. */
-	protected guess(read: () => boolean): boolean {
+	protected guessTask(read: () => TypeResult<boolean>): TypeResult<boolean> {
+		let matched: TypeResult<boolean> = false;
 		this.host.mark();
 		this.#guessing++;
-		let matched = false;
 		try {
 			matched = read();
-			return matched;
 		} catch (error) {
-			if (error !== noMatch && !(error instanceof Rejection && error.kind === "syntax"))
-				throw error;
-			return false;
+			if (!this.#isSyntaxFailure(error)) throw error;
 		} finally {
-			this.#guessing--;
-			if (matched) this.host.commit();
-			else this.host.reset();
+			if (typeof matched === "boolean") this.#endGuess(matched);
 		}
+		return typeof matched === "boolean" ? matched : this.#restOfGuess(matched);
+	}
+
+	*#restOfGuess(task: TypeTask<boolean>): TypeTask<boolean> {
+		let matched = false;
+		try {
+			matched = yield* task;
+		} catch (error) {
+			if (!this.#isSyntaxFailure(error)) throw error;
+		} finally {
+			this.#endGuess(matched);
+		}
+		return matched;
+	}
+
+	#endGuess(matched: boolean): void {
+		this.#guessing--;
+		if (matched) this.host.commit();
+		else this.host.reset();
+	}
+
+	/** Has a generator go on with an entry, whether something is left of that or not. */
+	protected *finish(result: TypeResult<boolean>): TypeTask<boolean> {
+		return typeof result === "boolean" ? result : yield* result;
+	}
+
+	#isSyntaxFailure(error: unknown): boolean {
+		return error === noMatch || (error instanceof Rejection && error.kind === "syntax");
 	}
 
 	protected erase(start: number, end = this.end, replacement?: string): void {
@@ -279,77 +339,138 @@ export class TypeGrammar {
 		return this.at(Token.LessThan) || this.at(Token.LessThanLessThan);
 	}
 
-	protected typeArgumentsRaw(): void {
-		this.#run(TypeFrame.arguments);
+	protected typeArgumentsRaw(): TypeTask | undefined {
+		return this.#run(TypeFrame.arguments);
 	}
 
-	protected typeParametersRaw(): void {
-		this.#run(TypeFrame.parameters);
+	protected typeParametersRaw(): TypeTask | undefined {
+		return this.#run(TypeFrame.parameters);
 	}
 
-	protected readType(conditional = true, predicate = false): void {
-		this.#run(TypeFrame.type, Number(conditional) | (predicate ? 2 : 0));
+	protected readType(conditional = true, predicate = false): TypeTask | undefined {
+		return this.#run(TypeFrame.type, Number(conditional) | (predicate ? 2 : 0));
 	}
 
-	protected probeReturnType(): void {
-		this.#probingReturn++;
+	protected probeReturnType(end: Token): TypeTask | undefined {
+		const start = this.start;
+		this.#probingReturn = true;
+		this.#skippedReturnExpression = false;
+		let rest: TypeTask | undefined;
 		try {
-			this.readType(true, true);
+			rest = this.readType(true, true);
+			if (rest === undefined) this.#rememberReturnType(start, end);
 		} finally {
-			this.#probingReturn--;
+			if (rest === undefined) this.#probingReturn = false;
+		}
+		return rest && this.#restOfReturnType(rest, start, end);
+	}
+
+	*#restOfReturnType(rest: TypeTask, start: number, end: Token): TypeTask {
+		try {
+			yield* rest;
+			this.#rememberReturnType(start, end);
+		} finally {
+			this.#probingReturn = false;
 		}
 	}
 
-	protected signature(returnAnnotation = true, constructor = false): void {
-		this.#run(TypeFrame.signature, (returnAnnotation ? 1 : 0) | (constructor ? 2 : 0));
+	#rememberReturnType(start: number, end: Token): void {
+		if (!this.#skippedReturnExpression && this.at(end)) this.host.rememberReturnType?.(start);
 	}
 
-	protected typeMembers(): void {
-		this.#run(TypeFrame.members);
+	protected returnType(): TypeTask | undefined {
+		return this.host.resumeReturnType?.(this.start) === true
+			? undefined
+			: this.readType(true, true);
 	}
 
-	protected indexSignature(): void {
-		this.#run(TypeFrame.index);
+	protected signature(returnAnnotation = true, constructor = false): TypeTask | undefined {
+		return this.#run(
+			TypeFrame.signature,
+			(returnAnnotation ? 1 : 0) | (constructor ? 2 : 0),
+		);
 	}
 
-	protected propertyName(privateAllowed = false): void {
-		this.#run(TypeFrame.propertyName, Number(privateAllowed));
+	protected typeMembers(): TypeTask | undefined {
+		return this.#run(TypeFrame.members);
 	}
 
-	protected propertySignature(classMember = false): boolean {
-		this.#run(TypeFrame.property, Number(classMember));
+	protected indexSignature(): TypeTask | undefined {
+		return this.#run(TypeFrame.index);
+	}
+
+	protected propertyName(privateAllowed = false): TypeTask | undefined {
+		return this.#run(TypeFrame.propertyName, Number(privateAllowed));
+	}
+
+	protected *propertySignature(classMember = false): TypeTask<boolean> {
+		yield* this.#run(TypeFrame.property, Number(classMember)) ?? NOTHING;
 		return this.#annotated;
 	}
 
-	#run(step: number, flags = 0): void {
-		const frames = this.#frames;
-		const base = frames.length;
-		const guesses = this.#inferMarks;
-		const guessBase = guesses.length;
-		frames.push(flags, step);
+	/** Reads all of `step`, or up to the first expression in it, and then returns the rest. */
+	#run(step: number, flags = 0): TypeTask | undefined {
+		const base = this.#frames.length;
+		const guessBase = this.#inferMarks.length;
+		this.#frames.push(flags, step);
+		let erased: ErasedExpression | undefined;
 		try {
-			while (frames.length > base) {
+			erased = this.#advance(base, guessBase);
+		} catch (error) {
+			this.#abandon(base, guessBase);
+			throw error;
+		}
+		return erased && this.#restOfRun(erased, base, guessBase);
+	}
+
+	*#restOfRun(erased: ErasedExpression | undefined, base: number, guessBase: number): TypeTask {
+		try {
+			while (erased !== undefined) {
 				try {
-					this.#step(frames.pop(), frames.pop());
+					yield erased;
 				} catch (error) {
-					if (
-						guesses.length === guessBase ||
-						(error !== noMatch &&
-							!(error instanceof Rejection && error.kind === "syntax"))
-					)
-						throw error;
-					frames.length = guesses.pop();
-					this.#guessing--;
-					this.host.reset();
+					this.#retry(error, guessBase);
 				}
+				erased = this.#advance(base, guessBase);
 			}
 		} finally {
-			frames.length = base;
-			while (guesses.length > guessBase) {
-				guesses.pop();
-				this.#guessing--;
-				this.host.reset();
+			this.#abandon(base, guessBase);
+		}
+	}
+
+	/** Returns the expression to parse next, or nothing if the frames from `base` on are done. */
+	#advance(base: number, guessBase: number): ErasedExpression | undefined {
+		const frames = this.#frames;
+		while (frames.length > base) {
+			try {
+				this.#step(frames.pop(), frames.pop());
+			} catch (error) {
+				this.#retry(error, guessBase);
+				continue;
 			}
+			const erased = this.#erased;
+			if (erased !== undefined) {
+				this.#erased = undefined;
+				return erased;
+			}
+		}
+		return undefined;
+	}
+
+	/** Goes back to the last guess about an `infer`, if `error` can be of that. */
+	#retry(error: unknown, guessBase: number): void {
+		if (this.#inferMarks.length === guessBase || !this.#isSyntaxFailure(error)) throw error;
+		this.#frames.length = this.#inferMarks.pop();
+		this.#guessing--;
+		this.host.reset();
+	}
+
+	#abandon(base: number, guessBase: number): void {
+		this.#frames.length = base;
+		while (this.#inferMarks.length > guessBase) {
+			this.#inferMarks.pop();
+			this.#guessing--;
+			this.host.reset();
 		}
 	}
 
@@ -466,6 +587,12 @@ export class TypeGrammar {
 					if ((flags & 2) === 0) this.fail("Expected ':' after binding property name");
 					this.#bindingDefault(flags & 1);
 				}
+				return;
+			case TypeFrame.bindingAfterDefault:
+				this.#endBindingItem(flags);
+				return;
+			case TypeFrame.computedPropertyEnd:
+				this.expect(Token.CloseBracket, "Expected ']' after computed property name");
 				return;
 			case TypeFrame.bindingDefault:
 				this.#bindingDefault(flags);
@@ -790,8 +917,12 @@ export class TypeGrammar {
 	#bindingDefault(flags: number): void {
 		if (this.take(Token.Equals)) {
 			if ((flags & 2) !== 0) this.fail("A rest binding cannot have an initializer");
-			this.host.erasedExpression("assignment");
-		}
+			this.#frames.push(flags, TypeFrame.bindingAfterDefault);
+			this.#erased = "assignment";
+		} else this.#endBindingItem(flags);
+	}
+
+	#endBindingItem(flags: number): void {
 		if (this.take(Token.Comma)) {
 			if ((flags & 2) !== 0) this.fail("A rest binding must be last");
 			this.#frames.push(flags, TypeFrame.bindingItem);
@@ -957,15 +1088,16 @@ export class TypeGrammar {
 	}
 
 	#propertyName(privateAllowed: boolean): void {
-		if (this.#probingReturn !== 0 && this.at(Token.OpenBracket)) {
+		if (this.#probingReturn && this.at(Token.OpenBracket)) {
+			this.#skippedReturnExpression = true;
 			// A head probe asks where the return type ends. The winning parse checks the key.
 			if (!this.host.skipBrackets())
 				this.fail("Expected ']' after computed property name");
 			return;
 		}
 		if (this.take(Token.OpenBracket)) {
-			this.host.erasedExpression("assignment");
-			this.expect(Token.CloseBracket, "Expected ']' after computed property name");
+			this.#frames.push(0, TypeFrame.computedPropertyEnd);
+			this.#erased = "assignment";
 		} else {
 			if (!isPropertyName(this.token) && !(privateAllowed && this.at(Token.PrivateName)))
 				this.fail("Expected a property name");

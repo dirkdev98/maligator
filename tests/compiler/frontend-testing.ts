@@ -1,11 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { runInThisContext } from "node:vm";
 import { parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import { PositionName } from "../../src/compiler/abi.ts";
-import { BUILTINS } from "../../src/compiler/builtins.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
 import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
@@ -27,11 +25,7 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import {
-	BINARY_OPERATORS,
 	forEachValueOperand,
-	GlobalRead,
-	GlobalWrite,
-	namedKind,
 	Op,
 	OPERAND_SHAPE,
 	OperandColumn,
@@ -40,14 +34,15 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import type { OptimizeDeclarationInputs } from "../../src/compiler/lowered-declaration.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import type { ModuleTarget } from "../../src/compiler/module-names.ts";
-import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
-import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { firstDifference } from "./frontend-evidence.ts";
 import { projectedPlans, topLevelFunctions } from "./frontend-plans.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
+
+export { evaluated } from "./ssa-evaluation.ts";
 
 /** The names of every program that a test doesn't give a table of its own. */
 const names = new NameTable(0);
@@ -262,296 +257,6 @@ function functionsOf({
 			return ir.kind === "function" ? [{ ir, families, names }] : [];
 		})
 		.sort((left, right) => left.ir.entry - right.ir.entry);
-}
-
-type Evaluate = (...operands: ReadonlyArray<unknown>) => unknown;
-
-/** Node itself computes each operation, from the source of a function that does it. */
-const inStrictCode = (source: string) =>
-	runInThisContext(`"use strict"; (${source})`) as Evaluate;
-const inSloppyCode = (source: string) => runInThisContext(`(${source})`) as Evaluate;
-
-const SET_PROPERTY = "(object, key, value) => { object[key] = value }";
-const DELETE_PROPERTY = "(object, key) => delete object[key]";
-
-/** By SSA operation: what it computes from its operands. */
-const OPERATORS: ReadonlyMap<number, Evaluate> = new Map<number, Evaluate>([
-	...Object.entries(BINARY_OPERATORS).map(
-		([operator, op]) => [op, inStrictCode(`(a, b) => a ${operator} b`)] as const,
-	),
-	[Op.Neg, inStrictCode("(value) => -value")],
-	[Op.Not, inStrictCode("(value) => !value")],
-	[Op.ToNumber, inStrictCode("(value) => +value")],
-	[Op.BitNot, inStrictCode("(value) => ~value")],
-	[Op.TypeOf, inStrictCode("(value) => typeof value")],
-	[Op.IsNullish, inStrictCode("(value) => value === undefined || value === null")],
-	[Op.GetNamed, inStrictCode("(object, name) => object[name]")],
-	[Op.SetNamed, inStrictCode(SET_PROPERTY)],
-	[Op.SetNamedSloppy, inSloppyCode(SET_PROPERTY)],
-	[Op.GetElement, inStrictCode("(object, key) => object[key]")],
-	[Op.SetElement, inStrictCode(SET_PROPERTY)],
-	[Op.SetElementSloppy, inSloppyCode(SET_PROPERTY)],
-	[
-		Op.PropertyKey,
-		inStrictCode(`(object, key) => object === undefined || object === null
-			? object[key]
-			: Reflect.ownKeys({ [key]: 0 })[0]`),
-	],
-	[Op.CallValue, inStrictCode("(callee, values) => callee(...values)")],
-	[
-		Op.CallMethod,
-		inStrictCode("(callee, [self, ...values]) => Reflect.apply(callee, self, values)"),
-	],
-]);
-
-const CALL_WITH_ONE = "(callee, self, value) => Reflect.apply(callee, self, [value])";
-const deleteStrict = inStrictCode(DELETE_PROPERTY);
-const deleteSloppy = inSloppyCode(DELETE_PROPERTY);
-
-/** What a context has for a binding that has no value yet. */
-const UNSET = Symbol("unset");
-
-function valueIn(context: unknown, slot: unknown, name: unknown): unknown {
-	const value = (context as Array<unknown>)[slot as number];
-	return value === UNSET ? uninitialized(name) : value;
-}
-
-function uninitialized(name: unknown): never {
-	throw new ReferenceError(`Cannot access '${String(name)}' before initialization`);
-}
-
-const RUNTIME_OPERATIONS: Partial<Record<RuntimeName, Evaluate>> = {
-	newContext: (size) => new Array<unknown>(size as number).fill(UNSET),
-	copyContext: (context) => [...(context as Array<unknown>)],
-	readContext: valueIn,
-	initializeContext: (context, slot, value) => {
-		(context as Array<unknown>)[slot as number] = value;
-	},
-	assignContext: (context, slot, value, name) => {
-		valueIn(context, slot, name);
-		(context as Array<unknown>)[slot as number] = value;
-	},
-	bigintLiteral: inStrictCode("(text) => BigInt(text)"),
-	stringCodeUnits: inStrictCode(
-		"(hex) => String.fromCharCode(...hex.match(/.{4}/g).map((unit) => parseInt(unit, 16)))",
-	),
-	hasProperty: inStrictCode("(key, object) => key in object"),
-	instanceOf: inStrictCode("(value, type) => value instanceof type"),
-	toNumeric: inStrictCode("(value) => value++"),
-	numericUpdate: inStrictCode(
-		"(value, by) => value + (typeof value === 'bigint' ? BigInt(by) : by)",
-	),
-	deleteProperty: (object, key, strict) =>
-		strict ? deleteStrict(object, key) : deleteSloppy(object, key),
-	uninitialized,
-	assignConstant: () => {
-		throw new TypeError("Assignment to constant variable.");
-	},
-	referenceError: (message) => {
-		throw new ReferenceError(String(message));
-	},
-	// A proxy can be constructed when its target can, which doesn't run for that.
-	construct: inStrictCode(`(type, text, ...values) => {
-		try {
-			new (new Proxy(type, { construct: () => ({}) }))();
-		} catch {
-			throw new TypeError(text + " is not a constructor");
-		}
-		return new type(...values);
-	}`),
-	regexpExecCall: inStrictCode(CALL_WITH_ONE),
-	regexpTestCall: inStrictCode(CALL_WITH_ONE),
-	stringCharCodeAtCall: inStrictCode(CALL_WITH_ONE),
-};
-
-/**
- * Those that need the global names of the program: the script that does it for `name`. A script
- * finds a `let` or `const` of another one before a property of the global object.
- */
-const GLOBAL_OPERATIONS: Partial<Record<RuntimeName, (name: string) => string>> = {
-	globalObject: () => "globalThis",
-	hasGlobal: (name) => `
-		if ("${name}" in globalThis) true;
-		else try { ${name}; true } catch (error) { error.message !== "${name} is not defined" }`,
-	deleteGlobal: (name) => `delete ${name}`,
-};
-
-/** How many operations `evaluated` runs before it takes a function for one that never ends. */
-const STEPS = 100_000;
-
-/**
- * Runs a function on `values`, as its SSA says and not its source. For the names from outside
- * it, `outside` evaluates a script where those are declared.
- */
-export function evaluated(
-	lowered: Lowered,
-	values: ReadonlyArray<unknown>,
-	outside: (script: string) => unknown = (script) => runInThisContext(script),
-): unknown {
-	return new Evaluation(lowered, outside).run(lowered.ir, values, new Map(), undefined);
-}
-
-/** By the name of a binding: what a function took of it when it was made. */
-type Captures = Map<string, unknown>;
-
-class Evaluation {
-	readonly #lowered: Lowered;
-	readonly #outside: (script: string) => unknown;
-
-	constructor(lowered: Lowered, outside: (script: string) => unknown) {
-		this.#lowered = lowered;
-		this.#outside = outside;
-	}
-
-	#inScope(source: string): Evaluate {
-		return this.#outside(source) as Evaluate;
-	}
-
-	#assign(name: string, value: unknown, isStrict: boolean): unknown {
-		const parameter = name === "value" ? "other" : "value";
-		return this.#inScope(
-			`${isStrict ? '"use strict"; ' : ""}(${parameter}) => { ${name} = ${parameter} }`,
-		)(value);
-	}
-
-	/** The function that another one makes, whose code the family `name` has. */
-	#closure(name: string, captures: Captures): Evaluate {
-		const { ir } = this.#lowered.families.get(name)!;
-		const run = (values: ReadonlyArray<unknown>) => this.run(ir, values, captures, made);
-		const made: Evaluate = ir.constructible
-			? function (...values) {
-					return run(values);
-				}
-			: (...values) => run(values);
-		Object.defineProperty(made, "name", { value: ir.functionName });
-		return Object.defineProperty(made, "length", { value: ir.functionLength });
-	}
-
-	/** Runs the code of `self`, which took `captures` when it was made. */
-	run(
-		ir: FamilyIr,
-		values: ReadonlyArray<unknown>,
-		captures: Captures,
-		self: Evaluate | undefined,
-	): unknown {
-		const localFunction = (index: number) => {
-			const callee = ir.callees[index]!;
-			if (callee.kind !== "local") throw new Error(`${ir.name} calls a ${callee.kind}`);
-			return this.#inScope(callee.family);
-		};
-		const results = new Array<unknown>(ir.length);
-		let index = 0;
-		for (let step = 0; step < STEPS; step++) {
-			const op = ir.op[index]!;
-			const a = ir.a[index]!;
-			const b = ir.b[index]!;
-			const c = ir.c[index]!;
-			const list = () => Array.from(ir.operands.subarray(b, b + c), (at) => results[at]);
-			const result = (): unknown => {
-				const callee = calledValue(ir, index);
-				if (callee !== undefined && typeof results[callee] !== "function") {
-					const text = this.#lowered.names[PositionName.called].get(ir.position[index]!);
-					throw new TypeError(`${text} is not a function`);
-				}
-				switch (op) {
-					case Op.Param:
-						return values[a];
-					case Op.Number:
-						return ir.constants[a];
-					case Op.String:
-						return ir.names[a];
-					case Op.Boolean:
-						return a === 1;
-					case Op.Null:
-						return null;
-					case Op.Undefined:
-						return undefined;
-					case Op.Invocation:
-						return self;
-					case Op.Captures:
-						return new Map<string, unknown>();
-					case Op.CaptureStore:
-						return (results[c] as Captures).set(ir.bindings[a]!, results[b]);
-					case Op.CaptureRead: {
-						const name = ir.bindings[a]!;
-						if (!captures.has(name)) throw new Error(`${ir.name} has no ${name}`);
-						return captures.get(name);
-					}
-					case Op.Closure:
-						return this.#closure(ir.closures[a]!, results[b] as Captures);
-					case Op.Runtime: {
-						const { name } = RUNTIME[a]!;
-						const operation = RUNTIME_OPERATIONS[name];
-						if (operation) return operation(...list());
-						return this.#outside(GLOBAL_OPERATIONS[name]!(String(list()[0])));
-					}
-					case Op.Global: {
-						const name = ir.names[a]!;
-						return this.#outside(
-							b === GlobalRead.typeof
-								? `typeof ${name} === "undefined" ? void 0 : ${name}`
-								: name,
-						);
-					}
-					case Op.SetGlobal:
-						return this.#assign(ir.names[a]!, results[c], b === GlobalWrite.strict);
-					case Op.ModuleRead:
-						return this.#outside(ir.names[b]!);
-					case Op.ModuleAssign: {
-						const [, name, value] = list();
-						return this.#assign(name as string, value, true);
-					}
-					case Op.ConstantRead:
-						return this.#outside(ir.constantRefs[a]!.name);
-					case Op.FunctionValue:
-						return localFunction(a);
-					case Op.Call:
-						return localFunction(a)(...list());
-					case Op.BuiltinCall: {
-						const { owner, name } = BUILTINS[a]!;
-						return this.#inScope(`${owner}.${name}`)(...list());
-					}
-					case Op.ToNumber:
-						// Unlike the operator, a call of `Number` converts a BigInt.
-						return b === 1 ? Number(results[a]) : OPERATORS.get(op)!(results[a]);
-					case Op.GetNamed:
-					case Op.SetNamed:
-					case Op.SetNamedSloppy:
-						return OPERATORS.get(op)!(results[a], ir.names[b], results[c]);
-					case Op.CallValue:
-					case Op.CallMethod:
-						return OPERATORS.get(op)!(results[a], list());
-					default:
-						return OPERATORS.get(op)!(results[a], results[b], results[c]);
-				}
-			};
-			switch (op) {
-				case Op.Return:
-					return results[a];
-				case Op.Throw:
-					throw results[a];
-				case Op.Branch:
-					index = ir.blockStart[results[a] ? b : c]!;
-					continue;
-				case Op.Jump: {
-					// The block starts with a phi for each value, all of which get theirs at once.
-					const passed = list();
-					index = ir.blockStart[a]!;
-					for (const value of passed) results[index++] = value;
-					continue;
-				}
-			}
-			results[index] = result();
-			index++;
-		}
-		throw new Error(`${ir.name} doesn't return in ${STEPS} steps`);
-	}
-}
-
-/** The value of the function that the operation at `index` calls, if it calls one. */
-function calledValue(ir: FamilyIr, index: number): number | undefined {
-	if (namedKind(ir, index) !== PositionName.called) return undefined;
-	return ir.op[index] === Op.Runtime ? ir.operands[ir.b[index]!] : ir.a[index];
 }
 
 /** One of the functions of a declaration, with the names of the whole declaration. */

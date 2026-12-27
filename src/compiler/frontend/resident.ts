@@ -11,7 +11,7 @@ import {
 	OPERATIONS,
 	popsOf,
 } from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import type { FunctionHir, SealedBody } from "./hir.ts";
 import type { DynamicImport, EmbedCallSpan } from "./module-syntax.ts";
 import type { ParsedProgram, ParseOptions, TemplateSite } from "./parser.ts";
 import type { TypeEdits } from "./type-syntax.ts";
@@ -128,7 +128,6 @@ export class ResidentBodies {
 	 * over, with how much source. Those in a function that it took over don't count.
 	 */
 	readonly counts = { checked: 0, functions: 0, codeUnits: 0 };
-	readonly #taken: Array<ResidentFunction> = [];
 	readonly #typeEdits: RowsByStart;
 	readonly #templates: RowsByStart;
 	readonly #dynamicImports: RowsByStart;
@@ -236,7 +235,6 @@ export class ResidentBodies {
 	/** Counts `found` as taken over. Returns the starts of the lines in it, from `start` on. */
 	take(found: ResidentFunction, start: number): Array<number> {
 		const { written, start: from } = found;
-		this.#taken.push(found);
 		const length = written.body[Header.length]!;
 		this.counts.functions++;
 		this.counts.codeUnits += length;
@@ -322,32 +320,32 @@ export class ResidentBodies {
 		writer: BodyWriter,
 	): void {
 		if ((written.context! & Context.privateNames) === 0) return;
-		const reader = new BodyReader(written.body, this.#before.parsed.names);
-		const tests = privateTests(reader);
-		reader.seek(-1);
-		const declared: Array<Set<number>> = [];
-		while (reader.next()) {
-			const { op, operand, pc } = reader;
-			const position = start + reader.position;
-			if (OPERATIONS[op]!.operand === OperandKind.function)
-				this.usePrivateNames(written.functions[operand]!, position, privateNames, writer);
-			else if (op === HirOp.Class) {
-				privateNames.open();
-				declared.push(new Set());
-			} else if (op === HirOp.ClassBody) privateNames.startElements();
-			else if (op === HirOp.EndClass) {
-				privateNames.close(writer);
-				declared.pop();
-			} else if (op === HirOp.PrivateMember) {
-				const name = reader.tableName(operand);
-				const names = declared.at(-1)!;
-				// The second one of a getter and a setter adds nothing.
-				if (names.size !== names.add(name).size)
-					privateNames.declare(name, MemberKind.field, false, position, position);
-			} else if (op === HirOp.PrivateKey) {
-				privateNames.use(reader.tableName(operand), position, tests.has(pc));
-				if (isCalled(reader)) privateNames.called();
-				reader.seek(pc);
+		for (const step of privateSteps(written, this.#before.parsed.names)) {
+			const position = start + step.position;
+			switch (step.op) {
+				case HirOp.Class:
+					privateNames.open();
+					break;
+				case HirOp.ClassBody:
+					privateNames.startElements();
+					break;
+				case HirOp.EndClass:
+					privateNames.close(writer);
+					break;
+				case HirOp.PrivateMember:
+					privateNames.declare(step.operand, MemberKind.field, false, position, position);
+					break;
+				case HirOp.PrivateKey:
+					privateNames.use(step.operand, position, step.isTest === true);
+					if (step.isCalled) privateNames.called();
+					break;
+				default:
+					this.usePrivateNames(
+						written.functions[step.operand]!,
+						position,
+						privateNames,
+						writer,
+					);
 			}
 		}
 	}
@@ -364,35 +362,6 @@ export class ResidentBodies {
 			before.functions.every((child, index) => child === after.functions[index]) &&
 			before.body.every((word, index) => word === after.body[index]);
 		return isSame ? before : after;
-	}
-
-	/**
-	 * How many of the functions that `after` took over have a name whose meaning is another one
-	 * now. It looks at the operations of all that was parsed, so only a trace asks for it.
-	 */
-	rebound(after: ParsedProgram): number {
-		const taken = new Map(this.#taken.map((found) => [found.written.body, found]));
-		let count = 0;
-		const root: Placed = { written: after.program, parent: undefined, madeAt: -1 };
-		const pending: Array<Placed> = [root];
-		const add = (written: FunctionHir, parent: Placed, madeAt: number) =>
-			pending.push({ written, parent, madeAt });
-		for (const declaration of after.functions) add(declaration, root, -1);
-		for (const place of pending) {
-			const before = taken.get(place.written.body);
-			const reader = new BodyReader(place.written.body, after.names);
-			if (before !== undefined) {
-				let isSame = true;
-				for (let slot = 0; slot < reader.header(Header.outers) && isSame; slot++)
-					isSame =
-						meaningOf(before, slot, after.names) === meaningOf(place, slot, after.names);
-				if (!isSame) count++;
-			} else if (place.written.functions.length > 0)
-				while (reader.next())
-					if (OPERATIONS[reader.op]!.operand === OperandKind.function)
-						add(place.written.functions[reader.operand]!, place, reader.pc);
-		}
-		return count;
 	}
 
 	#childrenOf(parent: ResidentFunction): Children {
@@ -476,51 +445,6 @@ class RowsByStart {
 	}
 }
 
-/** A function in the one that has it, with the operation that makes it there. */
-interface Placed {
-	readonly written: FunctionHir;
-	readonly parent: Placed | undefined;
-	/** Or -1 for a declaration of the module, which none makes. */
-	readonly madeAt: number;
-}
-
-/**
- * Which declaration an outer slot of a function is about: how many functions out, and which one
- * there of those with its name. Two versions can be compared by that, unlike by their slots.
- */
-function meaningOf(place: Placed, slot: number, names: ParsedProgram["names"]): string {
-	const inner = new BodyReader(place.written.body, names);
-	const name = inner.tableName(inner.outerName(slot));
-	let outer = slot;
-	let at = place;
-	for (let level = 1; at.parent !== undefined; level++) {
-		const reader = new BodyReader(at.parent.written.body, names);
-		let operand = -1;
-		if (at.madeAt < 0) {
-			for (let local = 0; local < reader.header(Header.locals); local++)
-				if (
-					reader.isOwnLocal(local) &&
-					reader.tableName(reader.localName(local)) === name
-				)
-					operand = local;
-			if (operand < 0) return "global";
-		} else {
-			// The `Link`s of its outer names come right before it, in their order.
-			reader.seek(at.madeAt - at.written.body[Header.outers]! + outer);
-			operand = reader.operand;
-		}
-		if (operand >= 0) {
-			let rank = 0;
-			for (let local = 0; local < operand; local++)
-				if (reader.localName(local) === reader.localName(operand)) rank++;
-			return `${level} ${rank} ${reader.localKind(operand)}`;
-		}
-		outer = ~operand;
-		at = at.parent;
-	}
-	return "global";
-}
-
 function keyOf(name: number, role: Role): number {
 	return 8 * name + role;
 }
@@ -599,6 +523,62 @@ function firstAfter(sorted: Int32Array, offset: number): number {
 		else high = middle;
 	}
 	return low;
+}
+
+/** An operation of a function that says something of private names, or that makes a function. */
+interface PrivateStep {
+	readonly op: number;
+	/** The number of the private name, or the index of the function. */
+	readonly operand: number;
+	readonly position: number;
+	readonly isTest?: boolean;
+	readonly isCalled?: boolean;
+}
+
+/** They are the same for each version of the module that takes the function over. */
+const privateStepsOf = new WeakMap<SealedBody, ReadonlyArray<PrivateStep>>();
+
+/** What a function does with private names, in the order of its source. */
+function privateSteps(
+	{ body, functions }: FunctionHir,
+	names: ParsedProgram["names"],
+): ReadonlyArray<PrivateStep> {
+	const known = privateStepsOf.get(body);
+	if (known !== undefined) return known;
+	const steps: Array<PrivateStep> = [];
+	const reader = new BodyReader(body, names);
+	const tests = privateTests(reader);
+	reader.seek(-1);
+	const declared: Array<Set<number>> = [];
+	while (reader.next()) {
+		const { op, operand, position, pc } = reader;
+		if (OPERATIONS[op]!.operand === OperandKind.function) {
+			if ((functions[operand]!.context! & Context.privateNames) !== 0)
+				steps.push({ op, operand, position });
+		} else if (op === HirOp.Class || op === HirOp.ClassBody || op === HirOp.EndClass) {
+			if (op === HirOp.Class) declared.push(new Set());
+			else if (op === HirOp.EndClass) declared.pop();
+			steps.push({ op, operand, position });
+		} else if (op === HirOp.PrivateMember) {
+			const name = reader.tableName(operand);
+			const known = declared.at(-1)!;
+			// The second one of a getter and a setter adds nothing.
+			if (known.size !== known.add(name).size)
+				steps.push({ op, operand: name, position });
+		} else if (op === HirOp.PrivateKey) {
+			const name = reader.tableName(operand);
+			steps.push({
+				op,
+				operand: name,
+				position,
+				isTest: tests.has(pc),
+				isCalled: isCalled(reader),
+			});
+			reader.seek(pc);
+		}
+	}
+	privateStepsOf.set(body, steps);
+	return steps;
 }
 
 /** The indexes of the `PrivateKey`s that an `in` looks for. */

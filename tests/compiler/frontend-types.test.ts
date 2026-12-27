@@ -6,6 +6,14 @@ import { Scanner } from "../../src/compiler/frontend/scanner.ts";
 import { PatternProbe } from "../../src/compiler/frontend/statements-scan.ts";
 import { Token } from "../../src/compiler/frontend/tokens.ts";
 import { TypeEdits, TypeSyntax } from "../../src/compiler/frontend/type-syntax.ts";
+import type { TypeResult } from "../../src/compiler/frontend/type-syntax.ts";
+
+function complete<T extends boolean | void>(answer: TypeResult<T>): T {
+	if (typeof answer !== "object") return answer;
+	const result = answer.next();
+	if (!result.done) throw new Error("Expected type syntax without an embedded expression");
+	return result.value;
+}
 
 function input(text: string) {
 	const scanner = new Scanner(text, {
@@ -46,9 +54,6 @@ function input(text: string) {
 		reject(kind, message, start, end) {
 			throw new Rejection(kind, message, start, end);
 		},
-		erasedExpression() {
-			throw new Error("This fixture must use a TypeScript-only grammar position");
-		},
 	});
 	scanner.scan();
 	return { scanner, types, edits, stripped: () => edits.render(text) };
@@ -58,7 +63,7 @@ test("replaying erasures keeps their original ranges after the parser rewinds", 
 	const text = "parcel: Cargo";
 	const { scanner, types, edits } = input(text);
 	scanner.scan();
-	expect(types.annotation()).toBe(true);
+	expect(complete(types.annotation())).toBe(true);
 	const replay = TypeEdits.of(edits.columns);
 	edits.rewind(0);
 	expect(replay.render(text)).toBe("parcel       ");
@@ -66,14 +71,14 @@ test("replaying erasures keeps their original ranges after the parser rewinds", 
 
 test("consumes nested generic closers without consuming the initializer", () => {
 	const { scanner, types, stripped } = input(": Bin<Box<Parcel>>= cargo");
-	expect(types.annotation()).toBe(true);
+	expect(complete(types.annotation())).toBe(true);
 	expect(scanner.token).toBe(Token.Equals);
 	expect(stripped().trimStart()).toBe("= cargo");
 });
 
 test("ends an assertion before a bracket on the next line", () => {
 	const { scanner, types, stripped } = input("as const\r\n[0]");
-	expect(types.tryAssertion()).toBe(true);
+	expect(complete(types.tryAssertion())).toBe(true);
 	expect(scanner.token).toBe(Token.OpenBracket);
 	expect(stripped()).toBe(";       \r\n[0]");
 });
@@ -88,7 +93,7 @@ test("preserves a line break before a potentially contextual modifier", () => {
 test("keeps a field named get separate from the following computed method", () => {
 	const { scanner, types, stripped } = input("get: Parcel\n[slot]() {}");
 	scanner.scan();
-	expect(types.annotation("field")).toBe(true);
+	expect(complete(types.annotation("field"))).toBe(true);
 	expect(scanner.token).toBe(Token.OpenBracket);
 	expect(stripped()).toMatch(/^get; +\n\[slot\]\(\) \{\}$/);
 });
@@ -97,14 +102,14 @@ test("removes the whole declared member even when its modifier was already erase
 	const { types, stripped } = input("public declare parcel?: Parcel;\nnext() {}");
 	expect(types.tryMemberModifier()).toBe(Token.Public);
 	expect(types.tryMemberModifier()).toBe(Token.Declare);
-	types.eraseMember(0, Token.Declare);
+	complete(types.eraseMember(0, Token.Declare));
 	expect(stripped().trimStart()).toBe("next() {}");
 });
 
 test("erases the bracketed member only when it has an index parameter annotation", () => {
 	const { types, scanner, stripped } = input("[code: string]: Parcel;\n[code]() {}");
-	expect(types.tryIndexSignature(0)).toBe(true);
-	expect(types.tryIndexSignature(scanner.tokenStart)).toBe(false);
+	expect(complete(types.tryIndexSignature(0))).toBe(true);
+	expect(complete(types.tryIndexSignature(scanner.tokenStart))).toBe(false);
 	expect(stripped().trimStart()).toBe("[code]() {}");
 });
 
@@ -112,14 +117,14 @@ test("preserves a line break before unary negation or an assertion identifier", 
 	for (const text of ["cargo\n!parcel", "cargo\nsatisfies"]) {
 		const { scanner, types, stripped } = input(text);
 		scanner.scan();
-		expect(types.tryNonNull() || types.tryAssertion()).toBe(false);
+		expect(types.tryNonNull() || complete(types.tryAssertion())).toBe(false);
 		expect(stripped()).toBe(text);
 	}
 });
 
 test("leaves a contextual declaration keyword before a line break as an identifier", () => {
 	const { scanner, types, stripped } = input("type\nParcel = Cargo");
-	expect(types.tryDeclaration()).toBe(false);
+	expect(complete(types.tryDeclaration())).toBe(false);
 	expect(scanner.token).toBe(Token.Type);
 	expect(stripped()).toBe("type\nParcel = Cargo");
 });
@@ -127,7 +132,7 @@ test("leaves a contextual declaration keyword before a line break as an identifi
 test("restores the original token boundary when a type argument guess loses", () => {
 	const text = "<<Parcel>> crate";
 	const { scanner, types, stripped } = input(text);
-	expect(types.tryExpressionTypeArguments()).toBe(false);
+	expect(complete(types.tryExpressionTypeArguments())).toBe(false);
 	expect(scanner.token).toBe(Token.LessThanLessThan);
 	expect(scanner.tokenEnd).toBe(2);
 	expect(stripped()).toBe(text);
@@ -135,14 +140,14 @@ test("restores the original token boundary when a type argument guess loses", ()
 
 test("keeps a comparison followed by an identifier", () => {
 	const { scanner, types, stripped } = input("< Parcel > cargo");
-	expect(types.tryExpressionTypeArguments()).toBe(false);
+	expect(complete(types.tryExpressionTypeArguments())).toBe(false);
 	expect(scanner.token).toBe(Token.LessThan);
 	expect(stripped()).toBe("< Parcel > cargo");
 });
 
 test("chooses call type arguments before a value argument list", () => {
 	const { scanner, types, stripped } = input("< Parcel > (cargo)");
-	expect(types.tryExpressionTypeArguments()).toBe(true);
+	expect(complete(types.tryExpressionTypeArguments())).toBe(true);
 	expect(scanner.token).toBe(Token.OpenParen);
 	expect(stripped().trimStart()).toBe("(cargo)");
 });
@@ -150,7 +155,8 @@ test("chooses call type arguments before a value argument list", () => {
 test("recognizes a generic arrow through its function-valued return annotation", () => {
 	const text = "<Parcel>(cargo: Parcel): () => Parcel => () => cargo";
 	const { scanner, types, stripped } = input(text);
-	expect(types.looksLikeArrow()).toBe(true);
+	const head = types.looksLikeArrow();
+	expect(typeof head === "boolean" ? head : complete(head)).toBe(true);
 	expect(scanner.token).toBe(Token.LessThan);
 	expect(stripped()).toBe(text);
 });
@@ -158,7 +164,7 @@ test("recognizes a generic arrow through its function-valued return annotation",
 test("keeps the surviving close paren on the arrow's line", () => {
 	const { scanner, types, stripped } = input("):\r\nParcel => cargo");
 	scanner.scan();
-	types.arrowReturn(0);
+	complete(types.arrowReturn(0));
 	expect(scanner.token).toBe(Token.EqualsGreaterThan);
 	expect(stripped()).toMatch(/^ {2}\r\n +\) => cargo$/);
 });
@@ -166,7 +172,7 @@ test("keeps the surviving close paren on the arrow's line", () => {
 test("keeps the surviving open paren beside async across a multiline generic head", () => {
 	const { scanner, types, stripped } = input("async <Parcel,\n>(cargo) => cargo");
 	scanner.scan();
-	types.arrowTypeParameters(scanner.previousEnd);
+	complete(types.arrowTypeParameters(scanner.previousEnd));
 	expect(scanner.token).toBe(Token.OpenParen);
 	expect(stripped()).toMatch(/^async \( +\n +cargo\) => cargo$/);
 });
@@ -175,7 +181,7 @@ test("binds an infer constraint inside the extends operand", () => {
 	const { scanner, types, stripped } = input(
 		": Cargo extends infer Parcel extends Box<Item> ? Parcel : never = stored",
 	);
-	types.annotation();
+	complete(types.annotation());
 	expect(scanner.token).toBe(Token.Equals);
 	expect(stripped().trimStart()).toBe("= stored");
 });
@@ -184,7 +190,7 @@ test("keeps a template type substitution inside a mapped key", () => {
 	const { scanner, types, stripped } = input(
 		": { -readonly [Key in keyof Cargo as `box-${Key & string}`]+?: Cargo[Key] } = stored",
 	);
-	types.annotation();
+	complete(types.annotation());
 	expect(scanner.token).toBe(Token.Equals);
 	expect(stripped().trimStart()).toBe("= stored");
 });
@@ -193,14 +199,14 @@ test("retains a member separator after a nested constructor type", () => {
 	const { scanner, types, stripped } = input(
 		"type Cargo = { new <Parcel>(value: Parcel): Box<Parcel>\n next: abstract new () => Item }; stored",
 	);
-	expect(types.tryDeclaration()).toBe(true);
+	expect(complete(types.tryDeclaration())).toBe(true);
 	expect(scanner.token).toBe(Token.Identifier);
 	expect(stripped()).toMatch(/\n +stored$/);
 });
 
 test("erases the this parameter together with its separator", () => {
 	const { scanner, types, stripped } = input("this: Cargo, item");
-	expect(types.tryThisParameter()).toBe(true);
+	expect(complete(types.tryThisParameter())).toBe(true);
 	expect(scanner.token).toBe(Token.Identifier);
 	expect(stripped().trimStart()).toBe("item");
 });
@@ -239,7 +245,7 @@ test("removes the module request of a whole type-only import", () => {
 
 test("requires an options object after an import type's comma", () => {
 	const { types } = input(': typeof import("depot",)');
-	expect(() => types.annotation()).toThrow(
+	expect(() => complete(types.annotation())).toThrow(
 		expect.objectContaining({ kind: "syntax", start: 24 }),
 	);
 });
@@ -247,7 +253,7 @@ test("requires an options object after an import type's comma", () => {
 test("preserves byte and UTF-16 offsets when blanking a declaration", () => {
 	const source = 'type 荷 = "📦";\r\nparcel()';
 	const { types, stripped } = input(source);
-	types.tryDeclaration();
+	complete(types.tryDeclaration());
 	expect(stripped().indexOf("parcel")).toBe(source.indexOf("parcel"));
 	expect(Buffer.byteLength(stripped())).toBe(Buffer.byteLength(source));
 	expect(stripped()).toContain("\r\nparcel()");
@@ -256,7 +262,7 @@ test("preserves byte and UTF-16 offsets when blanking a declaration", () => {
 test("leaves a separator when erasure would join adjacent statements", () => {
 	const { scanner, types, stripped } = input("cargo\ntype Parcel = Cargo\n(next)()");
 	scanner.scan();
-	expect(types.tryDeclaration()).toBe(true);
+	expect(complete(types.tryDeclaration())).toBe(true);
 	expect(stripped()).toMatch(/^cargo\n; +\n\(next\)\(\)$/);
 });
 
@@ -264,7 +270,7 @@ test("erases ambient declarations nested in a quoted module", () => {
 	const { types, stripped } = input(
 		'declare module "depot" { export interface Parcel { size: number } export const cargo: Parcel; }\nnext()',
 	);
-	expect(types.tryDeclaration()).toBe(true);
+	expect(complete(types.tryDeclaration())).toBe(true);
 	expect(stripped().trimStart()).toBe("next()");
 });
 
@@ -272,7 +278,7 @@ test("erases an anonymous ambient default function without reserving a binding",
 	const { types, stripped } = input(
 		'declare module "depot" { export default function (cargo: Parcel): Parcel; }\nnext()',
 	);
-	expect(types.tryDeclaration()).toBe(true);
+	expect(complete(types.tryDeclaration())).toBe(true);
 	expect(stripped().trimStart()).toBe("next()");
 });
 
@@ -281,22 +287,22 @@ test("records an overload as one erased statement and keeps its implementation",
 	const { types, stripped } = input(
 		`function pack(parcel: Parcel): Parcel;\n${implementation}`,
 	);
-	expect(types.tryFunctionOverload()).toBe(true);
-	expect(types.tryFunctionOverload()).toBe(false);
+	expect(complete(types.tryFunctionOverload())).toBe(true);
+	expect(complete(types.tryFunctionOverload())).toBe(false);
 	expect(stripped().trimStart()).toBe(implementation);
 });
 
 test("places a malformed nested type diagnostic at its original source offset", () => {
 	const text = "namespace Depot { export type Parcel = ; }";
 	const { types } = input(text);
-	expect(() => types.tryDeclaration()).toThrow(
+	expect(() => complete(types.tryDeclaration())).toThrow(
 		expect.objectContaining({ kind: "syntax", start: text.indexOf(";") }),
 	);
 });
 
 test("rejects a bracket-style assertion in the erasable dialect", () => {
 	const { types, stripped } = input("<Parcel> cargo");
-	expect(() => types.angleAssertion()).toThrow(
+	expect(() => complete(types.angleAssertion())).toThrow(
 		expect.objectContaining({ kind: "unsupported", start: 0, end: 8 }),
 	);
 	expect(stripped()).toBe("<Parcel> cargo");
@@ -319,8 +325,8 @@ test.each([
 			types.tryImportDeclaration(0);
 		} else if (scanner.token === Token.Export) {
 			scanner.scan();
-			types.tryExportDeclaration(0);
-		} else types.tryDeclaration();
+			complete(types.tryExportDeclaration(0));
+		} else complete(types.tryDeclaration());
 	};
 	expect(parse, construct).toThrow(expect.objectContaining({ kind: "unsupported" }));
 });
@@ -335,7 +341,7 @@ test("rejects a constructor parameter property when a binding follows its modifi
 test("points a value namespace rejection at the export prefix", () => {
 	const { scanner, types } = input("export namespace Depot { const cargo = 1 }");
 	scanner.scan();
-	expect(() => types.tryExportDeclaration(0)).toThrow(
+	expect(() => complete(types.tryExportDeclaration(0))).toThrow(
 		expect.objectContaining({ kind: "unsupported", start: 0 }),
 	);
 });

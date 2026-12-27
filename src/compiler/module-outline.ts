@@ -161,8 +161,16 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		}
 	}
 	const outline = { ...shape, families };
-	const entryName = ({ family, fields, takes }: PrivateEntry) =>
-		`${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
+	// A function can be called anything by its key, also what an entry of another one would be.
+	const taken = new Set(
+		families.flatMap(({ name }) => (/:(?:fields|numbers)/.test(name) ? [name] : [])),
+	);
+	const entryName = ({ family, fields, takes }: PrivateEntry) => {
+		const first = `${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
+		let name = first;
+		for (let number = 2; taken.has(name); number++) name = `${first}#${number}`;
+		return name;
+	};
 	const added = privateEntries(
 		families,
 		calleesWithin(outline),

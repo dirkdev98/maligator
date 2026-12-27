@@ -10,14 +10,9 @@ import type { OuterLocal } from "./locals.ts";
 export type OuterAnswer = ModuleTarget | OuterLocal | CallerName | DynamicName;
 
 /**
- * What the lowerer has to know at the use of an outer name of the operations after it. Nearly
- * no use asks: only the ones of a global that is a built-in function or that strict code
- * assigns, so the operations don't say it and each question looks ahead.
- */
-
-/**
  * Goes on to the operation that takes the last value. Returns how many of the values that it
- * takes come after that one.
+ * takes come after that one. Nearly no use of an outer name asks: only the ones of a global that
+ * is a built-in function, so the operations don't say it and each question looks ahead.
  */
 export function seekConsumer(reader: BodyReader): number {
 	let above = 0;
@@ -30,10 +25,55 @@ export function seekConsumer(reader: BodyReader): number {
 	throw new Error("nothing takes a value of the HIR");
 }
 
+/**
+ * Does what `seekConsumer` does for one reader. The arguments of a call can have calls that ask
+ * too, so the first question about a part that an earlier one went over answers all in there.
+ */
+export class Consumers {
+	#from = 0;
+	#end = 0;
+	/** For each operation of the part: what takes its value, and how many come after that. */
+	#found: Int32Array | undefined;
+
+	seek(reader: BodyReader): number {
+		const { pc } = reader;
+		if (pc < this.#from || pc >= this.#end) {
+			const above = seekConsumer(reader);
+			this.#from = pc;
+			this.#end = reader.pc;
+			this.#found = undefined;
+			return above;
+		}
+		const found = (this.#found ??= consumersIn(reader, this.#from, this.#end));
+		const at = 2 * (pc - this.#from);
+		reader.seek(found[at]! || pc);
+		return found[at] === 0 ? seekConsumer(reader) : found[at + 1]!;
+	}
+}
+
+function consumersIn(reader: BodyReader, from: number, end: number): Int32Array {
+	const found = new Int32Array(2 * (end - from));
+	const stack: Array<number> = [];
+	for (let pc = from; pc <= end; pc++) {
+		reader.seek(pc);
+		const operation = OPERATIONS[reader.op]!;
+		const pops = Math.min(popsOf(operation, reader.operand), stack.length);
+		for (let above = 0; above < pops; above++) {
+			const at = 2 * (stack.pop()! - from);
+			// Of the values of one operation, the last one counts.
+			if (found[at] !== 0) continue;
+			found[at] = pc;
+			found[at + 1] = above;
+		}
+		for (let pushed = 0; pushed < operation.pushes; pushed++) stack.push(pc);
+	}
+	return found;
+}
+
 /** How many arguments the call has whose `CalleeBinding` is the current operation. */
-export function argumentCount(reader: BodyReader): number {
+export function argumentCount(reader: BodyReader, consumers: Consumers): number {
 	const { pc } = reader;
-	const count = seekConsumer(reader);
+	const count = consumers.seek(reader);
 	reader.seek(pc);
 	return count;
 }
@@ -44,6 +84,7 @@ export function argumentCount(reader: BodyReader): number {
  */
 export function methodBuiltin(
 	reader: BodyReader,
+	consumers: Consumers,
 	owner: string,
 	spreads?: ReadonlyMap<
 		number,
@@ -51,13 +92,14 @@ export function methodBuiltin(
 	>,
 ): number | undefined {
 	const { pc } = reader;
-	const builtin = calledMethod(reader, owner, spreads);
+	const builtin = calledMethod(reader, consumers, owner, spreads);
 	reader.seek(pc);
 	return builtin >= 0 ? builtin : undefined;
 }
 
 function calledMethod(
 	reader: BodyReader,
+	consumers: Consumers,
 	owner: string,
 	spreads:
 		| ReadonlyMap<number, { firstSpread: number; arguments: ReadonlyArray<unknown> }>
@@ -71,7 +113,7 @@ function calledMethod(
 	// Most methods are no built-in function with any number of arguments.
 	if (builtinOf(owner, name, Infinity) < 0) return -1;
 	// An optional call takes the method as a value first, to know whether there is one.
-	const count = seekConsumer(reader);
+	const count = consumers.seek(reader);
 	if (reader.op === HirOp.SpreadMethod) {
 		const spread = spreads?.get(reader.pc);
 		return spread?.firstSpread === -1
@@ -170,7 +212,7 @@ function valueEffect(
 		if (reader.op === HirOp.CallAssignment) reader.seek(reader.pc + reader.operand);
 		const templateEnd = templateCheck?.get(reader.pc);
 		if (templateEnd !== undefined) {
-			// A possibly observable conversion makes the control stop after the first substitution.
+			// Converting some substitution can run code, so those after the first say nothing more.
 			result = beforeCode(result) | PRIMITIVE;
 			reader.seek(templateEnd);
 		}

@@ -158,6 +158,26 @@ export interface CandidateOptions {
 const encoder = new TextEncoder();
 const NO_NAMES: ReadonlyMap<number, string> = new Map();
 
+/**
+ * The program without the sites in functions that a script has no use for: of those with one name
+ * it only has the last.
+ */
+function withoutReplaced(
+	{ program, functions }: ParsedProgram,
+	kept: ReadonlyArray<ParsedFunction> = functions,
+): ParsedProgram["program"] {
+	const { dynamicImports, templates } = program;
+	if (kept.length === functions.length) return program;
+	const replaced = functions.filter((each) => !kept.includes(each));
+	const isKept = (at: number) =>
+		!replaced.some(({ start, end }) => start <= at && at < end);
+	return {
+		...program,
+		dynamicImports: dynamicImports?.filter(({ start }) => isKept(start)),
+		templates: templates?.filter(isKept),
+	};
+}
+
 /** Lowers a complete candidate module without borrowing the control frontend's binding answers. */
 export function lowerCandidateModule(
 	id: string,
@@ -216,7 +236,7 @@ export function lowerCandidateModule(
 		);
 	if (parsed instanceof Rejection) throw parsed;
 	lap?.("parse");
-	const { program, typeEdits } = parsed;
+	const { typeEdits } = parsed;
 	const commonJS =
 		options.commonJS === undefined
 			? undefined
@@ -225,6 +245,7 @@ export function lowerCandidateModule(
 	const written = script
 		? scriptBody(parsed, options.evalCode !== undefined, layout)
 		: undefined;
+	const program = withoutReplaced(parsed, written?.functions);
 	const functions: ReadonlyArray<ParsedFunction> =
 		commonJS === undefined
 			? (written?.functions ?? parsed.functions)
@@ -256,6 +277,7 @@ export function lowerCandidateModule(
 	};
 	const scope = new Map<string, ModuleBinding>();
 	const embeds = bindModuleEmbeds(id, text, program, parsed.functions, names);
+	const bodyEmbeds = embeds.reads.get(program.body);
 	const links = bindModuleLinks(
 		program,
 		names,
@@ -576,15 +598,14 @@ export function lowerCandidateModule(
 				item.name === DEFAULT_LOCAL
 			)
 				continue;
-			const embed = embeds.reads.get(program.body)?.get(item.from);
-			const expression =
-				embed?.end === item.to
-					? {
-							kind: "read" as const,
-							specifier: embed.request.binding.specifier,
-							name: "default",
-						}
-					: moduleConstant(reader, item.from, item.to, scope, constantNames);
+			const expression = moduleConstant(
+				reader,
+				item.from,
+				item.to,
+				scope,
+				constantNames,
+				bodyEmbeds,
+			);
 			if (expression === undefined) continue;
 			constantNames.add(item.name);
 			constantData.set(item, expression);
@@ -820,13 +841,7 @@ export function lowerCandidateModule(
 	});
 	let meta: ModuleCell | undefined;
 	const templates = new Map<number, ModuleCell>();
-	// Of the functions with one name a script only has the last.
-	const replaced =
-		program.templates === undefined || functions.length === parsed.functions.length
-			? []
-			: parsed.functions.filter((each) => !functions.includes(each));
 	for (const [index, position] of (program.templates ?? []).entries()) {
-		if (replaced.some(({ start, end }) => start <= position && position < end)) continue;
 		if (index === program.importMetaSiteIndex) meta = nextSite();
 		templates.set(position, nextSite());
 	}
@@ -980,6 +995,7 @@ export function lowerCandidateModule(
 						scope,
 						constantNames,
 						primitiveNames,
+						bodyEmbeds,
 					);
 				});
 			})?.start ?? Infinity;
@@ -998,7 +1014,7 @@ export function lowerCandidateModule(
 				continue;
 			const fields =
 				item.enum === undefined && literal !== undefined
-					? moduleObjectFields(reader, literal, input, scope, constantNames)
+					? moduleObjectFields(reader, literal, input, scope, constantNames, bodyEmbeds)
 					: item.enum && enumFields(item.enum, names);
 			if (fields === undefined) continue;
 			(kind === LocalKind.const ? objects : lateObjects).push({

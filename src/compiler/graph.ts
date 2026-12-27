@@ -243,9 +243,15 @@ function escapeSymbolPart(text: string): string {
 		out += text.slice(start, at);
 		if (code < 0x80) out += ESCAPED_BYTES[code]!;
 		else {
-			const character = String.fromCodePoint(text.codePointAt(at)!);
-			for (const byte of encoder.encode(character)) out += ESCAPED_BYTES[byte]!;
-			at += character.length - 1;
+			const point = text.codePointAt(at)!;
+			// A property name can have half a pair, which the encoder would replace. These are the
+			// bytes that UTF-8 leaves out for it.
+			const isHalf = point >= 0xd800 && point <= 0xdfff;
+			const bytes = isHalf
+				? [0xed, 0x80 | ((point >> 6) & 0x3f), 0x80 | (point & 0x3f)]
+				: encoder.encode(String.fromCodePoint(point));
+			for (const byte of bytes) out += ESCAPED_BYTES[byte]!;
+			if (point > 0xffff) at++;
 		}
 		start = at + 1;
 	}
