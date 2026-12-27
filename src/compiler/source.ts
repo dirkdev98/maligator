@@ -10,7 +10,7 @@ import {
 	ScriptDeclaration,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { GLOBAL_FUNCTIONS, builtinOf } from "./builtins.ts";
+import { builtinOf } from "./builtins.ts";
 import type { CallSites, FamilyCalls } from "./calls.ts";
 import type { CellNames, LateFunctions } from "./captured-bindings.ts";
 import {
@@ -64,7 +64,6 @@ import type { DataType, ExportInterface, ModuleRole } from "./graph.ts";
 import {
 	BINARY_OPERATORS,
 	GlobalRead,
-	GlobalWrite,
 	moduleCell,
 	NO_SOURCE,
 	Op,
@@ -92,6 +91,26 @@ import type {
 	OptimizeDeclarationInputs,
 } from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
+import {
+	GLOBAL_MODULE_TARGET,
+	IMMUTABLE_GLOBALS,
+	emitGlobalWrite,
+	emitModuleCellInitialize,
+	emitModuleCellRead,
+	emitModuleNameDelete,
+	emitModuleNameRead,
+	emitModuleNameWrite,
+	emitPlainModuleCall,
+	isImmutableGlobal,
+	preparePlainModuleCall,
+	projectModuleTarget,
+} from "./module-names.ts";
+import type {
+	ModuleBinding,
+	ModuleCell,
+	ModuleTarget,
+	RejectName,
+} from "./module-names.ts";
 import { replaceModuleRequire } from "./module-require.ts";
 import {
 	canonicalHostSpecifier,
@@ -118,7 +137,11 @@ import {
 	replaceAliasedRequests,
 } from "./request-aliases.ts";
 import type { RequestAliases } from "./request-aliases.ts";
-import { MAX_STRING_CONCAT_INPUTS, runtime } from "./runtime-operations.ts";
+import {
+	MAX_STRING_CONCAT_INPUTS,
+	runtime,
+	singleArgumentMethodCall,
+} from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";
@@ -400,40 +423,6 @@ export interface AnalyzedModule {
 	readonly work: { readonly declarations: number; readonly families: number };
 }
 
-type ModuleBinding =
-	| { readonly kind: "host"; readonly slot: number }
-	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
-	| { readonly kind: "namespace"; readonly specifier: string; readonly deferred?: true }
-	/**
-	 * A function declaration, or a module `const` initialized with a function or
-	 * arrow expression. `early` is false for such a `const` that the entry body may
-	 * call a function before initializing.
-	 */
-	| {
-			readonly kind: "function";
-			readonly family: string;
-			readonly early: boolean;
-			readonly immutable: boolean;
-	  }
-	| { readonly kind: "constant"; readonly early: boolean }
-	| { readonly kind: "module-lexical" }
-	/** A binding that can be observed through more than one module or family. */
-	| {
-			readonly kind: "state";
-			/** What its declaration calls it, for a binding with a second name. */
-			readonly name?: string;
-			readonly slot: number;
-			readonly hoisted: boolean;
-			readonly mutable: boolean;
-			/** What is known of its value; see `CellFacts`. */
-			readonly settled?: boolean;
-			readonly filled?: boolean;
-			readonly kinds?: number;
-			readonly family?: string;
-	  };
-
-type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
-
 /** How the loader of a module read at run time links it; see `AnalyzeOptions.loaded`. */
 interface LoadedLinks {
 	/** The body's cell with the namespace of each requested module, by `requestKey`. */
@@ -476,7 +465,9 @@ interface ModuleContext {
 	readonly late: LateFunctions;
 	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
+	readonly moduleTarget: (name: string) => ModuleTarget;
 	readonly reject: (node: ESTree._Node, message: string, earlyError?: EarlyError) => void;
+	readonly rejectName: RejectName;
 }
 
 /**
@@ -523,6 +514,8 @@ interface LoweringUnit {
 type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 
 interface LoweredModule {
+	/** Returns the same module answer for a spelling after local and enclosing scopes miss. */
+	readonly moduleTarget: (name: string) => ModuleTarget;
 	readonly declarations: ReadonlyArray<LoweredDeclaration>;
 	readonly inputs: OptimizeDeclarationInputs;
 	readonly describesCalls: boolean;
@@ -749,16 +742,6 @@ interface Binding {
 	/** Of the name of a private method, which has no value itself. */
 	privateMethod?: PrivateMethod;
 }
-
-/**
- * Global value properties that are neither writable nor configurable, so reading
- * one always yields its initial value.
- */
-const IMMUTABLE_GLOBALS: Readonly<Record<string, number | undefined>> = {
-	undefined: undefined,
-	NaN: Number.NaN,
-	Infinity: Number.POSITIVE_INFINITY,
-};
 
 const UNARY: Readonly<Record<string, OpCode>> = {
 	"-": Op.Neg,
@@ -1985,6 +1968,21 @@ function lowerModule(
 	const topLevelAwait =
 		screenIncludes(frontend, "top-level-await-screen", text, "await") &&
 		body.some(awaitsOutsideFunctions);
+	// Requests have their slots and bindings have their final cell, alias and early
+	// facts. Deferred lowering must see the same answers as the initial batch.
+	const moduleTargets = new Map<string, ModuleTarget>();
+	for (const [name, binding] of scope) {
+		const namespaceSlot =
+			loaded !== undefined && (binding.kind === "import" || binding.kind === "namespace")
+				? loaded.namespaces.get(
+						requestKey(
+							binding.specifier,
+							binding.kind === "namespace" && binding.deferred === true,
+						),
+					)!
+				: undefined;
+		moduleTargets.set(name, projectModuleTarget(name, binding, namespaceSlot));
+	}
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
@@ -2188,7 +2186,7 @@ function lowerModule(
 								entry: NO_SOURCE,
 							},
 							null,
-						).lowerImportReader(local, binding),
+						).lowerImportReader(local),
 					[binding],
 				),
 			);
@@ -2253,11 +2251,22 @@ function lowerModule(
 	};
 	return {
 		declarations: lowered,
+		moduleTarget,
 		inputs,
 		describesCalls: describesCallsIn(lowered),
 		lap,
 		outline,
 	};
+
+	function moduleTarget(name: string): ModuleTarget {
+		return moduleTargets.get(name) ?? GLOBAL_MODULE_TARGET;
+	}
+
+	function rejectName(offset: number, message: string): void {
+		const { line, column } =
+			offset === NO_SOURCE ? { line: 0, column: 0 } : locate(lines, offset);
+		diagnostics.push({ file: id, line, column: column + 1, message });
+	}
 
 	function outline(optimized: ReadonlyArray<OptimizedDeclaration>): AnalyzedModule {
 		const unitOf = new Map<string, LoweringUnit>();
@@ -2483,7 +2492,9 @@ function lowerModule(
 			cells,
 			late,
 			createdRequireSites,
+			moduleTarget,
 			reject,
+			rejectName,
 		};
 		let declarations: Array<LoweredDeclaration>;
 		if (previous !== lap) activeLoweringLap = lap;
@@ -3046,7 +3057,7 @@ function lowerModule(
 		const kinds = new Map<string, number>();
 		const kindsOf = (name: string) =>
 			kinds.get(name) ??
-			(scope.has(name) || !Object.hasOwn(IMMUTABLE_GLOBALS, name)
+			(scope.has(name) || !isImmutableGlobal(name)
 				? ANY
 				: name === "undefined"
 					? Type.undefined
@@ -3199,7 +3210,7 @@ function lowerModule(
 					return { kind: "read", specifier: binding.specifier, name: binding.imported };
 				if (isConstant(node.name))
 					return { kind: "read", specifier: null, name: node.name };
-				if (binding === undefined && Object.hasOwn(IMMUTABLE_GLOBALS, node.name))
+				if (binding === undefined && isImmutableGlobal(node.name))
 					return { kind: "literal", value: encodeConstant(IMMUTABLE_GLOBALS[node.name]) };
 				return undefined;
 			}
@@ -3334,7 +3345,7 @@ function lowerModule(
 			case "Literal":
 				return true;
 			case "Identifier":
-				return scope.has(node.name) || Object.hasOwn(IMMUTABLE_GLOBALS, node.name);
+				return scope.has(node.name) || isImmutableGlobal(node.name);
 			case "ArrayExpression":
 				return node.elements.every(
 					(element) =>
@@ -5420,8 +5431,8 @@ class FamilyLowering {
 								value,
 								builder.emit(Op.String, NO_SOURCE, builder.propertyName(name)),
 							]);
-				this.#stateOperation(
-					Op.ModuleInitialize,
+				emitModuleCellInitialize(
+					builder,
 					{
 						kind: "state",
 						slot,
@@ -5429,7 +5440,7 @@ class FamilyLowering {
 						mutable: false,
 					},
 					NO_SOURCE,
-					[result],
+					result,
 				);
 			}
 			if (done !== undefined) {
@@ -5603,7 +5614,7 @@ class FamilyLowering {
 		const layout = this.#context.evalLayout;
 		const variable = layout?.variableEnvironment;
 		if (variable === undefined) {
-			this.#assignGlobal(name, value, position);
+			emitGlobalWrite(this.builder, name.name, position, value, this.#strict);
 			return;
 		}
 		const environment = layout!.environments[variable]!;
@@ -5710,11 +5721,16 @@ class FamilyLowering {
 		this.#finish(false);
 	}
 
-	lowerImportReader(
-		name: string,
-		binding: Extract<ModuleBinding, { kind: "import" | "namespace" }>,
-	): void {
-		this.builder.emit(Op.Return, NO_SOURCE, this.#readImport(name, binding, NO_SOURCE));
+	lowerImportReader(name: string): void {
+		const value = emitModuleNameRead(
+			this.builder,
+			this.#context.moduleTarget(name),
+			name,
+			NO_SOURCE,
+			GlobalRead.strict,
+			this.#context.rejectName,
+		);
+		this.builder.emit(Op.Return, NO_SOURCE, value);
 		this.#finish(false);
 	}
 
@@ -6752,19 +6768,18 @@ class FamilyLowering {
 		const builder = this.builder;
 		const name = node.id!;
 		const assign = () =>
-			this.#assignGlobal(
-				name,
-				this.#readBinding(this.#lookup(name.name)!, position),
+			emitGlobalWrite(
+				builder,
+				name.name,
 				position,
+				this.#readBinding(this.#lookup(name.name)!, position),
+				this.#strict,
 			);
 		if (flag === undefined) {
 			assign();
 			return;
 		}
-		const bound = this.#readCell(
-			{ kind: "state", slot: flag, hoisted: true, mutable: true },
-			position,
-		);
+		const bound = emitModuleCellRead(builder, flag, { hoisted: true }, position);
 		const then = builder.newBlock();
 		const join = builder.newBlock();
 		builder.branch(bound, then, join, position);
@@ -8125,7 +8140,7 @@ class FamilyLowering {
 		const binding = this.#lookup(name);
 		const shared = this.#context.scope.get(name);
 		if (!binding && shared?.kind === "state") {
-			this.#stateOperation(Op.ModuleInitialize, shared, NO_SOURCE, [value]);
+			emitModuleCellInitialize(this.builder, shared, NO_SOURCE, value);
 			return;
 		}
 		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
@@ -8777,16 +8792,21 @@ class FamilyLowering {
 	}
 
 	#deleteIdentifier(argument: ESTree.Identifier, position: number): number {
-		if (!this.#isGlobal(argument.name)) return this.builder.emit(Op.Boolean, position, 0);
-		if (this.#context.script)
-			return this.#runtime("deleteGlobal", position, [
-				this.#string(argument, argument.name),
-			]);
-		return this.#runtime("deleteProperty", position, [
-			this.#runtime("globalObject", position, []),
-			this.#string(argument, argument.name),
-			this.builder.emit(Op.Boolean, position, 0),
-		]);
+		const { name } = argument;
+		if (
+			this.#lookup(name) ||
+			this.#outerBinding(name) ||
+			this.#context.evalBindings?.has(name)
+		)
+			return this.builder.emit(Op.Boolean, position, 0);
+		return emitModuleNameDelete(
+			this.builder,
+			this.#context.moduleTarget(name),
+			name,
+			argument.start ?? 0,
+			position,
+			this.#context.script,
+		);
 	}
 
 	#deleteMember(node: ESTree.MemberExpression, position: number): number {
@@ -8878,10 +8898,16 @@ class FamilyLowering {
 	}
 
 	#cachedSite(binding: ModuleCell, position: number, create: () => number): number {
-		const existing = this.#readCell(binding, position);
+		const existing = emitModuleCellRead(
+			this.builder,
+			binding.slot,
+			binding,
+			position,
+			binding.name,
+		);
 		return this.#logical("??", existing, position, () => {
 			const value = create();
-			this.#stateOperation(Op.ModuleInitialize, binding, position, [value]);
+			emitModuleCellInitialize(this.builder, binding, position, value);
 			return value;
 		});
 	}
@@ -9280,8 +9306,13 @@ class FamilyLowering {
 	#readEvalBinding(node: ESTree.Identifier, binding: EvalScopeBinding): number {
 		const { location } = binding;
 		const position = node.start ?? 0;
-		if (location.kind === "unsupported")
-			return this.#reject(node, `unsupported direct eval binding \`${node.name}\``);
+		if (location.kind === "unsupported") {
+			this.#context.rejectName(
+				node.start ?? NO_SOURCE,
+				`unsupported direct eval binding \`${node.name}\``,
+			);
+			return this.builder.emit(Op.Undefined, position);
+		}
 		const value = this.#evalLocation(location.index, position);
 		if (location.kind === "value") return value;
 		if (location.kind === "import")
@@ -9334,162 +9365,19 @@ class FamilyLowering {
 			return builder.emit(Op.Invocation, position, 1);
 		const outer = this.#outerBinding(node.name);
 		if (outer) return this.#readBinding(outer, position);
-		const binding = this.#context.scope.get(node.name);
-		switch (binding?.kind) {
-			case "host":
-				return this.#runtime("hostRead", position, [
-					builder.number(binding.slot, position),
-				]);
-			case "import":
-			case "namespace":
-				return this.#readImport(node.name, binding, position);
-			case "constant":
-				if (!binding.early) return this.#rejectLate(node);
-				return builder.emit(
-					Op.ConstantRead,
-					position,
-					builder.constantRef({ specifier: null, name: node.name }),
-				);
-			case "state":
-				return this.#readCell(binding, position, node.name);
-			case "module-lexical":
-				return this.#reject(
-					node,
-					`unsupported read of module binding \`${node.name}\` in a function`,
-				);
-			case "function":
-				if (!binding.early) return this.#rejectLate(node);
-				return builder.emit(
-					Op.FunctionValue,
-					position,
-					builder.callee({ kind: "local", family: binding.family }),
-				);
-			default: {
-				const external = this.#context.evalBindings?.get(node.name);
-				return external
-					? this.#readEvalBinding(node, external)
-					: this.#global(node, mode);
-			}
+		const target = this.#context.moduleTarget(node.name);
+		if (target.kind === "global") {
+			const external = this.#context.evalBindings?.get(node.name);
+			if (external) return this.#readEvalBinding(node, external);
 		}
-	}
-
-	#readImport(
-		local: string,
-		binding: Extract<ModuleBinding, { kind: "import" | "namespace" }>,
-		position: number,
-	): number {
-		const builder = this.builder;
-		const { loaded } = this.#context;
-		if (loaded !== undefined) {
-			const deferred = binding.kind === "namespace" && binding.deferred === true;
-			const slot = loaded.namespaces.get(requestKey(binding.specifier, deferred))!;
-			const namespace = this.#readCell(
-				{ kind: "state", slot, hoisted: true, mutable: false },
-				position,
-			);
-			return binding.kind === "namespace"
-				? namespace
-				: builder.emit(
-						Op.GetNamed,
-						position,
-						namespace,
-						builder.propertyName(binding.imported),
-					);
-		}
-		return builder.emit(
-			Op.ConstantRead,
+		return emitModuleNameRead(
+			builder,
+			target,
+			node.name,
 			position,
-			builder.constantRef(
-				binding.kind === "import"
-					? { specifier: binding.specifier, name: binding.imported, local }
-					: {
-							specifier: binding.specifier,
-							name: "",
-							namespace: true,
-							...(binding.deferred ? { deferred: true } : {}),
-						},
-			),
-		);
-	}
-
-	/** Reads a cell of the module, whose `name` an error gives if it is still empty. */
-	#readCell(binding: ModuleCell, position: number, name?: string): number {
-		const { builder } = this;
-		const declared = binding.name ?? name;
-		return builder.emit(
-			Op.ModuleRead,
-			position,
-			builder.callee({ kind: "local", family: MODULE_BODY }),
-			declared === undefined ? -1 : builder.propertyName(declared),
-			moduleCell(binding.slot, binding),
-		);
-	}
-
-	#stateOperation(
-		op: typeof Op.ModuleInitialize | typeof Op.ModuleAssign,
-		binding: Extract<ModuleBinding, { kind: "state" }>,
-		position: number,
-		rest: ReadonlyArray<number>,
-	): number {
-		const builder = this.builder;
-		const operands = [
-			builder.number(binding.hoisted ? ~binding.slot : binding.slot, position),
-			...rest,
-		];
-		return builder.emit(
-			op,
-			position,
-			builder.callee({ kind: "local", family: MODULE_BODY }),
-			builder.operandList(operands),
-			operands.length,
-		);
-	}
-
-	/** Assigns a shared module binding, which throws while it is uninitialized. */
-	#assignShared(
-		node: ESTree.Identifier,
-		binding: Extract<ModuleBinding, { kind: "state" }>,
-		value: number,
-		position: number,
-	): void {
-		this.#stateOperation(Op.ModuleAssign, binding, position, [
-			this.#string(node, node.name),
-			value,
-		]);
-	}
-
-	#rejectLate(node: ESTree.Identifier): number {
-		return this.#reject(
-			node,
-			`unsupported read of \`${node.name}\` in a function: the module body may call it before \`${node.name}\` is initialized`,
-		);
-	}
-
-	/** A free identifier: a property of the global object. */
-	#global(node: ESTree.Identifier, mode: number): number {
-		const position = node.start ?? 0;
-		if (Object.hasOwn(IMMUTABLE_GLOBALS, node.name)) {
-			const value = IMMUTABLE_GLOBALS[node.name];
-			return value === undefined
-				? this.builder.emit(Op.Undefined, position)
-				: this.builder.number(value, position);
-		}
-		return this.builder.emit(
-			Op.Global,
-			position,
-			this.builder.propertyName(node.name),
 			mode,
-		);
-	}
-
-	/** Assigns a free identifier, which only sloppy code may create. */
-	#assignGlobal(node: ESTree.Identifier, value: number, position: number): void {
-		this.builder.emit(
-			Op.SetGlobal,
-			position,
-			this.builder.propertyName(node.name),
-			this.#strict ? GlobalWrite.strict : GlobalWrite.sloppy,
-			value,
+			this.#context.rejectName,
+			node.start ?? NO_SOURCE,
 		);
 	}
 
@@ -9550,7 +9438,7 @@ class FamilyLowering {
 		if (
 			!this.#strict ||
 			!this.#isGlobal(name) ||
-			Object.hasOwn(IMMUTABLE_GLOBALS, name) ||
+			isImmutableGlobal(name) ||
 			(right !== undefined && this.#beforeCreating(name, right) !== "unknown")
 		)
 			return { environment, exists: undefined };
@@ -9634,7 +9522,7 @@ class FamilyLowering {
 				if (this.#isGlobal(node.name))
 					return node.name === name
 						? "throws"
-						: Object.hasOwn(IMMUTABLE_GLOBALS, node.name)
+						: isImmutableGlobal(node.name)
 							? "none"
 							: "unknown";
 				if (this.#lookup(node.name) || this.#outerBinding(node.name)) return "none";
@@ -9765,26 +9653,24 @@ class FamilyLowering {
 			this.#assign(binding, value, position);
 			return;
 		}
-		const module = this.#context.scope.get(node.name);
-		if (module === undefined) {
+		const target = this.#context.moduleTarget(node.name);
+		if (target.kind === "global") {
 			const external = this.#context.evalBindings?.get(node.name);
-			if (external) this.#writeEvalBinding(node, external, value, position);
-			else this.#assignGlobal(node, value, position);
-		} else if (module.kind === "state") {
-			if (module.mutable) this.#assignShared(node, module, value, position);
-			else {
-				this.#staticIdentifier(node, GlobalRead.strict);
-				this.#runtime("assignConstant", position, []);
+			if (external) {
+				this.#writeEvalBinding(node, external, value, position);
+				return;
 			}
-		} else if (
-			module.kind === "constant" ||
-			(module.kind === "function" && module.immutable) ||
-			module.kind === "import" ||
-			module.kind === "namespace" ||
-			module.kind === "host"
-		)
-			this.#runtime("assignConstant", position, []);
-		else this.#reject(node, `unsupported assignment to module binding \`${node.name}\``);
+		}
+		emitModuleNameWrite(
+			this.builder,
+			target,
+			node.name,
+			node.start ?? 0,
+			position,
+			value,
+			this.#strict,
+			this.#context.rejectName,
+		);
 	}
 
 	#update(node: ESTree.UpdateExpression): number {
@@ -10505,10 +10391,6 @@ class FamilyLowering {
 		if (args !== node.arguments) node = { ...node, arguments: args };
 		const spread = args.some((argument) => argument.type === "SpreadElement");
 		const plain = !node.optional && !spread;
-		const call = (op: OpCode, a: number) => {
-			const values = this.#values(node.arguments);
-			return builder.emit(op, position, a, builder.operandList(values), values.length);
-		};
 		if (
 			plain &&
 			callee.type === "Identifier" &&
@@ -10537,48 +10419,46 @@ class FamilyLowering {
 			const ffiBinding =
 				library === undefined ? undefined : /^__ffi_(\d+)$/.exec(callee.name);
 			if (ffiBinding && node.arguments.length === 0)
-				return call(
+				return builder.emit(
 					Op.Call,
+					position,
 					builder.callee({
 						kind: "symbol",
 						symbol: `_${ffiExportSymbol(library!, Number(ffiBinding[1]))}`,
 					}),
+					builder.operandList([]),
+					0,
 				);
-			const binding = this.#context.scope.get(callee.name);
-			if (binding?.kind === "function") {
-				if (!binding.early) return this.#rejectLate(callee);
-				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
-			}
-			if (binding?.kind === "state" && !binding.mutable && binding.family !== undefined) {
-				// The read throws until the `const` holds its function, and it holds no other.
-				this.#readCell(binding, callee.start ?? 0, callee.name);
-				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
-			}
-			if (
-				!this.#context.mutablePrimordials &&
-				binding === undefined &&
-				this.#isGlobal(callee.name)
-			) {
-				if (callee.name === "Number") {
-					const [first] = this.#values(node.arguments);
-					return first === undefined
-						? builder.number(0, position)
-						: builder.emit(Op.ToNumber, position, first, 1);
-				}
-				if (callee.name === "Boolean") {
-					const [first] = this.#values(node.arguments);
-					return first === undefined
-						? builder.emit(Op.Boolean, position, 0)
-						: builder.emit(Op.Not, position, builder.emit(Op.Not, position, first));
-				}
-				const builtin = builtinOf(GLOBAL_FUNCTIONS, callee.name, node.arguments.length);
-				if (builtin >= 0) return call(Op.BuiltinCall, builtin);
+			const target = this.#context.moduleTarget(callee.name);
+			if (target.kind !== "global" || !this.#context.evalBindings?.has(callee.name)) {
+				const namePosition = callee.start ?? 0;
+				const prepared = preparePlainModuleCall(
+					builder,
+					target,
+					callee.name,
+					namePosition,
+					node.arguments.length,
+					!this.#context.mutablePrimordials,
+					this.#context.rejectName,
+				);
+				if (prepared === null) return builder.emit(Op.Undefined, namePosition);
+				if (prepared !== undefined)
+					return emitPlainModuleCall(builder, prepared, position, this.#values(args));
 			}
 		}
 		const searched = plain ? this.#literalMethod(node, position) : undefined;
 		if (searched !== undefined) return searched;
 		const builtin = plain ? this.#lockedBuiltin(node) : -1;
-		if (builtin >= 0) return call(Op.BuiltinCall, builtin);
+		if (builtin >= 0) {
+			const values = this.#values(args);
+			return builder.emit(
+				Op.BuiltinCall,
+				position,
+				builtin,
+				builder.operandList(values),
+				values.length,
+			);
+		}
 		if (callee.type === "MemberExpression") {
 			// The callee is read from its object before the arguments are evaluated, and
 			// the object is the receiver.
@@ -10596,15 +10476,7 @@ class FamilyLowering {
 				!spread &&
 				node.arguments.length === 1
 			) {
-				const name = callee.property.name;
-				const entry =
-					name === "exec"
-						? "regexpExecCall"
-						: name === "test"
-							? "regexpTestCall"
-							: name === "charCodeAt"
-								? "stringCharCodeAtCall"
-								: undefined;
+				const entry = singleArgumentMethodCall(callee.property.name);
 				if (entry !== undefined) {
 					this.#nameValue("called", position, printedValue(callee));
 					return this.#runtime(entry, position, [

@@ -876,6 +876,24 @@ export function runtime(name: RuntimeName): number {
 	return runtimeIndices.get(name) ?? -1;
 }
 
+const SINGLE_ARGUMENT_METHODS: ReadonlyMap<string, RuntimeName> = new Map<
+	string,
+	RuntimeName
+>([
+	["exec", "regexpExecCall"],
+	["test", "regexpTestCall"],
+	["charCodeAt", "stringCharCodeAtCall"],
+]);
+
+/**
+ * The operation that stands in for the call of a method named `name` with exactly one
+ * argument and no spread, if there is one. It takes the method that was read, the receiver
+ * and the argument, and tries the built-in method before it calls what was read.
+ */
+export function singleArgumentMethodCall(name: string): RuntimeName | undefined {
+	return SINGLE_ARGUMENT_METHODS.get(name);
+}
+
 /** The paths of an operation that `engine` can take. */
 export function pathsOf(
 	{ paths }: RuntimeOperation,
