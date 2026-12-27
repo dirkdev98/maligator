@@ -875,8 +875,7 @@ void mal_perf_stats_init(void) {
         return;
     }
     mal_perf_stats_enabled = true;
-    if (getenv("MAL_PROFILE_COMPILER") == nullptr &&
-        !atomic_exchange(&registered, true)) {
+    if (!atomic_exchange(&registered, true)) {
         atexit(mal_perf_stats_print);
     }
 }

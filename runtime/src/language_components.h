@@ -49,8 +49,6 @@ typedef enum MalLanguageComponentId {
 typedef struct MalLanguageComponent {
     /** The manifest entry that selects the component. It does nothing when run. */
     MalHostInstaller installer;
-    /** The installer's symbol name, as wire images list it. */
-    const char *name;
     /** Define the component's intrinsics in the current realm. */
     void (*install)(MalVm *vm);
     /** Component-specific entry points for built-ins outside the component. */
@@ -114,7 +112,6 @@ static inline const void *mal_language_component_operations(MalLanguageComponent
     } \
     static const MalLanguageComponent language_component = { \
         .installer = installer_name, \
-        .name = #installer_name, \
         .install = install_function, \
         .operations = operations_value, \
     }; \

@@ -25,10 +25,6 @@ void mal_host_install_node_error_hooks(
 bool mal_runtime_image_selects_node_error_hooks(const MalRuntimeImage *image);
 
 /**
- * Carry a fragment's hook requirement into the root image before VM initialization.
- * If this replaces the root's install table, the caller owns it until VM teardown.
- */
-/**
  * Publish Promise.any's private ordered errors Array on an intrinsic AggregateError.
  * The list is already collected, so this path must not consult an iterator.
  */
