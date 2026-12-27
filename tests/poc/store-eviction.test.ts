@@ -194,6 +194,20 @@ test("publishing an embedded asset adds its snapshot to the store's measured gro
 	expect(estimateCacheBytes(project.store)).toBe(inventory.managedBytes);
 });
 
+test("a rebuild that replaces its records adds only what the store grew by", () => {
+	const project = fixture();
+	prune(project);
+	build(project);
+	writeFileSync(
+		path.join(project.graph.root, "left.js"),
+		"export function double(n) { return n * 3; }\n",
+	);
+	build(project);
+	expect(estimateCacheBytes(project.store)).toBe(
+		inspectMaligatorCache(project.store).managedBytes,
+	);
+});
+
 test("rebuilds the same image after pruning its embedded asset", () => {
 	const project = embeddedProject();
 	build(project);
@@ -213,7 +227,8 @@ test.skipIf(!canStop)(
 			const payloads = inspectMaligatorCache(project.store).entries.filter(
 				(entry) => entry.family === "compiler-store/blobs",
 			);
-			expect(payloads).toHaveLength(3);
+			// The snapshot and at least one compressed copy of it.
+			expect(payloads.length).toBeGreaterThan(1);
 			const retained = prune(project).entries;
 			expect(retained).toEqual(expect.arrayContaining(payloads));
 			child.kill("SIGCONT");

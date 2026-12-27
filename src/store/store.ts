@@ -285,6 +285,11 @@ export class Store {
 	#fault: StoreFault | undefined;
 	readonly pins: string | undefined;
 	jobBytesWritten = 0;
+	/**
+	 * What record writes added to the store. A record's address is its kind and key, so
+	 * a write can replace an older value, and only the difference grows the store.
+	 */
+	#recordBytesAdded = 0;
 
 	constructor(
 		root: string,
@@ -318,10 +323,13 @@ export class Store {
 	}
 
 	maintainAfterPublication(): void {
-		const { blobBytesWritten, segmentBytesWritten, recordBytesWritten } = this.counters;
+		const { blobBytesWritten, segmentBytesWritten } = this.counters;
 		maintainCompilerStoreAfterBuild(
 			this.root,
-			this.jobBytesWritten + blobBytesWritten + segmentBytesWritten + recordBytesWritten,
+			this.jobBytesWritten +
+				blobBytesWritten +
+				segmentBytesWritten +
+				this.#recordBytesAdded,
 		);
 	}
 
@@ -577,13 +585,12 @@ export class Store {
 			area === "local"
 				? this.#takeFault("fail-local-write")
 				: this.#takeFault("fail-record-write", "stop-in-record-write");
-		const { writtenNs } = this.#atomicWrite(
-			this.#pin(this.#recordPath(area, kind, key)),
-			bytes,
-			fault,
-		);
+		const file = this.#pin(this.#recordPath(area, kind, key));
+		const replacedBytes = lstatSync(file, { throwIfNoEntry: false })?.size ?? 0;
+		const { writtenNs } = this.#atomicWrite(file, bytes, fault);
 		this.counters.recordWrites++;
 		this.counters.recordBytesWritten += bytes.length;
+		this.#recordBytesAdded += bytes.length - replacedBytes;
 		return writtenNs;
 	}
 
