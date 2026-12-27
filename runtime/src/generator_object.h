@@ -16,15 +16,11 @@ typedef enum MalGeneratorState : u8 {
     MAL_GENERATOR_COMPLETED,
 } MalGeneratorState;
 
-/**
- * Resume codes shared with the compiler's post-suspension dispatch. An iterator
- * value is a done:false result delivered straight to its for-await loop.
- */
+/** Resume codes shared with the compiler's post-suspension dispatch. */
 typedef enum MalGeneratorResumeMode {
     MAL_GENERATOR_RESUME_NEXT = 0,
     MAL_GENERATOR_RESUME_THROW = 1,
     MAL_GENERATOR_RESUME_RETURN = 2,
-    MAL_GENERATOR_RESUME_ITERATOR_VALUE = 3,
 } MalGeneratorResumeMode;
 
 typedef struct MalGeneratorObject MalGeneratorObject;
@@ -39,10 +35,6 @@ typedef struct MalGeneratorAsyncData {
     MalHeapHeader *awaited_by;
     MalAsyncGeneratorRequest *queue_head;
     MalAsyncGeneratorRequest *queue_tail;
-#if !MAL_REALMS
-    /** A loop's active next request in an isolate with one Promise constructor anchor. */
-    MalValue bound_next;
-#endif
 } MalGeneratorAsyncData;
 
 /** The owner heap type selects the promise/yield and awaiter/queue link fields. */

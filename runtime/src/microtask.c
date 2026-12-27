@@ -142,7 +142,6 @@ static MalJob *mal_job_new(MalVm *vm, MalJobKind kind, bool pending) {
     job->is_reject = false;
     job->iterator_done = false;
     job->close_on_rejection = false;
-    job->await_iterator_value = false;
     job->has_async_context = false;
     if (vm->async_context != nullptr) {
         MalAsyncContext **contexts = block->async_contexts;
@@ -344,25 +343,14 @@ void mal_vm_enqueue_promise_combinator_job(MalVm *vm, MalValue state, u32 index,
     mal_job_enqueue(&vm->microtasks, job);
 }
 
-static void mal_enqueue_await_job(
-    MalVm *vm, MalValue state, bool is_reject, bool iterator_value, MalValue argument
-) {
+void mal_vm_enqueue_await_job(MalVm *vm, MalValue state, bool is_reject, MalValue argument) {
     MalJob *job = mal_job_new(vm, MAL_JOB_ASYNC_AWAIT, false);
     job->as.reaction.handler = state;
     job->as.reaction.cap_resolve = MAL_VALUE_UNDEFINED;
     job->as.reaction.cap_reject = MAL_VALUE_UNDEFINED;
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
-    job->await_iterator_value = iterator_value;
     mal_job_enqueue(&vm->microtasks, job);
-}
-
-void mal_vm_enqueue_await_job(MalVm *vm, MalValue state, bool is_reject, MalValue argument) {
-    mal_enqueue_await_job(vm, state, is_reject, false, argument);
-}
-
-void mal_vm_enqueue_await_iterator_value_job(MalVm *vm, MalValue state, MalValue value) {
-    mal_enqueue_await_job(vm, state, false, true, value);
 }
 
 void mal_vm_enqueue_async_generator_return_job(
@@ -583,31 +571,16 @@ static bool mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
     return true;
 }
 
-/** Run an await continuation, returning true when it became a new queued job. */
-static bool mal_vm_run_await_job(MalVm *vm, MalJob *job) {
+static void mal_vm_run_await_job(MalVm *vm, MalJob *job) {
     vm->completion = mal_completion_normal();
     MalHeapHeader *state = mal_value_to_heap(job->as.reaction.handler);
     MalCoroutineActivation *activation = mal_coroutine_activation(state);
     if (activation->await_yields) {
         activation->await_yields = false;
         if (!job->is_reject) {
-            if (!job->has_async_context) {
-                MalValue target = mal_async_generator_take_bound_yield(vm, (MalGeneratorObject *) state);
-                if (!mal_value_is_undefined(target)) {
-                    // Await and delivery occupy distinct turns. Reuse this job's
-                    // payload slot and append it at delivery's FIFO position.
-                    if (vm->isolate->gc_marking_active) mal_gc_satb_record(job->as.reaction.handler);
-                    job->as.reaction.handler = target;
-                    job->await_iterator_value = true;
-                    job->next = nullptr;
-                    vm->active_job = nullptr;
-                    mal_job_enqueue(&vm->microtasks, job);
-                    return true;
-                }
-            }
             mal_async_generator_yield_awaited(
                 vm, (MalGeneratorObject *) state, job->as.reaction.argument);
-            return false;
+            return;
         }
         // A rejected operand throws at the yield, where the body is suspended.
     }
@@ -615,9 +588,7 @@ static bool mal_vm_run_await_job(MalVm *vm, MalJob *job) {
         vm,
         state,
         job->as.reaction.argument,
-        job->await_iterator_value ? MAL_GENERATOR_RESUME_ITERATOR_VALUE :
-            job->is_reject ? MAL_GENERATOR_RESUME_THROW : MAL_GENERATOR_RESUME_NEXT);
-    return false;
+        job->is_reject ? MAL_GENERATOR_RESUME_THROW : MAL_GENERATOR_RESUME_NEXT);
 }
 
 /** AsyncGeneratorAwaitReturn's realm-capturing fulfillment/rejection closure. */
@@ -889,7 +860,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 completed = mal_vm_run_promise_job(vm, job, false);
                 break;
             case MAL_JOB_ASYNC_AWAIT:
-                if (mal_vm_run_await_job(vm, job)) goto job_complete;
+                mal_vm_run_await_job(vm, job);
                 break;
             case MAL_JOB_ASYNC_GENERATOR_RETURN:
                 mal_vm_run_async_generator_return_job(vm, job);
@@ -908,7 +879,6 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 break;
         }
         mal_job_recycle(vm, job);
-job_complete:
 
         if (vm->completion.kind == MAL_COMPLETION_THROW && !completed &&
             !mal_vm_report_uncaught(vm, rejected)) break;

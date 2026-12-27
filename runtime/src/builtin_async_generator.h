@@ -44,46 +44,12 @@ void mal_async_generator_return(MalVm *vm, MalGeneratorObject *agen, MalValue va
 void mal_async_generator_await_yield(MalVm *vm, MalGeneratorObject *agen);
 void mal_async_generator_yield_awaited(MalVm *vm, MalGeneratorObject *agen, MalValue value);
 
-/** Detach the sole private request for direct delivery, or return undefined for normal settlement. */
-MalValue mal_async_generator_take_bound_yield(MalVm *vm, MalGeneratorObject *agen);
 void mal_async_generator_throw_done(MalVm *vm, MalGeneratorObject *agen, MalValue reason);
 
 /** %AsyncGeneratorPrototype%.next. */
 MalValue mal_agen_next(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
     MalValue callee);
-
-/** What mal_async_iterator_next_awaited did with a for-await's next(). */
-typedef enum MalAwaitedNextKind : u8 {
-    /** Nothing: the loop calls next() itself. */
-    MAL_AWAITED_NEXT_DECLINED,
-    /** Performed next(); the loop awaits `awaitable`. */
-    MAL_AWAITED_NEXT_PERFORMED,
-    /** next() threw; the throw is in the completion. */
-    MAL_AWAITED_NEXT_THREW,
-} MalAwaitedNextKind;
-
-/** A struct rather than an out-parameter, so it comes back in registers. */
-typedef struct MalAwaitedNext {
-    MalAwaitedNextKind kind;
-    /** next()'s result, or EMPTY when the request was bound to the awaiter. */
-    MalValue awaitable;
-} MalAwaitedNext;
-
-/**
- * A for-await's IteratorNext, for `awaiter` to Await the result at once. Declines
- * unless `next_method` is the intrinsic next() of an async generator, a
- * ReadableStream async iterator or a node:stream async iterator, called on one.
- * Otherwise performs next(). A request bound to `awaiter` leaves EMPTY to await:
- * the loop then suspends without awaiting, and the request's settlement queues its
- * resumption. Binding needs the Promise to have no observer: no Promise hooks or
- * async context, and an Await whose PromiseResolve reads only intact intrinsics.
- */
-MalAwaitedNext mal_async_iterator_next_awaited(
-    MalVm *vm,
-    MalValue next_method,
-    MalValue iterator,
-    MalHeapHeader *awaiter);
 
 /** Complete the front return request after AsyncGeneratorAwaitReturn settles. */
 void mal_async_generator_await_return_complete(
