@@ -1,5 +1,3 @@
-import { primordialCatalog } from "./catalog-data.ts";
-
 export type PrimordialValue =
 	| number
 	| readonly ["string" | "bits" | "bigint" | "runtime", string];
@@ -29,12 +27,4 @@ export interface PrimordialCatalog {
 	/** Indexed by node number. A removed node leaves a null row behind. */
 	readonly nodes: ReadonlyArray<PrimordialNode | null>;
 	readonly roots: ReadonlyArray<readonly [string, PrimordialValue]>;
-}
-
-/** IDs of locked, callable primordials in catalog order. */
-export function lockedCallableIds(): ReadonlyArray<string> {
-	const callable = PRIMORDIAL_NODE_LOCKED | PRIMORDIAL_NODE_CALLABLE;
-	return primordialCatalog().nodes.flatMap((node) =>
-		node === null || (node[2] & callable) !== callable ? [] : [node[0]],
-	);
 }
