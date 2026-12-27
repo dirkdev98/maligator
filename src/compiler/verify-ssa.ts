@@ -59,8 +59,7 @@ export function verifySsa(ir: FamilyIr): void {
 	const operationBlock = scratch.int32(ir.length);
 	const phiCount = scratch.int32(ir.blocks);
 	verifyBlocks(ir, operationBlock, phiCount);
-	verifyOperations(ir, phiCount);
-	verifyExceptions(ir, phiCount);
+	if (verifyOperations(ir, phiCount)) verifyExceptions(ir, phiCount);
 	verifyOperands(ir, operationBlock);
 }
 
@@ -166,8 +165,8 @@ function tableColumn(
 	return column;
 }
 
-/** Checks each operation against what its kind allows in its columns and tables. */
-function verifyOperations(ir: FamilyIr, phiCount: Int32Array): void {
+/** Checks what each operation can name and reports whether exception edges need validation. */
+function verifyOperations(ir: FamilyIr, phiCount: Int32Array): boolean {
 	const fail = (message: string): never => failure(ir, message);
 	// A resumable family's entry block only tells a call from a resumption, and the
 	// call continues at the block that reads the parameters.
@@ -196,6 +195,7 @@ function verifyOperations(ir: FamilyIr, phiCount: Int32Array): void {
 	const isVector = (value: number) =>
 		inRange(value, ir.length) && ir.op[value] === Op.Captures;
 	const sizes = tableSizes(ir);
+	let needsHandlerIndex = false;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -354,15 +354,20 @@ function verifyOperations(ir: FamilyIr, phiCount: Int32Array): void {
 				break;
 			case Op.Branch:
 			case Op.Check:
+				needsHandlerIndex ||= op === Op.Check;
 				if (!inRange(b, ir.blocks) || !inRange(c, ir.blocks) || b === 0 || c === 0)
 					fail(`v${index}: branch targets ${b}, ${c}`);
 				if (phiCount[b]! > 0 || phiCount[c]! > 0)
 					fail(`v${index}: branch into a block with phis`);
 				break;
+			case Op.Exception:
+				needsHandlerIndex = true;
+				break;
 			default:
 				break;
 		}
 	}
+	return needsHandlerIndex;
 }
 
 /** Checks where a block may throw, and that only a handler takes an exception. */
