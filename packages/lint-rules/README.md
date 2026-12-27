@@ -21,9 +21,9 @@ and these Oxlint rules:
   rejects what they report: runtime eval throws, and built-in prototypes are locked. The
   open-world build that allows them gives up the optimizations that rely on locked
   built-ins and known source.
-- `import/no-dynamic-require` for `require()` and `import()`. A computed `require` only
-  finds modules the file also requires by a literal name, and a computed `import()`
-  modules the program names elsewhere. Any other name throws at runtime.
+- `import/no-dynamic-require` for `require()` and `import()`. In the default build,
+  computed names resolve only to modules linked into the program. With
+  `engine.eval: true`, these calls can also load modules from disk.
 - `no-func-assign`. A call of a function that is reassigned somewhere is never inlined,
   so an object it returns is allocated. Keep the declaration stable and use a separate
   `let` binding where the function can change. Passing the function on, such as to
@@ -111,9 +111,10 @@ objects they cannot see created.
 - **Reports** `Function.prototype.toString`, and converting a function or class this
   file defines to a string: `fn.toString()`, `String(fn)`, a template literal, or `+`
   with a string. A parameter or an import may hold anything, so the rule skips those.
-- **Why:** Maligator keeps no source text, so every function, user code included,
-  converts to `function name() { [native code] }`. Code that parses parameter names
-  or tells classes from functions by their source silently takes another path.
+- **Why:** Functions compiled at build time stringify as
+  `function name() { [native code] }`. Code that parses parameter names or tells
+  classes from functions by their source can take another path. A function created
+  by a runtime `Function` constructor can return its source text.
 - **Instead,** pass that information explicitly, such as a list of dependency names
   next to the function.
 - **Fine when** the string only reaches a `console` call; the rule does not report
@@ -129,8 +130,9 @@ objects they cannot see created.
   `toJSON`. The rule allows Node's `Error.prepareStackTrace` and `Error.stackTraceLimit`
   hooks.
 - **Why:** the default build locks built-ins, so these writes throw a `TypeError` at
-  runtime, and the build does not warn. Oxlint's `no-extend-native` covers
-  `X.prototype` writes only.
+  runtime. The compiler warns about writes to locked built-ins that it can identify
+  in project code. This rule also checks source patterns such as property-definition
+  calls.
 - **Instead,** export your own function from a module, or wrap the built-in in one.
 - **Fine when** the build sets `engine.primordials: "mutable"` to patch built-ins on
   purpose.
