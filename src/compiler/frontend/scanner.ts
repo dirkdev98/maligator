@@ -92,6 +92,8 @@ export class Scanner {
 	pos = 0;
 	token: Token = Token.EndOfFile;
 	tokenStart = 0;
+	/** Where the token before the current one ends. */
+	previousEnd = 0;
 	flags = 0;
 	/** What `names` calls the current identifier or keyword. */
 	name = 0;
@@ -126,6 +128,7 @@ export class Scanner {
 		checkpoints.push(this.pos);
 		checkpoints.push(this.token);
 		checkpoints.push(this.tokenStart);
+		checkpoints.push(this.previousEnd);
 		checkpoints.push(this.flags);
 		checkpoints.push(this.name);
 		checkpoints.push(this.lineStarts.length);
@@ -136,6 +139,7 @@ export class Scanner {
 		this.lineStarts.length = checkpoints.pop();
 		this.name = checkpoints.pop();
 		this.flags = checkpoints.pop();
+		this.previousEnd = checkpoints.pop();
 		this.tokenStart = checkpoints.pop();
 		this.token = checkpoints.pop() as Token;
 		this.pos = checkpoints.pop();
@@ -164,7 +168,7 @@ export class Scanner {
 
 	scan(): Token {
 		const text = this.text;
-		const from = this.pos;
+		this.previousEnd = this.pos;
 		this.flags = 0;
 		for (;;) {
 			this.tokenStart = this.pos;
@@ -213,7 +217,7 @@ export class Scanner {
 						!this.module &&
 						text.charCodeAt(this.pos + 1) === 45 &&
 						text.charCodeAt(this.pos + 2) === 62 &&
-						(from === 0 || this.hasPrecedingLineBreak())
+						(this.previousEnd === 0 || this.hasPrecedingLineBreak())
 					) {
 						// Only whitespace and comments may come before `-->` on its line.
 						this.skipLineComment(this.pos + 3);

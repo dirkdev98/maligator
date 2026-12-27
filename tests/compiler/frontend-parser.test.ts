@@ -2,8 +2,14 @@ import { spawnSync } from "node:child_process";
 import { Script } from "node:vm";
 import { describe, expect, test } from "vitest";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
-import { detach, Header } from "../../src/compiler/frontend/hir.ts";
-import type { NameTable } from "../../src/compiler/frontend/names.ts";
+import {
+	BodyReader,
+	detach,
+	Header,
+	OperandKind,
+	OPERATIONS,
+} from "../../src/compiler/frontend/hir.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { MAX_NESTING, parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
@@ -32,26 +38,39 @@ test("operands come before their operators, at offsets from the start of the fun
 	]);
 });
 
+/** The slots that the only function in `source` uses, in its order. */
+function slotsOf(source: string): Array<number> {
+	const { names, functions } = parsed(source);
+	const reader = new BodyReader(functions[0]!.body, names);
+	const slots: Array<number> = [];
+	while (reader.next())
+		if (OPERATIONS[reader.op]!.operand === OperandKind.local) slots.push(reader.operand);
+	return slots;
+}
+
 test("a name in a block has the slot of the declaration that is in force there", () => {
 	expect(
-		printed("function f(x) { { x; { x = 1 } let x = 2; { x } } { x } return x }"),
-	).toEqual([
-		[
-			"strict function f(x)",
-			"0 ReadBinding 1=x @18",
-			"1 Drop @18",
-			"2 SmallInt 1 @27",
-			"3 WriteBinding 1=x @23",
-			"4 Drop @23",
-			"5 SmallInt 2 @39",
-			"6 InitializeBinding 1=x @35",
-			"7 ReadBinding 1=x @44",
-			"8 Drop @44",
-			"9 ReadBinding 0=x @52",
-			"10 Drop @52",
-			"11 ReadBinding 0=x @63",
-			"12 Return @56",
-		].join("\n"),
+		slotsOf("function f(x) { { x; { x = 1 } let x = 2; { x } } { x } return x }"),
+	).toEqual([1, 1, 1, 1, 0, 0]);
+});
+
+test("a name in a `for` has the slot of the declaration in its head or its body", () => {
+	expect(
+		slotsOf(
+			"function f(x) { for (let x = 1; x; x) { x; let x = 2 } x; for (x; x; x) x }",
+		),
+	).toEqual([1, 1, 1, 2, 2, 0, 0, 0, 0, 0]);
+});
+
+test("the start of a region is printed with where it ends", () => {
+	const [text] = printed("function f(x) { x: { if (x) break x } }");
+	expect(text!.split("\n").slice(1)).toEqual([
+		"0 Label to 5 @16",
+		"1 ReadBinding 0=x @25",
+		"2 If to 4 @21",
+		"3 Break 0 @28",
+		"4 EndIf @21",
+		"5 EndLabel @16",
 	]);
 });
 
@@ -69,7 +88,7 @@ test("a function has the same body whatever surrounds it, but for the names of t
 });
 
 test("with the names of the version before, only a function that changed has another body", () => {
-	const bodies = (first: string, names?: NameTable) => {
+	const bodies = (first: string, names = new NameTable(0)) => {
 		const program = parsed(
 			`function first(a) { ${first} }\nfunction second(b) { return b + "one" + b }`,
 			{ ...MODULE, names },
@@ -123,24 +142,18 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(x) { (¦y)++ }",
 		"function f(x) { { let y } return ¦y }",
 		"function f(x) { x.a(¦z, y); y }",
-		"function f(x) { return x¦?.y }",
-		"function f(x) { return x.y¦?.[0] }",
+		"function f(x) { return (x?.y)¦(1) }",
 		"function f(x) { return x¦`` }",
 		"function f(x) { return x.y()¦`` }",
 		"function f(x) { return ¦`${x}` }",
 		"function f(x) { return ¦/x/g }",
-		"function f(x) { return x ¦&& 1 }",
-		"function f(x) { return x | 1 ¦|| 2 }",
-		"function f(x) { return (x ¦?? 1) }",
-		"function f(x) { return x ¦? 1 : 2 }",
-		"function f(x) { return (x¦, 1) }",
-		"function f(x) { x = 1¦, x }",
-		"function f(x) { x ¦&&= 1 }",
-		"function f(x) { x.y ¦??= 1 }",
 		"function f(x) { x(¦...x) }",
 		"function f(x) { new x(1, ¦...x) }",
 		"function f(x) { return x ¦=> 1 }",
 		"function f(x) { return (x) ¦=> 1 }",
+		"function f(x) { return (x, async) ¦=> 1 }",
+		"function f(x) { return (x, ¦) => 1 }",
+		"function f(x) { return (x, ¦...y) => 1 }",
 		"function f(x) { return (x = 1) ¦=> 1 }",
 		"function f(x) { return (¦) => 1 }",
 		"function f(async) { return ¦async x => x }",
@@ -152,10 +165,16 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(x) { return ¦function () {} }",
 		"function f(x) { let ¦{ y } = x }",
 		"function f(x) { var y, ¦[z] = x }",
-		"function f(x) { ¦if (x) return }",
-		"function f(x) { { ¦for (;;); } }",
-		"function f(x) { x¦: x }",
-		"function f(x) { return y + x ¦&& 1 }",
+		"function f(x) { ¦switch (x) {} }",
+		"function f(x) { if (x) { ¦try {} finally {} } }",
+		"function f(x) { while (x) ¦debugger; }",
+		"function f(x) { for (var y ¦in x); }",
+		"function f(x) { for (const y ¦of x); }",
+		"function f(x) { for (x ¦of x); }",
+		"function f(x) { for (x.y ¦in x); }",
+		"function f(x) { for (let ¦[y] = x; ; ); }",
+		"function f(x) { while (x) ¦y }",
+		"function f(x) { for (let y; ; ); return ¦y }",
 	])("%s", (marked) => {
 		expect(rejected(marked)).toEqual({
 			kind: "unsupported",
@@ -166,6 +185,8 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 
 	test.for([
 		"function f(eval) { return eval¦(1) }",
+		"function f() { return delete ¦x }",
+		"function f() { return delete ( (¦x)) }",
 		"function f() { var ¦arguments = 1 }",
 		"function f(x) { x() ¦= 1 }",
 		"function f(x) { x()¦++ }",
@@ -219,6 +240,59 @@ describe("an error in the source is a syntax error where it is", () => {
 		"function f(x) { x(1 ¦2) }",
 		"function f(x) { new ¦-x }",
 		"function f(x) { (x)¦: x }",
+		"function f(x) { return x ?? 1 ¦|| 2 }",
+		"function f(x) { return x ?? 1 ¦&& 2 }",
+		"function f(x) { return x || 1 ¦?? 2 }",
+		"function f(x) { return x || 1 && 2 ¦?? 2 }",
+		"function f(x) { return x ? 1¦; }",
+		"function f(x) { return x ? 1¦, 2 : 3 }",
+		"function f(x) { x ? 1 : 2 ¦= 3 }",
+		"function f(x) { x || 1 ¦= 3 }",
+		"function f(x) { x, 1 ¦= 3 }",
+		"function f(x) { x, ¦; }",
+		"function f(x) { x?.y ¦= 1 }",
+		"function f(x) { x?.y ¦&&= 1 }",
+		"function f(x) { x?.y¦++ }",
+		"function f(x) { --¦x?.y }",
+		"function f(x) { (x?.y) ¦= 1 }",
+		"function f(x) { x?.() ¦= 1 }",
+		"function f(x) { new x¦?.y() }",
+		"function f(x) { x?.¦`` }",
+		"function f(x) { x?.y¦`` }",
+		"function f(x) { x?.¦.y }",
+		"function f(x) { if ¦x; }",
+		"function f(x) { if (¦) x; }",
+		"function f(x) { if (x) ¦}",
+		"function f(x) { if (x) x; else ¦}",
+		"function f(x) { if (x) x ¦else x }",
+		"function f(x) { ¦else x }",
+		"function f(x) { while (x¦; ) x }",
+		"function f(x) { do x ¦while (x) }",
+		"function f(x) { do x; ¦x }",
+		"function f(x) { for (x¦) x }",
+		"function f(x) { for (;;¦; ) x }",
+		"function f(x) { for (const y¦; ; ) x }",
+		"function f(x) { for (x = 1, y ¦2; ; ) x }",
+		"function f(x) { ¦break }",
+		"function f(x) { ¦continue }",
+		"function f(x) { if (x) ¦break }",
+		"function f(x) { y: { ¦break } }",
+		"function f(x) { while (x); ¦break }",
+		"function f(x) { while (x) break ¦y }",
+		"function f(x) { while (x) continue ¦y }",
+		"function f(x) { y: x; while (x) break ¦y }",
+		"function f(x) { y: { while (x) continue ¦y } }",
+		"function f(x) { y: { ¦y: x } }",
+		"function f(x) { y: z: ¦y: x }",
+		"function f(x) { y: ¦}",
+		"function f(x) { ¦throw\nx }",
+		"function f(x) { throw¦; }",
+		"function f(x) { if (x) ¦const y = 1 }",
+		"function f(x) { while (x) ¦class y {} }",
+		"function f(x) { y: ¦let z }",
+		"function f(x) { for (; ; ) ¦let [y] = x }",
+		String.raw`function f(x) { ¦\u0069f (x); }`,
+		String.raw`function f(x) { if (x); ¦els\u0065 x }`,
 		"function f(x) { return x\n¦=> 1 }",
 		String.raw`function f(x) { ¦r\u0065turn x }`,
 		String.raw`function f(x) { return ¦typ\u0065of x }`,
@@ -266,6 +340,9 @@ describe("a declaration of a name that has one", () => {
 		"function f(x) { { var x; let ¦x } }",
 		"function f() { let x; { { var ¦x } } }",
 		"function f() { { { var x } } let ¦x }",
+		"function f() { for (let x, ¦x; ; ); }",
+		"function f() { for (let x; ; ) var ¦x }",
+		"function f() { for (let x; ; ) { var ¦x } }",
 	])("is a syntax error in %s", (marked) => {
 		expect(rejected(marked)).toEqual({ kind: "syntax", start: marked.indexOf("¦") });
 		expect(controlAccepts(marked)).toBe(false);
@@ -278,6 +355,9 @@ describe("a declaration of a name that has one", () => {
 		"function f() { { let x } { var x } }",
 		"function f() { { { var x } } { let x } }",
 		"function f() { let f; { var g } }\nfunction g() { let x, f }",
+		"function f(x) { for (let x; ; ) { let x } for (const x = 1; ; ); }",
+		"function f(x) { for (var x; ; ); for (var x; ; ) var x }",
+		"function f(x) { x: x; x: { y: x } y: x }",
 	])("is fine in %s", (source) => {
 		expect(parseProgram(source, MODULE)).not.toBeInstanceOf(Rejection);
 		expect(controlAccepts(source)).toBe(true);
@@ -295,6 +375,10 @@ x }`,
 		"function f(using) { using + 1; using }",
 		"function f(using, x) { using\nx }",
 		"function f(using) { using in using }",
+		"function f(let, x) { if (x) let\nx }",
+		"function f(let, x) { if (x) let\n{ x } }",
+		"function f(let, x) { while (x) let; for (let = x; let; let++); }",
+		"function f(let) { let: while (let) break let }",
 	])("is a name in %j", (source) => {
 		expect(parseProgram(source, SLOPPY)).not.toBeInstanceOf(Rejection);
 	});
@@ -323,6 +407,20 @@ x }`,
 	});
 
 	test.for([
+		"function f(let, x) { if (x) ¦let y }",
+		"function f(let, x) { if (x) ¦let {} }",
+		"function f(let, x) { if (x) ¦let\n[x] = x }",
+	])("starts none as a part of another statement in %j", (marked) => {
+		expect(rejected(marked, SLOPPY)).toEqual({
+			kind: "syntax",
+			start: marked.indexOf("¦"),
+		});
+		expect(() => new Script(marked.replace("¦", ""))).toThrow(
+			"Lexical declaration cannot appear in a single-statement context",
+		);
+	});
+
+	test.for([
 		String.raw`function f(let) { l\u0065t ¦x }`,
 		"function f(using, x) { using ¦if (x); }",
 	])("is a name before an error in %j", (marked) => {
@@ -334,7 +432,7 @@ x }`,
 });
 
 describe("nesting", () => {
-	/** By how it is called: what opens and closes one level of code around `x`. */
+	/** By how it is called: what opens and closes a level around `x`, with its index for a `#`. */
 	const LEVELS = {
 		parentheses: ["(", ")"],
 		"negated parentheses": ["!(", ")"],
@@ -345,6 +443,13 @@ describe("nesting", () => {
 		"arguments of the arguments of a constructor": ["new x(", ")", 2],
 		constructors: ["new ", ""],
 		blocks: ["{", "}"],
+		"values of conditionals": ["x ? ", " : x"],
+		"optional chains": ["x?.[", "]"],
+		branches: ["if (x) ", ""],
+		"branches with a block": ["if (x) {", "}"],
+		"else branches": ["if (x); else do ", "; while (x)", 2],
+		loops: ["for (;;) while (x) do ", "; while (x)", 3],
+		"loops with a label": ["y#: for (;;) {", "}", 2],
 	} as const satisfies Readonly<
 		Record<string, readonly [open: string, close: string, levels?: number]>
 	>;
@@ -353,20 +458,27 @@ describe("nesting", () => {
 
 	function nested(level: Level, depth: number): string {
 		const [open, close, count = 1]: readonly [string, string, number?] = LEVELS[level];
-		const times = depth / count;
-		return `function f(x) { ${open.repeat(times)}x${close.repeat(times)} }`;
+		const times = Math.floor(depth / count);
+		const opened = Array.from({ length: times }, (_, index) =>
+			open.replace("#", String(index)),
+		);
+		return `function f(x) { ${opened.join("")}x${close.repeat(times)} }`;
 	}
 
-	test("to the limit fits the stack of a Node main thread before V8 optimizes the parser", () => {
-		const parser = new URL("../../src/compiler/frontend/parser.ts", import.meta.url);
+	test("to the limit fits two thirds of the stack of a Node main thread before V8 optimizes the parser", () => {
+		const [names, parser] = ["names", "parser"].map(
+			(name) => new URL(`../../src/compiler/frontend/${name}.ts`, import.meta.url).href,
+		);
 		const script = `
-			import { parseProgram } from ${JSON.stringify(parser.href)};
+			import { NameTable } from ${JSON.stringify(names)};
+			import { parseProgram } from ${JSON.stringify(parser)};
 			for (const source of ${JSON.stringify(levels.map((level) => nested(level, MAX_NESTING)))}) {
-				const result = parseProgram(source, { goal: "module" });
+				const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
 				if (result instanceof Error) throw result;
 			}
 		`;
-		const flags = ["--no-opt", "--no-maglev", "--input-type=module"];
+		// Node has 984 KB by default, of which the caller of the parser needs some as well.
+		const flags = ["--stack-size=656", "--no-opt", "--no-maglev", "--input-type=module"];
 		const { status, stderr } = spawnSync(process.execPath, [...flags, "--eval", script], {
 			encoding: "utf8",
 			env: { ...process.env, NODE_OPTIONS: "" },
@@ -407,9 +519,32 @@ describe("nesting", () => {
 		["", ".y"],
 		["", "[0]"],
 		["", "()"],
+		["x || ", ""],
+		["x && ", ""],
+		["x ?? ", ""],
+		["!x || ", ""],
+		["x &&= ", ""],
+		["x, ", ""],
+		["", "?.y"],
+		["", "?.()"],
 	] as const)("has no limit for a chain of %j around %j", ([before, after]) => {
 		const source = `function f(x) { return ${before.repeat(10_000)}x${after.repeat(10_000)} }`;
 		expect(parseProgram(source, MODULE)).not.toBeInstanceOf(Rejection);
+	});
+});
+
+describe("`in` outside the first part of a `for` head", () => {
+	test.for([
+		"for ((x in x); ; );",
+		"for (x[x in x]; ; );",
+		"for (x(x in x); ; );",
+		"for (let y = x ? x in x : x; ; );",
+		"for (; x in x; x in x) x in x;",
+		"while (x in x);",
+	])("is an operator in %s", (body) => {
+		expect(parseProgram(`function f(x) { ${body} }`, MODULE)).not.toBeInstanceOf(
+			Rejection,
+		);
 	});
 });
 

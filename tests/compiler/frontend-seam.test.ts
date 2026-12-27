@@ -16,7 +16,7 @@ import type {
 	OptimizeDeclarationInputs,
 } from "../../src/compiler/lowered-declaration.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
-import { compareFrontends, MODULE, SLOPPY } from "./frontend-testing.ts";
+import { compareFrontends, MODULE, SLOPPY, withoutReceiver } from "./frontend-testing.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 interface Excerpt {
@@ -97,6 +97,18 @@ function beforeDifferences(candidate: LoweredDeclaration, control: LoweredDeclar
 	return differences;
 }
 
+/**
+ * The control's record without a receiver that the function never uses, which only the
+ * control makes; see `withoutReceiver`.
+ */
+function withoutUnusedReceiver(declaration: LoweredDeclaration): LoweredDeclaration {
+	const root = declaration.families.get(declaration.name)!;
+	const ir = withoutReceiver(root.ir);
+	if (ir === root.ir) return declaration;
+	const families = new Map(declaration.families).set(declaration.name, { ...root, ir });
+	return { ...declaration, families };
+}
+
 function controlDeclarations(source: string, options: ParseOptions) {
 	return lowerModuleDeclarations("main.js", "dependency", source, {
 		digest: sha256,
@@ -118,6 +130,8 @@ test.for([
 	"the %s declaration records and optimized results match the control",
 	([, options]) => {
 		let accepted = 0;
+		let withoutReceivers = 0;
+		let mentionsOfReceiver = 0;
 		const differences: Array<unknown> = [];
 		for (const { at, source } of excerpts) {
 			const program = parseProgram(source, options);
@@ -144,7 +158,9 @@ test.for([
 				continue;
 			}
 			const candidate = candidates[0]!;
-			const control = controls[0]!;
+			const control = withoutUnusedReceiver(controls[0]!);
+			if (control !== controls[0]) withoutReceivers++;
+			if (options === SLOPPY && /this|super/.test(source)) mentionsOfReceiver++;
 			const before = beforeDifferences(candidate, control);
 			const actual = optimizeDeclaration(candidate, inputs, describesCalls);
 			const expected = optimizeDeclaration(control, inputs, describesCalls);
@@ -158,5 +174,8 @@ test.for([
 		}
 		expect(differences).toEqual([]);
 		expect(accepted).toBeGreaterThan(0);
+		// The candidate rejects a real use of `this` or `super`, so every accepted mention is
+		// in a string, a comment or a longer name, where only the control makes the receiver.
+		expect(withoutReceivers).toBe(mentionsOfReceiver);
 	},
 );

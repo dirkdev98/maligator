@@ -47,6 +47,15 @@ const Name = {
 const NAME_LENGTH = 2;
 
 /**
+ * The use that waits before `use`. One that isn't earlier is of an operation that was taken back
+ * without `withdraw`, and would make the walk along them endless.
+ */
+function earlier(use: number, before: number): number {
+	if (before >= use) throw new Error(`use ${use} of a name waits for ${before}`);
+	return before;
+}
+
+/**
  * Resolves names while the parser reads them. Each name knows its innermost declaration, which
  * knows the one it shadows. Opening or closing a scope then costs what it declares and nothing
  * for what it doesn't.
@@ -91,7 +100,7 @@ export class Binder {
 			const name = rows[row + Row.name]! * NAME_LENGTH;
 			let use = names[name + Name.use]!;
 			while (use !== 0 && writer.position(use - 1) >= start)
-				use = writer.settle(use - 1, rows[row + Row.slot]!);
+				use = earlier(use, writer.settle(use - 1, rows[row + Row.slot]!));
 			names[name + Name.use] = use;
 			names[name + Name.row] = rows[row + Row.shadowed]!;
 			row = rows[row + Row.previous]!;
@@ -110,7 +119,11 @@ export class Binder {
 		// An iterator would be two objects for every function, most of which use only their own names.
 		for (let index = 0; index < this.#waiting.length; index++) {
 			const at = this.#waiting[index]! * NAME_LENGTH + Name.use;
-			for (let use = this.#names[at]!; use !== 0; use = writer.operand(use - 1)) {
+			for (
+				let use = this.#names[at]!;
+				use !== 0;
+				use = earlier(use, writer.operand(use - 1))
+			) {
 				const position = writer.position(use - 1);
 				if (first === undefined || position < first) first = position;
 			}

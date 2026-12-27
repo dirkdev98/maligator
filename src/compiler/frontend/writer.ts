@@ -52,9 +52,15 @@ export class BodyWriter {
 	/** By the number of a name in the table: one more than its index in the body, or 0. */
 	#nameIndexes = new Int32Array(256);
 	readonly #constants: Array<number> = [];
+	/** The operations that started the open regions, innermost last. */
+	readonly #regions: Array<number> = [];
+	/** The operation that started the region that ended last. */
+	#endedRegion = 0;
 	#start = 0;
 	#height = 0;
 	#highest = 0;
+	/** The operation that made the stack as high as `#highest`, unless that was taken back. */
+	#highestAt = -1;
 
 	constructor(table: NameTable) {
 		this.#table = table;
@@ -69,8 +75,10 @@ export class BodyWriter {
 		this.#length = 0;
 		this.#localsLength = 0;
 		this.#constants.length = 0;
+		this.#regions.length = 0;
 		this.#height = 0;
 		this.#highest = 0;
+		this.#highestAt = -1;
 		this.name(name, start);
 	}
 
@@ -89,7 +97,42 @@ export class BodyWriter {
 		this.#words[at] = encode(op, operand);
 		this.#positions[at] = position - this.#start;
 		this.#height += stackChange(op, operand);
-		if (this.#height > this.#highest) this.#highest = this.#height;
+		if (this.#height > this.#highest) {
+			this.#highest = this.#height;
+			this.#highestAt = at;
+		}
+	}
+
+	/** Starts a region with an operation at offset `position` of the module. */
+	open(op: HirOp, position: number): void {
+		this.#regions.push(this.#length);
+		this.emit(op, 0, position);
+	}
+
+	/** Ends the innermost region, by default at the position where it started. */
+	close(op: HirOp, position = this.#regionPosition(), operand = 0): void {
+		const start = this.#regions.pop()!;
+		const span = this.#length - start;
+		limit(span, "operations", position);
+		this.settle(start, span);
+		this.#endedRegion = start;
+		this.emit(op, operand, position);
+	}
+
+	/** Ends the innermost region with the start of another one at the same position. */
+	turn(op: HirOp): void {
+		this.close(op);
+		this.#regions.push(this.#length - 1);
+	}
+
+	/** Takes back the last operation, which ended a region, to end that in another way. */
+	reopen(): void {
+		this.takeBack();
+		this.#regions.push(this.#endedRegion);
+	}
+
+	#regionPosition(): number {
+		return this.position(this.#regions.at(-1)!);
 	}
 
 	/**
@@ -107,8 +150,17 @@ export class BodyWriter {
 	 */
 	takeBack(): number {
 		const word = this.#words[--this.#length]!;
+		if (this.#length === this.#highestAt) {
+			// No operation adds more than one value.
+			this.#highest--;
+			this.#highestAt = -1;
+		}
 		this.#height -= stackChange(word & 0xff, word >> 8);
 		return word >> 8;
+	}
+
+	op(at: number): number {
+		return this.#words[at]! & 0xff;
 	}
 
 	/** The operand of the operation at index `at`. */

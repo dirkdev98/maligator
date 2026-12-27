@@ -202,7 +202,7 @@ function compare(file: string, text: string, goal: ParserGoal): void {
 	counts.files++;
 	const scanner = new Scanner(text, {
 		module: goal === "module",
-		names: new NameTable(),
+		names: new NameTable(0),
 		onError: (message, start, end) =>
 			scanErrors.push({
 				message,

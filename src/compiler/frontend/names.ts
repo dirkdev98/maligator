@@ -22,19 +22,21 @@ export class NameTable {
 	/**
 	 * Tells the tables of this process apart, so that a body which reaches another thread
 	 * without being detached doesn't pass for one of a table there. Never zero. An id comes back
-	 * after a million tables of one thread or two thousand threads, long after anything reads a
-	 * body of the first.
+	 * after a million tables of one thread, long after anything reads a body of the first.
 	 */
 	readonly id: number;
 	readonly #names = new Map(wordNames);
 	readonly #texts = [...words];
 
 	/**
-	 * `thread` is the host's number for the thread that makes the table, with 0 for the main
-	 * one. The compiler can't find that out itself, as it imports nothing from its host.
+	 * `thread` is the host's number for the thread that makes the table, which no other thread
+	 * may have that exchanges bodies with it: 0 for the main one, and up to 2,047 for others. The
+	 * compiler can't find that out itself, as it imports nothing from its host.
 	 */
-	constructor(thread = 0) {
-		this.id = (thread % THREADS) * TABLES + (tables++ % (TABLES - 1)) + 1;
+	constructor(thread: number) {
+		if (!Number.isInteger(thread) || thread < 0 || thread >= THREADS)
+			throw new RangeError(`no thread ${thread}: there are ids for ${THREADS}`);
+		this.id = thread * TABLES + (tables++ % (TABLES - 1)) + 1;
 	}
 
 	get size(): number {

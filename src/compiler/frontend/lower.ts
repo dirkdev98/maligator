@@ -4,7 +4,16 @@ import type { FamilyIr } from "../ir.ts";
 import { runtime } from "../runtime-operations.ts";
 import type { RuntimeName } from "../runtime-operations.ts";
 import { SsaBuilder } from "../ssa.ts";
-import { BodyFlag, BodyReader, Header, HirOp, LocalKind, OPERATIONS } from "./hir.ts";
+import { ControlFlow } from "./control-flow.ts";
+import {
+	BodyFlag,
+	BodyReader,
+	Header,
+	HirOp,
+	isControlFlow,
+	LocalKind,
+	OPERATIONS,
+} from "./hir.ts";
 import type { SealedBody } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { valueText } from "./value-text.ts";
@@ -96,6 +105,7 @@ export function lowerBody(
 	let called: Map<number, string> | undefined;
 	const stack = new Int32Array(reader.header(Header.stack));
 	let height = 0;
+	let control: ControlFlow | undefined;
 	while (reader.next()) {
 		const { op, operand } = reader;
 		const position = origin + reader.position;
@@ -230,6 +240,31 @@ export function lowerBody(
 				stack[height - 1] = result;
 				break;
 			}
+			case HirOp.AssignNamed: {
+				const value = stack[--height]!;
+				builder.emit(
+					strict ? Op.SetNamed : Op.SetNamedSloppy,
+					position,
+					stack[height - 2],
+					builder.propertyName(reader.name(operand)),
+					value,
+				);
+				stack[height - 1] = value;
+				break;
+			}
+			case HirOp.AssignElement: {
+				const value = stack[--height]!;
+				height--;
+				builder.emit(
+					strict ? Op.SetElement : Op.SetElementSloppy,
+					position,
+					stack[height - 2],
+					stack[height - 1],
+					value,
+				);
+				stack[height - 1] = value;
+				break;
+			}
 			case HirOp.DeleteProperty:
 				height--;
 				stack[height - 1] = emitRuntime(builder, "deleteProperty", position, [
@@ -304,13 +339,46 @@ export function lowerBody(
 				]);
 				break;
 			}
+			case HirOp.Not: {
+				const first = reader.pc;
+				while (reader.next() && reader.op === HirOp.Not);
+				const end = reader.pc;
+				if (isControlFlow(reader.op)) {
+					control ??= new ControlFlow(builder, reader, origin, stack);
+					if (control.negate(end - first)) {
+						reader.seek(end - 1);
+						break;
+					}
+				}
+				for (let pc = first; pc < end; pc++) {
+					reader.seek(pc);
+					stack[height - 1] = builder.emit(
+						Op.Not,
+						origin + reader.position,
+						stack[height - 1],
+					);
+				}
+				break;
+			}
+			case HirOp.Comma:
+				height--;
+				stack[height - 1] = stack[height]!;
+				break;
 			case HirOp.Drop:
 				height--;
 				break;
 			case HirOp.Return:
 				builder.emit(Op.Return, position, stack[--height]);
 				break;
+			case HirOp.Throw:
+				builder.emit(Op.Throw, position, stack[--height]);
+				break;
 			default: {
+				if (isControlFlow(op)) {
+					control ??= new ControlFlow(builder, reader, origin, stack);
+					height = control.lower(height);
+					break;
+				}
 				const code = DIRECT[op];
 				if (code === undefined) throw new Error(`HIR operation ${op} has no lowering`);
 				if (OPERATIONS[op]!.pops === 1)

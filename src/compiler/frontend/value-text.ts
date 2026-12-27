@@ -63,6 +63,11 @@ function pathText(
 			const callee = called?.get(origin + reader.position);
 			return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
 		}
+		if (op === HirOp.Chain || op === HirOp.ChainLink) {
+			// V8 leaves the `?.` before a call out.
+			if (links !== "") links = `?${links}`;
+			continue;
+		}
 		if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
 		links = `.${reader.name(operand)}${links}`;
 	}
@@ -82,7 +87,7 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 	const push = (text: string, op = reader.op) => values.push({ text, op });
 	const pop = () => values.pop()!;
 	const local = () => reader.name(reader.localName(reader.operand));
-	const named = (object: ValueText) => linked(object, `.${reader.name(reader.operand)}`);
+	const named = (object: ValueText) => linkText(object, reader.name(reader.operand));
 	/** An update keeps its own text when it stores its value. Any other store has the target's. */
 	const store = (value: ValueText, target: string) =>
 		push(value.op === HirOp.PrefixUpdate ? value.text : target);
@@ -177,6 +182,63 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push(linked(callee, "(...)"));
 				break;
 			}
+			case HirOp.AssignNamed: {
+				values.length -= 2;
+				const target = named(pop());
+				push("");
+				push(target);
+				break;
+			}
+			case HirOp.AssignElement: {
+				values.length -= 2;
+				const key = pop();
+				const target = elementText(pop(), key);
+				push("");
+				push(target);
+				break;
+			}
+			case HirOp.Comma: {
+				const { text } = pop();
+				const list = pop().text;
+				if (operand === 0) push(`(${cut(list)} , ${cut(text)})`);
+				else
+					push(list.length > TEXT_LENGTH ? list : `${list.slice(0, -1)} , ${cut(text)})`);
+				break;
+			}
+			// The text of the left operand and the operator waits for that of the right one.
+			case HirOp.And:
+			case HirOp.Or:
+			case HirOp.Coalesce:
+				push(leftText(op, pop()));
+				break;
+			case HirOp.EndLogical: {
+				const { text } = pop();
+				const left = pop();
+				if (operand === 1) push(text);
+				else push(`(${left.text} ${cut(text)})`, left.op);
+				break;
+			}
+			case HirOp.Choose:
+				break;
+			case HirOp.Otherwise:
+				pop();
+				break;
+			case HirOp.EndChoose:
+				values.length -= 2;
+				push(INTERMEDIATE.repeat(3));
+				break;
+			case HirOp.Chain:
+			case HirOp.ChainLink:
+				push(pop().text);
+				break;
+			case HirOp.EndChain:
+				pop();
+				push(INTERMEDIATE);
+				break;
+			case HirOp.EndDeleteChain:
+				pop();
+				push(`(delete ${INTERMEDIATE})`);
+				break;
 			case HirOp.ConstructorText:
 				push("");
 				break;
@@ -195,18 +257,32 @@ function operatorText(op: number, last: ValueText, first?: ValueText): string {
 	const { name, symbol } = OPERATIONS[op]!;
 	if (symbol === undefined) throw new Error(`${name} is no part of an expression`);
 	const text = cut(last.text);
-	if (first !== undefined) {
-		const left = cut(first.text);
-		// V8 merges a chain of one operator into one operation.
-		return `(${first.op === op ? left.slice(1, -1) : left} ${symbol} ${text})`;
-	}
+	if (first !== undefined) return `(${leftText(op, first)} ${text})`;
 	if (op === HirOp.Neg && last.op >= HirOp.SmallInt && last.op <= HirOp.Null)
 		return `-${text}`;
 	return `(${symbol}${symbol.length > 1 ? " " : ""}${text})`;
 }
 
+/** The left operand of the operator `op`, and that. */
+function leftText(op: number, left: ValueText): string {
+	const text = cut(left.text);
+	// V8 merges a chain of one operator into one operation.
+	return `${left.op === op ? text.slice(1, -1) : text} ${OPERATIONS[op]!.symbol}`;
+}
+
 function elementText(object: ValueText, { text, op }: ValueText): string {
-	return linked(object, op === HirOp.String ? `.${text.slice(1, -1)}` : `[${cut(text)}]`);
+	return op === HirOp.String
+		? linkText(object, text.slice(1, -1))
+		: linked(object, `${isOptional(object) ? "?." : ""}[${cut(text)}]`);
+}
+
+function linkText(object: ValueText, name: string): string {
+	return linked(object, `${isOptional(object) ? "?" : ""}.${name}`);
+}
+
+/** Whether the next link of an optional chain, from `object`, is an optional one. */
+function isOptional({ op }: ValueText): boolean {
+	return op === HirOp.Chain || op === HirOp.ChainLink;
 }
 
 function linked({ text }: ValueText, link: string): string {
