@@ -1,32 +1,14 @@
-import { createHash } from "node:crypto";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	readdirSync,
-	writeFileSync,
-} from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { parseArgs } from "node:util";
-import { sha256 } from "../../../src/store/store.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import { drawSample } from "../forecast/sample.ts";
 import { synthesize } from "../forecast/synthesize.ts";
 import type { Calibration } from "../forecast/synthesize.ts";
-import { captureRunManifest, repositoryRoot } from "../manifest.ts";
-import { matchesOracle, oracle, resolvePack } from "../scaling/harness.ts";
+import { repositoryRoot } from "../manifest.ts";
+import { matchesOracle, oracle } from "../scaling/harness.ts";
 
-export const editModule = "lib/m1.js";
-export const captureModule = "pair.js";
-
-export function watchParitySample(
-	edit: number,
-	total: number,
-	cadence: number,
-): "full" | "single" | undefined {
-	if (edit === 1 || edit === total) return "full";
-	return edit % cadence === 0 ? "single" : undefined;
-}
+const editModule = "lib/m1.js";
+const captureModule = "pair.js";
 
 /** Pinned, so runs from different revisions edit the same program. */
 const calibration: Calibration = {
@@ -45,69 +27,6 @@ const calibration: Calibration = {
 };
 const programSha256 = "4d5ce7e0bf776bb0776fe0804fb91173095e5ffb2540120c59ca6bb9fd978eae";
 const inputs = [["7"], ["-3"], ["123456"]];
-
-export function sourceFingerprint(roots: ReadonlyArray<string>) {
-	const hash = createHash("sha256");
-	for (const root of roots) {
-		const directory = path.join(repositoryRoot, root);
-		for (const file of readdirSync(directory, { recursive: true, encoding: "utf8" })
-			.filter((name) => name.endsWith(".ts"))
-			.sort()) {
-			hash.update(`${root}/${file}\0`).update(readFileSync(path.join(directory, file)));
-		}
-	}
-	return hash.digest("hex");
-}
-
-export function compilerFingerprint() {
-	return sourceFingerprint(["src/compiler", "src/driver", "src/store"]);
-}
-
-/**
- * `--driver <exe>` measures a compiled driver instead of the driver on Node, and
- * `count` names the option that sets how many samples the experiment takes.
- */
-export function setup(
-	experiment: "sequence" | "watch",
-	count: { readonly option: string; readonly standard: number },
-) {
-	const { values } = parseArgs({
-		options: {
-			pack: { type: "string" },
-			driver: { type: "string" },
-			[count.option]: { type: "string", default: String(count.standard) },
-		},
-	}) as { values: Record<string, string | undefined> };
-	const samples = Number(values[count.option]);
-	if (!Number.isSafeInteger(samples) || samples < 1)
-		throw new Error(`--${count.option} takes a positive integer`);
-	const pack = resolvePack(values.pack);
-	const driver = values.driver === undefined ? undefined : path.resolve(values.driver);
-	const compilerSha256 = compilerFingerprint();
-	const manifest = captureRunManifest(
-		"large-edits",
-		{
-			experiment,
-			calibration,
-			seed: 1,
-			fraction: 1,
-			inputs,
-			workers: "auto",
-			nice: 15,
-			compilerSha256,
-			[count.option]: samples,
-			host:
-				driver === undefined
-					? { name: "node" }
-					: { name: "native", sha256: sha256(readFileSync(driver)) },
-		},
-		{ pack },
-	);
-	const parent = path.join(repositoryRoot, ".cache/poc/large-edits");
-	mkdirSync(parent, { recursive: true });
-	const scratch = mkdtempSync(path.join(parent, `${experiment}-`));
-	return { pack, driver, samples, manifest, scratch, compilerSha256 };
-}
 
 export function fixture(scratch: string) {
 	const graph = readLegacyGraph(
