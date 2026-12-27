@@ -210,8 +210,8 @@ test.each([
 ])(
 	"links every source builtin for a loader that leaves through an alias: %s",
 	(source) => {
-		for (const { inputs } of load(source, false, HOST_ALIASES))
-			expect(inputs.imports.map(({ specifier }) => specifier)).toEqual(
+		for (const { shape } of load(source, false, HOST_ALIASES))
+			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
 				sourceNodeModuleIds,
 			);
 	},

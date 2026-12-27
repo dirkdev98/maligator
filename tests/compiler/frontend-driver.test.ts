@@ -209,6 +209,19 @@ test("accepts a TypeScript optional destructuring parameter", () => {
 });
 
 test.for([
+	["arguments", true],
+	['"arguments"', false],
+] as const)(
+	"a class key named %s has the written arguments binding flag",
+	([key, usesArguments]) => {
+		const {
+			functions: [written],
+		} = parsed(`function open() { return class { ${key}; }; }`);
+		expect((written!.body[Header.flags]! & BodyFlag.arguments) !== 0).toBe(usesArguments);
+	},
+);
+
+test.for([
 	"interface Parcel {}",
 	"type Parcel = number;",
 	"declare const parcel: number;",

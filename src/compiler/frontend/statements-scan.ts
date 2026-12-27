@@ -31,7 +31,7 @@ export class PatternProbe {
 
 	/** Advances a marked scanner past a bracketed type or binding before the mark is rewound. */
 	skipBrackets(scanner: Scanner): boolean {
-		const ends = (this.#ends ??= new Map());
+		const ends = (this.#ends ??= new Map<number, number>());
 		const known = ends.get(scanner.tokenStart);
 		if (known !== undefined) scanner.pos = known;
 		else if (scanner.tokenStart >= this.#endsThrough) {

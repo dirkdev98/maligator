@@ -237,7 +237,7 @@ export function moduleLoaders(
 	const paths = ["", ".", ".."];
 	const files = new Map<string, ImportRecord>();
 	const required: Array<{ text: string; at: number; guessed?: true }> = [];
-	const resolved = new Map<string, ImportRecord>();
+	const resolved: Array<{ specifier: string; at: number }> = [];
 	const literals = new Map<number, string>();
 	const createdRequires = new Map<number, string>();
 	const createdImports = new Map<string, number>();
@@ -283,6 +283,15 @@ export function moduleLoaders(
 			...(guessed ? { guessed } : {}),
 		});
 	}
+	const resolvedFiles = new Map<string, ImportRecord>();
+	for (const { specifier, at } of resolved.sort((left, right) => left.at - right.at))
+		if (!files.has(specifier))
+			resolvedFiles.set(specifier, {
+				...place(at),
+				names: [],
+				specifier,
+				resolveOnly: true,
+			});
 	for (const { local, read, isDeclared } of options.exported) {
 		const isHost = scope.get(local)?.kind === "host";
 		const slot = isHost ? moduleSlot(names.intern(local)) : shared.get(local);
@@ -351,10 +360,7 @@ export function moduleLoaders(
 		workerRequests: workerRequests
 			.sort((left, right) => left.order - right.order)
 			.map(({ order: _order, ...request }) => request),
-		imports: [
-			...files.values(),
-			...[...resolved.values()].filter(({ specifier }) => !files.has(specifier)),
-		],
+		imports: [...files.values(), ...resolvedFiles.values()],
 	};
 
 	function addBody(
@@ -511,6 +517,16 @@ export function moduleLoaders(
 		return isLogical;
 	}
 
+	/** Whether the assignment at the current operation is that of the head of a loop. */
+	function isInHead(reader: BodyReader): boolean {
+		const { pc } = reader;
+		reader.seek(pc - 1);
+		if (reader.op === HirOp.BindingName) reader.seek(pc - 2);
+		const { op } = reader;
+		reader.seek(pc);
+		return op === HirOp.LoopValue;
+	}
+
 	function store(
 		reader: BodyReader,
 		frame: number,
@@ -541,6 +557,8 @@ export function moduleLoaders(
 			reader.localKind(operand) === LocalKind.const
 		)
 			values.set(to, Value.constant, input);
+		// The head of a loop also counts as a read of the variable that it assigns.
+		if (op === HirOp.WriteBinding && isInHead(reader)) handOn(same(to, at));
 		if (op === HirOp.SetBinding) take();
 		if (op === HirOp.SetBinding || op === HirOp.WriteBinding) give(same(input, at), at);
 	}
@@ -1028,12 +1046,7 @@ export function moduleLoaders(
 							? aliasedRequest(options.aliases, request, "require")
 							: request;
 					rewrite(argument, aliased);
-					resolved.set(aliased, {
-						...place(requestedAt),
-						names: [],
-						specifier: aliased,
-						resolveOnly: true,
-					});
+					resolved.push({ specifier: aliased, at: requestedAt });
 				}
 			}
 		}

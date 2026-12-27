@@ -1748,7 +1748,9 @@ class Parser {
 			case Token.Let:
 				if (!this.#startsDeclaration(isPart)) {
 					if (this.#strict && !(scanner.flags & TokenFlag.Escaped)) {
-						throw this.#invalid("`let` declaration not allowed here and `let` cannot be a regular var name in strict mode");
+						const message = "`let` declaration not allowed here and `let` cannot be a regular var name in strict mode";
+						if (isReservedWord(scanner.scan())) throw this.#invalid(message);
+						throw new Rejection("syntax", message, start, end);
 					}
 					break;
 				}
@@ -2680,7 +2682,8 @@ class Parser {
 		}
 		this.#expect(Token.OpenParen);
 		const resource = this.#resourceOp(true);
-		const isLexical = resource !== undefined || this.#at(Token.Const) || this.#startsDeclaration();
+		const isLexical = resource !== undefined || this.#at(Token.Const) ||
+			(this.#at(Token.Let) && this.#startsDeclaration());
 		const isVar = this.#at(Token.Var);
 		const iteration = (this.#patternProbe ??= new PatternProbe()).iteration(scanner, this.#checkpoints, isLexical || isVar);
 		if (iteration !== Token.Semicolon &&

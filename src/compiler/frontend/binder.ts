@@ -1271,8 +1271,12 @@ export class Binder {
 			const isUsed =
 				captured !== NEVER ||
 				(names[at + Name.function] === this.#level && names[at + Name.use]! > index);
-			// The `catch` takes the use for its own name, though the `var` goes past it.
-			const isGiven = mention?.isCaught && !isUsed ? undefined : mention?.isGiven;
+			// Where only such functions make the `var`, a `catch` takes that use for its own name.
+			const isTaken =
+				mention?.isCaught &&
+				!isUsed &&
+				writer.localKind(rows[row + Row.slot]!) === LocalKind.blockFunction;
+			const isGiven = isTaken ? undefined : mention?.isGiven;
 			const matters = isGiven !== undefined || (!isCell && captured !== NEVER);
 			if (matters && names[at + Name.function] === this.#level) {
 				let use = names[at + Name.use]!;

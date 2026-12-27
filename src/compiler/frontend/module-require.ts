@@ -169,8 +169,10 @@ function scanRequireFacts(
 					op !== HirOp.PeekNamed &&
 					op !== HirOp.GetElement &&
 					op !== HirOp.ElementMethod;
-				const alternate = receiver > 0 && moduleOpAt(peek, receiver - 1) === HirOp.RequireName
-					? peek.operand : undefined;
+				const alternate =
+					receiver > 0 && moduleOpAt(peek, receiver - 1) === HirOp.RequireName
+						? peek.operand
+						: undefined;
 				members.push({ pc, receiver, slot, key, writes, alternate });
 				break;
 			}
@@ -244,20 +246,25 @@ function projectReads(
 	sites: ReadonlyMap<number, ModuleRequireSite>,
 ): Projection {
 	const operations = new Map<number, ProjectedOperation>();
+	const starts = new Map<number, number>();
 	let entry: number | undefined;
 	for (const [member, { receiver, key, require }] of sites) {
 		reader.seek(receiver - 1);
 		const start = reader.position;
 		const memberOp = moduleOpAt(reader, member);
-		// Only the entry of an arrow function is at an access: the one that makes its value.
-		if (reader.position === reader.header(Header.entry)) entry = start;
+		// Only an arrow function has its entry at an access, where that makes its value.
+		starts.set(reader.position, start);
+		const found = reader.header(Header.entry);
+		if (found > start && found <= reader.position) entry = start;
 		const method = memberOp === HirOp.PeekNamed || memberOp === HirOp.ElementMethod;
-		const memberChain = moduleOpAt(reader, receiver + 1) === HirOp.Chain ? receiver + 1 : undefined;
+		const memberChain =
+			moduleOpAt(reader, receiver + 1) === HirOp.Chain ? receiver + 1 : undefined;
 		let direct = false;
 		let optionalCall: number | undefined;
 		if (method) {
 			const afterMember = moduleOpAt(reader, member + 1);
-			if (afterMember === HirOp.Chain || afterMember === HirOp.ChainLink) optionalCall = reader.pc;
+			if (afterMember === HirOp.Chain || afterMember === HirOp.ChainLink)
+				optionalCall = reader.pc;
 			if (afterMember === HirOp.TaggedMethod) {
 				const end = reader.pc + reader.operand;
 				edit(reader.pc, HirOp.TaggedTemplate, reader.operand, start);
@@ -290,7 +297,12 @@ function projectReads(
 			if (firstLink === undefined) edit(end, HirOp.RequireName);
 			else {
 				reader.seek(firstLink);
-				edit(firstLink, HirOp.Chain, end - firstLink, firstLink === optionalCall ? start : reader.position);
+				edit(
+					firstLink,
+					HirOp.Chain,
+					end - firstLink,
+					firstLink === optionalCall ? start : reader.position,
+				);
 			}
 			edit(memberChain, HirOp.RequireName);
 		} else if (optionalCall !== undefined) {
@@ -301,6 +313,12 @@ function projectReads(
 		edit(receiver, HirOp.RequireName);
 		if (key !== undefined) edit(key, HirOp.RequireName);
 		edit(member, HirOp.RequireName);
+	}
+	// What changes `target[module.require]` is at that key, so where the name of it starts.
+	for (reader.seek(-1); reader.next();) {
+		const start = starts.get(reader.position);
+		if (start !== undefined && !operations.has(reader.pc))
+			edit(reader.pc, reader.op, reader.operand, start);
 	}
 	return { operations, entry };
 

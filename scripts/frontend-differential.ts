@@ -4,14 +4,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseModule, parseScript } from "meriyah";
+import type { ImportRecord } from "../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
 import { NameTable } from "../src/compiler/frontend/names.ts";
 import type { FamilyIr } from "../src/compiler/ir.ts";
 import { Op } from "../src/compiler/ir.ts";
+import { LOCKED_MEMBERS } from "../src/compiler/locked-members.generated.ts";
 import { optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
 import type { LoweredDeclaration } from "../src/compiler/lowered-declaration.ts";
-import { sourceNodeModuleIds } from "../src/compiler/node-host.ts";
+import { EMBED_SOURCE_MODULE, sourceNodeModuleIds } from "../src/compiler/node-host.ts";
 import { ALIAS_REQUEST_PREFIX } from "../src/compiler/request-names.ts";
 import type { RequestAliases } from "../src/compiler/request-names.ts";
 import { RUNTIME } from "../src/compiler/runtime-operations.ts";
@@ -341,16 +343,18 @@ function withoutNumbers(module: LoweredModule): LoweredModule {
 	}));
 }
 
+const sourceNodeModules: ReadonlySet<string> = new Set(sourceNodeModuleIds);
+
 /** Without the places of the built-ins that a load of any module links. */
 function withoutLoadPlaces(module: LoweredModule): LoweredModule {
-	const plain = (imports: LoweredModule["inputs"]["imports"]) =>
-		imports.map((record) =>
-			record.dynamicOnly &&
-			record.namespace &&
-			sourceNodeModuleIds.includes(record.specifier)
-				? { ...record, line: 0, column: 0 }
-				: record,
-		);
+	const plain = <Row extends Pick<ImportRecord, "require">>(
+		imports: ReadonlyArray<Row>,
+	): ReadonlyArray<Row> =>
+		imports.map((row) => {
+			const { dynamicOnly, namespace, specifier = "" }: Partial<ImportRecord> = row;
+			const isAnyLoad = dynamicOnly && namespace && sourceNodeModules.has(specifier);
+			return isAnyLoad ? { ...row, line: 0, column: 0 } : row;
+		});
 	return {
 		...module,
 		inputs: { ...module.inputs, imports: plain(module.inputs.imports) },
@@ -359,6 +363,18 @@ function withoutLoadPlaces(module: LoweredModule): LoweredModule {
 			const { outline } = analyzed;
 			return { ...analyzed, outline: { ...outline, imports: plain(outline.imports) } };
 		},
+	};
+}
+
+/** Without where the body of the module ends, and what tells whether that is in the cache. */
+function withoutModuleEnd(module: LoweredModule): LoweredModule {
+	const declarations = module.declarations.map((each) =>
+		each.name === "<module>" ? { ...each, end: 0, identity: "" } : each,
+	);
+	return {
+		...module,
+		declarations,
+		inputs: { ...module.inputs, lineStarts: new Int32Array(0) },
 	};
 }
 
@@ -381,8 +397,12 @@ function withoutSpans(module: LoweredModule): LoweredModule {
 /** A difference that stays until the switch, as the control is wrong or nothing can tell. */
 interface Exclusion {
 	readonly name: string;
-	/** Whether it is all that differs in the program. */
-	readonly covers: (input: SourceInput, found: Difference, policy: Policy) => boolean;
+	/** Whether it can be what differs, and all of it if there is no other form to compare. */
+	readonly covers?: (input: SourceInput, found: Difference, policy: Policy) => boolean;
+	/** The program in a form where the frontends agree, if it has what they differ in. */
+	readonly rewrite?: (input: SourceInput) => string | undefined;
+	/** The records in a form where the frontends agree. */
+	readonly without?: Comparison["without"];
 }
 
 const isTyped = ({ file }: SourceInput) => file.endsWith(".ts");
@@ -393,9 +413,14 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	{
 		name: "the engine and the candidate accept it",
 		covers: (input, found) =>
-			found.candidate === "accepts" &&
-			found.control.startsWith("rejects") &&
-			engineAccepts(input.goal, input.text, isTyped(input)) === true,
+			// What the host lacks is only told of a program that is right otherwise.
+			found.control.startsWith(
+				found.candidate === "accepts"
+					? "rejects"
+					: found.candidate.startsWith("rejects as unsupported")
+						? "rejects as syntax"
+						: "nothing",
+			) && engineAccepts(input.goal, input.text, isTyped(input)) === true,
 	},
 	{
 		name: "the engine and the candidate reject it",
@@ -406,28 +431,14 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 				: isTyped(input) && engineAccepts(input.goal, input.text, true) !== true),
 	},
 	{
-		name: "an overload of a generator is no TypeScript, though its types can be erased",
-		covers: (input, found, policy) => {
-			const text = withoutOverloads(input.text);
-			return (
-				isTyped(input) &&
-				found.candidate.startsWith("rejects") &&
-				text !== input.text &&
-				differenceOf({ ...input, text }, policy) === undefined
-			);
-		},
+		name: "a generator or accessor without a body is no TypeScript, though its types can be erased",
+		covers: (input, found) => isTyped(input) && found.candidate.startsWith("rejects"),
+		rewrite: withoutOverloads,
 	},
 	{
 		name: "the type eraser takes a case in parentheses for the head of an arrow",
-		covers: (input, found, policy) => {
-			const text = input.text.replace(/\bcase\s*(?=\()/g, "case 0, ");
-			return (
-				isTyped(input) &&
-				found.control.startsWith("rejects") &&
-				text !== input.text &&
-				differenceOf({ ...input, text }, policy) === undefined
-			);
-		},
+		covers: (input, found) => isTyped(input) && found.control.startsWith("rejects"),
+		rewrite: ({ text }) => text.replace(/\bcase\s*(?=\()/g, "case 0, "),
 	},
 	{
 		name: "a file is a module as it can't be CommonJS",
@@ -450,11 +461,14 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			if (untyped === undefined || isVerdict(found)) return false;
 			const file = `case.${goal === "module" ? "mjs" : goal === "commonjs" ? "cjs" : "js"}`;
 			const plain = { file, goal, text: untyped };
-			return (
-				[untyped, withoutEmptyStatements(plain, text)].some(
-					(untyped) => differenceOf(input, policy, { untyped }) === undefined,
-				) && differenceOf(plain, policy) === undefined
-			);
+			if (
+				[untyped, withoutEmptyStatements(plain, text)].every(
+					(untyped) => differenceOf(input, policy, { untyped }) !== undefined,
+				)
+			)
+				return false;
+			const left = differenceOf(plain, policy);
+			return left === undefined || exclusionOf(plain, left, policy) !== undefined;
 		},
 	},
 	{
@@ -470,64 +484,89 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	},
 	{
 		name: "declarations of one name have the numbers of their place in the source",
-		covers: (input, found, policy) =>
-			/\.ir\.(?:bindings|vectors\[\])\[\]$/.test(found.group) &&
-			differenceOf(input, policy, { without: withoutNumbers }) === undefined,
+		without: withoutNumbers,
 	},
 	{
 		name: "the body of a for-in loop comes before what it goes over",
-		covers: (input, _, policy) => {
-			const text = withoutKeyLoops(input);
-			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
-		},
+		rewrite: withoutKeyLoops,
 	},
 	{
 		name: "the var in a catch that has its name assigns no other one",
-		covers: (input, _, policy) => {
-			const text = withoutCatchVariables(input);
-			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
-		},
+		rewrite: withoutCatchVariables,
 	},
 	{
 		name: "the object of a with can take what a var gets",
-		covers: (input, _, policy) => {
-			const text = withoutNamedFunctions(input);
-			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
-		},
+		rewrite: withoutNamedFunctions,
 	},
 	{
 		name: "a CommonJS file that a loop opens has no place ahead of it",
-		covers: (input, _, policy) =>
-			input.goal === "commonjs" &&
-			/^(?:for|while|do)\b/.test(input.text) &&
-			differenceOf({ ...input, text: ` ${input.text}` }, policy) === undefined,
+		rewrite: ({ goal, text }) =>
+			goal === "commonjs" && /^(?:for|while|do)\b/.test(text) ? ` ${text}` : undefined,
 	},
 	{
 		name: "a load of any module is at another part of the code that does it",
-		covers: (input, { group }, policy) =>
-			/^\$\.inputs\.imports\[\]\.(?:column|line)$/.test(group) &&
-			differenceOf(input, policy, { without: withoutLoadPlaces }) === undefined,
+		without: withoutLoadPlaces,
 	},
 	{
 		name: "a loader that the head of a for statement only reads goes nowhere",
-		covers: (input, _, policy) => {
-			const text = withoutLoopValues(input);
-			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
-		},
+		rewrite: withoutLoopValues,
+	},
+	{
+		name: "a class or what a catch gets can become a loader",
+		rewrite: withoutLoaderNames,
 	},
 	{
 		name: "adding to require passes it on",
-		covers: (input, _, policy) => {
-			const text = input.text.replace(
-				/\b(require|module)\s*([-+*/%&|^]|\*\*|<<|>>>?)=(?!=)/g,
-				"$1 = $1 $2 ",
-			);
-			return (
-				input.goal === "commonjs" &&
-				text !== input.text &&
-				differenceOf({ ...input, text }, policy) === undefined
-			);
-		},
+		rewrite: ({ goal, text }) =>
+			goal === "commonjs"
+				? text.replace(
+						/\b(require|module)\s*([-+*/%&|^]|\*\*|<<|>>>?)=(?!=)/g,
+						"$1 = $1 $2 ",
+					)
+				: undefined,
+	},
+	{
+		name: "a var leaves the require of the file until it is assigned",
+		rewrite: ({ goal, text }) =>
+			goal === "commonjs"
+				? text
+						.replace(/\bvar(\s+)require(?=\s*(?:[;}\n]|$))/g, "var$1requirf")
+						.replace(/\bvar(?=\s+require\s*=)/g, "   ")
+				: undefined,
+	},
+	{
+		name: "the link of module?.require makes a block without any code",
+		rewrite: ({ goal, text }) =>
+			goal === "commonjs"
+				? text.replace(
+						/\bmodule(\s*)\?\.(\s*\[)?/g,
+						(_, space: string, bracket?: string) => `module${space}${bracket ?? "."}`,
+					)
+				: undefined,
+	},
+	{
+		name: "a function in a block of a CommonJS file has the name of a built-in",
+		rewrite: withBlockFunctionVars,
+	},
+	{
+		name: "what follows the first argument of a call of async is at another place",
+		rewrite: withoutAsyncCalls,
+	},
+	{
+		name: "an empty pattern splits the text of its statement",
+		rewrite: withoutEmptyPatterns,
+	},
+	{
+		name: "a file that embeds assets ends in a semicolon more",
+		covers: ({ text }) => text.includes(EMBED_SOURCE_MODULE),
+		without: withoutModuleEnd,
+	},
+	{
+		name: "a var of a script called process is that of the host",
+		rewrite: ({ goal, text }) =>
+			(goal === "sloppy" || goal === "strict") && /\bvar\b/.test(text)
+				? text.replace(/\bprocess\b/g, "procesz")
+				: undefined,
 	},
 	{
 		name: "the optimizer loses the flow of a function called __proto__",
@@ -536,13 +575,52 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	},
 ];
 
+const SEVERAL = "more than one of the others";
+
 /** The name of the exclusion that a difference falls under. */
 export function exclusionOf(
 	input: SourceInput,
 	found: Difference,
 	policy: Policy = {},
 ): string | undefined {
-	return EXCLUSIONS.find(({ covers }) => covers(input, found, policy))?.name;
+	const others: Array<Exclusion> = [];
+	for (const exclusion of EXCLUSIONS) {
+		const { name, covers, rewrite, without } = exclusion;
+		if (covers?.(input, found, policy) === false) continue;
+		if (rewrite === undefined && without === undefined) return name;
+		if (isEqualIn(input, [exclusion], policy)) return name;
+		others.push(exclusion);
+	}
+	return isEqualIn(input, others, policy) ? SEVERAL : undefined;
+}
+
+/** Whether the frontends accept a program and agree on it in the form that `exclusions` give it. */
+function isEqualIn(
+	input: SourceInput,
+	exclusions: ReadonlyArray<Exclusion>,
+	policy: Policy,
+): boolean {
+	let { text } = input;
+	let without = (module: LoweredModule) => module;
+	for (const { rewrite, without: next } of exclusions) {
+		text = rewrite?.({ ...input, text }) ?? text;
+		if (next === undefined) continue;
+		const last = without;
+		without = (module) => next(last(module));
+	}
+	const written = { ...input, text };
+	const isSame =
+		text === input.text && exclusions.every((each) => each.without === undefined);
+	return (
+		!isSame &&
+		differenceOf(written, policy, { without }) === undefined &&
+		observe(written, () =>
+			lowerCandidateModule(input.file, "dependency", text, {
+				...analyzeOptions(input.goal),
+				...policy,
+			}),
+		).status === "accepted"
+	);
 }
 
 /** The program without the semicolons that are statements of their own, unless `text` has them. */
@@ -620,12 +698,92 @@ function withoutLoopValues(input: SourceInput): string | undefined {
 	return ends.length === 0 ? undefined : text;
 }
 
-/** The program without the `*` of each generator that has no body. */
-function withoutOverloads(text: string): string {
+/** The program without the `*`, `get` or `set` of each function that has no body. */
+function withoutOverloads({ text }: SourceInput): string {
 	return text.replace(
-		/(\bfunction\s*|[{;}]\s*)\*(?=\s*[\w$]+\s*\([^(){}]*\)\s*(?::[^{}=;]*)?(?:[;}\n]|$))/g,
+		/(\bfunction\s*|[{;}]\s*)(\*|[gs]et\b)(?=\s*[\w$]+\s*\([^(){}]*\)\s*(?::[^{}=;]*)?(?:[;}\n]|$))/g,
 		"$1 ",
 	);
+}
+
+/** The program with a `let` for each class declaration and for what each `catch` gets. */
+function withoutLoaderNames(input: SourceInput): string | undefined {
+	if (!/require|getBuiltinModule/i.test(input.text)) return undefined;
+	return edited(input, ({ kind, start, end, children }, insert) => {
+		const part = (field: string) => children.find((child) => child.field === field);
+		const name = part("id") ?? part("param");
+		if (name === undefined) return;
+		const written = input.text.slice(name.start, name.end);
+		if (kind === "ClassDeclaration") {
+			insert(start, `let ${written} = `);
+			insert(end, ";");
+		} else if (kind === "CatchClause") {
+			insert(name.start, "$0", name.end);
+			insert(part("body")!.start + 1, ` let ${written} = $0;`);
+		}
+	});
+}
+
+/** The program with a declaration of the `var` of each block function called as a built-in. */
+function withBlockFunctionVars(input: SourceInput): string | undefined {
+	if (input.goal !== "commonjs") return undefined;
+	return edited(input, ({ kind, end, children }, insert) => {
+		const body = /Function/.test(kind)
+			? children.find(({ field }) => field === "body")
+			: undefined;
+		if (kind !== "Program" && body?.kind !== "BlockStatement") return;
+		const inner = (body?.children ?? children).flatMap((statement) =>
+			/Function/.test(statement.kind) ? [] : [statement],
+		);
+		for (const span of inner)
+			if (/^(?:Function|Arrow|Method|Property|Static|Class)/.test(span.kind)) {
+				const name = span.children.find(({ field }) => field === "id");
+				if (span.kind !== "FunctionDeclaration" || name === undefined) continue;
+				const written = input.text.slice(name.start, name.end);
+				if (LOCKED_MEMBERS.has(written))
+					insert(body === undefined ? end : body.end - 1, `;var ${written};`);
+			} else inner.push(...span.children);
+	});
+}
+
+/** The program where each function called `async` has another name. */
+function withoutAsyncCalls(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, children }, insert) => {
+		const callee = children.find(({ field }) => field === "callee");
+		if (kind === "CallExpression" && callee?.kind === "Identifier")
+			if (input.text.startsWith("async", callee.start))
+				insert(callee.start, "asynk", callee.start + 5);
+	});
+}
+
+/** The program with a name in each empty pattern of a `var`. */
+function withoutEmptyPatterns(input: SourceInput): string | undefined {
+	return edited(input, (declaration, insert) => {
+		if (!isVariables(input, declaration)) return;
+		for (const { children } of declaration.children)
+			for (const part of children)
+				if (part.field === "id")
+					for (const { kind, start, children } of spansIn(part))
+						if (/^(?:Array|Object)Pattern$/.test(kind) && children.length === 0)
+							insert(start + 1, "$0");
+	});
+}
+
+type Insert = (at: number, text: string, end?: number) => void;
+
+/** The program with what `visit` puts in, or in the place of something, for its nodes. */
+function edited(
+	input: SourceInput,
+	visit: (span: SyntaxSpan, insert: Insert) => void,
+): string | undefined {
+	const root = readSyntaxFor(input.file, input.goal)(input.text);
+	const edits: Array<{ at: number; text: string; end: number }> = [];
+	for (const span of root === undefined ? [] : spansIn(root))
+		visit(span, (at, text, end = at) => edits.push({ at, text, end }));
+	let { text } = input;
+	for (const { at, text: by, end } of edits.sort((left, right) => right.at - left.at))
+		text = text.slice(0, at) + by + text.slice(end);
+	return edits.length === 0 ? undefined : text;
 }
 
 /**
@@ -634,25 +792,23 @@ function withoutOverloads(text: string): string {
  * of that.
  */
 function withoutKeyLoops(input: SourceInput): string | undefined {
-	const root = readSyntaxFor(input.file, input.goal)(input.text);
-	if (root === undefined) return undefined;
-	let { text } = input;
 	const isVariable = isVariables.bind(undefined, input);
-	for (const { kind, children } of spansIn(root)) {
-		if (kind !== "ForInStatement") continue;
+	const hasCell = ({ kind }: SyntaxSpan) =>
+		kind === "TaggedTemplateExpression" || kind === "MetaProperty";
+	return edited(input, ({ kind, children }, insert) => {
+		if (kind !== "ForInStatement") return;
 		const part = (field: string) => children.find((child) => child.field === field)!;
 		const [left, right, body] = [part("left"), part("right"), part("body")];
-		const hasCell = ({ kind }: SyntaxSpan) =>
-			kind === "TaggedTemplateExpression" || kind === "MetaProperty";
 		const matters =
 			(isVariable(left) && spansIn(body).some(isVariable)) ||
 			([left, right].some((ahead) => spansIn(ahead).some(hasCell)) &&
 				spansIn(body).some(hasCell));
-		if (!matters) continue;
-		const between = text.slice(left.end, right.start).replace(/\bin\b/, "of");
-		text = text.slice(0, left.end) + between + text.slice(right.start);
-	}
-	return text === input.text ? undefined : text;
+		if (!matters) return;
+		const between = input.text.slice(left.end, right.start).replace(/\bin\b/, "of");
+		// Unlike an `in`, an `of` has no comma after it.
+		insert(left.end, `${between}(`, right.start);
+		insert(right.end, ")");
+	});
 }
 
 function readSyntaxFor(file: string, goal: Goal) {
