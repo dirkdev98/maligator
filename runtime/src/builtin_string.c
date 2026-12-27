@@ -995,10 +995,6 @@ static MalValue mal_builtin_string_from_codes(
     return mal_value_from_string(mal_string_new_owned(&vm->heap, code_units, length));
 }
 
-MalValue mal_builtin_string_from_codes_numbers(MalVm *vm, const f64 *numbers, i32 count, bool code_points) {
-    return mal_builtin_string_from_codes(vm, nullptr, numbers, count, code_points);
-}
-
 static MalValue mal_builtin_string_from_char_code(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     return mal_builtin_string_from_codes(vm, args, nullptr, arg_count, false);
 }
@@ -1310,34 +1306,6 @@ MalCompletion mal_builtin_string_char_code_at_direct_slow(
         return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
     }
     return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
-}
-
-MalCompletion mal_builtin_string_char_code_at_direct_in_bounds(
-    MalVm *vm,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    f64 position,
-    MalStringLeafReadCache *leaf_cache
-) {
-    if (arg_count == 1 && mal_value_is_string(this_value) &&
-        mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
-            mal_builtin_string_prototype_char_code_at) {
-        assert(position >= 0 &&
-               position < (f64) mal_string_length(mal_value_to_string(this_value)) &&
-               trunc(position) == position);
-        MalValue result = mal_builtin_string_char_code_at_cached_in_bounds(
-            vm, leaf_cache, this_value, (usize) position);
-        return (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = result,
-        };
-    }
-
-    return mal_vm_call_cached_checked(
-        vm, callee, this_value, args, arg_count);
 }
 
 bool mal_string_unit_span_rope(MalString *string, MalStringUnitSpan *span) {
@@ -1817,27 +1785,6 @@ static MalValue mal_builtin_string_prototype_substring(MalVm *vm, MalValue this_
 }
 
 
-bool mal_builtin_string_span_character(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue position, MalStringCharacterOp operation, MalValue *out
-) {
-    MalNativeFunctionCallback expected;
-    switch (operation) {
-        case MAL_STRING_CHARACTER_AT: expected = mal_builtin_string_prototype_at; break;
-        case MAL_STRING_CHARACTER_CHAR_AT: expected = mal_builtin_string_prototype_char_at; break;
-        case MAL_STRING_CHARACTER_CHAR_CODE_AT: expected = mal_builtin_string_prototype_char_code_at; break;
-        case MAL_STRING_CHARACTER_CODE_POINT_AT: expected = mal_builtin_string_prototype_code_point_at; break;
-        default: return false;
-    }
-    f64 offset;
-    if ((!locked && (!mal_value_is_native_function_object(callee) ||
-         mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != expected)) ||
-        !mal_ops_try_primitive_to_number(position, &offset)) return false;
-    *out = mal_builtin_string_character_numeric(vm, mal_value_to_string(subject), start, end,
-        offset, operation);
-    return true;
-}
-
 static inline f64 mal_builtin_string_search_offset(MalValue position, MalStringSearchOp operation) {
     if (!mal_value_is_undefined(position)) return mal_ops_to_number(position);
     return operation == MAL_STRING_SEARCH_ENDS_WITH || operation == MAL_STRING_SEARCH_LAST_INDEX_OF
@@ -1903,36 +1850,6 @@ bool mal_builtin_string_span_search(
     return true;
 }
 
-bool mal_builtin_string_span_equal(MalValue subject_value, usize start, usize end, MalValue other_value) {
-    if (!mal_value_is_string(other_value)) return false;
-    MalString *other = mal_value_to_string(other_value);
-    usize length = end - start;
-    if (mal_string_length(other) != length) return false;
-    MalStringIterator left_iterator, right_iterator;
-    mal_string_iterator_init(&left_iterator, mal_value_to_string(subject_value), start, length);
-    mal_string_iterator_init(&right_iterator, other, 0, length);
-    MalStringSegment left = {0}, right = {0};
-    usize left_index = 0, right_index = 0;
-    bool equal = true;
-    for (usize index = 0; index < length; index++) {
-        if (left_index == left.length) {
-            if (!mal_string_iterator_next(&left_iterator, &left)) { equal = false; break; }
-            left_index = 0;
-        }
-        if (right_index == right.length) {
-            if (!mal_string_iterator_next(&right_iterator, &right)) { equal = false; break; }
-            right_index = 0;
-        }
-        if (mal_string_segment_code_unit_at(&left, left_index++) != mal_string_segment_code_unit_at(&right, right_index++)) {
-            equal = false;
-            break;
-        }
-    }
-    mal_string_iterator_dispose(&left_iterator);
-    mal_string_iterator_dispose(&right_iterator);
-    return equal;
-}
-
 static MalValue mal_builtin_string_prototype_substr(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     return mal_builtin_string_range(vm, this_value, args, arg_count, MAL_STRING_RANGE_SUBSTR);
 }
@@ -1952,17 +1869,6 @@ static MalValue mal_builtin_string_prototype_locale_compare(MalVm *vm, MalValue 
         vm, string_value, 0, mal_string_length(string), that, locales, options);
 }
 
-MalValue mal_builtin_string_locale_compare_prepared(MalVm *vm, MalValue receiver, MalValue that, const byte *locale, usize locale_length, u8 options) {
-    MalValue roots[2] = {receiver, that};
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 2);
-    MalString *string = mal_builtin_string_this_to_string(vm, roots[0]);
-    MalValue result = vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined()
-        : mal_intl_locale_compare_prepared(vm, mal_value_from_string(string), roots[1], locale, locale_length, options);
-    mal_gc_unroot(&root_span);
-    return result;
-}
-
 MalValue mal_builtin_string_locale_compare_prepared_tag(MalVm *vm, MalValue receiver, MalValue that, MalString *locale, u8 options) {
     MalValue roots[2] = {receiver, that};
     MalRootSpan root_span;
@@ -1972,27 +1878,6 @@ MalValue mal_builtin_string_locale_compare_prepared_tag(MalVm *vm, MalValue rece
         : mal_intl_locale_compare_prepared_tag(vm, mal_value_from_string(string), roots[1], locale, options);
     mal_gc_unroot(&root_span);
     return result;
-}
-
-bool mal_builtin_string_span_locale_compare(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue that, MalValue locales, MalValue options, MalValue *out) {
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_string_prototype_locale_compare)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end || end > mal_string_length(mal_value_to_string(subject))) return false;
-    *out = mal_intl_locale_compare_range(vm, subject, start, end - start, that, locales, options);
-    return true;
-}
-
-bool mal_builtin_string_span_locale_compare_prepared(
-    MalVm *vm, MalValue subject, usize start, usize end, MalValue that,
-    const byte *locale, usize locale_length, u8 options, MalValue *out) {
-    if (!mal_value_is_string(subject) || start > end || end > mal_string_length(mal_value_to_string(subject))) return false;
-    *out = mal_intl_locale_compare_prepared_range(vm, subject, start, end - start, that, locale, locale_length, options);
-    return true;
 }
 
 static bool mal_builtin_string_ascii_units(const c16 *source, usize length) {
@@ -2070,14 +1955,6 @@ static MalValue mal_builtin_string_normalize_range_impl(
     return result;
 }
 
-MalValue mal_builtin_string_normalize_known(MalVm *vm, MalString *string, bool compatibility, bool compose) {
-    MalBuiltinRootedString root;
-    mal_builtin_string_root_init(&root, string);
-    MalValue result = mal_builtin_string_normalize_range_impl(vm, string, 0, mal_string_length(string), compatibility, compose);
-    mal_builtin_string_root_dispose(&root);
-    return result;
-}
-
 static bool mal_builtin_string_normalize_form(MalVm *vm, MalValue value, bool *compatibility, bool *compose) {
     *compatibility = false;
     *compose = true;
@@ -2116,21 +1993,6 @@ static MalValue mal_builtin_string_prototype_normalize(MalVm *vm, MalValue this_
     MalString *string = mal_builtin_string_this_to_string(vm, this_value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     return mal_builtin_string_normalize_range(vm, string, 0, mal_string_length(string), arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED);
-}
-
-bool mal_builtin_string_span_normalize(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue form, MalValue *out
-) {
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_string_prototype_normalize)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject))) return false;
-    *out = mal_builtin_string_normalize_range(vm, mal_value_to_string(subject), start, end - start, form);
-    return true;
 }
 
 static bool mal_builtin_string_concat_range_direct(
@@ -2253,46 +2115,6 @@ done:
     mal_gc_native_rooted_end(vm);
     mal_rooted_string_parts_dispose(&parts);
     return result;
-}
-
-#define MAL_STRING_SPAN_CONCAT_MAX_ARGUMENTS 32
-
-bool mal_builtin_string_span_concat(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    const MalValue *args, i32 arg_count, MalValue *out
-) {
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_string_prototype_concat)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject)) ||
-        arg_count < 0 || arg_count > MAL_STRING_SPAN_CONCAT_MAX_ARGUMENTS) return false;
-    for (i32 i = 0; i < arg_count; i++) {
-        if (mal_value_is_object(args[i]) || mal_value_is_symbol(args[i])) return false;
-    }
-    MalValue roots[MAL_STRING_SPAN_CONCAT_MAX_ARGUMENTS + 1];
-    roots[0] = subject;
-    for (i32 i = 0; i < arg_count; i++) roots[i + 1] = args[i];
-    MalRootSpan span;
-    mal_gc_root(&span, roots, arg_count + 1);
-    *out = MAL_VALUE_UNDEFINED;
-    usize total = end - start;
-    for (i32 i = 0; i < arg_count; i++) {
-        MalString *part = mal_builtin_string_coerce(vm, roots[i + 1]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-        roots[i + 1] = mal_value_from_string(part);
-        if (!mal_checked_size_add(total, mal_string_length(part), MAL_STRING_MAX_CODE_UNITS, &total)) {
-            mal_builtin_string_throw_length(vm);
-            goto done;
-        }
-    }
-    if (!mal_builtin_string_concat_range_direct(vm, mal_value_to_string(roots[0]), start, end - start, roots + 1, arg_count, out))
-        mal_builtin_string_throw_length(vm);
-done:
-    mal_gc_unroot(&span);
-    return true;
 }
 
 MalValue mal_builtin_string_html_known(
@@ -3172,251 +2994,8 @@ static MalValue mal_builtin_string_prototype_to_lower_case(MalVm *vm, MalValue t
     return mal_builtin_string_case_impl(vm, this_value, false, false, MAL_VALUE_UNDEFINED);
 }
 
-bool mal_builtin_string_span_case(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    bool upper, MalValue *out
-) {
-    MalNativeFunctionCallback expected = upper
-        ? mal_builtin_string_prototype_to_upper_case : mal_builtin_string_prototype_to_lower_case;
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != expected)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject))) return false;
-    *out = mal_builtin_string_case_range(vm, mal_value_to_string(subject), start, end - start, upper, MAL_UNICODE_LOCALE_ROOT);
-    return true;
-}
-
-static inline MalValue string_guarded_method_fallback(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 arg_count
-) {
-    return mal_vm_call_cached_value(vm, callee, receiver, args, arg_count);
-}
-
-static __attribute__((noinline)) MalValue string_guarded_search_call(
-    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 arg_count
-) {
-    MalValue result;
-    if (mal_builtin_string_span_search(
-            vm, callee, true, receiver, 0, mal_string_length(mal_value_to_string(receiver)),
-            arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED,
-            arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED,
-            (MalStringSearchOp) (method - MAL_STRING_GUARDED_INDEX_OF), &result)) {
-        return result;
-    }
-    return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
-}
-
-static __attribute__((noinline)) MalValue string_guarded_range_call(
-    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 arg_count
-) {
-    MalValue first = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    MalValue second = arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
-    f64 start, end;
-    if (!mal_builtin_string_primitive_range_bounds(first, second, &start, &end)) {
-        return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
-    }
-    return mal_builtin_string_range_numeric(vm, mal_value_to_string(receiver), start, end,
-        method == MAL_STRING_GUARDED_SLICE ? MAL_STRING_RANGE_SLICE
-        : method == MAL_STRING_GUARDED_SUBSTRING ? MAL_STRING_RANGE_SUBSTRING
-        : MAL_STRING_RANGE_SUBSTR);
-}
-
-// A position other than a number would run ToNumber, and the builtin flattens a rope once
-// for later reads, so both take the ordinary call with no observable step taken here.
-static __attribute__((noinline)) MalValue string_guarded_character_call(
-    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 arg_count
-) {
-    MalValue position = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    MalValue result;
-    if ((mal_value_is_undefined(position) || mal_ops_is_number(position)) &&
-        mal_builtin_string_character_direct(
-            vm, receiver, mal_value_is_undefined(position) ? 0.0 : mal_ops_number_as_f64(position),
-            method == MAL_STRING_GUARDED_CODE_POINT_AT ? MAL_STRING_CHARACTER_CODE_POINT_AT
-                                                       : MAL_STRING_CHARACTER_CHAR_AT,
-            &result)) {
-        return result;
-    }
-    return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
-}
-
 static MalValue mal_builtin_string_prototype_pad_start(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
 static MalValue mal_builtin_string_prototype_pad_end(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
-
-// A maximum length whose ToNumber could run user code or throw takes the ordinary call
-// with no observable step taken here. The filler converts inside the kernel, after
-// ToLength, exactly where the builtin converts it.
-static __attribute__((noinline)) MalValue string_guarded_pad_call(
-    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 arg_count
-) {
-    f64 target;
-    if (!mal_ops_try_primitive_to_number(arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED, &target)) {
-        return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
-    }
-    return mal_builtin_string_pad_numeric(vm, mal_value_to_string(receiver), target,
-        arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED, method == MAL_STRING_GUARDED_PAD_START);
-}
-
-// Every path leaves through a tail call, so this dispatch runs without a frame: a case
-// conversion that hits the atom cache never pays for the search and range paths' roots.
-MalValue mal_builtin_string_method_call(
-    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 arg_count
-) {
-    static const MalNativeFunctionCallback expected[] = {
-        [MAL_STRING_GUARDED_TO_LOWER_CASE] = mal_builtin_string_prototype_to_lower_case,
-        [MAL_STRING_GUARDED_TO_UPPER_CASE] = mal_builtin_string_prototype_to_upper_case,
-        [MAL_STRING_GUARDED_INDEX_OF] = mal_builtin_string_prototype_index_of,
-        [MAL_STRING_GUARDED_LAST_INDEX_OF] = mal_builtin_string_prototype_last_index_of,
-        [MAL_STRING_GUARDED_INCLUDES] = mal_builtin_string_prototype_includes,
-        [MAL_STRING_GUARDED_STARTS_WITH] = mal_builtin_string_prototype_starts_with,
-        [MAL_STRING_GUARDED_ENDS_WITH] = mal_builtin_string_prototype_ends_with,
-        [MAL_STRING_GUARDED_SLICE] = mal_builtin_string_prototype_slice,
-        [MAL_STRING_GUARDED_SUBSTRING] = mal_builtin_string_prototype_substring,
-        [MAL_STRING_GUARDED_SUBSTR] = mal_builtin_string_prototype_substr,
-        [MAL_STRING_GUARDED_CODE_POINT_AT] = mal_builtin_string_prototype_code_point_at,
-        [MAL_STRING_GUARDED_CHAR_AT] = mal_builtin_string_prototype_char_at,
-        [MAL_STRING_GUARDED_PAD_START] = mal_builtin_string_prototype_pad_start,
-        [MAL_STRING_GUARDED_PAD_END] = mal_builtin_string_prototype_pad_end,
-    };
-    if (!mal_value_is_string(receiver) || !mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
-            expected[method]
-#if MAL_REALMS
-        // Another realm's builtin creates its errors and results in that realm.
-        || mal_vm_callee_realm(vm, callee) != vm->current_realm
-#endif
-    ) {
-        return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
-    }
-    switch (method) {
-        case MAL_STRING_GUARDED_TO_LOWER_CASE:
-        case MAL_STRING_GUARDED_TO_UPPER_CASE:
-            return mal_builtin_string_case_known(
-                vm, mal_value_to_string(receiver), method == MAL_STRING_GUARDED_TO_UPPER_CASE,
-                MAL_UNICODE_LOCALE_ROOT);
-        case MAL_STRING_GUARDED_INDEX_OF:
-        case MAL_STRING_GUARDED_LAST_INDEX_OF:
-        case MAL_STRING_GUARDED_INCLUDES:
-        case MAL_STRING_GUARDED_STARTS_WITH:
-        case MAL_STRING_GUARDED_ENDS_WITH:
-            return string_guarded_search_call(vm, method, callee, receiver, args, arg_count);
-        case MAL_STRING_GUARDED_SLICE:
-        case MAL_STRING_GUARDED_SUBSTRING:
-        case MAL_STRING_GUARDED_SUBSTR:
-            return string_guarded_range_call(vm, method, callee, receiver, args, arg_count);
-        case MAL_STRING_GUARDED_CODE_POINT_AT:
-        case MAL_STRING_GUARDED_CHAR_AT:
-            return string_guarded_character_call(vm, method, callee, receiver, args, arg_count);
-        case MAL_STRING_GUARDED_PAD_START:
-        case MAL_STRING_GUARDED_PAD_END:
-            return string_guarded_pad_call(vm, method, callee, receiver, args, arg_count);
-    }
-    return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
-}
-
-bool mal_builtin_string_span_locale_case(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue locales, bool upper, MalValue *out
-) {
-    MalNativeFunctionCallback expected = upper
-        ? mal_builtin_string_prototype_to_locale_upper_case : mal_builtin_string_prototype_to_locale_lower_case;
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != expected)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject))) return false;
-    *out = mal_builtin_string_locale_case_range(vm, mal_value_to_string(subject), start, end - start, upper, locales);
-    return true;
-}
-
-static bool mal_builtin_string_ascii_case_chain_length_span_impl(
-    MalVm *vm,
-    MalValue upper_callee,
-    MalValue lower_callee,
-    MalValue subject,
-    i32 start,
-    i32 end,
-    u32 *length_out,
-    bool authority_invariant
-) {
-    if ((!authority_invariant &&
-         (!mal_value_is_native_function_object(upper_callee) ||
-          !mal_value_is_native_function_object(lower_callee) ||
-          mal_native_function_object_callback(
-              mal_value_to_native_function_object(upper_callee)) !=
-              mal_builtin_string_prototype_to_upper_case ||
-          mal_native_function_object_callback(
-              mal_value_to_native_function_object(lower_callee)) !=
-              mal_builtin_string_prototype_to_lower_case)) ||
-        !mal_value_is_string(subject) || start < 0 || end < start || end - start > 64) {
-        return false;
-    }
-#if MAL_REALMS
-    if (!authority_invariant &&
-        (mal_vm_callee_realm(vm, upper_callee) != vm->current_realm ||
-         mal_vm_callee_realm(vm, lower_callee) != vm->current_realm)) {
-        return false;
-    }
-#else
-    (void) vm;
-#endif
-    MalString *string = mal_value_to_string(subject);
-    if (mal_string_storage(string) == MAL_STRING_STORAGE_CONS ||
-        (usize) end > mal_string_length(string)) {
-        return false;
-    }
-    MalStringSegment segment;
-    if (!mal_string_try_get_segment(string, (usize) start, (usize) (end - start), &segment)) abort();
-    if (segment.latin1) {
-        u8 aggregate = 0;
-        for (usize i = 0; i < segment.length; i++) aggregate |= segment.latin1_units[i];
-        if (aggregate > 0x7f) return false;
-    } else if (!mal_builtin_string_ascii_units(segment.utf16_units, segment.length)) {
-        return false;
-    }
-    *length_out = (u32) (end - start);
-    return true;
-}
-
-bool mal_builtin_string_ascii_case_chain_length_span(
-    MalVm *vm,
-    MalValue upper_callee,
-    MalValue lower_callee,
-    MalValue subject,
-    i32 start,
-    i32 end,
-    u32 *length_out
-) {
-    return mal_builtin_string_ascii_case_chain_length_span_impl(
-        vm, upper_callee, lower_callee, subject, start, end, length_out, false);
-}
-
-bool mal_builtin_string_ascii_case_chain_length_span_locked(
-    MalVm *vm,
-    MalValue subject,
-    i32 start,
-    i32 end,
-    u32 *length_out
-) {
-    return mal_builtin_string_ascii_case_chain_length_span_impl(
-        vm,
-        MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED,
-        subject,
-        start,
-        end,
-        length_out,
-        true);
-}
 
 static usize mal_builtin_string_find_invalid_utf16(const MalString *string, usize start, usize length) {
     // One byte per unit cannot encode a surrogate. The flag may be clear on compact
@@ -3502,27 +3081,6 @@ static MalValue mal_builtin_string_prototype_to_well_formed(MalVm *vm, MalValue 
     MalString *string = mal_builtin_string_this_to_string(vm, this_value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     return mal_builtin_string_to_well_formed_known(vm, string);
-}
-
-bool mal_builtin_string_span_well_formed(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    bool repair, MalValue *out
-) {
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
-            (repair ? mal_builtin_string_prototype_to_well_formed : mal_builtin_string_prototype_is_well_formed))) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject))) return false;
-    MalString *string = mal_value_to_string(subject);
-    if (repair) {
-        *out = mal_builtin_string_to_well_formed_range(vm, string, start, end - start);
-    } else {
-        *out = mal_value_new_boolean(mal_builtin_string_find_invalid_utf16(string, start, end - start) == end - start);
-    }
-    return true;
 }
 
 // For an Object argument, GetMethod(arg, @@symbol) and, when present,
@@ -4217,143 +3775,6 @@ MalValue mal_builtin_string_split_direct(
         vm, receiver, args, arg_count, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
 }
 
-static bool mal_builtin_string_split_projection_impl(
-    MalVm *vm,
-    MalValue callee,
-    MalValue receiver,
-    MalValue separator_value,
-    const u32 *indices,
-    usize *starts,
-    usize *ends,
-    u32 output_count,
-    u32 *length_out,
-    bool identity_locked
-) {
-    // Primitive separators bypass the Symbol.split protocol in the builtin.
-    if (output_count > MAL_STRING_SPLIT_PROJECTION_MAX_OUTPUTS ||
-        !mal_value_is_string(receiver) || !mal_value_is_string(separator_value) ||
-        (!identity_locked &&
-         (!mal_value_is_native_function_object(callee) ||
-          mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
-              mal_builtin_string_prototype_split))) {
-        return false;
-    }
-    for (u32 i = 1; i < output_count; i++) {
-        if (indices[i - 1] >= indices[i]) return false;
-    }
-
-    MalString *string = mal_value_to_string(receiver);
-    MalString *separator = mal_value_to_string(separator_value);
-    usize separator_length = mal_string_length(separator);
-    if (separator_length == 0) return false;
-
-    MalValue roots[2];
-    roots[0] = receiver;
-    roots[1] = separator_value;
-    for (u32 i = 0; i < output_count; i++) { starts[i] = SIZE_MAX; ends[i] = SIZE_MAX; }
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 2);
-    mal_gc_native_rooted_begin(vm);
-
-    usize match_offsets[MAL_STRING_SPLIT_MATCH_PLAN_CAPACITY];
-    u32 match_count;
-    usize overflow_match_position;
-    bool plan_complete = mal_builtin_string_split_plan_matches(
-        string, separator, UINT32_MAX, match_offsets, &match_count,
-        &overflow_match_position);
-
-    usize length = mal_string_length(string);
-    usize segment_start = 0;
-    u32 total_match_count = 0;
-    u32 next_output = 0;
-    for (u32 i = 0; i < match_count; i++) {
-        usize match_position = match_offsets[i];
-        if (next_output < output_count && indices[next_output] == total_match_count) {
-            starts[next_output] = segment_start;
-            ends[next_output] = match_position;
-            next_output++;
-        }
-        total_match_count++;
-        segment_start = match_position + separator_length;
-    }
-
-    if (!plan_complete && string->storage < MAL_STRING_STORAGE_DEPENDENT) {
-        // A leaf finds each later match with a word scan; ropes keep one cursor.
-        usize match_position = overflow_match_position;
-        while (true) {
-            if (next_output < output_count && indices[next_output] == total_match_count) {
-                starts[next_output] = segment_start;
-                ends[next_output] = match_position;
-                next_output++;
-            }
-            total_match_count++;
-            segment_start = match_position + separator_length;
-            i64 next_match = mal_builtin_string_find(string, separator, segment_start, length);
-            if (next_match < 0) break;
-            match_position = (usize) next_match;
-        }
-    } else if (!plan_complete) {
-        usize match_position = overflow_match_position;
-        MalBuiltinStringSearch cursor;
-        mal_builtin_string_search_cursor_init(
-            &cursor, string, separator, match_position + separator_length, false, 0, SIZE_MAX);
-        while (true) {
-            if (next_output < output_count && indices[next_output] == total_match_count) {
-                starts[next_output] = segment_start;
-                ends[next_output] = match_position;
-                next_output++;
-            }
-            total_match_count++;
-            segment_start = match_position + separator_length;
-            if (segment_start + separator_length > length) break;
-            i64 next_match = mal_builtin_string_search_cursor_next(&cursor);
-            if (next_match < 0) break;
-            match_position = (usize) next_match;
-        }
-        mal_builtin_string_search_cursor_dispose(&cursor);
-    }
-
-    if (next_output < output_count && indices[next_output] == total_match_count) {
-        starts[next_output] = segment_start;
-        ends[next_output] = length;
-    }
-    *length_out = total_match_count + 1;
-
-    mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&root_span);
-    return true;
-}
-
-bool mal_builtin_string_split_projection(
-    MalVm *vm,
-    MalValue callee,
-    MalValue receiver,
-    MalValue separator_value,
-    const u32 *indices,
-    usize *starts,
-    usize *ends,
-    u32 output_count,
-    u32 *length_out
-) {
-    return mal_builtin_string_split_projection_impl(
-        vm, callee, receiver, separator_value, indices, starts, ends, output_count, length_out, false);
-}
-
-bool mal_builtin_string_split_projection_locked(
-    MalVm *vm,
-    MalValue receiver,
-    MalValue separator_value,
-    const u32 *indices,
-    usize *starts,
-    usize *ends,
-    u32 output_count,
-    u32 *length_out
-) {
-    return mal_builtin_string_split_projection_impl(
-        vm, MAL_VALUE_UNDEFINED, receiver, separator_value, indices, starts, ends, output_count,
-        length_out, true);
-}
-
 typedef MalTextBuffer StrBuf;
 
 static bool strbuf_range(
@@ -4953,38 +4374,6 @@ static MalValue mal_builtin_string_prototype_replace_all(MalVm *vm, MalValue thi
     return mal_builtin_string_replace_impl(vm, this_value, args, arg_count, true);
 }
 
-bool mal_builtin_string_span_replace(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue search, MalValue replacement, bool all, MalValue *out
-) {
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
-            (all ? mal_builtin_string_prototype_replace_all : mal_builtin_string_prototype_replace))) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject)) ||
-        mal_value_is_object(search) || mal_value_is_symbol(search) ||
-        mal_value_is_object(replacement) || mal_value_is_symbol(replacement)) return false;
-    MalValue roots[3] = {subject, search, replacement};
-    MalRootSpan span;
-    bool converting = !mal_value_is_string(search);
-    if (converting) mal_gc_root(&span, roots, 3);
-    *out = MAL_VALUE_UNDEFINED;
-    if (converting) {
-        MalString *string = mal_builtin_string_coerce(vm, roots[1]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-        roots[1] = mal_value_from_string(string);
-    }
-    // The canonical body roots and converts replacement before testing for any match.
-    *out = mal_builtin_string_replace_range_known(vm, mal_value_to_string(roots[0]), start, end - start,
-        mal_value_to_string(roots[1]), roots[2], all);
-done:
-    if (converting) mal_gc_unroot(&span);
-    return true;
-}
-
 static MalValue mal_builtin_string_pad_impl(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, bool pad_start) {
     MalString *string = mal_builtin_string_this_to_string(vm, this_value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
@@ -5117,29 +4506,6 @@ static MalValue mal_builtin_string_prototype_pad_end(MalVm *vm, MalValue this_va
     return mal_builtin_string_pad_impl(vm, this_value, args, arg_count, false);
 }
 
-bool mal_builtin_string_span_pad(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue target_value, MalValue filler, bool pad_start, MalValue *out
-) {
-    MalNativeFunctionCallback expected = pad_start
-        ? mal_builtin_string_prototype_pad_start : mal_builtin_string_prototype_pad_end;
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != expected)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    f64 target;
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject)) ||
-        !mal_ops_try_primitive_to_number(target_value, &target)) return false;
-    MalString *string = mal_value_to_string(subject);
-    *out = start == 0 && end == mal_string_length(string)
-        ? mal_builtin_string_pad_numeric(vm, string, target, filler, pad_start)
-        : mal_builtin_string_pad_range_to_length(vm, string, start, end - start,
-            mal_ops_number_to_length(target), filler, pad_start);
-    return true;
-}
-
 static MalValue mal_builtin_string_prototype_iterator(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -5266,19 +4632,6 @@ static bool mal_builtin_string_split_cursor_init_impl(
     return true;
 }
 
-bool mal_builtin_string_split_cursor_init(
-    MalVm *vm,
-    MalValue callee,
-    MalValue receiver,
-    MalValue separator,
-    MalValue *subject_out,
-    MalValue *traversal_out,
-    MalStringSplitCursor *cursor_out
-) {
-    return mal_builtin_string_split_cursor_init_impl(
-        vm, callee, receiver, separator, subject_out, traversal_out, cursor_out, false);
-}
-
 bool mal_builtin_string_split_cursor_init_locked(
     MalVm *vm,
     MalValue receiver,
@@ -5380,13 +4733,6 @@ bool mal_builtin_string_trim_span_length_locked(
     if (start > end || end > mal_string_length(subject)) return false;
     *out = mal_builtin_string_trim_span_length(subject, start, end);
     return true;
-}
-
-bool mal_builtin_string_trim_span_length_direct(
-    MalVm *vm, MalValue callee, MalValue subject_value, usize start, usize end, u32 *out
-) {
-    return mal_builtin_string_trim_identity(vm, callee) &&
-        mal_builtin_string_trim_span_length_locked(subject_value, start, end, out);
 }
 
 /*

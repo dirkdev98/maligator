@@ -264,7 +264,7 @@ static inline void mal_string_copy_inline_latin1(u8 *destination, const u8 *sour
 }
 
 static inline const c16 *mal_string_code_units(const MalString *string) {
-    // C memory operations require nonnull pointers, including empty wire strings.
+    // Empty external strings still need a valid pointer for C memory operations.
     if (string->length == 0 ||
         (string->storage == MAL_STRING_STORAGE_INLINE && !string->latin1)) {
         return mal_string_inline_utf16(string);

@@ -2028,7 +2028,7 @@ bool mal_string_equals_same_length(const MalString *left, const MalString *right
     if (left->hash_valid && right->hash_valid && left->hash != right->hash) {
         return false;
     }
-    // Empty wire constants have no payload pointer; memcmp requires one.
+    // Empty external strings can have a null payload pointer; memcmp requires valid pointers.
     if (left->length == 0) return true;
     if (left->storage < MAL_STRING_STORAGE_DEPENDENT &&
         right->storage < MAL_STRING_STORAGE_DEPENDENT) {

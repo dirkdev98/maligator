@@ -13,10 +13,8 @@
 void mal_builtin_string_install(MalVm *vm);
 
 /**
- * Non-coercing semantic kernel for a compiler-proven primitive String receiver
- * and Number position. The surrounding protocol license proves that the loaded
- * method is the unmodified builtin. Keeping this header-local lets generated C
- * remove native dispatch entirely on an optimistic hit.
+ * The caller resolves the builtin and supplies a primitive string and numeric
+ * position. The kernel applies ToIntegerOrInfinity and returns NaN out of range.
  */
 static inline MalValue mal_builtin_string_char_code_at_number(
     MalValue this_value, f64 position
@@ -99,8 +97,7 @@ static inline bool mal_string_unit_span(MalValue value, MalStringUnitSpan *span)
     return true;
 }
 
-/** Flat in-range reads stay in generated code, which compilers otherwise call out
- * of line once a kernel carries its rope and conversion paths inline. */
+/** Flat in-range reads can finish inline. The caller handles ropes and conversion. */
 static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_at_flat(
     MalValue this_value, f64 position, MalValue *out
 ) {
@@ -211,19 +208,6 @@ static inline __attribute__((always_inline)) MalCompletion mal_builtin_string_ch
         vm, callee, this_value, args, arg_count, leaf_cache);
 }
 
-/** Guarded direct dispatch whose Core certificate proves the raw f64 position is
- * an exact non-negative integer below the same primitive String receiver length.
- * The cast happens only after the live receiver and builtin identity guards pass. */
-MalCompletion mal_builtin_string_char_code_at_direct_in_bounds(
-    MalVm *vm,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    f64 position,
-    MalStringLeafReadCache *leaf_cache
-);
-
 MalValue mal_builtin_string_char_code_at_known_generic(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
 );
@@ -290,26 +274,6 @@ bool mal_builtin_string_search_direct(
     MalStringSearchOp operation, MalValue *result
 );
 
-/** Allocation-free summary of a closed ASCII upper/lower-case capture chain. */
-bool mal_builtin_string_ascii_case_chain_length_span(
-    MalVm *vm,
-    MalValue upper_callee,
-    MalValue lower_callee,
-    MalValue subject,
-    i32 start,
-    i32 end,
-    u32 *length_out
-);
-
-/** Authority-closed variant: Core proved both String method identities. */
-bool mal_builtin_string_ascii_case_chain_length_span_locked(
-    MalVm *vm,
-    MalValue subject,
-    i32 start,
-    i32 end,
-    u32 *length_out
-);
-
 typedef enum MalStringRangeOp {
     MAL_STRING_RANGE_SLICE,
     MAL_STRING_RANGE_SUBSTRING,
@@ -334,77 +298,21 @@ bool mal_builtin_string_span_search(
     MalValue needle, MalValue position, MalStringSearchOp operation, MalValue *out
 );
 
-bool mal_builtin_string_span_equal(MalValue subject, usize start, usize end, MalValue other);
-
-// Callers publish ordinary CALL roots; success may allocate a one-code-unit string.
-bool mal_builtin_string_span_character(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue position, MalStringCharacterOp operation, MalValue *out
-);
-
-#define MAL_STRING_SPLIT_PROJECTION_MAX_OUTPUTS 8u
-
-/**
- * Project selected fields as source offsets; SIZE_MAX denotes a missing field.
- * The caller roots the immutable receiver until all spans are consumed.
- * A decline performs no JavaScript observations; the original call remains valid.
- */
-bool mal_builtin_string_split_projection(
-    MalVm *vm,
-    MalValue callee,
-    MalValue receiver,
-    MalValue separator,
-    const u32 *indices,
-    usize *starts,
-    usize *ends,
-    u32 output_count,
-    u32 *length_out
-);
-
-/**
- * Locked-world variant of the split projection. The compiler has proved the
- * builtin identity and retained the ordinary Get+Call as the local-guard
- * fallback, so this entry point validates only the receiver and arguments.
- */
-bool mal_builtin_string_split_projection_locked(
-    MalVm *vm,
-    MalValue receiver,
-    MalValue separator,
-    const u32 *indices,
-    usize *starts,
-    usize *ends,
-    u32 output_count,
-    u32 *length_out
-);
-
 /** Exact locked String.prototype.split call after property/callback resolution. */
 MalValue mal_builtin_string_split_direct(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count
 );
 
-/** Loop-carried state for a compiler-proven closed String#split result. */
 typedef struct {
     usize position;
     bool done;
 } MalStringSplitCursor;
 
 /**
- * Start a closed split cursor. A false result is side-effect-free and leaves the
- * ordinary String#split call as the complete fallback. On success, both output
- * values must remain rooted across reentry. The opaque traversal root retains the
- * separator for flat input, or owns a rope frontier and copied search pattern.
+ * The caller resolves builtin identity and keeps both output values rooted across
+ * reentry. A successful traversal retains the separator or owns a rope frontier
+ * and copied search pattern.
  */
-bool mal_builtin_string_split_cursor_init(
-    MalVm *vm,
-    MalValue callee,
-    MalValue receiver,
-    MalValue separator,
-    MalValue *subject_out,
-    MalValue *traversal_out,
-    MalStringSplitCursor *cursor_out
-);
-
-/** Locked-world cursor initialization with the builtin identity proved by C emission. */
 bool mal_builtin_string_split_cursor_init_locked(
     MalVm *vm,
     MalValue receiver,
@@ -431,10 +339,6 @@ MalValue mal_builtin_string_span_materialize(
 /** Validate the exact current-Realm trim callback once for a licensed region. */
 bool mal_builtin_string_trim_identity(MalVm *vm, MalValue callee);
 
-/** For a certified length-only consumer; never creates a trimmed string. */
-bool mal_builtin_string_trim_span_length_direct(
-    MalVm *vm, MalValue callee, MalValue subject, usize start, usize end, u32 *out);
-
 /** Caller proves the captured builtin identity and any required semantic epochs. */
 bool mal_builtin_string_trim_span_length_locked(
     MalValue subject, usize start, usize end, u32 *out);
@@ -448,8 +352,6 @@ bool mal_builtin_string_span_repeat(
     MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
     MalValue count, MalValue *out
 );
-
-MalValue mal_builtin_string_from_codes_numbers(MalVm *vm, const f64 *numbers, i32 count, bool code_points);
 
 MalValue mal_builtin_string_pad_range_to_length(
     MalVm *vm, MalString *string, usize start, usize length, f64 target_length, MalValue filler, bool pad_start
@@ -466,92 +368,21 @@ static inline MalValue mal_builtin_string_pad_numeric(
     return mal_builtin_string_pad_range_to_length(vm, string, 0, length, target_length, filler, pad_start);
 }
 
-// Guard misses have no effects; admitted calls may coerce the rooted filler, allocate or throw.
-bool mal_builtin_string_span_pad(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue target, MalValue filler, bool pad_start, MalValue *out
-);
 // A guard miss has no effects; a hit may allocate or leave a pending throw.
 bool mal_builtin_string_concat_direct(MalVm *vm, MalValue receiver, const MalValue *arguments, i32 argument_count, MalValue *result);
-// A miss has no effects; primitive arguments and source remain rooted through conversion and output.
-bool mal_builtin_string_span_concat(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    const MalValue *arguments, i32 argument_count, MalValue *result
-);
 
-// A miss has no effects; admitted Unicode conversion may allocate or throw.
-bool mal_builtin_string_span_case(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    bool upper, MalValue *out
-);
-// Guard misses have no effects; locale resolution may re-enter or throw before any case conversion.
-bool mal_builtin_string_span_locale_case(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue locales, bool upper, MalValue *out
-);
 MalValue mal_builtin_string_case_known(MalVm *vm, MalString *string, bool upper, MalUnicodeLocale locale);
 
-typedef enum MalStringGuardedMethod {
-    MAL_STRING_GUARDED_TO_LOWER_CASE,
-    MAL_STRING_GUARDED_TO_UPPER_CASE,
-    MAL_STRING_GUARDED_INDEX_OF,
-    MAL_STRING_GUARDED_LAST_INDEX_OF,
-    MAL_STRING_GUARDED_INCLUDES,
-    MAL_STRING_GUARDED_STARTS_WITH,
-    MAL_STRING_GUARDED_ENDS_WITH,
-    MAL_STRING_GUARDED_SLICE,
-    MAL_STRING_GUARDED_SUBSTRING,
-    MAL_STRING_GUARDED_SUBSTR,
-    MAL_STRING_GUARDED_CODE_POINT_AT,
-    MAL_STRING_GUARDED_CHAR_AT,
-    MAL_STRING_GUARDED_PAD_START,
-    MAL_STRING_GUARDED_PAD_END,
-} MalStringGuardedMethod;
-
-/**
- * Call `callee` as `receiver.<method>(...args)` from a site that guessed this String
- * builtin from the method name alone. The current realm's own builtin on a primitive
- * string runs without a call frame; anything else, including a String wrapper object,
- * takes the ordinary call with nothing observable before it. Returns the result, or
- * undefined with a pending throw.
- */
-MalValue mal_builtin_string_method_call(
-    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 arg_count
-);
-
-// Guard misses have no effects; admitted form conversion may re-enter, allocate or throw.
-bool mal_builtin_string_span_normalize(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue form, MalValue *out
-);
-MalValue mal_builtin_string_normalize_known(MalVm *vm, MalString *string, bool compatibility, bool compose);
-
 MalValue mal_builtin_string_trim_known(MalVm *vm, MalString *string, bool start, bool end);
-// Guard misses are effect-free; repair roots the source through result allocation.
-bool mal_builtin_string_span_well_formed(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    bool repair, MalValue *out
-);
 MalValue mal_builtin_string_is_well_formed_known(MalString *string);
 MalValue mal_builtin_string_to_well_formed_known(MalVm *vm, MalString *string);
 
 // Canonical primitive-string calls; replacement and attribute coercion remain observable.
 MalValue mal_builtin_string_replace_known(MalVm *vm, MalString *string, MalString *search, MalValue replacement, bool all);
-// Guard misses precede effects; primitive conversion and replacement use span-relative substitution contexts.
-bool mal_builtin_string_span_replace(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue search, MalValue replacement, bool all, MalValue *out
-);
 MalValue mal_builtin_string_html_known(MalVm *vm, MalString *string, MalValue attribute_value, const byte *tag, const byte *attribute);
 
-// Primitive locale/options data are prepared; receiver and comparison coercions still run in order.
-MalValue mal_builtin_string_locale_compare_prepared(MalVm *vm, MalValue receiver, MalValue that, const byte *locale, usize locale_length, u8 options);
 /** The interpreter's form: the locale tag stays a string constant until a collator needs its bytes. */
 MalValue mal_builtin_string_locale_compare_prepared_tag(MalVm *vm, MalValue receiver, MalValue that, MalString *locale, u8 options);
-
-bool mal_builtin_string_span_locale_compare(MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end, MalValue that, MalValue locales, MalValue options, MalValue *out);
-bool mal_builtin_string_span_locale_compare_prepared(MalVm *vm, MalValue subject, usize start, usize end, MalValue that, const byte *locale, usize locale_length, u8 options, MalValue *out);
 
 /**
  * What enters a method of strings that nothing can replace. It answers the calls that need no
