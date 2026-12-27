@@ -62,27 +62,9 @@ static inline bool mal_builtin_number_predicate_callee_matches(MalNumberPredicat
         mal_value_is_native_function_object(callee) &&
         mal_value_to_native_function_object(callee)->callback == mal_builtin_number_predicate_callbacks[predicate];
 }
-bool mal_builtin_number_predicate_try_direct(
-    MalNumberPredicate predicate, MalValue callee, MalValue argument, MalValue *result);
 
 // Primitive receiver; radix 2..36, digits 0..100, precision 1..100; -1 means omitted for exponential/precision.
 MalValue mal_builtin_number_to_string_numeric(MalVm *vm, f64 number, i32 radix);
 MalValue mal_builtin_number_to_fixed_numeric(MalVm *vm, f64 number, i32 digits);
 MalValue mal_builtin_number_to_exponential_numeric(MalVm *vm, f64 number, i32 digits);
 MalValue mal_builtin_number_to_precision_numeric(MalVm *vm, f64 number, i32 precision);
-
-typedef enum MalNumberFormatMethod {
-    MAL_NUMBER_FORMAT_RADIX,
-    MAL_NUMBER_FORMAT_FIXED,
-    MAL_NUMBER_FORMAT_EXPONENTIAL,
-    MAL_NUMBER_FORMAT_PRECISION,
-} MalNumberFormatMethod;
-
-// Direct formatting must retain the callee's realm for exceptions and allocation.
-bool mal_builtin_number_format_callee_matches(
-    MalVm *vm, MalNumberFormatMethod method, MalValue callee);
-
-// A false result performs no coercion, allocation, or observable work.
-bool mal_builtin_number_format_try_direct(
-    MalVm *vm, MalNumberFormatMethod method, MalValue callee,
-    MalValue receiver, MalValue option, MalValue *result);

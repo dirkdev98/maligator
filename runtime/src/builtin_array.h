@@ -47,14 +47,6 @@ bool mal_builtin_array_this_length(MalVm *vm, MalValue this_value, u32 *length_o
 /** Array literal spread semantics with a packed ordinary-Array fast path. */
 MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source);
 
-/**
- * An Array literal up to and including its first spread: the already evaluated
- * `prefix` elements, then every value `source` iterates. `reserve` is the count of
- * elements the literal appends after the spread, so they land in reserved capacity.
- */
-MalValue mal_builtin_array_from_spread_literal(
-    MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve);
-
 /** Side-effect-free exact Array.prototype.map + default species guard. */
 bool mal_builtin_array_exact_map_guard(
     MalVm *vm, MalValue callee, MalValue receiver);
@@ -72,22 +64,6 @@ MalCompletion mal_builtin_array_push_direct(
     const MalValue *args,
     i32 arg_count,
     bool *exact_hit_out
-);
-
-/**
- * Guarded dispatch for a direct `.pop()`, `.shift()` or `.unshift(...)` site.
- * The intrinsic method on an ordinary dense Array whose prototype chain holds no
- * indexed properties applies its dense fast path; any other case returns false
- * without mutating, and the `_direct` entry then makes the ordinary cached call.
- */
-bool mal_builtin_array_deque_try_direct(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue *result_out
 );
 
 MalValue mal_builtin_array_pop(
@@ -226,13 +202,6 @@ static inline bool mal_builtin_array_at_try(
     }
     return mal_array_object_own_data_get(array, (u32) relative, out);
 }
-
-/** Exact %Array.prototype.push% invocation after locked property resolution was
- * erased by the compiler. Dense ordinary Arrays append without callback/identity
- * guards; every representation or semantic miss executes the builtin algorithm. */
-MalValue mal_builtin_array_push_known(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
-);
 
 /**
  * Whether an ordinary Array can execute the intrinsic push algorithm without

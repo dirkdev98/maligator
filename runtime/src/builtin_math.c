@@ -101,137 +101,6 @@ static MalValue mal_builtin_math_round_number(f64 x) {
     return mal_ops_number_value(mal_number_round(x));
 }
 
-f64 mal_builtin_math_unary_number_known(MalMathUnaryOp operation, f64 x) {
-    switch (operation) {
-        case MAL_MATH_UNARY_ABS: return fabs(x);
-        case MAL_MATH_UNARY_FLOOR: return floor(x);
-        case MAL_MATH_UNARY_CEIL: return ceil(x);
-        case MAL_MATH_UNARY_TRUNC: return trunc(x);
-        case MAL_MATH_UNARY_SQRT: return sqrt(x);
-        case MAL_MATH_UNARY_CBRT: return cbrt(x);
-        case MAL_MATH_UNARY_SIGN: return mal_number_sign(x);
-        case MAL_MATH_UNARY_LOG: return log(x);
-        case MAL_MATH_UNARY_LOG2: return log2(x);
-        case MAL_MATH_UNARY_LOG10: return log10(x);
-        case MAL_MATH_UNARY_EXP: return exp(x);
-        case MAL_MATH_UNARY_SIN: return sin(x);
-        case MAL_MATH_UNARY_COS: return cos(x);
-        case MAL_MATH_UNARY_TAN: return tan(x);
-        case MAL_MATH_UNARY_ASIN: return asin(x);
-        case MAL_MATH_UNARY_ACOS: return acos(x);
-        case MAL_MATH_UNARY_ATAN: return atan(x);
-        case MAL_MATH_UNARY_SINH: return sinh(x);
-        case MAL_MATH_UNARY_COSH: return cosh(x);
-        case MAL_MATH_UNARY_TANH: return tanh(x);
-        case MAL_MATH_UNARY_ASINH: return asinh(x);
-        case MAL_MATH_UNARY_ACOSH: return acosh(x);
-        case MAL_MATH_UNARY_ATANH: return atanh(x);
-        case MAL_MATH_UNARY_LOG1P: return log1p(x);
-        case MAL_MATH_UNARY_EXPM1: return expm1(x);
-        case MAL_MATH_UNARY_FROUND: return (f64) (float) x;
-        case MAL_MATH_UNARY_ROUND:
-            return mal_number_round(x);
-        case MAL_MATH_UNARY_NONE: return NAN;
-    }
-    return NAN;
-}
-
-bool mal_builtin_math_unary_fast(
-    MalValue callee, MalMathUnaryOp *cached_op, MalValue argument, MalValue *result
-) {
-    if (!mal_value_is_native_function_object(callee) || !mal_ops_is_number(argument)) {
-        return false;
-    }
-    MalNativeFunctionCallback callback = mal_native_function_object_callback(
-        mal_value_to_native_function_object(callee));
-    f64 x = mal_ops_number_as_f64(argument);
-
-#define MAL_MATH_UNARY_CASE(op, name, expression) \
-    case MAL_MATH_UNARY_##op: \
-        if (callback == mal_builtin_math_##name) { \
-            *result = mal_ops_number_value(expression); \
-            return true; \
-        } \
-        break;
-    switch (*cached_op) {
-        MAL_MATH_UNARY_CASE(ABS, abs, fabs(x))
-        MAL_MATH_UNARY_CASE(FLOOR, floor, floor(x))
-        MAL_MATH_UNARY_CASE(CEIL, ceil, ceil(x))
-        MAL_MATH_UNARY_CASE(TRUNC, trunc, trunc(x))
-        MAL_MATH_UNARY_CASE(SQRT, sqrt, sqrt(x))
-        MAL_MATH_UNARY_CASE(CBRT, cbrt, cbrt(x))
-        MAL_MATH_UNARY_CASE(SIGN, sign, mal_number_sign(x))
-        MAL_MATH_UNARY_CASE(LOG, log, log(x))
-        MAL_MATH_UNARY_CASE(LOG2, log2, log2(x))
-        MAL_MATH_UNARY_CASE(LOG10, log10, log10(x))
-        MAL_MATH_UNARY_CASE(EXP, exp, exp(x))
-        MAL_MATH_UNARY_CASE(SIN, sin, sin(x))
-        MAL_MATH_UNARY_CASE(COS, cos, cos(x))
-        MAL_MATH_UNARY_CASE(TAN, tan, tan(x))
-        MAL_MATH_UNARY_CASE(ASIN, asin, asin(x))
-        MAL_MATH_UNARY_CASE(ACOS, acos, acos(x))
-        MAL_MATH_UNARY_CASE(ATAN, atan, atan(x))
-        MAL_MATH_UNARY_CASE(SINH, sinh, sinh(x))
-        MAL_MATH_UNARY_CASE(COSH, cosh, cosh(x))
-        MAL_MATH_UNARY_CASE(TANH, tanh, tanh(x))
-        MAL_MATH_UNARY_CASE(ASINH, asinh, asinh(x))
-        MAL_MATH_UNARY_CASE(ACOSH, acosh, acosh(x))
-        MAL_MATH_UNARY_CASE(ATANH, atanh, atanh(x))
-        MAL_MATH_UNARY_CASE(LOG1P, log1p, log1p(x))
-        MAL_MATH_UNARY_CASE(EXPM1, expm1, expm1(x))
-        MAL_MATH_UNARY_CASE(FROUND, fround, (f64) (float) x)
-        case MAL_MATH_UNARY_ROUND:
-            if (callback == mal_builtin_math_round) {
-                *result = mal_builtin_math_round_number(x);
-                return true;
-            }
-            break;
-        default: break;
-    }
-#undef MAL_MATH_UNARY_CASE
-
-#define MAL_MATH_UNARY_RESOLVE(op, name, expression) \
-    if (callback == mal_builtin_math_##name) { \
-        *cached_op = MAL_MATH_UNARY_##op; \
-        *result = mal_ops_number_value(expression); \
-        return true; \
-    }
-    MAL_MATH_UNARY_RESOLVE(ABS, abs, fabs(x))
-    MAL_MATH_UNARY_RESOLVE(FLOOR, floor, floor(x))
-    MAL_MATH_UNARY_RESOLVE(CEIL, ceil, ceil(x))
-    MAL_MATH_UNARY_RESOLVE(TRUNC, trunc, trunc(x))
-    MAL_MATH_UNARY_RESOLVE(SQRT, sqrt, sqrt(x))
-    MAL_MATH_UNARY_RESOLVE(CBRT, cbrt, cbrt(x))
-    MAL_MATH_UNARY_RESOLVE(SIGN, sign, mal_number_sign(x))
-    MAL_MATH_UNARY_RESOLVE(LOG, log, log(x))
-    MAL_MATH_UNARY_RESOLVE(LOG2, log2, log2(x))
-    MAL_MATH_UNARY_RESOLVE(LOG10, log10, log10(x))
-    MAL_MATH_UNARY_RESOLVE(EXP, exp, exp(x))
-    MAL_MATH_UNARY_RESOLVE(SIN, sin, sin(x))
-    MAL_MATH_UNARY_RESOLVE(COS, cos, cos(x))
-    MAL_MATH_UNARY_RESOLVE(TAN, tan, tan(x))
-    MAL_MATH_UNARY_RESOLVE(ASIN, asin, asin(x))
-    MAL_MATH_UNARY_RESOLVE(ACOS, acos, acos(x))
-    MAL_MATH_UNARY_RESOLVE(ATAN, atan, atan(x))
-    MAL_MATH_UNARY_RESOLVE(SINH, sinh, sinh(x))
-    MAL_MATH_UNARY_RESOLVE(COSH, cosh, cosh(x))
-    MAL_MATH_UNARY_RESOLVE(TANH, tanh, tanh(x))
-    MAL_MATH_UNARY_RESOLVE(ASINH, asinh, asinh(x))
-    MAL_MATH_UNARY_RESOLVE(ACOSH, acosh, acosh(x))
-    MAL_MATH_UNARY_RESOLVE(ATANH, atanh, atanh(x))
-    MAL_MATH_UNARY_RESOLVE(LOG1P, log1p, log1p(x))
-    MAL_MATH_UNARY_RESOLVE(EXPM1, expm1, expm1(x))
-    MAL_MATH_UNARY_RESOLVE(FROUND, fround, (f64) (float) x)
-#undef MAL_MATH_UNARY_RESOLVE
-    if (callback == mal_builtin_math_round) {
-        *cached_op = MAL_MATH_UNARY_ROUND;
-        *result = mal_builtin_math_round_number(x);
-        return true;
-    }
-    *cached_op = MAL_MATH_UNARY_NONE;
-    return false;
-}
-
 // Math.round: spec rounds halves toward +Infinity, but preserves -0 for
 // arguments in (-0.5, -0] and returns the argument unchanged for NaN, the
 // infinities, integers, and magnitudes so large that x + 0.5 would lose
@@ -467,52 +336,6 @@ const MalNativeFunctionCallback mal_builtin_math_binary_callbacks[MAL_MATH_BINAR
     [MAL_MATH_BINARY_MIN] = mal_builtin_math_min,
     [MAL_MATH_BINARY_MAX] = mal_builtin_math_max,
 };
-
-static MalValue mal_builtin_math_min_max_two(f64 left, f64 right, bool is_max) {
-    return mal_ops_number_value(mal_builtin_math_min_max_add(left, right, is_max));
-}
-
-f64 mal_builtin_math_binary_number_known(MalMathBinaryOp operation, f64 left, f64 right) {
-    switch (operation) {
-        case MAL_MATH_BINARY_MIN: return mal_number_min_max(left, right, false);
-        case MAL_MATH_BINARY_MAX: return mal_number_min_max(left, right, true);
-        case MAL_MATH_BINARY_NONE: return NAN;
-    }
-    return NAN;
-}
-
-bool mal_builtin_math_binary_fast(
-    MalValue callee, MalMathBinaryOp *cached_op, MalValue left, MalValue right, MalValue *result
-) {
-    if (!mal_value_is_native_function_object(callee) || !mal_ops_is_number(left) ||
-        !mal_ops_is_number(right)) {
-        return false;
-    }
-    MalNativeFunctionCallback callback = mal_native_function_object_callback(
-        mal_value_to_native_function_object(callee));
-    f64 x = mal_ops_number_as_f64(left);
-    f64 y = mal_ops_number_as_f64(right);
-    if (*cached_op == MAL_MATH_BINARY_MIN && callback == mal_builtin_math_min) {
-        *result = mal_builtin_math_min_max_two(x, y, false);
-        return true;
-    }
-    if (*cached_op == MAL_MATH_BINARY_MAX && callback == mal_builtin_math_max) {
-        *result = mal_builtin_math_min_max_two(x, y, true);
-        return true;
-    }
-    if (callback == mal_builtin_math_min) {
-        *cached_op = MAL_MATH_BINARY_MIN;
-        *result = mal_builtin_math_min_max_two(x, y, false);
-        return true;
-    }
-    if (callback == mal_builtin_math_max) {
-        *cached_op = MAL_MATH_BINARY_MAX;
-        *result = mal_builtin_math_min_max_two(x, y, true);
-        return true;
-    }
-    *cached_op = MAL_MATH_BINARY_NONE;
-    return false;
-}
 
 f64 mal_builtin_math_f16round_number(f64 x) {
     return mal_float16_bits_to_f64(mal_float16_f64_to_bits(x));
@@ -775,14 +598,6 @@ static f64 mal_number_sum_finish(MalVm *vm, MalNumberSum *sum, bool error) {
     }
     if (sum->partials.partials != sum->partials.inline_partials) free(sum->partials.partials);
     return result;
-}
-
-f64 mal_builtin_math_sum_precise_numbers(MalVm *vm, const f64 *values, usize count) {
-    MalNumberSum sum;
-    mal_number_sum_init(&sum);
-    for (usize index = 0; index < count; index++)
-        if (!mal_number_sum_add(vm, &sum, values[index])) return mal_number_sum_finish(vm, &sum, true);
-    return mal_number_sum_finish(vm, &sum, false);
 }
 
 static MalValue mal_builtin_math_sum_precise(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

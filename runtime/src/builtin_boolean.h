@@ -24,8 +24,3 @@ static inline bool mal_builtin_boolean_callee_matches(MalBooleanOperation operat
         mal_value_is_native_function_object(callee) &&
         mal_value_to_native_function_object(callee)->callback == mal_builtin_boolean_callbacks[operation];
 }
-
-// A false result performs no observable work; method fast paths require a primitive Boolean receiver.
-bool mal_builtin_boolean_try_direct(
-    MalVm *vm, MalBooleanOperation operation, MalValue callee, MalValue receiver,
-    MalValue argument, MalValue *result);

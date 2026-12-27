@@ -937,7 +937,7 @@ static void mal_gc_print_stats_now(void) {
             "max_pause_ms=%.3f peak_live_bytes=%llu allocated_bytes=%llu "
             "compiled_root_slots_scanned=%llu compiled_root_slots_skipped=%llu "
             "object_slot_coallocations=%llu object_slot_grow_migrations=%llu "
-            "object_slot_dictionary_migrations=%llu stack_object_materializations=%llu",
+            "object_slot_dictionary_migrations=%llu",
             (unsigned long long) g->collections, (unsigned long long) g->minor_count,
             (unsigned long long) g->major_count, (unsigned long long) g->pause_count,
             (double) g->total_ns / 1.0e6,
@@ -947,8 +947,7 @@ static void mal_gc_print_stats_now(void) {
             (unsigned long long) g->compiled_root_slots_skipped,
             (unsigned long long) mal_object_slot_coallocation_count(),
             (unsigned long long) mal_object_slot_grow_migration_count(),
-            (unsigned long long) mal_object_slot_dictionary_migration_count(),
-            (unsigned long long) mal_vm_stack_object_materialization_count());
+            (unsigned long long) mal_object_slot_dictionary_migration_count());
     fprintf(stderr,
             " cycles=%llu sync_backstop=%llu marking_minors=%llu cycle_allocated_bytes=%llu "
             "over_tenure_bytes=%llu "
@@ -1830,22 +1829,8 @@ static void mal_gc_trace_map_in(MalGcThreadContext *ctx, MalMapStorage *storage)
     }
 }
 
-// Active frames and exact complete-chain closures own their lexical links.
-// Tagged/display captures own selected lexical state only; the owners' parent
-// pointers may be stale after the frame exits and must not be followed.
 static void mal_gc_trace_env_in(MalGcThreadContext *ctx, MalEnv *env) {
-    for (; env != nullptr; env = env->parent) {
-        if (mal_env_is_single_owner(env)) {
-            mal_gc_shade_in(ctx, &mal_env_untag_single_owner(env)->header);
-            return;
-        }
-        if (mal_env_is_capture_display(env)) {
-            mal_gc_shade_in(ctx, (MalHeapHeader *) env->parent);
-            return;
-        }
-        mal_gc_shade_in(ctx, &env->header);
-        if (!env->compact_parent) return;
-    }
+    if (env != nullptr) mal_gc_shade_in(ctx, &env->header);
 }
 
 static void mal_gc_trace_env(MalEnv *env) {
@@ -1853,18 +1838,7 @@ static void mal_gc_trace_env(MalEnv *env) {
 }
 
 void mal_gc_satb_record_env(MalEnv *env) {
-    for (; env != nullptr; env = env->parent) {
-        if (mal_env_is_single_owner(env)) {
-            mal_gc_satb_record(mal_value_from_heap(&mal_env_untag_single_owner(env)->header));
-            return;
-        }
-        if (mal_env_is_capture_display(env)) {
-            mal_gc_satb_record(mal_value_from_heap((MalHeapHeader *) env->parent));
-            return;
-        }
-        mal_gc_satb_record(mal_value_from_heap(&env->header));
-        if (!env->compact_parent) return;
-    }
+    if (env != nullptr) mal_gc_satb_record(mal_value_from_heap(&env->header));
 }
 
 typedef void (*MalGcFrameValueVisitor)(MalValue value);
@@ -2230,15 +2204,13 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
             mal_gc_mark_string_in(ctx, mal_gc_racy_symbol_description((const MalSymbol *) cell));
             return;
         case MAL_HEAP_ENV: {
-            // Not a MalObject: trace the parent env and this env's captured slots
-            // (the count is stored on the env, so synthetic per-iteration envs trace
-            // too).
+            // Binding storage traces its own slots without consulting the function table.
             MalEnv *env = (MalEnv *) cell;
             if (ctx->trace_worker != nullptr && !ctx->trace_worker->owner_inline &&
                 ctx->gc->worker_batch_concurrent && mal_gc_test_trace_env_hook != nullptr) {
                 mal_gc_test_trace_env_hook(env);
             }
-            if (!env->compact_parent) mal_gc_trace_env_in(ctx, env->parent);
+            mal_gc_trace_env_in(ctx, env->parent);
             for (i32 i = 0; i < env->slot_count; ++i) {
                 mal_gc_mark_value_in(ctx, env->slots[i]);
             }
@@ -2306,13 +2278,7 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
         case MAL_HEAP_ARGUMENTS_OBJECT: {
             MalArgumentsObject *arguments = (MalArgumentsObject *) cell;
             mal_gc_mark_values_in(ctx, arguments->elements, (i32) arguments->dense_count);
-            MalEnv *env = arguments->env;
-            // Mapped arguments own parameter slots, not their expired activation's links.
-            if (env != nullptr) {
-                if (mal_env_is_single_owner(env)) env = mal_env_untag_single_owner(env);
-                mal_gc_shade_in(ctx, mal_env_is_capture_display(env)
-                    ? (MalHeapHeader *) env->parent : &env->header);
-            }
+            mal_gc_trace_env_in(ctx, arguments->env);
             break;
         }
         case MAL_HEAP_ARRAY_OBJECT: {
@@ -2367,23 +2333,7 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
                 MalDynamicCode *code = mal_vm_dynamic_code(ctx->vm, function->function_index);
                 mal_gc_shade_in(ctx, &code->header);
             }
-            MalEnv *env = function->creation_env;
-            if (env != nullptr && !mal_env_is_single_owner(env) &&
-                    mal_env_is_capture_display(env)) {
-                // Fallback closures can borrow a display coallocated in another function.
-                MalHeapHeader *owner = (MalHeapHeader *) env->parent;
-                if (owner != cell) mal_gc_shade_in(ctx, owner);
-                if (env->function_index == MAL_ENV_CAPTURE_VALUES) {
-                    for (i32 i = 0; i < env->slot_count; i++)
-                        mal_gc_mark_value_in(ctx, env->slots[i + 1]);
-                } else {
-                    MalEnv **scopes = mal_env_capture_scopes(env);
-                    for (i32 i = 0; i < env->slot_count; i++)
-                        mal_gc_shade_in(ctx, &scopes[i]->header);
-                }
-            } else {
-                mal_gc_trace_env_in(ctx, env);
-            }
+            mal_gc_trace_env_in(ctx, function->creation_env);
             break;
         }
         case MAL_HEAP_NATIVE_FUNCTION_OBJECT: {
@@ -2711,39 +2661,6 @@ static void mal_gc_scan_fiber_exec(
     }
 }
 
-void mal_gc_clear_inactive_root_frame_slots(MalRootFrame *frame) {
-    for (i32 base = 0; base < frame->desc->slot_count; base += 64) {
-        u64 inactive = mal_gc_root_frame_inactive_word(frame, base / 64);
-        if (inactive == 0) continue;
-        i32 count = frame->desc->slot_count - base;
-        if (count > 64) count = 64;
-        for (i32 slot = 0; slot < count; slot++) {
-            if ((inactive & (UINT64_C(1) << slot)) != 0) {
-                frame->slots[base + slot] = MAL_VALUE_UNDEFINED;
-            }
-        }
-    }
-}
-
-// A stack word may be a frame's own env, whose compact parents only the stack holds, or
-// an owner that a single-owner closure unpacked into a local, whose lexical parent may
-// already be dead and reclaimed. Follow a parent only while it is still an allocated cell.
-static void mal_gc_trace_stack_env(const MalHeapCellIndex *index, MalEnv *env) {
-    for (;;) {
-        mal_gc_shade_in(&g_gc_thread, &env->header);
-        if (!env->compact_parent || env->parent == nullptr) return;
-        MalEnv *parent = env->parent;
-        MalHeapHeader *cell = mal_heap_cell_index_find(
-            index, (uptr) mal_env_untag_single_owner(parent));
-        if (cell == nullptr) return;
-        if (cell->type != MAL_HEAP_ENV || mal_env_is_single_owner(parent)) {
-            mal_gc_shade_in(&g_gc_thread, cell);
-            return;
-        }
-        env = (MalEnv *) cell;
-    }
-}
-
 /* Sanitizers poison parts of live frames; a conservative scan reads them as plain words. */
 __attribute__((no_sanitize("address", "thread")))
 static void mal_gc_scan_native_stack(const MalHeapCellIndex *index, uptr low, uptr high) {
@@ -2755,8 +2672,7 @@ static void mal_gc_scan_native_stack(const MalHeapCellIndex *index, uptr low, up
         if ((word >> 48) != 0 && word < MAL_VALUE_STRING) continue;
         MalHeapHeader *cell = mal_heap_cell_index_find(index, word & MAKS_PTR);
         if (cell == nullptr) continue;
-        if (cell->type == MAL_HEAP_ENV) mal_gc_trace_stack_env(index, (MalEnv *) cell);
-        else mal_gc_shade_in(&g_gc_thread, cell);
+        mal_gc_shade_in(&g_gc_thread, cell);
     }
 }
 

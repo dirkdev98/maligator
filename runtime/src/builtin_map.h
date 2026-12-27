@@ -16,35 +16,6 @@ MalValue mal_builtin_map_prototype_for_each(
     MalValue new_target, MalValue callee
 );
 
-// Known entries require a genuine Map receiver and the captured builtin identity.
-MalValue mal_builtin_map_get_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
-MalValue mal_builtin_map_set_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
-MalValue mal_builtin_map_has_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
-MalValue mal_builtin_map_delete_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
 /** Dispatch an already loaded native method by its identity and the receiver's internal brand. */
 MalCompletion mal_builtin_collection_call_get(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count

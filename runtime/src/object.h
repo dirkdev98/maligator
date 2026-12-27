@@ -394,9 +394,6 @@ void mal_object_field_initialize(
  * Initialize object state in caller-provided storage.
  */
 void mal_object_init(MalHeap *heap, MalObject *object, MalHeapType type, MalObject *prototype);
-void mal_object_init_embedded_stack(
-    MalHeap *heap, MalEmbeddedObject *wrapper, MalObject *prototype,
-    MalShape *shape, MalValue *slots);
 
 /**
  * Box an object allocated as `MAL_HEAP_OBJECT` without reading its header. Right after
@@ -467,9 +464,6 @@ bool mal_object_register_prototype_cache(
  * On failure every dependency of the row is gone, so the caller must clear it. */
 bool mal_object_extend_prototype_cache(MalObject *receiver, MalObject *holder, void *cache);
 
-/** Watch the constructor and its prototype through the holder, or through the root for a layout. */
-void mal_object_register_constructor_cache(
-    MalObject *constructor, MalObject *prototype, MalObject *holder, void *cache);
 void mal_object_unregister_prototype_cache(void *cache);
 void mal_object_invalidate_prototype_dependents(MalObject *object);
 /** Release pooled dependency storage when the current thread has no live rows. */

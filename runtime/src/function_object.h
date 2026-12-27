@@ -6,7 +6,6 @@
 typedef struct MalVm MalVm;
 typedef struct MalString MalString;
 typedef struct MalEnv MalEnv;
-typedef struct MalClosureCaptureValue MalClosureCaptureValue;
 #if MAL_REALMS
 typedef struct MalRealm MalRealm;
 #endif
@@ -21,25 +20,6 @@ typedef enum MalFunctionOwnKey {
 
 enum { MAL_FUNCTION_NAME_SLOT = 1 };
 
-/** How a closure links its captures; fixed per definition by its capture layout. */
-typedef enum MalClosureCapturePlan : u8 {
-    // A closed image proved the closure reads no enclosing scope.
-    MAL_CLOSURE_CAPTURES_NONE,
-    // A dynamic image retains the whole lexical chain.
-    MAL_CLOSURE_CAPTURES_CHAIN,
-    // One owner, linked as a tagged single owner when the chain reaches it.
-    MAL_CLOSURE_CAPTURES_OWNER,
-    // Consecutive owners whose chain certificate can prove the creation scope exact.
-    MAL_CLOSURE_CAPTURES_CONSECUTIVE,
-    // A per-iteration block scope over consecutive function owners, whose chain
-    // certificate can prove the creation scope exact.
-    MAL_CLOSURE_CAPTURES_BLOCK_OWNER,
-    // Several owners linked through an exact creation chain or an inline owner vector.
-    MAL_CLOSURE_CAPTURES_OWNERS,
-    // Value snapshots and longer owner layouts.
-    MAL_CLOSURE_CAPTURES_GENERAL,
-} MalClosureCapturePlan;
-
 typedef struct MalClosureMetadata {
     MalObjectStorage storage;
     MalValue values[2];
@@ -47,18 +27,6 @@ typedef struct MalClosureMetadata {
     // `bind` derives the same "bound " name from this row each time; interning it
     // keeps it as alive as the row, which outlives every closure borrowing it.
     MalString *bound_name;
-    // The creation plan precomputes what each closure of the definition would
-    // otherwise rederive from its capture layout.
-    const MalClosureCaptureValue *capture_values;
-    const i32 *capture_owners;
-    i32 capture_owner;
-    u8 capture_owner_count;
-    MalClosureCapturePlan capture_plan;
-    // A frame copy fills the definition's whole value display, from this size class.
-    u8 capture_value_count;
-    u8 frame_copy_size_class;
-    // An owner vector closure comes from this size class.
-    u8 owner_vector_size_class;
 } MalClosureMetadata;
 
 /*
@@ -254,11 +222,10 @@ static inline MalFunctionObject *mal_function_object_new(
     MalHeap *heap,
     MalShape *metadata_shape,
     i32 function_index,
-    MalClosureMetadata *metadata,
-    usize capture_bytes
+    MalClosureMetadata *metadata
 ) {
     MalFunctionObject *function = mal_heap_alloc_uninitialized(
-        heap, sizeof(MalFunctionObject) + capture_bytes,
+        heap, sizeof(MalFunctionObject),
         MAL_HEAP_FUNCTION_OBJECT);
     return mal_function_object_init(heap, function, metadata_shape, function_index, metadata);
 }

@@ -31,39 +31,6 @@ static_assert((MAL_SHAPE_COPY_CACHE_CAPACITY
                & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)) == 0,
               "shape copy cache capacity must be a power of two");
 
-typedef enum MalGuardedBuiltinCallOp {
-    MAL_GUARDED_BUILTIN_MAP_GET,
-    MAL_GUARDED_BUILTIN_MAP_SET,
-    MAL_GUARDED_BUILTIN_MAP_HAS,
-    MAL_GUARDED_BUILTIN_MAP_DELETE,
-    MAL_GUARDED_BUILTIN_SET_ADD,
-    MAL_GUARDED_BUILTIN_SET_HAS,
-    MAL_GUARDED_BUILTIN_SET_DELETE,
-    MAL_GUARDED_BUILTIN_ARRAY_PUSH,
-    MAL_GUARDED_BUILTIN_ARRAY_AT,
-    MAL_GUARDED_BUILTIN_NUMBER_TO_STRING,
-    MAL_GUARDED_BUILTIN_NUMBER_TO_FIXED,
-    MAL_GUARDED_BUILTIN_NUMBER_TO_EXPONENTIAL,
-    MAL_GUARDED_BUILTIN_NUMBER_TO_PRECISION,
-    MAL_GUARDED_BUILTIN_NUMBER_IS_NAN,
-    MAL_GUARDED_BUILTIN_NUMBER_IS_FINITE,
-    MAL_GUARDED_BUILTIN_NUMBER_IS_INTEGER,
-    MAL_GUARDED_BUILTIN_NUMBER_IS_SAFE_INTEGER,
-    MAL_GUARDED_BUILTIN_BOOLEAN_CALL,
-    MAL_GUARDED_BUILTIN_BOOLEAN_VALUE_OF,
-    MAL_GUARDED_BUILTIN_BOOLEAN_TO_STRING,
-    MAL_GUARDED_BUILTIN_ARRAY_POP,
-    MAL_GUARDED_BUILTIN_ARRAY_SHIFT,
-    MAL_GUARDED_BUILTIN_ARRAY_UNSHIFT,
-    MAL_GUARDED_BUILTIN_WEAK_MAP_GET,
-    MAL_GUARDED_BUILTIN_WEAK_MAP_HAS,
-    MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE,
-    MAL_GUARDED_BUILTIN_WEAK_SET_HAS,
-    MAL_GUARDED_BUILTIN_WEAK_SET_DELETE,
-    MAL_GUARDED_BUILTIN_WEAK_MAP_SET,
-    MAL_GUARDED_BUILTIN_WEAK_SET_ADD,
-} MalGuardedBuiltinCallOp;
-
 typedef enum MalBinaryOp {
     MAL_BIN_ADD,
     MAL_BIN_SUB,
@@ -253,34 +220,6 @@ typedef f64 (*MalNumbersFunction)(
 typedef MalCompiledFunction MalNumbersFunction;
 #endif
 
-typedef f64 (*MalNumericSortComparator)(
-    MalVm *vm, MalValue this_value, f64 left, f64 right, MalEnv *env, MalValue callee);
-
-typedef union {
-    f64 number;
-    const MalString *string;
-} MalRecordSortKey;
-static_assert(sizeof(MalRecordSortKey) == sizeof(f64), "Sort key slots must hold Numbers or Strings");
-
-/** Sorts admitted Number keys; `keys` includes merge scratch. */
-typedef void (*MalNumericSortKernel)(MalValue *values, MalValue *scratch, f64 *keys, u32 count);
-
-/** Declines unsupported field kinds before touching values. */
-typedef bool (*MalRecordSortKernel)(
-    MalValue *values, MalValue *scratch, void *keys, u32 count, u32 string_fields);
-
-typedef struct MalClosureCaptureValue {
-    i32 owner_function_index;
-    i32 captured_index;
-} MalClosureCaptureValue;
-
-// Shared cold construction metadata; native entries retain their own proven layout.
-typedef struct MalClosureCaptureLayout {
-    const i32 *owners;
-    const MalClosureCaptureValue *values;
-    i32 value_count;
-} MalClosureCaptureLayout;
-
 typedef struct MalFunction {
     /*
      * Pointer-sized fields lead the structure, followed by the i32 metadata and
@@ -288,7 +227,6 @@ typedef struct MalFunction {
      * carry thousands of them, so avoiding the former pointer-alignment holes is
      * worthwhile.
      */
-    const MalClosureCaptureLayout *closure_captures;
     MalCompiledFunction compiled;
     /** Its entry for Numbers, or null. */
     MalNumbersFunction numbers;
@@ -309,9 +247,6 @@ typedef struct MalFunction {
      */
     i32 length;
 
-    i32 captured_count;
-    /** -1 retains the dynamic chain; otherwise the immutable external-owner layout. */
-    i32 closure_capture_owner_count;
     /** Debug information for stack traces. `file_index` indexes MalRuntimeImage.files.
      * A negative position count gives the number of explicitly stored position IDs. */
     i32 file_index;
@@ -573,25 +508,12 @@ typedef struct MalCjsModuleSlot {
     bool loaded;
 } MalCjsModuleSlot;
 
-// Shared atomic binding slots, grouped by activation or per-iteration identity.
-// Compact closures retain selected owners without their parent links. Active
-// frames root the lexical chain explicitly; fallback environments own the chain.
+// Lexical cells and capture vectors share the same tracing layout.
 typedef struct MalEnv {
     MalHeapHeader header;
-    // Active frames root lexical links; compact closures retain selected slots only.
-    bool compact_parent;
-    // Consecutive nonnegative owners ending at null/tag; zero means unproved. A
-    // block scope directly over such a chain counts itself, so a length of two
-    // proves a closure over the block and one function owner exact.
-    u16 compact_chain_length;
     struct MalEnv *parent;
-    // Capture-scope id this env satisfies for LOAD/STORE_CAPTURED matching. >= 0
-    // is a function index (the activation's own captured slots); < 0 is a synthetic
-    // per-iteration loop-scope id (see the ENV_PUSH/COPY/POP ops) that never
-    // collides with a function index.
     i32 function_index;
-    // Number of MalValue slots; self-describing so the GC can trace any env
-    // (including synthetic-id per-iteration envs) without a function lookup.
+    // The collector reads the count from the cell itself.
     i32 slot_count;
     _Atomic(MalValue) slots[];
 } MalEnv;
@@ -616,104 +538,6 @@ static inline __attribute__((always_inline)) void mal_env_slot_store(
     MalEnv *env, i32 index, MalValue value
 ) {
     atomic_store_explicit(&env->slots[index], value, memory_order_release);
-}
-
-// ENV_SAVE keeps a handler's env in a register as its bare address, which reads as a
-// finite double that root scans skip. The env is not always a heap cell: an activation
-// without captured slots runs in its closure's creation env, which can be a tagged
-// single owner or a display inside the function object. While the protected range
-// runs, the env stays reachable through the activation's chain.
-static inline MalValue mal_vm_env_save(MalEnv *env) {
-    // Heap addresses fit the boxed payload, so the exponent bits stay clear.
-    assert(((uptr) env & ~(uptr) MAKS_PTR) == 0);
-    return (MalValue) (uptr) env;
-}
-
-static inline MalEnv *mal_vm_env_restored(MalValue saved) {
-    return (MalEnv *) (uptr) saved;
-}
-
-// function_index sentinel marking an object environment record: a `with` scope.
-// slots[0] holds the with-object. Distinct from any function index (>= 0) and any
-// synthetic loop-scope id (small negatives, decremented per loop), so LOAD/STORE_
-// CAPTURED never match it — only the WITH_* ops walk the chain looking for it. A
-// with scope on the env chain (rather than a frame-local stack) is what lets a
-// closure created inside `with` capture the with-object via its creation_env.
-#define MAL_ENV_WITH_OBJECT (-2147483647 - 1)
-// Dynamic records retain entry identity without enlarging every declarative environment.
-#define MAL_ENV_RECORD_OBJECT 0
-#define MAL_ENV_RECORD_KIND 1
-#define MAL_ENV_RECORD_OWNER 2
-#define MAL_ENV_RECORD_SCOPE 3
-#define MAL_ENV_RECORD_SLOTS 4
-#define MAL_RECORD_WITH 0
-#define MAL_RECORD_FIXED 1
-#define MAL_RECORD_VAR 2
-
-// An inline closure display is owned by the function stored in parent; it is not
-// a separately allocated GC cell. The payload holds a layout pointer then scopes.
-#define MAL_ENV_CAPTURE_VECTOR (-2147483647)
-#define MAL_ENV_CAPTURE_VALUES (-2147483646)
-
-// Both inline display kinds use parent as their containing function, not a scope.
-static inline bool mal_env_is_capture_display(const MalEnv *env) {
-    return env->function_index == MAL_ENV_CAPTURE_VECTOR ||
-        env->function_index == MAL_ENV_CAPTURE_VALUES;
-}
-
-// A single selected owner fits in the closure's environment pointer. Its tag
-// makes it a terminal reference: the owner's lexical parent may already be dead.
-static_assert(alignof(MalEnv) >= 2, "single-owner capture tag requires aligned environments");
-
-static inline bool mal_env_is_single_owner(const MalEnv *env) {
-    return ((uptr) env & (uptr) 1) != 0;
-}
-
-static inline MalEnv *mal_env_untag_single_owner(const MalEnv *env) {
-    return (MalEnv *) ((uptr) env & ~(uptr) 1);
-}
-
-// owner is a non-null, untagged slot-storage cell.
-static inline MalEnv *mal_env_tag_single_owner(MalEnv *owner) {
-    return (MalEnv *) ((uptr) owner | (uptr) 1);
-}
-
-static inline const i32 *mal_env_capture_layout(const MalEnv *env) {
-    return ((const i32 *const *)(const void *) env->slots)[0];
-}
-
-static inline MalEnv **mal_env_capture_scopes(MalEnv *env) {
-    return (MalEnv **)(void *) env->slots + 1;
-}
-
-static inline const MalClosureCaptureValue *mal_env_capture_values_layout(const MalEnv *env) {
-    return ((const MalClosureCaptureValue *const *)(const void *) env->slots)[0];
-}
-
-MalEnv *mal_vm_capture_owner(MalEnv *env, i32 owner_function_index);
-// owners is sorted and unique; missing bindings are represented by null entries.
-bool mal_vm_capture_owners(MalEnv *env, const i32 *owners, i32 count, MalEnv **scopes);
-
-// Native code knows the ordinal in its immutable capture layout. A local scope
-// can precede that display, and dynamic callers can supply a different shape;
-// preserve nearest-binding identity and use the general resolver on mismatch.
-static inline MalEnv *mal_vm_capture_owner_at(MalEnv *env, i32 owner_function_index, i32 capture_index) {
-    for (; env != nullptr; env = env->parent) {
-        if (mal_env_is_single_owner(env)) {
-            MalEnv *owner = mal_env_untag_single_owner(env);
-            return owner->function_index == owner_function_index ? owner : nullptr;
-        }
-        if (env->function_index == MAL_ENV_CAPTURE_VALUES) return nullptr;
-        if (env->function_index == owner_function_index) return env;
-        if (env->function_index == MAL_ENV_CAPTURE_VECTOR) {
-            if (capture_index >= 0 && capture_index < env->slot_count &&
-                    mal_env_capture_layout(env)[capture_index] == owner_function_index) {
-                return mal_env_capture_scopes(env)[capture_index];
-            }
-            return mal_vm_capture_owner(env, owner_function_index);
-        }
-    }
-    return nullptr;
 }
 
 /*
@@ -1072,11 +896,6 @@ typedef struct MalExactScriptCall {
     MalValue callee;
     i32 function_index;
     MalCompiledFunction compiled_callback;
-    MalNumericSortComparator numeric_sort_comparator;
-    MalNumericSortKernel numeric_sort_kernel;
-    MalRecordSortKernel record_sort_kernel;
-    MalString *const *numeric_sort_keys;
-    u32 numeric_sort_key_count;
     MalEnv *env;
 } MalExactScriptCall;
 
@@ -2231,7 +2050,6 @@ u64 mal_coroutine_buffer_pooled_count(void);
 u64 mal_coroutine_buffer_dropped_count(void);
 u64 mal_coroutine_buffer_peak_retained_bytes(void);
 MalValue *mal_vm_alloc_coroutine_buffer(MalVm *vm, i32 slot_count);
-void mal_vm_release_coroutine_buffer(MalVm *vm, MalValue *values);
 /** Skip per-slot barriers; the owning frame must be exact-shaded during active marking. */
 void mal_vm_release_shaded_coroutine_buffer(MalVm *vm, MalValue *values);
 void mal_vm_free_coroutine_buffer_pool(MalVm *vm);
@@ -2265,22 +2083,7 @@ void mal_vm_free(MalVm *vm);
  * The caller roots `parent` and its live values across allocation. */
 MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
 
-// A new block scope's chain certificate: one more than the function chain directly
-// below it, or zero. A with scope takes none because its parent can be relinked,
-// and a block over another block keeps the owner walk.
-static inline u16 mal_env_block_chain_length(const MalEnv *parent) {
-    bool terminal = mal_env_is_single_owner(parent);
-    const MalEnv *scope = mal_env_untag_single_owner(parent);
-    u16 length = terminal ? 1 : scope->compact_chain_length;
-    return scope->compact_parent && scope->function_index >= 0 && length > 0 &&
-            length < UINT16_MAX ? (u16) (length + 1) : 0;
-}
-
-/**
- * A parentless environment of compiled code, such as a lexical cell or a closure's
- * capture vector, with every slot holding `value`. An incoming heap value must
- * stay rooted across allocation.
- */
+/** Allocate a parentless capture vector initialized to `value`, which must stay rooted. */
 static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
     MalVm *vm, i32 count, MalValue value
 ) {
@@ -2289,8 +2092,6 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
     env->parent = nullptr;
     env->function_index = -1;
     env->slot_count = count;
-    env->compact_parent = false;
-    env->compact_chain_length = 0;
     for (i32 i = 0; i < count; i++) {
         // Clang turns a loop of plain stores into a memset_pattern16 call, which costs
         // more than the few stores of a cell or a typical capture vector; it leaves
@@ -2301,15 +2102,6 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
     if (mal_value_is_heap(value)) mal_gc_remember_if_old(&env->header);
     return env;
 }
-
-// Native entries with a certified closure layout already know the parent policy.
-MalEnv *mal_env_new_compact(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
-
-// Allocate a `with` object environment record (function_index MAL_ENV_WITH_OBJECT,
-// slots[0] = object) and link it onto `parent`. Pushed onto the env chain by
-// WITH_ENTER so closures created in the body capture it.
-MalEnv *mal_env_new_with_object(MalVm *vm, MalEnv *parent, MalValue object,
-    i32 function_index, i32 scope_index, i32 record_kind);
 
 /** AddToKeptObjects: pin a WeakRef target for the rest of the current turn. */
 void mal_vm_add_kept_object(MalVm *vm, MalValue value);
@@ -2524,22 +2316,6 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_ch
 ) {
     return mal_vm_call_cached_dispatch(vm, callee, this_value, args, arg_count, true);
 }
-
-/**
- * Invoke a compiler-proven native builtin target without repeating callable,
- * bound-function, callback-pointer, or call-cache dispatch. The proof erases
- * dispatch only: this seam retains the generic native call contract for Realm
- * switching, profiling, callee/argument roots, and the unrooted-native frame
- * count that builtins balance with mal_gc_native_rooted_begin/end.
- */
-MalCompletion mal_vm_call_exact_native(
-    MalVm *vm,
-    MalNativeFunctionCallback callback,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
 
 /**
  * Guarded direct script-function call for native sites with an exact static target.
@@ -2779,12 +2555,6 @@ static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
     return true;
 }
 
-/**
- * mal_vm_construct_value with an explicit new.target (whose `.prototype`
- * parents the new instance), implementing the spec [[Construct]](args, newTarget).
- * Backs Reflect.construct; mal_vm_construct_value forwards with newTarget = callee.
- */
-MalCompletion mal_vm_construct_exact_native(MalVm *vm, MalNativeFunctionCallback callback, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target);
 MalCompletion mal_vm_construct_value_with_target(MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target);
 
 /**

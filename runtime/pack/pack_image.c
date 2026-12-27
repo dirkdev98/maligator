@@ -36,7 +36,6 @@ static const MalFunction default_functions[] = {
         .compiled = mal_poc_entry,
         .name_string_index = -1,
         .kind = MAL_FUNCTION_KIND_NORMAL,
-        .closure_capture_owner_count = -1,
         .file_index = -1,
         .strict = true,
     },

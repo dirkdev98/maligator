@@ -670,7 +670,6 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
                     ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_NORMAL),
             .parameter_count = row->parameter_count,
             .length = row->length,
-            .closure_capture_owner_count = -1,
             .file_index = file_index,
             .position_count = row->position_count,
             .commonjs_wrapper = (row->flags & MAL_POC_DEFINITION_COMMONJS) != 0,
@@ -1701,8 +1700,6 @@ static void mal_poc_note_closure(const MalFunctionObject *closure, MalPocClosure
     (void) closure;
     (void) state;
 #else
-    const MalClosureMetadata *metadata = (const MalClosureMetadata *) closure->property_storage;
-    if (metadata->capture_plan != MAL_CLOSURE_CAPTURES_CHAIN) return;
     static_assert(sizeof *state == offsetof(MalFunctionObject, creation_env));
     memcpy(state, closure, sizeof *state);
     const MalHeapHeader header = {.type = MAL_HEAP_FUNCTION_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC};

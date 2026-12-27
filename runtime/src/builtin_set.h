@@ -26,27 +26,6 @@ MalValue mal_builtin_set_prototype_for_each(
     MalValue new_target, MalValue callee
 );
 
-MalValue mal_builtin_set_add_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
-MalValue mal_builtin_set_has_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
-MalValue mal_builtin_set_delete_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
-
 // Fixed-arity native entries require an exact Set receiver.
 MalValue mal_builtin_set_add_value(MalVm *vm, MalValue this_value, MalValue value);
 bool mal_builtin_set_has_value(MalVm *vm, MalValue this_value, MalValue value);

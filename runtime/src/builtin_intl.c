@@ -4351,18 +4351,10 @@ const MalIntlServiceOperations mal_intl_namespace_operations = {
     .case_locale = intl_case_locale,
 };
 
-static MalValue intl_collator_locale_compare_prepared_tag(MalVm *vm, MalValue this_string, MalValue that, MalString *locale, u8 options) {
-    usize length = mal_string_length(locale);
-    byte bytes[128];
-    for (usize i = 0; i < length; i++) bytes[i] = (byte) mal_string_code_unit_at(locale, i);
-    return intl_collator_locale_compare_prepared_range(vm, this_string, 0, mal_string_length(mal_value_to_string(this_string)), that, bytes, length, options);
-}
-
 const MalIntlServiceOperations mal_intl_collator_operations = {
     .release = intl_collator_release,
     .locale_compare_range = intl_collator_locale_compare_range,
     .locale_compare_prepared_range = intl_collator_locale_compare_prepared_range,
-    .locale_compare_prepared_tag = intl_collator_locale_compare_prepared_tag,
 };
 
 const MalIntlServiceOperations mal_intl_plural_rules_operations = {

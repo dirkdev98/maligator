@@ -168,12 +168,9 @@ static inline bool mal_vm_has_deferred_intrinsic_prototype(
 }
 
 /**
- * `mal_vm_try_capture_collection_method` for a receiver the compiler proved has the
- * collection brand whose `prototype_intrinsic` and `method_intrinsic` the site names.
- * With the brand and the method fixed at compile time, the capture reduces to the
- * protector and the receiver's prototype and own-property state. A receiver with any
- * own property, not just a shadowing one, is left to the site's generic load:
- * collections rarely carry own properties, and the load produces the same method.
+ * With the collection brand known, the realm's method is safe to use while
+ * the receiver keeps its deferred intrinsic prototype and watched methods
+ * remain intact.
  */
 static inline bool mal_vm_try_capture_exact_collection_method(
     const MalVm *vm,
@@ -188,45 +185,6 @@ static inline bool mal_vm_try_capture_exact_collection_method(
     }
     *method_out = vm->intrinsics[method_intrinsic];
     return true;
-}
-
-/**
- * Speculative-call-inlining guard: whether `callee` is a plain function object with the
- * given function index — the candidate the call site was inlined against. A miss deopts to
- * the real call (so a reassigned global, a bound/native/proxy callee, or any other function
- * simply takes the un-inlined path). The heap-type test is inline; the index accessor is the
- * only out-of-line bit and is reached only when the type already matched.
- */
-static inline bool mal_vm_callee_has_index(MalVm *vm, MalValue callee, i32 function_index) {
-    if (!mal_value_is_heap_type(callee, MAL_HEAP_FUNCTION_OBJECT)) return false;
-    const MalFunctionObject *function = (const MalFunctionObject *) mal_value_to_heap(callee);
-    if (mal_function_object_function_index(function) != function_index) return false;
-#if MAL_REALMS
-    return function->realm == nullptr || function->realm == vm->current_realm;
-#else
-    (void) vm;
-    return true;
-#endif
-}
-
-/**
- * Whether `callee` is a closure of `function_index` whose creation environment
- * resolves `owner_function_index` to `scope`, the executing frame's scope for that
- * owner. Scope chains never relink, so a copy of the closure's body that resolves
- * the owner from the frame then reaches the bindings the call would. A closure
- * holding copied capture values names no scope and never matches.
- * Forced inline: guarded inline copies of closures check it on every call, and clang
- * otherwise keeps one out-of-line copy per program whose call costs more than the check.
- */
-static inline __attribute__((always_inline)) bool mal_vm_guard_closure_environment(
-    MalVm *vm, MalValue callee, i32 function_index, i32 owner_function_index, MalEnv *scope
-) {
-    if (scope == nullptr || !mal_vm_callee_has_index(vm, callee, function_index)) return false;
-    MalEnv *creation = mal_value_to_function_object(callee)->creation_env;
-    if (mal_env_is_single_owner(creation)) {
-        return mal_env_untag_single_owner(creation) == scope && scope->function_index == owner_function_index;
-    }
-    return mal_vm_capture_owner(creation, owner_function_index) == scope;
 }
 
 /**
@@ -435,8 +393,6 @@ bool mal_vm_is_constructor(MalVm *vm, MalValue value);
 
 
 
-
-
 /** Read an incoming value without observing an arguments object's properties. */
 static inline MalValue mal_vm_load_dynamic_argument(
     const MalValue *arguments, i32 count, MalValue key
@@ -447,15 +403,6 @@ static inline MalValue mal_vm_load_dynamic_argument(
     u32 index = (u32) number;
     return number == (f64) index ? arguments[index] : MAL_VALUE_UNDEFINED;
 }
-
-// Build an arguments object over `args`; a non-empty map aliases indexed
-// properties to the owning function's captured formals, across object and block
-// environments on the active chain. Shared by both execution backends.
-MalValue mal_create_arguments_object(
-    MalVm *vm, const MalValue *args, i32 arg_count, MalValue callee, MalEnv *env,
-    i32 owner_function_index, bool mapped, i32 mapped_argument_count,
-    const i32 *mapped_argument_slots
-);
 
 /**
  * Whether a static read of an index at or beyond the supplied count is undefined
@@ -473,7 +420,6 @@ static inline bool mal_vm_static_argument_absent(MalValue materialized) {
 #if !MAL_REALMS
 /** The offset that marks a binary Math kernel in `MalVm.known_math_operations`. */
 #endif
-
 
 
 /**
@@ -868,54 +814,13 @@ static inline bool mal_vm_typeof_compare(MalValue value, MalTypeofResult expecte
 
 MalValue mal_vm_load_primordial(MalVm *vm, i32 node);
 
-
 struct MalInlineCache;
-bool mal_vm_guard_base_constructor_layout(
-	MalVm *vm, MalValue callee, i32 function_index, i32 key_count,
-	const i32 *key_string_indices, i32 method_string_index,
-	i32 method_function_index, struct MalInlineCache *ic);
-
-
-/**
- * Read/write a captured binding by walking the environment chain to the owning
- * activation. Shared by the load/store-captured ops and the compiled backend.
- */
-MalValue mal_vm_load_captured_slow(MalEnv *env, i32 owner_function_index, i32 index);
-
-/** A hit in the nearest (possibly single-owner) scope stays inline; other layouts walk out of line. */
-static inline MalValue mal_vm_load_captured(MalEnv *env, i32 owner_function_index, i32 index) {
-    const MalEnv *scope = mal_env_untag_single_owner(env);
-    if (scope != nullptr && scope->function_index == owner_function_index &&
-        index >= 0 && index < scope->slot_count) {
-        return mal_env_slot_load(scope, index);
-    }
-    return mal_vm_load_captured_slow(env, owner_function_index, index);
-}
 
 // The old slot is atomic. Load it only while the snapshot-at-the-beginning barrier needs it.
 static inline void mal_vm_replace_capture(MalEnv *scope, i32 index, MalValue value) {
     if (mal_gc_marking_active) mal_gc_satb_record(mal_env_slot_load(scope, index));
     mal_env_slot_store(scope, index, value);
 }
-
-static inline __attribute__((always_inline)) void mal_vm_store_captured_kernel(
-    MalEnv *env, i32 owner_function_index, i32 index, MalValue value, bool needs_card
-) {
-    MalEnv *scope = mal_env_untag_single_owner(env);
-    if (scope == nullptr || scope->function_index != owner_function_index) {
-        scope = mal_vm_capture_owner(env, owner_function_index);
-    }
-    if (scope == nullptr) return;
-    mal_vm_replace_capture(scope, index, value);
-    if (needs_card) mal_gc_card(&scope->header, value);
-}
-
-static inline void mal_vm_store_captured(
-    MalEnv *env, i32 owner_function_index, i32 index, MalValue value
-) {
-    mal_vm_store_captured_kernel(env, owner_function_index, index, value, true);
-}
-
 
 
 /**
@@ -1565,7 +1470,6 @@ static inline __attribute__((always_inline)) bool mal_vm_local_inherited_value_t
     return true;
 }
 
-
 /** An INHERITED_VALUE row's hit: a prototype data value proven by shape and chain identity. */
 static inline __attribute__((always_inline)) bool mal_vm_inherited_value_row_try_load(
     const MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out
@@ -1926,7 +1830,6 @@ typedef struct MalStaticPropertyProbeResult {
     MalValue value;
 } MalStaticPropertyProbeResult;
 
-
 /** The noncollecting tiers after the inline own-field checks miss. */
 __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_after_own_slot(
@@ -2094,11 +1997,6 @@ typedef struct MalNativePropertyReadRegion {
     const void *fields;
     bool active;
 } MalNativePropertyReadRegion;
-
-__attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_learn_prototype_member(
-    MalVm *vm, MalValue receiver, i32 member_index, MalInlineCache *ic,
-    MalValue *prototype, MalValue *member
-);
 
 typedef struct MalNativeNumericFieldUpdate {
     MalValue *field;
@@ -3274,16 +3172,8 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
     return mal_value_from_ordinary_object(object);
 }
 
-// Explicit fields may come from typed C storage; the helper roots them before allocation.
-MalValue mal_vm_materialize_stack_object_fields(
-    MalVm *vm, const struct MalObject *source, MalValue *values, u32 count);
-
-/** Successful stack-object return materializations (benchmark telemetry). */
-u64 mal_vm_stack_object_materialization_count(void);
-
 MalValue mal_vm_create_object_shaped_slow(
     MalVm *vm, struct MalShape *shape, const MalValue *values, u32 count);
-
 
 /**
  * Create a plain object directly in `shape` (built from the literal's static keys)
@@ -3325,8 +3215,8 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
 
 /**
  * Define an own data property (the object-literal / define-semantics path),
- * shared by MAL_OP_DEFINE_PROPERTY and the compiled backend. Key coercion and
- * Proxy traps can run user code; rejected definitions leave a pending throw.
+ * Key coercion and Proxy traps can run user code. A rejected definition
+ * leaves a pending throw.
  */
 void mal_vm_op_define_property(MalVm *vm, MalValue object_value, MalValue key_value,
                                MalValue value, bool enumerable, bool writable,
@@ -3338,37 +3228,10 @@ bool mal_vm_create_data_property_or_throw(MalVm *vm, MalValue target, MalKey key
 /** Keep the dense fast path out of line at one-time initialization sites. */
 void mal_vm_define_default_data_property(MalVm *vm, MalValue object, MalValue key, MalValue value);
 
-/** Define with an already-interned runtime-image string key. */
-void mal_vm_op_define_property_static(MalVm *vm, MalValue object_value,
-                                      i32 string_index, MalValue value,
-                                      bool enumerable, bool writable,
-                                      bool configurable);
-
 /**
- * Throw "<name> is not defined" (ReferenceError), shared by MAL_OP_LOAD_UNDECLARED
- * and the compiled backend; sets vm->completion to THROW.
+ * Raise ReferenceError using the name from the image's string table.
  */
 void mal_vm_op_load_undeclared(MalVm *vm, i32 name_string_index);
-
-/**
- * Throw "Cannot access '<name>' before initialization" (ReferenceError) when
- * `value` is the uninitialized (TDZ) sentinel; otherwise a no-op. Shared by
- * MAL_OP_THROW_IF_TDZ and the compiled backend; sets vm->completion to THROW.
- */
-void mal_vm_op_throw_if_tdz(MalVm *vm, MalValue value, i32 name_string_index);
-
-/**
- * Throw "Cannot destructure null or undefined" (TypeError) when `value` is null
- * or undefined (RequireObjectCoercible). Shared by MAL_OP_REQUIRE_COERCIBLE and
- * the compiled backend; sets vm->completion to THROW.
- */
-void mal_vm_op_require_coercible(MalVm *vm, MalValue value);
-
-/**
- * ClassDefinitionEvaluation heritage check: throw a TypeError unless `parent` is
- * null or a constructor whose `prototype` is an object or null.
- */
-void mal_vm_op_check_super_class(MalVm *vm, MalValue parent);
 
 /** `delete object[key]`; returns the boolean result, strict failure throws. */
 MalValue mal_vm_op_delete_property(MalVm *vm, MalValue object_value, MalValue key_value, bool strict);
@@ -3460,7 +3323,6 @@ static inline MalValue mal_vm_op_load_global_property(MalVm *vm, i32 name_string
     if (mal_vm_global_data_property_cached(vm, name_string_index, &cached)) return cached;
     return mal_vm_op_load_global_property_slow(vm, name_string_index);
 }
-void mal_vm_op_declare_global_lexical(MalVm *vm, i32 name_string_index, i32 index, bool immutable, bool check_only);
 
 /*
  * The global environment keyed by name rather than by a runtime image's string index,
@@ -3504,18 +3366,6 @@ void mal_vm_declare_global(
 
 /** Annex B's test for a block function's global var: no lexical binding, and CanDeclareGlobalVar. */
 bool mal_vm_global_var_definable(MalVm *vm, MalString *name);
-MalValue mal_vm_op_global_binding_query(MalVm *vm, i32 name_string_index, u8 query);
-
-/** Write or declaration-initialize a global object property. */
-void mal_vm_op_store_global_property(
-    MalVm *vm, i32 name_string_index, MalValue value, bool strict,
-    bool declaration, bool declaration_configurable
-);
-
-/** Declaration-initialize a batch of global `var` properties to undefined. */
-void mal_vm_op_init_global_vars(
-    MalVm *vm, i32 count, const i32 *name_string_indices, bool declaration_configurable
-);
 
 /** Read `object`'s internal [[Prototype]] slot (null if none); never throws. */
 static inline MalValue mal_vm_op_load_prototype(MalValue object_value) {
@@ -3552,11 +3402,6 @@ MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity
 
 /** A fresh unique private name (hidden private symbol); never throws. */
 MalValue mal_vm_op_create_private_name(MalVm *vm);
-
-/** Mint fresh private names directly into captured slots of the class evaluator. */
-void mal_vm_op_create_private_names(
-    MalVm *vm, MalEnv *env, i32 owner_function_index, i32 count, const i32 *captured_indices
-);
 
 /** AddPrivateName: install a private element on a new instance; dup install throws. */
 void mal_vm_op_define_private(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value);
@@ -3998,9 +3843,6 @@ MalCompletion mal_vm_op_call_spread_iterable(
 
 /** Spread construct `new C(...args)` for the native backend; see call_spread. */
 MalCompletion mal_vm_op_construct_spread(MalVm *vm, MalValue callee, MalValue arguments_array);
-MalCompletion mal_vm_op_construct_spread_iterable(
-    MalVm *vm, MalValue callee, MalValue iterable,
-    const MalValue *prefix, i32 prefix_count);
 
 /** `super.p = v` / `super[k] = v`: write to `receiver` via the super base descriptor. */
 void mal_vm_op_store_super_property(
@@ -4059,12 +3901,6 @@ MalCompletion mal_vm_op_construct_super(
     MalValue current_this, MalValue *this_out
 );
 
-/** Construct before checking and binding the state shared by lexical super calls. */
-MalCompletion mal_vm_op_construct_super_explicit(
-    MalVm *vm, MalValue parent, MalValue arguments_array, MalValue new_target,
-    MalValue state, MalValue state_key
-);
-
 void mal_vm_throw_this_before_super(MalVm *vm);
 
 // The SSA compiler retains boxed with objects as lexical values and resolves
@@ -4073,22 +3909,6 @@ MalValue mal_vm_with_object(MalVm *vm, MalValue value);
 bool mal_vm_with_has_binding(MalVm *vm, MalValue object, MalValue name);
 MalValue mal_vm_with_get_binding(MalVm *vm, MalValue object, MalValue name, bool strict);
 void mal_vm_with_set_binding(MalVm *vm, MalValue object, MalValue name, MalValue value, bool strict);
-
-/**
- * `with` statement support, shared by the interpreter op and the native backend.
- * Active objects are represented by per-activation object-environment nodes in
- * the ordinary environment chain, so the frame needs no parallel with-object
- * vector. `with_enter` validates the expression and returns the new environment.
- * `with_get`/`with_resolve_base` return the EMPTY sentinel on a miss so the caller
- * falls back to the static binding; `with_set` returns whether a binding was found.
- */
-MalEnv *mal_vm_op_with_enter(MalVm *vm, MalEnv *parent, MalValue object,
-    i32 function_index, i32 scope_index, i32 record_kind);
-MalValue mal_vm_op_with_capture_object(MalEnv *env, i32 function_index, i32 scope_index, i32 record_kind);
-MalValue mal_vm_op_with_get(MalVm *vm, MalEnv *env, i32 name_string_index, bool strict);
-MalValue mal_vm_op_with_resolve_base(MalVm *vm, MalEnv *env, i32 name_string_index, MalValue *record_kind);
-bool mal_vm_op_with_set(
-    MalVm *vm, MalEnv *env, i32 name_string_index, MalValue value, bool strict);
 
 /**
  * The names `Object.keys` gives of an object with this shape and no other properties, in
@@ -4102,8 +3922,7 @@ MalArrayObject *mal_vm_shape_key_list(MalVm *vm, MalShape *shape);
  */
 MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value);
 
-// for-in enumeration key array for `source`; shared by the interpreter op and
-// compiled code. On a proxy-trap exception sets vm->completion (caller checks).
+// Collect for-in keys, propagating throws from proxy traps.
 MalValue mal_for_in_keys(MalVm *vm, MalValue source);
 
 bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key);
@@ -4194,13 +4013,6 @@ static inline bool mal_for_in_has(MalVm *vm, MalValue source, MalValue key) {
 }
 
 
-
-// Build the rest array from the arguments the call retained.
-MalValue mal_create_rest_arguments(MalVm *vm, const MalValue *args, i32 arg_count, i32 start);
-
-// Array-destructuring rest from `source[start..]`. Propagates coercion and indexed-read throws.
-MalValue mal_array_rest(MalVm *vm, MalValue source, u32 start);
-
 // Replacing suspended heap edges must retain the marker's previous snapshot.
 void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count, const u32 *trace_mask);
 
@@ -4252,152 +4064,7 @@ void mal_vm_op_await_compiled(
 // A resumed generator releases its frame and an async generator rejects its request.
 void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator);
 
-typedef enum MalNumericSortComparison {
-    MAL_NUMERIC_SORT_FALLBACK,
-    MAL_NUMERIC_SORT_COMPLETE,
-    MAL_NUMERIC_SORT_THROW,
-} MalNumericSortComparison;
-
-// The pair check admits mixed arrays without assuming their other elements are numeric.
-static inline MalNumericSortComparison mal_vm_try_numeric_sort_comparison(
-    MalVm *vm, MalValue compare, MalValue left, MalValue right, f64 *out
-) {
-    MalExactScriptCall *exact = vm->exact_script_call;
-    if (exact == nullptr || exact->callee != compare ||
-        exact->numeric_sort_comparator == nullptr ||
-        !mal_ops_is_number(left) || !mal_ops_is_number(right)) return MAL_NUMERIC_SORT_FALLBACK;
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, compare));
-#endif
-    f64 result = exact->numeric_sort_comparator(vm,
-        mal_vm_callee_this(vm, &vm->runtime_image->functions[exact->function_index], MAL_VALUE_UNDEFINED),
-        mal_ops_number_as_f64(left), mal_ops_number_as_f64(right), exact->env, compare);
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_NUMERIC_SORT_THROW;
-    *out = isnan(result) ? 0 : result;
-    return MAL_NUMERIC_SORT_COMPLETE;
-}
-
 /** Elements each sort block orders by insertion before the merges start. */
 #define MAL_SORT_INSERTION_BLOCK 8u
 #define MAL_SORT_LINEAR_INSERTION_BLOCK 16u
 #define MAL_SORT_BINARY_INSERTION_MIN 128u
-
-/**
- * Stable merge sort of predecoded keys under a comparator leaf, which cannot run
- * JavaScript, collect or throw. It makes the generic sort's decisions, which an
- * inconsistent comparator can observe: insertion within blocks, then bottom-up
- * merges that skip already ordered halves and stage only the left half. Generated
- * code instantiates it once per leaf so the comparison compiles into the loops.
- * `KEYS` holds 2 * count keys; merging decoded keys keeps value decoding off the
- * merge's serial chain.
- */
-#define MAL_LEAF_MERGE_SORT_BODY(KEY_TYPE, COMPARE, KEYS) do { \
-    bool binary_insertion = count >= MAL_SORT_BINARY_INSERTION_MIN; \
-    u32 insertion_block = binary_insertion ? MAL_SORT_INSERTION_BLOCK : MAL_SORT_LINEAR_INSERTION_BLOCK; \
-    bool descending_blocks = count > insertion_block; \
-    for (u32 low = 0, high; low < count; low = high) { \
-        high = count - low < insertion_block ? count : low + insertion_block; \
-        u32 sorted = low + 1; \
-        if (sorted == high) { descending_blocks = false; continue; } \
-        bool descending = COMPARE(KEYS[low], KEYS[sorted]) > 0; \
-        for (sorted++; sorted < high; sorted++) { \
-            if ((COMPARE(KEYS[sorted - 1], KEYS[sorted]) > 0) != descending) break; \
-        } \
-        descending_blocks = descending_blocks && descending && sorted == high; \
-        if (descending_blocks && low > 0) { \
-            /* Reversal left the prior run's original last key at its first slot. */ \
-            descending_blocks = COMPARE(KEYS[low - insertion_block], KEYS[low]) > 0; \
-        } \
-        if (descending) { \
-            for (u32 left = low, right = sorted - 1; left < right; left++, right--) { \
-                MalValue value = values[left]; \
-                values[left] = values[right]; \
-                values[right] = value; \
-                KEY_TYPE key = KEYS[left]; \
-                KEYS[left] = KEYS[right]; \
-                KEYS[right] = key; \
-            } \
-        } \
-        for (u32 index = sorted; index < high; index++) { \
-            MalValue value = values[index]; \
-            KEY_TYPE key = KEYS[index]; \
-            if (!binary_insertion) { \
-                u32 hole = index; \
-                while (hole > low) { \
-                    if (!(COMPARE(KEYS[hole - 1], key) > 0)) break; \
-                    values[hole] = values[hole - 1]; \
-                    KEYS[hole] = KEYS[hole - 1]; \
-                    hole--; \
-                } \
-                values[hole] = value; \
-                KEYS[hole] = key; \
-                continue; \
-            } \
-            /* A NaN order is a tie, including at the insertion boundary. */ \
-            if (!(COMPARE(KEYS[index - 1], key) > 0)) continue; \
-            u32 lower = low, upper = index - 1; \
-            while (lower < upper) { \
-                u32 middle = lower + (upper - lower) / 2; \
-                if (COMPARE(KEYS[middle], key) > 0) upper = middle; \
-                else lower = middle + 1; \
-            } \
-            for (u32 hole = index; hole > lower; hole--) { \
-                values[hole] = values[hole - 1]; \
-                KEYS[hole] = KEYS[hole - 1]; \
-            } \
-            values[lower] = value; \
-            KEYS[lower] = key; \
-        } \
-    } \
-    KEY_TYPE *left_keys = KEYS + count; \
-    if (descending_blocks) { \
-        u32 output = 0; \
-        for (u32 end = count; end > 0;) { \
-            u32 start = (end - 1) / insertion_block * insertion_block; \
-            u32 length = end - start; \
-            memcpy(scratch + output, values + start, sizeof(MalValue) * length); \
-            memcpy(left_keys + output, KEYS + start, sizeof(KEY_TYPE) * length); \
-            output += length; \
-            end = start; \
-        } \
-        memcpy(values, scratch, sizeof(MalValue) * count); \
-        memcpy(KEYS, left_keys, sizeof(KEY_TYPE) * count); \
-    } \
-    for (u32 width = insertion_block; !descending_blocks && width < count; width *= 2) { \
-        for (u32 low = 0, high; count - low > width; low = high) { \
-            u32 middle = low + width; \
-            high = count - middle > width ? middle + width : count; \
-            if (!(COMPARE(KEYS[middle - 1], KEYS[middle]) > 0)) continue; \
-            u32 length = middle - low; \
-            memcpy(scratch, values + low, sizeof(MalValue) * length); \
-            memcpy(left_keys, KEYS + low, sizeof(KEY_TYPE) * length); \
-            u32 left = 0; \
-            u32 right = middle; \
-            u32 out = low; \
-            while (left < length && right < high) { \
-                /* Merge decisions on unsorted input are unpredictable; select instead of branching. */ \
-                bool take_right = COMPARE(left_keys[left], KEYS[right]) > 0; \
-                values[out] = take_right ? values[right] : scratch[left]; \
-                KEYS[out] = take_right ? KEYS[right] : left_keys[left]; \
-                out++; \
-                right += take_right; \
-                left += !take_right; \
-            } \
-            memcpy(values + out, scratch + left, sizeof(MalValue) * (length - left)); \
-            memcpy(KEYS + out, left_keys + left, sizeof(KEY_TYPE) * (length - left)); \
-        } \
-        if (width > count / 2) break; \
-    } \
-} while (0)
-
-static inline __attribute__((always_inline)) void mal_numeric_leaf_merge_sort(
-    MalValue *values, MalValue *scratch, f64 *keys, u32 count,
-    f64 (*compare)(f64 left, f64 right)
-) {
-    for (u32 index = 0; index < count; index++) keys[index] = mal_ops_number_as_f64(values[index]);
-    MAL_LEAF_MERGE_SORT_BODY(f64, compare, keys);
-}

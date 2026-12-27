@@ -228,18 +228,13 @@ static bool mal_coroutine_buffer_make_room(MalVm *vm, u32 class_index, usize byt
     return true;
 }
 
-static void mal_vm_release_coroutine_buffer_impl(
-    MalVm *vm, MalValue *values, bool record_satb
-) {
+void mal_vm_release_shaded_coroutine_buffer(MalVm *vm, MalValue *values) {
     if (values == nullptr) {
         return;
     }
     MalCoroutineBuffer *buffer = mal_coroutine_buffer_from_values(values);
     g_coroutine_buffer_releases++;
     for (usize i = 0; i < buffer->used; i++) {
-        if (record_satb) {
-            mal_gc_write_barrier(buffer->values[i]);
-        }
         buffer->values[i] = mal_value_new_undefined();
     }
     buffer->used = 0;
@@ -270,14 +265,6 @@ static void mal_vm_release_coroutine_buffer_impl(
     if (vm->coroutine_buffer_pool_bytes > g_coroutine_buffer_peak_retained_bytes) {
         g_coroutine_buffer_peak_retained_bytes = vm->coroutine_buffer_pool_bytes;
     }
-}
-
-void mal_vm_release_coroutine_buffer(MalVm *vm, MalValue *values) {
-    mal_vm_release_coroutine_buffer_impl(vm, values, true);
-}
-
-void mal_vm_release_shaded_coroutine_buffer(MalVm *vm, MalValue *values) {
-    mal_vm_release_coroutine_buffer_impl(vm, values, false);
 }
 
 void mal_vm_free_coroutine_buffer_pool(MalVm *vm) {
@@ -311,68 +298,13 @@ void mal_vm_free_coroutine_buffer_pool(MalVm *vm) {
 // Reentrant call helpers keep argument vectors here across calls that may collect.
 #define MAL_VALUE_STACK_CAPACITY (256 * 1024)
 
-static MalEnv *mal_env_new_storage(
-    MalVm *vm, MalEnv *parent, i32 function_index, i32 count, bool compact_parent, const MalValue *values
-) {
+MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count) {
     MalEnv *env = mal_heap_alloc_uninitialized(
-        &vm->heap, sizeof(MalEnv) + sizeof(MalValue) * (usize) count, MAL_HEAP_ENV
-    );
+        &vm->heap, sizeof(MalEnv) + sizeof(MalValue) * (usize) count, MAL_HEAP_ENV);
     env->parent = parent;
     env->function_index = function_index;
     env->slot_count = count;
-    env->compact_parent = compact_parent;
-    env->compact_chain_length = 0;
-    if (compact_parent && function_index >= 0) {
-        if (parent == nullptr) {
-            env->compact_chain_length = 1;
-        } else {
-            bool terminal = mal_env_is_single_owner(parent);
-            MalEnv *scope = terminal ? mal_env_untag_single_owner(parent) : parent;
-            u16 length = terminal ? 1 : scope->compact_chain_length;
-            if (scope->compact_parent && length > 0 && length < UINT16_MAX &&
-                    scope->function_index == function_index - 1) {
-                env->compact_chain_length = length + 1;
-            }
-        }
-    } else if (compact_parent && function_index != MAL_ENV_WITH_OBJECT && parent != nullptr) {
-        env->compact_chain_length = mal_env_block_chain_length(parent);
-    }
-    for (i32 i = 0; i < count; i++) {
-        MalValue value = values == nullptr ? mal_value_new_undefined() : values[i];
-        atomic_init(&env->slots[i], value);
-    }
-    if (values != nullptr) {
-        // A cell allocated black during marking is old and may now hold young values.
-        mal_gc_remember_if_old(&env->header);
-    }
-    return env;
-}
-
-static bool mal_env_inherits_compact_parent(MalVm *vm, MalEnv *parent, i32 function_index) {
-    return function_index >= 0
-        ? function_index < vm->runtime_image->function_count &&
-            mal_vm_function(vm, function_index)->closure_captures != nullptr
-        : parent != nullptr && (mal_env_is_single_owner(parent) || parent->compact_parent ||
-            mal_env_is_capture_display(parent));
-}
-
-MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count) {
-    return mal_env_new_storage(
-        vm, parent, function_index, count,
-        mal_env_inherits_compact_parent(vm, parent, function_index), nullptr);
-}
-
-MalEnv *mal_env_new_compact(MalVm *vm, MalEnv *parent, i32 function_index, i32 count) {
-    return mal_env_new_storage(vm, parent, function_index, count, true, nullptr);
-}
-
-MalEnv *mal_env_new_with_object(MalVm *vm, MalEnv *parent, MalValue object,
-    i32 function_index, i32 scope_index, i32 record_kind) {
-    MalEnv *env = mal_env_new(vm, parent, MAL_ENV_WITH_OBJECT, MAL_ENV_RECORD_SLOTS);
-    env->slots[MAL_ENV_RECORD_OBJECT] = object;
-    env->slots[MAL_ENV_RECORD_KIND] = mal_value_from_i32(record_kind);
-    env->slots[MAL_ENV_RECORD_OWNER] = mal_value_from_i32(function_index);
-    env->slots[MAL_ENV_RECORD_SCOPE] = mal_value_from_i32(scope_index);
+    for (i32 i = 0; i < count; i++) atomic_init(&env->slots[i], MAL_VALUE_UNDEFINED);
     return env;
 }
 
@@ -2933,8 +2865,6 @@ bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScrip
         .callee = callback,
         .function_index = index,
         .compiled_callback = function->compiled,
-        .numeric_sort_comparator = nullptr,
-        .numeric_sort_kernel = nullptr,
         .env = closure->creation_env,
     };
     return true;
@@ -3032,49 +2962,6 @@ MalCompletion mal_vm_call_exact_script(
     return completion;
 }
 
-MalCompletion mal_vm_call_exact_native(
-    MalVm *vm,
-    MalNativeFunctionCallback callback,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return vm->completion;
-    }
-
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
-#endif
-
-    MalNativeFunctionObject *native_function =
-        mal_value_to_native_function_object(callee);
-    if (mal_perf_stats_enabled) {
-        MalString *native_name = mal_native_function_object_name(native_function);
-        if (native_name != nullptr) {
-            mal_perf_native_call_name(
-                native_name);
-        }
-    }
-    MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(vm,
-        &roots, this_value, mal_value_new_undefined(), callee, args, arg_count);
-    vm->gc_native_frames++;
-    MalValue value = callback(
-        vm, this_value, args, arg_count, mal_value_new_undefined(), callee);
-    vm->gc_native_frames--;
-    mal_gc_callee_roots_end(vm, &roots);
-
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? vm->completion
-        : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
-}
-
 MalCompletion mal_vm_call_direct(
     MalVm *vm,
     i32 expected_function_index,
@@ -3149,8 +3036,7 @@ static inline u8 construct_receiver_capacity(
 }
 
 static MalCompletion mal_vm_construct_general(
-    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalNativeFunctionCallback exact_callback);
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target);
 
 MalCompletion mal_vm_construct_direct_with_target(
     MalVm *vm,
@@ -3181,7 +3067,7 @@ MalCompletion mal_vm_construct_direct_with_target(
 
     const MalFunction *function = mal_vm_function(vm, function_index);
     if (function->kind != MAL_FUNCTION_KIND_NORMAL || !function->has_prototype) {
-        return mal_vm_construct_general(vm, callee, args, arg_count, new_target, nullptr);
+        return mal_vm_construct_general(vm, callee, args, arg_count, new_target);
     }
 
 #if MAL_REALMS
@@ -3250,8 +3136,7 @@ MalCompletion mal_vm_construct_direct(
 // functions, other new.targets and script functions. Out of line, so its argument
 // buffer and roots put no stack guard or frame on the native fast path.
 static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
-    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalNativeFunctionCallback exact_callback
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target
 ) {
     // A constructable proxy routes [[Construct]] through its construct trap.
     if (mal_value_is_proxy_object(callee)) {
@@ -3303,8 +3188,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
         // Native constructors allocate their own this; new_target signals construct.
         MalNativeFunctionObject *native_function =
             mal_value_to_native_function_object(resolution.callee);
-        MalNativeFunctionCallback callback = exact_callback != nullptr
-            ? exact_callback : mal_native_function_object_callback(native_function);
+        MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
         MalCalleeRoots ncr;
         mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), effective_new_target,
                                   resolution.callee, resolution.args, resolution.arg_count);
@@ -3449,8 +3333,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 // `new C(...)` with C itself as new.target, such as every regex literal: no proxy trap,
 // bound target, or prototype from another new.target applies.
 static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
-    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count,
-    MalNativeFunctionCallback exact_callback
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
 ) {
     MalValue new_target = callee;
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
@@ -3462,8 +3345,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
-    MalNativeFunctionCallback callback = exact_callback != nullptr
-        ? exact_callback : mal_native_function_object_callback(native_function);
+    MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
     MalCalleeRoots ncr;
     mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), new_target, callee, args, arg_count);
     vm->gc_native_frames++;
@@ -3478,14 +3360,14 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
         : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
 }
 
-// Both cases keep their frames out of line, so the dispatch needs none. It stays out of
-// line itself, since its exported wrappers would otherwise copy it into every caller.
-static __attribute__((noinline)) MalCompletion mal_vm_construct_with_native_target(MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target, MalNativeFunctionCallback exact_callback) {
+MalCompletion mal_vm_construct_value_with_target(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target
+) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return vm->completion;
     }
     if (new_target == callee && mal_value_is_native_function_object(callee)) {
-        return mal_vm_construct_native_self(vm, callee, args, arg_count, exact_callback);
+        return mal_vm_construct_native_self(vm, callee, args, arg_count);
     }
     // A script function has no construct trap or bound target to resolve, so it takes
     // the direct path with its own index; that path sends a non-constructor back to
@@ -3496,15 +3378,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_with_native_targ
             callee, args, arg_count, new_target);
         return completion;
     }
-    return mal_vm_construct_general(vm, callee, args, arg_count, new_target, exact_callback);
-}
-
-MalCompletion mal_vm_construct_value_with_target(MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target) {
-    return mal_vm_construct_with_native_target(vm, callee, args, arg_count, new_target, nullptr);
-}
-
-MalCompletion mal_vm_construct_exact_native(MalVm *vm, MalNativeFunctionCallback callback, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target) {
-    return mal_vm_construct_with_native_target(vm, callee, args, arg_count, new_target, callback);
+    return mal_vm_construct_general(vm, callee, args, arg_count, new_target);
 }
 
 MalString *mal_vm_callable_name(MalVm *vm, MalValue callee) {

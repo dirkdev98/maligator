@@ -1785,71 +1785,6 @@ static MalValue mal_builtin_string_prototype_substring(MalVm *vm, MalValue this_
 }
 
 
-static inline f64 mal_builtin_string_search_offset(MalValue position, MalStringSearchOp operation) {
-    if (!mal_value_is_undefined(position)) return mal_ops_to_number(position);
-    return operation == MAL_STRING_SEARCH_ENDS_WITH || operation == MAL_STRING_SEARCH_LAST_INDEX_OF
-        ? INFINITY : 0;
-}
-
-/**
- * The search for a primitive needle other than a string, which converts and may allocate.
- * Out of line so a string needle's search keeps no rooted operands. Returns false with
- * `out` undefined when the conversion threw.
- */
-static __attribute__((noinline)) bool mal_builtin_string_span_search_coerced(
-    MalVm *vm, MalValue subject, usize start, usize end, MalValue needle, MalValue position,
-    MalStringSearchOp operation, MalValue *out
-) {
-    MalValue roots[3] = {subject, needle, position};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, 3);
-    *out = MAL_VALUE_UNDEFINED;
-    MalString *search = mal_builtin_string_coerce(vm, roots[1]);
-    bool converted = vm->completion.kind != MAL_COMPLETION_THROW;
-    if (converted) {
-        roots[1] = mal_value_from_string(search);
-        // Primitive needle conversion precedes position conversion even when it allocates.
-        *out = mal_builtin_string_search_impl(mal_value_to_string(roots[0]), start, end,
-            mal_value_to_string(roots[1]), mal_builtin_string_search_offset(roots[2], operation),
-            operation);
-    }
-    mal_gc_unroot(&span);
-    return converted;
-}
-
-bool mal_builtin_string_span_search(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue needle, MalValue position, MalStringSearchOp operation, MalValue *out
-) {
-    MalNativeFunctionCallback expected;
-    switch (operation) {
-        case MAL_STRING_SEARCH_INDEX_OF: expected = mal_builtin_string_prototype_index_of; break;
-        case MAL_STRING_SEARCH_LAST_INDEX_OF: expected = mal_builtin_string_prototype_last_index_of; break;
-        case MAL_STRING_SEARCH_INCLUDES: expected = mal_builtin_string_prototype_includes; break;
-        case MAL_STRING_SEARCH_STARTS_WITH: expected = mal_builtin_string_prototype_starts_with; break;
-        case MAL_STRING_SEARCH_ENDS_WITH: expected = mal_builtin_string_prototype_ends_with; break;
-        default: return false;
-    }
-    if (!locked && (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != expected)) return false;
-#if MAL_REALMS
-    if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-    if (!mal_value_is_string(subject) || start > end ||
-        end > mal_string_length(mal_value_to_string(subject)) ||
-        mal_value_is_object(needle) || mal_value_is_symbol(needle) ||
-        mal_value_is_object(position) || mal_value_is_symbol(position) || mal_value_is_bigint(position)) return false;
-    if (mal_value_is_string(needle)) {
-        *out = mal_builtin_string_search_impl(mal_value_to_string(subject), start, end,
-            mal_value_to_string(needle), mal_builtin_string_search_offset(position, operation),
-            operation);
-    } else if (!mal_builtin_string_span_search_coerced(
-                   vm, subject, start, end, needle, position, operation, out)) {
-        return true;
-    }
-    return true;
-}
-
 static MalValue mal_builtin_string_prototype_substr(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     return mal_builtin_string_range(vm, this_value, args, arg_count, MAL_STRING_RANGE_SUBSTR);
 }
@@ -1867,17 +1802,6 @@ static MalValue mal_builtin_string_prototype_locale_compare(MalVm *vm, MalValue 
     MalValue string_value = mal_value_from_string(string);
     return mal_intl_locale_compare_range(
         vm, string_value, 0, mal_string_length(string), that, locales, options);
-}
-
-MalValue mal_builtin_string_locale_compare_prepared_tag(MalVm *vm, MalValue receiver, MalValue that, MalString *locale, u8 options) {
-    MalValue roots[2] = {receiver, that};
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 2);
-    MalString *string = mal_builtin_string_this_to_string(vm, roots[0]);
-    MalValue result = vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined()
-        : mal_intl_locale_compare_prepared_tag(vm, mal_value_from_string(string), roots[1], locale, options);
-    mal_gc_unroot(&root_span);
-    return result;
 }
 
 static bool mal_builtin_string_ascii_units(const c16 *source, usize length) {
@@ -4692,21 +4616,6 @@ MalValue mal_builtin_string_span_materialize(
     usize length = mal_string_length(subject);
     if (start > end || end > length) return MAL_VALUE_UNDEFINED;
     return mal_builtin_string_slice(vm, subject, start, end - start);
-}
-
-bool mal_builtin_string_trim_identity(MalVm *vm, MalValue callee) {
-    if (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(
-            mal_value_to_native_function_object(callee)) !=
-            mal_builtin_string_prototype_trim) {
-        return false;
-    }
-#if MAL_REALMS
-    return mal_vm_callee_realm(vm, callee) == vm->current_realm;
-#else
-    (void) vm;
-    return true;
-#endif
 }
 
 static u32 mal_builtin_string_trim_span_length(MalString *subject, usize start, usize end) {

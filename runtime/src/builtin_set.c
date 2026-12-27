@@ -324,41 +324,14 @@ MalValue mal_builtin_set_add_value(MalVm *vm, MalValue this_value, MalValue valu
     return this_value;
 }
 
-MalValue mal_builtin_set_add_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-) {
-    return mal_builtin_set_add_value(vm, this_value, arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED);
-}
-
 bool mal_builtin_set_has_value(MalVm *vm, MalValue this_value, MalValue value) {
     (void) vm;
     return mal_set_object_has(mal_value_to_set_object(this_value), value);
 }
 
-MalValue mal_builtin_set_has_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-) {
-    return mal_value_new_boolean(mal_builtin_set_has_value(vm, this_value, arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED));
-}
-
 bool mal_builtin_set_delete_value(MalVm *vm, MalValue this_value, MalValue value) {
     (void) vm;
     return mal_set_object_delete(mal_value_to_set_object(this_value), value);
-}
-
-MalValue mal_builtin_set_delete_known(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-) {
-    return mal_value_new_boolean(mal_builtin_set_delete_value(vm, this_value, arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED));
 }
 
 static MalValue mal_builtin_set_prototype_clear(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

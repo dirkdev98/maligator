@@ -1385,23 +1385,6 @@ static MalValue mal_builtin_iterator_rest_count(
         ? MAL_VALUE_UNDEFINED : mal_ops_number_value((f64) count);
 }
 
-MalValue mal_builtin_array_from_spread_literal(
-    MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve
-) {
-    MalValue array;
-    if (prefix_count == 0) {
-        return mal_builtin_array_spread_small(vm, source, prefix, 0, reserve, &array)
-            ? array : mal_builtin_array_build_through_spread(vm, source, prefix, 0, reserve);
-    }
-    // Prefix registers can be dead in the caller once they are gathered.
-    MalRootSpan prefix_span;
-    mal_gc_root(&prefix_span, prefix, (i32) prefix_count);
-    if (!mal_builtin_array_spread_small(vm, source, prefix, prefix_count, reserve, &array))
-        array = mal_builtin_array_build_through_spread(vm, source, prefix, prefix_count, reserve);
-    mal_gc_unroot(&prefix_span);
-    return array;
-}
-
 /**
  * ArraySpeciesCreate(originalArray, length) (9.4.2.3): a non-Array original
  * returns a default array without reading `constructor`. Otherwise read
@@ -2245,24 +2228,6 @@ done:
     return ret;
 }
 
-MalValue mal_builtin_array_push_known(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
-) {
-    if (arg_count >= 0 && mal_value_is_array_object(this_value) &&
-        mal_vm_array_elements_intact(vm)) {
-        MalValue prototype_value = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE];
-        MalArrayObject *array = mal_value_to_array_object(this_value);
-        if (mal_value_is_array_object(prototype_value) &&
-            mal_object_prototype(&array->object) == mal_value_to_object(prototype_value) &&
-            mal_array_object_dense_append_many(array, args, (u32) arg_count)) {
-            return mal_ops_number_value((f64) array->length);
-        }
-    }
-    return mal_builtin_array_push(
-        vm, this_value, args, arg_count, MAL_VALUE_UNDEFINED,
-        vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]);
-}
-
 bool mal_builtin_array_push_virtual_guard(MalVm *vm) {
     MalValue callee = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH];
     MalValue prototype_value = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE];
@@ -2592,66 +2557,6 @@ static MalValue mal_builtin_array_unshift(MalVm *vm, MalValue this_value, const 
 done:
     mal_gc_unroot(&this_span);
     return ret;
-}
-
-static bool mal_builtin_array_is_method(MalValue callee, MalNativeFunctionCallback method) {
-    return mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == method;
-}
-
-// Each arm repeats its builtin's dense fast path; an empty Array with a writable length is unchanged.
-bool mal_builtin_array_deque_try_direct(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue *result_out
-) {
-    MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
-    if (dense == nullptr || !dense->length_writable) return false;
-    switch (operation) {
-        case MAL_GUARDED_BUILTIN_ARRAY_POP: {
-            if (!mal_builtin_array_is_method(callee, mal_builtin_array_pop) ||
-                !dense->dense_elements_configurable) {
-                return false;
-            }
-            MalValue element = mal_value_new_undefined();
-            if (dense->length != 0) {
-                mal_array_object_dense_get(dense, dense->length - 1, &element);
-                mal_array_object_set_length(dense, dense->length - 1);
-            }
-            *result_out = element;
-            return true;
-        }
-        case MAL_GUARDED_BUILTIN_ARRAY_SHIFT: {
-            if (!mal_builtin_array_is_method(callee, mal_builtin_array_shift) ||
-                !dense->dense_elements_writable || !dense->dense_elements_configurable) {
-                return false;
-            }
-            MalValue first = mal_value_new_undefined();
-            if (dense->length != 0) {
-                if (!mal_builtin_array_dense_shift_compatible(dense)) return false;
-                mal_array_object_dense_get(dense, 0, &first);
-                mal_array_object_dense_shift(dense);
-            }
-            *result_out = first;
-            return true;
-        }
-        case MAL_GUARDED_BUILTIN_ARRAY_UNSHIFT: {
-            u64 new_length = (u64) dense->length + (u64) arg_count;
-            if (arg_count < 0 || !mal_builtin_array_is_method(callee, mal_builtin_array_unshift) ||
-                new_length > UINT32_MAX || (arg_count != 0 && !dense->object.extensible) ||
-                !mal_array_object_dense_unshift_many(dense, args, (u32) arg_count)) {
-                return false;
-            }
-            *result_out = mal_ops_number_value((f64) new_length);
-            return true;
-        }
-        default:
-            return false;
-    }
 }
 
 static i64 mal_builtin_array_slice_bound(i32 relative, i64 length) {
@@ -3960,71 +3865,6 @@ static bool mal_builtin_array_sort_pair_order(
     return mal_builtin_array_sort_order(vm, comparator, left, right, order_out);
 }
 
-// Arithmetic-only leaves avoid String-kind probes in their key snapshot loop.
-static bool mal_array_sort_number_record_keys(
-    const MalValue *values, u32 count, MalString *const *keys, u32 key_count, f64 *out
-) {
-    const MalShape *cached = nullptr;
-    u32 slots[4];
-    for (u32 index = 0; index < count; index++) {
-        const MalObject *object = mal_vm_as_own_slot_object(values[index]);
-        if (object == nullptr || object->shape->inline_count == 0) return false;
-        const MalShape *shape = object->shape;
-        if (shape != cached) {
-            for (u32 key = 0; key < key_count; key++) {
-                i32 found = mal_shape_find(shape, mal_key_from_value(mal_value_from_string(keys[key])), MAL_SHAPE_FIND_GET_OWN);
-                if (found < 0 || (shape->props[found].attrs & MAL_PROPERTY_ACCESSOR)) return false;
-                slots[key] = shape->props[found].slot;
-            }
-            cached = shape;
-        }
-        for (u32 key = 0; key < key_count; key++) {
-            if (!mal_ops_try_number_as_f64(mal_object_field_load_shaped(object, slots[key]), &out[(usize) index * key_count + key]))
-                return false;
-        }
-    }
-    return true;
-}
-
-static bool mal_array_sort_record_keys(
-    const MalValue *values, u32 count, MalString *const *keys, u32 key_count,
-    MalRecordSortKey *out, u32 *string_fields
-) {
-    const MalShape *cached = nullptr;
-    u32 slots[4];
-    for (u32 index = 0; index < count; index++) {
-        const MalObject *object = mal_vm_as_own_slot_object(values[index]);
-        if (object == nullptr || object->shape->inline_count == 0) return false;
-        const MalShape *shape = object->shape;
-        if (shape != cached) {
-            for (u32 key = 0; key < key_count; key++) {
-                i32 found = mal_shape_find(shape, mal_key_from_value(mal_value_from_string(keys[key])), MAL_SHAPE_FIND_GET_OWN);
-                if (found < 0 || (shape->props[found].attrs & MAL_PROPERTY_ACCESSOR)) return false;
-                slots[key] = shape->props[found].slot;
-            }
-            cached = shape;
-        }
-        for (u32 key = 0; key < key_count; key++) {
-            MalValue value = mal_object_field_load_shaped(object, slots[key]);
-            MalRecordSortKey *slot = &out[(usize) index * key_count + key];
-            u32 bit = 1u << key;
-            if (mal_ops_try_number_as_f64(value, &slot->number)) {
-                if ((*string_fields & bit) != 0) return false;
-                continue;
-            }
-            if (!mal_value_is_string(value) || (index != 0 && (*string_fields & bit) == 0))
-                return false;
-            *string_fields |= bit;
-            MalString *text = mal_value_to_string(value);
-            // Flatten while every record is rooted. The leaf cannot collect, run JS
-            // or mutate fields, so these pointers need no additional roots.
-            (void) mal_string_flat_segment(text);
-            slot->string = text;
-        }
-    }
-    return true;
-}
-
 /**
  * Stable merge sort over a value buffer: binary insertion within blocks, then
  * bottom-up merges that skip already ordered halves. Returns false when the comparator threw;
@@ -4072,207 +3912,161 @@ static bool mal_builtin_array_sort_values(
     MalPreparedCallback callback;
     MalPreparedCallback *prepared = mal_value_is_undefined(comparator) ? nullptr : &callback;
     if (prepared != nullptr) mal_vm_prepare_callback(vm, comparator, MAL_VALUE_UNDEFINED, 2, prepared);
-    MalExactScriptCall *numeric_leaf = vm->exact_script_call;
-    if (numeric_leaf == nullptr || numeric_leaf->callee != comparator ||
-        (numeric_leaf->numeric_sort_kernel == nullptr && numeric_leaf->record_sort_kernel == nullptr)) {
-        numeric_leaf = nullptr;
-    }
-#if MAL_PROFILE
-    numeric_leaf = nullptr;
-#endif
-    u32 key_count = numeric_leaf == nullptr || numeric_leaf->numeric_sort_key_count == 0 ? 1 : numeric_leaf->numeric_sort_key_count;
-    for (u32 index = 0; numeric_leaf != nullptr && numeric_leaf->numeric_sort_key_count == 0 && index < count; index++) {
-        if (!mal_ops_is_number(values[index])) numeric_leaf = nullptr;
-    }
-    // Without key storage the generic merge still reaches the compiled comparator per pair.
-    usize key_bytes;
-    void *keys = numeric_leaf == nullptr ||
-        !mal_checked_size_multiply(count, sizeof(f64) * 2 * key_count, SIZE_MAX, &key_bytes)
-        ? nullptr : malloc(key_bytes);
-    if (keys == nullptr) numeric_leaf = nullptr;
-    // Collection has finished; these own-data probes cannot call JS.
-    u32 string_fields = 0;
-    if (numeric_leaf != nullptr && numeric_leaf->numeric_sort_key_count > 0) {
-        bool captured = numeric_leaf->record_sort_kernel == nullptr
-            ? mal_array_sort_number_record_keys(values, count, numeric_leaf->numeric_sort_keys, key_count, keys)
-            : mal_array_sort_record_keys(values, count, numeric_leaf->numeric_sort_keys, key_count, keys, &string_fields);
-        if (!captured) numeric_leaf = nullptr;
-    }
-    // A bounded scalar leaf cannot re-enter JS; one depth guard covers the entire merge.
-    if (numeric_leaf != nullptr && !mal_vm_enter_compiled(vm, numeric_leaf->function_index)) {
-        ok = false;
-        numeric_leaf = nullptr;
-    }
-
-    bool sorted = false;
-    if (numeric_leaf != nullptr) {
-        if (numeric_leaf->record_sort_kernel != nullptr) {
-            sorted = numeric_leaf->record_sort_kernel(values, scratch, keys, count, string_fields);
-        } else if (string_fields == 0) {
-            numeric_leaf->numeric_sort_kernel(values, scratch, keys, count);
-            sorted = true;
+    // An element awaiting its place stays in its rooted scratch slot while comparisons run.
+    bool binary_insertion = count >= MAL_SORT_BINARY_INSERTION_MIN;
+    u32 insertion_block = binary_insertion ? MAL_SORT_INSERTION_BLOCK : MAL_SORT_LINEAR_INSERTION_BLOCK;
+    bool descending_blocks = count > insertion_block;
+    for (u32 low = 0, high; ok && low < count; low = high) {
+        high = count - low < insertion_block ? count : low + insertion_block;
+        u32 sorted = low + 1;
+        if (sorted == high) {
+            descending_blocks = false;
+            continue;
         }
-        mal_vm_leave_compiled(vm);
-    }
-    if (!sorted) {
-        // The decisions mirror mal_numeric_leaf_merge_sort, so a leaf comparator orders
-        // the same way on either path. An element awaiting its place stays in its rooted
-        // scratch slot while comparators run.
-        bool binary_insertion = count >= MAL_SORT_BINARY_INSERTION_MIN;
-        u32 insertion_block = binary_insertion ? MAL_SORT_INSERTION_BLOCK : MAL_SORT_LINEAR_INSERTION_BLOCK;
-        bool descending_blocks = count > insertion_block;
-        for (u32 low = 0, high; ok && low < count; low = high) {
-            high = count - low < insertion_block ? count : low + insertion_block;
-            u32 sorted = low + 1;
-            if (sorted == high) {
-                descending_blocks = false;
+        f64 order;
+        ok = mal_builtin_array_sort_pair_order(
+            vm, prepared, keyed, values[low],
+            keyed ? default_keys[low] : mal_value_new_undefined(), values[sorted],
+            keyed ? default_keys[sorted] : mal_value_new_undefined(), &order);
+        if (!ok) break;
+        bool descending = order > 0;
+        for (sorted++; sorted < high; sorted++) {
+            ok = mal_builtin_array_sort_pair_order(
+                vm, prepared, keyed, values[sorted - 1],
+                keyed ? default_keys[sorted - 1] : mal_value_new_undefined(), values[sorted],
+                keyed ? default_keys[sorted] : mal_value_new_undefined(), &order);
+            if (!ok || (order > 0) != descending) break;
+        }
+        if (!ok) break;
+        descending_blocks = descending_blocks && descending && sorted == high;
+        if (descending_blocks && low > 0) {
+            // Reversal left the prior run's original last element at its first slot.
+            ok = mal_builtin_array_sort_pair_order(
+                vm, prepared, keyed, values[low - insertion_block],
+                keyed ? default_keys[low - insertion_block] : mal_value_new_undefined(), values[low],
+                keyed ? default_keys[low] : mal_value_new_undefined(), &order);
+            if (!ok) break;
+            descending_blocks = order > 0;
+        }
+        // A descending run must be strict so reversing it cannot reorder equal elements.
+        if (descending) {
+            for (u32 left = low, right = sorted - 1; left < right; left++, right--) {
+                MalValue value = values[left];
+                values[left] = values[right];
+                values[right] = value;
+                if (keyed) {
+                    MalValue key = default_keys[left];
+                    default_keys[left] = default_keys[right];
+                    default_keys[right] = key;
+                }
+            }
+        }
+        for (u32 index = sorted; ok && index < high; index++) {
+            scratch[index] = values[index];
+            if (keyed) key_scratch[index] = default_keys[index];
+            if (!binary_insertion) {
+                u32 hole = index;
+                while (hole > low) {
+                    f64 order;
+                    ok = mal_builtin_array_sort_pair_order(
+                        vm, prepared, keyed, values[hole - 1],
+                        keyed ? default_keys[hole - 1] : mal_value_new_undefined(), scratch[index],
+                        keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
+                    if (!ok || order <= 0) break;
+                    values[hole] = values[hole - 1];
+                    if (keyed) default_keys[hole] = default_keys[hole - 1];
+                    hole--;
+                }
+                if (!ok) break;
+                values[hole] = scratch[index];
+                if (keyed) default_keys[hole] = key_scratch[index];
                 continue;
             }
             f64 order;
             ok = mal_builtin_array_sort_pair_order(
-                vm, prepared, keyed, values[low],
-                keyed ? default_keys[low] : mal_value_new_undefined(), values[sorted],
-                keyed ? default_keys[sorted] : mal_value_new_undefined(), &order);
+                vm, prepared, keyed, values[index - 1],
+                keyed ? default_keys[index - 1] : mal_value_new_undefined(), scratch[index],
+                keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
             if (!ok) break;
-            bool descending = order > 0;
-            for (sorted++; sorted < high; sorted++) {
+            if (order <= 0) continue;
+            u32 lower = low, upper = index - 1;
+            while (ok && lower < upper) {
+                u32 middle = lower + (upper - lower) / 2;
                 ok = mal_builtin_array_sort_pair_order(
-                    vm, prepared, keyed, values[sorted - 1],
-                    keyed ? default_keys[sorted - 1] : mal_value_new_undefined(), values[sorted],
-                    keyed ? default_keys[sorted] : mal_value_new_undefined(), &order);
-                if (!ok || (order > 0) != descending) break;
-            }
-            if (!ok) break;
-            descending_blocks = descending_blocks && descending && sorted == high;
-            if (descending_blocks && low > 0) {
-                // Reversal left the prior run's original last element at its first slot.
-                ok = mal_builtin_array_sort_pair_order(
-                    vm, prepared, keyed, values[low - insertion_block],
-                    keyed ? default_keys[low - insertion_block] : mal_value_new_undefined(), values[low],
-                    keyed ? default_keys[low] : mal_value_new_undefined(), &order);
-                if (!ok) break;
-                descending_blocks = order > 0;
-            }
-            // A descending run must be strict so reversing it cannot reorder equal elements.
-            if (descending) {
-                for (u32 left = low, right = sorted - 1; left < right; left++, right--) {
-                    MalValue value = values[left];
-                    values[left] = values[right];
-                    values[right] = value;
-                    if (keyed) {
-                        MalValue key = default_keys[left];
-                        default_keys[left] = default_keys[right];
-                        default_keys[right] = key;
-                    }
-                }
-            }
-            for (u32 index = sorted; ok && index < high; index++) {
-                scratch[index] = values[index];
-                if (keyed) key_scratch[index] = default_keys[index];
-                if (!binary_insertion) {
-                    u32 hole = index;
-                    while (hole > low) {
-                        f64 order;
-                        ok = mal_builtin_array_sort_pair_order(
-                            vm, prepared, keyed, values[hole - 1],
-                            keyed ? default_keys[hole - 1] : mal_value_new_undefined(), scratch[index],
-                            keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
-                        if (!ok || order <= 0) break;
-                        values[hole] = values[hole - 1];
-                        if (keyed) default_keys[hole] = default_keys[hole - 1];
-                        hole--;
-                    }
-                    if (!ok) break;
-                    values[hole] = scratch[index];
-                    if (keyed) default_keys[hole] = key_scratch[index];
-                    continue;
-                }
-                f64 order;
-                ok = mal_builtin_array_sort_pair_order(
-                    vm, prepared, keyed, values[index - 1],
-                    keyed ? default_keys[index - 1] : mal_value_new_undefined(), scratch[index],
+                    vm, prepared, keyed, values[middle],
+                    keyed ? default_keys[middle] : mal_value_new_undefined(), scratch[index],
                     keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
                 if (!ok) break;
-                if (order <= 0) continue;
-                u32 lower = low, upper = index - 1;
-                while (ok && lower < upper) {
-                    u32 middle = lower + (upper - lower) / 2;
-                    ok = mal_builtin_array_sort_pair_order(
-                        vm, prepared, keyed, values[middle],
-                        keyed ? default_keys[middle] : mal_value_new_undefined(), scratch[index],
-                        keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
-                    if (!ok) break;
-                    if (order > 0) upper = middle;
-                    else lower = middle + 1;
-                }
-                if (!ok) break;
-                for (u32 hole = index; hole > lower; hole--) {
-                    values[hole] = values[hole - 1];
-                    if (keyed) default_keys[hole] = default_keys[hole - 1];
-                }
-                values[lower] = scratch[index];
-                if (keyed) default_keys[lower] = key_scratch[index];
+                if (order > 0) upper = middle;
+                else lower = middle + 1;
             }
-        }
-        if (ok && descending_blocks) {
-            // Each block is ascending now; preserve that order while reversing the blocks.
-            u32 output = 0;
-            for (u32 end = count; end > 0;) {
-                u32 start = (end - 1) / insertion_block * insertion_block;
-                u32 length = end - start;
-                memcpy(scratch + output, values + start, sizeof(MalValue) * length);
-                if (keyed) memcpy(key_scratch + output, default_keys + start, sizeof(MalValue) * length);
-                output += length;
-                end = start;
+            if (!ok) break;
+            for (u32 hole = index; hole > lower; hole--) {
+                values[hole] = values[hole - 1];
+                if (keyed) default_keys[hole] = default_keys[hole - 1];
             }
-            memcpy(values, scratch, sizeof(MalValue) * count);
-            if (keyed) memcpy(default_keys, key_scratch, sizeof(MalValue) * count);
-        }
-        for (u32 width = insertion_block; ok && !descending_blocks && width < count; width *= 2) {
-            for (u32 low = 0, high; ok && count - low > width; low = high) {
-                u32 middle = low + width;
-                high = count - middle > width ? middle + width : count;
-                f64 order;
-                ok = mal_builtin_array_sort_pair_order(
-                    vm, prepared, keyed, values[middle - 1],
-                    keyed ? default_keys[middle - 1] : mal_value_new_undefined(), values[middle],
-                    keyed ? default_keys[middle] : mal_value_new_undefined(), &order);
-                if (!ok || order <= 0) continue;
-                u32 length = middle - low;
-                memcpy(scratch, values + low, sizeof(MalValue) * length);
-                if (keyed) memcpy(key_scratch, default_keys + low, sizeof(MalValue) * length);
-                u32 left = 0;
-                u32 right = middle;
-                u32 out = low;
-                while (left < length && right < high) {
-                    ok = mal_builtin_array_sort_pair_order(
-                        vm, prepared, keyed, scratch[left],
-                        keyed ? key_scratch[left] : mal_value_new_undefined(), values[right],
-                        keyed ? default_keys[right] : mal_value_new_undefined(), &order);
-                    if (!ok) break;
-                    if (order <= 0) {
-                        values[out] = scratch[left];
-                        if (keyed) default_keys[out] = key_scratch[left];
-                        left++;
-                    } else {
-                        values[out] = values[right];
-                        if (keyed) default_keys[out] = default_keys[right];
-                        right++;
-                    }
-                    out++;
-                }
-                // A throwing comparator leaves the rest of the left half in rooted scratch.
-                if (!ok) break;
-                memcpy(values + out, scratch + left, sizeof(MalValue) * (length - left));
-                if (keyed) {
-                    memcpy(default_keys + out, key_scratch + left, sizeof(MalValue) * (length - left));
-                }
-            }
-            if (width > count / 2) break;
+            values[lower] = scratch[index];
+            if (keyed) default_keys[lower] = key_scratch[index];
         }
     }
+    if (ok && descending_blocks) {
+        // Each block is ascending now; preserve that order while reversing the blocks.
+        u32 output = 0;
+        for (u32 end = count; end > 0;) {
+            u32 start = (end - 1) / insertion_block * insertion_block;
+            u32 length = end - start;
+            memcpy(scratch + output, values + start, sizeof(MalValue) * length);
+            if (keyed) memcpy(key_scratch + output, default_keys + start, sizeof(MalValue) * length);
+            output += length;
+            end = start;
+        }
+        memcpy(values, scratch, sizeof(MalValue) * count);
+        if (keyed) memcpy(default_keys, key_scratch, sizeof(MalValue) * count);
+    }
+    for (u32 width = insertion_block; ok && !descending_blocks && width < count; width *= 2) {
+        for (u32 low = 0, high; ok && count - low > width; low = high) {
+            u32 middle = low + width;
+            high = count - middle > width ? middle + width : count;
+            f64 order;
+            ok = mal_builtin_array_sort_pair_order(
+                vm, prepared, keyed, values[middle - 1],
+                keyed ? default_keys[middle - 1] : mal_value_new_undefined(), values[middle],
+                keyed ? default_keys[middle] : mal_value_new_undefined(), &order);
+            if (!ok || order <= 0) continue;
+            u32 length = middle - low;
+            memcpy(scratch, values + low, sizeof(MalValue) * length);
+            if (keyed) memcpy(key_scratch, default_keys + low, sizeof(MalValue) * length);
+            u32 left = 0;
+            u32 right = middle;
+            u32 out = low;
+            while (left < length && right < high) {
+                ok = mal_builtin_array_sort_pair_order(
+                    vm, prepared, keyed, scratch[left],
+                    keyed ? key_scratch[left] : mal_value_new_undefined(), values[right],
+                    keyed ? default_keys[right] : mal_value_new_undefined(), &order);
+                if (!ok) break;
+                if (order <= 0) {
+                    values[out] = scratch[left];
+                    if (keyed) default_keys[out] = key_scratch[left];
+                    left++;
+                } else {
+                    values[out] = values[right];
+                    if (keyed) default_keys[out] = default_keys[right];
+                    right++;
+                }
+                out++;
+            }
+            // A throwing comparator leaves the rest of the left half in rooted scratch.
+            if (!ok) break;
+            memcpy(values + out, scratch + left, sizeof(MalValue) * (length - left));
+            if (keyed) {
+                memcpy(default_keys + out, key_scratch + left, sizeof(MalValue) * (length - left));
+            }
+        }
+        if (width > count / 2) break;
+    }
 
-    free(keys);
+
     if (prepared != nullptr) mal_vm_release_callback(prepared);
 
     if (default_keys != nullptr) {
@@ -5400,8 +5194,6 @@ static MalCompletion mal_from_async_map(
                 .callee = mapper,
                 .function_index = function_index,
                 .compiled_callback = compiled,
-                .numeric_sort_comparator = nullptr,
-                .numeric_sort_kernel = nullptr,
                 .env = mal_value_to_function_object(mapper)->creation_env,
             };
             vm->exact_script_call = &callback;

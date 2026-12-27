@@ -217,16 +217,6 @@ bool mal_object_extend_prototype_cache(MalObject *receiver, MalObject *holder, v
     return false;
 }
 
-void mal_object_register_constructor_cache(
-    MalObject *constructor, MalObject *prototype, MalObject *holder, void *cache
-) {
-    mal_object_unregister_prototype_cache(cache);
-    mal_object_mark_as_prototype(constructor);
-    mal_object_mark_as_prototype(prototype);
-    mal_prototype_dependency_link_chain(constructor, constructor, cache);
-    mal_prototype_dependency_link_chain(prototype, holder, cache);
-}
-
 void mal_object_release_idle_prototype_dependencies(void) {
     if (g_prototype_dependency_active != 0) {
         return;
@@ -483,17 +473,6 @@ void mal_object_init_deferred(MalHeap *heap, MalObject *object, MalObject *proto
 void mal_object_init(MalHeap *heap, MalObject *object, MalHeapType type, MalObject *prototype) {
     mal_heap_header_retype(&object->header, type);
     mal_object_init_payload(heap, object, prototype, MAL_OBJECT_EMBEDDED, nullptr);
-}
-
-void mal_object_init_embedded_stack(
-    MalHeap *heap, MalEmbeddedObject *wrapper, MalObject *prototype,
-    MalShape *shape, MalValue *slots
-) {
-    mal_heap_header_init(&wrapper->object.header, MAL_HEAP_OBJECT, MAL_HEAP_STORAGE_IMMORTAL, 0, heap->layout_readers);
-    mal_object_init_payload(heap, &wrapper->object, prototype, MAL_OBJECT_EMBEDDED, nullptr);
-    wrapper->object.shape = shape;
-    wrapper->storage.fields = slots;
-    wrapper->object.slot_capacity = (u8) shape->inline_count;
 }
 
 MalObject *mal_object_new(MalHeap *heap, MalObject *prototype) {

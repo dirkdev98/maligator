@@ -292,11 +292,6 @@ bool mal_builtin_string_range_span_init(
     MalValue start_value, MalValue end_value, MalStringRangeOp operation, bool identity_locked,
     MalValue *subject_out, usize *start_out, usize *end_out
 );
-// Guard misses precede effects; admitted primitive needle conversion may allocate or throw.
-bool mal_builtin_string_span_search(
-    MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
-    MalValue needle, MalValue position, MalStringSearchOp operation, MalValue *out
-);
 
 /** Exact locked String.prototype.split call after property/callback resolution. */
 MalValue mal_builtin_string_split_direct(
@@ -335,9 +330,6 @@ bool mal_builtin_string_split_cursor_next(
 MalValue mal_builtin_string_span_materialize(
     MalVm *vm, MalValue subject, usize start, usize end
 );
-
-/** Validate the exact current-Realm trim callback once for a licensed region. */
-bool mal_builtin_string_trim_identity(MalVm *vm, MalValue callee);
 
 /** Caller proves the captured builtin identity and any required semantic epochs. */
 bool mal_builtin_string_trim_span_length_locked(
@@ -380,9 +372,6 @@ MalValue mal_builtin_string_to_well_formed_known(MalVm *vm, MalString *string);
 // Canonical primitive-string calls; replacement and attribute coercion remain observable.
 MalValue mal_builtin_string_replace_known(MalVm *vm, MalString *string, MalString *search, MalValue replacement, bool all);
 MalValue mal_builtin_string_html_known(MalVm *vm, MalString *string, MalValue attribute_value, const byte *tag, const byte *attribute);
-
-/** The interpreter's form: the locale tag stays a string constant until a collator needs its bytes. */
-MalValue mal_builtin_string_locale_compare_prepared_tag(MalVm *vm, MalValue receiver, MalValue that, MalString *locale, u8 options);
 
 /**
  * What enters a method of strings that nothing can replace. It answers the calls that need no

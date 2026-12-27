@@ -300,7 +300,6 @@ bool mal_poc_register_portable(
                     ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_NORMAL),
             .parameter_count = row->parameter_count,
             .length = row->length,
-            .closure_capture_owner_count = -1,
             .file_index = i,
             .position_count = row->position_count,
             .strict = true,

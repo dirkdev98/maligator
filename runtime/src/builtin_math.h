@@ -69,37 +69,15 @@ typedef enum MalMathUnaryOp {
     MAL_MATH_UNARY_ROUND,
 } MalMathUnaryOp;
 
-/** Locked-world numeric lowering after canonical identity and number proofs. */
-f64 mal_builtin_math_unary_number_known(MalMathUnaryOp operation, f64 argument);
-
-/**
- * Fast path for a compiled direct Math method call with a numeric argument. The
- * exact native callback guard preserves monkey-patching semantics; the cached
- * operation avoids rediscovering the callback after the first hit.
- */
-bool mal_builtin_math_unary_fast(
-    MalValue callee, MalMathUnaryOp *cached_op, MalValue argument, MalValue *result
-);
-
 typedef enum MalMathBinaryOp {
     MAL_MATH_BINARY_NONE,
     MAL_MATH_BINARY_MIN,
     MAL_MATH_BINARY_MAX,
 } MalMathBinaryOp;
 
-/** Locked-world two-number Math.min/Math.max lowering. */
-f64 mal_builtin_math_binary_number_known(
-    MalMathBinaryOp operation, f64 left, f64 right
-);
-
 /** Each Math builtin's native callback, indexed by its operation; NONE has none. */
 extern const MalNativeFunctionCallback mal_builtin_math_unary_callbacks[MAL_MATH_UNARY_ROUND + 1];
 extern const MalNativeFunctionCallback mal_builtin_math_binary_callbacks[MAL_MATH_BINARY_MAX + 1];
-
-/** Exact-callback fast path for two-number Math.min/Math.max calls. */
-bool mal_builtin_math_binary_fast(
-    MalValue callee, MalMathBinaryOp *cached_op, MalValue left, MalValue right, MalValue *result
-);
 
 // Callers prove canonical identity and numeric inputs; these kernels never coerce.
 f64 mal_builtin_math_clz32_number_slow(f64 argument);
@@ -127,4 +105,3 @@ f64 mal_builtin_math_f16round_number(f64 argument);
 f64 mal_builtin_math_hypot_numbers(const f64 *arguments, i32 argument_count);
 f64 mal_builtin_math_random_number(void);
 MalValue mal_builtin_math_sum_precise_known(MalVm *vm, MalValue items);
-f64 mal_builtin_math_sum_precise_numbers(MalVm *vm, const f64 *values, usize count);

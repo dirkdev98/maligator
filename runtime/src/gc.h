@@ -256,9 +256,6 @@ static inline u64 mal_gc_root_frame_inactive_word(const MalRootFrame *frame, i32
             frame->inactive_slot_words[word - 1] : 0;
 }
 
-/* Suspended native frames trace retained slots, so clear dead roots before transferring ownership. */
-void mal_gc_clear_inactive_root_frame_slots(MalRootFrame *frame);
-
 
 /*
  * Root span: makes a transient C buffer of live MalValues
