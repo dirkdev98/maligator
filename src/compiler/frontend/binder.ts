@@ -20,6 +20,10 @@ for (const op of [
 ])
 	ASSIGNS[op] = 1;
 
+/** By operation: whether it starts a loop over what something has. */
+const ITERATES = new Uint8Array(256);
+for (const op of [HirOp.ForIn, HirOp.ForOf, HirOp.ForAwaitOf]) ITERATES[op] = 1;
+
 const RESOURCES: ReadonlySet<number> = new Set([HirOp.Using, HirOp.AwaitUsing]);
 
 /** What a scope is of, as far as the names in it are concerned. */
@@ -765,9 +769,14 @@ export class Binder {
 		const time = loops[at + 1]!;
 		const mark = loops[at + 2]!;
 		loops.length = at;
+		if (this.#capturesEnd === mark) return;
 		const scope = this.#scope * SCOPE_LENGTH;
 		const isHead = this.#scopes[scope + Scope.kind] === ScopeKind.loop;
 		const captures = this.#captures;
+		// What a loop goes over runs once, before all rounds, though it is among their operations.
+		const iterates = ITERATES[writer.op(from - 1)] === 1;
+		const head = iterates ? from - 1 + writer.operand(from - 1) : NEVER;
+		const body = iterates ? head + writer.operand(head) : NEVER;
 		for (
 			let entry = this.#capturesEnd - CAPTURE_LENGTH;
 			entry >= mark;
@@ -777,7 +786,7 @@ export class Binder {
 			// The last capture of a name stands for all of them.
 			if (this.#names[name * NAME_LENGTH + Name.capture] !== entry) continue;
 			const isFresh = isHead && this.#rows[this.#rowOf(name) + Row.scope] === this.#scope;
-			if (!isFresh && this.#isWritten(writer, name, from))
+			if (!isFresh && this.#isWritten(writer, name, from, head, body))
 				this.#share(name, mark, from, time);
 		}
 	}
@@ -797,11 +806,12 @@ export class Binder {
 		const kind = this.#scopes[at + Scope.kind];
 		let variable = row;
 		while (this.#isCaughtBy(variable)) variable = rows[variable + Row.shadowed]!;
-		// The name of a function is from the scope around it, though further on than its start.
+		// The name of a function is from the scope around it, though further on than its start. The
+		// parameters of a CommonJS wrapper are at the start of the file, where a block can be too.
 		const isTaken =
 			scope === this.#scope ||
 			(rows[variable + Row.scope]! >= this.#functionScopes[this.#level]! &&
-				rows[variable + Row.variableAt]! >= start) ||
+				rows[variable + Row.variableAt]! > start) ||
 			// The block of a `catch` can't declare its parameter again.
 			(kind === ScopeKind.block && scope === this.#scope - 1 && this.#isCatch(scope)) ||
 			(kind === ScopeKind.body && scope === this.#scope - 1 && variableAt === LEXICAL);
@@ -1079,16 +1089,36 @@ export class Binder {
 		this.#addCapture(name, op, NEVER, NEVER, flags);
 	}
 
-	/** Whether something gives `name` a value in the innermost function, from operation `from` on. */
-	#isWritten(writer: BodyWriter, name: number, from: number): boolean {
+	/**
+	 * Whether something gives `name` a value in the innermost function, from operation `from` on
+	 * and not from `head` up to `body`.
+	 */
+	#isWritten(
+		writer: BodyWriter,
+		name: number,
+		from: number,
+		head: number,
+		body: number,
+	): boolean {
 		const at = name * NAME_LENGTH;
 		const row = this.#rowOf(name);
 		const isOwn = this.#rows[row + Row.scope]! >= this.#functionScopes[this.#level]!;
-		if (isOwn && this.#rows[row + Row.written]! > from) return true;
+		const written = isOwn ? this.#rows[row + Row.written]! : 0;
+		if (written > from) {
+			if (written <= head || written > body) return true;
+			// That is only the last one, and what the loop assigns to comes before its head.
+			for (let op = from; op < head; op++)
+				if (
+					ASSIGNS[writer.op(op)] === 1 &&
+					writer.operand(op) === this.#rows[row + Row.slot]
+				)
+					return true;
+		}
 		if (this.#names[at + Name.function] !== this.#level) return false;
 		let use = this.#names[at + Name.use]!;
 		while (use > from) {
-			if (ASSIGNS[writer.op(use - 1)] === 1) return true;
+			const isInHead = use > head && use <= body;
+			if (!isInHead && ASSIGNS[writer.op(use - 1)] === 1) return true;
 			use = writer.operand(use - 1);
 		}
 		return false;
@@ -1218,6 +1248,8 @@ export class Binder {
 				isCell ||= captured !== NEVER;
 			}
 			if (!isCell && (captured === NEVER || captured >= written)) continue;
+			// Nothing gives these a value, also not what assigns to them.
+			if (kind === ScopeKind.iterated && !seesEval) continue;
 			// The functions of a static block are there with what is lexical in it.
 			const isVariable =
 				isOfFunction &&

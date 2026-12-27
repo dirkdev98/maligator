@@ -8,6 +8,8 @@ import { PositionName } from "../../src/compiler/abi.ts";
 import { BUILTINS } from "../../src/compiler/builtins.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
+import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
+import type { ClosurePlan } from "../../src/compiler/frontend/closure-plan.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -17,6 +19,7 @@ import {
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import type { LoweredFunction } from "../../src/compiler/frontend/lower.ts";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
@@ -34,6 +37,7 @@ import {
 	OperandColumn,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import type { OptimizeDeclarationInputs } from "../../src/compiler/lowered-declaration.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import type { ModuleTarget } from "../../src/compiler/module-names.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
@@ -50,6 +54,17 @@ const names = new NameTable(0);
 export const MODULE: ParseOptions = { goal: "module", names };
 export const SLOPPY: ParseOptions = { goal: "script", names };
 
+export const GOALS = ["module", "commonjs", "sloppy", "strict"] as const;
+export type Goal = (typeof GOALS)[number];
+
+export function analyzeOptions(goal: Goal): AnalyzeOptions {
+	return {
+		digest: sha256,
+		...(goal === "commonjs" ? { commonJS: [] } : {}),
+		...(goal === "strict" || goal === "sloppy" ? { script: goal } : {}),
+	};
+}
+
 export function parsed(source: string, options = MODULE): ParsedProgram {
 	const program = parseProgram(source, options);
 	if (program instanceof Rejection)
@@ -59,9 +74,17 @@ export function parsed(source: string, options = MODULE): ParsedProgram {
 	return program;
 }
 
+export interface PlanTree extends Omit<ClosurePlan, "hoisted" | "visible"> {
+	readonly functions: ReadonlyArray<PlanTree>;
+}
+
+export function foundPlans({ body, functions }: FunctionHir, names: NameTable): PlanTree {
+	const { hoisted: _, visible: _visible, ...plan } = planOf(new BodyReader(body, names));
+	return { ...plan, functions: functions.map((each) => foundPlans(each, names)) };
+}
+
 /** What a function is in, besides its place in that. */
 export interface Surroundings {
-	/** The code before it, which only the production frontend reads. */
 	readonly before?: string;
 	readonly control?: AnalyzeOptions;
 	readonly id?: string;
@@ -69,12 +92,14 @@ export interface Surroundings {
 	readonly program?: ESTree.Program;
 }
 
-/** What the production frontend knows of a module that the new one needs. */
 interface Module {
 	readonly moduleTarget: (name: string) => ModuleTarget;
 	readonly createdRequireSites: ReadonlyMap<number, string>;
 	readonly options: AnalyzeOptions;
-	readonly source: string;
+	readonly inputs: Pick<
+		OptimizeDeclarationInputs,
+		"id" | "mutablePrimordials" | "runtimeSource"
+	>;
 }
 
 /** A module that declares nothing. */
@@ -82,7 +107,7 @@ const EMPTY: Module = {
 	moduleTarget: () => GLOBAL_MODULE_TARGET,
 	createdRequireSites: new Map(),
 	options: {},
-	source: "main.js",
+	inputs: { id: "main.js", mutablePrimordials: false, runtimeSource: false },
 };
 
 /** What a function has in the SSA of a frontend, before anything optimizes that. */
@@ -101,19 +126,19 @@ export function lowered(
 ): Lowered {
 	verifyFunction(written, names);
 	const { body } = written;
-	const { moduleTarget, options, createdRequireSites } = module;
+	const { moduleTarget, options, createdRequireSites, inputs } = module;
 	const reader = new BodyReader(body, names);
 	const family = reader.name(reader.header(Header.name));
 	const result = lowerFunction(written, names, {
 		family,
 		origin,
 		exported,
-		fixedBuiltins: options.mutablePrimordials !== true,
+		fixedBuiltins: !inputs.mutablePrimordials,
 		script: options.script !== undefined,
 		module: {
-			source: module.source,
+			source: inputs.id,
 			entry: false,
-			runtimeImports: false,
+			runtimeImports: inputs.runtimeSource,
 			meta: { kind: "state", slot: 0, hoisted: true, mutable: true },
 		},
 		evalModuleScope: new Map(),
@@ -127,56 +152,89 @@ export function lowered(
 	return { ...result, ir: result.families.get(family)!.ir };
 }
 
-/**
- * The functions that `source` declares, in its order, through the new frontend. The production
- * frontend has the answers for the names from outside them.
- */
+/** The functions that `source` declares, in source order. */
 export function loweredByCandidate(
 	source: string,
 	options = MODULE,
 	around: Surroundings = {},
 ): Array<Lowered> {
 	const { names, functions } = parsed(source, options);
-	// The production frontend can't take the largest functions, which need nothing from it.
-	const needsModule = functions.some(
-		({ body, functions: written }) => body[Header.outers]! > 0 || written.length > 0,
-	);
-	const module = needsModule ? controlModule(source, options, around) : EMPTY;
+	const needsModule =
+		functions.some(
+			({ body, functions: written }) => body[Header.outers]! > 0 || written.length > 0,
+		) ||
+		around.before !== undefined ||
+		around.control !== undefined;
+	const module = needsModule
+		? candidateModule(source, options, around)
+		: {
+				...EMPTY,
+				options: optionsOf(options),
+			};
 	const origin = around.before?.length ?? 0;
 	return functions.map((each) => lowered(each, names, origin + each.start, module));
+}
+
+function optionsOf(options: ParseOptions, overrides?: AnalyzeOptions): AnalyzeOptions {
+	const goal = options.commonJS
+		? "commonjs"
+		: options.goal === "module"
+			? "module"
+			: options.strict
+				? "strict"
+				: "sloppy";
+	return { ...analyzeOptions(goal), ...overrides };
+}
+
+export function candidateModule(
+	source: string,
+	options = MODULE,
+	{
+		before = "",
+		control,
+		id = options.dialect === "typescript" ? "main.ts" : "main.js",
+		role = "dependency",
+	}: Surroundings = {},
+) {
+	const context = optionsOf(options, control);
+	return {
+		...lowerCandidateModule(id, role, before + source, context, { names: options.names }),
+		options: context,
+	};
 }
 
 /** A module of the production frontend that ends in `source`, which starts at `start`. */
 export function controlModule(
 	source: string,
 	options = MODULE,
-	{ before = "", control = {}, id = "main.js", role = "dependency", program }: Surroundings = {},
+	{
+		before = "",
+		control = {},
+		id = "main.js",
+		role = "dependency",
+		program,
+	}: Surroundings = {},
 ) {
-	const analyzeOptions: AnalyzeOptions = {
-		digest: sha256,
-		...(options.goal === "script"
-			? { script: options.strict ? "strict" : "sloppy" }
-			: {}),
-		...control,
-	};
+	const context = optionsOf(options, control);
 	const text = before + source;
 	let nodes: ReturnType<typeof topLevelFunctions> | undefined;
 	const functionAt = (start: number) => {
 		nodes ??= topLevelFunctions(
-			program ?? (options.goal === "module"
-				? parseModule(text, { ranges: true, next: true })
-				: parseScript(text, {
-						ranges: true,
-						next: true,
-						webcompat: true,
-						impliedStrict: options.strict === true,
-					})),
+			program ??
+				(options.goal === "module"
+					? parseModule(text, { ranges: true, next: true })
+					: parseScript(text, {
+							ranges: true,
+							next: true,
+							webcompat: true,
+							impliedStrict: options.strict === true,
+						})),
 		);
 		return nodes.get(start)!;
 	};
 	return {
-		...lowerModuleDeclarations(id, role, text, analyzeOptions),
-		options: analyzeOptions,
+		...lowerModuleDeclarations(id, role, text, context),
+		options: context,
 		source: id,
 		start: before.length,
 		plans: (written: FunctionHir, names: NameTable, origin: number) =>

@@ -3,7 +3,7 @@ import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
 import type { Goal } from "./frontend-evidence.ts";
-import { foundPlans } from "./frontend-plans.ts";
+import { foundPlans } from "./frontend-testing.ts";
 import {
 	controlModule,
 	evaluated,

@@ -35,6 +35,11 @@ import {
 	parseDefinitionModule,
 	readLiteralDefinition,
 } from "../../src/definition-module.ts";
+import {
+	analyzeOptions,
+	firstDifference,
+	scriptVarOrderComparison,
+} from "./frontend-evidence.ts";
 
 type Goal = "module" | "commonjs" | "sloppy" | "strict";
 
@@ -432,6 +437,27 @@ function sameRejection(request: DynamicSource, moved?: { column: number }): stri
 }
 
 describe("a script that a running program compiles", () => {
+	test("global vars of a for-in statement are declared in source order", () => {
+		const input = {
+			file: "rows.js",
+			text: "for (var key in rows) { var label; }",
+			goal: "sloppy",
+		} as const;
+		const options = analyzeOptions(input.goal);
+		const candidate = lowerCandidateModule(input.file, "dependency", input.text, options);
+		const control = lowerModuleDeclarations(
+			input.file,
+			"dependency",
+			input.text,
+			options,
+		);
+		const projected = scriptVarOrderComparison(input, candidate, control);
+		expect(projected).toBeDefined();
+		expect(
+			firstDifference(candidate.declarations, projected?.declarations),
+		).toBeUndefined();
+	});
+
 	test.each([
 		["lexical names", "let row = 1; { let row = 2; () => row } const size = row; size"],
 		[

@@ -13,7 +13,8 @@ import { TypeEdits } from "../compiler/frontend/type-syntax-edits.ts";
  * All bodies are in one run of words. Names keep the numbers that their table gave them, which
  * nothing outside the bytes uses: restoring makes them a table with the same numbers. Then a
  * body needs no work per name or per operation. What a parse says besides its bodies is written
- * down as it is, without knowing what it means.
+ * down as it is, without knowing what it means. Only that a body is one object wherever it is
+ * matters, as a parse says things of a body in maps that have it as their key.
  */
 
 /** What comes first: how many bytes the words, the data and the text take. */
@@ -27,7 +28,7 @@ const NO_TABLE = 0;
 const FIRST_NAME = new NameTable(0).size;
 
 type Tagged =
-	| readonly [kind: "words", start: number, length: number]
+	| readonly [kind: "words", column: number]
 	| readonly [kind: "map" | "set", entries: ReadonlyArray<unknown>]
 	| readonly [kind: "undefined"];
 
@@ -36,6 +37,8 @@ interface Data {
 	readonly parsed: unknown;
 	readonly typeEdits: unknown;
 	readonly names: ReadonlyArray<string>;
+	/** How many words each column has. They are in this order, right behind each other. */
+	readonly lengths: ReadonlyArray<number>;
 }
 
 const encoder = new TextEncoder();
@@ -47,18 +50,24 @@ export function encodeResident(module: ResidentModule): Uint8Array {
 	const { names: _table, ...options } = module.options;
 	const names: Array<string> = [];
 	for (let name = FIRST_NAME; name < table.size; name++) names.push(table.text(name));
-	const columns: Array<Int32Array> = [];
-	const bodies: Array<number> = [];
+	const columns = new Map<Int32Array, number>();
+	const lengths: Array<number> = [];
+	const bodies = new Set<Int32Array>();
 	let length = 0;
 	const json = JSON.stringify(
-		{ options, parsed, typeEdits: typeEdits?.columns, names } satisfies Data,
+		// The lengths come last, when all columns are known.
+		{ options, parsed, typeEdits: typeEdits?.columns, names, lengths } satisfies Data,
 		function (this: unknown, key: string, value: unknown): unknown {
 			if (value instanceof Int32Array) {
-				const start = length;
-				if (key === "body") bodies.push(start);
-				columns.push(value);
-				length += value.length;
-				return tagged("words", start, value.length);
+				if (key === "body") bodies.add(value);
+				let column = columns.get(value);
+				if (column === undefined) {
+					column = lengths.length;
+					columns.set(value, column);
+					lengths.push(value.length);
+					length += value.length;
+				}
+				return tagged("words", column);
 			}
 			// Of an object, a field without a value is as good as none.
 			if (value === undefined)
@@ -79,11 +88,11 @@ export function encodeResident(module: ResidentModule): Uint8Array {
 	const words = new Int32Array(bytes.buffer, 0, PREFIX + length);
 	words.set([length * WORD, data.length, text.length]);
 	let at = PREFIX;
-	for (const column of columns) {
+	for (const column of columns.keys()) {
 		words.set(column, at);
+		if (bodies.has(column)) words[at + Header.table] = NO_TABLE;
 		at += column.length;
 	}
-	for (const body of bodies) words[PREFIX + body + Header.table] = NO_TABLE;
 	bytes.set(data, dataStart);
 	bytes.set(text, dataStart + data.length);
 	return bytes;
@@ -135,14 +144,21 @@ export function decodeResident(bytes: Uint8Array, names: NameTable): ResidentMod
 		const name = names.size;
 		if (names.intern(text) !== name) throw new DamagedResident("a name is there twice");
 	}
-	const parsed = restored(data.parsed, words, names.id) as Omit<
+	const columns: Array<Int32Array> = [];
+	let end = 0;
+	for (const length of data.lengths) {
+		if (length < 0 || end + length > words.length)
+			throw new DamagedResident("a column is outside of the words");
+		columns.push(words.subarray(end, (end += length)));
+	}
+	const parsed = restored(data.parsed, columns, names.id) as Omit<
 		ParsedProgram,
 		"names" | "typeEdits"
 	>;
-	const typeEdits = restored(data.typeEdits, words, names.id) as
+	const typeEdits = restored(data.typeEdits, columns, names.id) as
 		| TypeEdits["columns"]
 		| undefined;
-	const options = restored(data.options, words, names.id) as Omit<
+	const options = restored(data.options, columns, names.id) as Omit<
 		ResidentModule["options"],
 		"names"
 	>;
@@ -166,11 +182,15 @@ function copiedWords(bytes: Uint8Array): Int32Array {
 }
 
 /** Puts back what stands for another value in `value`, which nothing else has. */
-function restored(value: unknown, words: Int32Array, table: number): unknown {
+function restored(
+	value: unknown,
+	columns: ReadonlyArray<Int32Array>,
+	table: number,
+): unknown {
 	if (typeof value !== "object" || value === null) return value;
 	if (Array.isArray(value)) {
 		for (const [index, item] of value.entries())
-			if (typeof item === "object") value[index] = restored(item, words, table);
+			if (typeof item === "object") value[index] = restored(item, columns, table);
 		return value;
 	}
 	const fields = value as Record<string, unknown>;
@@ -178,17 +198,16 @@ function restored(value: unknown, words: Int32Array, table: number): unknown {
 	if (stands !== undefined)
 		switch (stands[0]) {
 			case "words": {
-				const [, start, length] = stands;
-				if (start < 0 || length < 0 || start + length > words.length)
-					throw new DamagedResident("a column is outside of the words");
-				return words.subarray(start, start + length);
+				const column = columns[stands[1]];
+				if (column === undefined) throw new DamagedResident("a column is missing");
+				return column;
 			}
 			case "map":
 				return new Map(
-					restored(stands[1], words, table) as ReadonlyArray<[unknown, unknown]>,
+					restored(stands[1], columns, table) as ReadonlyArray<[unknown, unknown]>,
 				);
 			case "set":
-				return new Set(restored(stands[1], words, table) as ReadonlyArray<unknown>);
+				return new Set(restored(stands[1], columns, table) as ReadonlyArray<unknown>);
 			case "undefined":
 				return undefined;
 			default:
@@ -196,7 +215,7 @@ function restored(value: unknown, words: Int32Array, table: number): unknown {
 		}
 	for (const key of Object.keys(fields))
 		if (typeof fields[key] === "object")
-			fields[key] = restored(fields[key], words, table);
+			fields[key] = restored(fields[key], columns, table);
 	if (fields.body instanceof Int32Array) attach(value as FunctionHir, table);
 	return value;
 }

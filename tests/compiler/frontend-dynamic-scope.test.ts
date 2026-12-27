@@ -84,6 +84,10 @@ test.each([
 		"shares the with object with eval and keeps it as an ordinary call receiver",
 		'with (shelf) eval("label");',
 	],
+	[
+		"can shadow a named function expression's own name with a var",
+		'const render = function named() { eval("var named = 1"); return named; }; render();',
+	],
 ])("direct eval %s", (_, source) => {
 	const id = "display.js";
 	const options = { ...SLOPPY, directEval: true };

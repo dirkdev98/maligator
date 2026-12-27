@@ -28,6 +28,7 @@ import {
 	sourcePaths,
 } from "../tests/compiler/frontend-evidence.ts";
 import type { Goal, Outcome, SourceInput } from "../tests/compiler/frontend-evidence.ts";
+import { engineAccepts, withoutTypes } from "./fuzz/engine-verdict.ts";
 import { mutate, reduceProgram, spansIn } from "./fuzz/syntax-mutation.ts";
 import type { SyntaxSpan } from "./fuzz/syntax-mutation.ts";
 import { Choices, PROGRAM_GOALS, writeProgram } from "./fuzz/syntax.ts";
@@ -263,17 +264,34 @@ function outcomeDifference(
 	};
 }
 
+interface Comparison {
+	/** What the candidate is compared to instead: itself, on a file without types. */
+	readonly untyped?: string;
+	/** Compares what declarations are called without the number of those of one name. */
+	readonly ignoresNumbers?: boolean;
+}
+
 /** The first difference between what both frontends make of a program, before and after optimization. */
 export function differenceOf(
 	input: SourceInput,
 	policy: Policy = {},
+	{ untyped, ignoresNumbers = false }: Comparison = {},
 ): Difference | undefined {
 	const options = { ...analyzeOptions(input.goal), ...policy };
 	const lower = (
 		frontend: typeof lowerModuleDeclarations | typeof lowerCandidateModule,
-	) => observe(input, () => frontend(input.file, "dependency", input.text, options));
-	const candidate = lower(lowerCandidateModule);
-	const control = lower(lowerModuleDeclarations);
+		text: string,
+	) =>
+		observe(input, () => {
+			const lowered = frontend(input.file, "dependency", text, options);
+			if (untyped !== undefined) return withoutSpans(lowered);
+			return ignoresNumbers ? withoutNumbers(lowered) : lowered;
+		});
+	const candidate = lower(lowerCandidateModule, input.text);
+	const control =
+		untyped === undefined
+			? lower(lowerModuleDeclarations, input.text)
+			: lower(lowerCandidateModule, untyped);
 	if (candidate.status === "accepted" && control.status === "accepted") {
 		const found = moduleDifference(input, candidate.value, control.value);
 		if (found !== undefined) return found;
@@ -281,7 +299,8 @@ export function differenceOf(
 		const found = outcomeDifference(candidate, control, "$");
 		if (found !== undefined) return found;
 	}
-	if (input.goal !== "module" && input.goal !== "commonjs") return undefined;
+	if (untyped !== undefined || (input.goal !== "module" && input.goal !== "commonjs"))
+		return undefined;
 	return outcomeDifference(
 		observe(
 			input,
@@ -292,31 +311,193 @@ export function differenceOf(
 	);
 }
 
+function withFamilies(
+	module: LoweredModule,
+	change: (ir: FamilyIr) => FamilyIr,
+): LoweredModule {
+	const declarations = module.declarations.map((declaration) => ({
+		...declaration,
+		families: new Map(
+			Array.from(declaration.families, ([name, family]) => [
+				name,
+				{ ...family, ir: change(family.ir) },
+			]),
+		),
+	}));
+	return { ...module, declarations };
+}
+
+function withoutNumbers(module: LoweredModule): LoweredModule {
+	const plain = <Value>(value: Value) =>
+		typeof value === "string" ? value.replace(/#\d+$/, "") : value;
+	return withFamilies(module, (ir) => ({
+		...ir,
+		bindings: ir.bindings.map(plain),
+		vectors: ir.vectors.map((vector) => vector.map(plain)),
+	}));
+}
+
+/** Without where code starts and ends and what it says there, which is all that types change. */
+function withoutSpans(module: LoweredModule): LoweredModule {
+	const lowered = withFamilies(module, (ir) => ({ ...ir, entry: 0 }));
+	const origin = { line: 0, column: 0 };
+	return {
+		...lowered,
+		declarations: lowered.declarations.map((declaration) => ({
+			...declaration,
+			identity: "",
+			origin,
+			start: 0,
+			end: 0,
+		})),
+	};
+}
+
+/** A difference that stays until the switch, as the control is wrong or nothing can tell. */
+interface Exclusion {
+	readonly name: string;
+	/** Whether it is all that differs in the program. */
+	readonly covers: (input: SourceInput, found: Difference, policy: Policy) => boolean;
+}
+
+const isTyped = ({ file }: SourceInput) => file.endsWith(".ts");
+const isVerdict = ({ candidate, control }: Difference) =>
+	/^(?:accepts|rejects|crashes)/.test(candidate) && candidate !== control;
+
+const EXCLUSIONS: ReadonlyArray<Exclusion> = [
+	{
+		name: "the engine and the candidate accept it",
+		covers: (input, found) =>
+			found.candidate === "accepts" &&
+			found.control.startsWith("rejects") &&
+			engineAccepts(input.goal, input.text, isTyped(input)) === true,
+	},
+	{
+		name: "the engine and the candidate reject it",
+		covers: (input, found) =>
+			found.candidate.startsWith("rejects") &&
+			(found.control === "accepts" || isTyped(input)) &&
+			engineAccepts(input.goal, input.text, isTyped(input)) === false,
+	},
+	{
+		name: "a file is a module as it can't be CommonJS",
+		covers: ({ text, ...input }, { path }) => {
+			if (path !== "$.goal") return false;
+			const isCommonJS = engineAccepts("commonjs", text, isTyped({ ...input, text }));
+			const { format } = parseModuleGoal(input.file, text, "detect", new NameTable(0));
+			return isCommonJS !== undefined && isCommonJS === (format === "commonjs");
+		},
+	},
+	{
+		name: "types leave other text or places than in the control",
+		covers: (input, found, policy) => {
+			const { goal, text } = input;
+			const untyped = isTyped(input) ? withoutTypes(goal, text)?.text : undefined;
+			if (untyped === undefined || isVerdict(found)) return false;
+			const file = `case.${goal === "module" ? "mjs" : goal === "commonjs" ? "cjs" : "js"}`;
+			const plain = { file, goal, text: untyped };
+			return (
+				[untyped, withoutEmptyStatements(plain, text)].some(
+					(untyped) => differenceOf(input, policy, { untyped }) === undefined,
+				) && differenceOf(plain, policy) === undefined
+			);
+		},
+	},
+	{
+		name: "a constant function in a block is that of the module in the control",
+		covers: ({ text }, { group, candidate }) => {
+			const name = /^"<module>\/([\w$]+)/.exec(candidate)?.[1];
+			return (
+				group === "$.<module>.families.keys[]" &&
+				name !== undefined &&
+				text.split(name).length > 2
+			);
+		},
+	},
+	{
+		name: "declarations of one name have the numbers of their place in the source",
+		covers: (input, found, policy) =>
+			/\.ir\.(?:bindings|vectors\[\])\[\]$/.test(found.group) &&
+			differenceOf(input, policy, { ignoresNumbers: true }) === undefined,
+	},
+	{
+		name: "the variable of a for-in loop comes before those of its body",
+		covers: (input, _, policy) => {
+			const text = withoutKeyLoops(input);
+			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
+		},
+	},
+	{
+		name: "the optimizer loses the flow of a function called __proto__",
+		covers: ({ text }, { group }) =>
+			group === "$..summaries[].flow.functions" && text.includes("__proto__"),
+	},
+];
+
+/** The name of the exclusion that a difference falls under. */
+export function exclusionOf(
+	input: SourceInput,
+	found: Difference,
+	policy: Policy = {},
+): string | undefined {
+	return EXCLUSIONS.find(({ covers }) => covers(input, found, policy))?.name;
+}
+
+/** The program without the semicolons that are statements of their own, unless `text` has them. */
+function withoutEmptyStatements(input: SourceInput, text: string): string {
+	const root = readSyntaxFor(input.file, input.goal)(input.text);
+	let kept = input.text;
+	for (const { kind, start, end } of root === undefined ? [] : spansIn(root))
+		if (kind === "EmptyStatement" && text[start] !== ";")
+			kept = kept.slice(0, start) + " ".repeat(end - start) + kept.slice(end);
+	return kept;
+}
+
+/** The program with `of` for the `in` of each loop that declares variables twice over. */
+function withoutKeyLoops(input: SourceInput): string | undefined {
+	const root = readSyntaxFor(input.file, input.goal)(input.text);
+	if (root === undefined) return undefined;
+	let { text } = input;
+	const isVariable = ({ kind, start }: SyntaxSpan) =>
+		kind === "VariableDeclaration" && /^var\b/.test(input.text.slice(start));
+	for (const { kind, children } of spansIn(root)) {
+		if (kind !== "ForInStatement") continue;
+		const part = (field: string) => children.find((child) => child.field === field)!;
+		const [left, right, body] = [part("left"), part("right"), part("body")];
+		if (!isVariable(left) || !spansIn(body).some(isVariable)) continue;
+		const between = text.slice(left.end, right.start).replace(/\bin\b/, "of");
+		text = text.slice(0, left.end) + between + text.slice(right.start);
+	}
+	return text === input.text ? undefined : text;
+}
+
 function readSyntaxFor(file: string, goal: Goal) {
 	return (text: string): SyntaxSpan | undefined => {
 		try {
 			// Erasing types keeps every position, so the nodes fit the text with its types.
 			const erased = erasedSource({ file, text, goal });
 			const parse = goal === "module" ? parseModule : parseScript;
-			return spanOf(parse(erased, controlGrammarOptions(goal)), "program");
+			return spanOf(parse(erased, controlGrammarOptions(goal)) as SpannedNode, "program");
 		} catch {
 			return undefined;
 		}
 	};
 }
 
-function spanOf(node: object, field: string): SyntaxSpan {
-	const { type, start, end } = node as { type: string; start: number; end: number };
+type SpannedNode = Pick<SyntaxSpan, "start" | "end"> & { readonly type: string };
+
+function isNode(value: unknown): value is SpannedNode {
+	return (
+		typeof value === "object" && value !== null && "type" in value && "start" in value
+	);
+}
+
+function spanOf(node: SpannedNode, field: string): SyntaxSpan {
+	const { type, start, end } = node;
 	const children: Array<SyntaxSpan> = [];
 	for (const [name, value] of Object.entries(node))
 		for (const child of Array.isArray(value) ? (value as Array<unknown>) : [value])
-			if (
-				typeof child === "object" &&
-				child !== null &&
-				"type" in child &&
-				"start" in child
-			)
-				children.push(spanOf(child, name));
+			if (isNode(child)) children.push(spanOf(child, name));
 	children.sort((a, b) => a.start - b.start);
 	return { kind: type, field, start, end, children };
 }
@@ -335,20 +516,21 @@ interface Finding extends Difference {
 }
 
 function reduced(found: Case, difference: Difference): Finding {
-	const same = (text: string) => {
-		const next = differenceOf({ ...found, text }, found.policy);
-		return next !== undefined && next.group === difference.group;
+	const isSame = (text: string, policy: Policy) => {
+		const input = { ...found, text };
+		const next = differenceOf(input, policy);
+		return (
+			next !== undefined &&
+			next.group === difference.group &&
+			// Or it ends as another program, whose difference is known.
+			exclusionOf(input, next, policy) === undefined
+		);
 	};
-	let { policy } = found;
-	if (Object.keys(policy).length > 0 && differenceOf(found)?.group === difference.group)
-		policy = {};
+	const policy = isSame(found.text, {}) ? {} : found.policy;
 	const source = reduceProgram(
 		found.text,
 		readSyntaxFor(found.file, found.goal),
-		(text) =>
-			policy === found.policy
-				? same(text)
-				: differenceOf({ ...found, text })?.group === difference.group,
+		(text) => isSame(text, policy),
 	);
 	return {
 		...differenceOf({ ...found, text: source }, policy)!,
@@ -489,10 +671,10 @@ With files, compares those in the goal given or the one of their extension.`);
 						: /\.js$/.test(file)
 							? "sloppy"
 							: "module"
-					: goals[0]!;
+					: goals[0];
 			const input = { file, goal, text: readFileSync(file, "utf8") };
 			const found = differenceOf(input);
-			console.log(file, found ?? "equal");
+			console.log(file, found ?? "equal", found ? (exclusionOf(input, found) ?? "") : "");
 			process.exitCode ||= Number(found !== undefined);
 			if (values.list) printBoth(input);
 		}
@@ -502,8 +684,9 @@ With files, compares those in the goal given or the one of their extension.`);
 	const sources = values.from === undefined ? [] : seedSources(values.from);
 	const until = performance.now() + Number(values.seconds) * 1000;
 	const totals = new Map(
-		goals.map((goal) => [goal, { programs: 0, accepted: 0, different: 0 }]),
+		goals.map((goal) => [goal, { programs: 0, accepted: 0, excluded: 0, different: 0 }]),
 	);
+	const excluded = new Map<string, number>();
 	const known = new Set<string>();
 	if (values.known !== undefined)
 		for (const { source } of (
@@ -523,6 +706,12 @@ With files, compares those in the goal given or the one of their extension.`);
 			readSyntaxFor(made.file, made.goal)(made.text) !== undefined,
 		);
 		if (difference === undefined) continue;
+		const exclusion = exclusionOf(made, difference, made.policy);
+		if (exclusion !== undefined) {
+			total.excluded++;
+			excluded.set(exclusion, (excluded.get(exclusion) ?? 0) + 1);
+			continue;
+		}
 		total.different++;
 		const times = seen.get(difference.group) ?? 0;
 		seen.set(difference.group, times + 1);
@@ -537,6 +726,7 @@ With files, compares those in the goal given or the one of their extension.`);
 	}
 	console.table([...totals].map(([goal, total]) => ({ goal, ...total })));
 	console.log(`seeds ${first} to ${next - 1}`);
+	for (const [name, count] of excluded) console.log(`excluded ${count}x: ${name}`);
 	findings.sort(
 		(a, b) => a.group.localeCompare(b.group) || a.source.length - b.source.length,
 	);
@@ -572,6 +762,7 @@ With files, compares those in the goal given or the one of their extension.`);
 				seeds: [first, next - 1],
 				from: values.from,
 				totals: Object.fromEntries(totals),
+				excluded: Object.fromEntries(excluded),
 				groups: Object.fromEntries(seen),
 				findings,
 			},

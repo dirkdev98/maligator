@@ -1,103 +1,98 @@
 import type { Checkpoints } from "./columns.ts";
+import { Before } from "./scanner.ts";
 import type { Scanner } from "./scanner.ts";
-import { isIdentifierOrKeyword, Token } from "./tokens.ts";
+import { Token } from "./tokens.ts";
 
-/** Probe only the ambiguous cover grammar before the writer publishes any binding uses. */
+/**
+ * Looks ahead where only what comes after a bracket says what it opened, before the writer
+ * publishes any use of a binding. A look takes in all brackets inside the first one, so that
+ * asking about those costs nothing. It skims: the parser scans the same source right after, and
+ * reports what is wrong with it.
+ */
 export class PatternProbe {
-	readonly #assigned = new Set<number>();
-	readonly #arrows = new Set<number>();
-	readonly #delimiters: Array<number> = [];
-	#continued: Set<number> | undefined;
+	/** What `Scanner.follower` says of the brackets that a look took in, by where they start. */
+	readonly #followers = new Map<number, Token>();
+	/** Where the last look for those ended. */
 	#through = -1;
+	/** Per open bracket or template: where it starts, and its token. */
+	readonly #delimiters: Array<number> = [];
 
 	arrow(scanner: Scanner, checkpoints: Checkpoints): boolean {
-		this.#cover(scanner, checkpoints);
-		return this.#arrows.has(scanner.tokenStart);
-	}
-
-	iteration(scanner: Scanner, checkpoints: Checkpoints, declaration: boolean): Token {
-		scanner.mark(checkpoints);
-		try {
-			if (declaration) scanner.scan();
-			let previous: Token = Token.OpenParen;
-			let conditions = 0;
-			for (;;) {
-				const { token, tokenStart } = scanner;
-				if (
-					token === Token.Semicolon ||
-					token === Token.EndOfFile ||
-					token === Token.CloseParen
-				)
-					return Token.Semicolon;
-				if (
-					conditions === 0 &&
-					(token === Token.In || token === Token.Of) &&
-					endsOperand(previous)
-				)
-					return token;
-				if (token === Token.Question) conditions++;
-				else if (token === Token.Colon && conditions > 0) conditions--;
-				if (
-					token === Token.OpenParen ||
-					token === Token.OpenBracket ||
-					token === Token.OpenBrace ||
-					token === Token.TemplateHead
-				) {
-					this.#scan(scanner, false);
-					if (scanner.tokenStart === tokenStart) return Token.Semicolon;
-					previous = Token.CloseParen;
-					continue;
-				}
-				if (
-					(token === Token.Slash || token === Token.SlashEquals) &&
-					!endsOperand(previous)
-				)
-					scanner.rescanSlash();
-				previous = scanner.token;
-				scanner.scan();
-			}
-		} finally {
-			scanner.rewind(checkpoints);
-		}
+		return this.#follower(scanner, checkpoints) === Token.EqualsGreaterThan;
 	}
 
 	assignment(scanner: Scanner, checkpoints: Checkpoints): boolean {
-		this.#cover(scanner, checkpoints);
-		return this.#assigned.has(scanner.tokenStart);
+		return this.#follower(scanner, checkpoints) === Token.Equals;
 	}
 
 	/** A literal followed by an access can be the receiver of an assignment target. */
 	continues(scanner: Scanner, checkpoints: Checkpoints): boolean {
-		this.#cover(scanner, checkpoints);
-		return this.#continued?.has(scanner.tokenStart) ?? false;
+		return this.#follower(scanner, checkpoints) === Token.Dot;
 	}
 
-	#cover(scanner: Scanner, checkpoints: Checkpoints): void {
-		if (scanner.tokenStart < this.#through) return;
-		this.#assigned.clear();
-		this.#arrows.clear();
-		this.#continued?.clear();
+	/**
+	 * Whether the head of a loop, whose first token is the current one, is that of a `for in`, of
+	 * a `for of`, or of neither, which is `Token.Semicolon`.
+	 */
+	iteration(scanner: Scanner, checkpoints: Checkpoints, declaration: boolean): Token {
 		scanner.mark(checkpoints);
-		try {
-			this.#scan(scanner, true);
-			this.#through = scanner.tokenStart;
-		} finally {
-			scanner.rewind(checkpoints);
+		// The word that starts a declaration is no value for an operator to follow.
+		if (!declaration) scanner.pos = scanner.tokenStart;
+		const iteration = this.#iteration(scanner);
+		scanner.rewind(checkpoints);
+		return iteration;
+	}
+
+	#iteration(scanner: Scanner): Token {
+		let before: number = Before.operator;
+		let conditions = 0;
+		for (;;) {
+			const token = scanner.skim(before, true);
+			before = Before.operator;
+			switch (token) {
+				case Token.In:
+				case Token.Of:
+					if (conditions === 0) return token;
+					break;
+				case Token.Question:
+					conditions++;
+					break;
+				case Token.Colon:
+					if (conditions > 0) conditions--;
+					break;
+				case Token.OpenParen:
+				case Token.OpenBracket:
+				case Token.OpenBrace:
+				case Token.TemplateHead:
+					before = token === Token.TemplateHead ? Before.literal : scanner.tokenStart;
+					if (!this.#skim(scanner, false)) return Token.Semicolon;
+					break;
+				default:
+					return Token.Semicolon;
+			}
 		}
 	}
 
-	#scan(scanner: Scanner, cover: boolean): void {
+	#follower(scanner: Scanner, checkpoints: Checkpoints): Token | undefined {
+		const followers = this.#followers;
+		if (scanner.tokenStart >= this.#through) {
+			// Clearing makes another table, also if there is nothing in this one.
+			if (followers.size > 0) followers.clear();
+			scanner.mark(checkpoints);
+			this.#skim(scanner, true);
+			this.#through = scanner.pos;
+			scanner.rewind(checkpoints);
+		}
+		return followers.get(scanner.tokenStart);
+	}
+
+	/** Skims from the current bracket through the one that closes it, if that is there. */
+	#skim(scanner: Scanner, notes: boolean): boolean {
 		const delimiters = this.#delimiters;
 		delimiters.length = 0;
-		let previous: Token = Token.OpenParen;
-		do {
-			let { token } = scanner;
-			if (token === Token.EndOfFile) return;
-			if (
-				(token === Token.Slash || token === Token.SlashEquals) &&
-				!endsOperand(previous)
-			)
-				token = scanner.rescanSlash();
+		let { token } = scanner;
+		for (;;) {
+			let before: number = Before.operator;
 			if (
 				token === Token.OpenBrace ||
 				token === Token.OpenBracket ||
@@ -105,55 +100,33 @@ export class PatternProbe {
 				token === Token.TemplateHead
 			) {
 				delimiters.push(scanner.tokenStart, token);
-			} else if (
-				token === Token.CloseBrace ||
-				token === Token.CloseBracket ||
-				token === Token.CloseParen
-			) {
+			} else {
 				const open = delimiters.at(-1);
-				if (token === Token.CloseBrace && open === Token.TemplateHead) {
-					if (scanner.rescanTemplateContinuation() === Token.TemplateTail)
+				if (open === Token.TemplateHead && token === Token.CloseBrace) {
+					if (!scanner.skimTemplate()) {
+						before = Before.literal;
 						delimiters.length -= 2;
-					token = scanner.token;
-				} else {
-					if (!matches(open, token)) return;
-					delimiters.pop();
-					const from = delimiters.pop()!;
-					const following = scanner.scan();
-					if (cover) {
-						if (following === Token.Equals && open !== Token.OpenParen)
-							this.#assigned.add(from);
-						else if (open !== Token.OpenParen && continuesLiteral(following))
-							(this.#continued ??= new Set<number>()).add(from);
-						else if (
-							following === Token.EqualsGreaterThan &&
-							open === Token.OpenParen &&
-							!scanner.hasPrecedingLineBreak()
-						)
-							this.#arrows.add(from);
 					}
-					previous = token;
-					continue;
+				} else {
+					if (!matches(open, token)) return false;
+					before = delimiters.at(-2)!;
+					delimiters.length -= 2;
+					if (notes) this.#note(before, token, scanner.follower());
 				}
+				if (delimiters.length === 0) return true;
 			}
-			previous = token;
-			scanner.scan();
-		} while (delimiters.length > 0);
+			token = scanner.skim(before, false);
+		}
 	}
-}
 
-function continuesLiteral(token: Token): boolean {
-	return (
-		token === Token.Dot ||
-		token === Token.OpenBracket ||
-		token === Token.OpenParen ||
-		token === Token.QuestionDot ||
-		token === Token.NoSubstitutionTemplate ||
-		token === Token.TemplateHead ||
-		token === Token.Exclamation ||
-		token === Token.LessThan ||
-		token === Token.LessThanLessThan
-	);
+	#note(from: number, close: Token, follower: Token | undefined): void {
+		// Of what follows parentheses only an arrow says anything about what they are.
+		if (
+			follower !== undefined &&
+			(close !== Token.CloseParen || follower === Token.EqualsGreaterThan)
+		)
+			this.#followers.set(from, follower);
+	}
 }
 
 function matches(open: number | undefined, close: Token): boolean {
@@ -161,32 +134,5 @@ function matches(open: number | undefined, close: Token): boolean {
 		(open === Token.OpenBrace && close === Token.CloseBrace) ||
 		(open === Token.OpenBracket && close === Token.CloseBracket) ||
 		(open === Token.OpenParen && close === Token.CloseParen)
-	);
-}
-
-function endsOperand(token: Token): boolean {
-	if (
-		token === Token.Return ||
-		token === Token.Throw ||
-		token === Token.Case ||
-		token === Token.In ||
-		token === Token.Instanceof ||
-		token === Token.Typeof ||
-		token === Token.Void ||
-		token === Token.Delete ||
-		token === Token.New
-	)
-		return false;
-	return (
-		isIdentifierOrKeyword(token) ||
-		token === Token.PrivateName ||
-		(token >= Token.NumericLiteral && token <= Token.NoSubstitutionTemplate) ||
-
-		token === Token.TemplateTail ||
-		token === Token.CloseParen ||
-		token === Token.CloseBracket ||
-		token === Token.CloseBrace ||
-		token === Token.PlusPlus ||
-		token === Token.MinusMinus
 	);
 }

@@ -133,12 +133,16 @@ export interface CompileRequest {
  * does without one, and with the version it is about to parse.
  */
 export interface ResidentRequest {
-	/** The blob with an earlier version, as an earlier job stored it. */
+	/** The key of an earlier version in the store, which may not have it. */
 	readonly stored?: string;
 	/** A later build of the same session can need the version. */
 	readonly keep?: true;
-	/** A participant without it, also one of another process, can need the version. */
-	readonly store?: true;
+	/**
+	 * The key to store the version under, as a participant without it can need it, also one of
+	 * another process. That follows from the revision of the source and not from what is stored,
+	 * so the reply doesn't wait for it; see `SaveMessage`.
+	 */
+	readonly store?: string;
 }
 
 /**
@@ -184,6 +188,25 @@ export interface ModuleHandle {
  */
 export interface ReleaseMessage {
 	readonly release: ReadonlyArray<ModuleHandle>;
+}
+
+/**
+ * Has a helper store the versions of modules that its jobs left for that. The coordinator asks
+ * once a build has all of its records, so no job of that build waits for it. Only a hint: a
+ * version that is lost before it is stored costs a whole parse of its module at the next edit.
+ */
+export interface SaveMessage {
+	readonly save: true;
+}
+
+/** What became of one version of a module that a job left for the store. */
+export interface SavedVersion {
+	/** How many bytes it takes, or undefined if it couldn't be stored. */
+	readonly bytes: number | undefined;
+}
+
+export interface SavedMessage {
+	readonly saved: SavedVersion;
 }
 
 /**
@@ -282,8 +305,6 @@ export type JobReply = (
 			readonly emitted: ReadonlyArray<FamilyOutput>;
 			/** The segment holding the emitted objects, as the job wrote or compared it. */
 			readonly segment?: { readonly digest: string; readonly identity: FileIdentity };
-			/** The blob with the version of the module that a compile job stored. */
-			readonly resident?: string;
 			readonly stats: JobStats;
 	  }
 	| {

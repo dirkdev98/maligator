@@ -6,10 +6,8 @@ import {
 } from "../../src/compiler/captured-bindings.ts";
 import type { CellNames, LateFunctions } from "../../src/compiler/captured-bindings.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
-import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
 import type {
 	Cell,
-	ClosurePlan,
 	PlanStep,
 } from "../../src/compiler/frontend/closure-plan.ts";
 import {
@@ -21,6 +19,7 @@ import {
 } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import type { NameTable } from "../../src/compiler/frontend/names.ts";
+import type { PlanTree } from "./frontend-testing.ts";
 
 export type FunctionNode =
 	| ESTree.FunctionDeclaration
@@ -29,17 +28,6 @@ export type FunctionNode =
 
 /** A function, or the value of a field, which the new frontend has a function for. */
 type Code = Pick<FunctionNode, "params" | "body" | "start">;
-
-/** The plan of a function, apart from its functions in blocks, and those of the ones in it. */
-export interface PlanTree extends Omit<ClosurePlan, "hoisted" | "visible"> {
-	readonly functions: ReadonlyArray<PlanTree>;
-}
-
-/** The plans that the binder has found. */
-export function foundPlans({ body, functions }: FunctionHir, names: NameTable): PlanTree {
-	const { hoisted: _, visible: _visible, ...plan } = planOf(new BodyReader(body, names));
-	return { ...plan, functions: functions.map((each) => foundPlans(each, names)) };
-}
 
 /**
  * The same plans from what the production frontend decides for the function of `node`: which

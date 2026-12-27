@@ -77,10 +77,16 @@ export interface ModuleStatement {
 	readonly classDeclaration?: true;
 }
 
+/** The slot of a pattern that declares nothing, which still runs. */
+export const NO_SLOT = -1;
+
 export interface WrittenDeclarator {
 	readonly slot: number;
 	readonly start: number;
 	readonly end: number;
+	/** The first operation of a pattern, as that comes before its value. */
+	readonly first?: number;
+	/** The operations of the value. */
 	readonly from: number;
 	readonly to: number;
 	readonly resource?: true;
@@ -101,6 +107,11 @@ export interface ProgramBody extends FunctionHir {
 	readonly statements: ReadonlyArray<ModuleStatement>;
 	readonly directives: ReadonlyArray<number>;
 	readonly declarators?: ReadonlyArray<WrittenDeclarator>;
+	/** Each `var` of a module after the first of its name, also those in blocks and loops. */
+	readonly repeatedVariables?: ReadonlyArray<{
+		readonly slot: number;
+		readonly start: number;
+	}>;
 	readonly enumSyntax?: true;
 	readonly links: ReadonlyArray<ModuleLink>;
 	readonly lineStarts: Int32Array;

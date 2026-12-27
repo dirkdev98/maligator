@@ -14,6 +14,7 @@ import { HirOp } from "./hir.ts";
 import type { ModuleEmbeds } from "./module-embed.ts";
 import type { ModuleEnum } from "./module-enums.ts";
 import type { ModuleRequires } from "./module-require.ts";
+import type { ProgramBody } from "./module-syntax.ts";
 
 export interface ModulePlacement {
 	readonly source: string;
@@ -82,6 +83,7 @@ export interface ModuleBodyPlacement {
 	readonly cells: ReadonlyMap<number, ModuleCell>;
 	/** Variables whose initializer supplies every read in this module. */
 	readonly lexicalVariables?: ReadonlySet<number>;
+	readonly repeatedVariables?: ProgramBody["repeatedVariables"];
 	readonly enums?: ReadonlyMap<number, ModuleEnum>;
 	/** Whole statements lifted into declaration units, by their HIR interval. */
 	readonly skip: ReadonlyMap<number, number>;

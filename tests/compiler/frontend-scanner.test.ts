@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
 import { Checkpoints } from "../../src/compiler/frontend/columns.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
-import { Scanner } from "../../src/compiler/frontend/scanner.ts";
+import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { Before, Scanner } from "../../src/compiler/frontend/scanner.ts";
+import { PatternProbe } from "../../src/compiler/frontend/statements-scan.ts";
 import { Token, TokenFlag } from "../../src/compiler/frontend/tokens.ts";
 
 interface ScanError {
@@ -307,6 +311,39 @@ test("a word has one name however it is spelled", () => {
 	expect(found).toEqual(["ab", "ab", "ab", "let", "let"]);
 });
 
+test("a known word keeps its number when the scanner reads it again", () => {
+	const names = new NameTable(0);
+	const harbour = names.intern("harbour");
+	const { scanner: s } = scanner("quay harbour quay ma\u00eet ma\u00eet", true, names);
+	const found: Array<number> = [];
+	while (s.scan() !== Token.EndOfFile) found.push(s.name);
+	expect(found).toEqual([harbour + 1, harbour, harbour + 1, harbour + 2, harbour + 2]);
+	expect([names.intern("quay"), names.intern("ma\u00eet")]).toEqual([
+		harbour + 1,
+		harbour + 2,
+	]);
+});
+
+test("names get consecutive numbers in the order they are first seen, however many there are", () => {
+	const names = new NameTable(0);
+	const first = names.size;
+	const words = Array.from({ length: 5_000 }, (_, index) => `berth${index}`);
+	const { scanner: s } = scanner(`${words.join(" ")} ${words.join(" ")}`, true, names);
+	const found: Array<number> = [];
+	while (s.scan() !== Token.EndOfFile) found.push(s.name - first);
+	const numbers = words.map((_, index) => index);
+	expect(found).toEqual([...numbers, ...numbers]);
+	expect(words.map((_, index) => names.text(first + index))).toEqual(words);
+});
+
+test("the number of a private name is that of its text with the hash sign", () => {
+	const names = new NameTable(0);
+	const { scanner: s } = scanner("#keel #ke\\u0065l keel", true, names);
+	const found: Array<string> = [];
+	while (s.scan() !== Token.EndOfFile) found.push(names.text(s.name));
+	expect(found).toEqual(["#keel", "#keel", "keel"]);
+});
+
 test("private names scan with their name", () => {
 	const s = first("#x\\u0031");
 	expect([s.token, s.tokenEnd, s.identifierName()]).toEqual([Token.PrivateName, 8, "x1"]);
@@ -405,4 +442,115 @@ test("checkpoints nest to any depth, whether an inner one is used or dropped", (
 	expect(visit(0)).toHaveLength(100);
 	expect(checkpoints.length).toBe(0);
 	expect(s.lineStarts).toEqual([0]);
+});
+
+/** The brackets of `text` that a skim stops at. */
+function skimmed(text: string, module = true): string {
+	const { scanner: s, errors } = scanner(text, module);
+	const opened: Array<number> = [];
+	let found = "";
+	let before: number = Before.operator;
+	while (s.skim(before, false) !== Token.EndOfFile) {
+		const bracket = text[s.tokenStart]!;
+		found += bracket;
+		if ("([{".includes(bracket)) {
+			opened.push(s.tokenStart);
+			before = Before.operator;
+		} else before = opened.pop()!;
+	}
+	expect(errors).toEqual([]);
+	return found;
+}
+
+test.for([
+	["strings", `( "[\\"[" '[' )`, "()"],
+	["templates without substitutions", "( `[\\`[` )", "()"],
+	["comments", "( /* [ */ // [\n )", "()"],
+	["regular expressions", "( /[/[]\\/\\[/g )", "()"],
+	["a regular expression after a word that a value follows", "( typeof /\\[/ )", "()"],
+	["a regular expression after the head of a statement", "{ if (x) /\\[/ }", "{()}"],
+	["a regular expression after a block", "{ else { } /\\[/ }", "{{}}"],
+	["a regular expression after an operator", "( a ++ - /\\[/ )", "()"],
+	["a regular expression that a loop goes over", "for (a of /\\[/)", "()"],
+	["a name with an escape", "( \\u{61}b )", "()"],
+] as const)("a skim passes the brackets in %s", ([, text, brackets]) => {
+	expect(skimmed(text)).toBe(brackets);
+});
+
+test.for([
+	["a word", "a / [ / b", "["],
+	["a number that ends with a dot", "1. / [ / b", "["],
+	["a call", "f(x) / [ / b", "()["],
+	["an object", "x = { } / [ / b", "{}["],
+	["a property that is spelled like an operator", "a.in / [ / b", "["],
+	["a method that is spelled like a statement", "a.if(x) / [ / b", "()["],
+	["a postfix operator", "a++ / [ / b", "["],
+	["an asserted value", "a! / [ / b", "["],
+	["a string", "'' / [ / b", "["],
+	["a variable called `of`", "c = of / [ / b", "["],
+	["a variable called `yield`", "c = yield / [", "["],
+] as const)("a skim takes a slash after %s for a division", ([, text, brackets]) => {
+	expect(skimmed(text)).toBe(brackets);
+});
+
+test("a skim passes HTML-like comments of scripts only", () => {
+	const text = "<!-- [\n--> [\n(";
+	expect([skimmed(text, false), skimmed(text)]).toEqual(["(", "[[("]);
+});
+
+test("a skim leaves the names and the lines to the scan that follows it", () => {
+	const names = new NameTable(0);
+	const { size } = names;
+	const { scanner: s } = scanner("mast\n+ sail )", true, names);
+	expect(s.skim(Before.operator, false)).toBe(Token.CloseParen);
+	expect([names.size, s.lineStarts]).toEqual([size, [0]]);
+});
+
+/** What the parser made the scanner do for `depth` arrays in each other. */
+function nestedArrayWork(depth: number): { tokens: number; scannedUnits: number } {
+	const work = noParseWork();
+	const text = `berth = ${"[".repeat(depth)}quay${"]".repeat(depth)}`;
+	parseProgram(text, { goal: "module", names: new NameTable(0), work });
+	return { tokens: work.tokens, scannedUnits: work.scannedUnits };
+}
+
+test("a look ahead over a literal takes in the literals inside it and makes no tokens", () => {
+	const [one, two, twenty] = [
+		nestedArrayWork(1),
+		nestedArrayWork(2),
+		nestedArrayWork(20),
+	];
+	expect(two.tokens - one.tokens).toBe(2);
+	// Each bracket is read twice: by the look ahead and by the scan.
+	expect(twenty.scannedUnits - one.scannedUnits).toBe(19 * 2 * 2);
+});
+
+test.for([
+	["a division by a property that is spelled like an operator", "[tide.in / 2]"],
+	["a quote in a regular expression after a head", `[() => { if (a) /"/.test(b) }]`],
+	[
+		"a bracket in a regular expression after a block",
+		"[() => { if (a) {} /[(]/.test(b) }]",
+	],
+] as const)("a look ahead leaves %s to the parser", ([, literal]) => {
+	const names = new NameTable(0);
+	const program = parseProgram(`berth = ${literal}`, { goal: "module", names });
+	expect(program).not.toBeInstanceOf(Rejection);
+});
+
+test.for([
+	["of", "for (of of of);", Token.Of],
+	["in", "for (let in of);", Token.In],
+	["of with an escape", "for (a o\\u0066 b);", Token.Of],
+	["in inside a conditional", "for (a = b ? c in d : e; ;);", Token.Semicolon],
+	["in inside brackets", "for (a = [b in c]; ;);", Token.Semicolon],
+	["of after an optional access", "for (a?.b[`${c}`].d of e);", Token.Of],
+] as const)("the look ahead over the head of a loop finds %s", ([, text, iteration]) => {
+	const { scanner: s } = scanner(text, false);
+	s.scan();
+	s.scan();
+	s.scan();
+	const checkpoints = new Checkpoints();
+	expect(new PatternProbe().iteration(s, checkpoints, false)).toBe(iteration);
+	expect([s.tokenStart, checkpoints.length]).toEqual([5, 0]);
 });

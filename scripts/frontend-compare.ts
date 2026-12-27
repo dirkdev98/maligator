@@ -19,12 +19,17 @@ import { parseTest262Manifest } from "../src/test262/selection.ts";
 import { test262Expectation } from "../src/test262/verdict.ts";
 import {
 	analyzeOptions,
+	argumentsSourceProjections,
 	controlGrammar,
+	DELETED_SUPER_CALL_NAME,
+	deletedSuperCallComparison,
 	detectGoal,
+	diagnosticExclusion,
 	EMBED_SOURCE_COORDINATES,
 	embeddedModuleComparison,
 	erasedSource,
 	evidenceDigest,
+	FOR_IN_SCRIPT_VAR_ORDER,
 	firstDifference,
 	GOALS,
 	loadGoal,
@@ -32,6 +37,7 @@ import {
 	parseCandidate,
 	parseOptions,
 	reportPath,
+	scriptVarOrderComparison,
 	sourcePaths,
 } from "../tests/compiler/frontend-evidence.ts";
 import type {
@@ -45,12 +51,15 @@ import { controlModule, lowered } from "../tests/compiler/frontend-testing.ts";
 
 type LoweredModule = ReturnType<typeof lowerModuleDeclarations>;
 type Optimized = ReturnType<typeof optimizeDeclaration>;
-type Lower = (input: SourceInput) => LoweredModule | Rejection;
+type Lower = (input: SourceInput, evalPolicy?: true) => LoweredModule | Rejection;
 
-const lowerControl: Lower = ({ file, text, goal }) =>
-	lowerModuleDeclarations(file, "dependency", text, analyzeOptions(goal));
-const lowerCandidate: Lower = ({ file, text, goal }) =>
-	lowerCandidateModule(file, "dependency", text, analyzeOptions(goal));
+const lowerControl: Lower = ({ file, text, goal }, evalPolicy) =>
+	lowerModuleDeclarations(file, "dependency", text, {
+		...analyzeOptions(goal),
+		evalPolicy,
+	});
+const lowerCandidate: Lower = ({ file, text, goal }, evalPolicy) =>
+	lowerCandidateModule(file, "dependency", text, { ...analyzeOptions(goal), evalPolicy });
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -61,6 +70,9 @@ const { values, positionals } = parseArgs({
 		goal: { type: "string", default: "driver" },
 		test262: { type: "boolean" },
 		"test262-manifests": { type: "boolean" },
+		"test262-records": { type: "boolean" },
+		offset: { type: "string" },
+		limit: { type: "string" },
 	},
 });
 const goal = values.goal;
@@ -71,17 +83,37 @@ if (selectedGoal === undefined && goal !== "driver" && goal !== "all")
 if (values.help) {
 	console.log(`Usage: node scripts/frontend-compare.ts [--summary] [--functions] [--goal driver|all|module|commonjs|sloppy|strict] [files or directories...]
        node scripts/frontend-compare.ts --test262 [--test262-manifests] [path substring]
+       node scripts/frontend-compare.ts --test262-records [--goal all|module|sloppy|strict] [--offset N] [--limit N] [path prefix]
 The default file selection is src, tests/local and tests/corpus. --functions compares
-top-level function excerpts with control module context. The default compares whole files.`);
+top-level function excerpts with control module context. The default compares whole files.
+Test262 record mode skips parse negatives and enables direct eval lowering.`);
 	process.exit(0);
 }
+const test262Records = values["test262-records"] === true;
 if (
-	(!values.test262 && values["test262-manifests"]) ||
-	(values.test262 && (goal !== "driver" || values.functions || positionals.length > 1))
+	(!values.test262 && !test262Records && values["test262-manifests"]) ||
+	(values.test262 && (test262Records || goal !== "driver")) ||
+	((values.test262 || test262Records) && (values.functions || positionals.length > 1)) ||
+	(test262Records && selectedGoal === "commonjs") ||
+	(!test262Records && (values.offset !== undefined || values.limit !== undefined))
 )
-	throw new Error(
-		"Use --test262 [--test262-manifests] [path substring] for parse-only selection",
-	);
+	throw new Error("Invalid Test262 options. See --help for the available selections.");
+
+function sliceBound(
+	name: string,
+	value: string | undefined,
+	minimum: number,
+	fallback: number,
+) {
+	if (value === undefined) return fallback;
+	const number = Number(value);
+	if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < minimum)
+		throw new Error(`--${name} must be an integer of at least ${minimum}`);
+	return number;
+}
+
+const offset = sliceBound("offset", values.offset, 0, 0);
+const limit = sliceBound("limit", values.limit, 1, Infinity);
 
 interface Pair<T = unknown> {
 	readonly candidate: Outcome<T>;
@@ -152,6 +184,14 @@ function emptyTotals() {
 type Totals = ReturnType<typeof emptyTotals>;
 type Verdict = ReturnType<typeof verdict>;
 type RecordRow = Verdict & { readonly before?: string; readonly after?: string };
+type WholeComparison = RecordRow & {
+	readonly declarations?: ReadonlyArray<{
+		readonly name: string;
+		readonly before?: string;
+		readonly after?: string;
+	}>;
+	readonly exclusions: ReadonlyArray<string>;
+};
 
 function tally(totals: Totals, row: RecordRow) {
 	totals.cases++;
@@ -292,12 +332,12 @@ function declarationKey({ name, start }: LoweredDeclaration) {
 	return `${name}@${start}`;
 }
 
-function compareWhole(input: SourceInput, totals: Totals) {
+function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): WholeComparison {
 	const pair = {
-		candidate: observe(input, () => lowerCandidate(input)),
-		control: observe(input, () => lowerControl(input)),
+		candidate: observe(input, () => lowerCandidate(input, evalPolicy)),
+		control: observe(input, () => lowerControl(input, evalPolicy)),
 	};
-	const file = verdict(pair);
+	const file = { ...verdict(pair), exclusions: [] };
 	if (pair.candidate.status !== "accepted" || pair.control.status !== "accepted") {
 		const available =
 			pair.candidate.status === "accepted"
@@ -310,6 +350,20 @@ function compareWhole(input: SourceInput, totals: Totals) {
 			0;
 		totals.cases += count;
 		if (file.status !== "bothAccepted") totals[file.status] += count;
+		if (
+			file.agreement !== undefined &&
+			!Object.values(file.agreement).every(Boolean) &&
+			pair.candidate.status === "rejected" &&
+			pair.control.status === "rejected"
+		) {
+			const exclusion = diagnosticExclusion(input, pair.candidate, pair.control);
+			if (exclusion !== undefined)
+				return {
+					...file,
+					agreement: { ...file.agreement, line: true, column: true, message: true },
+					exclusions: [exclusion],
+				};
+		}
 		return file;
 	}
 	const embedded = embeddedModuleComparison(
@@ -318,7 +372,12 @@ function compareWhole(input: SourceInput, totals: Totals) {
 		pair.control.value,
 	);
 	const candidate = embedded?.candidate ?? pair.candidate.value;
-	const control = embedded?.control ?? pair.control.value;
+	const baseline = embedded?.control ?? pair.control.value;
+	const reordered = scriptVarOrderComparison(input, candidate, baseline);
+	const control = reordered ?? baseline;
+	const exclusions: Array<string> = [];
+	if (embedded !== undefined) exclusions.push(EMBED_SOURCE_COORDINATES);
+	if (reordered !== undefined) exclusions.push(FOR_IN_SCRIPT_VAR_ORDER);
 	const actual = new Map(
 		candidate.declarations.map((record) => [declarationKey(record), record]),
 	);
@@ -334,6 +393,7 @@ function compareWhole(input: SourceInput, totals: Totals) {
 			"$.createdRequireSites",
 		);
 	const rows = [];
+	const mayDeleteSuper = input.text.includes("super") && input.text.includes("delete");
 	for (const name of new Set([...actual.keys(), ...expected.keys()])) {
 		const left = actual.get(name);
 		const right = expected.get(name);
@@ -349,11 +409,16 @@ function compareWhole(input: SourceInput, totals: Totals) {
 			});
 			continue;
 		}
+		const deletedSuper = mayDeleteSuper
+			? deletedSuperCallComparison(input.text, left, right)
+			: undefined;
+		if (deletedSuper !== undefined && !exclusions.includes(DELETED_SUPER_CALL_NAME))
+			exclusions.push(DELETED_SUPER_CALL_NAME);
 		const row = compareRecord(
 			input,
 			{
 				candidate: { status: "accepted", value: left },
-				control: { status: "accepted", value: right },
+				control: { status: "accepted", value: deletedSuper ?? right },
 			},
 			{ candidate, control },
 		);
@@ -361,7 +426,7 @@ function compareWhole(input: SourceInput, totals: Totals) {
 		rows.push({ name, ...row });
 	}
 	const report = fileRow(file, rows, before);
-	if (report.status !== "bothAccepted") return report;
+	if (report.status !== "bothAccepted") return { ...report, exclusions };
 	const outlines = {
 		candidate: observe(input, () => analyzeLoweredModule(candidate).outline),
 		control: observe(input, () => analyzeLoweredModule(control).outline),
@@ -374,7 +439,7 @@ function compareWhole(input: SourceInput, totals: Totals) {
 			(outlines.candidate.status === "accepted" && outlines.control.status === "accepted"
 				? firstDifference(outlines.candidate.value, outlines.control.value, "$.outline")
 				: undefined),
-		...(embedded === undefined ? {} : { exclusions: [EMBED_SOURCE_COORDINATES] }),
+		exclusions,
 	};
 }
 
@@ -578,6 +643,187 @@ function compareFiles() {
 	};
 }
 
+function emptyRecordTotals() {
+	return {
+		cases: 0,
+		parseNegatives: 0,
+		compared: 0,
+		equal: 0,
+		different: 0,
+		candidateOnly: 0,
+		controlOnly: 0,
+		bothRejected: 0,
+		diagnosticsDiffer: 0,
+		crash: 0,
+	};
+}
+
+function emptyFileTotals() {
+	return {
+		selected: 0,
+		applicable: 0,
+		parseNegatives: 0,
+		compared: 0,
+		equal: 0,
+		different: 0,
+		withFindings: 0,
+	};
+}
+
+function differenceGroup(path: string) {
+	return path
+		.replace(
+			/\["(?:[^"\\]|\\.)*"\](\.(?:identity|start|end|origin|names|families|lowered|positions|summaries|callSites|revisits|growth|ir|owner|exported|initializers))/g,
+			"[*]$1",
+		)
+		.replace(/\[\d+\]/g, "[*]");
+}
+
+function compareTest262Record(input: SourceInput) {
+	const original = compareWhole(input, emptyTotals(), true);
+	if (
+		original.status !== "bothAccepted" ||
+		(original.before === undefined && original.after === undefined)
+	)
+		return original;
+	for (const { name, text } of argumentsSourceProjections(input)) {
+		const projected = compareWhole({ ...input, text }, emptyTotals(), true);
+		if (projected.status === "bothAccepted" &&
+			projected.before === undefined && projected.after === undefined)
+			return { ...projected, exclusions: [...projected.exclusions, name] };
+	}
+	return original;
+}
+
+function recordSweep(
+	selection: ReadonlyArray<string>,
+	corpus: Omit<ReturnType<typeof test262Checkout>, "files">,
+) {
+	const stats = new Map<Goal, ReturnType<typeof emptyRecordTotals>>();
+	const directoryStats = new Map<
+		string,
+		Map<Goal, ReturnType<typeof emptyRecordTotals>>
+	>();
+	const directoryFiles = new Map<string, ReturnType<typeof emptyFileTotals>>();
+	const pathGroups = new Map<string, number>();
+	const exclusions = new Map<string, Set<string>>();
+	const findings = [];
+	const files = emptyFileTotals();
+	for (const path of selection) {
+		const { frontmatter, source: text } = extractFrontmatterFromSource(
+			path,
+			readFileSync(join(corpus.path, path), "utf8"),
+		);
+		const directory = path.split("/").slice(0, -1).slice(0, 3).join("/");
+		const directoryFileCounts = directoryFiles.get(directory) ?? emptyFileTotals();
+		directoryFiles.set(directory, directoryFileCounts);
+		const directories =
+			directoryStats.get(directory) ??
+			new Map<Goal, ReturnType<typeof emptyRecordTotals>>();
+		directoryStats.set(directory, directories);
+		let applicable = false;
+		let parseNegative = false;
+		let compared = false;
+		let different = false;
+		let hasFindings = false;
+		for (const variant of ["strict", "sloppy"] as const) {
+			const metadata = { frontmatter };
+			if (!test262RunsInVariant(metadata, variant)) continue;
+			const goal = frontmatter.flags?.includes("module")
+				? "module"
+				: test262ScriptStrictness(metadata, variant)
+					? "strict"
+					: "sloppy";
+			if (selectedGoal !== undefined && selectedGoal !== goal) continue;
+			applicable = true;
+			const counts = stats.get(goal) ?? emptyRecordTotals();
+			stats.set(goal, counts);
+			const directoryCounts = directories.get(goal) ?? emptyRecordTotals();
+			directories.set(goal, directoryCounts);
+			counts.cases++;
+			directoryCounts.cases++;
+			if (test262Expectation(metadata).phase === "parse") {
+				counts.parseNegatives++;
+				directoryCounts.parseNegatives++;
+				parseNegative = true;
+				continue;
+			}
+			const row = compareTest262Record({ file: path, text, goal });
+			const first = row.before ?? row.after;
+			const diagnosticsDiffer =
+				row.agreement !== undefined && !Object.values(row.agreement).every(Boolean);
+			for (const totals of [counts, directoryCounts]) {
+				if (row.declarations !== undefined) totals.compared++;
+				if (row.status === "bothAccepted") {
+					if (first === undefined) totals.equal++;
+					else totals.different++;
+				} else totals[row.status]++;
+				totals.diagnosticsDiffer += Number(diagnosticsDiffer);
+			}
+			for (const name of row.exclusions) {
+				const paths = exclusions.get(name) ?? new Set<string>();
+				paths.add(path);
+				exclusions.set(name, paths);
+			}
+			if (row.declarations !== undefined) {
+				compared = true;
+				different ||= first !== undefined || row.status !== "bothAccepted";
+			}
+			if (
+				first === undefined &&
+				(row.status === "bothAccepted" ||
+					(row.status === "bothRejected" && !diagnosticsDiffer))
+			)
+				continue;
+			hasFindings = true;
+			const groupKey =
+				first === undefined
+					? row.status === "bothRejected"
+						? "$.diagnostics"
+						: `$.${row.status}`
+					: differenceGroup(first);
+			pathGroups.set(groupKey, (pathGroups.get(groupKey) ?? 0) + 1);
+			group(row);
+			findings.push({ path, goal, directory, group: groupKey, ...row });
+		}
+		for (const counts of [files, directoryFileCounts]) {
+			counts.selected++;
+			counts.applicable += Number(applicable);
+			counts.parseNegatives += Number(parseNegative);
+			counts.compared += Number(compared);
+			counts.equal += Number(compared && !different);
+			counts.different += Number(different);
+			counts.withFindings += Number(hasFindings);
+		}
+	}
+	const totals = [...stats].map(([goal, count]) => ({ goal, ...count }));
+	console.table(totals);
+	console.log(
+		`Files: ${files.selected} selected, ${files.applicable} applicable, ${files.compared} compared, ${files.withFindings} with findings`,
+	);
+	const differenceGroups = [...pathGroups]
+		.map(([path, count]) => ({ path, count }))
+		.sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
+	if (differenceGroups.length) console.table(differenceGroups.slice(0, 15));
+	return {
+		totals,
+		directories: [...directoryStats].map(([directory, goals]) => ({
+			directory,
+			files: directoryFiles.get(directory),
+			goals: [...goals].map(([goal, count]) => ({ goal, ...count })),
+		})),
+		files,
+		exclusions: [...exclusions].map(([name, paths]) => ({
+			name,
+			count: paths.size,
+			paths: [...paths],
+		})),
+		differenceGroups,
+		findings,
+		differs: findings.length > 0,
+	};
+}
+
 function compareTest262() {
 	const manifests = readdirSync("tests")
 		.filter((name) => /^test-suite-test262-.*\.txt$/.test(name))
@@ -586,6 +832,8 @@ function compareTest262() {
 		manifests.flatMap((name) => [...parseTest262Manifest(readFileSync(name, "utf8"))]),
 	);
 	const filter = positionals[0] ?? "";
+	const matches = (file: string) =>
+		test262Records ? file.startsWith(filter) : file.includes(filter);
 	if (!existsSync(join(TEST262_METADATA.path, ".git"))) {
 		console.log(`Pinned Test262 sources unavailable at ${TEST262_METADATA.path}`);
 		return {
@@ -593,19 +841,32 @@ function compareTest262() {
 			corpus: TEST262_METADATA,
 			filter,
 			coverage: "sources unavailable",
-			manifestPaths: [...manifestPaths].filter((file) => file.includes(filter)),
+			manifestPaths: [...manifestPaths].filter(matches),
 		};
 	}
 	const { files, ...corpus } = test262Checkout();
-	const selection = files.filter(
-		(file) =>
-			file.includes(filter) && (!values["test262-manifests"] || manifestPaths.has(file)),
+	const matching = files.filter(
+		(file) => matches(file) && (!values["test262-manifests"] || manifestPaths.has(file)),
 	);
 	const missingManifestPaths = values["test262-manifests"]
-		? [...manifestPaths].filter(
-				(file) => file.includes(filter) && !selection.includes(file),
-			)
+		? [...manifestPaths].filter((file) => matches(file) && !files.includes(file))
 		: [];
+	if (test262Records) {
+		const selection = matching.slice(offset, offset + limit);
+		const result = recordSweep(selection, corpus);
+		return {
+			...result,
+			failed: !selection.length || missingManifestPaths.length > 0 || result.differs,
+			corpus,
+			filter,
+			offset,
+			limit: Number.isFinite(limit) ? limit : undefined,
+			matching: matching.length,
+			missingManifestPaths,
+			manifests: values["test262-manifests"] ? manifests : undefined,
+		};
+	}
+	const selection = matching;
 	const totals = {
 		files: selection.length,
 		variants: 0,
@@ -683,7 +944,7 @@ function compareTest262() {
 }
 
 const started = performance.now();
-const result = values.test262 ? compareTest262() : compareFiles();
+const result = values.test262 || test262Records ? compareTest262() : compareFiles();
 const rejectionGroups = [...groups.values()].sort(
 	(a, b) => b.count - a.count || a.example.localeCompare(b.example),
 );
@@ -697,7 +958,13 @@ writeFileSync(
 	JSON.stringify(
 		{
 			schema: 1,
-			mode: values.test262 ? "parse-only" : values.functions ? "functions" : "whole",
+			mode: test262Records
+				? "test262-records"
+				: values.test262
+					? "parse-only"
+					: values.functions
+						? "functions"
+						: "whole",
 			node: process.version,
 			compiler: hashCompilerSources(),
 			elapsedMs,

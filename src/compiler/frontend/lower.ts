@@ -1326,7 +1326,12 @@ class FunctionLowering implements PrivateScope {
 					const value = stack[--height]!;
 					const storeAt = this.#patterns?.storePosition(position) ?? position;
 					const moduleCell = this.#moduleBody?.cells.get(operand);
-					if (moduleCell !== undefined)
+					// A loop assigns its `var` in each round, like any code after the declaration.
+					if (moduleCell !== undefined && this.#control?.isInLoopHead &&
+						reader.localKind(operand) === LocalKind.variable)
+						emitModuleNameWrite(builder, this.#moduleBody!.targets.get(operand)!, reader.bindingName(operand),
+							origin + loopNamePosition(reader, this.#moduleBody!.repeatedVariables), storeAt, value, strict, reject);
+					else if (moduleCell !== undefined)
 						emitModuleCellInitialize(builder, moduleCell, NO_SOURCE, value);
 					else if (this.#formalValues !== undefined && operand < reader.header(Header.parameters))
 						locals.initialize(operand, value);
@@ -2031,9 +2036,11 @@ class FunctionLowering implements PrivateScope {
 	#answerOf(operand: number): OuterAnswer | undefined {
 		const target = this.#bindingTarget(operand);
 		if (this.#dynamic === undefined) return target;
+		// A named function expression's own name is outside its variable environment.
+		const outside = operand < 0 || this.#reader.localKind(operand) === LocalKind.self;
 		return this.#dynamic.answer(
 			target,
-			operand < 0 ? NONE : this.#reader.localScope(operand),
+			outside ? NONE : this.#reader.localScope(operand),
 		);
 	}
 
@@ -2658,6 +2665,20 @@ function assignedNamePosition(reader: BodyReader): number {
 	// An update comes right after the operation that reads the name.
 	const isUpdate = op === HirOp.PrefixUpdate || op === HirOp.PostfixUpdate;
 	return isUpdate ? positionBefore(reader, 2) : reader.position;
+}
+
+/** Where the name is that the current operation declares in the head of a loop, in the function. */
+function loopNamePosition(reader: BodyReader, repeated: ModuleBodyPlacement["repeatedVariables"]): number {
+	const position = assignedNamePosition(reader);
+	const { pc } = reader;
+	reader.seek(pc - 1);
+	const { op } = reader;
+	reader.seek(pc);
+	if (op !== HirOp.LoopValue) return position;
+	// The whole declaration is the position of a store without a pattern, so the name is after it.
+	const first = reader.localPosition(reader.operand);
+	return first >= position ? first
+		: (repeated?.find(({ slot, start }) => slot === reader.operand && start >= position)?.start ?? first);
 }
 
 function valuesOf(stack: Int32Array, from: number, count: number): Array<number> {

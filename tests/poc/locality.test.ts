@@ -172,6 +172,8 @@ async function candidateBuild(
 		trace,
 		session,
 	);
+	// As in a session that nobody edits anything in for a moment.
+	session?.settle(true);
 	return trace;
 }
 
@@ -204,7 +206,7 @@ describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () =>
 				);
 				const { counters, frontend } = await candidateBuild(target, pack, session);
 				expect(checksum(target.output)).toBe(before + 8);
-				const { scannedUnits, tokens, skippedUnits, ...bodies } =
+				const { scannedUnits, tokens, skippedUnits, savedBytes, ...bodies } =
 					frontend!.report().bodies!;
 				expect({
 					...bodies,
@@ -220,6 +222,9 @@ describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () =>
 					reusedBodies: perModule,
 					reboundBodies: 0,
 					restoredBodies: perModule + 1,
+					// Of the edited module, for the next edit.
+					savedVersions: 1,
+					unsavedVersions: 0,
 					modulesOpened: 1,
 					recordsRead: mode === "watch" ? 0 : 1,
 					bodiesLowered: 1,
@@ -230,6 +235,7 @@ describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () =>
 				expect(tokens).toBeLessThanOrEqual(EDIT.tokens + STAYS.tokens * perModule);
 				expect(scannedUnits).toBeLessThanOrEqual(EDIT.units + STAYS.units * perModule);
 				expect(skippedUnits).toBeGreaterThan(scannedUnits);
+				expect(savedBytes).toBeGreaterThan(0);
 
 				const clean = cleanCopy(target);
 				await candidateBuild(clean, pack);

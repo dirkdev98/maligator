@@ -10,6 +10,7 @@ import type {
 } from "../compiler/frontend-profile.ts";
 import { addParseWork, noParseWork } from "../compiler/frontend/parse-work.ts";
 import type { ParseWork } from "../compiler/frontend/parse-work.ts";
+import type { SavedVersion } from "./protocol.ts";
 
 export class SourceProfile implements FrontendProfile {
 	data: FrontendSourceStats;
@@ -188,8 +189,11 @@ function sourceWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 	return { grammarEntries, sources, screens, syntaxWalks };
 }
 
-function bodyWork(profiles: ReadonlyArray<FrontendSourceStats>): ParseWork | undefined {
-	const total = noParseWork();
+function bodyWork(
+	profiles: ReadonlyArray<FrontendSourceStats>,
+	saved: ParseWork,
+): ParseWork | undefined {
+	const total = { ...saved };
 	let isParsed = false;
 	for (const { bodies } of profiles) {
 		if (bodies === undefined) continue;
@@ -236,6 +240,8 @@ function addTimes(
 export class FrontendTrace {
 	readonly #discovery = new Map<string, SourceProfile>();
 	readonly #jobs: Array<CompileFrontendStats> = [];
+	/** No job reports this, as a version is stored after the reply of the job that made it. */
+	readonly #saved = noParseWork();
 	#peakResidentSourceCodeUnits = 0;
 
 	source(file: string): SourceProfile {
@@ -249,6 +255,14 @@ export class FrontendTrace {
 
 	job(participant: number, module: string, stats: FrontendSourceStats): void {
 		this.#jobs.push({ participant, module, stats });
+	}
+
+	saved({ bytes }: SavedVersion): void {
+		if (bytes === undefined) this.#saved.unsavedVersions++;
+		else {
+			this.#saved.savedVersions++;
+			this.#saved.savedBytes += bytes;
+		}
 	}
 
 	noteResidency(codeUnits: number): void {
@@ -280,7 +294,7 @@ export class FrontendTrace {
 		};
 		return {
 			...sourceWork([...discovery, ...jobs]),
-			bodies: bodyWork(jobs),
+			bodies: bodyWork(jobs, this.#saved),
 			grammarTimeMs: {
 				discovery: phases.discovery.grammarTimeMs,
 				inline: phases.inline.grammarTimeMs,

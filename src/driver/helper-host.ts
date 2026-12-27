@@ -5,6 +5,8 @@ import type {
 	ReleaseMessage,
 	ReplyEnvelope,
 	RequestEnvelope,
+	SavedMessage,
+	SaveMessage,
 	ShapeEnvelope,
 	WorkerTotals,
 } from "./protocol.ts";
@@ -20,10 +22,20 @@ import type {
  */
 
 /** What the coordinator posts to a helper. */
-export type HelperInbound = InitMessage | RequestEnvelope | ReleaseMessage | CloseMessage;
+export type HelperInbound =
+	| InitMessage
+	| RequestEnvelope
+	| ReleaseMessage
+	| SaveMessage
+	| CloseMessage;
 
 /** What a helper posts to the coordinator. */
-export type HelperOutbound = ReadyMessage | ShapeEnvelope | ReplyEnvelope | WorkerTotals;
+export type HelperOutbound =
+	| ReadyMessage
+	| ShapeEnvelope
+	| ReplyEnvelope
+	| SavedMessage
+	| WorkerTotals;
 
 /**
  * Where a helper thread reports. `failed` may come before `exited`; `exited` comes
