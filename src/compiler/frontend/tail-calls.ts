@@ -1,4 +1,4 @@
-import { BodyFlag, BodyReader, Header, HirOp, OperandKind, OPERATIONS } from "./hir.ts";
+import { BodyFlag, BodyReader, Header, HirOp, LocalKind } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { seekConsumer } from "./outer-uses.ts";
@@ -29,6 +29,7 @@ export function tailCalls(
 	{ isSpelled, isSelf }: OwnNames,
 ): TailCalls | undefined {
 	const reader = new BodyReader(written.body, names);
+	if (!mayCallItself(reader, isSpelled)) return undefined;
 	/** By the index of a call with the name of the function: where it has that. */
 	const calls = new Map<number, number>();
 	/** By the operation that ends a region of a value: the one that starts it. */
@@ -40,7 +41,7 @@ export function tailCalls(
 			case HirOp.CalleeBinding:
 				if (!isSpelled(operand)) break;
 				seekConsumer(reader);
-				calls.set(reader.pc, pc);
+				if (reader.op === HirOp.Call) calls.set(reader.pc, pc);
 				reader.seek(pc);
 				break;
 			case HirOp.And:
@@ -98,28 +99,18 @@ export function tailCalls(
 			}
 		}
 	}
-	return isLoop && !mentionsArguments(written, names) ? tails : undefined;
+	// What it reads of its invocation has to stay that of the first call. An arrow function has
+	// none of its own.
+	const invocation = reader.header(Header.flags) & (BodyFlag.readsInvocation | BodyFlag.arrow);
+	return isLoop && invocation !== BodyFlag.readsInvocation ? tails : undefined;
 }
 
-/**
- * Whether a function with `arguments` of its own has that name for a property, in itself or in an
- * arrow function in it. The production frontend takes that for a use of the arguments, which
- * have to stay those of the first call.
- */
-function mentionsArguments(written: FunctionHir, names: NameTable): boolean {
-	const isArrow = ({ body }: FunctionHir) => (body[Header.flags]! & BodyFlag.arrow) !== 0;
-	if (isArrow(written)) return false;
-	const functions = [written];
-	for (const { body, functions: inner } of functions) {
-		const reader = new BodyReader(body, names);
-		while (reader.next())
-			if (
-				OPERATIONS[reader.op]!.operand === OperandKind.name &&
-				reader.op !== HirOp.String &&
-				reader.name(reader.operand) === "arguments"
-			)
-				return true;
-		functions.push(...inner.filter(isArrow));
-	}
+/** Whether anything in the function has its name, which saves the look at each operation. */
+function mayCallItself(reader: BodyReader, isSpelled: OwnNames["isSpelled"]): boolean {
+	const locals = reader.header(Header.locals);
+	if (locals > 0 && reader.localKind(locals - 1) === LocalKind.self) return true;
+	for (let slot = 0; slot < locals; slot++) if (isSpelled(slot)) return true;
+	for (let slot = 0; slot < reader.header(Header.outers); slot++)
+		if (isSpelled(~slot)) return true;
 	return false;
 }

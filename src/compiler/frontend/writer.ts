@@ -1,5 +1,6 @@
 import { grown } from "./columns.ts";
 import {
+	ASSIGNED_LOCAL,
 	encode,
 	encodeLocalName,
 	Header,
@@ -11,6 +12,8 @@ import {
 	localKindOf,
 	MAX_OPERAND,
 	OPERATIONS,
+	Outer,
+	OUTER_LENGTH,
 	popsOf,
 	writeConstant,
 } from "./hir.ts";
@@ -34,6 +37,8 @@ function popsAt(word: number): number {
 	return popsOf(OPERATIONS[word & 0xff]!, word >> 8);
 }
 
+const NO_PLAN: ReadonlyArray<number> = [];
+
 /** What only the parser knows of a body it finishes. Positions are offsets in the module. */
 export interface BodyFacts {
 	readonly flags: number;
@@ -55,10 +60,12 @@ export class BodyWriter {
 	#length = 0;
 	#locals = new Int32Array(32);
 	#localsLength = 0;
-	/** By outer slot: the index in the body of its name. */
+	/** The names from outside the function, and after them those that it only mentions. */
 	#outers = new Int32Array(32);
 	#outersLength = 0;
-	/** The names of the body, by the numbers of the table. */
+	#mentions = 0;
+	#plan: ReadonlyArray<number> = NO_PLAN;
+	/** Per name of the body: its number in the table, above whether an identifier spells it. */
 	#names = new Int32Array(32);
 	#namesLength = 0;
 	/** By the number of a name in the table: one more than its index in the body, or 0. */
@@ -81,18 +88,22 @@ export class BodyWriter {
 	/** Starts the body of the function `name` at offset `start` of the module. */
 	begin(name: number, start: number): void {
 		for (let index = 0; index < this.#namesLength; index++)
-			this.#nameIndexes[this.#names[index]!] = 0;
+			this.#nameIndexes[this.#names[index]! >> 1] = 0;
 		this.#namesLength = 0;
 		this.#start = start;
 		this.#length = 0;
 		this.#localsLength = 0;
 		this.#outersLength = 0;
+		this.#mentions = 0;
+		this.#plan = NO_PLAN;
 		this.#constants.length = 0;
 		this.#regions.length = 0;
 		this.#height = 0;
 		this.#highest = 0;
 		this.#highestAt = -1;
-		this.name(name, start);
+		// Nothing spells the name of a function that has none.
+		if (this.#table.text(name) === "") this.text(name, start);
+		else this.name(name, start);
 	}
 
 	/** Where the function starts, as an offset in the module. */
@@ -137,9 +148,9 @@ export class BodyWriter {
 		this.emit(op, operand, position);
 	}
 
-	/** Ends the innermost region with the start of another one at the same position. */
-	turn(op: HirOp): void {
-		this.close(op);
+	/** Ends the innermost region with the start of another one. */
+	turn(op: HirOp, position?: number): void {
+		this.close(op, position);
 		this.#regions.push(this.#length - 1);
 	}
 
@@ -202,6 +213,10 @@ export class BodyWriter {
 		return this.#positions[at]! + this.#start;
 	}
 
+	movePosition(at: number, position: number): void {
+		this.#positions[at] = position - this.#start;
+	}
+
 	/** Gives the operation at index `at` another operand, and returns the one it had. */
 	settle(at: number, operand: number): number {
 		const word = this.#words[at]!;
@@ -209,8 +224,29 @@ export class BodyWriter {
 		return word >> 8;
 	}
 
-	/** The index in the body of what the table calls `name`, used at `position`. */
+	/** Specializes an operation after its consumer is known, preserving its stack effect. */
+	changeOperation(at: number, op: HirOp): void {
+		const operand = this.operand(at);
+		if (stackChange(op, operand) !== stackChange(this.op(at), operand))
+			throw new Error("Cannot change an operation's stack effect after emission");
+		this.#words[at] = encode(op, operand);
+	}
+
+	/** The index in the body of the name of an identifier at `position`. */
 	name(name: number, position: number): number {
+		const index = this.text(name, position);
+		this.#names[index]! |= 1;
+		return index;
+	}
+
+	/** Whether an identifier in the body spells `name`. */
+	isIdentifier(name: number): boolean {
+		const index = (this.#nameIndexes[name] ?? 0) - 1;
+		return index >= 0 && (this.#names[index]! & 1) !== 0;
+	}
+
+	/** The index in the body of what the table calls `name`, for a text at `position`. */
+	text(name: number, position: number): number {
 		if (name >= this.#nameIndexes.length)
 			this.#nameIndexes = grown(this.#nameIndexes, name + 1);
 		const known = this.#nameIndexes[name]!;
@@ -218,9 +254,13 @@ export class BodyWriter {
 		const index = this.#namesLength++;
 		limit(index, "names", position);
 		if (index === this.#names.length) this.#names = grown(this.#names, index + 1);
-		this.#names[index] = name;
+		this.#names[index] = name << 1;
 		this.#nameIndexes[name] = index + 1;
 		return index;
+	}
+
+	nameText(index: number): string {
+		return this.#table.text(this.#names[index]! >> 1);
 	}
 
 	/**
@@ -244,6 +284,16 @@ export class BodyWriter {
 		return localKindOf(this.#locals[slot * LOCAL_LENGTH + Local.name]!);
 	}
 
+	/** Where a local is declared, as an offset in the module. */
+	localPosition(slot: number): number {
+		return this.#locals[slot * LOCAL_LENGTH + Local.position]! + this.#start;
+	}
+
+	/** Says that something other than its declaration assigns the local. */
+	assign(slot: number): void {
+		this.#locals[slot * LOCAL_LENGTH + Local.name]! |= ASSIGNED_LOCAL;
+	}
+
 	/** Makes the function that has the local a `var` too, which is at `position`. */
 	becomeVariable(slot: number, position: number): void {
 		const at = slot * LOCAL_LENGTH;
@@ -257,11 +307,33 @@ export class BodyWriter {
 	 * of the operations on it.
 	 */
 	outer(name: number, position: number): number {
-		const slot = this.#outersLength++;
+		const at = this.#outersLength;
+		const slot = at / OUTER_LENGTH;
 		limit(slot, "outer names", position);
-		if (slot === this.#outers.length) this.#outers = grown(this.#outers, slot + 1);
-		this.#outers[slot] = this.name(name, position);
+		this.#outersLength += OUTER_LENGTH;
+		if (this.#outersLength > this.#outers.length)
+			this.#outers = grown(this.#outers, this.#outersLength);
+		this.#outers[at + Outer.name] = this.name(name, position) << 3;
 		return ~slot;
+	}
+
+	/** Says what the function does with an outer name, by `OuterFlag` bits, from `first` on. */
+	describeOuter(operand: number, first: number, flags: number): void {
+		const at = ~operand * OUTER_LENGTH;
+		this.#outers[at + Outer.name]! |= flags;
+		this.#outers[at + Outer.position] = first - this.#start;
+	}
+
+	/** Adds a name that has no slot but counts as used. All slots have to come first. */
+	mentionOuter(name: number, flags: number): void {
+		const slot = this.outer(name, this.#start);
+		this.describeOuter(slot, this.#start, flags);
+		this.#mentions++;
+	}
+
+	/** Gives the body its `ClosurePlan`, as `sealPlan` has it. */
+	plan(words: ReadonlyArray<number>): void {
+		this.#plan = words;
 	}
 
 	/** Adds a number that doesn't fit an operand and returns its index. */
@@ -280,7 +352,8 @@ export class BodyWriter {
 				this.#localsLength +
 				this.#outersLength +
 				this.#namesLength +
-				2 * constants,
+				2 * constants +
+				this.#plan.length,
 		);
 		body[Header.table] = this.#table.id;
 		body[Header.flags] = flags;
@@ -292,7 +365,9 @@ export class BodyWriter {
 		body[Header.stack] = this.#highest;
 		body[Header.operations] = operations;
 		body[Header.locals] = this.#localsLength / LOCAL_LENGTH;
-		body[Header.outers] = this.#outersLength;
+		body[Header.outers] = this.#outersLength / OUTER_LENGTH - this.#mentions;
+		body[Header.mentions] = this.#mentions;
+		body[Header.plan] = this.#plan.length;
 		body[Header.names] = this.#namesLength;
 		body[Header.constants] = constants;
 		body[Header.functions] = functions;
@@ -306,6 +381,7 @@ export class BodyWriter {
 			writeConstant(body, at, constant);
 			at += 2;
 		}
+		for (const word of this.#plan) body[at++] = word;
 		return body;
 	}
 }

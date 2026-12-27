@@ -2,7 +2,7 @@ import { createContext, runInContext, runInNewContext, runInThisContext } from "
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
 import { isCompileError } from "../../src/compiler/diagnostics.ts";
-import { Header, outerNames } from "../../src/compiler/frontend/hir.ts";
+import { outerNames } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
@@ -13,7 +13,6 @@ import * as moduleNames from "../../src/compiler/module-names.ts";
 import type { ModuleTarget } from "../../src/compiler/module-names.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
-import { unplanned } from "./frontend-plans.ts";
 import {
 	compareFrontends,
 	controlModule,
@@ -1139,7 +1138,7 @@ test("a body only lowers with an answer for each name from outside it", () => {
 	const { functions, names } = parsed("function f() { return a + b }");
 	const answers = [GLOBAL_MODULE_TARGET];
 	expect(() =>
-		lowerFunction(unplanned(functions[0]!), names, {
+		lowerFunction(functions[0]!, names, {
 			family: "f",
 			origin: 0,
 			exported: false,
@@ -1150,24 +1149,6 @@ test("a body only lowers with an answer for each name from outside it", () => {
 			reject: () => {},
 		}),
 	).toThrow("1 answers for 2 names");
-});
-
-test("a function only lowers with all steps of its plan", () => {
-	const { functions, names } = parsed("function f() { return 1 }");
-	const steps = [{ at: functions[0]!.body[Header.length]!, cells: [], functions: [] }];
-	const planned = { ...unplanned(functions[0]!), plan: { variables: [], steps } };
-	expect(() =>
-		lowerFunction(planned, names, {
-			family: "f",
-			origin: 0,
-			exported: false,
-			fixedBuiltins: true,
-			script: false,
-			answers: [],
-			createdRequires: new Map(),
-			reject: () => {},
-		}),
-	).toThrow("nothing comes after a step of its plan");
 });
 
 describe("a name that has no lowering", () => {
@@ -1206,7 +1187,7 @@ describe("a name that has no lowering", () => {
 		const { functions, names } = parsed(source);
 		const [written] = functions as [(typeof functions)[0]];
 		const reports: Array<unknown> = [];
-		const { families } = lowerFunction(unplanned(written), names, {
+		const { families } = lowerFunction(written, names, {
 			family: "f",
 			origin: BEFORE.length,
 			exported: false,

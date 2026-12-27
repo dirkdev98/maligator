@@ -70,6 +70,8 @@ import type {
 	ReadKey,
 	SolvedConstant,
 } from "../compiler/facts.ts";
+import { fileGoal } from "../compiler/frontend/module-goal.ts";
+import type { FileGoal } from "../compiler/frontend/module-goal.ts";
 import { objectTraits, reachesAlike, reachObjects } from "../compiler/global-reach.ts";
 import type { ObjectTraits, Reached, ReachedBy } from "../compiler/global-reach.ts";
 import {
@@ -1052,10 +1054,27 @@ export class BuildSession {
 	}
 }
 
-export async function build(
+export function build(
 	request: BuildOptions,
 	trace = new Trace(),
 	session?: BuildSession,
+): Promise<BuildOutcome> {
+	return buildUsingFrontend(request, trace, session, false);
+}
+
+export function buildWithCandidate(
+	request: BuildOptions,
+	trace = new Trace(),
+	session?: BuildSession,
+): Promise<BuildOutcome> {
+	return buildUsingFrontend(request, trace, session, true);
+}
+
+async function buildUsingFrontend(
+	request: BuildOptions,
+	trace: Trace,
+	session: BuildSession | undefined,
+	candidate: boolean,
 ): Promise<BuildOutcome> {
 	trace.mark("buildStart");
 	// Taken first, so every later build of a file it replaces supersedes this one.
@@ -1131,7 +1150,7 @@ export async function build(
 		store ??= makeStore(staged);
 		const scheduler = active.scheduler(options, staged);
 		const platformCompiler = recordKey(
-			producer,
+			candidate ? recordKey(producer, "frontend", "direct-hir") : producer,
 			"node-platform",
 			nodeSurfacePlatform(product.request) ?? "portable",
 		);
@@ -1202,6 +1221,7 @@ export async function build(
 			if (previous !== undefined) active.recall(previous);
 		}
 		const context: RunContext = {
+			candidate,
 			options: { ...options, assetProducers },
 			session: active,
 			trace,
@@ -1620,10 +1640,11 @@ interface Node {
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
-	readonly commonJS?: true;
-	readonly commonJSExports?: ReadonlyArray<string>;
+	commonJS?: true;
+	readonly candidateGoal?: FileGoal;
+	commonJSExports?: ReadonlyArray<string>;
 	/** See `HeadModule.reexports`. */
-	readonly reexports?: ReadonlyArray<string>;
+	reexports?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
 	/** See `HeadModule.reachedEarly`. */
 	readonly reachedEarly?: true;
@@ -1695,6 +1716,7 @@ const sourceBuiltins = new Map(
 );
 
 interface RunContext {
+	readonly candidate: boolean;
 	readonly options: BuildOptions;
 	readonly session: BuildSession;
 	readonly trace: Trace;
@@ -2037,6 +2059,7 @@ class BuildRun {
 				return await this.#rediscover();
 			// An edit adds or removes the module syntax that decides an untyped file's format.
 			if (
+				!this.#c.candidate &&
 				dataModule(prior.id) === undefined &&
 				/\.[jt]s$/.test(prior.path) &&
 				this.#loadsCommonJS(prior.path, observed) !== (prior.commonJS === true)
@@ -2044,7 +2067,12 @@ class BuildRun {
 				trace.details.rediscoverBecause = `${prior.id} changed module format`;
 				return await this.#rediscover();
 			}
-			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior);
+			const candidateGoal = !this.#c.candidate ? undefined
+				: prior.path.endsWith(".json") && prior.commonJS ? "commonjs"
+					: dataModule(prior.id) !== undefined || scriptFile(prior.id) !== undefined ? "module"
+						: this.#fileGoal(prior.path);
+			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior,
+				candidateGoal === undefined ? prior.commonJS : candidateGoal === "commonjs", candidateGoal);
 			if (node.commonJS) {
 				if (!sameList(node.reexports!, prior.reexports ?? [])) {
 					trace.details.rediscoverBecause = `${prior.id} reexports other modules`;
@@ -2079,6 +2107,17 @@ class BuildRun {
 		}
 		await this.#drain();
 		for (const node of edited) {
+			if (node.candidateGoal === "detect" && node.commonJS !== node.prior?.commonJS) {
+				trace.details.rediscoverBecause = `${node.id} changed module format`;
+				return await this.#rediscover();
+			}
+			if (node.candidateGoal === "detect" && node.commonJS &&
+				(!sameList(node.reexports ?? [], node.prior?.reexports ?? []) ||
+					(own(previous.index.reexporters, node.id) !== undefined &&
+						!sameList(node.commonJSExports ?? [], commonJSNames(node.prior!))))) {
+				trace.details.rediscoverBecause = `${node.id} changed CommonJS re-exports`;
+				return await this.#rediscover();
+			}
 			const reason = graphChange(previous, node.prior!, {
 				...factsOf(node.outline!),
 				imports: this.#importUses(node),
@@ -2511,6 +2550,7 @@ class BuildRun {
 		observed: ObservedSource & { readonly generated?: true },
 		prior: HeadModule | undefined,
 		commonJS: boolean | undefined = prior?.commonJS,
+		candidateGoal?: FileGoal,
 	): Node {
 		const script =
 			scriptFile(id) === undefined ? undefined : this.#c.options.scriptGoals?.[file];
@@ -2538,6 +2578,7 @@ class BuildRun {
 			...(requestAliases === undefined ? {} : { requestAliases }),
 			path: file,
 			role,
+			...(candidateGoal === undefined ? {} : { candidateGoal }),
 			...(commonJS
 				? {
 						commonJS: true,
@@ -2617,13 +2658,31 @@ class BuildRun {
 			});
 			return;
 		}
-		const commonJS = json || (sourceFile && this.#loadsCommonJS(file, observed));
+		const candidateGoal = !this.#c.candidate
+			? undefined
+			: json
+				? "commonjs"
+				: !sourceFile || this.#c.options.scriptGoals !== undefined
+					? "module"
+					: this.#fileGoal(file);
+		const commonJS =
+			candidateGoal === undefined
+				? json || (sourceFile && this.#loadsCommonJS(file, observed))
+				: candidateGoal === "commonjs";
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
 			previous?.role === role && (previous.commonJS === true) === commonJS
 				? previous
 				: undefined;
-		const node = this.#createNode(id, file, role, observed, prior, commonJS);
+		const node = this.#createNode(
+			id,
+			file,
+			role,
+			observed,
+			prior,
+			commonJS,
+			candidateGoal,
+		);
 		const record = this.#moduleRecord(node);
 		if (record) {
 			this.#adoptOutline(node, record.outline);
@@ -2704,6 +2763,10 @@ class BuildRun {
 		});
 	}
 
+	#fileGoal(file: string): FileGoal {
+		return fileGoal(file, packageScope(file, this.#observer).type);
+	}
+
 	#eraseSource(file: string, bytes: Uint8Array, source: string): string {
 		const previous = this.#erasedSources.get(bytes);
 		if (previous !== undefined) return previous;
@@ -2719,6 +2782,7 @@ class BuildRun {
 	#commonJSExports(
 		file: string,
 		source: Uint8Array,
+		discovery?: NonNullable<JobResult["reply"]["commonJSDiscovery"]>,
 	): Required<Pick<Node, "commonJSExports" | "reexports">> {
 		const names = new Set<string>();
 		const visited = new Set<string>();
@@ -2738,7 +2802,7 @@ class BuildRun {
 					!this.#loadsCommonJS(current, { bytes })
 				)
 					continue;
-				const { exports, reexports } = detectCommonJSExports(
+				const { exports, reexports } = (current === file ? discovery : undefined) ?? detectCommonJSExports(
 					current,
 					() => {
 						const text = new TextDecoder().decode(bytes);
@@ -2772,6 +2836,13 @@ class BuildRun {
 	 * reports it once the module is parsed, so neither waits for its lowering.
 	 */
 	#adoptShape(node: Node, shape: ModuleShape): void {
+		if (node.candidateGoal === "detect") {
+			node.commonJS = shape.commonJS;
+			if (shape.commonJS) {
+				node.commonJSExports ??= shape.exports.map(({ name }) => name).filter(isCommonJSNamedExport);
+				node.reexports ??= [];
+			}
+		}
 		node.exports = shape.exports;
 		// On the previous head's graph the head holds every resolution, validated; an
 		// edited module that imports anything else sends the build to rediscovery.
@@ -3244,6 +3315,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			afterOutline?: () => void;
 		},
 		parent?: number,
+		owner?: number,
 	): void {
 		const job = this.#c.scheduler.nextJob();
 		node.compileJob = job;
@@ -3253,6 +3325,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				this.#compileRequest(node, job, request.want, request.facts),
 				{
 					costUs: this.#estimateCompileUs(node),
+					...(owner === undefined ? {} : { owner }),
 					...(parent === undefined ? {} : { parent }),
 				},
 				(shape) => {
@@ -3267,6 +3340,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			).then(
 				(result) => {
 					node.owner = result.participant;
+					if (result.reply.commonJSDiscovery !== undefined) {
+						node.commonJS = true;
+						const resolved = this.#commonJSExports(node.path, this.#source(node), result.reply.commonJSDiscovery);
+						node.commonJSExports = resolved.commonJSExports;
+						node.reexports = resolved.reexports;
+						this.#compile(node, request, job, result.participant);
+						return;
+					}
 					for (const family of result.reply.emitted)
 						node.emitted.set(family.name, family);
 					if (node.outline === undefined) {
@@ -3314,6 +3395,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			...(node.script ? { script: node.script } : {}),
 			...(node.reachedEarly ? { reachedEarly: true } : {}),
 			commonJS: node.commonJSExports,
+			...(this.#c.candidate
+				? {
+						candidateGoal: node.commonJS ? "commonjs"
+							: node.candidateGoal ?? (node.script ? "module" : this.#fileGoal(node.path)),
+					}
+				: {}),
 			sourceBuiltin: sourceBuiltins.get(node.path),
 			...(this.#c.options.ffi?.modules.has(node.id) ? { ffiModule: true as const } : {}),
 			digest: node.digest,

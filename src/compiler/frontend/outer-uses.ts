@@ -1,7 +1,7 @@
 import { builtinOf } from "../builtins.ts";
 import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleTarget } from "../module-names.ts";
-import { HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import { FieldKind, HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { OuterLocal } from "./locals.ts";
 
@@ -41,14 +41,22 @@ export function argumentCount(reader: BodyReader): number {
  * The built-in function that the program calls as a method of the object that the current
  * operation reads, from the global `owner`: `Math.max(1, 2)`. Nothing then has to read either.
  */
-export function methodBuiltin(reader: BodyReader, owner: string): number | undefined {
+export function methodBuiltin(
+	reader: BodyReader,
+	owner: string,
+	spreads?: ReadonlyMap<number, { firstSpread: number; arguments: ReadonlyArray<unknown> }>,
+): number | undefined {
 	const { pc } = reader;
-	const builtin = calledMethod(reader, owner);
+	const builtin = calledMethod(reader, owner, spreads);
 	reader.seek(pc);
 	return builtin >= 0 ? builtin : undefined;
 }
 
-function calledMethod(reader: BodyReader, owner: string): number {
+function calledMethod(
+	reader: BodyReader,
+	owner: string,
+	spreads: ReadonlyMap<number, { firstSpread: number; arguments: ReadonlyArray<unknown> }> | undefined,
+): number {
 	reader.next();
 	if (reader.op === HirOp.Chain) reader.next();
 	const { op, operand } = reader;
@@ -58,6 +66,10 @@ function calledMethod(reader: BodyReader, owner: string): number {
 	if (builtinOf(owner, name, Infinity) < 0) return -1;
 	// An optional call takes the method as a value first, to know whether there is one.
 	const count = seekConsumer(reader);
+	if (reader.op === HirOp.SpreadMethod) {
+		const spread = spreads?.get(reader.pc);
+		return spread?.firstSpread === -1 ? builtinOf(owner, name, spread.arguments.length) : -1;
+	}
 	const isCall = reader.op === HirOp.CallMethod && reader.operand === count;
 	return isCall ? builtinOf(owner, name, count) : -1;
 }
@@ -99,25 +111,80 @@ function valueEffect(
 	answers: ReadonlyArray<OuterAnswer>,
 ): number {
 	const stack: Array<number> = [];
+	let templateCheck: Map<number, number> | undefined;
 	while (reader.next()) {
 		if (reader.op === HirOp.Link) continue;
+		if (reader.op === HirOp.Template) {
+			const end = reader.pc + reader.operand;
+			const check = firstTemplateCheck(reader, end);
+			if (check !== undefined) (templateCheck ??= new Map()).set(check, end);
+		}
+		if (reader.op === HirOp.Pattern) {
+			if (!stack.some((value) => value & Effect.throws)) return Effect.unknown;
+			reader.seek(reader.pc + reader.operand);
+			reader.seek(reader.pc + reader.operand);
+			stack.push(Effect.unknown);
+			continue;
+		}
 		const operation = OPERATIONS[reader.op]!;
 		const taken = stack.length - popsOf(operation, reader.operand);
 		// The assignment takes its target as well.
 		if (taken < 0) return stack[0]! & EFFECT;
-		const result = operationEffect(
+		let result = operationEffect(
 			reader,
 			stack[taken] ?? Effect.none,
 			stack.at(-1) ?? Effect.none,
 			assigned,
 			answers,
 		);
+		const templateEnd = templateCheck?.get(reader.pc);
+		if (templateEnd !== undefined) {
+			// A possibly observable conversion makes the control stop after the first substitution.
+			result = beforeCode(result) | PRIMITIVE;
+			reader.seek(templateEnd);
+		}
 		stack.length = taken + operation.pushes - 1;
 		if (result === Effect.unknown && !stack.some((value) => value & Effect.throws))
 			return result;
 		stack.push(result);
 	}
 	throw new Error("nothing assigns to a target of the HIR");
+}
+
+function firstTemplateCheck(reader: BodyReader, end: number): number | undefined {
+	const at = reader.pc;
+	let first: number | undefined;
+	for (let pc = at + 2; pc < end;) {
+		reader.seek(pc);
+		const last = pc + reader.operand;
+		first ??= last;
+		reader.seek(last - 1);
+		if (!isSyntacticallyPrimitive(reader)) {
+			reader.seek(at);
+			return first;
+		}
+		pc = last + 2;
+	}
+	reader.seek(at);
+	return undefined;
+}
+
+function isSyntacticallyPrimitive(reader: BodyReader): boolean {
+	const { op, pc } = reader;
+	if (op >= HirOp.Add && op <= HirOp.Null) return true;
+	if (
+		op === HirOp.TemplateString || op === HirOp.EndTemplate ||
+		op === HirOp.DeleteBinding || op === HirOp.DeleteProperty || op === HirOp.EndDeleteChain ||
+		op === HirOp.UpdateBinding || op === HirOp.UpdateNamed || op === HirOp.UpdateElement
+	)
+		return true;
+	if (op !== HirOp.SetNamed && op !== HirOp.SetElement && op !== HirOp.WriteBinding)
+		return false;
+	reader.seek(pc - 1);
+	if (reader.op === HirOp.BindingName) reader.seek(pc - 2);
+	const prefix = reader.op === HirOp.PrefixUpdate;
+	reader.seek(pc);
+	return prefix;
 }
 
 /**
@@ -138,12 +205,14 @@ function operationEffect(
 		case HirOp.SmallInt:
 		case HirOp.Number:
 		case HirOp.String:
+		case HirOp.TemplateString:
 		case HirOp.BigInt:
 		case HirOp.Boolean:
 		case HirOp.Null:
 			return PRIMITIVE;
 		case HirOp.ReadBinding:
 		case HirOp.CalleeBinding:
+		case HirOp.EscapedCalleeBinding:
 			return readEffect(reader, assigned, answers);
 		case HirOp.ProbeBinding:
 			// Reading a global that isn't there throws nothing for `typeof`.
@@ -165,7 +234,40 @@ function operationEffect(
 			return first;
 		case HirOp.ConstructorText:
 		case HirOp.Function:
+		case HirOp.This:
+		case HirOp.NewTarget:
+		case HirOp.Array:
+		case HirOp.Object:
+		case HirOp.Template:
+		case HirOp.RegExpPattern:
+		case HirOp.RegExp:
+		case HirOp.RuntimeRegExp:
+		case HirOp.SharedRegExp:
+		case HirOp.ReceiverRegExp:
 			return Effect.none;
+		case HirOp.ArrayValue:
+		case HirOp.ArraySpread:
+		case HirOp.ArrayHoles:
+		case HirOp.EndArray:
+		case HirOp.ObjectField:
+		case HirOp.ObjectName:
+		case HirOp.EndObject:
+		case HirOp.TemplateText:
+		case HirOp.TemplateExpression:
+		case HirOp.SpreadArgument:
+		case HirOp.SpreadCallText:
+		case HirOp.ArrayMethodText:
+			return first & EFFECT;
+		case HirOp.EndArrayValue:
+			return operand === 0 ? inOrder : beforeCode(inOrder);
+		case HirOp.ObjectKey:
+			return beforeCode(first & EFFECT);
+		case HirOp.EndObjectField:
+			return operand === FieldKind.spread ? beforeCode(first & EFFECT) : inOrder;
+		case HirOp.EndTemplateExpression:
+			return inOrder;
+		case HirOp.EndTemplate:
+			return (first & EFFECT) | PRIMITIVE;
 		case HirOp.GetNamed:
 		case HirOp.PeekNamed:
 		case HirOp.GetElement:
@@ -174,6 +276,9 @@ function operationEffect(
 		case HirOp.Call:
 		case HirOp.CallMethod:
 		case HirOp.Construct:
+		case HirOp.SpreadCall:
+		case HirOp.SpreadMethod:
+		case HirOp.SpreadConstruct:
 			// Code runs before the key or an argument, or right after it.
 			return beforeCode(first & EFFECT);
 		case HirOp.And:

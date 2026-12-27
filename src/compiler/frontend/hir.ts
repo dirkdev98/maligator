@@ -205,9 +205,121 @@ export const HirOp = {
 	Break: 100,
 	/** To what a loop does after its body. */
 	Continue: 101,
+	Try: 150,
+	Catch: 151,
+	Caught: 152,
+	Finally: 153,
+	EndTry: 154,
+	Pattern: 155,
+	PatternSource: 156,
+	EndPattern: 157,
+	ObjectPattern: 158,
+	PatternKey: 159,
+	ComputedPatternKey: 160,
+	PatternElement: 161,
+	PatternRest: 162,
+	DefaultValue: 163,
+	EndDefault: 164,
+	ArrayPattern: 165,
+	PatternHole: 166,
+	ForIn: 167,
+	ForOf: 168,
+	ForAwaitOf: 169,
+	LoopObject: 170,
+	LoopValue: 171,
+	LoopTdz: 172,
+	LoopBody: 173,
+	EndIteration: 174,
+	Switch: 175,
+	Case: 176,
+	CaseBody: 177,
+	DefaultBody: 178,
+	EndCaseBody: 179,
+	EndSwitch: 180,
+	Using: 181,
+	AwaitUsing: 182,
+	EndDisposal: 183,
+	PatternName: 184,
+
+	Array: 110,
+	ArrayValue: 111,
+	ArraySpread: 112,
+	ArrayHoles: 113,
+	EndArrayValue: 114,
+	EndArray: 115,
+	Object: 116,
+	ObjectField: 117,
+	ObjectName: 118,
+	ObjectKey: 119,
+	EndObjectField: 120,
+	EndObject: 121,
+	TemplateString: 122,
+	Template: 123,
+	TemplateText: 124,
+	TemplateRaw: 125,
+	TemplateInvalid: 126,
+	TemplateExpression: 127,
+	EndTemplateExpression: 128,
+	EndTemplate: 129,
+	TaggedTemplate: 130,
+	TaggedMethod: 131,
+	EndTaggedTemplate: 132,
+	EndTaggedMethod: 133,
+	RegExpPattern: 134,
+	RegExp: 135,
+	SharedRegExp: 136,
+	ReceiverRegExp: 137,
+	SpreadArgument: 138,
+	SpreadCallText: 139,
+	SpreadCall: 140,
+	SpreadMethod: 141,
+	SpreadConstruct: 142,
+	BeginParameters: 143,
+	ParameterInput: 144,
+	EndParameters: 145,
+	EscapedCalleeBinding: 146,
+	EndMethodChain: 147,
+	ArrayMethodText: 148,
+	RuntimeRegExp: 149,
+	/** What the function or the one around an arrow function was called on. */
+	This: 190,
+	/** `new.target`. */
+	NewTarget: 191,
+	Await: 192,
+	/** Its value is what the generator goes on with. */
+	Yield: 193,
+	/** `yield*`. */
+	YieldDelegate: 194,
+	/** Ends the call of a generator, whose parameters have their values by then. */
+	StartGenerator: 195,
+	/** A `var` without a value that has the name of a parameter, which changes nothing. */
+	RepeatParameter: 196,
+	ImportLiteral: 230,
+	DynamicImport: 231,
+	SourceImport: 232,
+	DeferImport: 233,
+	ImportMeta: 234,
+	JsonImport: 235,
+	/** Where a script declares what code outside of it has as well. */
+	DeclareScript: 250,
+	/** Has the code of `eval` or a script end with this value, unless something after it has one. */
+	Complete: 251,
+	/** The same for a statement that ends with undefined if nothing in it has a value. */
+	CompleteEmpty: 252,
 } as const;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
+
+export const FieldKind = {
+	data: 0,
+	getter: 1,
+	setter: 2,
+	method: 3,
+	prototype: 4,
+	spread: 5,
+} as const;
+
+export const PatternBinding = { initialize: 0, declareVariable: 1, assign: 2 } as const;
 
 /** What the operand of an operation is. */
 export const OperandKind = {
@@ -334,7 +446,7 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	Undefined: value(OperandKind.none),
 	ReadBinding: value(OperandKind.binding),
 	ProbeBinding: value(OperandKind.binding),
-	CalleeBinding: { ...value(OperandKind.binding), takenBy: [HirOp.Call] },
+	CalleeBinding: { ...value(OperandKind.binding), takenBy: [HirOp.Call, HirOp.SpreadCall] },
 	BindingTarget: {
 		...value(OperandKind.binding),
 		takenBy: [HirOp.SetBinding, HirOp.DeleteBinding],
@@ -403,6 +515,100 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	EndLabel: end(0, 0, HirOp.Label),
 	Break: effect(0, 0, OperandKind.target),
 	Continue: effect(0, 0, OperandKind.target),
+	Try: start(0, 0),
+	Catch: turn(0, 0, HirOp.Try),
+	Caught: effect(0, 1),
+	Finally: turn(0, 0, HirOp.Try, HirOp.Catch),
+	EndTry: end(0, 0, HirOp.Catch, HirOp.Finally),
+	Pattern: start(0, 0),
+	PatternSource: turn(0, 0, HirOp.Pattern),
+	EndPattern: end(1, 1, HirOp.PatternSource),
+	ObjectPattern: { ...effect(0, 0), within: HirOp.Pattern },
+	PatternKey: { ...effect(0, 0, OperandKind.name), within: HirOp.Pattern },
+	PatternName: { ...effect(0, 0, OperandKind.name), within: HirOp.Pattern },
+	ComputedPatternKey: { ...effect(1, 0), within: HirOp.Pattern },
+	PatternElement: effect(0, 1),
+	PatternRest: effect(0, 1),
+	DefaultValue: start(1, 1),
+	EndDefault: end(2, 1, HirOp.DefaultValue),
+	ArrayPattern: { ...effect(0, 0, OperandKind.integer), within: HirOp.Pattern },
+	PatternHole: { ...effect(0, 0), within: HirOp.Pattern },
+	ForIn: start(0, 0),
+	ForOf: start(0, 0),
+	ForAwaitOf: start(0, 0),
+	LoopObject: turn(0, 0, HirOp.ForIn, HirOp.ForOf, HirOp.ForAwaitOf),
+	LoopValue: effect(0, 1),
+	LoopTdz: { ...effect(0, 0, OperandKind.local), within: HirOp.LoopObject },
+	LoopBody: { ...turn(1, 0, HirOp.LoopObject), isLoop: true },
+	EndIteration: end(0, 0, HirOp.LoopBody),
+	Switch: { ...start(1, 0), isLoop: false },
+	Case: { ...start(0, 0), within: HirOp.Switch },
+	CaseBody: turn(1, 0, HirOp.Case),
+	DefaultBody: { ...start(0, 0), within: HirOp.Switch },
+	EndCaseBody: end(0, 0, HirOp.CaseBody, HirOp.DefaultBody),
+	EndSwitch: end(0, 0, HirOp.Switch),
+	Using: effect(1, 1, OperandKind.integer),
+	AwaitUsing: effect(1, 1, OperandKind.integer),
+	EndDisposal: effect(0, 0, OperandKind.integer),
+	Array: start(0, 1),
+	ArrayValue: { ...start(1, 1), within: HirOp.Array },
+	ArraySpread: { ...start(1, 1), within: HirOp.Array },
+	ArrayHoles: { ...effect(1, 1, OperandKind.integer), within: HirOp.Array },
+	EndArrayValue: { ...end(2, 1, HirOp.ArrayValue, HirOp.ArraySpread), operand: OperandKind.boolean },
+	EndArray: { ...end(1, 1, HirOp.Array), operand: OperandKind.boolean },
+	Object: start(0, 1),
+	ObjectField: { ...start(1, 1), within: HirOp.Object },
+	ObjectName: { ...effect(1, 1, OperandKind.name), within: HirOp.ObjectField },
+	ObjectKey: { ...effect(2, 1), within: HirOp.ObjectField },
+	EndObjectField: { ...end(2, 1, HirOp.ObjectField), operand: OperandKind.integer },
+	EndObject: end(1, 1, HirOp.Object),
+	TemplateString: value(OperandKind.name),
+	Template: start(0, 1),
+	TemplateText: effect(1, 1, OperandKind.name),
+	TemplateRaw: effect(1, 1, OperandKind.name),
+	TemplateInvalid: effect(1, 1),
+	TemplateExpression: start(1, 1),
+	EndTemplateExpression: end(2, 1, HirOp.TemplateExpression),
+	EndTemplate: end(1, 1, HirOp.Template),
+	TaggedTemplate: start(0, 1),
+	TaggedMethod: start(0, 1),
+	EndTaggedTemplate: end(2, 1, HirOp.TaggedTemplate),
+	EndTaggedMethod: end(3, 1, HirOp.TaggedMethod),
+	RegExpPattern: {
+		...value(OperandKind.name),
+		takenBy: [HirOp.RegExp, HirOp.SharedRegExp, HirOp.ReceiverRegExp, HirOp.RuntimeRegExp],
+	},
+	RegExp: effect(1, 1, OperandKind.name),
+	SharedRegExp: effect(1, 1, OperandKind.name),
+	ReceiverRegExp: effect(1, 1, OperandKind.name),
+	SpreadArgument: effect(1, 1),
+	SpreadCallText: effect(1, 1),
+	SpreadCall: effect(1, 1, OperandKind.arguments),
+	SpreadMethod: effect(2, 1, OperandKind.arguments),
+	SpreadConstruct: effect(1, 1, OperandKind.arguments),
+	BeginParameters: effect(0, 0, OperandKind.integer),
+	ParameterInput: value(OperandKind.integer),
+	EndParameters: effect(0, 0),
+	EscapedCalleeBinding: { ...value(OperandKind.binding), takenBy: [HirOp.Call, HirOp.SpreadCall] },
+	EndMethodChain: end(2, 2, HirOp.Chain),
+	ArrayMethodText: effect(1, 1),
+	RuntimeRegExp: effect(1, 1, OperandKind.name),
+	This: value(OperandKind.none),
+	NewTarget: value(OperandKind.none),
+	Await: effect(1, 1),
+	Yield: effect(1, 1),
+	YieldDelegate: effect(1, 1),
+	StartGenerator: effect(0, 0),
+	RepeatParameter: effect(0, 0, OperandKind.local),
+	ImportLiteral: value(OperandKind.name),
+	DynamicImport: effect(1, 1, OperandKind.arguments),
+	SourceImport: effect(1, 1, OperandKind.arguments),
+	DeferImport: effect(1, 1, OperandKind.arguments),
+	ImportMeta: value(OperandKind.none),
+	JsonImport: effect(1, 1),
+	DeclareScript: effect(0, 0),
+	Complete: effect(1, 0),
+	CompleteEmpty: effect(0, 0),
 };
 
 /**
@@ -422,7 +628,12 @@ export const OPERATIONS: ReadonlyArray<Operation | undefined> = (() => {
 
 /** Whether an operation makes blocks, so that not all code around it always runs in order. */
 export function isControlFlow(op: number): boolean {
-	return op >= HirOp.And;
+	return (op >= HirOp.And && op <= HirOp.Continue) || (op >= HirOp.Try && op <= HirOp.EndTry) ||
+		(op >= HirOp.Await && op <= HirOp.StartGenerator) ||
+		(op >= HirOp.ForIn && op <= HirOp.EndSwitch) ||
+		op === HirOp.ImportMeta || op === HirOp.DefaultValue || op === HirOp.EndDefault ||
+		op === HirOp.EndDisposal ||
+		op === HirOp.TaggedTemplate || op === HirOp.TaggedMethod || op === HirOp.EndMethodChain;
 }
 
 /** How many values an operation takes, which for a call depends on its operand. */
@@ -446,7 +657,7 @@ export const Header = {
 	flags: 1,
 	/** The function's own name, by its index in the names of the body. It is empty without one. */
 	name: 2,
-	/** How many parameters it has. The first locals are the parameters, by index. */
+	/** How many leading locals are formal bindings. A parameter prologue describes the inputs. */
 	parameters: 3,
 	/** Where a stack overflow at the entry of the function is reported. */
 	entry: 4,
@@ -462,15 +673,44 @@ export const Header = {
 	constants: 11,
 	/** How many functions are written in it, not counting those in them. */
 	functions: 12,
+	/** How many names it has no slot for but that count as used by it. */
+	mentions: 13,
+	/** How many words its `ClosurePlan` takes, which is 0 without one. */
+	plan: 14,
 } as const;
 
-export const HEADER_LENGTH = 13;
+export const HEADER_LENGTH = 15;
 
 export const BodyFlag = {
 	strict: 1,
-	/** It has no `arguments` of its own, and can't be a constructor. */
+	/** It has no `arguments` or `this` of its own, and can't be a constructor. */
 	arrow: 2,
+	/** With `generator` it is an async generator. */
+	async: 4,
+	generator: 8,
+	/** A method or accessor, which can't be a constructor. */
+	method: 16,
+	/** Sloppy code that uses `this`, itself or in an arrow function. It is an object there. */
+	boxesReceiver: 32,
+	spreadArguments: 64,
+	parameterDefaults: 128,
+	restParameter: 256,
+	/** It has an object of its arguments, which is the local of that kind. */
+	arguments: 1024,
+	resources: 512,
+	parameterPatterns: 2048,
+	chainedMethod: 4096,
+	arrayMethods: 8192,
+	/**
+	 * It has `this`, `new.target` or the name `arguments`, itself or in an arrow function. The
+	 * production frontend takes that name for the object of the arguments also of a property.
+	 */
+	readsInvocation: 16384,
 } as const;
+
+/** The flags that are of one function only, as far as `verifyHir` knows them. */
+export const BODY_FLAGS = Object.values(BodyFlag).reduce((all, flag) => all | flag, 0);
+
 
 export const LocalKind = {
 	/** A parameter or a `var`. */
@@ -483,13 +723,21 @@ export const LocalKind = {
 	function: 3,
 	/** The name of a function expression in that itself, which nothing changes. */
 	self: 4,
+	/** The `var` that sloppy code has for a function in a block, unless something else is one. */
+	blockFunction: 5,
+	/** The object that a function has of its arguments, which can also be one of its `var`s. */
+	arguments: 7,
 } as const;
+
 
 export type LocalKind = (typeof LocalKind)[keyof typeof LocalKind];
 
 /** The fields of a local. */
 export const Local = {
-	/** Its kind in the low 3 bits, and above them the index of its name in the body. */
+	/**
+	 * Its kind in the low 4 bits, then whether something other than its declaration assigns it,
+	 * and above that the index of its name in the body.
+	 */
 	name: 0,
 	position: 1,
 	/** Where the scope that declares it starts, which is 0 for that of the function. */
@@ -498,13 +746,36 @@ export const Local = {
 
 export const LOCAL_LENGTH = 3;
 
+/** The bit for a local that something other than its declaration assigns. */
+export const ASSIGNED_LOCAL = 16;
+
 export function encodeLocalName(name: number, kind: LocalKind): number {
-	return (name << 3) | kind;
+	return (name << 5) | kind;
 }
 
 export function localKindOf(encoded: number): number {
-	return encoded & 7;
+	return encoded & 15;
 }
+
+/** The fields of a name from outside the function. */
+export const Outer = {
+	/** `OuterFlag` bits in the low 3 bits, and above them the index of its name in the body. */
+	name: 0,
+	/** Where the function uses it first, also in a function in it. */
+	position: 1,
+} as const;
+
+export const OUTER_LENGTH = 2;
+
+/** What a function does with a name from outside it, itself or in a function in it. */
+export const OuterFlag = {
+	/** The function assigns it, not counting those in it. */
+	assigned: 1,
+	/** It can get another value while a function that uses it exists. */
+	shared: 2,
+	/** Something that can run uses it. */
+	used: 4,
+} as const;
 
 /** Whether a local of `kind` is one of its block, which doesn't have a value from the start. */
 export function isLexical(kind: number): boolean {
@@ -545,10 +816,11 @@ function layoutOf(body: SealedBody) {
 	const positions = HEADER_LENGTH + body[Header.operations]!;
 	const locals = positions + body[Header.operations]!;
 	const outers = locals + LOCAL_LENGTH * body[Header.locals]!;
-	const names = outers + body[Header.outers]!;
+	const names = outers + OUTER_LENGTH * (body[Header.outers]! + body[Header.mentions]!);
 	const constants = names + body[Header.names]!;
-	const length = constants + 2 * body[Header.constants]!;
-	return { positions, locals, outers, names, constants, length };
+	const plan = constants + 2 * body[Header.constants]!;
+	const length = plan + body[Header.plan]!;
+	return { positions, locals, outers, names, constants, plan, length };
 }
 
 function fail(rule: string): never {
@@ -586,11 +858,12 @@ export class BodyReader {
 	readonly outers: number;
 	readonly names: number;
 	readonly constants: number;
+	readonly plan: number;
 	#at = HEADER_LENGTH - 1;
 
 	constructor(body: SealedBody, table: NameTable) {
 		if (body[Header.table] !== table.id) throw new NameTableError(body, table);
-		const { positions, locals, outers, names, constants } = layoutOf(body);
+		const { positions, locals, outers, names, constants, plan } = layoutOf(body);
 		this.#body = body;
 		this.#table = table;
 		this.positions = positions;
@@ -598,6 +871,7 @@ export class BodyReader {
 		this.outers = outers;
 		this.names = names;
 		this.constants = constants;
+		this.plan = plan;
 	}
 
 	/** Goes on to the next operation, if there is one. */
@@ -637,7 +911,7 @@ export class BodyReader {
 
 	/** The index in the body of the name of a local. */
 	localName(slot: number): number {
-		return this.#local(slot, Local.name) >> 3;
+		return this.#local(slot, Local.name) >> 5;
 	}
 
 	localPosition(slot: number): number {
@@ -654,7 +928,28 @@ export class BodyReader {
 
 	/** The index in the body of the name that an outer slot stands for. */
 	outerName(slot: number): number {
-		return this.#body[this.outers + slot]!;
+		return this.#body[this.outers + OUTER_LENGTH * slot + Outer.name]! >> 3;
+	}
+
+	/** The `OuterFlag` bits of an outer slot, or of a mention, whose slots come after those. */
+	outerFlags(slot: number): number {
+		return this.#body[this.outers + OUTER_LENGTH * slot + Outer.name]! & 7;
+	}
+
+	outerPosition(slot: number): number {
+		return this.#body[this.outers + OUTER_LENGTH * slot + Outer.position]!;
+	}
+
+	/** Whether the function itself assigns the local or the outer slot that `operand` is. */
+	isAssigned(operand: number): boolean {
+		return operand < 0
+			? (this.outerFlags(~operand) & OuterFlag.assigned) !== 0
+			: (this.#local(operand, Local.name) & ASSIGNED_LOCAL) !== 0;
+	}
+
+	/** The words of the `ClosurePlan`, which `planOf` reads. */
+	get planWords(): Int32Array {
+		return this.#body.subarray(this.plan, this.plan + this.header(Header.plan));
 	}
 
 	/** The name of the local or the outer slot that `operand` is. */
@@ -664,7 +959,12 @@ export class BodyReader {
 
 	/** The number that the table of the body has for one of its names. */
 	tableName(index: number): number {
-		return this.#body[this.names + index]!;
+		return this.#body[this.names + index]! >> 1;
+	}
+
+	/** Whether an identifier in the function spells the name, and not only a text or a quoted key. */
+	isIdentifier(index: number): boolean {
+		return (this.#body[this.names + index]! & 1) !== 0;
 	}
 
 	name(index: number): string {
@@ -705,14 +1005,16 @@ const NO_TABLE = 0;
 export function detach(body: SealedBody, table: NameTable): DetachedBody {
 	verifyLayout(body);
 	const reader = new BodyReader(body, table);
-	for (const name of body.subarray(reader.names, reader.constants))
+	for (let index = 0; index < body[Header.names]!; index++) {
+		const name = reader.tableName(index);
 		if (name < 0 || name >= table.size) fail(`name ${name} isn't in the table`);
+	}
 	const names = Array.from({ length: reader.header(Header.names) }, (_, index) =>
 		reader.name(index),
 	);
 	const detached = Int32Array.from(body);
 	detached[Header.table] = NO_TABLE;
-	detached.fill(0, reader.names, reader.constants);
+	for (let at = reader.names; at < reader.constants; at++) detached[at]! &= 1;
 	return { body: detached, names };
 }
 
@@ -728,9 +1030,8 @@ export function attach({ body, names }: DetachedBody, table: NameTable): SealedB
 		fail(`${names.length} texts for ${body[Header.names]} names`);
 	const attached = Int32Array.from(body);
 	attached[Header.table] = table.id;
-	attached.set(
-		names.map((text) => table.intern(text)),
-		new BodyReader(attached, table).names,
-	);
+	const { names: first } = new BodyReader(attached, table);
+	for (const [index, text] of names.entries())
+		attached[first + index] = (table.intern(text) << 1) | (attached[first + index]! & 1);
 	return attached;
 }

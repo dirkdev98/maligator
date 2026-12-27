@@ -10,7 +10,12 @@ export function printHir(body: SealedBody, names: NameTable): string {
 	).join(", ");
 	const flags = reader.header(Header.flags);
 	const strict = flags & BodyFlag.strict ? "strict " : "";
-	const kind = flags & BodyFlag.arrow ? "arrow" : "function";
+	const kind = [
+		flags & BodyFlag.async ? "async " : "",
+		flags & BodyFlag.arrow ? "arrow" : flags & BodyFlag.method ? "method" : "function",
+		flags & BodyFlag.generator ? "*" : "",
+	].join("");
+
 	const lines = [
 		`${strict}${kind} ${reader.name(reader.header(Header.name))}(${parameters})`,
 	];

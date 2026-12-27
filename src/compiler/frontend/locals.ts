@@ -8,8 +8,9 @@ import type { CaptureBinding } from "../capture-transport.ts";
 import { NO_SOURCE, Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
+import { VerificationError } from "../verify-ssa.ts";
 import type { Cell } from "./closure-plan.ts";
-import { Header, isLexical, LocalKind } from "./hir.ts";
+import { BodyFlag, Header, isLexical, LocalKind } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 
 /** What a name stands for in a function that uses a local of one around it. */
@@ -40,6 +41,7 @@ export class Locals {
 	#contexts: Int32Array | undefined;
 	/** By slot: which one it is in its context. */
 	#places: Int32Array | undefined;
+	#capturedAt: Float64Array | undefined;
 	#shared: Map<number, OuterLocal> | undefined;
 	/** By slot: which declaration of its name it is. Empty if no name has two. */
 	#numbers: Int32Array | undefined;
@@ -55,9 +57,12 @@ export class Locals {
 		this.#reader = reader;
 		this.#enclosing = enclosing;
 		const count = reader.header(Header.locals);
+		const tdzParameters = reader.header(Header.flags) & (BodyFlag.parameterDefaults | BodyFlag.parameterPatterns)
+			? reader.header(Header.parameters)
+			: 0;
 		for (let slot = 0; slot < count; slot++) {
 			builder.newVariable();
-			if (isLexical(reader.localKind(slot)) || reader.localScope(slot) !== 0)
+			if (slot < tdzParameters || isLexical(reader.localKind(slot)) || reader.localScope(slot) !== 0)
 				(this.#unset ??= new Uint8Array(count))[slot] = 1;
 		}
 	}
@@ -67,10 +72,12 @@ export class Locals {
 		const count = this.#reader.header(Header.locals);
 		const contexts = (this.#contexts ??= new Int32Array(count));
 		const places = (this.#places ??= new Int32Array(count));
+		const capturedAt = (this.#capturedAt ??= new Float64Array(count));
 		const [{ slot: first }] = cells as readonly [Cell];
-		for (const [place, { slot }] of cells.entries()) {
+		for (const [place, { slot, captured }] of cells.entries()) {
 			contexts[slot] = first + 1;
 			places[slot] = place;
+			capturedAt[slot] = captured;
 		}
 		const size = this.#builder.number(cells.length, NO_SOURCE);
 		this.#builder.write(
@@ -79,8 +86,26 @@ export class Locals {
 		);
 	}
 
+	/** The context that holds the cell of a local of the function itself. */
+	context(slot: number, position: number): number {
+		return this.#builder.read(this.#contexts![slot]! - 1, position);
+	}
+
 	hasCell(slot: number): boolean {
+
 		return this.#contexts !== undefined && this.#contexts[slot] !== 0;
+	}
+
+	/** The iterator can run ahead of this binding only when it cannot observe the write. */
+	canBatchPattern(slot: number, assignment: boolean, at: number): boolean {
+		if (slot < 0) return false;
+		if (!assignment) return !this.hasCell(slot) || this.#capturedAt![slot]! > at;
+		const kind = this.#reader.localKind(slot);
+		return this.isPlainInput(slot) && kind !== LocalKind.const && kind !== LocalKind.self;
+	}
+
+	isPlainInput(slot: number): boolean {
+		return slot >= 0 && !this.hasCell(slot) && this.#unset?.[slot] !== 1;
 	}
 
 	/** Gives a local its first value. */
@@ -142,7 +167,7 @@ export class Locals {
 			operands.push(this.#nameOf(owner, slot, position));
 			emitRuntime(builder, "assignContext", position, operands);
 		} else if (owner === this) this.#write(slot, value);
-		else throw new Error(`${builder.name} assigns to a copy of ${owner.#key(slot)}`);
+		else this.#fail(`it assigns a copy of ${owner.#key(slot)}, which needs a cell`);
 	}
 
 	/** What a use of the local stands for in the functions in this one. */
@@ -178,7 +203,21 @@ export class Locals {
 		if (!this.hasCell(slot)) settleCapture(this.share(slot));
 	}
 
+	/** Reads what no local is for: a `binding` that this function has or one around it. */
+	take(binding: CaptureBinding, position: number): number {
+		const builder = this.#builder;
+		if (binding.owner === builder) return builder.read(binding.variable, position);
+		return readCapture(
+			builder,
+			this.#enclosing,
+			(this.#captures ??= new Set()),
+			binding,
+			position,
+		);
+	}
+
 	/** Makes the function whose locals are `made`, once that is lowered. */
+
 	close(made: Locals, position: number): number {
 		const builder = this.#builder;
 		return emitClosure(
@@ -233,10 +272,12 @@ export class Locals {
 
 	#write(slot: number, value: number): void {
 		if (this.#shared?.get(slot)?.taken)
-			throw new Error(
-				`${this.#builder.name}: ${this.#key(slot)} changes after a function took it`,
-			);
+			this.#fail(`${this.#key(slot)} changes after a function took it`);
 		this.#builder.write(slot, value);
+	}
+
+	#fail(rule: string): never {
+		throw new VerificationError(`the closure plan of ${this.#builder.name}`, rule);
 	}
 
 	/** Where the cell of a local is, for an operation on it that also takes `value`. */

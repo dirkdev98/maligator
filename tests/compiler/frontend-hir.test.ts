@@ -1,6 +1,5 @@
 import { Worker } from "node:worker_threads";
 import { describe, expect, test } from "vitest";
-import type { PlannedFunction } from "../../src/compiler/frontend/closure-plan.ts";
 import {
 	attach,
 	BodyFlag,
@@ -26,7 +25,6 @@ import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hi
 import { BodyWriter } from "../../src/compiler/frontend/writer.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { VerificationError } from "../../src/compiler/verify-ssa.ts";
-import { unplanned } from "./frontend-plans.ts";
 import { controlModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
 
 /** A writer in a function `f` that has no operations yet, at offset 0. */
@@ -143,7 +141,7 @@ describe("the names of a body", () => {
 		[
 			"lowers",
 			(body, names) =>
-				lowerFunction(unplanned({ body, functions: [] }), names, {
+				lowerFunction({ body, functions: [] }, names, {
 					family: "f",
 					origin: 0,
 					exported: false,
@@ -197,7 +195,7 @@ describe("the names of a body", () => {
 		const { functions, names } = parsed(F);
 		const cutOff = functions[0]!.body.slice(0, -1);
 		const unknownName = Int32Array.from(functions[0]!.body);
-		unknownName[new BodyReader(unknownName, names).names] = names.size;
+		unknownName[new BodyReader(unknownName, names).names] = names.size << 1;
 		for (const body of [cutOff, unknownName])
 			expect(() => detach(body, names)).toThrow(VerificationError);
 	});
@@ -531,13 +529,13 @@ describe("the validator rejects a body with", () => {
 
 	test("a name that its table doesn't have", () => {
 		expectViolation(({ body, reader, names }) => {
-			body[reader.names] = names.size;
+			body[reader.names] = names.size << 1;
 		});
 	});
 
 	test("an outer slot without a name", () => {
 		expectViolation(({ body, reader }) => {
-			body[reader.outers] = body[Header.names]!;
+			body[reader.outers] = body[Header.names]! << 3;
 		}, "function f() { return outer }");
 	});
 
@@ -614,7 +612,7 @@ describe("the validator rejects a body with", () => {
 	});
 
 	test("a local of an unknown kind", () => {
-		expectVerdict(false, declarations(1, 5 as LocalKind));
+		expectVerdict(false, declarations(1, 15 as LocalKind));
 	});
 
 	test("a parameter that is a `let`", () => {
@@ -1020,9 +1018,7 @@ test("a function with any one word damaged is rejected or still lowers", () => {
 	const module = controlModule(source);
 	const wrong: Array<string> = [];
 	for (const { body, functions: written, start } of functions)
-		for (const [damage, damaged] of damagedOnce(
-			module.plan({ body, functions: written }, names, start),
-		)) {
+		for (const [damage, damaged] of damagedOnce({ body, functions: written })) {
 			try {
 				verifyFunction(damaged, names);
 			} catch (error) {
@@ -1033,27 +1029,31 @@ test("a function with any one word damaged is rejected or still lowers", () => {
 			try {
 				// Another name can be one that the module has and that no function may assign.
 				const moduleTarget = () => GLOBAL_MODULE_TARGET;
-				lowered(damaged, names, start, { ...module, moduleTarget, plan: () => damaged });
+				lowered(damaged, names, start, { ...module, moduleTarget });
 			} catch (error) {
+				// Only the walk of the lowerer finds out that a plan misses a cell.
+				if (error instanceof VerificationError) continue;
 				wrong.push(`${start} ${damage}: lowering throws ${String(error)}`);
 			}
 		}
 	expect(wrong).toEqual([]);
 
 	/** The function with one word of it or of a function in it changed, for each that it has. */
-	function* damagedOnce(planned: PlannedFunction): Generator<[string, PlannedFunction]> {
-		const { body, functions } = planned;
+	function* damagedOnce({
+		body,
+		functions,
+	}: FunctionHir): Generator<[string, FunctionHir]> {
 		for (const [index, word] of body.entries()) {
 			// Another operand, another operation, and what no field can be.
 			const values = [word + 1, word - 1, word + 256, word - 256, 0, -1, 2 ** 31 - 1];
 			for (const value of values)
-				yield [`${index}=${value}`, { ...planned, body: body.with(index, value) }];
+				yield [`${index}=${value}`, { body: body.with(index, value), functions }];
 		}
 		for (const [index, inner] of functions.entries())
 			for (const [damage, damaged] of damagedOnce(inner))
 				yield [
 					`in ${index}: ${damage}`,
-					{ ...planned, functions: functions.with(index, damaged) },
+					{ body, functions: functions.with(index, damaged) },
 				];
 	}
 });

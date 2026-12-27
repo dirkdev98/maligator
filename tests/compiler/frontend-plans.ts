@@ -1,11 +1,15 @@
 import type { ESTree } from "meriyah";
-import { declaredFunction, findCells } from "../../src/compiler/captured-bindings.ts";
+import {
+	declaredFunction,
+	findCells,
+	hasBindingInitializer,
+} from "../../src/compiler/captured-bindings.ts";
 import type { CellNames, LateFunctions } from "../../src/compiler/captured-bindings.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
-import { NO_CLOSURES } from "../../src/compiler/frontend/closure-plan.ts";
+import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
 import type {
 	Cell,
-	PlannedFunction,
+	ClosurePlan,
 	PlanStep,
 } from "../../src/compiler/frontend/closure-plan.ts";
 import {
@@ -18,29 +22,31 @@ import {
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import type { NameTable } from "../../src/compiler/frontend/names.ts";
 
-/**
- * The plans that the new frontend is to compute itself, made from what the production frontend
- * decides: which bindings have cells and where it makes the functions of declarations.
- */
-
 export type FunctionNode =
 	| ESTree.FunctionDeclaration
 	| ESTree.FunctionExpression
 	| ESTree.ArrowFunctionExpression;
 
-/** The function with the plan of one that shares nothing with those in it, in all of them. */
-export function unplanned({ body, functions }: FunctionHir): PlannedFunction {
-	return { body, functions: functions.map(unplanned), plan: NO_CLOSURES };
+/** The plan of a function, apart from its functions in blocks, and those of the ones in it. */
+export interface PlanTree extends Omit<ClosurePlan, "hoisted"> {
+	readonly functions: ReadonlyArray<PlanTree>;
 }
 
-/** Adds the plans to the function of `node` and to those in it. */
-export function planned(
+/** The plans that the binder has found. */
+export function foundPlans({ body, functions }: FunctionHir, names: NameTable): PlanTree {
+	const { hoisted: _, ...plan } = planOf(new BodyReader(body, names));
+	return { ...plan, functions: functions.map((each) => foundPlans(each, names)) };
+}
+
+/**
+ * The same plans from what the production frontend decides for the function of `node`: which
+ * bindings have cells and where it makes the functions of declarations.
+ */
+export function projectedPlans(
 	written: FunctionHir,
 	names: NameTable,
 	node: FunctionNode,
-): PlannedFunction {
-	// Without a function in it, nothing uses its bindings but itself.
-	if (written.functions.length === 0) return unplanned(written);
+): PlanTree {
 	const cells: CellNames = new WeakMap();
 	const late: LateFunctions = new WeakMap();
 	findCells(node, cells, late);
@@ -70,7 +76,7 @@ function withPlan(
 	names: NameTable,
 	cells: CellNames,
 	late: LateFunctions,
-): PlannedFunction {
+): PlanTree {
 	const reader = new BodyReader(body, names);
 	const origin = node.start!;
 	const written: Array<FunctionNode> = [];
@@ -80,16 +86,33 @@ function withPlan(
 	while (reader.next())
 		if (reader.op === HirOp.Function) made.set(reader.position, reader.pc);
 
-	const step = (at: number, found: Partial<PlanStep>) => {
-		const { cells = [], functions = [] } = found;
-		if (cells.length + functions.length > 0) steps.push({ at, cells, functions });
+	/** The first operation of the code from `start` to `end`, wherever in that it is written. */
+	const operationIn = (start: number, end: number): number => {
+		reader.seek(-1);
+		while (reader.next()) {
+			// These are at the start of the body, but come before it.
+			if (reader.op === HirOp.EndParameters || reader.op === HirOp.StartGenerator)
+				continue;
+			if (reader.position >= start && reader.position < end) return reader.pc;
+		}
+		throw new Error(`nothing is written from ${start} to ${end}`);
 	};
+	const step = ({ start, end }: ESTree.Node, found: Partial<PlanStep>) => {
+		const { cells = [], functions = [] } = found;
+		if (cells.length + functions.length > 0)
+			steps.push({ at: operationIn(start! - origin, end! - origin), cells, functions });
+	};
+	const isSeparate = node.params.some(hasBindingInitializer);
+	const bodyStart = isSeparate ? node.body!.start! - origin : 0;
 	/** The cells that `scope` has for the locals of the scope that starts at `start`. */
 	const cellsOf = (scope: object, start: number, isVariable = false): Array<Cell> => {
 		const found = cells.get(scope);
 		if (found === undefined) return [];
+		const isOfFunction = start === 0 || start === bodyStart;
 		return declarationOrder(reader, start)
-			.filter((slot) => isVariable !== (start !== 0 || isLexical(reader.localKind(slot))))
+			.filter(
+				(slot) => isVariable === (isOfFunction && !isLexical(reader.localKind(slot))),
+			)
 			.flatMap((slot) => {
 				const captured = found.get(reader.bindingName(slot));
 				return captured === undefined ? [] : [{ slot, captured: captured - origin }];
@@ -101,19 +124,16 @@ function withPlan(
 				written.push(each);
 				return false;
 			}
-			if (each.type === "ForStatement") {
-				const at = each.start! - origin;
-				step(at, { cells: cellsOf(each, at) });
-			}
+			const start = each.start! - origin;
+			if (each.type === "ForStatement") step(each, { cells: cellsOf(each, start) });
 			if (each.type !== "BlockStatement") return true;
-			const at = each.start! - origin;
-			visitList(each.body, at, cellsOf(each.body, at));
+			visitList(each.body, each, cellsOf(each.body, start));
 			return false;
 		});
 	};
 	const visitList = (
 		statements: ReadonlyArray<ESTree.Statement>,
-		start: number,
+		list: ESTree.Node,
 		scope: ReadonlyArray<Cell>,
 	) => {
 		const declared = new Map(
@@ -125,20 +145,25 @@ function withPlan(
 		const batches = late.get(statements);
 		const batch = (statement: ESTree.Statement | undefined) =>
 			Array.from(batches?.get(statement) ?? [], (name) => declared.get(name)!);
-		step(start, { cells: scope, functions: batch(undefined) });
+		step(list, { cells: scope, functions: batch(undefined) });
 		for (const statement of statements) {
-			step(statement.start! - origin, { functions: batch(statement) });
+			step(statement, { functions: batch(statement) });
 			visit(statement);
 		}
 	};
+	for (const param of node.params) visit(param);
+	const innerVariables = new Map<number, ReadonlyArray<Cell>>();
 	if (node.body!.type === "BlockStatement") {
 		const { body: statements } = node.body;
-		visitList(statements, 0, cellsOf(statements, 0));
+		const own = isSeparate ? cellsOf(statements, bodyStart, true) : [];
+		if (own.length > 0) innerVariables.set(bodyStart, own);
+		visitList(statements, node.body, cellsOf(statements, bodyStart));
 	} else visit(node.body!);
 	written.sort((left, right) => left.start! - right.start!);
 	return {
-		body,
-		plan: { variables: cellsOf(node, 0, true), steps },
+		variables: cellsOf(node, 0, true),
+		innerVariables,
+		steps: steps.sort((left, right) => left.at - right.at),
 		functions: functions.map((each, index) =>
 			withPlan(written[index]!, each, names, cells, late),
 		),
@@ -167,6 +192,7 @@ function declarationOrder(reader: BodyReader, start: number): Array<number> {
 		...variables,
 		...others.filter((slot) => isLexical(reader.localKind(slot))),
 		...others.filter((slot) => reader.localKind(slot) === LocalKind.function),
+		...others.filter((slot) => reader.localKind(slot) === LocalKind.blockFunction),
 	];
 }
 

@@ -3,6 +3,7 @@ import type { TargetOptions } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
 import type { FrontendSourceStats } from "../compiler/frontend-profile.ts";
+import type { FileGoal } from "../compiler/frontend/module-goal.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
@@ -87,6 +88,7 @@ export interface CompileRequest {
 	readonly job: number;
 	readonly moduleId: string;
 	readonly role: ModuleRole;
+	readonly candidateGoal?: FileGoal;
 	readonly commonJS?: ReadonlyArray<string>;
 	readonly ffiModule?: true;
 	readonly sourceBuiltin?: string;
@@ -243,6 +245,10 @@ export type JobReply = (
 			readonly job: number;
 			readonly threadId: number;
 			readonly outline?: ModuleOutline;
+			readonly commonJSDiscovery?: {
+				readonly exports: ReadonlyArray<string>;
+				readonly reexports: ReadonlyArray<string>;
+			};
 			readonly emitted: ReadonlyArray<FamilyOutput>;
 			/** The segment holding the emitted objects, as the job wrote or compared it. */
 			readonly segment?: { readonly digest: string; readonly identity: FileIdentity };

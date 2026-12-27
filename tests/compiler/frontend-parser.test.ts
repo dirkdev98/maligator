@@ -192,25 +192,13 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function ¦*f() {}",
 		"function f(¦{ x }) {}",
 		"function f(¦[x]) {}",
-		"function f(¦...x) {}",
-		"function f(x ¦= 1) {}",
 		"function f() { return ¦arguments }",
 		"function f(x) { x.a(¦arguments, y); { arguments } }",
 		"function f(x) { typeof ¦arguments }\nfunction g() { arguments }",
-		"function f(x) { return (x?.y)¦(1) }",
 		"function f() { return __maligator_bytes¦('AAAA') }",
 		"function f() { return __maligator_json¦('{}') }",
 		"function f() { return __maligator_asset¦('x') }",
 		"function f() { return __ffi_12¦() }",
-		"function f(x) { return x¦`` }",
-		"function f(x) { return x.y()¦`` }",
-		"function f(x) { return ¦`${x}` }",
-		"function f(x) { return ¦/x/g }",
-		"function f(x) { x(¦...x) }",
-		"function f(x) { new x(1, ¦...x) }",
-		"function f(x) { return (x, ¦...y) => 1 }",
-		"function f(x) { return (x = 1) ¦=> 1 }",
-		"function f(x) { return (x, y = 1) ¦=> 1 }",
 		"function f(x) { return (¦{ x }) => 1 }",
 		"function f(x) { return (¦[x]) => 1 }",
 		"function f(async) { return ¦async x => x }",
@@ -221,15 +209,12 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(x) { return function¦* () {} }",
 		"function f(x) { function ¦*g() {} }",
 		"function f(x) { return function (¦{ x }) {} }",
-		"function f(x) { function g(¦...x) {} }",
 		"function f(x) { return () => ¦arguments }",
 		"function f(x) { function g() { return () => ¦arguments } }",
 		"function f(x) { return () => { ¦this } }",
 		"function f(x) { return () => new¦.target }",
 		"function f(x) { new¦.target }",
 		"function f(x) { return ¦this }",
-		"function f(x) { return ¦{} }",
-		"function f(x) { return ¦[] }",
 		"function f(x) { let ¦{ y } = x }",
 		"function f(x) { var y, ¦[z] = x }",
 		"function f(x) { ¦switch (x) {} }",
@@ -555,8 +540,11 @@ describe("nesting", () => {
 		keys: ["x[", "]"],
 		arguments: ["x(", ")"],
 		"arguments of methods": ["x.y(", ")"],
-		"arguments of the arguments of a constructor": ["new x(", ")", 2],
+		"arguments of a constructor": ["new x(", ")"],
 		constructors: ["new ", ""],
+		arrays: ["[", "]"],
+		objects: ["({ x: ", " })"],
+		"template substitutions": ["`${", "}`"],
 		blocks: ["{", "}"],
 		"values of conditionals": ["x ? ", " : x"],
 		"optional chains": ["x?.[", "]"],
@@ -566,15 +554,21 @@ describe("nesting", () => {
 		loops: ["for (;;) while (x) do ", "; while (x)", 3],
 		"loops with a label": ["y#: for (;;) {", "}", 2],
 		"function declarations": ["function g#(x) { ", " }", 2],
-		"function expressions": ["(function (x) { ", " })", 3],
+		"function expressions": ["(function (x) { ", " })", 2],
 		"arrow functions": ["x => ", "", 2],
 		"arrow functions with a block": ["x => { ", " }", 2],
-		"arrow functions as arguments": ["x((x) => ", ")", 3],
+		"arrow functions as arguments": ["x((x) => ", ")", 2],
 	} as const satisfies Readonly<
 		Record<string, readonly [open: string, close: string, levels?: number]>
 	>;
 	type Level = keyof typeof LEVELS;
 	const levels = Object.keys(LEVELS) as Array<Level>;
+	const iterative = [
+		"parentheses", "negated parentheses", "operands of every precedence", "keys",
+		"arguments", "arguments of methods", "arguments of a constructor", "constructors",
+		"arrays", "objects", "template substitutions", "values of conditionals", "optional chains",
+	] as const satisfies ReadonlyArray<Level>;
+	const recursive = levels.filter((level) => !iterative.some((expression) => expression === level));
 
 	function nested(level: Level, depth: number): string {
 		const [open, close, count = 1]: readonly [string, string, number?] = LEVELS[level];
@@ -592,21 +586,25 @@ describe("nesting", () => {
 		const script = `
 			import { NameTable } from ${JSON.stringify(names)};
 			import { parseProgram } from ${JSON.stringify(parser)};
-			for (const source of ${JSON.stringify(levels.map((level) => nested(level, MAX_NESTING)))}) {
+			for (const source of ${JSON.stringify([
+				...recursive.map((level) => nested(level, MAX_NESTING)),
+				...iterative.map((level) => nested(level, 5_001)),
+			])}) {
 				const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
 				if (result instanceof Error) throw result;
 			}
 		`;
 		// Node has 984 KB by default, of which the caller of the parser needs some as well.
 		const flags = ["--stack-size=656", "--no-opt", "--no-maglev", "--input-type=module"];
-		const { status, stderr } = spawnSync(process.execPath, [...flags, "--eval", script], {
+		const { status, stderr } = spawnSync(process.execPath, flags, {
+			input: script,
 			encoding: "utf8",
 			env: { ...process.env, NODE_OPTIONS: "" },
 		});
 		expect(status, stderr).toBe(0);
 	});
 
-	test.for(levels)("of %s has a limit", (level) => {
+	test.for(recursive)("of %s has a limit", (level) => {
 		expect(parseProgram(nested(level, MAX_NESTING), MODULE)).not.toBeInstanceOf(
 			Rejection,
 		);
@@ -616,10 +614,10 @@ describe("nesting", () => {
 	});
 
 	test("is rejected where it goes over the limit", () => {
-		const source = nested("parentheses", MAX_NESTING + 1);
+		const source = nested("blocks", MAX_NESTING + 1);
 		expect(parseProgram(source, MODULE)).toMatchObject({
 			kind: "limit",
-			start: source.lastIndexOf("("),
+			start: source.lastIndexOf("{"),
 		});
 	});
 

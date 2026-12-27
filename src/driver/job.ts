@@ -1,11 +1,21 @@
+import {
+	detectCommonJSExports,
+	isCommonJSNamedExport,
+} from "../compiler/commonjs-exports.ts";
 import { emitFamily } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { familyInputs } from "../compiler/facts.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
+import { rejectionError } from "../compiler/frontend/entries-diagnostics.ts";
+import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
+import { lowerCandidateModule } from "../compiler/frontend/module.ts";
+import { NameTable } from "../compiler/frontend/names.ts";
+import type { ParsedProgram } from "../compiler/frontend/parser.ts";
+import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
-import { analyzeModule } from "../compiler/source.ts";
+import { analyzeLoweredModule, analyzeModule } from "../compiler/source.ts";
 import type { AnalyzeOptions, AnalyzedModule, ModuleShape } from "../compiler/source.ts";
 import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
@@ -42,6 +52,7 @@ export class JobHandler {
 	readonly #threadId: number;
 	readonly #fault: OutputFault | undefined;
 	readonly #resident = new Map<string, AnalyzedModule>();
+	readonly #awaitingCommonJS = new Map<string, ParsedProgram>();
 	#sourceProfiles?: WeakMap<AnalyzedModule, SourceProfile>;
 
 	constructor(
@@ -100,7 +111,8 @@ export class JobHandler {
 					: { ...module.work };
 			if (request.type === "compile") {
 				const started = performance.now();
-				stats.bodyOpens++;
+				const resumed = request.commonJS !== undefined && this.#awaitingCommonJS.has(key);
+				if (!resumed) stats.bodyOpens++;
 				if (sha256(request.source) !== request.digest) {
 					throw new Error(
 						`${request.moduleId}: source bytes do not match digest ${request.digest}`,
@@ -123,18 +135,22 @@ export class JobHandler {
 					sourceBuiltin: request.sourceBuiltin,
 					...(request.reportShape && onShape ? { onShape } : {}),
 				};
-				module = analyzeModule(
-					request.moduleId,
-					request.role,
-					new TextDecoder().decode(request.source),
-					options,
-					frontend,
-				);
+				const source = new TextDecoder().decode(request.source);
+				const compiled = request.candidateGoal === undefined
+					? analyzeModule(request.moduleId, request.role, source, options, frontend)
+					: this.#candidateModule(key, request, source, options, frontend);
+				if ("commonJSDiscovery" in compiled) {
+					stats.parses++;
+					stats.analyzeMs = performance.now() - started;
+					return { ok: true, job: request.job, threadId: this.#threadId, emitted: [],
+						commonJSDiscovery: compiled.commonJSDiscovery, stats };
+				}
+				module = compiled;
 				if (frontend) {
 					frontend.finishAnalysis();
 					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
 				}
-				stats.parses++;
+				if (!resumed) stats.parses++;
 				stats.analyzeMs = performance.now() - started;
 				this.#resident.set(key, module);
 			} else if (!module) {
@@ -239,9 +255,65 @@ export class JobHandler {
 		}
 	}
 
+	#candidateModule(
+		key: string,
+		request: Extract<JobRequest, { type: "compile" }>,
+		source: string,
+		options: AnalyzeOptions,
+		frontend: SourceProfile | undefined,
+	): AnalyzedModule | { readonly commonJSDiscovery: ReturnType<typeof detectCommonJSExports> } {
+		const id = request.moduleId;
+		let parsed = options.commonJS === undefined ? undefined : this.#awaitingCommonJS.get(key);
+		if (parsed) this.#awaitingCommonJS.delete(key);
+		const names = parsed?.names ?? new NameTable(0);
+		let commonJS = options.commonJS;
+		try {
+			if (parsed === undefined && request.script === undefined && !id.endsWith(".json")) {
+				const selected = parseModuleGoal(id, source, request.candidateGoal!, names, {
+					aliases: options.aliases,
+					frontend,
+				});
+				if (selected.parsed instanceof Rejection) throw selected.parsed;
+				parsed = selected.parsed;
+				if (selected.format === "commonjs" && commonJS === undefined) {
+					const facts = detectCommonJSExports(
+						id,
+						() => parsed!.typeEdits?.render(source) ?? source,
+						frontend,
+					);
+					if (facts.reexports.length > 0) {
+						this.#awaitingCommonJS.set(key, parsed);
+						return { commonJSDiscovery: facts };
+					}
+					commonJS = facts.exports.filter(isCommonJSNamedExport).sort();
+				}
+			}
+			return analyzeLoweredModule(
+				lowerCandidateModule(
+					id,
+					request.role,
+					source,
+					{ ...options, commonJS },
+					{ parsed, names, frontend },
+				),
+			);
+		} catch (error) {
+			if (error instanceof Rejection)
+				throw rejectionError(error, {
+					file: id,
+					text: source,
+					commonJS: commonJS !== undefined,
+				});
+			throw error;
+		}
+	}
+
 	release(modules: ReadonlyArray<ModuleHandle>): void {
-		for (const { moduleId, digest } of modules)
-			this.#resident.delete(`${moduleId}@${digest}`);
+		for (const { moduleId, digest } of modules) {
+			const key = `${moduleId}@${digest}`;
+			this.#resident.delete(key);
+			this.#awaitingCommonJS.delete(key);
+		}
 	}
 
 	#ownInputs(inputs: FamilyInputs | undefined): FamilyInputs | undefined {
