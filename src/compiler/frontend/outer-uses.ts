@@ -45,7 +45,10 @@ export function argumentCount(reader: BodyReader): number {
 export function methodBuiltin(
 	reader: BodyReader,
 	owner: string,
-	spreads?: ReadonlyMap<number, { firstSpread: number; arguments: ReadonlyArray<unknown> }>,
+	spreads?: ReadonlyMap<
+		number,
+		{ firstSpread: number; arguments: ReadonlyArray<unknown> }
+	>,
 ): number | undefined {
 	const { pc } = reader;
 	const builtin = calledMethod(reader, owner, spreads);
@@ -56,7 +59,9 @@ export function methodBuiltin(
 function calledMethod(
 	reader: BodyReader,
 	owner: string,
-	spreads: ReadonlyMap<number, { firstSpread: number; arguments: ReadonlyArray<unknown> }> | undefined,
+	spreads:
+		| ReadonlyMap<number, { firstSpread: number; arguments: ReadonlyArray<unknown> }>
+		| undefined,
 ): number {
 	reader.next();
 	if (reader.op === HirOp.Chain) reader.next();
@@ -69,7 +74,9 @@ function calledMethod(
 	const count = seekConsumer(reader);
 	if (reader.op === HirOp.SpreadMethod) {
 		const spread = spreads?.get(reader.pc);
-		return spread?.firstSpread === -1 ? builtinOf(owner, name, spread.arguments.length) : -1;
+		return spread?.firstSpread === -1
+			? builtinOf(owner, name, spread.arguments.length)
+			: -1;
 	}
 	const isCall = reader.op === HirOp.CallMethod && reader.operand === count;
 	return isCall ? builtinOf(owner, name, count) : -1;
@@ -95,15 +102,17 @@ const PRIMITIVE = 4;
  *
  * It walks over the operations of the value with the effect of each operand on a stack, up to
  * the first that can run anything while nothing on the stack throws before that. In code where
- * an object may have a name, `isDynamic`, each use of a name can run something.
+ * an object may have a name, `isDynamic`, each use of a name can run something. In the body of a
+ * module `targets` has what its locals stand for.
  */
 export function canCreateGlobal(
 	reader: BodyReader,
 	answers: ReadonlyArray<OuterAnswer>,
 	isDynamic = false,
+	targets?: ReadonlyMap<number, ModuleTarget>,
 ): boolean {
 	const { pc, operand } = reader;
-	const effect = valueEffect(reader, operand, answers, isDynamic);
+	const effect = valueEffect(reader, operand, answers, isDynamic, targets);
 	reader.seek(pc);
 	return effect === Effect.unknown;
 }
@@ -121,6 +130,7 @@ function valueEffect(
 	assigned: number,
 	answers: ReadonlyArray<OuterAnswer>,
 	isDynamic: boolean,
+	targets: ReadonlyMap<number, ModuleTarget> | undefined,
 ): number {
 	const stack: Array<number> = [];
 	let templateCheck: Map<number, number> | undefined;
@@ -143,13 +153,20 @@ function valueEffect(
 		const taken = stack.length - popsOf(operation, reader.operand);
 		// The assignment takes its target as well.
 		if (taken < 0) return stack[0]! & EFFECT;
-		let result = operationEffect(
-			reader,
-			stack[taken] ?? Effect.none,
-			stack.at(-1) ?? Effect.none,
-			assigned,
-			answers,
-		);
+		const local =
+			reader.operand >= 0 && READS_NAME.has(reader.op)
+				? targets?.get(reader.operand)
+				: undefined;
+		let result =
+			local === undefined
+				? operationEffect(
+						reader,
+						stack[taken] ?? Effect.none,
+						stack.at(-1) ?? Effect.none,
+						assigned,
+						answers,
+					)
+				: targetEffect(local.kind);
 		if (reader.op === HirOp.CallAssignment) reader.seek(reader.pc + reader.operand);
 		const templateEnd = templateCheck?.get(reader.pc);
 		if (templateEnd !== undefined) {
@@ -187,9 +204,14 @@ function isSyntacticallyPrimitive(reader: BodyReader): boolean {
 	const { op, pc } = reader;
 	if (op >= HirOp.Add && op <= HirOp.Null) return true;
 	if (
-		op === HirOp.TemplateString || op === HirOp.EndTemplate ||
-		op === HirOp.DeleteBinding || op === HirOp.DeleteProperty || op === HirOp.EndDeleteChain ||
-		op === HirOp.UpdateBinding || op === HirOp.UpdateNamed || op === HirOp.UpdateElement
+		op === HirOp.TemplateString ||
+		op === HirOp.EndTemplate ||
+		op === HirOp.DeleteBinding ||
+		op === HirOp.DeleteProperty ||
+		op === HirOp.EndDeleteChain ||
+		op === HirOp.UpdateBinding ||
+		op === HirOp.UpdateNamed ||
+		op === HirOp.UpdateElement
 	)
 		return true;
 	if (op !== HirOp.SetNamed && op !== HirOp.SetElement && op !== HirOp.WriteBinding)
@@ -329,12 +351,15 @@ function readEffect(
 ): number {
 	const { operand } = reader;
 	if (operand >= 0) return Effect.none;
-	switch (answers[~operand]!.kind) {
-		case "global":
-			if (operand === assigned) return Effect.throws;
-			return isImmutableGlobal(reader.bindingName(operand))
-				? Effect.none
-				: Effect.unknown;
+	const { kind } = answers[~operand]!;
+	if (kind !== "global") return targetEffect(kind);
+	if (operand === assigned) return Effect.throws;
+	return isImmutableGlobal(reader.bindingName(operand)) ? Effect.none : Effect.unknown;
+}
+
+/** What a read of a name can do that isn't a global. One of another module can run that. */
+function targetEffect(kind: OuterAnswer["kind"]): number {
+	switch (kind) {
 		case "local":
 		case "moduleCell":
 		case "constant":

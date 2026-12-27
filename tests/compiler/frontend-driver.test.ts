@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { expect, test } from "vitest";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
@@ -10,12 +11,59 @@ import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import { decodeResident, encodeResident } from "../../src/driver/resident-record.ts";
 import { firstDifference } from "./frontend-evidence.ts";
-import { mixedNesting } from "./frontend-nesting.ts";
+import {
+	DEEP_TYPE_CASES,
+	mixedNesting,
+	nestedTypedDefaults,
+} from "./frontend-nesting.ts";
 import { compareFrontends, parsed } from "./frontend-testing.ts";
 
 test("verifies HIR across 5,001 nested statement, function, class and expression wrappers", () => {
 	const { functions, names } = parsed(mixedNesting(5_001));
 	verifyFunction(functions[0]!, names);
+});
+
+test.for([
+	...DEEP_TYPE_CASES,
+	{ name: "70 typed arrow defaults", source: nestedTypedDefaults(70), functions: 71 },
+	{
+		name: "70 typed arrow defaults in classes",
+		source: nestedTypedDefaults(70, true),
+		functions: 211,
+	},
+])("lowers $name with a cold 656 KB stack", ({ source, functions }) => {
+	const frontend = new URL("../../src/compiler/frontend/", import.meta.url);
+	const script = `
+		import { lowerCandidateModule } from ${JSON.stringify(new URL("module.ts", frontend).href)};
+		import { NameTable } from ${JSON.stringify(new URL("names.ts", frontend).href)};
+		import { parseProgram } from ${JSON.stringify(new URL("parser.ts", frontend).href)};
+		import { verifyFunction } from ${JSON.stringify(new URL("verify-hir.ts", frontend).href)};
+		const source = ${JSON.stringify(source)};
+		const parsed = parseProgram(source, {
+			goal: "module", dialect: "typescript", names: new NameTable(0),
+		});
+		if (parsed instanceof Error) throw parsed;
+		for (const written of parsed.functions) verifyFunction(written, parsed.names);
+		let count = 0;
+		const pending = [...parsed.functions];
+		while (pending.length > 0) {
+			count++;
+			pending.push(...pending.pop().functions);
+		}
+		lowerCandidateModule("nesting.ts", "dependency", source, {});
+		console.log(count);
+	`;
+	const result = spawnSync(
+		process.execPath,
+		["--stack-size=656", "--no-opt", "--no-maglev", "--input-type=module"],
+		{
+			input: script,
+			encoding: "utf8",
+			env: { ...process.env, NODE_OPTIONS: "" },
+		},
+	);
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout.trim()).toBe(String(functions));
 });
 
 test("preserves the records of a mixed function, class and statement nest", () => {

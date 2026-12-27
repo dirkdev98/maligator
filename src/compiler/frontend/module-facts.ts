@@ -4,6 +4,7 @@ import { BINARY_OPERATORS } from "../ir.ts";
 import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { ANY, Type } from "../value-types.ts";
+import { planOf } from "./closure-plan.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -32,6 +33,8 @@ interface MentionRange {
 	readonly start?: number;
 	readonly end?: number;
 	readonly exported?: boolean;
+	/** Names for the value that another name has, whose declarations say nothing by themselves. */
+	readonly secondSlots?: ReadonlySet<number>;
 }
 
 interface ScannedMentions {
@@ -94,7 +97,8 @@ export function moduleMentions(
 		const within = own ? range : undefined;
 		const skipped = own ? skip : undefined;
 		const rewritten = embeds?.get(written.body);
-		const complete = within === undefined && rewritten === undefined && skipped === undefined;
+		const complete =
+			within === undefined && rewritten === undefined && skipped === undefined;
 		let facts = complete ? wholeMentions.get(written.body) : undefined;
 		if (facts === undefined) {
 			facts = scanMentions(written, table, within, rewritten, skipped, source, origin);
@@ -116,6 +120,16 @@ export function moduleMentions(
 	return { names, writes, nestedWrites, captures, directEval };
 }
 
+/** Whether the function at the current operation is ever made, which an unused declaration isn't. */
+function isMade(reader: BodyReader): boolean {
+	const { pc } = reader;
+	const isDeclared = moduleOpAt(reader, pc + 1) === HirOp.DeclareFunction;
+	reader.seek(pc);
+	return (
+		!isDeclared || planOf(reader).steps.some(({ functions }) => functions.includes(pc))
+	);
+}
+
 function scanMentions(
 	written: FunctionHir,
 	table: NameTable,
@@ -132,6 +146,8 @@ function scanMentions(
 	let writes: Set<string> | undefined;
 	let nestedWrites: Set<string> | undefined;
 	let captures: Set<string> | undefined;
+	/** What the next function uses of this one. */
+	const linked: Array<string> = [];
 	let directEval = false;
 	let children: Array<readonly [number, number]> | undefined;
 	let constructors: Array<number> | undefined;
@@ -152,6 +168,7 @@ function scanMentions(
 		for (const slot of positionedLocals(written.body, reader, range.start)) {
 			const at = reader.localPosition(slot);
 			if (at >= range.end) break;
+			if (range.secondSlots?.has(slot)) continue;
 			if (reader.isIdentifier(reader.localName(slot)))
 				names.add(reader.bindingName(slot));
 		}
@@ -175,12 +192,15 @@ function scanMentions(
 		const { op, operand } = reader;
 		if (op === HirOp.EvalCallee) directEval = true;
 		if (op === HirOp.Function) {
+			if (linked.length > 0) {
+				if (isMade(reader)) for (const name of linked) (captures ??= new Set()).add(name);
+				linked.length = 0;
+			}
 			const child = written.functions[operand]!;
 			implicitConstructor =
 				(child.body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
 			// An implicit constructor has no source spelling for its receiver binding.
-			if (!implicitConstructor)
-				(children ??= []).push([operand, reader.position]);
+			if (!implicitConstructor) (children ??= []).push([operand, reader.position]);
 		}
 		if (op === HirOp.Class) (classes ??= []).push(false);
 		if (op === HirOp.ClassBody && classes !== undefined) {
@@ -205,8 +225,7 @@ function scanMentions(
 		if (kind === OperandKind.binding) {
 			const name = reader.bindingName(operand);
 			if (op === HirOp.Link) {
-				if (whole && operand >= 0 && reader.isOwnLocal(operand))
-					(captures ??= new Set()).add(name);
+				if (whole && operand >= 0 && reader.isOwnLocal(operand)) linked.push(name);
 			} else if (!complete) names.add(name);
 			if (
 				(op === HirOp.WriteBinding ||

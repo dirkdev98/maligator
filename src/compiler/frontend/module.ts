@@ -671,7 +671,9 @@ export function lowerCandidateModule(
 		else if (isAlone && !statement.exported)
 			split(statement, items, script ? isScriptFunction : isStatic);
 		else {
-			if (items.every(isStatic)) staticStatements.add(statement);
+			// Second names are gone by the time that the others are data.
+			const own = items.filter((item) => !secondNames.has(item));
+			if (own.length > 0 && own.every(isStatic)) staticStatements.add(statement);
 			else for (const item of items) lifted.delete(item);
 			parts.push(statement);
 		}
@@ -829,7 +831,13 @@ export function lowerCandidateModule(
 	});
 	let meta: ModuleCell | undefined;
 	const templates = new Map<number, ModuleCell>();
+	// Of the functions with one name a script only has the last.
+	const replaced =
+		program.templates === undefined || functions.length === parsed.functions.length
+			? []
+			: parsed.functions.filter((each) => !functions.includes(each));
 	for (const [index, position] of (program.templates ?? []).entries()) {
+		if (replaced.some(({ start, end }) => start <= position && position < end)) continue;
 		if (index === program.importMetaSiteIndex) meta = nextSite();
 		templates.set(position, nextSite());
 	}
@@ -1137,11 +1145,14 @@ export function lowerCandidateModule(
 		};
 		const mentions = new Set<string>();
 		let directEval = false;
+		const secondSlots = new Set(Array.from(secondNames, ({ slot }) => slot));
 		const mentionSkips =
 			sameAs.size === 0 ? enumSkips : new Map([...(enumSkips ?? []), ...secondNameSkips]);
 		for (const statement of bodyStatements)
 			// The plain keys of a pattern only count in a declaration that is still whole.
-			for (const range of splitItems.get(statement)?.flatMap(codeOf) ?? [statement]) {
+			for (const range of splitItems.get(statement)?.flatMap(codeOf) ?? [
+				sameAs.size === 0 ? statement : { ...statement, secondSlots },
+			]) {
 				const facts = moduleMentions(
 					program,
 					names,

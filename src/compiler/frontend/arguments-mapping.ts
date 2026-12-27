@@ -83,7 +83,10 @@ export function sharesParameters(
 			const name = bindingOf(reader);
 			if (op === HirOp.InitializeBinding && isObject && !parameters.has(name))
 				aliases.add(name);
-			isObject = op === HirOp.ReadBinding && name === object;
+			// A resource is registered before its name has it.
+			isObject =
+				(op === HirOp.ReadBinding && name === object) ||
+				(isObject && (op === HirOp.Using || op === HirOp.AwaitUsing));
 			if (op === HirOp.BeginParameters) inParameters = true;
 			else if (op === HirOp.EndParameters) inParameters = false;
 			if (!parameters.has(name)) continue;
@@ -105,6 +108,7 @@ export function sharesParameters(
 		const methods: Array<number> = [];
 		let loops = 0;
 		let patternEnd = -1;
+		let lastHandedOverAt = -1;
 		let isCaught = false;
 		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
 			const name = reader.tableName(reader.localName(slot));
@@ -114,6 +118,8 @@ export function sharesParameters(
 		}
 		while (reader.next()) {
 			const { op, operand, pc } = reader;
+			// What a `for` starts with counts as in the loop, though its operations come first.
+			if (op === HirOp.For && lastHandedOverAt > reader.position) return true;
 			if (LOOPS.has(op)) loops++;
 			else if (LOOP_ENDS.has(op)) loops--;
 			const name = bindingOf(reader);
@@ -148,6 +154,7 @@ export function sharesParameters(
 						if (!isSlice) {
 							const handsOver = isFirst || (text === "apply" && position.index === 1);
 							if (!handsOver || isNested || loops > 0) return true;
+							lastHandedOverAt = Math.max(lastHandedOverAt, reader.position);
 							if (position.call < handedOver) {
 								handedOver = position.call;
 								handedOverAt = reader.position;
@@ -272,6 +279,9 @@ function useOf(reader: BodyReader, isObject: boolean): Use {
 		switch (op) {
 			case HirOp.Chain:
 				above = 0;
+				continue;
+			case HirOp.Using:
+			case HirOp.AwaitUsing:
 				continue;
 			case HirOp.InitializeBinding:
 				return isObject ? Use.none : Use.other;

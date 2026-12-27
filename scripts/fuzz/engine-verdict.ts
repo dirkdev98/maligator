@@ -12,12 +12,20 @@ export function withoutTypes(
 	text: string,
 ): { readonly text?: string } | undefined {
 	const erased = erase(goal, text);
-	// Node takes types out as in a module, where `await` is no name as it can be in a script.
-	const mayBeName =
-		goal !== "module" && /\bawait\b/.test(text) && !text.includes(ORDINARY_NAME);
-	if (erased === undefined || erased.text !== undefined || !mayBeName) return erased;
-	const renamed = erase(goal, text.replaceAll(/\bawait\b/g, ORDINARY_NAME))?.text;
-	if (renamed !== undefined) return { text: renamed.replaceAll(ORDINARY_NAME, "await") };
+	if (erased === undefined || erased.text !== undefined || goal === "module")
+		return erased;
+	// Node takes types out as in a module, where `await` is no name and there is no `with`.
+	const plain = text
+		.replaceAll(/\bawait\b/g, ORDINARY_NAME)
+		.replaceAll(/\bwith(?=\s*\()/g, "if  ");
+	if (plain === text) return erased;
+	const found = erase(goal, plain)?.text;
+	if (found?.length === text.length)
+		return {
+			text: Array.from({ length: text.length }, (_, at) =>
+				found[at] === plain[at] ? text[at] : found[at],
+			).join(""),
+		};
 	// A program can have both, one inside its async functions and the other outside.
 	return /\basync\b/.test(text) ? undefined : {};
 }

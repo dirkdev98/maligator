@@ -97,9 +97,11 @@ function classNames(node: ESTree.Node) {
 	return names;
 }
 
-function classNumberingNames(root: ESTree.Program) {
+function classNumberingNames(root: ESTree.Program, start: number, end: number) {
 	const names = new Map<string, string>();
 	traverseEstree(root, (node) => {
+		if (node.end! <= start || node.start! >= end) return false;
+		if (node.start! < start || node.end! > end) return;
 		if (
 			node.type === "VariableDeclarator" &&
 			(node.id.type === "ArrayPattern" || node.id.type === "ObjectPattern") &&
@@ -189,7 +191,7 @@ export function classBindingOrderComparison(
 	if (changed.size === 0) return undefined;
 	const parsed = observe(input, () => controlGrammar(input, input.text));
 	if (parsed.status !== "accepted") return undefined;
-	const names = classNumberingNames(parsed.value);
+	const names = classNumberingNames(parsed.value, control.start, control.end);
 	const exclusions = new Set<string>();
 	for (const name of changed) {
 		const exclusion = names.get(name);
@@ -663,7 +665,9 @@ export function diagnosticExclusion(
 		"",
 	);
 	const lines = sourceLines(input.text);
-	const at = (lines[left!.line - 1] ?? -1) + left!.column - 1;
+	const line = lines[left!.line - 1];
+	if (line === undefined || left!.column < 1) return undefined;
+	const at = line + left!.column - 1;
 	const token = input.text.slice(at);
 	const samePlace = left!.line === right!.line && left!.column === right!.column;
 	if (
@@ -732,7 +736,7 @@ export function diagnosticExclusion(
 			/import.*(?:module|script)/i.test(expected))
 	)
 		return "diagnostic-contextual-keyword-token";
-	const atEnd = at === input.text.length && left!.line > 0 && left!.column > 0;
+	const atEnd = at === input.text.length;
 	if (
 		atEnd &&
 		actual === "Unexpected end of input" &&

@@ -5,7 +5,7 @@ import { BodyReader, Header, outerNames } from "../../src/compiler/frontend/hir.
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
-import { MAX_NESTING, parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import {
@@ -331,9 +331,8 @@ describe("a function is parsed again", () => {
 	test("when less can nest in it than before", () => {
 		const blocks = (count: number, text: string) =>
 			"{".repeat(count) + text + "}".repeat(count);
-		const half = Math.ceil(MAX_NESTING / 2);
-		const kept = `(function f() ${blocks(half, "")})`;
-		expect(takenOver(kept, blocks(half, kept))).toBe(0);
+		const kept = `(function f() ${blocks(250, "")})`;
+		expect(takenOver(kept, blocks(250, kept))).toBe(0);
 	});
 });
 

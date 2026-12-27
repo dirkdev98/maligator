@@ -156,7 +156,7 @@ export class PatternLowering {
 				const head = this.#pending.pop()!;
 				const value = stack[--height]!;
 				reader.seek(input);
-				const at = this.#origin + reader.position;
+				let at = this.#origin + reader.position;
 				reader.next();
 				const sourceOp: number = reader.op;
 				const isCatch = sourceOp === HirOp.Caught;
@@ -176,8 +176,11 @@ export class PatternLowering {
 						: nested
 							? undefined
 							: patternText(reader, next - 1);
-				this.#active.push({ next, value, at, nested, text, literal });
 				reader.seek(head);
+				// For literal rest, the new array is at the ellipsis but its target reads at the pattern.
+				if (sourceOp === HirOp.PatternRest && this.#active.at(-1)?.array?.kind === "literal")
+					at = this.#origin + reader.position;
+				this.#active.push({ next, value, at, nested, text, literal });
 				break;
 			}
 			case HirOp.PatternSource: {
@@ -576,11 +579,12 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 		reader.seek(at);
 		const { op, operand } = reader;
 		// A closure argument's links can sit between the callee and its first value.
-		if (op === HirOp.Link) continue;
+		if (op === HirOp.Link || op === HirOp.FastMethodName) continue;
 		if (
 			op === HirOp.ReadBinding ||
 			op === HirOp.CalleeBinding ||
 			op === HirOp.EscapedCalleeBinding ||
+			op === HirOp.EvalCallee ||
 			op === HirOp.This ||
 			op === HirOp.DerivedThis
 		) {
@@ -596,7 +600,9 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 			op !== HirOp.Call &&
 			op !== HirOp.CallMethod &&
 			op !== HirOp.SpreadCall &&
-			op !== HirOp.SpreadMethod
+			op !== HirOp.SpreadMethod &&
+			op !== HirOp.EvalCall &&
+			op !== HirOp.EvalSpreadCall
 		)
 			return undefined;
 		links.push("(...)");

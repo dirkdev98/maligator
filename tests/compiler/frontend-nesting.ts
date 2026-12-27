@@ -42,3 +42,27 @@ export function mixedNesting(depth: number): string {
 		.join("\n");
 	return `function entry(item) {\n${open}\nitem;\n${close}\n}`;
 }
+
+const TYPE_WRAPPERS = {
+	"object types": ["{ field: ", " }"],
+	"type arguments": ["Box<", ">"],
+	"parenthesized types": ["(", ")"],
+	"conditional types": ["Item extends Cargo ? ", " : never"],
+} as const;
+
+export const DEEP_TYPE_CASES = Object.entries(TYPE_WRAPPERS).map(
+	([name, [open, close]]) => ({
+		name,
+		source: `type Deep = ${open.repeat(5_001)}number${close.repeat(5_001)};\nexport function entry() { return 7; }`,
+		functions: 1,
+	}),
+);
+
+export function nestedTypedDefaults(depth: number, classes = false): string {
+	const open = "(value: number = ";
+	const close = ") => value";
+	const expression = classes
+		? `${`${open}class Parcel { read() { return `.repeat(depth)}7${`; } }${close}`.repeat(depth)}`
+		: `${open.repeat(depth)}7${close.repeat(depth)}`;
+	return `export function entry() { return ${expression}; }`;
+}
