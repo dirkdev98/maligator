@@ -139,48 +139,6 @@ export interface CompilerHostGapKernelResult extends Omit<
 	readonly deltaNsPerOperation: number;
 }
 
-interface FullCompilerOwner {
-	readonly id: number;
-	readonly name: string;
-	readonly nodeMs: number;
-	readonly maligatorMs: number;
-	readonly hostRatio: number | null;
-	readonly hostGapMs: number;
-	readonly workUnits: number;
-	readonly nodeNsPerWorkUnit: number | null;
-	readonly maligatorNsPerWorkUnit: number | null;
-	readonly allocatedBytes?: number;
-	readonly collections?: number;
-}
-
-interface FullCompilerAnalysis {
-	readonly artifact: string;
-	readonly source: unknown;
-	readonly nodeMs: number;
-	readonly maligatorMs: number;
-	readonly ratio: number;
-	readonly nodePhases: Readonly<Record<string, number>>;
-	readonly maligatorPhases: Readonly<Record<string, number>>;
-	readonly runtime: unknown;
-	readonly nativeBuild: unknown;
-	readonly coverage: {
-		readonly nodeOptimizeCore: number;
-		readonly maligatorOptimizeCore: number;
-		readonly hostGap: number;
-		readonly allocation?: number;
-	};
-	readonly owners: ReadonlyArray<
-		FullCompilerOwner & {
-			readonly representativeKernels: ReadonlyArray<string>;
-			readonly category: HostGapCategory;
-		}
-	>;
-	readonly topHostGap: ReadonlyArray<string>;
-	readonly topAllocation: ReadonlyArray<string>;
-	readonly categoryFractions: Readonly<Record<HostGapCategory, number>>;
-	readonly actionableOwners: ReadonlyArray<string>;
-}
-
 interface Options {
 	readonly bun?: string;
 	readonly previous?: string;
@@ -199,7 +157,6 @@ interface Options {
 	readonly skipNodeAllocation: boolean;
 	readonly plan: boolean;
 	readonly preset?: Preset;
-	readonly selfCompile?: string;
 	readonly experimentManifest?: string;
 }
 
@@ -222,7 +179,6 @@ Options:
   --output PATH              JSON report (default: .cache/performance/runtime-gap.json)
   --markdown PATH            Markdown report (default: .cache/performance/runtime-gap.md)
   --skip-node-allocation     omit V8 sampled-allocation resource probes
-  --self-compile PATH        merge a full self-compile owner artifact
   --experiment-manifest PATH
                              include one scratch experiment case
   --plan=json                describe selected work without writing or building
@@ -273,7 +229,6 @@ function parseOptions(args: ReadonlyArray<string>): Options | undefined {
 	const owners = new Set<string>();
 	let skipNodeAllocation = preset === "quick";
 	let plan = false;
-	let selfCompile: string | undefined;
 	let experimentManifest: string | undefined;
 	let bun: string | undefined;
 	let previous: string | undefined;
@@ -336,9 +291,6 @@ function parseOptions(args: ReadonlyArray<string>): Options | undefined {
 			skipNodeAllocation = true;
 		} else if (option === "--plan=json") {
 			plan = true;
-		} else if (option === "--self-compile") {
-			selfCompile = path.resolve(requiredValue(args, index));
-			index++;
 		} else if (option === "--experiment-manifest") {
 			experimentManifest = path.resolve(requiredValue(args, index));
 			index++;
@@ -362,7 +314,6 @@ function parseOptions(args: ReadonlyArray<string>): Options | undefined {
 		skipNodeAllocation,
 		plan,
 		...(preset === undefined ? {} : { preset }),
-		...(selfCompile === undefined ? {} : { selfCompile }),
 		...(experimentManifest === undefined ? {} : { experimentManifest }),
 		...(bun === undefined ? {} : { bun }),
 		...(previous === undefined ? {} : { previous }),
@@ -969,174 +920,6 @@ export function summarizeRuntimeGapCategories(
 	);
 }
 
-function representativeKernelIds(owner: string): ReadonlyArray<string> {
-	const name = owner.toLowerCase();
-	if (name.includes("semantic-to-core")) return ["pruned-ssa", "short-lived-records"];
-	if (name.includes("verification")) return ["set-operations", "stable-shape-properties"];
-	if (name.includes("program-flow convergence")) return ["program-flow-convergence"];
-	if (name.includes("program-flow") || name.includes("call graph")) {
-		return ["program-flow-extraction", "indirect-calls"];
-	}
-	if (name.includes("value kind")) return ["value-kinds"];
-	if (name.includes("fused local")) return ["optimizer-queue"];
-	if (name.includes("block-parameter")) return ["block-parameters"];
-	if (name.includes("forwarding") || name.includes("other function")) {
-		return ["optimizer-queue", "candidate-ranking"];
-	}
-	if (name.includes("cfg") || name.includes("control-flow")) return ["cfg-edges"];
-	if (name.includes("dominator")) return ["immediate-dominators"];
-	if (name.includes("canonical")) return ["canonical-roots"];
-	if (name.includes("provenance") || name.includes("fact")) return ["fact-provenance"];
-	if (name.includes("memoryversions")) return ["memory-versions"];
-	if (name.includes("memory event")) return ["memory-events"];
-	if (name.includes("core-to-execution")) return ["core-to-execution"];
-	if (name.includes("execution-to-image")) return ["core-to-execution"];
-	if (name.includes("emission")) return ["string-keys", "spread-copies"];
-	if (name.includes("dense generation")) return ["dense-relocation"];
-	if (name.includes("specialization") || name.includes("cross-call")) {
-		return ["candidate-ranking", "closure-calls"];
-	}
-	if (name.includes("construction")) return ["pruned-ssa", "moderate-retention-churn"];
-	return [];
-}
-
-function ownerCategory(owner: string): HostGapCategory {
-	const name = owner.toLowerCase();
-	if (
-		name.includes("construction") ||
-		name.includes("emission") ||
-		name.includes("lowering")
-	) {
-		return "allocation-gc";
-	}
-	if (
-		name.includes("memory") ||
-		name.includes("verification") ||
-		name.includes("block-parameter")
-	) {
-		return "api-builtins";
-	}
-	if (name.includes("specialization") || name.includes("cross-call")) {
-		return "language-features";
-	}
-	if (
-		name.includes("value kind") ||
-		name.includes("program-flow") ||
-		name.includes("fused local") ||
-		name.includes("cfg") ||
-		name.includes("control-flow") ||
-		name.includes("dominator") ||
-		name.includes("canonical") ||
-		name.includes("dense generation")
-	) {
-		return "statements-operators";
-	}
-	return "compiler-algorithms";
-}
-
-function ownerCategoryFractions(
-	owners: ReadonlyArray<FullCompilerOwner & { readonly category: HostGapCategory }>,
-): Readonly<Record<HostGapCategory, number>> {
-	const categories: ReadonlyArray<HostGapCategory> = [
-		"statements-operators",
-		"api-builtins",
-		"language-features",
-		"object-array-representation",
-		"allocation-gc",
-		"memory-layout-usage",
-		"host-apis",
-		"compiler-algorithms",
-		"unattributed-execution",
-	];
-	const positiveGap = owners.reduce(
-		(sum, owner) => sum + Math.max(0, owner.hostGapMs),
-		0,
-	);
-	return Object.freeze(
-		Object.fromEntries(
-			categories.map((category) => [
-				category,
-				positiveGap === 0
-					? 0
-					: owners
-							.filter((owner) => owner.category === category)
-							.reduce((sum, owner) => sum + Math.max(0, owner.hostGapMs), 0) /
-						positiveGap,
-			]),
-		) as Record<HostGapCategory, number>,
-	);
-}
-
-function loadFullCompilerAnalysis(
-	file: string,
-	kernelIds: ReadonlySet<string>,
-): FullCompilerAnalysis {
-	const snapshot = JSON.parse(readFileSync(file, "utf8")) as {
-		readonly source?: unknown;
-		readonly selfCompile?: {
-			readonly nodeMs?: number;
-			readonly maligatorMs?: number;
-			readonly nodePhases?: Readonly<Record<string, number>>;
-			readonly maligatorPhases?: Readonly<Record<string, number>>;
-			readonly runtime?: unknown;
-			readonly nativeBuild?: unknown;
-			readonly ownerSample?: {
-				readonly owners?: ReadonlyArray<FullCompilerOwner>;
-				readonly coverage?: FullCompilerAnalysis["coverage"];
-			};
-		};
-	};
-	const selfCompile = snapshot.selfCompile;
-	const owners = selfCompile?.ownerSample?.owners;
-	const coverage = selfCompile?.ownerSample?.coverage;
-	if (
-		selfCompile === undefined ||
-		typeof selfCompile.nodeMs !== "number" ||
-		typeof selfCompile.maligatorMs !== "number" ||
-		selfCompile.nodePhases === undefined ||
-		selfCompile.maligatorPhases === undefined ||
-		owners === undefined ||
-		owners.length === 0 ||
-		coverage === undefined
-	) {
-		throw new Error(`${file} is not a completed self-compile owner artifact`);
-	}
-	const nodeMs = selfCompile.nodeMs;
-	const maligatorMs = selfCompile.maligatorMs;
-	const classified = owners.map((owner) => ({
-		...owner,
-		representativeKernels: representativeKernelIds(owner.name).filter((id) =>
-			kernelIds.has(id),
-		),
-		category: ownerCategory(owner.name),
-	}));
-	const byGap = [...classified].sort((left, right) => right.hostGapMs - left.hostGapMs);
-	const byAllocation = [...classified].sort(
-		(left, right) => (right.allocatedBytes ?? 0) - (left.allocatedBytes ?? 0),
-	);
-	return {
-		artifact: path.relative(REPOSITORY_ROOT, file),
-		source: snapshot.source,
-		nodeMs,
-		maligatorMs,
-		ratio: maligatorMs / nodeMs,
-		nodePhases: selfCompile.nodePhases,
-		maligatorPhases: selfCompile.maligatorPhases,
-		runtime: selfCompile.runtime,
-		nativeBuild: selfCompile.nativeBuild,
-		coverage,
-		owners: classified,
-		topHostGap: byGap.slice(0, 5).map(({ name }) => name),
-		topAllocation: byAllocation.slice(0, 5).map(({ name }) => name),
-		categoryFractions: ownerCategoryFractions(classified),
-		actionableOwners: byGap
-			.filter(
-				(owner) => (owner.hostRatio ?? 0) > 7 && owner.maligatorMs / maligatorMs >= 0.03,
-			)
-			.map(({ name }) => name),
-	};
-}
-
 function row(result: CompilerHostGapKernelResult): string {
 	const nodeDispersion =
 		(100 * result.node.medianAbsoluteDeviationMs) / Math.max(0.001, result.node.medianMs);
@@ -1165,7 +948,6 @@ function markdownReport(report: {
 	readonly source: { readonly commit: string; readonly dirty: boolean };
 	readonly results: ReadonlyArray<CompilerHostGapKernelResult>;
 	readonly failures: ReadonlyArray<RuntimeGapFailure>;
-	readonly fullCompiler?: FullCompilerAnalysis;
 	readonly diagnosis: {
 		readonly topHostGap: ReadonlyArray<string>;
 		readonly topAllocation: ReadonlyArray<string>;
@@ -1192,39 +974,6 @@ ${table(report.results.filter((result) => result.category === category))}`,
 			: `## Incomplete cases
 
 ${report.failures.map((failure) => `- ${failure.id}: ${failure.status} - ${failure.message}`).join("\n")}
-`;
-	const fullCompilerSection =
-		report.fullCompiler === undefined
-			? "## Full compiler owners\n\nNo full self-compile owner artifact was supplied.\n"
-			: `## Full compiler owners
-
-Artifact: \`${report.fullCompiler.artifact}\`
-
-- Warm total: ${report.fullCompiler.nodeMs.toFixed(1)} ms Node, ${report.fullCompiler.maligatorMs.toFixed(1)} ms Maligator, ${report.fullCompiler.ratio.toFixed(2)}x
-- Optimizer attribution: ${(report.fullCompiler.coverage.nodeOptimizeCore * 100).toFixed(1)}% Node, ${(report.fullCompiler.coverage.maligatorOptimizeCore * 100).toFixed(1)}% Maligator
-- Host-gap attribution: ${(report.fullCompiler.coverage.hostGap * 100).toFixed(1)}%
-- Allocation attribution: ${report.fullCompiler.coverage.allocation === undefined ? "unavailable" : `${(report.fullCompiler.coverage.allocation * 100).toFixed(1)}%`}
-- Top host-gap owners: ${report.fullCompiler.topHostGap.join(", ")}
-- Top Maligator allocation owners: ${report.fullCompiler.topAllocation.join(", ")}
-- Slice 3 ranking qualifiers: ${report.fullCompiler.actionableOwners.join(", ") || "none"}
-
-| Owner | Node ms | Maligator ms | Ratio | Gap ms | Maligator allocated bytes | Representative kernels |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-${[...report.fullCompiler.owners]
-	.sort((left, right) => right.hostGapMs - left.hostGapMs)
-	.map(
-		(owner) =>
-			`| ${owner.name} | ${owner.nodeMs.toFixed(1)} | ${owner.maligatorMs.toFixed(1)} | ${owner.hostRatio === null ? "n/a" : `${owner.hostRatio.toFixed(2)}x`} | ${owner.hostGapMs.toFixed(1)} | ${owner.allocatedBytes?.toLocaleString() ?? "n/a"} | ${owner.representativeKernels.join(", ") || "unmapped"} |`,
-	)
-	.join("\n")}
-
-Associated positive full-compiler owner-gap fractions:
-
-${Object.entries(report.fullCompiler.categoryFractions)
-	.map(([category, fraction]) => `- ${category}: ${(fraction * 100).toFixed(1)}%`)
-	.join("\n")}
-
-The category association maps measured owner gaps to their representative kernels; it is a ranking model, not a claim that one primitive alone explains an owner's complete cost.
 `;
 	const bunResults = report.results.filter((result) => result.bun !== undefined);
 	const bunSection =
@@ -1279,8 +1028,6 @@ ${Object.entries(report.diagnosis.categorySummaries)
 Category summaries describe the selected synthetic cases. They are not percentages of a real workload; representative workload profiles remain authoritative for total-gap attribution.
 
 ${failureSection}
-
-${fullCompilerSection}
 
 ${categorySections}
 
@@ -1529,7 +1276,6 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 		`.runtime-gap-previous-${process.pid}`,
 	);
 	let preparationMs = 0;
-	let fullCompiler: FullCompilerAnalysis | undefined;
 	const classifyFailure = (id: string, error: unknown): RuntimeGapFailure => {
 		const message = (error instanceof Error ? error.message : String(error)).slice(
 			0,
@@ -1603,12 +1349,6 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 						runtimeGapBuildConfig(descriptor.features),
 					]),
 				),
-				...(options.selfCompile === undefined
-					? {}
-					: {
-							selfCompileArtifact: path.relative(REPOSITORY_ROOT, options.selfCompile),
-							selfCompileArtifactDigest: digest(options.selfCompile),
-						}),
 			},
 			workParity: {
 				operations: true,
@@ -1618,7 +1358,6 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 			},
 			results,
 			failures,
-			...(fullCompiler === undefined ? {} : { fullCompiler }),
 			diagnosis: {
 				topHostGap: byGap.slice(0, 5).map(({ id }) => id),
 				topAllocation: byAllocation.slice(0, 5).map(({ id }) => id),
@@ -1724,27 +1463,6 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 			rmSync(previousBuilds, { recursive: true, force: true });
 		}
 		persist("running", false);
-	}
-	if (failures.length === 0 && options.selfCompile !== undefined) {
-		try {
-			fullCompiler = loadFullCompilerAnalysis(
-				options.selfCompile,
-				new Set(results.map(({ id }) => id)),
-			);
-			const unmappedTopOwners = fullCompiler.owners.filter(
-				(owner) =>
-					fullCompiler!.topHostGap.includes(owner.name) &&
-					owner.representativeKernels.length === 0,
-			);
-			if (unmappedTopOwners.length > 0) {
-				throw new Error(
-					`top compiler owners lack representative kernels: ${unmappedTopOwners.map(({ name }) => name).join(", ")}`,
-				);
-			}
-		} catch (error) {
-			fullCompiler = undefined;
-			failures.push(classifyFailure("self-compile-attribution", error));
-		}
 	}
 	const complete = failures.length === 0 && results.length === descriptors.length;
 	const status = complete
