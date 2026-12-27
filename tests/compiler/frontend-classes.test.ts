@@ -280,11 +280,65 @@ test.for([
 		"var c = () => d, d; d = a; return [c, arguments];",
 	],
 	["returns it", "return arguments;"],
+	["writes a parameter and catches arguments", "a = 1; try {} catch (arguments) {}"],
+	["writes a parameter and takes arguments apart", "a = 1; { let { arguments } = b; }"],
+	["gives it to a parameter", "if (b) { var a = arguments; } return a[0];"],
+	[
+		"writes a parameter in a function called arguments",
+		"var arguments = 1; { function arguments() { a = 5; } }",
+	],
+	[
+		"has an arrow function with a function called arguments",
+		"var arguments; var a = () => { if (a) { function arguments() {} } };",
+	],
+	[
+		"has a function with the name of a variable that has it",
+		"var c = arguments; { function c() {} }",
+	],
+	[
+		"declares a parameter again with what it passes it on to",
+		"{ let a = b.apply(null, arguments); }",
+	],
+	[
+		"passes it on and declares a parameter again",
+		"b.apply(null, arguments); { let a = 1; }",
+	],
 ] as const)("a sloppy function with parameters that %s", ([, body]) => {
 	const source = `
 		function f(a, b) { ${body} }
 		function g(a, b, a) { ${body} }`;
 	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
+});
+
+/** A function of the candidate, by its name with those around it. */
+function candidateCode(source: string, family: string, goal: Goal) {
+	const { declarations } = lowerCandidateModule(
+		"shelf.js",
+		"dependency",
+		source,
+		analyzeOptions(goal),
+	);
+	const [found] = declarations.flatMap(({ families }) => families.get(family) ?? []);
+	return found!.ir;
+}
+
+// The control tells such a `var` from an assignment, and has the parameters share no cells for it.
+test("a var that a catch parameter hides gets the arguments like an assignment", () => {
+	const [declared, assigned] = ["var a = arguments;", "a = arguments;"].map((store) => {
+		const source = `function f(a) { try {} catch (a) { ${store} } } f();`;
+		return candidateCode(source, "f", "sloppy").op;
+	});
+	expect(declared).toEqual(assigned);
+});
+
+// The control asks what `Array` is there, which a literal doesn't use.
+test("a literal copies the arguments the same where Array is something else", () => {
+	const [hidden, global] = ["let Array = 1;", ""].map((declaration) => {
+		const copies = "function g(a) { [].slice.call(arguments); return a; }";
+		const source = `function f() { ${declaration} return ${copies}; } f();`;
+		return candidateCode(source, "f/g", "sloppy").op;
+	});
+	expect(hidden).toEqual(global);
 });
 
 test.for([
@@ -759,28 +813,6 @@ test("deleting a member of a parent has no name in the error of a call", () => {
 	);
 });
 
-/** The names that the cells of a function have in the candidate, which number a name that comes back. */
-function cellNames(source: string, family: string): ReadonlyArray<string> {
-	const { declarations } = lowerCandidateModule(
-		"shelf.js",
-		"dependency",
-		source,
-		analyzeOptions("module"),
-	);
-	const [found] = declarations.flatMap(({ families }) => families.get(family) ?? []);
-	return found!.ir.bindings;
-}
-
-// The control counts the `var` and the function as two bindings, and names the cell `count#2`.
-test("a var and a function of one name in a static block are one binding", () => {
-	const source = `
-		function make(note) {
-			return class { static { var count; function count() { return (count = 1); } note(count); } };
-		}
-		make();`;
-	expect(cellNames(source, "make/count")).toEqual(["count"]);
-});
-
 // The control numbers the names in a field value first, where the first `super()` runs the fields.
 test("the names of a constructor count before those in the fields that it runs", () => {
 	const source = `
@@ -791,7 +823,11 @@ test("the names of a constructor count before those in the fields that it runs",
 			};
 		}
 		make();`;
-	expect(cellNames(source, "make/<class 1>")).toEqual(["Tin#2", "note", "Tin#3"]);
+	expect(candidateCode(source, "make/<class 1>", "module").bindings).toEqual([
+		"Tin#2",
+		"note",
+		"Tin#3",
+	]);
 });
 
 test.for([

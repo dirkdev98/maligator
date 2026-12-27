@@ -2,27 +2,8 @@ import { expect, test } from "vitest";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
+import { mixedNesting } from "./frontend-nesting.ts";
 import { compareFrontends, parsed } from "./frontend-testing.ts";
-
-const WRAPPERS = [
-	["while (item) {", "}"],
-	["item(() => {", "});"],
-	["class Parcel { static {", "} }"],
-	["item(({ [item]: () => {", "} }));"],
-] as const;
-
-function mixedNesting(depth: number): string {
-	const layers = Array.from(
-		{ length: depth },
-		(_, index) => WRAPPERS[index % WRAPPERS.length]!,
-	);
-	const open = layers.map(([start]) => start).join("\n");
-	const close = layers
-		.reverse()
-		.map(([, end]) => end)
-		.join("\n");
-	return `function entry(item) {\n${open}\nitem;\n${close}\n}`;
-}
 
 test("verifies HIR across 5,001 nested statement, function, class and expression wrappers", () => {
 	const { functions, names } = parsed(mixedNesting(5_001));

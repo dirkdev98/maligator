@@ -54,6 +54,13 @@ test.for([
 		}`,
 	],
 	[
+		"an array pattern names the deletion that it iterates",
+		`function unpack(input) {
+			const [first] = delete input.first, [last] = delete input?.last;
+			return first + last;
+		}`,
+	],
+	[
 		"private array bindings batch elisions and defaults",
 		`function read(input) { const [, value = 2] = input; return value; }`,
 	],
