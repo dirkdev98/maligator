@@ -10,7 +10,7 @@ import {
 	popsOf,
 	verifyLayout,
 } from "./hir.ts";
-import type { SealedBody } from "./hir.ts";
+import type { Operation, SealedBody } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 
 interface Region {
@@ -22,14 +22,23 @@ interface Region {
 	readonly isLoop: boolean | undefined;
 }
 
+/** A value on the stack that only some operations can take. */
+interface Reserved {
+	/** How many values are below it. */
+	readonly height: number;
+	readonly operation: Operation;
+	readonly operand: number;
+}
+
 /**
  * Checks what the lowerer takes for granted of a sealed body: its tables fill it exactly, all
  * positions lie in the function, every operand names something that exists, every name that
  * isn't the value of a string is well-formed text, every lexical local has one declaration,
- * each operation finds the values it takes, with none left over at the end of a statement, and
- * the regions nest, end where their start says and leave the same values whether their code runs
- * or not. A violation is a compiler defect or a damaged record, never an error in the source.
- * `names` has to be the table of the body, or it throws a `NameTableError`.
+ * each operation finds the values it takes, with none left over at the end of a statement, what
+ * isn't always a value goes to what can take that, and the regions nest, end where their start
+ * says and leave the same values whether their code runs or not. A violation is a compiler defect
+ * or a damaged record, never an error in the source. `names` has to be the table of the body, or
+ * it throws a `NameTableError`.
  *
  * A body that passes needn't be one that the parser makes. The early errors are the parser's
  * alone, and so is spelling a function in only one way: nothing here notices a parameter that
@@ -50,6 +59,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	};
 	const length = field(Header.length);
 	const locals = field(Header.locals);
+	const outers = field(Header.outers);
 	const nameCount = field(Header.names);
 	for (let index = 0; index < nameCount; index++)
 		if (!inRange(reader.tableName(index), names.size))
@@ -72,10 +82,14 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			fail(`local ${slot} lies outside the function`);
 	}
 
+	for (let slot = 0; slot < outers; slot++)
+		if (!isName(reader.outerName(slot))) fail(`outer slot ${slot} has no name`);
+
 	/** Per kind of operand: how many there are. */
 	const sizes = {
 		[OperandKind.none]: 1,
 		[OperandKind.local]: locals,
+		[OperandKind.binding]: locals,
 		[OperandKind.integer]: Infinity,
 		[OperandKind.constant]: field(Header.constants),
 		[OperandKind.name]: nameCount,
@@ -88,6 +102,8 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	const regions: Array<Region> = [];
 	/** Those that a jump can leave. */
 	const targets: Array<Region> = [];
+	/** Those on the stack, highest last. */
+	const reserved: Array<Reserved> = [];
 	let height = 0;
 	let highest = 0;
 	while (reader.next()) {
@@ -99,7 +115,9 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			operation.operand === OperandKind.target
 				? targets.length
 				: sizes[operation.operand];
-		if (!inRange(operand, size)) fail(`@${pc}: ${name} ${operand}`);
+		const isOuter = operation.operand === OperandKind.binding && operand < 0;
+		if (isOuter ? !inRange(~operand, outers) : !inRange(operand, size))
+			fail(`@${pc}: ${name} ${operand}`);
 		if (!inRange(reader.position, length)) fail(`@${pc}: outside the function`);
 		const pops = popsOf(operation, operand);
 		if (height < pops) fail(`@${pc}: ${name} finds ${height} values`);
@@ -118,6 +136,20 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			fail(`@${pc}: local ${operand} is declared twice`);
 		if (op === HirOp.Continue && !targets.at(-1 - operand)!.isLoop)
 			fail(`@${pc}: ${name} to what is no loop`);
+		/** What the operation has for its first operand, if that is reserved. */
+		let first: Reserved | undefined;
+		while (reserved.length > 0 && reserved.at(-1)!.height >= height - pops) {
+			first = reserved.pop()!;
+			if (
+				first.height !== height - pops ||
+				!first.operation.takenBy!.includes(op as HirOp)
+			)
+				fail(`@${pc}: ${name} takes a ${first.operation.name}`);
+		}
+		const isOfTarget = op === HirOp.SetBinding || op === HirOp.DeleteBinding;
+		if (isOfTarget && first?.operand !== operand)
+			fail(`@${pc}: ${name} without its target`);
+		if (operation.takenBy) reserved.push({ height, operation, operand });
 		if (operation.within !== undefined && regions.at(-1)?.start !== operation.within)
 			fail(`@${pc}: ${name} in no region of its own`);
 		const around = regions.at(-1);

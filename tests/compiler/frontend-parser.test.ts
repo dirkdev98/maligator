@@ -40,11 +40,14 @@ test("operands come before their operators, at offsets from the start of the fun
 
 /** The slots that the only function in `source` uses, in its order. */
 function slotsOf(source: string): Array<number> {
-	const { names, functions } = parsed(source);
+	const { names, functions } = parsed(source, SLOPPY);
 	const reader = new BodyReader(functions[0]!.body, names);
 	const slots: Array<number> = [];
-	while (reader.next())
-		if (OPERATIONS[reader.op]!.operand === OperandKind.local) slots.push(reader.operand);
+	while (reader.next()) {
+		const kind = OPERATIONS[reader.op]!.operand;
+		if (kind === OperandKind.local || kind === OperandKind.binding)
+			slots.push(reader.operand);
+	}
 	return slots;
 }
 
@@ -60,6 +63,34 @@ test("a name in a `for` has the slot of the declaration in its head or its body"
 			"function f(x) { for (let x = 1; x; x) { x; let x = 2 } x; for (x; x; x) x }",
 		),
 	).toEqual([1, 1, 1, 2, 2, 0, 0, 0, 0, 0]);
+});
+
+test("a name that the function doesn't declare has one slot for all its uses", () => {
+	expect(
+		slotsOf(
+			"function f(x) { y; { y = z; let x = 1; x } { let y = 2; y } { { y } } z; y }",
+		),
+	).toEqual([-1, -2, -1, 1, 1, 2, 2, -1, -2, -1]);
+});
+
+test("each use of an outer name is printed with its slot and its name", () => {
+	const [text] = printed("function f() { y(typeof z); (y) = z; z++ }");
+	expect(text!.split("\n").slice(1)).toEqual([
+		"0 CalleeBinding -1=y @15",
+		"1 ProbeBinding -2=z @24",
+		"2 TypeOf @17",
+		"3 Call 1 @15",
+		"4 Drop @15",
+		"5 BindingTarget -1=y @29",
+		"6 ReadBinding -2=z @34",
+		"7 BindingName @29",
+		"8 SetBinding -1=y @28",
+		"9 Drop @28",
+		"10 ReadBinding -2=z @37",
+		"11 PostfixUpdate 1 @37",
+		"12 UpdateBinding -2=z @37",
+		"13 Drop @37",
+	]);
 });
 
 test("the start of a region is printed with where it ends", () => {
@@ -78,7 +109,8 @@ test("a function has the same body whatever surrounds it, but for the names of t
 	const sources = [
 		'function first(a) { return a + "one" }',
 		'function second(a, b) { "two"; return a * 1.5 - b * 2.5 }',
-		"function third(b) { return typeof b + 1n }",
+		"function third(b) { return typeof b + 1n + another }",
+		"function fourth() { other = first(second, other) }",
 	];
 	const detached = (source: string) => {
 		const { names, functions } = parsed(source);
@@ -134,14 +166,9 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(¦[x]) {}",
 		"function f(¦...x) {}",
 		"function f(x ¦= 1) {}",
-		"function f(x) { return ¦y }",
-		"function f(x) { return ¦undefined }",
 		"function f() { return ¦arguments }",
-		"function f() { return ¦f }",
-		"function f(x) { ¦y = x }",
-		"function f(x) { (¦y)++ }",
-		"function f(x) { { let y } return ¦y }",
-		"function f(x) { x.a(¦z, y); y }",
+		"function f(x) { x.a(¦arguments, y); { arguments } }",
+		"function f(x) { typeof ¦arguments }\nfunction g() { arguments }",
 		"function f(x) { return (x?.y)¦(1) }",
 		"function f(x) { return x¦`` }",
 		"function f(x) { return x.y()¦`` }",
@@ -173,8 +200,6 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(x) { for (x ¦of x); }",
 		"function f(x) { for (x.y ¦in x); }",
 		"function f(x) { for (let ¦[y] = x; ; ); }",
-		"function f(x) { while (x) ¦y }",
-		"function f(x) { for (let y; ; ); return ¦y }",
 	])("%s", (marked) => {
 		expect(rejected(marked)).toEqual({
 			kind: "unsupported",
@@ -185,8 +210,8 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 
 	test.for([
 		"function f(eval) { return eval¦(1) }",
-		"function f() { return delete ¦x }",
-		"function f() { return delete ( (¦x)) }",
+		"function f() { return delete ¦arguments }",
+		"function f() { ¦arguments = arguments }",
 		"function f() { var ¦arguments = 1 }",
 		"function f(x) { x() ¦= 1 }",
 		"function f(x) { x()¦++ }",
@@ -310,8 +335,7 @@ describe("an error in the source is a syntax error where it is", () => {
 		"function f(x) { return delete ¦x }",
 		"function f(x) { return delete ¦((x)) }",
 		"function f(x) { return delete ¦((y)) }",
-		"function f(x) { return y + ¦}",
-		"function f(x) { y = ¦}",
+		"function f(x) { return arguments + ¦}",
 		"function f(x) { ¦let + 1 }",
 		"function f(x) { let ¦let = 1 }",
 		"function f(x) { const y¦; }",

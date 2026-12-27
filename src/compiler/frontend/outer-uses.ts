@@ -1,0 +1,220 @@
+import { builtinOf } from "../builtins.ts";
+import { isImmutableGlobal } from "../module-names.ts";
+import type { ModuleTarget } from "../module-names.ts";
+import { HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import type { BodyReader } from "./hir.ts";
+
+/**
+ * What the lowerer has to know at the use of an outer name of the operations after it. Nearly
+ * no use asks: only the ones of a global that is a built-in function or that strict code
+ * assigns, so the operations don't say it and each question looks ahead.
+ */
+
+/**
+ * Goes on to the operation that takes the last value. Returns how many of the values that it
+ * takes come after that one.
+ */
+export function seekConsumer(reader: BodyReader): number {
+	let above = 0;
+	while (reader.next()) {
+		const operation = OPERATIONS[reader.op]!;
+		const pops = popsOf(operation, reader.operand);
+		if (pops > above) return above;
+		above += operation.pushes - pops;
+	}
+	throw new Error("nothing takes a value of the HIR");
+}
+
+/** How many arguments the call has whose `CalleeBinding` is the current operation. */
+export function argumentCount(reader: BodyReader): number {
+	const { pc } = reader;
+	const count = seekConsumer(reader);
+	reader.seek(pc);
+	return count;
+}
+
+/**
+ * The built-in function that the program calls as a method of the object that the current
+ * operation reads, from the global `owner`: `Math.max(1, 2)`. Nothing then has to read either.
+ */
+export function methodBuiltin(reader: BodyReader, owner: string): number | undefined {
+	const { pc } = reader;
+	const builtin = calledMethod(reader, owner);
+	reader.seek(pc);
+	return builtin >= 0 ? builtin : undefined;
+}
+
+function calledMethod(reader: BodyReader, owner: string): number {
+	reader.next();
+	if (reader.op === HirOp.Chain) reader.next();
+	const { op, operand } = reader;
+	if (op !== HirOp.PeekNamed) return -1;
+	const name = reader.name(operand);
+	// Most methods are no built-in function with any number of arguments.
+	if (builtinOf(owner, name, Infinity) < 0) return -1;
+	// An optional call takes the method as a value first, to know whether there is one.
+	const count = seekConsumer(reader);
+	const isCall = reader.op === HirOp.CallMethod && reader.operand === count;
+	return isCall ? builtinOf(owner, name, count) : -1;
+}
+
+/** What evaluating something does before anything could create a global that isn't there. */
+const Effect = {
+	/** It runs no code of the program. */
+	none: 0,
+	/** It reads that global first, which throws. */
+	throws: 1,
+	/** It can run any code. */
+	unknown: 2,
+} as const;
+const EFFECT = 3;
+/** Added to the effect of a value that is primitive whatever its operands are. */
+const PRIMITIVE = 4;
+
+/**
+ * Whether the value that follows can create the global that the current `BindingTarget` is for.
+ * If it can't, then the assignment itself notices that nothing declares the name. That needs
+ * the answers too: a read of a global can run an accessor, and one of a module's own can't.
+ *
+ * It walks over the operations of the value with the effect of each operand on a stack, up to
+ * the first that can run anything while nothing on the stack throws before that.
+ */
+export function canCreateGlobal(
+	reader: BodyReader,
+	answers: ReadonlyArray<ModuleTarget>,
+): boolean {
+	const { pc, operand } = reader;
+	const effect = valueEffect(reader, operand, answers);
+	reader.seek(pc);
+	return effect === Effect.unknown;
+}
+
+function valueEffect(
+	reader: BodyReader,
+	assigned: number,
+	answers: ReadonlyArray<ModuleTarget>,
+): number {
+	const stack: Array<number> = [];
+	while (reader.next()) {
+		const operation = OPERATIONS[reader.op]!;
+		const taken = stack.length - popsOf(operation, reader.operand);
+		// The assignment takes its target as well.
+		if (taken < 0) return stack[0]! & EFFECT;
+		const result = operationEffect(
+			reader,
+			stack[taken] ?? Effect.none,
+			stack.at(-1) ?? Effect.none,
+			assigned,
+			answers,
+		);
+		stack.length = taken + operation.pushes - 1;
+		if (result === Effect.unknown && !stack.some((value) => value & Effect.throws))
+			return result;
+		stack.push(result);
+	}
+	throw new Error("nothing assigns to a target of the HIR");
+}
+
+/**
+ * The effect of the current operation with that of its operands, of which `first` is the first
+ * and `last` the last.
+ */
+function operationEffect(
+	reader: BodyReader,
+	first: number,
+	last: number,
+	assigned: number,
+	answers: ReadonlyArray<ModuleTarget>,
+): number {
+	const { op, operand } = reader;
+	const inOrder = (first & EFFECT) === Effect.none ? last & EFFECT : first & EFFECT;
+	const arePrimitive = (first & last & PRIMITIVE) !== 0;
+	switch (op) {
+		case HirOp.SmallInt:
+		case HirOp.Number:
+		case HirOp.String:
+		case HirOp.BigInt:
+		case HirOp.Boolean:
+		case HirOp.Null:
+			return PRIMITIVE;
+		case HirOp.ReadBinding:
+		case HirOp.CalleeBinding:
+			return readEffect(reader, assigned, answers);
+		case HirOp.ProbeBinding:
+			// Reading a global that isn't there throws nothing for `typeof`.
+			return operand < 0 && answers[~operand]!.kind === "global"
+				? Effect.unknown
+				: readEffect(reader, assigned, answers);
+		case HirOp.Not:
+		case HirOp.TypeOf:
+		case HirOp.Void:
+		case HirOp.StrictEq:
+		case HirOp.StrictNe:
+			return inOrder | PRIMITIVE;
+		case HirOp.HasProperty:
+		case HirOp.InstanceOf:
+			return beforeCode(inOrder) | PRIMITIVE;
+		case HirOp.Comma:
+			return inOrder;
+		case HirOp.BindingName:
+			return first;
+		case HirOp.ConstructorText:
+			return Effect.none;
+		case HirOp.GetNamed:
+		case HirOp.PeekNamed:
+		case HirOp.GetElement:
+		case HirOp.PeekElement:
+		case HirOp.ElementMethod:
+		case HirOp.Call:
+		case HirOp.CallMethod:
+		case HirOp.Construct:
+			// Code runs before the key or an argument, or right after it.
+			return beforeCode(first & EFFECT);
+		case HirOp.And:
+		case HirOp.Or:
+		case HirOp.Coalesce:
+		case HirOp.Choose:
+			return first & EFFECT;
+		case HirOp.EndLogical:
+			if (operand === 1) return Effect.unknown;
+			return branchEffect(first & EFFECT, last & EFFECT);
+		case HirOp.Otherwise:
+		case HirOp.EndChoose:
+			return branchEffect(first & EFFECT, last & EFFECT);
+	}
+	// Any other operator converts what isn't primitive.
+	if (OPERATIONS[op]!.symbol === undefined || op === HirOp.DeleteValue)
+		return Effect.unknown;
+	return (arePrimitive ? inOrder : beforeCode(inOrder)) | PRIMITIVE;
+}
+
+function readEffect(
+	reader: BodyReader,
+	assigned: number,
+	answers: ReadonlyArray<ModuleTarget>,
+): number {
+	const { operand } = reader;
+	if (operand >= 0) return Effect.none;
+	switch (answers[~operand]!.kind) {
+		case "global":
+			if (operand === assigned) return Effect.throws;
+			return isImmutableGlobal(reader.bindingName(operand))
+				? Effect.none
+				: Effect.unknown;
+		case "moduleCell":
+		case "constant":
+		case "family":
+			return Effect.none;
+		default:
+			return Effect.unknown;
+	}
+}
+
+function beforeCode(effect: number): number {
+	return effect === Effect.throws ? effect : Effect.unknown;
+}
+
+/** The effect of something that comes after a test and only sometimes. */
+function branchEffect(test: number, value: number): number {
+	return test === Effect.none && value !== Effect.none ? Effect.unknown : test;
+}

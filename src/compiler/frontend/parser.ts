@@ -223,7 +223,8 @@ class Parser {
 	/**
 	 * Per operator that still waits for its last operand: where its first one starts, its token
 	 * and position, and its precedence. For an assignment, what it stores to comes before that:
-	 * the operation that stores, the name or operand of that, and where V8 reads the target.
+	 * the operation that stores, the name or operand of that, where V8 reads the target, and
+	 * where the last operation of the target is.
 	 */
 	readonly #waiting: Array<number> = [];
 	/** How much of what can nest is around the current token. */
@@ -234,6 +235,8 @@ class Parser {
 	readonly #targets: Array<boolean> = [];
 	/** By the name of each label around the current token: the index of its statement in those. */
 	readonly #labels = new Map<number, number>();
+	/** The number of `arguments` in the table. */
+	readonly #argumentsName: number;
 
 	// What there is to know of the expression that ended last, besides its shape.
 	/** Where it starts and ends, without parentheses around all of it. */
@@ -257,13 +260,14 @@ class Parser {
 	 */
 	#sloppyOnly: Rejection | undefined;
 	/**
-	 * The first name that no function around its use declares. Such a name is no reason to stop,
-	 * as an error further on still makes the source invalid.
+	 * The first use of the object that a function has of its arguments. That is no reason to
+	 * stop, as an error further on still makes the source invalid.
 	 */
-	#outsideName: Rejection | undefined;
+	#argumentsUse: Rejection | undefined;
 
 	constructor(text: string, { goal, strict = false, names }: ParseOptions) {
 		this.#names = names;
+		this.#argumentsName = names.intern("arguments");
 		this.#writer = new BodyWriter(names);
 		this.#module = goal === "module";
 		this.#strict = this.#module || strict;
@@ -285,7 +289,7 @@ class Parser {
 			this.#function();
 		}
 		this.#binder.closeScope(this.#writer);
-		if (this.#outsideName) throw this.#outsideName;
+		if (this.#argumentsUse) throw this.#argumentsUse;
 		return { names: this.#names, functions: this.#functions };
 	}
 
@@ -313,8 +317,8 @@ class Parser {
 		this.#directives();
 		while (!this.#at(Token.CloseBrace)) this.#statement();
 		const end = scanner.tokenEnd;
-		const outside = this.#binder.closeFunction(this.#writer);
-		if (outside !== undefined) this.#outsideName ??= this.#outside(outside);
+		const argumentsAt = this.#binder.closeFunction(this.#writer, this.#argumentsName);
+		if (argumentsAt !== undefined) this.#argumentsUse ??= this.#ofArguments(argumentsAt);
 		const body = this.#writer.seal({
 			flags: this.#strict ? BodyFlag.strict : 0,
 			parameters,
@@ -327,9 +331,9 @@ class Parser {
 	}
 
 	/** Its own method because a closure costs every call of the function around it a context. */
-	#outside(position: number): Rejection {
+	#ofArguments(position: number): Rejection {
 		return this.#atWord(position, (start, end) =>
-			this.#unsupported("A name from outside the function", start, end),
+			this.#unsupported("The object of the arguments", start, end),
 		);
 	}
 
@@ -508,7 +512,7 @@ class Parser {
 			if (kind !== LocalKind.variable && this.#at(Token.Let))
 				throw this.#invalid("let is disallowed as a lexically bound name");
 			const name = this.#bindingName();
-			if (this.#names.text(name) === "arguments")
+			if (name === this.#argumentsName)
 				throw this.#unsupported("A binding called `arguments`", start, end);
 			const slot = this.#declare(kind, name, start, end);
 			let entry = start;
@@ -883,8 +887,11 @@ class Parser {
 					end,
 				);
 			this.#update(operator, shape, position, true, position);
-		} else if (operator !== Token.Delete) writer.emit(UNARY.get(operator)!, 0, position);
-		else if (shape === Shape.name) {
+		} else if (operator !== Token.Delete) {
+			if (operator === Token.Typeof && shape === Shape.name)
+				writer.flip(HirOp.ProbeBinding, this.#lastPosition());
+			writer.emit(UNARY.get(operator)!, 0, position);
+		} else if (shape === Shape.name) {
 			if (this.#strict)
 				throw new Rejection(
 					"syntax",
@@ -892,7 +899,8 @@ class Parser {
 					start,
 					end,
 				);
-			writer.flip(HirOp.DeleteBinding, position);
+			writer.flip(HirOp.BindingTarget, this.#lastPosition());
+			this.#use(HirOp.DeleteBinding, this.#name, position);
 		} else if (shape === Shape.optional) {
 			const chain = this.#lastPosition();
 			writer.reopen();
@@ -926,16 +934,21 @@ class Parser {
 			throw this.#invalid(INVALID_ASSIGNMENT);
 		this.#checkTarget(shape, INVALID_ASSIGNMENT);
 		const isRead = compute !== undefined;
+		const nameAt = this.#lastPosition();
 		if (shape === Shape.name) {
-			if (!isRead) {
+			// Only a name that nothing declares has something to find out before the value.
+			const isTarget =
+				!isRead && this.#strict && this.#binder.resolve(this.#name) === UNRESOLVED;
+			if (isTarget) writer.flip(HirOp.BindingTarget, nameAt);
+			else if (!isRead) {
 				const operand = writer.takeBack();
 				this.#binder.withdraw(this.#name, writer.length, operand);
 			}
-			waiting.push(HirOp.WriteBinding, this.#name, start);
+			waiting.push(isTarget ? HirOp.SetBinding : HirOp.WriteBinding, this.#name, start);
 		} else if (shape === Shape.named) {
 			writer.flip(
 				isRead ? HirOp.PeekNamed : HirOp.NamedTarget,
-				isRead ? this.#readAt : this.#lastPosition(),
+				isRead ? this.#readAt : nameAt,
 			);
 			waiting.push(
 				isLogical ? HirOp.AssignNamed : HirOp.SetNamed,
@@ -947,20 +960,24 @@ class Parser {
 			else writer.takeBack();
 			waiting.push(isLogical ? HirOp.AssignElement : HirOp.SetElement, 0, this.#readAt);
 		}
+		waiting.push(nameAt);
 		if (isLogical) writer.open(compute, start);
 	}
 
 	/** Ends the assignment by `operator` at `position`, whose target `#target` left waiting. */
 	#store(operator: Token, position: number): void {
 		const writer = this.#writer;
+		const nameAt = this.#waiting.pop()!;
 		const readAt = this.#waiting.pop()!;
 		const operand = this.#waiting.pop()!;
 		const op = this.#waiting.pop() as HirOp;
 		const compute = BINARY[operator];
 		const isLogical = compute !== undefined && isControlFlow(compute);
 		if (compute !== undefined && !isLogical) writer.emit(compute, 0, readAt);
-		if (op === HirOp.WriteBinding) this.#use(op, operand, readAt);
-		else writer.emit(op, operand, position);
+		if (op === HirOp.WriteBinding || op === HirOp.SetBinding) {
+			if (nameAt !== readAt) writer.emit(HirOp.BindingName, 0, nameAt);
+			this.#use(op, operand, readAt);
+		} else writer.emit(op, operand, position);
 		if (isLogical) writer.close(HirOp.EndLogical, undefined, 1);
 	}
 
@@ -1117,6 +1134,7 @@ class Parser {
 			if (this.#names.text(this.#name) === "eval")
 				throw this.#unsupported("A call of `eval`");
 			isAsync = wordToken(this.#name) === Token.Async;
+			writer.flip(HirOp.CalleeBinding, position);
 		}
 		if (isOptional) this.#link(isChain, position);
 		const count = this.#arguments();

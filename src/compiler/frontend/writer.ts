@@ -46,6 +46,9 @@ export class BodyWriter {
 	#length = 0;
 	#locals = new Int32Array(32);
 	#localsLength = 0;
+	/** By outer slot: the index in the body of its name. */
+	#outers = new Int32Array(32);
+	#outersLength = 0;
 	/** The names of the body, by the numbers of the table. */
 	#names = new Int32Array(32);
 	#namesLength = 0;
@@ -74,6 +77,7 @@ export class BodyWriter {
 		this.#start = start;
 		this.#length = 0;
 		this.#localsLength = 0;
+		this.#outersLength = 0;
 		this.#constants.length = 0;
 		this.#regions.length = 0;
 		this.#height = 0;
@@ -207,6 +211,18 @@ export class BodyWriter {
 		return slot;
 	}
 
+	/**
+	 * Adds a slot for a name from outside the function, used at `position`. Returns the operand
+	 * of the operations on it.
+	 */
+	outer(name: number, position: number): number {
+		const slot = this.#outersLength++;
+		limit(slot, "outer names", position);
+		if (slot === this.#outers.length) this.#outers = grown(this.#outers, slot + 1);
+		this.#outers[slot] = this.name(name, position);
+		return ~slot;
+	}
+
 	/** Adds a number that doesn't fit an operand and returns its index. */
 	constant(value: number, position: number): number {
 		const index = this.#constants.push(value) - 1;
@@ -221,6 +237,7 @@ export class BodyWriter {
 			HEADER_LENGTH +
 				2 * operations +
 				this.#localsLength +
+				this.#outersLength +
 				this.#namesLength +
 				2 * constants,
 		);
@@ -234,12 +251,14 @@ export class BodyWriter {
 		body[Header.stack] = this.#highest;
 		body[Header.operations] = operations;
 		body[Header.locals] = this.#localsLength / LOCAL_LENGTH;
+		body[Header.outers] = this.#outersLength;
 		body[Header.names] = this.#namesLength;
 		body[Header.constants] = constants;
 		let at = HEADER_LENGTH;
 		at = append(body, at, this.#words, operations);
 		at = append(body, at, this.#positions, operations);
 		at = append(body, at, this.#locals, this.#localsLength);
+		at = append(body, at, this.#outers, this.#outersLength);
 		at = append(body, at, this.#names, this.#namesLength);
 		for (const constant of this.#constants) {
 			writeConstant(body, at, constant);

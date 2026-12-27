@@ -8,8 +8,8 @@ import type { NameTable } from "./names.ts";
  * Operations are in postfix order: operands come before their operator, so one walk with an
  * operand stack evaluates a body in source order. An operation is a word, with its opcode in
  * the low 8 bits and a signed 24-bit operand above them, and a UTF-16 offset from the start of
- * the function. The sign is for slots that the function doesn't own. There is no wide form: a
- * body that needs a larger operand is rejected as too large.
+ * the function. The sign is for names that the function doesn't declare. There is no wide form:
+ * a body that needs a larger operand is rejected as too large.
  *
  * Code that runs only sometimes, or again, is a region: a run of operations that one operation
  * starts and another one ends, which can start the next region at once. The first has the
@@ -74,111 +74,124 @@ export const HirOp = {
 	// A reference starts out as the operation that reads it, which `BodyWriter.flip` turns into
 	// another one when the source after it or around it turns out to use it in another way.
 	ReadBinding: 37,
+	/** Reads for `typeof`, for which a name that nothing declares is undefined. */
+	ProbeBinding: 38,
+	/** The function of a `Call`, for which a known one needs no read. */
+	CalleeBinding: 39,
+	/** Comes before the value that `SetBinding` assigns, or right before a `DeleteBinding`. */
+	BindingTarget: 40,
 	/** `delete` of a binding. */
-	DeleteBinding: 38,
+	DeleteBinding: 41,
 	/** The declaration of a binding gives it its first value. */
-	InitializeBinding: 39,
+	InitializeBinding: 42,
 	/** An assignment, whose value is what it assigns. */
-	WriteBinding: 40,
+	WriteBinding: 43,
+	/**
+	 * An assignment that takes its `BindingTarget` too. Strict code throws for a name that
+	 * nothing declared before the value was evaluated, even if that declares it.
+	 */
+	SetBinding: 44,
 	/** The assignment of a postfix update, whose value is the old one below the new one. */
-	UpdateBinding: 41,
+	UpdateBinding: 45,
+	/** Says where the name is that the next operation assigns, if parentheses are before it. */
+	BindingName: 46,
 
-	GetNamed: 42,
+	GetNamed: 47,
 	/** Reads a property and leaves the object below its value: a receiver, or to store to. */
-	PeekNamed: 43,
+	PeekNamed: 48,
 	/**
 	 * Comes before the value that `SetNamed` assigns, to a property that isn't read. It gives
 	 * the names in the SSA the order of the source.
 	 */
-	NamedTarget: 44,
+	NamedTarget: 49,
 	/** Store to a property as `WriteBinding` and `UpdateBinding` do to a binding. */
-	SetNamed: 45,
-	UpdateNamed: 46,
+	SetNamed: 50,
+	UpdateNamed: 51,
 
-	GetElement: 47,
+	GetElement: 52,
 	/** Reads a property and leaves the object and the key that it converted below its value. */
-	PeekElement: 48,
+	PeekElement: 53,
 	/** Reads a property and leaves only the object below its value, as the receiver of a call. */
-	ElementMethod: 49,
-	SetElement: 50,
-	UpdateElement: 51,
+	ElementMethod: 54,
+	SetElement: 55,
+	UpdateElement: 56,
 	/** Takes the object and the key, whether that is a name or not. */
-	DeleteProperty: 52,
+	DeleteProperty: 57,
 
 	/** The new value of `++` or `--` in front of its operand, on the value of that. */
-	PrefixUpdate: 53,
+	PrefixUpdate: 58,
 	/** The old value, converted to a number, and above it the new one. */
-	PostfixUpdate: 54,
+	PostfixUpdate: 59,
 
 	/** Takes the function and then its arguments. */
-	Call: 55,
+	Call: 60,
 	/** Takes the receiver, the function and then its arguments. */
-	CallMethod: 56,
+	CallMethod: 61,
 	/** How an error names the constructor that comes before the arguments, for `Construct`. */
-	ConstructorText: 57,
+	ConstructorText: 62,
 	/** Takes the constructor, its arguments and then its `ConstructorText`. */
-	Construct: 58,
+	Construct: 63,
 
 	/** Gives the last of two values. Its operand is 1 if the first one is of the same list. */
-	Comma: 59,
+	Comma: 64,
 	/**
 	 * Store the value of a logical assignment, which stays where it is. They take what they
 	 * store to from below the value that decided about it.
 	 */
-	AssignNamed: 60,
-	AssignElement: 61,
+	AssignNamed: 65,
+	AssignElement: 66,
 
 	/** The end of an expression whose value nothing uses. */
-	Drop: 62,
-	Return: 63,
-	Throw: 64,
+	Drop: 67,
+	Return: 68,
+	Throw: 69,
 
 	// Every operation from here on makes blocks. What they do is at the position of the whole
 	// expression or statement, but for a link of an optional chain.
 	/** Goes on with the right operand, or skips it for the value on the left. */
-	And: 65,
-	Or: 66,
-	Coalesce: 67,
+	And: 70,
+	Or: 71,
+	Coalesce: 72,
 	/** Its operand is 1 if the right operand is an assignment to the left one. */
-	EndLogical: 68,
+	EndLogical: 73,
 	/** `test ? value : value`, where the test comes first. */
-	Choose: 69,
-	Otherwise: 70,
-	EndChoose: 71,
+	Choose: 74,
+	Otherwise: 75,
+	EndChoose: 76,
 	/** Skips the rest of an optional chain for a value that is null or undefined. */
-	Chain: 72,
+	Chain: 77,
 	/** Does so for another value further on in the chain. */
-	ChainLink: 73,
+	ChainLink: 78,
 	/** The value of a chain, which is undefined if something skipped the rest of it. */
-	EndChain: 74,
+	EndChain: 79,
 	/** The value of a chain that ends in a `DeleteProperty`, right before this. */
-	EndDeleteChain: 75,
+	EndDeleteChain: 80,
 
-	If: 76,
-	Else: 77,
-	EndIf: 78,
+	If: 81,
+	Else: 82,
+	EndIf: 83,
 	/** The test comes first. */
-	While: 79,
-	WhileBody: 80,
-	EndWhile: 81,
+	While: 84,
+	WhileBody: 85,
+	EndWhile: 86,
 	/** The body comes first. */
-	Do: 82,
-	DoTest: 83,
-	EndDo: 84,
+	Do: 87,
+	DoTest: 88,
+	EndDo: 89,
 	/** The test comes first, if there is one, and then the update, which runs after the body. */
-	For: 85,
-	ForTest: 86,
+	For: 90,
+	ForTest: 91,
 	/** In place of `ForTest` without a test. */
-	ForEver: 87,
-	ForBody: 88,
-	EndFor: 89,
+	ForEver: 92,
+	ForBody: 93,
+	EndFor: 94,
 	/** A statement that isn't a loop and that has labels. */
-	Label: 90,
-	EndLabel: 91,
+	Label: 95,
+	EndLabel: 96,
 	/** To the end of a loop or of a statement with a label. */
-	Break: 92,
+	Break: 97,
 	/** To what a loop does after its body. */
-	Continue: 93,
+	Continue: 98,
 } as const;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
@@ -189,22 +202,24 @@ export const OperandKind = {
 	none: 0,
 	/** The slot of a local. */
 	local: 1,
+	/** The slot of a local, or `~slot` of a name from outside the function. */
+	binding: 2,
 	/** The number itself. */
-	integer: 2,
+	integer: 3,
 	/** An index into the constants of the body. */
-	constant: 3,
+	constant: 4,
 	/** An index into the names of the body. */
-	name: 4,
+	name: 5,
 	/** 0 or 1. */
-	boolean: 5,
+	boolean: 6,
 	/** How many arguments the operation takes, besides what it always does. */
-	arguments: 6,
+	arguments: 7,
 	/** How many arguments lie above what the operation is about. It takes none of them. */
-	depth: 7,
+	depth: 8,
 	/** How many operations further on the region ends that the operation starts. */
-	span: 8,
+	span: 9,
 	/** How many of the statements that a jump can leave are around the operation and inside its own. */
-	target: 9,
+	target: 10,
 } as const;
 
 export interface Operation {
@@ -220,6 +235,11 @@ export interface Operation {
 	readonly ssa?: keyof typeof Op;
 	/** An operator as it is spelled in the source. */
 	readonly symbol?: string;
+	/**
+	 * If its result isn't always a value to compute with: the operations that can take that,
+	 * which they do as the first of what they take.
+	 */
+	readonly takenBy?: ReadonlyArray<HirOp>;
 	/** For the end of a region: the operations that can have started it. */
 	readonly ends?: ReadonlyArray<HirOp>;
 	/** The operation that has to have started the innermost region around this one. */
@@ -297,11 +317,19 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	Boolean: value(OperandKind.boolean),
 	Null: value(OperandKind.none),
 	Undefined: value(OperandKind.none),
-	ReadBinding: value(OperandKind.local),
-	DeleteBinding: value(OperandKind.local),
+	ReadBinding: value(OperandKind.binding),
+	ProbeBinding: value(OperandKind.binding),
+	CalleeBinding: { ...value(OperandKind.binding), takenBy: [HirOp.Call] },
+	BindingTarget: {
+		...value(OperandKind.binding),
+		takenBy: [HirOp.SetBinding, HirOp.DeleteBinding],
+	},
+	DeleteBinding: effect(1, 1, OperandKind.binding),
 	InitializeBinding: effect(1, 0, OperandKind.local),
-	WriteBinding: effect(1, 1, OperandKind.local),
-	UpdateBinding: effect(2, 1, OperandKind.local),
+	WriteBinding: effect(1, 1, OperandKind.binding),
+	SetBinding: effect(2, 1, OperandKind.binding),
+	UpdateBinding: effect(2, 1, OperandKind.binding),
+	BindingName: effect(1, 1),
 	GetNamed: effect(1, 1, OperandKind.name),
 	PeekNamed: effect(1, 2, OperandKind.name),
 	NamedTarget: effect(1, 1, OperandKind.name),
@@ -410,11 +438,13 @@ export const Header = {
 	stack: 6,
 	operations: 7,
 	locals: 8,
-	names: 9,
-	constants: 10,
+	/** How many names from outside the function it uses. */
+	outers: 9,
+	names: 10,
+	constants: 11,
 } as const;
 
-export const HEADER_LENGTH = 11;
+export const HEADER_LENGTH = 12;
 
 export const BodyFlag = { strict: 1 } as const;
 
@@ -443,10 +473,15 @@ export function encodeLocalName(name: number, kind: LocalKind): number {
 }
 
 /**
- * The finished HIR of one function: header, words, positions, locals, names and constants in
- * one exact range. Positions count from the start of the function and names from the first one
- * it uses, so the same text gives the same body wherever it is in a module. Only the names
- * themselves are numbers of a table that others share, which `detach` replaces by their text.
+ * The finished HIR of one function: header, words, positions, locals, outer names, names and
+ * constants in one exact range. Positions count from the start of the function and names from
+ * the first one it uses, so the same text gives the same body wherever it is in a module. Only
+ * the names themselves are numbers of a table that others share, which `detach` replaces by
+ * their text.
+ *
+ * What a name from outside the function stands for depends on the code around it, so that isn't
+ * in here. An outer slot is only the index of its name, once for all uses of that. Whoever
+ * lowers the body gives an answer for each slot.
  */
 export type SealedBody = Readonly<Int32Array>;
 
@@ -463,10 +498,11 @@ export function writeConstant(to: Int32Array, at: number, constant: number): voi
 function layoutOf(body: SealedBody) {
 	const positions = HEADER_LENGTH + body[Header.operations]!;
 	const locals = positions + body[Header.operations]!;
-	const names = locals + LOCAL_LENGTH * body[Header.locals]!;
+	const outers = locals + LOCAL_LENGTH * body[Header.locals]!;
+	const names = outers + body[Header.outers]!;
 	const constants = names + body[Header.names]!;
 	const length = constants + 2 * body[Header.constants]!;
-	return { positions, locals, names, constants, length };
+	return { positions, locals, outers, names, constants, length };
 }
 
 function fail(rule: string): never {
@@ -501,17 +537,19 @@ export class BodyReader {
 	readonly operations = HEADER_LENGTH;
 	readonly positions: number;
 	readonly locals: number;
+	readonly outers: number;
 	readonly names: number;
 	readonly constants: number;
 	#at = HEADER_LENGTH - 1;
 
 	constructor(body: SealedBody, table: NameTable) {
 		if (body[Header.table] !== table.id) throw new NameTableError(body, table);
-		const { positions, locals, names, constants } = layoutOf(body);
+		const { positions, locals, outers, names, constants } = layoutOf(body);
 		this.#body = body;
 		this.#table = table;
 		this.positions = positions;
 		this.locals = locals;
+		this.outers = outers;
 		this.names = names;
 		this.constants = constants;
 	}
@@ -564,6 +602,16 @@ export class BodyReader {
 		return this.#body[this.locals + LOCAL_LENGTH * slot + field]!;
 	}
 
+	/** The index in the body of the name that an outer slot stands for. */
+	outerName(slot: number): number {
+		return this.#body[this.outers + slot]!;
+	}
+
+	/** The name of the local or the outer slot that `operand` is. */
+	bindingName(operand: number): string {
+		return this.name(operand < 0 ? this.outerName(~operand) : this.localName(operand));
+	}
+
 	/** The number that the table of the body has for one of its names. */
 	tableName(index: number): number {
 		return this.#body[this.names + index]!;
@@ -579,6 +627,18 @@ export class BodyReader {
 		halves[1] = this.#body[at + 1]!;
 		return double[0]!;
 	}
+}
+
+const NOTHING: ReadonlyArray<string> = [];
+
+/** The names from outside the function that `body` needs an answer for, by their slot. */
+export function outerNames(body: SealedBody, table: NameTable): ReadonlyArray<string> {
+	if (body[Header.outers] === 0) return NOTHING;
+	const reader = new BodyReader(body, table);
+	const texts: Array<string> = [];
+	for (let slot = 0; slot < reader.header(Header.outers); slot++)
+		texts.push(reader.bindingName(~slot));
+	return texts;
 }
 
 /** A body that belongs to no table, for another worker or for storage. */

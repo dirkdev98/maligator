@@ -1,75 +1,121 @@
 import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parseModule } from "meriyah";
+import { parseModule, parseScript } from "meriyah";
+import type { ESTree } from "meriyah";
 import { beforeAll, expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
-import { BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
-import { lowerBody } from "../../src/compiler/frontend/lower.ts";
+import { Header } from "../../src/compiler/frontend/hir.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { locate, optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
-import type {
-	LoweredDeclaration,
-	OptimizeDeclarationInputs,
-} from "../../src/compiler/lowered-declaration.ts";
-import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
-import { compareFrontends, MODULE, SLOPPY, withoutReceiver } from "./frontend-testing.ts";
-import { repositoryRoot, sha256 } from "./program.ts";
+import type { LoweredDeclaration } from "../../src/compiler/lowered-declaration.ts";
+import {
+	controlModule,
+	lowered,
+	MODULE,
+	SLOPPY,
+	withoutReceiver,
+} from "./frontend-testing.ts";
+import { repositoryRoot } from "./program.ts";
 
-interface Excerpt {
-	readonly at: string;
-	readonly source: string;
+/** A function declaration at the top level of a module. */
+interface TopLevelFunction {
+	readonly name: string;
+	readonly start: number;
+	readonly end: number;
+	readonly exported: boolean;
 }
 
-function topLevelDeclarations(): Array<Excerpt> {
+interface SourceModule {
+	readonly file: string;
+	readonly text: string;
+	readonly functions: ReadonlyArray<TopLevelFunction>;
+}
+
+type Control = ReturnType<typeof controlModule>;
+
+/** The modules in `src` without their types. */
+function sourceModules(): Array<SourceModule> {
 	const root = path.join(repositoryRoot, "src");
-	const excerpts: Array<Excerpt> = [];
-	for (const file of readdirSync(root, { recursive: true, encoding: "utf8" }).sort()) {
-		if (!file.endsWith(".ts") || file.endsWith(".d.ts")) continue;
-		const text = stripCompactTypes(readFileSync(path.join(root, file), "utf8"), file);
-		for (const statement of parseModule(text, { ranges: true, next: true }).body) {
-			const declaration =
-				statement.type === "ExportNamedDeclaration" ||
-				statement.type === "ExportDefaultDeclaration"
-					? statement.declaration
-					: statement;
-			if (declaration?.type !== "FunctionDeclaration") continue;
-			// The candidate accepts standalone bodies. Keep the declaration's spelling after erasure.
-			excerpts.push({
-				at: `${file}:${declaration.start}`,
-				source: text.slice(declaration.start, declaration.end),
+	return readdirSync(root, { recursive: true, encoding: "utf8" })
+		.sort()
+		.filter((file) => file.endsWith(".ts") && !file.endsWith(".d.ts"))
+		.map((file) => {
+			const text = stripCompactTypes(readFileSync(path.join(root, file), "utf8"), file);
+			const { body } = parseModule(text, { ranges: true, next: true });
+			const functions = body.flatMap((statement) => {
+				const declaration = declarationOf(statement);
+				if (declaration?.type !== "FunctionDeclaration") return [];
+				const { id, start, end } = declaration;
+				return [
+					{
+						name: id!.name,
+						start: start!,
+						end: end!,
+						exported: statement !== declaration,
+					},
+				];
 			});
-		}
-	}
-	return excerpts;
+			return { file, text, functions };
+		});
 }
 
-function candidateDeclarations(
-	program: ParsedProgram,
-	inputs: OptimizeDeclarationInputs,
+function declarationOf(statement: ESTree.Node): ESTree.Node | null | undefined {
+	return statement.type === "ExportNamedDeclaration" ||
+		statement.type === "ExportDefaultDeclaration"
+		? statement.declaration
+		: statement;
+}
+
+/**
+ * The module as a script, with spaces for its imports and for the words that export something, so
+ * that everything else stays where it is. The names that it imports are global then. A module
+ * that needs `import.meta` or `await` outside of functions can't be one.
+ */
+function asScript({ file, text, functions }: SourceModule): SourceModule | undefined {
+	let script = text;
+	for (const statement of parseModule(text, { ranges: true, next: true }).body) {
+		const isModuleOnly = /^(Import|Export)/.test(statement.type);
+		if (!isModuleOnly) continue;
+		const declaration = declarationOf(statement);
+		const end =
+			declaration && declaration !== statement ? declaration.start : statement.end;
+		const spaces = text.slice(statement.start, end).replaceAll(/[^\n]/g, " ");
+		script = script.slice(0, statement.start) + spaces + script.slice(end);
+	}
+	try {
+		parseScript(script, { next: true });
+	} catch {
+		return undefined;
+	}
+	return {
+		file,
+		text: script,
+		functions: functions.map((each) => ({ ...each, exported: false })),
+	};
+}
+
+/** The record of a function that `program` has alone, with the control's answers for its names. */
+function candidateDeclaration(
+	{ functions, names }: ParsedProgram,
+	{ start, exported }: TopLevelFunction,
+	control: Control,
 	identity: string,
-): ReadonlyArray<LoweredDeclaration> {
-	return program.functions.map(({ body, start }) => {
-		const reader = new BodyReader(body, program.names);
-		const name = reader.name(reader.header(Header.name));
-		const { ir, names, initializers } = lowerBody(body, program.names, {
-			family: name,
-			origin: start,
-			fixedBuiltins: !inputs.mutablePrimordials,
-		});
-		return {
-			name,
-			identity,
-			origin: locate(inputs.lineStarts, start),
-			start,
-			end: start + reader.header(Header.length),
-			families: new Map([[name, { ir, owner: null, exported: false, initializers }]]),
-			names,
-		};
-	});
+): LoweredDeclaration {
+	const [{ body }] = functions as [ParsedProgram["functions"][number]];
+	const { ir, names: texts, initializers } = lowered(body, names, start, control);
+	return {
+		name: ir.name,
+		identity,
+		origin: locate(control.inputs.lineStarts, start),
+		start,
+		end: start + body[Header.length]!,
+		families: new Map([[ir.name, { ir, owner: null, exported, initializers }]]),
+		names: texts,
+	};
 }
 
 function beforeDifferences(candidate: LoweredDeclaration, control: LoweredDeclaration) {
@@ -109,73 +155,79 @@ function withoutUnusedReceiver(declaration: LoweredDeclaration): LoweredDeclarat
 	return { ...declaration, families };
 }
 
-function controlDeclarations(source: string, options: ParseOptions) {
-	return lowerModuleDeclarations("main.js", "dependency", source, {
-		digest: sha256,
-		...(options.goal === "script"
-			? { script: options.strict ? "strict" : "sloppy" }
-			: {}),
-	});
-}
-
-let excerpts: Array<Excerpt>;
+let modules: Array<SourceModule>;
 beforeAll(() => {
-	excerpts = topLevelDeclarations();
+	modules = sourceModules();
 });
 
 test.for([
-	["Module", MODULE],
-	["sloppy Script", SLOPPY],
-] as const)(
-	"the %s declaration records and optimized results match the control",
-	([, options]) => {
-		let accepted = 0;
+	["Module", MODULE, (module: SourceModule) => module],
+	["sloppy Script", SLOPPY, asScript],
+] as const satisfies ReadonlyArray<
+	readonly [string, ParseOptions, (module: SourceModule) => SourceModule | undefined]
+>)(
+	"in each %s, the records of functions and their optimized results match the control",
+	([, options, inGoal]) => {
+		let compared = 0;
+		let outerNames = 0;
 		let withoutReceivers = 0;
 		let mentionsOfReceiver = 0;
 		const differences: Array<unknown> = [];
-		for (const { at, source } of excerpts) {
-			const program = parseProgram(source, options);
-			if (program instanceof Rejection) continue;
-			const { declarations, inputs, describesCalls } = controlDeclarations(
-				source,
-				options,
-			);
-			const controls = declarations.filter(
-				({ name, families }) => families.get(name)?.ir.kind === "function",
-			);
-			const candidates = candidateDeclarations(
-				program,
-				inputs,
-				controls[0]?.identity ?? "",
-			);
-			accepted++;
-			if (candidates.length !== 1 || controls.length !== 1) {
-				differences.push({
-					at,
-					source,
-					fields: [`declarations: ${candidates.length} vs ${controls.length}`],
-				});
-				continue;
-			}
-			const candidate = candidates[0]!;
-			const control = withoutUnusedReceiver(controls[0]!);
-			if (control !== controls[0]) withoutReceivers++;
-			if (options === SLOPPY && /this|super/.test(source)) mentionsOfReceiver++;
-			const before = beforeDifferences(candidate, control);
-			const actual = optimizeDeclaration(candidate, inputs, describesCalls);
-			const expected = optimizeDeclaration(control, inputs, describesCalls);
-			const after = (
-				["summaries", "lowered", "positions", "callSites", "revisits", "growth"] as const
-			).filter((key) => !isDeepStrictEqual(actual[key], expected[key]));
-			if (before.length > 0 || after.length > 0) {
-				const { withoutReceiver, misreadDecimal } = compareFrontends(source, options);
-				differences.push({ at, source, before, after, withoutReceiver, misreadDecimal });
+		for (const { file, text, functions } of modules.flatMap(
+			(module) => inGoal(module) ?? [],
+		)) {
+			const control = controlModule(text, options);
+			for (const each of functions) {
+				const at = `${file}:${each.start} ${each.name}`;
+				const source = text.slice(each.start, each.end);
+				const program = parseProgram(source, options);
+				if (program instanceof Rejection) {
+					if (program.kind !== "unsupported") differences.push([at, program.message]);
+					continue;
+				}
+				const original = control.declarations.find(
+					({ name, start }) => name === each.name && start === each.start,
+				);
+				if (original === undefined) {
+					differences.push([at, "the control doesn't have it"]);
+					continue;
+				}
+				const reference = withoutUnusedReceiver(original);
+				const candidate = candidateDeclaration(program, each, control, original.identity);
+				compared++;
+				outerNames += program.functions[0]!.body[Header.outers]!;
+				if (reference !== original) withoutReceivers++;
+				if (options === SLOPPY && /this|super/.test(source)) mentionsOfReceiver++;
+				const before = beforeDifferences(candidate, reference);
+				const { inputs, describesCalls } = control;
+				const actual = optimizeDeclaration(candidate, inputs, describesCalls);
+				const expected = optimizeDeclaration(reference, inputs, describesCalls);
+				const after = (
+					[
+						"summaries",
+						"lowered",
+						"positions",
+						"callSites",
+						"revisits",
+						"growth",
+					] as const
+				).filter((key) => !isDeepStrictEqual(actual[key], expected[key]));
+				if (before.length > 0 || after.length > 0)
+					differences.push([at, { before, after }]);
 			}
 		}
 		expect(differences).toEqual([]);
-		expect(accepted).toBeGreaterThan(0);
+		expect(compared).toBeGreaterThan(0);
+		expect(outerNames).toBeGreaterThan(0);
 		// The candidate rejects a real use of `this` or `super`, so every accepted mention is
 		// in a string, a comment or a longer name, where only the control makes the receiver.
 		expect(withoutReceivers).toBe(mentionsOfReceiver);
 	},
 );
+
+test("most modules are compared as a script too", () => {
+	const others = modules.filter((module) => asScript(module) === undefined);
+	expect(others.length).toBeLessThan(modules.length / 2);
+	for (const { file, text } of others)
+		expect(text, file).toMatch(/\bimport\.meta\b|\bawait\b/);
+});
