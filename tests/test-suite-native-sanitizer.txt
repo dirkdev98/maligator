@@ -69,7 +69,6 @@ tests/native/async-activation.test.ts
 tests/native/async-iterator-close.test.ts
 tests/native/bound-call-dispatch.test.ts
 tests/native/coroutine-pool.test.ts
-tests/native/constant-pool-growth.test.ts
 tests/native/eval-gc-runtime-compilation-p0.test.ts
 tests/native/exact-callback-lifetime.test.ts
 tests/native/factory-projection.test.ts

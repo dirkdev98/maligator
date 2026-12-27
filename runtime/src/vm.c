@@ -26,7 +26,6 @@
 #include "intrinsics.h"
 #include "module_loader.h"
 #include "microtask.h"
-#include "module_links.h"
 #include "object_ops.h"
 #include "promise_object.h"
 #include "perf_stats.h"
@@ -151,14 +150,13 @@ void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index) {
     // shape that can hit. Seed their ordinary IC rows once, when the function's
     // dense cache pool is created, instead of rebuilding the key and checking
     // for an empty row on every dynamic access. Precompiled shape rows exist
-    // before any function can execute, both at VM initialization and after a
-    // program splice. A later generic fallback may replace the row; the
-    // instruction's explicit bounded candidates remain its exact backup guard.
+    // before the startup functions execute. If a generic fallback replaces a
+    // row, the instruction's explicit candidates still guard it.
     mal_vm_seed_function_known_own_slot_ics(vm, function, pool);
 }
 
 static void mal_vm_materialize_precompiled_literal_shapes(
-    MalVm *vm, const MalRuntimeImage *program, i32 function_base, i32 string_base);
+    MalVm *vm, const MalRuntimeImage *program);
 
 #define MAL_COROUTINE_POOL_MAX_BYTES ((usize) 1024 * 1024)
 #define MAL_COROUTINE_POOL_MAX_BUFFER_BYTES ((usize) 64 * 1024)
@@ -434,16 +432,6 @@ void mal_vm_free_coroutine_buffer_pool(MalVm *vm) {
  */
 #define MAL_MAX_CALL_FRAMES (64 * 1024)
 
-// Keep ordinary splices in contiguous storage; overflow pages preserve cell
-// addresses when later images exhaust the initial reservation.
-#define MAL_INITIAL_STRING_CONSTANT_CAPACITY (128 * 1024)
-#define MAL_INITIAL_BIGINT_CONSTANT_CAPACITY (16 * 1024)
-
-static void mal_vm_free_constant_pages(MalConstantPages *pool) {
-    for (i32 page = 0; page < pool->count; page++) free(pool->pages[page]);
-    free(pool->pages);
-}
-
 static MalEnv *mal_env_new_storage(
     MalVm *vm, MalEnv *parent, i32 function_index, i32 count, bool compact_parent, const MalValue *values
 ) {
@@ -598,7 +586,6 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->array_join_frames = nullptr;
     memset(vm->private_append_cache, 0, sizeof(vm->private_append_cache));
     vm->key_atom_cache.string = nullptr;
-    mal_module_link_registry_init(&vm->module_links);
     vm->semantic_epochs = (MalSemanticEpochs) {
         .activity = MAL_SEMANTIC_EPOCH_INITIAL,
         .array_elements = MAL_SEMANTIC_EPOCH_INITIAL,
@@ -645,7 +632,6 @@ static MalFunction mal_vm_expand_native_function(const MalNativeFunction *row) {
     };
 }
 
-/** Phase 2: adopt immutable input tables into VM-owned, spliceable storage. */
 static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program) {
 	if (program->initialize_generated_data != nullptr) {
         program->initialize_generated_data();
@@ -654,11 +640,6 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     vm->live_runtime_image = *program;
     // Realm initialization reads the policy, so it is fixed before any intrinsic exists.
     vm->engine_policy = program->engine_policy;
-    // Links describe one image; the merged program spliced from them has none.
-    vm->live_runtime_image.module_import_count = 0;
-    vm->live_runtime_image.module_imports = nullptr;
-    vm->live_runtime_image.module_export_count = 0;
-    vm->live_runtime_image.module_exports = nullptr;
     vm->runtime_image = &vm->live_runtime_image;
 
     i32 function_count = program->function_count;
@@ -676,29 +657,23 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     i32 string_count = program->string_constant_count;
     vm->initial_string_constants = program->string_constants;
     vm->initial_string_constant_count = string_count;
-    vm->string_primary_capacity = string_count > MAL_INITIAL_STRING_CONSTANT_CAPACITY ? string_count : MAL_INITIAL_STRING_CONSTANT_CAPACITY;
-    MalString *strings = malloc(sizeof(MalString) * (usize) vm->string_primary_capacity);
+    MalString *strings = malloc(sizeof(MalString) * (usize) string_count);
     if (string_count > 0) {
         memcpy(strings, program->string_constants, sizeof(MalString) * (usize) string_count);
     }
     vm->live_runtime_image.string_constants = strings;
-    vm->string_constant_pages = (MalConstantPages) {0};
-    vm->string_atom_capacity = vm->string_primary_capacity;
-    vm->string_constant_atoms =
-        calloc((usize) vm->string_atom_capacity, sizeof(MalString *));
+    vm->string_constant_atoms = calloc((usize) string_count, sizeof(MalString *));
 
     i32 bigint_count = program->bigint_constant_count;
-    vm->bigint_primary_capacity = bigint_count > MAL_INITIAL_BIGINT_CONSTANT_CAPACITY ? bigint_count : MAL_INITIAL_BIGINT_CONSTANT_CAPACITY;
-    MalBigInt *bigints = malloc(sizeof(MalBigInt) * (usize) vm->bigint_primary_capacity);
+    MalBigInt *bigints = malloc(sizeof(MalBigInt) * (usize) bigint_count);
     if (bigint_count > 0) {
         memcpy(bigints, program->bigint_constants, sizeof(MalBigInt) * (usize) bigint_count);
     }
     vm->live_runtime_image.bigint_constants = bigints;
-    vm->bigint_constant_pages = (MalConstantPages) {0};
 
     i32 literal_template_count = program->literal_template_data_count;
-    vm->literal_template_capacity = literal_template_count > 0 ? literal_template_count : 1;
-    u32 *literal_templates = malloc(sizeof(u32) * (usize) vm->literal_template_capacity);
+    i32 literal_template_capacity = literal_template_count > 0 ? literal_template_count : 1;
+    u32 *literal_templates = malloc(sizeof(u32) * (usize) literal_template_capacity);
     if (literal_template_count > 0) {
         memcpy(literal_templates, program->literal_template_data,
                sizeof(u32) * (usize) literal_template_count);
@@ -706,9 +681,9 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     vm->live_runtime_image.literal_template_data = literal_templates;
 
     i32 cjs_module_count = program->cjs_module_count;
-    vm->cjs_module_capacity = cjs_module_count > 0 ? cjs_module_count : 1;
+    i32 cjs_module_capacity = cjs_module_count > 0 ? cjs_module_count : 1;
     i32 *cjs_module_function_indices =
-        malloc(sizeof(i32) * (usize) vm->cjs_module_capacity);
+        malloc(sizeof(i32) * (usize) cjs_module_capacity);
     if (cjs_module_count > 0) {
         memcpy(
             cjs_module_function_indices,
@@ -736,30 +711,26 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     }
     vm->live_runtime_image.source_builtin_providers = providers;
     i32 file_count = program->file_count;
-    vm->file_capacity = file_count > 0 ? file_count : 1;
-    const char **files = malloc(sizeof(char *) * (usize) vm->file_capacity);
+    i32 file_capacity = file_count > 0 ? file_count : 1;
+    const char **files = malloc(sizeof(char *) * (usize) file_capacity);
     if (file_count > 0) {
         memcpy(files, program->files, sizeof(char *) * (usize) file_count);
     }
     vm->live_runtime_image.files = files;
     vm->file_string_atoms = calloc(
-        (usize) vm->file_capacity, sizeof(MalString *));
+        (usize) file_capacity, sizeof(MalString *));
 
-    vm->source_position_capacity = 0;
     if (!program->reads_source_positions) {
         i32 source_position_count = program->source_position_count;
-        vm->source_position_capacity = source_position_count > 0 ? source_position_count : 1;
+        i32 source_position_capacity = source_position_count > 0 ? source_position_count : 1;
         MalSourcePos *source_positions = malloc(
-            sizeof(MalSourcePos) * (usize) vm->source_position_capacity);
+            sizeof(MalSourcePos) * (usize) source_position_capacity);
         if (source_position_count > 0) {
             memcpy(source_positions, program->source_positions,
                    sizeof(MalSourcePos) * (usize) source_position_count);
         }
         vm->live_runtime_image.source_positions = source_positions;
     }
-	vm->function_cjs_module_bases =
-		calloc((usize) vm->function_capacity, sizeof(i32));
-    vm->cjs_module_bases_vary = false;
     vm->call_entries = calloc((usize) vm->function_capacity, sizeof(MalCompiledFunction));
     for (i32 i = 0; i < function_count; i++) mal_vm_refresh_call_entry(vm, i);
 }
@@ -972,7 +943,7 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     // A guarded own-slot load may execute before its source allocation site.
     // Build only those named literal shapes now, after their canonical atoms
     // exist, so both compiled and interpreted guards can hit on first use.
-    mal_vm_materialize_precompiled_literal_shapes(vm, program, 0, 0);
+    mal_vm_materialize_precompiled_literal_shapes(vm, program);
     for (u32 i = 0; i < MAL_HOT_KEY_COUNT; i++) {
         vm->hot_intrinsic_keys[i] = nullptr;
     }
@@ -1016,7 +987,6 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
             vm->cjs_registry[i] = (MalCjsModuleSlot) {
                 .module_object = mal_value_new_undefined(),
                 .loaded = false,
-                .alias = -1,
             };
         }
     } else {
@@ -1039,7 +1009,6 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 	mal_vm_init_execution_state(vm, program);
 	mal_vm_init_language_state(vm, program);
 	// The first image of a relocatable program links nothing in; it only publishes.
-	mal_vm_publish_module_exports(vm, program, nullptr, 0);
 	if (program->initialize_isolate != nullptr) program->initialize_isolate(vm);
 }
 
@@ -1122,15 +1091,10 @@ MalValue mal_vm_cjs_new_module(
 
 MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename,
     MalValue dirname, MalValue parent, bool main) {
-    if (vm->cjs_module_bases_vary) {
-        i32 caller_function_index = mal_vm_innermost_function(vm);
-        if (caller_function_index >= 0) id += vm->function_cjs_module_bases[caller_function_index];
-    }
     if (id < 0 || id >= vm->runtime_image->cjs_module_count) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "invalid CommonJS module id");
         return mal_value_new_undefined();
     }
-    if (vm->cjs_registry[id].alias >= 0) id = vm->cjs_registry[id].alias;
 
     MalCjsModuleSlot *slot = &vm->cjs_registry[id];
     MalKey exports_key = mal_intrinsic_string_key(vm, (const byte *) "exports");
@@ -1163,8 +1127,6 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
         mal_gc_unroot(&args_span);
         return MAL_VALUE_UNDEFINED;
     }
-    // Reading a user-defined parent.children can run code and grow the registry.
-    slot = &vm->cjs_registry[id];
     slot->module_object = args[Module];
     slot->loaded = true;
 #if MAL_REALMS
@@ -1191,8 +1153,6 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
             && vm->completion.kind != MAL_COMPLETION_THROW)
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to module.loaded");
     }
-    // The body may splice in another image, which reallocates the registry.
-    slot = &vm->cjs_registry[id];
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         // Node removes a module whose evaluation failed. A later require must run
         // a fresh module object rather than return this attempt's partial exports.
@@ -1342,18 +1302,12 @@ void mal_vm_free(MalVm *vm) {
     free(vm->globals);
 #endif
     free(vm->cjs_registry);
-    free(vm->function_cjs_module_bases);
     free(vm->call_entries);
-    mal_module_link_registry_free(&vm->module_links);
 
-    // The VM-owned constant/template tables (the instruction/code-unit data their
-    // rows point at is owned elsewhere — static, or the caller's loaded runtime image).
     if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
     free(vm->string_constant_atoms);
     free((MalString *) vm->live_runtime_image.string_constants);
     free((MalBigInt *) vm->live_runtime_image.bigint_constants);
-    mal_vm_free_constant_pages(&vm->string_constant_pages);
-    mal_vm_free_constant_pages(&vm->bigint_constant_pages);
     free((u32 *) vm->live_runtime_image.literal_template_data);
     free((i32 *) vm->live_runtime_image.cjs_module_function_indices);
     for (i32 i = 0; i < vm->live_runtime_image.source_builtin_provider_count; i++) {
@@ -1448,402 +1402,10 @@ void mal_vm_free(MalVm *vm) {
     mal_vm_detach_entry_stack_limit(vm);
 }
 
-// Rebase a spliced instruction's references into the merged tables. Function
-// indices, global slots, and string/bigint constant indices shift by the base
-// table sizes; register operands and IP-relative fields are function-local and
-// untouched. Side data lives in the loaded arena (mutable); static runtime images
-// never pass through this splice path. Mirrors the reference list in
-// src/compiler/target/program-image-codec.ts.
-static i32 mal_vm_rebase_value_operand(i32 operand, i32 string_base) {
-    if (operand >= 0) return operand;
-    if (operand > MAL_VALUE_OPERAND_STRING_BASE || operand < MAL_VALUE_OPERAND_STRING_MIN) {
-        return operand;
-    }
-    i32 index = MAL_VALUE_OPERAND_STRING_BASE - operand;
-    return MAL_VALUE_OPERAND_STRING_BASE - (index + string_base);
-}
-
-static bool mal_vm_rebased_operand_fits(i32 operand, i32 string_base) {
-    if (operand > MAL_VALUE_OPERAND_STRING_BASE || operand < MAL_VALUE_OPERAND_STRING_MIN)
-        return true;
-    return (i64) MAL_VALUE_OPERAND_STRING_BASE - operand + string_base <=
-        MAL_VALUE_OPERAND_MAX_PAYLOAD;
-}
-
-static bool mal_vm_constant_operands_fit(
-    const MalRuntimeImage *loaded, i32 string_base, i32 new_strings
-) {
-    if ((u32) new_strings <= (UINT32_MAX >> 6) + 1) return true;
-    for (i32 f = 0; f < loaded->function_count; f++) {
-        const MalFunction *fn = &loaded->functions[f];
-        for (i32 k = 0; k < fn->instruction_count; k++) {
-            const MalInstruction *in = &fn->instructions[k];
-            const i32 *arguments = nullptr;
-            i32 count = 0;
-            switch (in->opcode) {
-                case MAL_OP_PREPARED_STRING_COMPARE:
-                    if ((i64) (in->as.prepared_string_compare.locale_options >> 6) +
-                            string_base > (UINT32_MAX >> 6)) return false;
-                    break;
-                case MAL_OP_CALL: {
-                    if (!mal_vm_rebased_operand_fits(in->as.call.callee, string_base) ||
-                        !mal_vm_rebased_operand_fits(in->as.call.this_value, string_base)) return false;
-                    const i32 *data = fn->instruction_data + in->as.call.data_offset;
-                    arguments = data + 3 + data[2];
-                    count = data[0];
-                    break;
-                }
-                case MAL_OP_CALL_KNOWN: {
-                    if (!mal_vm_rebased_operand_fits(in->as.call_known.this_value, string_base)) return false;
-                    const i32 *data = fn->instruction_data + in->as.call_known.data_offset;
-                    arguments = data + 1;
-                    count = data[0];
-                    break;
-                }
-                case MAL_OP_CONSTRUCT: {
-                    if (!mal_vm_rebased_operand_fits(in->as.construct.callee, string_base)) return false;
-                    const i32 *data = fn->instruction_data + in->as.construct.data_offset;
-                    arguments = data + 3;
-                    count = data[0];
-                    break;
-                }
-                default: break;
-            }
-            for (i32 argument = 0; argument < count; argument++)
-                if (!mal_vm_rebased_operand_fits(arguments[argument], string_base)) return false;
-        }
-    }
-    return true;
-}
-
-static void mal_vm_rebase_instruction(
-    MalInstruction *in, i32 *instruction_data, i32 fn_base, const i32 *global_remap,
-    i32 string_base, i32 bigint_base, i32 template_base
-) {
-    switch (in->opcode) {
-        case MAL_OP_WITH_ENTER:
-            in->as.with_enter.function_index += fn_base;
-            break;
-        case MAL_OP_WITH_CAPTURE_OBJECT:
-            in->as.with_capture_object.function_index += fn_base;
-            break;
-        case MAL_OP_CREATE_FUNCTION:
-            in->as.create_function.function_index += fn_base;
-            break;
-        case MAL_OP_GUARD_FUNCTION_INDEX:
-            in->as.guard_function_index.function_index += fn_base;
-            break;
-        case MAL_OP_GUARD_CLOSURE_ENVIRONMENT:
-            in->as.guard_closure_environment.function_index += fn_base;
-            // Negative owners are per-iteration scope ids, as for LOAD_CAPTURED below.
-            if (in->as.guard_closure_environment.owner_function_index >= 0) {
-                in->as.guard_closure_environment.owner_function_index += fn_base;
-            }
-            break;
-        case MAL_OP_GUARD_BASE_CONSTRUCTOR_LAYOUT: {
-            in->as.guard_base_constructor_layout.function_index += fn_base;
-            i32 *data = &instruction_data[
-                in->as.guard_base_constructor_layout.data_offset];
-            if (data[2] >= 0) data[2] += string_base;
-            if (data[3] >= 0) data[3] += fn_base;
-            for (i32 index = 0; index < data[0]; index++) data[4 + index] += string_base;
-            break;
-        }
-        // owner_function_index is either a real function index (>= 0, rebased
-        // like every other) or a synthetic per-iteration loop-scope id (< 0,
-        // assigned by nextLoopScopeId--). The negative ids are matched within a
-        // single module's env chain (closures never cross module boundaries), so
-        // they are stable across a splice and must NOT be shifted — adding
-        // fn_base would desync them from their ENV_PUSH/COPY envs (whose scopeId
-        // is likewise left untouched).
-        case MAL_OP_LOAD_CAPTURED:
-            if (in->as.load_captured.owner_function_index >= 0) {
-                in->as.load_captured.owner_function_index += fn_base;
-            }
-            break;
-        case MAL_OP_STORE_CAPTURED:
-            if (in->as.store_captured.owner_function_index >= 0) {
-                in->as.store_captured.owner_function_index += fn_base;
-            }
-            break;
-        case MAL_OP_CREATE_PRIVATE_NAMES:
-            if (in->as.create_private_names.owner_function_index >= 0) {
-                in->as.create_private_names.owner_function_index += fn_base;
-            }
-            break;
-        case MAL_OP_LOAD_GLOBAL_INDEX:
-            in->as.load_global_index.index = global_remap[in->as.load_global_index.index];
-            break;
-        case MAL_OP_LOAD_GLOBAL:
-            in->as.load_global.index = global_remap[in->as.load_global.index];
-            break;
-        case MAL_OP_STORE_GLOBAL:
-            in->as.store_global.index = global_remap[in->as.store_global.index];
-            break;
-        case MAL_OP_CREATE_STRING:
-            in->as.create_string.string_index += string_base;
-            break;
-        case MAL_OP_PREPARED_STRING_COMPARE: {
-            u32 plan = in->as.prepared_string_compare.locale_options;
-            in->as.prepared_string_compare.locale_options =
-                (((plan >> 6) + (u32) string_base) << 6) | (plan & 63);
-            break;
-        }
-        case MAL_OP_LOAD_PROPERTY_STATIC:
-        case MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE:
-        case MAL_OP_LOAD_PROPERTY_STATIC_ARRAY_LENGTH:
-            in->as.load_property_static.string_index += string_base;
-            break;
-        case MAL_OP_LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT: {
-            i32 *data = instruction_data +
-                in->as.load_property_static_known_own_slot.data_offset;
-            data[0] += string_base;
-            i32 candidate_count = data[1];
-            for (i32 index = 0; index < candidate_count; index++) {
-                data[2 + index * 3] += fn_base;
-            }
-            break;
-        }
-        case MAL_OP_STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT: {
-            i32 *data = instruction_data +
-                in->as.store_property_static_known_own_slot.data_offset;
-            data[0] += string_base;
-            i32 candidate_count = data[1];
-            for (i32 index = 0; index < candidate_count; index++) {
-                data[2 + index * 3] += fn_base;
-            }
-            break;
-        }
-        case MAL_OP_SELECT_SHAPE_CASE: {
-            i32 *data = instruction_data + in->as.select_shape_case.data_offset;
-            for (i32 index = 0; index < in->as.select_shape_case.candidate_count; index++) {
-                data[index * 2] += fn_base;
-            }
-            break;
-        }
-        case MAL_OP_LOAD_PROPERTY_STATIC_SHAPE_CASE: {
-            i32 *data = instruction_data +
-                in->as.load_property_static_shape_case.data_offset;
-            data[0] += string_base;
-            break;
-        }
-        case MAL_OP_PROBE_READ: {
-            i32 *data = instruction_data + in->as.probe_read.data_offset;
-            if (mal_vm_probe_read_kind_named((u8) data[1])) data[2] += string_base;
-            break;
-        }
-        case MAL_OP_STORE_PROPERTY_STATIC:
-            in->as.store_property_static.string_index += string_base;
-            break;
-        case MAL_OP_CREATE_BIGINT:
-            in->as.create_bigint.bigint_index += bigint_base;
-            break;
-        case MAL_OP_INSTANTIATE_LITERAL_TEMPLATE:
-            in->as.instantiate_literal_template.template_offset += template_base;
-            if (in->as.instantiate_literal_template.cache_slot >= 0)
-                in->as.instantiate_literal_template.cache_slot =
-                    global_remap[in->as.instantiate_literal_template.cache_slot];
-            break;
-        case MAL_OP_QUERY_STATIC_DATA:
-            instruction_data[in->as.query_static_data.data_offset] += template_base;
-            break;
-        case MAL_OP_LOAD_UNDECLARED:
-            in->as.load_undeclared.name_string_index += string_base;
-            break;
-        case MAL_OP_LOAD_GLOBAL_PROPERTY:
-            in->as.load_global_property.name_string_index += string_base;
-            break;
-        case MAL_OP_STORE_GLOBAL_PROPERTY:
-            in->as.store_global_property.name_string_index += string_base;
-            break;
-        case MAL_OP_DECLARE_GLOBAL_LEXICAL:
-            in->as.declare_global_lexical.name_string_index += string_base;
-            in->as.declare_global_lexical.index = global_remap[in->as.declare_global_lexical.index];
-            break;
-        case MAL_OP_GLOBAL_BINDING_QUERY:
-            in->as.global_binding_query.name_string_index += string_base;
-            break;
-        case MAL_OP_INIT_GLOBAL_VARS: {
-            i32 *data = instruction_data + in->as.init_global_vars.data_offset;
-            for (i32 i = 0; i < data[0]; i++) {
-                data[i + 1] += string_base;
-            }
-            break;
-        }
-        case MAL_OP_THROW_IF_TDZ:
-            in->as.throw_if_tdz.name_string_index += string_base;
-            break;
-        case MAL_OP_WITH_GET:
-            in->as.with_get.name_string_index += string_base;
-            break;
-        case MAL_OP_WITH_RESOLVE_BASE:
-            in->as.with_resolve_base.name_string_index += string_base;
-            break;
-        case MAL_OP_WITH_SET:
-            in->as.with_set.name_string_index += string_base;
-            break;
-        case MAL_OP_CREATE_OBJECT_SHAPED: {
-            i32 *data = instruction_data + in->as.create_object_shaped.data_offset;
-            i32 count = data[0];
-            i32 *keys = &data[1];
-            for (i32 i = 0; i < count; i++) {
-                if (keys[i] >= 0) keys[i] += string_base;
-            }
-            break;
-        }
-        case MAL_OP_CREATE_TEMPLATE_OBJECT: {
-            in->as.create_template_object.cache_slot = global_remap[in->as.create_template_object.cache_slot];
-            i32 *data = instruction_data + in->as.create_template_object.data_offset;
-            i32 count = data[0];
-            i32 *cooked = &data[1];
-            i32 *raw = &data[1 + count];
-            for (i32 i = 0; i < count; i++) {
-                if (cooked[i] >= 0) { // -1 = undefined cooked (invalid escape)
-                    cooked[i] += string_base;
-                }
-                raw[i] += string_base;
-            }
-            break;
-        }
-        case MAL_OP_CREATE_MODULE_NAMESPACE: {
-            if (in->as.create_module_namespace.cache_slot >= 0)
-                in->as.create_module_namespace.cache_slot =
-                    global_remap[in->as.create_module_namespace.cache_slot];
-            i32 *data = instruction_data + in->as.create_module_namespace.data_offset;
-            i32 count = data[0];
-            i32 *names = &data[1];
-            i32 *slots = &data[1 + count];
-            for (i32 i = 0; i < count; i++) {
-                names[i] += string_base;
-                slots[i] = global_remap[slots[i]];
-            }
-            break;
-        }
-        case MAL_OP_CALL: {
-            in->as.call.callee = mal_vm_rebase_value_operand(in->as.call.callee, string_base);
-            in->as.call.this_value = mal_vm_rebase_value_operand(in->as.call.this_value, string_base);
-            i32 *data = instruction_data + in->as.call.data_offset;
-            if (data[1] >= 0) {
-                data[1] += fn_base;
-            }
-            for (i32 i = 0; i < data[2]; i++) {
-                data[i + 3] += fn_base;
-            }
-            for (i32 i = 0; i < data[0]; i++) {
-                i32 operand = i + 3 + data[2];
-                data[operand] = mal_vm_rebase_value_operand(data[operand], string_base);
-            }
-            break;
-        }
-        case MAL_OP_CALL_KNOWN: {
-            in->as.call_known.this_value = mal_vm_rebase_value_operand(
-                in->as.call_known.this_value, string_base);
-            i32 *data = instruction_data + in->as.call_known.data_offset;
-            for (i32 i = 0; i < data[0]; i++) {
-                data[i + 1] = mal_vm_rebase_value_operand(data[i + 1], string_base);
-            }
-            break;
-        }
-        case MAL_OP_CONSTRUCT: {
-            in->as.construct.callee = mal_vm_rebase_value_operand(in->as.construct.callee, string_base);
-            i32 *data = instruction_data + in->as.construct.data_offset;
-            if (data[1] >= 0) {
-                data[1] += fn_base;
-            }
-            for (i32 i = 0; i < data[0]; i++) {
-                data[i + 3] = mal_vm_rebase_value_operand(data[i + 3], string_base);
-            }
-            break;
-        }
-        default:
-            break;
-    }
-}
-
-static bool mal_vm_rebase_literal_templates(
-    u32 *data, i32 count, i32 string_base, i32 bigint_base
-) {
-    i32 pos = 0;
-    while (pos < count) {
-        u32 tag = data[pos++];
-        switch ((MalLiteralTemplateTag) tag) {
-            case MAL_LITERAL_UNDEFINED:
-            case MAL_LITERAL_NULL:
-            case MAL_LITERAL_FALSE:
-            case MAL_LITERAL_TRUE:
-            case MAL_LITERAL_HOLE:
-                break;
-            case MAL_LITERAL_I32:
-            case MAL_LITERAL_ARRAY:
-            case MAL_LITERAL_OBJECT:
-            case MAL_LITERAL_INDEX_KEY:
-                if (pos >= count) return false;
-                pos++;
-                break;
-            case MAL_LITERAL_F64:
-                if (pos + 1 >= count) return false;
-                pos += 2;
-                break;
-            case MAL_LITERAL_STRING:
-            case MAL_LITERAL_KEY:
-                if (pos >= count) return false;
-                data[pos++] += (u32) string_base;
-                break;
-            case MAL_LITERAL_BIGINT:
-                if (pos >= count) return false;
-                data[pos++] += (u32) bigint_base;
-                break;
-            default:
-                return false;
-        }
-    }
-    return true;
-}
-
-/** Grow geometrically so splicing many images stays linear in their total size. */
 static i32 mal_vm_grown_capacity(i32 capacity, i32 needed) {
     i64 grown = (i64) capacity * 2;
     if (grown < needed) grown = needed;
     return grown > INT32_MAX ? needed : (i32) grown;
-}
-
-static bool mal_vm_reserve_constant_pages(
-    MalConstantPages *pool, i32 primary_capacity, i32 needed, usize cell_size
-) {
-    if (needed <= primary_capacity) return true;
-    i32 pages = (i32) (((i64) needed - primary_capacity + MAL_CONSTANT_PAGE_SIZE - 1) >>
-                      MAL_CONSTANT_PAGE_BITS);
-    if (pages > pool->capacity) {
-        i32 capacity = mal_vm_grown_capacity(pool->capacity, pages);
-        void **directory = realloc(pool->pages, (usize) capacity * sizeof(void *));
-        if (directory == nullptr) return false;
-        pool->pages = directory;
-        pool->capacity = capacity;
-    }
-    while (pool->count < pages) {
-        void *cells = malloc(MAL_CONSTANT_PAGE_SIZE * cell_size);
-        if (cells == nullptr) return false;
-        pool->pages[pool->count++] = cells;
-    }
-    return true;
-}
-
-static bool mal_vm_materialize_source_positions(MalVm *vm) {
-    MalRuntimeImage *image = &vm->live_runtime_image;
-    if (!image->reads_source_positions) return true;
-    i32 count = image->source_position_count;
-    MalSourcePos *positions = malloc(sizeof(*positions) * (usize) count);
-    if (positions == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return false;
-    }
-    for (i32 i = 0; i < count; i++) {
-        (void) mal_image_source_position(image, i, &positions[i]);
-    }
-    image->source_positions = positions;
-    image->reads_source_positions = false;
-    vm->source_position_capacity = count;
-    return true;
 }
 
 bool mal_vm_publish_dynamic_code(MalVm *vm, MalDynamicCode *code) {
@@ -1898,398 +1460,6 @@ void mal_vm_reclaim_dynamic_code(MalVm *vm, MalDynamicCode *code) {
         }
     }
     if (code->release != nullptr) code->release(code);
-}
-
-i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
-    if (loaded->native_function_rows) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Cannot splice a native-only runtime image");
-        return -1;
-    }
-    MalRuntimeImage *live = &vm->live_runtime_image;
-    i32 fn_base = live->function_count;
-    i32 global_base = live->global_count;
-    i32 string_base = live->string_constant_count;
-    i32 bigint_base = live->bigint_constant_count;
-    i32 template_base = live->literal_template_data_count;
-    i32 cjs_module_base = live->cjs_module_count;
-    i32 file_base = live->file_count;
-    i32 source_position_base = live->source_position_count;
-
-    i64 strings = (i64) string_base + loaded->string_constant_count;
-    i64 bigints = (i64) bigint_base + loaded->bigint_constant_count;
-    if (loaded->string_constant_count < 0 || loaded->bigint_constant_count < 0 ||
-        strings > INT32_MAX || bigints > INT32_MAX ||
-        !mal_vm_constant_operands_fit(loaded, string_base, (i32) strings)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                           "runtime image constant indices exceed their representation");
-        return -1;
-    }
-    if (!mal_vm_materialize_source_positions(vm)) return -1;
-    i32 new_strings = (i32) strings;
-    i32 new_bigints = (i32) bigints;
-    if (!mal_vm_reserve_constant_pages(&vm->string_constant_pages,
-            vm->string_primary_capacity, new_strings, sizeof(MalString)) ||
-        !mal_vm_reserve_constant_pages(&vm->bigint_constant_pages,
-            vm->bigint_primary_capacity, new_bigints, sizeof(MalBigInt))) {
-        mal_vm_throw_allocation_error(vm);
-        return -1;
-    }
-    if (new_strings > vm->string_atom_capacity) {
-        i32 capacity = mal_vm_grown_capacity(vm->string_atom_capacity, new_strings);
-        if ((usize) capacity > SIZE_MAX / sizeof(MalString *)) {
-            mal_vm_throw_allocation_error(vm);
-            return -1;
-        }
-        MalString **atoms = realloc(vm->string_constant_atoms, (usize) capacity * sizeof(MalString *));
-        if (atoms == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return -1;
-        }
-        vm->string_constant_atoms = atoms;
-        vm->string_atom_capacity = capacity;
-    }
-    i32 linked_namespace_slots = 0;
-    if (!mal_vm_resolve_module_imports(vm, loaded, global_base, &linked_namespace_slots)) {
-        return -1;
-    }
-    // Each image-local global slot's absolute slot: imports alias earlier images'.
-    i32 *global_remap = malloc(sizeof(i32) * (usize) (loaded->global_count > 0 ? loaded->global_count : 1));
-    if (global_remap == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return -1;
-    }
-    for (i32 i = 0; i < loaded->global_count; i++) global_remap[i] = global_base + i;
-    // The same builtin can be retained by independent images. Its private cells
-    // must follow the public exports when one image instantiates and another evaluates.
-    for (i32 provider = 0; provider < loaded->source_builtin_provider_count; provider++) {
-        const MalSourceBuiltinProvider *candidate = &loaded->source_builtin_providers[provider];
-        for (i32 existing = 0; existing < live->source_builtin_provider_count; existing++) {
-            const MalSourceBuiltinProvider *owner = &live->source_builtin_providers[existing];
-            if (strcmp(candidate->id, owner->id) != 0) continue;
-            if (candidate->state_count != owner->state_count) {
-                free(global_remap);
-                mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "source builtin state differs between images");
-                return -1;
-            }
-            for (i32 cell = 0; cell < candidate->state_count; cell++) {
-                const MalHostInstallSlot *target = nullptr;
-                for (i32 slot = 0; slot < owner->state_count; slot++)
-                    if (strcmp(candidate->state[cell].name, owner->state[slot].name) == 0) { target = &owner->state[slot]; break; }
-                if (target == nullptr) {
-                    free(global_remap);
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "source builtin state differs between images");
-                    return -1;
-                }
-                global_remap[candidate->state[cell].slot] = target->slot;
-            }
-            break;
-        }
-    }
-    i32 cjs_import_count = 0;
-    for (i32 i = 0; i < loaded->module_import_count; i++) {
-        const MalModuleLink *link = &loaded->module_imports[i];
-        if (link->kind == MAL_MODULE_LINK_CJS) cjs_import_count++;
-        else global_remap[link->slot] = link->target;
-    }
-
-    // Copy by storage span so the common contiguous append stays one memcpy.
-    for (i32 copied = 0; copied < loaded->string_constant_count;) {
-        i32 index = string_base + copied;
-        i32 available = index < vm->string_primary_capacity
-            ? vm->string_primary_capacity - index
-            : MAL_CONSTANT_PAGE_SIZE - ((index - vm->string_primary_capacity) & (MAL_CONSTANT_PAGE_SIZE - 1));
-        i32 remaining = loaded->string_constant_count - copied;
-        i32 count = remaining < available ? remaining : available;
-        memcpy(mal_vm_string_constant(vm, index), loaded->string_constants + copied,
-               sizeof(MalString) * (usize) count);
-        copied += count;
-    }
-    mal_atom_store_reserve(&vm->atoms, (u32) loaded->string_constant_count);
-    for (i32 i = string_base; i < new_strings; i++) {
-        vm->string_constant_atoms[i] = mal_property_atomize_string(vm, mal_vm_string_constant(vm, i));
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            free(global_remap);
-            return -1;
-        }
-    }
-    live->string_constant_count = new_strings;
-
-    for (i32 copied = 0; copied < loaded->bigint_constant_count;) {
-        i32 index = bigint_base + copied;
-        i32 available = index < vm->bigint_primary_capacity
-            ? vm->bigint_primary_capacity - index
-            : MAL_CONSTANT_PAGE_SIZE - ((index - vm->bigint_primary_capacity) & (MAL_CONSTANT_PAGE_SIZE - 1));
-        i32 remaining = loaded->bigint_constant_count - copied;
-        i32 count = remaining < available ? remaining : available;
-        memcpy(mal_vm_bigint_constant(vm, index), loaded->bigint_constants + copied,
-               sizeof(MalBigInt) * (usize) count);
-        copied += count;
-    }
-    live->bigint_constant_count = new_bigints;
-
-    // Literal templates are index-addressed immutable words. Append a rebased
-    // copy so spliced instructions can use one merged program table.
-    i32 new_template_count = template_base + loaded->literal_template_data_count;
-    if (new_template_count > vm->literal_template_capacity) {
-        vm->literal_template_capacity = mal_vm_grown_capacity(vm->literal_template_capacity, new_template_count);
-        live->literal_template_data = realloc(
-            (u32 *) live->literal_template_data,
-            sizeof(u32) * (usize) vm->literal_template_capacity);
-    }
-    u32 *templates = (u32 *) live->literal_template_data;
-    if (loaded->literal_template_data_count > 0) {
-        memcpy(templates + template_base, loaded->literal_template_data,
-               sizeof(u32) * (usize) loaded->literal_template_data_count);
-        if (!mal_vm_rebase_literal_templates(
-                templates + template_base, loaded->literal_template_data_count,
-                string_base, bigint_base)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                               "eval: invalid literal template");
-            free(global_remap);
-            return -1;
-        }
-    }
-    live->literal_template_data_count = new_template_count;
-
-    // Globals: grow and undefined-initialize the same absolute range in every realm,
-    // including the namespace slots first created by this image's imports.
-    i32 new_globals = global_base + loaded->global_count + linked_namespace_slots;
-#if MAL_REALMS
-    if (new_globals > vm->global_capacity) {
-        vm->global_capacity = mal_vm_grown_capacity(vm->global_capacity, new_globals);
-        for (MalRealm *realm = vm->realms; realm != nullptr; realm = realm->next) {
-            realm->globals = realloc(realm->globals, sizeof(MalValue) * (usize) vm->global_capacity);
-        }
-    }
-    for (MalRealm *realm = vm->realms; realm != nullptr; realm = realm->next) {
-        for (i32 i = global_base; i < new_globals; i++) {
-            realm->globals[i] = mal_value_new_undefined();
-        }
-    }
-    vm->globals = vm->current_realm->globals;
-#else
-    if (new_globals > vm->global_capacity) {
-        vm->global_capacity = mal_vm_grown_capacity(vm->global_capacity, new_globals);
-        vm->globals = realloc(vm->globals, sizeof(MalValue) * (usize) vm->global_capacity);
-    }
-    for (i32 i = global_base; i < new_globals; i++) {
-        vm->globals[i] = mal_value_new_undefined();
-    }
-#endif
-    live->global_count = new_globals;
-
-    // Portable host exports are program-local global slots. Rebase their
-    // loader-owned slot tables so the embedding can install them after splice.
-    for (i32 i = 0; i < loaded->host_install_count; i++) {
-        MalHostInstall *install = (MalHostInstall *) &loaded->host_installs[i];
-        MalHostInstallSlot *slots = (MalHostInstallSlot *) install->slots;
-        for (i32 slot = 0; slot < install->slot_count; slot++) {
-            slots[slot].slot = global_remap[slots[slot].slot];
-        }
-    }
-
-    // Debug tables: append program-local paths and source positions. Inline
-    // chains refer to function/source-position indices and must be rebased just
-    // like bytecode operands.
-    i32 new_file_count = file_base + loaded->file_count;
-    if (new_file_count > vm->file_capacity) {
-        i32 old_capacity = vm->file_capacity;
-        vm->file_capacity = mal_vm_grown_capacity(vm->file_capacity, new_file_count);
-        live->files = realloc(
-            (char **) live->files, sizeof(char *) * (usize) vm->file_capacity);
-        vm->file_string_atoms = realloc(
-            vm->file_string_atoms,
-            sizeof(MalString *) * (usize) vm->file_capacity);
-        memset(
-            vm->file_string_atoms + old_capacity, 0,
-            sizeof(MalString *) * (usize) (vm->file_capacity - old_capacity));
-    }
-    const char **files = (const char **) live->files;
-    for (i32 i = 0; i < loaded->file_count; i++) {
-        files[file_base + i] = loaded->files[i];
-    }
-    live->file_count = new_file_count;
-
-    i32 new_source_position_count =
-        source_position_base + loaded->source_position_count;
-    if (new_source_position_count > vm->source_position_capacity) {
-        vm->source_position_capacity =
-            mal_vm_grown_capacity(vm->source_position_capacity, new_source_position_count);
-        live->source_positions = realloc(
-            (MalSourcePos *) live->source_positions,
-            sizeof(MalSourcePos) * (usize) vm->source_position_capacity);
-    }
-    MalSourcePos *source_positions = (MalSourcePos *) live->source_positions;
-    for (i32 i = 0; i < loaded->source_position_count; i++) {
-        MalSourcePos position;
-        (void) mal_image_source_position(loaded, i, &position);
-        if (position.inlined_function_index >= 0) {
-            position.inlined_function_index += fn_base;
-        }
-        if (position.caller_pos_id >= 0) {
-            position.caller_pos_id += source_position_base;
-        }
-        source_positions[source_position_base + i] = position;
-    }
-    live->source_position_count = new_source_position_count;
-
-    // Functions: append rebased copies. Instruction/handler/position runs remain
-    // owned by the loaded arena and are safely mutated once during this splice.
-    i32 new_functions = fn_base + loaded->function_count;
-    i32 previous_function_capacity = vm->function_capacity;
-    if (new_functions > vm->function_capacity || (vm->shares_functions && new_functions > fn_base)) {
-        vm->function_capacity = mal_vm_grown_capacity(vm->function_capacity, new_functions);
-        const MalFunction *shared = vm->shares_functions ? live->functions : nullptr;
-        MalFunction *grown = realloc(shared != nullptr ? nullptr : (MalFunction *) live->functions,
-            sizeof(MalFunction) * (usize) vm->function_capacity);
-        if (shared != nullptr && fn_base > 0) memcpy(grown, shared, sizeof(MalFunction) * (usize) fn_base);
-        live->functions = grown;
-        vm->shares_functions = false;
-    }
-    MalFunction *functions = (MalFunction *) live->functions;
-    for (i32 f = 0; f < loaded->function_count; f++) {
-        MalFunction fn = loaded->functions[f];
-        fn.compiled = nullptr;
-        if (fn.position_count > 0) {
-            fn.file_index += file_base;
-            MalLineEntry *positions = (MalLineEntry *) fn.positions;
-            for (i32 p = 0; p < fn.position_count; p++) {
-                positions[p].pos_id += source_position_base;
-            }
-        }
-        if (fn.name_string_index >= 0) {
-            fn.name_string_index += string_base;
-        }
-        for (i32 k = 0; k < fn.instruction_count; k++) {
-            mal_vm_rebase_instruction(
-                (MalInstruction *) &fn.instructions[k], (i32 *) fn.instruction_data,
-                fn_base, global_remap, string_base, bigint_base, template_base);
-        }
-        functions[fn_base + f] = fn;
-    }
-    live->function_count = new_functions;
-    if (loaded->interpret != nullptr) live->interpret = loaded->interpret;
-    for (i32 provider = 0; provider < loaded->source_builtin_provider_count; provider++) {
-        const MalSourceBuiltinProvider *candidate = &loaded->source_builtin_providers[provider];
-        bool existing = false;
-        for (i32 i = 0; i < live->source_builtin_provider_count; i++) {
-            if (strcmp(live->source_builtin_providers[i].id, candidate->id) == 0) {
-                existing = true;
-                break;
-            }
-        }
-        if (existing) continue;
-        i32 count = live->source_builtin_provider_count;
-        MalSourceBuiltinProvider *providers = realloc(
-            (MalSourceBuiltinProvider *) live->source_builtin_providers,
-            sizeof(*providers) * (usize) (count + 1));
-        MalHostInstallSlot *state = candidate->state_count == 0 ? nullptr
-            : malloc(sizeof(*state) * (usize) candidate->state_count);
-        for (i32 i = 0; i < candidate->state_count; i++) {
-            state[i] = candidate->state[i];
-            state[i].slot = global_remap[state[i].slot];
-        }
-        MalSourceBuiltinImport *imports = candidate->import_count == 0 ? nullptr
-            : malloc(sizeof(*imports) * (usize) candidate->import_count);
-        for (i32 i = 0; i < candidate->import_count; i++) {
-            imports[i] = candidate->imports[i];
-            imports[i].slot = global_remap[imports[i].slot];
-        }
-        providers[count] = (MalSourceBuiltinProvider) {
-            .id = candidate->id, .function_index = candidate->function_index + fn_base,
-            .state_count = candidate->state_count, .state = state,
-            .import_count = candidate->import_count, .imports = imports,
-        };
-        live->source_builtin_providers = providers;
-        live->source_builtin_provider_count = count + 1;
-    }
-
-    // CommonJS module ids are program-local numeric values. Append the
-    // module-to-function rows here; the caller function's segment base is
-    // applied by mal_vm_cjs_require so no instruction data needs rewriting.
-    // Imported modules follow the image's own and alias the owning image's entry.
-    i32 own_cjs_module_count = cjs_module_base + loaded->cjs_module_count;
-    i32 new_cjs_module_count = own_cjs_module_count + cjs_import_count;
-    if (new_cjs_module_count > vm->cjs_module_capacity) {
-        vm->cjs_module_capacity = mal_vm_grown_capacity(vm->cjs_module_capacity, new_cjs_module_count);
-        live->cjs_module_function_indices = realloc(
-            (i32 *) live->cjs_module_function_indices,
-            sizeof(i32) * (usize) vm->cjs_module_capacity);
-    }
-    i32 *cjs_module_function_indices =
-        (i32 *) live->cjs_module_function_indices;
-    for (i32 i = 0; i < loaded->cjs_module_count; i++) {
-        cjs_module_function_indices[cjs_module_base + i] =
-            loaded->cjs_module_function_indices[i] + fn_base;
-    }
-    if (new_cjs_module_count > cjs_module_base) {
-        vm->cjs_registry = realloc(
-            vm->cjs_registry,
-            sizeof(MalCjsModuleSlot) * (usize) vm->cjs_module_capacity);
-        for (i32 i = cjs_module_base; i < new_cjs_module_count; i++) {
-            vm->cjs_registry[i] = (MalCjsModuleSlot) {
-                .module_object = mal_value_new_undefined(),
-                .loaded = false,
-                .alias = -1,
-            };
-        }
-    }
-    for (i32 i = 0; i < loaded->module_import_count; i++) {
-        const MalModuleLink *link = &loaded->module_imports[i];
-        if (link->kind != MAL_MODULE_LINK_CJS) continue;
-        cjs_module_function_indices[cjs_module_base + link->slot] = -1;
-        vm->cjs_registry[cjs_module_base + link->slot].alias = link->target;
-    }
-    live->cjs_module_count = new_cjs_module_count;
-
-    // The realloc above may have moved the function table out from under any
-    // frame that is live across this splice. Re-resolve every running and saved
-    // fiber frame before later splice work can collect; the current fiber's saved
-    // slice is stale while its live slice resides in the VM.
-    for (i32 i = 0; i < vm->frame_count; i++) {
-        vm->frames[i].function = mal_vm_function(vm, vm->frames[i].function_index);
-    }
-    for (MalFiber *fiber = vm->fibers_head; fiber != nullptr; fiber = fiber->next) {
-        if (fiber == vm->current_fiber || fiber->state == MAL_FIBER_FINISHED) {
-            continue;
-        }
-        for (i32 i = 0; i < fiber->exec.frame_count; i++) {
-            MalVmFrame *frame = &fiber->exec.frames[i];
-            frame->function = mal_vm_function(vm, frame->function_index);
-        }
-    }
-
-    // Per-function caches grow with the function table.
-    if (vm->function_capacity != previous_function_capacity) {
-        usize capacity = (usize) vm->function_capacity;
-        vm->property_cache =
-            realloc(vm->property_cache, sizeof(MalPropertyCachePool) * capacity);
-        vm->literal_shape_cache =
-            realloc(vm->literal_shape_cache, sizeof(MalShape **) * capacity);
-        vm->function_cjs_module_bases =
-            realloc(vm->function_cjs_module_bases, sizeof(i32) * capacity);
-        vm->call_entries = realloc(vm->call_entries, sizeof(MalCompiledFunction) * capacity);
-        // Compiled sites bound their dispatch by capacity, so unused rows stay null.
-        for (usize i = (usize) previous_function_capacity; i < capacity; i++) {
-            vm->call_entries[i] = nullptr;
-        }
-    }
-    for (i32 i = fn_base; i < new_functions; i++) {
-        vm->property_cache[i] = (MalPropertyCachePool){0};
-        vm->literal_shape_cache[i] = nullptr;
-        vm->function_cjs_module_bases[i] = cjs_module_base;
-        vm->call_entries[i] = nullptr;
-    }
-    if (cjs_module_base != 0 && new_functions > fn_base) vm->cjs_module_bases_vary = true;
-
-    // Spliced functions may execute guarded loads before their own literal
-    // origins. Their strings and function rows are now fully rebased and live.
-    mal_vm_materialize_precompiled_literal_shapes(vm, loaded, fn_base, string_base);
-
-    bool published = mal_vm_publish_module_exports(vm, loaded, global_remap, cjs_module_base);
-    free(global_remap);
-    return published ? fn_base : -1;
 }
 
 MalCallable *mal_vm_create_callable(MalVm *vm, i32 function_index) {
@@ -4670,10 +3840,6 @@ static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable) {
                 vm, entry_this, nullptr, 0, mal_value_new_undefined(), nullptr,
                 mal_value_new_undefined(), nullptr
             );
-            // Runtime eval can splice functions into the live program and move
-            // its function table. The index is stable; a pointer cached across the
-            // compiled call is not.
-            entry = mal_vm_function(vm, entry_index);
             // A compiled async entry (a top-level-await module) returns its result
             // promise; record it so a rejected module evaluation fails the run,
             // mirroring mal_async_function_start's caller-less branch.
@@ -4721,8 +3887,6 @@ bool mal_vm_check_entry_evaluation(MalVm *vm) {
 static void mal_vm_run_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_value, i32 resume_mode) {
     MalCoroutineActivation *activation = mal_coroutine_activation(owner);
     MalVmFrame *suspended = &activation->frame;
-    // Re-resolve in case a runtime-eval splice moved the function table while
-    // this coroutine was suspended (function_index is the source of truth).
     const MalFunction *function = mal_vm_function(vm, suspended->function_index);
 
     // SATB resume seam (concurrent cycle): a suspended coroutine's frame is heap
@@ -4730,8 +3894,7 @@ static void mal_vm_run_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_
     // Shade its current register/arg values into the snapshot BEFORE the resume
     // delivers the sent value / runs the body, or a value published from a
     // coroutine register into an already-black object would be lost (the
-    // root-migration window). Mirrors the tracer: null-check the frame
-    // function before re-resolving (splice-safe) so register_count is read fresh.
+    // root-migration window). A released frame has no snapshot to shade.
     if (vm->isolate->gc_marking_active && suspended->function != nullptr) {
         suspended->function = function;
         mal_gc_satb_shade_frame(suspended);
@@ -6613,10 +5776,6 @@ MalCompletion mal_vm_construct_direct_with_target(
             MalValue value = mal_vm_construct_compiled(
                 function, vm, this_value, args, arg_count, new_target, env, callee);
             mal_gc_callee_roots_end(vm, &ncr);
-            // Direct eval may splice a program and reallocate the function table
-            // while the compiled constructor runs. The stable index survives; the
-            // pre-call pointer does not.
-            function = mal_vm_function(vm, function_index);
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -6855,10 +6014,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                         function, vm, this_value, resolution.args, resolution.arg_count,
                         effective_new_target, env, resolution.callee);
                     mal_gc_callee_roots_end(vm, &ncr);
-                    // Direct eval may splice a program and reallocate the function table
-                    // while the compiled constructor runs. The stable index survives; the
-                    // pre-call pointer does not.
-                    function = mal_vm_function(vm, function_index);
 #if MAL_REALMS
                     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -7004,19 +6159,14 @@ MalString *mal_vm_callable_name(MalVm *vm, MalValue callee) {
     return nullptr;
 }
 
-/**
- * Intern portable literal-shape descriptors into this VM's dense cache. Static
- * compiled output and the wire format carry the same portable table directly.
- * Keep this startup/splice-only path after the runtime's hot call machinery so
- * it does not perturb that code's layout.
- */
+// Keep startup shape interning out of the hot call machinery's layout.
 static void mal_vm_materialize_precompiled_literal_shapes(
-    MalVm *vm, const MalRuntimeImage *program, i32 function_base, i32 string_base
+    MalVm *vm, const MalRuntimeImage *program
 ) {
     for (i32 index = 0; index < program->precompiled_literal_shape_count; index++) {
         const MalPrecompiledLiteralShape *descriptor =
             &program->precompiled_literal_shapes[index];
-        i32 function_index = descriptor->function_index + function_base;
+        i32 function_index = descriptor->function_index;
         if (function_index < 0
             || function_index >= vm->runtime_image->function_count
             || descriptor->shape_cache_index < 0
@@ -7032,7 +6182,7 @@ static void mal_vm_materialize_precompiled_literal_shapes(
         MalString *keys[MAL_SHAPE_MAX_INLINE_SLOTS];
         bool valid = true;
         for (i32 key = 0; key < descriptor->key_count; key++) {
-            i32 string_index = descriptor->key_string_indices[key] + string_base;
+            i32 string_index = descriptor->key_string_indices[key];
             if (string_index < 0
                 || string_index >= vm->runtime_image->string_constant_count
                 || vm->string_constant_atoms[string_index] == nullptr) {

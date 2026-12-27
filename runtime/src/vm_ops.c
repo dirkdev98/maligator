@@ -304,21 +304,8 @@ static MalString *mal_vm_string_constant_atom(MalVm *vm, const MalString *string
         string, vm->initial_string_constants,
         vm->initial_string_constant_count);
     if (index < 0) {
-        i32 count = vm->runtime_image->string_constant_count;
-        if (count > vm->string_primary_capacity) count = vm->string_primary_capacity;
-        index = mal_vm_string_table_index(
-            string, vm->runtime_image->string_constants, count);
-    }
-    if (index < 0) {
-        i32 remaining = vm->runtime_image->string_constant_count - vm->string_primary_capacity;
-        for (i32 page = 0; remaining > 0; page++, remaining -= MAL_CONSTANT_PAGE_SIZE) {
-            i32 count = remaining < MAL_CONSTANT_PAGE_SIZE ? remaining : MAL_CONSTANT_PAGE_SIZE;
-            i32 offset = mal_vm_string_table_index(string, vm->string_constant_pages.pages[page], count);
-            if (offset >= 0) {
-                index = vm->string_primary_capacity + page * MAL_CONSTANT_PAGE_SIZE + offset;
-                break;
-            }
-        }
+        index = mal_vm_string_table_index(string, vm->runtime_image->string_constants,
+            vm->runtime_image->string_constant_count);
     }
     if (index < 0) return nullptr;
     MAL_PERF_COUNT(property_constant_atom_hits);

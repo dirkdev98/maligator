@@ -1292,8 +1292,7 @@ typedef struct MalHostLaunchContext {
  * the global `process`). Engine-neutral: it takes the VM, the slot table, and
  * the launch context (the process command line). Defined in the native
  * host-module layer; the compiler emits a direct reference to it for each
- * reached built-in. A null pointer (an unresolved installer in a from-wire
- * program) is skipped, leaving the slots at their init value (undefined).
+ * reached built-in. Skipping an absent installer leaves its slots undefined.
  */
 typedef void (*MalHostInstaller)(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
@@ -1310,40 +1309,6 @@ typedef struct MalHostInstall {
     const MalHostInstallSlot *slots;
     i32 slot_count;
 } MalHostInstall;
-
-/** Wire tags of RuntimeModuleLink kinds in src/compiler/target/runtime-image.ts. */
-typedef enum MalModuleLinkKind {
-    MAL_MODULE_LINK_BINDING = 0,
-    MAL_MODULE_LINK_NAMESPACE = 1,
-    MAL_MODULE_LINK_CJS = 2,
-} MalModuleLinkKind;
-
-/**
- * A module binding, namespace cache slot, or CommonJS module one image of a
- * relocatable program shares with another, identified by module path, kind and
- * export name. An import's slot is never written by its own image: the splice
- * aliases it to the slot an earlier image published, so the binding stays live.
- */
-typedef struct MalModuleLink {
-    const char *module;
-    const char *name;
-    i32 kind;
-    /** Image-local global slot, or CommonJS module id for MAL_MODULE_LINK_CJS. */
-    i32 slot;
-    /** Absolute slot or module id an import resolved to; written by the splice. */
-    i32 target;
-} MalModuleLink;
-
-/** Exports published by the images spliced into one VM, keyed by link identity. */
-typedef struct MalModuleLinkRegistry {
-    const MalModuleLink **entries;
-    i32 *targets;
-    i32 count;
-    i32 capacity;
-    /** Open-addressed indices into entries, -1 when empty; a power of two in size. */
-    i32 *table;
-    i32 table_size;
-} MalModuleLinkRegistry;
 
 /** One immutable regular file of an embedded asset. */
 typedef struct MalAssetFile {
@@ -1373,7 +1338,7 @@ typedef struct MalAsset {
 
 /**
  * VM-local shape requested by a guarded own-slot load. The descriptor contains
- * only portable indices; mal_vm_init/splice interns the actual MalShape pointer
+ * only portable indices; VM initialization interns the actual MalShape pointer
  * into the referenced function's literal-shape cache.
  */
 typedef struct MalPrecompiledLiteralShape {
@@ -1549,24 +1514,12 @@ typedef struct MalRuntimeImage {
 
     /**
      * Host-install manifest (see MalHostInstall). Run by mal_vm_run_host_installs
-     * after VM init / host attach and before execution. Zero/null for an ordinary
-     * program and for a from-wire program (whose installer pointers are
-     * unresolved), so both run no installers.
+     * after VM init and host attachment so reached modules are ready before execution.
      */
     i32 host_install_count;
     const MalHostInstall *host_installs;
 
-    /**
-     * Links of an image of a relocatable program (see MalModuleLink). CommonJS
-     * import ids follow the image's own modules: cjs_module_count..+N. Zero/null
-     * for a whole program.
-     */
-    i32 module_import_count;
-    MalModuleLink *module_imports;
-    i32 module_export_count;
-    const MalModuleLink *module_exports;
-
-    /** Entry point for images that execute bytecode or admit runtime eval. */
+    /** Entry point for images that execute register bytecode. */
     void (*interpret)(MalVm *vm, i32 target_frame_count
 #if MAL_REALMS
         , MalRealm *outer_realm
@@ -1592,8 +1545,6 @@ static inline bool mal_image_source_position(
 typedef struct MalCjsModuleSlot {
     MalValue module_object;
     bool loaded;
-    /** Absolute id of the earlier image's module this entry imports, else -1. */
-    i32 alias;
 } MalCjsModuleSlot;
 
 // Shared atomic binding slots, grouped by activation or per-iteration identity.
@@ -2138,14 +2089,6 @@ typedef struct MalShapeCopyCacheEntry {
     bool identity_projection;
 } MalShapeCopyCacheEntry;
 
-enum { MAL_CONSTANT_PAGE_BITS = 12, MAL_CONSTANT_PAGE_SIZE = 1 << MAL_CONSTANT_PAGE_BITS };
-
-typedef struct {
-    void **pages;
-    i32 count;
-    i32 capacity;
-} MalConstantPages;
-
 typedef struct MalJobQueue {
     struct MalJob *head;
     struct MalJob *tail;
@@ -2153,7 +2096,7 @@ typedef struct MalJobQueue {
     struct MalJob *rooted;
 } MalJobQueue;
 
-/* Dynamic rows have stable storage while the startup and splice table can move. */
+/* Dynamic rows keep stable indices until their owning code is reclaimed. */
 #define MAL_DYNAMIC_FUNCTION_BASE (1 << 30)
 
 typedef struct MalDynamicCode {
@@ -2255,22 +2198,8 @@ typedef struct MalVm {
     const MalString *initial_string_constants;
     i32 initial_string_constant_count;
 
-    /**
-     * VM-owned image extended by runtime splices. Constant tables point at stable
-     * primary cells; indices beyond their capacities use overflow pages through
-     * the constant accessors. Instruction and code-unit backing stays with the
-     * source image until VM teardown.
-     */
+    /** Startup tables prepared for this VM. Their backing rows stay valid until teardown. */
     MalRuntimeImage live_runtime_image;
-    i32 string_primary_capacity;
-    i32 bigint_primary_capacity;
-    MalConstantPages string_constant_pages;
-    MalConstantPages bigint_constant_pages;
-    i32 string_atom_capacity;
-    i32 literal_template_capacity;
-    i32 cjs_module_capacity;
-    i32 file_capacity;
-    i32 source_position_capacity;
     i32 global_capacity;
 #if !MAL_REALMS
     MalGlobalEnvironment global_environment;
@@ -2279,14 +2208,6 @@ typedef struct MalVm {
     /** Lazily atomized debug filenames, indexed with live_runtime_image.files. */
     MalString **file_string_atoms;
 
-    /**
-     * Runtime-image-local CommonJS ids are rebased at the require seam by the base of
-     * the innermost JavaScript function, interpreted or compiled, so neither bytecode
-     * operands nor the constants in a spliced image's native overlay are rewritten.
-     */
-    i32 *function_cjs_module_bases;
-    /** Whether a splice gave some function a nonzero base, so a require must find its caller. */
-    bool cjs_module_bases_vary;
     /** Whether the live functions are still the program's own table, which other isolates read. */
     bool shares_functions;
 
@@ -2306,11 +2227,7 @@ typedef struct MalVm {
     struct MalClassLayoutCell *class_cells;
     i32 class_cell_count;
 
-    /**
-     * Canonical property atom for each runtime-image string constant. This keeps
-     * static property instructions and shaped literals identity-stable even
-     * when eval splices a duplicate string constant from another image.
-     */
+    /** Canonical property atom for each startup string constant. */
     struct MalString **string_constant_atoms;
 
     /**
@@ -2335,7 +2252,7 @@ typedef struct MalVm {
      */
     struct MalBuiltinMissingRow *builtin_missing_rows;
 
-    /** Process launch context retained for host modules loaded from portable wire. */
+    /** Process launch context available to host module installers. */
     MalHostLaunchContext launch;
 
     /** Shared final shape for CreateIterResultObject's `{ value, done }` layout. */
@@ -2710,9 +2627,6 @@ typedef struct MalVm {
      */
     MalCjsModuleSlot *cjs_registry;
 
-    /** Module exports of every image of a relocatable program spliced so far. */
-    MalModuleLinkRegistry module_links;
-
     /**
      * Fibers. This MalVm is the *isolate*: it owns the
      * heap + globals, and one or more fibers execute on it (one at a time on this
@@ -2741,7 +2655,7 @@ typedef struct MalVm {
     /* Node's console formatting, registered by the runtime personality (see builtin_console.h). */
     const struct MalConsoleNodeHooks *console_node_hooks;
 
-    // Application fragments share prepared exports for the lifetime of this isolate.
+    // Reuse prepared exports for the lifetime of this isolate.
     MalPreparedValue *prepared_values;
 
     /** Runtime modules reached by this isolate register their teardown here. */
@@ -2875,29 +2789,12 @@ static inline __attribute__((always_inline)) bool mal_vm_gc_poll_requested(const
     return mal_gc_poll_requested_in(vm->isolate);
 }
 
-/**
- * A string constant whose index is below `string_primary_capacity`. The primary array
- * is sized for the whole root image and never moves, so every root-image index
- * qualifies and the returned row stays valid for the VM's lifetime.
- */
-static inline MalString *mal_vm_primary_string_constant(const MalVm *vm, i32 index) {
+static inline MalString *mal_vm_string_constant(const MalVm *vm, i32 index) {
     return &vm->live_runtime_image.string_constants[index];
 }
 
-static inline MalString *mal_vm_string_constant(const MalVm *vm, i32 index) {
-    if (index < vm->string_primary_capacity)
-        return mal_vm_primary_string_constant(vm, index);
-    u32 offset = (u32) (index - vm->string_primary_capacity);
-    MalString *page = vm->string_constant_pages.pages[offset >> MAL_CONSTANT_PAGE_BITS];
-    return &page[offset & (MAL_CONSTANT_PAGE_SIZE - 1)];
-}
-
 static inline MalBigInt *mal_vm_bigint_constant(const MalVm *vm, i32 index) {
-    if (index < vm->bigint_primary_capacity)
-        return &vm->runtime_image->bigint_constants[index];
-    u32 offset = (u32) (index - vm->bigint_primary_capacity);
-    MalBigInt *page = vm->bigint_constant_pages.pages[offset >> MAL_CONSTANT_PAGE_BITS];
-    return &page[offset & (MAL_CONSTANT_PAGE_SIZE - 1)];
+    return &vm->runtime_image->bigint_constants[index];
 }
 
 /**
@@ -3354,13 +3251,7 @@ typedef struct MalVmFrame {
      * interpreter's hot frame stack and embedded in every generator).
      */
     MalVm *vm;
-    /**
-     * Resolved (cached) pointer into vm->live_runtime_image.functions, used by the
-     * hot loop. `function_index` is the source of truth: a runtime-eval splice
-     * may realloc the function table and move it, so the splice re-resolves
-     * `function` for every live frame from its index (and a generator resume
-     * re-resolves too, in case a splice moved the table while it was suspended).
-     */
+    /** Resolved by function index for the interpreter dispatch loop. */
     const MalFunction *function;
     MalValue *registers;
     MalValue *arguments;
@@ -3518,9 +3409,7 @@ void mal_vm_free_coroutine_buffer_pool(MalVm *vm);
  * mal_vm_init (and, for a host program, after mal_host_attach) and before running
  * the entry — the compiled program reads those slots via LOAD_GLOBAL. `launch`
  * carries the process command line for the installers that need it (`process`);
- * pass the driver's own argc/argv. A no-op when the manifest is empty (every
- * ordinary program) or an installer is unresolved (a from-wire program), so it
- * is safe to call unconditionally.
+ * pass the driver's own argc/argv. An empty manifest is safe to run.
  */
 static inline void mal_vm_run_program_host_installs(
     MalVm *vm, const MalRuntimeImage *program, const MalHostLaunchContext *launch) {
@@ -3538,23 +3427,6 @@ static inline void mal_vm_run_host_installs(MalVm *vm, const MalHostLaunchContex
 }
 
 void mal_vm_free(MalVm *vm);
-
-/**
- * Append a loaded runtime image's functions, globals, and string/bigint constants
- * to the running VM, rebasing every internal reference (function indices, global
- * slots, string/bigint constant indices) by the current table sizes, and return
- * the function-index base the spliced functions start at — so the caller can
- * invoke the spliced entry via mal_vm_create_callable(vm, base). The base
- * program's existing state (globals, constants) is untouched. Backs runtime
- * eval / the Function constructor.
- *
- * Consumes `loaded`: the spliced functions reference its instruction/constant
- * data in place (rebased), so the caller must keep `loaded` alive for the VM's
- * lifetime and must not splice or run it again. Must be called at a baseline
- * (no live frames) — it may realloc the function table, which would dangle a
- * running frame's function pointer.
- */
-i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded);
 
 /** Allocate a captured-slot environment node (parent chain + `count` slots
  * initialized to undefined) as a GC cell. Used by both the interpreter and
@@ -3742,8 +3614,7 @@ MalValue mal_vm_call_cached_value(
     i32 arg_count
 );
 
-// A closure keeps its function index for life. The entry table itself can grow or
-// acquire native code when another image is attached, so each call reads its row.
+// A closure keeps its function index for life. Use the index to read its current call entry.
 static inline i32 mal_vm_compiled_call_index(const MalVm *vm, MalValue callee) {
     if (!mal_value_is_function_object(callee)) return -1;
     i32 index = mal_function_object_function_index(mal_value_to_function_object(callee));

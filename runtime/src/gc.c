@@ -2012,7 +2012,7 @@ static inline __attribute__((always_inline)) void mal_gc_trace_object_common_in(
 static void mal_gc_trace_coroutine_frame_in(
     MalGcThreadContext *ctx, MalVmFrame *frame, MalGeneratorState state
 ) {
-    // Completion releases the buffers; an eval splice can move a suspended function.
+    // Completion releases the buffers.
     if (state == MAL_GENERATOR_COMPLETED) return;
     if (frame->function != nullptr) {
         if (mal_vm_is_dynamic_function(frame->function_index)) {

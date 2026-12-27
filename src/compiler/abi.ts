@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 132;
+export const PACK_ABI_VERSION = 133;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -312,19 +312,19 @@ export const RootFrame = {
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_592;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_456;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
-	primordialEpoch: 74_288,
-	watchedMethodsEpoch: 74_240,
-	arrayElementsEpoch: 74_224,
-	arrayIterationEpoch: 74_256,
-	cellCursors: 19_504,
-	freshMark: 21_492,
-	shapeRoot: 21_504,
-	intrinsics: 22_232,
-	currentRealm: 22_248,
+	primordialEpoch: 74_152,
+	watchedMethodsEpoch: 74_104,
+	arrayElementsEpoch: 74_088,
+	arrayIterationEpoch: 74_120,
+	cellCursors: 19_408,
+	freshMark: 21_396,
+	shapeRoot: 21_408,
+	intrinsics: 22_136,
+	currentRealm: 22_152,
 	objectPrototype: 8,
 	arrayPrototype: 32,
 	arrayPush: 48,
@@ -457,7 +457,7 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_544;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_408;
 /**
  * A store that gives an object of the row's shape its next field, with the shape at
  * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at
@@ -493,15 +493,15 @@ export const ARRAY_LEAST_INLINE_CAPACITY = 4;
  * The word at `VM_FRESH_MARK_OFFSET` is what a new cell's header has besides its type. It
  * is zero while only the runtime may take a cell.
  */
-export const VM_CELL_CURSORS_OFFSET = 53_328;
-export const VM_FRESH_MARK_OFFSET = 55_316;
+export const VM_CELL_CURSORS_OFFSET = 53_232;
+export const VM_FRESH_MARK_OFFSET = 55_220;
 export const CELL_CURSOR_SIZE = 24;
 export const CELL_CURSOR_BLOCK_OFFSET = 8;
 export const CELL_UNIT_SHIFT = 4;
 export const SMALL_CELL_LIMIT = 128;
 /** The shape without properties, which an Array begins with. */
-export const VM_SHAPE_ROOT_OFFSET = 55_328;
-export const VM_OBJECT_PROTOTYPE_OFFSET = 56_056;
+export const VM_SHAPE_ROOT_OFFSET = 55_232;
+export const VM_OBJECT_PROTOTYPE_OFFSET = 55_960;
 /** The `MalEnv` word with its function index and slot count, below its slots. */
 export const CAPTURE_COUNT_OFFSET = 16;
 export const CAPTURE_PARENT_OFFSET = 8;
@@ -509,13 +509,13 @@ export const CAPTURE_PARENT_OFFSET = 8;
 export const FUNCTION_SIZE = 48;
 
 /** State read by dense array mutation guards. */
-export const VM_ARRAY_PROTOTYPE_OFFSET = 56_080;
-export const VM_ARRAY_PUSH_OFFSET = 56_096;
-export const VM_ARRAY_POP_OFFSET = 58_848;
-export const VM_FUNCTION_CALL_OFFSET = 56_128;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_528;
+export const VM_ARRAY_PROTOTYPE_OFFSET = 55_984;
+export const VM_ARRAY_PUSH_OFFSET = 56_000;
+export const VM_ARRAY_POP_OFFSET = 58_752;
+export const VM_FUNCTION_CALL_OFFSET = 56_032;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_392;
 /** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
-export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 110_560;
+export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 110_424;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;
