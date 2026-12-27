@@ -996,7 +996,6 @@ void mal_vm_free(MalVm *vm) {
     vm->handle_uncaught = nullptr;
     vm->rejection_error = nullptr;
 
-
     for (i32 i = 0; i < vm->captured_trace_count; i++) {
         mal_vm_free_stack_trace(vm->captured_traces[i]);
     }
