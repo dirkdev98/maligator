@@ -9,7 +9,7 @@ import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
 import { matchAssetPath } from "../assets.ts";
 import type { CompressedAssetFile, IncludedAsset } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";
-import { EMBED_MODULE_PREFIX } from "../compiler/embed-declarations.ts";
+import { EMBED_MODULE_PREFIX } from "../compiler/embed-requests.ts";
 import { walkDirectoryTree } from "../file-tree.ts";
 import type { NamedRequest, Resolution } from "./resolve.ts";
 

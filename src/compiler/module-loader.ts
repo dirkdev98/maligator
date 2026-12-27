@@ -27,8 +27,8 @@ import {
 	resolvePath,
 	urlPath,
 } from "./posix-path.ts";
-import { ALIAS_REQUEST_PREFIX } from "./request-aliases.ts";
-import { detectsModuleSyntax, requestKey } from "./source.ts";
+import { ALIAS_REQUEST_PREFIX, requestKey } from "./request-names.ts";
+import { detectsModuleSyntax } from "./source.ts";
 import type { AnalyzedModule, ModuleOutline } from "./source.ts";
 
 /*

@@ -2,50 +2,17 @@ import type { ESTree } from "meriyah";
 import { traverseEstree } from "./estree-traversal.ts";
 import type { FrontendProfile } from "./frontend-profile.ts";
 import { bindingAt } from "./lexical-binding.ts";
+import { LOCKED_MEMBERS } from "./locked-members.generated.ts";
 import {
-	LOCKED_FUNCTIONS,
-	LOCKED_MEMBERS,
-	LOCKED_PROTOTYPES,
-} from "./locked-members.generated.ts";
+	lockedCallWrite,
+	lockedMemberPath,
+	lockedPathKind,
+	mayWriteLocked,
+	refusedLockedMember,
+} from "./locked-write-policy.ts";
+import type { LockedWrite } from "./locked-write-policy.ts";
 
-/** A write that locked built-ins refuse, in code that may run. Lines and columns are 1-based. */
-export interface LockedWrite {
-	readonly line: number;
-	readonly column: number;
-	/** What it writes, such as `Math.random`. */
-	readonly target: string;
-}
-
-const DEFINES = new Set([
-	"Object.defineProperty",
-	"Reflect.defineProperty",
-	"Reflect.set",
-]);
-const EXTENDS = new Set(["Object.assign", "Object.defineProperties"]);
-const REPARENTS = new Set(["Object.setPrototypeOf", "Reflect.setPrototypeOf"]);
-
-const INITIALS = new Set([...LOCKED_MEMBERS.keys()].map((name) => name[0]));
-const NAME = `([${[...INITIALS].join("")}]\\w*)`;
-const MEMBERS = String.raw`(?:\s*\.\s*\w+|\s*\[\s*["'][^"'\]]*["']\s*\])*`;
-/**
- * The text of every write below, with the name that its path starts with. An alternation
- * of the locked names themselves would find only those, but takes longer to compile than
- * a small program does.
- */
-const WRITE = new RegExp(
-	[
-		String.raw`(?:\+\+|--|\bdelete\b|\b(?:Object|Reflect)\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)\s*\()\s*${NAME}`,
-		String.raw`\b${NAME}${MEMBERS}\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
-	].join("|"),
-	"g",
-);
-
-/** Whether the text has a write to a locked name, so that most modules need no walk of their syntax. */
-function mayWrite(text: string): boolean {
-	for (const [, target, assigned] of text.matchAll(WRITE))
-		if (LOCKED_MEMBERS.has((target ?? assigned)!)) return true;
-	return false;
-}
+export type { LockedWrite } from "./locked-write-policy.ts";
 
 function propertyName(node: ESTree.MemberExpression): string | undefined {
 	const { property } = node;
@@ -53,23 +20,6 @@ function propertyName(node: ESTree.MemberExpression): string | undefined {
 	return property.type === "Literal" && typeof property.value === "string"
 		? property.value
 		: undefined;
-}
-
-function hasOriginal(name: string, member: string): boolean {
-	return LOCKED_MEMBERS.get(name)!.split(" ").includes(member);
-}
-
-/** The `typeof` of what a path leads to, for an object or function that comes with the runtime. */
-function kindOf(path: string): "function" | "object" | undefined {
-	const end = path.lastIndexOf(".");
-	const owner = end < 0 ? "globalThis" : path.slice(0, end);
-	if (
-		LOCKED_FUNCTIONS.get(owner)
-			?.split(" ")
-			.includes(path.slice(end + 1))
-	)
-		return "function";
-	return LOCKED_PROTOTYPES.has(path) ? "object" : undefined;
 }
 
 type Truth = boolean | undefined;
@@ -84,15 +34,14 @@ function outcome(
 	pathOf: (node: ESTree.Node) => string | undefined,
 ): Truth {
 	const kind = (value: ESTree.Node | undefined) => {
-		const path = value === undefined ? undefined : pathOf(value);
-		return path === undefined ? undefined : kindOf(path);
+		return lockedPathKind(value === undefined ? undefined : pathOf(value));
 	};
 	const hasMember = (object: ESTree.Node | undefined, key: ESTree.Node | undefined) => {
 		const path = object === undefined ? undefined : pathOf(object);
 		if (path === undefined || key?.type !== "Literal" || typeof key.value !== "string")
 			return undefined;
 		const member = path === "globalThis" ? key.value : `${path}.${key.value}`;
-		return kindOf(member) === undefined ? undefined : true;
+		return lockedPathKind(member) === undefined ? undefined : true;
 	};
 	switch (node.type) {
 		case "UnaryExpression":
@@ -165,7 +114,7 @@ export function lockedWrites(
 	profile?: FrontendProfile,
 ): ReadonlyArray<LockedWrite> {
 	profile?.screen("locked-writes-screen", text);
-	if (!mayWrite(text)) return [];
+	if (!mayWriteLocked(text)) return [];
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const candidates: Array<
 		| ESTree.AssignmentExpression
@@ -195,9 +144,7 @@ export function lockedWrites(
 		if (node.type !== "MemberExpression") return undefined;
 		const member = propertyName(node);
 		const object = member === undefined ? undefined : pathOf(node.object);
-		if (object === undefined) return undefined;
-		if (object !== "globalThis") return `${object}.${member}`;
-		return LOCKED_MEMBERS.has(member!) ? member : undefined;
+		return lockedMemberPath(object, member);
 	};
 	/** Whether a condition around a node or an early return before it keeps it from running. */
 	const isSkipped = (node: ESTree.Node): boolean => {
@@ -228,55 +175,25 @@ export function lockedWrites(
 		}
 		return false;
 	};
-	const refusedMember = (object: string, member: string, adds: boolean): boolean => {
-		if (object === "globalThis") return LOCKED_MEMBERS.has(member);
-		const [name, ...rest] = object.split(".") as [string, ...Array<string>];
-		if (rest.length === 0) return hasOriginal(name, member);
-		// `Object.prototype.__proto__` has a setter, which decides for itself.
-		return (
-			adds &&
-			rest.length === 1 &&
-			rest[0] === "prototype" &&
-			hasOriginal(name, "prototype") &&
-			member !== "__proto__"
-		);
-	};
 	const written = (node: ESTree.Node, adds: boolean): string | undefined => {
 		if (node.type === "Identifier") return pathOf(node);
 		if (node.type !== "MemberExpression") return undefined;
 		const object = pathOf(node.object);
 		const member = propertyName(node);
-		if (object === undefined || member === undefined) return undefined;
-		if (!refusedMember(object, member, adds)) return undefined;
-		return object === "globalThis" ? member : `${object}.${member}`;
+		return refusedLockedMember(object, member, adds);
 	};
 	const calledWrite = (call: ESTree.CallExpression): string | undefined => {
 		const callee = pathOf(call.callee);
 		const [target, key] = call.arguments;
 		if (callee === undefined || target === undefined) return undefined;
 		const object = pathOf(target);
-		if (object === undefined || object === "globalThis.prototype") return undefined;
-		const isPrototype = object.endsWith(".prototype");
-		if (REPARENTS.has(callee)) {
-			const prototype =
-				key?.type === "Literal" && key.value === null ? null : key && pathOf(key);
-			// Setting the prototype that an object has already changes nothing.
-			if (prototype !== undefined && LOCKED_PROTOTYPES.get(object) === prototype)
-				return undefined;
-			return isPrototype || (!object.includes(".") && object !== "globalThis")
-				? `the prototype of ${object}`
-				: undefined;
-		}
-		if (DEFINES.has(callee) && key?.type === "Literal" && typeof key.value === "string") {
-			if (!refusedMember(object, key.value, true)) return undefined;
-			return object === "globalThis" ? key.value : `${object}.${key.value}`;
-		}
-		return EXTENDS.has(callee) &&
-			isPrototype &&
-			key?.type === "ObjectExpression" &&
-			key.properties.length > 0
-			? object
-			: undefined;
+		return lockedCallWrite(
+			callee,
+			object,
+			key?.type === "Literal" && typeof key.value === "string" ? key.value : undefined,
+			() => (key?.type === "Literal" && key.value === null ? null : key && pathOf(key)),
+			key?.type === "ObjectExpression" && key.properties.length > 0,
+		);
 	};
 
 	return candidates.flatMap((node) => {

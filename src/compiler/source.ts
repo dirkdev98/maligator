@@ -3,7 +3,7 @@ import type { ESTree, Options as MeriyahOptions, ParseError } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
-import { PositionName, PrivateRefusal, ScriptDeclaration } from "./abi.ts";
+import { PositionName, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { builtinOf } from "./builtins.ts";
 import type { CallSites, FamilyCalls } from "./calls.ts";
@@ -32,22 +32,26 @@ import {
 	emitClassPrototype,
 	emitDerivedReturn,
 	emitNamedField,
-	emitPrivateAccessor,
-	emitPrivateCheck,
 	emitPrivateHas,
 	emitPrivateName,
-	emitPrivateRead,
-	emitPrivateRefusal,
-	emitPrivateWrite,
 	emitSuperBase,
 	emitSuperCall,
 	emitSuperGet,
 	emitSuperSet,
 	linkClass,
+	mapPrivateFunctions,
+	privateMethodReceiver,
+	readPrivateMember,
 	prepareSuperProperty,
 	recordClassInitializer,
+	writePrivateMember,
 } from "./class-emission.ts";
-import type { SuperArguments, SuperReference } from "./class-emission.ts";
+import type {
+	PrivateFunctions,
+	PrivateReference,
+	SuperArguments,
+	SuperReference,
+} from "./class-emission.ts";
 import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CALLED_WITH_OBJECT } from "./constant-objects.ts";
@@ -57,6 +61,15 @@ import type { Diagnostic, EarlyError } from "./diagnostics.ts";
 import { beginDisposal, finishDisposal, registerResource } from "./disposal-emission.ts";
 import type { DisposalKind, DisposalScope } from "./disposal-emission.ts";
 import {
+	deleteEnvironmentReference,
+	emitWithObject,
+	readEnvironmentReference,
+	resolveEnvironmentReference,
+	testEnvironmentReference,
+	writeEnvironmentReference,
+} from "./dynamic-name-emission.ts";
+import type { EnvironmentRecord, EnvironmentReference } from "./dynamic-name-emission.ts";
+import {
 	EMBED_MODULE_PREFIX,
 	EMBED_REQUEST_PREFIX,
 	transformEmbedDeclarations,
@@ -64,6 +77,14 @@ import {
 import type { PrivateEntry } from "./entries.ts";
 import { writeEnums } from "./enums.ts";
 import { traverseEstree } from "./estree-traversal.ts";
+import {
+	emitDirectEvalCall,
+	emitEvalLayout,
+	emitEvalModuleEnvironment,
+	evalImportReader,
+	inheritEvalScope,
+	testEvalIntrinsic,
+} from "./eval-call-emission.ts";
 import type {
 	EvalScopeBinding,
 	EvalScopeEnvironment,
@@ -82,12 +103,10 @@ import {
 	isEntryRole,
 	isProjectModule,
 	familySymbol,
-	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 	importsSource,
 	isTypeScript,
-	scriptFile,
 } from "./graph.ts";
 import type { DataType, ExportInterface, ModuleRole } from "./graph.ts";
 import {
@@ -193,6 +212,13 @@ import {
 	sourceNodeModuleIds,
 } from "./node-host.ts";
 import type { NodeSurfacePlatform } from "./node-host.ts";
+import {
+	bindObjectHome,
+	emitObjectClone,
+	emitObjectDefinition,
+	emitObjectLiteral,
+	isArrayIndex,
+} from "./object-emission.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { joinPath } from "./posix-path.ts";
 import { stageTimer } from "./profile.ts";
@@ -215,8 +241,16 @@ import type {
 	ProtectionStack,
 } from "./protected-regions.ts";
 import { replaceAliasedRequests } from "./request-aliases.ts";
-import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "./request-names.ts";
+import {
+	ALIAS_REQUEST_PREFIX,
+	addonImport,
+	aliasedRequest,
+	moduleFile,
+	requestKey,
+	sourceFile,
+} from "./request-names.ts";
 import type { RequestAliases } from "./request-names.ts";
+export { addonImport, moduleFile, requestKey, sourceFile } from "./request-names.ts";
 import {
 	MAX_STRING_CONCAT_INPUTS,
 	runtime,
@@ -532,11 +566,6 @@ interface LoadedLinks {
 	readonly exports: Array<LoadedExport>;
 }
 
-/** Names a request apart from an `import defer` of the same module. */
-export function requestKey(specifier: string, deferred: boolean): string {
-	return deferred ? `\0defer:${specifier}` : specifier;
-}
-
 interface ModuleContext {
 	readonly id: string;
 	readonly ffiLibrary: string | undefined;
@@ -616,23 +645,8 @@ interface DeclarationOutput extends LoweredDeclaration {
 type Member =
 	| { readonly kind: "named"; readonly object: number; readonly name: number }
 	| { readonly kind: "element"; readonly object: number; readonly key: number }
-	| {
-			readonly kind: "private";
-			readonly name: string;
-			readonly object: number;
-			/** The name of a field, or the brand of an object that has the methods. */
-			readonly key: number;
-			readonly methods?: PrivateReads;
-			/** Whether nothing but an object with the brand can be here. */
-			readonly branded?: boolean;
-	  }
+	| PrivateReference
 	| SuperReference;
-
-/** The functions that a private method or accessor stands for. */
-type PrivateFunctions<Value> = Partial<Record<"method" | "get" | "set", Value>>;
-
-/** What reads each of those functions. */
-type PrivateReads = PrivateFunctions<() => number>;
 
 /**
  * A private method or accessor. Its functions are the same for every object that one
@@ -743,12 +757,6 @@ interface JumpScope {
 	readonly continue: JumpTarget | undefined;
 }
 
-interface EnvironmentReference {
-	readonly base: number;
-	readonly name: number;
-	readonly receiver: number | undefined;
-}
-
 /** A strict function that repeats itself for its own tail calls. */
 interface TailLoop {
 	readonly header: number;
@@ -825,17 +833,6 @@ type ConstantDeclarator = ESTree.VariableDeclarator & {
 
 const DEFAULT_LOCAL = "<default>";
 
-function mapFunctions<From, To>(
-	{ method, get, set }: PrivateFunctions<From>,
-	to: (value: From) => To,
-): PrivateFunctions<To> {
-	return {
-		...(method === undefined ? {} : { method: to(method) }),
-		...(get === undefined ? {} : { get: to(get) }),
-		...(set === undefined ? {} : { set: to(set) }),
-	};
-}
-
 /** The `name` of a function that a class has under a private name. */
 function privateFunctionName({ key, kind }: ESTree.MethodDefinition): string {
 	const name = `#${(key as ESTree.PrivateIdentifier).name}`;
@@ -868,10 +865,6 @@ function escapingMethods(node: ESTree.Node): ReadonlySet<string> {
 			names.add(each.property.name);
 	});
 	return names;
-}
-
-function evalImportReader(name: string): string {
-	return `<eval import ${name}>`;
 }
 
 type FunctionDeclarator = ESTree.VariableDeclarator & {
@@ -6212,9 +6205,11 @@ class FamilyLowering {
 				return;
 			}
 			case "WithStatement": {
-				const object = emitRuntime(this.builder, "withObject", position, [
+				const object = emitWithObject(
+					builder,
 					this.#expression(statement.object),
-				]);
+					position,
+				);
 				this.#enterScope();
 				this.#declare(WITH_OBJECT, "const", false);
 				this.#initialize(WITH_OBJECT, object);
@@ -7668,16 +7663,8 @@ class FamilyLowering {
 		}
 		if (argument.type === "Identifier") {
 			const reference = this.#resolveEnvironment(argument);
-			return this.#environmentBranch(
-				reference,
-				position,
-				({ base, name }) =>
-					emitRuntime(this.builder, "deleteProperty", position, [
-						base,
-						name,
-						this.builder.emit(Op.Boolean, position, 0),
-					]),
-				() => this.#deleteIdentifier(argument, position),
+			return deleteEnvironmentReference(this.builder, reference, position, () =>
+				this.#deleteIdentifier(argument, position),
 			);
 		}
 		this.#expression(argument);
@@ -7979,15 +7966,15 @@ class FamilyLowering {
 
 	#collectEnvironmentObjects(
 		name: string,
-		bindings: Array<{ binding: Binding | number; object: boolean }>,
+		bindings: Array<EnvironmentRecord<Binding | number>>,
 	): void {
 		for (let index = this.#scopes.length - 1; index >= 0; index--) {
 			const scope = this.#scopes[index]!;
 			if (scope.has(name)) return;
 			const object = scope.get(WITH_OBJECT);
 			const variables = scope.get(EVAL_VARIABLES);
-			if (object) bindings.push({ binding: object, object: true });
-			if (variables) bindings.push({ binding: variables, object: false });
+			if (object) bindings.push({ at: object, isObject: true });
+			if (variables) bindings.push({ at: variables, isObject: false });
 		}
 		if (this.#classFunction?.constructorKind && this.#classFunction.name === name) return;
 		if (this.#outer) this.#outer.#collectEnvironmentObjects(name, bindings);
@@ -7995,15 +7982,15 @@ class FamilyLowering {
 			for (const { bindings: declared, object, variables } of this.#context.evalLayout
 				?.environments ?? []) {
 				if (declared.some((binding) => binding.name === name)) return;
-				if (object !== undefined) bindings.push({ binding: object, object: true });
-				if (variables !== undefined) bindings.push({ binding: variables, object: false });
+				if (object !== undefined) bindings.push({ at: object, isObject: true });
+				if (variables !== undefined) bindings.push({ at: variables, isObject: false });
 			}
 	}
 
 	/** Whether an object of a `with` or a direct eval may hold `name`. */
 	#hasEnvironmentObject(name: string): boolean {
 		if (this.#withDepth === 0 && !this.#observesEvalVariables) return false;
-		const objects: Array<{ binding: Binding | number; object: boolean }> = [];
+		const objects: Array<EnvironmentRecord<Binding | number>> = [];
 		this.#collectEnvironmentObjects(name, objects);
 		return objects.length > 0;
 	}
@@ -8011,95 +7998,17 @@ class FamilyLowering {
 	// Save the winning record before evaluating the rest of the expression.
 	#resolveEnvironment(node: ESTree.Identifier): EnvironmentReference | undefined {
 		if (this.#withDepth === 0 && !this.#observesEvalVariables) return undefined;
-		const bindings: Array<{ binding: Binding | number; object: boolean }> = [];
+		const bindings: Array<EnvironmentRecord<Binding | number>> = [];
 		this.#collectEnvironmentObjects(node.name, bindings);
 		if (bindings.length === 0) return undefined;
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const name = this.#string(node, node.name);
-		const base = builder.newVariable();
-		const hasObject = bindings.some(({ object }) => object);
-		const mixed = hasObject && bindings.some(({ object }) => !object);
-		const receiver = mixed ? builder.newVariable() : undefined;
-		const join = builder.newBlock();
-		const absent = mixed ? builder.emit(Op.Undefined, position) : undefined;
-		for (const { binding, object } of bindings) {
-			const record =
-				typeof binding === "number"
-					? this.#evalLocation(binding, position)
-					: this.#rawBinding(binding, position);
-			const found = object
-				? emitRuntime(this.builder, "withHasBinding", position, [record, name])
-				: emitRuntime(this.builder, "hasProperty", position, [name, record]);
-			builder.write(base, record);
-			if (receiver !== undefined) builder.write(receiver, object ? record : absent!);
-			const next = builder.newBlock();
-			builder.branch(found, join, next, position);
-			builder.seal(next);
-			builder.switchTo(next);
-		}
-		const missing = absent ?? builder.emit(Op.Undefined, position);
-		builder.write(base, missing);
-		if (receiver !== undefined) builder.write(receiver, missing);
-		builder.jump(join, position);
-		builder.seal(join);
-		builder.switchTo(join);
-		const selected = builder.read(base, position);
-		return {
-			base: selected,
-			name,
-			receiver:
-				receiver !== undefined
-					? builder.read(receiver, position)
-					: hasObject
-						? selected
-						: undefined,
-		};
-	}
-
-	#environmentBranch(
-		reference: EnvironmentReference | undefined,
-		position: number,
-		hit: (binding: EnvironmentReference) => number,
-		miss: () => number,
-	): number;
-	#environmentBranch(
-		reference: EnvironmentReference | undefined,
-		position: number,
-		hit: (binding: EnvironmentReference) => void,
-		miss: () => void,
-	): void;
-	#environmentBranch(
-		reference: EnvironmentReference | undefined,
-		position: number,
-		hit: (binding: EnvironmentReference) => number | void,
-		miss: () => number | void,
-	): number | void {
-		if (!reference) return miss();
-		const builder = this.builder;
-		const found = builder.newBlock();
-		const fallback = builder.newBlock();
-		const join = builder.newBlock();
-		builder.branch(
-			builder.emit(Op.IsNullish, position, reference.base),
-			fallback,
-			found,
-			position,
+		return resolveEnvironmentReference(builder, bindings, name, position, (at) =>
+			typeof at === "number"
+				? this.#evalLocation(at, position)
+				: this.#rawBinding(at, position),
 		);
-		builder.seal(found);
-		builder.seal(fallback);
-		builder.switchTo(found);
-		const bound = hit(reference);
-		const result = bound === undefined ? undefined : builder.newVariable();
-		if (result !== undefined) builder.write(result, bound!);
-		builder.jump(join, position);
-		builder.switchTo(fallback);
-		const outer = miss();
-		if (result !== undefined) builder.write(result, outer!);
-		builder.jump(join, position);
-		builder.seal(join);
-		builder.switchTo(join);
-		if (result !== undefined) return builder.read(result, position);
 	}
 
 	#identifier(node: ESTree.Identifier, mode: number = GlobalRead.strict): number {
@@ -8112,16 +8021,8 @@ class FamilyLowering {
 		mode: number = GlobalRead.strict,
 	): number {
 		const position = node.start ?? 0;
-		return this.#environmentBranch(
-			reference,
-			position,
-			({ base, name }) =>
-				emitRuntime(this.builder, "withGetBinding", position, [
-					base,
-					name,
-					this.builder.emit(Op.Boolean, position, Number(this.#strict)),
-				]),
-			() => this.#staticIdentifier(node, mode),
+		return readEnvironmentReference(this.builder, reference, position, this.#strict, () =>
+			this.#staticIdentifier(node, mode),
 		);
 	}
 
@@ -8287,12 +8188,8 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		return {
 			environment,
-			exists: this.#environmentBranch(
-				environment,
-				position,
-				() => this.builder.emit(Op.Boolean, position, 1),
-				() =>
-					emitRuntime(this.builder, "hasGlobal", position, [this.#string(node, name)]),
+			exists: testEnvironmentReference(this.builder, environment, position, () =>
+				emitRuntime(this.builder, "hasGlobal", position, [this.#string(node, name)]),
 			),
 		};
 	}
@@ -8475,17 +8372,12 @@ class FamilyLowering {
 		position: number,
 		reference: EnvironmentReference | undefined,
 	): void {
-		this.#environmentBranch(
+		writeEnvironmentReference(
+			this.builder,
 			reference,
 			position,
-			({ base, name }) => {
-				emitRuntime(this.builder, "withSetBinding", position, [
-					base,
-					name,
-					value,
-					this.builder.emit(Op.Boolean, position, Number(this.#strict)),
-				]);
-			},
+			value,
+			this.#strict,
 			() => this.#assignIdentifier(node, value, position),
 		);
 	}
@@ -8836,7 +8728,7 @@ class FamilyLowering {
 				: escapingMethods(node);
 			functions.set(element, {
 				binding,
-				receiver: kind !== "method" || escaping?.has(name) === false ? brand : undefined,
+				receiver: privateMethodReceiver(kind, brand, escaping?.has(name)),
 			});
 		}
 		return { ...brands, functions };
@@ -9476,48 +9368,26 @@ class FamilyLowering {
 	): number {
 		const builder = this.builder;
 		const value = this.#readIdentifier(callee, reference);
-		const direct = emitRuntime(this.builder, "isEvalIntrinsic", position, [value]);
+		const direct = testEvalIntrinsic(builder, value, position);
 		const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
-		const values = spread
-			? [this.#array(node.arguments, position, true)]
-			: this.#values(node.arguments);
-		const evalBlock = builder.newBlock();
-		const ordinary = builder.newBlock();
-		const join = builder.newBlock();
-		const result = builder.newVariable();
-		builder.branch(direct, evalBlock, ordinary, position);
-		builder.seal(evalBlock);
-		builder.switchTo(evalBlock);
-		const first = values[0] ?? builder.emit(Op.Undefined, position);
-		const [layout, environment] = this.#evalScope(position);
-		builder.write(
-			result,
-			emitRuntime(this.builder, "directEval", position, [
-				first,
-				builder.emit(Op.Boolean, position, Number(spread)),
-				layout,
-				environment,
-			]),
-		);
-		builder.jump(join, position);
-		builder.seal(ordinary);
-		builder.switchTo(ordinary);
+		const args = spread
+			? {
+					spread: true as const,
+					packed: this.#array(node.arguments, position, true),
+					calleeText: () => this.#sourceName(callee),
+				}
+			: { spread: false as const, values: this.#values(node.arguments) };
 		const receiver = reference?.receiver;
-		builder.write(
-			result,
-			spread
-				? emitRuntime(this.builder, "callSpread", position, [
-						value,
-						receiver ?? builder.emit(Op.Undefined, position),
-						first,
-						this.#sourceName(callee),
-					])
-				: this.#invokeValues(value, receiver, values, position, callee),
+		return emitDirectEvalCall(
+			builder,
+			value,
+			receiver,
+			direct,
+			args,
+			position,
+			() => this.#evalScope(position),
+			(values) => this.#invokeValues(value, receiver, values, position, callee),
 		);
-		builder.jump(join, position);
-		builder.seal(join);
-		builder.switchTo(join);
-		return builder.read(result, position);
 	}
 
 	#evalScope(position: number): [number, number] {
@@ -9556,7 +9426,9 @@ class FamilyLowering {
 							privateNames.set(description, {
 								name: description,
 								index: add(this.#readBinding(method?.brand ?? binding, position)),
-								...(method ? { methods: mapFunctions(method.functions, cellOf) } : {}),
+								...(method
+									? { methods: mapPrivateFunctions(method.functions, cellOf) }
+									: {}),
 							});
 					}
 					if (name.startsWith("<") || name === "this") continue;
@@ -9586,108 +9458,21 @@ class FamilyLowering {
 		for (let owner = this.#outer; owner; owner = owner.#outer) collect(owner);
 		// Script lexicals are already resolved through the global declarative record.
 		if (!this.#context.script) {
-			const bindings: Array<EvalScopeBinding> = [];
-			let module: number | undefined;
-			for (const [name, binding] of this.#context.scope) {
-				if (name.startsWith("<") || name.startsWith("\0")) continue;
-				let location: EvalScopeBinding["location"] = { kind: "unsupported" };
-				if (binding.kind === "state") {
-					module ??= add(
-						builder.emit(
-							Op.FunctionValue,
-							position,
-							builder.callee({ kind: "local", family: MODULE_BODY }),
-						),
-					);
-					location = {
-						kind: "module",
-						index: module,
-						slot: binding.hoisted ? ~binding.slot : binding.slot,
-					};
-				} else if (binding.kind === "import" || binding.kind === "namespace") {
-					location = {
-						kind: "import",
-						index: add(
-							builder.emit(
-								Op.FunctionValue,
-								position,
-								builder.callee({ kind: "local", family: evalImportReader(name) }),
-							),
-						),
-					};
-				} else if (
-					binding.kind === "host" ||
-					((binding.kind === "constant" || binding.kind === "function") && binding.early)
-				) {
-					const value =
-						binding.kind === "host"
-							? emitRuntime(this.builder, "hostRead", position, [
-									builder.number(binding.slot, position),
-								])
-							: binding.kind === "constant"
-								? builder.emit(
-										Op.ConstantRead,
-										position,
-										builder.constantRef({ specifier: null, name }),
-									)
-								: builder.emit(
-										Op.FunctionValue,
-										position,
-										builder.callee({ kind: "local", family: binding.family }),
-									);
-					location = { kind: "value", index: add(value) };
-				}
-				bindings.push({
-					name,
-					kind: binding.kind === "state" && binding.mutable ? "mutable" : "immutable",
-					location,
-				});
-			}
-			if (bindings.length > 0) environments.push({ bindings });
+			const module = emitEvalModuleEnvironment(
+				builder,
+				this.#context.scope,
+				position,
+				add,
+			);
+			if (module !== undefined) environments.push(module);
 		}
 
 		const inherited = this.#context.evalLayout;
-		const capturedIndices = new Map<number, number>();
-		const inherit = (index: number) => {
-			let slot = capturedIndices.get(index);
-			if (slot === undefined) {
-				slot = add(this.#evalLocation(index, position));
-				capturedIndices.set(index, slot);
-			}
-			return slot;
-		};
-		if (inherited) {
-			if (this.kind === "module" && inherited.variableEnvironment !== undefined)
-				variableEnvironment = environments.length + inherited.variableEnvironment;
-			for (const entry of inherited.privateNames ?? [])
-				if (!privateNames.has(entry.name))
-					privateNames.set(entry.name, {
-						...entry,
-						index: inherit(entry.index),
-						...(entry.methods
-							? {
-									methods: mapFunctions(entry.methods, ({ index, slot }) => ({
-										index: inherit(index),
-										slot,
-									})),
-								}
-							: {}),
-					});
-			for (const { bindings, object, variables, simpleCatch } of inherited.environments)
-				environments.push({
-					bindings: bindings.map(({ name, kind, location }) => ({
-						name,
-						kind,
-						location:
-							location.kind === "unsupported"
-								? location
-								: { ...location, index: inherit(location.index) },
-					})),
-					...(object === undefined ? {} : { object: inherit(object) }),
-					...(variables === undefined ? {} : { variables: inherit(variables) }),
-					...(simpleCatch ? { simpleCatch } : {}),
-				});
-		}
+		if (this.kind === "module" && inherited?.variableEnvironment !== undefined)
+			variableEnvironment = environments.length + inherited.variableEnvironment;
+		const inherit = inheritEvalScope(inherited, environments, privateNames, (index) =>
+			add(this.#evalLocation(index, position)),
+		);
 
 		const owner =
 			this.#receiver || this.#staticReceiverBinding ? this : this.#lexicalReceiver();
@@ -9759,21 +9544,7 @@ class FamilyLowering {
 			superCall,
 			...(privateNames.size > 0 ? { privateNames: [...privateNames.values()] } : {}),
 		};
-		const text = builder.emit(
-			Op.String,
-			position,
-			builder.propertyName(JSON.stringify(layout)),
-		);
-		const live = emitRuntime(this.builder, "newContext", position, [
-			builder.number(Math.max(1, values.length), position),
-		]);
-		for (const [slot, value] of values.entries())
-			emitRuntime(this.builder, "initializeContext", position, [
-				live,
-				builder.number(slot, position),
-				value,
-			]);
-		return [text, live];
+		return emitEvalLayout(builder, layout, values, position);
 	}
 
 	/** Calls a function value, with `receiver` as `this`, or undefined without one. */
@@ -10047,12 +9818,12 @@ class FamilyLowering {
 					)?.methods;
 			const methods =
 				(method &&
-					mapFunctions(
+					mapPrivateFunctions(
 						method.functions,
 						(binding) => () => this.#readBinding(binding, position),
 					)) ??
 				(inherited &&
-					mapFunctions(
+					mapPrivateFunctions(
 						inherited,
 						({ index, slot }) =>
 							() =>
@@ -10082,54 +9853,22 @@ class FamilyLowering {
 	}
 
 	#get(member: Member, position: number): number {
-		if (member.kind === "private") {
-			const { methods, object } = member;
-			if (methods) {
-				this.#requirePrivate(member, false, position);
-				if (methods.method) return methods.method();
-				return methods.get
-					? emitPrivateAccessor(this.builder, methods.get(), object, position)
-					: emitPrivateRefusal(this.builder, member.name, PrivateRefusal.get, position);
-			}
-			this.#nameValue("private", position, member.name);
-			return emitPrivateRead(this.builder, object, member.key, position);
-		}
+		if (member.kind === "private")
+			return readPrivateMember(this.builder, member, position, (at, name) =>
+				this.#nameValue("private", at, name),
+			);
 		if (member.kind === "super") return emitSuperGet(this.builder, member, position);
 		return member.kind === "named"
 			? this.builder.emit(Op.GetNamed, position, member.object, member.name)
 			: this.builder.emit(Op.GetElement, position, member.object, member.key);
 	}
 
-	/** Throws unless the object has the methods of the class, before anything of them is used. */
-	#requirePrivate(
-		{ object, key, name, branded }: Member & { kind: "private" },
-		writes: boolean,
-		position: number,
-	): void {
-		if (branded) return;
-		this.#nameValue("private", position, name);
-		emitPrivateCheck(this.builder, object, key, writes, position);
-	}
-
 	#set(member: Member, value: number, position: number): void {
-		if (member.kind === "private") {
-			const { methods, object } = member;
-			if (methods) {
-				this.#requirePrivate(member, true, position);
-				if (methods.set)
-					emitPrivateAccessor(this.builder, methods.set(), object, position, value);
-				else
-					emitPrivateRefusal(
-						this.builder,
-						member.name,
-						methods.method ? PrivateRefusal.assign : PrivateRefusal.set,
-						position,
-					);
-				return;
-			}
-			this.#nameValue("private", position, member.name);
-			emitPrivateWrite(this.builder, object, member.key, value, position);
-		} else if (member.kind === "super")
+		if (member.kind === "private")
+			writePrivateMember(this.builder, member, value, position, (at, name) =>
+				this.#nameValue("private", at, name),
+			);
+		else if (member.kind === "super")
 			emitSuperSet(this.builder, member, value, this.#strict, position);
 		else if (member.kind === "named")
 			this.builder.emit(
@@ -10272,7 +10011,7 @@ class FamilyLowering {
 			});
 			return found;
 		});
-		if (needsHome) return this.#dynamicObject(node, `<object home ${node.start ?? 0}>`);
+		if (needsHome) return this.#dynamicObject(node, true);
 		if (
 			node.properties.some(
 				(property) =>
@@ -10329,35 +10068,10 @@ class FamilyLowering {
 			values.push(this.#expression(value, name));
 			properties.push({ kind: "data", name });
 		}
-		return this.#emitLiteral(properties, values, position);
+		return emitObjectLiteral(builder, properties, values, position);
 	}
 
-	/**
-	 * An object lists its array indices before its names, whatever came first. With the names
-	 * ahead of them, the runtime can make the object from the shape of those.
-	 */
-	#emitLiteral(
-		properties: ReadonlyArray<LiteralProperty>,
-		values: ReadonlyArray<number>,
-		position: number,
-	): number {
-		const isIndex = ({ kind, name }: LiteralProperty) =>
-			kind === "data" && isArrayIndex(name);
-		const order = [...properties.keys()];
-		if (properties.some(isIndex) && properties.every(({ kind }) => kind === "data"))
-			order.sort(
-				(a, b) => Number(isIndex(properties[a]!)) - Number(isIndex(properties[b]!)),
-			);
-		return this.builder.emit(
-			Op.Object,
-			position,
-			this.builder.literal(order.map((entry) => properties[entry]!)),
-			this.builder.operandList(order.map((entry) => values[entry]!)),
-			values.length,
-		);
-	}
-
-	#dynamicObject(node: ESTree.ObjectExpression, home?: string): number {
+	#dynamicObject(node: ESTree.ObjectExpression, needsHome = false): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const [first] = node.properties;
@@ -10366,10 +10080,13 @@ class FamilyLowering {
 		if (first?.type === "SpreadElement") {
 			started = 1;
 			const more = node.properties.filter(({ type }) => type === "Property").length;
-			object = emitRuntime(this.builder, "cloneObject", first.start ?? position, [
+			object = emitObjectClone(
+				builder,
 				this.#expression(first.argument),
-				builder.number(Math.min(more, MAX_RESERVED_FIELDS), position),
-			]);
+				more,
+				first.start ?? position,
+				position,
+			);
 		} else {
 			const properties: Array<LiteralProperty> = [];
 			const values: Array<number> = [];
@@ -10380,13 +10097,15 @@ class FamilyLowering {
 				properties.push({ kind: "data", name });
 			}
 			started = values.length;
-			object = this.#emitLiteral(properties, values, position);
+			object = emitObjectLiteral(builder, properties, values, position);
 		}
-		if (home !== undefined) {
-			this.#enterScope();
-			this.#declare(home, "const");
-			this.#initialize(home, object);
-		}
+		let home: string | undefined;
+		if (needsHome)
+			home = bindObjectHome(object, position, (name, value) => {
+				this.#enterScope();
+				this.#declare(name, "const");
+				this.#initialize(name, value);
+			});
 		for (const property of node.properties.slice(started)) {
 			const at = property.start ?? position;
 			if (property.type === "SpreadElement") {
@@ -10415,30 +10134,27 @@ class FamilyLowering {
 				continue;
 			}
 			if (property.kind === "get" || property.kind === "set" || property.method) {
-				const kind = property.kind === "get" ? 1 : property.kind === "set" ? 2 : 3;
+				const kind = property.kind === "init" ? "method" : property.kind;
 				const prefix = property.kind === "init" ? "" : `${property.kind} `;
 				const method = this.#method(
 					value as ESTree.FunctionExpression,
 					name === undefined ? "" : prefix + name,
 					home,
 				);
-				emitRuntime(this.builder, "literalDefine", at, [
-					object,
-					key,
-					method,
-					builder.number(kind, at),
-				]);
+				emitObjectDefinition(builder, object, key, method, kind, at);
 			} else if (name === "__proto__" && !property.shorthand) {
 				emitRuntime(this.builder, "literalProto", at, [object, this.#expression(value)]);
 			} else if (property.computed && isAnonymousFunction(value))
 				this.#defineNamed(object, key, value, at);
 			else
-				emitRuntime(this.builder, "literalDefine", at, [
+				emitObjectDefinition(
+					builder,
 					object,
 					key,
 					this.#expression(value, name),
-					builder.number(0, at),
-				]);
+					"data",
+					at,
+				);
 		}
 		if (home !== undefined) this.#scopes.pop();
 		return object;
@@ -10481,9 +10197,6 @@ function readsInvocation(node: ESTree.Node): boolean {
 	});
 	return reads;
 }
-
-/** The fields that `cloneObject` can leave room for, which it takes as a byte. */
-const MAX_RESERVED_FIELDS = 255;
 
 /** Whether an object literal defines a data property under a name that is known here. */
 function isPlainProperty(
@@ -10532,13 +10245,6 @@ function isIndexed(property: ESTree.ObjectExpression["properties"][number]): boo
 		!property.computed &&
 		property.key.type === "Literal" &&
 		isArrayIndex(String(property.key.value))
-	);
-}
-
-function isArrayIndex(name: string): boolean {
-	const index = Number(name);
-	return (
-		Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === name
 	);
 }
 
@@ -10818,42 +10524,4 @@ function literalKind(node: ESTree.Literal): string {
 	if (node.value === null) return "null";
 	if (node.value instanceof RegExp) return "regular expression";
 	return typeof node.value;
-}
-
-/**
- * A module id as the path of a file URL relative to the source root, the way Node
- * spells the module's URL in a stack trace. The leading `..` segments of a module
- * outside the package root stay, for the pack to resolve against the root: a URL
- * path would drop them. A Script and a data module keep their prefix, so they never
- * share a name with another module record of their file.
- */
-export function moduleFile(id: string): string {
-	if (id !== lastModule.id) lastModule = { id, file: urlPath(id) };
-	return lastModule.file;
-}
-
-/** The last answer of `moduleFile`, which every family of a module asks for. */
-let lastModule = { id: "", file: "" };
-
-function urlPath(id: string): string {
-	const file = loadedFile(id);
-	if (file !== id) return id.slice(0, id.length - file.length) + moduleFile(file);
-	const climb = /^(?:\.\.\/)*/.exec(id)![0];
-	const url = new URL("file:///");
-	// The pathname setter leaves these alone, though a file name may hold them.
-	url.pathname = `/${id.slice(climb.length).replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
-	return climb + url.pathname.slice(1);
-}
-
-/** Why a program cannot import the native addon `name`. */
-export function addonImport(name: string): string {
-	return `cannot import the native addon ${JSON.stringify(name)}: a compiled program has no Node-API. Call native code through maligator:ffi instead.`;
-}
-
-/**
- * The file a module's code comes from, spelled as `moduleFile` spells it: what its
- * frames name and what its dynamic imports resolve against. A Script names its file.
- */
-export function sourceFile(id: string): string {
-	return moduleFile(scriptFile(id) ?? id);
 }
