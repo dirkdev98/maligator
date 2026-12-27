@@ -119,6 +119,12 @@ export const releaseLicenseComponents = {
 		source: "libuv src/unix/fs.c",
 		license: "MIT",
 	},
+	typescript: {
+		title: "TypeScript",
+		version: `revision ${pinnedValue("../src/compiler/frontend/scanner.ts", /^\/\/ ([0-9a-f]{40})/m)}`,
+		source: "microsoft/TypeScript source paths in the Notices derivation table",
+		license: "Apache-2.0",
+	},
 	llhttp: {
 		title: "llhttp",
 		version: pinnedValue("../runtime/vendor/llhttp/VERSION", /^([^\n]+)/),
