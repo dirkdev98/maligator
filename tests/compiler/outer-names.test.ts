@@ -10,6 +10,7 @@ function control(source: string, options: AnalyzeOptions = {}) {
 	const module = lowerModuleDeclarations("main.js", "dependency", source, options);
 	return {
 		target: module.moduleTarget,
+		createdRequireSites: module.createdRequireSites,
 		family(name = "f") {
 			for (const { families } of module.declarations) {
 				for (const { ir } of families.values()) {
@@ -231,6 +232,51 @@ test.each([
 		expect(mutable.op).toContain(Op.CallValue);
 	},
 );
+
+test("a child vector keeps first-use order across its transitive and immediate captures", () => {
+	const ir = control(
+		"function f(x){return function g(y){return function h(){return [x,y,x]}}}",
+	).family("g");
+	expect(ir.vectors[ir.a[ir.op.indexOf(Op.Captures)]!]).toEqual(["\0f\0x", "y"]);
+});
+
+test("tied siblings fill each other's capture slots after both closures exist", () => {
+	const { op, a, b, bindings, closures } = control(
+		"function f(){return a; function a(){return b} function b(){return a}}",
+	).family();
+	const lastClosure = op.lastIndexOf(Op.Closure);
+	const stores = [...op.keys()].filter((row) => op[row] === Op.CaptureStore);
+	expect(stores.map((row) => [bindings[a[row]!], closures[a[b[row]!]!]])).toEqual([
+		["a", "f/a"],
+		["b", "f/b"],
+	]);
+	expect(stores[0]).toBeGreaterThan(lastClosure);
+});
+
+test("attaches a known createRequire base to the factory call in a nested call", () => {
+	const base = "/a/entry.js";
+	const source = `import { createRequire } from "node:module";
+		function f(){return createRequire("${base}")("node:fs")}`;
+	const module = control(source);
+	const inner = source.indexOf("createRequire(");
+	const outer = source.indexOf('("node:fs")');
+	expect(module.createdRequireSites.get(inner)).toBe(base);
+	expect(module.createdRequireSites.get(outer)).toBeUndefined();
+
+	const { op, a, b, operands, names } = module.family();
+	const call = op.indexOf(Op.CallValue);
+	const attach = op.findIndex(
+		(code, row) => code === Op.Runtime && a[row] === runtime("attachCreatedRequire"),
+	);
+	expect(call).toBeGreaterThanOrEqual(0);
+	expect(attach).toBeGreaterThan(call);
+	expect(op.lastIndexOf(Op.CallValue)).toBeGreaterThan(attach);
+	const args = b[attach]!;
+	expect(operands[args]).toBe(call);
+	const spelling = operands[args + 1]!;
+	expect(op[spelling]).toBe(Op.String);
+	expect(names[a[spelling]!]).toBe(base);
+});
 
 test("an immutable module cell checks initialization on the write path", () => {
 	const module = control("const x=sample(); function f(value){ x = value }");

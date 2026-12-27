@@ -437,3 +437,16 @@ export function emitPlainModuleCall(
 	}
 	return emitCall(builder, Op.BuiltinCall, FIRST_BUILTIN_CALL - target, position, args);
 }
+
+/** Attaches the statically resolved base to the loader returned by a call. */
+export function emitCreatedRequire(
+	builder: SsaBuilder,
+	position: number,
+	value: number,
+	base: string,
+): number {
+	return emitRuntime(builder, "attachCreatedRequire", position, [
+		value,
+		builder.emit(Op.String, position, builder.propertyName(base)),
+	]);
+}
