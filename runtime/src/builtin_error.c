@@ -134,9 +134,8 @@ static bool mal_error_define_stack_value(MalVm *vm, MalObject *object, MalValue 
 }
 
 /*
- * Errors capture nothing when debug info is stripped (no file table), which is the
- * --strip-debug behavior and keeps the throw-heavy test262 batch at zero capture
- * cost, or before the marker is minted during early intrinsics init.
+ * Stack capture needs the intrinsic marker to attach a trace. A stripped image
+ * can skip the walk unless runtime-compiled functions provide source metadata.
  */
 static bool mal_error_captures_stacks(const MalVm *vm) {
     return !mal_value_is_undefined(vm->error_stack_marker) && (vm->runtime_image->file_count > 0 || vm->dynamic_function_count > 0);

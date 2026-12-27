@@ -1,6 +1,5 @@
 let passed = 0;
 
-// A const binding keeps its calls exact, so the mismatch build has a target hint to falsify.
 const ok = function (name, condition) {
 	if (!condition) throw new Error("FAIL " + name);
 	passed++;
@@ -83,11 +82,11 @@ const evalInvoke = eval(
 	"(function interpreterCallCacheP1Invoke(holder, value) { return holder.fn(value); })",
 );
 holder.fn = evalFn;
-ok("eval-spliced function first call", evalInvoke(holder, 9) === 42);
-ok("eval-spliced function cached call", evalInvoke(holder, 9) === 42);
+ok("eval function first call", evalInvoke(holder, 9) === 42);
+ok("eval function cached call", evalInvoke(holder, 9) === 42);
 
 eval("(function interpreterCallCacheP1SpliceNoise() { return 0; })");
-ok("cached index survives later eval splice", evalInvoke(holder, 9) === 42);
+ok("cached eval call survives a later eval", evalInvoke(holder, 9) === 42);
 
 const gc = globalThis.__mal_collect_garbage;
 gc();
@@ -122,7 +121,7 @@ ok(
 	traces.length === 3 && traces.every((trace) => trace === traces[0]),
 );
 ok(
-	"stack capture orders interpreted callers and their callback",
+	"stack capture orders eval callers and their callback",
 	/\n    at captureCachedStack \([^\n]+\)\n    at readStack \([^\n]+\)\n    at relayStack \([^\n]+\)/.test(
 		traces[0],
 	),

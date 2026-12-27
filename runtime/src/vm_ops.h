@@ -325,10 +325,6 @@ bool mal_vm_is_constructor(MalVm *vm, MalValue value);
 
 #include "generated/known_native_entries.inc"
 
-#if !MAL_REALMS
-/** The offset that marks a binary Math kernel in `MalVm.known_math_operations`. */
-#endif
-
 /**
  * Strict equality is a pure leaf unless two distinct strings need a content
  * comparison. That comparison may flatten cons strings, so it retains the

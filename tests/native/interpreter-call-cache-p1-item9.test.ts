@@ -14,7 +14,7 @@ const outDir = mkdtempSync(
 const expected = ["interpreter-call-cache-p1-item9 PASS"];
 const compilerStressEnv = { MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" };
 
-describe("calls across interpreted, eval and compiled code", () => {
+describe("calls across portable and native code with eval", () => {
 	let interpreted: string;
 	let mixed: string;
 
@@ -30,14 +30,14 @@ describe("calls across interpreted, eval and compiled code", () => {
 		mixed = pair.compiled;
 	});
 
-	it("preserves direct interpreted calls, eval splices, and fallback semantics", () => {
+	it("preserves portable calls across eval registration and fallback dispatch", () => {
 		assertExactLines(
 			runToStdout(interpreted, { env: { MAL_HOST_GC: "1" }, timeoutMs: 60_000 }),
 			expected,
 		);
 	});
 
-	it("falls back from interpreted eval code to compiled callees", () => {
+	it("calls native functions from portable eval code", () => {
 		assertExactLines(
 			runToStdout(mixed, { env: { MAL_HOST_GC: "1" }, timeoutMs: 60_000 }),
 			expected,

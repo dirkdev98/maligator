@@ -448,8 +448,7 @@ typedef struct MalRuntimeImage {
      * Debug-info tables for stack traces. files[function->file_index] is a source
      * path already prefixed `compiled://` (rendered verbatim into trace frames);
      * source_positions[pos_id] decodes a function position-table entry to a
-     * line/column. Both are zero/null for stripped builds (e.g. the test262
-     * batch), in which case traces carry function names only.
+     * line/column. Stripped images omit the file and source-position tables.
      */
     i32 file_count;
     const char *const *files;
@@ -1800,9 +1799,9 @@ static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
 
 
 /**
- * Capture the frames a stack trace shows, top first: the interpreted and compiled
- * frames merged in call order, then the suspended async callers awaiting them. Like
- * V8 under Error.stackTraceLimit, it omits the logical frames up to and including
+ * Capture the active JavaScript call chain from innermost to outermost, followed
+ * by suspended async callers. Like V8 under Error.stackTraceLimit, it omits the
+ * logical frames up to and including
  * the innermost one of function `skip_until` (none when negative) and keeps at most
  * `frame_limit` logical frames after them. It stops walking once it has those, so a
  * capture costs what it keeps, not the depth of the stack. The caller owns the
