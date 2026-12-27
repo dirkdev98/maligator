@@ -4338,7 +4338,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (this.#headGraph && this.#base!.assetDigest === undefined) return;
 		const declarations = this.#assetDeclarations(this.#order!, this.#rootDirectory);
 		if (declarations.length === 0) return;
-		const { options, session } = this.#c;
+		const { options, store } = this.#c;
 		await options.assetProducers!.prepare(declarations);
 		const command = options.execution?.command;
 		if (command === "dev") {
@@ -4363,7 +4363,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const assets = collectEmbeddedAssets(
 			embedded.map((asset) => (compress ? { ...asset, served: true } : asset)),
 			{
-				cacheDirectory: session.storeRoot(options),
+				store,
+				producer: compilerIdentity(),
 				readFile: (file) => {
 					const resolved = this.#observer.resolve(file);
 					const bytes = this.#observer.read(resolved.real ?? file).bytes;

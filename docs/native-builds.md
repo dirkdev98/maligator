@@ -415,6 +415,11 @@ compiler's own sources, so another version never reads old records. With
 to see what the build reused. Use `--persist keys` to compute keys without writing
 records or `--persist off` to build without the store.
 
+Embedded asset snapshots and their compressed copies share the store's blob area
+and cache budget. Builds keep their selected blobs available through publication.
+If a later build needs a blob that was pruned or damaged, it recreates it from
+the asset.
+
 ## Compiler helpers
 
 The coordinator starts helper threads once queued work outweighs their startup, up to

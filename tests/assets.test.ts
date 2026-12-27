@@ -2,12 +2,13 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { canonicalEmbedDeclaration } from "../src/asset-producers.ts";
 import type { EmbedDeclaration, EmbedRequest } from "../src/asset-producers.ts";
 import {
@@ -17,10 +18,17 @@ import {
 } from "../src/assets.ts";
 import { BuildConfigError } from "../src/build-config.ts";
 import { encodeAssetTable } from "../src/driver/assets.ts";
+import { Store } from "../src/store/store.ts";
 import { assetPatternCases } from "./fixtures/asset-pattern-cases.ts";
+
+const fixtures: Array<string> = [];
+afterEach(() => {
+	for (const root of fixtures.splice(0)) rmSync(root, { force: true, recursive: true });
+});
 
 function fixture(): string {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-assets-unit-"));
+	fixtures.push(root);
 	mkdirSync(path.join(root, "tree", "nested"), { recursive: true });
 	mkdirSync(path.join(root, "tree", ".config"), { recursive: true });
 	writeFileSync(path.join(root, "tree", "root.txt"), "root\n");
@@ -59,20 +67,25 @@ function flipByte(file: string, fromEnd: number): void {
 	writeFileSync(file, bytes);
 }
 
-function paths(declaration: EmbedDeclaration): Array<string> {
-	return collectEmbeddedAssets([declaration])[0]!.files.map((file) => file.path);
+function collect(root: string, declaration: EmbedDeclaration, compress = false) {
+	const store = new Store(path.join(root, "store"));
+	return collectEmbeddedAssets([declaration], { store, producer: "test" }, compress)[0]!;
+}
+
+function paths(root: string, options: Options = {}): Array<string> {
+	return collect(root, directory(root, options)).files.map((file) => file.path);
 }
 
 describe("embedded asset collection", () => {
 	it("lists member files in code point order, without dotfiles by default", () => {
 		const root = fixture();
-		expect(paths(directory(root))).toEqual([
+		expect(paths(root)).toEqual([
 			"Zebra.txt",
 			"nested/child.txt",
 			"nested/ignored.bin",
 			"root.txt",
 		]);
-		expect(paths(directory(root, { dot: true }))).toEqual([
+		expect(paths(root, { dot: true })).toEqual([
 			".config/app.txt",
 			".env",
 			"Zebra.txt",
@@ -84,13 +97,11 @@ describe("embedded asset collection", () => {
 
 	it("filters members by include and exclude patterns", () => {
 		const root = fixture();
-		expect(paths(directory(root, { include: ["**/*.txt"], exclude: ["Z*"] }))).toEqual([
+		expect(paths(root, { include: ["**/*.txt"], exclude: ["Z*"] })).toEqual([
 			"nested/child.txt",
 			"root.txt",
 		]);
-		expect(paths(directory(root, { include: [".config/*.txt"] }))).toEqual([
-			".config/app.txt",
-		]);
+		expect(paths(root, { include: [".config/*.txt"] })).toEqual([".config/app.txt"]);
 	});
 
 	it("matches Unicode code points within a directory member name", () => {
@@ -106,21 +117,21 @@ describe("embedded asset collection", () => {
 
 	it("fails when an include pattern matches no files", () => {
 		const root = fixture();
-		expect(() =>
-			collectEmbeddedAssets([directory(root, { include: ["missing/**"] })]),
-		).toThrow(BuildConfigError);
+		expect(() => collect(root, directory(root, { include: ["missing/**"] }))).toThrow(
+			BuildConfigError,
+		);
 	});
 
 	it("fails for a declared path that is missing or of the wrong kind", () => {
 		const root = fixture();
+		expect(() => collect(root, declare("file", path.join(root, "missing.txt")))).toThrow(
+			/missing\.txt': cannot read/,
+		);
+		expect(() => collect(root, declare("file", path.join(root, "tree")))).toThrow(
+			/not a regular file/,
+		);
 		expect(() =>
-			collectEmbeddedAssets([declare("file", path.join(root, "missing.txt"))]),
-		).toThrow(/missing\.txt': cannot read/);
-		expect(() =>
-			collectEmbeddedAssets([declare("file", path.join(root, "tree"))]),
-		).toThrow(/not a regular file/);
-		expect(() =>
-			collectEmbeddedAssets([declare("directory", path.join(root, "empty.bin"))]),
+			collect(root, declare("directory", path.join(root, "empty.bin"))),
 		).toThrow(/not a directory/);
 	});
 
@@ -129,76 +140,53 @@ describe("embedded asset collection", () => {
 		() => {
 			const root = fixture();
 			symlinkSync(path.join(root, "empty.bin"), path.join(root, "tree", "linked.txt"));
-			const collect = () => collectEmbeddedAssets([directory(root)]);
-			expect(collect).toThrow(BuildConfigError);
-			expect(collect).toThrow("linked.txt");
-			expect(paths(directory(root, { exclude: ["linked.txt"] }))).not.toContain(
-				"linked.txt",
-			);
+			expect(() => collect(root, directory(root))).toThrow(/linked\.txt.*regular file/);
+			expect(paths(root, { exclude: ["linked.txt"] })).not.toContain("linked.txt");
 		},
 	);
 
 	it("names an asset by its declaration and identifies it by its contents", () => {
 		const root = fixture();
 		const declaration = directory(root, { include: ["**/*.txt"] });
-		const [asset] = collectEmbeddedAssets([declaration]);
-		expect(asset?.name).toBe(declaration.name);
-		expect(asset?.version).toBe(ASSET_FORMAT_VERSION);
-		expect(collectEmbeddedAssets([declaration])[0]?.hash).toBe(asset?.hash);
+		const asset = collect(root, declaration);
+		expect(asset.name).toBe(declaration.name);
+		expect(asset.version).toBe(ASSET_FORMAT_VERSION);
+		expect(collect(root, declaration).hash).toBe(asset.hash);
 		writeFileSync(path.join(root, "tree", "root.txt"), "changed\n");
-		expect(collectEmbeddedAssets([declaration])[0]?.hash).not.toBe(asset?.hash);
+		expect(collect(root, declaration).hash).not.toBe(asset.hash);
 	});
 
 	it("snapshots the exact bytes it recorded", () => {
 		const root = fixture();
-		const [asset] = collectEmbeddedAssets([
-			declare("file", path.join(root, "empty.bin")),
-		]);
-		const file = asset!.files[0]!;
+		const asset = collect(root, declare("file", path.join(root, "empty.bin")));
+		const file = asset.files[0]!;
 		writeFileSync(path.join(root, "empty.bin"), "changed after collection");
 		expect(readFileSync(file.sourcePath)).toEqual(Buffer.from([]));
 		expect(file).toMatchObject({ path: "empty.bin", size: 0 });
 	});
 
-	it("reuses and repairs content-addressed snapshots", () => {
+	it("recreates a damaged snapshot from the original asset", () => {
 		const root = fixture();
-		const cacheDirectory = path.join(root, "cache");
 		const declaration = declare("file", path.join(root, "tree/root.txt"));
-		const collect = () =>
-			collectEmbeddedAssets([declaration], { cacheDirectory })[0]!.files[0]!;
-		const cold = collect();
-		const warm = collect();
-		expect(warm.sourcePath).toBe(cold.sourcePath);
-
-		writeFileSync(warm.sourcePath, "xxxxx");
-		expect(readFileSync(collect().sourcePath, "utf-8")).toBe("root\n");
+		writeFileSync(collect(root, declaration).files[0]!.sourcePath, "xxxxx");
+		const restored = collect(root, declaration).files[0]!;
+		expect(readFileSync(restored.sourcePath, "utf-8")).toBe("root\n");
 	});
 
-	it("compresses a damaged cached copy again and embeds what a clean build embeds", () => {
+	it.each(["brotli", "gzip"] as const)("recompresses a damaged %s copy", (encoding) => {
 		const root = fixture();
 		const declaration = servedScript(root);
-		const table = (cacheDirectory: string) =>
-			encodeAssetTable(collectEmbeddedAssets([declaration], { cacheDirectory }, true));
-		const clean = table(path.join(root, "clean-cache"));
-		const cacheDirectory = path.join(root, "cache");
-		const { brotli, gzip } = collectEmbeddedAssets(
-			[declaration],
-			{ cacheDirectory },
-			true,
-		)[0]!.files[0]!;
-		flipByte(gzip!.sourcePath, 8);
-		flipByte(brotli!.sourcePath, Math.ceil(brotli!.size / 2));
-		expect(table(cacheDirectory)).toEqual(clean);
+		const asset = collect(root, declaration, true);
+		const expected = encodeAssetTable([asset]);
+		const copy = asset.files[0]![encoding]!;
+		flipByte(copy.sourcePath, Math.ceil(copy.size / 2));
+		expect(encodeAssetTable([collect(root, declaration, true)])).toEqual(expected);
 	});
 
 	it("rejects a compressed copy that changed after collection", () => {
 		const root = fixture();
-		const assets = collectEmbeddedAssets(
-			[servedScript(root)],
-			{ cacheDirectory: path.join(root, "cache") },
-			true,
-		);
-		flipByte(assets[0]!.files[0]!.gzip!.sourcePath, 8);
-		expect(() => encodeAssetTable(assets)).toThrow(BuildConfigError);
+		const asset = collect(root, servedScript(root), true);
+		flipByte(asset.files[0]!.gzip!.sourcePath, 8);
+		expect(() => encodeAssetTable([asset])).toThrow(BuildConfigError);
 	});
 });

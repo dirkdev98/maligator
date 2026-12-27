@@ -220,14 +220,15 @@ const TICK_WAIT_MS = 20;
  * and `stop-in-record-write` stops the process with SIGSTOP, so a test can race the
  * writer or kill it mid-write. `fail-local-write` fails the first local record write
  * with ENOSPC instead; a build with a trusted pack writes that one, the product's
- * file identities, only after it published. `fail-blob-write` fails the first write of a
- * blob the store doesn't hold in the same way.
+ * file identities, only after it published. The blob faults apply the same failure or
+ * stop to the first blob the store doesn't hold.
  */
 export const STORE_FAULTS = [
 	"fail-record-write",
 	"stop-in-record-write",
 	"fail-local-write",
 	"fail-blob-write",
+	"stop-in-blob-write",
 ] as const;
 export type StoreFault = (typeof STORE_FAULTS)[number];
 
@@ -345,15 +346,20 @@ export class Store {
 			this.counters.blobHits++;
 			return { digest, path: file, written: false };
 		}
-		this.#atomicWrite(file, bytes, this.#takeFault("fail-blob-write"));
+		this.#atomicWrite(
+			file,
+			bytes,
+			this.#takeFault("fail-blob-write", "stop-in-blob-write"),
+		);
 		this.counters.blobWrites++;
 		this.counters.blobBytesWritten += bytes.length;
 		return { digest, path: file, written: true };
 	}
 
-	/** Reads and verifies a blob. A damaged blob is removed, so a later write repairs it. */
+	/** Reads and verifies a blob. A damaged blob is a miss and the next write replaces it. */
 	readBlob(digest: string): Uint8Array | undefined {
-		const bytes = this.#readVerified(this.blobPath(digest), digest)?.bytes;
+		// Unlinking after reading a bad inode could remove a concurrent repair.
+		const bytes = this.#readVerified(this.blobPath(digest), digest, false)?.bytes;
 		if (bytes) {
 			this.counters.blobReads++;
 			this.counters.blobBytesRead += bytes.length;
@@ -427,7 +433,7 @@ export class Store {
 	): { bytes: Uint8Array; identity?: FileIdentity } | undefined {
 		const staged = this.#staged?.get(digest);
 		if (staged !== undefined) return { bytes: staged };
-		const verified = this.#readVerified(this.segmentPath(digest), digest);
+		const verified = this.#readVerified(this.segmentPath(digest), digest, true);
 		if (verified) {
 			this.counters.segmentReads++;
 			this.counters.segmentBytesRead += verified.bytes.length;
@@ -643,6 +649,7 @@ export class Store {
 	#readVerified(
 		file: string,
 		digest: string,
+		removeDamaged: boolean,
 	): { bytes: Uint8Array; identity: FileIdentity } | undefined {
 		let read: { bytes: Uint8Array; identity: FileIdentity };
 		try {
@@ -653,7 +660,7 @@ export class Store {
 		}
 		if (sha256(read.bytes) !== digest) {
 			this.counters.corrupt++;
-			rmSync(file, { force: true });
+			if (removeDamaged) rmSync(file, { force: true });
 			return undefined;
 		}
 		return read;
@@ -740,7 +747,8 @@ export class Store {
 				const end = fault !== undefined && written < half ? half : bytes.length;
 				written += writeSync(descriptor, bytes, written, end - written);
 				if (written !== half) continue;
-				if (fault === "stop-in-record-write") process.kill(process.pid, "SIGSTOP");
+				if (fault === "stop-in-record-write" || fault === "stop-in-blob-write")
+					process.kill(process.pid, "SIGSTOP");
 				else if (fault !== undefined) {
 					const error: NodeJS.ErrnoException = new Error("simulated full disk");
 					error.code = "ENOSPC";

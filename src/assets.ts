@@ -1,26 +1,12 @@
 import { hash } from "node:crypto";
-import {
-	lstatSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
-import {
-	brotliCompressSync,
-	brotliDecompressSync,
-	constants as zlibConstants,
-	gunzipSync,
-	gzipSync,
-} from "node:zlib";
-import { writeFileAtomically } from "./atomic-file.ts";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { BuildConfigError } from "./build-config-error.ts";
 import { lexicalNameComparator, walkDirectoryTree } from "./file-tree.ts";
+import { recordKey } from "./store/store.ts";
+import type { Store } from "./store/store.ts";
 
 export const ASSET_FORMAT_VERSION = "2";
 export const ASSET_COMPLETION_MARKER = ".maligator-asset-complete";
@@ -61,15 +47,14 @@ export interface EmbeddedAsset {
 }
 
 export interface AssetCollectionOptions {
-	cacheDirectory: string;
+	store: Store;
+	/**
+	 * The compiler identity. Only the producer that compressed a copy reuses it, since
+	 * another release can ship an encoder that emits different bytes.
+	 */
+	producer: string;
 	readFile?: (file: string) => Uint8Array;
 	observeDirectory?: (directory: string, entries: ReadonlyArray<Dirent>) => void;
-}
-
-interface AssetSnapshotManifest {
-	schema: 1;
-	digest: string;
-	size: number;
 }
 
 export interface IncludedAsset {
@@ -148,84 +133,24 @@ export function matchAssetPath(
 	);
 }
 
-function validSnapshot(
-	file: string,
-	manifestPath: string,
-	digest: string,
-	size: number,
-): boolean {
-	try {
-		const manifest = JSON.parse(
-			readFileSync(manifestPath, "utf-8"),
-		) as AssetSnapshotManifest;
-		if (manifest.schema !== 1 || manifest.digest !== digest || manifest.size !== size) {
-			return false;
-		}
-		const stats = statSync(file);
-		if (!stats.isFile() || stats.size !== manifest.size) return false;
-		return hash("sha256", new Uint8Array(readFileSync(file)), "hex") === digest;
-	} catch {
-		return false;
-	}
-}
-
-function cachedSnapshot(
-	bytes: Uint8Array,
-	digest: string,
-	size: number,
-	cacheDirectory: string,
-): string {
-	const directory = path.resolve(cacheDirectory, "asset-files");
-	const file = path.join(directory, `${digest}.bin`);
-	const manifestPath = path.join(directory, `${digest}.json`);
-	if (validSnapshot(file, manifestPath, digest, size)) return file;
-
-	mkdirSync(directory, { recursive: true });
-	const temporaryDirectory = mkdtempSync(path.join(directory, ".publish-"));
-	try {
-		const temporaryFile = path.join(temporaryDirectory, "asset.bin");
-		writeFileSync(temporaryFile, bytes);
-		renameSync(temporaryFile, file);
-		const manifest: AssetSnapshotManifest = {
-			schema: 1,
-			digest,
-			size,
-		};
-		const temporaryManifest = path.join(temporaryDirectory, "asset.json");
-		writeFileSync(temporaryManifest, `${JSON.stringify(manifest)}\n`);
-		renameSync(temporaryManifest, manifestPath);
-	} finally {
-		rmSync(temporaryDirectory, { recursive: true, force: true });
-	}
-	if (!validSnapshot(file, manifestPath, digest, size)) {
-		throw new Error(`asset snapshot publication failed: ${file}`);
-	}
-	return file;
-}
-
 function fileRow(
 	sourcePath: string,
 	relativePath: string,
-	stagingDirectory: string,
-	options?: AssetCollectionOptions,
+	options: AssetCollectionOptions,
+	compress: boolean,
 ): IncludedAssetFile {
-	const bytes = options?.readFile?.(sourcePath) ?? readFileSync(sourcePath);
-	const digest = hash("sha256", bytes, "hex");
-	const size = bytes.length;
-	let snapshotPath: string;
-	if (options === undefined) {
-		// #embed must observe the complete bytes whose digest and length were recorded.
-		snapshotPath = path.join(stagingDirectory, `${digest}-${process.pid}`);
-		writeFileAtomically(snapshotPath, bytes);
-	} else {
-		snapshotPath = cachedSnapshot(bytes, digest, size, options.cacheDirectory);
-	}
+	const bytes = options.readFile?.(sourcePath) ?? readFileSync(sourcePath);
+	const { digest, path: snapshotPath } = options.store.putBlob(bytes);
 	return {
 		path: relativePath,
 		sourcePath: snapshotPath,
 		inputPath: sourcePath,
-		size,
+		size: bytes.length,
 		digest,
+		...(compress &&
+			bytes.length >= COMPRESSION_THRESHOLD &&
+			COMPRESSIBLE.has(path.extname(relativePath).toLowerCase()) &&
+			compressedCopies(options, digest, bytes)),
 	};
 }
 
@@ -236,8 +161,8 @@ function compareMemberPaths(left: IncludedAssetFile, right: IncludedAssetFile): 
 
 function includeDirectory(
 	declaration: EmbeddedAsset,
-	stagingDirectory: string,
-	options?: AssetCollectionOptions,
+	options: AssetCollectionOptions,
+	compress: boolean,
 ): Array<IncludedAssetFile> {
 	const dot = declaration.dot === true;
 	const include = (declaration.include ?? ["**"]).map((pattern) => pattern.split("/"));
@@ -264,11 +189,11 @@ function includeDirectory(
 				assetError(declaration, `'${relativePath}' is not a regular file`);
 			if (relativePath === ASSET_COMPLETION_MARKER)
 				assetError(declaration, `path '${ASSET_COMPLETION_MARKER}' is reserved`);
-			files.push(fileRow(fullPath, relativePath, stagingDirectory, options));
+			files.push(fileRow(fullPath, relativePath, options, compress));
 		},
 		lexicalNameComparator,
 		undefined,
-		options?.observeDirectory,
+		options.observeDirectory,
 	);
 	if (declaration.include !== undefined)
 		for (let index = 0; index < matched.length; index++) {
@@ -305,87 +230,65 @@ const COMPRESSIBLE = new Set([
 /** Smaller files gain less from compression than a request header costs. */
 const COMPRESSION_THRESHOLD = 1024;
 
+type Encoding = "brotli" | "gzip";
+type CompressionRecord = Record<Encoding, string | null>;
+
 /**
- * A compressed copy of `file`, kept only when it saves at least a tenth. Copies are
- * cached by content digest, so an unchanged file is compressed once per cache. A
- * cached copy is reused only when it decodes to exactly `file`'s bytes; a damaged
- * one is compressed again instead of reaching an image.
+ * A compressed copy of `source`, kept only when it saves at least a tenth. `cached` is
+ * what an earlier build recorded: the copy's digest, or null for a copy it didn't keep.
  */
 function compressedCopy(
-	file: IncludedAssetFile,
-	encoding: "brotli" | "gzip",
-	directory: string,
+	store: Store,
+	source: Uint8Array,
+	encoding: Encoding,
+	cached: string | null | undefined,
 ): CompressedAssetFile | undefined {
-	const target = path.join(directory, "asset-compressed", `${file.digest}.${encoding}`);
-	let bytes = verifiedCopy(target, file, encoding);
-	if (bytes === undefined) {
-		const source = readFileSync(file.sourcePath);
-		if (hash("sha256", source, "hex") !== file.digest)
-			throw new Error(`asset snapshot changed during the build: ${file.sourcePath}`);
-		bytes = new Uint8Array(
-			encoding === "brotli"
-				? brotliCompressSync(source, {
-						params: {
-							[zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
-							[zlibConstants.BROTLI_PARAM_SIZE_HINT]: source.length,
-						},
-					})
-				: gzipSync(source, { level: zlibConstants.Z_BEST_COMPRESSION }),
-		);
-		mkdirSync(path.dirname(target), { recursive: true });
-		writeFileAtomically(target, bytes);
+	if (cached === null) return undefined;
+	if (cached !== undefined) {
+		const bytes = store.readBlob(cached);
+		if (bytes !== undefined)
+			return { sourcePath: store.blobPath(cached), size: bytes.length, digest: cached };
 	}
-	if (bytes.length > file.size * 0.9) return undefined;
-	return { sourcePath: target, size: bytes.length, digest: hash("sha256", bytes, "hex") };
+	const bytes =
+		encoding === "brotli"
+			? brotliCompressSync(source, {
+					params: {
+						[zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
+						[zlibConstants.BROTLI_PARAM_SIZE_HINT]: source.length,
+					},
+				})
+			: gzipSync(source, { level: zlibConstants.Z_BEST_COMPRESSION });
+	if (bytes.length > source.length * 0.9) return undefined;
+	const { digest, path: sourcePath } = store.putBlob(bytes);
+	return { sourcePath, size: bytes.length, digest };
 }
 
-/** The cached copy at `target` when it decodes, with `encoding`, to `file`'s bytes. */
-function verifiedCopy(
-	target: string,
-	file: IncludedAssetFile,
-	encoding: "brotli" | "gzip",
-): Uint8Array | undefined {
-	try {
-		const bytes = new Uint8Array(readFileSync(target));
-		// Brotli carries no checksum, so only the decoded digest proves a copy intact.
-		const options = { maxOutputLength: file.size };
-		const decoded =
-			encoding === "brotli"
-				? brotliDecompressSync(bytes, options)
-				: gunzipSync(bytes, options);
-		return hash("sha256", decoded, "hex") === file.digest ? bytes : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function compressServedFiles(files: Array<IncludedAssetFile>, directory: string): void {
-	for (const file of files) {
-		if (file.size < COMPRESSION_THRESHOLD) continue;
-		if (!COMPRESSIBLE.has(path.extname(file.path).toLowerCase())) continue;
-		const brotli = compressedCopy(file, "brotli", directory);
-		const gzip = compressedCopy(file, "gzip", directory);
-		if (brotli !== undefined) file.brotli = brotli;
-		if (gzip !== undefined) file.gzip = gzip;
-	}
+function compressedCopies(
+	{ store, producer }: AssetCollectionOptions,
+	digest: string,
+	source: Uint8Array,
+): Pick<IncludedAssetFile, Encoding> {
+	const key = recordKey(producer, "asset-compression", digest);
+	const cached = store.getRecord<CompressionRecord>("asset-compression", key);
+	const brotli = compressedCopy(store, source, "brotli", cached?.brotli);
+	const gzip = compressedCopy(store, source, "gzip", cached?.gzip);
+	// Remember an unprofitable encoding so a relink can skip compressing it again.
+	const record = { brotli: brotli?.digest ?? null, gzip: gzip?.digest ?? null };
+	if (cached?.brotli !== record.brotli || cached.gzip !== record.gzip)
+		store.putRecord("asset-compression", key, record);
+	return { ...(brotli && { brotli }), ...(gzip && { gzip }) };
 }
 
 /**
- * Read and hash the files of every embed declaration a build reaches. With
- * `compress`, the text files of declarations a program serves gain compressed copies.
+ * Snapshot the files of every embed declaration through the build's store, which
+ * holds their paths until the image has consumed them. With `compress`, the text
+ * files of declarations a program serves gain compressed copies.
  */
 export function collectEmbeddedAssets(
 	declarations: ReadonlyArray<EmbeddedAsset & { readonly served?: true }>,
-	options?: AssetCollectionOptions,
+	options: AssetCollectionOptions,
 	compress = false,
 ): Array<IncludedAsset> {
-	const temporaryDirectory =
-		process.env.TMPDIR ?? process.env.TMP ?? process.env.TEMP ?? "/tmp";
-	const stagingDirectory = path.resolve(
-		temporaryDirectory,
-		"maligator-asset-inputs",
-		String(process.pid),
-	);
 	return declarations.map((declaration) => {
 		let stats;
 		try {
@@ -403,19 +306,11 @@ export function collectEmbeddedAssets(
 		)
 			assetError(declaration, `file name '${ASSET_COMPLETION_MARKER}' is reserved`);
 
+		const served = compress && declaration.served === true;
 		const files =
 			declaration.kind === "file"
-				? [
-						fileRow(
-							declaration.path,
-							path.basename(declaration.path),
-							stagingDirectory,
-							options,
-						),
-					]
-				: includeDirectory(declaration, stagingDirectory, options);
-		if (compress && declaration.served === true)
-			compressServedFiles(files, options?.cacheDirectory ?? stagingDirectory);
+				? [fileRow(declaration.path, path.basename(declaration.path), options, served)]
+				: includeDirectory(declaration, options, served);
 		const digestInput = {
 			version: ASSET_FORMAT_VERSION,
 			type: declaration.kind,

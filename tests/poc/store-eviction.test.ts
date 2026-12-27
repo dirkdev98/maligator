@@ -14,10 +14,12 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { cli } from "../../bench/poc/scaling/harness.ts";
 import {
+	estimateCacheBytes,
 	inspectMaligatorCache,
 	pruneMaligatorCache,
 } from "../../src/cache-management.ts";
 import type { CachePruneOptions } from "../../src/cache-management.ts";
+import type { StoreFault } from "../../src/store/store.ts";
 import type { Project } from "./support.ts";
 import {
 	bucketFile,
@@ -41,6 +43,17 @@ const fixture = () =>
 			'import { double } from "./left.js";\nimport { square } from "./right.js";\nconsole.log(double(2), square(3));\n',
 		"left.js": "export function double(n) { return n * 2; }\n",
 		"right.js": "export function square(n) { return n * n; }\n",
+	});
+
+const label = "A label stored in the built image.\n".repeat(200);
+const embeddedProject = () =>
+	sourceProject({
+		"main.js": `import { embedFile } from "maligator:assets";
+import { serveAsset } from "maligator:http";
+const read = serveAsset(embedFile("./label.txt"));
+console.log(read(new Request("http://localhost/")));
+`,
+		"label.txt": label,
 	});
 
 interface BuildTrace {
@@ -133,6 +146,103 @@ function startPausedBuild(project: Project): ChildProcess {
 		stdio: "ignore",
 	});
 }
+
+function startPausedAssetCollection(project: Project, fault?: StoreFault): ChildProcess {
+	const fromSource = (file: string) =>
+		JSON.stringify(new URL(`../../src/${file}`, import.meta.url).href);
+	return spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"--eval",
+			`import { collectEmbeddedAssets } from ${fromSource("assets.ts")};
+			import { encodeAssetTable } from ${fromSource("driver/assets.ts")};
+			import { Store } from ${fromSource("store/store.ts")};
+			const [root, path, fault] = process.argv.slice(1);
+			const store = new Store(root, { pinBuild: true, fault });
+			try {
+				const assets = collectEmbeddedAssets(
+					[{ kind: "file", name: "label", path, served: true }],
+					{ store, producer: "test" },
+					true,
+				);
+				process.kill(process.pid, "SIGSTOP");
+				encodeAssetTable(assets);
+			} finally {
+				store.releasePins();
+			}`,
+			project.store,
+			path.join(project.graph.root, "label.txt"),
+			...(fault === undefined ? [] : [fault]),
+		],
+		{ stdio: "ignore" },
+	);
+}
+
+test("publishing an embedded asset adds its snapshot to the store's measured growth", () => {
+	const project = embeddedProject();
+	prune(project);
+	build(project);
+	const inventory = inspectMaligatorCache(project.store);
+	expect(
+		inventory.entries.some(
+			(entry) =>
+				entry.family === "compiler-store/blobs" &&
+				readFileSync(entry.path, "utf8") === label,
+		),
+	).toBe(true);
+	expect(estimateCacheBytes(project.store)).toBe(inventory.managedBytes);
+});
+
+test("rebuilds the same image after pruning its embedded asset", () => {
+	const project = embeddedProject();
+	build(project);
+	const original = readFileSync(project.output);
+	expect(prune(project).totalBytes).toBe(0);
+	rmSync(project.output);
+	build(project);
+	expect(readFileSync(project.output)).toEqual(original);
+});
+
+test.skipIf(!canStop)(
+	"prune keeps selected assets until the image reads them",
+	async () => {
+		const project = embeddedProject();
+		const child = startPausedAssetCollection(project);
+		await withStoppedProcess(child, async (result) => {
+			const payloads = inspectMaligatorCache(project.store).entries.filter(
+				(entry) => entry.family === "compiler-store/blobs",
+			);
+			expect(payloads).toHaveLength(3);
+			const retained = prune(project).entries;
+			expect(retained).toEqual(expect.arrayContaining(payloads));
+			child.kill("SIGCONT");
+			expect(await result).toEqual([0, null]);
+		});
+	},
+);
+
+test.skipIf(!canStop)(
+	"maintenance reclaims the staging bytes of a killed asset writer",
+	async () => {
+		const project = embeddedProject();
+		const child = startPausedAssetCollection(project, "stop-in-blob-write");
+		const options = {
+			nowMs: Date.now() + 60 * 60_000,
+			maxBytes: Number.MAX_SAFE_INTEGER,
+		};
+		await withStoppedProcess(child, async (result) => {
+			const temporary = inspectMaligatorCache(project.store).entries.find(
+				(entry) => entry.family === "compiler-store/tmp",
+			);
+			expect(temporary?.bytes).toBeGreaterThan(0);
+			expect(prune(project, options).entries).toContainEqual(temporary);
+			child.kill("SIGKILL");
+			expect(await result).toEqual([null, "SIGKILL"]);
+			expect(prune(project, options).removed).toContainEqual(temporary);
+		});
+	},
+);
 
 test("pruning to a size target evicts the least recently used archive and re-emits its producers", () => {
 	const project = fixture();
