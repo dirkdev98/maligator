@@ -119,12 +119,12 @@ export class ResidentSources {
 			bytes: 0,
 			names: size,
 			texts: isSameTable
-				? before!.texts + Number(before!.gaveNames)
+				? before.texts + Number(before.gaveNames)
 				: (version.texts ?? 0),
 			units: isSameTable
-				? before!.units + (before!.gaveNames ? before!.version.module.text.length : 0)
+				? before.units + (before.gaveNames ? before.version.module.text.length : 0)
 				: 0,
-			gaveNames: !isSameTable || size !== before!.names,
+			gaveNames: !isSameTable || size !== before.names,
 		};
 		held.bytes = bytesOf(held);
 		if (held.bytes > this.#limit) return;

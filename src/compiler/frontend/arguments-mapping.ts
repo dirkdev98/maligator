@@ -175,7 +175,7 @@ export function sharesParameters(
 						const text = method < 0 ? "" : nameAt(reader, method);
 						const isFirst = text === "call" && position.index === 0;
 						const isSlice =
-							isFirst && fixed && isArraySlice(reader, method, bindsArray ? -1 : array);
+							isFirst && fixed && !bindsArray && isArraySlice(reader, method, array);
 						if (!isSlice) {
 							const handsOver = isFirst || (text === "apply" && position.index === 1);
 							if (!handsOver || isNested || loops > 0) return true;

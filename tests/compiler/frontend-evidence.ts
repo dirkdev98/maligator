@@ -87,14 +87,36 @@ export interface SourceInput {
 	readonly goal: Goal;
 }
 
-type FunctionNode = ESTree.FunctionDeclaration | ESTree.FunctionExpression | ESTree.ArrowFunctionExpression;
+type FunctionNode =
+	| ESTree.FunctionDeclaration
+	| ESTree.FunctionExpression
+	| ESTree.ArrowFunctionExpression;
 
 function isFunction(node: ESTree.Node): node is FunctionNode {
-	return node.type === "FunctionDeclaration" || node.type === "FunctionExpression" ||
-		node.type === "ArrowFunctionExpression";
+	return (
+		node.type === "FunctionDeclaration" ||
+		node.type === "FunctionExpression" ||
+		node.type === "ArrowFunctionExpression"
+	);
 }
 
 type CaptureKeyPair = { before: string; after: string; exclusion: string };
+
+function namedClasses(node: ESTree.Node) {
+	const classes = new Map<string, Array<ESTree.ClassExpression>>();
+	traverseEstree(node, (child) => {
+		if (child.type === "ClassExpression") {
+			if (child.id !== null) {
+				const expressions = classes.get(child.id.name) ?? [];
+				expressions.push(child);
+				classes.set(child.id.name, expressions);
+			}
+			return false;
+		}
+		if (isFunction(child) || child.type === "ClassDeclaration") return false;
+	});
+	return classes;
+}
 
 function classNumberingPairs(root: ESTree.Program, start: number, end: number) {
 	const keys = new Map<number, CaptureKeyPair>();
@@ -104,25 +126,33 @@ function classNumberingPairs(root: ESTree.Program, start: number, end: number) {
 		if (node.end! <= start || node.start! >= end) return false;
 		if (
 			node.type === "VariableDeclarator" &&
-			node.id.type === "ArrayPattern" && node.init?.type === "ArrayExpression"
+			(node.id.type === "ArrayPattern" || node.id.type === "ObjectPattern") &&
+			node.init !== null
 		) {
 			let owner: ESTree.Node = node;
 			while (!isFunction(owner) && owner.type !== "Program") owner = parents.get(owner)!;
-			for (const [index, element] of node.id.elements.entries()) {
-				const value = node.init.elements[index];
-				if (element?.type !== "AssignmentPattern" || element.right?.type !== "ClassExpression" ||
-					value?.type !== "ClassExpression" || value.id === null ||
-					element.right.id?.name !== value.id.name) continue;
-				const fallback = element.right;
-				const name = value.id.name;
+			const values = namedClasses(node.init);
+			for (const [name, pattern] of namedClasses(node.id)) {
+				const inputs = values.get(name);
+				if (pattern.length !== 1 || inputs?.length !== 1) continue;
+				const [value] = inputs;
+				const [fallback] = pattern;
 				let other = false;
 				traverseEstree(owner, (child) => {
 					if (child === value || child === fallback) return false;
 					if (child.type === "Identifier" && child.name === name) other = true;
 				});
 				if (other) continue;
-				keys.set(value.start!, { before: name, after: `${name}#2`, exclusion: CLASS_PATTERN_BINDING_ORDER });
-				keys.set(fallback.start!, { before: `${name}#2`, after: name, exclusion: CLASS_PATTERN_BINDING_ORDER });
+				keys.set(value!.start!, {
+					before: name,
+					after: `${name}#2`,
+					exclusion: CLASS_PATTERN_BINDING_ORDER,
+				});
+				keys.set(fallback!.start!, {
+					before: `${name}#2`,
+					after: name,
+					exclusion: CLASS_PATTERN_BINDING_ORDER,
+				});
 			}
 		}
 		if (
@@ -136,9 +166,12 @@ function classNumberingPairs(root: ESTree.Program, start: number, end: number) {
 		if (constructor?.type !== "MethodDefinition" || !constructor.value.body) return;
 		for (const member of node.body.body) {
 			if (
-				member.type !== "PropertyDefinition" || member.static ||
-				member.value?.type !== "ClassExpression" || member.value.id === null
-			) continue;
+				member.type !== "PropertyDefinition" ||
+				member.static ||
+				member.value?.type !== "ClassExpression" ||
+				member.value.id === null
+			)
+				continue;
 			const field = member.value;
 			const name = field.id!.name;
 			let declared = 0;
@@ -147,8 +180,12 @@ function classNumberingPairs(root: ESTree.Program, start: number, end: number) {
 				if (parent !== null) parents.set(child, parent);
 				if (child === field) return false;
 				if (child.type !== "Identifier" || child.name !== name) return;
-				if (parent?.type === "VariableDeclarator" && parent.id === child &&
-					child.start! > constructor.value.start! && child.end! < constructor.value.end!) {
+				if (
+					parent?.type === "VariableDeclarator" &&
+					parent.id === child &&
+					child.start! > constructor.value.start! &&
+					child.end! < constructor.value.end!
+				) {
 					let owner = parents.get(parent);
 					while (owner !== undefined && !isFunction(owner)) owner = parents.get(owner);
 					if (owner === constructor.value) declared++;
@@ -157,7 +194,11 @@ function classNumberingPairs(root: ESTree.Program, start: number, end: number) {
 					ambiguous = true;
 			});
 			if (declared === 1 && !ambiguous)
-				keys.set(field.start!, { before: name, after: `${name}#2`, exclusion: CLASS_FIELD_BINDING_ORDER });
+				keys.set(field.start!, {
+					before: name,
+					after: `${name}#2`,
+					exclusion: CLASS_FIELD_BINDING_ORDER,
+				});
 		}
 	});
 	return keys;
@@ -187,8 +228,14 @@ export function classBindingOrderComparison(
 			const [slot, value, vector] = [ir.a[index]!, ir.b[index]!, ir.c[index]!];
 			if (ir.bindings[slot] === actual.bindings[slot]) continue;
 			const key = keys.get(sourceOffsetOf(ir.position[value]!));
-			if (key === undefined || ir.op[value] !== Op.Closure || ir.op[vector] !== Op.Captures ||
-				ir.bindings[slot] !== key.before || actual.bindings[slot] !== key.after) return undefined;
+			if (
+				key === undefined ||
+				ir.op[value] !== Op.Closure ||
+				ir.op[vector] !== Op.Captures ||
+				ir.bindings[slot] !== key.before ||
+				actual.bindings[slot] !== key.after
+			)
+				return undefined;
 			bindings.set(slot, key);
 			const renames = vectors.get(vector) ?? new Map<string, string>();
 			renames.set(key.before, key.after);
@@ -213,18 +260,28 @@ export function classBindingOrderComparison(
 				const childName = ir.closures[list]!;
 				const child = families.get(childName);
 				if (child?.owner !== name) return undefined;
-				families.set(childName, { ...child, ir: { ...child.ir,
-					bindings: child.ir.bindings.map((key) => renames.get(key) ?? key),
-				} });
+				families.set(childName, {
+					...child,
+					ir: {
+						...child.ir,
+						bindings: child.ir.bindings.map((key) => renames.get(key) ?? key),
+					},
+				});
 			}
 		}
 		const family = families.get(name)!;
-		families.set(name, { ...family, ir: { ...family.ir,
-			bindings: family.ir.bindings.map((key, slot) => bindings.get(slot)?.after ?? key),
-			vectors: ir.vectors.map((vector, list) => lists.get(list) ?? vector),
-		} });
+		families.set(name, {
+			...family,
+			ir: {
+				...family.ir,
+				bindings: family.ir.bindings.map((key, slot) => bindings.get(slot)?.after ?? key),
+				vectors: ir.vectors.map((vector, list) => lists.get(list) ?? vector),
+			},
+		});
 	}
-	return exclusions.size === 0 ? undefined : { control: { ...control, families }, exclusions };
+	return exclusions.size === 0
+		? undefined
+		: { control: { ...control, families }, exclusions };
 }
 
 /** A deleted super member does not contribute its property name to a call TypeError. */
@@ -503,7 +560,11 @@ export type Outcome<T> =
 
 const TYPE_FEATURES = [
 	["Decorators are unsupported", "decorators", "@"],
-	["Auto-accessor class fields are unsupported", "auto-accessor class fields", "accessor"],
+	[
+		"Auto-accessor class fields are unsupported",
+		"auto-accessor class fields",
+		"accessor",
+	],
 	[
 		"Angle-bracket type assertions are outside the erasable TypeScript dialect",
 		"angle-bracket type assertions",
@@ -520,7 +581,9 @@ function diagnosticOffset(text: string, lines: Int32Array, { line, column }: Dia
 
 function diagnosticToken(input: SourceInput, at: number) {
 	const scanner = new Scanner(input.text, {
-		module: input.goal === "module", names: new NameTable(0), onError: () => {},
+		module: input.goal === "module",
+		names: new NameTable(0),
+		onError: () => {},
 	});
 	scanner.pos = at;
 	scanner.scan();
@@ -532,60 +595,108 @@ function diagnosticToken(input: SourceInput, at: number) {
 	};
 }
 
-function diagnosticDisplacement(input: SourceInput, at: number, later: number,
-	actual: string, expected: string) {
+function diagnosticDisplacement(
+	input: SourceInput,
+	at: number,
+	later: number,
+	actual: string,
+	expected: string,
+) {
 	const text = input.text;
 	const tokens: Array<{ start: number; end: number; text: string }> = [];
-	const parsed = observe(input, () => controlGrammar(input, erasedSource(input), (_, start, end) => {
-		tokens.push({ start, end, text: text.slice(start, end) });
-	}));
+	const parsed = observe(input, () =>
+		controlGrammar(input, erasedSource(input), (_, start, end) => {
+			tokens.push({ start, end, text: text.slice(start, end) });
+		}),
+	);
 	if (parsed.status !== "rejected") return undefined;
 	const original = parsed.diagnostics[0];
-	if (original === undefined || original.message !== expected ||
-		diagnosticOffset(text, sourceLines(text), original) !== later) return undefined;
+	if (
+		original === undefined ||
+		original.message !== expected ||
+		diagnosticOffset(text, sourceLines(text), original) !== later
+	)
+		return undefined;
 	const last = tokens.findLast(({ start }) => start < later);
 	const next = diagnosticToken(input, later);
 	const token = diagnosticToken(input, at);
 	if (token.start !== at) return undefined;
 	const following = diagnosticToken(input, token.end);
-	if (last?.start === at && token.text === "with" && following.start === later &&
-		next.text === "(" && actual === "Strict mode code may not include a with statement" &&
-		actual === expected) return "diagnostic-strict-with-token";
-	if (last?.start === at && following.start === later && (
-		(token.text === "super" && actual === "'super' keyword unexpected here" && (
-			((next.text === "." || next.text === "[") && expected === "Member access on super must be in a method") ||
-			(next.text === "(" && expected === 'Calls to super must be in the "constructor" method of a class expression or class declaration that has a superclass')
-		)) || (token.text === "import" && input.goal !== "module" &&
-			actual === "Cannot use import statement outside a module" &&
-			expected === "The import keyword can only be used with the module goal")
-	)) return "diagnostic-contextual-keyword-token";
-	if (token.text === "new" && following.text === "." &&
-		diagnosticToken(input, following.end).start === later && next.text === "target" &&
-		actual === "new.target expression is not allowed here" &&
-		expected === "new.target only allowed within functions or static blocks")
+	if (
+		last?.start === at &&
+		token.text === "with" &&
+		following.start === later &&
+		next.text === "(" &&
+		actual === "Strict mode code may not include a with statement" &&
+		actual === expected
+	)
+		return "diagnostic-strict-with-token";
+	if (
+		last?.start === at &&
+		following.start === later &&
+		((token.text === "super" &&
+			actual === "'super' keyword unexpected here" &&
+			(((next.text === "." || next.text === "[") &&
+				expected === "Member access on super must be in a method") ||
+				(next.text === "(" &&
+					expected ===
+						'Calls to super must be in the "constructor" method of a class expression or class declaration that has a superclass'))) ||
+			(token.text === "import" &&
+				input.goal !== "module" &&
+				actual === "Cannot use import statement outside a module" &&
+				expected === "The import keyword can only be used with the module goal"))
+	)
 		return "diagnostic-contextual-keyword-token";
-	if (last?.start === at && (next.text === "}" || next.text === ",") &&
-		following.start === later && actual === expected &&
-		actual === `Duplicate export of '${token.text}'`)
+	if (
+		token.text === "new" &&
+		following.text === "." &&
+		last?.start === following.start &&
+		tokens.some(({ start, text }) => start === at && text === "new") &&
+		diagnosticToken(input, following.end).start === later &&
+		next.text === "target" &&
+		actual === "new.target expression is not allowed here" &&
+		expected === "new.target only allowed within functions or static blocks"
+	)
+		return "diagnostic-contextual-keyword-token";
+	if (
+		last?.start === at &&
+		(next.text === "}" || next.text === ",") &&
+		following.start === later &&
+		actual === expected &&
+		actual === `Duplicate export of '${token.text}'`
+	)
 		return "diagnostic-duplicate-export-token";
-	if (at === text.length && tokens.at(-1)?.start === later &&
+	if (
+		at === text.length &&
+		tokens.at(-1)?.start === later &&
 		diagnosticToken(input, tokens.at(-1)!.end).start === at &&
-		actual === "Unexpected end of input" && expected === "Unexpected token: 'end of source'")
+		actual === "Unexpected end of input" &&
+		expected === "Unexpected token: 'end of source'"
+	)
 		return "diagnostic-end-of-input-token";
-	if (token.text === "__proto__" && following.text === ":" &&
+	if (
+		token.text === "__proto__" &&
+		following.text === ":" &&
 		actual === "Duplicate __proto__ fields are not allowed in object literals" &&
-		expected === "Property name __proto__ appears more than once in object literal") {
+		expected === "Property name __proto__ appears more than once in object literal"
+	) {
+		const duplicate = tokens.findIndex(({ start }) => start === at);
+		const previous = tokens[duplicate - 1]?.text;
+		if (previous !== "{" && previous !== ",") return undefined;
 		let depth = 0;
-		for (let index = tokens.findIndex(({ start }) => start === at) - 1; index >= 0; index--) {
+		let precedingKeys = 0;
+		for (let index = duplicate - 1; index >= 0; index--) {
 			const word = tokens[index]!.text;
 			if (word === "}" || word === "]" || word === ")") depth++;
 			if (word === "{" || word === "[" || word === "(") {
 				if (depth === 0) break;
 				depth--;
 			}
-			if (depth === 0 && word === "__proto__" && tokens[index + 1]?.text === ":")
-				return "diagnostic-target-prototype-token";
+			if (depth === 0 && word === "__proto__" && tokens[index + 1]?.text === ":" &&
+				(tokens[index - 1]?.text === "{" || tokens[index - 1]?.text === ","))
+				precedingKeys++;
 		}
+		if (precedingKeys === 1) return "diagnostic-target-prototype-token";
 	}
 	return undefined;
 }
@@ -604,11 +715,16 @@ export function diagnosticExclusion(
 		return undefined;
 	const [left] = candidate.diagnostics;
 	const [right] = control.diagnostics;
-	if (left === undefined || right === undefined ||
-		left.file !== input.file || right.file !== input.file ||
-		firstDifference(left.earlyError, right.earlyError) !== undefined)
+	if (
+		left === undefined ||
+		right === undefined ||
+		left.file !== input.file ||
+		right.file !== input.file ||
+		firstDifference(left.earlyError, right.earlyError) !== undefined
+	)
 		return undefined;
-	const prefix = /^(?:syntax error|unsupported (?:CommonJS module |TypeScript )?syntax): /;
+	const prefix =
+		/^(?:syntax error|unsupported (?:CommonJS module |TypeScript )?syntax): /;
 	const actual = left.message.replace(prefix, "");
 	const expected = right.message.replace(prefix, "");
 	const lines = sourceLines(input.text);
@@ -626,10 +742,12 @@ export function diagnosticExclusion(
 		return "diagnostic-unexpected-token-wording";
 	if (
 		/^#?[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u.test(token.text) &&
-		(actual === `Unexpected token '${token.text}'` || actual === `Unexpected identifier '${token.text}'`) &&
-		expected === (token.text.startsWith("#")
-			? "Unexpected token: 'PrivateField'"
-			: "Unexpected token: 'identifier'")
+		(actual === `Unexpected token '${token.text}'` ||
+			actual === `Unexpected identifier '${token.text}'`) &&
+		expected ===
+			(token.text.startsWith("#")
+				? "Unexpected token: 'PrivateField'"
+				: "Unexpected token: 'identifier'")
 	)
 		return "diagnostic-unexpected-identifier-wording";
 	if (
@@ -644,9 +762,12 @@ export function diagnosticExclusion(
 		isTypeScript(input.file) &&
 		candidate.inTypes === true &&
 		left.earlyError === undefined &&
-		TYPE_FEATURES.some(([message, reason, spelling]) =>
-			actual === message && token.text === spelling &&
-			right.message === `syntax error: invalid TypeScript, ${reason} in ${input.file} at offset ${at}`,
+		TYPE_FEATURES.some(
+			([message, reason, spelling]) =>
+				actual === message &&
+				token.text === spelling &&
+				right.message ===
+					`syntax error: invalid TypeScript, ${reason} in ${input.file} at offset ${at}`,
 		)
 	)
 		return "diagnostic-erasable-types-feature-wording";

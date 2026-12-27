@@ -47,16 +47,11 @@ export function emitObjectClone(
 	]);
 }
 
-/** A method closure can capture the literal as soon as its prefix creates it. */
-export function bindObjectHome(
-	object: number,
-	position: number,
-	bind: (name: string, value: number) => void,
-): string {
-	const name = `<object home ${position}>`;
-	bind(name, object);
-	return name;
-}
+/**
+ * The binding of a literal that `super` in its methods starts from. A summary of the function
+ * has its key, so that can't say where in the file the literal is.
+ */
+export const OBJECT_HOME = "<object home>";
 
 export function emitObjectDefinition(
 	builder: SsaBuilder,

@@ -33,10 +33,6 @@ function stackChange(op: number, operand: number): number {
 	return takesArguments[op]! ? fixedChange[op]! - operand : fixedChange[op]!;
 }
 
-function popsAt(word: number): number {
-	return popsOf(OPERATIONS[word & 0xff]!, word >> 8);
-}
-
 const NO_PLAN: ReadonlyArray<number> = [];
 
 /** What only the parser knows of a body it finishes. Positions are offsets in the module. */
@@ -57,6 +53,7 @@ export class BodyWriter {
 	readonly #table: NameTable;
 	#words = new Int32Array(256);
 	#positions = new Int32Array(256);
+	#wide: Map<number, number> | undefined;
 	#length = 0;
 	#locals = new Int32Array(32);
 	#localsLength = 0;
@@ -94,6 +91,7 @@ export class BodyWriter {
 		this.#namesLength = 0;
 		this.#start = start;
 		this.#length = 0;
+		this.#wide = undefined;
 		this.#localsLength = 0;
 		this.#outersLength = 0;
 		this.#mentions = 0;
@@ -126,7 +124,7 @@ export class BodyWriter {
 			this.#words = grown(this.#words, at + 1);
 			this.#positions = grown(this.#positions, at + 1);
 		}
-		this.#words[at] = encode(op, operand);
+		this.#writeWord(at, op, operand);
 		this.#positions[at] = position - this.#start;
 		this.#height += stackChange(op, operand);
 		if (this.#height > this.#highest) {
@@ -145,7 +143,6 @@ export class BodyWriter {
 	close(op: HirOp, position = this.#regionPosition(), operand = 0): void {
 		const start = this.#regions.pop()!;
 		const span = this.#length - start;
-		limit(span, "operations", position);
 		this.settle(start, span);
 		this.#endedRegion = start;
 		if (op === HirOp.PatternSource)
@@ -185,25 +182,26 @@ export class BodyWriter {
 	 * read, where the operation that stores to it says all that there is to say.
 	 */
 	takeBack(): number {
-		const word = this.#words[--this.#length]!;
+		const at = --this.#length;
+		const operand = this.operand(at);
+		this.#wide?.delete(at);
 		if (this.#length === this.#peaks.at(-1)) {
 			this.#peaks.pop();
 			this.#highest = this.#peaks.pop()!;
 		}
-		this.#height -= stackChange(word & 0xff, word >> 8);
-		return word >> 8;
+		this.#height -= stackChange(this.op(at), operand);
+		return operand;
 	}
 
 	/** The first of the operations that give the one at index `at` its value, or that itself. */
 	startOf(at: number): number {
 		if (this.op(at) === HirOp.EndPattern) return this.#patternStarts!.get(at)!;
 		let first = at;
-		for (let missing = popsAt(this.#words[first]!); missing > 0;) {
-			const word = this.#words[--first]!;
-			const op = word & 0xff;
+		for (let missing = this.#popsAt(first, this.op(first)); missing > 0;) {
+			const op = this.op(--first);
 			missing = Math.max(missing - OPERATIONS[op]!.pushes, 0);
 			if (op === HirOp.EndPattern) first = this.#patternStarts!.get(first)!;
-			else missing += popsAt(word);
+			else missing += this.#popsAt(first, op);
 		}
 		while (first > 0) {
 			const before = this.op(first - 1);
@@ -213,13 +211,18 @@ export class BodyWriter {
 		return first;
 	}
 
+	#popsAt(at: number, op: number): number {
+		const { pops } = OPERATIONS[op]!;
+		return takesArguments[op] ? pops + this.operand(at) : pops;
+	}
+
 	op(at: number): number {
 		return this.#words[at]! & 0xff;
 	}
 
 	/** The operand of the operation at index `at`. */
 	operand(at: number): number {
-		return this.#words[at]! >> 8;
+		return this.#wide?.get(at) ?? this.#words[at]! >> 8;
 	}
 
 	/** Where the operation at index `at` is, as an offset in the module. */
@@ -233,9 +236,19 @@ export class BodyWriter {
 
 	/** Gives the operation at index `at` another operand, and returns the one it had. */
 	settle(at: number, operand: number): number {
-		const word = this.#words[at]!;
-		this.#words[at] = encode((word & 0xff) as HirOp, operand);
-		return word >> 8;
+		const previous = this.operand(at);
+		this.#wide?.delete(at);
+		this.#writeWord(at, this.op(at) as HirOp, operand);
+		return previous;
+	}
+
+	#writeWord(at: number, op: HirOp, operand: number): void {
+		const word = encode(op, operand);
+		if (word >> 8 !== operand) {
+			if ((operand | 0) !== operand) throw new RangeError(`no operand can be ${operand}`);
+			(this.#wide ??= new Map()).set(at, operand);
+		}
+		this.#words[at] = word;
 	}
 
 	/** Specializes an operation after its consumer is known, preserving its stack effect. */
@@ -271,7 +284,8 @@ export class BodyWriter {
 		const known = this.#nameIndexes[slot]!;
 		if (known !== 0) return known - 1;
 		const index = this.#namesLength;
-		limit(index, "names", position);
+		limit(index + 1, "names", position);
+		limit(name + 1, "module names", position, (MAX_OPERAND >>> 1) + 1);
 		if (index * 2 === this.#nameIndexes.length) {
 			this.#nameIndexes = new Int32Array(index * 4);
 			for (let previous = 0; previous < index; previous++)
@@ -309,11 +323,13 @@ export class BodyWriter {
 	local(name: number, kind: LocalKind, position: number, scope?: number): number {
 		const at = this.#localsLength;
 		const slot = at / LOCAL_LENGTH;
-		limit(slot, "bindings", position);
+		limit(slot + 1, "bindings", position);
 		this.#localsLength += LOCAL_LENGTH;
 		if (this.#localsLength > this.#locals.length)
 			this.#locals = grown(this.#locals, this.#localsLength);
-		this.#locals[at + Local.name] = encodeLocalName(this.name(name, position), kind);
+		const localName = this.name(name, position);
+		limit(localName + 1, "names before a local", position, (MAX_OPERAND >>> 5) + 1);
+		this.#locals[at + Local.name] = encodeLocalName(localName, kind);
 		this.#locals[at + Local.position] = position - this.#start;
 		this.#locals[at + Local.scope] = scope === undefined ? -1 : scope - this.#start;
 		return slot;
@@ -348,11 +364,13 @@ export class BodyWriter {
 	outer(name: number, position: number): number {
 		const at = this.#outersLength;
 		const slot = at / OUTER_LENGTH;
-		limit(slot, "outer names", position);
+		limit(slot + 1, "outer names", position);
 		this.#outersLength += OUTER_LENGTH;
 		if (this.#outersLength > this.#outers.length)
 			this.#outers = grown(this.#outers, this.#outersLength);
-		this.#outers[at + Outer.name] = this.name(name, position) << 3;
+		const outerName = this.name(name, position);
+		limit(outerName + 1, "names before an outer binding", position, (MAX_OPERAND >>> 3) + 1);
+		this.#outers[at + Outer.name] = outerName << 3;
 		return ~slot;
 	}
 
@@ -377,14 +395,14 @@ export class BodyWriter {
 
 	/** Adds a number that doesn't fit an operand and returns its index. */
 	constant(value: number, position: number): number {
-		const index = this.#constants.push(value) - 1;
-		limit(index, "constants", position);
-		return index;
+		limit(this.#constants.length + 1, "constants", position);
+		return this.#constants.push(value) - 1;
 	}
 
 	seal({ flags, parameters, entry, end, functions }: BodyFacts): SealedBody {
 		const operations = this.#length;
 		const constants = this.#constants.length;
+		const wide = this.#wide;
 		const body = new Int32Array(
 			HEADER_LENGTH +
 				2 * operations +
@@ -392,7 +410,8 @@ export class BodyWriter {
 				this.#outersLength +
 				this.#namesLength +
 				2 * constants +
-				this.#plan.length,
+				this.#plan.length +
+				2 * (wide?.size ?? 0),
 		);
 		body[Header.table] = this.#table.id;
 		body[Header.flags] = flags;
@@ -421,16 +440,22 @@ export class BodyWriter {
 			at += 2;
 		}
 		for (const word of this.#plan) body[at++] = word;
+		if (wide?.size) {
+			for (const pc of Int32Array.from(wide.keys()).sort()) {
+				body[at++] = pc;
+				body[at++] = wide.get(pc)!;
+			}
+		}
 		return body;
 	}
 }
 
-/** Rejects a function with so many of something that `index`, its last, fits no operand. */
-export function limit(index: number, what: string, position: number): void {
-	if (index > MAX_OPERAND)
+/** Rejects a count that cannot fit the table that represents it. */
+export function limit(count: number, what: string, position: number, maximum = MAX_OPERAND): void {
+	if (count > maximum)
 		throw new Rejection(
 			"limit",
-			`A function can have at most ${MAX_OPERAND + 1} ${what}`,
+			`A function can have at most ${maximum} ${what}`,
 			position,
 			position,
 		);

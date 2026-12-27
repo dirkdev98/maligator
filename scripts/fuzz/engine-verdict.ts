@@ -3,10 +3,17 @@ import * as vm from "node:vm";
 import type { ProgramGoal } from "./syntax.ts";
 
 /** Names in the place of words of the language, each as long as its word. */
-const ORDINARY = { async: "a_ync", await: "a_ait", yield: "y_eld" } as const;
+const ORDINARY = {
+	arguments: "a_guments",
+	async: "a_ync",
+	await: "a_ait",
+	yield: "y_eld",
+} as const;
 /** An `await` or `yield` that has nothing to work on, so that it can only be a name. */
 const NAMED_WORD =
 	/(?<=\b(?:function|class|let|const|var)\s+)(?:await|yield)\b|\b(?:await|yield)\b(?=\s*(?:[;,)\]}:?.=*%&|^<>/]|!(?!\s*[\w$([{])|(?:of|in|instanceof|as|satisfies)\b|$))/g;
+const KEY_PATTERN =
+	/(?<=\bfor\s*\((?:\s*(?:var|let|const)\b)?\s*[[{][^;]*[\]}]\s*)\bin\b/g;
 const BODY_FUNCTION = /(\)|\belse)\s(?=\s*function\b)/g;
 const WRAPPER = ["exports", "require", "module", "__filename", "__dirname"];
 
@@ -15,17 +22,19 @@ export function withoutTypes(
 	goal: ProgramGoal,
 	text: string,
 ): { readonly text?: string } | undefined {
-	// Node takes `async satisfies` for the head of an arrow.
-	const readable = text.replaceAll(/\basync(?=\s+satisfies\b)/g, ORDINARY.async);
+	// Node takes `async satisfies` for the head of an arrow, can miss the name in `let of of` and
+	// has no pattern in the head of a `for-in` loop.
+	const readable = text
+		.replaceAll(KEY_PATTERN, "of")
+		.replaceAll(/\basync(?=\s+satisfies\b)/g, ORDINARY.async)
+		.replaceAll(/(?<=\b(?:let|const|var)\s+)of(?=\s+of\b)/g, "o_");
 	const erased = erase(goal, readable);
 	if (erased === undefined) return undefined;
 	if (erased.text !== undefined) return { text: blanksOf(readable, erased.text, text) };
 	if (goal === "module") return erased;
 	// Node takes types out as in a module, where `await` and `yield` are no names, there is no
 	// `with`, and an `if` has no function for its body.
-	const plain = readable
-		.replaceAll(/\bwith(?=\s*\()/g, "if  ")
-		.replaceAll(BODY_FUNCTION, "$1;");
+	const plain = withBodyExpressions(readable).replaceAll(/\bwith(?=\s*\()/g, "if  ");
 	const ordinary = (word: string) => ORDINARY[word as keyof typeof ORDINARY];
 	const words = goal === "strict" ? /\bawait\b/g : /\b(?:await|yield)\b/g;
 	for (const read of new Set([
@@ -34,16 +43,27 @@ export function withoutTypes(
 		plain.replaceAll(NAMED_WORD, (word) => (word.match(words) ? ordinary(word) : word)),
 	])) {
 		const found = erase(goal, read)?.text;
-		if (found?.length !== text.length) continue;
-		// The semicolon also ends what is only the signature of a function, where nothing can.
-		const endsSignature = [...readable.matchAll(BODY_FUNCTION)].some(
-			({ index }) =>
-				found[index] !== readable[index] ||
-				!found.startsWith("function", readable.indexOf("function", index)),
-		);
-		return endsSignature ? {} : { text: blanksOf(read, found, text) };
+		if (found?.length === text.length) return { text: blanksOf(read, found, text) };
 	}
 	return {};
+}
+
+/** The text with an expression for each function that is the whole body of a statement. */
+function withBodyExpressions(text: string): string {
+	const letters = text.split("");
+	for (const { index, 0: ahead } of text.matchAll(BODY_FUNCTION)) {
+		letters[index + ahead.length - 1] = "~";
+		// The function ends with the second pair, after that of its parameters.
+		let depth = 0;
+		let pairs = 0;
+		for (let at = text.indexOf("(", index + ahead.length); at < text.length; at++) {
+			if ("([{".includes(text[at]!)) depth++;
+			if (!")]}".includes(text[at]!) || --depth > 0 || ++pairs < 2) continue;
+			if (/\s/.test(text[at + 1] ?? "")) letters[at + 1] = ";";
+			break;
+		}
+	}
+	return letters.join("");
 }
 
 /** The text with blanks where `erased` has them in `read`, which has the same length. */
@@ -61,10 +81,14 @@ function erase(goal: ProgramGoal, text: string): { readonly text?: string } | un
 		const erased = stripTypeScriptTypes(head + text + tail, { mode: "strip" });
 		return { text: erased.slice(head.length, erased.length - tail.length) };
 	} catch (error) {
+		const { code, message } = error as Error & { code?: string };
 		// Enums and the like are valid TypeScript that only blanks can't erase.
-		return (error as { code?: string }).code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX"
-			? undefined
-			: {};
+		if (code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") return undefined;
+		// Node rejects it in a constructor of a class in a field too. The engine still judges it.
+		if (!message.includes("'arguments' is only allowed")) return {};
+		const read = text.replaceAll(/\barguments\b/g, ORDINARY.arguments);
+		const found = read === text ? undefined : erase(goal, read)?.text;
+		return found === undefined ? {} : { text: blanksOf(read, found, text) };
 	}
 }
 
@@ -77,10 +101,18 @@ export function engineAccepts(
 	text: string,
 	isTyped = false,
 ): boolean | undefined {
-	const erased = isTyped ? withoutTypes(goal, text) : { text };
+	const isPlain = parses(goal, text);
+	if (!isTyped || isPlain !== false) return isPlain;
+	const erased = withoutTypes(goal, text);
 	if (erased === undefined) return undefined;
-	const source = erased.text;
-	if (source === undefined) return false;
+	return erased.text !== undefined && parses(goal, erased.text);
+}
+
+/** An `await` in the value of a static field, which V8 rejects as it does in a static block. */
+const STATIC_AWAIT = /(?<=\bstatic\s+[^\s={}();]+\s*=[^;{}]*)\bawait\b/g;
+
+function parses(goal: ProgramGoal, text: string): boolean | undefined {
+	const source = goal === "module" ? text : text.replaceAll(STATIC_AWAIT, ORDINARY.await);
 	try {
 		if (goal === "module") {
 			if (typeof vm.SourceTextModule !== "function") return undefined;

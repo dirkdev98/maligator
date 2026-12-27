@@ -225,11 +225,11 @@ import {
 	sourceNodeModuleIds,
 } from "./node-host.ts";
 import {
-	bindObjectHome,
 	emitObjectClone,
 	emitObjectDefinition,
 	emitObjectLiteral,
 	isArrayIndex,
+	OBJECT_HOME,
 } from "./object-emission.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { joinPath } from "./posix-path.ts";
@@ -6960,7 +6960,7 @@ class FamilyLowering {
 		else this.#write(binding, value);
 	}
 
-	#assign(binding: Binding, value: number, position = 0): void {
+	#assign(binding: Binding, value: number, position = NO_SOURCE): void {
 		if (binding.functionName) {
 			if (this.#strict) emitRuntime(this.builder, "assignConstant", position, []);
 			return;
@@ -9804,12 +9804,13 @@ class FamilyLowering {
 			object = emitObjectLiteral(builder, properties, values, position);
 		}
 		let home: string | undefined;
-		if (needsHome)
-			home = bindObjectHome(object, position, (name, value) => {
-				this.#enterScope();
-				this.#declare(name, "const");
-				this.#initialize(name, value);
-			});
+		if (needsHome) {
+			this.#enterScope();
+			// `super` in a literal within this one can mean the home of either.
+			home = `${OBJECT_HOME} ${position}`;
+			this.#scopes.at(-1)!.set(home, this.#declare(OBJECT_HOME, "const"));
+			this.#initialize(home, object);
+		}
 		for (const property of node.properties.slice(started)) {
 			const at = property.start ?? position;
 			if (property.type === "SpreadElement") {

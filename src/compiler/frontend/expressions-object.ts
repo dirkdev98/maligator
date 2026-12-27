@@ -1,10 +1,10 @@
 import { emitNamedField } from "../class-emission.ts";
 import type { LiteralProperty } from "../ir.ts";
 import {
-	bindObjectHome,
 	emitObjectClone,
 	emitObjectDefinition,
 	emitObjectLiteral,
+	OBJECT_HOME,
 } from "../object-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
@@ -173,15 +173,14 @@ export class ObjectLiteral {
 		const names = this.#homeNames;
 		if (names === undefined) return;
 		const builder = this.#builder;
-		bindObjectHome(value, this.#position, (name, value) => {
-			const home = new HiddenBinding(name, {
-				owner: builder,
-				variable: builder.newVariable(),
-				key: names.keyOf(name),
-			});
-			home.initialize(builder, value);
-			this.member = { home };
+		const home = new HiddenBinding(OBJECT_HOME, {
+			owner: builder,
+			variable: builder.newVariable(),
+			key: names.keyOf(OBJECT_HOME),
 		});
+		// A method closure can capture the literal as soon as its prefix creates it.
+		home.initialize(builder, value);
+		this.member = { home };
 	}
 
 	#fixed(): number {

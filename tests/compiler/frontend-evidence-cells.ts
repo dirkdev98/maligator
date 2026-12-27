@@ -1,8 +1,9 @@
 import type { ESTree } from "meriyah";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
 import {
-	compact,
+	familyIr,
 	forEachValueOperand,
+	hasOperandList,
 	NO_SOURCE,
 	Op,
 	sourceOffsetOf,
@@ -47,6 +48,51 @@ function callsWithArguments(node: ESTree.Node | null | undefined, member: string
 		: undefined;
 }
 
+function hasLocalArray(
+	site: ESTree.Node,
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+) {
+	for (let outer = parents.get(site); outer !== undefined; outer = parents.get(outer)) {
+		if (
+			outer.type === "BlockStatement" &&
+			outer.body.some(
+				(statement) =>
+					statement.type === "VariableDeclaration" &&
+					statement.kind !== "var" &&
+					statement.declarations.some(({ id }) => boundNames(id).includes("Array")),
+			)
+		)
+			return true;
+		if (
+			outer.type !== "FunctionDeclaration" &&
+			outer.type !== "FunctionExpression" &&
+			outer.type !== "ArrowFunctionExpression"
+		)
+			continue;
+		if (outer.params.some((param) => boundNames(param).includes("Array"))) return true;
+		if (outer.body === undefined || outer.body === null) continue;
+		let local = false;
+		traverseEstree(outer.body, (node) => {
+			if (
+				local ||
+				node.type === "StaticBlock" ||
+				node.type === "FunctionDeclaration" ||
+				node.type === "FunctionExpression" ||
+				node.type === "ArrowFunctionExpression"
+			)
+				return false;
+			if (
+				node.type === "VariableDeclaration" &&
+				node.kind === "var" &&
+				node.declarations.some(({ id }) => boundNames(id).includes("Array"))
+			)
+				local = true;
+		});
+		if (local) return true;
+	}
+	return false;
+}
+
 function mappingRule(
 	owner: OrdinaryFunction,
 	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
@@ -58,21 +104,10 @@ function mappingRule(
 	let dynamic = false;
 	let rule: Rule | undefined;
 	let slice = false;
-	let shadowed = false;
 	const parameter = (value: ESTree.Node | null | undefined) =>
 		value?.type === "Identifier" && parameters.has(value.name);
 	const argument = (value: ESTree.Node | null | undefined) =>
 		value?.type === "Identifier" && value.name === "arguments";
-	for (let outer = parents.get(owner); outer !== undefined; outer = parents.get(outer)) {
-		if (outer.type !== "BlockStatement") continue;
-		for (const statement of outer.body)
-			if (
-				statement.type === "VariableDeclaration" &&
-				statement.kind !== "var" &&
-				statement.declarations.some(({ id }) => boundNames(id).includes("Array"))
-			)
-				shadowed = true;
-	}
 	traverseEstree(owner.body, (node, { parent }) => {
 		if (
 			node.type === "FunctionDeclaration" ||
@@ -125,6 +160,8 @@ function mappingRule(
 		}
 		const receiver = callsWithArguments(node, "call");
 		if (
+			node.type === "CallExpression" &&
+			node.arguments.length === 1 &&
 			receiver?.type === "MemberExpression" &&
 			!receiver.computed &&
 			receiver.property.type === "Identifier" &&
@@ -132,7 +169,7 @@ function mappingRule(
 			receiver.object.type === "ArrayExpression" &&
 			receiver.object.elements.length === 0
 		)
-			slice = true;
+			slice ||= hasLocalArray(node, parents);
 		if (
 			node.type === "VariableDeclarator" &&
 			node.id.type === "ArrayPattern" &&
@@ -181,7 +218,7 @@ function mappingRule(
 	});
 	if (dynamic) return undefined;
 	if (rule !== undefined && argumentsReads === 1) return rule;
-	if (slice && shadowed && argumentsReads === 1)
+	if (slice && argumentsReads === 1)
 		return { name: "literal-array-slice-with-shadowed-array", controlMaps: true };
 	if (label && argumentsReads === 0)
 		return { name: "arguments-label-in-control", controlMaps: true, neverUsed: true };
@@ -194,11 +231,14 @@ function runtimeIs(ir: FamilyIr, at: number, name: Parameters<typeof runtime>[0]
 
 function argumentsObject(ir: FamilyIr) {
 	const at = ir.op.findIndex((_, index) => runtimeIs(ir, index, "argumentsObject"));
-	return at >= 0 && !ir.op.subarray(at + 1).includes(Op.Rest) ? at : -1;
+	return at === ir.op.findLastIndex((_, index) => runtimeIs(ir, index, "argumentsObject"))
+		? at
+		: -1;
 }
 
 function operandsAt(ir: FamilyIr, at: number) {
-	return ir.operands.subarray(ir.b[at]!, ir.b[at]! + ir.c[at]!);
+	const start = ir.b[at]!;
+	return ir.operands.subarray(start, start + ir.c[at]!);
 }
 
 function literalNumber(ir: FamilyIr, at: number, value: number) {
@@ -211,6 +251,7 @@ function unmapArguments(
 	at: number,
 	names: ReadonlyArray<string>,
 	rule: Rule,
+	sloppyArguments: boolean,
 ) {
 	const operands = operandsAt(ir, at);
 	const [rest, sloppy, callee] = operands;
@@ -221,9 +262,10 @@ function unmapArguments(
 		ir.op[rest] !== Op.Rest ||
 		ir.a[rest] !== 0 ||
 		ir.op[sloppy] !== Op.Boolean ||
-		ir.a[sloppy] !== 1 ||
-		ir.op[callee] !== Op.Invocation ||
-		ir.a[callee] !== 1 ||
+		ir.a[sloppy] !== Number(sloppyArguments) ||
+		(sloppyArguments
+			? ir.op[callee] !== Op.Invocation || ir.a[callee] !== 1
+			: ir.op[callee] !== Op.Undefined) ||
 		(operands.length !== names.length + 3 && !(rule.neverUsed && operands.length === 3))
 	)
 		return undefined;
@@ -349,16 +391,61 @@ function projectInstructions(
 	const numberIndexes = trim(graph.constants, numbers);
 	const stringIndexes = trim(graph.names, strings);
 	for (const [index, block] of graph.blocks.entries()) {
-		graph.blocks[index] = block.filter((instruction) => !removed.has(instruction));
-		for (const instruction of graph.blocks[index]!) {
-			const op = ir.op[instruction]!;
-			if (op === Op.Number) graph.a[instruction] = numberIndexes[ir.a[instruction]!]!;
-			if (namesInA.has(op)) graph.a[instruction] = stringIndexes[ir.a[instruction]!]!;
-			if (namesInB.has(op) && ir.b[instruction]! >= 0)
-				graph.b[instruction] = stringIndexes[ir.b[instruction]!]!;
+		const kept = block.filter((instruction) => !removed.has(instruction));
+		graph.blocks[index] = kept;
+		for (const instruction of kept) {
+			const op = graph.op[instruction]!;
+			if (op === Op.Number) graph.a[instruction] = numberIndexes[graph.a[instruction]!]!;
+			if (namesInA.has(op)) graph.a[instruction] = stringIndexes[graph.a[instruction]!]!;
+			if (namesInB.has(op) && graph.b[instruction]! >= 0)
+				graph.b[instruction] = stringIndexes[graph.b[instruction]!]!;
 		}
 	}
-	return compact(graph, (value) => aliases.get(value) ?? value);
+	// An omitted cell changes instruction indexes, while every original control-flow edge stays.
+	const instructions: Array<number> = [];
+	const positions = new Int32Array(graph.op.length);
+	const blockStart = new Int32Array(graph.blocks.length + 1);
+	for (const [block, kept] of graph.blocks.entries()) {
+		blockStart[block] = instructions.length;
+		for (const instruction of kept)
+			positions[instruction] = instructions.push(instruction) - 1;
+	}
+	const length = instructions.length;
+	blockStart[graph.blocks.length] = length;
+	const columns = {
+		a: new Int32Array(length),
+		b: new Int32Array(length),
+		c: new Int32Array(length),
+	};
+	const operands: Array<number> = [];
+	for (const [index, instruction] of instructions.entries()) {
+		columns.a[index] = graph.a[instruction]!;
+		columns.b[index] = hasOperandList(graph.op[instruction]!)
+			? operands.length
+			: graph.b[instruction]!;
+		columns.c[index] = graph.c[instruction]!;
+		forEachValueOperand(graph, instruction, (value, slot) => {
+			const relocated = positions[aliases.get(value) ?? value]!;
+			if (typeof slot === "string") columns[slot][index] = relocated;
+			else operands.push(relocated);
+		});
+	}
+	return familyIr(graph, {
+		...ir,
+		...columns,
+		length,
+		blockStart,
+		op: Uint8Array.from(instructions, (instruction) => graph.op[instruction]!),
+		position: Int32Array.from(
+			instructions,
+			(instruction) => graph.position[instruction]!,
+		),
+		operands: Int32Array.from(operands),
+		constants: Float64Array.from(graph.constants),
+		bindings: graph.bindings,
+		vectors: graph.vectors,
+		names: graph.names,
+	});
 }
 
 /** Requires the original IR to differ by just the index map or an unused arguments object. */
@@ -367,7 +454,7 @@ export function argumentsRecordComparison(
 	candidate: LoweredDeclaration,
 	control: LoweredDeclaration,
 ) {
-	if (!input.text.includes("arguments")) return undefined;
+	if (!/arguments|\\u/.test(input.text)) return undefined;
 	const parsed = observe(input, () => controlGrammar(input, erasedSource(input)));
 	if (parsed.status !== "accepted") return undefined;
 	const { parents, functions } = enclosingSyntax(parsed.value);
@@ -383,24 +470,25 @@ export function argumentsRecordComparison(
 			leftAt < 0 || (rightAt >= 0 && right.c[rightAt]! > left.c[leftAt]!);
 		const mapped = controlMaps ? right : left;
 		const at = controlMaps ? rightAt : leftAt;
-		if (at < 0 || !mapped.sloppy) continue;
+		if (at < 0) continue;
 		const owner = functions.get(sourceOffsetOf(mapped.position[at]!));
-		if (
-			owner === undefined ||
-			!owner.params.every((param) => param.type === "Identifier")
-		)
-			continue;
-		const names = owner.params.map((param) => param.name);
-		if (names.includes("arguments")) continue;
+		if (owner === undefined) continue;
+		const names = owner.params.flatMap((param) =>
+			param.type === "Identifier" ? [param.name] : [],
+		);
+		const simple = names.length === owner.params.length;
+		if (owner.params.some((param) => boundNames(param).includes("arguments"))) continue;
+		const sloppyArguments = mapped.sloppy === true && simple;
 		const rule = mappingRule(owner, parents, new Set(names));
 		if (
 			rule === undefined ||
 			rule.controlMaps !== controlMaps ||
+			(!sloppyArguments && !rule.neverUsed) ||
 			(rule.name === "literal-array-slice-with-shadowed-array" && !left.fixedBuiltins)
 		)
 			continue;
 		const unmapped = controlMaps ? left : right;
-		const projected = unmapArguments(mapped, at, names, rule);
+		const projected = unmapArguments(mapped, at, names, rule, sloppyArguments);
 		if (projected === undefined || firstDifference(projected, unmapped) !== undefined)
 			continue;
 		families.set(name, { ...family, ir: left });
@@ -429,7 +517,7 @@ export function staticBlockCellComparison(
 			node.end! > control.end
 		)
 			return;
-		const declared = new Map(
+		const declared = new Map<string, ESTree.FunctionDeclaration>(
 			node.body.flatMap((statement) =>
 				statement.type === "FunctionDeclaration" && statement.id !== null
 					? [[statement.id.name, statement] as const]
@@ -615,7 +703,7 @@ function mergeStaticContexts(
 			name === key ? binding : name,
 		);
 	graph.bindings[ir.bindings.indexOf(key)] = binding;
-	const position = 0;
+	const position = NO_SOURCE;
 	const label = graph.op.push(Op.String) - 1;
 	graph.a.push(property);
 	graph.b.push(0);

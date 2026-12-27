@@ -200,8 +200,7 @@ export class Locals {
 	/** Gives the function of a declaration to its local, which may have had a value already. */
 	declareFunction(slot: number, value: number, strict: boolean): void {
 		if (this.#unset?.[slot] === 1) this.initialize(slot, value);
-		// The production frontend has no position for it, and then takes the first one.
-		else this.assign(this, slot, value, 0, strict);
+		else this.assign(this, slot, value, NO_SOURCE, strict);
 	}
 
 	/** Reads a local of the function or of one around it, which `owner` has. */
