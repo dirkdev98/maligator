@@ -89,6 +89,7 @@ import type {
 	LoweredDeclaration,
 	LoweredFamily,
 	LoweredSummary,
+	OptimizeDeclarationInputs,
 } from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import { replaceModuleRequire } from "./module-require.ts";
@@ -515,12 +516,19 @@ interface LoweringUnit {
 	readonly start: number;
 	readonly end: number;
 	readonly run: (context: ModuleContext, declaration: DeclarationOutput) => void;
-	summaries: ReadonlyArray<LoweredSummary> | undefined;
-	lowered: ReadonlyMap<string, FamilyIr> | undefined;
-	positions: ReadonlyMap<string, PositionTable> | undefined;
-	callSites: ReadonlyMap<string, CallSites> | undefined;
-	revisits: ReadonlyMap<string, number> | undefined;
-	growth: ReadonlyMap<string, Growth> | undefined;
+	reused: ReadonlyArray<LoweredSummary> | undefined;
+	optimized: OptimizedDeclaration | undefined;
+}
+
+type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
+
+interface LoweredModule {
+	readonly declarations: ReadonlyArray<LoweredDeclaration>;
+	readonly inputs: OptimizeDeclarationInputs;
+	readonly describesCalls: boolean;
+	readonly lap: ((stage: string) => void) | undefined;
+	/** Consumes results in declaration order, filling in reused summaries and private entries. */
+	readonly outline: (optimized: ReadonlyArray<OptimizedDeclaration>) => AnalyzedModule;
 }
 
 interface DeclarationOutput extends LoweredDeclaration {
@@ -863,18 +871,41 @@ export function analyzeModule(
 	options: AnalyzeOptions,
 	frontend?: FrontendProfile,
 ): AnalyzedModule {
-	return frontend === syntaxProfile
-		? analyze(id, role, input, options, frontend)
-		: observeSyntax(frontend, analyze, id, role, input, options, frontend);
+	const { declarations, inputs, describesCalls, lap, outline } = lowerModuleDeclarations(
+		id,
+		role,
+		input,
+		options,
+		frontend,
+	);
+	const optimized = declarations.map((declaration) => {
+		const result = optimizeDeclaration(declaration, inputs, describesCalls, lap);
+		lap?.("summarize");
+		return result;
+	});
+	return outline(optimized);
 }
 
-function analyze(
+/** Lowers the module's pending declarations and prepares the inputs for their optimization. */
+export function lowerModuleDeclarations(
+	id: string,
+	role: ModuleRole,
+	input: string,
+	options: AnalyzeOptions,
+	frontend?: FrontendProfile,
+): LoweredModule {
+	return frontend === syntaxProfile
+		? lowerModule(id, role, input, options, frontend)
+		: observeSyntax(frontend, lowerModule, id, role, input, options, frontend);
+}
+
+function lowerModule(
 	id: string,
 	role: ModuleRole,
 	input: string,
 	options: AnalyzeOptions,
 	frontend: FrontendProfile | undefined,
-): AnalyzedModule {
+): LoweredModule {
 	const limits = LIMITS[options.limits ?? "standard"];
 	const evalCode = options.evalCode !== undefined;
 	const runtimeScript = options.runtimeScript === true;
@@ -2197,115 +2228,153 @@ function analyze(
 		else previous.set(summary.declaration, [summary]);
 	}
 	const work = { declarations: 0, families: 0 };
-	const unitOf = new Map<string, LoweringUnit>();
-	const entries = new Map<string, PrivateEntry>();
-	/** The family that a family's own operations and positions are kept under. */
-	const bodyOf = (name: string) => entries.get(name)?.family ?? name;
 	for (const unit of units) {
 		const reused = previous.get(unit.identity);
-		if (reused) unit.summaries = reused;
+		if (reused) unit.reused = reused;
 	}
-	const pending = units.filter((unit) => unit.summaries === undefined);
+	const pending = units.filter((unit) => unit.reused === undefined);
 	lap?.("identify");
-	lower(pending, lap);
-	for (const unit of units)
-		for (const summary of unit.summaries!) unitOf.set(summary.name, unit);
-
-	const families: Array<FamilySummary> = units.flatMap((unit) =>
-		unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
-	);
-	const outline = { ...shape, families };
-	const entryName = ({ family, fields, takes }: PrivateEntry) =>
-		`${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
-	const added = privateEntries(
-		families,
-		calleesWithin(outline),
+	const lowered = lower(pending, lap);
+	const inputs: OptimizeDeclarationInputs = {
+		id,
+		role,
+		lineStarts: lines,
 		limits,
-		(entry) =>
-			options.contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
-	);
-	const byName = new Map(
-		added.length > 0 ? families.map((base) => [base.name, base]) : [],
-	);
-	for (const entry of added) {
-		const base = byName.get(entry.family)!;
-		const { calls, ...shared } = base;
-		const name = entryName(entry);
-		addEntry(outline, {
-			...shared,
-			name,
-			symbol: familySymbol(id, role, name),
-			exported: false,
-			body: digestOf(() => [
-				base.body,
-				entry.fields,
-				entry.signature,
-				entry.takes,
-				entry.kinds,
-				entry.whole,
-				entry.iterated,
-			]),
-			...(calls?.requests === undefined
-				? {}
-				: { calls: { requests: requestsWithin(calls, entry) } }),
-			entry,
-		});
-		unitOf.set(name, unitOf.get(base.name)!);
-		entries.set(name, entry);
-	}
-
-	lap?.("summarize");
-	frontend?.retainSource(input, text);
+		runtimeSource,
+		loaded: loaded !== undefined,
+		mutablePrimordials: options.mutablePrimordials === true,
+		digest: options.digest,
+		hostInitializers,
+		imports,
+		lateTables,
+		optionalInitializer,
+		initializesImports,
+		moduleCells,
+	};
 	return {
+		declarations: lowered,
+		inputs,
+		describesCalls: describesCallsIn(lowered),
+		lap,
 		outline,
-		...(loaded ? { requestCells: loaded.namespaces } : {}),
-		text: input,
-		largestCopy: limits.copy,
-		work,
-		family,
-		positions(name: string): PositionTable {
-			family(name);
-			return unitOf.get(name)!.positions!.get(bodyOf(name))!;
-		},
-		callSites(name: string): CallSites {
-			family(name);
-			return unitOf.get(name)!.callSites!.get(bodyOf(name)) ?? [];
-		},
-		revisits(name: string): number {
-			family(name);
-			return unitOf.get(name)!.revisits!.get(bodyOf(name))!;
-		},
-		growth(name: string): Growth {
-			family(name);
-			return unitOf.get(name)!.growth!.get(bodyOf(name))!;
-		},
-		entry(name: string): PrivateEntry | undefined {
-			return entries.get(name);
-		},
-		origin(name: string): SourceOrigin {
-			const unit = unitOf.get(name);
-			if (!unit) throw new Error(`${id} has no family ${name}`);
-			return unit.origin;
-		},
 	};
 
-	function family(name: string): FamilyIr {
-		const unit = unitOf.get(name);
-		if (!unit) throw new Error(`${id} has no family ${name}`);
-		if (unit.lowered === undefined) {
-			const reused = unit.summaries;
-			const batch = [unit];
-			const lap = stageProfile && stageTimer(stageProfile);
-			if (frontend === syntaxProfile) lower(batch, lap);
-			else observeSyntax(frontend, lower, batch, lap);
-			// The reused summaries chose this family's record key, so the body about to
-			// be emitted must be the one they describe.
-			if (JSON.stringify(unit.summaries) !== JSON.stringify(reused))
-				throw new Error(
-					`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
-				);
+	function outline(optimized: ReadonlyArray<OptimizedDeclaration>): AnalyzedModule {
+		const unitOf = new Map<string, LoweringUnit>();
+		const entries = new Map<string, PrivateEntry>();
+		/** The family that a family's own operations and positions are kept under. */
+		const bodyOf = (name: string) => entries.get(name)?.family ?? name;
+		const families: Array<FamilySummary> = [];
+		let next = 0;
+		for (const unit of units) {
+			if (unit.reused === undefined) unit.optimized = optimized[next++]!;
+			for (const summary of unit.optimized?.summaries ?? unit.reused!) {
+				unitOf.set(summary.name, unit);
+				families.push({ ...summary, origin: unit.origin });
+			}
 		}
-		return unit.lowered!.get(bodyOf(name))!;
+		const outline = { ...shape, families };
+		const entryName = ({ family, fields, takes }: PrivateEntry) =>
+			`${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
+		const added = privateEntries(
+			families,
+			calleesWithin(outline),
+			limits,
+			(entry) =>
+				options.contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
+		);
+		const byName = new Map(
+			added.length > 0 ? families.map((base) => [base.name, base]) : [],
+		);
+		for (const entry of added) {
+			const base = byName.get(entry.family)!;
+			const { calls, ...shared } = base;
+			const name = entryName(entry);
+			addEntry(outline, {
+				...shared,
+				name,
+				symbol: familySymbol(id, role, name),
+				exported: false,
+				body: digestOf(() => [
+					base.body,
+					entry.fields,
+					entry.signature,
+					entry.takes,
+					entry.kinds,
+					entry.whole,
+					entry.iterated,
+				]),
+				...(calls?.requests === undefined
+					? {}
+					: { calls: { requests: requestsWithin(calls, entry) } }),
+				entry,
+			});
+			unitOf.set(name, unitOf.get(base.name)!);
+			entries.set(name, entry);
+		}
+
+		lap?.("summarize");
+		frontend?.retainSource(input, text);
+		return {
+			outline,
+			...(loaded ? { requestCells: loaded.namespaces } : {}),
+			text: input,
+			largestCopy: limits.copy,
+			work,
+			family,
+			positions(name: string): PositionTable {
+				family(name);
+				return unitOf.get(name)!.optimized!.positions.get(bodyOf(name))!;
+			},
+			callSites(name: string): CallSites {
+				family(name);
+				return unitOf.get(name)!.optimized!.callSites.get(bodyOf(name)) ?? [];
+			},
+			revisits(name: string): number {
+				family(name);
+				return unitOf.get(name)!.optimized!.revisits.get(bodyOf(name))!;
+			},
+			growth(name: string): Growth {
+				family(name);
+				return unitOf.get(name)!.optimized!.growth.get(bodyOf(name))!;
+			},
+			entry(name: string): PrivateEntry | undefined {
+				return entries.get(name);
+			},
+			origin(name: string): SourceOrigin {
+				const unit = unitOf.get(name);
+				if (!unit) throw new Error(`${id} has no family ${name}`);
+				return unit.origin;
+			},
+		};
+
+		function family(name: string): FamilyIr {
+			const unit = unitOf.get(name);
+			if (!unit) throw new Error(`${id} has no family ${name}`);
+			if (unit.optimized === undefined) {
+				const batch = [unit];
+				const lap = stageProfile && stageTimer(stageProfile);
+				const declarations =
+					frontend === syntaxProfile
+						? lower(batch, lap)
+						: observeSyntax(frontend, lower, batch, lap);
+				const result = optimizeDeclaration(
+					declarations[0]!,
+					inputs,
+					describesCallsIn(declarations),
+					lap,
+				);
+				lap?.("summarize");
+				// The reused summaries chose this family's record key, so the body about to
+				// be emitted must be the one they describe.
+				if (JSON.stringify(result.summaries) !== JSON.stringify(unit.reused))
+					throw new Error(
+						`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
+					);
+				unit.optimized = result;
+			}
+			return unit.optimized.lowered.get(bodyOf(name))!;
+		}
 	}
 
 	function digestOf(value: () => unknown): string {
@@ -2373,24 +2442,19 @@ function analyze(
 			start,
 			end: nodes[nodes.length - 1]?.end ?? start,
 			run,
-			summaries: undefined,
-			lowered: undefined,
-			positions: undefined,
-			callSites: undefined,
-			revisits: undefined,
-			growth: undefined,
+			reused: undefined,
+			optimized: undefined,
 		};
 	}
 
 	/**
-	 * Lowers declarations to optimized SSA and summarizes their families. Every
-	 * declaration is lowered before diagnostics are thrown, so one pass reports them all.
+	 * Lowers every declaration before throwing diagnostics so one pass reports them all.
 	 */
 	function lower(
 		batch: ReadonlyArray<LoweringUnit>,
 		lap: ((stage: string) => void) | undefined,
-	): void {
-		if (batch.length === 0) return;
+	): ReadonlyArray<LoweredDeclaration> {
+		if (batch.length === 0) return [];
 		const previous = activeLoweringLap;
 		const context: ModuleContext = {
 			id,
@@ -2448,43 +2512,17 @@ function analyze(
 		}
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		lap?.("ssa");
+		return declarations;
+	}
+
+	function describesCallsIn(declarations: ReadonlyArray<LoweredDeclaration>): boolean {
 		// A script without functions calls none whose description could change its code.
-		const describesCalls =
+		return (
 			!runtimeSource ||
 			declarations.some(({ families }) =>
 				[...families.values()].some(({ ir }) => ir.kind !== "module"),
-			);
-		const inputs = {
-			id,
-			role,
-			lineStarts: lines,
-			limits,
-			runtimeSource,
-			loaded: loaded !== undefined,
-			mutablePrimordials: context.mutablePrimordials,
-			digest: options.digest,
-			hostInitializers,
-			imports,
-			lateTables,
-			optionalInitializer,
-			initializesImports,
-			moduleCells,
-		};
-		batch.forEach((unit, index) => {
-			const optimized = optimizeDeclaration(
-				declarations[index]!,
-				inputs,
-				describesCalls,
-				lap,
-			);
-			unit.summaries = optimized.summaries;
-			unit.lowered = optimized.lowered;
-			unit.positions = optimized.positions;
-			unit.callSites = optimized.callSites;
-			unit.revisits = optimized.revisits;
-			unit.growth = optimized.growth;
-			lap?.("summarize");
-		});
+			)
+		);
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
