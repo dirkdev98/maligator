@@ -147,9 +147,13 @@ static inline f64 mal_number_min_max(f64 left, f64 right, bool maximum) {
 }
 
 /**
- * The bounded integer path is exact for integral operands up to 2^53 and avoids
- * signed division overflow. A zero result keeps the dividend's sign. Operations
- * outside the inline fast paths use fmod.
+ * Number::remainder. Semantically `fmod`, but libm `fmod` dominates a modulo-heavy
+ * loop. A dividend smaller in magnitude than the divisor is already the exact
+ * remainder. Otherwise real code overwhelmingly uses integer operands (indices,
+ * hashes, ring buffers), which take a native integer `%`. That path is guarded to
+ * |operand| <= 2^53, so the conversion to int64 is exact and INT64_MIN % -1 cannot
+ * occur, and a zero result keeps the dividend's sign to preserve -0. Everything
+ * else defers to fmod.
  */
 static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64 b) {
     // This test comes first: a running total kept below its modulus, such as
@@ -158,8 +162,9 @@ static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64
     if (fabs(a) < fabs(b)) {
         return a;
     }
-    // A positive int32 divisor known at C compile time allows a 32-bit remainder
-    // without signed division overflow.
+    // A positive int32 divisor known at C compile time lets an int32-valued dividend
+    // take a 32-bit remainder, which cannot overflow. A zero result keeps the
+    // dividend's sign, so -4 % 4 is -0.
     if (__builtin_constant_p(b) && b >= 1.0 && b <= INT32_MAX && b == (f64) (i32) b &&
         a >= INT32_MIN && a <= INT32_MAX) {
         i32 integer = (i32) a;
