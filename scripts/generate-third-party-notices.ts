@@ -33,7 +33,7 @@ interface Derivation {
 	upstream: string;
 }
 
-// Runtime files that translate upstream code closely enough to carry its notice.
+// Files that translate upstream code closely enough to carry its notice.
 const NODE_DERIVED: Array<Derivation> = [
 	{
 		file: "runtime/src/runtime/node_assert_strict.c",
@@ -92,6 +92,18 @@ const LIBUV_DERIVED: Array<Derivation> = [
 	{ file: "runtime/src/host/posix_fs.c", upstream: "src/unix/fs.c uv_fs_copyfile" },
 ];
 
+const TYPESCRIPT_DERIVED: Array<Derivation> = [
+	{
+		file: "src/compiler/frontend/scanner.ts",
+		upstream: "tsc/internal/scanner/scanner.go",
+	},
+	{
+		file: "src/compiler/frontend/tokens.ts",
+		upstream:
+			"tsc/internal/ast/kind_generated.go, tsc/internal/ast/tokenflags.go, tsc/internal/scanner/scanner.go",
+	},
+];
+
 function read(relative: string): string {
 	return readFileSync(path.join(root, relative), "utf8").trimEnd();
 }
@@ -102,14 +114,16 @@ function fence(text: string): string {
 
 // A derived file must be listed, so its upstream notice cannot silently go missing.
 function checkDerivedFilesListed(): void {
-	const listed = new Set([...NODE_DERIVED, ...LIBUV_DERIVED].map((entry) => entry.file));
+	const listed = new Set(
+		[...NODE_DERIVED, ...LIBUV_DERIVED, ...TYPESCRIPT_DERIVED].map((entry) => entry.file),
+	);
 	const unlisted: Array<string> = [];
-	for (const directory of ["runtime/src", "runtime/rust/src"])
+	for (const directory of ["runtime/src", "runtime/rust/src", "src"])
 		for (const entry of readdirSync(path.join(root, directory), {
 			recursive: true,
 			withFileTypes: true,
 		})) {
-			if (!entry.isFile() || !/\.(c|h|rs)$/.test(entry.name)) continue;
+			if (!entry.isFile() || !/\.(c|h|rs|ts)$/.test(entry.name)) continue;
 			const file = path.relative(root, path.join(entry.parentPath, entry.name));
 			if (read(file).startsWith(DERIVED_HEADER) && !listed.has(file)) unlisted.push(file);
 		}
@@ -119,9 +133,13 @@ function checkDerivedFilesListed(): void {
 		);
 }
 
-function derivationTable(project: string, entries: Array<Derivation>): string {
+function derivationTable(
+	project: string,
+	license: string,
+	entries: Array<Derivation>,
+): string {
 	for (const entry of entries) {
-		const header = `${DERIVED_HEADER}${project} ${entry.upstream} (MIT); see THIRD_PARTY_NOTICES.md.`;
+		const header = `${DERIVED_HEADER}${project} ${entry.upstream} (${license}); see THIRD_PARTY_NOTICES.md.`;
 		if (read(entry.file).split("\n", 1)[0] !== header) {
 			throw new Error(`${entry.file} must start with the line: ${header}`);
 		}
@@ -366,16 +384,27 @@ const document = [
 	"",
 	componentSection(
 		components.node,
-		derivationTable("Node.js", NODE_DERIVED),
+		derivationTable("Node.js", components.node.license, NODE_DERIVED),
 		"",
 		fence(read("runtime/vendor/node/LICENSE")),
 	),
 	"",
 	componentSection(
 		components.libuv,
-		derivationTable("libuv", LIBUV_DERIVED),
+		derivationTable("libuv", components.libuv.license, LIBUV_DERIVED),
 		"",
 		fence(read("runtime/vendor/libuv/LICENSE")),
+	),
+	"",
+	componentSection(
+		components.typescript,
+		"Copyright (c) Microsoft Corporation. Maligator translated these files from Go to TypeScript and changed them, as each says at its start.",
+		"",
+		derivationTable("TypeScript", components.typescript.license, TYPESCRIPT_DERIVED),
+		"",
+		"TypeScript's own `NOTICE.txt` covers type declarations, Go modules and Unicode data, and no part of those is in these files.",
+		"",
+		fence(read("src/compiler/frontend/licenses/TypeScript.txt")),
 	),
 	"",
 	componentSection(components.llhttp, fence(read("runtime/vendor/llhttp/LICENSE-MIT"))),

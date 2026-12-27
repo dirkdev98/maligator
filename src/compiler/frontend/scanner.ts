@@ -1,0 +1,949 @@
+// Portions derived from TypeScript tsc/internal/scanner/scanner.go (Apache-2.0); see THIRD_PARTY_NOTICES.md.
+// Copyright (c) Microsoft Corporation. From microsoft/TypeScript at revision
+// 89f33179f4362995cc4a9d523e49493f52127b31: Scan, ReScanGreaterThanToken, ReScanLessThanToken,
+// ReScanSlashToken, ReScanTemplateToken, Mark and Rewind, with the functions they scan
+// identifiers, strings, templates, escapes and numbers with.
+// Changed by Maligator: translated from Go to TypeScript, restructured around one mutable
+// scanner that decodes values on request, with checkpoints as integers on a shared stack, and
+// extended with Annex B HTML-like comments.
+
+import type { Checkpoints } from "./columns.ts";
+import { idPartRanges, idStartRanges } from "./identifier-tables.ts";
+import type { NameTable } from "./names.ts";
+import { Token, TokenFlag, wordToken } from "./tokens.ts";
+
+/** Receives every scanner diagnostic. `start` and `end` are UTF-16 offsets into the source. */
+export type ScanErrorHandler = (message: string, start: number, end: number) => void;
+
+/** True when `cp` lies in one of the sorted inclusive pairs of `ranges`. */
+function inRanges(ranges: ReadonlyArray<number>, cp: number): boolean {
+	let low = 0;
+	let high = ranges.length / 2 - 1;
+	while (low <= high) {
+		const mid = (low + high) >> 1;
+		if (cp < ranges[mid * 2]!) high = mid - 1;
+		else if (cp > ranges[mid * 2 + 1]!) low = mid + 1;
+		else return true;
+	}
+	return false;
+}
+
+function isIdStart(cp: number): boolean {
+	if (cp < 128)
+		return (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || cp === 36 || cp === 95;
+	return inRanges(idStartRanges, cp);
+}
+
+function isIdPart(cp: number): boolean {
+	if (cp < 128)
+		return (
+			(cp >= 97 && cp <= 122) ||
+			(cp >= 65 && cp <= 90) ||
+			(cp >= 48 && cp <= 57) ||
+			cp === 36 ||
+			cp === 95
+		);
+	return inRanges(idPartRanges, cp);
+}
+
+function isLineTerminator(ch: number): boolean {
+	return ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029;
+}
+
+function isWhitespace(ch: number): boolean {
+	return (
+		ch === 32 ||
+		ch === 9 ||
+		ch === 11 ||
+		ch === 12 ||
+		ch === 0xa0 ||
+		ch === 0xfeff ||
+		ch === 0x1680 ||
+		(ch >= 0x2000 && ch <= 0x200a) ||
+		ch === 0x202f ||
+		ch === 0x205f ||
+		ch === 0x3000
+	);
+}
+
+function isDigit(ch: number): boolean {
+	return ch >= 48 && ch <= 57;
+}
+
+function hexValue(ch: number): number {
+	if (ch >= 48 && ch <= 57) return ch - 48;
+	if (ch >= 97 && ch <= 102) return ch - 87;
+	if (ch >= 65 && ch <= 70) return ch - 55;
+	return -1;
+}
+
+/**
+ * The lexical scanner. It holds one current token in mutable fields; decoded values are
+ * computed on request. Line starts are collected as line terminators are crossed, and going
+ * back to a checkpoint truncates them, so rescanning never records a line twice.
+ */
+export class Scanner {
+	readonly text: string;
+	/** Annex B HTML-like comments are only recognized for the Script goal. */
+	readonly module: boolean;
+	private readonly names: NameTable;
+	private onError: ScanErrorHandler;
+
+	pos = 0;
+	token: Token = Token.EndOfFile;
+	tokenStart = 0;
+	flags = 0;
+	/** What `names` calls the current identifier or keyword. */
+	name = 0;
+	/** Offsets at which each line starts; `lineStarts[0]` is 0. */
+	readonly lineStarts: Array<number> = [0];
+
+	constructor(
+		text: string,
+		options: { module: boolean; names: NameTable; onError: ScanErrorHandler },
+	) {
+		this.text = text;
+		this.module = options.module;
+		this.names = options.names;
+		this.onError = options.onError;
+		if (text.charCodeAt(0) === 35 && text.charCodeAt(1) === 33) {
+			this.pos = 2;
+			while (this.pos < text.length && !isLineTerminator(text.charCodeAt(this.pos)))
+				this.pos++;
+		}
+	}
+
+	get tokenEnd(): number {
+		return this.pos;
+	}
+
+	hasPrecedingLineBreak(): boolean {
+		return (this.flags & TokenFlag.PrecedingLineBreak) !== 0;
+	}
+
+	/** Saves the state for a `rewind` to come back to, on top of those saved before. */
+	mark(checkpoints: Checkpoints): void {
+		checkpoints.push(this.pos);
+		checkpoints.push(this.token);
+		checkpoints.push(this.tokenStart);
+		checkpoints.push(this.flags);
+		checkpoints.push(this.name);
+		checkpoints.push(this.lineStarts.length);
+	}
+
+	/** Goes back to the last state saved, and takes it off. */
+	rewind(checkpoints: Checkpoints): void {
+		this.lineStarts.length = checkpoints.pop();
+		this.name = checkpoints.pop();
+		this.flags = checkpoints.pop();
+		this.tokenStart = checkpoints.pop();
+		this.token = checkpoints.pop() as Token;
+		this.pos = checkpoints.pop();
+	}
+
+	/** Reports `[start, end)`, or the character at `start`, if the text has one there. */
+	private error(message: string, start: number, end = start + 1): void {
+		this.onError(message, start, Math.min(end, this.text.length));
+	}
+
+	/** Records a line start at `next`, the offset just past a line terminator. */
+	private newLine(next: number): void {
+		if (next > this.lineStarts.at(-1)!) this.lineStarts.push(next);
+	}
+
+	/** Consumes the line terminator at `pos`, counting CR LF as one line as V8 does. */
+	private skipLineTerminator(): void {
+		const ch = this.text.charCodeAt(this.pos);
+		this.pos += ch === 13 && this.text.charCodeAt(this.pos + 1) === 10 ? 2 : 1;
+		this.newLine(this.pos);
+	}
+
+	private codePointAt(pos: number): number {
+		return this.text.codePointAt(pos) ?? -1;
+	}
+
+	scan(): Token {
+		const text = this.text;
+		const from = this.pos;
+		this.flags = 0;
+		for (;;) {
+			this.tokenStart = this.pos;
+			if (this.pos >= text.length) return (this.token = Token.EndOfFile);
+			const ch = text.charCodeAt(this.pos);
+			if (isLineTerminator(ch)) {
+				this.skipLineTerminator();
+				this.flags |= TokenFlag.PrecedingLineBreak;
+				continue;
+			}
+			if (isWhitespace(ch)) {
+				this.pos++;
+				continue;
+			}
+			switch (ch) {
+				case 47: // /
+					if (text.charCodeAt(this.pos + 1) === 47) {
+						this.skipLineComment(this.pos + 2);
+						continue;
+					}
+					if (text.charCodeAt(this.pos + 1) === 42) {
+						this.skipBlockComment();
+						continue;
+					}
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.SlashEquals)
+						: this.fixed(1, Token.Slash);
+				case 60: // <
+					if (
+						!this.module &&
+						text.charCodeAt(this.pos + 1) === 33 &&
+						text.startsWith("--", this.pos + 2)
+					) {
+						this.skipLineComment(this.pos + 4);
+						continue;
+					}
+					if (text.charCodeAt(this.pos + 1) === 60)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.LessThanLessThanEquals)
+							: this.fixed(2, Token.LessThanLessThan);
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.LessThanEquals)
+						: this.fixed(1, Token.LessThan);
+				case 45: // -
+					if (
+						!this.module &&
+						text.charCodeAt(this.pos + 1) === 45 &&
+						text.charCodeAt(this.pos + 2) === 62 &&
+						(from === 0 || this.hasPrecedingLineBreak())
+					) {
+						// Only whitespace and comments may come before `-->` on its line.
+						this.skipLineComment(this.pos + 3);
+						continue;
+					}
+					if (text.charCodeAt(this.pos + 1) === 45)
+						return this.fixed(2, Token.MinusMinus);
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.MinusEquals)
+						: this.fixed(1, Token.Minus);
+				case 62: // > never merges here; see `rescanGreaterThan`.
+					return this.fixed(1, Token.GreaterThan);
+				case 123:
+					return this.fixed(1, Token.OpenBrace);
+				case 125:
+					return this.fixed(1, Token.CloseBrace);
+				case 40:
+					return this.fixed(1, Token.OpenParen);
+				case 41:
+					return this.fixed(1, Token.CloseParen);
+				case 91:
+					return this.fixed(1, Token.OpenBracket);
+				case 93:
+					return this.fixed(1, Token.CloseBracket);
+				case 59:
+					return this.fixed(1, Token.Semicolon);
+				case 44:
+					return this.fixed(1, Token.Comma);
+				case 58:
+					return this.fixed(1, Token.Colon);
+				case 126:
+					return this.fixed(1, Token.Tilde);
+				case 64:
+					return this.fixed(1, Token.At);
+				case 46: // .
+					if (isDigit(text.charCodeAt(this.pos + 1))) return this.scanNumber();
+					if (
+						text.charCodeAt(this.pos + 1) === 46 &&
+						text.charCodeAt(this.pos + 2) === 46
+					)
+						return this.fixed(3, Token.DotDotDot);
+					return this.fixed(1, Token.Dot);
+				case 61: // =
+					if (text.charCodeAt(this.pos + 1) === 62)
+						return this.fixed(2, Token.EqualsGreaterThan);
+					if (text.charCodeAt(this.pos + 1) === 61)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.EqualsEqualsEquals)
+							: this.fixed(2, Token.EqualsEquals);
+					return this.fixed(1, Token.Equals);
+				case 33: // !
+					if (text.charCodeAt(this.pos + 1) === 61)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.ExclamationEqualsEquals)
+							: this.fixed(2, Token.ExclamationEquals);
+					return this.fixed(1, Token.Exclamation);
+				case 43: // +
+					if (text.charCodeAt(this.pos + 1) === 43) return this.fixed(2, Token.PlusPlus);
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.PlusEquals)
+						: this.fixed(1, Token.Plus);
+				case 42: // *
+					if (text.charCodeAt(this.pos + 1) === 42)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.AsteriskAsteriskEquals)
+							: this.fixed(2, Token.AsteriskAsterisk);
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.AsteriskEquals)
+						: this.fixed(1, Token.Asterisk);
+				case 37:
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.PercentEquals)
+						: this.fixed(1, Token.Percent);
+				case 94:
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.CaretEquals)
+						: this.fixed(1, Token.Caret);
+				case 38: // &
+					if (text.charCodeAt(this.pos + 1) === 38)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.AmpersandAmpersandEquals)
+							: this.fixed(2, Token.AmpersandAmpersand);
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.AmpersandEquals)
+						: this.fixed(1, Token.Ampersand);
+				case 124: // |
+					if (text.charCodeAt(this.pos + 1) === 124)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.BarBarEquals)
+							: this.fixed(2, Token.BarBar);
+					return text.charCodeAt(this.pos + 1) === 61
+						? this.fixed(2, Token.BarEquals)
+						: this.fixed(1, Token.Bar);
+				case 63: // ?
+					if (text.charCodeAt(this.pos + 1) === 63)
+						return text.charCodeAt(this.pos + 2) === 61
+							? this.fixed(3, Token.QuestionQuestionEquals)
+							: this.fixed(2, Token.QuestionQuestion);
+					// `a?.5:b` is a conditional, not optional chaining.
+					if (
+						text.charCodeAt(this.pos + 1) === 46 &&
+						!isDigit(text.charCodeAt(this.pos + 2))
+					)
+						return this.fixed(2, Token.QuestionDot);
+					return this.fixed(1, Token.Question);
+				case 34:
+				case 39:
+					return this.scanString(ch);
+				case 96:
+					this.pos++;
+					return this.scanTemplatePiece(true);
+				case 35: // #
+					return this.scanPrivateName();
+				default:
+					if (isDigit(ch)) return this.scanNumber();
+					return this.scanIdentifierOrKeyword();
+			}
+		}
+	}
+
+	private fixed(length: number, kind: Token): Token {
+		this.pos += length;
+		return (this.token = kind);
+	}
+
+	private skipLineComment(from: number): void {
+		this.pos = from;
+		while (
+			this.pos < this.text.length &&
+			!isLineTerminator(this.text.charCodeAt(this.pos))
+		)
+			this.pos++;
+	}
+
+	private skipBlockComment(): void {
+		const start = this.pos;
+		this.pos += 2;
+		for (;;) {
+			if (this.pos >= this.text.length) {
+				this.error("Unterminated comment", start, this.pos);
+				return;
+			}
+			const ch = this.text.charCodeAt(this.pos);
+			if (ch === 42 && this.text.charCodeAt(this.pos + 1) === 47) {
+				this.pos += 2;
+				return;
+			}
+			if (isLineTerminator(ch)) {
+				this.skipLineTerminator();
+				this.flags |= TokenFlag.PrecedingLineBreak;
+			} else this.pos++;
+		}
+	}
+
+	private scanPrivateName(): Token {
+		this.pos++;
+		const cp = this.peekIdentifierCodePoint();
+		if (cp < 0 || !isIdStart(cp)) {
+			this.error("Invalid character", this.tokenStart);
+			return (this.token = Token.Unknown);
+		}
+		this.scanIdentifierRest();
+		return (this.token = Token.PrivateName);
+	}
+
+	/** The code point at `pos`, resolving a `\u` escape without consuming it; -1 if invalid. */
+	private peekIdentifierCodePoint(): number {
+		if (this.text.charCodeAt(this.pos) !== 92) return this.codePointAt(this.pos);
+		const save = this.pos;
+		const cp = this.readUnicodeEscape(false);
+		this.pos = save;
+		return cp;
+	}
+
+	private scanIdentifierOrKeyword(): Token {
+		const cp = this.peekIdentifierCodePoint();
+		if (cp < 0 || !isIdStart(cp)) {
+			this.error("Invalid character", this.pos);
+			this.pos += cp > 0xffff ? 2 : 1;
+			return (this.token = Token.Unknown);
+		}
+		this.scanIdentifierRest();
+		// `identifierName` reads the kind, which is still that of the token before.
+		this.token = Token.Identifier;
+		this.name = this.names.intern(this.identifierName());
+		return (this.token = wordToken(this.name));
+	}
+
+	private scanIdentifierRest(): void {
+		let first = true;
+		while (this.pos < this.text.length) {
+			const ch = this.text.charCodeAt(this.pos);
+			if (ch === 92) {
+				const escapeStart = this.pos;
+				const cp = this.readUnicodeEscape(true);
+				if (cp < 0) continue;
+				if (!(first ? isIdStart(cp) : isIdPart(cp)))
+					this.error("Invalid identifier escape", escapeStart, this.pos);
+				this.flags |= TokenFlag.Escaped;
+			} else {
+				const cp = this.codePointAt(this.pos);
+				if (!(first ? isIdStart(cp) : isIdPart(cp))) return;
+				this.pos += cp > 0xffff ? 2 : 1;
+			}
+			first = false;
+		}
+	}
+
+	/** Reads `\uXXXX` or `\u{...}` at `pos`. Returns -1 and optionally reports when malformed. */
+	private readUnicodeEscape(report: boolean): number {
+		const start = this.pos;
+		if (this.text.charCodeAt(this.pos + 1) !== 117) {
+			this.pos++;
+			if (report) this.error("Invalid escape", start, this.pos);
+			return -1;
+		}
+		this.pos += 2;
+		const cp = this.readHexEscapeBody();
+		if (cp < 0 && report) this.error("Invalid Unicode escape sequence", start, this.pos);
+		return cp;
+	}
+
+	/** Reads the part of a `\u` escape after the `u`. */
+	private readHexEscapeBody(): number {
+		const text = this.text;
+		if (text.charCodeAt(this.pos) === 123) {
+			this.pos++;
+			let value = 0;
+			let digits = 0;
+			for (;;) {
+				const d = hexValue(text.charCodeAt(this.pos));
+				if (d < 0) break;
+				value = value * 16 + d;
+				digits++;
+				this.pos++;
+			}
+			if (digits === 0 || text.charCodeAt(this.pos) !== 125 || value > 0x10ffff)
+				return -1;
+			this.pos++;
+			return value;
+		}
+		let value = 0;
+		for (let i = 0; i < 4; i++) {
+			const d = hexValue(text.charCodeAt(this.pos));
+			if (d < 0) return -1;
+			value = value * 16 + d;
+			this.pos++;
+		}
+		return value;
+	}
+
+	/** The identifier or private name of the current token with escapes resolved, without `#`. */
+	identifierName(): string {
+		const start =
+			this.token === Token.PrivateName ? this.tokenStart + 1 : this.tokenStart;
+		if (!(this.flags & TokenFlag.Escaped)) return this.text.slice(start, this.pos);
+		let out = "";
+		let i = start;
+		while (i < this.pos) {
+			if (this.text.charCodeAt(i) === 92) {
+				const save = this.pos;
+				this.pos = i;
+				const cp = this.readUnicodeEscape(false);
+				i = this.pos;
+				this.pos = save;
+				if (cp >= 0) out += String.fromCodePoint(cp);
+			} else out += this.text[i++];
+		}
+		return out;
+	}
+
+	private scanNumber(): Token {
+		const text = this.text;
+		const start = this.pos;
+		const ch = text.charCodeAt(start);
+		if (ch === 48) {
+			const next = text.charCodeAt(start + 1) | 32;
+			const radix = next === 120 ? 16 : next === 111 ? 8 : next === 98 ? 2 : 0;
+			if (radix !== 0) {
+				this.pos += 2;
+				if (this.scanDigits(radix) === 0) this.error("Digit expected", this.pos);
+				return this.finishNumber(true);
+			}
+			if (isDigit(text.charCodeAt(start + 1))) {
+				// Legacy octal (`017`) or non-octal decimal (`089`); separators are not allowed.
+				this.pos++;
+				let octal = true;
+				while (isDigit(text.charCodeAt(this.pos))) {
+					if (text.charCodeAt(this.pos) >= 56) octal = false;
+					this.pos++;
+				}
+				this.flags |= TokenFlag.LegacyOctal;
+				if (text.charCodeAt(this.pos) === 95)
+					this.error("Numeric separators are not allowed here", this.pos);
+				if (!octal && text.charCodeAt(this.pos) === 46) {
+					this.pos++;
+					this.scanDigits(10);
+					this.flags |= TokenFlag.Scientific;
+				}
+				if (!octal) this.scanExponent();
+				return this.finishNumber(false);
+			}
+		}
+		// A decimal literal starting with 0 is the single digit `0`, so `0_1` is an error.
+		if (ch === 48 && text.charCodeAt(start + 1) === 95)
+			this.error("Numeric separators are not allowed here", start + 1);
+		if (ch !== 46) this.scanDigits(10);
+		if (text.charCodeAt(this.pos) === 46) {
+			this.pos++;
+			this.flags |= TokenFlag.Scientific;
+			if (text.charCodeAt(this.pos) === 95)
+				this.error("Numeric separators are not allowed here", this.pos);
+			this.scanDigits(10);
+			this.scanExponent();
+			return this.finishNumber(false);
+		}
+		this.scanExponent();
+		return this.finishNumber((this.flags & TokenFlag.Scientific) === 0);
+	}
+
+	private scanExponent(): void {
+		const text = this.text;
+		if ((text.charCodeAt(this.pos) | 32) !== 101) return;
+		this.pos++;
+		this.flags |= TokenFlag.Scientific;
+		if (text.charCodeAt(this.pos) === 43 || text.charCodeAt(this.pos) === 45) this.pos++;
+		if (this.scanDigits(10) === 0) this.error("Digit expected", this.pos);
+	}
+
+	/** Scans digits with separators, reporting misplaced `_`. Returns the digit count. */
+	private scanDigits(radix: number): number {
+		const text = this.text;
+		let count = 0;
+		let lastSeparator = false;
+		for (;;) {
+			const ch = text.charCodeAt(this.pos);
+			if (ch === 95) {
+				if (count === 0 || lastSeparator)
+					this.error(
+						lastSeparator
+							? "Multiple consecutive numeric separators are not permitted"
+							: "Numeric separators are not allowed here",
+						this.pos,
+					);
+				lastSeparator = true;
+				this.pos++;
+				continue;
+			}
+			const d = hexValue(ch);
+			if (d < 0 || d >= radix) break;
+			lastSeparator = false;
+			count++;
+			this.pos++;
+		}
+		if (lastSeparator)
+			this.error("Numeric separators are not allowed here", this.pos - 1);
+		return count;
+	}
+
+	private finishNumber(allowBigInt: boolean): Token {
+		let kind: Token = Token.NumericLiteral;
+		if (this.text.charCodeAt(this.pos) === 110) {
+			if (!allowBigInt || this.flags & TokenFlag.LegacyOctal)
+				this.error("Invalid BigInt literal", this.pos);
+			this.pos++;
+			kind = Token.BigIntLiteral;
+		}
+		const cp = this.codePointAt(this.pos);
+		if (cp >= 0 && (isIdStart(cp) || isDigit(cp) || cp === 92))
+			this.error(
+				"An identifier or keyword cannot immediately follow a numeric literal",
+				this.pos,
+			);
+		return (this.token = kind);
+	}
+
+	/** The value of the current numeric literal; for a BigInt, its digits in `bigIntValue`. */
+	numberValue(): number {
+		const raw = this.text.slice(this.tokenStart, this.pos).replaceAll("_", "");
+		if (this.flags & TokenFlag.LegacyOctal) {
+			return /[89]/.test(raw) ? Number(raw) : Number.parseInt(raw, 8);
+		}
+		return Number(raw);
+	}
+
+	bigIntValue(): bigint {
+		return BigInt(this.text.slice(this.tokenStart, this.pos - 1).replaceAll("_", ""));
+	}
+
+	private scanString(quote: number): Token {
+		const text = this.text;
+		this.pos++;
+		for (;;) {
+			if (this.pos >= text.length) {
+				this.flags |= TokenFlag.Unterminated;
+				this.error("Unterminated string literal", this.tokenStart, this.pos);
+				break;
+			}
+			const ch = text.charCodeAt(this.pos);
+			if (ch === quote) {
+				this.pos++;
+				break;
+			}
+			if (ch === 10 || ch === 13) {
+				this.flags |= TokenFlag.Unterminated;
+				this.error("Unterminated string literal", this.tokenStart, this.pos);
+				break;
+			}
+			if (ch === 92) {
+				this.flags |= TokenFlag.Escaped;
+				this.scanEscape(false);
+				continue;
+			}
+			this.pos++;
+			// U+2028 and U+2029 may appear in strings but still start a line for positions.
+			if (ch === 0x2028 || ch === 0x2029) this.newLine(this.pos);
+		}
+		return (this.token = Token.StringLiteral);
+	}
+
+	/**
+	 * Validates one escape sequence at `pos` and returns its cooked text, or undefined when it is
+	 * invalid. In a template, an invalid escape sets `InvalidTemplateEscape` instead of reporting,
+	 * because only the parser knows whether the template is tagged.
+	 */
+	private scanEscape(template: boolean): string | undefined {
+		const text = this.text;
+		const start = this.pos;
+		this.pos++;
+		const ch = text.charCodeAt(this.pos);
+		this.pos++;
+		switch (ch) {
+			case 110:
+				return "\n";
+			case 116:
+				return "\t";
+			case 114:
+				return "\r";
+			case 98:
+				return "\b";
+			case 102:
+				return "\f";
+			case 118:
+				return "\v";
+			case 13:
+				if (text.charCodeAt(this.pos) === 10) this.pos++;
+				this.newLine(this.pos);
+				return "";
+			case 10:
+			case 0x2028:
+			case 0x2029:
+				this.newLine(this.pos);
+				return "";
+			case 120: {
+				const hi = hexValue(text.charCodeAt(this.pos));
+				const lo = hexValue(text.charCodeAt(this.pos + 1));
+				if (hi < 0 || lo < 0)
+					return this.invalidEscape(
+						template,
+						start,
+						"Invalid hexadecimal escape sequence",
+					);
+				this.pos += 2;
+				return String.fromCharCode(hi * 16 + lo);
+			}
+			case 117: {
+				const cp = this.readHexEscapeBody();
+				if (cp < 0)
+					return this.invalidEscape(template, start, "Invalid Unicode escape sequence");
+				return String.fromCodePoint(cp);
+			}
+			case 56:
+			case 57:
+				if (template)
+					return this.invalidEscape(
+						template,
+						start,
+						"\\8 and \\9 are not allowed in templates",
+					);
+				this.flags |= TokenFlag.LegacyOctal;
+				return String.fromCharCode(ch);
+			default:
+				if (ch >= 48 && ch <= 55) {
+					if (ch === 48 && !isDigit(text.charCodeAt(this.pos))) return "\0";
+					if (template)
+						return this.invalidEscape(
+							template,
+							start,
+							"Octal escape sequences are not allowed in templates",
+						);
+					let value = ch - 48;
+					const max = ch <= 51 ? 2 : 1;
+					for (let i = 0; i < max; i++) {
+						const d = text.charCodeAt(this.pos);
+						// Not a number at the end of the text.
+						if (!(d >= 48 && d <= 55)) break;
+						value = value * 8 + d - 48;
+						this.pos++;
+					}
+					this.flags |= TokenFlag.LegacyOctal;
+					return String.fromCharCode(value);
+				}
+				if (Number.isNaN(ch)) {
+					this.pos--;
+					return undefined;
+				}
+				// Of a surrogate pair this is the first half. The second stands for itself.
+				return text[start + 1];
+		}
+	}
+
+	private invalidEscape(template: boolean, start: number, message: string): undefined {
+		if (template) this.flags |= TokenFlag.InvalidTemplateEscape;
+		else this.error(message, start, this.pos);
+		return undefined;
+	}
+
+	/** The cooked value of the current string literal. */
+	stringValue(): string {
+		if (!(this.flags & TokenFlag.Escaped))
+			return this.text.slice(this.tokenStart + 1, this.pos - 1);
+		return this.cook(this.tokenStart + 1, this.contentEnd(), false) ?? "";
+	}
+
+	private contentEnd(): number {
+		return this.flags & TokenFlag.Unterminated ? this.pos : this.pos - 1;
+	}
+
+	/** Decodes `[from, to)`, part of the current token, again. */
+	private cook(from: number, to: number, template: boolean): string | undefined {
+		const { pos, flags } = this;
+		let out = "";
+		this.pos = from;
+		let ok = true;
+		while (this.pos < to) {
+			const ch = this.text.charCodeAt(this.pos);
+			if (ch === 92) {
+				const part = this.scanEscapeSilently(template);
+				if (part === undefined) ok = false;
+				else out += part;
+			} else if (template && ch === 13) {
+				// Templates normalize CR and CR LF to LF in both cooked and raw values.
+				this.pos += this.text.charCodeAt(this.pos + 1) === 10 ? 2 : 1;
+				out += "\n";
+			} else {
+				out += this.text[this.pos++];
+			}
+		}
+		this.pos = pos;
+		this.flags = flags;
+		return ok ? out : undefined;
+	}
+
+	private scanEscapeSilently(template: boolean): string | undefined {
+		const onError = this.onError;
+		this.onError = () => {};
+		try {
+			return this.scanEscape(template);
+		} finally {
+			this.onError = onError;
+		}
+	}
+
+	/** Scans a template piece starting after `` ` `` or `}`. */
+	private scanTemplatePiece(head: boolean): Token {
+		const text = this.text;
+		for (;;) {
+			if (this.pos >= text.length) {
+				this.flags |= TokenFlag.Unterminated;
+				this.error("Unterminated template literal", this.tokenStart, this.pos);
+				return (this.token = head ? Token.NoSubstitutionTemplate : Token.TemplateTail);
+			}
+			const ch = text.charCodeAt(this.pos);
+			if (ch === 96) {
+				this.pos++;
+				return (this.token = head ? Token.NoSubstitutionTemplate : Token.TemplateTail);
+			}
+			if (ch === 36 && text.charCodeAt(this.pos + 1) === 123) {
+				this.pos += 2;
+				return (this.token = head ? Token.TemplateHead : Token.TemplateMiddle);
+			}
+			if (ch === 92) {
+				this.flags |= TokenFlag.Escaped;
+				this.scanEscape(true);
+				continue;
+			}
+			if (isLineTerminator(ch)) {
+				this.skipLineTerminator();
+				continue;
+			}
+			this.pos++;
+		}
+	}
+
+	/** Bounds of the current template piece's characters, excluding delimiters. */
+	private templateContent(): [number, number] {
+		const from = this.tokenStart + 1;
+		let to = this.pos;
+		if (!(this.flags & TokenFlag.Unterminated))
+			to -=
+				this.token === Token.TemplateHead || this.token === Token.TemplateMiddle ? 2 : 1;
+		return [from, to];
+	}
+
+	/** The cooked value of the current template piece, or undefined when it holds an invalid escape. */
+	templateCooked(): string | undefined {
+		const [from, to] = this.templateContent();
+		return this.cook(from, to, true);
+	}
+
+	/** The raw value of the current template piece, with CR and CR LF normalized to LF. */
+	templateRaw(): string {
+		const [from, to] = this.templateContent();
+		return this.text.slice(from, to).replace(/\r\n?/g, "\n");
+	}
+
+	/** The source of the current RegExp literal split into body and flags. */
+	regExpParts(): { body: string; flags: string } {
+		const raw = this.text.slice(this.tokenStart, this.pos);
+		const close = raw.lastIndexOf("/");
+		return { body: raw.slice(1, close), flags: raw.slice(close + 1) };
+	}
+
+	/** Merges the current `>` with following `>` and `=` into the longest operator. */
+	rescanGreaterThan(): Token {
+		if (this.token !== Token.GreaterThan) return this.token;
+		const text = this.text;
+		this.pos = this.tokenStart + 1;
+		if (text.charCodeAt(this.pos) === 62) {
+			if (text.charCodeAt(this.pos + 1) === 62) {
+				if (text.charCodeAt(this.pos + 2) === 61)
+					return this.fixed(3, Token.GreaterThanGreaterThanGreaterThanEquals);
+				return this.fixed(2, Token.GreaterThanGreaterThanGreaterThan);
+			}
+			if (text.charCodeAt(this.pos + 1) === 61)
+				return this.fixed(2, Token.GreaterThanGreaterThanEquals);
+			return this.fixed(1, Token.GreaterThanGreaterThan);
+		}
+		if (text.charCodeAt(this.pos) === 61) return this.fixed(1, Token.GreaterThanEquals);
+		return this.token;
+	}
+
+	/** Splits `<<` back into `<`, for a TypeScript type-argument list such as `f<<T>() => T>()`. */
+	rescanLessThan(): Token {
+		if (this.token !== Token.LessThanLessThan) return this.token;
+		this.pos = this.tokenStart + 1;
+		return (this.token = Token.LessThan);
+	}
+
+	/** Rescans the current `/` or `/=` as a RegExp literal, at a primary-expression position. */
+	rescanSlash(): Token {
+		if (this.token !== Token.Slash && this.token !== Token.SlashEquals) return this.token;
+		const text = this.text;
+		let p = this.tokenStart + 1;
+		let inClass = false;
+		for (;;) {
+			if (p >= text.length || isLineTerminator(text.charCodeAt(p))) {
+				this.flags |= TokenFlag.Unterminated;
+				this.error("Unterminated regular expression literal", this.tokenStart, p);
+				break;
+			}
+			const ch = text.charCodeAt(p);
+			if (ch === 92) {
+				p++;
+				if (p < text.length && !isLineTerminator(text.charCodeAt(p))) p++;
+				continue;
+			}
+			// Classes do not nest: `[` inside a class is literal.
+			if (ch === 91) inClass = true;
+			else if (ch === 93) inClass = false;
+			else if (ch === 47 && !inClass) {
+				p++;
+				break;
+			}
+			p++;
+		}
+		this.pos = p;
+		if (!(this.flags & TokenFlag.Unterminated)) {
+			let seen = 0;
+			for (;;) {
+				const cp = this.codePointAt(this.pos);
+				if (cp < 0) break;
+				if (cp === 92) {
+					this.error("Invalid regular expression flags", this.pos);
+					this.pos++;
+					continue;
+				}
+				if (!isIdPart(cp)) break;
+				const bit = "dgimsuvy".indexOf(String.fromCodePoint(cp));
+				if (bit < 0 || seen & (1 << bit))
+					this.error("Invalid regular expression flags", this.pos);
+				else seen |= 1 << bit;
+				this.pos += cp > 0xffff ? 2 : 1;
+			}
+			if ((seen & (1 << 5)) !== 0 && (seen & (1 << 6)) !== 0)
+				this.error(
+					"The 'u' and 'v' regular expression flags cannot be combined",
+					this.tokenStart,
+					this.pos,
+				);
+		}
+		return (this.token = Token.RegExpLiteral);
+	}
+
+	/** Rescans from the current `}` as a template continuation. */
+	rescanTemplateContinuation(): Token {
+		if (this.token !== Token.CloseBrace) return this.token;
+		this.pos = this.tokenStart + 1;
+		this.flags &= TokenFlag.PrecedingLineBreak;
+		return this.scanTemplatePiece(false);
+	}
+
+	/** Reports the first invalid escape of the current template piece; call for untagged templates. */
+	reportInvalidTemplateEscape(): void {
+		if (!(this.flags & TokenFlag.InvalidTemplateEscape)) return;
+		const [from, to] = this.templateContent();
+		const { pos, flags } = this;
+		this.pos = from;
+		while (this.pos < to) {
+			if (this.text.charCodeAt(this.pos) !== 92) {
+				this.pos++;
+				continue;
+			}
+			const start = this.pos;
+			if (this.scanEscapeSilently(true) === undefined) {
+				this.error("Invalid escape sequence in template", start, this.pos);
+				break;
+			}
+		}
+		this.pos = pos;
+		this.flags = flags;
+	}
+}
