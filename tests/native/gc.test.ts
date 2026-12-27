@@ -295,7 +295,7 @@ describe("targeted GC unit tests", () => {
 				scaledNativeRunTimeoutMs(120_000),
 			);
 
-			it("interpreter backend (Tier B root walk)", () => {
+			it("portable execution", () => {
 				assertPassLine(
 					runToStdout(interp, { env: { ...HOST_GC, ...spec.env } }),
 					spec.tag,
