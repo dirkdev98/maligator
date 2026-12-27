@@ -195,12 +195,9 @@ export function ccExtraFlags(
 }
 
 /**
- * Platform feature-test macros and threading flags that must reach EVERY C
- * translation unit linked into a runtime binary. glibc gates POSIX/GNU
- * declarations (clock_gettime, kill, usleep, pthread_getattr_np, …) behind
- * `_GNU_SOURCE` and needs `-pthread` for its threading; macOS exposes them with no
- * feature macro. Applied uniformly across the runtime archives, the harness mains,
- * and the emitted translation unit so all objects agree on the same glibc surface.
+ * Use the same platform flags for runtime C, fixture C, and C library bindings so
+ * they see the same declarations. On Linux, `_GNU_SOURCE` exposes POSIX and GNU
+ * declarations in glibc headers, and `-pthread` enables threading support.
  */
 export function platformCcFlags(
 	platform: NodeJS.Platform = process.platform,

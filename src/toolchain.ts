@@ -521,12 +521,9 @@ function probeCapabilities(
 	env: NodeJS.ProcessEnv,
 	platform: NodeJS.Platform,
 ): ToolchainProbes {
-	// The runtime relies on real C23, not just the __STDC_VERSION__ stamp: the
-	// bool/true/false keywords with no <stdbool.h> (defaults.h), nullptr, and
-	// #embed (the eval component inlines the baked compiler). GCC 12 accepts
-	// -std=c2x and sets __STDC_VERSION__ to 202000L but supports none of these, so
-	// probe the features themselves or the macro would green-light a compiler the
-	// build then fails on deep inside the runtime archive.
+	// A compiler can advertise C23 mode with partial support. The runtime needs
+	// bool, true and false as keywords without <stdbool.h>, and nullptr. The
+	// runtime compiler pack uses #embed for its portable compiler image.
 	writeFileSync(path.join(probeDir, "c2x-embed.bin"), "mal");
 	writeFileSync(
 		path.join(probeDir, "main.c"),

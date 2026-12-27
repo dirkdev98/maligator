@@ -95,7 +95,7 @@ function runtimeSourceSnapshot(
 	return { digest, version: artifactDigest(readFileSync(manifestPath)) };
 }
 
-/** Headers that generated application translation units compile against. */
+/** Digest the runtime headers included in a pack's build identity. */
 export function runtimeHeaderHash(
 	runtimeDirectory: string,
 	cacheDirectory?: string,
