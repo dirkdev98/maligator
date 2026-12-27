@@ -1,10 +1,9 @@
-/**
+/*
  * The host installers the runtime links by symbol and the `node:*` built-in modules
  * it can load. `builtinModules`, `isBuiltin` and the runtime's module loader table
  * are generated from these declarations, so the runtime and producers agree on which
  * specifiers resolve and which installer each one runs.
  */
-export const HOST_MODULES_VERSION = 2;
 
 /**
  * The C installer symbol for a module specifier: `mal_host_install_` followed by the

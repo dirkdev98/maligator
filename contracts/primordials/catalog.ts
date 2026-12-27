@@ -1,12 +1,5 @@
 import { primordialCatalog } from "./catalog-data.ts";
 
-/**
- * The primordial object graph captured from the runtime after host installation, and
- * the tables derived from it. Generated runtime tables and producer images embed node
- * indices, so a refresh never renumbers a surviving node.
- */
-export const PRIMORDIAL_CATALOG_VERSION = 1;
-
 export type PrimordialValue =
 	| number
 	| readonly ["string" | "bits" | "bigint" | "runtime", string];
@@ -31,6 +24,7 @@ export type PrimordialNode = readonly [
 export const PRIMORDIAL_NODE_LOCKED = 1;
 export const PRIMORDIAL_NODE_CALLABLE = 2;
 
+/** Runtime primordial graph whose shared node indices survive catalog refreshes. */
 export interface PrimordialCatalog {
 	/** Indexed by node number. A removed node leaves a null row behind. */
 	readonly nodes: ReadonlyArray<PrimordialNode | null>;
@@ -46,7 +40,7 @@ export function lockedCallableIds(): ReadonlyArray<string> {
 }
 
 /** How the runtime reaches a node from an intrinsic slot when it materializes it. */
-export interface PrimordialBinding {
+interface PrimordialBinding {
 	readonly parent: number;
 	readonly kind: "intrinsic" | "prototype" | "value" | "getter" | "setter";
 	readonly key: string | { readonly symbol: number };

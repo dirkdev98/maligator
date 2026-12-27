@@ -1,5 +1,3 @@
-export const PRIMORDIAL_REGISTRY_VERSION = 1;
-
 /**
  * The engine feature a global binding depends on. A disabled feature leaves its
  * binding a disabled stub or `undefined`; only `realms` removes enum members, so only
@@ -13,7 +11,7 @@ export type PrimordialFeature =
 	| "temporal"
 	| "intl";
 
-export interface PrimordialGlobalBinding {
+interface PrimordialGlobalBinding {
 	readonly name: string;
 	/** `MAL_INTRINSIC_COUNT` marks a binding with no intrinsic object of its own. */
 	readonly intrinsic: string;
