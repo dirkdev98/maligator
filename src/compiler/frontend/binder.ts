@@ -181,6 +181,8 @@ const CaptureFlag = {
 	block: 16,
 	/** The scope of that `var` is closed. */
 	passed: 32,
+	/** A `catch` on the way there has the name as well. */
+	caught: 64,
 } as const;
 
 /** What `#outers` has for each name: that, its first position and `OuterFlag` bits. */
@@ -191,6 +193,14 @@ const LOOP_LENGTH = 4;
 const DECLARED_LENGTH = 5;
 /** Per function in a block: its name, operation, position, and the scope of its declaration. */
 const HOIST_LENGTH = 4;
+
+/** What functions in blocks do with a name of the function around them. */
+interface Mention {
+	/** Whether the name has a value before such a function runs; see `replaceFirst`. */
+	readonly isGiven: boolean;
+	/** Whether each of them is in a `catch` that has the name for something else. */
+	readonly isCaught: boolean;
+}
 
 /** What a function does with a name that counts as used around it as well. */
 interface KeptUse {
@@ -282,6 +292,8 @@ export class Binder {
 	readonly #steps: Array<Array<DraftStep> | undefined> = [];
 	readonly #hoisted: Array<Array<number> | undefined> = [];
 	readonly #visible: Array<Array<VisibleScope> | undefined> = [];
+	/** What the closures of the outermost function use of its own names, once that is closed. */
+	readonly capturedSlots: Array<number> = [];
 	/** The names that the function which closed last uses from outside it; see `OUTER_LENGTH`. */
 	readonly #outers: Array<number> = [];
 	/** How many of those have a slot. The rest only count as uses. */
@@ -1226,6 +1238,8 @@ export class Binder {
 			row = rows[row + Row.previous]!
 		) {
 			const name = rows[row + Row.name]!;
+			// Of two parameters with one name nothing can use the first.
+			if (this.#rowOf(name) !== row) continue;
 			const at = name * NAME_LENGTH;
 			let written = rows[row + Row.written]!;
 			let isCell =
@@ -1237,17 +1251,28 @@ export class Binder {
 			let entry = names[at + Name.capture]!;
 			for (; entry >= mark; entry = captures[entry + Capture.previous]!) {
 				const flags = captures[entry + Capture.flags]!;
-				if (flags & (CaptureFlag.dead | CaptureFlag.mention)) continue;
+				if (flags & CaptureFlag.mention) {
+					captures[entry + Capture.flags] = flags | CaptureFlag.caught;
+					continue;
+				}
+				if (flags & CaptureFlag.dead) continue;
 				if (flags & CaptureFlag.shared) isCell = true;
 				captured = Math.min(captured, captures[entry + Capture.index]!);
 				time = Math.min(time, captures[entry + Capture.time]!);
 				written = Math.max(written, captures[entry + Capture.written]!);
 			}
 			names[at + Name.capture] = entry;
+			if (captured !== NEVER && kind === ScopeKind.function && this.#level === NO_FUNCTION + 1)
+				this.capturedSlots.push(rows[row + Row.slot]!);
 			const flags = rows[row + Row.flags]!;
 			// What nothing makes isn't used further out either.
 			const isUnused = (flags & (RowFlag.function | RowFlag.made)) === RowFlag.function;
-			const isGiven = isUnused ? undefined : mentioned?.get(name);
+			const mention = isUnused ? undefined : mentioned?.get(name);
+			const isUsed =
+				captured !== NEVER ||
+				(names[at + Name.function] === this.#level && names[at + Name.use]! > index);
+			// The `catch` takes the use for its own name, though the `var` goes past it.
+			const isGiven = mention?.isCaught && !isUsed ? undefined : mention?.isGiven;
 			const matters = isGiven !== undefined || (!isCell && captured !== NEVER);
 			if (matters && names[at + Name.function] === this.#level) {
 				let use = names[at + Name.use]!;
@@ -1665,13 +1690,12 @@ export class Binder {
 	}
 
 	/**
-	 * The names of functions in blocks that the innermost scope, one of a function, declares, with
-	 * whether they have a value before that function runs; see `replaceFirst`. Unless a statement
-	 * with `var` declares such a name, it also counts as used further out.
+	 * The names of functions in blocks that the innermost scope, one of a function, declares.
+	 * Unless a statement with `var` declares such a name, it also counts as used further out.
 	 */
-	#blockFunctions(mark: number): ReadonlyMap<number, boolean> | undefined {
+	#blockFunctions(mark: number): ReadonlyMap<number, Mention> | undefined {
 		const captures = this.#captures;
-		let mentioned: Map<number, boolean> | undefined;
+		let mentioned: Map<number, Mention> | undefined;
 		for (let entry = mark; entry < this.#capturesEnd; entry += CAPTURE_LENGTH) {
 			const flags = captures[entry + Capture.flags]!;
 			if ((flags & CaptureFlag.block) === 0 || flags & CaptureFlag.passed) continue;
@@ -1679,11 +1703,11 @@ export class Binder {
 			const name = captures[entry + Capture.name]!;
 			// Without a declaration here it goes further out by itself.
 			if (this.#rows[this.#rowOf(name) + Row.scope] !== this.#scope) continue;
-			const isGiven = (flags & CaptureFlag.shared) !== 0;
-			(mentioned ??= new Map<number, boolean>()).set(
-				name,
-				isGiven || mentioned.get(name) === true,
-			);
+			const before = (mentioned ??= new Map<number, Mention>()).get(name);
+			mentioned.set(name, {
+				isGiven: (flags & CaptureFlag.shared) !== 0 || before?.isGiven === true,
+				isCaught: (flags & CaptureFlag.caught) !== 0 && before?.isCaught !== false,
+			});
 		}
 		return mentioned;
 	}

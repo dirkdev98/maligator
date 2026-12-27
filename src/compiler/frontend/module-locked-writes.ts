@@ -3,7 +3,6 @@ import {
 	LOCKED_MEMBERS,
 	LOCKED_PROTOTYPES,
 } from "../locked-members.generated.ts";
-import { mayWriteLocked } from "../locked-write-policy.ts";
 import type { LockedWrite } from "../locked-write-policy.ts";
 import { locate } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
@@ -108,7 +107,10 @@ interface LockedFrame {
 
 const lockedFrames = new WeakMap<SealedBody, LockedFrame>();
 
-/** A write is reported only when its base resolves to a locked global. */
+/**
+ * A write is reported only when its base resolves to a locked global. A module for which
+ * `mayWriteLocked` is false has none, and needs no walk to know.
+ */
 export function moduleLockedWrites(
 	source: string,
 	program: ProgramBody,
@@ -118,7 +120,6 @@ export function moduleLockedWrites(
 	boundaries?: ParsedProgram["statementBoundaries"],
 	sites?: ReadonlyMap<SealedBody, ReadonlyMap<number, LockedWriteSite>>,
 ): ReadonlyArray<LockedWrite> {
-	if (!mayWriteLocked(source)) return [];
 	const writes: Array<
 		LockedWrite & {
 			readonly at: number;
@@ -174,6 +175,15 @@ export function moduleLockedWrites(
 		writes.sort((left, right) => (left.order ?? 0) - (right.order ?? 0));
 	else writes.sort((left, right) => left.at - right.at || right.pc - left.pc);
 	return writes.map(({ line, column, target }) => ({ line, column, target }));
+}
+
+/** Whether the operation at `end` is the `EndLogical` of `&&=`, `||=` or `??=`. */
+function isLogicalAssignment(reader: BodyReader, end: number): boolean {
+	const { pc } = reader;
+	if (end >= reader.header(Header.operations)) return false;
+	const isLogical = moduleOpAt(reader, end) === HirOp.EndLogical && reader.operand === 1;
+	reader.seek(pc);
+	return isLogical;
 }
 
 function scanLockedFrame(
@@ -344,8 +354,10 @@ function scanLockedFrame(
 			case HirOp.Coalesce: {
 				const value = pop();
 				const test = truth(value);
-				const hides =
+				const decides =
 					op === HirOp.Coalesce ? test !== undefined : test === (op === HirOp.Or);
+				// `Math ||= value` tests for no built-in, whatever its value then writes.
+				const hides = decides && !isLogicalAssignment(reader, pc + operand);
 				guards.push({ start: pc, test, leaves: false, skipped: hides, prior: skipped });
 				skipped += Number(hides);
 				if (op !== HirOp.If) stack.push(value);
@@ -428,12 +440,8 @@ function scanLockedFrame(
 				const old =
 					op === HirOp.SetBinding || op === HirOp.UpdateBinding ? pop() : UNKNOWN;
 				const start = op === HirOp.DeleteBinding ? at : (value.update ?? old.at ?? at);
-				const logical =
-					pc + 1 < reader.header(Header.operations) &&
-					moduleOpAt(reader, pc + 1) === HirOp.EndLogical &&
-					reader.operand === 1;
-				reader.seek(pc);
-				if (!logical && !value.pattern) report(pathOf(operand), start, pc);
+				if (!value.pattern && !isLogicalAssignment(reader, pc + 1))
+					report(pathOf(operand), start, pc);
 				stack.push(UNKNOWN);
 				break;
 			}

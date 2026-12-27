@@ -186,34 +186,41 @@ interface ProjectedOperation {
 	readonly position: number;
 }
 
-const projections = new WeakMap<
-	ReadonlyMap<number, ModuleRequireSite>,
-	ReadonlyMap<number, ProjectedOperation>
->();
+interface Projection {
+	readonly operations: ReadonlyMap<number, ProjectedOperation>;
+	/** The entry of an arrow function that gives `module.require`. */
+	readonly entry?: number;
+}
+
+const projections = new WeakMap<ReadonlyMap<number, ModuleRequireSite>, Projection>();
 
 /** Keeps operation indices stable for the closure plan and for the body's other sparse facts. */
 class RequireReader extends BodyReader {
-	readonly #projection: ReadonlyMap<number, ProjectedOperation>;
+	readonly #operations: Projection["operations"];
+	readonly #entry: number | undefined;
 
-	constructor(
-		body: SealedBody,
-		names: NameTable,
-		projection: ReadonlyMap<number, ProjectedOperation>,
-	) {
+	constructor(body: SealedBody, names: NameTable, { operations, entry }: Projection) {
 		super(body, names);
-		this.#projection = projection;
+		this.#operations = operations;
+		this.#entry = entry;
+	}
+
+	override header(field: number): number {
+		return field === Header.entry && this.#entry !== undefined
+			? this.#entry
+			: super.header(field);
 	}
 
 	override get op(): number {
-		return this.#projection.get(this.pc)?.op ?? super.op;
+		return this.#operations.get(this.pc)?.op ?? super.op;
 	}
 
 	override get operand(): number {
-		return this.#projection.get(this.pc)?.operand ?? super.operand;
+		return this.#operations.get(this.pc)?.operand ?? super.operand;
 	}
 
 	override get position(): number {
-		return this.#projection.get(this.pc)?.position ?? super.position;
+		return this.#operations.get(this.pc)?.position ?? super.position;
 	}
 }
 
@@ -235,12 +242,15 @@ export function requireReader(
 function projectReads(
 	reader: BodyReader,
 	sites: ReadonlyMap<number, ModuleRequireSite>,
-): ReadonlyMap<number, ProjectedOperation> {
-	const projection = new Map<number, ProjectedOperation>();
+): Projection {
+	const operations = new Map<number, ProjectedOperation>();
+	let entry: number | undefined;
 	for (const [member, { receiver, key, require }] of sites) {
 		reader.seek(receiver - 1);
 		const start = reader.position;
 		const memberOp = moduleOpAt(reader, member);
+		// Only the entry of an arrow function is at an access: the one that makes its value.
+		if (reader.position === reader.header(Header.entry)) entry = start;
 		const method = memberOp === HirOp.PeekNamed || memberOp === HirOp.ElementMethod;
 		const memberChain = moduleOpAt(reader, receiver + 1) === HirOp.Chain ? receiver + 1 : undefined;
 		let direct = false;
@@ -292,12 +302,12 @@ function projectReads(
 		if (key !== undefined) edit(key, HirOp.RequireName);
 		edit(member, HirOp.RequireName);
 	}
-	return projection;
+	return { operations, entry };
 
 	function edit(pc: number, op: number, operand = 0, position?: number): void {
 		const restore = reader.pc;
 		reader.seek(pc);
-		projection.set(pc, { op, operand, position: position ?? reader.position });
+		operations.set(pc, { op, operand, position: position ?? reader.position });
 		reader.seek(restore);
 	}
 }

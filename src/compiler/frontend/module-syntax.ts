@@ -127,6 +127,8 @@ export interface ProgramBody extends FunctionHir {
 	readonly topLevelAwait?: true;
 	readonly loaderSyntax?: true;
 	readonly embedCalls?: ReadonlyArray<readonly [number, EmbedCallSpan]>;
+	/** The slots of what it declares and its closures use, also those that need no cell. */
+	readonly capturedSlots: ReadonlyArray<number>;
 	/** What a script declares for code outside of it, which strict `eval` doesn't. */
 	readonly shared?: SharedDeclarations;
 }

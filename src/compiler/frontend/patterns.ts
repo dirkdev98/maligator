@@ -579,7 +579,8 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 		reader.seek(at);
 		const { op, operand } = reader;
 		// A closure argument's links can sit between the callee and its first value.
-		if (op === HirOp.Link || op === HirOp.FastMethodName) continue;
+		if (op === HirOp.Link || op === HirOp.FastMethodName || op === HirOp.RequireName)
+			continue;
 		if (
 			op === HirOp.ReadBinding ||
 			op === HirOp.CalleeBinding ||

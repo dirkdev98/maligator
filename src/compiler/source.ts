@@ -157,7 +157,6 @@ import {
 import { jsonErrorOffset } from "./json-diagnostics.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
-import type { LockedWrite } from "./locked-write-policy.ts";
 import { lockedWrites } from "./locked-writes.ts";
 import { locate, optimizeDeclaration, relativePosition } from "./lowered-declaration.ts";
 import type {

@@ -27,6 +27,7 @@ import type { ExportInterface, ModuleRole } from "../graph.ts";
 import { GlobalRead, moduleCell, NO_SOURCE, Op } from "../ir.ts";
 import { jsonErrorOffset } from "../json-diagnostics.ts";
 import { LIMITS } from "../limits.ts";
+import { mayWriteLocked } from "../locked-write-policy.ts";
 import { locate, optimizeDeclaration, relativePosition } from "../lowered-declaration.ts";
 import type {
 	LoweredDeclaration,
@@ -173,6 +174,8 @@ export function lowerCandidateModule(
 		options.evalCode !== undefined;
 	const profile = options.profile ?? candidate.frontend;
 	const lap = profile && stageTimer(profile);
+	let mayWrite: boolean | undefined;
+	const writesLocked = () => (mayWrite ??= mayWriteLocked(input));
 	const parsed =
 		candidate.parsed ??
 		runGrammar(
@@ -202,6 +205,7 @@ export function lowerCandidateModule(
 						id,
 						input,
 						!options.commonJS && !options.evalPolicy,
+						writesLocked,
 					),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
@@ -366,6 +370,8 @@ export function lowerCandidateModule(
 		readonly start: number;
 		/** Where a list of exports names the variable. */
 		readonly read: number;
+		/** Whether the declaration of the variable exports it. */
+		readonly isDeclared: boolean;
 	}> = [];
 	for (const { written, name } of facts)
 		if (written.exportedAs !== undefined)
@@ -374,6 +380,7 @@ export function lowerCandidateModule(
 				local: name,
 				start: written.start,
 				read: written.start,
+				isDeclared: false,
 			});
 	for (const { name, slot, statement, start } of declarations)
 		if (statement.exported)
@@ -383,6 +390,7 @@ export function lowerCandidateModule(
 				start,
 				// A `var` counts as one of the whole file.
 				read: reader.localKind(slot) === LocalKind.variable ? 0 : start,
+				isDeclared: statement.kind === "declaration",
 			});
 	for (const link of program.links)
 		if (link.kind === "named" && link.request === undefined)
@@ -392,6 +400,7 @@ export function lowerCandidateModule(
 					local: names.text(local.name),
 					start: exported.start,
 					read: local.start,
+					isDeclared: false,
 				});
 	const reexported: Array<{ readonly slot: number; readonly read: number }> = [];
 	for (const link of program.links) {
@@ -466,8 +475,7 @@ export function lowerCandidateModule(
 	const nestedWrites = new Set(bodyFacts.nestedWrites);
 	const moduleEval = bodyFacts.directEval || facts.some(({ directEval }) => directEval);
 	const mentioned = new Set(localExports.values());
-	if (bodyFacts.captures !== undefined)
-		for (const name of bodyFacts.captures) mentioned.add(name);
+	for (const slot of program.capturedSlots) mentioned.add(reader.bindingName(slot));
 	for (const fact of facts) {
 		for (const name of fact.names) mentioned.add(name);
 		for (const written of [fact.writes, fact.nestedWrites])
@@ -513,18 +521,13 @@ export function lowerCandidateModule(
 	const lateTables = new Set<string>();
 	const hasObjectBinding = scope.has("Object");
 	for (const item of declarations) {
-		if (
-			!item.initialized ||
-			item.pattern !== undefined ||
-			item.resource ||
-			item.name === DEFAULT_LOCAL
-		)
-			continue;
+		if (!item.initialized || item.pattern !== undefined || item.resource) continue;
 		const literal =
 			item.enum === undefined
 				? moduleObject(reader, item.from, item.to, input, hasObjectBinding)
 				: undefined;
-		if (literal !== undefined) objectInitializers.set(item, literal);
+		if (literal !== undefined && item.name !== DEFAULT_LOCAL)
+			objectInitializers.set(item, literal);
 		const kind = effectiveKind(item);
 		if (!single.has(item.name) || (kind !== LocalKind.variable && !filled(item.name)))
 			continue;
@@ -566,8 +569,6 @@ export function lowerCandidateModule(
 			input,
 			reader.position,
 		);
-		for (const name of mentions) mentioned.add(name);
-		mentions.add(item.name);
 		lifted.set(item, { written, origin: reader.position, mentions, directEval });
 	}
 	const constantData = new Map<
@@ -606,6 +607,7 @@ export function lowerCandidateModule(
 			if (
 				item.resource ||
 				item.pattern !== undefined ||
+				effectiveKind(item) !== LocalKind.const ||
 				!filled(item.name) ||
 				item.to !== item.from + 1
 			)
@@ -670,6 +672,10 @@ export function lowerCandidateModule(
 			else for (const item of items) lifted.delete(item);
 			parts.push(statement);
 		}
+	}
+	for (const [item, { mentions }] of lifted) {
+		for (const name of mentions) mentioned.add(name);
+		mentions.add(item.name);
 	}
 	const statementOf = (item: Declarator) => partOf.get(item) ?? item.statement;
 	let remaining = parts;
@@ -1326,7 +1332,11 @@ export function lowerCandidateModule(
 		}
 	}
 	const refused =
-		runtimeSource || script || options.mutablePrimordials || !isProjectModule(id)
+		runtimeSource ||
+		script ||
+		options.mutablePrimordials ||
+		!isProjectModule(id) ||
+		!writesLocked()
 			? []
 			: moduleLockedWrites(
 					input,

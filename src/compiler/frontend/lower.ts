@@ -760,18 +760,15 @@ class FunctionLowering implements PrivateScope {
 	/**
 	 * Goes on up to the end, or until a function has to be there. Returns that one, which `close`
 	 * needs before this can go on again.
+	 *
+	 * The loop itself only has what most functions do. V8 drops the optimized code of a function when
+	 * a part of it runs for the first time, so the rest is in methods, each with a kind of operations.
 	 */
 	run(): FunctionLowering | undefined {
 		const reader = this.#reader;
 		const builder = this.#builder;
-		const locals = this.#locals;
 		const origin = this.#origin;
-		const answers = this.#answers;
-		let strict = this.#strict;
 		const stack = this.#stack;
-		const tails = this.#loop?.tails;
-		const { fixedBuiltins, script, reject } = this.#declaration.placement;
-		const module = this.#declaration.placement.module;
 		if (this.#isWaiting) {
 			const next = this.#goOn(this.#received);
 			if (next !== undefined) return next;
@@ -801,56 +798,6 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.Number:
 					stack[height++] = builder.number(reader.constant(operand), position);
 					break;
-				case HirOp.String:
-					stack[height++] = emitString(builder, this.#declaration.placement.module?.requestLiterals?.get(position) ?? reader.name(operand), position);
-					break;
-				case HirOp.TemplateString:
-					stack[height++] = emitString(builder, reader.name(operand), position);
-					break;
-				case HirOp.RegExpPattern:
-					stack[height++] = emitString(builder, reader.name(operand), position);
-					break;
-				case HirOp.RegExp:
-				case HirOp.RuntimeRegExp:
-				case HirOp.SharedRegExp:
-				case HirOp.ReceiverRegExp: {
-					const pattern = stack[height - 1]!;
-					const flags = emitString(builder, reader.name(operand), position);
-					const share = op === HirOp.SharedRegExp || op === HirOp.ReceiverRegExp ||
-						this.#spreadCalls?.sharedArguments.has(reader.pc);
-					stack[height - 1] = fixedBuiltins && share
-						? emitRuntime(builder, "regexpShared", position, [
-							pattern,
-							flags,
-							op === HirOp.SharedRegExp ? pattern : stack[height - 3]!,
-						])
-						: emitRuntime(builder, "regexpLiteral", position, [pattern, flags]);
-					break;
-				}
-				case HirOp.ImportLiteral:
-					stack[height++] = emitLiteralImport(builder, reader.name(operand), position);
-					break;
-				case HirOp.DynamicImport:
-				case HirOp.SourceImport:
-				case HirOp.DeferImport:
-				case HirOp.JsonImport: {
-					const placement = this.#declaration.placement.module;
-					if (placement === undefined) throw new Error("Missing module import placement");
-					const options = operand === 0 ? undefined : stack[--height]!;
-					stack[height - 1] = emitComputedImport(builder, placement, op, stack[height - 1]!, options, position);
-					break;
-				}
-				case HirOp.ImportMeta: {
-					const placement = this.#declaration.placement.module;
-					if (placement?.meta === undefined) throw new Error("Missing import.meta module cell");
-					stack[height++] = emitImportMeta(builder, placement.meta, placement.entry, position);
-					break;
-				}
-				case HirOp.BigInt:
-					stack[height++] = emitRuntime(builder, "bigintLiteral", position, [
-						builder.emit(Op.String, position, builder.propertyName(reader.name(operand))),
-					]);
-					break;
 				case HirOp.Boolean:
 					stack[height++] = builder.emit(Op.Boolean, position, operand);
 					break;
@@ -860,96 +807,6 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.This:
 				case HirOp.DerivedThis:
 					stack[height++] = this.invocation.receiver(position);
-					break;
-				case HirOp.Class: {
-					const open = new OpenClass(
-						this.#classOwner, this.#inferredAfter(reader.pc + operand), strict,
-					);
-					(this.#classes ??= []).push(open);
-					strict = this.#strict = true;
-					stack[height++] = 0;
-					break;
-				}
-				case HirOp.Extends:
-					this.#classes!.at(-1)!.parent = stack[--height]!;
-					break;
-				case HirOp.ClassBody:
-				case HirOp.EndMemberKey:
-				case HirOp.EndStaticField:
-				case HirOp.EndStaticBlock: {
-					let value = 0;
-					if (op === HirOp.ClassBody)
-						(this.#tasks ??= []).push(this.#classes!.at(-1)!.define());
-					else if (op !== HirOp.EndStaticBlock) value = stack[--height]!;
-					// A class or function that has to be there first comes back to this height.
-					this.#height = height;
-					const next = this.#goOn(value);
-					if (next !== undefined) return next;
-					break;
-				}
-				case HirOp.EndClass: {
-					this.#tasks!.pop();
-					const { value, isInStrict } = this.#classes!.pop()!;
-					strict = this.#strict = isInStrict;
-					stack[height - 1] = value;
-					break;
-				}
-				case HirOp.FieldValue: {
-					const host = this.host!;
-					host.#received = stack[--height]!;
-					host.#receivedKind = anonymousValue(reader, (index) => this.#isAnonymous(index));
-					break;
-				}
-				case HirOp.SuperTarget: {
-					const inherited = this.#inheritedSuper(position);
-					const { parent, target } = inherited ?? this.#superTarget(position);
-					stack[height++] = parent;
-					stack[height++] = target;
-					reader.next();
-					const args = new SuperArguments(
-						builder, reader, position, fixedBuiltins, inherited !== undefined,
-					);
-					(this.#superArguments ??= []).push(args);
-					(this.#arrays ??= []).push(args);
-					stack[height++] = 0;
-					args.advance(reader);
-					break;
-				}
-				case HirOp.SuperCall: {
-					height -= 2;
-					const { values, mode } = this.#superArguments!.pop()!;
-					const receiver = this.#constructSuper(
-						stack[height - 1]!, stack[height]!, values, mode, position,
-					);
-					stack[height - 1] = receiver;
-					const { instance } = this.invocation.constructed;
-					(this.#tasks ??= []).push(initializeInstance(this.#instance, instance!, receiver));
-					this.#height = height;
-					const next = this.#goOn(0);
-					if (next !== undefined) return next;
-					break;
-				}
-				case HirOp.InheritedSuperCall: {
-					height -= 2;
-					const { values: [args] } = this.#superArguments!.pop()!;
-					stack[height - 1] = builder.emit(
-						Op.CallValue,
-						position,
-						stack[height],
-						builder.operandList([stack[height - 1]!, args!]),
-						2,
-					);
-					break;
-				}
-				case HirOp.SuperKey: {
-					const home = this.#superHome(position);
-					stack[height - 1] = this.#held.holdSuper(
-						stack[height - 2]!, stack[height - 1]!, home, position,
-					);
-					break;
-				}
-				case HirOp.DeleteSuper:
-					stack[height - 1] = emitRuntime(builder, "deleteSuper", position, []);
 					break;
 				case HirOp.PrivateKey: {
 					const name = reader.name(operand);
@@ -963,158 +820,18 @@ class FunctionLowering implements PrivateScope {
 					height++;
 					break;
 				}
-				case HirOp.HasPrivate: {
-					height--;
-					const { key, position: at } = this.#held.test(stack[height - 1]!);
-					stack[height - 1] = emitPrivateHas(builder, stack[height]!, key, at);
-					break;
-				}
-
 				case HirOp.RepeatParameter:
 					break;
-				case HirOp.NewTarget:
-					stack[height++] = operand === 1
-						? builder.emit(Op.Undefined, position)
-						: this.invocation.newTarget(position);
-					break;
-				case HirOp.StartGenerator: {
-					const control = this.#controlFlow;
-					control.generator = (this.#flags & BodyFlag.async) !== 0 ? "async" : "sync";
-					emitGeneratorStart(builder, control.protections, position);
-					this.#openEvalBodyVariables(reader.position);
-					this.#hoist((this.#flags & BodyFlag.parameterDefaults) === 0 ? 0 : reader.position);
-					break;
-				}
 				case HirOp.BeginParameters:
 					break;
 				case HirOp.ParameterInput:
 					stack[height++] = this.#formalValues![operand]!;
 					break;
-				case HirOp.EndParameters:
-					this.#formalValues = undefined;
-					if ((this.#flags & BodyFlag.generator) === 0) {
-						this.#openEvalBodyVariables(reader.position);
-						this.#hoist((this.#flags & BodyFlag.parameterDefaults) === 0 ? 0 : reader.position);
-					}
-					break;
-				case HirOp.Array: {
-					const array = new ArrayLiteral(builder, reader, position, fixedBuiltins);
-					(this.#arrays ??= []).push(array);
-					stack[height++] = 0;
-					array.advance(reader);
-					break;
-				}
-				case HirOp.ArrayValue:
-				case HirOp.ArraySpread:
-					this.#arrays!.at(-1)!.beginItem(op === HirOp.ArraySpread);
-					break;
-				case HirOp.ArrayHoles: {
-					const array = this.#arrays!.at(-1) as ArrayLiteral;
-					array.holes(operand);
-
-					array.advance(reader);
-					break;
-				}
-				case HirOp.EndArrayValue: {
-					const array = this.#arrays!.at(-1)!;
-					const value = stack[--height]!;
-					if (array instanceof SuperArguments && array.spreadsItem)
-						this.#nameIterated(array.iteratedAt(position), this.#textOf(0));
-					if (array.spreadsItem) array.spreadItem(value, position, this.#textOf(0));
-					else array.value(value);
-					array.advance(reader);
-					break;
-				}
-				case HirOp.EndArray: {
-					const array = this.#arrays!.pop()!;
-					if (array instanceof SuperArguments) {
-						array.finish();
-						break;
-					}
-					const call = this.#spreadCalls?.readArrays.get(reader.pc);
-					if (call === undefined) stack[height - 1] = array.finish();
-					else {
-						(this.#readArrays ??= new Map()).set(call, array.values);
-						stack[height - 1] = UNREAD;
-					}
-					break;
-				}
-				case HirOp.Object: {
-					const object = new ObjectLiteral(builder, reader, position, this.#written.functions);
-					if (object.needsHome) object.enableHome(this.#classNames);
-					(this.#objects ??= []).push(object);
-					stack[height++] = 0;
-					break;
-				}
-				case HirOp.ObjectField:
-					this.#objects!.at(-1)!.beginField(reader);
-					break;
-				case HirOp.ObjectName:
-					this.#objects!.at(-1)!.name(reader.name(operand), position);
-					break;
-				case HirOp.ObjectKey:
-					this.#objects!.at(-1)!.key(stack[--height]!, position);
-					break;
-				case HirOp.EndObjectField:
-					this.#objects!.at(-1)!.field(operand, stack[--height]!, position);
-					break;
-				case HirOp.EndObject:
-					stack[height - 1] = this.#objects!.pop()!.finish();
-					break;
-				case HirOp.Template:
-					(this.#templates ??= []).push(new TemplateLiteral(builder, reader, position, origin));
-					stack[height++] = 0;
-					break;
-				case HirOp.TaggedTemplate:
-				case HirOp.TaggedMethod: {
-					const { pc } = reader;
-					reader.next();
-					const quasi = origin + reader.position - 1;
-					reader.seek(pc);
-					const cell = this.#declaration.placement.module?.templates?.get(quasi);
-					if (cell === undefined)
-						throw new Rejection("unsupported", "The tagged template has no rebound site cell", quasi, quasi + 1);
-					const template = emitTemplateSite(builder, reader, cell, position, origin);
-					(this.#templates ??= []).push([template]);
-					stack[height++] = 0;
-					break;
-				}
 				case HirOp.TemplateText:
 				case HirOp.TemplateRaw:
 				case HirOp.TemplateInvalid:
 				case HirOp.TemplateExpression:
 					break;
-				case HirOp.EndTemplateExpression: {
-					const template = this.#templates!.at(-1)!;
-					const value = stack[--height]!;
-					if (Array.isArray(template)) template.push(value);
-					else template.substitution(value, reader, position, origin);
-					break;
-				}
-				case HirOp.EndTemplate:
-					stack[height - 1] = (this.#templates!.pop() as TemplateLiteral).finish();
-					break;
-				case HirOp.EndTaggedTemplate:
-				case HirOp.EndTaggedMethod: {
-					this.#nameCalled(position, this.#textOf(1));
-					const args = this.#templates!.pop() as Array<number>;
-					height--;
-					const callee = stack[height - 1]!;
-					const method = op === HirOp.EndTaggedMethod;
-					const object = method ? undefined : this.#dynamic?.receiver(callee);
-					if (method) {
-						height--;
-						args.unshift(stack[height - 1]!);
-					} else if (object !== undefined) args.unshift(object);
-					stack[height - 1] = builder.emit(
-						method || object !== undefined ? Op.CallMethod : Op.CallValue,
-						position,
-						callee,
-						builder.operandList(args),
-						args.length,
-					);
-					break;
-				}
 				case HirOp.Undefined:
 					stack[height++] = builder.emit(Op.Undefined, position);
 					break;
@@ -1124,179 +841,21 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.DeleteValue:
 					stack[height - 1] = builder.emit(Op.Boolean, position, 1);
 					break;
-				case HirOp.HasProperty:
-				case HirOp.InstanceOf:
-					height--;
-					stack[height - 1] = emitRuntime(
-						builder,
-						op === HirOp.InstanceOf ? "instanceOf" : "hasProperty",
-						position,
-						[stack[height - 1]!, stack[height]!],
-					);
-					break;
-				case HirOp.EvalCallee: {
-					const target = this.#answerOf(operand);
-					const callee = target?.kind === "dynamic"
-						? this.#readDynamic(target, operand, position)
-						: this.#readStatic(target, operand, position);
-					(this.#evalTests ??= []).push(testEvalIntrinsic(builder, callee, position));
-					stack[height++] = callee;
-					break;
-				}
 				case HirOp.ReadBinding:
 				case HirOp.PeekBinding:
 				case HirOp.ProbeBinding:
 				case HirOp.EscapedCalleeBinding:
-				case HirOp.CalleeBinding: {
-					if (!this.#control?.protections?.length && tails?.has(reader.pc)) {
-						stack[height++] = UNREAD;
-						break;
-					}
-					const target = this.#answerOf(operand);
-					if (target === undefined) {
-						stack[height++] = locals.read(locals, operand, position);
-						break;
-					}
-					if (target.kind === "local") {
-						stack[height++] = this.#readOuter(target, position);
-						break;
-					}
-					if (target.kind === "dynamic" || target.kind === "caller") {
-						stack[height++] = this.#readDynamic(target, operand, position);
-						break;
-					}
-					const name = reader.bindingName(operand);
-					const isFixedGlobal = target.kind === "global" && fixedBuiltins;
-					let callee: number | GeneratedCall | null | undefined;
-					if (op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding) {
-						const generated = target.kind === "global" ? module?.generated : undefined;
-						const count = this.#knownArgumentCount(isFixedGlobal || generated !== undefined);
-						if (count >= 0)
-							callee = (generated && generatedCall(generated, name, count)) ?? preparePlainModuleCall(
-								builder, target, name, position, count, fixedBuiltins, reject,
-							);
-					}
-					else if (op === HirOp.ReadBinding && isFixedGlobal)
-						callee = methodBuiltin(reader, name, this.#spreadCalls?.atCall);
-					if (callee === undefined)
-						stack[height++] = emitModuleNameRead(
-							builder,
-							target,
-							name,
-							position,
-							op === HirOp.ProbeBinding ? GlobalRead.typeof : GlobalRead.strict,
-							reject,
-						);
-					else if (callee === null) {
-						stack[height++] = builder.emit(Op.Undefined, position);
-						seekConsumer(reader);
-					} else {
-						(this.#known ??= []).push(callee);
-						stack[height++] = UNREAD;
-					}
+				case HirOp.CalleeBinding:
+					stack[height++] = this.#readName(op, operand, position);
 					break;
-				}
-				case HirOp.BindingTarget: {
-					const target = this.#answerOf(operand);
-					if (target?.kind === "dynamic") {
-						stack[height++] = this.#targetDynamic(target, operand, position);
-						break;
-					}
-					let exists = UNCHECKED;
-					if (operand < 0 && strict) {
-						const name = reader.bindingName(operand);
-						if (
-							answers[~operand]!.kind === "global" &&
-							!isImmutableGlobal(name) &&
-							canCreateGlobal(reader, answers, false, this.#moduleBody?.targets)
-						)
-							exists = emitRuntime(builder, "hasGlobal", position, [
-								builder.emit(Op.String, position, builder.propertyName(name)),
-							]);
-					}
-					stack[height++] = exists;
+				case HirOp.InitializeBinding:
+					this.#initialize(operand, stack[--height]!, position);
 					break;
-				}
-				case HirOp.DeleteBinding: {
-					const answer = this.#answerOf(operand);
-					const target = answer?.kind === "dynamic" ? answer.target : answer;
-					const deleteStatic = () =>
-						target === undefined || target.kind === "local" || target.kind === "caller"
-							? builder.emit(Op.Boolean, position, 0)
-							: emitModuleNameDelete(
-									builder,
-									target,
-									reader.bindingName(operand),
-									origin + positionBefore(reader, 1),
-									position,
-									script,
-								);
-					const found = this.#dynamic?.targetOf(stack[height - 1]!)?.found;
-					stack[height - 1] = found
-						? this.#dynamic!.delete(found, position, deleteStatic)
-						: deleteStatic();
-					break;
-				}
-				case HirOp.InitializeBinding: {
-					const value = stack[--height]!;
-					const storeAt = this.#patterns?.storePosition(position) ?? position;
-					const moduleCell = this.#moduleBody?.cells.get(operand);
-					// A loop assigns its `var` in each round, like any code after the declaration.
-					if (moduleCell !== undefined && this.#control?.isInLoopHead &&
-						reader.localKind(operand) === LocalKind.variable)
-						emitModuleNameWrite(builder, this.#moduleBody!.targets.get(operand)!, reader.bindingName(operand),
-							origin + loopNamePosition(reader, this.#moduleBody!.repeatedVariables), storeAt, value, strict, reject);
-					else if (moduleCell !== undefined)
-						emitModuleCellInitialize(builder, moduleCell, NO_SOURCE, value);
-					// The `var`s of a static block in a default are among the parameters.
-					else if (this.#formalValues !== undefined && operand < reader.header(Header.parameters) &&
-						reader.isOwnLocal(operand))
-						locals.initialize(operand, value);
-					else if (
-						(reader.localKind(operand) === LocalKind.variable &&
-							!this.#moduleBody?.lexicalVariables?.has(operand)) ||
-						reader.localKind(operand) === LocalKind.arguments
-					)
-						locals.assign(locals, operand, value, storeAt, strict);
-					else locals.initialize(operand, value);
-					this.#settle(operand);
-					break;
-				}
 				case HirOp.WriteBinding:
 				case HirOp.SetBinding:
-				case HirOp.UpdateBinding: {
-					const value = stack[height - 1]!;
-					const storeAt = this.#patterns?.storePosition(position) ?? position;
-					const target = this.#answerOf(operand);
-					if (target === undefined) {
-						locals.assign(locals, operand, value, storeAt, strict);
-						this.#settle(operand);
-					} else if (target.kind === "dynamic")
-						this.#writeDynamic(target, operand, value, position, storeAt, stack[height - 2]!);
-					else if (target.kind === "caller")
-						this.#declaration.caller!.write(this.#nameUser, target.binding, value,
-							origin + assignedNamePosition(reader), storeAt);
-					else if (target.kind === "local")
-						locals.assign(target.locals, target.slot, value, storeAt, strict);
-					else {
-						const name = reader.bindingName(operand);
-						if (op === HirOp.SetBinding && stack[height - 2] !== UNCHECKED)
-							emitExistenceCheck(builder, stack[height - 2]!, name, storeAt);
-						emitModuleNameWrite(
-							builder,
-							target,
-							name,
-							origin + assignedNamePosition(reader),
-							storeAt,
-							value,
-							strict,
-							reject,
-						);
-					}
-					if (op !== HirOp.WriteBinding) height--;
-					if (op === HirOp.SetBinding) stack[height - 1] = value;
+				case HirOp.UpdateBinding:
+					height = this.#assignName(op, operand, position, height);
 					break;
-				}
 				case HirOp.BindingName:
 					break;
 				case HirOp.GetNamed:
@@ -1329,41 +888,11 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.NamedTarget:
 					builder.propertyName(reader.name(operand));
 					break;
-				case HirOp.SetNamed:
-				case HirOp.UpdateNamed: {
-					const value = stack[--height]!;
-					const result = op === HirOp.SetNamed ? value : stack[--height]!;
-					builder.emit(
-						strict ? Op.SetNamed : Op.SetNamedSloppy,
-						this.#patterns?.storePosition(position) ?? position,
-						stack[height - 1],
-						builder.propertyName(reader.name(operand)),
-						value,
-					);
-					stack[height - 1] = result;
-					break;
-				}
 				case HirOp.GetElement: {
 					const key = stack[--height]!;
 					stack[height - 1] = HeldKeys.isHeld(key)
 						? this.#held.read(key, position)
 						: builder.emit(Op.GetElement, position, stack[height - 1], key);
-					break;
-				}
-				case HirOp.PeekElement: {
-					const object = stack[height - 2]!;
-					let key = stack[height - 1]!;
-					if (HeldKeys.isHeld(key)) {
-						key = this.#held.convert(key, position);
-						stack[height - 1] = key;
-						stack[height++] = this.#held.read(key, position);
-						break;
-					}
-					// The key is converted once for the read and the write. A number needs none.
-					if (builder.operation(key) !== Op.Number)
-						key = builder.emit(Op.PropertyKey, position, object, key);
-					stack[height - 1] = key;
-					stack[height++] = builder.emit(Op.GetElement, position, object, key);
 					break;
 				}
 				case HirOp.ElementMethod: {
@@ -1375,173 +904,25 @@ class FunctionLowering implements PrivateScope {
 						: builder.emit(Op.GetElement, position, stack[height - 2], key);
 					break;
 				}
-				case HirOp.EndMethodChain: {
-					const receiver = this.#methodReceivers!.get(reader.pc)!;
-					height = this.#controlFlow.lower(height, receiver);
-					break;
-				}
-				case HirOp.SetElement:
-				case HirOp.UpdateElement: {
-					const value = stack[--height]!;
-					const result = op === HirOp.SetElement ? value : stack[--height]!;
-					height--;
-					this.#setElement(
-						stack[height - 1]!, stack[height]!, value,
-						this.#patterns?.storePosition(position) ?? position,
-					);
-					stack[height - 1] = result;
-					break;
-				}
-				case HirOp.AssignNamed: {
-					const value = stack[--height]!;
-					builder.emit(
-						strict ? Op.SetNamed : Op.SetNamedSloppy,
-						position,
-						stack[height - 2],
-						builder.propertyName(reader.name(operand)),
-						value,
-					);
-					stack[height - 1] = value;
-					break;
-				}
-				case HirOp.AssignElement: {
-					const value = stack[--height]!;
-					height--;
-					this.#setElement(stack[height - 2]!, stack[height - 1]!, value, position);
-					stack[height - 1] = value;
-					break;
-				}
-				case HirOp.DeleteProperty:
-					height--;
-					stack[height - 1] = emitRuntime(builder, "deleteProperty", position, [
-						stack[height - 1]!,
-						stack[height]!,
-						builder.emit(Op.Boolean, position, strict ? 1 : 0),
-					]);
-					break;
-				case HirOp.PrefixUpdate:
-				case HirOp.PostfixUpdate: {
-					const old = emitRuntime(builder, "toNumeric", position, [stack[--height]!]);
-					if (op === HirOp.PostfixUpdate) stack[height++] = old;
-					stack[height++] = emitRuntime(builder, "numericUpdate", position, [
-						old,
-						builder.number(operand === 1 ? 1 : -1, position),
-					]);
-					break;
-				}
-				case HirOp.EvalCall:
-					height -= operand;
-					stack[height - 1] = this.#evalCall(position, height, operand);
-					break;
 				case HirOp.Call:
-				case HirOp.CallMethod: {
+				case HirOp.CallMethod:
 					if (this.#control?.skipsEntriesCall) break;
-					const isMethod = op === HirOp.CallMethod;
-					height -= isMethod ? operand + 1 : operand;
-					if (!this.#control?.protections?.length && tails?.has(reader.pc)) {
-						this.#callItself(position, height, operand);
-						break;
-					}
-					const callee = height - 1;
-					const folded = this.#readArrayMethod(position, stack[height + 1]);
-					stack[callee] = this.#requiring(
-						folded ?? (stack[callee] === UNREAD
-							? this.#knownCall(isMethod, position, height, operand)
-							: this.#call(isMethod, position, height, operand)),
-						position,
-					);
+					height -= op === HirOp.CallMethod ? operand + 1 : operand;
+					this.#lowerCall(op === HirOp.CallMethod, position, height, operand);
 					break;
-				}
 				case HirOp.Link:
 					break;
 				case HirOp.Function: {
-					const { pc } = reader;
-					const lifted = this.#moduleBody?.lifted.get(pc);
-					if (lifted !== undefined) {
-						stack[height++] = builder.emit(Op.FunctionValue, lifted.position,
-							builder.callee({ kind: "local", family: lifted.family }));
-						break;
-					}
-					reader.next();
-					// The plan says when that of a declaration is made, if it ever is.
-					if (reader.op === HirOp.DeclareFunction) {
-						const variable = this.#plan.hoisted.get(pc);
-						if (variable !== undefined && this.#script?.isShared) {
-							const local = reader.operand;
-							this.#script.shareBlockFunction(
-								reader.bindingName(local), origin + reader.localPosition(local), position,
-								() => locals.read(locals, local, position),
-							);
-						} else if (variable !== undefined) {
-							const value = locals.read(locals, reader.operand, position);
-							locals.assign(locals, variable, value, position, strict);
-						}
-						break;
-					}
-					skipResource(reader);
-					// A `var` can store to the parameter of a `catch`, which finds it like its own.
-					const isTied =
-						reader.op === HirOp.InitializeBinding ||
-						(reader.op === HirOp.WriteBinding && reader.operand >= 0 &&
-							reader.localKind(reader.operand) === LocalKind.let && locals.isSet(reader.operand));
-					const tied = isTied && !this.#moduleBody?.targets.has(reader.operand)
-						? reader.operand
-						: NONE;
-					if (tied !== NONE && locals.tie(tied)) this.#tied = tied;
-					const isDefault = reader.op === HirOp.EndDefault;
-					if (isDefault) reader.next();
-					const name = assignsFunction(reader.op)
-						? reader.bindingName(reader.operand)
-						: isDefault && this.#isOfParameter(pc)
-							? ""
-							: this.#fieldName(reader.op)?.name;
-					const constant =
-						tied !== NONE && reader.localKind(tied) === LocalKind.const ? tied : NONE;
-					reader.seek(pc);
 					this.#height = height;
-					return this.#make(pc, name, constant);
-				}
-				case HirOp.ConstructorText:
-					stack[height++] = emitString(builder, this.#textOf(operand), position);
-					break;
-				case HirOp.Construct: {
-					const text = stack[--height]!;
-					height -= operand;
-					stack[height - 1] = emitRuntime(builder, "construct", position, [
-						stack[height - 1]!,
-						text,
-						...valuesOf(stack, height, operand),
-					]);
+					const next = this.#lowerFunction(position);
+					if (next !== undefined) return next;
+					height = this.#height;
 					break;
 				}
 				case HirOp.SpreadArgument:
 				case HirOp.SpreadCallText:
 				case HirOp.ArrayMethodText:
 					break;
-				case HirOp.FastMethodName:
-					if (operand !== 0 && this.#fastCalls?.has(stack[height - 1]!))
-						this.#nameCalled(position, this.#textOf(0));
-					break;
-				case HirOp.EvalSpreadCall: {
-					const args = this.#spreadArguments!.pop()!;
-					stack[height - 1] = this.#evalCall(position, height, operand, args.packed());
-					break;
-				}
-				case HirOp.SpreadCall:
-				case HirOp.SpreadMethod:
-				case HirOp.SpreadConstruct: {
-					const args = this.#spreadArguments!.pop()!;
-					const text = this.#textOf(operand);
-					const callee = stack[--height]!;
-					const receiver = args.plan.method ? stack[--height]! :
-						args.plan.construct ? undefined : this.#dynamic?.receiver(callee);
-					stack[height++] = this.#requiring(
-						this.#readArrayMethod(position, args.values[0]) ??
-							this.#finishSpread(args, callee, receiver, text, position),
-						position,
-					);
-					break;
-				}
 				case HirOp.Not: {
 					const first = reader.pc;
 					while (reader.next() && reader.op === HirOp.Not);
@@ -1572,27 +953,9 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.LabelName:
 				case HirOp.RequireName:
 					break;
-				case HirOp.With:
-					this.#dynamicNames.enterObject(
-						emitWithObject(builder, stack[--height]!, position),
-						reader.position,
-					);
-					break;
-				case HirOp.EndWith:
-					this.#dynamic!.leaveObject();
-					break;
-				case HirOp.DeclareScript:
-					this.#script?.declare();
-					break;
-				case HirOp.Complete:
-					this.#script!.complete(stack[--height], position);
-					break;
-				case HirOp.CompleteEmpty:
-					this.#script!.complete(undefined, position);
-					break;
 				case HirOp.Return: {
 					const value = stack[--height]!;
-					if (this.#control?.protections?.length || !tails?.has(reader.pc - 1))
+					if (this.#control?.protections?.length || !this.#loop?.tails.has(reader.pc - 1))
 						ControlFlow.returnValue(
 							this.#control,
 							builder,
@@ -1602,42 +965,6 @@ class FunctionLowering implements PrivateScope {
 						);
 					break;
 				}
-				case HirOp.Throw:
-					emitThrow(builder, this.#control?.protections, stack[--height]!, position);
-					break;
-				case HirOp.ForIn:
-				case HirOp.ForOf:
-				case HirOp.ForAwaitOf:
-					this.#controlFlow.openIteration(fixedBuiltins, (target) => this.#answerOf(target)?.kind === "global");
-					break;
-				case HirOp.LoopBody:
-					if (this.#controlFlow.namesIteration) this.#nameIterated(position, this.#textOf(0));
-					this.#controlFlow.enterIteration(stack[--height]!);
-					break;
-				case HirOp.CallAssignment:
-				case HirOp.CallUpdate: {
-					const message = op === HirOp.CallAssignment
-						? "Invalid left-hand side in assignment"
-						: `Invalid left-hand side expression in ${operand & 2 ? "prefix" : "postfix"} operation`;
-					emitRuntime(builder, "referenceError", position, [emitString(builder, message, position)]);
-					stack[height - 1] = builder.emit(Op.Undefined, position);
-					if (op === HirOp.CallAssignment) reader.seek(reader.pc + operand);
-					break;
-				}
-				case HirOp.LoopCallTarget:
-					height--;
-					emitRuntime(builder, "referenceError", position, [
-						emitString(builder, "Invalid left-hand side in for-loop", position),
-					]);
-					builder.emit(Op.Undefined, position);
-					break;
-				case HirOp.Using:
-				case HirOp.AwaitUsing:
-					resources!.register(op === HirOp.Using ? "using" : "await using", stack[height - 1]!, position);
-					break;
-				case HirOp.EndDisposal:
-					resources!.finish();
-					break;
 				case HirOp.Pattern:
 				case HirOp.PatternSource:
 				case HirOp.EndPattern:
@@ -1651,12 +978,109 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.PatternHole:
 				case HirOp.DefaultValue:
 				case HirOp.EndDefault:
-					height = (this.#patterns ??= new PatternLowering(builder, reader, stack, {
-						origin, locals, flow: this.#controlFlow, fixedBuiltins, answers,
-						functions: this.#written.functions,
-						isDynamic: (operand) => this.#answerOf(operand)?.kind === "dynamic",
-						nameIterated: (at, text) => this.#nameIterated(at, text),
-					})).lower(height, position);
+					height = this.#patternLowering.lower(height, position);
+					break;
+				case HirOp.String:
+				case HirOp.TemplateString:
+				case HirOp.RegExpPattern:
+				case HirOp.RegExp:
+				case HirOp.RuntimeRegExp:
+				case HirOp.SharedRegExp:
+				case HirOp.ReceiverRegExp:
+				case HirOp.BigInt:
+				case HirOp.Array:
+				case HirOp.ArrayValue:
+				case HirOp.ArraySpread:
+				case HirOp.ArrayHoles:
+				case HirOp.EndArrayValue:
+				case HirOp.EndArray:
+				case HirOp.Object:
+				case HirOp.ObjectField:
+				case HirOp.ObjectName:
+				case HirOp.ObjectKey:
+				case HirOp.EndObjectField:
+				case HirOp.EndObject:
+				case HirOp.Template:
+				case HirOp.TaggedTemplate:
+				case HirOp.TaggedMethod:
+				case HirOp.EndTemplateExpression:
+				case HirOp.EndTemplate:
+				case HirOp.EndTaggedTemplate:
+				case HirOp.EndTaggedMethod:
+					height = this.#lowerLiteral(op, operand, position, height);
+					break;
+				case HirOp.EvalCallee:
+				case HirOp.BindingTarget:
+				case HirOp.DeleteBinding:
+				case HirOp.SetNamed:
+				case HirOp.UpdateNamed:
+				case HirOp.PeekElement:
+				case HirOp.SetElement:
+				case HirOp.UpdateElement:
+				case HirOp.AssignNamed:
+				case HirOp.AssignElement:
+				case HirOp.DeleteProperty:
+				case HirOp.HasProperty:
+				case HirOp.InstanceOf:
+				case HirOp.PrefixUpdate:
+				case HirOp.PostfixUpdate:
+				case HirOp.ConstructorText:
+				case HirOp.Construct:
+				case HirOp.EvalCall:
+				case HirOp.EvalSpreadCall:
+				case HirOp.SpreadCall:
+				case HirOp.SpreadMethod:
+				case HirOp.SpreadConstruct:
+				case HirOp.EndMethodChain:
+				case HirOp.FastMethodName:
+					height = this.#lowerReference(op, operand, position, height);
+					break;
+				case HirOp.Class:
+				case HirOp.Extends:
+				case HirOp.ClassBody:
+				case HirOp.EndMemberKey:
+				case HirOp.EndStaticField:
+				case HirOp.EndStaticBlock:
+				case HirOp.EndClass:
+				case HirOp.FieldValue:
+				case HirOp.SuperTarget:
+				case HirOp.SuperCall:
+				case HirOp.InheritedSuperCall:
+				case HirOp.SuperKey:
+				case HirOp.DeleteSuper:
+				case HirOp.HasPrivate: {
+					this.#height = height;
+					const next = this.#lowerClass(op, operand, position);
+					if (next !== undefined) return next;
+					height = this.#height;
+					break;
+				}
+				case HirOp.ImportLiteral:
+				case HirOp.DynamicImport:
+				case HirOp.SourceImport:
+				case HirOp.DeferImport:
+				case HirOp.JsonImport:
+				case HirOp.ImportMeta:
+				case HirOp.NewTarget:
+				case HirOp.StartGenerator:
+				case HirOp.EndParameters:
+				case HirOp.With:
+				case HirOp.EndWith:
+				case HirOp.DeclareScript:
+				case HirOp.Complete:
+				case HirOp.CompleteEmpty:
+				case HirOp.Throw:
+				case HirOp.ForIn:
+				case HirOp.ForOf:
+				case HirOp.ForAwaitOf:
+				case HirOp.LoopBody:
+				case HirOp.CallAssignment:
+				case HirOp.CallUpdate:
+				case HirOp.LoopCallTarget:
+				case HirOp.Using:
+				case HirOp.AwaitUsing:
+				case HirOp.EndDisposal:
+					height = this.#lowerRare(op, operand, position, height);
 					break;
 				default: {
 					if (isControlFlow(op)) {
@@ -1675,6 +1099,772 @@ class FunctionLowering implements PrivateScope {
 			}
 		}
 		return undefined;
+	}
+
+	/** Reads a name, or leaves what a call of it needs to `#known`. */
+	#readName(op: number, operand: number, position: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const locals = this.#locals;
+		const { fixedBuiltins, module, reject } = this.#declaration.placement;
+		if (!this.#control?.protections?.length && this.#loop?.tails.has(reader.pc)) return UNREAD;
+		const target = this.#answerOf(operand);
+		if (target === undefined) return locals.read(locals, operand, position);
+		if (target.kind === "local") return this.#readOuter(target, position);
+		if (target.kind === "dynamic" || target.kind === "caller")
+			return this.#readDynamic(target, operand, position);
+		const name = reader.bindingName(operand);
+		const isFixedGlobal = target.kind === "global" && fixedBuiltins;
+		let callee: number | GeneratedCall | null | undefined;
+		if (op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding) {
+			const generated = target.kind === "global" ? module?.generated : undefined;
+			const count = this.#knownArgumentCount(isFixedGlobal || generated !== undefined);
+			if (count >= 0)
+				callee = (generated && generatedCall(generated, name, count)) ?? preparePlainModuleCall(
+					builder, target, name, position, count, fixedBuiltins, reject,
+				);
+		}
+		else if (op === HirOp.ReadBinding && isFixedGlobal)
+			callee = methodBuiltin(reader, name, this.#spreadCalls?.atCall);
+		if (callee === undefined)
+			return emitModuleNameRead(
+				builder,
+				target,
+				name,
+				position,
+				op === HirOp.ProbeBinding ? GlobalRead.typeof : GlobalRead.strict,
+				reject,
+			);
+		if (callee === null) {
+			const value = builder.emit(Op.Undefined, position);
+			seekConsumer(reader);
+			return value;
+		}
+		(this.#known ??= []).push(callee);
+		return UNREAD;
+	}
+
+	/** Gives a local or a cell of the module its first value. */
+	#initialize(operand: number, value: number, position: number): void {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const locals = this.#locals;
+		const origin = this.#origin;
+		const { reject } = this.#declaration.placement;
+		const storeAt = this.#patterns?.storePosition(position) ?? position;
+		const moduleCell = this.#moduleBody?.cells.get(operand);
+		// A loop assigns its `var` in each round, like any code after the declaration.
+		if (moduleCell !== undefined && this.#control?.isInLoopHead &&
+			reader.localKind(operand) === LocalKind.variable)
+			emitModuleNameWrite(builder, this.#moduleBody!.targets.get(operand)!, reader.bindingName(operand),
+				origin + loopNamePosition(reader, this.#moduleBody!.repeatedVariables), storeAt, value, this.#strict, reject);
+		else if (moduleCell !== undefined)
+			emitModuleCellInitialize(builder, moduleCell, NO_SOURCE, value);
+		// The `var`s of a static block in a default are among the parameters.
+		else if (this.#formalValues !== undefined && operand < reader.header(Header.parameters) &&
+			reader.isOwnLocal(operand))
+			locals.initialize(operand, value);
+		else if (
+			(reader.localKind(operand) === LocalKind.variable &&
+				!this.#moduleBody?.lexicalVariables?.has(operand)) ||
+			reader.localKind(operand) === LocalKind.arguments
+		)
+			locals.assign(locals, operand, value, storeAt, this.#strict);
+		else locals.initialize(operand, value);
+		this.#settle(operand);
+	}
+
+	/** Assigns the last value to a name. Returns the height of the stack after that. */
+	#assignName(op: number, operand: number, position: number, height: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const locals = this.#locals;
+		const origin = this.#origin;
+		const stack = this.#stack;
+		const { reject } = this.#declaration.placement;
+		const value = stack[height - 1]!;
+		const storeAt = this.#patterns?.storePosition(position) ?? position;
+		const target = this.#answerOf(operand);
+		if (target === undefined) {
+			locals.assign(locals, operand, value, storeAt, this.#strict);
+			this.#settle(operand);
+		} else if (target.kind === "dynamic")
+			this.#writeDynamic(target, operand, value, position, storeAt, stack[height - 2]!);
+		else if (target.kind === "caller")
+			this.#declaration.caller!.write(this.#nameUser, target.binding, value,
+				origin + assignedNamePosition(reader), storeAt);
+		else if (target.kind === "local")
+			locals.assign(target.locals, target.slot, value, storeAt, this.#strict);
+		else {
+			const name = reader.bindingName(operand);
+			if (op === HirOp.SetBinding && stack[height - 2] !== UNCHECKED)
+				emitExistenceCheck(builder, stack[height - 2]!, name, storeAt);
+			emitModuleNameWrite(
+				builder,
+				target,
+				name,
+				origin + assignedNamePosition(reader),
+				storeAt,
+				value,
+				this.#strict,
+				reject,
+			);
+		}
+		if (op !== HirOp.WriteBinding) height--;
+		if (op === HirOp.SetBinding) stack[height - 1] = value;
+		return height;
+	}
+
+	/** Calls what is below `count` arguments from `height` on, and leaves the result in its place. */
+	#lowerCall(isMethod: boolean, position: number, height: number, count: number): void {
+		const reader = this.#reader;
+		const stack = this.#stack;
+		if (!this.#control?.protections?.length && this.#loop?.tails.has(reader.pc)) {
+			this.#callItself(position, height, count);
+			return;
+		}
+		const callee = height - 1;
+		const folded = this.#readArrayMethod(position, stack[height + 1]);
+		stack[callee] = this.#requiring(
+			folded ?? (stack[callee] === UNREAD
+				? this.#knownCall(isMethod, position, height, count)
+				: this.#call(isMethod, position, height, count)),
+			position,
+		);
+	}
+
+	/** Returns the function at the current operation, unless something else makes it. */
+	#lowerFunction(position: number): FunctionLowering | undefined {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const locals = this.#locals;
+		const origin = this.#origin;
+		const { pc } = reader;
+		const lifted = this.#moduleBody?.lifted.get(pc);
+		if (lifted !== undefined) {
+			this.#stack[this.#height++] = builder.emit(Op.FunctionValue, lifted.position,
+				builder.callee({ kind: "local", family: lifted.family }));
+			return undefined;
+		}
+		reader.next();
+		// The plan says when that of a declaration is made, if it ever is.
+		if (reader.op === HirOp.DeclareFunction) {
+			const variable = this.#plan.hoisted.get(pc);
+			if (variable !== undefined && this.#script?.isShared) {
+				const local = reader.operand;
+				this.#script.shareBlockFunction(
+					reader.bindingName(local), origin + reader.localPosition(local), position,
+					() => locals.read(locals, local, position),
+				);
+			} else if (variable !== undefined) {
+				const value = locals.read(locals, reader.operand, position);
+				locals.assign(locals, variable, value, position, this.#strict);
+			}
+			return undefined;
+		}
+		const isResource = skipResource(reader);
+		// A `var` can store to the parameter of a `catch`, which finds it like its own.
+		const isTied =
+			reader.op === HirOp.InitializeBinding ||
+			(reader.op === HirOp.WriteBinding && reader.operand >= 0 &&
+				reader.localKind(reader.operand) === LocalKind.let && locals.isSet(reader.operand));
+		const tied = isTied && !this.#moduleBody?.targets.has(reader.operand)
+			? reader.operand
+			: NONE;
+		if (tied !== NONE && locals.tie(tied)) this.#tied = tied;
+		const isDefault = reader.op === HirOp.EndDefault;
+		if (isDefault) reader.next();
+		const name = assignsFunction(reader.op)
+			? reader.bindingName(reader.operand)
+			: isDefault && this.#isOfParameter(pc)
+				? ""
+				: this.#fieldName(reader.op)?.name;
+		const constant =
+			tied !== NONE && !isResource && reader.localKind(tied) === LocalKind.const ? tied : NONE;
+		reader.seek(pc);
+		return this.#make(pc, name, constant);
+	}
+
+	/** Lowers a part of a literal. Returns the height of the stack after that. */
+	#lowerLiteral(op: number, operand: number, position: number, height: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const origin = this.#origin;
+		const stack = this.#stack;
+		const { fixedBuiltins } = this.#declaration.placement;
+		switch (op) {
+			case HirOp.String:
+				stack[height++] = emitString(builder, this.#declaration.placement.module?.requestLiterals?.get(position) ?? reader.name(operand), position);
+				break;
+			case HirOp.TemplateString:
+				stack[height++] = emitString(builder, reader.name(operand), position);
+				break;
+			case HirOp.RegExpPattern:
+				stack[height++] = emitString(builder, reader.name(operand), position);
+				break;
+			case HirOp.RegExp:
+			case HirOp.RuntimeRegExp:
+			case HirOp.SharedRegExp:
+			case HirOp.ReceiverRegExp: {
+				const pattern = stack[height - 1]!;
+				const flags = emitString(builder, reader.name(operand), position);
+				const share = op === HirOp.SharedRegExp || op === HirOp.ReceiverRegExp ||
+					this.#spreadCalls?.sharedArguments.has(reader.pc);
+				stack[height - 1] = fixedBuiltins && share
+					? emitRuntime(builder, "regexpShared", position, [
+						pattern,
+						flags,
+						op === HirOp.SharedRegExp ? pattern : stack[height - 3]!,
+					])
+					: emitRuntime(builder, "regexpLiteral", position, [pattern, flags]);
+				break;
+			}
+			case HirOp.BigInt:
+				stack[height++] = emitRuntime(builder, "bigintLiteral", position, [
+					builder.emit(Op.String, position, builder.propertyName(reader.name(operand))),
+				]);
+				break;
+			case HirOp.Array: {
+				const array = new ArrayLiteral(builder, reader, position, fixedBuiltins);
+				(this.#arrays ??= []).push(array);
+				stack[height++] = 0;
+				array.advance(reader);
+				break;
+			}
+			case HirOp.ArrayValue:
+			case HirOp.ArraySpread:
+				this.#arrays!.at(-1)!.beginItem(op === HirOp.ArraySpread);
+				break;
+			case HirOp.ArrayHoles: {
+				const array = this.#arrays!.at(-1) as ArrayLiteral;
+				array.holes(operand);
+				array.advance(reader);
+				break;
+			}
+			case HirOp.EndArrayValue: {
+				const array = this.#arrays!.at(-1)!;
+				const value = stack[--height]!;
+				if (array instanceof SuperArguments && array.spreadsItem)
+					this.#nameIterated(array.iteratedAt(position), this.#textOf(0));
+				if (array.spreadsItem) array.spreadItem(value, position, this.#textOf(0));
+				else array.value(value);
+				array.advance(reader);
+				break;
+			}
+			case HirOp.EndArray: {
+				const array = this.#arrays!.pop()!;
+				if (array instanceof SuperArguments) {
+					array.finish();
+					break;
+				}
+				const call = this.#spreadCalls?.readArrays.get(reader.pc);
+				if (call === undefined) stack[height - 1] = array.finish();
+				else {
+					(this.#readArrays ??= new Map()).set(call, array.values);
+					stack[height - 1] = UNREAD;
+				}
+				break;
+			}
+			case HirOp.Object: {
+				const object = new ObjectLiteral(builder, reader, position, this.#written.functions);
+				if (object.needsHome) object.enableHome(this.#classNames);
+				(this.#objects ??= []).push(object);
+				stack[height++] = 0;
+				break;
+			}
+			case HirOp.ObjectField:
+				this.#objects!.at(-1)!.beginField(reader);
+				break;
+			case HirOp.ObjectName:
+				this.#objects!.at(-1)!.name(reader.name(operand), position);
+				break;
+			case HirOp.ObjectKey:
+				this.#objects!.at(-1)!.key(stack[--height]!, position);
+				break;
+			case HirOp.EndObjectField:
+				this.#objects!.at(-1)!.field(operand, stack[--height]!, position);
+				break;
+			case HirOp.EndObject:
+				stack[height - 1] = this.#objects!.pop()!.finish();
+				break;
+			case HirOp.Template:
+				(this.#templates ??= []).push(new TemplateLiteral(builder, reader, position, origin));
+				stack[height++] = 0;
+				break;
+			case HirOp.TaggedTemplate:
+			case HirOp.TaggedMethod: {
+				const { pc } = reader;
+				reader.next();
+				const quasi = origin + reader.position - 1;
+				reader.seek(pc);
+				const cell = this.#declaration.placement.module?.templates?.get(quasi);
+				if (cell === undefined)
+					throw new Rejection("unsupported", "The tagged template has no rebound site cell", quasi, quasi + 1);
+				const template = emitTemplateSite(builder, reader, cell, position, origin);
+				(this.#templates ??= []).push([template]);
+				stack[height++] = 0;
+				break;
+			}
+			case HirOp.EndTemplateExpression: {
+				const template = this.#templates!.at(-1)!;
+				const value = stack[--height]!;
+				if (Array.isArray(template)) template.push(value);
+				else template.substitution(value, reader, position, origin);
+				break;
+			}
+			case HirOp.EndTemplate:
+				stack[height - 1] = (this.#templates!.pop() as TemplateLiteral).finish();
+				break;
+			case HirOp.EndTaggedTemplate:
+			case HirOp.EndTaggedMethod: {
+				this.#nameCalled(position, this.#textOf(1));
+				const args = this.#templates!.pop() as Array<number>;
+				height--;
+				const callee = stack[height - 1]!;
+				const method = op === HirOp.EndTaggedMethod;
+				const object = method ? undefined : this.#dynamic?.receiver(callee);
+				if (method) {
+					height--;
+					args.unshift(stack[height - 1]!);
+				} else if (object !== undefined) args.unshift(object);
+				stack[height - 1] = builder.emit(
+					method || object !== undefined ? Op.CallMethod : Op.CallValue,
+					position,
+					callee,
+					builder.operandList(args),
+					args.length,
+				);
+				break;
+			}
+		}
+		return height;
+	}
+
+	/** Lowers a part of a class, up to the next function that has to be there for it. */
+	#lowerClass(op: number, operand: number, position: number): FunctionLowering | undefined {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const stack = this.#stack;
+		const { fixedBuiltins } = this.#declaration.placement;
+		let height = this.#height;
+		switch (op) {
+			case HirOp.Class: {
+				const open = new OpenClass(
+					this.#classOwner, this.#inferredAfter(reader.pc + operand), this.#strict,
+				);
+				(this.#classes ??= []).push(open);
+				this.#strict = true;
+				stack[height++] = 0;
+				break;
+			}
+			case HirOp.Extends:
+				this.#classes!.at(-1)!.parent = stack[--height]!;
+				break;
+			case HirOp.ClassBody:
+			case HirOp.EndMemberKey:
+			case HirOp.EndStaticField:
+			case HirOp.EndStaticBlock: {
+				let value = 0;
+				if (op === HirOp.ClassBody)
+					(this.#tasks ??= []).push(this.#classes!.at(-1)!.define());
+				else if (op !== HirOp.EndStaticBlock) value = stack[--height]!;
+				// A class or function that has to be there first comes back to this height.
+				this.#height = height;
+				const next = this.#goOn(value);
+				if (next !== undefined) return next;
+				break;
+			}
+			case HirOp.EndClass: {
+				this.#tasks!.pop();
+				const { value, isInStrict } = this.#classes!.pop()!;
+				this.#strict = isInStrict;
+				stack[height - 1] = value;
+				break;
+			}
+			case HirOp.FieldValue: {
+				const host = this.host!;
+				host.#received = stack[--height]!;
+				host.#receivedKind = anonymousValue(reader, (index) => this.#isAnonymous(index));
+				break;
+			}
+			case HirOp.SuperTarget: {
+				const inherited = this.#inheritedSuper(position);
+				const { parent, target } = inherited ?? this.#superTarget(position);
+				stack[height++] = parent;
+				stack[height++] = target;
+				reader.next();
+				const args = new SuperArguments(
+					builder, reader, position, fixedBuiltins, inherited !== undefined,
+				);
+				(this.#superArguments ??= []).push(args);
+				(this.#arrays ??= []).push(args);
+				stack[height++] = 0;
+				args.advance(reader);
+				break;
+			}
+			case HirOp.SuperCall: {
+				height -= 2;
+				const { values, mode } = this.#superArguments!.pop()!;
+				const receiver = this.#constructSuper(
+					stack[height - 1]!, stack[height]!, values, mode, position,
+				);
+				stack[height - 1] = receiver;
+				const { instance } = this.invocation.constructed;
+				(this.#tasks ??= []).push(initializeInstance(this.#instance, instance!, receiver));
+				this.#height = height;
+				const next = this.#goOn(0);
+				if (next !== undefined) return next;
+				break;
+			}
+			case HirOp.InheritedSuperCall: {
+				height -= 2;
+				const { values: [args] } = this.#superArguments!.pop()!;
+				stack[height - 1] = builder.emit(
+					Op.CallValue,
+					position,
+					stack[height],
+					builder.operandList([stack[height - 1]!, args!]),
+					2,
+				);
+				break;
+			}
+			case HirOp.SuperKey: {
+				const home = this.#superHome(position);
+				stack[height - 1] = this.#held.holdSuper(
+					stack[height - 2]!, stack[height - 1]!, home, position,
+				);
+				break;
+			}
+			case HirOp.DeleteSuper:
+				stack[height - 1] = emitRuntime(builder, "deleteSuper", position, []);
+				break;
+			case HirOp.HasPrivate: {
+				height--;
+				const { key, position: at } = this.#held.test(stack[height - 1]!);
+				stack[height - 1] = emitPrivateHas(builder, stack[height]!, key, at);
+				break;
+			}
+		}
+		this.#height = height;
+		return undefined;
+	}
+
+	/**
+	 * Lowers a use of a reference other than a plain read or call. Returns the height of the stack
+	 * after that.
+	 */
+	#lowerReference(op: number, operand: number, position: number, height: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const origin = this.#origin;
+		const answers = this.#answers;
+		const stack = this.#stack;
+		const { script } = this.#declaration.placement;
+		switch (op) {
+			case HirOp.EvalCallee: {
+				const target = this.#answerOf(operand);
+				const callee = target?.kind === "dynamic"
+					? this.#readDynamic(target, operand, position)
+					: this.#readStatic(target, operand, position);
+				(this.#evalTests ??= []).push(testEvalIntrinsic(builder, callee, position));
+				stack[height++] = callee;
+				break;
+			}
+			case HirOp.BindingTarget: {
+				const target = this.#answerOf(operand);
+				if (target?.kind === "dynamic") {
+					stack[height++] = this.#targetDynamic(target, operand, position);
+					break;
+				}
+				let exists = UNCHECKED;
+				if (operand < 0 && this.#strict) {
+					const name = reader.bindingName(operand);
+					if (
+						answers[~operand]!.kind === "global" &&
+						!isImmutableGlobal(name) &&
+						canCreateGlobal(reader, answers, false, this.#moduleBody?.targets)
+					)
+						exists = emitRuntime(builder, "hasGlobal", position, [
+							builder.emit(Op.String, position, builder.propertyName(name)),
+						]);
+				}
+				stack[height++] = exists;
+				break;
+			}
+			case HirOp.DeleteBinding: {
+				const answer = this.#answerOf(operand);
+				const target = answer?.kind === "dynamic" ? answer.target : answer;
+				const deleteStatic = () =>
+					target === undefined || target.kind === "local" || target.kind === "caller"
+						? builder.emit(Op.Boolean, position, 0)
+						: emitModuleNameDelete(
+								builder,
+								target,
+								reader.bindingName(operand),
+								origin + positionBefore(reader, 1),
+								position,
+								script,
+							);
+				const found = this.#dynamic?.targetOf(stack[height - 1]!)?.found;
+				stack[height - 1] = found
+					? this.#dynamic!.delete(found, position, deleteStatic)
+					: deleteStatic();
+				break;
+			}
+			case HirOp.SetNamed:
+			case HirOp.UpdateNamed: {
+				const value = stack[--height]!;
+				const result = op === HirOp.SetNamed ? value : stack[--height]!;
+				builder.emit(
+					this.#strict ? Op.SetNamed : Op.SetNamedSloppy,
+					this.#patterns?.storePosition(position) ?? position,
+					stack[height - 1],
+					builder.propertyName(reader.name(operand)),
+					value,
+				);
+				stack[height - 1] = result;
+				break;
+			}
+			case HirOp.PeekElement: {
+				const object = stack[height - 2]!;
+				let key = stack[height - 1]!;
+				if (HeldKeys.isHeld(key)) {
+					key = this.#held.convert(key, position);
+					stack[height - 1] = key;
+					stack[height++] = this.#held.read(key, position);
+					break;
+				}
+				// The key is converted once for the read and the write. A number needs none.
+				if (builder.operation(key) !== Op.Number)
+					key = builder.emit(Op.PropertyKey, position, object, key);
+				stack[height - 1] = key;
+				stack[height++] = builder.emit(Op.GetElement, position, object, key);
+				break;
+			}
+			case HirOp.SetElement:
+			case HirOp.UpdateElement: {
+				const value = stack[--height]!;
+				const result = op === HirOp.SetElement ? value : stack[--height]!;
+				height--;
+				this.#setElement(
+					stack[height - 1]!, stack[height]!, value,
+					this.#patterns?.storePosition(position) ?? position,
+				);
+				stack[height - 1] = result;
+				break;
+			}
+			case HirOp.AssignNamed: {
+				const value = stack[--height]!;
+				builder.emit(
+					this.#strict ? Op.SetNamed : Op.SetNamedSloppy,
+					position,
+					stack[height - 2],
+					builder.propertyName(reader.name(operand)),
+					value,
+				);
+				stack[height - 1] = value;
+				break;
+			}
+			case HirOp.AssignElement: {
+				const value = stack[--height]!;
+				height--;
+				this.#setElement(stack[height - 2]!, stack[height - 1]!, value, position);
+				stack[height - 1] = value;
+				break;
+			}
+			case HirOp.DeleteProperty:
+				height--;
+				stack[height - 1] = emitRuntime(builder, "deleteProperty", position, [
+					stack[height - 1]!,
+					stack[height]!,
+					builder.emit(Op.Boolean, position, this.#strict ? 1 : 0),
+				]);
+				break;
+			case HirOp.HasProperty:
+			case HirOp.InstanceOf:
+				height--;
+				stack[height - 1] = emitRuntime(
+					builder,
+					op === HirOp.InstanceOf ? "instanceOf" : "hasProperty",
+					position,
+					[stack[height - 1]!, stack[height]!],
+				);
+				break;
+			case HirOp.PrefixUpdate:
+			case HirOp.PostfixUpdate: {
+				const old = emitRuntime(builder, "toNumeric", position, [stack[--height]!]);
+				if (op === HirOp.PostfixUpdate) stack[height++] = old;
+				stack[height++] = emitRuntime(builder, "numericUpdate", position, [
+					old,
+					builder.number(operand === 1 ? 1 : -1, position),
+				]);
+				break;
+			}
+			case HirOp.ConstructorText:
+				stack[height++] = emitString(builder, this.#textOf(operand), position);
+				break;
+			case HirOp.Construct: {
+				const text = stack[--height]!;
+				height -= operand;
+				stack[height - 1] = emitRuntime(builder, "construct", position, [
+					stack[height - 1]!,
+					text,
+					...valuesOf(stack, height, operand),
+				]);
+				break;
+			}
+			case HirOp.EvalCall:
+				height -= operand;
+				stack[height - 1] = this.#evalCall(position, height, operand);
+				break;
+			case HirOp.EvalSpreadCall: {
+				const args = this.#spreadArguments!.pop()!;
+				stack[height - 1] = this.#evalCall(position, height, operand, args.packed());
+				break;
+			}
+			case HirOp.SpreadCall:
+			case HirOp.SpreadMethod:
+			case HirOp.SpreadConstruct: {
+				const args = this.#spreadArguments!.pop()!;
+				const text = this.#textOf(operand);
+				const callee = stack[--height]!;
+				const receiver = args.plan.method ? stack[--height]! :
+					args.plan.construct ? undefined : this.#dynamic?.receiver(callee);
+				stack[height++] = this.#requiring(
+					this.#readArrayMethod(position, args.values[0]) ??
+						this.#finishSpread(args, callee, receiver, text, position),
+					position,
+				);
+				break;
+			}
+			case HirOp.EndMethodChain: {
+				const receiver = this.#methodReceivers!.get(reader.pc)!;
+				height = this.#controlFlow.lower(height, receiver);
+				break;
+			}
+			case HirOp.FastMethodName:
+				if (operand !== 0 && this.#fastCalls?.has(stack[height - 1]!))
+					this.#nameCalled(position, this.#textOf(0));
+				break;
+		}
+		return height;
+	}
+
+	/** Lowers what few functions have. Returns the height of the stack after that. */
+	#lowerRare(op: number, operand: number, position: number, height: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const stack = this.#stack;
+		const { fixedBuiltins } = this.#declaration.placement;
+		switch (op) {
+			case HirOp.ImportLiteral:
+				stack[height++] = emitLiteralImport(builder, reader.name(operand), position);
+				break;
+			case HirOp.DynamicImport:
+			case HirOp.SourceImport:
+			case HirOp.DeferImport:
+			case HirOp.JsonImport: {
+				const placement = this.#declaration.placement.module;
+				if (placement === undefined) throw new Error("Missing module import placement");
+				const options = operand === 0 ? undefined : stack[--height]!;
+				stack[height - 1] = emitComputedImport(builder, placement, op, stack[height - 1]!, options, position);
+				break;
+			}
+			case HirOp.ImportMeta: {
+				const placement = this.#declaration.placement.module;
+				if (placement?.meta === undefined) throw new Error("Missing import.meta module cell");
+				stack[height++] = emitImportMeta(builder, placement.meta, placement.entry, position);
+				break;
+			}
+			case HirOp.NewTarget:
+				stack[height++] = operand === 1
+					? builder.emit(Op.Undefined, position)
+					: this.invocation.newTarget(position);
+				break;
+			case HirOp.StartGenerator: {
+				const control = this.#controlFlow;
+				control.generator = (this.#flags & BodyFlag.async) !== 0 ? "async" : "sync";
+				emitGeneratorStart(builder, control.protections, position);
+				this.#openEvalBodyVariables(reader.position);
+				this.#hoist((this.#flags & BodyFlag.parameterDefaults) === 0 ? 0 : reader.position);
+				break;
+			}
+			case HirOp.EndParameters:
+				this.#formalValues = undefined;
+				if ((this.#flags & BodyFlag.generator) === 0) {
+					this.#openEvalBodyVariables(reader.position);
+					this.#hoist((this.#flags & BodyFlag.parameterDefaults) === 0 ? 0 : reader.position);
+				}
+				break;
+			case HirOp.With:
+				this.#dynamicNames.enterObject(
+					emitWithObject(builder, stack[--height]!, position),
+					reader.position,
+				);
+				break;
+			case HirOp.EndWith:
+				this.#dynamic!.leaveObject();
+				break;
+			case HirOp.DeclareScript:
+				this.#script?.declare();
+				break;
+			case HirOp.Complete:
+				this.#script!.complete(stack[--height], position);
+				break;
+			case HirOp.CompleteEmpty:
+				this.#script!.complete(undefined, position);
+				break;
+			case HirOp.Throw:
+				emitThrow(builder, this.#control?.protections, stack[--height]!, position);
+				break;
+			case HirOp.ForIn:
+			case HirOp.ForOf:
+			case HirOp.ForAwaitOf:
+				this.#controlFlow.openIteration(fixedBuiltins, (target) => this.#answerOf(target)?.kind === "global");
+				break;
+			case HirOp.LoopBody:
+				if (this.#controlFlow.namesIteration) this.#nameIterated(position, this.#textOf(0));
+				this.#controlFlow.enterIteration(stack[--height]!);
+				break;
+			case HirOp.CallAssignment:
+			case HirOp.CallUpdate: {
+				const message = op === HirOp.CallAssignment
+					? "Invalid left-hand side in assignment"
+					: `Invalid left-hand side expression in ${operand & 2 ? "prefix" : "postfix"} operation`;
+				emitRuntime(builder, "referenceError", position, [emitString(builder, message, position)]);
+				stack[height - 1] = builder.emit(Op.Undefined, position);
+				if (op === HirOp.CallAssignment) reader.seek(reader.pc + operand);
+				break;
+			}
+			case HirOp.LoopCallTarget:
+				height--;
+				emitRuntime(builder, "referenceError", position, [
+					emitString(builder, "Invalid left-hand side in for-loop", position),
+				]);
+				builder.emit(Op.Undefined, position);
+				break;
+			case HirOp.Using:
+			case HirOp.AwaitUsing:
+				this.#resources!.register(op === HirOp.Using ? "using" : "await using", stack[height - 1]!, position);
+				break;
+			case HirOp.EndDisposal:
+				this.#resources!.finish();
+				break;
+		}
+		return height;
+	}
+
+	get #patternLowering(): PatternLowering {
+		return (this.#patterns ??= new PatternLowering(this.#builder, this.#reader, this.#stack, {
+			origin: this.#origin,
+			locals: this.#locals,
+			flow: this.#controlFlow,
+			fixedBuiltins: this.#declaration.placement.fixedBuiltins,
+			answers: this.#answers,
+			functions: this.#written.functions,
+			isDynamic: (operand) => this.#answerOf(operand)?.kind === "dynamic",
+			nameIterated: (at, text) => this.#nameIterated(at, text),
+		}));
 	}
 
 	/**
@@ -2622,10 +2812,11 @@ function assignsFunction(op: number): boolean {
 	);
 }
 
-/** Goes from the operation after a value to the one that stores it, if that is a resource. */
-function skipResource(reader: BodyReader): void {
-	const { op } = reader;
-	if (op === HirOp.Using || op === HirOp.AwaitUsing) reader.next();
+/** Goes from the operation after a value to the one that stores it, and tells if that is a resource. */
+function skipResource(reader: BodyReader): boolean {
+	const isResource = reader.op === HirOp.Using || reader.op === HirOp.AwaitUsing;
+	if (isResource) reader.next();
+	return isResource;
 }
 
 function functionDeclarations(reader: BodyReader): ReadonlySet<number> {

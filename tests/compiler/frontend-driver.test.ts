@@ -7,6 +7,7 @@ import {
 	parseProgram,
 	retainParserSourceFacts,
 } from "../../src/compiler/frontend/parser.ts";
+import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
@@ -175,6 +176,24 @@ test("recognizes a TypeScript arrow default that reads the surrounding new.targe
 		names: new NameTable(0),
 	});
 	verifyFunction(functions[0]!, names);
+});
+
+test("a typed arrow with a block body can be the consequent of a conditional", () => {
+	const source =
+		"function choose(flag: boolean) { return flag ? (value: number): number => { return value; } : () => 0; }";
+	const options = {
+		goal: "module",
+		dialect: "typescript",
+		names: new NameTable(0),
+	} as const;
+	const {
+		functions: [choose],
+		names,
+	} = parsed(source, options);
+	expect(printHir(choose!.functions[0]!.body, names)).toContain("strict arrow (value)");
+	expect(compareFrontends(source, options, { id: "conditional.ts" }).different).toEqual(
+		[],
+	);
 });
 
 test("accepts a TypeScript optional destructuring parameter", () => {

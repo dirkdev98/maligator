@@ -23,6 +23,7 @@ import { version as meriyahVersion } from "meriyah";
 import type { ESTree } from "meriyah";
 import { DEFAULT_GRAPH, writeGraph } from "../bench/poc/scaling/graph.ts";
 import { traverseEstree } from "../src/compiler/estree-traversal.ts";
+import { BodyFlag, Header } from "../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../src/compiler/frontend/hir.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
 import { NameTable } from "../src/compiler/frontend/names.ts";
@@ -199,7 +200,8 @@ function scanCandidate({ input, text, regexStarts, templateStarts }: Scanning): 
 		if (regexStarts.has(start)) scanner.rescanSlash();
 		else if (templateStarts.has(start)) scanner.rescanTemplateContinuation();
 		else if (scanner.token === Token.GreaterThan) scanner.rescanGreaterThan();
-		tokens++;
+		// Meriyah has a token for the `#` of a private name and one for the name.
+		tokens += scanner.token === Token.PrivateName ? 2 : 1;
 	}
 	return tokens;
 }
@@ -235,13 +237,16 @@ function scanControl({
 	}
 }
 
+/** A field initializer or a constructor that the source has none for is no function node of ESTree. */
+const UNWRITTEN = BodyFlag.fieldInitializer | BodyFlag.implicitConstructor;
+
 function hirFunctions(root: ReturnType<typeof parseCandidate>): number {
 	if (root instanceof Rejection) throw root;
 	const pending: Array<FunctionHir> = [...root.functions, ...root.program.functions];
 	let count = 0;
 	while (pending.length) {
 		const each = pending.pop()!;
-		count++;
+		if ((each.body[Header.flags]! & UNWRITTEN) === 0) count++;
 		for (const child of each.functions) pending.push(child);
 	}
 	return count;

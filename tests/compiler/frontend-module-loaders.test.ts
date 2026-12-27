@@ -6,17 +6,19 @@ import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { locate } from "../../src/compiler/lowered-declaration.ts";
 import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
+import type { RequestAliases } from "../../src/compiler/request-names.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { ModuleShape } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
 
-function load(source: string, commonJS = false) {
+function load(source: string, commonJS = false, aliases?: RequestAliases) {
 	const id = commonJS ? "parcel.cjs" : "parcel.mjs";
 	return [lowerCandidateModule, lowerModuleDeclarations].map((lower) => {
 		const shapes: Array<ModuleShape> = [];
 		const result = lower(id, "dependency", source, {
 			digest: sha256,
 			commonJS: commonJS ? [] : undefined,
+			aliases,
 			onShape: (shape) => shapes.push(shape),
 		});
 		return { ...result, shape: shapes[0]! };
@@ -148,4 +150,78 @@ test("discovers worker paths by the written noncomputed callee name", () => {
 		"../listed.cjs",
 	]);
 	expect(candidate!.shape.workerRequests).toEqual(control!.shape.workerRequests);
+});
+
+const HOST_ALIASES: RequestAliases = {
+	"loader-kit": "node:module",
+	"runtime-kit": "node:process",
+};
+
+test.each([
+	{
+		loader: "an imported factory",
+		source: `import { createRequire } from "loader-kit";
+			const load = createRequire(import.meta.url);
+			load("./parcel.cjs");`,
+		created: "2:17",
+	},
+	{
+		loader: "a factory behind an imported lookup",
+		source: `import { getBuiltinModule } from "runtime-kit";
+			const load = getBuiltinModule("node:module").createRequire(import.meta.url);
+			load("./parcel.cjs");`,
+		created: "2:49",
+	},
+	{
+		loader: "a dynamic import",
+		source: `const { createRequire } = await import("loader-kit");
+			const load = createRequire(import.meta.url);
+			load("./parcel.cjs");`,
+		created: "2:17",
+	},
+	{
+		loader: "a CommonJS require",
+		commonJS: true,
+		source: `const { createRequire } = require("loader-kit");
+			const load = createRequire(__filename);
+			load("./parcel.cjs");`,
+		created: "2:17",
+	},
+])(
+	"links the file that a loader asks for when its module has an alias: $loader",
+	({ source, commonJS, created }) => {
+		for (const { createdRequireSites, inputs } of load(source, commonJS, HOST_ALIASES)) {
+			const sites = [...createdRequireSites].map(([offset, base]) => {
+				const { line, column } = locate(inputs.lineStarts, offset);
+				return { at: `${line}:${column + 1}`, base };
+			});
+			expect(sites).toEqual([{ at: created, base: "" }]);
+			expect(inputs.imports).toContainEqual(
+				expect.objectContaining({ require: "./parcel.cjs", line: 3, column: 9 }),
+			);
+		}
+	},
+);
+
+test.each([
+	'export { createRequire } from "loader-kit";',
+	'export * from "loader-kit";',
+	'export { getBuiltinModule } from "runtime-kit";',
+])(
+	"links every source builtin for a loader that leaves through an alias: %s",
+	(source) => {
+		for (const { inputs } of load(source, false, HOST_ALIASES))
+			expect(inputs.imports.map(({ specifier }) => specifier)).toEqual(
+				sourceNodeModuleIds,
+			);
+	},
+);
+
+test("registers the worker file that a resolved request has an alias for", () => {
+	for (const { shape } of load('new Worker(require.resolve("#sorter"));', true, {
+		"#sorter": { require: "./sorter.cjs" },
+	}))
+		expect(shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
+			"../sorter.cjs",
+		]);
 });

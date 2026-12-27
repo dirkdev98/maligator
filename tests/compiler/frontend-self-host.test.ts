@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { driverPath } from "../../bench/poc/scaling/harness.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
 import { NESTED_EXPRESSIONS, nestedExpression } from "./frontend-nesting.ts";
@@ -121,7 +122,7 @@ describe.skipIf(!buildsNative)("the frontend on Maligator's own runtime", () => 
 	test(
 		"links the program that it links on Node",
 		() => {
-			const compiler = path.join(scratch, "compiler");
+			const compiler = driverPath(scratch, "compiler");
 			buildOnNode(DRIVER, compiler);
 			const entry = path.join(scratch, "words.ts");
 			writeFileSync(entry, PROGRAM);

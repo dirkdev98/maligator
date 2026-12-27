@@ -43,9 +43,10 @@ function seek(reader: BodyReader, pc: number): Operation {
 }
 
 /**
- * The text of the last result of the operation at `last` if that is a name or a call with only
- * names of properties after it. Nearly every function that is called is. This makes no objects,
- * and it never goes back further than one call, however long a chain of them is.
+ * The text of the last result of the operation at `last` if that is a name, `this` or a call with
+ * only properties after it, each with a key that is one operation. Nearly every function that is
+ * called is. This makes no objects, and it never goes back further than one call, however long a
+ * chain of them is.
  */
 function pathText(
 	reader: BodyReader,
@@ -60,6 +61,7 @@ function pathText(
 		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding ||
 			op === HirOp.EscapedCalleeBinding || op === HirOp.EvalCallee)
 			return cut(reader.bindingName(operand) + links);
+		if (op === HirOp.This || op === HirOp.DerivedThis) return cut(`this${links}`);
 		if (op === HirOp.Construct || op === HirOp.SpreadConstruct ||
 			op === HirOp.EndChain || op === HirOp.EndMethodChain)
 			return cut(INTERMEDIATE + links);
@@ -70,12 +72,37 @@ function pathText(
 		}
 		if (op === HirOp.Chain || op === HirOp.ChainLink) {
 			// V8 leaves the `?.` before a call out.
-			if (links !== "") links = `?${links}`;
+			if (links !== "") links = `${links.startsWith("[") ? "?." : "?"}${links}`;
 			continue;
 		}
 		if (op === HirOp.FastMethodName || op === HirOp.RequireName) continue;
+		if (op === HirOp.GetElement || op === HirOp.ElementMethod) {
+			const key = keyLink(reader, --pc);
+			if (key === undefined) return undefined;
+			links = key + links;
+			continue;
+		}
 		if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
 		links = `.${reader.name(operand)}${links}`;
+	}
+}
+
+/** The link for the key at `pc`, if that is a single operation without operands. */
+function keyLink(reader: BodyReader, pc: number): string | undefined {
+	reader.seek(pc);
+	const { op, operand } = reader;
+	switch (op) {
+		case HirOp.String:
+		case HirOp.TemplateString:
+			return `.${reader.name(operand)}`;
+		case HirOp.PrivateKey:
+			return `[${cut(reader.name(operand))}]`;
+		case HirOp.ReadBinding:
+			return `[${cut(reader.bindingName(operand))}]`;
+		case HirOp.SmallInt:
+			return `[${operand}]`;
+		default:
+			return undefined;
 	}
 }
 

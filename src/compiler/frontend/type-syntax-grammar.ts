@@ -61,9 +61,7 @@ const TypeFrame = {
 	bindingItem: 26,
 	bindingProperty: 27,
 	bindingDefault: 28,
-	tupleItem: 29,
 	tupleItemEnd: 30,
-	templatePiece: 31,
 	templateSubstitutionEnd: 32,
 	memberEnd: 33,
 	mappedAlias: 34,
@@ -126,6 +124,7 @@ export class TypeGrammar {
 	readonly #inferMarks = new ExpressionStack();
 	#annotated = false;
 	#guessing = 0;
+	#probingReturn = 0;
 
 	constructor(host: TypeSyntaxHost) {
 		this.host = host;
@@ -292,12 +291,17 @@ export class TypeGrammar {
 		this.#run(TypeFrame.type, Number(conditional) | (predicate ? 2 : 0));
 	}
 
-	protected signature(returnAnnotation = true, constructor = false): void {
-		this.#run(TypeFrame.signature, (returnAnnotation ? 1 : 0) | (constructor ? 2 : 0));
+	protected probeReturnType(): void {
+		this.#probingReturn++;
+		try {
+			this.readType(true, true);
+		} finally {
+			this.#probingReturn--;
+		}
 	}
 
-	protected bindingPattern(): void {
-		this.#run(TypeFrame.binding);
+	protected signature(returnAnnotation = true, constructor = false): void {
+		this.#run(TypeFrame.signature, (returnAnnotation ? 1 : 0) | (constructor ? 2 : 0));
 	}
 
 	protected typeMembers(): void {
@@ -466,17 +470,11 @@ export class TypeGrammar {
 			case TypeFrame.bindingDefault:
 				this.#bindingDefault(flags);
 				return;
-			case TypeFrame.tupleItem:
-				this.#tupleItem();
-				return;
 			case TypeFrame.tupleItemEnd:
 				if ((flags & 2) === 0 && this.take(Token.Question)) flags |= 4;
 				if ((flags & 5) === 5) this.fail("A tuple rest element cannot be optional");
 				if (this.take(Token.Comma)) this.#tupleItem();
 				else this.expect(Token.CloseBracket, "Expected ']' after tuple type");
-				return;
-			case TypeFrame.templatePiece:
-				this.#templatePiece();
 				return;
 			case TypeFrame.templateSubstitutionEnd:
 				if (!this.at(Token.CloseBrace))
@@ -959,6 +957,12 @@ export class TypeGrammar {
 	}
 
 	#propertyName(privateAllowed: boolean): void {
+		if (this.#probingReturn !== 0 && this.at(Token.OpenBracket)) {
+			// A head probe asks where the return type ends. The winning parse checks the key.
+			if (!this.host.skipBrackets())
+				this.fail("Expected ']' after computed property name");
+			return;
+		}
 		if (this.take(Token.OpenBracket)) {
 			this.host.erasedExpression("assignment");
 			this.expect(Token.CloseBracket, "Expected ']' after computed property name");

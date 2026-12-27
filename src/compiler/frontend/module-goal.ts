@@ -34,9 +34,10 @@ export function needsModuleStatementBoundaries(
 	file: string,
 	text: string,
 	enums: boolean,
+	writesLocked = () => mayWriteLocked(text),
 ): boolean {
 	return (enums && text.includes("||") && /\bvar\b/.test(text)) ||
-		(isProjectModule(file) && /\bif\b/.test(text) && mayWriteLocked(text));
+		(isProjectModule(file) && /\bif\b/.test(text) && writesLocked());
 }
 
 /** An undecided file first uses the CommonJS wrapper, then has one syntax-driven Module attempt. */
