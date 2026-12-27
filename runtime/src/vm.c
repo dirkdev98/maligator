@@ -1758,8 +1758,6 @@ static bool mal_vm_returns_to_construct(uptr return_address) {
 }
 
 typedef struct MalWalkedFrame {
-    /** The compiled function's frame pointer, which orders it against interpreted frames. */
-    uptr frame;
     /** The record as of the walk. */
     MalNativeFrame row;
     bool constructor;
@@ -1818,7 +1816,6 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
         const MalNativeFrame *record = mal_compiled_frame_record(frame, caller);
         if (record != nullptr) {
             out[count++] = (MalWalkedFrame) {
-                .frame = caller,
                 .row = {.function_index = record->function_index, .position_entry = record->position_entry},
                 .constructor = ((uptr) record->desc & MAL_NATIVE_CONSTRUCTOR_FRAME) != 0 ||
                     mal_vm_returns_to_construct(((const uptr *) caller)[1]),
