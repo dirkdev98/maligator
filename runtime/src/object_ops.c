@@ -386,19 +386,6 @@ bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
     return true;
 }
 
-bool mal_object_reserve_private(MalObject *object, usize additional) {
-    if (mal_object_shapes_private(object)) {
-        usize count = object->shape->inline_count + additional;
-        if (count > MAL_SHAPE_MAX_INLINE_SLOTS) count = MAL_SHAPE_MAX_INLINE_SLOTS;
-        mal_object_grow_slots(object, object->shape->inline_count, (u32) count);
-        return true;
-    }
-    bool private_only = !mal_object_has_public_overflow(object);
-    MalTable *table = mal_object_ensure_overflow(object);
-    object->overflow_private_only = private_only;
-    return mal_table_reserve(table, mal_table_size(table) + additional);
-}
-
 /** Move shaped fields before the overflow tail, preserving property order. */
 static void mal_object_dictionarize(MalObject *object) {
     if (object->shape->inline_count == 0) {

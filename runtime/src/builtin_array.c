@@ -1173,12 +1173,6 @@ static bool mal_builtin_array_create_data_property(MalVm *vm, MalValue target, u
     return mal_builtin_array_create_data_property_wide(vm, target, (f64) index, value);
 }
 
-bool mal_builtin_array_from_is_realm_own(const MalVm *vm, MalValue callee, MalValue receiver) {
-    return mal_value_is_native_function_object(callee) &&
-        mal_value_to_native_function_object(callee)->callback == mal_builtin_array_from &&
-        receiver == vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR];
-}
-
 /**
  * A short Array whose iteration nothing can observe, copied after the literal's
  * prefix into one literal-sized Array: the Array iterator yields each index in
@@ -2269,23 +2263,6 @@ MalValue mal_builtin_array_push_known(
         vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]);
 }
 
-MalValue mal_builtin_array_push_contained(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
-) {
-    assert(arg_count >= 0);
-    MalArrayObject *array = mal_value_to_array_object(this_value);
-    if (mal_array_object_contained_dense_push(array, args, (u32) arg_count)) {
-        return mal_ops_number_value((f64) array->length);
-    }
-
-    // The only rejected exact state is the uint32 Array-length boundary. Run the
-    // intrinsic algorithm directly to preserve its partial writes and RangeError;
-    // property resolution and dynamic call dispatch remain statically erased.
-    return mal_builtin_array_push(
-        vm, this_value, args, arg_count, MAL_VALUE_UNDEFINED,
-        vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]);
-}
-
 bool mal_builtin_array_push_virtual_guard(MalVm *vm) {
     MalValue callee = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH];
     MalValue prototype_value = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE];
@@ -2675,22 +2652,6 @@ bool mal_builtin_array_deque_try_direct(
         default:
             return false;
     }
-}
-
-MalCompletion mal_builtin_array_deque_direct(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-) {
-    MalValue result;
-    if (mal_builtin_array_deque_try_direct(
-            vm, operation, callee, this_value, args, arg_count, &result)) {
-        return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
-    }
-    return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
 }
 
 static i64 mal_builtin_array_slice_bound(i32 relative, i64 length) {

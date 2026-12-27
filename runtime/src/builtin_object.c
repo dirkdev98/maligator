@@ -1507,18 +1507,6 @@ MalValue mal_builtin_object_enumeration_entry(MalVm *vm, MalValue *elements, u32
     return entry[0];
 }
 
-MalValue mal_builtin_object_enumeration_materialize(MalVm *vm, MalObjectEnumerationKind kind, MalValue *elements, u32 count) {
-    if (kind == MAL_OBJECT_ENUMERATION_ENTRIES) {
-        for (u32 i = 0; i < count; i++)
-            (void) mal_builtin_object_enumeration_entry(vm, elements, i);
-        // Forward compaction cannot overwrite an unread pair; the outer cache owns later reads.
-        for (u32 i = 0; i < count; i++) elements[i] = elements[i * 2];
-        for (u32 i = count; i < count * 2; i++) elements[i] = MAL_VALUE_UNDEFINED;
-    }
-    return mal_value_from_array_object(mal_array_object_new_from_values(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), elements, count));
-}
-
 static bool mal_builtin_object_enumeration_count_target(MalValue target, MalObjectEnumerationKind kind, u32 *count_out) {
     if (!mal_value_is_object(target)) {
         if (mal_value_is_nil(target) || kind == MAL_OBJECT_ENUMERATION_OWN_KEYS) return false;
@@ -1578,14 +1566,6 @@ static MalValue mal_builtin_object_values(MalVm *vm, MalValue this_value, const 
         MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER,
         MAL_BUILTIN_OBJECT_COLLECT_VALUES
     );
-}
-
-MalValue mal_builtin_object_values_known(
-    MalVm *vm, const MalValue *args, i32 arg_count
-) {
-    return mal_builtin_object_values(
-        vm, MAL_VALUE_UNDEFINED, args, arg_count, MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED);
 }
 
 static MalValue mal_builtin_object_entries(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2219,14 +2199,6 @@ static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const
     MalValue result = mal_builtin_object_has_own_resolved(vm, target, key);
     mal_gc_unroot(&span);
     return result;
-}
-
-MalValue mal_builtin_object_has_own_known(
-    MalVm *vm, const MalValue *args, i32 arg_count
-) {
-    return mal_builtin_object_has_own(
-        vm, MAL_VALUE_UNDEFINED, args, arg_count, MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED);
 }
 
 static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

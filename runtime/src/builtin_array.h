@@ -55,13 +55,6 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source);
 MalValue mal_builtin_array_from_spread_literal(
     MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve);
 
-/**
- * Whether `callee.call(receiver, ...)` is the realm's own `Array.from` on its own
- * Array constructor, so that the result is a fresh Array holding only what the
- * mapper returned.
- */
-bool mal_builtin_array_from_is_realm_own(const MalVm *vm, MalValue callee, MalValue receiver);
-
 /** Side-effect-free exact Array.prototype.map + default species guard. */
 bool mal_builtin_array_exact_map_guard(
     MalVm *vm, MalValue callee, MalValue receiver);
@@ -95,15 +88,6 @@ bool mal_builtin_array_deque_try_direct(
     const MalValue *args,
     i32 arg_count,
     MalValue *result_out
-);
-
-MalCompletion mal_builtin_array_deque_direct(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
 );
 
 MalValue mal_builtin_array_pop(
@@ -250,11 +234,6 @@ MalValue mal_builtin_array_push_known(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
 );
 
-/** Exact dense operations after Core proves an initially dense fresh Array remains private
- * and is used only by push/pop and length reads for its whole lifetime. */
-MalValue mal_builtin_array_push_contained(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
-);
 /**
  * Whether an ordinary Array can execute the intrinsic push algorithm without
  * observing prototype mutation. Direct builtin dispatch rechecks this at the

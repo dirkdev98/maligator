@@ -13,13 +13,6 @@ void mal_builtin_object_install(MalVm *vm);
 /** Object.assign with an unobservable fresh ordinary target and one source. */
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source);
 
-/** Exact Object.hasOwn invocation after the locked namespace/property seam was
- * erased. The builtin still performs ordinary object/key coercion and Proxy
- * internal methods. */
-MalValue mal_builtin_object_has_own_known(
-    MalVm *vm, const MalValue *args, i32 arg_count
-);
-
 /** Pure SameValue comparison after the locked Object.is property seam. */
 MalValue mal_builtin_object_is_known(const MalValue *args, i32 arg_count);
 
@@ -56,13 +49,6 @@ bool mal_builtin_object_enumeration_snapshot(MalVm *vm, MalValue callee, MalValu
 
 // Caller-rooted interleaved keys/values become cached pairs in their key slots.
 MalValue mal_builtin_object_enumeration_entry(MalVm *vm, MalValue *elements, u32 index);
-// Consumes entry storage; the caller caches the outer Array before any reentry.
-MalValue mal_builtin_object_enumeration_materialize(MalVm *vm, MalObjectEnumerationKind kind, MalValue *elements, u32 count);
-
-/** Exact Object.values invocation after the locked namespace/property seam. */
-MalValue mal_builtin_object_values_known(
-    MalVm *vm, const MalValue *args, i32 arg_count
-);
 
 /**
  * Object.prototype.toString: the "[object Tag]" fallback, also used by

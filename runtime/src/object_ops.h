@@ -83,9 +83,6 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
 /** Insert a fresh private data element without replacing an existing brand entry. */
 bool mal_object_add_private(MalObject *object, MalKey key, MalValue value);
 
-/** Reserve slot or overflow-table capacity for a known run of private elements. */
-bool mal_object_reserve_private(MalObject *object, usize additional);
-
 /** The value cell of an installed private element, refreshing its name's hint; null when absent. */
 MalValue *mal_object_private_value_slot(MalObject *object, MalSymbol *symbol);
 
