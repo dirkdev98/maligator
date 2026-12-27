@@ -86,8 +86,11 @@ import type {
 	PositionTable,
 } from "./ir.ts";
 import {
+	beginArrayIteration,
 	beginForOf,
-	closeOnExit,
+	emitArrayRest,
+	emitArrayStep,
+	finishArrayIteration,
 	finishForOf,
 	iteratorClose,
 	iteratorField,
@@ -7628,12 +7631,6 @@ class FamilyLowering {
 		);
 	}
 
-	/**
-	 * An array pattern through the iterator protocol, as the specification orders
-	 * it: each element steps the iterator, then runs its default and binds. When a
-	 * default or a nested pattern throws, the iterator is closed unless it is done;
-	 * when stepping throws, it is not.
-	 */
 	#arrayPattern(
 		pattern: ESTree.ArrayPattern,
 		value: number,
@@ -7643,53 +7640,20 @@ class FamilyLowering {
 		const builder = this.builder;
 		const position = pattern.start ?? 0;
 		if (name !== undefined) this.#nameValue("iterated", at, name);
-		const record = emitRuntime(this.builder, "getIterator", at, [value]);
-		const done = builder.newVariable();
-		builder.write(done, builder.emit(Op.Boolean, position, 0));
-		const cleanup = beginCleanup(builder, (this.#protections ??= []), NO_SOURCE);
-		const step = (
-			where: number,
-			operation: "iteratorStep" | "iteratorSkip" = "iteratorStep",
-		): number => {
-			const result = builder.newVariable();
-			builder.write(result, builder.emit(Op.Undefined, where));
-			const live = builder.newBlock();
-			const after = builder.newBlock();
-			builder.branch(builder.read(done, where), after, live, where);
-			builder.seal(live);
-			builder.switchTo(live);
-			selectLanding(builder, this.#protections, 1);
-			const next = builder.emit(
-				Op.Runtime,
-				where,
-				runtime(operation),
-				builder.operandList([record]),
-				1,
-			);
-			selectLanding(builder, this.#protections);
-			const finished = builder.newBlock();
-			const yielded = builder.newBlock();
-			builder.branch(builder.emit(Op.IsEmpty, where, next), finished, yielded, where);
-			builder.seal(finished);
-			builder.switchTo(finished);
-			builder.write(done, builder.emit(Op.Boolean, where, 1));
-			builder.jump(after, where);
-			builder.seal(yielded);
-			builder.switchTo(yielded);
-			builder.write(result, next);
-			builder.jump(after, where);
-			builder.seal(after);
-			builder.switchTo(after);
-			return builder.read(result, where);
-		};
+		const protections = (this.#protections ??= []);
+		const iteration = beginArrayIteration(builder, protections, value, position, at);
 		for (const element of pattern.elements) {
 			if (element === null) {
-				step(position, "iteratorSkip");
+				emitArrayStep(builder, protections, iteration, position, "iteratorSkip");
 				continue;
 			}
 			const where = element.start ?? position;
 			if (element.type !== "RestElement") {
-				this.#bindElement(element, () => step(where), source);
+				this.#bindElement(
+					element,
+					() => emitArrayStep(builder, protections, iteration, where),
+					source,
+				);
 				continue;
 			}
 			// Rest takes its assignment reference before it drains the iterator.
@@ -7701,61 +7665,13 @@ class FamilyLowering {
 				source.assignment && element.argument.type === "Identifier"
 					? this.#targetReference(element.argument)
 					: undefined;
-			const collected = builder.newVariable();
-			const live = builder.newBlock();
-			const empty = builder.newBlock();
-			const after = builder.newBlock();
-			builder.branch(builder.read(done, where), empty, live, where);
-			builder.seal(live);
-			builder.switchTo(live);
-			selectLanding(builder, this.#protections, 1);
-			const restValue = emitRuntime(this.builder, "iteratorRest", where, [record]);
-			selectLanding(builder, this.#protections);
-			builder.write(collected, restValue);
-			builder.write(done, builder.emit(Op.Boolean, where, 1));
-			builder.jump(after, where);
-			builder.seal(empty);
-			builder.switchTo(empty);
-			builder.write(
-				collected,
-				builder.emit(Op.Array, where, 0, builder.operandList([]), 0),
-			);
-			builder.jump(after, where);
-			builder.seal(after);
-			builder.switchTo(after);
-			const rest = builder.read(collected, where);
+			const rest = emitArrayRest(builder, protections, iteration, where);
 			if (member) this.#set(member, rest, where);
 			else if (element.argument.type === "Identifier" && reference)
 				this.#writeTarget(element.argument, rest, where, reference);
 			else this.#bind(element.argument, rest, nestedSource(source, where));
 		}
-		leaveProtection(builder, this.#protections);
-		const open = builder.newBlock();
-		const after = builder.newBlock();
-		builder.branch(builder.read(done, position), after, open, position);
-		builder.seal(open);
-		builder.switchTo(open);
-		builder.emit(
-			Op.Runtime,
-			position,
-			runtime("iteratorClose"),
-			builder.operandList([record]),
-			1,
-		);
-		builder.jump(after, position);
-		landProtection(builder, cleanup, position);
-		closeOnExit(
-			builder,
-			this.#protections,
-			cleanup,
-			record,
-			position,
-			done,
-			false,
-			this.#returnPolicy(),
-		);
-		builder.seal(after);
-		builder.switchTo(after);
+		finishArrayIteration(builder, protections, iteration, this.#returnPolicy());
 	}
 
 	#destructure(
