@@ -5141,16 +5141,6 @@ void mal_gc_collect(MalVm *vm) {
     mal_gc_pause_with_native_roots(vm, mal_gc_collect_pause);
 }
 
-usize mal_gc_release_memory(MalVm *vm) {
-    if (g_gc_vm != vm) abort();
-    // A one-off request: unlike mal_gc_collect it leaves the per-task stack clearing
-    // that prompt explicit collections need off, and clears the stale frames below
-    // this call once, so they cannot retain the garbage it is meant to return.
-    mal_gc_clear_unused_native_stack();
-    mal_gc_pause_with_native_roots(vm, mal_gc_collect_pause);
-    return mal_heap_release_free_blocks(&vm->heap);
-}
-
 /* Advance an in-flight cycle by one step, or (if idle) decide whether a collection
  * is due and start one. Returns having done at most one bounded unit of GC work.
  * The pacer: the assist budget is proportional to bytes allocated since the last
