@@ -391,5 +391,3 @@ void mal_builtin_reflect_install(MalVm *vm) {
     );
     mal_object_define_own(reflect, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag);
 }
-
-#include "generated/known_native_builtin_reflect_c.inc"

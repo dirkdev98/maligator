@@ -2026,5 +2026,3 @@ void mal_builtin_iterator_helpers_install(MalVm *vm) {
     mal_intrinsic_define_data(vm, (MalObject *) constructor, "prototype", vm->intrinsics[MAL_INTRINSIC_ITERATOR_PROTOTYPE], MAL_PROPERTY_NONE);
     mal_builtin_members_define(vm, (MalObject *) constructor, MAL_BUILTIN_MEMBER_iterator_constructor);
 }
-
-#include "generated/known_native_builtin_iterator_helpers_c.inc"

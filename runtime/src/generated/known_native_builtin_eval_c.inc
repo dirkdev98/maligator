@@ -1,4 +1,0 @@
-#include "vm.h"
-MalValue mal_known_native_mal_builtin_eval(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
-    return mal_builtin_eval(vm, receiver, args, count, target, callee);
-}

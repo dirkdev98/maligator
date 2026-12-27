@@ -2195,5 +2195,3 @@ void mal_builtin_promise_install(MalVm *vm) {
     mal_builtin_members_define(vm, (MalObject *) constructor, MAL_BUILTIN_MEMBER_promise_members_2);
     mal_intrinsic_define_species(vm, (MalObject *) constructor);
 }
-
-#include "generated/known_native_builtin_promise_c.inc"

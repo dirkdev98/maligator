@@ -47,9 +47,8 @@ function primordialCatalogDataFile(catalog: PrimordialCatalog): Promise<Generate
 }
 
 /**
- * The native function behind each locked callable primordial, keyed by node id. A
- * capture recovers the symbols from the inventory binary's symbol table; the
- * known-native-entries generator wraps them for direct calls.
+ * The native function behind each locked callable primordial, keyed by node id.
+ * A capture records the symbols from the inventory binary's symbol table.
  */
 function nativeBindingsFile(
 	bindings: ReadonlyArray<{ readonly id: string; readonly symbol: string }>,

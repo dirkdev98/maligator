@@ -6168,5 +6168,3 @@ const MalTemporalOperations mal_temporal_operations = {
     .duration_units = temporal_duration_units,
     .date_to_temporal_instant = date_proto_to_temporal_instant,
 };
-
-#include "generated/known_native_builtin_temporal_c.inc"
