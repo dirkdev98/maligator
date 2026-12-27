@@ -29,6 +29,12 @@ export interface HostLocals {
 	readonly isAhead: boolean;
 }
 
+/** The locals of a scope that functions use, and those that hold a context which can change. */
+interface KeptLocals {
+	readonly shared: Array<OuterLocal>;
+	readonly contexts: Array<number>;
+}
+
 const NOTHING: ReadonlySet<CaptureBinding> = new Set();
 
 /**
@@ -58,6 +64,8 @@ export class Locals {
 	#places: Int32Array | undefined;
 	#capturedAt: Float64Array | undefined;
 	#shared: Map<number, OuterLocal> | undefined;
+	/** By scope of a block or loop. */
+	#kept: Map<number, KeptLocals> | undefined;
 	/** By slot: the bindings of the module, which are none of this code. */
 	readonly #elsewhere: ReadonlyMap<number, unknown> | undefined;
 	/** By slot: which declaration of its name it is. Empty if no name has two. */
@@ -130,7 +138,13 @@ export class Locals {
 		const places = (this.#places ??= new Int32Array(count));
 		const capturedAt = (this.#capturedAt ??= new Float64Array(count));
 		const [{ slot: first }] = cells as readonly [Cell];
+		const isBlock = !this.#reader.isOwnLocal(first);
+		if (isBlock && contexts[first] === 0 && this.#reader.localKind(first) === LocalKind.let)
+			this.#keptOf(first).contexts.push(first);
 		for (const [place, { slot, captured }] of cells.entries()) {
+			// Code that is written once can be lowered twice, and enters its scope again then.
+			if (contexts[slot] === 0 && !this.#reader.isOwnLocal(slot) && this.isSet(slot))
+				this.#fail(`${this.#key(slot)} has a value before the context of its cell`);
 			contexts[slot] = first + 1;
 			places[slot] = place;
 			capturedAt[slot] = captured;
@@ -282,6 +296,7 @@ export class Locals {
 				taken: false,
 			};
 			(this.#shared ??= new Map()).set(slot, shared);
+			if (!this.#reader.isOwnLocal(slot)) this.#keptOf(slot).shared.push(shared);
 		}
 		return shared;
 	}
@@ -314,7 +329,6 @@ export class Locals {
 	}
 
 	/** Makes the function whose locals are `made`, once that is lowered. */
-
 	close(made: Locals, position: number): number {
 		const builder = this.#builder;
 		return emitClosure(
@@ -332,21 +346,25 @@ export class Locals {
 	 * The loop is the scope at `scope`, and the round starts at `position`.
 	 */
 	startRound(scope: number, position: number): void {
-		if (this.#shared === undefined && this.#contexts === undefined) return;
+		const kept = this.#kept?.get(scope);
+		if (kept === undefined) return;
 		const builder = this.#builder;
-		const reader = this.#reader;
-		const count = reader.header(Header.locals);
-		for (let slot = 0; slot < count; slot++) {
-			if (reader.isOwnLocal(slot) || reader.localScope(slot) !== scope) continue;
-			const shared = this.#shared?.get(slot);
-			if (shared !== undefined) shared.taken = false;
-			const holdsContext = this.#contexts?.[slot] === slot + 1;
-			if (holdsContext && reader.localKind(slot) === LocalKind.let) {
-				const variable = this.#base + slot;
-				const context = builder.read(variable, position);
-				builder.write(variable, emitRuntime(builder, "copyContext", position, [context]));
-			}
+		for (const shared of kept.shared) shared.taken = false;
+		for (const slot of kept.contexts) {
+			const variable = this.#base + slot;
+			const context = builder.read(variable, position);
+			builder.write(variable, emitRuntime(builder, "copyContext", position, [context]));
 		}
+	}
+
+	/** What the functions made in a round keep of the scope of `slot`, which is no own local. */
+	#keptOf(slot: number): KeptLocals {
+		const scope = this.#reader.localScope(slot);
+		const known = (this.#kept ??= new Map<number, KeptLocals>()).get(scope);
+		if (known !== undefined) return known;
+		const kept = { shared: [], contexts: [] };
+		this.#kept.set(scope, kept);
+		return kept;
 	}
 
 	/** Whether the function has given the local a value. */

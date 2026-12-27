@@ -5,6 +5,7 @@ import type { ModuleBinding } from "../module-names.ts";
 import { isArrayIndex } from "../object-emission.ts";
 import { FieldKind, HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
+import type { EmbedRead } from "./module-embed.ts";
 import { inertInitializer, moduleConstant } from "./module-facts.ts";
 
 export interface ModuleObject {
@@ -22,26 +23,8 @@ export function moduleObject(
 	source: string,
 	hasObjectBinding: boolean,
 ): ModuleObject | undefined {
-	reader.seek(from);
-	let frozen = false;
-	if (
-		reader.op === HirOp.ReadBinding &&
-		!hasObjectBinding &&
-		reader.bindingName(reader.operand) === "Object"
-	) {
-		reader.seek(to - 1);
-		if (opAt(reader) !== HirOp.CallMethod || reader.operand !== 1) return undefined;
-		reader.seek(from + 1);
-		if (opAt(reader) === HirOp.PeekNamed && reader.name(reader.operand) === "freeze")
-			from += 2;
-		else if (opAt(reader) === HirOp.String && reader.name(reader.operand) === "freeze") {
-			reader.seek(from + 2);
-			if (opAt(reader) !== HirOp.ElementMethod) return undefined;
-			from += 3;
-		} else return undefined;
-		to--;
-		frozen = true;
-	}
+	const argument = frozenArgument(reader, from, to, hasObjectBinding);
+	if (argument !== undefined) [from, to] = argument;
 	if (from >= to) return undefined;
 	reader.seek(from);
 	if (opAt(reader) !== HirOp.Object || from + reader.operand !== to - 1) return undefined;
@@ -60,7 +43,32 @@ export function moduleObject(
 		}
 		pc = end + 1;
 	}
-	return { from, to, table, frozen };
+	return { from, to, table, frozen: argument !== undefined };
+}
+
+/** What a call to the original Object.freeze gets, if the initializer is one. */
+function frozenArgument(
+	reader: BodyReader,
+	from: number,
+	to: number,
+	hasObjectBinding: boolean,
+): readonly [from: number, to: number] | undefined {
+	reader.seek(from);
+	if (
+		hasObjectBinding ||
+		reader.op !== HirOp.ReadBinding ||
+		reader.bindingName(reader.operand) !== "Object"
+	)
+		return undefined;
+	reader.seek(to - 1);
+	if (opAt(reader) !== HirOp.CallMethod || reader.operand !== 1) return undefined;
+	reader.seek(from + 1);
+	const isNamed = opAt(reader) === HirOp.PeekNamed;
+	if (!isNamed && opAt(reader) !== HirOp.String) return undefined;
+	if (reader.name(reader.operand) !== "freeze") return undefined;
+	if (isNamed) return [from + 2, to - 1];
+	reader.seek(from + 2);
+	return opAt(reader) === HirOp.ElementMethod ? [from + 3, to - 1] : undefined;
 }
 
 /** Only named reads of plain own properties can use these facts. */
@@ -70,6 +78,7 @@ export function moduleObjectFields(
 	source: string,
 	scope: ReadonlyMap<string, ModuleBinding>,
 	constants: ReadonlySet<string>,
+	embeds?: ReadonlyMap<number, EmbedRead>,
 ): ReadonlyArray<readonly [string, ConstantExpression]> | undefined {
 	const fields = new Map<string, ConstantExpression>();
 	for (let pc = from + 1; pc < to - 1;) {
@@ -84,7 +93,7 @@ export function moduleObjectFields(
 		const first = source[reader.position]!;
 		if (first !== "." && !(first >= "0" && first <= "9")) {
 			if (name === "__proto__" || CALLED_WITH_OBJECT.has(name)) return undefined;
-			const value = moduleConstant(reader, pc + 2, end, scope, constants);
+			const value = moduleConstant(reader, pc + 2, end, scope, constants, embeds);
 			if (value === undefined) fields.delete(name);
 			else fields.set(name, value);
 		}
@@ -102,18 +111,25 @@ export function initializerRunsNoCode(
 	scope: ReadonlyMap<string, ModuleBinding>,
 	constants: ReadonlySet<string>,
 	primitives: ReadonlySet<string>,
+	embeds?: ReadonlyMap<number, EmbedRead>,
 ): boolean {
 	const parts: Array<readonly [number, number]> = [[from, to]];
 	const taken = new Set<string>();
 	while (parts.length > 0) {
 		const [first, end] = parts.pop()!;
+		if (embeds?.get(first)?.end === end) continue;
 		taken.clear();
 		if (inertInitializer(reader, first, end, taken, undefined, false)) {
 			for (const name of taken)
 				if (!scope.has(name) && !isImmutableGlobal(name)) return false;
 			continue;
 		}
-		const object = moduleObject(reader, first, end, source, scope.has("Object"));
+		const argument = frozenArgument(reader, first, end, scope.has("Object"));
+		if (argument !== undefined) {
+			parts.push(argument);
+			continue;
+		}
+		const object = moduleObject(reader, first, end, source, true);
 		if (object !== undefined) {
 			for (let pc = object.from + 1; pc < object.to - 1;) {
 				reader.seek(pc);
@@ -139,7 +155,7 @@ export function initializerRunsNoCode(
 			}
 			continue;
 		}
-		const expression = moduleConstant(reader, first, end, scope, constants);
+		const expression = moduleConstant(reader, first, end, scope, constants, embeds);
 		if (expression === undefined || !modulePrimitive(expression, primitives))
 			return false;
 	}

@@ -1,8 +1,14 @@
 import type { ESTree } from "meriyah";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
 import {
+	appendArgumentMapping,
+	beginArguments,
+	finishArguments,
+} from "../../src/compiler/invocation-emission.ts";
+import {
 	familyIr,
 	forEachValueOperand,
+	GlobalRead,
 	hasOperandList,
 	NO_SOURCE,
 	Op,
@@ -10,9 +16,16 @@ import {
 	toGraph,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import {
+	beginArrayIteration,
+	emitArrayStep,
+	finishArrayIteration,
+} from "../../src/compiler/iteration-emission.ts";
 import { boundNames } from "../../src/compiler/lexical-binding.ts";
 import type { LoweredDeclaration } from "../../src/compiler/lowered-declaration.ts";
+import type { ProtectionStack } from "../../src/compiler/protected-regions.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
+import { emitRuntime, SsaBuilder } from "../../src/compiler/ssa.ts";
 import {
 	controlGrammar,
 	erasedSource,
@@ -22,6 +35,8 @@ import {
 import type { SourceInput } from "./frontend-evidence.ts";
 
 type Rule = { name: string; controlMaps: boolean; neverUsed?: true; assignment?: number };
+
+const MAPPED_DESTRUCTURING_DEFAULT = "mapped-arguments-destructuring-default";
 
 type OrdinaryFunction = ESTree.FunctionDeclaration | ESTree.FunctionExpression;
 
@@ -178,7 +193,7 @@ function mappingRule(
 			) &&
 			callsWithArguments(node.init, "call") !== undefined
 		)
-			rule = { name: "mapped-arguments-deferred-read", controlMaps: false };
+			rule = { name: MAPPED_DESTRUCTURING_DEFAULT, controlMaps: false };
 		if (node.type === "SwitchStatement") {
 			const defaultCase = node.cases.findIndex(({ test }) => test === null);
 			if (
@@ -346,7 +361,8 @@ function unmapArguments(
 	return projectInstructions(ir, graph, removed, aliases);
 }
 
-function projectInstructions(
+/** The function without the `removed` instructions, or undefined if something still uses one. */
+export function projectInstructions(
 	ir: FamilyIr,
 	graph: ReturnType<typeof toGraph>,
 	removed: ReadonlySet<number>,
@@ -376,7 +392,6 @@ function projectInstructions(
 		if (namesInA.has(op)) strings.delete(ir.a[index]!);
 		if (namesInB.has(op)) strings.delete(ir.b[index]!);
 	}
-	if (strings.size !== 0 && ir.literals.length !== 0) return undefined;
 	const trim = <T>(table: Array<T>, erased: ReadonlySet<number>) => {
 		const indexes = table.map((_, index) => index);
 		let next = 0;
@@ -434,6 +449,7 @@ function projectInstructions(
 		...ir,
 		...columns,
 		length,
+		blocks: graph.blocks.length,
 		blockStart,
 		op: Uint8Array.from(instructions, (instruction) => graph.op[instruction]!),
 		position: Int32Array.from(
@@ -448,7 +464,144 @@ function projectInstructions(
 	});
 }
 
-/** Requires the original IR to differ by just the index map or an unused arguments object. */
+/** Proves both original iterator layouts around the same argument call and local return. */
+function mappedDestructuringDefault(
+	owner: OrdinaryFunction,
+	candidate: FamilyIr,
+	control: FamilyIr,
+) {
+	const [parameter] = owner.params;
+	const [statement, returned, extra] = owner.body?.body ?? [];
+	if (
+		owner.params.length !== 1 ||
+		parameter?.type !== "Identifier" ||
+		extra !== undefined ||
+		statement?.type !== "VariableDeclaration" ||
+		(statement.kind !== "let" && statement.kind !== "const") ||
+		statement.declarations.length !== 1 ||
+		returned?.type !== "ReturnStatement"
+	)
+		return false;
+	const { id, init } = statement.declarations[0]!;
+	if (
+		id.type !== "ArrayPattern" ||
+		id.elements.length !== 1 ||
+		init?.type !== "CallExpression" ||
+		init.arguments.length !== 1 ||
+		init.callee.type !== "MemberExpression" ||
+		init.callee.property.type !== "Identifier"
+	)
+		return false;
+	const [element] = id.elements;
+	const receiver = callsWithArguments(init, "call");
+	if (
+		receiver?.type !== "Identifier" ||
+		element?.type !== "AssignmentPattern" ||
+		element.left.type !== "Identifier" ||
+		element.right?.type !== "Identifier" ||
+		element.right.name !== parameter.name ||
+		returned.argument?.type !== "Identifier" ||
+		returned.argument.name !== element.left.name
+	)
+		return false;
+
+	const method = init.callee.property;
+	const patternAt = id.start!;
+	const iteratorAt = init.start!;
+	const elementAt = element.left.start!;
+	const defaultAt = element.right.start!;
+	const returnAt = returned.start!;
+	const functionAt = owner.start!;
+	const emit = (mapped: boolean) => {
+		const builder = new SsaBuilder(control);
+		const context = mapped
+			? emitRuntime(builder, "newContext", NO_SOURCE, [builder.number(1, NO_SOURCE)])
+			: undefined;
+		const param = builder.emit(Op.Param, parameter.start!, 0);
+		const args = beginArguments(builder, true, functionAt);
+		if (context !== undefined) appendArgumentMapping(builder, args, context, functionAt);
+		const object = finishArguments(builder, args, functionAt);
+		if (context !== undefined)
+			emitRuntime(builder, "initializeContext", NO_SOURCE, [
+				context,
+				builder.number(0, NO_SOURCE),
+				param,
+			]);
+		const target = builder.emit(
+			Op.Global,
+			receiver.start!,
+			builder.propertyName(receiver.name),
+			GlobalRead.strict,
+		);
+		const callee = builder.emit(
+			Op.GetNamed,
+			method.start!,
+			target,
+			builder.propertyName(method.name),
+		);
+		const input = builder.emit(
+			Op.CallMethod,
+			method.start!,
+			callee,
+			builder.operandList([target, object]),
+			2,
+		);
+		const protections: ProtectionStack = [];
+		const iteration = mapped
+			? beginArrayIteration(builder, protections, input, patternAt, iteratorAt)
+			: undefined;
+		const defaultPosition = iteration === undefined ? patternAt : elementAt;
+		const first =
+			iteration === undefined
+				? builder.emit(
+						Op.Element,
+						patternAt,
+						builder.emit(Op.Destructure, iteratorAt, input, 0, 1),
+						0,
+					)
+				: emitArrayStep(builder, protections, iteration, elementAt);
+		const result = builder.newVariable();
+		builder.write(result, first);
+		const missing = builder.emit(
+			Op.StrictEq,
+			defaultPosition,
+			first,
+			builder.emit(Op.Undefined, defaultPosition),
+		);
+		const fill = builder.newBlock();
+		const join = builder.newBlock();
+		builder.branch(missing, fill, join, defaultPosition);
+		builder.seal(fill);
+		builder.switchTo(fill);
+		let fallback = param;
+		if (context !== undefined) {
+			const name = builder.emit(
+				Op.String,
+				defaultAt,
+				builder.propertyName(parameter.name),
+			);
+			fallback = emitRuntime(builder, "readContext", defaultAt, [
+				context,
+				builder.number(0, defaultAt),
+				name,
+			]);
+		}
+		builder.write(result, fallback);
+		builder.jump(join, defaultPosition);
+		builder.seal(join);
+		builder.switchTo(join);
+		const value = builder.read(result, defaultPosition);
+		if (iteration !== undefined) finishArrayIteration(builder, protections, iteration);
+		builder.emit(Op.Return, returnAt, value, builder.operandList([]));
+		return builder.finish(false);
+	};
+	return (
+		firstDifference(emit(false), control) === undefined &&
+		firstDifference(emit(true), candidate) === undefined
+	);
+}
+
+/** Pairs the original IR when a known use changes the arguments object or its parameter cells. */
 export function argumentsRecordComparison(
 	input: SourceInput,
 	candidate: LoweredDeclaration,
@@ -487,10 +640,14 @@ export function argumentsRecordComparison(
 			(rule.name === "literal-array-slice-with-shadowed-array" && !left.fixedBuiltins)
 		)
 			continue;
-		const unmapped = controlMaps ? left : right;
-		const projected = unmapArguments(mapped, at, names, rule, sloppyArguments);
-		if (projected === undefined || firstDifference(projected, unmapped) !== undefined)
-			continue;
+		if (rule.name === MAPPED_DESTRUCTURING_DEFAULT) {
+			if (!mappedDestructuringDefault(owner, left, right)) continue;
+		} else {
+			const unmapped = controlMaps ? left : right;
+			const projected = unmapArguments(mapped, at, names, rule, sloppyArguments);
+			if (projected === undefined || firstDifference(projected, unmapped) !== undefined)
+				continue;
+		}
 		families.set(name, { ...family, ir: left });
 		exclusions.add(rule.name);
 	}

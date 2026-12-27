@@ -411,6 +411,85 @@ describe("the lowerer takes what the validator accepts:", () => {
 		return { body: writer.seal(FACTS), functions: [] };
 	}
 
+	// The verifier must not decide which fixtures exercise lowering.
+	const requiresContext: ReadonlySet<number> = new Set([
+		HirOp.CallAssignment,
+		HirOp.EndCallAssignment,
+		HirOp.Array,
+		HirOp.ArrayValue,
+		HirOp.ArraySpread,
+		HirOp.ArrayHoles,
+		HirOp.EndArrayValue,
+		HirOp.EndArray,
+		HirOp.Object,
+		HirOp.ObjectField,
+		HirOp.ObjectName,
+		HirOp.ObjectKey,
+		HirOp.EndObjectField,
+		HirOp.EndObject,
+		HirOp.Template,
+		HirOp.TemplateText,
+		HirOp.TemplateRaw,
+		HirOp.TemplateInvalid,
+		HirOp.TemplateExpression,
+		HirOp.EndTemplateExpression,
+		HirOp.EndTemplate,
+		HirOp.EndTaggedTemplate,
+		HirOp.EndTaggedMethod,
+		HirOp.RegExpPattern,
+		HirOp.RegExp,
+		HirOp.RuntimeRegExp,
+		HirOp.SharedRegExp,
+		HirOp.ReceiverRegExp,
+		HirOp.SpreadCall,
+		HirOp.SpreadMethod,
+		HirOp.SpreadConstruct,
+		HirOp.BeginParameters,
+		HirOp.ParameterInput,
+		HirOp.EndParameters,
+		HirOp.EscapedCalleeBinding,
+		HirOp.Pattern,
+		HirOp.PatternSource,
+		HirOp.EndPattern,
+		HirOp.ObjectPattern,
+		HirOp.PatternKey,
+		HirOp.ComputedPatternKey,
+		HirOp.PatternElement,
+		HirOp.PatternRest,
+		HirOp.ArrayPattern,
+		HirOp.PatternHole,
+		HirOp.Using,
+		HirOp.AwaitUsing,
+		HirOp.PatternName,
+		HirOp.LoopCallTarget,
+		HirOp.Class,
+		HirOp.Extends,
+		HirOp.ClassBody,
+		HirOp.MemberName,
+		HirOp.PrivateMember,
+		HirOp.MemberKey,
+		HirOp.EndMemberKey,
+		HirOp.Member,
+		HirOp.Field,
+		HirOp.FieldValue,
+		HirOp.Static,
+		HirOp.EndStaticField,
+		HirOp.EndStaticBlock,
+		HirOp.ClassName,
+		HirOp.EndClass,
+		HirOp.DerivedThis,
+		HirOp.SuperTarget,
+		HirOp.SuperCall,
+		HirOp.PrivateKey,
+		HirOp.SuperKey,
+		HirOp.HasPrivate,
+		HirOp.InheritedSuperCall,
+		HirOp.Complete,
+		HirOp.CompleteEmpty,
+		HirOp.With,
+		HirOp.EndWith,
+	]);
+
 	const operations = OPERATIONS.flatMap<
 		readonly [name: string, code: number, operation: Operation, isOuter: boolean]
 	>((operation, code) => {
@@ -422,26 +501,25 @@ describe("the lowerer takes what the validator accepts:", () => {
 					[`${name} of an outer name`, code, operation, true],
 				]
 			: [[name, code, operation, false]];
-	}).filter(([, code, operation, isOuter]) => {
-		// An operation that is only valid inside a region or after another makes no function of
-		// its own here. Its cases are with the grammar that writes it.
-		const { written, names } = minimalBody(code, operation, isOuter);
-		try {
-			verifyFunction(written, names);
-			return true;
-		} catch (error) {
-			if (error instanceof VerificationError) return false;
-			throw error;
-		}
 	});
+	const standalone = operations.filter(([, code]) => !requiresContext.has(code));
+	const contextual = operations.filter(([, code]) => requiresContext.has(code));
 
-	test.for(operations)("%s", ([, code, operation, isOuter]) => {
+	test.for(standalone)("%s", ([, code, operation, isOuter]) => {
 		const { written, names } = minimalBody(code, operation, isOuter);
 		expect(() => lowered(written, names, 0)).not.toThrow();
 	});
 
+	test.for(contextual)(
+		"rejects %s outside its required context",
+		([, code, operation, isOuter]) => {
+			const { written, names } = minimalBody(code, operation, isOuter);
+			expect(() => verifyFunction(written, names)).toThrow(VerificationError);
+		},
+	);
+
 	// The text of a constructor is made of the operations that its value comes from.
-	test.for(operations)("a construction of -%s", ([, code, operation, isOuter]) => {
+	test.for(standalone)("a construction of -%s", ([, code, operation, isOuter]) => {
 		const { written, names } = minimalBody(code, operation, isOuter, (writer) => {
 			writer.emit(HirOp.Neg, 0, 1);
 			writer.emit(HirOp.ConstructorText, 0, 1);
@@ -1311,8 +1389,13 @@ test("a function with any one word damaged is rejected or still lowers", () => {
 				const moduleTarget = () => GLOBAL_MODULE_TARGET;
 				lowered(damaged, names, start, { ...module, moduleTarget });
 			} catch (error) {
-				// Only the walk of the lowerer finds out that a plan misses a cell.
-				if (error instanceof VerificationError) continue;
+				// Lowering discovers a missing cell when it follows the captured binding.
+				if (
+					error instanceof VerificationError &&
+					error.subject.startsWith("the closure plan of ") &&
+					/(?:needs a cell|changes after a function took it)$/.test(error.rule)
+				)
+					continue;
 				wrong.push(`${start} ${damage}: lowering throws ${String(error)}`);
 			}
 		}

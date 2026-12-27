@@ -1021,6 +1021,9 @@ export class BodyReader {
 	readonly constants: number;
 	readonly plan: number;
 	#at = HEADER_LENGTH - 1;
+	#wide: Map<number, number> | undefined;
+	#firstWideAt = HEADER_LENGTH;
+	#lastWideAt = 0;
 
 	constructor(body: SealedBody, table: NameTable) {
 		if (body[Header.table] !== table.id) throw new NameTableError(body, table);
@@ -1037,14 +1040,12 @@ export class BodyReader {
 	}
 
 	#readWideOperands(from: number): void {
-		const wide = new Map<number, number>();
 		const body = this.#body;
+		const wide = (this.#wide = new Map<number, number>());
+		this.#firstWideAt = this.operations + body[from]!;
+		this.#lastWideAt = this.operations + body[body.length - 2]!;
 		for (let at = from; at < body.length; at += 2)
-			wide.set(body[at]!, body[at + 1]!);
-		// The ordinary accessor stays a single load, including for random seeks.
-		Object.defineProperty(this, "operand", {
-			get: () => wide.get(this.pc) ?? body[this.#at]! >> 8,
-		});
+			wide.set(this.operations + body[at]!, body[at + 1]!);
 	}
 
 	/** Goes on to the next operation, if there is one. */
@@ -1067,7 +1068,11 @@ export class BodyReader {
 	}
 
 	get operand(): number {
-		return this.#body[this.#at]! >> 8;
+		const at = this.#at;
+		const inline = this.#body[at]! >> 8;
+		// Readers share one accessor so a wide body does not change the dispatch of the lowering loop.
+		if (at < this.#firstWideAt || at > this.#lastWideAt) return inline;
+		return this.#wide?.get(at) ?? inline;
 	}
 
 	get position(): number {

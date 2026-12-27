@@ -648,6 +648,26 @@ test("a function and a `var` of one name in a static block share a cell, unlike 
 	expect(control).toEqual({ seen: [expect.any(Function), 4], cells: ["c#2"] });
 });
 
+test.each([
+	[
+		"a function that one in the block of a `catch` replaces is there before it",
+		"function g(a) { function c() { return 1; } try { throw 0; } catch (c) { { function c() { return 2; } } } return c(); }",
+		2,
+		1,
+	],
+	[
+		"a parameter follows `arguments` in a `catch` that gives those to its own name",
+		"function g(a) { try { throw 5; } catch (a) { var a = arguments; a[0] = 7; } return a; }",
+		7,
+		3,
+	],
+])("%s, unlike in the control", (_, source, candidate, control) => {
+	const results = [loweredByCandidate, loweredByControl].map((lower) =>
+		evaluated(lower(source, SLOPPY).at(-1)!, [3]),
+	);
+	expect(results).toEqual([candidate, control]);
+});
+
 test("classes of one name in a pattern and its value are numbered as written, and as they run in the control", () => {
 	const source =
 		"function g() { const [a = class C { m() { return C; } }] = [class C { m() { return C; } }]; return a; }";

@@ -41,6 +41,10 @@ import {
 	sourcePaths,
 } from "../tests/compiler/frontend-evidence.ts";
 import { argumentsRecordComparison, staticBlockCellComparison } from "../tests/compiler/frontend-evidence-cells.ts";
+import {
+	nestedPatternComparison,
+	overwrittenFamilyComparison,
+} from "../tests/compiler/frontend-evidence-lowering.ts";
 import type {
 	Goal,
 	Outcome,
@@ -456,6 +460,15 @@ function compareWhole(
 				staticBlockCellComparison(input, left, reference);
 			if (cells !== undefined) {
 				recordExclusions(cells);
+				row = compare(reference);
+			}
+		}
+		if ("before" in row && row.before !== undefined) {
+			const lowered =
+				overwrittenFamilyComparison(left, reference) ??
+				nestedPatternComparison(input, left, reference);
+			if (lowered !== undefined) {
+				recordExclusions(lowered);
 				row = compare(reference);
 			}
 		}

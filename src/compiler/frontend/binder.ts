@@ -24,8 +24,6 @@ for (const op of [
 const ITERATES = new Uint8Array(256);
 for (const op of [HirOp.ForIn, HirOp.ForOf, HirOp.ForAwaitOf]) ITERATES[op] = 1;
 
-const RESOURCES: ReadonlySet<number> = new Set([HirOp.Using, HirOp.AwaitUsing]);
-
 /** What a scope is of, as far as the names in it are concerned. */
 export const ScopeKind = {
 	/** A list of statements in braces. */
@@ -238,6 +236,18 @@ interface Declared {
 function earlier(use: number, before: number): number {
 	if (before >= use) throw new Error(`use ${use} of a name waits for ${before}`);
 	return before;
+}
+
+/** The last of `clauses`, by where they start, that starts at or before the operation `op`. */
+function clauseOf(clauses: ReadonlyArray<number>, op: number): number {
+	let low = 0;
+	let high = clauses.length - 1;
+	while (low < high) {
+		const middle = (low + high + 1) >> 1;
+		if (clauses[middle]! <= op) low = middle;
+		else high = middle - 1;
+	}
+	return low;
 }
 
 /**
@@ -757,29 +767,36 @@ export class Binder {
 		const updated = loops.at(-1)!;
 		if (this.#capturesEnd === loops.at(-2)) return;
 		if (!this.#hasNames(loops.length - LOOP_LENGTH)) return;
-		const scope = this.#scope * SCOPE_LENGTH;
+		const written = this.#writtenIn(writer, tested, updated);
 		const rows = this.#rows;
 		for (
-			let row = this.#scopes[scope + Scope.last]!;
+			let row = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.last]!;
 			row !== 0;
 			row = rows[row + Row.previous]!
 		)
-			if (this.#isAssignedIn(writer, row, tested, updated))
+			if (
+				written.has(rows[row + Row.slot]!) ||
+				this.#awaitsWrite(writer, rows[row + Row.name]!, tested, updated)
+			)
 				rows[row + Row.written] = writer.length;
 	}
 
-	/** Whether an operation from `index` on, and before `end`, assigns what `row` declares. */
-	#isAssignedIn(writer: BodyWriter, row: number, index: number, end: number): boolean {
-		const slot = this.#rows[row + Row.slot];
-		for (let op = index; op < end; op++)
-			if (
-				ASSIGNS[writer.op(op)] === 1 &&
-				writer.operand(op) === slot &&
-				!this.#waitingFrom(writer, index).has(op)
-			)
-				return true;
-		// A block of a class can have a `var` of the name later on, so its uses wait for their slot.
-		const at = this.#rows[row + Row.name]! * NAME_LENGTH;
+	/** The slots that operations from `index` on, and before `end`, are known to give a value. */
+	#writtenIn(writer: BodyWriter, index: number, end: number): ReadonlySet<number> {
+		const slots = new Set<number>();
+		let waiting: ReadonlySet<number> | undefined;
+		for (let op = index; op < end; op++) {
+			const code = writer.op(op);
+			if (ASSIGNS[code] === 0 && code !== HirOp.InitializeBinding) continue;
+			waiting ??= this.#waitingFrom(writer, index);
+			if (!waiting.has(op)) slots.add(writer.operand(op));
+		}
+		return slots;
+	}
+
+	/** Whether one of those operations assigns `name` and still waits for its slot. */
+	#awaitsWrite(writer: BodyWriter, name: number, index: number, end: number): boolean {
+		const at = name * NAME_LENGTH;
 		if (this.#names[at + Name.function] !== this.#level) return false;
 		let use = this.#names[at + Name.use]!;
 		for (; use > index; use = writer.operand(use - 1))
@@ -813,6 +830,10 @@ export class Binder {
 		const iterates = ITERATES[writer.op(from - 1)] === 1;
 		const head = iterates ? from - 1 + writer.operand(from - 1) : NEVER;
 		const body = iterates ? head + writer.operand(head) : NEVER;
+		// What a loop assigns to comes before its head.
+		let target: ReadonlySet<number> | undefined;
+		const isTarget = (slot: number) =>
+			(target ??= this.#writtenIn(writer, from, head)).has(slot);
 		for (
 			let entry = this.#capturesEnd - CAPTURE_LENGTH;
 			entry >= mark;
@@ -822,7 +843,7 @@ export class Binder {
 			// The last capture of a name stands for all of them.
 			if (this.#names[name * NAME_LENGTH + Name.capture] !== entry) continue;
 			const isFresh = isHead && this.#rows[this.#rowOf(name) + Row.scope] === this.#scope;
-			if (isFresh || !this.#isWritten(writer, name, from, head, body)) continue;
+			if (isFresh || !this.#isWritten(writer, name, from, head, body, isTarget)) continue;
 			if (this.#isOwnClassName(name)) {
 				let last = entry;
 				while (last >= mark && captures[last + Capture.op]! > head && captures[last + Capture.op]! <= body)
@@ -937,7 +958,6 @@ export class Binder {
 	}
 
 	/** Whether `name` is that of a `catch` around the current token, which a `var` can repeat. */
-
 	isCaught(name: number): boolean {
 		return this.#isCaughtBy(this.#rowOf(name));
 	}
@@ -1002,9 +1022,8 @@ export class Binder {
 
 	/** Says that the last operation gives `name` a value at `end`, in the declaration of it. */
 	assigned(writer: BodyWriter, name: number, end: number): void {
-		let made = writer.length - 2;
-		// A resource is registered before its name has it.
-		if (made > 0 && RESOURCES.has(writer.op(made))) made--;
+		// A resource is registered first, which reads its method, and a getter for that can call it.
+		const made = writer.length - 2;
 		if (made < 0 || writer.op(made) !== HirOp.Function) return;
 		// An object of a `with` can get the value instead, and then nothing gives it to the name.
 		if (writer.op(writer.length - 1) === HirOp.SetBinding) return;
@@ -1107,8 +1126,6 @@ export class Binder {
 		);
 	}
 
-	// The plan of closures.
-
 	#addCapture(
 		name: number,
 		op: number,
@@ -1149,6 +1166,7 @@ export class Binder {
 		from: number,
 		head: number,
 		body: number,
+		isTarget: (slot: number) => boolean,
 	): boolean {
 		const at = name * NAME_LENGTH;
 		const row = this.#rowOf(name);
@@ -1156,14 +1174,8 @@ export class Binder {
 		const written = isOwn ? this.#rows[row + Row.written]! : 0;
 		if (written > from) {
 			if (written <= head || written > body) return true;
-			// That is only the last one, and what the loop assigns to comes before its head.
-			for (let op = from; op < head; op++)
-				if (
-					(ASSIGNS[writer.op(op)] === 1 || writer.op(op) === HirOp.InitializeBinding) &&
-					writer.operand(op) === this.#rows[row + Row.slot] &&
-					!this.#waitingFrom(writer, from).has(op)
-				)
-					return true;
+			// That is only the last one.
+			if (isTarget(this.#slotOf(row))) return true;
 		}
 		if (this.#names[at + Name.function] !== this.#level) return false;
 		let use = this.#names[at + Name.use]!;
@@ -1211,27 +1223,28 @@ export class Binder {
 		const captures = this.#captures;
 		const names = this.#names;
 		const outers = this.#outers;
+		const forget = (name: number) => {
+			const at = name * NAME_LENGTH + Name.capture;
+			let before = names[at] ?? 0;
+			while (before >= mark) before = captures[before + Capture.previous]!;
+			names[at] = before;
+		};
+		// Those with a slot, which leaves only the others to find below.
+		for (let outer = 0; outer < outers.length; outer += OUTER_LENGTH) forget(outers[outer]!);
+		if (self >= 0) forget(self);
 		for (
 			let entry = this.#capturesEnd - CAPTURE_LENGTH;
 			entry >= mark;
 			entry -= CAPTURE_LENGTH
 		) {
 			const name = captures[entry + Capture.name]!;
-			const at = name * NAME_LENGTH + Name.capture;
-			if (names[at] !== entry) continue;
-			let hasSlot = name === self;
-			for (let outer = 0; outer < outers.length && !hasSlot; outer += OUTER_LENGTH)
-				hasSlot = outers[outer] === name;
-			if (!hasSlot) {
-				const flags = this.#captureFlags(name, mark);
-				if (flags !== 0) {
-					outers.push(name, writer.start, flags);
-					writer.mentionOuter(name, flags);
-				}
+			if (names[name * NAME_LENGTH + Name.capture] !== entry) continue;
+			const flags = this.#captureFlags(name, mark);
+			if (flags !== 0) {
+				outers.push(name, writer.start, flags);
+				writer.mentionOuter(name, flags);
 			}
-			let before = entry;
-			while (before >= mark) before = captures[before + Capture.previous]!;
-			names[at] = before;
+			forget(name);
 		}
 		this.#capturesEnd = mark;
 	}
@@ -1254,6 +1267,7 @@ export class Binder {
 		const kept: Array<KeptUse> = [];
 		const variables: Array<number> = [];
 		const cells: Array<number> = [];
+		const clauses = kind === ScopeKind.switch ? this.#clauseStarts() : undefined;
 		for (
 			let row = this.#scopes[scope + Scope.last]!;
 			row !== 0;
@@ -1266,7 +1280,7 @@ export class Binder {
 			let written = rows[row + Row.written]!;
 			let isCell =
 				seesEval ||
-				(kind === ScopeKind.switch && this.#crossesClauses(writer, row, index));
+				(clauses !== undefined && this.#crossesClauses(writer, row, index, clauses));
 			let captured = NEVER;
 			// Nothing tells when the code of an `eval` hands out a function that has it.
 			let time = seesEval ? 4 * writer.start : NEVER;
@@ -1434,16 +1448,22 @@ export class Binder {
 	 * Whether a clause of a `switch` uses the lexical `row` that another one declares. Only a cell
 	 * tells then that it has no value yet.
 	 */
-	#crossesClauses(writer: BodyWriter, row: number, index: number): boolean {
+	#crossesClauses(
+		writer: BodyWriter,
+		row: number,
+		index: number,
+		clauses: ReadonlyArray<number>,
+	): boolean {
 		const rows = this.#rows;
 		if (rows[row + Row.flags]! & RowFlag.function) return false;
 		const name = rows[row + Row.name]!;
 		const at = name * NAME_LENGTH;
 		const mark = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.captures]!;
 		// Its declaration is in the clause that gives it a value, which each clause does itself.
-		const own = this.#clauseOf(rows[row + Row.written]! - 1);
+		const own = clauseOf(clauses, rows[row + Row.written]! - 1);
 		const isElsewhere = (op: number) =>
-			this.#clauseOf(op) !== own && this.#declaredAt(op) < 0;
+			clauseOf(clauses, op) !== own && this.#declaredAt(op) < 0;
+		const dead = this.#deadLinks(writer, name, mark);
 		if (this.#names[at + Name.function] === this.#level) {
 			let use = this.#names[at + Name.use]!;
 			for (; use > index; use = writer.operand(use - 1))
@@ -1451,7 +1471,7 @@ export class Binder {
 					isElsewhere(use - 1) &&
 					// It reads the member of `module`, not the variable.
 					writer.op(use - 1) !== HirOp.RequireName &&
-					!this.#isDeadLink(writer, use - 1, name, mark)
+					!dead?.has(use - 1)
 				)
 					return true;
 		}
@@ -1465,12 +1485,14 @@ export class Binder {
 		return false;
 	}
 
-	/** The clause that the operation `op` is in, by its place among the statements. */
-	#clauseOf(op: number): number {
+	/** Where each clause of the innermost scope, a `switch`, starts. */
+	#clauseStarts(): ReadonlyArray<number> {
 		const statements = this.#statements;
-		let at = this.#statementOf(op);
-		while (statements[at + 1] !== CLAUSE) at -= 2;
-		return at;
+		const starts: Array<number> = [];
+		const from = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.statements]!;
+		for (let at = from; at < statements.length; at += 2)
+			if (statements[at + 1] === CLAUSE) starts.push(statements[at]!);
+		return starts;
 	}
 
 	/** The statement of the innermost list that the operation `op` is in, by its place. */
@@ -1634,7 +1656,6 @@ export class Binder {
 	}
 
 	/** Finds the first use of each of `functions`, and which of them use each other. */
-
 	#findUses(writer: BodyWriter, functions: ReadonlyMap<number, Declared>): void {
 		const names = this.#names;
 		const rows = this.#rows;
@@ -1652,21 +1673,35 @@ export class Binder {
 			// One that another declaration replaces uses nothing.
 			if (user.op === this.#declared[by + 2]) user.uses.push({ at, used });
 		};
-		const early = new Map<number, Declared>();
+		const early = new Map<number, { each: Declared; dead: ReadonlySet<number> | undefined }>();
 		let earlyEnd = 0;
 		for (const each of functions.values()) {
 			const at = each.name * NAME_LENGTH;
+			const dead = this.#deadLinks(writer, each.name, mark);
 			if (names[at + Name.function] === this.#level)
 				for (let use = names[at + Name.use]!; use > index; use = writer.operand(use - 1))
-					if (!this.#isDeadLink(writer, use - 1, each.name, mark)) add(each, use - 1);
+					if (!dead?.has(use - 1)) add(each, use - 1);
 			let entry = names[at + Name.capture]!;
 			for (; entry >= mark; entry = captures[entry + Capture.previous]!)
 				if (captures[entry + Capture.flags]! & CaptureFlag.unlinked)
 					add(each, captures[entry + Capture.op]!);
 			const row = this.#rowOf(each.name);
 			if (rows[row + Row.flags]! & RowFlag.usedEarly) {
-				early.set(rows[row + Row.slot]!, each);
+				early.set(rows[row + Row.slot]!, { each, dead });
 				earlyEnd = Math.max(earlyEnd, each.first);
+			}
+		}
+		// A `catch` ends the captures of its name, but a function in its block replaces this one.
+		const hoisted = hasVariables(this.#scopes[scope + Scope.kind]!)
+			? this.#hoisted[this.#level]
+			: undefined;
+		if (hoisted !== undefined) {
+			const bySlot = new Map<number, Declared>();
+			for (const each of functions.values())
+				bySlot.set(this.#slotOf(this.#rowOf(each.name)), each);
+			for (let at = 0; at < hoisted.length; at += 2) {
+				const replaced = bySlot.get(hoisted[at + 1]!);
+				if (replaced !== undefined) add(replaced, hoisted[at]!);
 			}
 		}
 		if (early.size > 0) {
@@ -1677,7 +1712,7 @@ export class Binder {
 				if (waiting.has(op)) continue;
 				const used = early.get(writer.operand(op));
 				if (used === undefined || writer.op(op) === HirOp.DeclareFunction) continue;
-				if (!this.#isDeadLink(writer, op, used.name, mark)) add(used, op);
+				if (!used.dead?.has(op)) add(used.each, op);
 			}
 		}
 		for (const { uses } of functions.values())
@@ -1696,15 +1731,17 @@ export class Binder {
 		return operations;
 	}
 
-	/** Whether the operation `op` links `name` for a function that never uses it. */
-	#isDeadLink(writer: BodyWriter, op: number, name: number, mark: number): boolean {
-		if (writer.op(op) !== HirOp.Link) return false;
+	/** The operations that link `name` for functions that nothing makes, if there are any. */
+	#deadLinks(writer: BodyWriter, name: number, mark: number): ReadonlySet<number> | undefined {
 		const captures = this.#captures;
+		let dead: Set<number> | undefined;
 		let entry = this.#names[name * NAME_LENGTH + Name.capture]!;
-		for (; entry >= mark; entry = captures[entry + Capture.previous]!)
-			if (captures[entry + Capture.op] === op)
-				return (captures[entry + Capture.flags]! & CaptureFlag.dead) !== 0;
-		return false;
+		for (; entry >= mark; entry = captures[entry + Capture.previous]!) {
+			if ((captures[entry + Capture.flags]! & CaptureFlag.dead) === 0) continue;
+			const op = captures[entry + Capture.op]!;
+			if (writer.op(op) === HirOp.Link) (dead ??= new Set()).add(op);
+		}
+		return dead;
 	}
 
 	/**
@@ -1751,23 +1788,31 @@ export class Binder {
 		const scope = this.#scope;
 		const at = scope * SCOPE_LENGTH;
 		const kind = this.#scopes[at + Scope.kind]!;
-		if (hasVariables(kind)) return;
+		// One that declares nothing has no functions either and hides no name.
+		if (hasVariables(kind) || this.#scopes[at + Scope.last] === 0) return;
 		const hoists = this.#hoists;
 		const from = this.#scopes[at + Scope.hoists]!;
-		/** Those of the scope itself come before those of blocks in it. */
-		const own: Array<number> = [];
 		const inner: Array<number> = [];
+		// Those of the scope itself come before those of blocks in it.
+		let end = from;
 		for (let hoist = from; hoist < hoists.length; hoist += HOIST_LENGTH) {
-			const isOwn = hoists[hoist + 3] === scope;
-			const isBlocked =
-				!isOwn &&
-				kind !== ScopeKind.catchName &&
-				this.#rows[this.#rowOf(hoists[hoist]!) + Row.scope] === scope;
-			if (isBlocked) continue;
-			(isOwn ? own : inner).push(...hoists.slice(hoist, hoist + 3), PASSED);
+			const name = hoists[hoist]!;
+			const op = hoists[hoist + 1]!;
+			const position = hoists[hoist + 2]!;
+			if (hoists[hoist + 3] === scope) {
+				hoists[end++] = name;
+				hoists[end++] = op;
+				hoists[end++] = position;
+				hoists[end++] = PASSED;
+			} else if (
+				kind === ScopeKind.catchName ||
+				this.#rows[this.#rowOf(name) + Row.scope] !== scope
+			)
+				inner.push(name, op, position, PASSED);
 		}
-		hoists.length = from;
-		hoists.push(...own, ...inner);
+		hoists.length = end;
+		// A block can have more of them than a call can have arguments.
+		for (const word of inner) hoists.push(word);
 	}
 }
 

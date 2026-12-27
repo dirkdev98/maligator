@@ -200,6 +200,7 @@ class ProgramWriter {
 	readonly #exported = new Set<string>();
 	#left: number;
 	#labels = 0;
+	#embeds = false;
 
 	constructor(choices: Choices, shape: ProgramShape) {
 		this.#choices = choices;
@@ -233,6 +234,13 @@ class ProgramWriter {
 		};
 		const body: Array<string> = [];
 		if (!isModule && this.#choices.chance(0.04)) body.push('"use strict";');
+		if (isModule && this.#shape.withLoaders && this.#choices.chance(0.25)) {
+			this.#embeds = true;
+			body.push(
+				'import { embedDirectory, embedFile as file } from "maligator:assets";',
+				'import * as assets from "maligator:assets";',
+			);
+		}
 		do body.push(this.#programItem(place));
 		while (this.#left > 0 && body.length < 12);
 		return body.join("\n");
@@ -378,6 +386,17 @@ class ProgramWriter {
 		const base = isModule
 			? choices.of(["import.meta.url", '"/x.js"', "b"])
 			: "__filename";
+		if (this.#embeds && choices.chance(0.6))
+			return choices.weighted([
+				[8, () => 'embedDirectory("./public")'],
+				[8, () => 'file("./a.txt")'],
+				[4, () => 'assets.embedFile("./a.txt")'],
+				[2, () => 'assets.embedDirectory("./public", { dot: true })'],
+				[2, () => 'embedDirectory("./public", { include: ["*.css"], exclude: [] })'],
+				[2, () => 'file(`./a.txt`, { build: { command: ["make"] } })'],
+				// None of these is one that a build can do.
+				[0.1, () => choices.of(["file", "assets", `file(${a})`, 'file?.("./a.txt")'])],
+			])();
 		return choices.of([
 			`${a}(${base})`,
 			`${a}(${base})(${request})`,

@@ -455,6 +455,39 @@ const EDITS: Readonly<Record<string, readonly [weight: number, Edit]>> = {
 			);
 		},
 	],
+	// A call with an escape in its name is one of the function around it unless that spells the
+	// name in another place, where a type doesn't count.
+	spelling: [
+		3,
+		({ revision: { text }, choices }) => {
+			const name = oneOf(
+				choices,
+				Array.from(
+					text.matchAll(/\\u(\w{4})(\w*)\(/g),
+					([, code, rest]) => String.fromCharCode(parseInt(code!, 16)) + rest,
+				),
+			);
+			const type = oneOf(
+				choices,
+				Array.from(text.matchAll(/(?<=\blet \w+: )\w+/g)).filter(
+					([written]) => written.length === name?.length,
+				),
+			);
+			if (name === undefined || type === undefined) return undefined;
+			const { 0: written, index } = type;
+			return replaced(
+				text,
+				{ start: index, end: index + written.length },
+				written === name ? "q".repeat(name.length) : name,
+			);
+		},
+	],
+	// Moves all of the file, and the first function away from offset 0.
+	above: [
+		2,
+		({ revision: { text }, choices }) =>
+			`${choices.of(["var q = 1;", '"ship";', "// ship", "/* é */"])}\n${text}`,
+	],
 	assign: [
 		5,
 		(draft) => {
@@ -669,23 +702,33 @@ function writeModule(choices: Choices, goal: ProgramGoal, isTyped: boolean): str
 			goal: isStrict ? "strict" : "sloppy",
 			size: 2 + choices.below(12),
 		}).replaceAll("\n", "\n\t");
+		const isExpression = choices.chance(0.25);
 		const head =
-			goal === "module" && choices.chance(0.3) ? "export function" : "function";
+			(goal === "module" && choices.chance(0.3) ? "export " : "") +
+			(isExpression ? `const ${name} = function` : "function");
 		const type = isTyped ? `: ${choices.of(["number", "string", "f1", "f2"])}` : "";
 		const parameters = choices.of(["", `a${type}`, `a${type}, b`, `b${type} = a`]);
 		const request = JSON.stringify(choices.of(REQUESTS));
-		const result = choices.of([
+		const escapedCall = `\\u${name.charCodeAt(0).toString(16).padStart(4, "0")}${name.slice(1)}(b)`;
+		const drawn = choices.of([
 			"a",
 			"() => b",
+			"() => a--",
 			"tag`north`",
 			`a(${request})`,
 			`import(${request})`,
 			...(withEmbeds ? ['embedFile("x.txt")', 'embedFile("y.txt")'] : []),
 			`${name}(b)`,
-			`\\u${name.charCodeAt(0).toString(16).padStart(4, "0")}${name.slice(1)}(b)`,
+			escapedCall,
 		]);
-		const written = `${head} ${name}(${parameters}) {\n\t${body}\n\treturn ${result};\n}`;
-		parts.splice(choices.below(parts.length + 1), 0, written);
+		const result = isTyped && isExpression && choices.chance(0.4) ? escapedCall : drawn;
+		const local = isTyped
+			? `\tlet t: ${choices.of([name, "q".repeat(name.length)])};\n`
+			: "";
+		// It takes the place of the parameter, or of a `var` in the body.
+		const inner = choices.chance(0.2) ? "\tfunction a() {}\n" : "";
+		const written = `${head} ${name}(${parameters}) {\n${local}${inner}\t${body}\n\treturn ${result};\n}${isExpression ? ";" : ""}`;
+		parts.splice(choices.chance(0.2) ? 0 : choices.below(parts.length + 1), 0, written);
 	}
 	return `${parts.join("\n")}\n`;
 }

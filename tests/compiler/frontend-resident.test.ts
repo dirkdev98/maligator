@@ -392,8 +392,7 @@ class Session {
 	>();
 	#before: ResidentModule | undefined;
 	#outside = createContext();
-	/** What the last version did: whose names stand for something else, and what it lowered. */
-	rebound = 0;
+	/** What the last version lowered, and the names that stand for something else there. */
 	relowered: Array<string> = [];
 	changedAnswers: Array<string> = [];
 
@@ -403,7 +402,6 @@ class Session {
 			this.#before && new ResidentBodies(this.#before, text, this.#options);
 		const next = accepted(text, { ...this.#options, resident });
 		const { program, functions } = next.parsed;
-		this.rebound = resident?.rebound(next.parsed) ?? 0;
 		this.#before = { ...next, options: this.#options };
 		this.#outside = createContext();
 		runInContext(text, this.#outside);
@@ -468,7 +466,6 @@ describe("a name that stands for something else", () => {
 			session.edit(text);
 			return {
 				value: (session.call("outer") as () => unknown)(),
-				rebound: session.rebound,
 				relowered: session.relowered,
 			};
 		});
@@ -476,10 +473,10 @@ describe("a name that stands for something else", () => {
 
 	test("has another answer in the functions that were taken over", () => {
 		expect(results(new Session())).toEqual([
-			{ value: 1, rebound: 0, relowered: ["outer"] },
-			{ value: 1, rebound: 1, relowered: ["outer"] },
-			{ value: 1, rebound: 0, relowered: [] },
-			{ value: 3, rebound: 0, relowered: ["outer"] },
+			{ value: 1, relowered: ["outer"] },
+			{ value: 1, relowered: ["outer"] },
+			{ value: 1, relowered: [] },
+			{ value: 3, relowered: ["outer"] },
 		]);
 	});
 
@@ -502,7 +499,6 @@ describe("a name that stands for something else", () => {
 			[functions, "undefined"],
 		] as const) {
 			session.edit(text);
-			expect(session.rebound).toBe(1);
 			expect(session.changedAnswers).toEqual(["missing7"]);
 			expect(session.relowered).toEqual(["read7"]);
 			expect(session.call("read7")).toBe(value.repeat(uses));
@@ -522,7 +518,6 @@ describe("a name that stands for something else", () => {
 			const session = new Session();
 			session.edit(text(""));
 			session.edit(text(parameter));
-			expect(session.rebound).toBe(parameter === "" ? 0 : 1);
 			expect(session.call("f")).toBe(value);
 		},
 	);

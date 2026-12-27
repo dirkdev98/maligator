@@ -5,6 +5,7 @@ import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
@@ -1078,6 +1079,10 @@ describe.for([
 				"calls of built-in functions in their order",
 				"return Math.max(record(2), String(record(1)))",
 			],
+			[
+				"built-in functions in the arguments of others",
+				"return record(Math.max(Math.min(4, Math.max(5, m, 1), 6), Math.sqrt(Math.max(9, 1)), 2), Number(Math.abs(Number(String(-7)))))",
+			],
 			["a missing method of a built-in object", "Math.missing(record(1))"],
 			[
 				"loops and branches",
@@ -1115,6 +1120,106 @@ test("a body only lowers with an answer for each name from outside it", () => {
 			reject: () => {},
 		}),
 	).toThrow("1 answers for 2 names");
+});
+
+test.for([
+	["a declaration", "const { crate: { [pick()]: lid } } = from;"],
+	["an assignment", "let lid; ({ crate: { [pick()]: lid } } = from);"],
+	["an array pattern", "const [{ [pick()]: lid }] = [from.crate];"],
+	["a loop", "for (const [{ [pick()]: lid }] of [[from.crate]]);"],
+	["a catch", "try { throw from.crate } catch ({ [pick()]: lid }) {}"],
+] as const)(
+	"%s with a pattern in it checks what that takes apart ahead of its computed key",
+	([, statement]) => {
+		let picked = 0;
+		const pick = () => ++picked;
+		const [candidate] = loweredByCandidate(`function f(pick, from) { ${statement} }`);
+		expect(() => evaluated(candidate!, [pick, { crate: null }])).toThrow(
+			/^Cannot destructure /,
+		);
+		expect(picked).toBe(0);
+	},
+);
+
+test("a default that a `with` has as `undefined` is read before the next element", () => {
+	const source = `function f(shelf, crates) {
+		with (shelf) { const [lid = undefined, crate] = crates; return lid }
+	}`;
+	const notes: Array<string> = [];
+	const shelf = {
+		get undefined() {
+			notes.push("default");
+			return 7;
+		},
+	};
+	const crates = {
+		[Symbol.iterator]: () => crates,
+		next() {
+			notes.push("next");
+			return { done: false };
+		},
+		return() {
+			notes.push("close");
+			return {};
+		},
+	};
+	const [candidate] = loweredByCandidate(source, SLOPPY);
+	expect(evaluated(candidate!, [shelf, crates])).toBe(7);
+	expect(notes).toEqual(["next", "default", "next", "close"]);
+});
+
+test.for([
+	[
+		"arrows",
+		'const shelf = { crate: () => ({ lid: () => 1 }), "crate/lid": () => 2 }; return [shelf.crate().lid(), shelf["crate/lid"]()]',
+	],
+	[
+		"methods",
+		'const shelf = { crate() { return { lid() { return 1 } } }, "crate>/<lid"() { return 2 } }; return [shelf.crate().lid(), shelf["crate>/<lid"]()]',
+	],
+	[
+		"a numbered function and one with a number in its key",
+		'const shelf = { crate: () => 1, "crate#2": () => 2 }; const other = { crate: () => 3 }; return [shelf.crate(), shelf["crate#2"](), other.crate()]',
+	],
+] as const)("%s keep their own code when a key reads like the place of another", ([, body]) => {
+	const [candidate] = loweredByCandidate(`function f() { ${body} }`);
+	const expected = runInNewContext(`(() => { ${body} })()`) as Array<number>;
+	expect(evaluated(candidate!, [])).toEqual([...expected]);
+});
+
+describe("a class in the field of another one, each with a `super()` in both arms of an `if`", () => {
+	const nested = (depth: number, innermost: string) =>
+		`function f(Shelf) { return ${"class extends Shelf { crate = ".repeat(depth)}${innermost}${"; constructor(isFull) { if (isFull) super(); else super(1) } }".repeat(depth)} }`;
+	/** The field of the innermost object. */
+	const opened = (source: string, depth: number) => {
+		const [candidate] = loweredByCandidate(source);
+		let crate = evaluated(candidate!, [class {}]);
+		for (let at = 0; at < depth; at++)
+			crate = new (crate as new (isFull: boolean) => { crate: unknown })(at % 2 === 0).crate;
+		return crate;
+	};
+
+	test("adds as many functions at each depth", () => {
+		const [four, six, eight] = [4, 6, 8].map(
+			(depth) => loweredByCandidate(nested(depth, "() => 1"))[0]!.families.size,
+		);
+		expect(eight! - six!).toBe(six! - four!);
+	});
+
+	test.for([1, 2, 3, 8])("gives the object of the innermost of %i its fields", (depth) => {
+		const lid = opened(nested(depth, "() => [new.target, this.crate.name]"), depth);
+		expect((lid as () => unknown)()).toEqual([undefined, "crate"]);
+	});
+});
+
+test("keys that only differ in half of a surrogate pair give their functions other symbols", () => {
+	const source = String.raw`function f() { return { "\uD800": () => 1, "\uD801": () => 2 } }`;
+	const [candidate] = loweredByCandidate(source);
+	const symbols = Array.from(candidate!.families.keys(), (family) =>
+		familySymbol("crate.js", "dependency", family),
+	);
+	expect(symbols).toHaveLength(3);
+	expect(new Set(symbols).size).toBe(3);
 });
 
 describe("a `require` that a function makes", () => {
@@ -1213,6 +1318,17 @@ describe("generated code with 10,000 links in a chain of", () => {
 		expectSameLowering(`function f(x) { ${chains[kind](50)} }`);
 	});
 });
+
+test.for(["this.lid", "new.target.lid"])(
+	"`%s` in 10,000 arrows in each other is that of the function around them",
+	(operand) => {
+		const source = `function f(lid) { this.lid = lid; new.target.lid = lid; this.open = ${"() => ".repeat(10_000)}${operand} }`;
+		const [candidate] = loweredByCandidate(`function make(lid) { ${source} return new f(lid).open }`);
+		let opened = evaluated(candidate!, [4]);
+		while (typeof opened === "function") opened = opened();
+		expect(opened).toBe(4);
+	},
+);
 
 describe("the comparison", () => {
 	test("takes the last of two declarations of one name, as a script does", () => {

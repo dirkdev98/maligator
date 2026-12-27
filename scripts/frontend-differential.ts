@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseModule, parseScript } from "meriyah";
+import { PositionName } from "../src/compiler/abi.ts";
 import type { ImportRecord } from "../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
 import { mayWriteLockedTyped } from "../src/compiler/frontend/module-locked-writes.ts";
@@ -39,6 +40,7 @@ import type { Goal, Outcome, SourceInput } from "../tests/compiler/frontend-evid
 import { engineAccepts, withoutTypes } from "./fuzz/engine-verdict.ts";
 import { mutate, reduceProgram, spansIn } from "./fuzz/syntax-mutation.ts";
 import type { SyntaxSpan } from "./fuzz/syntax-mutation.ts";
+import { writeVariables } from "./fuzz/syntax-variables.ts";
 import { Choices, PROGRAM_GOALS, writeProgram } from "./fuzz/syntax.ts";
 import { isMainModule } from "./main-module.ts";
 
@@ -272,6 +274,40 @@ function outcomeDifference(
 	};
 }
 
+function untypedFile(goal: Goal): string {
+	return `case.${goal === "module" ? "mjs" : goal === "commonjs" ? "cjs" : "js"}`;
+}
+
+/** With `other` for the name of the file, also where that is a part of a symbol. */
+function withFile(module: LoweredModule, file: string, other: string): LoweredModule {
+	if (file === other) return module;
+	const renamed = <Value>(value: Value): Value => {
+		if (typeof value === "string")
+			return value
+				.replaceAll(file, other)
+				.replaceAll(file.replace(".", "_2e"), other.replace(".", "_2e")) as Value;
+		if (typeof value !== "object" || value === null || ArrayBuffer.isView(value))
+			return value;
+		if (Array.isArray(value)) return value.map(renamed) as Value;
+		if (value instanceof Set) return new Set([...value].map(renamed)) as Value;
+		if (value instanceof Map)
+			return new Map(
+				[...value].map(([key, each]) => [renamed(key), renamed(each)]),
+			) as Value;
+		return Object.fromEntries(
+			Object.entries(value).map(([key, each]) => [key, renamed(each)]),
+		) as Value;
+	};
+	return {
+		...module,
+		inputs: renamed(module.inputs),
+		outline: (optimized) => {
+			const analyzed = module.outline(optimized);
+			return { ...analyzed, outline: renamed(analyzed.outline) };
+		},
+	};
+}
+
 interface Comparison {
 	/** What the candidate is compared to instead: itself, on a file without types. */
 	readonly untyped?: string;
@@ -289,17 +325,18 @@ export function differenceOf(
 	const lower = (
 		frontend: typeof lowerModuleDeclarations | typeof lowerCandidateModule,
 		text: string,
+		file = input.file,
 	) =>
 		observe(input, () => {
-			const lowered = frontend(input.file, "dependency", text, options);
-			if (untyped !== undefined) return withoutSpans(lowered);
+			const lowered = frontend(file, "dependency", text, options);
+			if (untyped !== undefined) return withoutSpans(withFile(lowered, file, input.file));
 			return without(lowered);
 		});
 	const candidate = lower(lowerCandidateModule, input.text);
 	const control =
 		untyped === undefined
 			? lower(lowerModuleDeclarations, input.text)
-			: lower(lowerCandidateModule, untyped);
+			: lower(lowerCandidateModule, untyped, untypedFile(input.goal));
 	if (candidate.status === "accepted" && control.status === "accepted") {
 		const found = moduleDifference(input, candidate.value, control.value);
 		if (found !== undefined) return found;
@@ -358,6 +395,21 @@ function withoutNumbers(module: LoweredModule): LoweredModule {
 	});
 }
 
+/** With one entry for all declarations of a name that a function has among what it shares. */
+function withSharedNumbers(module: LoweredModule): LoweredModule {
+	return withFamilies(module, (ir) => {
+		const plain = ir.bindings.map((name) => name.replace(/#\d+$/, ""));
+		const bindings = [...new Set(plain)];
+		const isShared = (index: number) =>
+			ir.op[index] === Op.CaptureRead || ir.op[index] === Op.CaptureStore;
+		return {
+			...ir,
+			bindings,
+			a: ir.a.map((a, index) => (isShared(index) ? bindings.indexOf(plain[a]!) : a)),
+		};
+	});
+}
+
 function withSortedNames(module: LoweredModule): LoweredModule {
 	const sorted = <Kinds extends object>(names: Kinds): Kinds =>
 		Object.assign([], names, {
@@ -398,18 +450,6 @@ function withoutLoadPlaces(module: LoweredModule): LoweredModule {
 	};
 }
 
-/** Without where the body of the module ends, and what tells whether that is in the cache. */
-function withoutModuleEnd(module: LoweredModule): LoweredModule {
-	const declarations = module.declarations.map((each) =>
-		each.name === "<module>" ? { ...each, end: 0, identity: "" } : each,
-	);
-	return {
-		...module,
-		declarations,
-		inputs: { ...module.inputs, lineStarts: new Int32Array(0) },
-	};
-}
-
 /** Without where code starts and ends and what it says there, which is all that types change. */
 function withoutSpans(module: LoweredModule): LoweredModule {
 	const lowered = withFamilies(module, (ir) => ({ ...ir, entry: 0 }));
@@ -423,6 +463,40 @@ function withoutSpans(module: LoweredModule): LoweredModule {
 			start: 0,
 			end: 0,
 		})),
+	};
+}
+
+/** Without the text and the places of code that calls for assets, and what tells of both. */
+export function withoutEmbedText(module: LoweredModule): LoweredModule {
+	const plain = (text: string) => text.replace(/\$_e\d+|\b[\w$.]+\(\.\.\.\)/g, "$$_e");
+	const lowered = withFamilies(withoutSpans(module), (ir) => ({
+		...ir,
+		names: ir.names.map(plain),
+		// The control has a name in the place of the call, so what follows that has another place.
+		position: new Int32Array(ir.position.length),
+	}));
+	const plainAt = (names: ReadonlyMap<number, string | undefined>) => {
+		const texts = Array.from(names.values(), (name) => name && plain(name));
+		return new Map(texts.sort().map((name, index) => [index, name]));
+	};
+	const declarations = lowered.declarations.map((declaration) => ({
+		...declaration,
+		families: new Map(
+			Array.from(declaration.families, ([name, family]) => {
+				const initializers = family.initializers.map((each) => ({ ...each, end: 0 }));
+				return [name, { ...family, initializers }];
+			}),
+		),
+		names: {
+			[PositionName.called]: plainAt(declaration.names[PositionName.called]),
+			[PositionName.iterated]: plainAt(declaration.names[PositionName.iterated]),
+			[PositionName.private]: declaration.names[PositionName.private],
+		},
+	}));
+	return {
+		...lowered,
+		declarations,
+		inputs: { ...module.inputs, lineStarts: new Int32Array(0) },
 	};
 }
 
@@ -461,7 +535,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			(found.control === "accepts" &&
 			!found.candidate.startsWith("rejects as unsupported")
 				? engineAccepts(input.goal, input.text, isTyped(input)) === false
-				: isTyped(input) && engineAccepts(input.goal, input.text, true) !== true),
+				: isTyped(input)
+					? engineAccepts(input.goal, input.text, true) !== true
+					: found.candidate.startsWith("rejects as syntax") &&
+						engineAccepts(input.goal, input.text, false) === false),
 	},
 	{
 		name: "a generator or accessor without a body is no TypeScript, though its types can be erased",
@@ -506,8 +583,7 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			const { goal, text } = input;
 			if (!isTyped(input) || isVerdict(found)) return false;
 			const untyped = withoutTypes(goal, text)?.text ?? erasedSource(input);
-			const file = `case.${goal === "module" ? "mjs" : goal === "commonjs" ? "cjs" : "js"}`;
-			const plain = { file, goal, text: untyped };
+			const plain = { file: untypedFile(goal), goal, text: untyped };
 			if (
 				[untyped, withoutEmptyStatements(plain, text)].every(
 					(untyped) => differenceOf(input, policy, { untyped }) !== undefined,
@@ -532,6 +608,25 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	{
 		name: "declarations of one name have the numbers of their place in the source",
 		without: withoutNumbers,
+	},
+	{
+		name: "a class in the class of its name can have the number of that among what a function shares",
+		covers: ({ text }) => /\bclass\s+([\w$]+)\b[^]*\bclass\s+\1\b/.test(text),
+		without: withSharedNumbers,
+	},
+	{
+		name: "the Array that a with around a function has can change the arguments that it gets",
+		rewrite: ({ text }) =>
+			/\bwith\b/.test(text)
+				? text.replace(/(\bArray\s*\.\s*prototype\s*\.\s*slice\s*\.\s*)call\b/g, "$1bind")
+				: undefined,
+	},
+	{
+		name: "a variable of a CommonJS file called URL hides that of the host",
+		rewrite: ({ goal, text }) =>
+			goal === "commonjs"
+				? text.replace(/(?<=\b(?:var|let|const|class|function)\s+)URL\b/g, "URLS")
+				: undefined,
 	},
 	{
 		name: "the names at places in the source are looked up by place, in whatever order they are",
@@ -611,7 +706,7 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: ({ text }) => text.replace(/(\bexport\s*\*\s*as\s+)(?=[\w$])/g, "$1$0"),
 	},
 	{
-		name: "a label, class member or function called arguments is no use of it",
+		name: "a label, class member, function or variable called arguments is no use of it",
 		rewrite: withoutArgumentsNames,
 	},
 	{
@@ -651,6 +746,14 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutStaticVariables,
 	},
 	{
+		name: "a getter can call a function with its own name before a using has given it that",
+		rewrite: withoutNamedResources,
+	},
+	{
+		name: "a function is there before one in the block of a catch with its name replaces it",
+		rewrite: withoutCaughtFunctions,
+	},
+	{
 		name: "a module that has the words import and meta counts as one that names its file",
 		rewrite: ({ text }) =>
 			/\bimport\b/.test(text) && !/\bimport\s*\.\s*meta\b/.test(text)
@@ -686,7 +789,7 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 				: undefined,
 	},
 	{
-		name: "a function in a block of a CommonJS file has the name of a built-in",
+		name: "a function in a block of a CommonJS file has the name of a built-in or a loader",
 		rewrite: withBlockFunctionVars,
 	},
 	{
@@ -698,9 +801,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutEmptyPatterns,
 	},
 	{
-		name: "a file that embeds assets ends in a semicolon more",
+		name: "a call for an asset has its own text and places, and no statement after the file imports it",
 		covers: ({ text }) => text.includes(EMBED_SOURCE_MODULE),
-		without: withoutModuleEnd,
+		// The body of the module has the statement in the control, also if it is the only one.
+		rewrite: ({ text }) => `${text}\n0;`,
+		without: withoutEmbedText,
 	},
 	{
 		name: "a var of a script called process is that of the host",
@@ -708,6 +813,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			(goal === "sloppy" || goal === "strict") && /\bvar\b/.test(text)
 				? text.replace(/\bprocess\b/g, "procesz")
 				: undefined,
+	},
+	{
+		name: "a pattern in a pattern checks its source ahead of a computed key",
+		rewrite: withoutComputedFirstKeys,
 	},
 	{
 		name: "the optimizer loses the flow of a function called __proto__",
@@ -725,6 +834,8 @@ export function exclusionOf(
 	policy: Policy = {},
 	rounds = 3,
 ): string | undefined {
+	// No other form of a program can say why this one fails.
+	if (found.candidate.startsWith("crashes")) return undefined;
 	const others: Array<Exclusion> = [];
 	for (const exclusion of EXCLUSIONS) {
 		const { name, covers, rewrite, without } = exclusion;
@@ -824,7 +935,12 @@ function withoutCatchVariables(input: SourceInput): string | undefined {
 		)
 			.flat()
 			.map((name) => name.trim().split(/\s/)[0]!)
-			.filter((name) => !input.text.includes(`function ${name}`)),
+			.filter(
+				(name) =>
+					!new RegExp(`\\bfunction ${name}\\b|\\bimport\\b[^;"']*\\b${name}\\b`).test(
+						input.text,
+					),
+			),
 	);
 	for (const clause of root === undefined ? [] : spansIn(root)) {
 		if (clause.kind !== "CatchClause") continue;
@@ -862,6 +978,39 @@ function withoutNamedFunctions(input: SourceInput): string | undefined {
 		text = `${text.slice(0, start)}(0, ${text.slice(start, end)})${text.slice(end)}`;
 	}
 	return functions.size === 0 ? undefined : text;
+}
+
+/** The program where each function that a `using` declares is the last of two expressions. */
+function withoutNamedResources(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, start, children }, insert) => {
+		if (
+			kind !== "VariableDeclaration" ||
+			!/^(?:await\s+)?using\b/.test(input.text.slice(start))
+		)
+			return;
+		for (const { children: parts } of children)
+			for (const { field, kind, start, end } of parts)
+				if (field === "init" && /Function/.test(kind)) {
+					insert(start, "(0, ");
+					insert(end, ")");
+				}
+	});
+}
+
+/** The program with another name for what a `catch` gets where a function in its block has that. */
+function withoutCaughtFunctions(input: SourceInput): string | undefined {
+	const written = ({ start, end }: SyntaxSpan) => input.text.slice(start, end);
+	return edited(input, (clause, insert) => {
+		const param = clause.children.find(({ field }) => field === "param");
+		if (clause.kind !== "CatchClause" || param?.kind !== "Identifier") return;
+		const isReplaced = spansIn(clause).some(
+			({ kind, children: [name] }) =>
+				kind === "FunctionDeclaration" &&
+				name !== undefined &&
+				written(name) === written(param),
+		);
+		if (isReplaced) insert(param.start, `${written(param)}$0`, param.end);
+	});
 }
 
 /** The program where the first and last part of each `for` head give 0, or nothing without any. */
@@ -984,7 +1133,14 @@ function withBlockFunctionVars(input: SourceInput): string | undefined {
 				const name = span.children.find(({ field }) => field === "id");
 				if (span.kind !== "FunctionDeclaration" || name === undefined) continue;
 				const written = input.text.slice(name.start, name.end);
-				if (LOCKED_MEMBERS.has(written))
+				const isLexical = inner.some(
+					({ kind, start, end }) =>
+						kind === "VariableDeclaration" &&
+						new RegExp(`^(?:let|const)\\b[^;]*\\b${written}\\b`).test(
+							input.text.slice(start, end),
+						),
+				);
+				if ((LOCKED_MEMBERS.has(written) || LOADER_NAME.test(input.text)) && !isLexical)
 					insert(body === undefined ? end : body.end - 1, `;var ${written};`);
 			} else inner.push(...span.children);
 	});
@@ -1008,6 +1164,12 @@ function withoutArgumentsNames(input: SourceInput): string | undefined {
 	return edited(input, (span, insert) => {
 		const isMember = /^(?:Method|Property)Definition$/.test(span.kind);
 		for (const { field, start, end } of span.children) {
+			// The functions in the scope of a variable have their own.
+			if (field === "id" && span.kind === "VariableDeclarator")
+				for (const { index } of input.text
+					.slice(start, end)
+					.matchAll(/\barguments\b(?!\s*:)/g))
+					insert(start + index, "argumentz", start + index + "arguments".length);
 			const isName =
 				field === "label" ||
 				(field === "id" && span.kind === "FunctionDeclaration") ||
@@ -1099,6 +1261,14 @@ function withoutEmptyPatterns(input: SourceInput): string | undefined {
 	});
 }
 
+/** The program with a plain key ahead of a computed one that opens a pattern. */
+function withoutComputedFirstKeys(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, start, children: [first] }, insert) => {
+		if (kind === "ObjectPattern" && first && input.text[first.start] === "[")
+			insert(start + 1, "'': [], ");
+	});
+}
+
 const LOADER_NAME = /require|getBuiltinModule/i;
 
 type Insert = (at: number, text: string, end?: number) => void;
@@ -1149,7 +1319,7 @@ function withoutKeyLoops(input: SourceInput): string | undefined {
 	});
 }
 
-function readSyntaxFor(file: string, goal: Goal) {
+export function readSyntaxFor(file: string, goal: Goal) {
 	return (text: string): SyntaxSpan | undefined => {
 		try {
 			// Erasing types keeps every position, so the nodes fit the text with its types.
@@ -1283,18 +1453,20 @@ function makeCase(
 	sources: ReadonlyArray<{ file: string }>,
 	mutations: number,
 	goals: ReadonlyArray<Goal>,
+	typed: boolean,
 ): Case {
 	const choices = new Choices(seed);
 	const goal = choices.of(goals);
 	const extension = goal === "commonjs" ? "cjs" : goal === "module" ? "mjs" : "js";
 	const from = sources.length === 0 ? undefined : choices.of(sources);
-	const isTyped = from === undefined ? choices.chance(0.2) : /ts$/.test(from.file);
+	const isTyped =
+		from === undefined ? typed || choices.chance(0.2) : /ts$/.test(from.file);
 	const file = `case.${isTyped ? "ts" : extension}`;
 	const isFile = goal === "module" || goal === "commonjs";
 	const withLoaders = isFile && from === undefined && choices.chance(0.2);
 	let text =
 		from === undefined
-			? writeProgram(choices, {
+			? (choices.chance(0.2) ? writeVariables : writeProgram)(choices, {
 					goal,
 					isTyped,
 					size: 6 + choices.below(60),
@@ -1338,6 +1510,7 @@ function main() {
 			from: { type: "string" },
 			mutations: { type: "string", default: "3" },
 			goal: { type: "string" },
+			typed: { type: "boolean", default: false },
 			most: { type: "string", default: "40" },
 			known: { type: "string" },
 			list: { type: "boolean" },
@@ -1353,6 +1526,7 @@ function main() {
                   and files with commas between them
   --mutations N   at most so many changes per program (default 3)
   --goal GOAL     module, commonjs, sloppy or strict; all of them without it
+  --typed         write only programs with types
   --most N        stop reducing after so many findings (default 40)
   --known FILE    a report or source list whose reduced sources are not reported again
   --list          print the operations of both sides, for files given by name
@@ -1401,7 +1575,7 @@ With files, compares those in the goal given or the one of their extension.`);
 	const seen = new Map<string, number>();
 	let next = first;
 	for (; next < first + Number(values.count) && performance.now() < until; next++) {
-		const made = makeCase(next, sources, Number(values.mutations), goals);
+		const made = makeCase(next, sources, Number(values.mutations), goals, values.typed);
 		if (made.text === "") continue;
 		const total = totals.get(made.goal)!;
 		total.programs++;

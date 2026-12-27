@@ -6,11 +6,12 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { Header } from "../../src/compiler/frontend/hir.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { COMMONJS_WRAPPER } from "../../src/compiler/graph.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
 import { declarationRunner } from "./declaration-runner.ts";
 import type { ReplaceDeclaration } from "./declaration-runner.ts";
 import { topLevelFunctions } from "./frontend-plans.ts";
-import { controlModule, lowered, MODULE, SLOPPY } from "./frontend-testing.ts";
+import { candidateModule, controlModule, lowered, MODULE, SLOPPY } from "./frontend-testing.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -120,9 +121,10 @@ interface Accepted {
 function byCandidate(): Accepted {
 	const names = new Map<string, Array<string>>();
 	const modules = new Map<string, ReturnType<typeof controlModule>>();
+	let replacedWrappers = 0;
 	return {
 		names,
-		count: () => [...names.values()].flat().length,
+		count: () => replacedWrappers + [...names.values()].flat().length,
 		replace: (declaration, { text, options, inputs: { id, role } }) => {
 			const { name, start, end, families } = declaration;
 			const { ir, exported } = families.get(name)!;
@@ -131,6 +133,18 @@ function byCandidate(): Accepted {
 			const parseOptions = isModule
 				? MODULE
 				: { ...SLOPPY, strict: options.script === "strict" };
+			if (name === COMMONJS_WRAPPER) {
+				// The wrapper's parameters and placement come from the CommonJS module.
+				const { declarations } = candidateModule(
+					text,
+					{ ...parseOptions, commonJS: true },
+					{ control: options, id, role },
+				);
+				const wrapper = declarations.find((each) => each.name === COMMONJS_WRAPPER);
+				if (wrapper === undefined) throw new Error(`Missing CommonJS wrapper for ${id}`);
+				replacedWrappers++;
+				return wrapper;
+			}
 			const program = parseProgram(text.slice(start, end), parseOptions);
 			if (program instanceof Rejection) return declaration;
 			let module = modules.get(id);

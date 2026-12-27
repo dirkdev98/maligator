@@ -7,13 +7,18 @@ const ORDINARY = {
 	arguments: "a_guments",
 	async: "a_ync",
 	await: "a_ait",
+	let: "l_t",
 	yield: "y_eld",
 } as const;
 /** An `await` or `yield` that has nothing to work on, so that it can only be a name. */
 const NAMED_WORD =
-	/(?<=\b(?:function|class|let|const|var)\s+)(?:await|yield)\b|\b(?:await|yield)\b(?=\s*(?:[;,)\]}:?.=*%&|^<>/]|!(?!\s*[\w$([{])|(?:of|in|instanceof|as|satisfies)\b|$))/g;
+	/(?<=\b(?:function|class|let|const|var)\s+)(?:await|yield)\b|\b(?:await|yield)\b(?=\s*(?:[;,)\]}:?.=*%&|^<>/]|(?:\+\+|--|!)(?!\s*[\w$([{])|(?:of|in|instanceof|as|satisfies)\b|$))/g;
+const NAMED_LET =
+	/\blet\b(?=\s*[)\],;.=:?&|+*/%^<>!-]|\s+(?:as|satisfies|in|instanceof)\b)/g;
 const KEY_PATTERN =
 	/(?<=\bfor\s*\((?:\s*(?:var|let|const)\b)?\s*[[{][^;]*[\]}]\s*)\bin\b/g;
+/** An `in` of a typed parameter's default, and the `=` that gives a call something in sloppy code. */
+const REFUSED_OPERATORS = /(?<!\bfor\s*\([^;()]*)\bin\b|(?<=\))\s=(?![=>])/g;
 const BODY_FUNCTION = /(\)|\belse)\s(?=\s*function\b)/g;
 const WRAPPER = ["exports", "require", "module", "__filename", "__dirname"];
 
@@ -32,15 +37,21 @@ export function withoutTypes(
 	if (erased === undefined) return undefined;
 	if (erased.text !== undefined) return { text: blanksOf(readable, erased.text, text) };
 	if (goal === "module") return erased;
-	// Node takes types out as in a module, where `await` and `yield` are no names, there is no
-	// `with`, and an `if` has no function for its body.
-	const plain = withBodyExpressions(readable).replaceAll(/\bwith(?=\s*\()/g, "if  ");
+	// Node takes types out as in a module, where `await`, `let` and `yield` are no names, there is
+	// no `with`, and an `if` has no function for its body.
+	const plain = withBodyExpressions(readable)
+		.replaceAll(/\bwith(?=\s*\()/g, "if  ")
+		.replaceAll(NAMED_LET, ORDINARY.let);
 	const ordinary = (word: string) => ORDINARY[word as keyof typeof ORDINARY];
 	const words = goal === "strict" ? /\bawait\b/g : /\b(?:await|yield)\b/g;
-	for (const read of new Set([
+	const reads = [
 		plain,
 		plain.replaceAll(words, ordinary),
 		plain.replaceAll(NAMED_WORD, (word) => (word.match(words) ? ordinary(word) : word)),
+	];
+	for (const read of new Set([
+		...reads,
+		...reads.map((read) => read.replaceAll(REFUSED_OPERATORS, "==")),
 	])) {
 		const found = erase(goal, read)?.text;
 		if (found?.length === text.length) return { text: blanksOf(read, found, text) };

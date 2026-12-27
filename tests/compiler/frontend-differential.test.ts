@@ -9,6 +9,7 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { cellKinds, Op } from "../../src/compiler/ir.ts";
 import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
+import { analyzeLoweredModule } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import {
@@ -51,6 +52,10 @@ function requests(goal: Goal, source: string, options?: AnalyzeOptions): Array<s
 		const { specifier = "" }: Partial<ImportRecord> = record;
 		return record.require ?? specifier;
 	});
+}
+
+function outlineOf(goal: Goal, source: string) {
+	return analyzeLoweredModule(candidate(goal, source)).outline;
 }
 
 /** The operands of each call of the runtime operation `name`. */
@@ -128,6 +133,18 @@ test.each([
 	expect(cellsRead(familiesOf("sloppy", source).get(family)!)).toEqual([]);
 });
 
+test("a `var` with a function that reads it needs no cell where `eval` is only a word", () => {
+	const source = "var read = () => read; 'eval';";
+	const ir = familiesOf("commonjs", source, { evalPolicy: true }).get("<commonjs>")!;
+	expect(runtimeCalls(ir, "newContext")).toEqual([]);
+});
+
+test("a function that is no part of the module's body gives no variable of that a cell", () => {
+	const source = "const read = () => size; use(); const size = 1; use(() => size);";
+	const ir = familiesOf("module", source).get("<module>")!;
+	expect(runtimeCalls(ir, "newContext")).toEqual([]);
+});
+
 test("a pattern in a spread argument keeps what it assigns", () => {
 	const source =
 		"function f(add, parts) { let last; add(1, ...[last] = parts); return last; }";
@@ -156,6 +173,79 @@ test("a direct `eval` sees the last of two parameters with one name", () => {
 	expect(parameters.map((value) => ir.a[value])).toContain(1);
 });
 
+test("an optional call of `module.require` in a `with` gets the object that has `require`", () => {
+	const source = 'with (crate) module.require?.("./x.js");';
+	const ir = familiesOf("commonjs", source).get("<commonjs>")!;
+	expect([...ir.op]).toContain(Op.CallMethod);
+	expect([...ir.op]).not.toContain(Op.CallValue);
+});
+
+test.each([
+	["a function that captures", "() => size"],
+	["what a pattern takes apart", "[size] = pick"],
+])("a loop over `Object.entries` of %s needs no array of them", (_, argument) => {
+	const source = `function f(size, pick) { for (const row of Object.entries(${argument})) use(row); }`;
+	const ir = familiesOf("sloppy", source).get("f")!;
+	expect(runtimeCalls(ir, "entriesIterator")).toHaveLength(1);
+	expect(ir.names).not.toContain("entries");
+});
+
+test("a script loads nothing for a function that a later one replaces", () => {
+	const source = 'function load() { import("./x.js"); } function load() {}';
+	expect(requests("sloppy", source)).toEqual([]);
+});
+
+test.each([
+	"size < least >= isLarge",
+	"size < least >> (isLarge)",
+	"[size][0] < least >= (isLarge)",
+])("`%s` has no type arguments", (expression) => {
+	const source = `export function f(size, least, isLarge) { return ${expression}; }`;
+	const opsIn = (file: string) => {
+		const { declarations } = lowerCandidateModule(file, "dependency", source, {});
+		return [...declarations[0]!.families.get("f")!.ir.op];
+	};
+	expect(opsIn("crate.ts")).toEqual(opsIn("crate.js"));
+});
+
+test("a list of constants that is frozen runs no code ahead of an object", () => {
+	const source =
+		"export function read() { return crate; } var sizes = Object.freeze([1]); export const crate = { size: 1 };";
+	expect(outlineOf("module", source).objects).toMatchObject([
+		{ name: "crate", early: true },
+	]);
+});
+
+describe("a call for an asset", () => {
+	const withAsset = (code: string) =>
+		`import { embedFile } from "maligator:assets"; ${code.replace("asset", 'embedFile("./a.txt")')}`;
+
+	test.each([
+		["is spread into the arguments of a call", "use(...asset);"],
+		["is the resource of a `using`", "using crate = asset;"],
+	])("%s", (_, code) => {
+		const ir = familiesOf("module", withAsset(code)).get("<module>")!;
+		expect([...ir.op]).toContain(Op.ConstantRead);
+	});
+
+	test("has its own place in what `new` constructs", () => {
+		const source = withAsset("new (asset)();");
+		const ir = familiesOf("module", source).get("<module>")!;
+		const at = ir.position[ir.op.indexOf(Op.ConstantRead)];
+		expect(at).toBe(source.indexOf("embedFile("));
+	});
+
+	test("is a constant in an object that a module exports", () => {
+		const { objects } = outlineOf(
+			"module",
+			withAsset("export const crate = { file: asset };"),
+		);
+		expect(objects).toMatchObject([
+			{ name: "crate", fields: [["file", { kind: "read" }]] },
+		]);
+	});
+});
+
 type Verdict = [goal: Goal, dialect: "javascript" | "typescript", source: string];
 
 function verdict([goal, dialect, source]: Verdict) {
@@ -174,6 +264,7 @@ test.each<Verdict>([
 	["sloppy", "javascript", "class of {}"],
 	["sloppy", "javascript", "function* pack() { yield of; }"],
 	["sloppy", "javascript", "[count = of / size] = list;"],
+	["module", "typescript", "class Crate { async open(): Promise<void>; async open() {} }"],
 	["sloppy", "typescript", "(await) => {};"],
 	["sloppy", "typescript", "let later: await;"],
 	["sloppy", "typescript", "await!;"],
@@ -265,6 +356,19 @@ describe("where the frontends differ", () => {
 	test("a `var` in a script called `process` is the object of the host", () => {
 		const source = 'var process; process[key](crate.getBuiltinModule("fs"));';
 		expect(requests("sloppy", source)).toEqual(sourceNodeModuleIds);
+	});
+
+	test("the `Array` of an object can change the arguments that a function hands it", () => {
+		const source =
+			"with (crate) (function f(size) { Array.prototype.slice.call(arguments); return size; });";
+		const ir = familiesOf("sloppy", source).get("<module>/f")!;
+		expect(runtimeCalls(ir, "newContext")).toHaveLength(1);
+	});
+
+	test("a `var` in a CommonJS file called `URL` hides that of the host", () => {
+		const source = 'new URL("./x.js", __filename); var URL;';
+		expect(outlineOf("commonjs", source).workerRequests ?? []).toEqual([]);
+		expect(candidate("commonjs", source).inputs.initializesImports).toBe(false);
 	});
 
 	test("a parameter that is a `var` too hands on the loader that it gets", () => {

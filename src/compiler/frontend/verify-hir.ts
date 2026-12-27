@@ -69,6 +69,8 @@ export function verifyFunction(root: FunctionHir, names: NameTable): void {
 		for (const child of written) functions.push(child);
 	}
 	for (const { body, functions: written } of functions) {
+		// verifyHir already ruled out stray links in a body that makes no functions.
+		if (written.length === 0 && body[Header.functions] === 0) continue;
 		const reader = new BodyReader(body, names);
 		const fail = (rule: string): never => {
 			const name = reader.name(reader.header(Header.name));

@@ -62,6 +62,22 @@ const items = new Items()
 	});
 });
 
+test("an entry has a symbol that no function has by its key", () => {
+	const source = `const items = {
+	pick: (from, index) => from[index * 2 + 1],
+	"pick:numbers": () => 5,
+};
+export const first = (list, n) => items.pick(list, +n);
+export const second = (list, n) => items.pick(list, +n);
+export const other = () => items["pick:numbers"]();`;
+	const { families } = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+		"main.js",
+	)!.outline;
+	const symbols = families.map(({ symbol }) => symbol);
+	expect(families.filter(({ entry }) => entry !== undefined)).toHaveLength(1);
+	expect(new Set(symbols).size).toBe(symbols.length);
+});
+
 describe("functions that call each other start with every entry", () => {
 	// Without a literal, only what a function gets says that it computes with Numbers.
 	const steps = (count: number) => "sum = sum * n - sum; ".repeat(count);

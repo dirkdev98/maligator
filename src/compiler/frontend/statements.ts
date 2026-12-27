@@ -159,35 +159,32 @@ export function entriesInput(
 	isGlobal: (operand: number) => boolean,
 ): EntriesInput | undefined {
 	const { pc } = reader;
-	reader.seek(end - 1);
-	const { op, operand } = reader;
-	if (op !== HirOp.CallMethod || operand !== 1) {
-		reader.seek(pc);
-		return undefined;
-	}
-	const at = reader.position;
-	for (let missing = 1; missing > 0;) {
-		reader.seek(reader.pc - 1);
-		const operation = OPERATIONS[reader.op]!;
-		missing += popsOf(operation, reader.operand) - operation.pushes;
-	}
-	const callee = reader.pc - 1;
 	reader.seek(source);
 	do reader.next();
 	while (reader.op === HirOp.LoopTdz);
 	const receiver = reader.pc;
-	const isObject =
+	let isEntries =
 		reader.op === HirOp.ReadBinding &&
 		reader.bindingName(reader.operand) === "Object" &&
 		isGlobal(reader.operand);
 	reader.next();
-	const entries =
-		isObject &&
-		reader.pc === callee &&
+	isEntries &&=
 		(reader.op as number) === HirOp.PeekNamed &&
 		reader.name(reader.operand) === "entries";
+	// The call is what takes the method, and has to be all there is.
+	for (let height = 0; isEntries && height >= 0;) {
+		reader.next();
+		const operation = OPERATIONS[reader.op]!;
+		height -= popsOf(operation, reader.operand);
+		if (height >= 0) height += operation.pushes;
+	}
+	isEntries &&=
+		reader.pc === end - 1 &&
+		(reader.op as number) === HirOp.CallMethod &&
+		reader.operand === 1;
+	const at = reader.position;
 	reader.seek(pc);
-	return entries ? { receiver, call: end - 1, at } : undefined;
+	return isEntries ? { receiver, call: end - 1, at } : undefined;
 }
 import { beginDisposal, finishDisposal, registerResource } from "../disposal-emission.ts";
 import type { DisposalKind, DisposalScope } from "../disposal-emission.ts";

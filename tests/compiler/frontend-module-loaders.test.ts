@@ -26,7 +26,7 @@ function load(source: string, commonJS = false, aliases?: RequestAliases) {
 }
 
 test("ordinary CommonJS never allocates a loader flow", () => {
-	const loaderWork = { flows: 0 };
+	const loaderWork = { flows: 0, bodies: 0 };
 	lowerCandidateModule(
 		"parcel.cjs",
 		"dependency",
@@ -256,6 +256,133 @@ test.each([
 			);
 	},
 );
+
+test.each([
+	"var __filename = pick();",
+	"var __filename;",
+	"function __filename() {}",
+])("the base of a loader is not the file once that declares the name: %s", (declaration) => {
+	const source = `const load = require("node:module").createRequire(__filename);
+		load("./parcel.cjs");`;
+	const bases = (text: string) =>
+		load(text, true).map(({ createdRequireSites }) => [...createdRequireSites.values()]);
+	expect(bases(source)).toEqual([[""], [""]]);
+	expect(bases(`${source}\n${declaration}`)).toEqual([[], []]);
+});
+
+test("a loader that the module exports leaves the calls of its functions alone", () => {
+	for (const { shape } of load(`
+		import { createRequire } from "node:module";
+		const load = createRequire("/depot/first.cjs");
+		export { load };
+		function weigh(parcel) { return Promise.resolve(parcel); }
+		weigh("./parcel.cjs");
+	`))
+		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
+});
+
+test.each([
+	{
+		from: "a loader that the module makes",
+		source: `const load = createRequire("/depot/first.cjs");
+			function open() { return () => load("./parcel.cjs"); }`,
+		requests: ["./parcel.cjs"],
+	},
+	{
+		from: "a loader that another function assigns",
+		source: `let load;
+			function open() { return load("./parcel.cjs"); }
+			function prepare() { load = make("/depot/first.cjs"); }
+			const make = createRequire;`,
+		requests: ["./parcel.cjs"],
+	},
+	{
+		from: "a loader that a function in it makes",
+		source: `function open() {
+				return () => crate.createRequire("/depot/first.cjs")("./parcel.cjs");
+			}`,
+		requests: ["./parcel.cjs"],
+	},
+	{
+		from: "a loader that a function which asks for its parameter has",
+		source: `function open() { return request("./parcel.cjs"); }
+			const load = createRequire("/depot/first.cjs");
+			function request(name) { return load(name); }`,
+		requests: ["./parcel.cjs"],
+	},
+])("finds what a function asks for with $from", ({ source, requests }) => {
+	const header = 'import { createRequire } from "node:module";\n';
+	for (const { inputs } of load(header + source))
+		expect(
+			inputs.imports.flatMap(({ require }) => (require === undefined ? [] : [require])),
+		).toEqual(requests);
+});
+
+test.each([
+	{ base: "its own `import.meta`", source: 'new URL("./sorter.cjs", import.meta.url);' },
+	{
+		base: "the address that a constant of the module has",
+		source: 'new URL("./sorter.cjs", here);',
+	},
+	{
+		base: "the folder of its file",
+		source: 'path.join(__dirname, "sorter.cjs");',
+		commonJS: true,
+	},
+])(
+	"finds the file for a worker that a function gets from $base",
+	({ source, commonJS }) => {
+		const here = commonJS ? "" : "const here = import.meta.url;";
+		for (const { shape } of load(
+			`${here} function find() { return ${source} }`,
+			commonJS,
+		))
+			expect(shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
+				commonJS ? "../sorter.cjs" : "./sorter.cjs",
+			]);
+	},
+);
+
+test("a function that gives a module of loaders to others links every source builtin", () => {
+	for (const { shape } of load('take(function () { return import("node:module"); });'))
+		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
+			expect.arrayContaining(sourceNodeModuleIds),
+		);
+});
+
+test("finds what a function resolves with an `import.meta` from a variable", () => {
+	for (const { shape } of load(`
+		const meta = import.meta;
+		function find() { return meta.resolve("crate"); }
+	`))
+		expect(shape.importMetaSpecifiers).toEqual(["crate"]);
+});
+
+test("a function that passes `module` on makes a parameter's request count", () => {
+	const source = `
+		function open(require) { return require("crate"); }
+		function start() { return open(module); }
+	`;
+	for (const { shape } of load(source, true))
+		expect(shape.imports.map(({ require }) => require)).toEqual(["crate"]);
+});
+
+test("reads only the functions that a loader can get to", () => {
+	const loaderWork = { flows: 0, bodies: 0 };
+	lowerCandidateModule(
+		"parcel.mjs",
+		"dependency",
+		`import { createRequire } from "node:module";
+		const load = createRequire("/depot/first.cjs");
+		const open = () => load("./parcel.cjs");
+		function weigh(parcel) { return () => parcel.weight + limit; }
+		function count(parcels) { return parcels.map((parcel) => weigh(parcel)); }
+		const limit = 20;`,
+		{ digest: sha256 },
+		{ loaderWork },
+	);
+	expect(loaderWork).toEqual({ flows: 1, bodies: 2 });
+});
 
 test("registers the worker file that a resolved request has an alias for", () => {
 	for (const { shape } of load('new Worker(require.resolve("#sorter"));', true, {
