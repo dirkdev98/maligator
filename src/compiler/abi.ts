@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 139;
+export const PACK_ABI_VERSION = 140;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -312,14 +312,14 @@ export const RootFrame = {
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 108_816;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 108_808;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
-	primordialEpoch: 73_456,
-	watchedMethodsEpoch: 73_408,
-	arrayElementsEpoch: 73_392,
-	arrayIterationEpoch: 73_424,
+	primordialEpoch: 73_448,
+	watchedMethodsEpoch: 73_400,
+	arrayElementsEpoch: 73_384,
+	arrayIterationEpoch: 73_416,
 	cellCursors: 19_272,
 	freshMark: 21_260,
 	shapeRoot: 21_272,
@@ -457,7 +457,7 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 108_768;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 108_760;
 /**
  * A store that gives an object of the row's shape its next field, with the shape at
  * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at
@@ -513,9 +513,9 @@ export const VM_ARRAY_PROTOTYPE_OFFSET = 54_808;
 export const VM_ARRAY_PUSH_OFFSET = 54_816;
 export const VM_ARRAY_POP_OFFSET = 57_384;
 export const VM_FUNCTION_CALL_OFFSET = 54_848;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 108_752;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 108_744;
 /** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
-export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 108_784;
+export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 108_776;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;

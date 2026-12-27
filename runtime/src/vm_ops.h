@@ -116,39 +116,6 @@ static inline bool mal_vm_generator_protocol_intact(const MalVm *vm) {
     return vm->semantic_epochs.generator_protocol == MAL_SEMANTIC_EPOCH_INITIAL;
 }
 
-/** See MalSemanticEpochs.primordial_bindings. */
-static inline bool mal_vm_primordial_bindings_intact(const MalVm *vm) {
-    return vm->semantic_epochs.primordial_bindings == MAL_SEMANTIC_EPOCH_INITIAL;
-}
-
-static inline bool mal_vm_semantic_dependencies_hold(
-    const MalVm *vm, u8 dependencies
-) {
-    const u8 watched =
-        MAL_SEMANTIC_DEPENDENCY_PRIMITIVE_METHODS |
-        MAL_SEMANTIC_DEPENDENCY_WATCHED_METHODS;
-    if ((dependencies & watched) != 0 && !mal_vm_watched_methods_intact(vm)) {
-        return false;
-    }
-    if ((dependencies & MAL_SEMANTIC_DEPENDENCY_ARRAY_ELEMENTS) != 0 &&
-        !mal_vm_array_elements_intact(vm)) {
-        return false;
-    }
-    if ((dependencies & MAL_SEMANTIC_DEPENDENCY_ARRAY_ITERATION) != 0 &&
-        !mal_vm_array_iteration_intact(vm)) {
-        return false;
-    }
-    if ((dependencies & MAL_SEMANTIC_DEPENDENCY_GENERATOR_PROTOCOL) != 0 &&
-        !mal_vm_generator_protocol_intact(vm)) {
-        return false;
-    }
-    if ((dependencies & MAL_SEMANTIC_DEPENDENCY_PRIMORDIAL_BINDINGS) != 0 &&
-        !mal_vm_primordial_bindings_intact(vm)) {
-        return false;
-    }
-    return true;
-}
-
 /** Deferred objects have no own named properties to shadow the intrinsic prototype. */
 static inline bool mal_vm_has_deferred_intrinsic_prototype(
     const MalVm *vm, const MalObject *object, MalIntrinsic prototype
@@ -2953,10 +2920,6 @@ static inline bool mal_vm_private_try_store(
     *field = value;
     mal_gc_card(&object->header, value);
     return true;
-}
-
-static inline bool mal_vm_count_service_epoch_check(bool valid) {
-    return valid;
 }
 
 /*

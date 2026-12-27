@@ -804,28 +804,6 @@ typedef enum MalHostPersonality : u8 {
 } MalHostPersonality;
 
 /**
- * Runtime admission for compiler facts backed by semantic epochs. Generated code
- * names the dependencies it consumes; the admission helpers in vm_ops.h are the one
- * compatibility bridge from those names to the per-VM epoch storage. Locked-world
- * dependencies disappear before emission and never reach them.
- *
- * `primitive-methods` and `watched-methods` both name the builtin-identity protector
- * (MalSemanticEpochs.watched_methods), but keep distinct bits so the compiler
- * contract does not inherit that runtime implementation detail. The protocol bits
- * name the narrower protectors in MalSemanticEpochs. The activity snapshot lets a
- * region validate all of its dependencies with one comparison after a potentially
- * reentrant operation.
- */
-typedef enum MalSemanticDependencyMask {
-    MAL_SEMANTIC_DEPENDENCY_PRIMITIVE_METHODS = 1 << 0,
-    MAL_SEMANTIC_DEPENDENCY_WATCHED_METHODS = 1 << 1,
-    MAL_SEMANTIC_DEPENDENCY_ARRAY_ELEMENTS = 1 << 2,
-    MAL_SEMANTIC_DEPENDENCY_ARRAY_ITERATION = 1 << 3,
-    MAL_SEMANTIC_DEPENDENCY_GENERATOR_PROTOCOL = 1 << 4,
-    MAL_SEMANTIC_DEPENDENCY_PRIMORDIAL_BINDINGS = 1 << 5,
-} MalSemanticDependencyMask;
-
-/**
  * Protectors over the watched built-in objects. `watched_objects` breaks on every
  * mutation of one, for consumers that rely on a name being absent. The others
  * break only when a mutation can change a lookup they rely on (see
@@ -833,8 +811,6 @@ typedef enum MalSemanticDependencyMask {
  * them intact.
  */
 typedef struct MalSemanticEpochs {
-    /** Advanced by every semantic-family invalidation; future re-entry dirty test. */
-    u64 activity;
     /** Inherited integer-index behaviour of watched Array/Object prototypes. */
     u64 array_elements;
     /** Every property and the prototype of every watched built-in object. */

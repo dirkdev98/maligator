@@ -23,19 +23,16 @@ void mal_invalidate_array_elements_protector(void) {
     mal_array_elements_protector = false;
     // Object mutation binds the owning mutator's heap before invalidating its epochs.
     MalSemanticEpochs *epochs = &mal_vm_from_heap(mal_gc_current_heap())->semantic_epochs;
-    mal_semantic_epoch_bump(&epochs->activity);
     mal_semantic_epoch_bump(&epochs->array_elements);
 }
 
 void mal_invalidate_watched_attributes(void) {
     MalSemanticEpochs *epochs = &mal_vm_from_heap(mal_gc_current_heap())->semantic_epochs;
-    mal_semantic_epoch_bump(&epochs->activity);
     mal_semantic_epoch_bump(&epochs->watched_objects);
 }
 
 void mal_invalidate_watched_protectors(void) {
     MalSemanticEpochs *epochs = &mal_vm_from_heap(mal_gc_current_heap())->semantic_epochs;
-    mal_semantic_epoch_bump(&epochs->activity);
     mal_semantic_epoch_bump(&epochs->watched_objects);
     mal_semantic_epoch_bump(&epochs->watched_methods);
     mal_semantic_epoch_bump(&epochs->iterator_lookups);
@@ -48,7 +45,6 @@ void mal_invalidate_watched_protectors(void) {
 
 void mal_invalidate_primordial_binding(void) {
     MalSemanticEpochs *epochs = &mal_vm_from_heap(mal_gc_current_heap())->semantic_epochs;
-    mal_semantic_epoch_bump(&epochs->activity);
     mal_semantic_epoch_bump(&epochs->primordial_bindings);
 }
 
@@ -164,7 +160,6 @@ bool mal_object_refuses_addition(const MalObject *object, MalKey key) {
 void mal_invalidate_watched_key(const MalObject *object, MalKey key) {
     MalVm *vm = mal_vm_from_heap(mal_gc_current_heap());
     MalSemanticEpochs *epochs = &vm->semantic_epochs;
-    mal_semantic_epoch_bump(&epochs->activity);
     mal_semantic_epoch_bump(&epochs->watched_objects);
     if (mal_watched_key_changes_identity(object, key)) {
         mal_semantic_epoch_bump(&epochs->watched_methods);
