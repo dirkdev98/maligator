@@ -4,20 +4,14 @@ import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import {
-	POSITION_LIMIT,
 	PositionInitializer,
 	PositionName,
 	PrivateRefusal,
 	ScriptDeclaration,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { OptionalRevisits } from "./analysis.ts";
 import { GLOBAL_FUNCTIONS, builtinOf } from "./builtins.ts";
-import { inlineCallbacks } from "./callback-loops.ts";
-import type { CallbackPositions } from "./callback-loops.ts";
-import { describeCalls } from "./calls.ts";
-import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
-import { layOutVectors, shareVectors } from "./capture-vectors.ts";
+import type { CallSites, FamilyCalls } from "./calls.ts";
 import type { CellNames, LateFunctions } from "./captured-bindings.ts";
 import {
 	declaredFunction,
@@ -26,12 +20,10 @@ import {
 	isFunctionValue,
 	lexicalNames,
 } from "./captured-bindings.ts";
-import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CALLED_WITH_OBJECT } from "./constant-objects.ts";
 import type { ConstantObject, MemberReads } from "./constant-objects.ts";
-import { copyableBody } from "./copies.ts";
 import { CompileError, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
 import {
@@ -71,18 +63,12 @@ import {
 import type { DataType, ExportInterface, ModuleRole } from "./graph.ts";
 import {
 	BINARY_OPERATORS,
-	canonicalBytes,
 	GlobalRead,
 	GlobalWrite,
-	isDeclaredCell,
-	mayThrow,
 	moduleCell,
-	namedKind,
 	NO_SOURCE,
 	Op,
-	positionRow,
 	ResumeMode,
-	sourceOffsetOf,
 	Suspension,
 } from "./ir.ts";
 import type {
@@ -93,19 +79,22 @@ import type {
 	OpCode,
 	PositionTable,
 } from "./ir.ts";
-import { languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
 import type { LimitsName } from "./limits.ts";
 import { lockedWrites } from "./locked-writes.ts";
 import type { LockedWrite } from "./locked-writes.ts";
-import { GLOBAL_OBJECT } from "./member-installers.ts";
+import { locate, optimizeDeclaration, relativePosition } from "./lowered-declaration.ts";
+import type {
+	LoweredDeclaration,
+	LoweredFamily,
+	LoweredSummary,
+} from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import { replaceModuleRequire } from "./module-require.ts";
 import {
 	canonicalHostSpecifier,
 	HOST_IMPORTS,
-	hostImportKey,
 	hostImportSlot,
 	hostImportForPlatform,
 	NODE_HOST_MODULES,
@@ -118,7 +107,6 @@ import {
 	sourceNodeModuleIds,
 } from "./node-host.ts";
 import type { NodeSurfacePlatform } from "./node-host.ts";
-import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { joinPath } from "./posix-path.ts";
 import { stageTimer } from "./profile.ts";
@@ -129,15 +117,13 @@ import {
 	replaceAliasedRequests,
 } from "./request-aliases.ts";
 import type { RequestAliases } from "./request-aliases.ts";
-import { MAX_STRING_CONCAT_INPUTS, RUNTIME, runtime } from "./runtime-operations.ts";
+import { MAX_STRING_CONCAT_INPUTS, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";
 import { observeSyntax, syntaxProfile } from "./syntax-observation.ts";
-import { describeFlow, positionOf } from "./value-flow.ts";
-import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
+import type { ValueFlow } from "./value-flow.ts";
 import { ANY, Type } from "./value-types.ts";
-import { verifySsa } from "./verify-ssa.ts";
 
 /**
  * Parses one module and lowers its top-level declarations to SSA, optimizes each
@@ -490,15 +476,6 @@ interface ModuleContext {
 	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string, earlyError?: EarlyError) => void;
-	/**
-	 * How V8 names what an operation uses, by `PositionName` and the operation's position,
-	 * or undefined for a position with two such operations.
-	 */
-	readonly names: ReadonlyArray<Map<number, string | undefined>>;
-	readonly lowered: Map<
-		string,
-		{ ir: FamilyIr; lowering: FamilyLowering; exported: boolean }
-	>;
 }
 
 /**
@@ -528,12 +505,6 @@ interface ScriptDeclarations {
 	readonly blockFunctions: ReadonlyMap<ESTree.FunctionDeclaration, number | undefined>;
 }
 
-/** A family summary as lowering produces it, before the outline places it in the file. */
-type LoweredSummary = Omit<FamilySummary, "origin">;
-
-const NO_CALLS: ReturnType<typeof describeCalls> = new Map();
-const NO_FLOW: DescribedFlow = { flow: undefined, global: [], intl: [], methods: [] };
-
 /** A top-level declaration and everything its lowering produces. */
 interface LoweringUnit {
 	readonly name: string;
@@ -543,13 +514,20 @@ interface LoweringUnit {
 	/** The source offsets its statements span. */
 	readonly start: number;
 	readonly end: number;
-	readonly run: (context: ModuleContext) => void;
+	readonly run: (context: ModuleContext, declaration: DeclarationOutput) => void;
 	summaries: ReadonlyArray<LoweredSummary> | undefined;
 	lowered: ReadonlyMap<string, FamilyIr> | undefined;
 	positions: ReadonlyMap<string, PositionTable> | undefined;
 	callSites: ReadonlyMap<string, CallSites> | undefined;
 	revisits: ReadonlyMap<string, number> | undefined;
 	growth: ReadonlyMap<string, Growth> | undefined;
+}
+
+interface DeclarationOutput extends LoweredDeclaration {
+	readonly families: Map<string, LoweredFamily>;
+	readonly names: Readonly<
+		Record<keyof LoweredDeclaration["names"], Map<number, string | undefined>>
+	>;
 }
 
 /** A property reference whose object, and computed key, are already evaluated. */
@@ -1993,9 +1971,10 @@ function analyze(
 				"module",
 				false,
 				body,
-				(context) =>
+				(context, declaration) =>
 					new FamilyLowering(
 						context,
+						declaration,
 						{
 							name: MODULE_BODY,
 							kind: "module",
@@ -2047,9 +2026,10 @@ function analyze(
 				"module",
 				false,
 				[],
-				(context) =>
+				(context, declaration) =>
 					new FamilyLowering(
 						context,
+						declaration,
 						{
 							name: ENTRY_LAUNCHER,
 							kind: "module",
@@ -2071,28 +2051,35 @@ function analyze(
 		);
 	if (hoistedFunctions.length > 0)
 		units.push(
-			loweringUnit(MODULE_INSTANTIATE, "module", false, hoistedFunctions, (context) =>
-				new FamilyLowering(
-					context,
-					{
-						name: MODULE_INSTANTIATE,
-						kind: "module",
-						params: 0,
-						functionName: "",
-						functionLength: 0,
-						constructible: false,
-						entry: hoistedFunctions[0]!.start ?? 0,
-					},
-					null,
-				).lowerInstantiation(hoistedFunctions),
+			loweringUnit(
+				MODULE_INSTANTIATE,
+				"module",
+				false,
+				hoistedFunctions,
+				(context, declaration) =>
+					new FamilyLowering(
+						context,
+						declaration,
+						{
+							name: MODULE_INSTANTIATE,
+							kind: "module",
+							params: 0,
+							functionName: "",
+							functionLength: 0,
+							constructible: false,
+							entry: hoistedFunctions[0]!.start ?? 0,
+						},
+						null,
+					).lowerInstantiation(hoistedFunctions),
 			),
 		);
 	for (const { node, exported } of functions) {
 		const name = node.id!.name;
 		units.push(
-			loweringUnit(name, "function", exported, [node], (context) =>
+			loweringUnit(name, "function", exported, [node], (context, declaration) =>
 				new FamilyLowering(
 					context,
+					declaration,
 					{
 						name,
 						kind: "function",
@@ -2118,9 +2105,10 @@ function analyze(
 		// An arrow keeps the module receiver. A function expression has its own.
 		const ordinary = init.type === "FunctionExpression";
 		units.push(
-			loweringUnit(name, "function", exported, [node], (context) =>
+			loweringUnit(name, "function", exported, [node], (context, declaration) =>
 				new FamilyLowering(
 					context,
+					declaration,
 					{
 						name,
 						kind: "function",
@@ -2155,9 +2143,10 @@ function analyze(
 					"function",
 					false,
 					[],
-					(context) =>
+					(context, declaration) =>
 						new FamilyLowering(
 							context,
+							declaration,
 							{
 								name,
 								kind: "function",
@@ -2333,7 +2322,7 @@ function analyze(
 		kind: FamilyKind,
 		exported: boolean,
 		nodes: ReadonlyArray<ESTree.Node>,
-		run: (context: ModuleContext) => void,
+		run: LoweringUnit["run"],
 		/** What the unit's summaries depend on beyond its syntax and bindings. */
 		facts: ReadonlyArray<unknown> = [],
 	): LoweringUnit {
@@ -2357,7 +2346,9 @@ function analyze(
 				: [...names].sort().map((bound) => [bound, scope.get(bound) ?? null]);
 			// Positions count from the first statement, so where the later statements of a
 			// unit start relative to it is part of what its lowering reads.
-			const layout = nodes.slice(1).map((node) => relativePosition(origin, node.start!));
+			const layout = nodes
+				.slice(1)
+				.map((node) => relativePosition(lines, origin, node.start!));
 			return [
 				id,
 				role,
@@ -2392,80 +2383,6 @@ function analyze(
 	}
 
 	/**
-	 * A source offset as a position table row: the lines after `origin`, then the
-	 * 1-based column, counted from the origin's column on the origin's own line.
-	 */
-	function relativePosition(origin: SourceOrigin, offset: number): [number, number] {
-		const { line, column } = locate(lines, offset);
-		const delta = line - origin.line;
-		return [delta, (delta === 0 ? column - origin.column : column) + 1];
-	}
-
-	/**
-	 * The positions a family's code can report: where each operation that may throw
-	 * sits in its declaration. A position beyond what a table row holds is left out,
-	 * so the code reports none there.
-	 */
-	function positionTable(
-		ir: FamilyIr,
-		unit: LoweringUnit,
-		initializers: FamilyLowering["initializers"],
-		texts: ModuleContext["names"],
-		callbacks: CallbackPositions | undefined,
-	): PositionTable {
-		const offsets: Array<number> = [];
-		const named: Array<Set<number> | undefined> = [];
-		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.push(ir.entry);
-		for (let index = 0; index < ir.length; index++) {
-			const offset = ir.position[index]!;
-			const source = sourceOffsetOf(offset);
-			if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end)
-				offsets.push(offset);
-			const kind = namedKind(ir, index);
-			if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
-		}
-		const kept: Array<number> = [];
-		const rows: Array<number> = [];
-		const names: Array<PositionTable["names"][number]> = [];
-		const copied: Array<{ symbol: string; call: number }> = [];
-		let previous = -1;
-		for (const position of Int32Array.from(offsets).sort()) {
-			if (position === previous) continue;
-			previous = position;
-			const offset = sourceOffsetOf(position);
-			const [line, column] = relativePosition(unit.origin, offset);
-			if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
-			const initializer = initializers.findLast(
-				({ start, end }) => offset >= start && offset < end,
-			);
-			const callback = callbacks?.get(position);
-			// The runtime looks up what a callback calls in the callback's own table.
-			texts.forEach((byOffset, kind) => {
-				if (callback !== undefined) return;
-				const text = named[kind]?.has(position) ? byOffset.get(offset) : undefined;
-				if (text !== undefined) names.push({ row: kept.length, kind, text });
-			});
-			if (callback !== undefined)
-				copied.push({
-					symbol: familySymbol(id, role, callback.family),
-					call: callback.call,
-				});
-			kept.push(position);
-			rows.push(line, column | (initializer?.kind ?? 0));
-		}
-		const table = { offsets: Int32Array.from(kept), rows: Int32Array.from(rows), names };
-		if (copied.length === 0) return table;
-		return {
-			...table,
-			copied: copied.map(({ symbol, call }) => ({
-				symbol,
-				caller: positionRow(table, call) + 1,
-				constructs: false,
-			})),
-		};
-	}
-
-	/**
 	 * Lowers declarations to optimized SSA and summarizes their families. Every
 	 * declaration is lowered before diagnostics are thrown, so one pass reports them all.
 	 */
@@ -2475,45 +2392,56 @@ function analyze(
 	): void {
 		if (batch.length === 0) return;
 		const previous = activeLoweringLap;
-		let contexts: Array<ModuleContext>;
+		const context: ModuleContext = {
+			id,
+			assetModule: id.startsWith(EMBED_MODULE_PREFIX),
+			dataModule: id.startsWith("maligator:data:"),
+			ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
+			mutablePrimordials: options.mutablePrimordials === true,
+			script,
+			evalCode,
+			runtimeScript,
+			loaded,
+			dynamicFunction,
+			evalSites: dynamicSites?.sites,
+			containsEval: dynamicSites?.contains,
+			evalOwners: dynamicSites?.owners,
+			evalBindings,
+			evalLayout,
+			strict,
+			text,
+			json,
+			entry: isEntryRole(role) && !loaded,
+			templates,
+			meta,
+			scope,
+			closureFree,
+			cells,
+			late,
+			createdRequireSites,
+			reject,
+		};
+		let declarations: Array<LoweredDeclaration>;
 		if (previous !== lap) activeLoweringLap = lap;
 		try {
-			contexts = batch.map((unit) => {
-				const context: ModuleContext = {
-					id,
-					assetModule: id.startsWith(EMBED_MODULE_PREFIX),
-					dataModule: id.startsWith("maligator:data:"),
-					ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
-					mutablePrimordials: options.mutablePrimordials === true,
-					script,
-					evalCode,
-					runtimeScript,
-					loaded,
-					dynamicFunction,
-					evalSites: dynamicSites?.sites,
-					containsEval: dynamicSites?.contains,
-					evalOwners: dynamicSites?.owners,
-					evalBindings,
-					evalLayout,
-					strict,
-					text,
-					json,
-					entry: isEntryRole(role) && !loaded,
-					templates,
-					meta,
-					scope,
-					closureFree,
-					cells,
-					late,
-					createdRequireSites,
-					reject,
-					names: Object.values(PositionName).map(() => new Map()),
-					lowered: new Map(),
+			declarations = batch.map((unit) => {
+				const declaration: DeclarationOutput = {
+					name: unit.name,
+					identity: unit.identity,
+					origin: unit.origin,
+					start: unit.start,
+					end: unit.end,
+					names: {
+						[PositionName.called]: new Map(),
+						[PositionName.iterated]: new Map(),
+						[PositionName.private]: new Map(),
+					},
+					families: new Map(),
 				};
-				unit.run(context);
+				unit.run(context, declaration);
 				work.declarations++;
-				work.families += context.lowered.size;
-				return context;
+				work.families += declaration.families.size;
+				return declaration;
 			});
 		} finally {
 			if (previous !== lap) activeLoweringLap = previous;
@@ -2523,11 +2451,32 @@ function analyze(
 		// A script without functions calls none whose description could change its code.
 		const describesCalls =
 			!runtimeSource ||
-			contexts.some(({ lowered }) =>
-				[...lowered.values()].some(({ ir }) => ir.kind !== "module"),
+			declarations.some(({ families }) =>
+				[...families.values()].some(({ ir }) => ir.kind !== "module"),
 			);
+		const inputs = {
+			id,
+			role,
+			lineStarts: lines,
+			limits,
+			runtimeSource,
+			loaded: loaded !== undefined,
+			mutablePrimordials: context.mutablePrimordials,
+			digest: options.digest,
+			hostInitializers,
+			imports,
+			lateTables,
+			optionalInitializer,
+			initializesImports,
+			moduleCells,
+		};
 		batch.forEach((unit, index) => {
-			const optimized = optimizeUnit(contexts[index]!, unit, describesCalls, lap);
+			const optimized = optimizeDeclaration(
+				declarations[index]!,
+				inputs,
+				describesCalls,
+				lap,
+			);
 			unit.summaries = optimized.summaries;
 			unit.lowered = optimized.lowered;
 			unit.positions = optimized.positions;
@@ -2536,154 +2485,6 @@ function analyze(
 			unit.growth = optimized.growth;
 			lap?.("summarize");
 		});
-	}
-
-	/**
-	 * Optimizes each family of one declaration on its own. The capture vectors of an owner
-	 * then hold what its surviving closures still read.
-	 */
-	function optimizeUnit(
-		context: ModuleContext,
-		unit: LoweringUnit,
-		describesCalls: boolean,
-		lap: ((stage: string) => void) | undefined,
-	): {
-		summaries: Array<LoweredSummary>;
-		lowered: Map<string, FamilyIr>;
-		positions: Map<string, PositionTable>;
-		callSites: Map<string, CallSites>;
-		revisits: Map<string, number>;
-		growth: Map<string, Growth>;
-	} {
-		const optimized = new Map<string, FamilyIr>();
-		const optional = new Map<string, OptionalRevisits>();
-		const growth = new Map<string, Growth>();
-		for (const [name, { ir }] of context.lowered) {
-			lap?.("optimize");
-			verifySsa(ir);
-			lap?.("verify");
-			const revisits = OptionalRevisits.of(ir, limits);
-			optional.set(name, revisits);
-			growth.set(name, growthLimit(ir, limits));
-			const result = shareVectors(optimize(ir, { revisits }));
-			lap?.("optimize");
-			if (result !== ir) {
-				verifySsa(result);
-				lap?.("verify");
-			}
-			optimized.set(name, result);
-		}
-		const created = new Set<string>();
-		const reachable = [unit.name];
-		for (const family of reachable) {
-			const ir = optimized.get(family)!;
-			for (let index = 0; index < ir.length; index++) {
-				if (ir.op[index] !== Op.Closure) continue;
-				const child = ir.closures[ir.a[index]!]!;
-				if (created.has(child)) continue;
-				created.add(child);
-				reachable.push(child);
-			}
-		}
-
-		// A closure comes after the function that makes it, and may itself take the body of a
-		// callback before it goes into that function.
-		const callbacks = new Map<string, CallbackPositions>();
-		for (const name of [...reachable].reverse()) {
-			const inlined = inlineCallbacks(
-				optimized.get(name)!,
-				(family) => {
-					const ir = optimized.get(family);
-					return ir && { ir, callbacks: callbacks.get(family) ?? new Map() };
-				},
-				{
-					callback: limits.callback,
-					// A function that runs a callback itself has the loop of the method.
-					growth: growthLimit(context.lowered.get(name)!.ir, limits, true),
-					revisits: optional.get(name)!,
-				},
-			);
-			if (inlined === undefined) continue;
-			callbacks.set(name, inlined.callbacks);
-			growth.set(name, inlined.growth);
-			lap?.("optimize");
-			verifySsa(inlined.ir);
-			lap?.("verify");
-			optimized.set(name, inlined.ir);
-		}
-		for (const name of reachable) layOutVectors(name, optimized);
-		lap?.("optimize");
-
-		const kept = new Map<string, DeclaredFamily>();
-		for (const [name, { lowering }] of context.lowered) {
-			const ir = optimized.get(name)!;
-			if (ir.kind === "closure" && !created.has(name)) continue;
-			kept.set(name, { ir, owner: lowering.owner, revisits: optional.get(name)! });
-		}
-		const described = describesCalls ? describeCalls(kept) : NO_CALLS;
-		const place = (position: number) =>
-			relativePosition(unit.origin, sourceOffsetOf(position));
-		// What a program does with the global object and `Intl` selects its installers. A
-		// running program has them already.
-		const objects = runtimeSource
-			? NO_FLOW
-			: describeFlow(kept, place, options.mutablePrimordials === true);
-		const [standing] = kept.keys();
-
-		const summaries: Array<LoweredSummary> = [];
-		const positions = new Map<string, PositionTable>();
-		const callSites = new Map<string, CallSites>();
-		for (const [name, { lowering, exported }] of context.lowered) {
-			const ir = optimized.get(name)!;
-			if (!kept.has(name)) {
-				// Optimization removed every creation site, so the family has nothing to emit.
-				optimized.delete(name);
-				continue;
-			}
-			const table = positionTable(
-				ir,
-				unit,
-				lowering.initializers,
-				context.names,
-				callbacks.get(name),
-			);
-			positions.set(name, table);
-			const calls = described.get(name);
-			if (calls !== undefined) callSites.set(name, calls.sites);
-			const copy = copyableBody(
-				ir,
-				table,
-				(family) => familySymbol(id, role, family),
-				limits.copy,
-			);
-			summaries.push(
-				summarize(
-					ir,
-					exported,
-					lowering.owner,
-					unit.identity,
-					table,
-					copy === undefined ? calls?.calls : { ...calls?.calls, copy },
-					calls?.sites ?? [],
-					{ revisits: optional.get(name)!.left, growth: growth.get(name)! },
-					{
-						global: objects.global.filter(({ family }) => family === name),
-						intl: objects.intl.filter(({ family }) => family === name),
-						methods: objects.methods.filter(({ family }) => family === name),
-						place,
-						flow: name === standing ? objects.flow : undefined,
-					},
-				),
-			);
-		}
-		return {
-			summaries,
-			lowered: optimized,
-			positions,
-			callSites,
-			revisits: new Map([...kept].map(([name, { revisits }]) => [name, revisits.left])),
-			growth,
-		};
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
@@ -3546,288 +3347,6 @@ function analyze(
 		}
 		return primitives;
 	}
-
-	function summarize(
-		ir: FamilyIr,
-		exported: boolean,
-		owner: string | null,
-		declaration: string,
-		positions: PositionTable,
-		calls: FamilyCalls | undefined,
-		callSites: CallSites,
-		left: OptionalWork,
-		objects: ObjectUses,
-	): LoweredSummary {
-		const consumes: Array<{ specifier: string; imported: string }> = [];
-		const reads: Array<FamilySummary["reads"][number]> = [];
-		const closures: Array<string> = [];
-		let importMeta = false;
-		let createdRequires = false;
-		const globals = new Map<string, { optional: boolean; at?: UseAt }>();
-		const useGlobal = (
-			name: string,
-			optional: boolean,
-			index = ir.length,
-			why?: string,
-		) => {
-			const known = globals.get(name);
-			if (known === undefined) globals.set(name, { optional, ...useAt(index, why) });
-			else known.optional &&= optional;
-		};
-		const useAt = (index: number, why?: string): { at?: UseAt } => {
-			if (index >= ir.length) return {};
-			const position = positionOf(ir, index);
-			if (position < 0) return {};
-			const at = objects.place(position);
-			return { at: why === undefined ? at : [...at, why] };
-		};
-		const seen = new Set<string>();
-		if (ir.name === MODULE_BODY)
-			for (const specifier of hostInitializers)
-				useGlobal(
-					hostImportKey(
-						specifier,
-						specifier.startsWith("maligator:") ? NODE_HOST_NAMESPACE : "default",
-					),
-					false,
-				);
-		if (ir.name === COMMONJS_WRAPPER) {
-			for (const { require } of imports) {
-				if (require === undefined) continue;
-				const specifier = canonicalHostSpecifier(require);
-				if (hostImportSlot(specifier, "default") >= 0)
-					useGlobal(hostImportKey(specifier, "default"), false);
-			}
-		}
-		const first = (key: string) => {
-			if (seen.has(key)) return false;
-			seen.add(key);
-			return true;
-		};
-		for (let index = 0; index < ir.length; index++) {
-			const op = ir.op[index]!;
-			const a = ir.a[index]!;
-			if (op === Op.Call) {
-				const callee = ir.callees[a]!;
-				if (callee.kind === "import" && first(`call ${a}`))
-					consumes.push({ specifier: callee.specifier, imported: callee.imported });
-			} else if (op === Op.CallValue && ir.op[a] === Op.ConstantRead) {
-				const ref = ir.constantRefs[ir.a[a]!]!;
-				if (
-					ref.specifier !== null &&
-					!ref.namespace &&
-					!ref.dynamic &&
-					first(`call-read ${ir.a[a]}`)
-				)
-					consumes.push({ specifier: ref.specifier, imported: ref.name });
-			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
-				const { specifier, name, namespace, deferred, dynamic } = ir.constantRefs[a]!;
-				if (dynamic) useGlobal("import.meta", false);
-				if (first(JSON.stringify([specifier, name, namespace, deferred, dynamic])))
-					reads.push({
-						specifier,
-						name,
-						...(namespace ? { namespace } : {}),
-						...(deferred ? { deferred } : {}),
-						...(dynamic ? { dynamic } : {}),
-					});
-			} else if (op === Op.Closure && first(`closure ${a}`)) {
-				closures.push(ir.closures[a]!);
-			} else if (op === Op.Global) {
-				// Uses of the global object itself are followed to its members below.
-				if (ir.names[a] !== GLOBAL_OBJECT)
-					useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof, index);
-			} else if (op === Op.SetGlobal) {
-				useGlobal(ir.names[a]!, false, index);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "attachCreatedRequire") {
-				createdRequires = true;
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
-				importMeta = true;
-				useGlobal("import.meta", false, index);
-			} else if (
-				op === Op.Runtime &&
-				(RUNTIME[a]?.name === "importRegisteredModule" ||
-					RUNTIME[a]?.name === "importModuleRequest")
-			) {
-				useGlobal("import.meta", false, index);
-				// The request finds a built-in only among those the program installs.
-				const source = ir.operands[ir.b[index]!]!;
-				if (ir.op[source] === Op.String) {
-					const specifier = canonicalHostSpecifier(ir.names[ir.a[source]!]!);
-					if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0)
-						useGlobal(hostImportKey(specifier, NODE_HOST_NAMESPACE), false, index);
-				}
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
-				useGlobal("JSON", false, index);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "newDisposeCapability") {
-				// Declarations use the stack's GC hooks even without a constructor read.
-				useGlobal("DisposableStack", false, index);
-			} else if (
-				op === Op.Runtime &&
-				(RUNTIME[a]?.name === "regexpLiteral" || RUNTIME[a]?.name === "regexpShared")
-			) {
-				useGlobal("RegExp", false, index);
-			} else if (op === Op.MathCall) {
-				useGlobal("Math", false, index);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "bigintLiteral") {
-				// The literal needs the BigInt implementation even without a global read.
-				useGlobal("BigInt", false, index);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "assetHandle") {
-				useGlobal("maligator:assets", false, index);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "hostRead") {
-				const slot = ir.operands[ir.b[index]!]!;
-				const entry = HOST_IMPORTS[ir.constants[ir.a[slot]!]!]!;
-				useGlobal(hostImportKey(entry.specifier, entry.imported), false, index);
-			}
-		}
-		// The program may test for any of these before it uses them, so none is required.
-		for (const { name, index, why } of objects.global)
-			useGlobal(name ?? GLOBAL_OBJECT, true, index, why);
-		return {
-			name: ir.name,
-			...(importMeta ? { importMeta: true as const } : {}),
-			// The loader of a file read at run time passes a `require` of its own.
-			...(ir.name === COMMONJS_WRAPPER && !loaded ? { requires: true as const } : {}),
-			...(createdRequires ? { createdRequires: true as const } : {}),
-			symbol: familySymbol(id, role, ir.name),
-			kind: ir.kind,
-			owner,
-			exported,
-			params: ir.params,
-			...(ir.name === MODULE_BODY && optionalInitializer
-				? { optionalInitializer: true }
-				: {}),
-			...(ir.name === ENTRY_LAUNCHER && initializesImports
-				? { initializesImports: true }
-				: {}),
-			body:
-				options.digest?.(
-					codeInputs(
-						ir,
-						positions,
-						callSites,
-						left,
-						ir.kind === "module" ? moduleCells : 0,
-					),
-				) ?? "",
-			declaration,
-			consumes,
-			reads,
-			...memberReads(ir, lateTables),
-			closures,
-			globals: [...globals]
-				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-				.map(([name, use]) => ({ name, ...use })),
-			languageMembers: runtimeSource
-				? []
-				: languageMembers(ir, objects).map(({ name, index, why }) => ({
-						name,
-						...useAt(index, why),
-					})),
-			...(objects.flow === undefined ? {} : { flow: objects.flow }),
-			...(calls === undefined ? {} : { calls }),
-			operations: ir.length,
-			blocks: ir.blocks,
-		};
-	}
-}
-
-/** `FamilySummary.members` of a body, with `late` the other cells that can hold a constant object. */
-function memberReads(
-	ir: FamilyIr,
-	late: ReadonlySet<string>,
-): Pick<FamilySummary, "members"> {
-	const found = new Map<
-		string,
-		{
-			readonly specifier: string | null;
-			readonly name: string;
-			readonly fields: Set<string>;
-		}
-	>();
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.GetNamed) continue;
-		const object = ir.a[index]!;
-		let specifier: string | null = null;
-		let name: string;
-		if (ir.op[object] === Op.ConstantRead) {
-			const ref = ir.constantRefs[ir.a[object]!]!;
-			if (ref.specifier === null || ref.namespace || ref.dynamic) continue;
-			({ specifier, name } = ref);
-		} else if (ir.op[object] === Op.ModuleRead) {
-			name = ir.names[ir.b[object]!]!;
-			if (!isDeclaredCell(ir.c[object]!) && !late.has(name)) continue;
-		} else continue;
-		const key = `${specifier ?? ""}\t${name}`;
-		let reads = found.get(key);
-		if (reads === undefined)
-			found.set(key, (reads = { specifier, name, fields: new Set() }));
-		reads.fields.add(ir.names[ir.b[index]!]!);
-	}
-	if (found.size === 0) return {};
-	return {
-		members: [...found.values()].map(({ specifier, name, fields }) => ({
-			specifier,
-			name,
-			fields: [...fields].sort(),
-		})),
-	};
-}
-
-/** What a declaration does with the global object and `Intl`, as far as one family shows it. */
-interface ObjectUses {
-	readonly global: ReadonlyArray<NamedUse>;
-	readonly intl: ReadonlyArray<NamedUse>;
-	readonly methods: ReadonlyArray<NamedUse>;
-	readonly flow: ValueFlow | undefined;
-	place(offset: number): readonly [line: number, column: number];
-}
-
-/** What a family may still spend on optional work once its declaration is optimized. */
-interface OptionalWork {
-	readonly revisits: number;
-	readonly growth: Growth;
-}
-
-/**
- * A family's canonical body together with its position table, the row each operation
- * that may throw reports, the operations of each described call, and the optional work it
- * has left, which together decide its code. The calls belong here because another family of
- * the declaration can change which of them ask for the same callee. What is left follows
- * from the family's size before optimization, which the body no longer shows.
- */
-function codeInputs(
-	ir: FamilyIr,
-	table: PositionTable,
-	callSites: CallSites,
-	{ revisits, growth }: OptionalWork,
-	moduleCells: number,
-): Uint8Array {
-	const { rows, names, copied = [] } = table;
-	const words = [moduleCells, revisits, growth.operations, growth.bytes, rows.length];
-	for (const row of rows) words.push(row);
-	words.push(positionRow(table, ir.entry));
-	const reported = words.push(0);
-	for (let index = 0; index < ir.length; index++)
-		if (mayThrow(ir.op[index]!)) words.push(positionRow(table, ir.position[index]!));
-	words[reported - 1] = words.length - reported;
-	words.push(callSites.length);
-	for (const sites of callSites) {
-		words.push(sites.length);
-		for (const site of sites) words.push(site);
-	}
-	const text: Array<string> = [];
-	words.push(names.length);
-	for (const { row, kind, text: name } of names) {
-		words.push(row, kind);
-		text.push(name);
-	}
-	words.push(copied.length);
-	for (const { symbol, caller } of copied) {
-		words.push(caller);
-		text.push(symbol);
-	}
-	return canonicalBytes(ir, words, text);
 }
 
 /** The parameters of Node's CommonJS wrapper, which a top-level lexical declaration cannot repeat. */
@@ -3995,18 +3514,6 @@ function lineStarts(text: string): Int32Array {
 		starts.push(at + 1);
 	}
 	return Int32Array.from(starts);
-}
-
-/** The 1-based line and 0-based UTF-16 column of a source offset. */
-function locate(starts: Int32Array, offset: number): SourceOrigin {
-	let low = 0;
-	let high = starts.length;
-	while (high - low > 1) {
-		const middle = (low + high) >>> 1;
-		if (starts[middle]! <= offset) low = middle;
-		else high = middle;
-	}
-	return { line: low + 1, column: offset - starts[low]! };
 }
 
 function exportName(node: ESTree.Identifier | ESTree.Literal): string {
@@ -5727,7 +5234,7 @@ let activeLoweringLap: ((stage: string) => void) | undefined;
 
 /** Lowers one family: the entry body, a function declaration or an arrow function. */
 class FamilyLowering {
-	readonly initializers: Array<{ start: number; end: number; kind: number }> = [];
+	readonly #initializers: Array<LoweredFamily["initializers"][number]> = [];
 	readonly builder: SsaBuilder;
 	readonly name: string;
 	readonly kind: FamilyKind;
@@ -5737,6 +5244,7 @@ class FamilyLowering {
 	/** In a closure: the owner bindings it reads. */
 	readonly captures = new Set<Binding>();
 	readonly #context: ModuleContext;
+	readonly #output: DeclarationOutput;
 	readonly #outer: FamilyLowering | undefined;
 	readonly #scopes: Array<Map<string, Binding>> = [];
 	readonly #scopeContexts = new WeakMap<Map<string, Binding>, BindingContext>();
@@ -5803,11 +5311,13 @@ class FamilyLowering {
 
 	constructor(
 		context: ModuleContext,
+		declaration: DeclarationOutput,
 		header: FamilyHeader,
 		outer: FamilyLowering | null,
 		receiver = false,
 	) {
 		this.#context = context;
+		this.#output = declaration;
 		this.name = header.name;
 		this.kind = header.kind;
 		this.owner = outer?.name ?? null;
@@ -6605,9 +6115,10 @@ class FamilyLowering {
 		lap?.("ssa");
 		const ir = this.builder.finish(this.#strict);
 		lap?.("finish");
-		this.#context.lowered.set(this.name, {
+		this.#output.families.set(this.name, {
 			ir,
-			lowering: this,
+			owner: this.owner,
+			initializers: this.#initializers,
 			exported,
 		});
 	}
@@ -9420,7 +8931,7 @@ class FamilyLowering {
 
 	/** Keeps how V8 names what the operation at `position` uses, for the position table. */
 	#nameValue(kind: keyof typeof PositionName, position: number, name: string): void {
-		const names = this.#context.names[PositionName[kind]]!;
+		const names = this.#output.names[PositionName[kind]];
 		// A tagged template has the position of a call that gives its tag.
 		const same = !names.has(position) || names.get(position) === name;
 		names.set(position, same ? name : undefined);
@@ -10316,6 +9827,7 @@ class FamilyLowering {
 		this.closures.add(name);
 		const child = new FamilyLowering(
 			this.#context,
+			this.#output,
 			{
 				name,
 				kind: "closure",
@@ -10630,7 +10142,7 @@ class FamilyLowering {
 
 	/** A class static block has a variable scope and completion of its own. */
 	#staticBlock(block: ESTree.StaticBlock): void {
-		this.initializers.push({
+		this.#initializers.push({
 			start: block.start ?? 0,
 			end: block.end ?? 0,
 			kind: PositionInitializer.static,
@@ -10739,7 +10251,7 @@ class FamilyLowering {
 		this.#initializingField = true;
 		for (const { node, key } of fields) {
 			const position = node.start ?? 0;
-			this.initializers.push({
+			this.#initializers.push({
 				start: position,
 				end: node.end ?? position,
 				kind: node.static ? PositionInitializer.static : PositionInitializer.instance,
@@ -10896,6 +10408,7 @@ class FamilyLowering {
 		this.closures.add(name);
 		const child = new FamilyLowering(
 			this.#context,
+			this.#output,
 			{
 				name,
 				kind: "closure",
