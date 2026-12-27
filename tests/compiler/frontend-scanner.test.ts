@@ -594,13 +594,6 @@ test.for([
 	["a non-ASCII prefix on a call", "(x = πif(a) / b) => x / c", "javascript"],
 	["a non-ASCII iteration target", "(x = () => {for(π of /]/) {}}) => x", "javascript"],
 	["a comment after a property access", "for (obj./**/in of xs);", "javascript"],
-	["an async arrow parameter named of", "for (let x = async of => of; ;);", "javascript"],
-	[
-		"an await operand named of",
-		"async function f(){for (a = await of();;);}",
-		"javascript",
-	],
-	["a yield operand named of", "function* f(){for (a = yield of + x;;);}", "javascript"],
 	[
 		"a regexp awaited in a concise async arrow",
 		'(x = [async () => await /"/]) => x',

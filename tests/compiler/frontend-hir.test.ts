@@ -21,10 +21,8 @@ import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
-import { parseProgram } from "../../src/compiler/frontend/parser.ts";
-import type { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
-import { BodyWriter } from "../../src/compiler/frontend/writer.ts";
+import { BodyWriter, limit } from "../../src/compiler/frontend/writer.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { VerificationError } from "../../src/compiler/verify-ssa.ts";
 import { candidateModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
@@ -67,9 +65,13 @@ test("a restored dynamic import literal can contain an unpaired surrogate", () =
 		.not.toThrow();
 });
 
-test("a field span beyond the HIR operand budget reports a source limit", () => {
+test("a field span can cross the inline operand boundary", () => {
 	const source = `class X { x${" ".repeat(8388606)}; }`;
-	expect(parseProgram(source, MODULE)).toMatchObject({ kind: "limit", start: 10 });
+	const { program, names } = parsed(source);
+	const reader = new BodyReader(program.body, names);
+	while (reader.next() && reader.op !== HirOp.Field);
+	expect([reader.op, reader.position, reader.operand]).toEqual([HirOp.Field, 10, 8_388_608]);
+	expect(() => verifyFunction(program, names)).not.toThrow();
 });
 
 test("verifying sibling functions is independent of the host argument count", () => {
@@ -141,12 +143,39 @@ test("attaching a detached body rejects a missing name even in a sparse array", 
 		.toThrow(VerificationError);
 });
 
-test("the smallest and the largest operand survive in 24 bits", () => {
+test("narrow and wide operands decode at the same logical program counters", () => {
 	const { names, writer } = writerOfF();
-	const operands = [-MAX_OPERAND - 1, -1, 0, MAX_OPERAND];
+	const operands = [-2_147_483_648, -8_388_608, -1, 0, 8_388_607, 8_388_608, 2_147_483_647];
 	for (const operand of operands) writer.emit(HirOp.SmallInt, operand, 1);
-	const reader = new BodyReader(writer.seal(FACTS), names);
-	expect(operands.map(() => reader.next() && reader.operand)).toEqual(operands);
+	const other = new NameTable(0);
+	const reader = new BodyReader(attach(detach(writer.seal(FACTS), names), other), other);
+	expect(operands.map(() => reader.next() && [reader.op, reader.operand, reader.position]))
+		.toEqual(operands.map((operand) => [HirOp.SmallInt, operand, 1]));
+	reader.seek(5);
+	expect([reader.pc, reader.operand]).toEqual([5, 8_388_608]);
+});
+
+test("backpatching an operand to its inline form removes its wide entry", () => {
+	const { names, writer } = writerOfF();
+	writer.emit(HirOp.SmallInt, 8_388_608, 1);
+	expect(writer.settle(0, 23)).toBe(8_388_608);
+	writer.emit(HirOp.Return, 0, 1);
+	const body = writer.seal(FACTS);
+	expect(() => verifyHir(body, names)).not.toThrow();
+	const reader = new BodyReader(body, names);
+	expect([reader.next(), reader.operand]).toEqual([true, 23]);
+	expect(body.length).toBe(reader.plan);
+});
+
+test("a restored wide operand cannot have two entries at one program counter", () => {
+	const { names, writer } = writerOfF();
+	writer.emit(HirOp.SmallInt, 8_388_608, 1);
+	writer.emit(HirOp.Return, 0, 1);
+	const body = writer.seal(FACTS);
+	const invalid = new Int32Array(body.length + 2);
+	invalid.set(body);
+	invalid.set(body.subarray(body.length - 2), body.length);
+	expect(() => verifyHir(invalid, names)).toThrow(VerificationError);
 });
 
 test.for([MAX_OPERAND + 1, -MAX_OPERAND - 2, 1.5, Number.NaN])(
@@ -157,27 +186,16 @@ test.for([MAX_OPERAND + 1, -MAX_OPERAND - 2, 1.5, Number.NaN])(
 	},
 );
 
-test.for([
-	["names", (writer: BodyWriter, index: number) => writer.name(index, 30)],
-	["bindings", (writer: BodyWriter) => writer.local(1, LocalKind.variable, 30)],
-	["outer names", (writer: BodyWriter) => writer.outer(1, 30)],
-	["constants", (writer: BodyWriter) => writer.constant(1.5, 30)],
-] as const)(
-	"a function with more %s than operands can tell apart is a limit",
-	([what, add]) => {
-		const { writer } = writerOfF();
-		const fill = () => {
-			for (let index = 0; index <= MAX_OPERAND + 1; index++) add(writer, index);
-		};
-		expect(fill).toThrow(
-			expect.objectContaining({
-				kind: "limit",
-				start: 30,
-				message: expect.stringContaining(`${MAX_OPERAND + 1} ${what}`) as string,
-			}) as Rejection,
-		);
-	},
-);
+test("the first count beyond the table budget yields a source limit", () => {
+	expect(() => limit(2_147_483_647, "names", 30)).not.toThrow();
+	expect(() => limit(2_147_483_648, "names", 30)).toThrow(
+		expect.objectContaining({
+			kind: "limit",
+			start: 30,
+			message: "A function can have at most 2147483647 names",
+		}),
+	);
+});
 
 test("an operation that is taken back leaves the stack size of those that stay", () => {
 	const { names, writer } = writerOfF();

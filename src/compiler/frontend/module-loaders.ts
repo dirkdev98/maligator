@@ -669,6 +669,7 @@ export function moduleLoaders(
 			const at = origin + reader.position;
 			switch (op) {
 				case HirOp.ReadBinding:
+				case HirOp.PeekBinding:
 				case HirOp.CalleeBinding:
 				case HirOp.EscapedCalleeBinding:
 					give(read(binding(reader, frame, operand), at), at);

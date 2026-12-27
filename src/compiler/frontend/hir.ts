@@ -8,8 +8,8 @@ import type { NameTable } from "./names.ts";
  * Operations are in postfix order: operands come before their operator, so one walk with an
  * operand stack evaluates a body in source order. An operation is a word, with its opcode in
  * the low 8 bits and a signed 24-bit operand above them, and a UTF-16 offset from the start of
- * the function. The sign is for names that the function doesn't declare. There is no wide form:
- * a body that needs a larger operand is rejected as too large.
+ * the function. The sign is for names that the function doesn't declare. A wider signed operand
+ * keeps its low bits in the word and its full value in a sparse suffix indexed by operation.
  *
  * Code that runs only sometimes, or again, is a region: a run of operations that one operation
  * starts and another one ends, which can start the next region at once. The first has the
@@ -766,12 +766,12 @@ export function popsOf({ pops, operand: kind }: Operation, operand: number): num
 	return kind === OperandKind.arguments ? pops + operand : pops;
 }
 
-export const MAX_OPERAND = 2 ** 23 - 1;
+export const MAX_INLINE_OPERAND = 2 ** 23 - 1;
+export const MAX_OPERAND = 2 ** 31 - 1;
 
+/** Encodes the operation word, including the low 24 bits of a wide operand. */
 export function encode(op: HirOp, operand: number): number {
-	const shifted = operand << 8;
-	if (shifted >> 8 !== operand) throw new RangeError(`no operand can be ${operand}`);
-	return op | shifted;
+	return op | (operand << 8);
 }
 
 /** The fixed fields a sealed body starts with. */
@@ -929,8 +929,8 @@ export function isLexical(kind: number): boolean {
 }
 
 /**
- * The finished HIR of one function: header, words, positions, locals, outer names, names and
- * constants in one exact range. Positions count from the start of the function and names from
+ * The finished HIR of one function, including any wide operands after the closure plan.
+ * Positions count from the start of the function and names from
  * the first one it uses, so the same text gives the same body wherever it is in a module. Only
  * the names themselves are numbers of a table that others share, which `detach` replaces by
  * their text.
@@ -982,7 +982,20 @@ export function verifyLayout(body: SealedBody): void {
 	if (body.length < HEADER_LENGTH) fail("the header is cut off");
 	for (let field = 0; field < HEADER_LENGTH; field++)
 		if (body[field]! < 0) fail(`header field ${field} is negative`);
-	if (body.length !== layoutOf(body).length) fail("the tables don't fill the body");
+	const { length } = layoutOf(body);
+	if (body.length < length || (body.length - length) % 2 !== 0)
+		fail("the tables don't fill the body");
+	let previous = -1;
+	for (let at = length; at < body.length; at += 2) {
+		const pc = body[at]!;
+		const operand = body[at + 1]!;
+		if (pc <= previous || pc >= body[Header.operations]!)
+			fail(`invalid wide operand index ${pc}`);
+		const inline = (operand << 8) >> 8;
+		if (inline === operand || inline !== body[HEADER_LENGTH + pc]! >> 8)
+			fail(`invalid wide operand at @${pc}`);
+		previous = pc;
+	}
 }
 
 /** A body was read with another name table than the one that its names are in. */
@@ -1011,7 +1024,7 @@ export class BodyReader {
 
 	constructor(body: SealedBody, table: NameTable) {
 		if (body[Header.table] !== table.id) throw new NameTableError(body, table);
-		const { positions, locals, outers, names, constants, plan } = layoutOf(body);
+		const { positions, locals, outers, names, constants, plan, length } = layoutOf(body);
 		this.#body = body;
 		this.#table = table;
 		this.positions = positions;
@@ -1020,6 +1033,18 @@ export class BodyReader {
 		this.names = names;
 		this.constants = constants;
 		this.plan = plan;
+		if (length < body.length) this.#readWideOperands(length);
+	}
+
+	#readWideOperands(from: number): void {
+		const wide = new Map<number, number>();
+		const body = this.#body;
+		for (let at = from; at < body.length; at += 2)
+			wide.set(body[at]!, body[at + 1]!);
+		// The ordinary accessor stays a single load, including for random seeks.
+		Object.defineProperty(this, "operand", {
+			get: () => wide.get(this.pc) ?? body[this.#at]! >> 8,
+		});
 	}
 
 	/** Goes on to the next operation, if there is one. */
@@ -1178,15 +1203,20 @@ export function detach(body: SealedBody, table: NameTable): DetachedBody {
  */
 export function attach({ body, names }: DetachedBody, table: NameTable): SealedBody {
 	verifyLayout(body);
-	if (!Array.isArray(names as unknown)) fail("the names aren't an array");
+	if (!isNameArray(names)) fail("the names aren't all texts");
 	if (names.length !== body[Header.names])
 		fail(`${names.length} texts for ${body[Header.names]} names`);
-	for (let index = 0; index < names.length; index++)
-		if (typeof names[index] !== "string") fail("the names aren't all texts");
 	const attached = Int32Array.from(body);
 	attached[Header.table] = table.id;
 	const { names: first } = new BodyReader(attached, table);
 	for (const [index, text] of names.entries())
 		attached[first + index] = (table.intern(text) << 1) | (attached[first + index]! & 1);
 	return attached;
+}
+
+function isNameArray(names: unknown): boolean {
+	if (!Array.isArray(names)) return false;
+	for (let index = 0; index < names.length; index++)
+		if (typeof names[index] !== "string") return false;
+	return true;
 }

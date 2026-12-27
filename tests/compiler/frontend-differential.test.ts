@@ -57,7 +57,7 @@ function requests(goal: Goal, source: string, options?: AnalyzeOptions): Array<s
 function runtimeCalls(ir: FamilyIr, name: string): Array<ReadonlyArray<number>> {
 	return Array.from(ir.op, (op, index) => ({ op, index })).flatMap(({ op, index }) =>
 		op === Op.Runtime && RUNTIME[ir.a[index]!]!.name === name
-			? [Array.from(ir.operands.subarray(ir.b[index]!, ir.b[index]! + ir.c[index]!))]
+			? [Array.from(ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!))]
 			: [],
 	);
 }
@@ -196,6 +196,7 @@ test.each<Verdict>([
 	["module", "typescript", "function* pack(): void;"],
 	["module", "typescript", "class Crate { get size() }"],
 	["module", "typescript", "class Crate { constructor() with () }"],
+	["module", "typescript", "class Crate<> {}"],
 	["module", "typescript", "crate as any = size;"],
 	["module", "typescript", "[crate as any = size] = list;"],
 ])("rejects what an engine or TypeScript doesn't take: %s %s %s", (...given) => {
@@ -296,6 +297,18 @@ describe("where the frontends differ", () => {
 		expect(familiesOf("module", source).get("<module>")!.closures).toEqual([
 			"<module>/size",
 		]);
+	});
+
+	test("a function in a field has the `this` of whichever `super()` of an `if` ran", () => {
+		const source =
+			"class Crate extends Box { constructor(size) { if (size) super(size); else super(1); } read = () => this.size; }";
+		const families = familiesOf("module", source);
+		// Each `super()` gives the object its fields, so each makes the function.
+		for (const name of ["read", "read#2"]) {
+			const ir = families.get(`<module>/<class Crate>/${name}`)!;
+			expect(ir.bindings).toEqual(["this"]);
+			expect(runtimeCalls(ir, "rawContext")).toHaveLength(1);
+		}
 	});
 
 	test("what follows the first argument of `async()` is at its own place", () => {

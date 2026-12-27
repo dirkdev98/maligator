@@ -674,6 +674,18 @@ export const turn = function spin(ship: Ship, times: number) {
 };
 `;
 
+	const beacon = "export const beacon = 1;\n";
+	const pier = `export function pier(ship) {
+	return { __proto__: ship, moor() { return super.moor(); } };
+}
+`;
+	const crane = `function crane(hoist) {
+	function hoist() {}
+	return () => hoist--;
+}
+export { crane };
+`;
+
 	// The text of the function that is named stays, and so does all that its names stand for.
 	describe.each<{
 		edit: string;
@@ -713,6 +725,18 @@ export const turn = function spin(ship: Ship, times: number) {
 			stays: "turn",
 			before: loop,
 			after: loop.replace("hull: Hull", "hull: spin"),
+		},
+		{
+			edit: "above an object whose methods use `super`",
+			stays: "pier",
+			before: pier,
+			after: `${beacon}${pier}`,
+		},
+		{
+			edit: "above the first function, which has a function in place of a parameter",
+			stays: "crane",
+			before: crane,
+			after: `${beacon}${crane}`,
 		},
 	])(
 		"gives what a clean job gives after an edit $edit",

@@ -157,6 +157,11 @@ test.each([
 	["the arguments of a function", "() => { arguments = LOADER; };", sourceNodeModuleIds],
 	["a `var` with a name of the wrapper", "var exports = LOADER;", []],
 	["the variable of a loop", "var load; for (load of [LOADER]);", sourceNodeModuleIds],
+	[
+		"the object of a `with` that can take a compound assignment",
+		"var load = LOADER; with (crate) load += 1;",
+		sourceNodeModuleIds,
+	],
 ])("a loader that %s gets links what its uses can load", (_target, source, expected) => {
 	const factory = 'crate.createRequire("/parcel.cjs")';
 	for (const { shape } of load(source.replace("LOADER", factory), true))

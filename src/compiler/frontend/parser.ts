@@ -24,7 +24,7 @@ import {
 	HirOp,
 	isControlFlow,
 	LocalKind,
-	MAX_OPERAND,
+	MAX_INLINE_OPERAND,
 	MemberFlag,
 	MemberKind,
 	OPERATIONS,
@@ -1108,8 +1108,7 @@ class Parser {
 		this.#closure(written, start);
 		this.#depth -= FUNCTION_LEVELS;
 		this.#start = start;
-		const { text, previousEnd } = this.#scanner;
-		this.#end = this.#typeEdits?.endWithout(text, previousEnd) ?? previousEnd;
+		this.#end = this.#scanner.previousEnd;
 		this.#shape = Shape.arrow;
 		return Grammar.done;
 	}
@@ -1497,7 +1496,7 @@ class Parser {
 			this.#use(HirOp.Link, binder.outerName(slot), binder.outerPosition(slot));
 		binder.capture(open.writer, start);
 		const index = (open.functions ??= []).push(written) - 1;
-		limit(index, "functions", start);
+		limit(index + 1, "functions", start);
 		open.writer.emit(HirOp.Function, index, start);
 	}
 
@@ -3642,7 +3641,10 @@ class Parser {
 						scanner.scan();
 						if (this.#types?.tryExpressionTypeArguments() && !this.#at(Token.OpenParen))
 							throw this.#invalid("Expected '(' after optional-call type arguments");
-						if (!this.#at(Token.OpenParen)) this.#link(chain !== 0, this.#end);
+						if (!this.#at(Token.OpenParen)) {
+							const end = this.#typeEdits?.endWithout(scanner.text, this.#end) ?? this.#end;
+							this.#link(chain !== 0, end);
+						}
 					}
 					const { token, tokenStart } = scanner;
 					if (token === Token.OpenBracket) {
@@ -4614,7 +4616,7 @@ class Parser {
 			case Token.NumericLiteral: {
 				this.#rejectOctal();
 				const value = scanner.numberValue();
-				if (Number.isInteger(value) && value <= MAX_OPERAND)
+				if (Number.isInteger(value) && value <= MAX_INLINE_OPERAND)
 					writer.emit(HirOp.SmallInt, value, tokenStart);
 				else writer.emit(HirOp.Number, writer.constant(value, tokenStart), tokenStart);
 				break;
@@ -5309,10 +5311,7 @@ class Parser {
 		}
 		if (!hasValue) {
 			const end = this.#fieldEnd(nameEnd, annotationAt, isModifier, false);
-			const span = end - start;
-			if (span > MAX_OPERAND)
-				throw new Rejection("limit", `A field can span at most ${MAX_OPERAND} UTF-16 code units`, start, end);
-			writer.emit(HirOp.Field, span, start);
+			writer.emit(HirOp.Field, end - start, start);
 			return Grammar.done;
 		}
 		// Only its end tells whether it is the one of before.

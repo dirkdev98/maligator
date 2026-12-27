@@ -320,9 +320,7 @@ export function lowerCandidateModule(
 				repeatedSlots.has(slot) ||
 				provisional.writes.has(name) ||
 				provisional.nestedWrites.has(name) ||
-				facts.some(
-					({ writes, nestedWrites }) => writes?.has(name) || nestedWrites?.has(name),
-				)
+				facts.some(({ writes }) => writes?.has(name))
 			)
 				continue;
 			enumLiterals.set(literal.from, literal);
@@ -466,8 +464,7 @@ export function lowerCandidateModule(
 	for (const slot of program.capturedSlots) mentioned.add(reader.bindingName(slot));
 	for (const fact of facts) {
 		for (const name of fact.names) mentioned.add(name);
-		for (const written of [fact.writes, fact.nestedWrites])
-			if (written !== undefined) for (const name of written) nestedWrites.add(name);
+		for (const name of fact.writes ?? []) nestedWrites.add(name);
 	}
 	const single = new Set<string>();
 	if (!moduleEval) {

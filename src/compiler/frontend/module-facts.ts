@@ -17,11 +17,12 @@ import type { FunctionHir, SealedBody } from "./hir.ts";
 import type { EmbedRead, ModuleEmbeds } from "./module-embed.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
+import { Context } from "./resident.ts";
 
 interface Mentions {
 	readonly names: ReadonlySet<string>;
+	/** What a whole function and those in it assign. A part of one doesn't tell. */
 	readonly writes?: ReadonlySet<string>;
-	readonly nestedWrites?: ReadonlySet<string>;
 	readonly directEval: boolean;
 }
 
@@ -92,18 +93,20 @@ export function moduleMentions(
 	const known = isWhole ? wholeMentions.get(root.body) : undefined;
 	if (known !== undefined) return spelled(known, source, origin);
 	const found = new FoundMentions(table, source);
-	found.pending.push({ written: root, origin });
-	for (let own = true; found.pending.length > 0; own = false) {
+	const readsTables = embeds === undefined || embeds.size === 0;
+	const own = embeds?.get(root.body);
+	if (range === undefined && skip === undefined && own === undefined)
+		found.addFunction(root, origin, readsTables);
+	else found.addPart(root, origin, range, own, skip, readsTables);
+	while (found.pending.length > 0) {
 		const { written, origin } = found.pending.pop()!;
 		const rewritten = embeds?.get(written.body);
-		if (rewritten === undefined && (!own || (range === undefined && skip === undefined)))
-			found.addBody(written, origin, own);
-		else if (own) found.addPart(written, origin, range, rewritten, skip);
+		if (rewritten === undefined) found.addBody(written, origin);
 		else found.addPart(written, origin, undefined, rewritten, undefined, false);
 	}
-	const { names, writes, nestedWrites, directEval } = found;
+	const { names, writes, directEval } = found;
 	const constructors = found.constructors.map((at) => at - origin);
-	const mentions = { names, writes, nestedWrites, directEval, constructors };
+	const mentions = { names, writes, directEval, constructors };
 	if (isWhole) wholeMentions.set(root.body, mentions);
 	return spelled(mentions, source, origin);
 }
@@ -197,15 +200,33 @@ export function moduleWrites(
 	return { writes, nestedWrites, directEval };
 }
 
+/**
+ * Whether the tables of a function and of those in it have all that they mention. The key of a
+ * constructor, `new.target` and `import.meta` are in none, but the text tells where none can be.
+ */
+function isInTables(
+	written: FunctionHir,
+	source: string | undefined,
+	origin: number,
+): boolean {
+	const { body, context = Context.importMeta } = written;
+	if (source === undefined || (context & Context.importMeta) !== 0) return false;
+	const text = source.slice(origin, origin + body[Header.length]!);
+	return !(
+		text.includes("constructor") ||
+		text.includes("target") ||
+		text.includes("\\u")
+	);
+}
+
 /** Collects the mentions of a function or a part of one, and of the functions in it. */
 class FoundMentions implements Mentions {
 	readonly names = new Set<string>();
 	/** Where the keys called `constructor` are. */
 	readonly constructors: Array<number> = [];
 	writes: Set<string> | undefined;
-	nestedWrites: Set<string> | undefined;
 	directEval = false;
-	/** The functions that are still to be added. */
+	/** The functions of which the operations are still to be read. */
 	readonly pending: Array<{ readonly written: FunctionHir; readonly origin: number }> =
 		[];
 	readonly #table: NameTable;
@@ -218,34 +239,37 @@ class FoundMentions implements Mentions {
 		if (collected.length < table.size) collected = new Int32Array(2 * table.size);
 	}
 
-	/**
-	 * Adds all of a function. Its tables have the names that it spells, so that the operations
-	 * only have to tell what is in none of those.
-	 */
-	addBody(written: FunctionHir, origin: number, own: boolean): void {
+	/** Adds a function and those in it, now if their tables are enough and that `isAllowed`. */
+	addFunction(written: FunctionHir, origin: number, isAllowed: boolean): void {
+		if (!isAllowed || !isInTables(written, this.#source, origin)) {
+			this.pending.push({ written, origin });
+			return;
+		}
+		const functions = [written];
+		while (functions.length > 0) {
+			const { body, functions: inner } = functions.pop()!;
+			this.#addTables(new BodyReader(body, this.#table));
+			for (const written of inner) if (!isImplicit(written)) functions.push(written);
+		}
+	}
+
+	/** Adds all of a function, whose operations only have to tell what is in no table. */
+	addBody(written: FunctionHir, origin: number): void {
 		const reader = new BodyReader(written.body, this.#table);
-		const names = reader.header(Header.names);
-		for (let index = 0; index < names; index++)
-			if (reader.isIdentifier(index)) this.#add(reader.tableName(index));
-		const elements = new ClassElements();
+		this.#addTables(reader);
+		let hasImplicit = false;
 		while (reader.next()) {
 			switch (reader.op) {
-				case HirOp.Function:
-					elements.isImplicit = this.#addFunction(written, reader, origin);
+				case HirOp.Function: {
+					const inner = written.functions[reader.operand]!;
+					hasImplicit = isImplicit(inner);
+					if (!hasImplicit)
+						this.pending.push({ written: inner, origin: origin + reader.position });
 					break;
+				}
 				case HirOp.Member:
-					if (elements.isConstructor(reader.operand))
+					if (!hasImplicit && (reader.operand & 7) === MemberKind.constructor)
 						this.constructors.push(origin + reader.position);
-					break;
-				case HirOp.Class:
-				case HirOp.ClassBody:
-				case HirOp.EndClass:
-					elements.enter(reader.op);
-					break;
-				case HirOp.WriteBinding:
-				case HirOp.SetBinding:
-				case HirOp.UpdateBinding:
-					this.#addWrite(reader, own && !elements.isInside);
 					break;
 				case HirOp.EvalCallee:
 					this.directEval = true;
@@ -265,11 +289,12 @@ class FoundMentions implements Mentions {
 		range: MentionRange | undefined,
 		rewritten: ReadonlyMap<number, EmbedRead> | undefined,
 		skipped: ReadonlyMap<number, number> | undefined,
-		own = true,
+		readsTables: boolean,
 	): void {
 		const reader = new BodyReader(written.body, this.#table);
 		const { names } = this;
 		if (range === undefined) {
+			this.#addWrites(reader);
 			const index = reader.header(Header.name);
 			if (reader.isIdentifier(index)) this.#add(reader.tableName(index));
 		} else if (
@@ -286,7 +311,7 @@ class FoundMentions implements Mentions {
 			}
 		}
 		if (range !== undefined) reader.seek(range.from - 1);
-		const elements = new ClassElements();
+		let hasImplicit = false;
 		while (reader.next() && (range === undefined || reader.pc < range.to)) {
 			const next = skipped?.get(reader.pc);
 			if (next !== undefined) {
@@ -301,17 +326,16 @@ class FoundMentions implements Mentions {
 			}
 			const { op, operand } = reader;
 			switch (op) {
-				case HirOp.Function:
-					elements.isImplicit = this.#addFunction(written, reader, origin);
+				case HirOp.Function: {
+					const inner = written.functions[operand]!;
+					hasImplicit = isImplicit(inner);
+					if (!hasImplicit)
+						this.addFunction(inner, origin + reader.position, readsTables);
 					break;
+				}
 				case HirOp.Member:
-					if (elements.isConstructor(operand))
+					if (!hasImplicit && (operand & 7) === MemberKind.constructor)
 						this.constructors.push(origin + reader.position);
-					break;
-				case HirOp.Class:
-				case HirOp.ClassBody:
-				case HirOp.EndClass:
-					elements.enter(op);
 					break;
 				// The function that comes next spells the name itself.
 				case HirOp.Link:
@@ -358,19 +382,13 @@ class FoundMentions implements Mentions {
 					break;
 				default: {
 					const kind = OPERATIONS[op]!.operand;
-					if (kind === OperandKind.binding) {
+					if (kind === OperandKind.binding)
 						this.#add(
 							reader.tableName(
 								operand < 0 ? reader.outerName(~operand) : reader.localName(operand),
 							),
 						);
-						if (
-							op === HirOp.WriteBinding ||
-							op === HirOp.SetBinding ||
-							op === HirOp.UpdateBinding
-						)
-							this.#addWrite(reader, own && !elements.isInside);
-					} else if (
+					else if (
 						kind === OperandKind.local &&
 						reader.isIdentifier(reader.localName(operand))
 					)
@@ -392,28 +410,31 @@ class FoundMentions implements Mentions {
 		this.names.add(isImport ? "import" : "new").add(isImport ? "meta" : "target");
 	}
 
-	/** Returns whether it is an implicit constructor, whose receiver the source doesn't spell. */
-	#addFunction(written: FunctionHir, reader: BodyReader, origin: number): boolean {
-		const child = written.functions[reader.operand]!;
-		const isImplicit = (child.body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
-		if (!isImplicit)
-			this.pending.push({ written: child, origin: origin + reader.position });
-		return isImplicit;
+	#addTables(reader: BodyReader): void {
+		const names = reader.header(Header.names);
+		for (let index = 0; index < names; index++)
+			if (reader.isIdentifier(index)) this.#add(reader.tableName(index));
+		this.directEval ||=
+			(reader.header(Header.flags) & BodyFlag.containsDirectEval) !== 0;
+		this.#addWrites(reader);
 	}
 
-	#addWrite(reader: BodyReader, isDirect: boolean): void {
-		const { operand } = reader;
-		if (!reader.isAssigned(operand)) return;
-		const name = reader.bindingName(operand);
-		if (isDirect) (this.writes ??= new Set()).add(name);
-		else (this.nestedWrites ??= new Set()).add(name);
+	/** A derived constructor also assigns `this`, which no binding of a module is called. */
+	#addWrites(reader: BodyReader): void {
+		const locals = reader.header(Header.locals);
+		for (let operand = -reader.header(Header.outers); operand < locals; operand++)
+			if (reader.isAssigned(operand))
+				(this.writes ??= new Set()).add(reader.bindingName(operand));
 	}
 }
 
-/** Where a walk over the operations of a function is among the elements of the classes in it. */
+/** Whether a function is a constructor whose receiver the source doesn't spell. */
+function isImplicit({ body }: FunctionHir): boolean {
+	return (body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
+}
+
+/** Where a walk over the operations of a module is among the elements of the classes in it. */
 class ClassElements {
-	/** Whether the last function is the constructor of a class that the source has none for. */
-	isImplicit = false;
 	/** Per open class, innermost last: whether its elements have started. */
 	#open: Array<boolean> | undefined;
 	#started = 0;
@@ -426,15 +447,10 @@ class ClassElements {
 		const open = (this.#open ??= []);
 		if (op === HirOp.Class) open.push(false);
 		else if (op === HirOp.EndClass) this.#started -= Number(open.pop() === true);
-		// A part of a function can start after the class that it is in.
-		else if (open.length > 0) {
+		else {
 			open[open.length - 1] = true;
 			this.#started++;
 		}
-	}
-
-	isConstructor(operand: number): boolean {
-		return (operand & 7) === MemberKind.constructor && !this.isImplicit;
 	}
 }
 

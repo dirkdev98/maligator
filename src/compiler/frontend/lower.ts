@@ -73,6 +73,7 @@ import { emitArrayRead } from "./expressions-array-methods.ts";
 import { isMethod as isObjectMethod, ObjectLiteral } from "./expressions-object.ts";
 import { formalParameters } from "./expressions-parameters.ts";
 import type { FormalParameters } from "./expressions-parameters.ts";
+import { Context } from "./resident.ts";
 import { planSpreadCalls, SpreadArguments } from "./expressions-spread.ts";
 import type { SpreadCalls } from "./expressions-spread.ts";
 import { emitTemplateSite, TemplateLiteral } from "./expressions-template.ts";
@@ -319,8 +320,11 @@ class FunctionLowering implements PrivateScope {
 	#tied = NONE;
 	/** What a function that calls itself last goes back to, instead of calling itself. */
 	#loop: Loop | undefined;
-	/** The families of the functions that it has made, and how many of those have no name. */
-	#families: Set<string> | undefined;
+	/**
+	 * The families of the functions that it has made, with the last number that a second one of
+	 * that name got, and how many of those have no name.
+	 */
+	#families: Map<string, number> | undefined;
 	#anonymous = 0;
 	readonly #moduleBody: ModuleBodyPlacement | undefined;
 	#script: ScriptBody | undefined;
@@ -393,7 +397,9 @@ class FunctionLowering implements PrivateScope {
 		this.#parentPc = parentPc;
 		this.#declaration = declaration;
 		this.#written = written;
-		const plan = planOf(reader);
+		const plan = this.#receiverSlot === undefined
+			? planOf(reader)
+			: planWithReceiver(planOf(reader), reader, this.#receiverSlot, member);
 		this.#plan = moduleBody === undefined
 			? plan
 			: planInModule(plan, reader, moduleBody.skip, moduleBody.lexicalVariables);
@@ -2577,11 +2583,14 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	#familyCalled(label: string): string {
-		const families = ((this.host ?? this).#families ??= new Set());
+		const families = ((this.host ?? this).#families ??= new Map());
 		const first = `${this.family}/${label}`;
 		let family = first;
-		for (let number = 2; families.has(family); number++) family = `${first}#${number}`;
-		families.add(family);
+		let number = families.get(first) ?? 1;
+		while (families.has(family)) family = `${first}#${++number}`;
+		families.set(family, 1);
+		// A table of functions can have thousands with one name, and every number before is taken.
+		if (family !== first) families.set(first, number);
 		return family;
 	}
 
@@ -2771,6 +2780,36 @@ function receiverOf(reader: BodyReader): number {
 	let slot = reader.header(Header.locals) - 1;
 	while (reader.localKind(slot) !== LocalKind.receiver) slot--;
 	return slot;
+}
+
+/**
+ * The plan of a derived constructor. One of two `super()`s in it, such as those of an `if`, gives
+ * `this` a value where a function in a field can already have the one of the other, so that needs
+ * a cell. The parser has the plan before it has the fields.
+ */
+function planWithReceiver(
+	plan: ClosurePlan,
+	reader: BodyReader,
+	slot: number,
+	member: ClassFunction | undefined,
+): ClosurePlan {
+	const { variables } = plan;
+	if (variables.some((cell) => cell.slot === slot)) return plan;
+	const isTaken = member?.instance?.fields.some(({ value }) =>
+		value?.written.functions.some(
+			({ body, context = 0 }) =>
+				(body[Header.flags]! & BodyFlag.arrow) !== 0 && (context & Context.receiver) !== 0,
+		),
+	);
+	if (isTaken !== true) return plan;
+	const { pc } = reader;
+	let calls = 0;
+	reader.seek(-1);
+	while (reader.next()) if (reader.op === HirOp.SuperCall) calls++;
+	reader.seek(pc);
+	if (calls < 2) return plan;
+	const cells = [...variables, { slot, captured: 0 }];
+	return { ...plan, variables: cells.sort((left, right) => left.slot - right.slot) };
 }
 
 /** Whether the object of the access whose key is the current operation is `this`. */

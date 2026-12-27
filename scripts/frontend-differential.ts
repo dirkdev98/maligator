@@ -6,12 +6,14 @@ import { parseArgs } from "node:util";
 import { parseModule, parseScript } from "meriyah";
 import type { ImportRecord } from "../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
+import { mayWriteLockedTyped } from "../src/compiler/frontend/module-locked-writes.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
 import { NameTable } from "../src/compiler/frontend/names.ts";
 import { CommonJSParameter } from "../src/compiler/graph.ts";
 import type { FamilyIr } from "../src/compiler/ir.ts";
 import { Op } from "../src/compiler/ir.ts";
 import { LOCKED_MEMBERS } from "../src/compiler/locked-members.generated.ts";
+import { mayWriteLocked } from "../src/compiler/locked-write-policy.ts";
 import { optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
 import type { LoweredDeclaration } from "../src/compiler/lowered-declaration.ts";
 import { EMBED_SOURCE_MODULE, sourceNodeModuleIds } from "../src/compiler/node-host.ts";
@@ -333,15 +335,44 @@ function withFamilies(
 	return { ...module, declarations };
 }
 
-/** Without the number that tells the declarations of one name apart. */
+/**
+ * With numbers in the order in which a function names them for the declarations of one name, so
+ * that a use of another one of them in it still differs. Which variable of the function around
+ * it a function gets is in the operations of that.
+ */
 function withoutNumbers(module: LoweredModule): LoweredModule {
-	const plain = <Value>(value: Value) =>
-		typeof value === "string" ? value.replace(/#\d+$/, "") : value;
-	return withFamilies(module, (ir) => ({
-		...ir,
-		bindings: ir.bindings.map(plain),
-		vectors: ir.vectors.map((vector) => vector.map(plain)),
-	}));
+	return withFamilies(module, (ir) => {
+		const numbers = new Map<string, Map<string, number>>();
+		const plain = <Value>(value: Value) => {
+			if (typeof value !== "string") return value;
+			const name = value.replace(/#\d+$/, "");
+			const known = numbers.get(name) ?? new Map<string, number>();
+			numbers.set(name, known.set(value, known.get(value) ?? known.size + 1));
+			return `${name}#${known.get(value)}`;
+		};
+		return {
+			...ir,
+			bindings: ir.bindings.map(plain),
+			vectors: ir.vectors.map((vector) => vector.map(plain)),
+		};
+	});
+}
+
+function withSortedNames(module: LoweredModule): LoweredModule {
+	const sorted = <Kinds extends object>(names: Kinds): Kinds =>
+		Object.assign([], names, {
+			...Object.values(names).map(
+				(places: ReadonlyMap<number, unknown>) =>
+					new Map([...places].sort(([left], [right]) => left - right)),
+			),
+		});
+	return {
+		...module,
+		declarations: module.declarations.map((declaration) => ({
+			...declaration,
+			names: sorted(declaration.names),
+		})),
+	};
 }
 
 const sourceNodeModules: ReadonlySet<string> = new Set(sourceNodeModuleIds);
@@ -447,6 +478,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			),
 	},
 	{
+		name: "an empty list of types is no TypeScript, though it can be erased",
+		covers: (input, found) => isTyped(input) && found.candidate.startsWith("rejects"),
+		rewrite: ({ text }) => text.replace(/<\s*>/g, (list) => " ".repeat(list.length)),
+	},
+	{
 		name: "the type eraser takes a case in parentheses for the head of an arrow",
 		covers: (input, found) => isTyped(input) && found.control.startsWith("rejects"),
 		rewrite: ({ text }) => text.replace(/\bcase\s*(?=\()/g, "case 0, "),
@@ -496,6 +532,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	{
 		name: "declarations of one name have the numbers of their place in the source",
 		without: withoutNumbers,
+	},
+	{
+		name: "the names at places in the source are looked up by place, in whatever order they are",
+		covers: (_input, { path }) => /\.names\.\d+\.keys$/.test(path),
+		without: withSortedNames,
 	},
 	{
 		name: "the body of a for-in loop comes before what it goes over",
@@ -617,6 +658,27 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 				: undefined,
 	},
 	{
+		name: "a function in a field can take the this of either of two super calls",
+		covers: (_input, { candidate, control }) =>
+			candidate === "accepts" &&
+			/^crashes: .*`this` changes after a closure/.test(control),
+	},
+	{
+		name: "the cell of a class comes before what an optional call in parentheses needs",
+		rewrite: ({ text }) =>
+			text.includes("?.") ? text.replace(/\((?=\s*class\b)/g, "(0, ") : undefined,
+	},
+	{
+		name: "a block at the start of a file opens before the list of what the file disposes of",
+		rewrite: ({ text }) =>
+			/^\S/.test(text) && /\busing\b/.test(text) ? ` ${text}` : undefined,
+	},
+	{
+		name: "a call that names a file starts at its callee in parentheses, not at those",
+		covers: (_input, { path }) => path.startsWith("$.outline.workerRequests"),
+		rewrite: withoutCalleeParentheses,
+	},
+	{
 		name: "a tag that is module.require in parentheses starts at those",
 		rewrite: ({ goal, text }) =>
 			goal === "commonjs"
@@ -661,6 +723,7 @@ export function exclusionOf(
 	input: SourceInput,
 	found: Difference,
 	policy: Policy = {},
+	rounds = 3,
 ): string | undefined {
 	const others: Array<Exclusion> = [];
 	for (const exclusion of EXCLUSIONS) {
@@ -670,7 +733,18 @@ export function exclusionOf(
 		if (isEqualIn(input, [exclusion], policy)) return name;
 		others.push(exclusion);
 	}
-	return isEqualIn(input, others, policy) ? SEVERAL : undefined;
+	if (isEqualIn(input, others, policy)) return SEVERAL;
+	// What a program is rejected for hides the differences of its records.
+	const text = others.reduce(
+		(last, { rewrite }) => rewrite?.({ ...input, text: last }) ?? last,
+		input.text,
+	);
+	if (text === input.text || rounds === 0) return undefined;
+	const next = { ...input, text };
+	const left = differenceOf(next, policy);
+	if (left?.path === found.path && left.candidate === found.candidate) return undefined;
+	if (left === undefined) return undefined;
+	return exclusionOf(next, left, policy, rounds - 1) && SEVERAL;
 }
 
 /** Whether the frontends accept a program and agree on it in the form that `exclusions` give it. */
@@ -690,15 +764,17 @@ function isEqualIn(
 	const written = { ...input, text };
 	const isSame =
 		text === input.text && exclusions.every((each) => each.without === undefined);
+	if (isSame || differenceOf(written, policy, { without }) !== undefined) return false;
+	const outcome = observe(written, () =>
+		lowerCandidateModule(input.file, "dependency", text, {
+			...analyzeOptions(input.goal),
+			...policy,
+		}),
+	);
+	// A form that isn't valid code would hide what differs. What the host lacks is told later.
 	return (
-		!isSame &&
-		differenceOf(written, policy, { without }) === undefined &&
-		observe(written, () =>
-			lowerCandidateModule(input.file, "dependency", text, {
-				...analyzeOptions(input.goal),
-				...policy,
-			}),
-		).status === "accepted"
+		outcome.status === "accepted" ||
+		(outcome.status === "rejected" && outcome.kind === "unsupported")
 	);
 }
 
@@ -807,12 +883,19 @@ function withoutLoopValues(input: SourceInput): string | undefined {
 	return ends.length === 0 ? undefined : text;
 }
 
+/** What parentheses and braces have in them, to a depth that written programs seldom pass. */
+const NESTED = Array.from({ length: 5 }).reduce<string>(
+	(inner) => String.raw`(?:[^(){}]|\(${inner}*\)|\{${inner}*\})`,
+	"[^(){}]",
+);
+const OVERLOAD = new RegExp(
+	String.raw`(\bfunction\s*|[{;}]\s*(?:static\s+)?)(\*|[gs]et\b)(?=\s*(?:[\w$]+|"[^"]*"|'[^']*'|\[[^[\]]*\])\s*\(${NESTED}*\)\s*(?::[^{}=;]*)?(?:[;}\n]|$))`,
+	"g",
+);
+
 /** The program without the `*`, `get` or `set` of each function that has no body. */
 function withoutOverloads({ text }: SourceInput): string {
-	return text.replace(
-		/(\bfunction\s*|[{;}]\s*(?:static\s+)?)(\*|[gs]et\b)(?=\s*(?:[\w$]+|"[^"]*"|'[^']*'|\[[^[\]]*\])\s*\((?:[^(){}]|\{[^{}]*\}|\([^()]*\))*\)\s*(?::[^{}=;]*)?(?:[;}\n]|$))/g,
-		"$1 ",
-	);
+	return text.replace(OVERLOAD, "$1 ");
 }
 
 /** The program with a `let` for each class declaration and for what each `catch` gets. */
@@ -836,6 +919,19 @@ function withoutLoaderNames(input: SourceInput): string | undefined {
 			insert(name.start, "$0", name.end);
 			insert(part("body")!.start + 1, ` let ${written} = $0;`);
 		}
+	});
+}
+
+/** The program with blanks for the parentheses around a name or a member that is called. */
+function withoutCalleeParentheses(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, start, children: [callee] }, insert) => {
+		if (kind !== "CallExpression" || callee === undefined || callee.start === start)
+			return;
+		if (callee.kind !== "Identifier" && callee.kind !== "MemberExpression") return;
+		const ahead = input.text.slice(start, callee.start);
+		const behind = /^[\s)]*/.exec(input.text.slice(callee.end))![0];
+		insert(start, ahead.replaceAll("(", " "), callee.start);
+		insert(callee.end, behind.replaceAll(")", " "), callee.end + behind.length);
 	});
 }
 
@@ -866,6 +962,7 @@ function withoutClassDeclarations(input: SourceInput): string | undefined {
 	return edited(input, ({ kind, start, end, children }, insert) => {
 		const name = children.find(({ field }) => field === "id");
 		if (kind !== "ClassDeclaration" || name === undefined) return;
+		if (/\bdefault\s*$/.test(input.text.slice(0, start))) return;
 		insert(start, `let ${input.text.slice(name.start, name.end)} = `);
 		insert(end, ";");
 	});
@@ -1028,7 +1125,9 @@ function edited(
  */
 function withoutKeyLoops(input: SourceInput): string | undefined {
 	const isVariable = isVariables.bind(undefined, input);
+	const writesLocked = mayWriteLocked(input.text) || mayWriteLockedTyped(input.text);
 	const isListed = ({ kind, start, end }: SyntaxSpan) =>
+		(writesLocked && /^(?:Assignment|Update)Expression$/.test(kind)) ||
 		kind === "TaggedTemplateExpression" ||
 		kind === "MetaProperty" ||
 		kind === "ImportExpression" ||

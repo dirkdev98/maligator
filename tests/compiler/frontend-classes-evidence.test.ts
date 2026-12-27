@@ -69,6 +69,12 @@ test.each([
 		"class-pattern-binding-order",
 	],
 	[
+		"class bindings in an object pattern",
+		"function open() { const { a = class Tin { read() { return Tin; } } } = { a: class Tin { read() { return Tin; } } }; return a; }",
+		classBindingOrderComparison,
+		"class-pattern-binding-order",
+	],
+	[
 		"class bindings in a field",
 		field,
 		classBindingOrderComparison,
@@ -88,6 +94,30 @@ test.each([
 		"literal-array-slice-with-shadowed-array",
 	],
 	["an arguments label", label, argumentsRecordComparison, "arguments-label-in-control"],
+	[
+		"a strict arguments label",
+		"function open(a) { 'use strict'; arguments: { break arguments; } return a; }",
+		argumentsRecordComparison,
+		"arguments-label-in-control",
+	],
+	[
+		"an arguments label with a parameter default",
+		"function open(a = 1) { arguments: { break arguments; } return a; }",
+		argumentsRecordComparison,
+		"arguments-label-in-control",
+	],
+	[
+		"an escaped arguments label",
+		String.raw`function open(a) { argum\u0065nts: { break argum\u0065nts; } return a; }`,
+		argumentsRecordComparison,
+		"arguments-label-in-control",
+	],
+	[
+		"a literal slice with an enclosing block's Array binding",
+		"function open() { { const Array = 1; return function copy(a) { [].slice.call(arguments); return a; }; } }",
+		argumentsRecordComparison,
+		"literal-array-slice-with-shadowed-array",
+	],
 	[
 		"a parameter-named alias",
 		mappingAlias,
@@ -180,6 +210,16 @@ test("a global Array declaration does not qualify as a local slice shadow", () =
 		...ir,
 		constants: ir.constants.map((value) => value + 1),
 	}));
+	expect(firstDifference(changed, control)).toBeDefined();
+	expect(argumentsRecordComparison(input, changed, control)).toBeUndefined();
+});
+
+test("an Array declaration in another block does not qualify as a slice shadow", () => {
+	const source =
+		"function open(a) { { let Array = 1; } [].slice.call(arguments); return a; }";
+	const { input, candidate, control } = declarations(source);
+	const { candidate: unshadowed } = declarations(source.replace("Array", "Arrax"));
+	const changed = { ...candidate, families: unshadowed.families };
 	expect(firstDifference(changed, control)).toBeDefined();
 	expect(argumentsRecordComparison(input, changed, control)).toBeUndefined();
 });

@@ -333,7 +333,11 @@ function declarationKey({ name, start }: LoweredDeclaration) {
 	return `${name}@${start}`;
 }
 
-function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): WholeComparison {
+function compareWhole(
+	input: SourceInput,
+	totals: Totals,
+	evalPolicy?: true,
+): WholeComparison {
 	const pair = {
 		candidate: observe(input, () => lowerCandidate(input, evalPolicy)),
 		control: observe(input, () => lowerControl(input, evalPolicy)),
@@ -394,6 +398,7 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 			"$.createdRequireSites",
 		);
 	const rows = [];
+	const projectedDeclarations = new Map<LoweredDeclaration, LoweredDeclaration>();
 	const mayDeleteSuper = input.text.includes("super") && input.text.includes("delete");
 	for (const name of new Set([...actual.keys(), ...expected.keys()])) {
 		const left = actual.get(name);
@@ -425,7 +430,10 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 				{ candidate, control },
 			);
 		let reference = deletedSuper ?? right;
-		const recordExclusions = (projected: { control: LoweredDeclaration; exclusions: ReadonlySet<string> }) => {
+		const recordExclusions = (projected: {
+			control: LoweredDeclaration;
+			exclusions: ReadonlySet<string>;
+		}) => {
 			reference = projected.control;
 			for (const name of projected.exclusions)
 				if (!exclusions.includes(name)) exclusions.push(name);
@@ -443,21 +451,32 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 			}
 		}
 		if ("before" in row && row.before !== undefined && /\.ir\./.test(row.before)) {
-			const cells = argumentsRecordComparison(input, left, reference) ??
+			const cells =
+				argumentsRecordComparison(input, left, reference) ??
 				staticBlockCellComparison(input, left, reference);
 			if (cells !== undefined) {
 				recordExclusions(cells);
 				row = compare(reference);
 			}
 		}
+		if (reference !== right) projectedDeclarations.set(right, reference);
 		accountFunctions(totals, row, countFunctions(right));
 		rows.push({ name, ...row });
 	}
 	const report = fileRow(file, rows, before);
 	if (report.status !== "bothAccepted") return { ...report, exclusions };
+	const outlineControl =
+		projectedDeclarations.size === 0
+			? control
+			: {
+					...control,
+					declarations: control.declarations.map(
+						(record) => projectedDeclarations.get(record) ?? record,
+					),
+				};
 	const outlines = {
 		candidate: observe(input, () => analyzeLoweredModule(candidate).outline),
-		control: observe(input, () => analyzeLoweredModule(control).outline),
+		control: observe(input, () => analyzeLoweredModule(outlineControl).outline),
 	};
 	return {
 		...report,
