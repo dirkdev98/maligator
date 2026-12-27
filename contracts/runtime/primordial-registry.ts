@@ -121,197 +121,42 @@ export const PRIMORDIAL_EXCLUDED_INTRINSICS = [
 	"MAL_INTRINSIC_CJS_REQUIRE",
 ] as const;
 
-/** What a producer must prove about the receiver before it calls a direct operation. */
-export type DirectBuiltinReceiverProof =
-	| "fresh-array"
-	| "fresh-map"
-	| "fresh-set"
-	| "fresh-weak-map"
-	| "fresh-weak-set"
-	| "intrinsic-object"
-	| "primitive-boolean"
-	| "primitive-number"
-	| "primitive-string";
-
-export interface DirectBuiltinOperation {
-	readonly receiverProof: DirectBuiltinReceiverProof;
-	/** The producer still evaluates extra arguments but omits them from the call. */
-	readonly forwardedArgumentLimit?: number;
-	/** The runtime's enum member for the operation. */
-	readonly cOperation: string;
-}
-
-/**
- * Builtin calls the runtime can execute without a property lookup or callback seam,
- * keyed by the builtin's canonical path. The runtime's direct-call ordinal is the
- * declaration index.
- */
+/** C enum members keyed by canonical builtin ID, ordered by direct-call ordinal. */
 export const DIRECT_BUILTIN_OPERATIONS = {
-	"String.prototype.split": {
-		receiverProof: "primitive-string",
-		forwardedArgumentLimit: 2,
-		cOperation: "MAL_DIRECT_BUILTIN_STRING_SPLIT",
-	},
-	"Array.prototype.push": {
-		receiverProof: "fresh-array",
-		cOperation: "MAL_DIRECT_BUILTIN_ARRAY_PUSH",
-	},
-	"Array.prototype.pop": {
-		receiverProof: "fresh-array",
-		forwardedArgumentLimit: 0,
-		cOperation: "MAL_DIRECT_BUILTIN_ARRAY_POP",
-	},
-	"Object.hasOwn": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 2,
-		cOperation: "MAL_DIRECT_BUILTIN_OBJECT_HAS_OWN",
-	},
-	"Object.is": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 2,
-		cOperation: "MAL_DIRECT_BUILTIN_OBJECT_IS",
-	},
-	"String.prototype.charCodeAt": {
-		receiverProof: "primitive-string",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_STRING_CHAR_CODE_AT",
-	},
-	"Map.prototype.get": {
-		receiverProof: "fresh-map",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_MAP_GET",
-	},
-	"Map.prototype.set": {
-		receiverProof: "fresh-map",
-		forwardedArgumentLimit: 2,
-		cOperation: "MAL_DIRECT_BUILTIN_MAP_SET",
-	},
-	"Map.prototype.has": {
-		receiverProof: "fresh-map",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_MAP_HAS",
-	},
-	"Map.prototype.delete": {
-		receiverProof: "fresh-map",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_MAP_DELETE",
-	},
-	"Set.prototype.add": {
-		receiverProof: "fresh-set",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_SET_ADD",
-	},
-	"Set.prototype.has": {
-		receiverProof: "fresh-set",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_SET_HAS",
-	},
-	"Set.prototype.delete": {
-		receiverProof: "fresh-set",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_SET_DELETE",
-	},
-	"WeakMap.prototype.get": {
-		receiverProof: "fresh-weak-map",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_MAP_GET",
-	},
-	"WeakMap.prototype.set": {
-		receiverProof: "fresh-weak-map",
-		forwardedArgumentLimit: 2,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_MAP_SET",
-	},
-	"WeakMap.prototype.has": {
-		receiverProof: "fresh-weak-map",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_MAP_HAS",
-	},
-	"WeakMap.prototype.delete": {
-		receiverProof: "fresh-weak-map",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_MAP_DELETE",
-	},
-	"WeakSet.prototype.has": {
-		receiverProof: "fresh-weak-set",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_SET_HAS",
-	},
-	"WeakSet.prototype.add": {
-		receiverProof: "fresh-weak-set",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_SET_ADD",
-	},
-	"WeakSet.prototype.delete": {
-		receiverProof: "fresh-weak-set",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_WEAK_SET_DELETE",
-	},
-	"Object.keys": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_OBJECT_KEYS",
-	},
-	"Object.values": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_OBJECT_VALUES",
-	},
-	"Number.isNaN": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_NUMBER_IS_NAN",
-	},
-	"Number.isFinite": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_NUMBER_IS_FINITE",
-	},
-	"Number.isInteger": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_NUMBER_IS_INTEGER",
-	},
-	"Number.isSafeInteger": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_NUMBER_IS_SAFE_INTEGER",
-	},
-	"Number.prototype.valueOf": {
-		receiverProof: "primitive-number",
-		forwardedArgumentLimit: 0,
-		cOperation: "MAL_DIRECT_BUILTIN_NUMBER_VALUE_OF",
-	},
-	"Boolean.prototype.valueOf": {
-		receiverProof: "primitive-boolean",
-		forwardedArgumentLimit: 0,
-		cOperation: "MAL_DIRECT_BUILTIN_BOOLEAN_VALUE_OF",
-	},
-	"Date.now": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 0,
-		cOperation: "MAL_DIRECT_BUILTIN_DATE_NOW",
-	},
-	"Date.parse": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_DATE_PARSE",
-	},
-	"Date.UTC": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 7,
-		cOperation: "MAL_DIRECT_BUILTIN_DATE_UTC",
-	},
-	"ArrayBuffer.isView": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_ARRAY_BUFFER_IS_VIEW",
-	},
-	"JSON.isRawJSON": {
-		receiverProof: "intrinsic-object",
-		forwardedArgumentLimit: 1,
-		cOperation: "MAL_DIRECT_BUILTIN_JSON_IS_RAW_JSON",
-	},
-} as const satisfies Record<string, DirectBuiltinOperation>;
+	"String.prototype.split": "MAL_DIRECT_BUILTIN_STRING_SPLIT",
+	"Array.prototype.push": "MAL_DIRECT_BUILTIN_ARRAY_PUSH",
+	"Array.prototype.pop": "MAL_DIRECT_BUILTIN_ARRAY_POP",
+	"Object.hasOwn": "MAL_DIRECT_BUILTIN_OBJECT_HAS_OWN",
+	"Object.is": "MAL_DIRECT_BUILTIN_OBJECT_IS",
+	"String.prototype.charCodeAt": "MAL_DIRECT_BUILTIN_STRING_CHAR_CODE_AT",
+	"Map.prototype.get": "MAL_DIRECT_BUILTIN_MAP_GET",
+	"Map.prototype.set": "MAL_DIRECT_BUILTIN_MAP_SET",
+	"Map.prototype.has": "MAL_DIRECT_BUILTIN_MAP_HAS",
+	"Map.prototype.delete": "MAL_DIRECT_BUILTIN_MAP_DELETE",
+	"Set.prototype.add": "MAL_DIRECT_BUILTIN_SET_ADD",
+	"Set.prototype.has": "MAL_DIRECT_BUILTIN_SET_HAS",
+	"Set.prototype.delete": "MAL_DIRECT_BUILTIN_SET_DELETE",
+	"WeakMap.prototype.get": "MAL_DIRECT_BUILTIN_WEAK_MAP_GET",
+	"WeakMap.prototype.set": "MAL_DIRECT_BUILTIN_WEAK_MAP_SET",
+	"WeakMap.prototype.has": "MAL_DIRECT_BUILTIN_WEAK_MAP_HAS",
+	"WeakMap.prototype.delete": "MAL_DIRECT_BUILTIN_WEAK_MAP_DELETE",
+	"WeakSet.prototype.has": "MAL_DIRECT_BUILTIN_WEAK_SET_HAS",
+	"WeakSet.prototype.add": "MAL_DIRECT_BUILTIN_WEAK_SET_ADD",
+	"WeakSet.prototype.delete": "MAL_DIRECT_BUILTIN_WEAK_SET_DELETE",
+	"Object.keys": "MAL_DIRECT_BUILTIN_OBJECT_KEYS",
+	"Object.values": "MAL_DIRECT_BUILTIN_OBJECT_VALUES",
+	"Number.isNaN": "MAL_DIRECT_BUILTIN_NUMBER_IS_NAN",
+	"Number.isFinite": "MAL_DIRECT_BUILTIN_NUMBER_IS_FINITE",
+	"Number.isInteger": "MAL_DIRECT_BUILTIN_NUMBER_IS_INTEGER",
+	"Number.isSafeInteger": "MAL_DIRECT_BUILTIN_NUMBER_IS_SAFE_INTEGER",
+	"Number.prototype.valueOf": "MAL_DIRECT_BUILTIN_NUMBER_VALUE_OF",
+	"Boolean.prototype.valueOf": "MAL_DIRECT_BUILTIN_BOOLEAN_VALUE_OF",
+	"Date.now": "MAL_DIRECT_BUILTIN_DATE_NOW",
+	"Date.parse": "MAL_DIRECT_BUILTIN_DATE_PARSE",
+	"Date.UTC": "MAL_DIRECT_BUILTIN_DATE_UTC",
+	"ArrayBuffer.isView": "MAL_DIRECT_BUILTIN_ARRAY_BUFFER_IS_VIEW",
+	"JSON.isRawJSON": "MAL_DIRECT_BUILTIN_JSON_IS_RAW_JSON",
+} as const;
 
 export type DirectBuiltinOperationId = keyof typeof DIRECT_BUILTIN_OPERATIONS;
 

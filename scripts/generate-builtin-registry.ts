@@ -27,7 +27,7 @@ export function builtinRegistryFiles(): Array<GeneratedFile> {
 		names.add(name);
 	}
 	const operations = new Set<string>();
-	for (const { cOperation } of Object.values(DIRECT_BUILTIN_OPERATIONS)) {
+	for (const cOperation of Object.values(DIRECT_BUILTIN_OPERATIONS)) {
 		if (operations.has(cOperation))
 			throw new Error(`Duplicate direct builtin operation: ${cOperation}`);
 		operations.add(cOperation);
@@ -55,7 +55,7 @@ export function builtinRegistryFiles(): Array<GeneratedFile> {
 				"",
 				"#ifdef MAL_DIRECT_BUILTIN_OP",
 				...DIRECT_BUILTIN_OPERATION_IDS.map(
-					(id) => `MAL_DIRECT_BUILTIN_OP(${DIRECT_BUILTIN_OPERATIONS[id].cOperation})`,
+					(id) => `MAL_DIRECT_BUILTIN_OP(${DIRECT_BUILTIN_OPERATIONS[id]})`,
 				),
 				"#undef MAL_DIRECT_BUILTIN_OP",
 				"#endif",

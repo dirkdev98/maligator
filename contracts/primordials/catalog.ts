@@ -30,8 +30,6 @@ export type PrimordialNode = readonly [
 
 export const PRIMORDIAL_NODE_LOCKED = 1;
 export const PRIMORDIAL_NODE_CALLABLE = 2;
-export const PRIMORDIAL_NODE_CONSTRUCTABLE = 4;
-export const PRIMORDIAL_NODE_SYMBOL = 8;
 
 export interface PrimordialCatalog {
 	/** Indexed by node number. A removed node leaves a null row behind. */
@@ -43,8 +41,6 @@ export interface PrimordialCatalog {
 export interface KnownOperation {
 	readonly id: string;
 	readonly node: number;
-	readonly constructable: boolean;
-	readonly implementation: string | null;
 }
 
 let operations: ReadonlyArray<KnownOperation> | undefined;
@@ -56,14 +52,7 @@ export function knownOperations(): ReadonlyArray<KnownOperation> {
 	return (operations ??= primordialCatalog().nodes.flatMap((node, index) =>
 		node === null || (node[2] & callable) !== callable
 			? []
-			: [
-					{
-						id: node[0],
-						node: index,
-						constructable: (node[2] & PRIMORDIAL_NODE_CONSTRUCTABLE) !== 0,
-						implementation: node[3],
-					},
-				],
+			: [{ id: node[0], node: index }],
 	));
 }
 
