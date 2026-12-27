@@ -88,14 +88,3 @@ void mal_host_install_node_console_single_hooks(
     (void) launch;
     vm->console_node_hooks = &node_console_single_hooks;
 }
-
-MalHostInstaller mal_runtime_image_personality(
-    const MalRuntimeImage *program, MalHostInstaller selected) {
-    if (selected == mal_host_install_node_web_personality) return selected;
-    for (i32 i = 0; i < program->host_install_count; i++) {
-        MalHostInstaller installer = program->host_installs[i].installer;
-        if (installer == mal_host_install_node_web_personality) return installer;
-        if (installer == mal_host_install_web_personality) selected = installer;
-    }
-    return selected;
-}

@@ -21,7 +21,6 @@
 #include "builtin_promise.h"
 #include "builtin_weak_ref.h"
 #include "function_object.h"
-#include "mal_bridge.h"
 #include "personality.h"
 #include "hex.h"
 #include "heap_string.h"
