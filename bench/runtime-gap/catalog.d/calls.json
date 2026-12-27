@@ -10,7 +10,7 @@
 			"mechanisms": ["native-call-boundary", "receiver-dispatch", "fixed-arity"],
 			"inputShape": "Runtime-key method dispatch with a stable object receiver and two numeric arguments; the target adds this.bias and both arguments.",
 			"unit": "calls",
-			"sourceSeam": "src/compiler/target/render-native-c.ts; runtime/src/vm.c",
+			"sourceSeam": "Runtime-key method call with a receiver and two arguments",
 			"fixture": "cases/call-this-two-args.mjs",
 			"controls": ["call-fixed-sixteen-args"]
 		},
@@ -23,7 +23,7 @@
 			"mechanisms": ["native-call-boundary", "argument-packing", "fixed-arity"],
 			"inputShape": "Opaque stable callee with sixteen positional numeric arguments of known count; only the first varies, and the body adds the first and last.",
 			"unit": "calls",
-			"sourceSeam": "src/compiler/target/render-native-c.ts; runtime/src/vm.c",
+			"sourceSeam": "Indirect call with sixteen positional arguments",
 			"fixture": "cases/call-fixed-sixteen-args.mjs",
 			"controls": ["call-this-two-args"]
 		},
@@ -148,7 +148,7 @@
 			],
 			"inputShape": "An opaque script target receives a freshly evaluated literal argument list through Reflect.apply; the compiler may remove the list and adapter.",
 			"unit": "calls",
-			"sourceSeam": "src/compiler/core/core-known-operations.ts; runtime/src/vm_ops.c",
+			"sourceSeam": "Reflect.apply with a literal argument array",
 			"fixture": "cases/call-literal-apply.mjs",
 			"controls": ["call-array-apply", "call-this-two-args"]
 		},
@@ -166,7 +166,7 @@
 			],
 			"inputShape": "An opaque script constructor receives two literal arguments through Reflect.construct with the default newTarget; results escape into property reads.",
 			"unit": "calls",
-			"sourceSeam": "src/compiler/core/core-known-operations.ts; runtime/src/vm_ops.c",
+			"sourceSeam": "Reflect.construct with a literal argument array",
 			"fixture": "cases/call-literal-construct.mjs",
 			"controls": ["call-literal-apply"]
 		},
@@ -179,7 +179,7 @@
 			"mechanisms": ["constructor-call", "iterable-arguments", "argument-forwarding"],
 			"inputShape": "Opaque script constructor with a positional prefix and dense tails of varying lengths; retained instances preserve values, prototype and new.target.",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/semantic-lowering.ts; runtime/src/vm_ops.c",
+			"sourceSeam": "Constructor forwarding with varying iterable tails",
 			"fixture": "cases/constructor-iterable-retained.mjs",
 			"controls": ["call-literal-construct", "constructor-derived-super-retained"]
 		},
@@ -192,7 +192,7 @@
 			"mechanisms": ["constructor-call", "rest-arguments", "argument-forwarding"],
 			"inputShape": "Opaque constructor receives a prefix and a private rest list through a forwarding activation; retained instances preserve values, prototype and new.target.",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts; runtime/src/vm_ops.c",
+			"sourceSeam": "Constructor forwarding from a rest parameter",
 			"fixture": "cases/constructor-rest-retained.mjs",
 			"controls": ["constructor-iterable-retained", "call-rest-escape"]
 		}

@@ -473,7 +473,7 @@ const other = new Other(seed + 3);`;
 			mechanisms: ["instance-method-hints"],
 			inputShape: `${variant}, 32 prepared receivers`,
 			unit: "method call",
-			sourceSeam: "src/compiler/core/core-instance-method-hints.ts",
+			sourceSeam: "Method calls with unique, unrelated or colliding method names",
 			controls:
 				variant === "collision"
 					? ["method-name-unrelated-control"]
@@ -593,7 +593,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "object-allocation"],
 		inputShape: "exact empty base constructor, retained receiver",
 		unit: "constructed instance",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Construction and retention of an instance of an empty base class",
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
 
@@ -626,7 +626,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "finite-dispatch"],
 		inputShape: "two runtime-selected base constructors, same public layout",
 		unit: "constructed instance",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Construction through a choice of two base classes with matching fields",
 		controls: ["constructor-base-empty-retained"],
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -695,7 +695,8 @@ for (const layout of ["straight", "conditional-same", "conditional-divergent"] a
 			mechanisms: ["constructor-layout", "shape-transition"],
 			inputShape: `${layout} public field stores, retained receiver`,
 			unit: "constructed instance",
-			sourceSeam: "src/compiler/core/core-memory-passes.ts",
+			sourceSeam:
+				"Public field writes during construction with straight or conditional stores",
 			controls: layout === "straight" ? [] : ["constructor-layout-straight-retained"],
 		},
 		`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -738,7 +739,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-layout", "inherited-setter"],
 		inputShape: "derived assignment intercepted by inherited setter",
 		unit: "constructed instance",
-		sourceSeam: "src/compiler/core/core-memory-passes.ts",
+		sourceSeam: "Assignment through an inherited setter during construction",
 		controls: ["constructor-layout-straight-retained"],
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -804,7 +805,8 @@ for (const variant of [
 			mechanisms: ["constructor-call", "escape-analysis", "scalar-replacement"],
 			inputShape: `${variant} two-field base instance`,
 			unit: variant === "direct" ? "field-equivalent sum" : "constructed field sum",
-			sourceSeam: "src/compiler/core/core-memory-passes.ts",
+			sourceSeam:
+				"Two-field sums with local and retained instance variants and a scalar control",
 			controls:
 				variant === "direct"
 					? []
@@ -855,7 +857,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "escape-analysis", "scalar-replacement"],
 		inputShape: "nonescaping two-field base instance with computed values",
 		unit: "constructed field sum",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Computation and use of two base instance fields within one call",
 		controls: ["constructor-scalar-fields-nonescaping"],
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -886,7 +888,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "super-construction", "constructor-layout"],
 		inputShape: "exact derived constructor with base and derived public stores",
 		unit: "constructed instance",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Base and derived field writes through super()",
 		controls: ["constructor-layout-straight-retained"],
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -941,7 +943,7 @@ for (const resultKind of ["primitive", "object"] as const) {
 			mechanisms: ["constructor-call", "constructor-result"],
 			inputShape: `base constructor with explicit ${resultKind} return`,
 			unit: "constructed result",
-			sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+			sourceSeam: "Base constructor returns a primitive or an object",
 			controls: ["constructor-layout-straight-retained"],
 		},
 		`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -985,7 +987,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "constructor-result"],
 		inputShape: "runtime-selected primitive or prepared object return",
 		unit: "constructed result",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Base constructor chooses between a primitive and a prepared object",
 		controls: [
 			"constructor-return-primitive-retained",
 			"constructor-return-object-retained",
@@ -1035,7 +1037,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "new-target"],
 		inputShape: "exact base constructor observing new.target",
 		unit: "constructed instance",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Direct base construction with new.target observation",
 		controls: ["constructor-layout-straight-retained"],
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -1077,7 +1079,7 @@ addRuntimeBenchmark(
 		mechanisms: ["constructor-call", "new-target", "super-construction"],
 		inputShape: "runtime-selected base or derived constructor observing new.target",
 		unit: "constructed instance",
-		sourceSeam: "src/compiler/core/core-cross-call-transforms.ts",
+		sourceSeam: "Selection of base or derived construction with new.target observation",
 		controls: ["constructor-base-selected-retained"],
 	},
 	`const seed = Number(process.argv[2] ?? "1") & 255;
@@ -1686,7 +1688,7 @@ for (const length of [0, 8, 64]) {
 				mechanisms: ["indirect-constructor-call", "typed-array-allocation"],
 				inputShape: `Int32Array length ${length}, ${variant}`,
 				unit: "typed-array construction",
-				sourceSeam: "runtime/src/typed_array.c",
+				sourceSeam: "runtime/src/builtin_typed_array.c",
 				controls:
 					variant === "direct"
 						? []

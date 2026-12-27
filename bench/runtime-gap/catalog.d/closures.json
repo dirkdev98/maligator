@@ -10,7 +10,7 @@
 			"mechanisms": ["capture-access", "native-call-boundary", "typed-arguments"],
 			"inputShape": "One local 20-term numeric projection helper; the creator changes a bounded numeric capture before each fixed-arity call.",
 			"unit": "helper calls",
-			"sourceSeam": "src/compiler/core/core-local-capture-arguments.ts",
+			"sourceSeam": "One local 20-term numeric projection helper; the creator changes a bounded numeric capture before each fixed-arity call",
 			"fixture": "cases/local-capture-projection-helper.mjs",
 			"controls": [
 				"explicit-capture-projection-helper",
@@ -26,7 +26,7 @@
 			"mechanisms": ["capture-access", "native-call-boundary", "typed-arguments"],
 			"inputShape": "One local 20-term numeric projection helper; the creator changes a bounded numeric capture before each fixed-arity call.",
 			"unit": "helper calls",
-			"sourceSeam": "src/compiler/core/core-local-capture-arguments.ts",
+			"sourceSeam": "One local 20-term numeric projection helper; the creator changes a bounded numeric capture before each fixed-arity call",
 			"fixture": "cases/explicit-capture-projection-helper.mjs",
 			"controls": [
 				"local-capture-projection-helper",
@@ -42,7 +42,7 @@
 			"mechanisms": ["capture-access", "native-call-boundary", "typed-arguments"],
 			"inputShape": "One local 20-term numeric projection helper; the creator changes a bounded numeric capture before each fixed-arity call.",
 			"unit": "helper calls",
-			"sourceSeam": "src/compiler/core/core-local-capture-arguments.ts",
+			"sourceSeam": "One local 20-term numeric projection helper; the creator changes a bounded numeric capture before each fixed-arity call",
 			"fixture": "cases/escaping-capture-projection-helper.mjs",
 			"controls": [
 				"local-capture-projection-helper",
@@ -58,7 +58,7 @@
 			"mechanisms": ["capture-access", "native-call-boundary", "typed-arguments"],
 			"inputShape": "One escaping hoisted function declaration with a 20-term numeric projection; local calls read its single-writer captured function binding while the creator changes a bounded numeric capture.",
 			"unit": "helper calls",
-			"sourceSeam": "src/compiler/core/core-local-capture-arguments.ts",
+			"sourceSeam": "One escaping hoisted function declaration with a 20-term numeric projection; local calls read its single-writer captured function binding while the creator changes a bounded numeric capture",
 			"fixture": "cases/declared-capture-projection-helper.mjs",
 			"controls": [
 				"escaping-capture-projection-helper",
@@ -79,7 +79,7 @@
 			],
 			"inputShape": "One numeric helper alternates an early return with a 20-term projection; its creator updates a bounded numeric bias before each call.",
 			"unit": "helper calls",
-			"sourceSeam": "src/compiler/core/core-local-capture-arguments.ts",
+			"sourceSeam": "One numeric helper alternates an early return with a 20-term projection; its creator updates a bounded numeric bias before each call",
 			"fixture": "cases/branching-capture-projection-helper.mjs",
 			"controls": ["branching-explicit-capture-projection-helper"]
 		},
@@ -97,7 +97,7 @@
 			],
 			"inputShape": "One numeric helper alternates an early return with a 20-term projection; its creator updates a bounded numeric bias before each call and passes it as an explicit argument.",
 			"unit": "helper calls",
-			"sourceSeam": "src/compiler/core/core-local-capture-arguments.ts",
+			"sourceSeam": "One numeric helper alternates an early return with a 20-term projection; its creator updates a bounded numeric bias before each call and passes it as an explicit argument",
 			"fixture": "cases/branching-explicit-capture-projection-helper.mjs",
 			"controls": ["branching-capture-projection-helper"]
 		},
@@ -178,7 +178,7 @@
 			],
 			"inputShape": "A retained run → visitor → helper → leaf graph passes an evolving bounded numeric bias explicitly across three call boundaries; each visitor calls the branching helper three times and each leaf evaluates 24 projection terms.",
 			"unit": "visitor calls",
-			"sourceSeam": "src/compiler/core/core-ir-region-selection.ts",
+			"sourceSeam": "A retained run → visitor → helper → leaf graph passes an evolving bounded numeric bias explicitly across three call boundaries; each visitor calls the branching helper three times and each leaf evaluates 24 projection terms",
 			"fixture": "cases/connected-numeric-helpers.mjs",
 			"controls": ["connected-captured-helpers"]
 		},
@@ -197,7 +197,7 @@
 			],
 			"inputShape": "A retained run → visitor → helper → leaf graph shares an evolving bounded numeric bias through lexical capture; the branching helper and 24-term leaf match the explicit-argument control exactly.",
 			"unit": "visitor calls",
-			"sourceSeam": "src/compiler/core/core-ir-region-selection.ts",
+			"sourceSeam": "A retained run → visitor → helper → leaf graph shares an evolving bounded numeric bias through lexical capture; the branching helper and 24-term leaf match the explicit-argument control exactly",
 			"fixture": "cases/connected-captured-helpers.mjs",
 			"controls": ["connected-numeric-helpers"]
 		},

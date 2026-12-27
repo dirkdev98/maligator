@@ -16,7 +16,7 @@
 			],
 			"inputShape": "An escaped visitor passes a coercible object to a captured helper with no scalar parameters. Each helper computes 48 numeric terms and reads mutable lexical bias after coercion; each visitor makes three helper calls.",
 			"unit": "visitor calls",
-			"sourceSeam": "src/compiler/core/core-native-entry-graph.ts",
+			"sourceSeam": "An escaped visitor passes a coercible object to a captured helper with no scalar parameters. Each helper computes 48 numeric terms and reads mutable lexical bias after coercion; each visitor makes three helper calls",
 			"fixture": "cases/connected-boxed-results.mjs",
 			"controls": ["connected-numeric-helpers", "connected-captured-helpers"]
 		},
@@ -29,7 +29,7 @@
 			"mechanisms": ["native-call-boundary", "allocation-gc", "typed-results"],
 			"inputShape": "An out-of-line tokenizer helper returns a fresh three-field record per token; its only caller reads the fields and drops the record.",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-native-field-analysis.ts; src/compiler/target/render-native-c.ts",
+			"sourceSeam": "An out-of-line tokenizer helper returns a fresh three-field record per token; its only caller reads the fields and drops the record",
 			"fixture": "cases/returned-records.mjs",
 			"controls": ["short-lived-records"]
 		}

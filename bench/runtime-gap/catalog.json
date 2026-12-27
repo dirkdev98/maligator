@@ -119,7 +119,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-local-optimizer.ts",
+			"sourceSeam": "numeric scalar loops",
 			"fixture": "cases/numeric-scalar-loops.mjs",
 			"controls": []
 		},
@@ -132,7 +132,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir.ts",
+			"sourceSeam": "typed-array fill, scan and indexed update",
 			"fixture": "cases/typed-array-operations.mjs",
 			"controls": []
 		},
@@ -158,7 +158,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-memory.ts",
+			"sourceSeam": "Map get, set, has and iteration",
 			"fixture": "cases/map-operations.mjs",
 			"controls": []
 		},
@@ -171,7 +171,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-verifier.ts",
+			"sourceSeam": "Set add, has and iteration",
 			"fixture": "cases/set-operations.mjs",
 			"controls": []
 		},
@@ -223,7 +223,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/core/core-ir.ts",
+			"sourceSeam": "stable-shape object reads and writes",
 			"fixture": "cases/stable-shape-properties.mjs",
 			"controls": []
 		},
@@ -236,7 +236,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-store.ts",
+			"sourceSeam": "object allocation and short-lived records",
 			"fixture": "cases/short-lived-records.mjs",
 			"controls": []
 		},
@@ -249,7 +249,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-shape-provenance.ts",
+			"sourceSeam": "spread and shallow object copies",
 			"fixture": "cases/spread-copies.mjs",
 			"controls": []
 		},
@@ -262,7 +262,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir.ts",
+			"sourceSeam": "Object.freeze on compiler-shaped records",
 			"fixture": "cases/frozen-records.mjs",
 			"controls": []
 		},
@@ -275,7 +275,7 @@
 			"mechanisms": ["iterators-callbacks"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-local-optimizer.ts",
+			"sourceSeam": "iterator and generator traversal",
 			"fixture": "cases/iterator-generator-traversal.mjs",
 			"controls": []
 		},
@@ -288,7 +288,7 @@
 			"mechanisms": ["iterators-callbacks"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-local-optimizer.ts",
+			"sourceSeam": "for-of over arrays, maps and sets",
 			"fixture": "cases/for-of-collections.mjs",
 			"controls": []
 		},
@@ -301,7 +301,7 @@
 			"mechanisms": ["iterators-callbacks"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-local-optimizer.ts",
+			"sourceSeam": "Array map, filter, find, some and includes",
 			"fixture": "cases/array-callbacks.mjs",
 			"controls": []
 		},
@@ -314,7 +314,7 @@
 			"mechanisms": ["function-closure-dispatch"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-local-optimizer.ts",
+			"sourceSeam": "direct function calls",
 			"fixture": "cases/direct-calls.mjs",
 			"controls": []
 		},
@@ -327,7 +327,7 @@
 			"mechanisms": ["function-closure-dispatch"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-program-flow.ts",
+			"sourceSeam": "indirect function calls",
 			"fixture": "cases/indirect-calls.mjs",
 			"controls": []
 		},
@@ -340,7 +340,7 @@
 			"mechanisms": ["function-closure-dispatch"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-local-optimizer.ts",
+			"sourceSeam": "closure calls and captured state",
 			"fixture": "cases/closure-calls.mjs",
 			"controls": []
 		},
@@ -353,7 +353,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-shape-provenance.ts",
+			"sourceSeam": "string key construction and hashing",
 			"fixture": "cases/string-keys.mjs",
 			"controls": []
 		},
@@ -366,7 +366,7 @@
 			"mechanisms": ["iterators-callbacks"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-transform-candidates.ts",
+			"sourceSeam": "sorting numeric and compiler-key arrays",
 			"fixture": "cases/sorting.mjs",
 			"controls": []
 		},
@@ -379,7 +379,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-store.ts",
+			"sourceSeam": "allocation churn with low retention",
 			"fixture": "cases/low-retention-churn.mjs",
 			"controls": []
 		},
@@ -392,7 +392,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir.ts",
+			"sourceSeam": "allocation churn with moderate retention",
 			"fixture": "cases/moderate-retention-churn.mjs",
 			"controls": []
 		},
@@ -522,7 +522,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "start-at-zero rest length observation",
 			"fixture": "cases/rest-length-parameters.mjs",
 			"controls": ["fixed-arity-length-control"]
 		},
@@ -535,7 +535,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "fixed-arity control for rest length observation",
 			"fixture": "cases/fixed-arity-length-control.mjs",
 			"controls": []
 		},
@@ -548,7 +548,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "positive-prefix rest length observation",
 			"fixture": "cases/prefixed-rest-length-parameters.mjs",
 			"controls": ["fixed-arity-length-control"]
 		},
@@ -561,7 +561,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "two-way bounded dynamic rest selection",
 			"fixture": "cases/bounded-rest-selection.mjs",
 			"controls": ["bounded-fixed-selection-control"]
 		},
@@ -574,7 +574,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "fixed-arity control for bounded dynamic rest selection",
 			"fixture": "cases/bounded-fixed-selection-control.mjs",
 			"controls": []
 		},
@@ -587,7 +587,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "four-way bounded dynamic rest selection",
 			"fixture": "cases/four-way-bounded-rest-selection.mjs",
 			"controls": ["four-way-bounded-fixed-selection-control"]
 		},
@@ -600,7 +600,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "call",
-			"sourceSeam": "src/compiler/core/core-local-passes.ts",
+			"sourceSeam": "fixed-arity control for four-way bounded rest selection",
 			"fixture": "cases/four-way-bounded-fixed-selection-control.mjs",
 			"controls": []
 		},
@@ -613,7 +613,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "4-number rest array, 256 traversals per call",
 			"unit": "element load",
-			"sourceSeam": "src/compiler/core/core-ir-value-kinds.ts",
+			"sourceSeam": "4-number rest array, 256 traversals per call",
 			"fixture": "cases/batched-rest-reduction.mjs",
 			"controls": ["batched-array-reduction-control"]
 		},
@@ -626,7 +626,7 @@
 			"mechanisms": ["array-layout"],
 			"inputShape": "4-number private array, 256 traversals per call",
 			"unit": "element load",
-			"sourceSeam": "src/compiler/core/core-ir-value-kinds.ts",
+			"sourceSeam": "4-number private array, 256 traversals per call",
 			"fixture": "cases/batched-array-reduction-control.mjs",
 			"controls": []
 		},
@@ -639,7 +639,7 @@
 			"mechanisms": ["rest-arguments"],
 			"inputShape": "4-number rest array, cached length, 256 traversals per call",
 			"unit": "element load",
-			"sourceSeam": "src/compiler/core/core-ir-value-kinds.ts",
+			"sourceSeam": "4-number rest array, cached length, 256 traversals per call",
 			"fixture": "cases/batched-rest-reduction-cached-length.mjs",
 			"controls": ["batched-array-reduction-control"]
 		},
@@ -1222,7 +1222,7 @@
 			"mechanisms": ["compiler-algorithms"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-frontend-construction.ts",
+			"sourceSeam": "Synthetic algorithm: sparse definition lookup in an Int32Array with a Map for missing entries",
 			"fixture": "cases/pruned-ssa.mjs",
 			"controls": []
 		},
@@ -1235,7 +1235,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-store.ts",
+			"sourceSeam": "Synthetic algorithm: indexed remapping of operands through a Uint32Array relocation table",
 			"fixture": "cases/dense-relocation.mjs",
 			"controls": []
 		},
@@ -1248,7 +1248,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-function-optimization-session.ts",
+			"sourceSeam": "Synthetic algorithm: work queue in typed arrays with a pending flag per entry",
 			"fixture": "cases/optimizer-queue.mjs",
 			"controls": []
 		},
@@ -1261,7 +1261,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-control-flow-passes.ts",
+			"sourceSeam": "Synthetic algorithm: indexed reads of block parameters and their incoming arguments",
 			"fixture": "cases/block-parameters.mjs",
 			"controls": []
 		},
@@ -1274,7 +1274,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-control-flow.ts",
+			"sourceSeam": "Synthetic algorithm: construction of predecessor lists from successor lists",
 			"fixture": "cases/cfg-edges.mjs",
 			"controls": []
 		},
@@ -1287,7 +1287,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-control-flow.ts",
+			"sourceSeam": "Synthetic algorithm: dominator-chain traversal over predecessor indices",
 			"fixture": "cases/immediate-dominators.mjs",
 			"controls": []
 		},
@@ -1300,7 +1300,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-value-kinds.ts",
+			"sourceSeam": "Synthetic algorithm: bounded propagation of bit sets through indexed operands",
 			"fixture": "cases/value-kinds.mjs",
 			"controls": []
 		},
@@ -1313,7 +1313,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-value-classes.ts",
+			"sourceSeam": "Synthetic algorithm: parent-chain traversal with path compression",
 			"fixture": "cases/canonical-roots.mjs",
 			"controls": []
 		},
@@ -1326,7 +1326,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-shape-provenance.ts",
+			"sourceSeam": "Synthetic algorithm: propagation of keyed bit sets through Map reads and writes",
 			"fixture": "cases/fact-provenance.mjs",
 			"controls": []
 		},
@@ -1339,7 +1339,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-memory.ts",
+			"sourceSeam": "Synthetic algorithm: load and store event extraction from instruction records",
 			"fixture": "cases/memory-events.mjs",
 			"controls": []
 		},
@@ -1352,7 +1352,7 @@
 			"mechanisms": ["runtime-collections-properties"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-ir-memory.ts",
+			"sourceSeam": "Synthetic algorithm: increments of per-location counters in nested Maps",
 			"fixture": "cases/memory-versions.mjs",
 			"controls": []
 		},
@@ -1365,7 +1365,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-program-flow.ts",
+			"sourceSeam": "Synthetic algorithm: construction of caller-to-target lists in a Map",
 			"fixture": "cases/program-flow-extraction.mjs",
 			"controls": []
 		},
@@ -1378,7 +1378,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-program-flow.ts",
+			"sourceSeam": "Synthetic algorithm: queued bit-set propagation around a ring",
 			"fixture": "cases/program-flow-convergence.mjs",
 			"controls": []
 		},
@@ -1391,7 +1391,7 @@
 			"mechanisms": ["iterators-callbacks"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/core/core-transform-candidates.ts",
+			"sourceSeam": "Synthetic algorithm: ranking and filtering candidate records by numeric benefits and costs",
 			"fixture": "cases/candidate-ranking.mjs",
 			"controls": []
 		},
@@ -1404,7 +1404,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "compiler-shaped runtime data",
 			"unit": "logical operation",
-			"sourceSeam": "src/compiler/target/lower-execution.ts",
+			"sourceSeam": "Synthetic algorithm: packing opcode and operand fields from records into typed arrays",
 			"fixture": "cases/core-to-execution.mjs",
 			"controls": []
 		},
@@ -2275,7 +2275,7 @@
 			"mechanisms": ["private-root-publication"],
 			"inputShape": "8192 records containing three heap-valued fields",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 records containing three heap-valued fields",
 			"fixture": "cases/heap-valued-projection.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2288,7 +2288,7 @@
 			"mechanisms": ["private-root-publication"],
 			"inputShape": "8192 records with child.meta.value chains",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 records with child.meta.value chains",
 			"fixture": "cases/chained-static-properties.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2301,7 +2301,7 @@
 			"mechanisms": ["private-root-publication"],
 			"inputShape": "8192 records with a getter every 256 records",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 records with a getter every 256 records",
 			"fixture": "cases/infrequent-getter-properties.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2314,7 +2314,7 @@
 			"mechanisms": ["native-property-regions"],
 			"inputShape": "8192 dynamic null-prototype records with three heap-valued fields",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 dynamic null-prototype records with three heap-valued fields",
 			"fixture": "cases/native-property-owned-3.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2327,7 +2327,7 @@
 			"mechanisms": ["native-property-regions"],
 			"inputShape": "8192 dynamic null-prototype records with six heap-valued fields",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 dynamic null-prototype records with six heap-valued fields",
 			"fixture": "cases/native-property-owned-6.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2340,7 +2340,7 @@
 			"mechanisms": ["native-property-regions"],
 			"inputShape": "8192 dynamic records with own and inherited heap-valued fields",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 dynamic records with own and inherited heap-valued fields",
 			"fixture": "cases/native-property-mixed-prototypes.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2353,7 +2353,7 @@
 			"mechanisms": ["native-property-regions"],
 			"inputShape": "8192 records with a mutating getter every 1024 visits",
 			"unit": "property access",
-			"sourceSeam": "src/compiler/target/render-native-c.ts",
+			"sourceSeam": "8192 records with a mutating getter every 1024 visits",
 			"fixture": "cases/native-property-middle-getter.mjs",
 			"controls": ["stable-shape-properties", "record-array-traversal"]
 		},
@@ -2583,7 +2583,7 @@
 			"category": "object-array-representation",
 			"mechanisms": ["allocation-gc"],
 			"unit": "result",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Three prepared scalar fields in a retained fresh Array returned by a helper",
 			"fixture": "cases/fresh-three-values.mjs",
 			"id": "fresh-three-values",
 			"owner": "Fresh Array initialization",
@@ -2596,7 +2596,7 @@
 			"category": "object-array-representation",
 			"mechanisms": ["property-access"],
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Immutable Binary and Literal records with three field reads in the Binary branch",
 			"fixture": "cases/tagged-record-fields.mjs",
 			"id": "tagged-record-fields",
 			"owner": "Tagged record field regions",
@@ -2704,7 +2704,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Three fixed Float64Array views in an ordered pointwise addition kernel with a caller-provided count.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Three fixed Float64Array views in an ordered pointwise addition kernel with a caller-provided count",
 			"fixture": "cases/typed-array-three-view.mjs",
 			"controls": ["parallel-typed-arrays", "typed-array-operations"]
 		},
@@ -2717,7 +2717,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Three-field source spans returned by a helper, read after a sparse tracing callback that mutates the end field.",
 			"unit": "source span",
-			"sourceSeam": "src/compiler/core/core-ir-provenance.ts",
+			"sourceSeam": "Three-field source spans returned by a helper, read after a sparse tracing callback that mutates the end field",
 			"fixture": "cases/conditional-span-records.mjs",
 			"controls": ["short-lived-records", "stable-shape-properties"]
 		},
@@ -2730,7 +2730,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Three-field helper results after a handled preparation callback, with sparse observations and subsequent field mutations.",
 			"unit": "source span",
-			"sourceSeam": "src/compiler/core/core-ir-provenance.ts",
+			"sourceSeam": "Three-field helper results after a handled preparation callback, with sparse observations and subsequent field mutations",
 			"fixture": "cases/handled-span-records.mjs",
 			"controls": ["conditional-span-records", "loop-carried-span-records"]
 		},
@@ -2743,7 +2743,7 @@
 			"mechanisms": ["string-slice"],
 			"inputShape": "256 tokens with dynamic source bounds, repeated length and literal classification, numeric conversion, and sparse escaping tokens.",
 			"unit": "classified token",
-			"sourceSeam": "src/compiler/frontend/direct-eval-context.ts",
+			"sourceSeam": "256 tokens with dynamic source bounds, repeated length and literal classification, numeric conversion, and sparse escaping tokens",
 			"fixture": "cases/string-span-classify.mjs",
 			"controls": ["string-split", "string-search"]
 		},
@@ -2756,7 +2756,7 @@
 			"mechanisms": ["string-projection"],
 			"inputShape": "Split field consumed by length and literal comparison, with an uncommon observer branch.",
 			"unit": "classified field",
-			"sourceSeam": "src/compiler/target/native-span-continuation.ts",
+			"sourceSeam": "Split field consumed by length and literal comparison, with an uncommon observer branch",
 			"fixture": "cases/split-span-classify.mjs",
 			"controls": ["string-span-classify", "string-split"]
 		},
@@ -2769,7 +2769,7 @@
 			"mechanisms": ["property-access"],
 			"inputShape": "Immutable Binary and Literal records selecting reference-valued fields through strict kind and operator branches.",
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Immutable Binary and Literal records selecting reference-valued fields through strict kind and operator branches",
 			"fixture": "cases/tagged-record-branches.mjs",
 			"controls": ["tagged-record-fields", "stable-shape-properties"]
 		},
@@ -2795,7 +2795,7 @@
 			"mechanisms": ["property-access"],
 			"inputShape": "Three guaranteed reference-field reads through a kind branch, common Binary/Literal layouts.",
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Three guaranteed reference-field reads through a kind branch, common Binary/Literal layouts",
 			"fixture": "cases/tagged-record-wide-common.mjs",
 			"controls": ["tagged-record-branches", "tagged-record-fields"]
 		},
@@ -2808,7 +2808,7 @@
 			"mechanisms": ["property-access"],
 			"inputShape": "Three guaranteed reference-field reads through a kind branch, distinct Binary/Literal layouts.",
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Three guaranteed reference-field reads through a kind branch, distinct Binary/Literal layouts",
 			"fixture": "cases/tagged-record-wide-distinct.mjs",
 			"controls": ["tagged-record-branches", "tagged-record-fields"]
 		},
@@ -2821,7 +2821,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Three fixed Float32Array views with fractional inputs and rounded stores in an ordered pointwise addition kernel.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Three fixed Float32Array views with fractional inputs and rounded stores in an ordered pointwise addition kernel",
 			"fixture": "cases/typed-array-three-view-f32.mjs",
 			"controls": ["typed-array-three-view"]
 		},
@@ -2834,7 +2834,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Fixed Int32Array and Uint32Array inputs with a Float32Array output, including signed and unsigned values outside the Int32 positive range.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Fixed Int32Array and Uint32Array inputs with a Float32Array output, including signed and unsigned values outside the Int32 positive range",
 			"fixture": "cases/typed-array-three-view-mixed.mjs",
 			"controls": ["typed-array-three-view"]
 		},
@@ -2847,7 +2847,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "A helper result alternates with a heap fallback across sixteen loop iterations; an uncommon observer materializes and mutates the original before later reads.",
 			"unit": "loop observation",
-			"sourceSeam": "src/compiler/core/core-ir-provenance.ts",
+			"sourceSeam": "Loop-carried records with occasional observation and mutation",
 			"fixture": "cases/loop-carried-span-records.mjs",
 			"controls": ["conditional-span-records"]
 		},
@@ -2897,7 +2897,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Five computed numeric and Boolean fields in a retained Array returned by a helper.",
 			"unit": "result",
-			"sourceSeam": "src/compiler/core/core-array-initialization.ts",
+			"sourceSeam": "Five computed numeric and Boolean fields in a retained Array returned by a helper",
 			"controls": ["fresh-three-values", "short-lived-records"],
 			"group": "runtime",
 			"suite": "runtime",
@@ -2912,7 +2912,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Fixed Float64Array views with distinct index-minus-one and index-plus-one windows admitted once for a three-view kernel.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Pointwise addition with offset indices in fixed Float64Array views",
 			"fixture": "cases/typed-array-affine-window.mjs",
 			"controls": ["typed-array-three-view", "typed-array-three-view-mixed"]
 		},
@@ -2925,7 +2925,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Fixed Int16Array and Uint8Array inputs with Uint8ClampedArray output, exercising mixed byte widths and clamped stores.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Fixed Int16Array and Uint8Array inputs with Uint8ClampedArray output, exercising mixed byte widths and clamped stores",
 			"fixture": "cases/typed-array-three-view-bytes.mjs",
 			"controls": ["typed-array-three-view", "typed-array-three-view-mixed"]
 		},
@@ -2962,7 +2962,7 @@
 			"mechanisms": ["string-allocation", "string-traversal"],
 			"inputShape": "A slice parent and substring child share rooted UTF-16 source bounds through length, code-point reads, and sparse child string observations.",
 			"unit": "token",
-			"sourceSeam": "src/compiler/target/native-span-continuation.ts",
+			"sourceSeam": "Nested slice and substring with length, code-point reads and occasional observation of the child string",
 			"controls": ["string-span-code-points", "substring-span-classify"],
 			"group": "runtime",
 			"suite": "runtime",
@@ -3029,7 +3029,7 @@
 			"mechanisms": ["string-allocation", "string-traversal"],
 			"inputShape": "Four-level alternating slice and substring chains retain relative UTF-16 bounds and ancestor lengths through character consumers and sparse observations.",
 			"unit": "token",
-			"sourceSeam": "src/compiler/target/native-span-continuation.ts",
+			"sourceSeam": "Four-level alternating slice and substring chains retain relative UTF-16 bounds and ancestor lengths through character consumers and sparse observations",
 			"fixture": "cases/string-span-deep.mjs",
 			"controls": ["string-span-nested", "string-span-characters"]
 		},
@@ -3055,7 +3055,7 @@
 			"mechanisms": ["string-allocation", "string-traversal"],
 			"inputShape": "Split fields trimmed and sliced before bounded searches, numeric conversion and sparse escaping observations.",
 			"unit": "classified field",
-			"sourceSeam": "src/compiler/target/native-span-continuation.ts",
+			"sourceSeam": "Split fields trimmed and sliced before bounded searches, numeric conversion and sparse escaping observations",
 			"fixture": "cases/string-span-trim-search.mjs",
 			"controls": ["string-span-search", "split-span-classify"]
 		},
@@ -3094,7 +3094,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Four interleaved Float64Array lanes visit the full output length with stride four and ordered reads and writes across three fixed views.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Four interleaved Float64Array lanes visit the full output length with stride four and ordered reads and writes across three fixed views",
 			"fixture": "cases/typed-array-interleaved-four-lane.mjs",
 			"controls": ["typed-array-three-view", "typed-array-affine-window"]
 		},
@@ -3107,7 +3107,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "A retained Array of 32 prepared values combines computed numbers, Boolean and string literals, null, undefined and repeated object references.",
 			"unit": "result",
-			"sourceSeam": "src/compiler/core/core-array-initialization.ts",
+			"sourceSeam": "A retained Array of 32 prepared values combines computed numbers, Boolean and string literals, null, undefined and repeated object references",
 			"fixture": "cases/fresh-mixed-values-32.mjs",
 			"controls": ["fresh-numeric-values", "fresh-three-values"]
 		},
@@ -3120,7 +3120,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "An eager four-value record snapshot is traversed while a callback replaces source fields, preserving the captured values without an observable result Array.",
 			"unit": "snapshot",
-			"sourceSeam": "src/compiler/target/native-object-enumeration-snapshot.ts",
+			"sourceSeam": "Object.values traversal while the source record is mutated",
 			"fixture": "cases/object-values-snapshot.mjs",
 			"controls": ["object-keys-snapshot-traversal", "object-keys-count"]
 		},
@@ -3160,7 +3160,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Nine prepared mixed reference and BigInt elements after a try/catch, retained in a rolling result window.",
 			"unit": "published array",
-			"sourceSeam": "src/compiler/core/core-array-initialization.ts",
+			"sourceSeam": "Nine prepared mixed reference and BigInt elements after a try/catch, retained in a rolling result window",
 			"fixture": "cases/fresh-handler-bigint.mjs",
 			"controls": ["fresh-mixed-values-32", "fresh-three-values"]
 		},
@@ -3186,7 +3186,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Four eager record values traversed after an independent try/catch.",
 			"unit": "snapshot",
-			"sourceSeam": "src/compiler/target/native-object-enumeration-snapshot.ts",
+			"sourceSeam": "Four eager record values traversed after an independent try/catch",
 			"fixture": "cases/enumeration-after-handler.mjs",
 			"controls": ["object-values-snapshot", "object-keys-snapshot-traversal"]
 		},
@@ -3256,7 +3256,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Four-field ordinary records with indexed pair reads and mutation after the eager snapshot.",
 			"unit": "snapshot",
-			"sourceSeam": "src/compiler/target/native-object-enumeration-snapshot.ts",
+			"sourceSeam": "Object.entries traversal while the source record is mutated",
 			"fixture": "cases/object-entries-snapshot.mjs",
 			"controls": ["object-values-snapshot", "object-keys-snapshot-traversal"]
 		},
@@ -3282,7 +3282,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "Three-field temporary records conditionally frozen on one in eight calls before field reads.",
 			"unit": "temporary record",
-			"sourceSeam": "src/compiler/core/core-ir-provenance.ts",
+			"sourceSeam": "Three-field temporary records conditionally frozen on one in eight calls before field reads",
 			"fixture": "cases/known-object-observation.mjs",
 			"controls": ["conditional-span-records", "handled-span-records"]
 		},
@@ -3363,7 +3363,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Repeated ordered load/store updates of one fixed Float64Array.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Repeated ordered load/store updates of one fixed Float64Array",
 			"fixture": "cases/typed-array-inplace.mjs",
 			"controls": ["typed-array-three-view", "typed-array-affine-window"]
 		},
@@ -3376,7 +3376,7 @@
 			"mechanisms": ["typed-arrays-numeric-loops"],
 			"inputShape": "Descending inclusive updates of one fixed Float64Array, matched with the ascending in-place control.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Descending inclusive updates of one fixed Float64Array, matched with the ascending in-place control",
 			"fixture": "cases/typed-array-descending.mjs",
 			"controls": ["typed-array-inplace", "typed-array-interleaved-four-lane"]
 		},
@@ -3402,7 +3402,7 @@
 			"mechanisms": ["string-spans", "delayed-materialization"],
 			"inputShape": "Substring tokens compared against dynamic primitive string inputs.",
 			"unit": "token",
-			"sourceSeam": "src/compiler/core/core-ir-provenance.ts",
+			"sourceSeam": "Substring tokens compared against dynamic primitive string inputs",
 			"fixture": "cases/string-span-dynamic-token.mjs",
 			"controls": ["string-span-classify", "substring-span-classify"]
 		},
@@ -3428,7 +3428,7 @@
 			"mechanisms": ["string-spans", "delayed-materialization"],
 			"inputShape": "Parse split fields after an observable potentially throwing callback, retaining a sparse string escape.",
 			"unit": "token",
-			"sourceSeam": "src/compiler/target/native-span-continuation.ts",
+			"sourceSeam": "Parse split fields after an observable potentially throwing callback, retaining a sparse string escape",
 			"fixture": "cases/string-span-after-handler.mjs",
 			"controls": ["string-span-dynamic-token", "string-span-classify"]
 		},
@@ -3480,7 +3480,7 @@
 			"mechanisms": ["string-spans", "delayed-materialization"],
 			"inputShape": "Compose trimLeft and trimRight over bounded slice results with length, character, search and sparse escaping observations.",
 			"unit": "token",
-			"sourceSeam": "src/compiler/target/native-span-continuation.ts",
+			"sourceSeam": "Compose trimLeft and trimRight over bounded slice results with length, character, search and sparse escaping observations",
 			"fixture": "cases/string-span-trim-alias.mjs",
 			"controls": ["string-span-after-handler", "string-span-classify"]
 		},
@@ -3493,7 +3493,7 @@
 			"mechanisms": ["allocation-gc"],
 			"inputShape": "A retained64-element Array evaluates interleaved callback calls and getter reads at their original positions while one exact reservation serves every own-data initialization.",
 			"unit": "result",
-			"sourceSeam": "src/compiler/target/native-array-initialization.ts",
+			"sourceSeam": "Array literal with interleaved calls and getter reads",
 			"fixture": "cases/fresh-effectful-values-64.mjs",
 			"controls": ["fresh-mixed-values-32", "fresh-three-values"]
 		},
@@ -3506,7 +3506,7 @@
 			"mechanisms": ["map-get-set-cache"],
 			"inputShape": "Protected and branched Map updates retain independently validated entry indices across overlapping lookups and callback boundaries.",
 			"unit": "update",
-			"sourceSeam": "src/compiler/target/native-map-entry-plan.ts",
+			"sourceSeam": "Map lookups and updates across branches and callbacks",
 			"fixture": "cases/map-entry-control-flow.mjs",
 			"controls": ["map-reference-interleaved", "map-reference-adjacent"]
 		},
@@ -3519,7 +3519,7 @@
 			"mechanisms": ["property-access"],
 			"inputShape": "Three record layouts with typeof and boxed truthiness branches share retained property admission across reference-valued fields.",
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Reference field reads after typeof and truthiness checks",
 			"fixture": "cases/tagged-record-typeof-truthiness.mjs",
 			"controls": ["tagged-record-wide-distinct", "tagged-record-branches"]
 		},
@@ -3532,7 +3532,7 @@
 			"mechanisms": ["string-spans", "delayed-materialization"],
 			"inputShape": "Coercing global isFinite and isNaN consume temporary string ranges while Number predicates retain noncoercing behavior.",
 			"unit": "token",
-			"sourceSeam": "src/compiler/target/native-string-span.ts",
+			"sourceSeam": "Global and Number variants of isFinite and isNaN called on sliced strings",
 			"fixture": "cases/string-span-global-number.mjs",
 			"controls": ["string-span-parsers", "string-span-classify"]
 		},
@@ -3597,7 +3597,7 @@
 			"mechanisms": ["fixed-typed-array-storage", "numeric-reduction"],
 			"inputShape": "Single-view sum and descending dot-product reductions retain read-only Float64 storage over 256 elements.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Single-view sum and descending dot-product reductions over Float64Array inputs",
 			"fixture": "cases/typed-array-reduction-regions.mjs",
 			"controls": ["typed-array-inplace"]
 		},
@@ -3610,7 +3610,7 @@
 			"mechanisms": ["fixed-typed-array-storage", "interleaved-access"],
 			"inputShape": "Seven-input kernels and eight interleaved three-input lanes retain complete view windows and access order.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Seven-input addition and interleaved three-input addition",
 			"fixture": "cases/typed-array-wide-regions.mjs",
 			"controls": ["typed-array-reduction-regions"]
 		},
@@ -3636,7 +3636,7 @@
 			"mechanisms": ["fixed-typed-array-storage", "numeric-builtin-bodies"],
 			"inputShape": "Locked numeric Math rounding, clamping and absolute reductions retain Float64 and Float32 storage.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Rounding, clamping and absolute reductions over numeric views",
 			"fixture": "cases/typed-array-math-regions.mjs",
 			"controls": ["typed-array-reduction-regions"]
 		},
@@ -3662,7 +3662,7 @@
 			"mechanisms": ["fixed-typed-array-storage", "numeric-builtin-bodies"],
 			"inputShape": "Locked integer multiplication, bit counting, half rounding and variadic clamps retain typed storage.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Integer multiplication, bit counting, rounding and clamps over numeric views",
 			"fixture": "cases/typed-array-math-kernels.mjs",
 			"controls": ["typed-array-math-regions", "typed-array-reduction-regions"]
 		},
@@ -3688,7 +3688,7 @@
 			"mechanisms": ["numeric-record-storage", "numeric-builtin-bodies"],
 			"inputShape": "Record field updates retain numeric state through clamps, half rounding, integer multiplication and absolute values.",
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Numeric record field updates using clamps, rounding, integer multiplication and absolute values",
 			"fixture": "cases/number-record-math.mjs",
 			"controls": ["typed-array-math-kernels"]
 		},
@@ -3714,7 +3714,7 @@
 			"mechanisms": ["numeric-record-storage", "numeric-builtin-bodies"],
 			"inputShape": "Twenty-four numeric own fields on frozen records reduce under one guarded region without per-field transport.",
 			"unit": "record",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Reduction over numeric own fields of frozen records",
 			"fixture": "cases/number-record-reduction.mjs",
 			"controls": ["number-record-math", "typed-array-reduction-regions"]
 		},
@@ -3753,7 +3753,7 @@
 			"mechanisms": ["numeric-builtin-bodies", "typed-array-storage"],
 			"inputShape": "Fixed numeric views retain unboxed Number predicate results through conditional output without repeating storage admission.",
 			"unit": "element",
-			"sourceSeam": "src/compiler/target/lower-native-fast-paths.ts",
+			"sourceSeam": "Number predicates and conditional writes to typed arrays",
 			"fixture": "cases/number-predicate-storage.mjs",
 			"controls": ["typed-array-math-regions", "number-record-math"]
 		},
@@ -3966,7 +3966,7 @@
 			"mechanisms": ["instance-method-hints"],
 			"inputShape": "unique, 32 prepared receivers",
 			"unit": "method call",
-			"sourceSeam": "src/compiler/core/core-instance-method-hints.ts",
+			"sourceSeam": "Method calls with unique, unrelated or colliding method names",
 			"controls": [],
 			"fixture": "cases/method-name-unique.mjs"
 		},
@@ -3979,7 +3979,7 @@
 			"mechanisms": ["instance-method-hints"],
 			"inputShape": "unrelated-control, 32 prepared receivers",
 			"unit": "method call",
-			"sourceSeam": "src/compiler/core/core-instance-method-hints.ts",
+			"sourceSeam": "Method calls with unique, unrelated or colliding method names",
 			"controls": ["method-name-unique"],
 			"fixture": "cases/method-name-unrelated-control.mjs"
 		},
@@ -3992,7 +3992,7 @@
 			"mechanisms": ["instance-method-hints"],
 			"inputShape": "collision, 32 prepared receivers",
 			"unit": "method call",
-			"sourceSeam": "src/compiler/core/core-instance-method-hints.ts",
+			"sourceSeam": "Method calls with unique, unrelated or colliding method names",
 			"controls": ["method-name-unrelated-control"],
 			"fixture": "cases/method-name-collision.mjs"
 		},
@@ -4239,7 +4239,7 @@
 			"mechanisms": ["constructor-call", "object-allocation"],
 			"inputShape": "exact empty base constructor, retained receiver",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Construction and retention of an instance of an empty base class",
 			"controls": [],
 			"fixture": "cases/constructor-base-empty-retained.mjs"
 		},
@@ -4252,7 +4252,7 @@
 			"mechanisms": ["constructor-call", "finite-dispatch"],
 			"inputShape": "two runtime-selected base constructors, same public layout",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Construction through a choice of two base classes with matching fields",
 			"controls": ["constructor-base-empty-retained"],
 			"fixture": "cases/constructor-base-selected-retained.mjs"
 		},
@@ -4265,7 +4265,7 @@
 			"mechanisms": ["constructor-layout", "shape-transition"],
 			"inputShape": "straight public field stores, retained receiver",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Public field writes during construction with straight or conditional stores",
 			"controls": [],
 			"fixture": "cases/constructor-layout-straight-retained.mjs"
 		},
@@ -4278,7 +4278,7 @@
 			"mechanisms": ["constructor-layout", "shape-transition"],
 			"inputShape": "conditional-same public field stores, retained receiver",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Public field writes during construction with straight or conditional stores",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-layout-conditional-same-retained.mjs"
 		},
@@ -4291,7 +4291,7 @@
 			"mechanisms": ["constructor-layout", "shape-transition"],
 			"inputShape": "conditional-divergent public field stores, retained receiver",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Public field writes during construction with straight or conditional stores",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-layout-conditional-divergent-retained.mjs"
 		},
@@ -4304,7 +4304,7 @@
 			"mechanisms": ["constructor-layout", "inherited-setter"],
 			"inputShape": "derived assignment intercepted by inherited setter",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Assignment through an inherited setter during construction",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-layout-inherited-setter-retained.mjs"
 		},
@@ -4317,7 +4317,7 @@
 			"mechanisms": ["constructor-call", "escape-analysis", "scalar-replacement"],
 			"inputShape": "direct two-field base instance",
 			"unit": "field-equivalent sum",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Two-field sums with local and retained instance variants and a scalar control",
 			"controls": [],
 			"fixture": "cases/constructor-scalar-fields-direct.mjs"
 		},
@@ -4330,7 +4330,7 @@
 			"mechanisms": ["constructor-call", "escape-analysis", "scalar-replacement"],
 			"inputShape": "nonescaping two-field base instance",
 			"unit": "constructed field sum",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Two-field sums with local and retained instance variants and a scalar control",
 			"controls": ["constructor-scalar-fields-direct"],
 			"fixture": "cases/constructor-scalar-fields-nonescaping.mjs"
 		},
@@ -4343,7 +4343,7 @@
 			"mechanisms": ["constructor-call", "escape-analysis", "scalar-replacement"],
 			"inputShape": "retained two-field base instance",
 			"unit": "constructed field sum",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Two-field sums with local and retained instance variants and a scalar control",
 			"controls": ["constructor-scalar-fields-nonescaping"],
 			"fixture": "cases/constructor-scalar-fields-retained.mjs"
 		},
@@ -4356,7 +4356,7 @@
 			"mechanisms": ["constructor-call", "escape-analysis", "scalar-replacement"],
 			"inputShape": "immediate-method two-field base instance",
 			"unit": "constructed field sum",
-			"sourceSeam": "src/compiler/core/core-memory-passes.ts",
+			"sourceSeam": "Two-field sums with local and retained instance variants and a scalar control",
 			"controls": ["constructor-scalar-fields-direct"],
 			"fixture": "cases/constructor-scalar-fields-immediate-method.mjs"
 		},
@@ -4369,7 +4369,7 @@
 			"mechanisms": ["constructor-call", "escape-analysis", "scalar-replacement"],
 			"inputShape": "nonescaping two-field base instance with computed values",
 			"unit": "constructed field sum",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Computation and use of two base instance fields within one call",
 			"controls": ["constructor-scalar-fields-nonescaping"],
 			"fixture": "cases/constructor-scalar-fields-computed-nonescaping.mjs"
 		},
@@ -4382,7 +4382,7 @@
 			"mechanisms": ["constructor-call", "super-construction", "constructor-layout"],
 			"inputShape": "exact derived constructor with base and derived public stores",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Base and derived field writes through super()",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-derived-super-retained.mjs"
 		},
@@ -4395,7 +4395,7 @@
 			"mechanisms": ["constructor-call", "constructor-result"],
 			"inputShape": "base constructor with explicit primitive return",
 			"unit": "constructed result",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Base constructor returns a primitive or an object",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-return-primitive-retained.mjs"
 		},
@@ -4408,7 +4408,7 @@
 			"mechanisms": ["constructor-call", "constructor-result"],
 			"inputShape": "base constructor with explicit object return",
 			"unit": "constructed result",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Base constructor returns a primitive or an object",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-return-object-retained.mjs"
 		},
@@ -4421,7 +4421,7 @@
 			"mechanisms": ["constructor-call", "constructor-result"],
 			"inputShape": "runtime-selected primitive or prepared object return",
 			"unit": "constructed result",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Base constructor chooses between a primitive and a prepared object",
 			"controls": [
 				"constructor-return-primitive-retained",
 				"constructor-return-object-retained"
@@ -4437,7 +4437,7 @@
 			"mechanisms": ["constructor-call", "new-target"],
 			"inputShape": "exact base constructor observing new.target",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Direct base construction with new.target observation",
 			"controls": ["constructor-layout-straight-retained"],
 			"fixture": "cases/constructor-new-target-direct-retained.mjs"
 		},
@@ -4450,7 +4450,7 @@
 			"mechanisms": ["constructor-call", "new-target", "super-construction"],
 			"inputShape": "runtime-selected base or derived constructor observing new.target",
 			"unit": "constructed instance",
-			"sourceSeam": "src/compiler/core/core-cross-call-transforms.ts",
+			"sourceSeam": "Selection of base or derived construction with new.target observation",
 			"controls": ["constructor-base-selected-retained"],
 			"fixture": "cases/constructor-new-target-selected-retained.mjs"
 		},
@@ -6127,7 +6127,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 0, direct",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": [],
 			"fixture": "cases/indirect-typed-array-construction-direct-0.mjs"
 		},
@@ -6140,7 +6140,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 0, indirect-single",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": ["indirect-typed-array-construction-direct-0"],
 			"fixture": "cases/indirect-typed-array-construction-indirect-single-0.mjs"
 		},
@@ -6153,7 +6153,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 0, indirect-multiple",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": ["indirect-typed-array-construction-direct-0"],
 			"fixture": "cases/indirect-typed-array-construction-indirect-multiple-0.mjs"
 		},
@@ -6166,7 +6166,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 8, direct",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": [],
 			"fixture": "cases/indirect-typed-array-construction-direct-8.mjs"
 		},
@@ -6179,7 +6179,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 8, indirect-single",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": ["indirect-typed-array-construction-direct-8"],
 			"fixture": "cases/indirect-typed-array-construction-indirect-single-8.mjs"
 		},
@@ -6192,7 +6192,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 8, indirect-multiple",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": ["indirect-typed-array-construction-direct-8"],
 			"fixture": "cases/indirect-typed-array-construction-indirect-multiple-8.mjs"
 		},
@@ -6205,7 +6205,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 64, direct",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": [],
 			"fixture": "cases/indirect-typed-array-construction-direct-64.mjs"
 		},
@@ -6218,7 +6218,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 64, indirect-single",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": ["indirect-typed-array-construction-direct-64"],
 			"fixture": "cases/indirect-typed-array-construction-indirect-single-64.mjs"
 		},
@@ -6231,7 +6231,7 @@
 			"mechanisms": ["indirect-constructor-call", "typed-array-allocation"],
 			"inputShape": "Int32Array length 64, indirect-multiple",
 			"unit": "typed-array construction",
-			"sourceSeam": "runtime/src/typed_array.c",
+			"sourceSeam": "runtime/src/builtin_typed_array.c",
 			"controls": ["indirect-typed-array-construction-direct-64"],
 			"fixture": "cases/indirect-typed-array-construction-indirect-multiple-64.mjs"
 		},
