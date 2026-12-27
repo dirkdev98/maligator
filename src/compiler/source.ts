@@ -854,13 +854,19 @@ export function analyzeModule(
 	options: AnalyzeOptions,
 	frontend?: FrontendProfile,
 ): AnalyzedModule {
-	const { declarations, inputs, describesCalls, lap, outline } = lowerModuleDeclarations(
-		id,
-		role,
-		input,
-		options,
-		frontend,
+	return analyzeLoweredModule(
+		lowerModuleDeclarations(id, role, input, options, frontend),
 	);
+}
+
+/** The module outline expects one record per pending lowering unit, in lowering order. */
+export function analyzeLoweredModule({
+	declarations,
+	inputs,
+	describesCalls,
+	lap,
+	outline,
+}: LoweredModule): AnalyzedModule {
 	const optimized = declarations.map((declaration) => {
 		const result = optimizeDeclaration(declaration, inputs, describesCalls, lap);
 		lap?.("summarize");
