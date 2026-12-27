@@ -30,8 +30,8 @@ import { probeTransfer } from "./transfer.ts";
 import { warmScaling } from "./warm.ts";
 
 /**
- * PoC section 3: does useful work scale? Cold CLI builds of generated graphs with
- * 1 to 8 CPU slots, the coordinator counted as one. `N` runs N-1 helper threads
+ * Measures cold CLI builds of generated graphs across CPU slots, counting the
+ * coordinator as one slot. `N` runs N-1 helper threads
  * with the coordinator also compiling; `Nd` keeps the coordinator to coordination;
  * `auto` is the default policy. Every round runs each arm once, in rotating order,
  * on a fresh store, and every executable must print what Node prints.

@@ -2,9 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
 /**
- * Generated single-root programs for the scaling and restart experiments. They use
- * only what the PoC compiler accepts in every revision: named relative imports,
- * function declarations, `const`, number literals, `+`, `*` and direct calls.
+ * Generated single-root programs for scaling and restart measurements. The leaves
+ * use plain numeric functions so the workload varies the module graph.
  *
  * Every leaf is a private, non-exported function whose result reaches one printed
  * checksum through weighted sums, so a miscompiled leaf or a call bound to the wrong

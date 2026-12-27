@@ -123,7 +123,7 @@ async function main(): Promise<number> {
 			worker: values.worker,
 			minutes,
 			inputs: INPUTS,
-			evidence: "indicative, Node-hosted PoC",
+			evidence: "indicative, compiler on Node.js",
 		},
 		{ pack },
 	);

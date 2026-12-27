@@ -1,5 +1,5 @@
 /**
- * Three-generation self-build of the new compiler from its TypeScript sources.
+ * Three-generation self-build of the compiler from its TypeScript sources.
  *
  * For each entry, the driver (`src/driver/cli.ts`) and the public CLI
  * (`src/index.ts`), and for each configuration, one participant without

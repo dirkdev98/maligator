@@ -32,10 +32,9 @@ import {
 import type { TraceDocument } from "../scaling/harness.ts";
 
 /**
- * PoC section 2, first deliverable: two workers emit two functions that run in one
- * executable; a fresh process reuses the result; edits change the output, move the
- * untouched function and repair the call to it. Every build is a fresh
- * CLI process against the same store, checked against Node on the same inputs.
+ * Measures a two-function build, reuse and edits that move a function and repair
+ * the call to it. Each build uses a fresh CLI process, and outputs are checked
+ * against Node on the same inputs.
  *
  *   node bench/poc/two-function/run.ts [--pack <pack.json>] [--repeats N] [--pairs N]
  *

@@ -10,9 +10,8 @@ import { compilerIdentity } from "../../src/driver/identity.ts";
 export const RUN_MANIFEST_SCHEMA = 2;
 
 /**
- * The pinned context of one PoC measurement. Every result file embeds it, so a
- * number can be traced to the exact source, toolchain, machine and power state that
- * produced it.
+ * Pins the revision, toolchain and inputs of one benchmark run alongside its machine
+ * and power state.
  */
 interface RunManifest {
 	readonly schema: typeof RUN_MANIFEST_SCHEMA;

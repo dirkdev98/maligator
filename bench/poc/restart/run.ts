@@ -32,9 +32,8 @@ import type { CliBuild, TraceDocument, WatchMessage } from "../scaling/harness.t
 import { semanticChecks } from "./semantic.ts";
 
 /**
- * PoC section 4: does reuse survive a restart? Every build is a new CLI process
- * on a persistent store, checked against Node and against an independent clean
- * build in a separate store.
+ * Measures persistent store reuse across fresh CLI processes. Each build is
+ * checked against Node and an independent clean build in a separate store.
  *
  *   node bench/poc/restart/run.ts [--sizes 256,1024,4096] [--sequence-size 4096]
  *     [--repeats 3] [--edits 5] [--watch-edits 20] [--terms 8]

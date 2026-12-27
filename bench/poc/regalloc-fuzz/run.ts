@@ -111,7 +111,7 @@ async function main(): Promise<number> {
 				size: values.size,
 				modes,
 				gcStress,
-				evidence: "indicative, Node-hosted PoC",
+				evidence: "indicative, compiler on Node.js",
 			},
 			{ pack },
 		),
