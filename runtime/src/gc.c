@@ -3063,7 +3063,6 @@ static void mal_gc_scan_roots(MalVm *vm) {
     mal_gc_mark_values(vm->kept_objects, vm->kept_count);
 
     // The privately returned compiler closure keeps its captured storage alive.
-    mal_gc_mark_value(vm->compiler_fn);
 
     if (vm->cjs_registry != nullptr) {
         for (i32 i = 0; i < vm->runtime_image->cjs_module_count; ++i) {

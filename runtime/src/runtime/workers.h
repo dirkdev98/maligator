@@ -1,7 +1,6 @@
 #pragma once
 
 #include "vm.h"
-#include "vm_load.h"
 
 /*
  * JavaScript worker isolates and MessagePort transport.

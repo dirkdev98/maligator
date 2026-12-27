@@ -1057,20 +1057,6 @@ typedef void (*MalNumericSortKernel)(MalValue *values, MalValue *scratch, f64 *k
 typedef bool (*MalRecordSortKernel)(
     MalValue *values, MalValue *scratch, void *keys, u32 count, u32 string_fields);
 
-/** Program-local table bases used by a native overlay attached after a splice. */
-typedef struct MalNativeProgramRelocation {
-    i32 function_base;
-    i32 global_base;
-    i32 string_base;
-    i32 bigint_base;
-    i32 literal_template_base;
-    /**
-     * Absolute slots of the image's imported globals, in import-table order; their
-     * aliases are not contiguous, so they cannot be expressed as a base.
-     */
-    const i32 *global_imports;
-} MalNativeProgramRelocation;
-
 enum {
     MAL_ARGUMENT_SNAPSHOT_SOURCE_COUNT = -1,
     MAL_ARGUMENT_SNAPSHOT_SOURCE_SCRATCH = -2,
@@ -1845,10 +1831,6 @@ typedef struct MalDynamicStack {
     MalStackTrace *trace;
 } MalDynamicStack;
 
-// Opaque loaded runtime image (vm_load.h); the VM retains the ones it splices
-// for `eval` so their arenas outlive the spliced functions.
-typedef struct MalLoadedRuntimeImage MalLoadedRuntimeImage;
-
 typedef struct {
     /** The binding's name: an atom, which the VM's atom store keeps alive. */
     MalString *name;
@@ -2562,23 +2544,8 @@ typedef struct MalVm {
     i32 kept_count;
     i32 kept_capacity;
 
-    /**
-     * Runtime `eval` / `new Function`. `compiler_fn` is the baked compiler's
-     * `__compile(source) -> Uint8Array`, returned privately by its module entry
-     * and retained in this rooted slot on first use. It closes over the
-     * whole baked compiler environment, so tracing it as a root keeps that alive.
-     * `loaded_images` retains each distinct program spliced at runtime (the baked
-     * compiler plus compiler-cache misses): the spliced functions reference
-     * their instruction data in-place in these arenas, freed as a unit at teardown.
-     */
-    MalValue compiler_fn;
-    bool compiler_installed;
-    /** MalEnginePolicy bits adopted from the root image; spliced images never change them. */
+    /** MalEnginePolicy bits adopted from the startup image. */
     u32 engine_policy;
-    MalNativeProgramRelocation compiler_native_relocation;
-    MalLoadedRuntimeImage **loaded_images;
-    i32 loaded_image_count;
-    i32 loaded_image_capacity;
 
     MalRejectionQueue unhandled_rejections;
     MalRejectionQueue late_handled_rejections;
@@ -3588,9 +3555,6 @@ void mal_vm_free(MalVm *vm);
  * running frame's function pointer.
  */
 i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded);
-
-/** Retain a loaded arena after a successful splice until VM teardown. */
-void mal_vm_retain_loaded_runtime_image(MalVm *vm, MalLoadedRuntimeImage *loaded);
 
 /** Allocate a captured-slot environment node (parent chain + `count` slots
  * initialized to undefined) as a GC cell. Used by both the interpreter and

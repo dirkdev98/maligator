@@ -99,10 +99,8 @@ static bool vm_script_cache_options(MalVm *vm, MalValue options) {
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-// Replaces the rooted `code` with a script any realm can run any number of times: its
-// source text where the runtime compiler runs source, a spliced entry's number otherwise.
-// False with a pending throw. Only a `check` reports early errors before a run, in the
-// calling realm.
+// Keep source so each run can compile against the selected realm. The constructor
+// checks early errors in its caller's realm before storing the source.
 static bool vm_compile_code(MalVm *vm, MalValue *code, MalValue options,
     MalValue callee, MalScriptLoader *loader, bool check) {
     MalString *source = nullptr;
@@ -118,26 +116,21 @@ static bool vm_compile_code(MalVm *vm, MalValue *code, MalValue options,
         return compiled;
     }
 #endif
-    (void) check;
-    i32 entry = mal_vm_compile_script(vm, *code);
-    if (entry < 0) return false;
-    *code = mal_value_from_f64((f64) entry);
-    return true;
+    mal_vm_throw_eval_unavailable(vm);
+    return false;
 }
 
-// Runs a compiled script in the current realm.
-static MalValue vm_run_script(MalVm *vm, MalValue script, MalScriptLoader loader) {
+static MalValue vm_run_script(MalVm *vm, MalValue source, MalScriptLoader loader) {
 #if MAL_REALMS
-    if (mal_value_is_string(script)) {
+    if (vm->runtime_source != nullptr) {
         mal_gc_native_rooted_begin(vm);
         MalValue result =
-            vm->runtime_source->script(vm, vm->current_realm, script, loader).value;
+            vm->runtime_source->script(vm, vm->current_realm, source, loader).value;
         mal_gc_native_rooted_end(vm);
         return result;
     }
 #endif
-    (void) loader;
-    return mal_vm_run_script_entry(vm, (i32) mal_ops_number_as_f64(script));
+    return mal_vm_throw_eval_unavailable(vm);
 }
 
 #if MAL_REALMS
@@ -410,20 +403,18 @@ static MalValue node_vm_compile_function(
     }
     mal_vm_realm_switch_to(vm, realm);
     MalValue constructor = vm->intrinsics[MAL_INTRINSIC_FUNCTION_CONSTRUCTOR];
-    result = vm->runtime_source != nullptr
-        ? vm->runtime_source->function(vm, pieces, (i32) param_count + 1,
-            MAL_DYNAMIC_FUNCTION_NORMAL, mal_value_new_undefined(), constructor, loader)
-        : mal_vm_construct_function(vm, pieces, (i32) param_count + 1,
-            MAL_DYNAMIC_FUNCTION_NORMAL, mal_value_new_undefined(), constructor);
+    if (vm->runtime_source != nullptr)
+        result = vm->runtime_source->function(vm, pieces, (i32) param_count + 1,
+            MAL_DYNAMIC_FUNCTION_NORMAL, mal_value_new_undefined(), constructor, loader);
+    else
+        mal_vm_throw_eval_unavailable(vm);
     mal_vm_realm_switch_to(vm, caller_realm);
 #else
     if (!mal_value_is_undefined(roots[3])) {
         vm_throw_requires_realms(vm);
         goto done;
     }
-    result = mal_vm_construct_function(
-        vm, pieces, (i32) param_count + 1, MAL_DYNAMIC_FUNCTION_NORMAL,
-        mal_value_new_undefined(), vm->intrinsics[MAL_INTRINSIC_FUNCTION_CONSTRUCTOR]);
+    mal_vm_throw_eval_unavailable(vm);
 #endif
 
 done:

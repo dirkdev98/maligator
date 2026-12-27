@@ -2,36 +2,13 @@
 
 #include "vm.h"
 
-/**
- * Runtime `eval` / `new Function` (eval Phase 4).
- *
- * Registers the global `eval` function on globalThis. On first use it splices
- * the baked compiler (eval_component.h) into the running VM, then for each call
- * compiles the source through it, splices the result at the current bases, and
- * runs the entry on the interpreter.
- */
 void mal_intrinsics_init_eval(MalVm *vm, MalObject *global_this);
 
 /** Evaluates a lone flagless RegExp literal in the current realm when the caller can compile source. */
 bool mal_eval_try_regexp_literal(MalVm *vm, MalValue source, MalValue *result);
 
-/**
- * Compile `source` (a JS string value) in global scope, splice it, run it, and
- * return its completion value. Indirect eval and the `Function` constructor body
- * share this. On a parse/compile/runtime throw, sets vm->completion and returns
- * undefined.
- */
-MalValue mal_vm_eval_source(MalVm *vm, MalValue source);
-
-/**
- * Compile `source` as a classic script in global scope without running it, and
- * return its spliced entry, or -1 with a pending throw. The entry may be run any
- * number of times, in any realm, with mal_vm_run_script_entry.
- */
-i32 mal_vm_compile_script(MalVm *vm, MalValue source);
-
-/** Run a mal_vm_compile_script entry in the current realm and return its completion value. */
-MalValue mal_vm_run_script_entry(MalVm *vm, i32 entry);
+/** Throws the EvalError for a VM without a source compiler and returns undefined. */
+MalValue mal_vm_throw_eval_unavailable(MalVm *vm);
 
 /**
  * Which dynamic-function constructor is assembling source. It selects the wrapper
@@ -97,7 +74,7 @@ typedef struct MalRuntimeSourceHooks {
 MalCompletion mal_realm_eval_script(MalVm *vm, MalRealm *realm, MalValue source);
 
 /**
- * Compile and splice primitive string `source` while `caller_realm` is current,
+ * Compile primitive string `source` while `caller_realm` is current,
  * then create and run its entry closure in `target_realm`. Parse/early compiler
  * failures become a fresh caller-realm SyntaxError; a disabled-eval policy error
  * remains the caller-realm EvalError produced by the runtime gate. Other abrupt
@@ -109,11 +86,6 @@ MalCompletion mal_shadow_realm_eval_script(MalVm *vm, MalRealm *caller_realm,
                                            MalRealm *target_realm, MalValue source,
                                            MalShadowRealmEvalFailure *failure_out);
 #endif
-
-/** Direct eval retains the caller's ordered records and private syntax context. */
-MalValue mal_vm_eval_direct(MalVm *vm, MalValue source, MalValue context, MalValue records,
-    bool caller_strict, bool in_field_initializer, MalValue caller_this,
-    MalValue caller_new_target, MalValue direct_eval_context);
 
 /**
  * The dynamic-function constructors (`Function`, `GeneratorFunction`,

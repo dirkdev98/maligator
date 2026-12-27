@@ -30,8 +30,6 @@ typedef struct MalTypedArrayObject {
     // access an element once it knows the length and that the buffer still has data.
     // `MAL_TA_KIND_NONE` otherwise.
     u8 inline_kind;
-    // Stateless internal compiler buffers memoize their already-spliced runtime entry.
-    i32 runtime_image_entry;
 } MalTypedArrayObject;
 
 byte *mal_typed_array_dynamic_element_base(const MalTypedArrayObject *array, u32 index);

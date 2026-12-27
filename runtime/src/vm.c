@@ -34,7 +34,6 @@
 #include "proxy_object.h"
 #include "text_buffer.h"
 #include "value_ops.h"
-#include "vm_load.h"
 #include "class_layout.h"
 
 #if MAL_NATIVE_FRAME_WALK && defined(__APPLE__)
@@ -869,12 +868,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->kept_count = 0;
     vm->kept_capacity = 0;
 
-    vm->compiler_fn = mal_value_new_undefined();
-    vm->compiler_installed = false;
-    vm->loaded_images = nullptr;
-    vm->loaded_image_count = 0;
-    vm->loaded_image_capacity = 0;
-
     vm->native_frames = nullptr;
     vm->native_frame_count = 0;
     vm->native_frame_capacity = 0;
@@ -1301,12 +1294,6 @@ void mal_vm_free(MalVm *vm) {
 
     free(vm->kept_objects);
 
-    // Definitions spliced at runtime for eval: their arenas back the spliced
-    // functions' instruction data, so they are released only now, at teardown.
-    for (i32 i = 0; i < vm->loaded_image_count; i++) {
-        mal_loaded_runtime_image_free(vm->loaded_images[i]);
-    }
-    free(vm->loaded_images);
     if (vm->property_cache != nullptr) {
         for (i32 i = 0; i < vm->runtime_image->function_count; i++) {
             MalPropertyCachePool *pool = &vm->property_cache[i];
@@ -2303,17 +2290,6 @@ i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
     bool published = mal_vm_publish_module_exports(vm, loaded, global_remap, cjs_module_base);
     free(global_remap);
     return published ? fn_base : -1;
-}
-
-void mal_vm_retain_loaded_runtime_image(MalVm *vm, MalLoadedRuntimeImage *loaded) {
-    if (vm->loaded_image_count == vm->loaded_image_capacity) {
-        vm->loaded_image_capacity =
-            vm->loaded_image_capacity == 0 ? 4 : vm->loaded_image_capacity * 2;
-        vm->loaded_images = realloc(
-            vm->loaded_images,
-            sizeof(MalLoadedRuntimeImage *) * (usize) vm->loaded_image_capacity);
-    }
-    vm->loaded_images[vm->loaded_image_count++] = loaded;
 }
 
 MalCallable *mal_vm_create_callable(MalVm *vm, i32 function_index) {

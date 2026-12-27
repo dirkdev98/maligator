@@ -53,7 +53,6 @@ MalTypedArrayObject *mal_typed_array_object_new(
         (u64) byte_offset + (u64) length * mal_typed_array_element_size(kind) <= buffer->byte_length;
     array->inline_kind = array->fixed_element_bounds && buffer->shared_memory == nullptr
         ? (u8) kind : MAL_TA_KIND_NONE;
-    array->runtime_image_entry = -1;
 
     return array;
 }

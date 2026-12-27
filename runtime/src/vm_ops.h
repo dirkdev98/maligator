@@ -26,14 +26,7 @@
 #include "error_text.h"
 #include "vm.h"
 
-/*
- * Inline paths that read the locked primordial graph directly. The eval compiler's
- * native overlay (`MAL_COMPILER_NATIVE`) leaves them out: the locked and the mutable
- * eval runtimes then preprocess its units to the same text and share their cached
- * objects, instead of compiling a second copy of the overlay for one flavour. The
- * out-of-line paths they skip stay correct under every flavour.
- */
-#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS && !defined(MAL_COMPILER_NATIVE)
+#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS
 #define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 1
 #else
 #define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 0
