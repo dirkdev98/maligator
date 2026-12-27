@@ -306,19 +306,6 @@ static inline __attribute__((always_inline)) MalValue mal_ops_number_value(f64 v
     return mal_value_from_f64_convert_nan(value);
 }
 
-/** Add two values already proven to be JS Numbers without coercion. */
-static inline MalValue mal_ops_add_numbers(MalValue left, MalValue right) {
-    if (mal_value_is_int32(left) && mal_value_is_int32(right)) {
-        i64 result = (i64) mal_value_to_i32(left) + (i64) mal_value_to_i32(right);
-        return result >= INT32_MIN && result <= INT32_MAX
-            ? mal_value_from_i32((i32) result)
-            : mal_ops_number_value((f64) result);
-    }
-
-    return mal_ops_number_value(
-        mal_ops_number_as_f64(left) + mal_ops_number_as_f64(right));
-}
-
 /** Strict equality of two distinct heap words: only String or BigInt contents can match. */
 bool mal_ops_strict_equal_heap_contents(MalValue left, MalValue right);
 

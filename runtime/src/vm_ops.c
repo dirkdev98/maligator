@@ -1084,15 +1084,6 @@ MalValue mal_vm_create_object_shaped_slow(
     return mal_value_from_ordinary_object(object);
 }
 
-MalValue mal_vm_op_create_array_sparse(MalVm *vm, i32 length) {
-    MalArrayObject *array = mal_array_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])
-    );
-    mal_array_object_set_length(array, (u32) length);
-    return mal_value_from_array_object(array);
-}
-
 // Every import of one module must observe the same namespace identity.
 MalValue mal_vm_op_create_module_namespace(
     MalVm *vm, i32 cache_slot, i32 count, const i32 *name_indices, const i32 *slots
@@ -1643,43 +1634,11 @@ void mal_vm_object_store_hit_marking(MalObject *object, MalValue *field, MalValu
     mal_gc_card(&object->header, value);
 }
 
-void mal_vm_object_slot_store_prototype(MalObject *object) {
-    mal_object_note_prototype_mutation(object);
-}
-
 void mal_vm_object_store_hit_card(MalObject *object, MalValue value) {
     if (object->header.dirty != MAL_REMEMBERED_FULL &&
         !mal_heap_mark_is_old(mal_heap_mark_load(mal_value_to_heap(value)))) {
         mal_gc_remember(&object->header);
     }
-}
-
-static __attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_property_try_load_length_static_rows(
-    MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
-) {
-    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARGUMENTS_OBJECT) &&
-        mal_vm_object_try_load_monomorphic(mal_value_to_object(receiver), ic->key, ic, out)) return true;
-    return mal_vm_property_try_load_static(vm, receiver, ic, out);
-}
-
-static __attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_property_try_load_typed_array_length(
-    MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
-) {
-    if (mal_vm_typed_array_length_try_load(vm, receiver, ic, out)) return true;
-    return mal_vm_property_try_load_length_static_rows(vm, receiver, ic, out);
-}
-
-/*
- * Dispatches by row through tail calls, so a Buffer's or Uint8Array's `length` reaches
- * a leaf that needs no frame: a probe that calls out on a miss makes its function
- * save every register preserve_most promises to keep, before any row runs.
- */
-MAL_PRESERVE_MOST bool mal_vm_property_try_load_length_static_remaining(
-    MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
-) {
-    if (ic->mode == MAL_IC_MODE_TYPED_ARRAY_LENGTH)
-        return mal_vm_property_try_load_typed_array_length(vm, receiver, ic, out);
-    return mal_vm_property_try_load_length_static_rows(vm, receiver, ic, out);
 }
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
@@ -6325,10 +6284,6 @@ static void mal_vm_op_store_property_keyed(
     if (!stored && strict) {
         mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_SET);
     }
-}
-
-void mal_vm_throw_refused_element(MalVm *vm, MalValue object, MalValue index) {
-    mal_error_throw_refused(vm, object, mal_key_from_value(index), MAL_REFUSED_SET);
 }
 
 // Set with an already-evaluated key and the assignment site's strictness.
