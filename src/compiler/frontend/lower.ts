@@ -2583,7 +2583,7 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	#familyCalled(label: string): string {
-		const families = ((this.host ?? this).#families ??= new Map());
+		const families = ((this.host ?? this).#families ??= new Map<string, number>());
 		const first = `${this.family}/${label}`;
 		let family = first;
 		let number = families.get(first) ?? 1;
