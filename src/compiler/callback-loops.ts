@@ -168,13 +168,23 @@ export function inlineCallbacks(
 	// A handler that gets a second way in continues in a block at the end.
 	for (let block = 0; block < graph.blocks.length; block++) {
 		const operations = graph.blocks[block]!;
-		if (!operations.some((index) => sites.has(index))) continue;
+		const first = operations.findIndex((index) => sites.has(index));
+		if (first < 0) continue;
 		const last = operations.at(-1)!;
 		const handler = ir.op[last] === Op.Check ? ir.c[last]! : undefined;
 		const loops = new LoopWriter(graph, forward, callbacks, handler, caught);
-		let body: Array<number> = [];
+		let body = operations.slice(0, first);
 		graph.blocks[block] = body;
-		for (const [at, index] of operations.entries()) {
+		// Splitting the entry must keep invocation reads in that block. Base class
+		// field initializers can introduce an inline site before the formal reads.
+		if (block === 0)
+			for (let at = first + 1; at < operations.length; at++) {
+				const index = operations[at]!;
+				if (ir.op[index] === Op.Param) body.push(index);
+			}
+		for (let at = first; at < operations.length; at++) {
+			const index = operations[at]!;
+			if (block === 0 && ir.op[index] === Op.Param) continue;
 			const site = sites.get(index);
 			if (site === undefined) {
 				body.push(index);

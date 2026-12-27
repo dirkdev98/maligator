@@ -50,6 +50,18 @@ describe("a callback written at the call runs in a loop of its caller", () => {
 		expect(loopsOf(`export const use = (list, other) => ${call}`)).toBe(1);
 	});
 
+	test("in a base class field initializer ahead of constructor parameter binding", () => {
+		expect(
+			loopsOf(`export class use {
+	field = [2, 4].map((item) => item + 1);
+	constructor(option = false, required) {
+		this.option = option;
+		this.required = required;
+	}
+}`),
+		).toBe(1);
+	});
+
 	test("around one that writes what it captures", () => {
 		expect(
 			loopsOf(`export function use(list) {
