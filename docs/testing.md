@@ -774,10 +774,9 @@ build configuration; tests declare or drive their relevant dimensions.
 - Inspect the changed tier's plan and measure its affected stages when changing
   manifests; confirm the complete tier budget at the acceptance checkpoint.
 
-Unit and native discovery are recursive. New `selfhost-*-check.ts` and
-`eval-*-check.ts` scripts must be registered in `scripts/test-suite.ts`; suite
-startup fails when one is present but unregistered, so a full-gate check cannot
-be added silently. Test262 manifests reject empty or unknown selections. WPT
+Unit and native discovery are recursive. Register new `selfhost-*-check.ts` scripts
+in `scripts/test-suite-plan.ts`. Suite startup fails if a self-hosted check is
+unregistered. Test262 manifests reject empty or unknown selections. WPT
 expectations and the committed fixture tree are validated against the complete
 curated manifest before partial selections are applied.
 
@@ -1152,12 +1151,11 @@ correctness work instead of hand-maintained counts.
 
 ## Inventory captures
 
-`contracts/primordials/` holds the captured descriptor graph per platform, which the
-catalog is generated from. No build produces the inventory program that takes a new
-capture. Audit the existing captures and generate the catalog from a capture directory
-with:
+To regenerate the catalog in `contracts/primordials/`, capture the primordial
+descriptor graph for each mode on the current platform, then audit the captures.
 
 ```sh
+node scripts/primordial-inventory.ts --all <captures>
 node scripts/primordial-inventory-audit.ts --check <captures>
 node scripts/generate-primordial-catalog.ts <captures>
 ```
