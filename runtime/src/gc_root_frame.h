@@ -30,10 +30,8 @@ typedef struct MalRootFrame {
     uint64_t inactive_slots;
     const uint64_t *inactive_slot_words;
     int32_t inactive_slot_word_count;
-    /* This activation's own captured-slot env (the compiled analogue of the
-     * interpreter frame's env), or null when the function captures nothing. Its
-     * slots hold values not yet reachable through any live closure, so the
-     * collector must trace it while the function runs. */
+    /* The collector traces the activation's capture environment while it runs.
+     * Its slots can hold values before a live closure reaches them. */
     MalEnv *env;
     /* The invocation's argument buffer when this activation can still read it. */
     const MalValue *arguments;

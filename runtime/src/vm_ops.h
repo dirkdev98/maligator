@@ -2477,19 +2477,9 @@ static inline void mal_vm_indexed_fast_store(MalVm *vm, MalValue object_value, M
 }
 
 /**
- * Guarded-access-region primitives (native backend, Phase 1). A run of `arr[i]`
- * accesses on the same array register within a basic block hoists one array guard
- * (`mal_vm_as_array`) instead of re-testing the heap type at every access, then each
- * access attempts a dense hit via `try_load`/`try_store`. A dense hit returns a value
- * already stored in the vector (load) or writes one (store) — it runs NO user code, so
- * the emitted region omits the per-access `completion.kind` throw check on the hit path
- * (only the miss fallback, which routes to the proto chain / a setter, keeps it).
- *
- * The hoisted guard is sound across the whole region even past a call/allocation: an
- * array object's heap type never changes, the collector is non-moving (so the raw
- * `MalArrayObject*` stays valid), and the array register keeps the object rooted. Each
- * access still re-reads `elements`/`dense_count`/`length` fresh, so an intervening store
- * or user callback that grows/reshapes the array is observed correctly.
+ * An array's heap type and address stay fixed while the object is rooted, so a
+ * caller can reuse this guard across calls. Read the element storage, dense count
+ * and length on each access because intervening code can grow or reshape the array.
  */
 static inline MalArrayObject *mal_vm_as_array(MalValue v) {
     return mal_value_is_heap_type(v, MAL_HEAP_ARRAY_OBJECT) ? (MalArrayObject *) mal_value_to_heap(v)
@@ -3804,8 +3794,8 @@ void mal_vm_op_store_private(MalVm *vm, MalValue object_value, MalValue key_valu
 MalValue mal_vm_op_has_private(MalVm *vm, MalValue object_value, MalValue key_value);
 
 /**
- * Spread call `f(...args)` for the native backend: marshal the array onto the
- * value stack (RangeError on overflow) and dispatch, returning the completion.
+ * Call `f(...args)` with arguments staged on the VM's value stack. If the
+ * argument list exceeds the available stack space, return a RangeError completion.
  */
 MalCompletion mal_vm_op_call_spread(
     MalVm *vm, MalValue callee, MalValue this_value, MalValue arguments_array
@@ -3817,7 +3807,7 @@ MalCompletion mal_vm_op_call_spread_iterable(
     const MalValue *prefix, i32 prefix_count
 );
 
-/** Spread construct `new C(...args)` for the native backend; see call_spread. */
+/** Construct `new C(...args)` using the same staged-argument lifetime as a spread call. */
 MalCompletion mal_vm_op_construct_spread(MalVm *vm, MalValue callee, MalValue arguments_array);
 
 /** `super.p = v` / `super[k] = v`: write to `receiver` via the super base descriptor. */

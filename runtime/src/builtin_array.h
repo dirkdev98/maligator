@@ -48,9 +48,9 @@ bool mal_builtin_array_this_length(MalVm *vm, MalValue this_value, u32 *length_o
 MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source);
 
 /**
- * Guarded native-backend dispatch for a direct `.push(...)` site. A fully intact
- * intrinsic method on an eligible ordinary dense Array appends directly; every
- * guard miss uses the ordinary per-site cached call path unchanged.
+ * Dispatch an already-read `.push(...)` method. Append directly while the callee
+ * is the builtin and the receiver admits a dense write. On a guard miss, call
+ * the captured method through the ordinary dispatch path.
  */
 MalCompletion mal_builtin_array_push_direct(
     MalVm *vm,

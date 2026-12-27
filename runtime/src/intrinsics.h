@@ -356,22 +356,18 @@ typedef enum MalIntrinsic {
      */
     MAL_INTRINSIC_THROW_TYPE_ERROR,
     /**
-     * Internal helper backing the compiler's guarded array-iteration inlining. Not
-     * exposed as a global. `__arrayIterationEligible(callee, arr, methodId)`
-     * returns true iff the already-loaded method is the original builtin and the
-     * receiver admits the compiler's inlined loop. Loaded via LOAD_INTRINSIC.
+     * The array-iteration guard checks the already-read callee and the receiver.
+     * Checking the captured callee preserves method lookup order.
      */
     MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE,
     /*
-     * Hidden flatMap append helper for the compiler's guarded inlining:
-     * __arrayFlatMapAppend(result, mapped) flattens `mapped` one level into the
-     * result array being built. Loaded via LOAD_INTRINSIC.
+     * The flatMap append helper uses the result array's length as the next write
+     * index because the flattened result has no holes.
      */
     MAL_INTRINSIC_ARRAY_FLAT_MAP_APPEND,
     /*
-     * The global `eval` function (builtin_eval.c). Resolved by LOAD_INTRINSIC for
-     * the bare `eval` identifier and exposed as a global property; on first call
-     * it splices the baked self-hosted compiler into the running VM.
+     * The global eval function invokes the runtime source hooks. The pack starts
+     * its embedded compiler on demand in a private realm.
      */
     MAL_INTRINSIC_EVAL,
     /*

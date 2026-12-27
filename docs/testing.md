@@ -62,11 +62,12 @@ caches identify the complete composed tree rather than either upstream parent.
 
 The native harness builds fixtures through the pack driver. A native output links
 against the pack, and a portable output runs through the pack's portable runner. Use
-`buildBackendPairFromOneProgramImage` for compiled and portable parity and
-`nodeReferenceOutput` in `tests/helpers/node-reference.ts` for the expected output. The
-harness reports unsupported build settings and compiler diagnostics at the fixture. A
-native fixture can supply a C entry point through `mainFile`. It links against the pack
-and can use the runtime's C interfaces.
+`buildBackendPairFromOneProgramImage` in `src/test-harness.ts` to compile the same
+fixture separately for native and portable execution. Use `nodeReferenceOutput`
+in `tests/helpers/node-reference.ts` for the expected output. The harness reports
+unsupported build settings and compiler diagnostics at the fixture. A native fixture
+can supply a C entry point through `mainFile`. It links against the pack and can use
+the runtime's C interfaces.
 
 Native tests in `tests/test-suite-native-loopback.txt` require permission to bind
 an ephemeral loopback port. The Vitest wrapper probes `127.0.0.1:0` before those

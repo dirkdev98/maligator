@@ -366,8 +366,8 @@ function run(target: Project, environment: NodeJS.ProcessEnv = {}): string {
 }
 
 /**
- * The output of a Test262-host Script built from one program image as a compiled and
- * a portable binary, each also run under GC stress.
+ * Output of the same Test262-host Script as a native executable and as a portable
+ * image, each also run under GC stress.
  */
 function realmOutputs(fixture: string, name: string): Array<readonly [string, string]> {
 	const { compiled, interpreted } = buildBackendPairFromOneProgramImage({

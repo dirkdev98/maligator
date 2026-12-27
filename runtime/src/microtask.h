@@ -238,8 +238,8 @@ void mal_vm_enqueue_promise_adoption_job(
 bool mal_vm_has_pending_jobs(const MalVm *vm);
 
 /**
- * Drain ticks, then microtasks, repeating before reporting rejections. Call at a
- * baseline frame count so handlers re-enter the interpreter without nesting drains.
+ * Drain ticks and microtasks at a host checkpoint. Finish the microtask queue
+ * before running ticks that it schedules or reporting unhandled rejections.
  */
 void mal_vm_drain_microtasks(MalVm *vm);
 

@@ -9,11 +9,10 @@ import { primordialInventoryContract } from "./primordial-inventory-data.ts";
 import type { PrimordialInventoryPhase } from "./primordial-inventory-data.ts";
 
 /**
- * Packs one installation phase into the primordial catalog. Generated C and program
- * images embed node indices, so a refresh numbers nodes after `previous`, the
- * committed catalog: a surviving node keeps its index, a removed node leaves a null
- * row, and new nodes follow in id order. Omitting `previous` renumbers every node
- * in id order without gaps, which changes every embedded index.
+ * Packs one installation phase into the primordial catalog. The runtime binding
+ * table uses catalog indices. With `previous`, a surviving node keeps its index,
+ * a removed node leaves an empty row, and new nodes follow in ID order. Omit
+ * `previous` to build a gapless catalog in ID order.
  */
 export function packPrimordialCatalog(
 	phase: PrimordialInventoryPhase,

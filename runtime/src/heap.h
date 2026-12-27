@@ -303,10 +303,9 @@ typedef struct MalHeap {
     /** Process-unique heap lifetime identity. Static native call caches use this
      * with epoch so exact object identities never cross VM lifetimes. */
     u64 identity;
-    /** Bumped at the start of every sweep. A cell address can only be freed and
-     * reused across a sweep, so callers that cache a raw cell pointer by identity
-     * (the native backend's call-site cache) tag it with the epoch and treat a
-     * changed epoch as an invalidation — closing the ABA hole without rooting. */
+    /** Bumped at the start of each sweep. Caches of raw cell addresses validate
+     * the epoch before reuse because the sweep can free a cell and make its
+     * address available for a different object. */
     u32 epoch;
     /** Test-only one-shot failure consumed by mal_heap_try_alloc. */
 	bool fail_next_cell_allocation;

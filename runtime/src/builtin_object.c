@@ -349,9 +349,8 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
         }
     }
 
-    // Array exotic [[DefineOwnProperty]] for an index (10.4.2.1): defining at or
-    // past length grows length — or is rejected outright when length is
-    // non-writable. (The bytecode define op handles this on its own path.)
+    // Array exotic [[DefineOwnProperty]] (10.4.2.1) grows length when a definition
+    // reaches past the last index. A non-writable length disallows that definition.
     bool grows_array_length = false;
     if (target->header.type == MAL_HEAP_ARRAY_OBJECT && key.kind == MAL_KEY_INDEX) {
         MalArrayObject *array = (MalArrayObject *) target;

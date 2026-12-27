@@ -2313,12 +2313,9 @@ static i32 mal_vm_marshal_spread_iterable(
     return count;
 }
 
-// Shared spread call/construct for the native backend: marshal the spread array's
-// elements onto the value stack (bounds-checked — RangeError on overflow), dispatch
-// through the compiled calling convention, then pop the marshaled window and return
-// the completion. The value stack is fixed-capacity (never realloc'd), so the args
-// pointer stays valid across the call. A throw (overflow, or from the callee)
-// arrives via the returned completion.
+// The fixed-capacity value stack keeps the staged arguments at the same address
+// even when dispatch re-enters the VM. Restore the caller's stack boundary after
+// dispatch so nested calls can reuse the staging space.
 MalCompletion mal_vm_op_call_spread(
     MalVm *vm, MalValue callee, MalValue this_value, MalValue arguments_array
 ) {
@@ -7819,10 +7816,6 @@ void mal_vm_op_set_prototype(MalVm *vm, MalValue object_value, MalValue prototyp
     MalObject *prototype = mal_value_is_object(prototype_value) ? mal_value_to_object(prototype_value) : nullptr;
     mal_object_set_prototype(mal_value_to_object(object_value), prototype);
 }
-
-// ---------------------------------------------------------------------------
-// Compiled coroutines (native-backend generators & async).
-// ---------------------------------------------------------------------------
 
 static MalValue *mal_compiled_coroutine_arguments(
     MalVm *vm, const MalValue *arguments, i32 argument_count, bool retain_arguments

@@ -5554,13 +5554,10 @@ u32 mal_builtin_array_flat_iteration_guard(MalVm *vm, MalValue element, u32 meth
 }
 
 /**
- * Eligibility predicate for the compiler's guarded array-iteration inlining
- * (intrinsic slot MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE, invoked via
- * LOAD_INTRINSIC + call). args[0] = the method value captured by the ordinary
- * property Get, args[1] = receiver, args[2] = a compiler-baked method id. Validating
- * that already-loaded value preserves Get-before-arguments evaluation order and
- * avoids a second property lookup. map/filter/flatMap additionally require a default
- * @@species because their fast paths build a plain Array. Side-effect-free.
+ * Guard an inlined iteration using the method the caller already read. This
+ * preserves Get-before-arguments evaluation order and avoids a second lookup.
+ * map, filter and flatMap require default @@species because their fast paths
+ * build a plain Array.
  */
 MalNativeFunctionCallback const
     mal_builtin_array_iteration_callbacks[MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT] = {
@@ -5621,12 +5618,9 @@ static MalValue mal_builtin_array_iteration_eligible(MalVm *vm, MalValue this_va
 }
 
 /**
- * flatMap append helper for the compiler's guarded inlining (intrinsic slot
- * MAL_INTRINSIC_ARRAY_FLAT_MAP_APPEND, invoked via LOAD_INTRINSIC + call once per
- * source element). args[0] = the result array being built, args[1] = the mapped
- * value. Flattens `mapped` into `result` one level deep (see mal_array_flat_map_append)
- * starting at the result's current length (flatMap never leaves holes, so length is
- * the append cursor). Returns undefined; a property-op throw is left on the vm.
+ * Append one mapped flatMap value, flattening it one level. The result length
+ * is the append cursor because flatMap leaves no holes. A property access can
+ * leave a pending throw on the VM.
  */
 static MalValue mal_builtin_array_flat_map_append_intrinsic(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;

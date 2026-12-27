@@ -365,7 +365,7 @@ static uptr mal_vm_compute_stack_top(void) {
 #endif
 }
 
-/** Phase 1: establish allocation-safe engine state before adopting a program. */
+/** Set up GC and engine state before adopting the image. */
 static void mal_vm_init_engine_state(MalVm *vm) {
     vm->compiled_state = nullptr;
     vm->dynamic_functions = nullptr;
@@ -479,7 +479,6 @@ void mal_closure_metadata_pool_free(MalClosureMetadataPool *pool) {
     free(pool->pages);
 }
 
-/** Phase 3: allocate execution stacks, caches, queues, and host-neutral state. */
 static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *program) {
 #if !MAL_REALMS
     vm->closure_metadata = (MalClosureMetadataPool) {0};
@@ -618,7 +617,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->resumed_async = nullptr;
 }
 
-/** Phase 4: create language heap roots, intrinsics, module state, and the main fiber. */
 static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program) {
     vm->symbol_registry = (MalSymbolRegistry) {0};
     vm->atoms = (MalAtomStore) {0};
@@ -722,7 +720,7 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 	mal_vm_adopt_program_image(vm, program);
 	mal_vm_init_execution_state(vm, program);
 	mal_vm_init_language_state(vm, program);
-	// The first image of a relocatable program links nothing in; it only publishes.
+	// Register image-specific roots and state after the VM can allocate and collect.
 	if (program->initialize_isolate != nullptr) program->initialize_isolate(vm);
 }
 

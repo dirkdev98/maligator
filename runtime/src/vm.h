@@ -149,11 +149,9 @@ struct MalIteratorRecord;
 struct MalResourceTiming;
 
 /**
- * A function lowered directly to C by the native backend. When set on a
- * MalFunction, ordinary calls and construction invoke this entry. The
- * shape mirrors a native callback plus the creation environment for captures;
- * args point at the caller-marshaled region, and a throw is signalled through
- * vm->completion (the returned value is then ignored).
+ * Entry used by the VM when calling or constructing a script function. Arguments
+ * point to storage supplied by the caller, and the environment carries captured
+ * bindings. A throw sets vm->completion, which takes precedence over the return value.
  */
 typedef MalValue (*MalCompiledFunction)(
     MalVm *vm,
@@ -320,21 +318,17 @@ typedef struct MalHostLaunchContext {
 } MalHostLaunchContext;
 
 /**
- * A host installer fills the given global slots for one `node:*` built-in (or
- * the global `process`). Engine-neutral: it takes the VM, the slot table, and
- * the launch context (the process command line). Defined in the native
- * host-module layer; the compiler emits a direct reference to it for each
- * reached built-in. Skipping an absent installer leaves its slots undefined.
+ * A host installer initializes a service for the isolate and fills any export
+ * slots supplied by the image. Installers such as process can read the command
+ * line and script path from the launch context.
  */
 typedef void (*MalHostInstaller)(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
 );
 
 /**
- * One entry of a program's host-install manifest: the installer to run and the
- * slots it fills. Emitted only for host built-ins / `process` actually reached
- * (dead-code elimination), so an ordinary program's manifest is empty and no
- * host symbol is referenced.
+ * A selected installer and its optional export slots. The pack assembles the
+ * manifest from the program's linked installer table before the VM adopts the image.
  */
 typedef struct MalHostInstall {
     MalHostInstaller installer;
@@ -407,8 +401,8 @@ typedef struct MalRuntimeImage {
     /** Ordered builtin member lists selected by the image. */
     const struct MalBuiltinMemberList *const *builtin_member_lists;
 
-    /** Compiled functions keep live values in C locals, so collections scan native
-     * stacks. Precise images publish shadow-frame roots. */
+    /** Conservative images scan the native stack for roots. Precise images publish
+     * roots through shadow frames. */
     bool conservative_stack_roots;
     bool compiled_entry_polls;
     /** The entry evaluates inside the ES module loader's microtask checkpoint. */
@@ -416,7 +410,7 @@ typedef struct MalRuntimeImage {
     /** Whether `read_source_position` stands for the table of positions. */
     bool reads_source_positions;
 
-    /** Populate split generated tables before their first use. */
+    /** Prepare the process-wide installer table and definitions before VM adoption. */
     void (*initialize_generated_data)(void);
     /**
      * Gives a VM that adopted the image the state its compiled code keeps per
@@ -477,8 +471,8 @@ typedef struct MalRuntimeImage {
     const MalAsset *assets;
 
     /**
-     * Host-install manifest (see MalHostInstall). Run by mal_vm_run_host_installs
-     * after VM init and host attachment so reached modules are ready before execution.
+     * Installers selected for this image, in startup order. The VM runs the manifest
+     * after initialization and host attachment, before the entry point.
      */
     i32 host_install_count;
     const MalHostInstall *host_installs;
@@ -2051,12 +2045,10 @@ void mal_vm_release_shaded_coroutine_buffer(MalVm *vm, MalValue *values);
 void mal_vm_free_coroutine_buffer_pool(MalVm *vm);
 
 /**
- * Run the program's host-install manifest: for each reached `node:*` built-in
- * / `process`, call its installer to fill the export global slots. Call after
- * mal_vm_init (and, for a host program, after mal_host_attach) and before running
- * the entry — the compiled program reads those slots via LOAD_GLOBAL. `launch`
- * carries the process command line for the installers that need it (`process`);
- * pass the driver's own argc/argv. An empty manifest is safe to run.
+ * Run the image's host installers after mal_vm_init and, for hosted programs,
+ * after mal_host_attach. Complete installation before running the entry so that
+ * modules and globals can use the selected services. Pass the program's launch
+ * context so installers such as process see its argv and script path.
  */
 static inline void mal_vm_run_program_host_installs(
     MalVm *vm, const MalRuntimeImage *program, const MalHostLaunchContext *launch) {
@@ -2361,10 +2353,8 @@ MalCompletion mal_vm_call_function_call_direct(
 );
 
 /**
- * `new callee(args)` as a value: allocate the instance, run the constructor
- * to completion and return its result (a
- * non-object body completion becomes the instance). The construct analogue of
- * mal_vm_call_value, used by the native backend's CONSTRUCT.
+ * Construct a value with callee as new.target. Return the constructed object or
+ * the pending throw according to the callee's constructor semantics.
  */
 MalCompletion mal_vm_construct_value(MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count);
 

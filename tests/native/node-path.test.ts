@@ -15,11 +15,8 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-path-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-// Native `node:path` (POSIX). The fixture runs the same acceptance suite under
-// both the native codegen backend and the bytecode interpreter (path methods are
-// plain native functions, dispatched identically by both), so a divergence in
-// either tier fails. This includes embedded-NUL strings, which path handles
-// lexically rather than as host filesystem paths.
+// Both the native executable and the portable runner exercise the path methods.
+// Embedded NULs are valid here because these operations treat paths as strings.
 describe("node:path (POSIX)", () => {
 	let compiled: string;
 	let interpreted: string;

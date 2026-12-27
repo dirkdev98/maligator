@@ -1123,8 +1123,7 @@ static void mal_intrinsics_init_global_this(MalVm *vm) {
     // host concern, not an ECMAScript intrinsic, so the bare test262 environment
     // stays free of them. The host entry installs them via mal_host_timers_install.
 
-    // Runtime eval / new Function: a baked self-hosted compiler spliced on first
-    // use (builtin_eval.c).
+    // The dynamic code builtins use the pack's runtime source hooks.
     mal_intrinsics_init_eval(vm, global_this);
 
     // Host forced-collection hook for the test262 `$262.gc()`. Only present when
