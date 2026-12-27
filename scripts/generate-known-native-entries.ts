@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { GeneratedFile } from "../contracts/drift.ts";
-import { knownOperations } from "../contracts/primordials/catalog.ts";
+import { lockedCallableIds } from "../contracts/primordials/catalog.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
 import { isMainModule } from "./main-module.ts";
 
@@ -113,7 +113,7 @@ export function knownNativeEntryFiles(): Array<GeneratedFile> {
 		string,
 		{ source: Source; name: string; guards: Array<string> }
 	>();
-	for (const { id } of knownOperations()) {
+	for (const id of lockedCallableIds()) {
 		const symbol = bindings.get(id);
 		if (symbol === undefined) throw new Error(`Missing native binding ${id}`);
 		if (entries.has(symbol)) continue;

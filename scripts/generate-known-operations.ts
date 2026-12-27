@@ -1,12 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { GeneratedFile } from "../contracts/drift.ts";
 import { primordialCatalog } from "../contracts/primordials/catalog-data.ts";
-import {
-	knownOperationIndex,
-	knownOperations,
-	primordialBindings,
-} from "../contracts/primordials/catalog.ts";
-import { DIRECT_BUILTIN_OPERATION_IDS } from "../contracts/runtime/primordial-registry.ts";
+import { primordialBindings } from "../contracts/primordials/catalog.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
 import { isMainModule } from "./main-module.ts";
 
@@ -70,17 +65,6 @@ export function knownOperationFiles(): Array<GeneratedFile> {
 					: binding.key.symbol;
 		return `MAL_KNOWN_PRIMORDIAL(${index}, ${kind}, ${binding.parent}, ${key}, ${symbolKey})`;
 	});
-	const operations = knownOperations();
-	for (const operation of operations) {
-		if (bindings[operation.node] === undefined)
-			throw new Error(`Unreachable known operation ${operation.id}`);
-	}
-	const specializations = DIRECT_BUILTIN_OPERATION_IDS.map((id, index) => {
-		const operation = knownOperationIndex(id);
-		if (operation === undefined)
-			throw new Error(`Direct builtin operation ${id} is not a known operation`);
-		return `MAL_KNOWN_SPECIALIZATION(${index}, ${operation})`;
-	});
 	// Every generated unit's cache key includes the MalVm declaration, which sizes its
 	// caches by these capacities. Rounding keeps a catalog refresh that appends nodes
 	// from changing that declaration, and with it every compiled unit.
@@ -93,21 +77,11 @@ export function knownOperationFiles(): Array<GeneratedFile> {
 				`#define MAL_KNOWN_PRIMORDIAL_CAPACITY ${capacity(catalog.nodes.length)}`,
 				`#define MAL_KNOWN_PRIMORDIAL_TARGET_BITS ${targetBits}`,
 				`#define MAL_KNOWN_PRIMORDIAL_KEY_BITS ${keyBits}`,
-				`#define MAL_KNOWN_OPERATION_COUNT ${operations.length}`,
-				`#define MAL_KNOWN_OPERATION_CAPACITY ${capacity(operations.length)}`,
 				"#ifdef MAL_KNOWN_PRIMORDIAL",
 				...rows,
 				"#endif",
 				"#ifdef MAL_KNOWN_PRIMORDIAL_KEYS",
 				...[...keyOffsets.keys()].map((key) => `${JSON.stringify(key)} "\\0"`),
-				"#endif",
-				"#ifdef MAL_KNOWN_OPERATION",
-				...operations.map(
-					(operation, index) => `MAL_KNOWN_OPERATION(${index}, ${operation.node})`,
-				),
-				"#endif",
-				"#ifdef MAL_KNOWN_SPECIALIZATION",
-				...specializations,
 				"#endif",
 				"",
 			].join("\n"),

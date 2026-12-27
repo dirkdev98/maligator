@@ -37,30 +37,12 @@ export interface PrimordialCatalog {
 	readonly roots: ReadonlyArray<readonly [string, PrimordialValue]>;
 }
 
-/** A locked, callable primordial the runtime can call by operation index. */
-export interface KnownOperation {
-	readonly id: string;
-	readonly node: number;
-}
-
-let operations: ReadonlyArray<KnownOperation> | undefined;
-let operationIndices: ReadonlyMap<string, number> | undefined;
-
-/** Known operations in operation-index order, which follows node order. */
-export function knownOperations(): ReadonlyArray<KnownOperation> {
+/** IDs of locked, callable primordials in catalog order. */
+export function lockedCallableIds(): ReadonlyArray<string> {
 	const callable = PRIMORDIAL_NODE_LOCKED | PRIMORDIAL_NODE_CALLABLE;
-	return (operations ??= primordialCatalog().nodes.flatMap((node, index) =>
-		node === null || (node[2] & callable) !== callable
-			? []
-			: [{ id: node[0], node: index }],
-	));
-}
-
-export function knownOperationIndex(id: string): number | undefined {
-	operationIndices ??= new Map(
-		knownOperations().map((operation, index) => [operation.id, index]),
+	return primordialCatalog().nodes.flatMap((node) =>
+		node === null || (node[2] & callable) !== callable ? [] : [node[0]],
 	);
-	return operationIndices.get(id);
 }
 
 /** How the runtime reaches a node from an intrinsic slot when it materializes it. */
