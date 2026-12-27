@@ -1,3 +1,5 @@
+import { aliasedRequest } from "../request-names.ts";
+import type { RequestAliases } from "../request-names.ts";
 import { Checkpoints } from "./columns.ts";
 import type { SharedDeclarations } from "./entries-script.ts";
 import { FieldKind } from "./expressions-object.ts";
@@ -38,6 +40,7 @@ interface ExportBinding {
 }
 
 export interface ModuleRequest {
+	/** What the module asks for after its aliases, which no later stage applies again. */
 	readonly specifier: string;
 	readonly start: number;
 	readonly attributes?: ReadonlyArray<readonly [name: string, value: string]>;
@@ -97,6 +100,7 @@ export interface WrittenDeclarator {
 export interface DynamicImport {
 	readonly start: number;
 	readonly sourceStart: number;
+	/** The literal request, after the aliases of the module. */
 	readonly specifier?: string;
 	readonly phase?: ImportPhase;
 	readonly options: boolean;
@@ -143,15 +147,17 @@ export interface ModuleTypeSyntax {
 export class ModuleSyntax {
 	readonly #scanner: Scanner;
 	readonly #names: NameTable;
+	readonly #aliases: RequestAliases | undefined;
 	readonly #checkpoints = new Checkpoints();
 	readonly #exports = new Set<number>();
 	readonly #locals = new Set<number>();
 	#localExports: Array<ModuleName> | undefined;
 	readonly links: Array<ModuleLink> = [];
 
-	constructor(scanner: Scanner, names: NameTable) {
+	constructor(scanner: Scanner, names: NameTable, aliases?: RequestAliases) {
 		this.#scanner = scanner;
 		this.#names = names;
+		this.#aliases = aliases;
 	}
 
 	/** Dynamic imports and `import.meta` continue through the ordinary expression grammar. */
@@ -298,7 +304,7 @@ export class ModuleSyntax {
 		const scanner = this.#scanner;
 		const { tokenStart: start } = scanner;
 		if (scanner.token !== Token.StringLiteral) throw this.#unexpected();
-		const specifier = this.#string();
+		const specifier = aliasedRequest(this.#aliases, this.#string(), "import");
 		let attributes: Map<string, string> | undefined;
 		if (this.#takeKeyword(Token.With)) {
 			this.#expect(Token.OpenBrace);

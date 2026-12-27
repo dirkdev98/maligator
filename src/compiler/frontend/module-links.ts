@@ -1,5 +1,6 @@
 import { ffiModuleName } from "../../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../../platform/catalog.ts";
+import type { AnalyzeOptions, ImportRecord, ModuleShape } from "../analyzed-module.ts";
 import { NO_SOURCE_OBJECT } from "../diagnostics.ts";
 import type { EarlyError } from "../diagnostics.ts";
 import { EMBED_REQUEST_PREFIX } from "../embed-requests.ts";
@@ -20,13 +21,7 @@ import {
 	sourceNodeModule,
 	sourceNodeModuleIds,
 } from "../node-host.ts";
-import {
-	ALIAS_REQUEST_PREFIX,
-	addonImport,
-	aliasedRequest,
-	requestKey,
-} from "../request-names.ts";
-import type { AnalyzeOptions, ImportRecord, ModuleShape } from "../analyzed-module.ts";
+import { ALIAS_REQUEST_PREFIX, addonImport, requestKey } from "../request-names.ts";
 import type { ModuleLink, ModuleRequest, ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 
@@ -244,9 +239,7 @@ export function bindModuleLinks(
 	}
 
 	function requestName(item: ModuleLink, request: ModuleRequest): string | undefined {
-		const specifier = canonicalHostSpecifier(
-			aliasedRequest(options.aliases, request.specifier, "import"),
-		);
+		const specifier = canonicalHostSpecifier(request.specifier);
 		let type: string | undefined;
 		for (const [key, value] of request.attributes ?? []) {
 			if (key === "type") {
@@ -311,8 +304,7 @@ export function bindModuleLinks(
 		phase?: ImportRecord["phase"],
 		synthetic?: Pick<ImportRecord, "line" | "column">,
 	): void {
-		const requested = aliasedRequest(options.aliases, request.specifier, "import");
-		const path = /^(?:\.\.?\/|\/|file:)/u.test(requested);
+		const path = /^(?:\.\.?\/|\/|file:)/u.test(request.specifier);
 		if (
 			!dynamic &&
 			!options.loaded &&

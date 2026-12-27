@@ -142,6 +142,8 @@ export function moduleLockedWrites(
 				const name = reader.bindingName(~slot);
 				return !scope.has(name) && LOCKED_MEMBERS.has(name) ? name : undefined;
 			});
+		// Every path starts at one of these, also those of the functions in this one.
+		if (paths.every((path) => path === undefined)) continue;
 		const rows = boundaries?.get(written.body);
 		let facts = lockedFrames.get(written.body);
 		// A detached body can keep its code while one of its outer names changes meaning.

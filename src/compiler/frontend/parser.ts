@@ -604,7 +604,7 @@ class Parser {
 		this.#scanner = scanner ?? (work === undefined
 			? new Scanner(text, scannerOptions)
 			: new CountingScanner(text, scannerOptions, work));
-		this.#moduleSyntax = new ModuleSyntax(this.#scanner, names);
+		this.#moduleSyntax = new ModuleSyntax(this.#scanner, names, aliases);
 		if (dialect === "typescript") {
 			const edits = (this.#typeEdits = new TypeEdits());
 			const checkpoints = this.#checkpoints;
@@ -693,8 +693,14 @@ class Parser {
 		this.#openResources(scanner.tokenStart);
 		const statements: Array<ModuleStatement> = [];
 		const directives: Array<number> = [];
-		while (this.#at(Token.StringLiteral)) {
-			const { tokenStart: start, tokenEnd } = scanner;
+		for (;;) {
+			const start = scanner.tokenStart;
+			if (this.#skipTypeDeclaration(true) || this.#skipTypeModulePrologue()) {
+				this.#advanceErasedStatement(start);
+				continue;
+			}
+			if (!this.#at(Token.StringLiteral)) break;
+			const { tokenEnd } = scanner;
 			const from = this.#writer.length;
 			this.#binder.startStatement(this.#writer, start);
 			const directive = this.#directive();
@@ -797,11 +803,37 @@ class Parser {
 		}
 	}
 
-	#skipTypeDeclaration(): boolean {
+	#skipTypeDeclaration(prologue = false): boolean {
 		const types = this.#types;
 		if (types === undefined) return false;
 		if (this.#at(Token.At)) types.rejectRuntimeSyntax();
-		return types.tryDeclaration() || types.tryFunctionOverload();
+		return types.tryDeclaration(prologue) || types.tryFunctionOverload(undefined, false, prologue);
+	}
+
+	#skipTypeModulePrologue(): boolean {
+		const types = this.#types;
+		if (types === undefined) return false;
+		const scanner = this.#scanner;
+		const { token, tokenStart: start } = scanner;
+		const importing = token === Token.Import && this.#moduleSyntax.staticImport();
+		if (!importing && token !== Token.Export) return false;
+		const mark = this.#checkpoints.length;
+		scanner.mark(this.#checkpoints);
+		this.#keyword();
+		const erased = importing
+			? types.tryImportDeclaration(start, true)
+			: types.tryExportDeclaration(start, this.#accept(Token.Default), true);
+		if (erased) this.#checkpoints.length = mark;
+		else scanner.rewind(this.#checkpoints);
+		return erased;
+	}
+
+	#advanceErasedStatement(start: number): void {
+		const next = this.#scanner.tokenStart;
+		if (this.#current.entry === start) this.#current.entry = next;
+		const scopes = this.#current.resourceScopes;
+		if (scopes !== undefined && scopes.at(-2) === start)
+			scopes[scopes.length - 2] = next;
 	}
 
 	#moduleItem(statements: Array<ModuleStatement>): void {
@@ -817,7 +849,7 @@ class Parser {
 			if (!this.#module)
 				throw new Rejection("syntax", "Cannot use import statement outside a module", itemStart, itemEnd);
 			const item = syntax.readImport(itemStart, this.#types);
-			if (aliasedRequest(this.#aliases, item.request.specifier, "import") === EMBED_SOURCE_MODULE)
+			if (item.request.specifier === EMBED_SOURCE_MODULE)
 				this.#embedCalls ??= new Map();
 			for (const { local: { name, start, end } } of item.bindings) {
 				const slot = this.#writer.local(name, LocalKind.const, start);
@@ -1647,6 +1679,11 @@ class Parser {
 	}
 
 	#functionDirective(): number {
+		if (this.#types !== undefined) {
+			const scanner = this.#scanner;
+			for (let start = scanner.tokenStart; this.#skipTypeDeclaration(true); start = scanner.tokenStart)
+				this.#advanceErasedStatement(start);
+		}
 		if (!this.#at(Token.StringLiteral)) return this.#afterDirectives();
 		const { tokenStart, tokenEnd } = this.#scanner;
 		this.#binder.startStatement(this.#writer, tokenStart);
@@ -1698,10 +1735,7 @@ class Parser {
 		const scanner = this.#scanner;
 		const { token, tokenStart: start, tokenEnd: end } = scanner;
 		if (!isPart && this.#skipTypeDeclaration()) {
-			if (this.#current.entry === start) this.#current.entry = scanner.tokenStart;
-			const scopes = this.#current.resourceScopes;
-			if (scopes !== undefined && scopes.at(-2) === start)
-				scopes[scopes.length - 2] = scanner.tokenStart;
+			this.#advanceErasedStatement(start);
 			return Grammar.done;
 		}
 		if (!isPart && this.#types?.tryAbstractClass()) {
@@ -1724,7 +1758,6 @@ class Parser {
 			case Token.Let:
 				if (!this.#startsDeclaration(isPart)) {
 					if (this.#strict && !(scanner.flags & TokenFlag.Escaped)) {
-						this.#keyword();
 						throw this.#invalid("`let` declaration not allowed here and `let` cannot be a regular var name in strict mode");
 					}
 					break;
@@ -5098,7 +5131,8 @@ class Parser {
 			(types !== undefined && this.#at(Token.LessThan));
 		let kind = isMethod && isPlain ? MemberKind.method : FIELD_MEMBERS[mode & 7]!;
 		if (key !== NO_NAME) {
-			if (key === this.#argumentsName) this.#current.mentionsArguments = true;
+			if (key === this.#argumentsName && isIdentifierOrKeyword(token))
+				this.#current.mentionsArguments = true;
 			const text = this.#names.text(key);
 			const reject = (message: string) => {
 				throw new Rejection("syntax", message, keyStart, keyEnd);

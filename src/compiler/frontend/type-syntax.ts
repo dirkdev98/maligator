@@ -166,7 +166,8 @@ export class TypeSyntax extends TypeDeclarations {
 	}
 
 	tryAbstractClass(): boolean {
-		if (!this.word(Token.Abstract) || !this.scanner.followsWord("class", true)) return false;
+		if (!this.word(Token.Abstract) || !this.scanner.followsWord("class", true))
+			return false;
 		return this.eraseToken(Token.Abstract);
 	}
 

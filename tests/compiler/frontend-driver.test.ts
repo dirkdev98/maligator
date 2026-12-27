@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { expect, test } from "vitest";
+import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import {
@@ -187,6 +188,39 @@ test("accepts a TypeScript optional destructuring parameter", () => {
 	);
 	verifyFunction(functions[0]!, names);
 });
+
+test.for([
+	"interface Parcel {}",
+	"type Parcel = number;",
+	"declare const parcel: number;",
+	"function place(parcel: number): void;",
+])("an erased %s keeps a function directive in the prologue", (declaration) => {
+	const source = `function receive() { ${declaration}\n"use strict"; return this; }`;
+	const options = {
+		goal: "script",
+		dialect: "typescript",
+		names: new NameTable(0),
+	} as const;
+	const { functions, typeEdits } = parsed(source, options);
+	expect((functions[0]!.body[Header.flags]! & BodyFlag.strict) !== 0).toBe(true);
+	expect(typeEdits!.render(source).trimEnd()).toMatch(/\n"use strict"; return this; }$/);
+	expect(compareFrontends(source, options, { id: "directive.ts" }).different).toEqual([]);
+});
+
+test.for(["script", "module"] as const)(
+	"a type-only import keeps a %s directive in the prologue",
+	(goal) => {
+		const source = 'import type {} from "depot";\n"use strict";';
+		const { names, program, typeEdits } = parsed(source, {
+			goal,
+			dialect: "typescript",
+			names: new NameTable(0),
+		});
+		expect(program.directives.map((name) => names.text(name))).toEqual(["use strict"]);
+		expect((program.body[Header.flags]! & BodyFlag.strict) !== 0).toBe(true);
+		expect(typeEdits!.render(source).trim()).toBe('"use strict";');
+	},
+);
 
 test.each(["using", "await using"] as const)(
 	"rejects an exported %s declaration",

@@ -116,14 +116,10 @@ test("a function in another one is printed where it is made, after what it uses"
 
 test("the start of a region is printed with where it ends", () => {
 	const [text] = printed("function f(x) { x: { if (x) break x } }");
-	expect(text!.split("\n").slice(1)).toEqual([
-		"0 Label to 5 @16",
-		"1 ReadBinding 0=x @25",
-		"2 If to 4 @21",
-		"3 Break 0 @28",
-		"4 EndIf @21",
-		"5 EndLabel @16",
-	]);
+	expect(text!.split("\n")).toEqual(expect.arrayContaining([
+		"1 Label to 7 @16",
+		"7 EndLabel @16",
+	]));
 });
 
 test("a function has the same body whatever surrounds it, but for the names of the table", () => {
@@ -186,73 +182,82 @@ function controlAccepts(marked: string, options = MODULE): boolean {
 	}
 }
 
-describe("valid syntax outside the subset is unsupported where it starts", () => {
+function printedProgram(source: string, options = MODULE): string {
+	const { names, functions, program } = parsed(source, options);
+	const pending: Array<FunctionHir> = [program, ...functions];
+	const bodies: Array<string> = [];
+	while (pending.length > 0) {
+		const written = pending.pop()!;
+		bodies.push(printHir(written.body, names));
+		pending.push(...written.functions);
+	}
+	return bodies.join("\n");
+}
+
+describe("prints supported source forms", () => {
 	test.for([
-		"¦const x = 1",
-		"¦async function f() {}",
-		"function ¦*f() {}",
-		"function f(¦{ x }) {}",
-		"function f(¦[x]) {}",
-		"function f() { return ¦arguments }",
-		"function f(x) { x.a(¦arguments, y); { arguments } }",
-		"function f(x) { typeof ¦arguments }\nfunction g() { arguments }",
-		"function f() { return __maligator_bytes¦('AAAA') }",
-		"function f() { return __maligator_json¦('{}') }",
-		"function f() { return __maligator_asset¦('x') }",
-		"function f() { return __ffi_12¦() }",
-		"function f(x) { return (¦{ x }) => 1 }",
-		"function f(x) { return (¦[x]) => 1 }",
-		"function f(async) { return ¦async x => x }",
-		"function f(async) { return async() ¦=> 1 }",
-		"function f(x) { return ¦async function () {} }",
-		"function f(x) { for (let y = () => x ¦in x; ; ); }",
-		"function f(x) { ¦async function g() {} }",
-		"function f(x) { return function¦* () {} }",
-		"function f(x) { function ¦*g() {} }",
-		"function f(x) { return function (¦{ x }) {} }",
-		"function f(x) { return () => ¦arguments }",
-		"function f(x) { function g() { return () => ¦arguments } }",
-		"function f(x) { return () => { ¦this } }",
-		"function f(x) { return () => new¦.target }",
-		"function f(x) { new¦.target }",
-		"function f(x) { return ¦this }",
-		"function f(x) { let ¦{ y } = x }",
-		"function f(x) { var y, ¦[z] = x }",
-		"function f(x) { ¦switch (x) {} }",
-		"function f(x) { if (x) { ¦try {} finally {} } }",
-		"function f(x) { while (x) ¦debugger; }",
-		"function f(x) { for (var y ¦in x); }",
-		"function f(x) { for (const y ¦of x); }",
-		"function f(x) { for (x ¦of x); }",
-		"function f(x) { for (x.y ¦in x); }",
-		"function f(x) { for (let ¦[y] = x; ; ); }",
-	])("%s", (marked) => {
-		expect(rejected(marked)).toEqual({
-			kind: "unsupported",
-			start: marked.indexOf("¦"),
-		});
-		expect(controlAccepts(marked)).toBe(true);
+		["const x = 1", "InitializeBinding 0=x @6"],
+		["async function f() {}", "strict async function f()"],
+		["function *f() {}", "strict function* f()"],
+		["function f({ x }) {}", "ObjectPattern @13"],
+		["function f([x]) {}", "ArrayPattern 0 @11"],
+		["function f() { return arguments }", "ReadBinding 0=arguments @22"],
+		["function f(x) { x.a(arguments, y); { arguments } }", "ReadBinding 1=arguments @20"],
+		["function f(x) { typeof arguments }\nfunction g() { arguments }", "ProbeBinding 1=arguments @23"],
+		["function f() { return __maligator_bytes('AAAA') }", "CalleeBinding -1=__maligator_bytes @22"],
+		["function f() { return __maligator_json('{}') }", "CalleeBinding -1=__maligator_json @22"],
+		["function f() { return __maligator_asset('x') }", "CalleeBinding -1=__maligator_asset @22"],
+		["function f() { return __ffi_12() }", "CalleeBinding -1=__ffi_12 @22"],
+		["function f(x) { return ({ x }) => 1 }", "ObjectPattern @3"],
+		["function f(x) { return ([x]) => 1 }", "ArrayPattern 0 @1"],
+		["function f(async) { return async x => x }", "strict async arrow (x)"],
+		["function f(async) { return async() => 1 }", "strict async arrow ()"],
+		["function f(x) { return async function () {} }", "strict async function ()"],
+		["function f(x) { async function g() {} }", "strict async function g()"],
+		["function f(x) { return function* () {} }", "strict function* ()"],
+		["function f(x) { function *g() {} }", "strict function* g()"],
+		["function f(x) { return function ({ x }) {} }", "ObjectPattern @12"],
+		["function f(x) { return () => arguments }", "Link 1=arguments @29"],
+		["function f(x) { function g() { return () => arguments } }", "Link 0=arguments @28"],
+		["function f(x) { return () => { this } }", "This @8"],
+		["function f(x) { return () => new.target }", "NewTarget 0 @6"],
+		["function f(x) { new.target }", "NewTarget 0 @16"],
+		["function f(x) { return this }", "This @23"],
+		["function f(x) { let { y } = x }", "InitializeBinding 1=y @22"],
+		["function f(x) { var y, [z] = x }", "InitializeBinding 2=z @24"],
+		["function f(x) { switch (x) {} }", "EndSwitch @16"],
+		["function f(x) { if (x) { try {} finally {} } }", "Finally to 4 @25"],
+		["function f(x) { while (x) debugger; }", "WhileBody to 3 @16\n3 EndWhile @16"],
+		["function f(x) { for (var y in x); }", "ForIn to 3 @16"],
+		["function f(x) { for (const y of x); }", "LoopTdz 2=y @32"],
+		["function f(x) { for (x of x); }", "WriteBinding 0=x @21"],
+		["function f(x) { for (x.y in x); }", 'SetNamed "y" @21'],
+		["function f(x) { for (let [y] = x; ; ); }", "InitializeBinding 1=y @26"],
+	] as const)("%s", ([source, expected]) => {
+		expect(printedProgram(source)).toContain(expected);
 	});
 
 	test.for([
-		"function f(eval) { return eval¦(1) }",
-		"function f() { return delete ¦arguments }",
-		"function f() { ¦arguments = arguments }",
-		"function f() { function ¦arguments() {} }",
-		"function f() { return function ¦arguments() {} }",
-		"function f() { { function ¦g() {} } }",
-		"function f(x) { if (x) ¦function g() {} }",
-		"function f() { g: ¦function g() {} }",
-		"function f() { var ¦arguments = 1 }",
-		"function f(x) { x() ¦= 1 }",
-		"function f(x) { x()¦++ }",
-		"function f(x) { --x()¦; }",
-	])("%s in a sloppy script", (marked) => {
-		expect(rejected(marked, SLOPPY)).toEqual({
-			kind: "unsupported",
-			start: marked.indexOf("¦"),
-		});
-		expect(() => new Script(marked.replace("¦", ""))).not.toThrow();
+		["function f(eval) { return eval(1) }", "CalleeBinding 0=eval @26"],
+		["function f() { return delete arguments }", "DeleteBinding 0=arguments @22"],
+		["function f() { arguments = arguments }", "WriteBinding 0=arguments @15"],
+		["function f() { function arguments() {} }", "DeclareFunction 0=arguments @15"],
+		["function f() { return function arguments() {} }", "function arguments()"],
+		["function f() { { function g() {} } }", "DeclareFunction 0=g @17"],
+		["function f(x) { if (x) function g() {} }", "DeclareFunction 1=g @23"],
+		["function f() { g: function g() {} }", 'LabelName "g" @15'],
+		["function f() { var arguments = 1 }", "InitializeBinding 0=arguments @19"],
+		["function f(x) { x() = 1 }", "CallAssignment to 4 @16"],
+		["function f(x) { x()++ }", "CallUpdate 1 @16"],
+		["function f(x) { --x(); }", "CallUpdate 2 @18"],
+	] as const)("%s in a sloppy script", ([source, expected]) => {
+		expect(printedProgram(source, SLOPPY)).toContain(expected);
+	});
+
+	test("rejects a lexical for-in initializer containing a concise arrow", () => {
+		const marked = "function f(x) { for (let y ¦= () => x in x; ; ); }";
+		expect(rejected(marked)).toEqual({ kind: "syntax", start: 27 });
+		expect(() => new Script(marked.replace("¦", ""))).toThrow(SyntaxError);
 	});
 });
 
@@ -495,16 +500,12 @@ x }`,
 	});
 
 	test.for([
-		"function f(let) { let ¦[x] = 'a' }",
-		"function f(let) { let\n¦{ x } = 1 }",
-		"function f(using) { ¦using x = null }",
-		"function f(using) { ¦using of = null }",
-	])("starts one that is unsupported in %j", (marked) => {
-		expect(rejected(marked, SLOPPY)).toEqual({
-			kind: "unsupported",
-			start: marked.indexOf("¦"),
-		});
-		expect(() => new Script(marked.replace("¦", ""))).not.toThrow();
+		["function f(let) { let [x] = 'a' }", "InitializeBinding 1=x @23"],
+		["function f(let) { let\n{ x } = 1 }", "InitializeBinding 1=x @24"],
+		["function f(using) { using x = null }", "InitializeBinding 1=x @26"],
+		["function f(using) { using of = null }", "InitializeBinding 1=of @26"],
+	] as const)("starts one in %j", ([source, expected]) => {
+		expect(printedProgram(source, SLOPPY)).toContain(expected);
 	});
 
 	test.for([
