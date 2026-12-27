@@ -9491,47 +9491,6 @@ MalValue mal_node_fs_descriptor_read_stream(MalVm *vm, int fd) {
     return result;
 }
 
-void mal_host_install_node_fs_read_stream(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    if (!node_fs_ensure_operations(vm)) return;
-    mal_host_install_node_stream(vm, nullptr, 0, launch);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    node_fs_add_stream_export(vm, &node_fs_read_stream);
-    mal_node_module_export(vm, slots, count, vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE]);
-}
-
-void mal_host_install_node_fs_read_file(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    (void) launch;
-    MalValue installed = vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE];
-    if (!mal_value_is_undefined(installed)) {
-        mal_node_module_export(vm, slots, count, installed);
-        return;
-    }
-    MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[1] = node_fs_make_fn(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        "readFileSync", 2, node_fs_read_file_sync);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "readFileSync",
-        roots[1], NODE_FS_VISIBLE);
-    mal_node_module_export(vm, slots, count, roots[0]);
-    mal_gc_unroot(&root);
-}
-
-void mal_host_install_node_fs_named(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    (void) launch;
-    if (!node_fs_ensure_operations(vm)) return;
-    // Keep the module private until the full installer can publish its stream exports.
-    for (i32 index = 0; index < count; index++) {
-        MalKey key = mal_intrinsic_string_key(vm, (const byte *) slots[index].name);
-        MalObject *module = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE]);
-        MalPropertyLookup property = mal_object_get_own(module, key);
-        if (property.present) vm->globals[slots[index].slot] = property.desc.value;
-    }
-}
-
 void mal_host_install_node_fs(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     if (!mal_node_module_install_cached(vm, "node:fs", slots, count)) {
@@ -9549,8 +9508,6 @@ void mal_host_install_node_fs(
     node_fs_install_promises_slots(vm, slots, count);
 }
 
-// The stream methods reach node:stream, readline, web streams and through them Fetch,
-// so they are the only FileHandle members that need those components linked.
 static void node_fs_file_handle_define_streams(
     MalVm *vm, MalObject *file_handle_proto, MalValue *scratch) {
     static const struct {
@@ -9573,10 +9530,8 @@ static void node_fs_file_handle_define_streams(
     }
 }
 
-typedef void NodeFsFileHandleStreams(MalVm *vm, MalObject *file_handle_proto, MalValue *scratch);
-
-static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
-    const MalHostLaunchContext *launch, NodeFsFileHandleStreams *define_streams) {
+void mal_host_install_node_fs_promises(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     if (mal_node_module_install_cached(vm, "node:fs/promises", slots, count)) return;
     if (!node_fs_ensure_operations(vm)) return;
     mal_host_install_node_events(vm, nullptr, 0, launch);
@@ -9658,7 +9613,7 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
         mal_object_define_own(file_handle_proto,
             mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_DISPOSE), &descriptor);
     }
-    if (define_streams != nullptr) define_streams(vm, file_handle_proto, &roots[VALUE]);
+    node_fs_file_handle_define_streams(vm, file_handle_proto, &roots[VALUE]);
 
     // Promise functions settle when their blocking job completes, like the callbacks.
     static const struct {
@@ -9765,17 +9720,4 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
     MAL_NODE_MODULE_PUBLISH(vm, "node:fs/promises", slots, count, roots[PROMISES], node_fs_promises);
 done:
     mal_gc_unroot(&root);
-}
-
-void mal_host_install_node_fs_promises(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    node_fs_promises_install(vm, slots, count, launch, node_fs_file_handle_define_streams);
-}
-
-// The compiler selects this installer only when no code in the image can name a
-// FileHandle stream method. A complete install that later finds the module cached
-// therefore cannot be observed missing them.
-void mal_host_install_node_fs_promises_core(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    node_fs_promises_install(vm, slots, count, launch, nullptr);
 }

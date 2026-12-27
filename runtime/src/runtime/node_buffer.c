@@ -3016,13 +3016,6 @@ void mal_host_install_node_buffer_global(
     mal_node_buffer_ensure(vm);
 }
 
-void mal_host_install_node_fetch_body_buffer(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
-) {
-    (void) slots; (void) count; (void) launch;
-    mal_node_buffer_ensure(vm);
-}
-
 void mal_host_install_node_buffer(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch

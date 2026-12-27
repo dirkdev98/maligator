@@ -1,7 +1,5 @@
-#include "node_rejection.h"
 #include "node_process_env.h"
 
-#include <signal.h>
 #include <string.h>
 
 #include "intrinsics.h"
@@ -59,26 +57,5 @@ void mal_process_define_env(MalVm *vm, MalObject *process) {
 
     if (vm->completion.kind == MAL_COMPLETION_NORMAL)
         mal_intrinsic_define_data(vm, process, "env", roots[0], visible_data);
-    mal_gc_unroot(&root);
-}
-
-void mal_host_install_process_env(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    (void) slots;
-    (void) count;
-    (void) launch;
-    // Keep Node's unhandled-rejection and web body semantics without the console hooks.
-    vm->host_node = true;
-    vm->rejection_error = mal_node_rejection_error;
-    struct sigaction ignored = {.sa_handler = SIG_IGN};
-    sigemptyset(&ignored.sa_mask);
-    sigaction(SIGPIPE, &ignored, nullptr);
-    MalValue process = mal_value_from_object(mal_intrinsic_new_object(vm));
-    MalRootSpan root;
-    mal_gc_root(&root, &process, 1);
-    mal_process_define_env(vm, mal_value_to_object(process));
-    if (vm->completion.kind == MAL_COMPLETION_NORMAL)
-        mal_intrinsic_define_data(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]),
-            "process", process, visible_data);
     mal_gc_unroot(&root);
 }

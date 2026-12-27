@@ -11333,14 +11333,6 @@ static void crypto_lazy_transform_prototype(
     mal_gc_unroot(&root);
 }
 
-static const CryptoExport CRYPTO_RANDOM_EXPORTS[] = {
-    {"randomBytes", 2, mal_node_crypto_random_bytes},
-    {"randomFill", 4, mal_node_crypto_random_fill},
-    {"randomFillSync", 1, mal_node_crypto_random_fill_sync},
-    {"randomInt", 3, mal_node_crypto_random_int},
-    {"randomUUID", 1, mal_node_crypto_random_uuid},
-};
-
 static MalValue node_crypto_get_fips(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue new_target, MalValue callee) {
     (void) vm; (void) self; (void) args; (void) argc; (void) new_target; (void) callee;
@@ -11410,40 +11402,9 @@ static void crypto_define_flat_export(MalVm *vm, MalObject *module, const Crypto
     mal_gc_unroot(&root);
 }
 
-static void crypto_install_random_flat(MalVm *vm, MalObject *module) {
-    for (usize i = 0; i < countof(CRYPTO_RANDOM_EXPORTS); i++)
-        crypto_define_flat_export(vm, module, &CRYPTO_RANDOM_EXPORTS[i]);
-}
-
 static void crypto_install_flat_exports(MalVm *vm, MalObject *module) {
     for (usize i = 0; i < countof(CRYPTO_EXPORTS); i++)
         crypto_define_flat_export(vm, module, &CRYPTO_EXPORTS[i]);
-}
-
-static void crypto_install_digest_flat(MalVm *vm, MalObject *module) {
-    const CryptoExport timing = {"timingSafeEqual", 0, mal_node_crypto_timing_safe_equal};
-    const CryptoExport hash = {"hash", 3, mal_node_crypto_hash};
-    crypto_define_flat_export(vm, module, &timing);
-    crypto_define_flat_export(vm, module, &hash);
-}
-
-static void crypto_install_random_exports(MalVm *vm, MalObject *module) {
-    if (!mal_vm_register_runtime_cleanup(vm, crypto_random_batch_free) || !mal_blocking_jobs_install(vm)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "Could not register node:crypto runtime cleanup");
-        return;
-    }
-    crypto_install_random_flat(vm, module);
-    MalValue marker = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
-    MalRootSpan root;
-    mal_gc_root(&root, &marker, 1);
-    crypto_install_web_random(vm, module, marker, mal_value_new_null());
-    mal_gc_unroot(&root);
-}
-
-static void crypto_install_digest_random_flat(MalVm *vm, MalObject *module) {
-    crypto_install_digest_flat(vm, module);
-    crypto_install_random_exports(vm, module);
 }
 
 /* The module's Node-compatible own accessors expose fixed values, so bind the
@@ -11497,15 +11458,9 @@ static bool crypto_finish_full_install(MalVm *vm, MalObject *module) {
     return true;
 }
 
-typedef struct CryptoModuleExtras {
-    void (*flat)(MalVm *, MalObject *);
-    void (*objects)(MalVm *, MalObject *);
-    bool (*finish)(MalVm *, MalObject *);
-} CryptoModuleExtras;
-
-static void crypto_install(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch,
-    const CryptoModuleExtras *extras) {
+void mal_host_install_node_crypto(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    crypto_enable_extra_digests();
     MalValue cached = mal_node_module_get_cached(vm, "node:crypto");
     if (mal_value_is_undefined(cached)) cached = vm->intrinsics[MAL_INTRINSIC_NODE_CRYPTO_MODULE];
     if (!mal_value_is_undefined(cached)) {
@@ -11565,26 +11520,19 @@ static void crypto_install(
     mal_intrinsic_define_data(vm, module, (const byte *) "createHmac", roots[5], method_flags);
     roots[8] = crypto_digest_class(vm, module, "Hash", 2, mal_node_crypto_hash_constructor, factory_slots);
     roots[8] = crypto_digest_class(vm, module, "Hmac", 3, mal_node_crypto_hmac_constructor, hmac_slots);
-    extras->flat(vm, module);
+    crypto_install_flat_exports(vm, module);
     if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return; }
 
     crypto_install_key_objects(vm, module);
     mal_host_install_node_stream(vm, nullptr, 0, launch);
     if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return; }
     mal_node_key_object_brand = crypto_key_object_brand;
-    if (extras->objects != nullptr) extras->objects(vm, module);
+    crypto_install_advanced_objects(vm, module);
     crypto_lazy_transform_prototype(vm, roots[1], "update", "digest",
         mal_node_crypto_digest_transform, mal_node_crypto_digest_flush);
     crypto_lazy_transform_prototype(vm, roots[7], "update", "digest",
         mal_node_crypto_digest_transform, mal_node_crypto_digest_flush);
-    if (extras->finish == nullptr) {
-        mal_builtin_math_set_seed_source(mal_host_entropy);
-        mal_node_module_export(vm, slots, count, roots[6]);
-        crypto_export_accessors(vm, slots, count, roots[6]);
-        mal_gc_unroot(&root);
-        return;
-    }
-    if (!extras->finish(vm, module)) {
+    if (!crypto_finish_full_install(vm, module)) {
         mal_gc_unroot(&root);
         return;
     }
@@ -11592,62 +11540,4 @@ static void crypto_install(
     MAL_NODE_MODULE_PUBLISH(vm, "node:crypto", slots, count, roots[6], node_crypto);
     crypto_export_accessors(vm, slots, count, roots[6]);
     mal_gc_unroot(&root);
-}
-
-
-void mal_host_install_node_crypto(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    static const CryptoModuleExtras extras = {
-        .flat = crypto_install_flat_exports,
-        .objects = crypto_install_advanced_objects,
-        .finish = crypto_finish_full_install,
-    };
-    crypto_enable_extra_digests();
-    crypto_install(vm, slots, count, launch, &extras);
-}
-
-static const CryptoModuleExtras CRYPTO_DIGEST_EXTRAS = {.flat = crypto_install_digest_flat};
-static const CryptoModuleExtras CRYPTO_DIGEST_RANDOM_EXTRAS = {.flat = crypto_install_digest_random_flat};
-
-void mal_host_install_node_crypto_digests(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    crypto_enable_extra_digests();
-    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_EXTRAS);
-}
-
-void mal_host_install_node_crypto_common_digests(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_EXTRAS);
-}
-
-void mal_host_install_node_crypto_digests_random(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    crypto_enable_extra_digests();
-    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_RANDOM_EXTRAS);
-}
-
-void mal_host_install_node_crypto_common_digests_random(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_RANDOM_EXTRAS);
-}
-
-void mal_host_install_node_crypto_random(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    (void) launch;
-    MalValue module = mal_node_module_get_cached(vm, "node:crypto");
-    if (mal_value_is_undefined(module)) {
-        module = mal_value_from_object(mal_intrinsic_new_object(vm));
-        MalRootSpan root;
-        mal_gc_root(&root, &module, 1);
-        crypto_install_random_exports(vm, mal_value_to_object(module));
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_builtin_math_set_seed_source(mal_host_entropy);
-            mal_node_module_export(vm, slots, count, module);
-            crypto_export_accessors(vm, slots, count, module);
-        }
-        mal_gc_unroot(&root);
-    } else {
-        mal_node_module_export(vm, slots, count, module);
-        crypto_export_accessors(vm, slots, count, module);
-    }
 }

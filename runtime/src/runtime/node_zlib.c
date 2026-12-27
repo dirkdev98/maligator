@@ -130,10 +130,6 @@ static const struct {
     {"ZSTD_error_noForwardProgress_inputEmpty", 82},
 };
 
-/* Set by the installers that expose zstd, so that only programs using zstd link
- * libzstd's message table. Zstandard statuses come only from those codecs. */
-static const char *(*zlib_zstd_message)(u32 code);
-
 typedef struct ZlibOptions {
     i32 level;
     i32 window_bits;
@@ -287,13 +283,14 @@ static void zlib_throw_status(MalVm *vm, i32 status, usize max_output) {
     }
     i32 errno_value = status == MAL_ZLIB_STATUS_TRUNCATED ? -5
         : status == MAL_ZLIB_STATUS_DATA_ERROR ? -3 : -2;
-    if (status <= MAL_ZLIB_STATUS_ZSTD_ERROR && zlib_zstd_message != nullptr) {
+    if (status <= MAL_ZLIB_STATUS_ZSTD_ERROR) {
         u32 zstd_code = (u32) (MAL_ZLIB_STATUS_ZSTD_ERROR - status);
         // Node's ZstdStrerror falls back to the generic name for codes it does not list.
         const char *name = "ZSTD_error_GENERIC";
         for (usize i = 0; i < countof(zlib_zstd_errors); i++)
             if (zlib_zstd_errors[i].code == zstd_code) name = zlib_zstd_errors[i].name;
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, zlib_zstd_message(zstd_code), name);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_zlib_zstd_error_message(zstd_code), name);
         errno_value = (i32) zstd_code;
     } else {
         const char *message = status == MAL_ZLIB_STATUS_TRUNCATED ? "unexpected end of file"
@@ -1606,12 +1603,12 @@ static const ZlibCallbacks zlib_zstd_decoders = {
     zlib_zstd_decoder_create, zlib_zstd_decoder_sync, zlib_zstd_decoder_async,
 };
 
-/* The callback sets are null in the installers that leave those codecs out;
- * only the installers with encoders publish and cache the module. */
-static void zlib_install(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch,
-    const ZlibCallbacks *encoders, const ZlibCallbacks *zstd_encoders,
-    const ZlibCallbacks *zstd_decoders) {
+static const ZlibCallbacks zlib_encoders = {
+    zlib_encoder_create, zlib_encoder_sync, zlib_encoder_async,
+};
+
+void mal_host_install_node_zlib(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     (void) launch;
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_ZLIB_MODULE];
     if (!mal_value_is_undefined(cached)) {
@@ -1677,9 +1674,9 @@ static void zlib_install(
     for (usize i = 0; i < countof(zlib_kinds); i++) {
         const ZlibKind *kind = &zlib_kinds[i];
         bool is_zstd = kind->format == MAL_ZLIB_FORMAT_ZSTD;
-        const ZlibCallbacks *callbacks = is_zstd ? (kind->encode ? zstd_encoders : zstd_decoders)
-            : kind->encode ? encoders : &decoders;
-        if (callbacks == nullptr) continue;
+        const ZlibCallbacks *callbacks = is_zstd
+            ? (kind->encode ? &zlib_zstd_encoders : &zlib_zstd_decoders)
+            : (kind->encode ? &zlib_encoders : &decoders);
         roots[SLOT_KIND] = mal_value_from_i32((i32) i);
         roots[SLOT_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
         mal_object_set_prototype_pointer(mal_value_to_object(roots[SLOT_PROTO]),
@@ -1892,36 +1889,7 @@ static void zlib_install(
     }
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[MODULE]), (const byte *) "codes",
         roots[CONSTANTS], MAL_PROPERTY_ENUMERABLE);
-    if (encoders == nullptr) {
-        mal_node_module_export(vm, slots, count, roots[MODULE]);
-    } else {
-        vm->intrinsics[MAL_INTRINSIC_NODE_ZLIB_MODULE] = roots[MODULE];
-        MAL_NODE_MODULE_PUBLISH(vm, "node:zlib", slots, count, roots[MODULE], node_zlib);
-    }
+    vm->intrinsics[MAL_INTRINSIC_NODE_ZLIB_MODULE] = roots[MODULE];
+    MAL_NODE_MODULE_PUBLISH(vm, "node:zlib", slots, count, roots[MODULE], node_zlib);
     mal_gc_unroot(&root);
-}
-
-
-static const ZlibCallbacks zlib_encoders = {zlib_encoder_create, zlib_encoder_sync, zlib_encoder_async};
-
-void mal_host_install_node_zlib(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    zlib_zstd_message = mal_zlib_zstd_error_message;
-    zlib_install(vm, slots, count, launch, &zlib_encoders, &zlib_zstd_encoders, &zlib_zstd_decoders);
-}
-
-void mal_host_install_node_zlib_without_zstd(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    zlib_install(vm, slots, count, launch, &zlib_encoders, nullptr, nullptr);
-}
-
-void mal_host_install_node_zlib_decoders(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    zlib_install(vm, slots, count, launch, nullptr, nullptr, nullptr);
-}
-
-void mal_host_install_node_zlib_zstd_decoders(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    zlib_zstd_message = mal_zlib_zstd_error_message;
-    zlib_install(vm, slots, count, launch, nullptr, nullptr, &zlib_zstd_decoders);
 }
