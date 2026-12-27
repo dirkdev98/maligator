@@ -1,22 +1,15 @@
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { PositionInitializer, PositionName } from "../../src/compiler/abi.ts";
-import * as lowering from "../../src/compiler/lowered-declaration.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
+import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
+import { analyzeModule, lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
 
 function control(source: string) {
-	const observe = vi.spyOn(lowering, "optimizeDeclaration");
-	try {
-		const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
-		const jobs = observe.mock.calls.map(([declaration, inputs, describesCalls]) => ({
-			declaration: structuredClone(declaration),
-			inputs,
-			describesCalls,
-		}));
-		return { module, jobs };
-	} finally {
-		observe.mockRestore();
-	}
+	const options = { digest: sha256 };
+	return {
+		module: analyzeModule("main.js", "dependency", source, options),
+		...lowerModuleDeclarations("main.js", "dependency", source, options),
+	};
 }
 
 const CALLS = `
@@ -33,10 +26,10 @@ const CLASSES = `
 `;
 
 function expectReplay(source: string) {
-	const { module, jobs } = control(source);
+	const { module, declarations, inputs, describesCalls } = control(source);
 
-	const replayed = jobs.flatMap(({ declaration, inputs, describesCalls }) => {
-		const result = lowering.optimizeDeclaration(declaration, inputs, describesCalls);
+	const replayed = declarations.flatMap((declaration) => {
+		const result = optimizeDeclaration(declaration, inputs, describesCalls);
 		return result.summaries.map((summary) => {
 			const { name } = summary;
 			expect(result.lowered.get(name)).toEqual(module.family(name));
@@ -69,10 +62,10 @@ test("replays copied callback positions from lowered records", () => {
 });
 
 test("uses the supplied callee spelling in the position table", () => {
-	const { module, jobs } = control("export function run(fn) { return fn(); }");
-	const { declaration, inputs, describesCalls } = jobs.find(
-		({ declaration }) => declaration.name === "run",
-	)!;
+	const { module, declarations, inputs, describesCalls } = control(
+		"export function run(fn) { return fn(); }",
+	);
+	const declaration = declarations.find(({ name }) => name === "run")!;
 	const positions = module.positions("run");
 	const called = PositionName.called;
 	const name = positions.names.find(
@@ -81,7 +74,7 @@ test("uses the supplied callee spelling in the position table", () => {
 	const names = new Map(declaration.names[called]);
 	names.set(positions.offsets[name.row]!, "changed");
 
-	const result = lowering.optimizeDeclaration(
+	const result = optimizeDeclaration(
 		{ ...declaration, names: { ...declaration.names, [called]: names } },
 		inputs,
 		describesCalls,
@@ -90,14 +83,12 @@ test("uses the supplied callee spelling in the position table", () => {
 });
 
 test("uses the supplied initializer ranges in the position table", () => {
-	const { module, jobs } = control(CLASSES);
-	const { declaration, inputs, describesCalls } = jobs.find(
-		({ declaration }) => declaration.name === "run",
-	)!;
+	const { module, declarations, inputs, describesCalls } = control(CLASSES);
+	const declaration = declarations.find(({ name }) => name === "run")!;
 	const families = new Map(declaration.families);
 	families.set("run", { ...families.get("run")!, initializers: [] });
 
-	const result = lowering.optimizeDeclaration(
+	const result = optimizeDeclaration(
 		{ ...declaration, families },
 		inputs,
 		describesCalls,
@@ -113,4 +104,25 @@ test("uses the supplied initializer ranges in the position table", () => {
 			index % 2 === 0 ? word : word & ~PositionInitializer.static,
 		),
 	);
+});
+
+test("lowers a reused declaration when its family is requested", () => {
+	const source = `
+		function read(record) { return record.read(); }
+		export function send(sink) { return sink(1); }
+	`;
+	const options = { digest: sha256 };
+	const initial = analyzeModule("main.js", "dependency", source, options);
+	const revised = `\n${source.replace("sink(1)", "sink(2)")}`;
+	const fresh = analyzeModule("main.js", "dependency", revised, options);
+	const reused = analyzeModule("main.js", "dependency", revised, {
+		...options,
+		previous: initial.outline.families,
+	});
+
+	expect(reused.outline).toEqual(fresh.outline);
+	expect(reused.work.declarations).toBe(1);
+	expect(reused.family("read")).toEqual(fresh.family("read"));
+	expect(reused.positions("read")).toEqual(fresh.positions("read"));
+	expect(reused.work.declarations).toBe(2);
 });
