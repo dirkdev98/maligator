@@ -1,4 +1,4 @@
-/** Collects time per compile stage; the stage benchmark passes one, builds do not. */
+/** Collects time per compile stage when the caller requests instrumentation. */
 export interface StageProfile {
 	now(): number;
 	add(stage: string, elapsedMs: number): void;

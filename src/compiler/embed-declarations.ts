@@ -11,6 +11,7 @@ import type {
 } from "../asset-producers.ts";
 import { CompileError } from "./diagnostics.ts";
 import { traverseEstree } from "./estree-traversal.ts";
+import type { FrontendProfile } from "./frontend-profile.ts";
 import { bindingAt, isReference } from "./lexical-binding.ts";
 import { EMBED_SOURCE_MODULE } from "./node-host.ts";
 
@@ -60,7 +61,9 @@ export function transformEmbedDeclarations(
 	source: string,
 	filePath: string,
 	ast: ESTree.Program,
+	profile?: FrontendProfile,
 ): string {
+	profile?.screen("embed-screen", source);
 	if (
 		!source.includes(EMBED_SOURCE_MODULE) &&
 		!ast.body.some(

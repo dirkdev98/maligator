@@ -57,6 +57,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
+  --trace-frontend         count source passes, erasure, syntax walks and resident text
+                           in the trace; for diagnostic runs
   --trace-installers       name the use that selects each runtime installer of a linked
                            product; reads the records of the modules it names
   --trace-transport        measure exact message sizes with Node's V8 serializer; costs
@@ -146,6 +148,7 @@ async function main(): Promise<number> {
 			"source-root": { type: "string" },
 			trace: { type: "string" },
 			"trace-brief": { type: "boolean", default: false },
+			"trace-frontend": { type: "boolean", default: false },
 			"trace-installers": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
 			allocation: { type: "string" },
@@ -160,6 +163,8 @@ async function main(): Promise<number> {
 		process.stdout.write(`${usage}\n`);
 		return 0;
 	}
+	if (values["trace-frontend"] && values.trace === undefined)
+		throw new Error("--trace-frontend requires --trace");
 	const [command, entry, ...extra] = positionals;
 	const pack = values.pack ?? process.env.MALIGATOR_DRIVER_PACK;
 	const workers = values.workers === "auto" ? "auto" : Number(values.workers);
@@ -313,6 +318,8 @@ async function main(): Promise<number> {
 			resources: process.resourceUsage(),
 			stages: trace.stages,
 			counters: trace.counters,
+			frontend: trace.frontend?.report(),
+			recordsWork: trace.recordsWork,
 			launches: trace.launches,
 			workerThreads: trace.workers,
 			jobs: trace.jobs,
@@ -335,7 +342,7 @@ async function main(): Promise<number> {
 			options,
 			build,
 			session: new BuildSession(),
-			newTrace: () => new Trace(),
+			newTrace: () => new Trace(values.trace !== undefined && values["trace-frontend"]),
 			report: (trace, extra) => {
 				trace.mark("exit");
 				const document = traceDocument(trace, extra);
@@ -360,7 +367,7 @@ async function main(): Promise<number> {
 		});
 	}
 
-	const trace = new Trace();
+	const trace = new Trace(values.trace !== undefined && values["trace-frontend"]);
 	trace.marks.cliStart = cliStartMs;
 	trace.marks.loadStart = loadStartMs;
 	const writeTrace = (extra: Record<string, unknown>) => {

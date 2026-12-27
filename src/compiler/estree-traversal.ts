@@ -1,5 +1,6 @@
 import type { ESTree } from "meriyah";
 import { childFields } from "./syntax-children.ts";
+import { syntaxProfile } from "./syntax-observation.ts";
 
 /** A false visit result prunes the current node's children. */
 export function traverseEstree(
@@ -9,6 +10,7 @@ export function traverseEstree(
 		context: { parent: ESTree.Node | null; key: string | number | null },
 	) => boolean | void,
 ): void {
+	const observe = syntaxProfile?.visit("parent-aware-inspection", visit) ?? visit;
 	const walk = (
 		value: unknown,
 		parent: ESTree.Node | null,
@@ -21,7 +23,7 @@ export function traverseEstree(
 		}
 		if (value === null || typeof value !== "object" || !("type" in value)) return;
 		const node = value as ESTree.Node;
-		if (visit(node, { parent, key }) === false) return;
+		if (observe(node, { parent, key }) === false) return;
 		const fields = node as unknown as Record<string, unknown>;
 		for (const childKey of childFields(node)) {
 			const child = fields[childKey];

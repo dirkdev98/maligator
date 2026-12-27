@@ -2,6 +2,7 @@ import type { EvalPolicy } from "../build-config-values.ts";
 import type { TargetOptions } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
+import type { FrontendSourceStats } from "../compiler/frontend-profile.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
@@ -94,6 +95,7 @@ export interface CompileRequest {
 	readonly digest: string;
 	readonly source: Uint8Array;
 	readonly erasedSource?: string;
+	frontendSource?: string;
 	readonly aliases?: RequestAliases;
 	/**
 	 * Family summaries of a revision of this module that the coordinator holds a
@@ -235,7 +237,7 @@ export interface JobStats {
 	emitMs: number;
 }
 
-export type JobReply =
+export type JobReply = (
 	| {
 			readonly ok: true;
 			readonly job: number;
@@ -258,7 +260,8 @@ export type JobReply =
 			/** A `DiskFullError`, by the place it names. */
 			readonly diskFull?: { readonly place: string | undefined };
 			readonly error?: string;
-	  };
+	  }
+) & { frontend?: FrontendSourceStats };
 
 /**
  * Who asked for a job. The coordinator accepts at most one reply per job, and only

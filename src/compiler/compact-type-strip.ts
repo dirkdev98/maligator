@@ -1,14 +1,53 @@
+import type { FrontendProfile } from "./frontend-profile.ts";
+
 /**
  * Erase types in place: every type span becomes spaces, so the result has the
  * same UTF-16 length, line breaks, and column positions as the input and needs no
  * source map. Throws on syntax outside the strip-only contract.
  */
-export function stripCompactTypes(source: string, filePath = "<typescript>"): string {
+export function stripCompactTypes(
+	source: string,
+	filePath = "<typescript>",
+	profile?: FrontendProfile,
+): string {
+	return stripTypes(source, filePath, profile, "type-erasure");
+}
+
+function stripTypes(
+	source: string,
+	filePath: string,
+	profile: FrontendProfile | undefined,
+	cause: string,
+): string {
+	const entry = profile?.grammar(cause, "type-erasure", source);
+	const nestedBefore = profile?.erasureMs;
+	let output: Uint16Array;
+	try {
+		output = recognizeTypes(source, filePath, profile);
+	} finally {
+		// Nested namespaces recognize and render within their parent's recognition.
+		if (entry) {
+			profile!.endGrammar(entry);
+			entry.ms -= profile!.erasureMs - nestedBefore!;
+			profile!.recognized(entry.bytes, entry.ms);
+		}
+	}
+	const renderStart = profile?.now();
+	const result = renderOutput(source, output);
+	if (profile) profile.rendered(entry!.bytes, result, profile.now() - renderStart!);
+	return result;
+}
+
+function recognizeTypes(
+	source: string,
+	filePath: string,
+	profile: FrontendProfile | undefined,
+): Uint16Array {
 	const code = scanSyntax(source, filePath);
 	const output = new Uint16Array(source.length);
 
 	blankAmbientDeclarations(source, code, output, filePath);
-	blankTypeOnlyNamespaces(source, code, output, filePath);
+	blankTypeOnlyNamespaces(source, code, output, filePath, profile);
 	maskErased(source, code, output);
 	rejectUnsupported(source, code, filePath);
 	blankTopLevelTypeDeclarations(source, code, output, filePath);
@@ -25,7 +64,7 @@ export function stripCompactTypes(source: string, filePath = "<typescript>"): st
 	blankNonNullAssertions(source, code, output);
 	rejectAngleBracketAssertions(source, code, output, filePath);
 
-	return renderOutput(source, output);
+	return output;
 }
 
 interface Word {
@@ -757,6 +796,7 @@ function blankTypeOnlyNamespaces(
 	code: CodeMask,
 	output: Uint16Array,
 	filePath: string,
+	profile: FrontendProfile | undefined,
 ): void {
 	for (const word of code.syntaxWords) {
 		if (!code.live[word.start]) continue;
@@ -778,7 +818,7 @@ function blankTypeOnlyNamespaces(
 		if (open < 0) fail(filePath, word.start, "malformed namespace declarations");
 		const close = matching(source, code, open, "{", "}", filePath);
 		const body = source.slice(open + 1, close);
-		const strippedBody = stripCompactTypes(body, filePath);
+		const strippedBody = stripTypes(body, filePath, profile, "type-erasure-namespace");
 		if (!onlyTriviaAndSemicolons(strippedBody)) {
 			unsupported(declarationStart(source, code, word), "namespace declaration");
 		}

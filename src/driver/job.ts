@@ -6,12 +6,13 @@ import type { FamilyInputs } from "../compiler/facts.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
 import { analyzeModule } from "../compiler/source.ts";
-import type { AnalyzedModule, ModuleShape } from "../compiler/source.ts";
+import type { AnalyzeOptions, AnalyzedModule, ModuleShape } from "../compiler/source.ts";
 import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store } from "../store/store.ts";
+import { SourceProfile } from "./frontend-trace.ts";
 import { inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
 import type {
 	FamilyOutput,
@@ -41,6 +42,7 @@ export class JobHandler {
 	readonly #threadId: number;
 	readonly #fault: OutputFault | undefined;
 	readonly #resident = new Map<string, AnalyzedModule>();
+	#sourceProfiles?: WeakMap<AnalyzedModule, SourceProfile>;
 
 	constructor(
 		storeRoot: string,
@@ -58,6 +60,26 @@ export class JobHandler {
 
 	/** Runs one job; `onShape` receives a compile job's shape when the request asks for it. */
 	handle(request: JobRequest, onShape?: (shape: ModuleShape) => void): JobReply {
+		const key = `${request.moduleId}@${request.digest}`;
+		const module = this.#resident.get(key);
+		const frontend =
+			request.type === "compile"
+				? request.frontendSource === undefined
+					? undefined
+					: new SourceProfile(request.frontendSource)
+				: module && this.#sourceProfiles?.get(module);
+		const reply = this.#handle(request, key, module, onShape, frontend);
+		if (frontend) reply.frontend = frontend.take();
+		return reply;
+	}
+
+	#handle(
+		request: JobRequest,
+		key: string,
+		module: AnalyzedModule | undefined,
+		onShape: ((shape: ModuleShape) => void) | undefined,
+		frontend: SourceProfile | undefined,
+	): JobReply {
 		const stats: JobStats = {
 			bodyOpens: 0,
 			parses: 0,
@@ -71,8 +93,6 @@ export class JobHandler {
 			emitMs: 0,
 		};
 		try {
-			const key = `${request.moduleId}@${request.digest}`;
-			let module = this.#resident.get(key);
 			// A resident module lowers declarations on demand, so emit jobs lower too.
 			const before =
 				request.type === "compile" || !module
@@ -86,28 +106,34 @@ export class JobHandler {
 						`${request.moduleId}: source bytes do not match digest ${request.digest}`,
 					);
 				}
+				const options: AnalyzeOptions = {
+					digest: sha256,
+					nodeSurfacePlatform: nodeSurfacePlatform(request.output),
+					previous: request.previous,
+					erasedSource: request.erasedSource,
+					aliases: request.aliases,
+					evalPolicy: request.output.evalPolicy,
+					mutablePrimordials: request.output.mutablePrimordials === true,
+					limits: request.output.limits,
+					contradicted: request.contradicted,
+					...(request.script ? { script: request.script } : {}),
+					...(request.reachedEarly ? { reachedEarly: true } : {}),
+					commonJS: request.commonJS,
+					...(request.ffiModule ? { ffiModule: true } : {}),
+					sourceBuiltin: request.sourceBuiltin,
+					...(request.reportShape && onShape ? { onShape } : {}),
+				};
 				module = analyzeModule(
 					request.moduleId,
 					request.role,
 					new TextDecoder().decode(request.source),
-					{
-						digest: sha256,
-						nodeSurfacePlatform: nodeSurfacePlatform(request.output),
-						previous: request.previous,
-						erasedSource: request.erasedSource,
-						aliases: request.aliases,
-						evalPolicy: request.output.evalPolicy,
-						mutablePrimordials: request.output.mutablePrimordials === true,
-						limits: request.output.limits,
-						contradicted: request.contradicted,
-						...(request.script ? { script: request.script } : {}),
-						...(request.reachedEarly ? { reachedEarly: true } : {}),
-						commonJS: request.commonJS,
-						...(request.ffiModule ? { ffiModule: true } : {}),
-						sourceBuiltin: request.sourceBuiltin,
-						...(request.reportShape && onShape ? { onShape } : {}),
-					},
+					options,
+					frontend,
 				);
+				if (frontend) {
+					frontend.finishAnalysis();
+					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
+				}
 				stats.parses++;
 				stats.analyzeMs = performance.now() - started;
 				this.#resident.set(key, module);

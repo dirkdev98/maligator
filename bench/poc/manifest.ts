@@ -5,27 +5,21 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { maligatorCacheBaseDirectory } from "../../src/cache-root.ts";
 import { compilerIdentity } from "../../src/driver/identity.ts";
+import { captureSourceIdentity } from "./source-identity.ts";
+import type { SourceIdentity } from "./source-identity.ts";
 
 /** Version of `RunManifest`; a reader rejects any other. */
-export const RUN_MANIFEST_SCHEMA = 2;
+export const RUN_MANIFEST_SCHEMA = 3;
 
 /**
  * Pins the revision, toolchain and inputs of one benchmark run alongside its machine
  * and power state.
  */
-interface RunManifest {
+interface RunManifest extends SourceIdentity {
 	readonly schema: typeof RUN_MANIFEST_SCHEMA;
 	readonly experiment: string;
 	readonly command: ReadonlyArray<string>;
 	readonly startedAt: string;
-	readonly revision: string;
-	/** Uncommitted paths at capture time; a dirty tree weakens the revision pin. */
-	readonly dirty: ReadonlyArray<string>;
-	/**
-	 * Digest of the uncommitted bytes: the binary diff against `revision` and every
-	 * untracked file. Two runs with equal revision and digest measured the same tree.
-	 */
-	readonly dirtyDigest?: string;
 	/** The producer identity the driver keys its records with. */
 	readonly compiler: string;
 	readonly toolchain: {
@@ -75,6 +69,8 @@ export interface PackIdentity {
 export interface ManifestOptions {
 	/** The runtime pack's `pack.json`, when the experiment links against one. */
 	readonly pack?: string;
+	/** Git identity captured in the source checkout for a history-free build mirror. */
+	readonly source?: SourceIdentity;
 }
 
 export const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -93,32 +89,8 @@ function run(tool: string, args: ReadonlyArray<string>): string | undefined {
 	}
 }
 
-/** Read-only git: other sessions share the checkout, so never take the index lock. */
-function git(args: ReadonlyArray<string>): string | undefined {
-	return run("git", ["--no-optional-locks", ...args]);
-}
-
 function sha256(bytes: string | Uint8Array): string {
 	return createHash("sha256").update(bytes).digest("hex");
-}
-
-function dirtyDigest(): string | undefined {
-	const diff = git(["diff", "--binary", "HEAD"]);
-	const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"]);
-	if (diff === undefined || untracked === undefined) return undefined;
-	const files = untracked.split("\0").filter((file) => file.length > 0);
-	if (diff.length === 0 && files.length === 0) return undefined;
-	const hash = createHash("sha256").update(diff);
-	for (const file of files.sort()) {
-		let content: string;
-		try {
-			content = sha256(readFileSync(path.join(repositoryRoot, file)));
-		} catch {
-			content = "unreadable";
-		}
-		hash.update(`\0${file}\0${content}`);
-	}
-	return hash.digest("hex");
 }
 
 function darwinToolchain(): Pick<RunManifest["toolchain"], "sdk" | "linker"> {
@@ -235,17 +207,15 @@ export function captureRunManifest(
 	extra: Record<string, unknown> = {},
 	options: ManifestOptions = {},
 ): RunManifest {
-	const digest = dirtyDigest();
+	const source = captureSourceIdentity(repositoryRoot) ?? options.source;
 	return {
 		schema: RUN_MANIFEST_SCHEMA,
 		experiment,
 		command: [process.execPath, ...process.execArgv, ...process.argv.slice(1)],
 		startedAt: new Date().toISOString(),
-		revision: git(["rev-parse", "HEAD"]) ?? "unknown",
-		dirty: (git(["status", "--porcelain"]) ?? "")
-			.split("\n")
-			.filter((line) => line.length > 0),
-		...(digest === undefined ? {} : { dirtyDigest: digest }),
+		revision: source?.revision ?? "unknown",
+		dirty: source?.dirty ?? [],
+		...(source?.dirtyDigest === undefined ? {} : { dirtyDigest: source.dirtyDigest }),
 		compiler: compilerIdentity(),
 		toolchain: {
 			node: process.version,
@@ -457,17 +427,20 @@ export function withPortablePaths(value: unknown): unknown {
 export function writeResult(
 	manifest: RunManifest,
 	data: unknown,
-	options: { readonly variant?: string } = {},
+	options: { readonly variant?: string; readonly output?: string } = {},
 ): string {
 	validateRunManifest(manifest);
 	const directory = resultDirectory(manifest.experiment);
-	mkdirSync(directory, { recursive: true });
 	const stamp = manifest.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
 	const suffix = options.variant === undefined ? "" : `-${options.variant}`;
-	const file = path.join(
-		directory,
-		`${stamp}-${manifest.host.platform}-${manifest.host.arch}${suffix}.json`,
-	);
+	const file =
+		options.output === undefined
+			? path.join(
+					directory,
+					`${stamp}-${manifest.host.platform}-${manifest.host.arch}${suffix}.json`,
+				)
+			: path.resolve(options.output);
+	mkdirSync(path.dirname(file), { recursive: true });
 	const result = withPortablePaths({ manifest, data });
 	writeFileSync(file, `${JSON.stringify(result, null, "\t")}\n`, {
 		flag: "wx",

@@ -1,5 +1,6 @@
 import type { ESTree } from "meriyah";
 import { traverseEstree } from "./estree-traversal.ts";
+import type { FrontendProfile } from "./frontend-profile.ts";
 import { bindingAt } from "./lexical-binding.ts";
 import {
 	LOCKED_FUNCTIONS,
@@ -161,7 +162,9 @@ function leaves(statement: ESTree.Statement): boolean {
 export function lockedWrites(
 	program: ESTree.Program,
 	text: string,
+	profile?: FrontendProfile,
 ): ReadonlyArray<LockedWrite> {
+	profile?.screen("locked-writes-screen", text);
 	if (!mayWrite(text)) return [];
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const candidates: Array<

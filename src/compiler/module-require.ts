@@ -1,5 +1,6 @@
 import type { ESTree } from "meriyah";
 import { traverseEstree } from "./estree-traversal.ts";
+import type { FrontendProfile } from "./frontend-profile.ts";
 import { bindingAt } from "./lexical-binding.ts";
 
 /** Most modules don't spell the property, so they need no walk of their syntax. */
@@ -24,7 +25,12 @@ function readsModuleRequire(node: ESTree.Node): node is ESTree.MemberExpression 
  *
  * A module that replaces either function, or the module object, keeps its reads.
  */
-export function replaceModuleRequire(program: ESTree.Program, text: string): void {
+export function replaceModuleRequire(
+	program: ESTree.Program,
+	text: string,
+	profile?: FrontendProfile,
+): void {
+	profile?.screen("module-require-screen", text);
 	if (!MODULE_REQUIRE.test(text)) return;
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const reads: Array<ESTree.MemberExpression> = [];

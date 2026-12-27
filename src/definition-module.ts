@@ -5,6 +5,8 @@ import type { ESTree } from "meriyah";
 import { BuildConfigError } from "./build-config-error.ts";
 import { HELPER_MODULE } from "./build-config-values.ts";
 import { stripCompactTypes } from "./compiler/compact-type-strip.ts";
+import { runGrammar } from "./compiler/frontend-grammar.ts";
+import type { FrontendProfile } from "./compiler/frontend-profile.ts";
 import type { DefinitionHost } from "./definition-program.ts";
 
 /**
@@ -106,8 +108,11 @@ export function validateDefinition(
 }
 
 /** Parse a definition module with the early errors a module body must satisfy. */
-export function parseDefinitionModule(source: string): ESTree.Program {
-	return parseModule(source, {
+export function parseDefinitionModule(
+	source: string,
+	frontend?: FrontendProfile,
+): ESTree.Program {
+	return runGrammar(frontend, "definition-module", "module", source, parseModule, {
 		next: true,
 		loc: true,
 		lexical: true,
@@ -222,10 +227,11 @@ export function readLiteralDefinition(
 	source: string,
 	file: string,
 	helper: string,
+	frontend?: FrontendProfile,
 ): { value: unknown } | undefined {
 	let ast: ESTree.Program;
 	try {
-		ast = parseDefinitionModule(stripCompactTypes(source, file));
+		ast = parseDefinitionModule(stripCompactTypes(source, file, frontend), frontend);
 	} catch {
 		// The compiler reports the error with its place once the module runs as a program.
 		return undefined;

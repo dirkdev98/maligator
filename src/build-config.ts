@@ -1,5 +1,6 @@
 import { isLanguageTag, resolveBuildConfig } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config-values.ts";
+import type { FrontendProfile } from "./compiler/frontend-profile.ts";
 export { resolveBuildConfig } from "./build-config-values.ts";
 export type { ResolvedBuildConfig } from "./build-config-values.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -130,8 +131,9 @@ export async function loadBuildConfig(
 export function readLiteralBuildConfig(
 	source: string,
 	file: string,
+	frontend?: FrontendProfile,
 ): ResolvedBuildConfig {
-	const literal = readLiteralDefinition(source, file, CONFIG_KIND.helper);
+	const literal = readLiteralDefinition(source, file, CONFIG_KIND.helper, frontend);
 	if (literal === undefined)
 		throw new BuildConfigError(
 			`${file}: the driver reads only a config that is one literal object; the maligator CLI runs any other`,

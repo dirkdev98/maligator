@@ -271,6 +271,8 @@ export class Scheduler {
 	readonly #coordinatorNext: Array<PendingJob> = [];
 	readonly #outstanding = new Map<number, PendingJob>();
 	readonly #owned = new Map<number, Map<string, ModuleHandle>>();
+	#profiledOwners?: Map<number, Map<string, number>>;
+	#residentSourceCodeUnits = 0;
 	#handler: JobHandler | undefined;
 	readonly #coordinatorPace = new Pace();
 	#coordinatorScheduled = false;
@@ -319,6 +321,7 @@ export class Scheduler {
 		this.#generation++;
 		this.#workStarted = false;
 		this.#trace = trace;
+		trace.frontend?.noteResidency(this.#residentSourceCodeUnits);
 		// `--workers auto` resolves its helper limit from the host and the machine.
 		const { helpers, coordinatorCompiles, spawn } = this.#options.policy;
 		trace.details.schedule = { helpers, coordinatorCompiles, spawn };
@@ -431,17 +434,25 @@ export class Scheduler {
 	 */
 	release(participant: number, module: ModuleHandle): void {
 		const owned = this.#owned.get(participant);
-		if (!owned?.delete(moduleKey(module))) return;
+		const key = moduleKey(module);
+		if (!owned?.delete(key)) return;
+		const profiled = this.#profiledOwners?.get(participant);
+		if (profiled) {
+			this.#residentSourceCodeUnits -= profiled.get(key) ?? 0;
+			profiled.delete(key);
+		}
 		this.#sendRelease(participant, { release: [module] });
 	}
 
-	/** Releases every module this generation compiled that is still resident. */
+	/** Releases all modules the scheduler still owns. */
 	releaseAll(): void {
 		for (const [participant, owned] of this.#owned) {
 			if (owned.size > 0)
 				this.#sendRelease(participant, { release: [...owned.values()] });
 		}
 		this.#owned.clear();
+		this.#profiledOwners?.clear();
+		this.#residentSourceCodeUnits = 0;
 	}
 
 	async close(): Promise<void> {
@@ -905,6 +916,12 @@ export class Scheduler {
 		}
 		helper.pinned.length = 0;
 		helper.inFlight.length = 0;
+		const profiled = this.#profiledOwners?.get(index);
+		if (profiled) {
+			for (const codeUnits of profiled.values())
+				this.#residentSourceCodeUnits -= codeUnits;
+			this.#profiledOwners!.delete(index);
+		}
 		this.#owned.delete(index);
 	}
 
@@ -1078,6 +1095,7 @@ export class Scheduler {
 			span.emitMs = reply.stats.emitMs;
 		}
 		trace.jobs.push(span);
+		if (reply.frontend) trace.frontend?.job(participant, span.module, reply.frontend);
 		if (!reply.ok) {
 			job.reject(
 				reply.diagnostics
@@ -1109,7 +1127,21 @@ export class Scheduler {
 			const module = { moduleId: job.request.moduleId, digest: job.request.digest };
 			let owned = this.#owned.get(participant);
 			if (!owned) this.#owned.set(participant, (owned = new Map<string, ModuleHandle>()));
-			owned.set(moduleKey(module), module);
+			const key = moduleKey(module);
+			owned.set(key, module);
+			if (reply.frontend) {
+				const profiles = (this.#profiledOwners ??= new Map<
+					number,
+					Map<string, number>
+				>());
+				let modules = profiles.get(participant);
+				if (modules === undefined)
+					profiles.set(participant, (modules = new Map<string, number>()));
+				const codeUnits = reply.frontend.retainedSourceCodeUnits;
+				this.#residentSourceCodeUnits += codeUnits - (modules.get(key) ?? 0);
+				modules.set(key, codeUnits);
+				trace.frontend?.noteResidency(this.#residentSourceCodeUnits);
+			}
 		}
 		job.resolve({ reply, participant });
 	}

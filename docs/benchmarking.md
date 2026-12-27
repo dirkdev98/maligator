@@ -50,6 +50,28 @@ workloads and decides about them together: the two of `bench:quick`, and the `ja
 `http` and `self-compile` families of `npm run bench`. `--family ID` runs some of them,
 which gives evidence for those families and no decision.
 
+### Frontend work
+
+Use `npm run bench:frontend -- <tiny|compiler|express|prettier|wide|dominant> --plan=json`
+to inspect one cold instrumented build. Omit `--plan=json` to run it. The default
+uses one helper and a fresh store with persistence off. `--workers 0` runs compile
+jobs on the coordinator. Keep the worker policy fixed when comparing counts.
+Timings and peak resident source size are indicative and depend on job scheduling.
+
+For the compiler workload, pass `--compiler-input DIR` to hold the compiled checkout
+fixed across measurements. For Prettier, pass `--prettier-input DIR` with the
+self-host fixture's `prettier-cli.mjs` and installed dependencies. Use `--output FILE`
+to set the report location. Otherwise the result goes to `.cache/poc/results/frontend/`.
+Each successful run writes a fresh result with its source identity, host, timing, and
+trace. `--revision SHA` asserts the instrumented checkout's Git revision. On a
+mirror without Git metadata, supply `--source-identity FILE` captured on the
+source checkout before syncing it.
+
+```sh
+mkdir -p .cache
+node --input-type=module -e 'import { captureSourceIdentity } from "./bench/poc/source-identity.ts"; console.log(JSON.stringify(captureSourceIdentity(process.cwd())))' > .cache/frontend-source.json
+```
+
 ### Other runtimes and the previous release
 
 `bench:applications` runs the same programs on Node.js, Bun, this revision and the CLI
