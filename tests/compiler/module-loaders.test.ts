@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 
 const EVERY = [...sourceNodeModuleIds].sort();
 const NOTHING: ReadonlyArray<string> = [];

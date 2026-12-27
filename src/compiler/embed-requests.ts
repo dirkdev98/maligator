@@ -12,7 +12,7 @@ import { CompileError } from "./diagnostics.ts";
 import { locate } from "./lowered-declaration.ts";
 import type { ModuleBinding } from "./module-names.ts";
 import { lineStarts } from "./source-locations.ts";
-import type { ImportRecord } from "./source.ts";
+import type { ImportRecord } from "./analyzed-module.ts";
 
 export const EMBED_REQUEST_PREFIX = "maligator:embed?";
 export const EMBED_MODULE_PREFIX = "maligator:embed:";

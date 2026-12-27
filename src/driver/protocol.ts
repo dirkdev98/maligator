@@ -8,7 +8,7 @@ import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
-import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/source.ts";
+import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/analyzed-module.ts";
 import { sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
 

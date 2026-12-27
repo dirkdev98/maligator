@@ -20,6 +20,7 @@ import { test262Expectation } from "../src/test262/verdict.ts";
 import {
 	analyzeOptions,
 	argumentsSourceProjections,
+	classBindingOrderComparison,
 	controlGrammar,
 	DELETED_SUPER_CALL_NAME,
 	deletedSuperCallComparison,
@@ -39,6 +40,7 @@ import {
 	reportPath,
 	scriptVarOrderComparison,
 	sourcePaths,
+	staticBlockVarProjections,
 } from "../tests/compiler/frontend-evidence.ts";
 import type {
 	Goal,
@@ -83,7 +85,7 @@ if (selectedGoal === undefined && goal !== "driver" && goal !== "all")
 if (values.help) {
 	console.log(`Usage: node scripts/frontend-compare.ts [--summary] [--functions] [--goal driver|all|module|commonjs|sloppy|strict] [files or directories...]
        node scripts/frontend-compare.ts --test262 [--test262-manifests] [path substring]
-       node scripts/frontend-compare.ts --test262-records [--goal all|module|sloppy|strict] [--offset N] [--limit N] [path prefix]
+       node scripts/frontend-compare.ts --test262-records [--goal all|module|sloppy|strict] [--offset N] [--limit N] [path prefixes...]
 The default file selection is src, tests/local and tests/corpus. --functions compares
 top-level function excerpts with control module context. The default compares whole files.
 Test262 record mode skips parse negatives and enables direct eval lowering.`);
@@ -92,8 +94,8 @@ Test262 record mode skips parse negatives and enables direct eval lowering.`);
 const test262Records = values["test262-records"] === true;
 if (
 	(!values.test262 && !test262Records && values["test262-manifests"]) ||
-	(values.test262 && (test262Records || goal !== "driver")) ||
-	((values.test262 || test262Records) && (values.functions || positionals.length > 1)) ||
+	(values.test262 && (test262Records || goal !== "driver" || positionals.length > 1)) ||
+	((values.test262 || test262Records) && values.functions) ||
 	(test262Records && selectedGoal === "commonjs") ||
 	(!test262Records && (values.offset !== undefined || values.limit !== undefined))
 )
@@ -414,14 +416,29 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 			: undefined;
 		if (deletedSuper !== undefined && !exclusions.includes(DELETED_SUPER_CALL_NAME))
 			exclusions.push(DELETED_SUPER_CALL_NAME);
-		const row = compareRecord(
-			input,
-			{
-				candidate: { status: "accepted", value: left },
-				control: { status: "accepted", value: deletedSuper ?? right },
-			},
-			{ candidate, control },
-		);
+		const compare = (value: LoweredDeclaration) =>
+			compareRecord(
+				input,
+				{
+					candidate: { status: "accepted", value: left },
+					control: { status: "accepted", value },
+				},
+				{ candidate, control },
+			);
+		const reference = deletedSuper ?? right;
+		let row = compare(reference);
+		if (
+			"before" in row &&
+			row.before !== undefined &&
+			/\.ir\.(?:bindings|vectors)\[/.test(row.before)
+		) {
+			const numbered = classBindingOrderComparison(input, left, reference);
+			if (numbered !== undefined) {
+				row = compare(numbered.control);
+				for (const name of numbered.exclusions)
+					if (!exclusions.includes(name)) exclusions.push(name);
+			}
+		}
 		accountFunctions(totals, row, countFunctions(right));
 		rows.push({ name, ...row });
 	}
@@ -686,7 +703,10 @@ function compareTest262Record(input: SourceInput) {
 		(original.before === undefined && original.after === undefined)
 	)
 		return original;
-	for (const { name, text } of argumentsSourceProjections(input)) {
+	for (const { name, text } of [
+		...argumentsSourceProjections(input),
+		...staticBlockVarProjections(input),
+	]) {
 		const projected = compareWhole({ ...input, text }, emptyTotals(), true);
 		if (projected.status === "bothAccepted" &&
 			projected.before === undefined && projected.after === undefined)
@@ -832,8 +852,11 @@ function compareTest262() {
 		manifests.flatMap((name) => [...parseTest262Manifest(readFileSync(name, "utf8"))]),
 	);
 	const filter = positionals[0] ?? "";
+	const prefixes = positionals.length === 0 ? [""] : positionals;
 	const matches = (file: string) =>
-		test262Records ? file.startsWith(filter) : file.includes(filter);
+		test262Records
+			? prefixes.some((prefix) => file.startsWith(prefix))
+			: file.includes(filter);
 	if (!existsSync(join(TEST262_METADATA.path, ".git"))) {
 		console.log(`Pinned Test262 sources unavailable at ${TEST262_METADATA.path}`);
 		return {
@@ -854,11 +877,17 @@ function compareTest262() {
 	if (test262Records) {
 		const selection = matching.slice(offset, offset + limit);
 		const result = recordSweep(selection, corpus);
+		const missingPrefixes = prefixes.filter((prefix) =>
+			!matching.some((file) => file.startsWith(prefix)),
+		);
 		return {
 			...result,
-			failed: !selection.length || missingManifestPaths.length > 0 || result.differs,
+			failed: !selection.length || missingManifestPaths.length > 0 ||
+				missingPrefixes.length > 0 || result.differs,
 			corpus,
 			filter,
+			prefixes,
+			missingPrefixes,
 			offset,
 			limit: Number.isFinite(limit) ? limit : undefined,
 			matching: matching.length,

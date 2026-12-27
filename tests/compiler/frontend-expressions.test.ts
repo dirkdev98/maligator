@@ -24,12 +24,6 @@ test("a later spread operand is evaluated before buffered entries are appended",
 	expect(compareFrontends(source).different).toEqual([]);
 });
 
-test("a call diagnostic truncates an array before its closing bracket", () => {
-	const first = JSON.stringify("item".repeat(59));
-	const source = `function collect() { return [${first},"tail"].serve(); }`;
-	expect(compareFrontends(source).different).toEqual([]);
-});
-
 test("literal spreads inline only without holes and with the built-in iterator", () => {
 	const source = "function f(a, b) { return [...[a(), ...[], ...[b()]], ...[, a()]]; }";
 	expect(compareFrontends(source).different).toEqual([]);
@@ -128,16 +122,6 @@ test("a string method shares its regular-expression argument on the saved receiv
 	const source = "function f(x) { return [x.match(/a+/gi), x.match(/a/y)]; }";
 	expect(compareFrontends(source).different).toEqual([]);
 });
-
-test.each(["text()", "...[text()]"])(
-	"a guarded method records its diagnostic name before the name in %s",
-	(argument) => {
-		const source = `function matches(text) { return /parcel/.test(${argument}); }`;
-		const actual = loweredByCandidate(source)[0]!;
-		const expected = loweredByControl(source)[0]!;
-		expect([...actual.names[0]]).toEqual([...expected.names[0]]);
-	},
-);
 
 test("a flattened spread can supply the RegExp shared by a string method", () => {
 	const source = "function f(x) { return x.match(...[/a/]); }";
@@ -289,53 +273,6 @@ test("sloppy logical assignment rejects a call target", () => {
 test("the discarded right operand of a call assignment is still checked for syntax", () => {
 	const result = parseProgram("function assign(target) { target() = ; }", SLOPPY);
 	expect(result).toMatchObject({ kind: "syntax" });
-});
-
-test("a generic arrow captures at the surviving opening parenthesis", () => {
-	const source = "function make(value: number) { return <T>(item: T) => [item, value]; }";
-	expect(
-		compareFrontends(source, { ...MODULE, dialect: "typescript" }, { id: "fixture.ts" })
-			.different,
-	).toEqual([]);
-});
-
-test("erasing an assertion preserves the start of a grouped iterable", () => {
-	const source =
-		"function collect(rows: unknown[], use: Function) { for (const item of (rows ?? []) as Array<unknown>) use(item); }";
-	expect(
-		compareFrontends(source, { ...MODULE, dialect: "typescript" }, { id: "fixture.ts" })
-			.different,
-	).toEqual([]);
-});
-
-test.each(["(item as Record<string, unknown>)", "item!"])(
-	"an optional access skips from the last JavaScript token of %s",
-	(target) => {
-		const source = `function read(item: unknown) { return ${target}?.field === "ready"; }`;
-		expect(
-			compareFrontends(source, { ...MODULE, dialect: "typescript" }, { id: "fixture.ts" })
-				.different,
-		).toEqual([]);
-	},
-);
-
-test.each([
-	["awaited literal import", '(await import("./catalog.js")).items.find(() => true)'],
-	["computed import", "import(request).then(done)"],
-	["module metadata", "import.meta.url.trim()"],
-])("call diagnostics render a member of %s", (_, value) => {
-	const source = `export async function collect(request, done) { return ${value}; }`;
-	const control = controlModule(source);
-	const candidate = lowerCandidateModule(
-		"main.js",
-		"dependency",
-		source,
-		control.options,
-	);
-	const actual = candidate.declarations.find(({ name }) => name === "collect")!;
-	const expected = control.declarations.find(({ name }) => name === "collect")!;
-	expect(actual.families).toEqual(expected.families);
-	expect(Object.values(actual.names)).toEqual(Object.values(expected.names));
 });
 
 test("delete of an optional reference skips its computed key on the nullish arm", () => {

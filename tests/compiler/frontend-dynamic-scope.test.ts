@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { compareFrontends, controlModule, parsed, SLOPPY } from "./frontend-testing.ts";
 
 test.each([
@@ -84,10 +86,6 @@ test.each([
 		"shares the with object with eval and keeps it as an ordinary call receiver",
 		'with (shelf) eval("label");',
 	],
-	[
-		"can shadow a named function expression's own name with a var",
-		'const render = function named() { eval("var named = 1"); return named; }; render();',
-	],
 ])("direct eval %s", (_, source) => {
 	const id = "display.js";
 	const options = { ...SLOPPY, directEval: true };
@@ -105,6 +103,26 @@ test.each([
 			return { families: unit.families, names: unit.names, lowered, positions };
 		});
 	expect(records(candidate)).toEqual(records(control));
+});
+
+test("direct eval can shadow a named function expression's own name with a var", () => {
+	const source =
+		'const render = function named() { eval("var named = 1"); return named; }; render();';
+	const { declarations } = lowerCandidateModule("render.js", "dependency", source, {
+		script: "sloppy",
+		evalPolicy: true,
+	});
+	const [family] = declarations.flatMap(
+		({ families }) => families.get("<module>/named") ?? [],
+	);
+	const { ir } = family!;
+	const lookedUp = [];
+	for (const [at, op] of ir.op.entries()) {
+		if (op !== Op.Runtime || ir.a[at] !== runtime("hasProperty")) continue;
+		const key = ir.operands[ir.b[at]!]!;
+		lookedUp.push(ir.names[ir.a[key]!]);
+	}
+	expect(lookedUp).toEqual(["eval", "named"]);
 });
 
 test.each([

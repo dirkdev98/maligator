@@ -1,3 +1,9 @@
+import { analyzeModule as analyzeCandidateModule } from "../compiler/analyzed-module.ts";
+import type {
+	AnalyzeOptions,
+	AnalyzedModule,
+	ModuleShape,
+} from "../compiler/analyzed-module.ts";
 import {
 	detectCommonJSExports,
 	isCommonJSNamedExport,
@@ -7,17 +13,14 @@ import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { familyInputs } from "../compiler/facts.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
-import { rejectionError } from "../compiler/frontend/entries-diagnostics.ts";
 import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
-import { lowerCandidateModule } from "../compiler/frontend/module.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
 import { retainParserSourceFacts } from "../compiler/frontend/parser.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
-import { analyzeLoweredModule, analyzeModule } from "../compiler/source.ts";
-import type { AnalyzeOptions, AnalyzedModule, ModuleShape } from "../compiler/source.ts";
+import { analyzeModule } from "../compiler/source.ts";
 import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
@@ -383,34 +386,33 @@ export class JobHandler {
 	): CandidateResult {
 		const id = request.moduleId;
 		let selected = awaiting?.selected;
+		let parsed: ParsedProgram | Rejection | undefined = selected?.parsed;
 		const names =
 			selected?.parsed.names ?? before?.module.parsed.names ?? new NameTable(0);
 		let commonJS = options.commonJS;
 		let commonJSGoal = commonJS !== undefined || request.candidateGoal === "commonjs";
-		try {
-			if (
-				selected === undefined &&
-				request.script === undefined &&
-				!id.endsWith(".json")
-			) {
-				const {
-					format,
-					parsed,
-					options: grammar,
-				} = parseModuleGoal(id, source, request.candidateGoal!, names, {
+		if (selected === undefined && request.script === undefined && !id.endsWith(".json")) {
+			const { format, parsed: result, options: grammar } = parseModuleGoal(
+				id,
+				source,
+				request.candidateGoal!,
+				names,
+				{
 					aliases: options.aliases,
 					directEval: options.evalPolicy === true,
 					mutablePrimordials: options.mutablePrimordials,
 					frontend,
 					before: before?.module,
-				});
-				commonJSGoal = format === "commonjs";
-				if (parsed instanceof Rejection) throw parsed;
-				selected = { parsed, options: grammar };
-				if (format === "commonjs" && commonJS === undefined) {
+				},
+			);
+			parsed = result;
+			commonJSGoal = format === "commonjs";
+			if (!(result instanceof Rejection)) {
+				selected = { parsed: result, options: grammar };
+				if (commonJSGoal && commonJS === undefined) {
 					const facts = detectCommonJSExports(
 						id,
-						() => parsed.typeEdits?.render(source) ?? source,
+						() => result.typeEdits?.render(source) ?? source,
 						frontend,
 					);
 					if (facts.reexports.length > 0) {
@@ -420,45 +422,36 @@ export class JobHandler {
 					commonJS = facts.exports.filter(isCommonJSNamedExport).sort();
 				}
 			}
-			const module = analyzeLoweredModule(
-				lowerCandidateModule(
-					id,
-					request.role,
-					source,
-					{ ...options, commonJS },
-					{
-						parsed: selected?.parsed,
-						names,
-						frontend,
-						before: before?.module,
-						isRestored: before?.isRestored,
-						ignoresBindings: this.#fault === "ignore-bindings",
-					},
-				),
-			);
-			if (selected !== undefined && request.resident !== undefined)
-				this.#sources.keep(
-					id,
-					{
-						module: { text: source, ...selected },
-						isRestored: before?.isRestored ?? false,
-						// The same revision again, which then is there already.
-						...(before !== undefined && before.storedAs === request.resident.store
-							? { storedAs: before.storedAs }
-							: {}),
-					},
-					request.resident,
-				);
-			return { module };
-		} catch (error) {
-			if (error instanceof Rejection)
-				throw rejectionError(error, {
-					file: id,
-					text: source,
-					commonJS: commonJSGoal,
-				});
-			throw error;
 		}
+		const module = analyzeCandidateModule(
+			id,
+			request.role,
+			source,
+			{ ...options, commonJS },
+			frontend,
+			{
+				parsed,
+				names,
+				commonJSGoal,
+				before: before?.module,
+				isRestored: before?.isRestored,
+				ignoresBindings: this.#fault === "ignore-bindings",
+			},
+		);
+		if (selected !== undefined && request.resident !== undefined)
+			this.#sources.keep(
+				id,
+				{
+					module: { text: source, ...selected },
+					isRestored: before?.isRestored ?? false,
+					// The same revision again, which then is there already.
+					...(before !== undefined && before.storedAs === request.resident.store
+						? { storedAs: before.storedAs }
+						: {}),
+				},
+				request.resident,
+			);
+		return { module };
 	}
 
 	/** The version of the module that this participant has, or else the stored one. */

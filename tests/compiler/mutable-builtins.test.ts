@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { GLOBAL_OBJECT } from "../../src/compiler/member-installers.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
 
 function readsEveryGlobal(text: string, mutablePrimordials: boolean): boolean {

@@ -1,39 +1,25 @@
+import { analyzeModule } from "../analyzed-module.ts";
+import type { AnalyzeOptions } from "../analyzed-module.ts";
 import { CompileError } from "../diagnostics.ts";
 import { emitImage } from "../dynamic-source.ts";
-import type { compileDynamicSource, DynamicSourceResult } from "../dynamic-source.ts";
-import { analyzeLoweredModule } from "../source.ts";
-import type { AnalyzeOptions } from "../source.ts";
-import {
-	rejectionDiagnostic,
-	rejectionError,
-	rejectionMessage,
-} from "./entries-diagnostics.ts";
+import type { DynamicSourceRequest, DynamicSourceResult } from "../dynamic-source.ts";
+import { rejectionDiagnostic, rejectionMessage } from "./entries-diagnostics.ts";
 import { BodyReader, Header, HirOp } from "./hir.ts";
-import { lowerCandidateModule } from "./module.ts";
 import { NameTable } from "./names.ts";
 import { parseProgram } from "./parser.ts";
 import type { ParsedProgram } from "./parser.ts";
 import { Rejection } from "./rejection.ts";
-
-type DynamicSourceRequest = Parameters<typeof compileDynamicSource>[0];
 
 /** `compileDynamicSource` with this frontend. */
 export function compileCandidateDynamicSource(
 	request: DynamicSourceRequest,
 ): DynamicSourceResult {
 	const { origin, policy } = request;
-	let text = "";
 	let module;
 	try {
-		text = request.goal === "function" ? functionText(request) : request.text;
-		module = analyzeLoweredModule(
-			lowerCandidateModule(origin, "entry", text, analyzeOptions(request)),
-		);
-	} catch (thrown) {
-		const error =
-			thrown instanceof Rejection
-				? rejectionError(thrown, { file: origin, text })
-				: thrown;
+		const text = request.goal === "function" ? functionText(request) : request.text;
+		module = analyzeModule(origin, "entry", text, analyzeOptions(request));
+	} catch (error) {
 		if (error instanceof CompileError)
 			return { kind: "rejected", diagnostics: error.diagnostics };
 		throw error;

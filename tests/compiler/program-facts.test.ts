@@ -1,6 +1,7 @@
 import { globSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import {
 	bindingKey,
@@ -12,7 +13,6 @@ import {
 	solveProgram,
 } from "../../src/compiler/facts.ts";
 import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { analyzeProgram, repositoryRoot, sha256 } from "./program.ts";
 
 function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramFacts {

@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { isLiteral } from "../../src/compiler/fields.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { countPaths } from "./paths.ts";
 import { planUse, sha256 } from "./program.ts";

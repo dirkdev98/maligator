@@ -4,7 +4,7 @@ import {
 	LOCKED_PROTOTYPES,
 } from "../locked-members.generated.ts";
 import { mayWriteLocked } from "../locked-write-policy.ts";
-import type { LockedWrite } from "../locked-writes.ts";
+import type { LockedWrite } from "../locked-write-policy.ts";
 import { locate } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { BodyReader, Header, HirOp, OPERATIONS, OperandKind, popsOf } from "./hir.ts";

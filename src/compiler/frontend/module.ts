@@ -1,4 +1,10 @@
 import { ffiModuleName } from "../../ffi/module-contract.ts";
+import type {
+	AnalyzeOptions,
+	LoweredModule,
+	ModuleConstant,
+	ModuleShape,
+} from "../analyzed-module.ts";
 import type { ConstantObject } from "../constant-objects.ts";
 import { CompileError } from "../diagnostics.ts";
 import type { Diagnostic } from "../diagnostics.ts";
@@ -47,16 +53,15 @@ import {
 	selectPendingDeclarations,
 } from "../module-outline.ts";
 import type { ModuleOutlineUnit, OptimizedDeclaration } from "../module-outline.ts";
-import { HOST_IMPORTS } from "../node-host.ts";
+import {
+	canonicalHostSpecifier,
+	HOST_IMPORTS,
+	hostImportSlot,
+	NODE_HOST_NAMESPACE,
+} from "../node-host.ts";
 import { stageTimer } from "../profile.ts";
 import { moduleFile, requestKey, sourceFile } from "../request-names.ts";
 import { lineStarts } from "../source-locations.ts";
-import type {
-	AnalyzeOptions,
-	lowerModuleDeclarations,
-	ModuleConstant,
-	ModuleShape,
-} from "../source.ts";
 import { SsaBuilder } from "../ssa.ts";
 import { ANY, Type } from "../value-types.ts";
 import { rejectDynamicCode } from "./entries-audit.ts";
@@ -133,9 +138,9 @@ interface Declarator {
 	readonly enum?: ModuleEnum;
 }
 
-interface CandidateOptions {
+export interface CandidateOptions {
 	readonly names?: NameTable;
-	readonly parsed?: ParsedProgram;
+	readonly parsed?: ParsedProgram | Rejection;
 	readonly frontend?: FrontendProfile;
 	readonly loaderWork?: LoaderWork;
 	/** The version that the parse could take functions from. */
@@ -156,7 +161,8 @@ export function lowerCandidateModule(
 	input: string,
 	options: AnalyzeOptions,
 	candidate: CandidateOptions = {},
-): ReturnType<typeof lowerModuleDeclarations> {
+): LoweredModule {
+	if (candidate.parsed instanceof Rejection) throw candidate.parsed;
 	let erased: string | undefined;
 	const names = candidate.parsed?.names ?? candidate.names ?? new NameTable(0);
 	const script = options.script !== undefined;
@@ -361,16 +367,68 @@ export function lowerCandidateModule(
 		commonJS === undefined || runtimeSource || !program.loaderSyntax
 			? undefined
 			: moduleRequires(input, program, names);
+	const exportPositions: Array<{
+		readonly exported: string;
+		readonly local: string;
+		readonly start: number;
+		/** Where a list of exports names the variable. */
+		readonly read: number;
+	}> = [];
+	for (const { written, name } of facts)
+		if (written.exportedAs !== undefined)
+			exportPositions.push({
+				exported: names.text(written.exportedAs),
+				local: name,
+				start: written.start,
+				read: written.start,
+			});
+	for (const { name, slot, statement, start } of declarations)
+		if (statement.exported)
+			exportPositions.push({
+				exported: statement.kind === "default" ? "default" : name,
+				local: name,
+				start,
+				// A `var` counts as one of the whole file.
+				read: reader.localKind(slot) === LocalKind.variable ? 0 : start,
+			});
+	for (const link of program.links)
+		if (link.kind === "named" && link.request === undefined)
+			for (const { local, exported } of link.bindings)
+				exportPositions.push({
+					exported: names.text(exported.name),
+					local: names.text(local.name),
+					start: exported.start,
+					read: local.start,
+				});
+	const reexported: Array<{ readonly slot: number; readonly read: number }> = [];
+	for (const link of program.links) {
+		if (link.kind === "import" || link.request === undefined) continue;
+		const { request, start } = link;
+		if (!canLoad(request.specifier)) continue;
+		const specifier = canonicalHostSpecifier(request.specifier);
+		const reexport = (name: string, read: number) =>
+			reexported.push({ slot: hostImportSlot(specifier, name), read });
+		if (link.kind === "named")
+			for (const { local } of link.bindings)
+				reexport(names.text(local.name), local.start);
+		else if (link.exported !== undefined) reexport(NODE_HOST_NAMESPACE, start);
+		// It passes on every export with a name, and so the one that loads.
+		else
+			reexport(specifier === "node:module" ? "createRequire" : "getBuiltinModule", start);
+	}
 	const loaders = moduleLoaders(program, parsed.functions, names, scope, lines, {
 		commonJS: options.commonJS !== undefined,
 		runtimeSource,
 		requireSites,
+		exported: exportPositions,
+		reexported,
 		possibleLoaders:
 			program.loaderSyntax === true ||
-			hostInitializers.has("node:module") ||
-			hostInitializers.has("node:process") ||
+			program.links.some(
+				({ request }) => request !== undefined && canLoad(request.specifier),
+			) ||
 			program.dynamicImports?.some(
-				({ specifier }) => specifier === "node:module" || specifier === "module",
+				({ specifier }) => specifier !== undefined && canLoad(specifier),
 			) === true,
 		meta: program.importMeta !== undefined,
 		workers:
@@ -398,29 +456,6 @@ export function lowerCandidateModule(
 			},
 		});
 	const localExports = new Map<string, string>();
-	const exportPositions: Array<{ exported: string; local: string; start: number }> = [];
-	for (const { written, name } of facts)
-		if (written.exportedAs !== undefined)
-			exportPositions.push({
-				exported: names.text(written.exportedAs),
-				local: name,
-				start: written.start,
-			});
-	for (const { name, statement, start } of declarations)
-		if (statement.exported)
-			exportPositions.push({
-				exported: statement.kind === "default" ? "default" : name,
-				local: name,
-				start,
-			});
-	for (const link of program.links)
-		if (link.kind === "named" && link.request === undefined)
-			for (const { local, exported } of link.bindings)
-				exportPositions.push({
-					exported: names.text(exported.name),
-					local: names.text(local.name),
-					start: exported.start,
-				});
 	for (const { exported, local } of exportPositions.sort(
 		(left, right) => left.start - right.start,
 	))
@@ -841,7 +876,11 @@ export function lowerCandidateModule(
 					meta?.slot,
 					Array.from(templates, ([position, binding]) => [position, binding.slot]),
 				];
+	/** One answer per name: each function that uses the name asks for it. */
+	const moduleTargets = new Map<string, ModuleTarget>();
 	function moduleTarget(name: string): ModuleTarget {
+		const known = moduleTargets.get(name);
+		if (known !== undefined) return known;
 		const binding = scope.get(name);
 		if (binding === undefined) return GLOBAL_MODULE_TARGET;
 		const slot =
@@ -853,7 +892,9 @@ export function lowerCandidateModule(
 						),
 					)
 				: undefined;
-		return projectModuleTarget(name, binding, slot);
+		const target = projectModuleTarget(name, binding, slot);
+		moduleTargets.set(name, target);
+		return target;
 	}
 	const bodySlots = new Set<number>();
 	let lexicalVariables: Set<number> | undefined;
@@ -1726,6 +1767,12 @@ export function lowerCandidateModule(
 function operationAt(reader: BodyReader, pc: number): number {
 	reader.seek(pc);
 	return reader.op;
+}
+
+/** Whether a module that code can load modules with is in `specifier`. */
+function canLoad(specifier: string): boolean {
+	const host = canonicalHostSpecifier(specifier);
+	return host === "node:module" || host === "node:process";
 }
 
 function mentionsWorkerBase(source: string): boolean {

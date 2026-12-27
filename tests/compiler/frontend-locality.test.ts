@@ -1,7 +1,9 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { Binder } from "../../src/compiler/frontend/binder.ts";
 import {
 	BodyReader,
@@ -9,6 +11,8 @@ import {
 	HEADER_LENGTH,
 	HirOp,
 } from "../../src/compiler/frontend/hir.ts";
+import { DEFAULT_LOCAL } from "../../src/compiler/frontend/module-syntax.ts";
+import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
@@ -30,6 +34,27 @@ import {
 } from "../../src/driver/resident-record.ts";
 import { ResidentSources } from "../../src/driver/resident-sources.ts";
 import { sha256, Store } from "../../src/store/store.ts";
+
+test("reuses a lifted default export when an edit changes only the preceding statement", () => {
+	const declaration = "export default (value) => value;";
+	const before = lowerCandidateModule(
+		"parcel.mjs",
+		"dependency",
+		`notify("old");\n${declaration}`,
+		{ digest: sha256 },
+	);
+	expect(before.declarations.some(({ name }) => name === DEFAULT_LOCAL)).toBe(true);
+	const { outline } = analyzeLoweredModule(before);
+	const after = lowerCandidateModule(
+		"parcel.mjs",
+		"dependency",
+		`notify("different");\n${declaration}`,
+		{ digest: sha256, previous: outline.families },
+	);
+	expect(after.declarations.some(({ name }) => name === DEFAULT_LOCAL)).toBe(false);
+	const rebuilt = analyzeLoweredModule(after);
+	expect(rebuilt.family(DEFAULT_LOCAL).functionName).toBe("default");
+});
 
 // Only so that a test can take the check away.
 vi.mock("../../src/compiler/frontend/verify-hir.ts", { spy: true });
@@ -757,7 +782,8 @@ export { Tide, seal, open, count };
 				});
 			});
 			await promise;
-			await new Promise((resolve) => setTimeout(resolve, 20));
+			// Any of these turns could store another one.
+			for (const _ of sources) await nextTurn();
 			expect(savedBefore).toBe(1);
 			expect(sources.map(isStored)).toEqual([true, false, false]);
 			expect(save(worker)).toHaveLength(2);

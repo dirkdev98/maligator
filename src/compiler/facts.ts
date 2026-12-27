@@ -57,7 +57,7 @@ import type {
 	ImportRecord,
 	ModuleConstant,
 	ModuleOutline,
-} from "./source.ts";
+} from "./analyzed-module.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**

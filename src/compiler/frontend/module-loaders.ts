@@ -1,3 +1,4 @@
+import type { ImportRecord, WorkerRequest } from "../analyzed-module.ts";
 import { CommonJSParameter } from "../graph.ts";
 import { locate } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
@@ -12,11 +13,11 @@ import {
 import { joinPath } from "../posix-path.ts";
 import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
-import type { ImportRecord, WorkerRequest } from "../source.ts";
 import { BodyFlag, Header, HirOp, LocalKind, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
 import { requireReader } from "./module-require.ts";
 import type { ModuleRequires } from "./module-require.ts";
+import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 
 const Value = {
@@ -33,7 +34,11 @@ const Value = {
 	args: 10,
 	argc: 11,
 	seen: 12,
-	width: 13,
+	/** Where a call says that it is, which is after an object it calls a method of. */
+	site: 13,
+	/** The variable whose declaration or assignment a function is written in. */
+	taker: 14,
+	width: 15,
 } as const;
 
 const Flag = {
@@ -58,10 +63,13 @@ const Flag = {
 	construct: 262144,
 	sequence: 524288,
 	functionValue: 1048576,
+	/** A variable that gets values from calls, which can be anything. */
+	given: 2097152,
+	arrayPattern: 4194304,
 } as const;
 
 const Use = { next: 0, target: 1, kind: 2, at: 3, width: 4 } as const;
-const Follow = { value: 0, member: 1, call: 2, await: 3, escape: 4 } as const;
+const Follow = { value: 0, member: 1, call: 2, await: 3, escape: 4, pattern: 5 } as const;
 const Frame = { start: 0, links: 1, callable: 2, width: 3 } as const;
 const Loader = {
 	factory: 1,
@@ -74,6 +82,27 @@ const Loader = {
 	importedProcess: 8,
 	created: 9,
 } as const;
+
+/** Operations that drop a value or only test it, so that no other code gets it. */
+const TESTS: ReadonlySet<number> = new Set([
+	HirOp.Drop,
+	HirOp.Complete,
+	HirOp.Not,
+	HirOp.TypeOf,
+	HirOp.Void,
+	HirOp.DeleteValue,
+	HirOp.Eq,
+	HirOp.Ne,
+	HirOp.StrictEq,
+	HirOp.StrictNe,
+	HirOp.If,
+	HirOp.WhileBody,
+	HirOp.EndDo,
+	HirOp.ForTest,
+]);
+
+/** Properties of a `require` that lead to no loader. */
+const REQUIRE_DATA: ReadonlySet<string> = new Set(["cache", "extensions", "main"]);
 
 /** A zero row stands for an absent value or dependency. */
 class Words {
@@ -156,6 +185,10 @@ export function moduleLoaders(
 		readonly meta: boolean;
 		readonly workers: boolean;
 		readonly requireSites?: ModuleRequires;
+		/** The names that other modules get, by where the module exports them. */
+		readonly exported: ReadonlyArray<{ readonly local: string; readonly read: number }>;
+		/** The host exports that the module passes on without a variable. */
+		readonly reexported: ReadonlyArray<{ readonly slot: number; readonly read: number }>;
 		readonly aliases: RequestAliases | undefined;
 		readonly source: () => string;
 		readonly computed: (at: number) => void;
@@ -179,6 +212,12 @@ export function moduleLoaders(
 	const frames = new Words(Frame.width);
 	const bodies: Array<FunctionHir> = [];
 	const operands = new Words();
+	/** Where the source of each operand starts. */
+	const starts = new Words();
+	/** The patterns whose targets come next, as they come before their value. */
+	const patterns = new Words();
+	/** The functions that no declaration or assignment has taken yet. */
+	const waiting = new Words();
 	const conditionals = new Words();
 	const links = new Words();
 	const slots = new Words();
@@ -208,10 +247,24 @@ export function moduleLoaders(
 	let keptWrapper = false;
 	let computed = false;
 	let followLookups = false;
+	/** Where the operand starts that was taken last. */
+	let lowest = 0;
+	/** What stands for the function being read, whose callers get what it hands on. */
+	let enclosing = 0;
+	/** Stands for what takes a function and lets no code call it by a name. */
+	const nowhere = value(0);
 
 	addBody(root, 0, 0, 0);
 	for (const written of functions) addBody(written, written.start, 0, 0);
 	for (let index = 0; index < bodies.length; index++) collect(bodies[index]!, index);
+	for (const { local, read } of options.exported) {
+		const isHost = scope.get(local)?.kind === "host";
+		const slot = isHost ? moduleSlot(names.intern(local)) : shared.get(local);
+		if (slot === undefined) continue;
+		const node = value(read);
+		follow(slot, node);
+		handOn(node);
+	}
 	followLookups =
 		tracksLoaders &&
 		(named.some(isLookup) || options.source().includes("getBuiltinModule"));
@@ -228,13 +281,11 @@ export function moduleLoaders(
 		)
 			start(slot, loader);
 	}
-	for (const node of named.sort(byPosition)) {
-		const loader = namedLoader(text(node));
-		start(
-			(flags(node) & Flag.slot) !== 0 ? values.get(node, Value.binding) : node,
-			loader,
-		);
+	for (const { slot, read } of options.reexported) {
+		const loader = hostLoader(slot);
+		if (loader !== 0 && escapes(loader)) recordComputed(read);
 	}
+	for (const node of named.sort(byPosition)) start(node, namedLoader(text(node)));
 	if (followLookups)
 		for (const name of ["process", "globalThis", "global"]) {
 			if (scope.has(name)) continue;
@@ -323,6 +374,16 @@ export function moduleLoaders(
 		return position(left) - position(right);
 	}
 
+	function give(node: number, at: number): void {
+		operands.push(node);
+		starts.push(at);
+	}
+
+	function take(): number {
+		lowest = starts.pop();
+		return operands.pop();
+	}
+
 	function isLookup(node: number): boolean {
 		return text(node) === "getBuiltinModule";
 	}
@@ -356,6 +417,14 @@ export function moduleLoaders(
 			slot = moduleSlot(name);
 		} else {
 			let traits: number = Flag.slot;
+			const kind = reader.localKind(operand);
+			if (
+				(operand < reader.header(Header.parameters) && !root) ||
+				kind === LocalKind.function ||
+				kind === LocalKind.blockFunction ||
+				kind === LocalKind.self
+			)
+				traits |= Flag.given;
 			if (root && options.commonJS) {
 				if (operand === CommonJSParameter.require) traits |= Flag.require;
 				if (operand === CommonJSParameter.module) traits |= Flag.module;
@@ -402,33 +471,93 @@ export function moduleLoaders(
 		return node;
 	}
 
-	function patternProperty(
+	/** Reads a property of the innermost pattern, whose key has no name if it's computed. */
+	function patternProperty(name: number, at: number): void {
+		if (!tracksLoaders) return;
+		const pattern = patterns.get(patterns.end - 1);
+		const node = value(at, 0, name - 1);
+		if (namedLoader(text(node)) !== 0) named.push(node);
+		values.set(pattern, Value.receiver, node);
+		follow(pattern, node, Follow.member);
+	}
+
+	/** Whether the `EndLogical` of the operator at the current one is that of `&&=` and the like. */
+	function isAssignment(reader: BodyReader, distance: number): boolean {
+		const { pc } = reader;
+		reader.seek(pc + distance);
+		const isLogical = reader.op === HirOp.EndLogical && reader.operand === 1;
+		reader.seek(pc);
+		return isLogical;
+	}
+
+	function store(
 		reader: BodyReader,
 		frame: number,
-		name: string | undefined,
 		at: number,
+		isParameter: boolean,
 	): void {
-		if (namedLoader(name) === 0) return;
-		const pc = reader.pc;
-		reader.next();
-		if (reader.op === HirOp.BindingTarget) reader.next();
-		if (reader.op === HirOp.PatternElement) {
-			reader.next();
-			if (operation(reader) === HirOp.DefaultValue)
-				reader.seek(reader.pc + reader.operand + 1);
-			if (operation(reader) === HirOp.BindingName) reader.next();
-			const store = operation(reader);
-			if (
-				store === HirOp.InitializeBinding ||
-				store === HirOp.WriteBinding ||
-				store === HirOp.SetBinding
-			) {
-				const node = value(at, Flag.slot, names.intern(name!));
-				values.set(node, Value.binding, binding(reader, frame, reader.operand));
-				named.push(node);
-			} else recordComputed(at);
-		} else recordComputed(at);
-		reader.seek(pc);
+		const { op, operand } = reader;
+		const input = take();
+		const from = lowest;
+		if ((flags(input) & (Flag.require | Flag.module)) !== 0) {
+			if (op === HirOp.InitializeBinding && (flags(input) & Flag.kept) !== 0)
+				keptWrapper = true;
+			else passedWrapper = true;
+		}
+		const to = binding(reader, frame, operand);
+		if (isParameter) values.set(to, Value.flags, flags(to) | Flag.given);
+		if (patterns.end === 1 && !isParameter)
+			takeFunctions(from, op === HirOp.DeclareFunction || isVariable(to) ? to : nowhere);
+		if (op === HirOp.WriteBinding && isAssignment(reader, 1)) handOn(input);
+		else if ((flags(input) & Flag.functionValue) !== 0) follow(input, to);
+		else if (text(to) === DEFAULT_LOCAL) follow(input, 0, Follow.escape, from);
+		else if (isVariable(to)) follow(input, to);
+		else follow(input, 0, Follow.escape, at);
+		if (
+			options.workers &&
+			op === HirOp.InitializeBinding &&
+			operand >= 0 &&
+			reader.localKind(operand) === LocalKind.const
+		)
+			values.set(to, Value.constant, input);
+		if (op === HirOp.SetBinding) take();
+		if (op === HirOp.SetBinding || op === HirOp.WriteBinding) give(same(input, at), at);
+	}
+
+	/** Whether all values of a variable come from its declaration and assignments in the module. */
+	function isVariable(slot: number): boolean {
+		return (
+			(flags(slot) & Flag.given) === 0 &&
+			((flags(slot) & Flag.moduleSlot) === 0 || scope.has(text(slot)!))
+		);
+	}
+
+	/** The value of an expression that gives `input`, but isn't the name or literal itself. */
+	function same(input: number, at: number): number {
+		if (input === 0) return 0;
+		const node = value(at);
+		follow(input, node);
+		return node;
+	}
+
+	/** Gives the functions in what `at` starts to what is declared or assigned there. */
+	function takeFunctions(at: number, taker: number): void {
+		while (waiting.end > 1 && position(waiting.get(waiting.end - 1)) >= at)
+			values.set(waiting.pop(), Value.taker, taker);
+	}
+
+	/** What callers of `callable` use: a variable, or else the function if it's called there. */
+	function calledAs(callable: number): number {
+		let at = callable;
+		while ((flags(at) & Flag.functionValue) !== 0) at = values.get(at, Value.taker);
+		return at;
+	}
+
+	function storeMember(input: number, at: number): void {
+		takeFunctions(at, nowhere);
+		if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
+		follow(input, 0, Follow.escape, at);
+		give(same(input, at), at);
 	}
 
 	function collect(written: FunctionHir, index: number): void {
@@ -445,7 +574,12 @@ export function moduleLoaders(
 				moduleSlot(reader.tableName(reader.header(Header.name))),
 			);
 		const origin = frames.get(frame, Frame.start);
+		enclosing = frames.get(frame, Frame.callable);
+		let inParameters = false;
+		waiting.end = 1;
 		operands.end = 1;
+		starts.end = 1;
+		patterns.end = 1;
 		conditionals.end = 1;
 		slots.end = 1;
 		slots.reserve(reader.header(Header.locals));
@@ -458,7 +592,7 @@ export function moduleLoaders(
 				case HirOp.ReadBinding:
 				case HirOp.CalleeBinding:
 				case HirOp.EscapedCalleeBinding:
-					operands.push(read(binding(reader, frame, operand), at));
+					give(read(binding(reader, frame, operand), at), at);
 					break;
 				case HirOp.Link:
 					links.push(binding(reader, frame, operand));
@@ -467,91 +601,171 @@ export function moduleLoaders(
 					const node = value(at, Flag.functionValue);
 					addBody(written.functions[operand]!, at, captured, node);
 					captured = links.end;
-					operands.push(node);
+					waiting.push(node);
+					give(node, at);
 					break;
 				}
 				case HirOp.String:
-					operands.push(value(at, Flag.literal, reader.tableName(operand)));
+					give(value(at, Flag.literal, reader.tableName(operand)), at);
+					break;
+				case HirOp.BeginParameters:
+					inParameters = true;
+					break;
+				case HirOp.EndParameters:
+					inParameters = false;
+					break;
+				case HirOp.Pattern: {
+					const pattern = value(at);
+					give(pattern, at);
+					patterns.push(pattern);
+					break;
+				}
+				case HirOp.ArrayPattern:
+					values.set(patterns.get(patterns.end - 1), Value.flags, Flag.arrayPattern);
 					break;
 				case HirOp.PatternName:
 				case HirOp.PatternKey:
-					patternProperty(reader, frame, reader.name(operand), at);
+					patternProperty(reader.tableName(operand) + 1, at);
 					break;
-				case HirOp.ComputedPatternKey:
-					patternProperty(reader, frame, literal(operands.pop()), at);
+				case HirOp.ComputedPatternKey: {
+					const key = take();
+					handOn(key);
+					patternProperty(
+						(flags(key) & Flag.literal) !== 0 ? values.get(key, Value.name) : 0,
+						options.source().lastIndexOf("[", at - 1),
+					);
+					break;
+				}
+				case HirOp.PatternElement:
+					give(values.get(patterns.get(patterns.end - 1), Value.receiver), at);
+					break;
+				case HirOp.PatternRest:
+					patternProperty(0, at);
+					give(0, at);
+					break;
+				case HirOp.PatternSource:
+					patterns.pop();
+					break;
+				case HirOp.EndPattern: {
+					const input = take();
+					const pattern = take();
+					if ((flags(input) & Flag.kept) !== 0) keptWrapper = true;
+					else if ((flags(input) & (Flag.require | Flag.module)) !== 0)
+						passedWrapper = true;
+					follow(input, pattern, Follow.pattern);
+					if (patterns.end === 1 && !inParameters) takeFunctions(lowest, nowhere);
+					give(same(input, lowest), lowest);
+					break;
+				}
+				case HirOp.EndDefault:
+					// Leaves the element, as a default never is the value that a name follows.
+					handOut(take());
 					break;
 				case HirOp.ImportMeta:
-					operands.push(value(at, Flag.meta));
+					give(value(at, Flag.meta), at);
 					break;
+				case HirOp.NamedTarget: {
+					const object = take();
+					const start = Math.min(at, lowest);
+					member(object, reader.tableName(operand) + 1, true, start, false);
+					give(0, start);
+					break;
+				}
 				case HirOp.GetNamed:
 				case HirOp.PeekNamed:
 				case HirOp.GetElement:
-				case HirOp.ElementMethod: {
-					const named = op === HirOp.GetNamed || op === HirOp.PeekNamed;
-					const keyNode = named ? 0 : operands.pop();
-					const key = named
-						? reader.tableName(operand) + 1
-						: (flags(keyNode) & Flag.literal) !== 0
-							? values.get(keyNode, Value.name)
-							: 0;
-					const object = operands.pop();
-					if (op === HirOp.PeekNamed || op === HirOp.ElementMethod) operands.push(object);
-					operands.push(member(object, key, named, at));
+				case HirOp.ElementMethod:
+				case HirOp.PeekElement:
+				case HirOp.DeleteProperty: {
+					const isNamed = op === HirOp.GetNamed || op === HirOp.PeekNamed;
+					const key = isNamed ? reader.tableName(operand) + 1 : elementKey();
+					const object = take();
+					const start = Math.min(at, lowest);
+					const node = member(object, key, isNamed, start);
+					// What still needs the object or the key only stores to them or calls with them.
+					if (
+						op !== HirOp.GetNamed &&
+						op !== HirOp.GetElement &&
+						op !== HirOp.DeleteProperty
+					)
+						give(0, start);
+					if (op === HirOp.PeekElement) give(0, at);
+					give(op === HirOp.DeleteProperty ? 0 : node, start);
 					break;
 				}
+				case HirOp.SetNamed: {
+					const input = take();
+					take();
+					storeMember(input, Math.min(at, lowest));
+					break;
+				}
+				case HirOp.SetElement: {
+					const input = take();
+					const key = elementKey();
+					const object = take();
+					const start = Math.min(at, lowest);
+					member(object, key, false, start, false);
+					storeMember(input, start);
+					break;
+				}
+				case HirOp.AssignNamed:
+				case HirOp.AssignElement:
+					handOut(take());
+					take();
+					if (op === HirOp.AssignElement) take();
+					give(0, lowest);
+					break;
 				case HirOp.Call:
 				case HirOp.CallMethod:
 				case HirOp.Construct:
-					operands.push(callSite(op, operand, at));
+				case HirOp.SpreadCall:
+				case HirOp.SpreadMethod:
+				case HirOp.SpreadConstruct:
+					callSite(op, operand, at);
 					break;
 				case HirOp.InitializeBinding:
 				case HirOp.DeclareFunction:
 				case HirOp.SetBinding:
-				case HirOp.WriteBinding: {
-					const input = operands.pop();
-					if ((flags(input) & (Flag.require | Flag.module)) !== 0) {
-						if (op === HirOp.InitializeBinding && (flags(input) & Flag.kept) !== 0)
-							keptWrapper = true;
-						else passedWrapper = true;
-					}
-					const to = binding(reader, frame, operand);
-					follow(input, to);
-					if (
-						options.workers &&
-						op === HirOp.InitializeBinding &&
-						operand >= 0 &&
-						reader.localKind(operand) === LocalKind.const
-					)
-						values.set(to, Value.constant, input);
-					if (op === HirOp.SetBinding) operands.pop();
-					if (op === HirOp.SetBinding || op === HirOp.WriteBinding) operands.push(input);
+				case HirOp.WriteBinding:
+					store(reader, frame, at, inParameters && op === HirOp.InitializeBinding);
 					break;
-				}
 				case HirOp.Comma: {
-					const result = operands.pop();
-					operands.pop();
+					const result = take();
+					take();
+					const start = Math.min(at, lowest);
+					const traits = flags(result);
 					const name =
-						(flags(result) & (Flag.identifier | Flag.named)) === 0
+						(traits & (Flag.identifier | Flag.named)) === 0
 							? 0
 							: values.get(result, Value.name);
-					const node = result === 0 ? 0 : value(at, Flag.sequence, name - 1);
+					const kept = traits & (Flag.require | Flag.module);
+					const node =
+						result === 0
+							? 0
+							: value(
+									start,
+									Flag.sequence | (kept === 0 ? 0 : kept | Flag.kept),
+									name - 1,
+								);
 					follow(result, node);
-					operands.push(node);
+					give(node, start);
 					break;
 				}
 				case HirOp.Add: {
-					const right = operands.pop();
-					const left = operands.pop();
+					const right = take();
+					const left = take();
+					const start = Math.min(at, lowest);
+					handOut(left);
+					handOut(right);
 					const path = options.workers
 						? childPath(left, literal(sourceValue(right)))
 						: undefined;
-					const start = left === 0 ? at : position(left);
 					reportWorkerPath(path, start);
-					operands.push(pathValue(path, start));
+					give(pathValue(path, start), start);
 					break;
 				}
 				case HirOp.Template:
-					operands.push(options.workers ? value(at, Flag.template) : 0);
+					give(options.workers ? value(at, Flag.template) : 0, at);
 					break;
 				case HirOp.TemplateText: {
 					const template = operands.get(operands.end - 1);
@@ -563,10 +777,9 @@ export function moduleLoaders(
 						);
 					break;
 				}
-				case HirOp.TemplateExpression:
-					break;
 				case HirOp.EndTemplateExpression: {
-					const input = operands.pop();
+					const input = take();
+					handOut(input);
 					const template = operands.get(operands.end - 1);
 					if ((flags(template) & Flag.template) !== 0) {
 						values.set(template, Value.receiver, input);
@@ -575,7 +788,7 @@ export function moduleLoaders(
 					break;
 				}
 				case HirOp.EndTemplate: {
-					const template = operands.pop();
+					const template = take();
 					const tail = values.get(template, Value.args);
 					const path =
 						values.get(template, Value.argc) === 1 &&
@@ -583,33 +796,37 @@ export function moduleLoaders(
 						tail !== 0
 							? childPath(values.get(template, Value.receiver), names.text(tail - 1))
 							: undefined;
-					const start = template === 0 ? at : position(template);
-					reportWorkerPath(path, start);
-					operands.push(pathValue(path, start));
+					reportWorkerPath(path, lowest);
+					give(pathValue(path, lowest), lowest);
 					break;
 				}
 				case HirOp.And:
 				case HirOp.Or:
 				case HirOp.Coalesce: {
-					const left = operands.pop();
-					conditionals.push(left);
+					const left = take();
+					const assigns = isAssignment(reader, operand);
+					if (assigns) handOut(left);
+					conditionals.push(assigns || op === HirOp.And ? 0 : left);
 					break;
 				}
 				case HirOp.Choose:
-					operands.pop();
+					take();
 					break;
 				case HirOp.Otherwise:
-					conditionals.push(operands.pop());
+					conditionals.push(take());
 					break;
 				case HirOp.EndLogical:
 				case HirOp.EndChoose: {
-					const no = operands.pop();
+					const no = take();
 					const yes = conditionals.pop();
 					const kept = (flags(no) | flags(yes)) & (Flag.require | Flag.module);
 					const node = value(at, kept === 0 ? 0 : kept | Flag.kept);
-					follow(no, node);
-					follow(yes, node);
-					operands.push(node);
+					// The result of `&&=` and the like is that of a store, which already is one.
+					if (op !== HirOp.EndLogical || operand !== 1) {
+						follow(no, node);
+						follow(yes, node);
+					}
+					give(node, at);
 					break;
 				}
 				case HirOp.ImportLiteral: {
@@ -627,33 +844,27 @@ export function moduleLoaders(
 							loader === Loader.module ? Loader.importedModule : Loader.importedProcess,
 						);
 						dynamic.push(node);
-						operands.push(node);
-					} else operands.push(0);
+						give(node, at);
+					} else give(0, at);
 					break;
 				}
 				case HirOp.Await: {
-					const input = operands.pop();
+					const input = take();
+					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
 					const node = input === 0 ? 0 : value(at);
 					follow(input, node, Follow.await, input === 0 ? at : position(input));
-					operands.push(node);
+					give(node, at);
 					break;
 				}
-				case HirOp.Return:
-				case HirOp.Throw: {
-					const input = operands.pop();
-					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
-					handOn(input, at, frames.get(frame, Frame.callable));
-					break;
-				}
-				case HirOp.EndObjectField:
-				case HirOp.EndArrayValue: {
-					const input = operands.pop();
-					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
-					handOn(input, at);
-					break;
-				}
+				// These leave the value on top as it is.
 				case HirOp.FastMethodName:
 				case HirOp.ArrayMethodText:
+				case HirOp.SpreadCallText:
+				case HirOp.BindingName:
+				case HirOp.DefaultValue:
+				case HirOp.TemplateExpression:
+				case HirOp.Using:
+				case HirOp.AwaitUsing:
 				case HirOp.Chain:
 				case HirOp.ChainLink:
 				case HirOp.EndChain:
@@ -661,14 +872,34 @@ export function moduleLoaders(
 					break;
 				default: {
 					const effect = OPERATIONS[op]!;
-					operands.end = Math.max(1, operands.end - popsOf(effect, operand));
-					for (let result = 0; result < effect.pushes; result++) operands.push(0);
+					const isTest = TESTS.has(op);
+					let start = at;
+					for (let count = popsOf(effect, operand); count > 0; count--) {
+						const input = take();
+						if (!isTest) handOut(input);
+						start = Math.min(start, lowest);
+					}
+					for (let result = 0; result < effect.pushes; result++) give(0, start);
 				}
 			}
 		}
+		takeFunctions(0, enclosing);
 	}
 
-	function member(object: number, name: number, isNamed: boolean, at: number): number {
+	/** Takes a computed key, and gives its name if it's a literal, as `Value.name` has it. */
+	function elementKey(): number {
+		const key = take();
+		handOn(key);
+		return (flags(key) & Flag.literal) !== 0 ? values.get(key, Value.name) : 0;
+	}
+
+	function member(
+		object: number,
+		name: number,
+		isNamed: boolean,
+		at: number,
+		isRead = true,
+	): number {
 		const key = name === 0 ? undefined : names.text(name - 1);
 		const loader = namedLoader(key);
 		if (
@@ -698,31 +929,33 @@ export function moduleLoaders(
 						? Flag.possibleMetaResolve
 						: 0;
 		}
-		const node = value(object === 0 ? at : position(object), traits, name - 1);
+		const node = value(at, traits, name - 1);
 		values.set(node, Value.receiver, object);
+		values.set(node, Value.owner, enclosing);
 		if (isNamed && meta) {
 			if ((traits & Flag.metaFile) !== 0) values.set(node, Value.path, 1);
 			if (key === "dirname") values.set(node, Value.path, 2);
 		}
-		if (loader !== 0) named.push(node);
+		if (loader !== 0 && isRead) named.push(node);
 		follow(object, node, Follow.member);
 		return node;
 	}
 
-	function callSite(op: number, count: number, at: number): number {
-		const construct = op === HirOp.Construct;
-		if (construct) operands.pop();
+	function callSite(op: number, count: number, at: number): void {
+		const construct = op === HirOp.Construct || op === HirOp.SpreadConstruct;
+		if (op === HirOp.Construct) take();
 		const from = Math.max(1, operands.end - count);
 		const argument = count === 0 ? 0 : operands.get(from);
 		const callee = from === 1 ? 0 : operands.get(from - 1);
 		for (let index = from; index < operands.end; index++) {
-			const input = operands.get(index);
-			if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
-			handOn(input, at);
+			handOut(operands.get(index));
 		}
 		const calleeFlags = flags(callee);
 		const worker = options.workers && workerCandidate(callee, argument, construct, count);
-		const node = callee === 0 && !worker ? 0 : value(at, construct ? Flag.construct : 0);
+		const isMethod = op === HirOp.CallMethod || op === HirOp.SpreadMethod;
+		const start = Math.min(at, starts.get(Math.max(0, from - (isMethod ? 2 : 1))));
+		const node =
+			callee === 0 && !worker ? 0 : value(start, construct ? Flag.construct : 0);
 		if (!construct && (calleeFlags & Flag.functionValue) !== 0)
 			values.set(callee, Value.owner, node);
 		if (node !== 0) {
@@ -732,24 +965,23 @@ export function moduleLoaders(
 			values.set(node, Value.args, first);
 			values.set(node, Value.argc, count);
 			values.set(node, Value.receiver, callee);
+			values.set(node, Value.site, at);
 		}
-		operands.end = from;
-		operands.pop();
-		if (op === HirOp.CallMethod) operands.pop();
+		operands.end = starts.end = Math.max(1, from - (isMethod ? 2 : 1));
+		give(node, start);
 		if (worker) {
 			const path = callPath(node);
 			if (path !== undefined) values.set(node, Value.path, rememberPath(path));
 			workers.push(node);
 		}
 		if (construct) {
-			handOn(callee, at);
-			return node;
+			handOut(callee);
+			return;
 		}
 		const request = literal(argument);
 		if (options.commonJS) {
 			if (
-				(calleeFlags & (Flag.require | Flag.identifier)) ===
-					(Flag.require | Flag.identifier) &&
+				(calleeFlags & (Flag.require | Flag.module)) !== 0 &&
 				request === undefined &&
 				(flags(argument) & Flag.identifier) !== 0
 			)
@@ -805,10 +1037,9 @@ export function moduleLoaders(
 			)
 				metaSpecifiers.add(aliased);
 		}
-		if (op === HirOp.CallMethod && text(callee) === "valueOf")
+		if (isMethod && text(callee) === "valueOf")
 			follow(values.get(callee, Value.receiver), node);
 		follow(callee, node, Follow.call);
-		return node;
 	}
 
 	function follow(from: number, to: number, kind: number = Follow.value, at = 0): void {
@@ -821,8 +1052,15 @@ export function moduleLoaders(
 		values.set(from, Value.uses, use);
 	}
 
-	function handOn(node: number, at: number, callable = 0): void {
-		follow(node, callable, Follow.escape, node === 0 ? at : position(node));
+	/** Something takes `node` that isn't followed. */
+	function handOn(node: number): void {
+		if (node !== 0) follow(node, enclosing, Follow.escape, position(node));
+	}
+
+	/** Also counts the module's own `require` as passed on, which a key of a member isn't. */
+	function handOut(node: number): void {
+		if ((flags(node) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
+		handOn(node);
 	}
 
 	function recordComputed(at: number): void {
@@ -903,22 +1141,16 @@ export function moduleLoaders(
 		const to = uses.get(use, Use.target);
 		switch (uses.get(use, Use.kind)) {
 			case Follow.value:
-				push(to, loader);
+				// Only a direct call of `require.resolve` counts.
+				if (created[loader - Loader.created]?.resolve !== true) push(to, loader);
 				break;
-			case Follow.member: {
-				const key = text(to);
-				if (
-					loader === Loader.importedModule ||
-					loader === Loader.importedProcess ||
-					(key === undefined &&
-						(loader === Loader.module ||
-							loader === Loader.process ||
-							loader === Loader.prototype))
-				)
-					recordComputed(position(from));
-				push(to, propertyOf(loader, key));
+			case Follow.member:
+				readMember(from, to, loader);
 				break;
-			}
+			case Follow.pattern:
+				if (isObject(loader) && (flags(to) & Flag.arrayPattern) === 0) push(to, loader);
+				else if (escapes(loader)) recordComputed(position(to));
+				break;
 			case Follow.call:
 				push(to, load(loader, to));
 				break;
@@ -927,14 +1159,41 @@ export function moduleLoaders(
 					push(to, loader === Loader.importedModule ? Loader.module : Loader.process);
 				else if (escapes(loader)) recordComputed(uses.get(use, Use.at));
 				break;
-			case Follow.escape: {
-				if (escapes(loader)) recordComputed(uses.get(use, Use.at));
-				const route = created[loader - Loader.created];
-				if (to !== 0 && route?.base !== undefined && route.forward < 0 && !route.resolve)
-					push(values.get(to, Value.owner) || to, createdLoader(route.base, false, 0));
+			case Follow.escape:
+				escape(loader, to, uses.get(use, Use.at));
 				break;
-			}
 		}
+	}
+
+	/** Hands a loader on at `at`, which callers of `callable` can then get to. */
+	function escape(loader: number, callable: number, at: number): void {
+		if (!escapes(loader)) return;
+		recordComputed(at);
+		const route = created[loader - Loader.created];
+		if (route?.base !== undefined)
+			push(calledAs(callable), createdLoader(route.base, false, 0));
+	}
+
+	function readMember(from: number, to: number, loader: number): void {
+		const key = text(to);
+		if (isObject(loader)) {
+			if (key !== undefined) push(to, propertyOf(loader, key));
+			else if (loader !== Loader.global) recordComputed(position(to));
+			return;
+		}
+		if (loader === Loader.importedModule || loader === Loader.importedProcess) {
+			recordComputed(position(from));
+			return;
+		}
+		// A call of `valueOf` gives the loader itself, and the function alone gives nothing.
+		if (key === "valueOf") return;
+		const route = created[loader - Loader.created];
+		if (route !== undefined && key !== undefined && REQUIRE_DATA.has(key)) return;
+		if (route !== undefined && key === "resolve") {
+			if (route.forward < 0 && !route.resolve) push(to, createdLoader(route.base, true));
+			return;
+		}
+		escape(loader, values.get(to, Value.owner), position(from));
 	}
 
 	function arg(call: number, index: number): number {
@@ -943,18 +1202,28 @@ export function moduleLoaders(
 			: 0;
 	}
 
-	function propertyOf(loader: number, key: string | undefined): number {
+	/** Whether a loader is only a property of it. */
+	function isObject(loader: number): boolean {
+		return (
+			loader === Loader.module ||
+			loader === Loader.prototype ||
+			loader === Loader.process ||
+			loader === Loader.global
+		);
+	}
+
+	function propertyOf(loader: number, key: string): number {
 		if (loader === Loader.module && key === "createRequire") return Loader.factory;
 		if (loader === Loader.module && (key === "Module" || key === "default"))
 			return Loader.module;
 		if (loader === Loader.module && key === "prototype") return Loader.prototype;
 		if (loader === Loader.prototype && key === "constructor") return Loader.module;
 		if (loader === Loader.process && key === "getBuiltinModule") return Loader.lookup;
+		if (loader === Loader.process && key === "default") return Loader.process;
 		if (loader === Loader.global && key === "process") return Loader.process;
-		const route = created[loader - Loader.created];
-		return route !== undefined && route.forward < 0 && key === "resolve"
-			? createdLoader(route.base, true)
-			: 0;
+		if (loader === Loader.global && (key === "globalThis" || key === "global"))
+			return Loader.global;
+		return 0;
 	}
 
 	function escapes(loader: number): boolean {
@@ -962,7 +1231,7 @@ export function moduleLoaders(
 		return (
 			loader !== Loader.global &&
 			loader !== Loader.process &&
-			(route === undefined || route.forward < 0)
+			(route === undefined || (route.forward < 0 && !route.resolve))
 		);
 	}
 
@@ -974,17 +1243,21 @@ export function moduleLoaders(
 	function load(loader: number, call: number): number {
 		const route = created[loader - Loader.created];
 		const argument = arg(call, Math.max(0, route?.forward ?? 0));
-		const at = position(call);
 		const start = position(values.get(call, Value.receiver));
 		const request = literal(argument);
 		if (loader === Loader.factory) {
 			const base =
 				request ??
 				((flags(argument) & (Flag.metaFile | Flag.filename)) !== 0 ? "" : undefined);
-			if (base !== undefined) createdRequires.set(at, base);
+			if (base !== undefined) createdRequires.set(values.get(call, Value.site), base);
 			return createdLoader(base);
 		}
-		if (loader === Loader.importedModule || loader === Loader.importedProcess)
+		if (
+			loader === Loader.importedModule ||
+			loader === Loader.importedProcess ||
+			loader === Loader.module ||
+			loader === Loader.prototype
+		)
 			recordComputed(start);
 		if (loader !== Loader.lookup && route === undefined) return 0;
 		if (request === undefined) {
@@ -993,7 +1266,8 @@ export function moduleLoaders(
 			const owner = values.get(binding, Value.owner);
 			if (route?.base !== undefined && !route.resolve && owner !== 0)
 				push(
-					owner,
+					// A function that is called right where it's written has that call for its owner.
+					values.get(owner, Value.owner) === 0 ? calledAs(owner) : owner,
 					createdLoader(route.base, false, values.get(binding, Value.parameter)),
 				);
 			return 0;
@@ -1008,7 +1282,7 @@ export function moduleLoaders(
 		const builtin = hostImportSlot(specifier, NODE_HOST_NAMESPACE);
 		if (builtin >= 0) {
 			if (loader === Loader.lookup) options.onHost(specifier);
-			const value = hostLoader(builtin);
+			const value = route?.resolve === true ? 0 : hostLoader(builtin);
 			return value === Loader.process && !followLookups ? 0 : value;
 		}
 		const imports = options.linkedImports;
@@ -1180,7 +1454,8 @@ export function moduleLoaders(
 	function reportWorker(call: number): void {
 		const callee = values.get(call, Value.receiver);
 		const construct = (flags(call) & Flag.construct) !== 0;
-		const at = construct || callee === 0 ? position(call) : position(callee);
+		const at =
+			construct || callee === 0 ? values.get(call, Value.site) : position(callee);
 		const argument = arg(call, 0);
 		const specifier = literal(sourceValue(argument));
 		const name = calledName(callee);
@@ -1236,10 +1511,6 @@ function namedLoader(name: string | undefined): number {
 		: name === "getBuiltinModule"
 			? Loader.lookup
 			: 0;
-}
-
-function operation(reader: BodyReader): number {
-	return reader.op;
 }
 
 function hostLoader(slot: number): number {

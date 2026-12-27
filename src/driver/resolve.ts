@@ -11,7 +11,7 @@ import { PackageResolutionError } from "../compiler/packages.ts";
 import type { PackageInputs, Packages } from "../compiler/packages.ts";
 import { ALIAS_REQUEST_PREFIX } from "../compiler/request-names.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
-import { spelledIn } from "../compiler/source.ts";
+import { spelledIn } from "../compiler/source-locations.ts";
 
 /** A symbolic link a resolution followed, with the target text it held. */
 interface SymbolicLink {

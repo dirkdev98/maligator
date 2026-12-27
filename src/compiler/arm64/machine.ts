@@ -1,4 +1,4 @@
-import { INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
+import { doubleBits, INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
 import { divisionMagic } from "../division.ts";
 import type {
 	Double,
@@ -230,8 +230,6 @@ function isScaled(offset: number, bytes: number): boolean {
 	return offset >= 0 && offset % bytes === 0;
 }
 
-const doubleBits = new DataView(new ArrayBuffer(8));
-
 /** A64 code for one function. */
 export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	/** Whether conditional branches take the form that reaches any label. */
@@ -422,8 +420,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		if (immediate !== undefined) this.emit(fmovImm(to, immediate));
 		else if (Object.is(value, 0)) this.emit(fmovFromX(to, ZR));
 		else {
-			doubleBits.setFloat64(0, value);
-			this.movConstant(TAG, doubleBits.getBigUint64(0));
+			this.movConstant(TAG, doubleBits(value));
 			this.emit(fmovFromX(to, TAG));
 		}
 	}

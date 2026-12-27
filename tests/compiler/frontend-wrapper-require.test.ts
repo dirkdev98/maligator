@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
@@ -47,8 +48,13 @@ test.for([
 	],
 	["has parentheses in", "exports.a = (module).require('parcel');"],
 ] as const)("`module.require` stays a property that %s", ([, source]) => {
-	const [candidate, control] = lowered(source);
-	expect(candidate).toEqual(control);
+	const options = { digest: sha256, commonJS: [] };
+	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
+		const { outline } = analyzeLoweredModule(
+			lower("crate.cjs", "dependency", source, options),
+		);
+		expect(outline.imports.map(({ require }) => require)).toEqual([]);
+	}
 });
 
 test("an optional `module?.require` has no join, unlike in the production frontend", () => {

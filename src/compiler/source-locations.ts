@@ -17,7 +17,7 @@ export function lineStarts(text: string): Int32Array {
 	return Int32Array.from(starts);
 }
 
-+const ESCAPE =
+const ESCAPE =
 	/\\(?:u\{([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|([0-3]?[0-7]{1,2})|(\r\n|[^]))/giu;
 
 /** The `words` that names or string literals in `text` may spell, also through escapes. */

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { lowerCandidateModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
 
 test("an unrelated statement read preserves the declaration order of a hoisted function group", () => {
 	const group = (unrelated: string) => {

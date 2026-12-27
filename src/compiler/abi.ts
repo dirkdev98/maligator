@@ -823,6 +823,18 @@ export function definitionSymbol(familySymbol: string): string {
 	return `${familySymbol}$def`;
 }
 
+const double = new DataView(new ArrayBuffer(8));
+
+/**
+ * The bits of a double as every output has them. Many bit patterns are NaN, and which one
+ * a calculation leaves depends on the processor and the engine the compiler runs on.
+ */
+export function doubleBits(value: number): bigint {
+	if (Number.isNaN(value)) return Value.nan;
+	double.setFloat64(0, value, true);
+	return double.getBigUint64(0, true);
+}
+
 /** The runtime's canonical boxing: int32 when integral and in range (never -0), one NaN. */
 export function boxNumber(value: number): bigint {
 	if (
@@ -833,10 +845,7 @@ export function boxNumber(value: number): bigint {
 	) {
 		return Value.int32Tag | BigInt(value >>> 0);
 	}
-	if (Number.isNaN(value)) return Value.nan;
-	const view = new DataView(new ArrayBuffer(8));
-	view.setFloat64(0, value, true);
-	return view.getBigUint64(0, true);
+	return doubleBits(value);
 }
 
 /** The int32 a boxed constant holds on the fast path, or undefined when it boxes as a double. */

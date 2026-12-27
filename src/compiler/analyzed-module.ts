@@ -16,7 +16,10 @@ import type { FamilyIr, FamilyKind, PositionTable } from "./ir.ts";
 import type { LimitsName } from "./limits.ts";
 import type { LockedWrite } from "./locked-write-policy.ts";
 import { optimizeDeclaration } from "./lowered-declaration.ts";
-import type { LoweredDeclaration, OptimizeDeclarationInputs } from "./lowered-declaration.ts";
+import type {
+	LoweredDeclaration,
+	OptimizeDeclarationInputs,
+} from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import type { ModuleTarget } from "./module-names.ts";
 import type { OptimizedDeclaration } from "./module-outline.ts";
@@ -295,7 +298,7 @@ export function analyzeModule(
 	text: string,
 	options: AnalyzeOptions,
 	frontend?: FrontendProfile,
-	context?: Omit<CandidateOptions, "frontend">,
+	context?: Omit<CandidateOptions, "frontend"> & { readonly commonJSGoal?: boolean },
 ): AnalyzedModule {
 	try {
 		return analyzeLoweredModule(
@@ -303,7 +306,11 @@ export function analyzeModule(
 		);
 	} catch (error) {
 		if (error instanceof Rejection)
-			throw rejectionError(error, { file: id, text, commonJS: options.commonJS !== undefined });
+			throw rejectionError(error, {
+				file: id,
+				text,
+				commonJS: context?.commonJSGoal ?? options.commonJS !== undefined,
+			});
 		throw error;
 	}
 }

@@ -5,13 +5,13 @@ import {
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
 import type { AnalysisReport } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import { familyInputs } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import type { AllocationMode } from "../../src/compiler/regalloc.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { analyzeInt32, Hazard, inferInt32 } from "../../src/compiler/types.ts";
 import { Type } from "../../src/compiler/value-types.ts";

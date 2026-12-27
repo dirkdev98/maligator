@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import { PositionInitializer, PositionName } from "../../src/compiler/abi.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import { lowerCandidateModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
 import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
-import { analyzeModule, lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
 
-function control(source: string) {
+function lowered(source: string) {
 	const options = { digest: sha256 };
 	return {
 		module: analyzeModule("main.js", "dependency", source, options),
@@ -26,7 +27,7 @@ const CLASSES = `
 `;
 
 function expectReplay(source: string) {
-	const { module, declarations, inputs, describesCalls } = control(source);
+	const { module, declarations, inputs, describesCalls } = lowered(source);
 
 	const replayed = declarations.flatMap((declaration) => {
 		const result = optimizeDeclaration(declaration, inputs, describesCalls);
@@ -62,7 +63,7 @@ test("replays copied callback positions from lowered records", () => {
 });
 
 test("uses the supplied callee spelling in the position table", () => {
-	const { module, declarations, inputs, describesCalls } = control(
+	const { module, declarations, inputs, describesCalls } = lowered(
 		"export function run(fn) { return fn(); }",
 	);
 	const declaration = declarations.find(({ name }) => name === "run")!;
@@ -83,7 +84,7 @@ test("uses the supplied callee spelling in the position table", () => {
 });
 
 test("uses the supplied initializer ranges in the position table", () => {
-	const { module, declarations, inputs, describesCalls } = control(CLASSES);
+	const { module, declarations, inputs, describesCalls } = lowered(CLASSES);
 	const declaration = declarations.find(({ name }) => name === "run")!;
 	const families = new Map(declaration.families);
 	families.set("run", { ...families.get("run")!, initializers: [] });

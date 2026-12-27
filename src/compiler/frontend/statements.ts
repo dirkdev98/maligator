@@ -13,8 +13,16 @@ export interface KeyLoop {
 }
 
 /** A resource declaration can require cleanup around earlier statements in its own list. */
+interface StartingDisposal {
+	readonly kind: DisposalKind;
+	readonly at: number;
+	/** Where the scope of its names starts, as `localScope` has it. */
+	readonly start: number;
+}
+
 export class Resources {
-	readonly #before = new Map<number, Array<{ kind: DisposalKind; at: number }>>();
+	/** By operation, the scopes that start before it, with the outermost one last. */
+	readonly #before = new Map<number, Array<StartingDisposal>>();
 	readonly #active: Array<DisposalScope> = [];
 	readonly #builder: SsaBuilder;
 	readonly #flow: ControlFlow;
@@ -30,12 +38,17 @@ export class Resources {
 		this.#flow = flow;
 		const { pc } = reader;
 		const kinds = new Map<number, DisposalKind>();
+		const starts = new Map<number, number>();
 		reader.seek(-1);
 		while (reader.next()) {
 			const { op, operand } = reader;
-			if (op === HirOp.AwaitUsing) kinds.set(operand, "await using");
-			else if (op === HirOp.Using && !kinds.has(operand)) kinds.set(operand, "using");
-			else if (op === HirOp.EndDisposal) {
+			if (op === HirOp.AwaitUsing || op === HirOp.Using) {
+				if (op === HirOp.AwaitUsing) kinds.set(operand, "await using");
+				else if (!kinds.has(operand)) kinds.set(operand, "using");
+				// The next operation gives the resource to its name.
+				reader.next();
+				starts.set(operand, reader.localScope(reader.operand));
+			} else if (op === HirOp.EndDisposal) {
 				const kind = kinds.get(reader.pc)!;
 				// The scope of a module starts with the first statement that is left in its body.
 				let first = operand;
@@ -46,7 +59,7 @@ export class Resources {
 				}
 				const scopes = this.#before.get(first);
 				const at = Math.max(origin + reader.position, module?.entry ?? 0);
-				const scope = { kind, at };
+				const scope = { kind, at, start: starts.get(reader.pc)! };
 				if (scopes === undefined) this.#before.set(first, [scope]);
 				else scopes.push(scope);
 			}
@@ -54,13 +67,13 @@ export class Resources {
 		reader.seek(pc);
 	}
 
-	enter(pc: number): void {
+	/** Starts the scopes before the operation at `pc`, but not those that start after `last`. */
+	enter(pc: number, last = Infinity): void {
 		const scopes = this.#before.get(pc);
 		if (scopes === undefined) return;
-		this.#before.delete(pc);
 		const flow = this.#flow;
-		for (let index = scopes.length - 1; index >= 0; index--) {
-			const { kind, at } = scopes[index]!;
+		while (scopes.length > 0 && scopes.at(-1)!.start <= last) {
+			const { kind, at } = scopes.pop()!;
 			this.#active.push(
 				beginDisposal(this.#builder, (flow.protections ??= []), kind, at),
 			);

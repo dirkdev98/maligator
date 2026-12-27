@@ -1,10 +1,14 @@
 import { expect, test } from "vitest";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
-import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import {
+	parseProgram,
+	retainParserSourceFacts,
+} from "../../src/compiler/frontend/parser.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { decodeResident, encodeResident } from "../../src/driver/resident-record.ts";
 import { firstDifference } from "./frontend-evidence.ts";
 import { mixedNesting } from "./frontend-nesting.ts";
 import { compareFrontends, parsed } from "./frontend-testing.ts";
@@ -69,31 +73,38 @@ test("rejects a repeated exported var at its second written binding", () => {
 	});
 });
 
-test("reuses a function's source facts after an edit outside its body", () => {
-	const declaration =
-		'function shade(value) { (Object).defineProperty(value, "light", {}); }';
-	const source = `${declaration}\nlet marker = 0;`;
-	const edited = `${declaration}\nlet marker = 1;`;
-	const options = {
-		goal: "module",
-		names: new NameTable(0),
-		statementBoundaries: true,
-		lockedWriteSites: true,
-	} as const;
-	const before = parsed(source, options);
-	const resident = new ResidentBodies(
-		{ text: source, options, parsed: before },
-		edited,
-		options,
-	);
-	const after = parsed(edited, { ...options, resident });
-	const body = before.functions[0]!.body;
-	expect(after.functions[0]!.body).toBe(body);
-	expect(after.statementBoundaries!.get(body)).toEqual(
-		before.statementBoundaries!.get(body),
-	);
-	expect(after.lockedWriteSites!.get(body)).toEqual(before.lockedWriteSites!.get(body));
-});
+test.each(["from memory", "after restart"] as const)(
+	"reuses a function's source facts %s after an outside edit",
+	(storage) => {
+		const declaration =
+			'function shade(value) { (Object).defineProperty(value, "light", {}); }';
+		const source = `${declaration}\nlet marker = 0;`;
+		const edited = `${declaration}\nlet marker = 1;`;
+		const options = {
+			goal: "module",
+			names: new NameTable(0),
+			statementBoundaries: true,
+			lockedWriteSites: true,
+		} as const;
+		const prior = { text: source, options, parsed: parsed(source, options) };
+		const before =
+			storage === "after restart"
+				? decodeResident(encodeResident(prior), new NameTable(1))
+				: prior;
+		if (storage === "after restart") retainParserSourceFacts(before.parsed);
+		const resident = new ResidentBodies(before, edited, before.options);
+		const after = parsed(edited, { ...before.options, resident });
+		const body = before.parsed.functions[0]!.body;
+		expect(after.functions[0]!.body).toBe(body);
+		const originalBody = prior.parsed.functions[0]!.body;
+		expect(after.statementBoundaries!.get(body)).toEqual(
+			prior.parsed.statementBoundaries!.get(originalBody),
+		);
+		expect(after.lockedWriteSites!.get(body)).toEqual(
+			prior.parsed.lockedWriteSites!.get(originalBody),
+		);
+	},
+);
 
 test("keeps a top-level destructuring declaration with no bindings", () => {
 	const source = "const limit = 1, {} = null, next = 2; export { limit, next };";
@@ -106,3 +117,36 @@ test("retains a parameter separated from the others by a class name", () => {
 	const source = "function entry(value = class Marker {}, read) { return () => read; }";
 	expect(compareFrontends(source).different).toEqual([]);
 });
+
+test("recognizes a TypeScript arrow default that reads the surrounding new.target", () => {
+	const source = "function measure() { return (value = new.target) => value; }";
+	const { functions, names } = parsed(source, {
+		goal: "module",
+		dialect: "typescript",
+		names: new NameTable(0),
+	});
+	verifyFunction(functions[0]!, names);
+});
+
+test("accepts a TypeScript optional destructuring parameter", () => {
+	const { functions, names } = parsed(
+		"function show([shade]?: Color) { return shade; }",
+		{
+			goal: "module",
+			dialect: "typescript",
+			names: new NameTable(0),
+		},
+	);
+	verifyFunction(functions[0]!, names);
+});
+
+test.each(["using", "await using"] as const)(
+	"rejects an exported %s declaration",
+	(keyword) => {
+		const result = parseProgram(`export ${keyword} palette = makePalette();`, {
+			goal: "module",
+			names: new NameTable(0),
+		});
+		expect(result).toMatchObject({ kind: "syntax" });
+	},
+);

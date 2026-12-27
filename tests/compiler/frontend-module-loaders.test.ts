@@ -4,6 +4,8 @@ import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { locate } from "../../src/compiler/lowered-declaration.ts";
+import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { ModuleShape } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
@@ -49,34 +51,49 @@ test("parses nested module.require bodies once", () => {
 });
 
 test("records a created loader's literal file before a later computed builtin fallback", () => {
-	const [candidate, control] = load(`
+	for (const { shape } of load(`
 		import { createRequire } from "node:module";
 		const load = createRequire(import.meta.url);
 		take(load("./parcel.cjs"));
 		take(load(request));
-	`);
-	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+	`)) {
+		const requests = shape.imports.map(
+			({ require, specifier, line, column }) =>
+				`${line}:${column} ${require ?? specifier}`,
+		);
+		expect(requests).toEqual([
+			"4:13 ./parcel.cjs",
+			...sourceNodeModuleIds.map((name) => `5:8 ${name}`),
+		]);
+	}
 });
 
 test("visits named factory seeds before the uses of imported factories", () => {
-	const [candidate, control] = load(`
+	for (const { createdRequireSites, inputs } of load(`
 		import holder, { createRequire as make } from "node:module";
 		const first = make("/depot/first.cjs");
 		const second = holder.createRequire("/depot/second.cjs");
-	`);
-	expect([...candidate!.createdRequireSites]).toEqual([...control!.createdRequireSites]);
+	`)) {
+		const bases = [...createdRequireSites].map(([offset, base]) => {
+			const { line, column } = locate(inputs.lineStarts, offset);
+			return `${line}:${column + 1} ${base}`;
+		});
+		expect(bases).toEqual(["4:25 /depot/second.cjs", "3:17 /depot/first.cjs"]);
+	}
 });
 
 test("links a guessed file through a bundler loader returned by an immediately called function", () => {
-	const [candidate, control] = load(`
+	for (const { shape } of load(`
 		import { createRequire } from "node:module";
 		const load = createRequire(import.meta.url);
 		const bundled = ((fallback) => useLoader ? load : fallback)(handler);
 		bundled("./parcel.cjs");
-	`);
-	const guessed = (shape: ModuleShape) => shape.imports.filter(({ guessed }) => guessed);
-	expect(guessed(control!.shape)).toHaveLength(1);
-	expect(guessed(candidate!.shape)).toEqual(guessed(control!.shape));
+	`)) {
+		const requests = shape.imports.flatMap(({ require, guessed, line, column }) =>
+			guessed ? [`${line}:${column} ${require}`] : [],
+		);
+		expect(requests).toEqual(["5:11 ./parcel.cjs"]);
+	}
 });
 
 test("keeps the written wrapper request when an alias asks for the same module", () => {
@@ -92,11 +109,12 @@ test("keeps the written wrapper request when an alias asks for the same module",
 });
 
 test("locates a computed builtin lookup at the start of its call", () => {
-	const [candidate, control] = load(
-		"consume(globalThis.process.getBuiltinModule(request));",
-	);
-	expect(control!.shape.imports.length).toBeGreaterThan(0);
-	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+	for (const { shape } of load("consume(globalThis.process.getBuiltinModule(request));"))
+		expect(
+			shape.imports.map(
+				({ specifier, line, column }) => `${line}:${column} ${specifier}`,
+			),
+		).toEqual(sourceNodeModuleIds.map((name) => `1:9 ${name}`));
 });
 
 test("links source builtins at the first stored lookup function", () => {

@@ -859,7 +859,7 @@ class FunctionLowering implements PrivateScope {
 			const { op, operand } = reader;
 			const due = steps?.get(reader.pc);
 			if (due !== undefined) {
-				const next = this.#step(due);
+				const next = this.#step(due, resources);
 				if (next !== undefined) {
 					// The operation has its turn after its last step.
 					reader.seek(reader.pc - 1);
@@ -1992,11 +1992,18 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	/** Does the steps before an operation. Returns the next function that has to be there for it. */
-	#step(due: ReadonlyArray<PlanStep>): FunctionLowering | undefined {
+	#step(due: ReadonlyArray<PlanStep>, resources: Resources | undefined): FunctionLowering | undefined {
 		while (this.#stepsDone < due.length) {
 			const step = due[this.#stepsDone++]!;
+			// What a scope disposes of comes after its cells and what is there from its start, and
+			// before the functions of its first statement.
+			const start = resources === undefined
+				? 0
+				: this.#reader.localScope(step.cells[0]?.slot ?? this.#declaredBy(step.functions[0]!));
+			resources?.enter(this.#reader.pc, start - 1);
 			const cells = this.#ownCells(step.cells);
 			if (cells.length > 0) this.#locals.enter(cells);
+			if (step.functions.length > 0 && !step.isStart) resources?.enter(this.#reader.pc, start);
 			for (const pc of step.functions) this.#locals.tie(this.#declaredBy(pc));
 			if (step.functions.length > 0) this.#script?.startFunctions();
 			this.#stepping = step;

@@ -1,5 +1,6 @@
-import { COPIED_ROW_SIZE, DefinitionField, LiteralKind } from "./abi.ts";
+import { COPIED_ROW_SIZE, DefinitionField, doubleBits, LiteralKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
+import type { AnalyzedModule } from "./analyzed-module.ts";
 import { BUILTINS } from "./builtins.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
@@ -14,9 +15,8 @@ import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { assignSlots } from "./regalloc.ts";
 import type { FrameSlots } from "./regalloc.ts";
+import { sourceFile } from "./request-names.ts";
 import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root-map.ts";
-import { sourceFile } from "./source.ts";
-import type { AnalyzedModule } from "./source.ts";
 
 /**
  * The portable image: every family's verified plan, encoded for a prebuilt runner
@@ -445,7 +445,7 @@ class Writer {
 	}
 
 	f64(value: number): void {
-		this.#reserve(8).setFloat64(this.#length - 8, value, true);
+		this.#reserve(8).setBigUint64(this.#length - 8, doubleBits(value), true);
 	}
 
 	i32s(values: Int32Array): void {

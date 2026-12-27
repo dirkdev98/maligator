@@ -70,8 +70,8 @@ import type {
 } from "./records.ts";
 import { runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
-import { moduleFile, sourceFile } from "./source.ts";
-import type { AnalyzedModule, ModuleOutline } from "./source.ts";
+import { moduleFile, sourceFile } from "./request-names.ts";
+import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";

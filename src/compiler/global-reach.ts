@@ -6,7 +6,7 @@ import { localeMethods } from "./locale-methods.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import { isOriginal, Known, UNKNOWN } from "./origins.ts";
 import type { Found } from "./origins.ts";
-import type { ModuleOutline } from "./source.ts";
+import type { ModuleOutline } from "./analyzed-module.ts";
 import {
 	ANY_METHOD,
 	COMPUTED_METHOD,

@@ -10,8 +10,8 @@ import type { FamilyPlan } from "./plan.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
-import { sourceFile } from "./source.ts";
-import type { AnalyzedModule } from "./source.ts";
+import { sourceFile } from "./request-names.ts";
+import type { AnalyzedModule } from "./analyzed-module.ts";
 import type { FamilySymbols, RowTargets, Target } from "./target.ts";
 import { x64Elf } from "./x64/target.ts";
 

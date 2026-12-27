@@ -9,7 +9,7 @@ import { isTypeScript } from "./graph.ts";
 import { loadsCommonJS } from "./packages.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule, detectsModuleSyntax, nodeSyntaxMessage } from "./source.ts";
-import type { AnalyzedModule } from "./source.ts";
+import type { AnalyzedModule } from "./analyzed-module.ts";
 
 /** How the requesting VM runs code, which the emitted records must match exactly. */
 export interface DynamicSourcePolicy {
@@ -30,7 +30,7 @@ export type DynamicFunctionPrefix =
 	| "async function"
 	| "async function*";
 
-type DynamicSourceRequest = {
+export type DynamicSourceRequest = {
 	readonly origin: string;
 	readonly policy: DynamicSourcePolicy;
 	/** The code may run in a `node:vm` context, whose sandbox can define any global. */

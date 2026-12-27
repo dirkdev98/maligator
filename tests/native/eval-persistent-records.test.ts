@@ -6,7 +6,7 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	evalProgram,
 	evaluatesSource,
-	prepareHostPack,
+	prepareHostEvalPack,
 	removeProjects,
 } from "../poc/support.ts";
 
@@ -19,12 +19,7 @@ describe.skipIf(!evaluatesSource)("persistent direct eval records", () => {
 	beforeAll(() => {
 		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		const sanitizer = sanitizerMode();
-		const pack = prepareHostPack({
-			sanitizer,
-			primordials: "locked",
-			realmsEnabled: true,
-			runtimeCompiler: true,
-		}).packJson;
+		const pack = prepareHostEvalPack("locked");
 		const target = evalProgram(
 			pack,
 			"locked",

@@ -4,8 +4,8 @@ import {
 	PositionInitializer,
 	PositionName,
 } from "../../src/compiler/abi.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { encodePositions, verifyPositions } from "../../src/compiler/positions.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { isAdrp, isBl } from "../../src/driver/image/arm64.ts";
 import { sha256 } from "./program.ts";
 

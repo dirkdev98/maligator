@@ -1,12 +1,17 @@
+import { parseModule } from "meriyah";
 import { describe, expect, test } from "vitest";
+import { findCells } from "../../src/compiler/captured-bindings.ts";
+import { BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
+import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import type { NameTable } from "../../src/compiler/frontend/names.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
-import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
-import type { Goal } from "./frontend-evidence.ts";
-import { foundPlans } from "./frontend-testing.ts";
+import { firstDifference } from "./frontend-evidence.ts";
 import {
+	analyzeOptions,
 	controlModule,
 	evaluated,
+	foundPlans,
 	loweredByCandidate,
 	loweredByControl,
 	MODULE,
@@ -14,14 +19,41 @@ import {
 	SLOPPY,
 	withoutReceiver,
 } from "./frontend-testing.ts";
+import type { Goal, PlanTree } from "./frontend-testing.ts";
 
-function expectControlPlan(source: string, options = MODULE): void {
-	const { functions, names } = parsed(source, options);
+function cellNames(
+	written: FunctionHir,
+	names: NameTable,
+	plan: PlanTree,
+): Array<string> {
+	const reader = new BodyReader(written.body, names);
+	return [
+		...plan.variables.map(({ slot }) => reader.bindingName(slot)),
+		...[...plan.innerVariables.values()].flatMap((cells) =>
+			cells.map(({ slot }) => reader.bindingName(slot)),
+		),
+		...plan.steps.flatMap(({ cells }) =>
+			cells.map(({ slot }) => reader.bindingName(slot)),
+		),
+		...written.functions.flatMap((child, index) =>
+			cellNames(child, names, plan.functions[index]!),
+		),
+	].sort();
+}
+function expectCells(
+	source: string,
+	expected: ReadonlyArray<string>,
+	options = MODULE,
+): void {
+	const {
+		functions: [written],
+		names,
+	} = parsed(source, options);
 	const control = controlModule(source, options);
-	for (const written of functions)
-		expect(foundPlans(written, names)).toEqual(
-			control.plans(written, names, written.start),
-		);
+	expect(cellNames(written!, names, foundPlans(written!, names))).toEqual(expected);
+	expect(
+		cellNames(written!, names, control.plans(written!, names, written!.start)),
+	).toEqual(expected);
 }
 
 /** That both frontends make the same families of each function, in the same SSA. */
@@ -37,159 +69,453 @@ function expectControlRecord(source: string, options = SLOPPY): void {
 }
 
 test.each([
-	["a binding that nothing changes needs no cell", "const n = a(); return () => n;"],
+	["a binding that nothing changes needs no cell", "const n = a(); return () => n;", []],
 	[
 		"an assignment after the closure",
 		"let n = 1; const read = () => n; n = 2; return read;",
+		["n"],
 	],
-	["an assignment before the closure", "let n = 1; n = 2; return () => n;"],
-	["an assignment by a closure", "let n = 0; return () => n++;"],
-	["one that a closure in a closure assigns", "let n = 0; return () => () => { n = 1 };"],
-	["a parameter that changes", "const read = () => a; a = 1; return read;"],
-	["a `var` declared again", "var n = 1; const read = () => n; var n = 2; return read;"],
-	["a function that uses itself", "const f = (i) => i && f(i - 1); return f;"],
-	["one that uses itself in an expression", "const f = (a, (i) => f); return f;"],
-	["an assignment of the closure itself", "let f; f = () => f; return f;"],
+	["an assignment before the closure", "let n = 1; n = 2; return () => n;", []],
+	["an assignment by a closure", "let n = 0; return () => n++;", ["n"]],
+	[
+		"one that a closure in a closure assigns",
+		"let n = 0; return () => () => { n = 1 };",
+		["n"],
+	],
+	["a parameter that changes", "const read = () => a; a = 1; return read;", ["a"]],
+	[
+		"a `var` declared again",
+		"var n = 1; const read = () => n; var n = 2; return read;",
+		["n"],
+	],
+	["a function that uses itself", "const f = (i) => i && f(i - 1); return f;", []],
+	["one that uses itself in an expression", "const f = (a, (i) => f); return f;", ["f"]],
+	["an assignment of the closure itself", "let f; f = () => f; return f;", ["f"]],
 	[
 		"what a loop writes for its next round",
 		"let n = 0; while (a()) { b(() => n); n = 1 }",
+		["n"],
 	],
-	["what a loop declares", "while (a()) { let n = 0; b(() => n); }"],
-	["what a loop around writes", "let n; do { b(() => n) } while ((n = a()));"],
-	["a variable of a `for`", "for (let i = 0; i < 3; i++) b(() => i);"],
-	["one that its body changes", "for (let i = 0; i < 3; i++) { b(() => i); i++ }"],
-	["one that its test changes", "for (let i = 0; i++ < 3; b(() => i)) a();"],
+	["what a loop declares", "while (a()) { let n = 0; b(() => n); }", []],
+	["what a loop around writes", "let n; do { b(() => n) } while ((n = a()));", ["n"]],
+	["a variable of a `for`", "for (let i = 0; i < 3; i++) b(() => i);", []],
+	["one that its body changes", "for (let i = 0; i < 3; i++) { b(() => i); i++ }", ["i"]],
+	["one that its test changes", "for (let i = 0; i++ < 3; b(() => i)) a();", ["i"]],
 	[
 		"one that its test changes without an update",
 		"for (let i = 0; i++ < 3;) b(() => i);",
+		[],
 	],
-	["one that only its update captures", "for (let i = 0; i < 3; i++, b(() => i)) a();"],
-	["a `var` of a `for`", "for (var i = 0; i < 3; i++) b(() => i);"],
+	[
+		"one that only its update captures",
+		"for (let i = 0; i < 3; i++, b(() => i)) a();",
+		[],
+	],
+	["a `var` of a `for`", "for (var i = 0; i < 3; i++) b(() => i);", ["i"]],
 	[
 		"a loop in a loop",
 		"for (let i = 0; i < 3; i++) for (let j = i; j < 3; j++) b(() => i + j);",
+		[],
 	],
 	[
 		"scopes with the same name",
 		"let n = 1; { let n = 2; b(() => n); n++ } return () => n;",
+		["n"],
 	],
-	["a use before the declaration", "const read = () => n; let n = 1; return read;"],
-	["blocks that start together", "{{ let n = 1; b(() => n); n = 2 }}"],
+	[
+		"a use before the declaration",
+		"const read = () => n; let n = 1; return read;",
+		["n"],
+	],
+	["blocks that start together", "{{ let n = 1; b(() => n); n = 2 }}", ["n"]],
 	[
 		"a function used after its captures",
 		"let n = 1; n = 2; return read; function read() { return n }",
+		[],
 	],
-	["one used before them", "b(read); let n = 1; return n; function read() { return n }"],
+	[
+		"one used before them",
+		"b(read); let n = 1; return n; function read() { return n }",
+		["n"],
+	],
 	[
 		"functions that use each other",
 		"let n = 1; return even; function even() { return odd } function odd() { return n ? even : 0 }",
+		[],
 	],
-	["a function that nothing uses", "let n = 1; n = 2; function read() { return n }"],
+	["a function that nothing uses", "let n = 1; n = 2; function read() { return n }", []],
 	[
 		"one that only an unused one uses",
 		"let n = 1; b(n); n = 2; function f() { return g } function g() { return n }",
+		[],
 	],
 	[
 		"a function that repeats a parameter",
 		"let n = 1; return a; function a() { return n }",
+		["n"],
 	],
 	[
 		"a function declared twice",
 		"let n = 1; b(f); n = 2; function f() { return n } function f() {}",
+		[],
 	],
 	[
 		"one that the first of two uses",
 		"let n = 1; b(f); n = 2; function f() { return g } function g() { return n } function f() {}",
+		[],
 	],
-	["a function that is assigned", "f = 1; return () => f; function f() {}"],
-	["one that is a `var` before", "var f; b(f); return f; function f() { return f }"],
-	["one that is a `var` after", "b(f); var f = 1; return () => f; function f() {}"],
+	["a function that is assigned", "f = 1; return () => f; function f() {}", []],
+	["one that is a `var` before", "var f; b(f); return f; function f() { return f }", []],
+	["one that is a `var` after", "b(f); var f = 1; return () => f; function f() {}", []],
 	[
 		"several functions at one statement",
 		"b(); b(f, g); let m = 1; b(h); function h() { return f + m } function g() { return h } function f() {}",
+		["m"],
 	],
 	[
 		"a function that another one uses, which is made later",
 		"g(); f(); function f() { return g } function g() {}",
+		[],
 	],
 	[
 		"a function that a statement uses which starts with a closure",
 		"b(1); x => g(x); function g() {}",
+		["g"],
 	],
-	["functions of a block", "{ let n = 1; b(f); n++; function f() { return n } }"],
-	["one that its block doesn't use", "{ let n = 1; function f() { return n } n = 2 }"],
+	["functions of a block", "{ let n = 1; b(f); n++; function f() { return n } }", ["n"]],
+	[
+		"one that its block doesn't use",
+		"{ let n = 1; function f() { return n } n = 2 }",
+		["n"],
+	],
 	[
 		"functions in functions",
 		"return outer; function outer() { let n = 1; return inner; function inner() { return a + n++ } }",
+		["n"],
 	],
 	[
 		"a default that captures",
 		"return (c = () => d, d = 1) => { var d = 2; return () => d++ + c() };",
+		["d", "d"],
 	],
 	[
 		"a default before a `var` that changes",
 		"return (c = 1) => { var c; let d = 1; c = 2; return () => c + d++ };",
+		["d"],
 	],
 	[
 		"more names than one cell",
 		"let x = 1, y = 2, z = 3; var v; b(() => x++ + y + z++ + v); v = 1; y = 1;",
+		["v", "x", "y", "z"],
 	],
-	["a function expression with a name", "return function self() { return () => self };"],
-])("the binder plans closures as the control does: %s", (_, body) => {
-	expectControlPlan(`function f(a, b) { "use strict"; ${body} }`);
-	expectControlPlan(`function f(a, b) { ${body} }`, SLOPPY);
+	[
+		"a function expression with a name",
+		"return function self() { return () => self };",
+		[],
+	],
+] as const)("chooses closure cells for %s", (_, body, cells) => {
+	expectCells(`function f(a, b) { "use strict"; ${body} }`, cells);
+	expectCells(`function f(a, b) { ${body} }`, cells, SLOPPY);
 });
 
 test.each([
-	["its name in its methods", "class A { m() { return A } } return A;"],
-	["its name in a static field", "return class A { static x = b(() => A); };"],
-	["its name in a key", "return class A { [b(() => A)]() {} };"],
-	["its name in the heritage", "return class A extends b(() => A) {};"],
-	["a declaration that changes", "class A { m() { return A } } A = 1; return () => A;"],
-	["what a method changes", "let n = 1; return class { m() { n++ } };"],
-	["what changes after the class", "let n = 1; b(class { m() { return n } }); n = 2;"],
+	["its name in its methods", "class A { m() { return A } } return A;", []],
+	["its name in a static field", "return class A { static x = b(() => A); };", []],
+	["its name in a key", "return class A { [b(() => A)]() {} };", ["A"]],
+	["its name in the heritage", "return class A extends b(() => A) {};", ["A"]],
+	[
+		"a declaration that changes",
+		"class A { m() { return A } } A = 1; return () => A;",
+		[],
+	],
+	["what a method changes", "let n = 1; return class { m() { n++ } };", ["n"]],
+	[
+		"what changes after the class",
+		"let n = 1; b(class { m() { return n } }); n = 2;",
+		["n"],
+	],
 	[
 		"what a key changes",
 		"let n = 1; return class { m() { return n } [n++]() { return n } };",
+		["n"],
 	],
 	[
 		"a function that is first used in a class",
 		"b(1); class A { m() { return g() } } function g() {}",
+		["g"],
 	],
-	["the value of a field", "let n = 1; b(class { x = n; }); n = 2;"],
-	["a closure in a field", "let n = 1; b(class { x = () => n; y = n++; });"],
+	["the value of a field", "let n = 1; b(class { x = n; }); n = 2;", ["n"]],
+	["a closure in a field", "let n = 1; b(class { x = () => n; y = n++; });", ["n"]],
 	[
 		"what a static field changes",
 		"let n = 1; return class { m() { return n } static x = n++; };",
+		["n"],
 	],
 	[
 		"a `var` of a static block",
 		"return class { static { var n = 1; b(() => n); n = 2 } };",
+		["n"],
 	],
 	[
 		"a lexical name of a static block",
 		"return class { static { b(() => n); let n = 1; } };",
+		["n"],
 	],
 	[
 		"functions of a static block",
 		"return class { static { let n = 1; b(f); n = 2; function f() { return n } } };",
+		["n"],
 	],
 	[
 		"`this` before `super`",
 		"return class extends a { constructor() { super(); b(() => this) } };",
+		[],
 	],
 	[
 		"`this` in a loop with `super`",
 		"return class extends a { constructor(c) { b(() => this + c); super(c = 1) } };",
+		["c", "this"],
 	],
 	[
 		"a class in a class",
 		"let n = 1; return class A { m() { return class B { x = [A, B, n++]; } } };",
+		["n"],
 	],
-])("the binder plans a class as the control does: %s", (_, body) => {
-	expectControlPlan(`function f(a, b) { ${body} }`);
-	expectControlPlan(`function f(a, b) { ${body} }`, SLOPPY);
+] as const)("chooses closure cells for %s in a class", (_, body, cells) => {
+	expectCells(`function f(a, b) { ${body} }`, cells);
+	expectCells(`function f(a, b) { ${body} }`, cells, SLOPPY);
 });
+
+test.each([
+	["a captured parameter", "return () => a;", []],
+	[
+		"writes in both branches before capture",
+		"let n; if (a) n = 1; else n = 2; b(() => n);",
+		[],
+	],
+	[
+		"writes in a loop that ends before capture",
+		"let n = 0; while (a()) n++; b(() => n);",
+		[],
+	],
+	[
+		"writes to a fresh binding each round before capture",
+		"while (a()) { let n = 1; n++; b(() => n); }",
+		[],
+	],
+	["a fresh for-of binding", "for (const n of [1]) b(() => n);", []],
+	["the scope of a for-of iterable before binding", "for (const n of b(() => n)) ;", []],
+	[
+		"a write to an inner shadow after capturing the outer binding",
+		"let n = 1; b(() => n); { let n = 2; n++ }",
+		[],
+	],
+	[
+		"bindings initialized through a pattern",
+		"const { n, item: [m = 1] } = a; b(() => n + m);",
+		[],
+	],
+	[
+		"a block function with an immutable self reference",
+		"{ function read() { read() } read() }",
+		[],
+	],
+	[
+		"a later constant captured by a hoisted function",
+		"b(read); function read() { return n } const n = 1;",
+		["n"],
+	],
+	[
+		"writes in the next round before the next capture",
+		"let n = 0; while (a()) { n++; b(() => n) }",
+		["n"],
+	],
+	[
+		"writes from a for-of loop to an existing binding",
+		"let n; for (n of [1]) b(() => n);",
+		["n"],
+	],
+	[
+		"writes to a captured counter in a loop with no update expression",
+		"for (let n = 0; n < 3;) { b(() => n); n++ }",
+		["n"],
+	],
+	[
+		"a destructuring default that changes an earlier capture",
+		"let n = 1; const [m = (n = 2)] = b(() => n);",
+		["n"],
+	],
+	[
+		"a destructuring default that captures a later binding",
+		"const { m = b(() => n), n } = a;",
+		["n"],
+	],
+	[
+		"a nested pattern default that captures before a write",
+		"let n = 1; const [[m = n++] = b(() => n)] = [];",
+		["n"],
+	],
+	[
+		"a switch test that captures before the default writes",
+		"let n; switch (a) { default: n = 1; case b(() => n): }",
+		["n"],
+	],
+	[
+		"a receiver captured before super supplies it",
+		"return class extends a { constructor() { const read = () => this; super(); read(); } };",
+		["this"],
+	],
+	[
+		"a shadowed binding outside a nested strict function",
+		"let n = 1; function read() { { function n() {} } return () => n } read(); n = 2;",
+		["n"],
+	],
+] as const)("chooses closure cells for %s", (_, body, cells) => {
+	expectCells(`function f(a, b) { ${body} }`, cells);
+});
+
+test("shares the sloppy block function's outer binding with a closure", () => {
+	expectCells(
+		"function f() { { function load() {} } return () => load }",
+		["load"],
+		SLOPPY,
+	);
+});
+
+test("shares the mutated inner binding when a closure also reads its outer namesake", () => {
+	const source =
+		"function f(report) { let item = 1; { let item = 2; report(() => item); item++ } return () => item; }";
+	const { functions: [written], names } = parsed(source);
+	const reader = new BodyReader(written!.body, names);
+	const control = controlModule(source);
+	const plans = [foundPlans(written!, names), control.plans(written!, names, written!.start)];
+	for (const plan of plans) {
+		const declarations = plan.steps.flatMap(({ cells }) =>
+			cells.map(({ slot }) => reader.localPosition(slot)),
+		);
+		expect(declarations).toEqual([source.indexOf("item = 2")]);
+	}
+});
+
+const SWITCH_CAPTURE =
+	"function f(value) { switch (value) { case 1: let item = 1; break; default: return () => item; } }";
+
+test("a switch binding captured in another clause has a cell", () => {
+	const { functions: [written], names } = parsed(SWITCH_CAPTURE);
+	expect(cellNames(written!, names, foundPlans(written!, names))).toEqual(["item"]);
+	const [control] = parseModule(SWITCH_CAPTURE, { ranges: true }).body;
+	if (control?.type !== "FunctionDeclaration") throw new Error("Missing function declaration");
+	const cells = new Map<object, ReadonlyMap<string, number>>();
+	findCells(control, cells, new WeakMap());
+	expect([...new Set(cells.values())].flatMap((scope) => [...scope.keys()])).toEqual(["item"]);
+});
+
+test("a closure reads an uninitialized switch binding when its declaring clause was skipped", () => {
+	for (const lower of [loweredByCandidate, loweredByControl]) {
+		const [fn] = lower(SWITCH_CAPTURE);
+		const read = evaluated(fn!, [0]) as () => unknown;
+		expect(read).toThrow(ReferenceError);
+	}
+});
+
+function hoistedSites(written: FunctionHir, names: NameTable, plan: PlanTree) {
+	const reader = new BodyReader(written.body, names);
+	return plan.steps
+		.flatMap(({ at, functions }) => {
+			reader.seek(at);
+			const before = reader.position;
+			return functions.map((pc) => {
+				reader.seek(pc);
+				const child = new BodyReader(written.functions[reader.operand]!.body, names);
+				return [child.name(child.header(Header.name)), before] as const;
+			});
+		})
+		.sort(([left], [right]) => left.localeCompare(right));
+}
+
+test("creates a function replacing a mapped parameter before arguments can read it", () => {
+	const source = "function f(load, report) { report(arguments[0]); load(); function load() {} }";
+	const { functions: [written], names } = parsed(source, SLOPPY);
+	const plans = [
+		foundPlans(written!, names),
+		controlModule(source, SLOPPY).plans(written!, names, written!.start),
+	];
+	for (const plan of plans) {
+		const sites = hoistedSites(written!, names, plan);
+		expect(sites).toEqual([["load", expect.any(Number)]]);
+		expect(sites[0]![1]).toBeLessThanOrEqual(source.indexOf("report(arguments"));
+	}
+});
+
+test("creates the outer function before a sloppy block replaces it", () => {
+	const source = "function f() { { function load() {} } load(); function load() {} }";
+	const { functions: [written], names } = parsed(source, SLOPPY);
+	const plans = [
+		foundPlans(written!, names),
+		controlModule(source, SLOPPY).plans(written!, names, written!.start),
+	];
+	for (const plan of plans) {
+		const sites = hoistedSites(written!, names, plan);
+		expect(sites.map(([name]) => name)).toEqual(["load", "load"]);
+		expect(sites.every(([, at]) => at < source.indexOf("} load();"))).toBe(true);
+	}
+});
+
+test.each([
+	["a direct call", "x(); §a(); function a() {}", ["a"]],
+	["a closure passed as an argument", "x(); §y(() => a); function a() {}", ["a"]],
+	["an assignment", "x(); §a = 1; function a() {}", ["a"]],
+	[
+		"a call reaching several sibling declarations",
+		"x(); §b(); y(a); function a() {} function b() { c() } function c() { a() }",
+		["a", "b", "c"],
+	],
+	["a use inside a block", "x(); { §y(a) } function a() {}", ["a"]],
+	[
+		"a use after a lexical shadow goes out of scope",
+		"{ let a; y(a) } §a(); function a() {}",
+		["a"],
+	],
+	["an unused recursive function", "x(); function a() { a() }", []],
+	[
+		"a returned declaration following its capture",
+		"let n = 1; n = 2; return §read; function read() { return n }",
+		["read"],
+	],
+	[
+		"a use before capture initialization",
+		"§b(read); let n = 1; return n; function read() { return n }",
+		["read"],
+	],
+	[
+		"a returned declaration that reaches its sibling",
+		"let n = 1; return §even; function even() { return odd } function odd() { return n ? even : 0 }",
+		["even", "odd"],
+	],
+	["a statement beginning with a closure", "b(1); x => §g(x); function g() {}", ["g"]],
+	[
+		"a method's reference to a sibling declaration",
+		"b(1); §class A { m() { return g() } } function g() {}",
+		["g"],
+	],
+] as const)(
+	"creates declarations at the first possible use through %s",
+	(_, body, made) => {
+		const marked = `function f(x, y) { ${body} }`;
+		const source = marked.replace("§", "");
+		const {
+			functions: [written],
+			names,
+		} = parsed(source);
+		const position = marked.indexOf("§");
+		const expected = made.map((name) => [name, position]);
+		const control = controlModule(source);
+		expect(hoistedSites(written!, names, foundPlans(written!, names))).toEqual(expected);
+		expect(
+			hoistedSites(written!, names, control.plans(written!, names, written!.start)),
+		).toEqual(expected);
+	},
+);
 
 test("a function without others in it has no plan", () => {
 	const { functions, names } = parsed("function f(a) { let b = a; b++; return b }");

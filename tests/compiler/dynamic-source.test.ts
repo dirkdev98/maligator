@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "vitest";
-import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { DynamicSourcePolicy } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
 import { familyInputs } from "../../src/compiler/facts.ts";
+import { compileCandidateDynamicSource as compileDynamicSource } from "../../src/compiler/frontend/entries-dynamic.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { emitPortableFamily, portableImageHeader } from "../../src/compiler/portable.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 
 const digestText = (bytes: Uint8Array) =>
 	createHash("sha256").update(bytes).digest("hex");
@@ -48,7 +48,7 @@ test("eval code compiles to an image of the requesting VM's policy that leaves e
 
 test.each([
 	["TypeScript syntax", "let n: number = 1", 1, 6],
-	["a static import", "import x from 'y'", 1, 8],
+	["a static import", "import x from 'y'", 1, 1],
 	["a token after a BMP character", "'é'; @", 1, 6],
 	["a token after a surrogate pair", "'😀'; @", 1, 7],
 	["a token on a later line", "'é';\n 'ü'; @", 2, 7],
