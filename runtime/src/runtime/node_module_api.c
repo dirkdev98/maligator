@@ -1793,7 +1793,6 @@ static void module_install_extras(MalVm *vm, MalObject *module) {
 void mal_host_install_node_module(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
-    vm->node_builtin_loader = mal_node_module_get_builtin;
     if (mal_node_module_install_cached(vm, "node:module", slots, count)) return;
     (void) launch;
     MalValue module = vm->intrinsics[MAL_INTRINSIC_NODE_MODULE_API_MODULE];

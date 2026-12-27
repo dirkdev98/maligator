@@ -1358,21 +1358,6 @@ typedef struct MalClassLayoutDesc {
     const i32 *methods;
 } MalClassLayoutDesc;
 
-typedef struct MalSourceBuiltinImport {
-    const char *module_id;
-    const char *name;
-    i32 slot;
-} MalSourceBuiltinImport;
-
-typedef struct MalSourceBuiltinProvider {
-    const char *id;
-    i32 function_index;
-    i32 state_count;
-    const MalHostInstallSlot *state;
-    i32 import_count;
-    const MalSourceBuiltinImport *imports;
-} MalSourceBuiltinProvider;
-
 /**
  * What the build's engine policy settles for a program: language features it withholds
  * and the host it runs as. The runtime archive is the same for every policy; the root
@@ -1483,8 +1468,6 @@ typedef struct MalRuntimeImage {
      */
     i32 cjs_module_count;
     const i32 *cjs_module_function_indices;
-    i32 source_builtin_provider_count;
-    const MalSourceBuiltinProvider *source_builtin_providers;
 
     /**
      * Debug-info tables for stack traces. files[function->file_index] is a source
@@ -2393,9 +2376,6 @@ typedef struct MalVm {
     bool node_v8_expose_gc;
     /** Enabled JS callbacks and the Promise observation owed through the next checkpoint. */
     u8 async_hook_flags;
-
-    /** Kept indirect so literal CommonJS graphs can omit the dynamic builtin registry. */
-    MalValue (*node_builtin_loader)(struct MalVm *vm, MalString *name);
 
     MalJobQueue microtasks;
     MalJobQueue next_ticks;

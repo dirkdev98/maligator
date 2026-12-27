@@ -692,24 +692,6 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     }
     vm->live_runtime_image.cjs_module_function_indices =
         cjs_module_function_indices;
-    MalSourceBuiltinProvider *providers = program->source_builtin_provider_count == 0 ? nullptr
-        : malloc(sizeof(*providers) * (usize) program->source_builtin_provider_count);
-    if (program->source_builtin_provider_count > 0)
-        memcpy(providers, program->source_builtin_providers,
-               sizeof(*providers) * (usize) program->source_builtin_provider_count);
-    for (i32 i = 0; i < program->source_builtin_provider_count; i++) {
-        MalHostInstallSlot *state = providers[i].state_count == 0 ? nullptr
-            : malloc(sizeof(*state) * (usize) providers[i].state_count);
-        if (providers[i].state_count > 0)
-            memcpy(state, providers[i].state, sizeof(*state) * (usize) providers[i].state_count);
-        providers[i].state = state;
-        MalSourceBuiltinImport *imports = providers[i].import_count == 0 ? nullptr
-            : malloc(sizeof(*imports) * (usize) providers[i].import_count);
-        if (providers[i].import_count > 0)
-            memcpy(imports, providers[i].imports, sizeof(*imports) * (usize) providers[i].import_count);
-        providers[i].imports = imports;
-    }
-    vm->live_runtime_image.source_builtin_providers = providers;
     i32 file_count = program->file_count;
     i32 file_capacity = file_count > 0 ? file_count : 1;
     const char **files = malloc(sizeof(char *) * (usize) file_capacity);
@@ -862,7 +844,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->event_resist_stop_key = MAL_VALUE_UNDEFINED;
     vm->async_hook_emit = nullptr;
     vm->node_v8_expose_gc = false;
-    vm->node_builtin_loader = nullptr;
     vm->linked_source_builtin = nullptr;
 
     vm->microtasks = (MalJobQueue) {};
@@ -1310,11 +1291,6 @@ void mal_vm_free(MalVm *vm) {
     free((MalBigInt *) vm->live_runtime_image.bigint_constants);
     free((u32 *) vm->live_runtime_image.literal_template_data);
     free((i32 *) vm->live_runtime_image.cjs_module_function_indices);
-    for (i32 i = 0; i < vm->live_runtime_image.source_builtin_provider_count; i++) {
-        free((MalSourceBuiltinImport *) vm->live_runtime_image.source_builtin_providers[i].imports);
-        free((MalHostInstallSlot *) vm->live_runtime_image.source_builtin_providers[i].state);
-    }
-    free((MalSourceBuiltinProvider *) vm->live_runtime_image.source_builtin_providers);
     free(vm->file_string_atoms);
     free((char **) vm->live_runtime_image.files);
     if (!vm->live_runtime_image.reads_source_positions)
