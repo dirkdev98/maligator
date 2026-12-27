@@ -12,6 +12,7 @@ import {
 	Token,
 	TokenFlag,
 } from "./tokens.ts";
+import type { BodyWriter } from "./writer.ts";
 
 export const DEFAULT_LOCAL = "<default>";
 
@@ -422,10 +423,7 @@ export class ModuleSyntax {
 
 /** A dynamic request can narrow data loaders only for the two single-field object literals. */
 export function importDataType(
-	writer: Pick<
-		import("./writer.ts").BodyWriter,
-		"length" | "op" | "operand" | "nameText"
-	>,
+	writer: Pick<BodyWriter, "length" | "op" | "operand" | "nameText">,
 	start: number,
 ): string | undefined {
 	if (

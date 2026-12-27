@@ -18,11 +18,15 @@ function compareModule(source: string, goal: Goal = "module"): void {
 		firstDifference(actual.declarations, expected.declarations),
 		"lowered records",
 	).toBeUndefined();
-	const optimize = ({ declarations, inputs, describesCalls }: typeof actual) =>
-		declarations.map((record) => optimizeDeclaration(record, inputs, describesCalls));
+	const optimize = ({ declarations, inputs, describesCalls, outline }: typeof actual) => {
+		const records = declarations.map((record) =>
+			optimizeDeclaration(record, inputs, describesCalls),
+		);
+		return { records, shape: outline(records).outline };
+	};
 	expect(
 		firstDifference(optimize(actual), optimize(expected)),
-		"optimized records",
+		"optimized records and module outline",
 	).toBeUndefined();
 }
 
@@ -32,13 +36,21 @@ test("shares an earlier module binding with a callback that writes it", () => {
 
 test("reserves a cell for a body closure before assigning the exported cell", () => {
 	compareModule(
-		"const parcel = prepare(); take(() => parcel); export const later = finish();",
+		"const parcel = prepare(); take(() => parcel); export const later = finish(); export function read() { return later; }",
 	);
 });
 
-test("reenters a lifted constant arrow through its own name with default arguments", () => {
+test("keeps the complete default export in a lifted arrow's identity", () => {
+	compareModule("export default (value) => value;");
+});
+
+test("keeps an implicit derived constructor's receiver out of the module identity", () => {
+	compareModule("export class Parcel extends Base {}");
+});
+
+test("describes mixed exported declarations through their module cells", () => {
 	compareModule(
-		"const sum = (count, total = 0) => count === 0 ? total : sum(count - 1, total + count);",
+		"export const limit = 3, initial = initialize(limit); export function read() { return limit; }",
 	);
 });
 

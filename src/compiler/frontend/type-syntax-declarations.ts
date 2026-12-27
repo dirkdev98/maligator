@@ -79,8 +79,21 @@ export class TypeDeclarations extends TypeGrammar {
 		return true;
 	}
 
+	/** The same for a method of a class that starts at `start`, from its name on. */
+	tryMemberOverload(start: number): boolean {
+		return this.guess(() => {
+			const isConstructor = this.word(Token.Constructor) && this.signatureFollower();
+			this.propertyName(true);
+			this.take(Token.Question);
+			if (!this.at(Token.OpenParen) && !this.at(Token.LessThan)) return false;
+			this.signature(true, isConstructor);
+			return this.tryOverload(start);
+		});
+	}
+
 	/** Signatures never introduce a JavaScript binding. */
-	tryFunctionOverload(start = this.start, anonymous = false): boolean {
+	tryFunctionOverload(
+start = this.start, anonymous = false): boolean {
 		const async = this.word(Token.Async);
 		if (!this.word(Token.Function) && !(async && this.peek(true) === Token.Function))
 			return false;

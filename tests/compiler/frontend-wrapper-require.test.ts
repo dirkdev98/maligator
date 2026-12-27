@@ -29,7 +29,11 @@ test.for([
 		"code without a call",
 		"exports.a = [typeof module.require, new module.require('a')];",
 	],
-])("`module.require` is that of the wrapper in %s", ([, source]) => {
+	[
+		"parentheses, if it is anywhere without",
+		"(module).require('a'); module.require('b');",
+	],
+] as const)("`module.require` is that of the wrapper in %s", ([, source]) => {
 	const [candidate, control] = lowered(source);
 	expect(candidate).toEqual(control);
 });
@@ -42,7 +46,7 @@ test.for([
 		"exports.a = module.require('a'); module.require = f;",
 	],
 	["has parentheses in", "exports.a = (module).require('parcel');"],
-])("`module.require` stays a property that %s", ([, source]) => {
+] as const)("`module.require` stays a property that %s", ([, source]) => {
 	const [candidate, control] = lowered(source);
 	expect(candidate).toEqual(control);
 });

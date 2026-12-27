@@ -4,7 +4,8 @@ import { NO_SOURCE, Op } from "../ir.ts";
 import type { LoweredFamily } from "../lowered-declaration.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import type { Locals } from "./locals.ts";
+import type { Locals, OuterLocal } from "./locals.ts";
+
 import type { OuterAnswer } from "./outer-uses.ts";
 import type { FunctionHir } from "./hir.ts";
 
@@ -84,6 +85,8 @@ export interface ClassFunction {
 	readonly brand?: HiddenBinding | undefined;
 	/** What a constructor gives its object besides what its own code does. */
 	readonly instance?: InstanceElements;
+	/** The name of its class for the code in that, which a constructor can also find by itself. */
+	readonly ownClass?: OuterLocal | undefined;
 }
 
 export interface InstanceElements {
@@ -112,4 +115,13 @@ export interface FieldCode {
 	readonly written: FunctionHir;
 	readonly origin: number;
 	readonly answers: ReadonlyArray<OuterAnswer>;
+	/** The code that has the class, and not that of the constructor. */
+	readonly scope: PrivateScope;
+}
+
+/** Where the private names of the classes around some code are. */
+export interface PrivateScope {
+	/** The classes that are open in it, from the outside in. */
+	readonly classes: ReadonlyArray<{ readonly privates: ReadonlyMap<string, PrivateName> }>;
+	readonly privatesAround: PrivateScope | undefined;
 }

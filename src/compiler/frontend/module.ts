@@ -34,11 +34,7 @@ import {
 	emitModuleLauncher,
 	moduleExportSlot,
 } from "../module-body-emission.ts";
-import {
-	GLOBAL_MODULE_TARGET,
-	isImmutableGlobal,
-	projectModuleTarget,
-} from "../module-names.ts";
+import { GLOBAL_MODULE_TARGET, projectModuleTarget } from "../module-names.ts";
 import type { ModuleBinding, ModuleCell, ModuleTarget } from "../module-names.ts";
 import {
 	describesCallsIn,
@@ -85,7 +81,12 @@ import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
 import { moduleLockedWrites } from "./module-locked-writes.ts";
-import { moduleObject, moduleObjectFields } from "./module-object.ts";
+import {
+	initializerRunsNoCode,
+	moduleObject,
+	moduleObjectFields,
+	modulePrimitive,
+} from "./module-object.ts";
 import type { ModuleObject } from "./module-object.ts";
 import { moduleRequires } from "./module-require.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
@@ -177,6 +178,7 @@ export function lowerCandidateModule(
 				aliases: options.aliases,
 				names,
 				eval: evalContext(options.evalCode),
+				directEval: options.evalPolicy === true || runtimeSource,
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
 			},
@@ -326,7 +328,7 @@ export function lowerCandidateModule(
 	}
 	for (const { name } of declarations) scope.set(name, { kind: "module-lexical" });
 	const requireSites =
-		commonJS === undefined || options.loaded
+		commonJS === undefined || options.loaded || parsed.readsWrapperRequire
 			? undefined
 			: moduleRequires(input, program, names);
 	const loaders = moduleLoaders(program, parsed.functions, names, scope, lines, {
@@ -335,12 +337,15 @@ export function lowerCandidateModule(
 		requireSites,
 		possibleLoaders:
 			program.loaderSyntax === true ||
+			hostInitializers.has("node:module") ||
+			hostInitializers.has("node:process") ||
 			program.dynamicImports?.some(
 				({ specifier }) => specifier === "node:module" || specifier === "module",
 			) === true,
 		meta: program.importMeta !== undefined,
 		workers:
 			options.aliases !== undefined ||
+			program.importMeta !== undefined ||
 			(mentionsWorkerBase(input) && mentionsWorkerBase(text())),
 		aliases: options.aliases,
 		computed: options.evalPolicy === true ? () => {} : links.recordBuiltins,
@@ -816,6 +821,8 @@ export function lowerCandidateModule(
 
 	const constants: Array<ModuleConstant> = [];
 	for (const [item, expression] of constantData) {
+		// A declaration that runs code keeps its values in the evaluation family.
+		if (!staticStatements.has(statementOf(item))) continue;
 		const { line, column } = locate(lines, item.start);
 		constants.push({
 			name: item.name,
@@ -828,7 +835,9 @@ export function lowerCandidateModule(
 			expression,
 		});
 	}
-	const definitions = [...localExports.values()].some((name) => constantNames.has(name))
+	const exportedNames =
+		constants.length === 0 ? undefined : new Set(localExports.values());
+	const definitions = constants.some(({ name }) => exportedNames?.has(name))
 		? digest(() =>
 				constants.map(({ line: _line, column: _column, ...definition }) => definition),
 			)
@@ -842,25 +851,33 @@ export function lowerCandidateModule(
 		!options.mutablePrimordials &&
 		options.sourceBuiltin === undefined
 	) {
+		const primitiveNames = new Set<string>();
+		for (const [item, expression] of constantData)
+			if (modulePrimitive(expression, primitiveNames)) primitiveNames.add(item.name);
+		const partBindings = Map.groupBy(
+			declarations.filter((item) => !secondNames.has(item)),
+			statementOf,
+		);
 		const firstCode =
-			statements.find((statement) => {
-				const items = declaratorsByStatement.get(statement);
-				if (items === undefined) return true;
+			remaining.find((statement) => {
+				const items = partBindings.get(statement);
+				if (
+					items === undefined ||
+					statement.kind === "statement" ||
+					statement.classDeclaration
+				)
+					return true;
 				return items.some((item) => {
-					if (!item.initialized || item.enum !== undefined || isStatic(item))
-						return false;
+					if (!item.initialized || item.enum !== undefined) return false;
 					if (item.pattern !== undefined) return true;
-					const taken = new Set<string>();
-					const literal = objectInitializers.get(item);
-					return (
-						!inertInitializer(
-							reader,
-							literal?.from ?? item.from,
-							literal?.to ?? item.to,
-							taken,
-							undefined,
-							false,
-						) || [...taken].some((name) => !scope.has(name) && !isImmutableGlobal(name))
+					return !initializerRunsNoCode(
+						reader,
+						item.from,
+						item.to,
+						input,
+						scope,
+						constantNames,
+						primitiveNames,
 					);
 				});
 			})?.start ?? Infinity;
@@ -1245,6 +1262,7 @@ export function lowerCandidateModule(
 			recorded.add(item.slot);
 			result.push({
 				...item,
+				end: statement.kind === "default" ? statement.end : item.end,
 				statement,
 				name: reader.bindingName(item.slot),
 				kind: reader.localKind(item.slot),
@@ -1515,10 +1533,18 @@ export function lowerCandidateModule(
 
 	function identitySlice(start: number, end: number): string {
 		const source = text();
+		const { requests } = embeds;
+		let first = 0;
+		let after = requests.length;
+		while (first < after) {
+			const mid = (first + after) >>> 1;
+			if (requests[mid]!.origin.start < start) first = mid + 1;
+			else after = mid;
+		}
 		let at = start;
 		let slice = "";
-		for (const { local, origin } of embeds.requests) {
-			if (origin.start < start) continue;
+		for (let index = first; index < requests.length; index++) {
+			const { local, origin } = requests[index]!;
 			if (origin.end > end) break;
 			const blank = source
 				.slice(origin.start, origin.end)
@@ -1543,7 +1569,6 @@ function mentionsWorkerBase(source: string): boolean {
 	return (
 		source.includes("worker_threads") ||
 		source.includes("__dirname") ||
-		source.includes("__filename") ||
-		(source.includes("import") && source.includes("meta"))
+		source.includes("__filename")
 	);
 }

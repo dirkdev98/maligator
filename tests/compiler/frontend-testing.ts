@@ -709,10 +709,13 @@ export function compareFrontends(
 		}
 		const isStrict = (body[Header.flags]! & BodyFlag.strict) !== 0;
 		const text = isStrict ? "" : source.slice(start, start + body[Header.length]!);
-		const matches = [...result.families].map(([family, { ir, owner }]) => {
+		const matches = [...result.families].map(([family, { ir, owner, initializers }]) => {
 			const reference = expected.families.get(family);
 			if (reference === undefined || owner !== reference.owner)
 				return { different: `${identity(ir)} in ${owner}` };
+			if (!isDeepStrictEqual(initializers, reference.initializers))
+				return { different: `${identity(ir)} initializers` };
+
 			const match = matchOf(
 				{ ir, names: result.names },
 				{ ir: reference.ir, names: expected.names },

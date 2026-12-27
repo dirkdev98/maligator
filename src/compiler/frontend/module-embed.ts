@@ -221,7 +221,10 @@ export function bindModuleEmbeds(
 	const reads = new Map<SealedBody, Map<number, EmbedRead>>();
 	for (const [index, { body, from, to }] of found.entries()) {
 		let bodyReads = reads.get(body);
-		if (!bodyReads) reads.set(body, (bodyReads = new Map()));
+		if (!bodyReads) {
+			bodyReads = new Map();
+			reads.set(body, bodyReads);
+		}
 		bodyReads.set(from, { end: to, request: requests[index]! });
 	}
 	return { requests, reads };

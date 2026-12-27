@@ -1334,6 +1334,7 @@ export class Binder {
 		this.#makeBatch(first, entry, start);
 		const needed = [...functions.values()].filter((each) => !each.isMade);
 		needed.sort((left, right) => left.needed - right.needed);
+		const batches: Array<{ batch: ReadonlyArray<Declared>; position: number }> = [];
 		for (let at = 0; at < needed.length && needed[at]!.needed !== NEVER;) {
 			const statement = this.#statementOf(needed[at]!.needed);
 			const batch: Array<Declared> = [];
@@ -1346,6 +1347,7 @@ export class Binder {
 			const index = this.#statements[statement]!;
 			const position = this.#statements[statement + 1]!;
 			this.#makeBatch(batch, index, position);
+			batches.push({ batch, position });
 			this.#addStep({
 				at: index,
 				start: position,
@@ -1354,6 +1356,8 @@ export class Binder {
 			});
 		}
 		for (const each of functions.values()) if (!each.isMade) this.#drop(each);
+		const mark = this.#scopes[scope + Scope.captures]!;
+		for (const { batch, position } of batches) this.#shareEarlier(batch, mark, position);
 		return first.map(({ op }) => op);
 	}
 
@@ -1387,7 +1391,23 @@ export class Binder {
 			}
 	}
 
+	/**
+	 * Has what takes one of `batch` at `position`, right before those are made, find it later. A
+	 * class that starts the statement does, as its functions count as made where it starts. All
+	 * functions have to be made, since only then their own captures have the right time.
+	 */
+	#shareEarlier(batch: ReadonlyArray<Declared>, mark: number, position: number): void {
+		const captures = this.#captures;
+		for (const { name } of batch) {
+			let entry = this.#names[name * NAME_LENGTH + Name.capture]!;
+			for (; entry >= mark; entry = captures[entry + Capture.previous]!)
+				if (captures[entry + Capture.time]! <= 4 * position)
+					captures[entry + Capture.flags]! |= CaptureFlag.shared;
+		}
+	}
+
 	/** Finds the first use of each of `functions`, and which of them use each other. */
+
 	#findUses(writer: BodyWriter, functions: ReadonlyMap<number, Declared>): void {
 		const names = this.#names;
 		const rows = this.#rows;

@@ -156,6 +156,18 @@ describe("the versions that a participant keeps", () => {
 		expect(sources.bytes).toBe(held);
 	});
 
+	test("count all of the bytes that one restored function holds on to", () => {
+		const { parsed } = decodeResident(
+			encodeResident(accepted(HARBOUR)),
+			new NameTable(1),
+		);
+		const { text, options, parsed: empty } = accepted("");
+		const [moor] = parsed.functions;
+		const left = { text, options, parsed: { ...empty, functions: [moor!] } };
+		expect(residentBytes(left)).toBeGreaterThan(moor!.body.buffer.byteLength);
+		expect(moor!.body.buffer.byteLength).toBeGreaterThan(moor!.body.byteLength);
+	});
+
 	test("count the texts that their names may hold on to", () => {
 		const sources = new ResidentSources();
 		const names = new NameTable(0);

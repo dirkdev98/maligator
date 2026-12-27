@@ -73,6 +73,7 @@ function pathText(
 			if (links !== "") links = `?${links}`;
 			continue;
 		}
+		if (op === HirOp.FastMethodName) continue;
 		if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
 		links = `.${reader.name(operand)}${links}`;
 	}
@@ -149,18 +150,20 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push(pop().text);
 				break;
 			case HirOp.ArrayHoles:
-				push(linked(pop(), ",".repeat(Math.min(operand, TEXT_LENGTH))));
+				push(arrayEntry(pop(), ",".repeat(Math.min(operand, TEXT_LENGTH))));
 				break;
 			case HirOp.EndArrayValue: {
 				const value = cut(pop().text);
 				const array = pop();
 				const element = array.op === HirOp.ArraySpread ? `(...${value})` : value;
-				push(linked(array, `${element},`));
+				push(arrayEntry(array, `${element},`));
 				break;
 			}
-			case HirOp.EndArray:
-				push(`${pop().text.replace(/,$/, "")}]`);
+			case HirOp.EndArray: {
+				const { text } = pop();
+				push(text.length > TEXT_LENGTH ? cut(text) : `${text.replace(/,$/, "")}]`);
 				break;
+			}
 			case HirOp.Object:
 				push("{");
 				break;
@@ -392,6 +395,7 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 			case HirOp.SpreadArgument:
 			case HirOp.SpreadCallText:
 			case HirOp.ArrayMethodText:
+			case HirOp.FastMethodName:
 				break;
 			case HirOp.SpreadConstruct:
 				values.length -= operand + 1;
@@ -418,7 +422,13 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 			case HirOp.DerivedThis:
 				push("this");
 				break;
+			case HirOp.DeleteSuper:
+				// It has thrown before anything can call what it gives, so the property isn't kept.
+				pop();
+				push(`(delete ${INTERMEDIATE})`);
+				break;
 			case HirOp.NewTarget:
+
 				push(".new.target");
 				break;
 			case HirOp.Await:
@@ -471,6 +481,11 @@ function isOptional({ op }: ValueText): boolean {
 
 function linked({ text }: ValueText, link: string): string {
 	return text.length < TEXT_LENGTH ? text + link : text;
+}
+
+function arrayEntry({ text }: ValueText, entry: string): string {
+	// One extra character distinguishes a truncated separator from the array's end.
+	return text.length <= TEXT_LENGTH ? text + entry : text;
 }
 
 function cut(text: string): string {

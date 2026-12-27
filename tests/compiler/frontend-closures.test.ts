@@ -103,6 +103,14 @@ test.each([
 		"several functions at one statement",
 		"b(); b(f, g); let m = 1; b(h); function h() { return f + m } function g() { return h } function f() {}",
 	],
+	[
+		"a function that another one uses, which is made later",
+		"g(); f(); function f() { return g } function g() {}",
+	],
+	[
+		"a function that a statement uses which starts with a closure",
+		"b(1); x => g(x); function g() {}",
+	],
 	["functions of a block", "{ let n = 1; b(f); n++; function f() { return n } }"],
 	["one that its block doesn't use", "{ let n = 1; function f() { return n } n = 2 }"],
 	[
@@ -124,6 +132,57 @@ test.each([
 	["a function expression with a name", "return function self() { return () => self };"],
 ])("the binder plans closures as the control does: %s", (_, body) => {
 	expectControlPlan(`function f(a, b) { "use strict"; ${body} }`);
+	expectControlPlan(`function f(a, b) { ${body} }`, SLOPPY);
+});
+
+test.each([
+	["its name in its methods", "class A { m() { return A } } return A;"],
+	["its name in a static field", "return class A { static x = b(() => A); };"],
+	["its name in a key", "return class A { [b(() => A)]() {} };"],
+	["its name in the heritage", "return class A extends b(() => A) {};"],
+	["a declaration that changes", "class A { m() { return A } } A = 1; return () => A;"],
+	["what a method changes", "let n = 1; return class { m() { n++ } };"],
+	["what changes after the class", "let n = 1; b(class { m() { return n } }); n = 2;"],
+	[
+		"what a key changes",
+		"let n = 1; return class { m() { return n } [n++]() { return n } };",
+	],
+	[
+		"a function that is first used in a class",
+		"b(1); class A { m() { return g() } } function g() {}",
+	],
+	["the value of a field", "let n = 1; b(class { x = n; }); n = 2;"],
+	["a closure in a field", "let n = 1; b(class { x = () => n; y = n++; });"],
+	[
+		"what a static field changes",
+		"let n = 1; return class { m() { return n } static x = n++; };",
+	],
+	[
+		"a `var` of a static block",
+		"return class { static { var n = 1; b(() => n); n = 2 } };",
+	],
+	[
+		"a lexical name of a static block",
+		"return class { static { b(() => n); let n = 1; } };",
+	],
+	[
+		"functions of a static block",
+		"return class { static { let n = 1; b(f); n = 2; function f() { return n } } };",
+	],
+	[
+		"`this` before `super`",
+		"return class extends a { constructor() { super(); b(() => this) } };",
+	],
+	[
+		"`this` in a loop with `super`",
+		"return class extends a { constructor(c) { b(() => this + c); super(c = 1) } };",
+	],
+	[
+		"a class in a class",
+		"let n = 1; return class A { m() { return class B { x = [A, B, n++]; } } };",
+	],
+])("the binder plans a class as the control does: %s", (_, body) => {
+	expectControlPlan(`function f(a, b) { ${body} }`);
 	expectControlPlan(`function f(a, b) { ${body} }`, SLOPPY);
 });
 

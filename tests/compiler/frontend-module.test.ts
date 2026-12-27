@@ -78,7 +78,9 @@ test("shares one module binding with a second immutable export name", () => {
 });
 
 test("publishes named constant fields and the index fact of a module table", () => {
-	compare('export const lookup = { north: "cold", "0": "zero", 1: "one" };');
+	compare(
+		'export const lookup = { north: -3, "0": "zero", 1: "one", read() { return this.north; } };',
+	);
 });
 
 test("lowers a whole entry body and its launcher", () => {
@@ -116,6 +118,13 @@ test("records the selected data loader for a literal dynamic import attribute", 
 
 test("runs top-level await in the module evaluation family", () => {
 	compare("await ready();", "entry");
+});
+
+test.each([
+	["named", "export default class Parcel { read() { return 1; } } export { Parcel };"],
+	["anonymous", "export default class { read() { return 1; } }"],
+])("binds a %s default class declaration", (_form, source) => {
+	compare(source);
 });
 
 test("emits runtime operations for driver-generated data modules", () => {
@@ -231,6 +240,15 @@ test("links direct reads of module.require to the wrapper require", () => {
 	const expected = analyzeLoweredModule(control);
 	expect(actual.outline.imports).toEqual(expected.outline.imports);
 	expect(actual.family(COMMONJS_WRAPPER)).toEqual(expected.family(COMMONJS_WRAPPER));
+});
+
+test("registers the literal file named by an optional module.require call", () => {
+	compare(
+		'module.exports = module?.require?.("./dep.cjs");',
+		"dependency",
+		{ commonJS: [] },
+		"fixture.cjs",
+	);
 });
 
 test("keeps guessed requests where the CommonJS wrapper passes its loader", () => {

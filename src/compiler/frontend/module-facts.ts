@@ -121,9 +121,11 @@ export function moduleMentions(
 			const { op, operand } = reader;
 			if (op === HirOp.Function) {
 				const child = written.functions[operand]!;
-				pending.push({ written: child, origin: origin + reader.position });
 				implicitConstructor =
 					(child.body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
+				// An implicit constructor has no source spelling for its receiver binding.
+				if (!implicitConstructor)
+					pending.push({ written: child, origin: origin + reader.position });
 			}
 			if (op === HirOp.Class) (classes ??= []).push(false);
 			if (op === HirOp.ClassBody && classes !== undefined) {
@@ -465,7 +467,10 @@ function simpleKinds(
 		case HirOp.DeleteValue:
 		case HirOp.DeleteBinding:
 		case HirOp.DeleteProperty:
+		case HirOp.EndDeleteChain:
+		case HirOp.DeleteSuper:
 		case HirOp.HasProperty:
+		case HirOp.HasPrivate:
 		case HirOp.InstanceOf:
 		case HirOp.Lt:
 		case HirOp.Le:
@@ -503,6 +508,7 @@ function simpleKinds(
 		case HirOp.EndObject:
 		case HirOp.RegExp:
 		case HirOp.SharedRegExp:
+		case HirOp.ReceiverRegExp:
 		case HirOp.RuntimeRegExp:
 		case HirOp.Construct:
 		case HirOp.SpreadConstruct:

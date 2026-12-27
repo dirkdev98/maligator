@@ -93,6 +93,7 @@ function canBeNullish(op: number): boolean {
 		(canBeNaN(op) &&
 			!(op >= HirOp.Add && op <= HirOp.StrictNe) &&
 			op !== HirOp.HasProperty &&
+			op !== HirOp.HasPrivate &&
 			op !== HirOp.InstanceOf)
 	);
 }
