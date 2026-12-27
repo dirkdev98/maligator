@@ -4285,35 +4285,6 @@ void mal_intl_install_duration_format(MalVm *vm) {
 
 #include "generated/known_native_builtin_intl_c.inc"
 
-static MalValue intl_collator_locale_compare_prepared_range(MalVm *vm, MalValue this_string, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options) {
-    MalValue roots[2] = {this_string, that};
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 2);
-    MalValue result = mal_value_new_undefined();
-    MalString *right;
-    if (!mal_vm_to_string(vm, roots[1], &right)) goto done;
-    roots[1] = mal_value_from_string(right);
-    (void) mal_string_code_units(mal_value_to_string(roots[1]));
-    c16 stack[MAL_STRING_UTF16_SCRATCH_UNITS];
-    c16 *scratch;
-    const c16 *left_units = mal_string_range_utf16(mal_value_to_string(roots[0]), start, length, stack, &scratch);
-    right = mal_value_to_string(roots[1]);
-    u8 hit = 0;
-    i32 order = mal_i18n_prepared_collator_compare_utf16(
-        (const uint8_t *) locale, locale_length, options,
-        (const uint16_t *) left_units, length,
-        (const uint16_t *) mal_string_code_units(right), mal_string_length(right), &hit);
-    free(scratch);
-    if (order < -1 || order > 1) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create collator for locale");
-        goto done;
-    }
-    result = mal_value_from_i32(order);
- done:
-    mal_gc_unroot(&root_span);
-    return result;
-}
-
 // ---------------------------------------------------------------------------
 // Install
 // ---------------------------------------------------------------------------
@@ -4354,7 +4325,6 @@ const MalIntlServiceOperations mal_intl_namespace_operations = {
 const MalIntlServiceOperations mal_intl_collator_operations = {
     .release = intl_collator_release,
     .locale_compare_range = intl_collator_locale_compare_range,
-    .locale_compare_prepared_range = intl_collator_locale_compare_prepared_range,
 };
 
 const MalIntlServiceOperations mal_intl_plural_rules_operations = {

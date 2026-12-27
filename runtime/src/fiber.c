@@ -115,7 +115,6 @@ void mal_fiber_bootstrap(void) {
 /* Approximate per-fiber C-stack safety margin for the compiled-entry limit check.
  * The main fiber uses the real platform bound; spawned fibers get this. */
 #define MAL_FIBER_STACK_MARGIN ((usize) 64 * 1024)
-#define MAL_FIBER_DEFAULT_FRAMES 1024
 
 static usize mal_fiber_page_round(usize n) {
     usize page = (usize) sysconf(_SC_PAGESIZE);

@@ -15,7 +15,6 @@ typedef struct MalIntlServiceOperations {
     usize (*release)(void *handle);
     bool (*case_locale)(MalVm *vm, MalValue locales, MalUnicodeLocale *locale);
     MalValue (*locale_compare_range)(MalVm *vm, MalValue source, usize start, usize length, MalValue that, MalValue locales, MalValue options);
-    MalValue (*locale_compare_prepared_range)(MalVm *vm, MalValue source, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options);
     MalValue (*number_to_locale_string)(MalVm *vm, MalValue number, MalValue locales, MalValue options);
     MalValue (*date_to_locale_string)(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which);
     /** A Temporal.Duration for DurationFormat, any other Temporal object for DateTimeFormat. */
@@ -84,7 +83,3 @@ bool mal_intl_temporal_to_locale_string(MalVm *vm, MalTemporalObject *object, Ma
 
 // Canonicalize the entire locale list before selecting the first requested case mapping.
 bool mal_intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *locale);
-
-MalValue mal_intl_locale_compare_prepared(MalVm *vm, MalValue this_string, MalValue that, const byte *locale, usize locale_length, u8 options);
-
-MalValue mal_intl_locale_compare_prepared_range(MalVm *vm, MalValue source, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options);

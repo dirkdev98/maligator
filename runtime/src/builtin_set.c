@@ -318,22 +318,6 @@ static MalValue mal_builtin_set_prototype_delete(MalVm *vm, MalValue this_value,
     return mal_value_new_boolean(mal_set_object_delete(set, arg_count >= 1 ? args[0] : mal_value_new_undefined()));
 }
 
-MalValue mal_builtin_set_add_value(MalVm *vm, MalValue this_value, MalValue value) {
-    (void) vm;
-    mal_set_object_add(mal_value_to_set_object(this_value), value);
-    return this_value;
-}
-
-bool mal_builtin_set_has_value(MalVm *vm, MalValue this_value, MalValue value) {
-    (void) vm;
-    return mal_set_object_has(mal_value_to_set_object(this_value), value);
-}
-
-bool mal_builtin_set_delete_value(MalVm *vm, MalValue this_value, MalValue value) {
-    (void) vm;
-    return mal_set_object_delete(mal_value_to_set_object(this_value), value);
-}
-
 static MalValue mal_builtin_set_prototype_clear(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -417,14 +401,6 @@ static MalValue mal_builtin_set_prototype_entries(MalVm *vm, MalValue this_value
     (void) args;
     (void) arg_count;
     return mal_builtin_set_prototype_iterator(vm, this_value, MAL_ITERATOR_SET_ENTRIES);
-}
-
-bool mal_builtin_weak_set_has_key(MalValue receiver, MalValue key) {
-    return mal_weak_set_object_has(mal_value_to_weak_set_object(receiver), key);
-}
-
-bool mal_builtin_weak_set_delete_key(MalValue receiver, MalValue key) {
-    return mal_weak_set_object_delete(mal_value_to_weak_set_object(receiver), key);
 }
 
 MalValue mal_builtin_weak_set_add_holdable_key(MalValue receiver, MalValue key) {

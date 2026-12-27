@@ -243,11 +243,6 @@ static inline i32 mal_ops_u32_to_i32(u32 value) {
     return value <= 2147483647u ? (i32) value : (i32) ((i64) value - 4294967296ll);
 }
 
-// Safe-integer loop regions compute in i64 while every value stays within
-// Number.MAX_SAFE_INTEGER and is never -0, where integer and double results agree.
-// A helper that returns false leaves the result to the double path.
-#define MAL_SAFE_INTEGER_MAX INT64_C(9007199254740991)
-
 /** ToInt32 for a value already known to be a JS Number. */
 static inline i32 mal_ops_number_to_i32(f64 number) {
 #if defined(__ARM_FEATURE_JCVT)

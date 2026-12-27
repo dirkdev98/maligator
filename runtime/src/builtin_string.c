@@ -1267,47 +1267,6 @@ static MalValue mal_builtin_string_prototype_char_code_at(MalVm *vm, MalValue th
 const MalNativeFunctionCallback mal_builtin_string_char_code_at_callback =
     mal_builtin_string_prototype_char_code_at;
 
-bool mal_builtin_string_char_code_at_try(
-    MalVm *vm, MalValue callee, MalValue this_value,
-    const MalValue *args, i32 arg_count,
-    MalStringLeafReadCache *leaf_cache, MalValue *out
-) {
-    if (arg_count >= 0 && mal_value_is_string(this_value) &&
-        mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
-            mal_builtin_string_prototype_char_code_at &&
-        (arg_count == 0 || mal_ops_is_number(args[0]))) {
-        f64 position = arg_count == 0
-            ? 0
-            : mal_ops_number_as_f64(args[0]);
-        position = mal_ops_number_to_integer_or_infinity(position);
-        MalValue result;
-        if (position < 0 || position >= (f64) mal_string_length(mal_value_to_string(this_value))) {
-            result = mal_value_new_nan();
-        } else {
-            result = mal_builtin_string_char_code_at_cached_in_bounds(
-                vm, leaf_cache, this_value, (usize) position);
-        }
-        *out = result;
-        return true;
-    }
-
-    return false;
-}
-
-MalCompletion mal_builtin_string_char_code_at_direct_slow(
-    MalVm *vm, MalValue callee,
-    MalValue this_value, const MalValue *args, i32 arg_count,
-    MalStringLeafReadCache *leaf_cache
-) {
-    MalValue result;
-    if (mal_builtin_string_char_code_at_try(
-            vm, callee, this_value, args, arg_count, leaf_cache, &result)) {
-        return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
-    }
-    return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
-}
-
 bool mal_string_unit_span_rope(MalString *string, MalStringUnitSpan *span) {
     if (string->storage != MAL_STRING_STORAGE_CONS ||
         string->length > MAL_STRING_UNIT_SPAN_FLATTEN_CODE_UNITS) {
@@ -1371,14 +1330,6 @@ MalValue mal_builtin_string_char_code_at_cached_number_slow(
         return mal_value_new_nan();
     }
     return mal_builtin_string_char_code_at_rope_in_bounds(vm, cache, this_value, (usize) position);
-}
-
-MalValue mal_builtin_string_char_code_at_known_generic(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
-) {
-    return mal_builtin_string_prototype_char_code_at(
-        vm, this_value, args, arg_count, MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED);
 }
 
 static MalValue mal_builtin_string_prototype_at(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

@@ -53,16 +53,6 @@
 #include "value_ops.h"
 #include "weak_collection.h"
 
-__attribute__((noinline)) MAL_PRESERVE_MOST MalValue mal_leaf_non_number_i32(MalValue value) {
-    if (mal_value_is_string(value)) {
-        MalValue number = mal_ops_string_value_to_number(mal_value_to_string(value));
-        return mal_value_from_i32(mal_ops_number_value_to_i32(number));
-    }
-    if (mal_value_is_boolean(value)) return mal_value_from_i32(mal_value_to_boolean(value));
-    if (mal_value_is_nil(value)) return mal_value_from_i32(0);
-    return MAL_VALUE_EMPTY;
-}
-
 MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value);
 
 static bool mal_vm_resolve_synthetic_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *value_out);
@@ -1846,16 +1836,6 @@ static inline bool mal_vm_native_getter_try_read(
 }
 
 /** A native getter's result for an inherited getter row that still holds for `receiver`. */
-static inline bool mal_vm_native_getter_row_try_read(
-    MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out
-) {
-    MalValue getter;
-    return ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
-        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic, &getter) &&
-        mal_value_is_native_function_object(getter) &&
-        mal_vm_native_getter_try_read(vm, getter, receiver, out);
-}
-
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_own_table(
     MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
@@ -2463,11 +2443,6 @@ MalCompletion mal_vm_op_construct_super(
     return completion;
 }
 
-__attribute__((cold, noinline)) void mal_vm_throw_this_before_super(MalVm *vm) {
-    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-        "Must call super constructor in derived class before accessing 'this'");
-}
-
 static bool mal_vm_op_is_bigint_arith(MalBinaryOp op) {
     switch (op) {
         case MAL_BIN_ADD:
@@ -2862,28 +2837,6 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
         return mal_vm_binary_dispatch(vm, op, left, right);
     }
     return mal_vm_binary_op_coerced(vm, op, left, right);
-}
-
-__attribute__((noinline)) MalValue mal_vm_add_number_left(MalVm *vm, f64 left, MalValue right) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    if (mal_ops_is_number(right)) {
-        return mal_ops_number_value(left + mal_ops_number_as_f64(right));
-    }
-    if (!mal_value_is_object(right)) {
-        return mal_vm_binary_op(vm, MAL_BIN_ADD, mal_ops_number_value(left), right);
-    }
-
-    // The primitive returned by user code can be a String or BigInt needed by the dispatcher.
-    MalRootSpan span;
-    mal_gc_root(&span, &right, 1);
-    MalValue result = MAL_VALUE_UNDEFINED;
-    if (mal_vm_to_primitive(vm, right, MAL_TO_PRIMITIVE_DEFAULT, &right)) {
-        result = mal_ops_is_number(right)
-            ? mal_ops_number_value(left + mal_ops_number_as_f64(right))
-            : mal_vm_binary_dispatch(vm, MAL_BIN_ADD, mal_ops_number_value(left), right);
-    }
-    mal_gc_unroot(&span);
-    return result;
 }
 
 MalTypeofResult mal_vm_typeof_result(MalValue value) {
@@ -4381,38 +4334,6 @@ void mal_vm_record_own_slot(MalInlineCache *ic, const MalShape *shape, MalValue 
     }
 }
 
-// A loop entered once never warms its site through the original load, nor does a load
-// that a class layout serves, so a cold or other-shape row still admits a data property
-// of ordinary objects along the chain, which the search finds without running code.
-// Only an own slot fills the row: an inherited row needs the chain's invalidation.
-__attribute__((noinline)) MalValue mal_vm_loop_invariant_load_miss(
-    MalVm *vm, MalValue receiver, i32 atom, MalInlineCache *ic
-) {
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object == nullptr) return MAL_VALUE_EMPTY;
-    MalValue key_value = mal_value_from_string(vm->string_constant_atoms[atom]);
-    MalKey key = mal_key_from_value(key_value);
-    for (const MalObject *holder = object; holder != nullptr;
-         holder = mal_object_prototype(holder)) {
-        if (holder->header.type != MAL_HEAP_OBJECT) return MAL_VALUE_EMPTY;
-        // A namespace such as Math keeps its methods in an overflow table, whose ordinary
-        // own lookup runs no code either; no cache row can prove the entry, so none fills.
-        if (mal_object_has_public_overflow(holder)) {
-            MalPropertyLookup own = mal_object_get_own(holder, key);
-            if (!own.present) continue;
-            if (own.desc.flags & MAL_PROPERTY_ACCESSOR) return MAL_VALUE_EMPTY;
-            return own.desc.value;
-        }
-        i32 found = mal_shape_find(holder->shape, key, MAL_SHAPE_FIND_GET_OWN);
-        if (found < 0) continue;
-        const MalShapeProp *prop = &holder->shape->props[found];
-        if (prop->attrs & MAL_PROPERTY_ACCESSOR) return MAL_VALUE_EMPTY;
-        if (holder == object) mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
-        return mal_object_field_load(holder, prop->slot);
-    }
-    return MAL_VALUE_EMPTY;
-}
-
 __attribute__((noinline)) bool mal_vm_inherited_missing_try_load(
     MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
@@ -5868,77 +5789,6 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
     if (mal_vm_property_try_load_static(vm, receiver, &site->ic, out)) return true;
     *out = mal_vm_op_load_property_ic(vm, receiver, key.value, &site->ic);
     return vm->completion.kind != MAL_COMPLETION_THROW;
-}
-
-static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_static_miss_general(
-    MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic
-);
-
-// Out of line so link-time inlining does not copy the front into every generated miss site.
-__attribute__((noinline)) MalValue mal_vm_op_load_property_ic_static_miss(
-    MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic
-) {
-    // Accessor sites such as `debug.enabled` hit here on every read, so their row skips
-    // the general path's frame and its rooted operand buffer. A getter row never holds
-    // for a nullish receiver, whose TypeError the general path raises. A held row has
-    // its key on the receiver's chain, so the key is not missing, and nothing here
-    // reads the receiver once the getter's own frame has rooted it.
-    MalValue key_value = mal_value_from_string(vm->string_constant_atoms[atom]);
-    // A class getter, which most getter rows hold, is called the way a compiled call site
-    // calls it, before the row's frame for every other getter.
-    MalValue getter;
-    if (ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
-        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &getter) &&
-        mal_value_is_function_object(getter)) {
-        MalCompletion completion = mal_vm_call_cached_checked(vm, getter, object_value, nullptr, 0);
-        return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
-    }
-    MalValue result;
-    // A native reader, such as a C struct field's, answers before the getter call's frame.
-    if (mal_vm_native_getter_row_try_read(vm, object_value, ic, &result)) return result;
-    if (mal_ic_is_getter_row(ic) &&
-        mal_vm_getter_row_try_load(vm, object_value, key_value, ic, &result)) {
-        return result;
-    }
-    if (mal_vm_inherited_getter_stub_row(vm, object_value, key_value, &getter) != nullptr) {
-        MalCompletion completion = mal_vm_call_cached_checked(vm, getter, object_value, nullptr, 0);
-        return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
-    }
-    return mal_vm_op_load_property_ic_static_miss_general(
-        vm, object_value, atom, ic);
-}
-
-static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_static_miss_general(
-    MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic
-) {
-    if (mal_value_is_nil(object_value)) {
-        mal_error_throw_nullish(
-            vm, object_value, mal_value_from_string(vm->string_constant_atoms[atom]), false);
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalString *name = vm->string_constant_atoms[atom];
-    MalValue name_value = mal_value_from_string(name);
-    MalValue result;
-    if (mal_vm_builtin_chain_missing(vm, object_value, name_value)) {
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalValue roots[] = {object_value};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
-    // The VM atom is already this property's canonical query key; only an
-    // index-shaped name needs the INDEX kind.
-    u32 index = 0;
-    MalKey key = mal_vm_string_to_array_index(name, &index)
-        ? mal_key_index(index)
-        : (MalKey) {.kind = MAL_KEY_STRING, .value = name_value};
-    result = mal_vm_op_load_property_ic_keyed(
-        vm, object_value, key, ic, true);
-    if (key.kind == MAL_KEY_STRING && mal_value_is_undefined(result) &&
-        vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_vm_builtin_chain_note_missing(vm, object_value, name_value);
-    }
-    mal_gc_unroot(&span);
-    return result;
 }
 
 /*

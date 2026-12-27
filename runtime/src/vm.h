@@ -397,10 +397,6 @@ typedef enum MalEnginePolicy {
     MAL_ENGINE_POLICY_NO_INTL = 1u << 4,
 } MalEnginePolicy;
 
-#define MAL_ENGINE_POLICY_MASK \
-    (MAL_ENGINE_POLICY_NO_REGEXP | MAL_ENGINE_POLICY_NO_EVAL | MAL_ENGINE_POLICY_NO_SHADOW_REALM | \
-        MAL_ENGINE_POLICY_NODE_HOST | MAL_ENGINE_POLICY_NO_INTL)
-
 typedef struct MalRuntimeImage {
     i32 function_count;
     const MalFunction *functions;

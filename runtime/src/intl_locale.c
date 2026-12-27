@@ -93,18 +93,6 @@ __attribute__((noinline)) MalValue mal_intl_locale_compare_range(MalVm *vm, MalV
     return collator->locale_compare_range(vm, this_string, start, length, that_value, locales, options);
 }
 
-__attribute__((noinline)) MalValue mal_intl_locale_compare_prepared_range(MalVm *vm, MalValue this_string, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options) {
-    const MalIntlServiceOperations *collator = intl_installed_service(
-        vm, MAL_INTRINSIC_INTL_COLLATOR_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_COLLATOR);
-    if (collator == nullptr && !intl_falls_back(vm, "Intl.Collator")) return mal_value_new_undefined();
-    if (collator == nullptr) return intl_fallback_locale_compare(vm, this_string, start, length, that);
-    return collator->locale_compare_prepared_range(vm, this_string, start, length, that, locale, locale_length, options);
-}
-
-MalValue mal_intl_locale_compare_prepared(MalVm *vm, MalValue this_string, MalValue that, const byte *locale, usize locale_length, u8 options) {
-    return mal_intl_locale_compare_prepared_range(vm, this_string, 0, mal_string_length(mal_value_to_string(this_string)), that, locale, locale_length, options);
-}
-
 __attribute__((noinline)) MalValue mal_intl_number_to_locale_string(MalVm *vm, MalValue number, MalValue locales, MalValue options) {
     const MalIntlServiceOperations *number_format = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_NUMBER_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_NUMBER_FORMAT);

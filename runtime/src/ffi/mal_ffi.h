@@ -21,7 +21,6 @@ typedef struct MalVm MalVm;
 typedef struct MalFfiInputs MalFfiInputs;
 typedef struct MalFfiWait MalFfiWait;
 typedef struct MalHostInstallSlot MalHostInstallSlot;
-typedef struct MalHostLaunchContext MalHostLaunchContext;
 typedef uint64_t MalValue;
 
 /** A synchronous call's private numeric snapshots; active calls never share storage. */
@@ -34,9 +33,6 @@ typedef struct MalFfiScratch {
 typedef MalValue (*MalFfiFunction)(
     MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count,
     MalValue new_target, MalValue callee);
-typedef void (*MalFfiInstaller)(
-    MalVm *vm, const MalHostInstallSlot *slots, int32_t count,
-    const MalHostLaunchContext *launch);
 
 /** Where a conversion happens, for error messages. */
 typedef struct MalFfiSite {

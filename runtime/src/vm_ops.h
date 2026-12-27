@@ -26,22 +26,12 @@
 #include "error_text.h"
 #include "vm.h"
 
-#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS
-#define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 1
-#else
-#define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 0
-#endif
-
 #if defined(__clang__) && __has_attribute(preserve_most)
 /** Slow-path calls that save the registers they use, so callers' fast paths need not. */
 #define MAL_PRESERVE_MOST __attribute__((preserve_most))
 #else
 #define MAL_PRESERVE_MOST
 #endif
-
-/* A primitive bitwise operand projected to a tagged int32, or EMPTY when conversion
- * can call JavaScript or throw. String parsing stays outside the numeric leaf. */
-MAL_PRESERVE_MOST MalValue mal_leaf_non_number_i32(MalValue value);
 
 static inline MalValue mal_vm_numeric_typed_array_load_at(
     const byte *data, u32 index, MalTypedArrayKind kind, bool shared
@@ -695,8 +685,6 @@ void mal_vm_record_instance_target(MalVm *vm, MalValue target, struct MalInlineC
 /** `value instanceof target`, the operator compiled code calls. */
 MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target);
 
-MalValue mal_vm_add_number_left(MalVm *vm, f64 left, MalValue right);
-
 /**
  * Arithmetic, bitwise or shift operator over two BigInt operands, excluding `>>>`.
  * Compiled code calls it once both operand kinds are proven, so a constant operator
@@ -1192,13 +1180,6 @@ MalValue mal_vm_op_load_property_ic(MalVm *vm, MalValue object_value, MalValue k
  * Returns false with a pending throw.
  */
 bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue *out);
-
-/**
- * Continue immediately after the complete generated static-name cache probe misses.
- * `atom` indexes `vm->string_constant_atoms` for the static property name.
- */
-MalValue mal_vm_op_load_property_ic_static_miss(
-    MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic);
 
 void mal_vm_op_store_property_ic(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic);
 
@@ -1928,10 +1909,6 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     }
     return mal_vm_property_try_load_static_compact(vm, receiver, ic, out);
 }
-
-MalValue mal_vm_loop_invariant_load_miss(
-    MalVm *vm, MalValue receiver, i32 atom, MalInlineCache *ic
-);
 
 /**
  * A typed-array `length` row: a view whose prototype is its kind's prototype or this
@@ -3209,7 +3186,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_array(Mal
     return mal_value_from_array_object(mal_array_object_new_with_length(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), (u32) length));
 }
-#define MAL_STATIC_DATA_QUERY_POLL_INTERVAL 1024u
 
 MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env);
 
@@ -3900,8 +3876,6 @@ MalCompletion mal_vm_op_construct_super(
     MalVm *vm, MalValue parent, MalValue arguments_array, MalValue new_target,
     MalValue current_this, MalValue *this_out
 );
-
-void mal_vm_throw_this_before_super(MalVm *vm);
 
 // The SSA compiler retains boxed with objects as lexical values and resolves
 // each reference before performing GetBindingValue or SetMutableBinding.

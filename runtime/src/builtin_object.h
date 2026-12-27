@@ -14,7 +14,6 @@ void mal_builtin_object_install(MalVm *vm);
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source);
 
 /** Pure SameValue comparison after the locked Object.is property seam. */
-MalValue mal_builtin_object_is_known(const MalValue *args, i32 arg_count);
 
 extern const MalNativeFunctionCallback mal_builtin_object_is_callback;
 
