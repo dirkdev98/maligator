@@ -28,6 +28,13 @@ const crateLicenses = path.join(root, "runtime/vendor/crate-licenses");
 const toolchainLicenses = "runtime/vendor/toolchain-licenses";
 const DERIVED_HEADER = "// Portions derived from ";
 
+// Apache-2.0 asks for the copyright and for a notice of the changes in each file.
+const TYPESCRIPT_NOTICES: ReadonlyArray<RegExp> = [
+	/^\/\/ Copyright \(c\) Microsoft Corporation\./m,
+	/ microsoft\/TypeScript at revision\s+(\/\/ )?[0-9a-f]{40}\b/,
+	/^\/\/ Changed by Maligator: \S/m,
+];
+
 interface Derivation {
 	file: string;
 	upstream: string;
@@ -118,12 +125,12 @@ function checkDerivedFilesListed(): void {
 		[...NODE_DERIVED, ...LIBUV_DERIVED, ...TYPESCRIPT_DERIVED].map((entry) => entry.file),
 	);
 	const unlisted: Array<string> = [];
-	for (const directory of ["runtime/src", "runtime/rust/src", "src"])
+	for (const directory of ["runtime/src", "runtime/rust/src", "src", "scripts", "tests"])
 		for (const entry of readdirSync(path.join(root, directory), {
 			recursive: true,
 			withFileTypes: true,
 		})) {
-			if (!entry.isFile() || !/\.(c|h|rs|ts)$/.test(entry.name)) continue;
+			if (!entry.isFile() || !/\.(c|h|rs|[cm]?[jt]s)$/.test(entry.name)) continue;
 			const file = path.relative(root, path.join(entry.parentPath, entry.name));
 			if (read(file).startsWith(DERIVED_HEADER) && !listed.has(file)) unlisted.push(file);
 		}
@@ -137,12 +144,17 @@ function derivationTable(
 	project: string,
 	license: string,
 	entries: Array<Derivation>,
+	notices: ReadonlyArray<RegExp> = [],
 ): string {
 	for (const entry of entries) {
 		const header = `${DERIVED_HEADER}${project} ${entry.upstream} (${license}); see THIRD_PARTY_NOTICES.md.`;
 		if (read(entry.file).split("\n", 1)[0] !== header) {
 			throw new Error(`${entry.file} must start with the line: ${header}`);
 		}
+		const comment = /^(\/\/.*\n)+/.exec(read(entry.file))![0];
+		for (const notice of notices)
+			if (!notice.test(comment))
+				throw new Error(`${entry.file} must have ${notice} in the comment at its start`);
 	}
 	return [
 		"| Maligator file | Upstream source |",
@@ -400,7 +412,12 @@ const document = [
 		components.typescript,
 		"Copyright (c) Microsoft Corporation. Maligator translated these files from Go to TypeScript and changed them, as each says at its start.",
 		"",
-		derivationTable("TypeScript", components.typescript.license, TYPESCRIPT_DERIVED),
+		derivationTable(
+			"TypeScript",
+			components.typescript.license,
+			TYPESCRIPT_DERIVED,
+			TYPESCRIPT_NOTICES,
+		),
 		"",
 		"TypeScript's own `NOTICE.txt` covers type declarations, Go modules and Unicode data, and no part of those is in these files.",
 		"",

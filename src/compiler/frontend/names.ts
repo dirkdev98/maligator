@@ -3,6 +3,10 @@ import { keywords } from "./tokens.ts";
 const words: ReadonlyArray<string> = [...keywords.keys()];
 const wordNames = new Map(words.map((word, name) => [word, name]));
 
+/** How many threads and how many tables of each have ids of their own, within 31 bits. */
+const THREADS = 2 ** 11;
+const TABLES = 2 ** 20;
+
 let tables = 0;
 
 /**
@@ -15,10 +19,23 @@ let tables = 0;
  * before it gives every name it had the same number.
  */
 export class NameTable {
-	/** Tells the tables of this process apart. Never zero. */
-	readonly id = ++tables;
+	/**
+	 * Tells the tables of this process apart, so that a body which reaches another thread
+	 * without being detached doesn't pass for one of a table there. Never zero. An id comes back
+	 * after a million tables of one thread or two thousand threads, long after anything reads a
+	 * body of the first.
+	 */
+	readonly id: number;
 	readonly #names = new Map(wordNames);
 	readonly #texts = [...words];
+
+	/**
+	 * `thread` is the host's number for the thread that makes the table, with 0 for the main
+	 * one. The compiler can't find that out itself, as it imports nothing from its host.
+	 */
+	constructor(thread = 0) {
+		this.id = (thread % THREADS) * TABLES + (tables++ % (TABLES - 1)) + 1;
+	}
 
 	get size(): number {
 		return this.#texts.length;
