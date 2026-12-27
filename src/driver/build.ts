@@ -32,7 +32,7 @@ import {
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import { elfSymbol } from "../compiler/elf.ts";
-import { EMBED_REQUEST_PREFIX } from "../compiler/embed-declarations.ts";
+import { EMBED_REQUEST_PREFIX } from "../compiler/embed-requests.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import {
 	bindingKey,
@@ -120,8 +120,9 @@ import {
 import type { ProgramPackage } from "../compiler/packages.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import type { AllocationMode } from "../compiler/regalloc.ts";
-import type { RequestAliases } from "../compiler/request-aliases.ts";
-import { addonImport, detectsModuleSyntax, moduleFile } from "../compiler/source.ts";
+import { addonImport, moduleFile } from "../compiler/request-names.ts";
+import type { RequestAliases } from "../compiler/request-names.ts";
+import { detectsModuleSyntax } from "../compiler/source.ts";
 import type {
 	FamilySummary,
 	UseAt,
@@ -245,6 +246,7 @@ import type {
 	OutputFault,
 	OutputRequest,
 	ProductKind,
+	ResidentRequest,
 } from "./protocol.ts";
 import {
 	importedBuiltins,
@@ -444,12 +446,17 @@ interface ModuleRecord {
 	readonly families: ReadonlyArray<FamilyState>;
 	/** What the build that wrote the record asked other modules to resolve the first families. */
 	readonly asked?: Asked;
+	/** The blob with the parsed bodies, which a job for an edited revision goes on from. */
+	readonly bodies?: string;
 }
 
 interface ResidentModuleRecord {
 	readonly key: string;
 	readonly value: ModuleRecord;
 }
+
+type CommonJSDiscovery = NonNullable<JobResult["reply"]["commonJSDiscovery"]>;
+type CommonJSExports = Required<Pick<Node, "commonJSExports" | "reexports">>;
 
 /**
  * Who asked what when a module was resolved, so that a changed answer leads to the
@@ -1676,6 +1683,8 @@ interface Node {
 	resolving: boolean;
 	/** What its links and families asked; undefined until the module is resolved. */
 	asked: Asked | undefined;
+	/** See `ModuleRecord.bodies`, once a job of this build stored them. */
+	bodies?: string;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
 }
@@ -1791,6 +1800,7 @@ class BuildRun {
 		string,
 		{ readonly names: ReadonlyArray<string>; readonly targets: ReadonlyArray<string> }
 	>();
+	readonly #commonJSProbes = new Map<string, Promise<CommonJSDiscovery | undefined>>();
 	/** Segments read and verified by this build, with their identity before the read. */
 	readonly #segments = new Map<
 		string,
@@ -2067,13 +2077,23 @@ class BuildRun {
 				trace.details.rediscoverBecause = `${prior.id} changed module format`;
 				return await this.#rediscover();
 			}
-			const candidateGoal = !this.#c.candidate ? undefined
-				: prior.path.endsWith(".json") && prior.commonJS ? "commonjs"
-					: dataModule(prior.id) !== undefined || scriptFile(prior.id) !== undefined ? "module"
+			const candidateGoal = !this.#c.candidate
+				? undefined
+				: prior.path.endsWith(".json") && prior.commonJS
+					? "commonjs"
+					: dataModule(prior.id) !== undefined || scriptFile(prior.id) !== undefined
+						? "module"
 						: this.#fileGoal(prior.path);
-			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior,
-				candidateGoal === undefined ? prior.commonJS : candidateGoal === "commonjs", candidateGoal);
-			if (node.commonJS) {
+			const node = this.#createNode(
+				prior.id,
+				prior.path,
+				prior.role,
+				observed,
+				prior,
+				candidateGoal === undefined ? prior.commonJS : candidateGoal === "commonjs",
+				candidateGoal,
+			);
+			if (node.commonJS && candidateGoal === undefined) {
 				if (!sameList(node.reexports!, prior.reexports ?? [])) {
 					trace.details.rediscoverBecause = `${prior.id} reexports other modules`;
 					return await this.#rediscover();
@@ -2111,10 +2131,13 @@ class BuildRun {
 				trace.details.rediscoverBecause = `${node.id} changed module format`;
 				return await this.#rediscover();
 			}
-			if (node.candidateGoal === "detect" && node.commonJS &&
+			if (
+				node.candidateGoal !== undefined &&
+				node.commonJS &&
 				(!sameList(node.reexports ?? [], node.prior?.reexports ?? []) ||
 					(own(previous.index.reexporters, node.id) !== undefined &&
-						!sameList(node.commonJSExports ?? [], commonJSNames(node.prior!))))) {
+						!sameList(node.commonJSExports ?? [], commonJSNames(node.prior!))))
+			) {
 				trace.details.rediscoverBecause = `${node.id} changed CommonJS re-exports`;
 				return await this.#rediscover();
 			}
@@ -2500,6 +2523,7 @@ class BuildRun {
 		this.#earlyLeavesChanged = false;
 		this.#nodes.clear();
 		this.#commonJSScans.clear();
+		this.#commonJSProbes.clear();
 		this.#workerAliases.clear();
 		this.#workerRequestNodes.clear();
 		this.#startsWorkers = false;
@@ -2582,7 +2606,11 @@ class BuildRun {
 			...(commonJS
 				? {
 						commonJS: true,
-						...this.#commonJSExports(file, observed.bytes!),
+						...(candidateGoal === undefined
+							? this.#commonJSExports(file, observed.bytes!)
+							: file.endsWith(".json")
+								? { commonJSExports: [], reexports: [] }
+								: {}),
 					}
 				: {}),
 			digest: observed.digest!,
@@ -2671,7 +2699,8 @@ class BuildRun {
 				: candidateGoal === "commonjs";
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
-			previous?.role === role && (previous.commonJS === true) === commonJS
+			previous?.role === role &&
+			(candidateGoal === "detect" || (previous.commonJS === true) === commonJS)
 				? previous
 				: undefined;
 		const node = this.#createNode(
@@ -2683,7 +2712,10 @@ class BuildRun {
 			commonJS,
 			candidateGoal,
 		);
-		const record = this.#moduleRecord(node);
+		const record =
+			candidateGoal === "detect" || (commonJS && node.commonJSExports === undefined)
+				? undefined
+				: this.#moduleRecord(node);
 		if (record) {
 			this.#adoptOutline(node, record.outline);
 			return;
@@ -2775,15 +2807,89 @@ class BuildRun {
 		return erased;
 	}
 
-	/**
-	 * Re-export edges contribute names only. The wrapper's own module body takes
-	 * their values from its final exports, regardless of which target declared them.
-	 */
-	#commonJSExports(
+	#commonJSExports(file: string, source: Uint8Array): CommonJSExports {
+		const walk = this.#walkCommonJSExports(file, source);
+		let next = walk.next();
+		while (!next.done) {
+			const { current, bytes } = next.value;
+			// Node scans resolved .js files even when require resolved to an ES module.
+			const discovered =
+				current === file ||
+				current.endsWith(".js") ||
+				this.#loadsCommonJS(current, { bytes })
+					? detectCommonJSExports(
+							current,
+							() => {
+								const text = new TextDecoder().decode(bytes);
+								return isTypeScript(current)
+									? this.#eraseSource(current, bytes, text)
+									: text;
+							},
+							this.#c.trace.frontend?.source(current),
+						)
+					: undefined;
+			next = walk.next(discovered);
+		}
+		return next.value;
+	}
+
+	async #candidateCommonJSExports(
 		file: string,
 		source: Uint8Array,
-		discovery?: NonNullable<JobResult["reply"]["commonJSDiscovery"]>,
-	): Required<Pick<Node, "commonJSExports" | "reexports">> {
+		discovery: CommonJSDiscovery,
+		parent: number,
+	): Promise<CommonJSExports> {
+		const walk = this.#walkCommonJSExports(file, source, discovery);
+		let next = walk.next();
+		while (!next.done) {
+			const { current, bytes } = next.value;
+			const frontend = this.#c.trace.frontend?.source(current);
+			const goal =
+				current.endsWith(".js") || current.endsWith(".json")
+					? "commonjs"
+					: this.#fileGoal(current);
+			let discovered: CommonJSDiscovery | undefined;
+			if (goal === "commonjs" && !isTypeScript(current)) {
+				discovered = detectCommonJSExports(
+					current,
+					() => new TextDecoder().decode(bytes),
+					frontend,
+				);
+			} else if (goal !== "module") {
+				let probe = this.#commonJSProbes.get(current);
+				if (probe === undefined) {
+					probe = this.#run(
+						{
+							type: "scan-commonjs",
+							job: this.#c.scheduler.nextJob(),
+							moduleId: moduleId(this.#rootDirectory, current),
+							digest: sha256(bytes),
+							source: bytes,
+							goal,
+							output: this.#c.product.request,
+							frontendSource: frontend === undefined ? undefined : current,
+						},
+						{ parent, costUs: estimateCompileUs(bytes) },
+					).then(({ reply }) => reply.commonJSDiscovery);
+					this.#commonJSProbes.set(current, probe);
+				}
+				discovered = await probe;
+			}
+			next = walk.next(discovered);
+		}
+		return next.value;
+	}
+
+	/** The wrapper's body snapshots the final values, independent of who contributed their names. */
+	*#walkCommonJSExports(
+		file: string,
+		source: Uint8Array,
+		discovery?: CommonJSDiscovery,
+	): Generator<
+		{ readonly current: string; readonly bytes: Uint8Array },
+		CommonJSExports,
+		CommonJSDiscovery | undefined
+	> {
 		const names = new Set<string>();
 		const visited = new Set<string>();
 		const pending = [file];
@@ -2795,21 +2901,10 @@ class BuildRun {
 			if (scan === undefined) {
 				const bytes = current === file ? source : this.#observer.read(current).bytes;
 				if (bytes === null) continue;
-				// Node also scans resolved .js files when require resolves to an ES module.
-				if (
-					current !== file &&
-					!current.endsWith(".js") &&
-					!this.#loadsCommonJS(current, { bytes })
-				)
-					continue;
-				const { exports, reexports } = (current === file ? discovery : undefined) ?? detectCommonJSExports(
-					current,
-					() => {
-						const text = new TextDecoder().decode(bytes);
-						return isTypeScript(current) ? this.#eraseSource(current, bytes, text) : text;
-					},
-					this.#c.trace.frontend?.source(current),
-				);
+				const found =
+					(current === file ? discovery : undefined) ?? (yield { current, bytes });
+				if (found === undefined) continue;
+				const { exports, reexports } = found;
 				const targets = [];
 				const aliases = this.#aliasesOfRole(current, "dependency");
 				for (const written of reexports) {
@@ -2836,10 +2931,12 @@ class BuildRun {
 	 * reports it once the module is parsed, so neither waits for its lowering.
 	 */
 	#adoptShape(node: Node, shape: ModuleShape): void {
-		if (node.candidateGoal === "detect") {
+		if (node.candidateGoal !== undefined) {
 			node.commonJS = shape.commonJS;
 			if (shape.commonJS) {
-				node.commonJSExports ??= shape.exports.map(({ name }) => name).filter(isCommonJSNamedExport);
+				node.commonJSExports ??= shape.exports
+					.map(({ name }) => name)
+					.filter(isCommonJSNamedExport);
 				node.reexports ??= [];
 			}
 		}
@@ -3338,11 +3435,16 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					}
 				},
 			).then(
-				(result) => {
+				async (result) => {
 					node.owner = result.participant;
 					if (result.reply.commonJSDiscovery !== undefined) {
 						node.commonJS = true;
-						const resolved = this.#commonJSExports(node.path, this.#source(node), result.reply.commonJSDiscovery);
+						const resolved = await this.#candidateCommonJSExports(
+							node.path,
+							this.#source(node),
+							result.reply.commonJSDiscovery,
+							job,
+						);
 						node.commonJSExports = resolved.commonJSExports;
 						node.reexports = resolved.reexports;
 						this.#compile(node, request, job, result.participant);
@@ -3397,8 +3499,10 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			commonJS: node.commonJSExports,
 			...(this.#c.candidate
 				? {
-						candidateGoal: node.commonJS ? "commonjs"
-							: node.candidateGoal ?? (node.script ? "module" : this.#fileGoal(node.path)),
+						candidateGoal: node.commonJS
+							? "commonjs"
+							: (node.candidateGoal ??
+								(node.script ? "module" : this.#fileGoal(node.path))),
 					}
 				: {}),
 			sourceBuiltin: sourceBuiltins.get(node.path),
@@ -3408,6 +3512,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			erasedSource: this.#erasedSources.get(source),
 			...(node.requestAliases ? { aliases: node.requestAliases } : {}),
 			previous: this.#previousSummaries(node),
+			...(this.#c.candidate ? { resident: this.#residentRequest(node) } : {}),
 			...(this.#c.contradicted.length === 0
 				? {}
 				: { contradicted: this.#c.contradicted }),
@@ -3432,6 +3537,25 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				this.#priorRecord(node)?.outline
 			)?.families ?? []
 		);
+	}
+
+	/**
+	 * Every version of a file of the application is stored, since the next build can be of
+	 * another process or on another participant. A participant holds on to one in memory only
+	 * from its first edit: a cold build would fill each of them with modules that nobody edits.
+	 * Nobody edits what this command brings or makes itself either, all of which has an id
+	 * with its name.
+	 */
+	#residentRequest(node: Node): ResidentRequest | undefined {
+		const { durable, keepModuleRecords, previous } = this.#c;
+		if (durable === undefined || node.id.startsWith("maligator:")) return undefined;
+		const stored =
+			node.bodies ?? this.#moduleRecord(node)?.bodies ?? this.#priorRecord(node)?.bodies;
+		return {
+			...(stored === undefined ? {} : { stored }),
+			...(keepModuleRecords && previous !== undefined ? { keep: true as const } : {}),
+			store: true,
+		};
 	}
 
 	/** Re-resolves an unchanged module that imports a changed interface or reads a changed fact. */
@@ -4139,6 +4263,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const { segment, stats } = result.reply;
 		store.jobBytesWritten += stats.bytesWritten;
 		if (segment) this.#written.set(segment.digest, segment.identity);
+		if (result.reply.resident !== undefined)
+			this.#nodes.get(request.moduleId)!.bodies = result.reply.resident;
 		return result;
 	}
 
@@ -4156,14 +4282,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		onShape: ((shape: ModuleShape) => void) | undefined,
 		lost: LostJob,
 	): Promise<JobResult> {
-		const node = this.#nodes.get(request.moduleId)!;
+		const node = this.#nodes.get(request.moduleId);
 		this.#c.trace.count("jobsRetried");
 		const retry: JobRequest =
-			request.type === "compile"
+			request.type !== "emit"
 				? request
 				: {
 						...this.#compileRequest(
-							node,
+							node!,
 							request.job,
 							Object.keys(request.facts),
 							request.facts,
@@ -4174,13 +4300,16 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const result = await this.#c.scheduler.run(
 				retry,
 				{
-					costUs: this.#estimateCompileUs(node),
+					costUs:
+						request.type === "scan-commonjs"
+							? placement.costUs
+							: this.#estimateCompileUs(node!),
 					attempt: 2,
 					...(placement.parent === undefined ? {} : { parent: placement.parent }),
 				},
 				onShape,
 			);
-			node.owner = result.participant;
+			if (request.type !== "scan-commonjs") node!.owner = result.participant;
 			return result;
 		} catch (error) {
 			if (error instanceof LostJob)
@@ -5511,11 +5640,13 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const older = (this.#moduleRecord(node)?.families ?? []).filter(
 				(family) => !keys.has(family.key),
 			);
+			const bodies = node.bodies ?? this.#moduleRecord(node)?.bodies;
 			const record: ModuleRecord = {
 				outline: node.outline,
 				// Bounded, so a module edited many times does not grow its record forever.
 				families: [...current, ...older].slice(0, current.length * 2 + 16),
 				...(node.asked === undefined ? {} : { asked: node.asked }),
+				...(bodies === undefined ? {} : { bodies }),
 			};
 			const key = moduleKey(compiler, node);
 			records.push({ kind: "module", key, value: record });

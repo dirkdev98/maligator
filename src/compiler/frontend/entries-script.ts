@@ -1,8 +1,10 @@
 import { ScriptDeclaration } from "../abi.ts";
-import type { EvalScopeLayout } from "../eval-scope.ts";
+import type { EvalScopeEnvironment, EvalScopeLayout } from "../eval-scope.ts";
+import { Op } from "../ir.ts";
 import {
 	appendScriptDeclaration,
 	emitEvalBlockFunction,
+	emitEvalRecordDeclaration,
 	emitGlobalEvalDeclarations,
 	emitScriptBlockFunction,
 	emitScriptCompletion,
@@ -12,7 +14,10 @@ import type { ScriptDeclarationPlan } from "../module-body-emission.ts";
 import { emitGlobalWrite } from "../module-names.ts";
 import type { ModuleCell } from "../module-names.ts";
 import { writeCompletion } from "../protected-regions.ts";
-import type { SsaBuilder } from "../ssa.ts";
+import { emitRuntime } from "../ssa.ts";
+import { emitString } from "../string-emission.ts";
+import { lexicalConflicts } from "./entries-eval.ts";
+import type { CallerEnvironment, NameUser } from "./entries-eval.ts";
 import { BodyReader, Header, HirOp, isLexical, LocalKind } from "./hir.ts";
 import type { ModuleStatement } from "./module-syntax.ts";
 import type { ParsedFunction, ParsedProgram } from "./parser.ts";
@@ -24,6 +29,8 @@ export interface EvalContext {
 	readonly superCall?: boolean;
 	/** The private names of the classes around it, each with its `#`. */
 	readonly privateNames?: ReadonlyArray<string>;
+	/** Whether an object that a name can be a property of is around it. */
+	readonly hasObjects?: boolean;
 	/** Whether that is the initializer of a field or a static block, which have no `arguments`. */
 	readonly isInitializer?: boolean;
 }
@@ -35,10 +42,13 @@ export function evalContext(
 	if (evalCode === undefined || evalCode === true) return evalCode && {};
 	const { newTarget, superHome, superCall, privateNames, classInitializer } = evalCode;
 	return {
+		hasObjects: evalCode.environments.some(
+			({ object, variables }) => object !== undefined || variables !== undefined,
+		),
 		newTarget: newTarget !== undefined,
 		superProperty: superHome !== undefined,
 		superCall: superCall !== undefined,
-		privateNames: privateNames?.map(({ name }) => name),
+		privateNames: privateNames?.map(({ name }) => `#${name}`),
 		isInitializer: classInitializer,
 	};
 }
@@ -109,6 +119,7 @@ interface ScriptBodyParts {
 export function scriptBody(
 	{ program, functions, names }: ParsedProgram,
 	isEval: boolean,
+	layout?: EvalScopeLayout,
 ): ScriptBodyParts {
 	const reader = new BodyReader(program.body, names);
 	const { shared } = program;
@@ -128,9 +139,8 @@ export function scriptBody(
 	return {
 		functions: [...last.values()],
 		statements: program.statements.flatMap((statement) => {
-			// A function that a script labels isn't among the operations of its body.
-			if (statement.from === statement.to)
-				return ends.has(statement.end) ? [] : statement;
+			// Of a function that a script labels only the labels are in its body.
+			if (ends.has(statement.end) && isLabelsOnly(reader, statement)) return [];
 			const local = declaredFunction(reader, statement);
 			if (local === undefined) return statement;
 			return lastDeclared.get(local) === statement
@@ -141,12 +151,14 @@ export function scriptBody(
 			if (shared === undefined) return undefined;
 			const lexical: Array<ScriptDeclarations["lexical"][number]> = [];
 			const blockFunctions = new Set<string>();
+			const taken = layout && lexicalConflicts(layout);
 			const count = reader.header(Header.locals);
 			for (let local = 0; local < count; local++) {
-				if (reader.localScope(local) !== 0) continue;
+				if (!reader.isOwnLocal(local)) continue;
 				const name = reader.bindingName(local);
 				const kind = reader.localKind(local);
-				if (kind === LocalKind.blockFunction) blockFunctions.add(name);
+				if (kind === LocalKind.blockFunction && !taken?.has(name))
+					blockFunctions.add(name);
 				if (isEval || !isLexical(kind)) continue;
 				const constant = kind === LocalKind.const;
 				const slot = nextSlot();
@@ -172,6 +184,12 @@ export function scriptBody(
 	};
 }
 
+function isLabelsOnly(reader: BodyReader, { from, to }: ModuleStatement): boolean {
+	if (from === to) return false;
+	reader.seek(to - 1);
+	return reader.op === HirOp.LabelName;
+}
+
 /** The local of the function that a statement of `eval` is, with `reader` at its declaration. */
 function declaredFunction(
 	reader: BodyReader,
@@ -179,7 +197,7 @@ function declaredFunction(
 ): number | undefined {
 	if (from === to) return undefined;
 	reader.seek(to - 1);
-	return reader.op === HirOp.DeclareFunction && reader.localScope(reader.operand) === 0
+	return reader.op === HirOp.DeclareFunction && reader.isOwnLocal(reader.operand)
 		? reader.operand
 		: undefined;
 }
@@ -191,26 +209,40 @@ export interface ScriptPlacement {
 	readonly isEval: boolean;
 	/** Whether the program gets the value of its last statement. */
 	readonly completes: boolean;
+	/** For a direct `eval`: what there is around it. */
+	readonly layout?: EvalScopeLayout | undefined;
 	/** Without any the script shares nothing: strict `eval` is like the body of a function. */
 	readonly declarations?: ScriptDeclarations;
 }
 
 /** Lowers what the body of a script does besides running its statements. */
 export class ScriptBody {
-	readonly #builder: SsaBuilder;
+	readonly #user: NameUser;
 	readonly #placement: ScriptPlacement;
-	/** For `eval`: what it has declared so far. */
+	readonly #caller: CallerEnvironment | undefined;
+	/** Where the variables are of the function that calls `eval`. */
+	readonly #variables: EvalScopeEnvironment | undefined;
+	/** For `eval` that declares names of the global object: what it has declared so far. */
 	readonly #declared: Array<number> = [];
 	#functions = 0;
-	/** For `eval`: an object with the names of functions in blocks that it may give to a `var`. */
+	#isStarted = false;
+	/** For the same `eval`: an object with the functions in blocks that it may give to a `var`. */
 	#allowed: number | undefined;
 	/** The variable for the value of the script, if that is of use. */
 	readonly completion: number | undefined;
 
-	constructor(builder: SsaBuilder, placement: ScriptPlacement) {
-		this.#builder = builder;
+	constructor(
+		user: NameUser,
+		placement: ScriptPlacement,
+		caller: CallerEnvironment | undefined,
+	) {
+		this.#user = user;
 		this.#placement = placement;
-		if (placement.completes) this.completion = builder.newVariable();
+		this.#caller = caller;
+		const { layout } = placement;
+		if (layout?.variableEnvironment !== undefined)
+			this.#variables = layout.environments[layout.variableEnvironment]!;
+		if (placement.completes) this.completion = user.builder.newVariable();
 		if (placement.isEval) this.complete(undefined, placement.entry);
 	}
 
@@ -221,49 +253,76 @@ export class ScriptBody {
 
 	/** Has the script end with `value`, or with undefined, unless something after it has a value. */
 	complete(value: number | undefined, position: number): void {
-		writeCompletion(this.#builder, this.completion, value, position);
+		writeCompletion(this.#user.builder, this.completion, value, position);
 	}
 
 	/** Returns the value of the script, if that is of use. */
 	finish(): void {
-		emitScriptCompletion(this.#builder, this.completion);
+		emitScriptCompletion(this.#user.builder, this.completion);
 	}
 
-	/** Takes the next function of `eval`, all of which are there before it declares anything. */
-	addFunction(value: number): void {
+	/** Adds the `var`s to the variables of the function that calls `eval`, before any function. */
+	startFunctions(): void {
+		const { declarations, entry } = this.#placement;
+		if (this.#isStarted || this.#variables === undefined || declarations === undefined)
+			return;
+		this.#isStarted = true;
+		const { builder } = this.#user;
+		const { bindings, variables } = this.#variables;
+		if (variables === undefined) throw new Error("sloppy eval has no variable record");
+		const record = this.#caller!.at(this.#user, variables, entry);
+		const known = new Set(bindings.map(({ name }) => name));
+		for (const name of new Set([...declarations.vars, ...declarations.blockFunctions]))
+			if (!known.has(name)) emitEvalRecordDeclaration(builder, record, name, entry);
+	}
+
+	/** Takes the next function of `eval`, whose name is at `nameAt`. */
+	addFunction(value: number, nameAt: number): void {
 		const { declarations, entry } = this.#placement;
 		const name = declarations!.functions[this.#functions++]!;
-		appendScriptDeclaration(
-			this.#builder,
-			this.#declared,
-			ScriptDeclaration.function,
-			name,
-			value,
-			entry,
-		);
+		if (this.#variables !== undefined) this.#assign(name, value, nameAt, entry);
+		else
+			appendScriptDeclaration(
+				this.#user.builder,
+				this.#declared,
+				ScriptDeclaration.function,
+				name,
+				value,
+				entry,
+			);
 	}
 
 	/** Declares the names of the script, which can fail before any of its statements runs. */
 	declare(): void {
 		const { declarations, entry, isEval } = this.#placement;
 		if (declarations === undefined) return;
-		if (isEval)
+		const { builder } = this.#user;
+		if (this.#variables !== undefined) this.startFunctions();
+		else if (isEval)
 			this.#allowed = emitGlobalEvalDeclarations(
-				this.#builder,
+				builder,
 				this.#declared,
 				declarations.vars,
 				declarations.blockFunctions,
 				entry,
 			);
 		else {
-			emitScriptDeclarations(this.#builder, declarations, entry);
+			emitScriptDeclarations(builder, declarations, entry);
 			this.complete(undefined, entry);
 		}
 	}
 
-	/** Gives the function called `name` in a block to the `var` of that name, if it has one. */
-	shareBlockFunction(name: string, position: number, read: () => number): void {
-		const builder = this.#builder;
+	/**
+	 * Gives the function in a block at `position`, whose `name` is at `nameAt`, to the `var` of
+	 * that name if there is one.
+	 */
+	shareBlockFunction(
+		name: string,
+		nameAt: number,
+		position: number,
+		read: () => number,
+	): void {
+		const { builder } = this.#user;
 		const { declarations, isEval } = this.#placement;
 		const { blockFunctions, blockVars } = declarations!;
 		if (!blockFunctions.has(name)) return;
@@ -272,9 +331,9 @@ export class ScriptBody {
 				builder,
 				name,
 				this.#allowed,
-				position,
+				nameAt,
 				() => {
-					emitGlobalWrite(builder, name, position, read(), false);
+					this.#assign(name, read(), nameAt, position);
 				},
 				position,
 			);
@@ -282,5 +341,25 @@ export class ScriptBody {
 			const flag = blockVars.find((each) => each.name === name)?.slot;
 			emitScriptBlockFunction(builder, name, flag, read, false, position);
 		}
+	}
+
+	/** Assigns to a name that `eval` declares, wherever the `var`s of its caller are. */
+	#assign(name: string, value: number, nameAt: number, position: number): void {
+		const { builder } = this.#user;
+		if (this.#variables === undefined) {
+			emitGlobalWrite(builder, name, position, value, false);
+			return;
+		}
+		const { bindings, variables } = this.#variables;
+		const binding = bindings.find((each) => each.name === name);
+		if (binding !== undefined)
+			this.#caller!.write(this.#user, binding, value, nameAt, position);
+		else
+			emitRuntime(builder, "withSetBinding", position, [
+				this.#caller!.at(this.#user, variables!, position),
+				emitString(builder, name, nameAt),
+				value,
+				builder.emit(Op.Boolean, position, 0),
+			]);
 	}
 }

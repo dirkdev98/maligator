@@ -8,6 +8,8 @@ import type {
 	SyntaxWalkRole,
 	WalkWork,
 } from "../compiler/frontend-profile.ts";
+import { addParseWork, noParseWork } from "../compiler/frontend/parse-work.ts";
+import type { ParseWork } from "../compiler/frontend/parse-work.ts";
 
 export class SourceProfile implements FrontendProfile {
 	data: FrontendSourceStats;
@@ -85,6 +87,10 @@ export class SourceProfile implements FrontendProfile {
 	retainSource(input: string, lowered: string): void {
 		this.data.retainedSourceCodeUnits =
 			input.length + (input === lowered ? 0 : lowered.length);
+	}
+
+	bodies(): ParseWork {
+		return (this.data.bodies ??= noParseWork());
 	}
 
 	get erasureMs(): number {
@@ -182,6 +188,17 @@ function sourceWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 	return { grammarEntries, sources, screens, syntaxWalks };
 }
 
+function bodyWork(profiles: ReadonlyArray<FrontendSourceStats>): ParseWork | undefined {
+	const total = noParseWork();
+	let isParsed = false;
+	for (const { bodies } of profiles) {
+		if (bodies === undefined) continue;
+		isParsed = true;
+		addParseWork(total, bodies);
+	}
+	return isParsed ? total : undefined;
+}
+
 function phaseWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 	const grammarTimeMs = goalTable(() => 0);
 	const analyzeStageMs: Record<string, number> = {};
@@ -263,6 +280,7 @@ export class FrontendTrace {
 		};
 		return {
 			...sourceWork([...discovery, ...jobs]),
+			bodies: bodyWork(jobs),
 			grammarTimeMs: {
 				discovery: phases.discovery.grammarTimeMs,
 				inline: phases.inline.grammarTimeMs,

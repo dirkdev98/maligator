@@ -1,0 +1,442 @@
+import {
+	LOCKED_FUNCTIONS,
+	LOCKED_MEMBERS,
+	LOCKED_PROTOTYPES,
+} from "../locked-members.generated.ts";
+import type { LockedWrite } from "../locked-writes.ts";
+import { locate } from "../lowered-declaration.ts";
+import type { ModuleBinding } from "../module-names.ts";
+import { BodyReader, Header, HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import type { FunctionHir, SealedBody } from "./hir.ts";
+import { moduleOpAt } from "./module-operands.ts";
+import type { ProgramBody } from "./module-syntax.ts";
+import type { NameTable } from "./names.ts";
+import type { ParsedFunction } from "./parser.ts";
+
+type Truth = boolean | undefined;
+
+interface Value {
+	readonly path?: string;
+	readonly text?: string;
+	readonly literal?: true;
+	readonly typeOf?: string;
+	readonly nullish?: true;
+	readonly nullLiteral?: true;
+	readonly truth?: boolean;
+	readonly at?: number;
+	readonly update?: number;
+	readonly fields?: number;
+	readonly pattern?: true;
+}
+
+const UNKNOWN: Value = {};
+const PATTERN_INPUT: Value = { pattern: true };
+const DEFINES = new Set([
+	"Object.defineProperty",
+	"Reflect.defineProperty",
+	"Reflect.set",
+]);
+const EXTENDS = new Set(["Object.assign", "Object.defineProperties"]);
+const REPARENTS = new Set(["Object.setPrototypeOf", "Reflect.setPrototypeOf"]);
+const INITIALS = new Set([...LOCKED_MEMBERS.keys()].map((name) => name[0]));
+const NAME = `([${[...INITIALS].join("")}]\\w*)`;
+const MEMBERS = String.raw`(?:\s*\.\s*\w+|\s*\[\s*["'][^"'\]]*["']\s*\])*`;
+const WRITE = new RegExp(
+	[
+		String.raw`(?:\+\+|--|\bdelete\b|\b(?:Object|Reflect)\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)\s*\()\s*${NAME}`,
+		String.raw`\b${NAME}${MEMBERS}\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
+	].join("|"),
+	"g",
+);
+
+function member(object: string | undefined, key: string | undefined): string | undefined {
+	if (object === undefined || key === undefined) return undefined;
+	if (object !== "globalThis") return `${object}.${key}`;
+	return LOCKED_MEMBERS.has(key) ? key : undefined;
+}
+
+function refused(object: string | undefined, key: string | undefined, adds: boolean) {
+	if (object === undefined || key === undefined) return undefined;
+	if (object === "globalThis") return member(object, key);
+	const dot = object.indexOf(".");
+	if (dot < 0)
+		return LOCKED_MEMBERS.get(object)?.split(" ").includes(key)
+			? member(object, key)
+			: undefined;
+	return adds &&
+		object.slice(dot) === ".prototype" &&
+		LOCKED_MEMBERS.get(object.slice(0, dot))?.split(" ").includes("prototype") &&
+		key !== "__proto__"
+		? member(object, key)
+		: undefined;
+}
+
+function kind(path: string | undefined): string | undefined {
+	if (path === undefined) return undefined;
+	const dot = path.lastIndexOf(".");
+	const owner = dot < 0 ? "globalThis" : path.slice(0, dot);
+	if (
+		LOCKED_FUNCTIONS.get(owner)
+			?.split(" ")
+			.includes(path.slice(dot + 1))
+	)
+		return "function";
+	return LOCKED_PROTOTYPES.has(path) ? "object" : undefined;
+}
+
+function has(object: Value, key: Value): Truth {
+	return kind(member(object.path, key.text)) === undefined ? undefined : true;
+}
+
+function truth(value: Value): Truth {
+	return value.truth ?? (kind(value.path) === undefined ? undefined : true);
+}
+
+function equal(tested: Value, other: Value): Truth {
+	if (tested.typeOf !== undefined && other.literal) return tested.typeOf === other.text;
+	if (kind(tested.path) !== undefined && other.nullish) return false;
+	return undefined;
+}
+
+export interface LockedWriteSite {
+	/** Absolute syntax start and parser-recorded ordinal for the diagnostic. */
+	readonly start: number;
+	readonly order: number;
+}
+
+/** A write is reported only when its base resolves to a locked global. */
+export function moduleLockedWrites(
+	source: string,
+	program: ProgramBody,
+	functions: ReadonlyArray<ParsedFunction>,
+	names: NameTable,
+	scope: ReadonlyMap<string, ModuleBinding>,
+	sites?: ReadonlyMap<SealedBody, ReadonlyMap<number, LockedWriteSite>>,
+): ReadonlyArray<LockedWrite> {
+	let possible = false;
+	for (const [, target, assigned] of source.matchAll(WRITE))
+		if (LOCKED_MEMBERS.has(target ?? assigned ?? "")) {
+			possible = true;
+			break;
+		}
+	if (!possible) return [];
+	const writes: Array<
+		LockedWrite & {
+			readonly at: number;
+			readonly pc: number;
+			readonly order?: number;
+		}
+	> = [];
+	const frames: Array<{
+		readonly written: FunctionHir;
+		readonly origin: number;
+		readonly outer?: ReadonlyArray<string | undefined>;
+	}> = [
+		{ written: program, origin: 0 },
+		...functions.map((written) => ({ written, origin: written.start })),
+	];
+	for (let index = 0; index < frames.length; index++) {
+		const { written, origin, outer } = frames[index]!;
+		const reader = new BodyReader(written.body, names);
+		const stack: Array<Value> = [];
+		const links: Array<string | undefined> = [];
+		const guards: Array<{
+			readonly start: number;
+			readonly test: Truth;
+			skipped: boolean;
+			readonly prior: number;
+		}> = [];
+		let skipped = 0;
+		const pop = () => stack.pop() ?? UNKNOWN;
+		const pathOf = (slot: number) => {
+			if (slot >= 0) return undefined;
+			if (outer !== undefined) return outer[~slot];
+			const name = reader.bindingName(slot);
+			return !scope.has(name) && LOCKED_MEMBERS.has(name) ? name : undefined;
+		};
+		const report = (target: string | undefined, start: number, pc: number) => {
+			if (target === undefined || skipped > 0) return;
+			const site = sites?.get(written.body)?.get(pc);
+			const at = site?.start ?? start;
+			const { line, column } = locate(program.lineStarts, at);
+			writes.push({ target, at, pc, order: site?.order, line, column: column + 1 });
+		};
+		while (reader.next()) {
+			const { op, operand, pc } = reader;
+			const at = origin + reader.position;
+			switch (op) {
+				case HirOp.Link:
+					links.push(pathOf(operand));
+					break;
+				case HirOp.Function: {
+					const outer = links.splice(0);
+					if (skipped === 0)
+						frames.push({ written: written.functions[operand]!, origin: at, outer });
+					stack.push(UNKNOWN);
+					break;
+				}
+				case HirOp.ReadBinding:
+				case HirOp.ProbeBinding:
+				case HirOp.BindingTarget:
+				case HirOp.CalleeBinding:
+				case HirOp.EscapedCalleeBinding: {
+					const path = pathOf(operand);
+					stack.push(
+						path === undefined
+							? UNKNOWN
+							: path === "undefined"
+								? { path, at, nullish: true }
+								: { path, at },
+					);
+					break;
+				}
+				case HirOp.String:
+					stack.push({ text: reader.name(operand), literal: true, at });
+					break;
+				case HirOp.Null:
+					stack.push({ nullish: true, nullLiteral: true, literal: true, at });
+					break;
+				case HirOp.SmallInt:
+				case HirOp.Number:
+				case HirOp.Boolean:
+				case HirOp.BigInt:
+					stack.push({ literal: true, at });
+					break;
+				case HirOp.RegExp:
+				case HirOp.SharedRegExp:
+				case HirOp.ReceiverRegExp:
+				case HirOp.RuntimeRegExp:
+					pop();
+					stack.push({ literal: true, at });
+					break;
+				case HirOp.GetNamed:
+				case HirOp.PeekNamed:
+				case HirOp.GetElement:
+				case HirOp.PeekElement:
+				case HirOp.ElementMethod: {
+					const named = op === HirOp.GetNamed || op === HirOp.PeekNamed;
+					const key = named ? { text: reader.name(operand) } : pop();
+					const object = pop();
+					if (
+						op === HirOp.PeekNamed ||
+						op === HirOp.PeekElement ||
+						op === HirOp.ElementMethod
+					)
+						stack.push(object);
+					if (op === HirOp.PeekElement) stack.push(key);
+					stack.push({ path: member(object.path, key.text), at: object.at ?? at });
+					break;
+				}
+				case HirOp.NamedTarget:
+				case HirOp.BindingName:
+					break;
+				case HirOp.TypeOf:
+					stack.push({ typeOf: kind(pop().path), at });
+					break;
+				case HirOp.Not: {
+					const found = truth(pop());
+					stack.push({ truth: found === undefined ? undefined : !found, at });
+					break;
+				}
+				case HirOp.Void:
+					pop();
+					stack.push({ nullish: true, at });
+					break;
+				case HirOp.PatternElement:
+				case HirOp.PatternRest:
+				case HirOp.LoopValue:
+					stack.push(PATTERN_INPUT);
+					break;
+				case HirOp.DefaultValue:
+					break;
+				case HirOp.EndDefault:
+					pop();
+					break;
+				case HirOp.Eq:
+				case HirOp.Ne:
+				case HirOp.StrictEq:
+				case HirOp.StrictNe:
+				case HirOp.HasProperty: {
+					const right = pop();
+					const left = pop();
+					const same =
+						op === HirOp.HasProperty
+							? has(right, left)
+							: (equal(left, right) ?? equal(right, left));
+					stack.push({
+						truth:
+							same === undefined
+								? undefined
+								: op === HirOp.Ne || op === HirOp.StrictNe
+									? !same
+									: same,
+					});
+					break;
+				}
+				case HirOp.If:
+				case HirOp.Choose:
+				case HirOp.And:
+				case HirOp.Or:
+				case HirOp.Coalesce: {
+					const value = pop();
+					const test = truth(value);
+					const hides =
+						op === HirOp.Coalesce ? test !== undefined : test === (op === HirOp.Or);
+					guards.push({ start: pc, test, skipped: hides, prior: skipped });
+					skipped += Number(hides);
+					if (op !== HirOp.If) stack.push(value);
+					break;
+				}
+				case HirOp.Else:
+				case HirOp.Otherwise: {
+					const guard = guards.at(-1)!;
+					guard.skipped = guard.test === true;
+					skipped = guard.prior + Number(guard.skipped);
+					if (op === HirOp.Otherwise) {
+						const yes = pop();
+						pop();
+						stack.push(yes);
+					}
+					break;
+				}
+				case HirOp.EndIf:
+				case HirOp.EndChoose:
+				case HirOp.EndLogical: {
+					const guard = guards.pop()!;
+					skipped = guard.prior;
+					if (op !== HirOp.EndIf) {
+						const right = pop();
+						const left = pop();
+						const rightTruth = truth(right);
+						const leftTruth = truth(left);
+						let value: Truth;
+						if (op === HirOp.EndLogical) {
+							const logical = moduleOpAt(reader, guard.start);
+							reader.seek(pc);
+							const decides = logical === HirOp.Or;
+							value =
+								logical === HirOp.Coalesce || leftTruth === decides
+									? leftTruth
+									: leftTruth !== undefined || rightTruth === decides
+										? rightTruth
+										: undefined;
+						}
+						stack.push({ truth: value });
+					}
+					break;
+				}
+				case HirOp.PrefixUpdate:
+				case HirOp.PostfixUpdate: {
+					const value = pop();
+					if (op === HirOp.PostfixUpdate) stack.push(value);
+					stack.push({ ...value, update: op === HirOp.PrefixUpdate ? at : value.at });
+					break;
+				}
+				case HirOp.SetBinding:
+				case HirOp.UpdateBinding:
+				case HirOp.WriteBinding:
+				case HirOp.DeleteBinding: {
+					const value = pop();
+					const old =
+						op === HirOp.SetBinding || op === HirOp.UpdateBinding ? pop() : UNKNOWN;
+					const start = op === HirOp.DeleteBinding ? at : (value.update ?? old.at ?? at);
+					const logical =
+						pc + 1 < reader.header(Header.operations) &&
+						moduleOpAt(reader, pc + 1) === HirOp.EndLogical &&
+						reader.operand === 1;
+					reader.seek(pc);
+					if (!logical && !value.pattern) report(pathOf(operand), start, pc);
+					stack.push(UNKNOWN);
+					break;
+				}
+				case HirOp.SetNamed:
+				case HirOp.SetElement:
+				case HirOp.UpdateNamed:
+				case HirOp.UpdateElement:
+				case HirOp.DeleteProperty: {
+					const removes = op === HirOp.DeleteProperty;
+					const named = op === HirOp.SetNamed || op === HirOp.UpdateNamed;
+					const value = removes ? UNKNOWN : pop();
+					if (op === HirOp.UpdateNamed || op === HirOp.UpdateElement) pop();
+					const key = named ? reader.name(operand) : pop().text;
+					const object = pop();
+					if (!value.pattern)
+						report(
+							refused(object.path, key, !removes),
+							removes ? at : (value.update ?? object.at ?? at),
+							pc,
+						);
+					stack.push(UNKNOWN);
+					break;
+				}
+				case HirOp.Call:
+				case HirOp.CallMethod:
+				case HirOp.SpreadCall:
+				case HirOp.SpreadMethod: {
+					const first = Math.max(0, stack.length - operand);
+					const target = stack[first] ?? UNKNOWN;
+					const key = stack[first + 1] ?? UNKNOWN;
+					stack.length = first;
+					const callee = pop();
+					const receiver =
+						op === HirOp.CallMethod || op === HirOp.SpreadMethod ? pop() : UNKNOWN;
+					const path = callee.path;
+					let result: Truth;
+					if (path !== undefined) {
+						const object = target.path;
+						if (DEFINES.has(path))
+							report(refused(object, key.text, true), callee.at ?? at, pc);
+						else if (
+							object !== undefined &&
+							REPARENTS.has(path) &&
+							(object.endsWith(".prototype") ||
+								(!object.includes(".") && object !== "globalThis")) &&
+							(key.nullLiteral || key.path !== undefined
+								? (key.nullLiteral ? null : key.path) !== LOCKED_PROTOTYPES.get(object)
+								: true)
+						)
+							report(`the prototype of ${object}`, callee.at ?? at, pc);
+						else if (
+							object?.endsWith(".prototype") &&
+							EXTENDS.has(path) &&
+							(key.fields ?? 0) > 0
+						)
+							report(object, callee.at ?? at, pc);
+						else if (
+							path === "Object.hasOwn" ||
+							path === "Object.prototype.hasOwnProperty.call"
+						)
+							result = has(target, key);
+						else if (path.endsWith(".hasOwnProperty")) result = has(receiver, target);
+					}
+					stack.push({ truth: result });
+					break;
+				}
+				case HirOp.Object:
+					stack.push({ fields: Number(operand > 1), at });
+					break;
+				case HirOp.ObjectField:
+				case HirOp.ObjectName:
+				case HirOp.EndObject:
+				case HirOp.SpreadCallText:
+				case HirOp.ArrayMethodText:
+				case HirOp.Chain:
+				case HirOp.ChainLink:
+					break;
+				case HirOp.ObjectKey:
+				case HirOp.EndObjectField:
+					pop();
+					break;
+				default: {
+					const operation = OPERATIONS[op]!;
+					stack.length = Math.max(0, stack.length - popsOf(operation, operand));
+					for (let push = 0; push < operation.pushes; push++) stack.push(UNKNOWN);
+				}
+			}
+		}
+	}
+	if (sites !== undefined && writes.every(({ order }) => order !== undefined))
+		writes.sort((left, right) => (left.order ?? 0) - (right.order ?? 0));
+	else writes.sort((left, right) => left.at - right.at || right.pc - left.pc);
+	return writes.map(({ line, column, target }) => ({ line, column, target }));
+}

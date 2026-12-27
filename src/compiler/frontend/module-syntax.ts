@@ -39,7 +39,7 @@ interface ExportBinding {
 export interface ModuleRequest {
 	readonly specifier: string;
 	readonly start: number;
-	readonly attributes?: ReadonlyMap<string, string>;
+	readonly attributes?: ReadonlyArray<readonly [name: string, value: string]>;
 }
 
 export interface StaticImport {
@@ -73,6 +73,7 @@ export interface ModuleStatement {
 	readonly from: number;
 	readonly to: number;
 	readonly exported: boolean;
+	readonly classDeclaration?: true;
 }
 
 export interface WrittenDeclarator {
@@ -82,6 +83,8 @@ export interface WrittenDeclarator {
 	readonly from: number;
 	readonly to: number;
 	readonly resource?: true;
+	readonly pattern?: ReadonlyArray<readonly [from: number, to: number]>;
+	readonly enumCallStart?: number;
 }
 
 export interface DynamicImport {
@@ -97,15 +100,25 @@ export interface ProgramBody extends FunctionHir {
 	readonly statements: ReadonlyArray<ModuleStatement>;
 	readonly directives: ReadonlyArray<number>;
 	readonly declarators?: ReadonlyArray<WrittenDeclarator>;
+	readonly enumSyntax?: true;
 	readonly links: ReadonlyArray<ModuleLink>;
 	readonly lineStarts: Int32Array;
 	readonly dynamicImports?: ReadonlyArray<DynamicImport>;
 	readonly importMeta?: number;
+	/** The number of tagged-template sites visited before the first metadata use. */
+	readonly importMetaSiteIndex?: number;
 	readonly templates?: ReadonlyArray<number>;
 	readonly topLevelAwait?: true;
 	readonly loaderSyntax?: true;
+	readonly embedCalls?: ReadonlyArray<readonly [number, EmbedCallSpan]>;
 	/** What a script declares for code outside of it, which strict `eval` doesn't. */
 	readonly shared?: SharedDeclarations;
+}
+
+export interface EmbedCallSpan {
+	readonly start: number;
+	readonly end: number;
+	readonly optional: boolean;
 }
 
 /** The parser's erasure hooks are also used inside the module's lists. */
@@ -296,7 +309,7 @@ export class ModuleSyntax {
 			}
 			this.#expect(Token.CloseBrace);
 		}
-		return { specifier, start, attributes };
+		return { specifier, start, attributes: attributes && [...attributes] };
 	}
 
 	#sourcePhase(): boolean {

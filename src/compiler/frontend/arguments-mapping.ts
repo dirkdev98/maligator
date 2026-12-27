@@ -166,6 +166,7 @@ type Use = (typeof Use)[keyof typeof Use];
 
 const READS: ReadonlySet<number> = new Set([
 	HirOp.ReadBinding,
+	HirOp.PeekBinding,
 	HirOp.ProbeBinding,
 	HirOp.CalleeBinding,
 	HirOp.BindingTarget,

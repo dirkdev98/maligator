@@ -1,4 +1,5 @@
 import { VerificationError } from "../verify-ssa.ts";
+import { VisibleKind } from "./closure-plan.ts";
 import {
 	BODY_FLAGS,
 	BodyFlag,
@@ -8,6 +9,7 @@ import {
 	HirOp,
 	isLexical,
 	LocalKind,
+	MemberKind,
 	OperandKind,
 	OPERATIONS,
 	outerNames,
@@ -29,7 +31,19 @@ interface Region {
 	readonly statementBase: number;
 	literalState: number | undefined;
 	hasSubstitution: boolean;
+	/** How far a class is, as a `ClassState`. */
+	classState: number;
 }
+
+const ClassState = {
+	heritage: 0,
+	/** Between two elements. */
+	elements: 1,
+	/** After the name of an element. */
+	named: 2,
+	/** After all elements, once it has its own name. */
+	complete: 3,
+} as const;
 
 /** A value on the stack that only some operations can take. */
 interface Reserved {
@@ -123,6 +137,9 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		fail("an arrow function can't be a method or generator or have a receiver");
 	if (flags & BodyFlag.strict && flags & BodyFlag.boxesReceiver)
 		fail("strict code never makes an object of its receiver");
+	if ((flags & (BodyFlag.evalParameterVariables | BodyFlag.evalBodyVariables)) !== 0 &&
+		((flags & BodyFlag.containsDirectEval) === 0 || (flags & BodyFlag.strict) !== 0))
+		fail("an eval variable record requires sloppy direct eval");
 	/** Whether a generator has got to its statements. */
 	let hasStarted = !isGenerator;
 	if (!isName(field(Header.name))) fail("the function has no name");
@@ -130,6 +147,8 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	if (field(Header.entry) >= length) fail("the entry lies outside the function");
 	/** How many locals are the object of the arguments. */
 	let objects = 0;
+	/** How many are the `this` of a derived constructor. */
+	let receivers = 0;
 	/** The lexical locals whose declaration is still to come, and the functions without any. */
 	const undeclared = new Set<number>();
 	for (let slot = 0; slot < locals; slot++) {
@@ -138,12 +157,13 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		if (!isName(reader.localName(slot))) fail(`local ${slot} has no name`);
 		if (kind > LocalKind.arguments) fail(`local ${slot} has no kind`);
 		if (kind === LocalKind.arguments) objects++;
+		if (kind === LocalKind.receiver) receivers++;
 		if (slot < field(Header.parameters) && kind !== LocalKind.variable)
 			fail(`parameter ${slot} is no variable`);
 		if (kind === LocalKind.self && (isArrow || slot !== locals - 1))
 			fail(`local ${slot} can't be the function itself`);
 		if (isLexical(kind) || kind === LocalKind.function) undeclared.add(slot);
-		else if (scope !== 0 && (flags & BodyFlag.parameterDefaults) === 0)
+		else if (!reader.isOwnLocal(slot) && (flags & (BodyFlag.parameterDefaults | BodyFlag.staticBlocks)) === 0)
 			fail(`local ${slot} is in a block`);
 		if (!inRange(reader.localPosition(slot), length))
 			fail(`local ${slot} lies outside the function`);
@@ -153,6 +173,8 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 
 	if (objects !== Number((flags & BodyFlag.arguments) !== 0))
 		fail(`${objects} locals are the object of the arguments`);
+	if (receivers !== Number((flags & BodyFlag.derivedConstructor) !== 0))
+		fail(`${receivers} locals are the receiver`);
 
 	const outside = new Set<number>();
 	for (let slot = 0; slot < outers; slot++) {
@@ -186,6 +208,8 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 	const targets: Array<Region> = [];
 	/** Those on the stack, highest last. */
 	const reserved: Array<Reserved> = [];
+	/** The places on the stack of the keys that are no value: private names, and those of `super`. */
+	const keys: Array<{ readonly at: number; readonly op: number }> = [];
 	let height = 0;
 	let highest = 0;
 	let boundParameters = 0;
@@ -199,9 +223,13 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			op === HirOp.ReceiverRegExp) &&
 			(before !== HirOp.RegExpPattern || (op === HirOp.ReceiverRegExp && height < 3)))
 			fail(`@${pc}: ${name} has no pattern or receiver`);
-		if ((op === HirOp.SpreadCall || op === HirOp.SpreadMethod || op === HirOp.SpreadConstruct) &&
+		if ((op === HirOp.SpreadCall || op === HirOp.SpreadMethod || op === HirOp.SpreadConstruct ||
+			op === HirOp.EvalSpreadCall) &&
 			(before !== HirOp.SpreadCallText || operand === 0 || !(flags & BodyFlag.spreadArguments)))
 			fail(`@${pc}: ${name} has no spread argument list`);
+		if (op >= HirOp.EvalCallee && op <= HirOp.EvalSpreadCall &&
+			!(flags & BodyFlag.containsDirectEval))
+			fail(`@${pc}: ${name} has no direct eval flag`);
 		if (op === HirOp.EndMethodChain &&
 			((before !== HirOp.PeekNamed && before !== HirOp.ElementMethod) ||
 				(flags & BodyFlag.chainedMethod) === 0))
@@ -227,13 +255,19 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		const isOuter = operation.operand === OperandKind.binding && operand < 0;
 		if (isOuter ? !inRange(~operand, outers) : !inRange(operand, size))
 			fail(`@${pc}: ${name} ${operand}`);
+		if (op === HirOp.EvalCallee && reader.bindingName(operand) !== "eval")
+			fail(`@${pc}: ${name} without an eval identifier`);
+		if (op === HirOp.With &&
+			((flags & BodyFlag.containsWith) === 0 || (flags & BodyFlag.strict) !== 0))
+			fail(`@${pc}: ${name} outside a sloppy with body`);
 		if (!inRange(reader.position, length)) fail(`@${pc}: outside the function`);
 		const pops = popsOf(operation, operand);
 		if (height < pops) fail(`@${pc}: ${name} finds ${height} values`);
 		if (operation.operand === OperandKind.depth && height <= operand)
 			fail(`@${pc}: ${name} looks below ${height} values`);
 		if (operation.operand === OperandKind.name && op !== HirOp.String &&
-			op !== HirOp.ObjectName && op !== HirOp.PatternKey && op !== HirOp.TemplateString &&
+			op !== HirOp.ObjectName && op !== HirOp.MemberName && op !== HirOp.PatternKey &&
+			op !== HirOp.TemplateString &&
 			op !== HirOp.TemplateText && op !== HirOp.TemplateRaw && op !== HirOp.RegExpPattern &&
 			!isName(operand))
 			fail(`@${pc}: ${name} of text with half a character`);
@@ -253,12 +287,27 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			fail(`@${pc}: ${name} without a disposal scope`);
 		if (op === HirOp.ArrayPattern && operand > PatternBinding.assign)
 			fail(`@${pc}: ${name} has no binding mode`);
+		if (op === HirOp.CallUpdate && (operand < 0 || operand > 3))
+			fail(`@${pc}: ${name} has no update mode`);
 		if (op === HirOp.Pattern) {
 			reader.next();
 			if (reader.op !== HirOp.ObjectPattern && reader.op !== HirOp.ArrayPattern)
 				fail(`@${pc}: ${name} has no object or array`);
 			reader.seek(pc);
 		}
+		if (op === HirOp.ClassName && !undeclared.delete(operand))
+			fail(`@${pc}: local ${operand} is declared twice`);
+		if (op === HirOp.DerivedThis || op === HirOp.SuperCall) {
+			const isReceiver = operand < 0
+				? reader.bindingName(operand) === "this"
+				: reader.localKind(operand) === LocalKind.receiver;
+			if (!isReceiver) fail(`@${pc}: ${name} of another binding`);
+		}
+		if ((before === HirOp.SuperTarget && op !== HirOp.Array) ||
+			(op === HirOp.SuperCall && before !== HirOp.EndArray))
+			fail(`@${pc}: ${name} has no arguments of super`);
+		if ((op === HirOp.FieldValue) !== ((flags & BodyFlag.fieldInitializer) !== 0 && pc === field(Header.operations) - 1))
+			fail(`@${pc}: ${name} at the end of an initializer`);
 		if (op === HirOp.InitializeBinding || op === HirOp.LoopTdz) {
 			const kind = reader.localKind(operand);
 			if (op === HirOp.LoopTdz && !isLexical(kind)) fail(`@${pc}: ${name} of a variable`);
@@ -310,18 +359,38 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 		const isOfTarget = op === HirOp.SetBinding || op === HirOp.DeleteBinding;
 		if (isOfTarget && first?.operand !== operand)
 			fail(`@${pc}: ${name} without its target`);
+		if ((op === HirOp.EvalCall || op === HirOp.EvalSpreadCall) &&
+			first?.operation !== OPERATIONS[HirOp.EvalCallee])
+			fail(`@${pc}: ${name} without its saved callee`);
 		if (operation.takenBy) reserved.push({ height, operation, operand });
+		let key: (typeof keys)[number] | undefined;
+		while (keys.length > 0 && keys.at(-1)!.at >= height - pops) {
+			key = keys.pop()!;
+			const isPrivate = key.op === HirOp.PrivateKey;
+			const isTaken = op === HirOp.HasPrivate
+				? isPrivate && key.at === height - pops
+				: key.at === height - pops + 1 && takesKey(op);
+			if (!isTaken) fail(`@${pc}: ${name} takes a ${OPERATIONS[key.op]!.name}`);
+			if (op === HirOp.PeekElement) {
+				keys.push(key);
+				break;
+			}
+		}
+		if (op === HirOp.PrivateKey) keys.push({ at: height, op });
+		else if (op === HirOp.SuperKey) keys.push({ at: height - 1, op });
+		else if (op === HirOp.HasPrivate && key === undefined) fail(`@${pc}: ${name} without a name`);
 		if (operation.within !== undefined && regions.at(-1)?.start !== operation.within)
 			fail(`@${pc}: ${name} in no region of its own`);
 		/** The region that it is in, or that it ends. What an end takes isn't taken in it. */
 		const region = regions.at(-1);
 		if ((op >= HirOp.Array && op <= HirOp.EndTaggedMethod) || region?.literalState !== undefined)
 			checkLiteralOp(reader, region, fail);
+		if (region?.start === HirOp.Class) checkClassOp(reader, region, fail);
 		if (region?.start === HirOp.Switch && op !== HirOp.Case && op !== HirOp.DefaultBody && op !== HirOp.EndSwitch)
 			fail(`@${pc}: ${name} outside a switch clause`);
-		if (op === HirOp.PatternElement || op === HirOp.PatternRest || op === HirOp.LoopValue) {
+		if (op === HirOp.PatternElement || op === HirOp.PatternRest || op === HirOp.LoopValue || op === HirOp.LoopCallTarget) {
 			const host = (region?.start === HirOp.PatternSource ? regions.at(-2) : region)?.start;
-			const valid = op === HirOp.LoopValue
+			const valid = op === HirOp.LoopValue || op === HirOp.LoopCallTarget
 				? host === HirOp.ForIn || host === HirOp.ForOf || host === HirOp.ForAwaitOf
 				: host === HirOp.Pattern;
 			if (!valid) fail(`@${pc}: ${name} has no source region`);
@@ -349,7 +418,7 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 				region.start === HirOp.Chain || region.start === HirOp.Array ||
 				region.start === HirOp.Object || region.start === HirOp.ObjectField ||
 				region.start === HirOp.Template || region.start === HirOp.TaggedTemplate ||
-				region.start === HirOp.TaggedMethod || isAssignment;
+				region.start === HirOp.TaggedMethod || region.start === HirOp.Class || isAssignment;
 			const inputs = op === HirOp.EndMethodChain ? height - 2 : height - 1;
 			if (region.lowest < (takesValue ? inputs : region.height))
 				fail(`@${pc}: ${name} misses values from before`);
@@ -364,10 +433,11 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 				height,
 				lowest: height,
 				isLoop,
-				statementBase: op === HirOp.Pattern ? height : region?.statementBase ?? 0,
+				statementBase: op === HirOp.Pattern || op === HirOp.Static ? height : region?.statementBase ?? 0,
 				literalState: op === HirOp.Array || op === HirOp.Object || op === HirOp.Template ||
 					op === HirOp.TaggedTemplate || op === HirOp.TaggedMethod ? 0 : undefined,
 				hasSubstitution: false,
+				classState: ClassState.heritage,
 			};
 			regions.push(started);
 			if (isLoop !== undefined) targets.push(started);
@@ -431,7 +501,70 @@ function checkLiteralOp(reader: BodyReader, region: Region | undefined, fail: (r
 		op === HirOp.TemplateExpression) invalid();
 }
 
+/** Whether an operation takes a key above an object, which can be one that is no value. */
+function takesKey(op: number): boolean {
+	return (
+		op === HirOp.GetElement ||
+		op === HirOp.PeekElement ||
+		op === HirOp.ElementMethod ||
+		op === HirOp.SetElement ||
+		op === HirOp.UpdateElement ||
+		op === HirOp.AssignElement
+	);
+}
+
+function checkClassOp(
+	reader: BodyReader,
+	region: Region,
+	fail: (rule: string) => never,
+): void {
+	const { op, operand, pc } = reader;
+	const { classState: state } = region;
+	const move = (from: number, to: number) => {
+		if (state !== from) fail(`@${pc}: misplaced ${OPERATIONS[op]!.name} in a class`);
+		region.classState = to;
+	};
+	switch (op) {
+		case HirOp.ClassBody:
+			move(ClassState.heritage, ClassState.elements);
+			return;
+		case HirOp.MemberName:
+		case HirOp.PrivateMember:
+		case HirOp.MemberKey:
+			move(ClassState.elements, ClassState.named);
+			return;
+		case HirOp.Member: {
+			const kind = operand & 7;
+			if (kind > MemberKind.field) fail(`@${pc}: no member of kind ${kind}`);
+			const isNamed = kind !== MemberKind.constructor;
+			move(isNamed ? ClassState.named : ClassState.elements, ClassState.elements);
+			return;
+		}
+		case HirOp.Field:
+			move(ClassState.named, ClassState.elements);
+			return;
+		case HirOp.Static: {
+			reader.seek(pc + operand);
+			const isField = reader.op === HirOp.EndStaticField;
+			reader.seek(pc);
+			move(isField ? ClassState.named : ClassState.elements, ClassState.elements);
+			return;
+		}
+		case HirOp.ClassName:
+			move(ClassState.elements, ClassState.complete);
+			return;
+		case HirOp.EndClass:
+			if (state !== ClassState.complete) move(ClassState.elements, ClassState.complete);
+			return;
+		case HirOp.Link:
+		case HirOp.Function:
+			if (state === ClassState.elements || state === ClassState.named) return;
+	}
+	if (state !== ClassState.heritage) fail(`@${pc}: ${OPERATIONS[op]!.name} between two members`);
+}
+
 function inRange(value: number, size: number): boolean {
+
 	return value >= 0 && value < size;
 }
 
@@ -483,9 +616,26 @@ function planMistake(reader: BodyReader): string | undefined {
 		const op = words[at++]!;
 		const slot = words[at++]!;
 		if (!isDeclaration(op) || !inRange(slot, locals)) return `the plan hoists @${op} to ${slot}`;
-		if (reader.localScope(reader.operand) === 0) return `the plan hoists @${op}, which is in no block`;
+		if (reader.isOwnLocal(reader.operand)) return `the plan hoists @${op}, which is in no block`;
 		if (isLexical(reader.localKind(slot)) || slot === reader.operand)
 			return `the plan hoists @${op} to ${slot}, which is no variable`;
+	}
+	const visible = count(5);
+	if (visible < 0) return "the plan is cut off";
+	/** The locals that a scope shows, which all need a cell. */
+	const shown = new Set<number>();
+	for (let index = 0; index < visible; index++) {
+		const [, from = -1, to = -1, kind = -1] = words.slice(at, at + 4);
+		at += 4;
+		const slots = count(1);
+		if (slots < 0) return "the plan is cut off";
+		if (from < 0 || to < from || to > reader.header(Header.operations))
+			return `the plan shows a scope from @${from} to @${to}`;
+		for (const slot of words.slice(at, at + slots)) {
+			if (!inRange(slot, locals)) return `the plan shows local ${slot}`;
+			if (kind !== VisibleKind.self) shown.add(slot);
+		}
+		at += slots;
 	}
 	while (at < words.length) {
 		const op = words[at++]!;
@@ -502,5 +652,7 @@ function planMistake(reader: BodyReader): string | undefined {
 			made.add(each);
 		}
 	}
+	for (const slot of shown)
+		if (!planned.has(slot)) return `the plan shows local ${slot}, which has no cell`;
 	return undefined;
 }

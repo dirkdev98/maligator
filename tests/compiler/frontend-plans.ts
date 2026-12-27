@@ -28,13 +28,13 @@ export type FunctionNode =
 	| ESTree.ArrowFunctionExpression;
 
 /** The plan of a function, apart from its functions in blocks, and those of the ones in it. */
-export interface PlanTree extends Omit<ClosurePlan, "hoisted"> {
+export interface PlanTree extends Omit<ClosurePlan, "hoisted" | "visible"> {
 	readonly functions: ReadonlyArray<PlanTree>;
 }
 
 /** The plans that the binder has found. */
 export function foundPlans({ body, functions }: FunctionHir, names: NameTable): PlanTree {
-	const { hoisted: _, ...plan } = planOf(new BodyReader(body, names));
+	const { hoisted: _, visible: _visible, ...plan } = planOf(new BodyReader(body, names));
 	return { ...plan, functions: functions.map((each) => foundPlans(each, names)) };
 }
 

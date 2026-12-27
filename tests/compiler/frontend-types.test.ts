@@ -5,6 +5,7 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { Scanner } from "../../src/compiler/frontend/scanner.ts";
 import { Token } from "../../src/compiler/frontend/tokens.ts";
 import { TypeEdits, TypeSyntax } from "../../src/compiler/frontend/type-syntax.ts";
+import { compareFrontends, MODULE } from "./frontend-testing.ts";
 
 function input(text: string) {
 	const scanner = new Scanner(text, {
@@ -45,6 +46,29 @@ function input(text: string) {
 	scanner.scan();
 	return { scanner, types, edits, stripped: () => edits.render(text) };
 }
+
+test("replaying erasures keeps their original ranges after the parser rewinds", () => {
+	const text = "parcel: Cargo";
+	const { scanner, types, edits } = input(text);
+	scanner.scan();
+	expect(types.annotation()).toBe(true);
+	const replay = TypeEdits.of(edits.columns);
+	edits.rewind(0);
+	expect(replay.render(text)).toBe("parcel       ");
+});
+
+test("an assertion on a grouped iterable preserves the runtime source position", () => {
+	const source = `function collect(rows: unknown, append: (value: unknown) => void) {
+		for (const item of (rows ?? []) as Array<unknown>) append(item);
+	}`;
+	const result = compareFrontends(
+		source,
+		{ ...MODULE, dialect: "typescript" },
+		{ id: "sample.ts" },
+	);
+	expect(result.different).toEqual([]);
+	expect(result.same).toBe(1);
+});
 
 test("consumes nested generic closers without consuming the initializer", () => {
 	const { scanner, types, stripped } = input(": Bin<Box<Parcel>>= cargo");

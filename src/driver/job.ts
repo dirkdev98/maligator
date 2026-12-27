@@ -11,7 +11,7 @@ import { rejectionError } from "../compiler/frontend/entries-diagnostics.ts";
 import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../compiler/frontend/module.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
-import type { ParsedProgram } from "../compiler/frontend/parser.ts";
+import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
@@ -25,6 +25,7 @@ import { sha256, Store } from "../store/store.ts";
 import { SourceProfile } from "./frontend-trace.ts";
 import { inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
 import type {
+	CompileRequest,
 	FamilyOutput,
 	JobReply,
 	JobRequest,
@@ -33,6 +34,25 @@ import type {
 	OutputFault,
 	OutputRequest,
 } from "./protocol.ts";
+import { decodeResident, encodeResident } from "./resident-record.ts";
+import { ResidentSources } from "./resident-sources.ts";
+import type { EarlierVersion } from "./resident-sources.ts";
+
+/** A CommonJS module that is parsed, while the build looks for the names it re-exports. */
+interface AwaitingCommonJS {
+	readonly selected: { readonly parsed: ParsedProgram; readonly options: ParseOptions };
+	readonly before: EarlierVersion | undefined;
+}
+
+/** The blob of a version, and how many bytes of it weren't in the store. */
+interface StoredVersion {
+	readonly digest: string;
+	readonly written: number;
+}
+
+type CandidateResult =
+	| { readonly module: AnalyzedModule; readonly stored: StoredVersion | undefined }
+	| { readonly commonJSDiscovery: ReturnType<typeof detectCommonJSExports> };
 
 type UnplacedOutput = FamilyOutput extends infer Output
 	? Output extends unknown
@@ -52,7 +72,9 @@ export class JobHandler {
 	readonly #threadId: number;
 	readonly #fault: OutputFault | undefined;
 	readonly #resident = new Map<string, AnalyzedModule>();
-	readonly #awaitingCommonJS = new Map<string, ParsedProgram>();
+	readonly #awaitingCommonJS = new Map<string, AwaitingCommonJS>();
+	/** Unlike what is resident, these stay after a release, for the next build of a session. */
+	readonly #sources: ResidentSources;
 	#sourceProfiles?: WeakMap<AnalyzedModule, SourceProfile>;
 
 	constructor(
@@ -60,7 +82,9 @@ export class JobHandler {
 		threadId: number,
 		fault?: OutputFault,
 		staged?: StagedSegments,
+		sources = new ResidentSources(),
 	) {
+		this.#sources = sources;
 		this.#store = new Store(storeRoot, {
 			borrowed: true,
 			...(staged === undefined ? {} : { staged }),
@@ -74,7 +98,7 @@ export class JobHandler {
 		const key = `${request.moduleId}@${request.digest}`;
 		const module = this.#resident.get(key);
 		const frontend =
-			request.type === "compile"
+			request.type !== "emit"
 				? request.frontendSource === undefined
 					? undefined
 					: new SourceProfile(request.frontendSource)
@@ -103,7 +127,45 @@ export class JobHandler {
 			analyzeMs: 0,
 			emitMs: 0,
 		};
+		let resident: string | undefined;
 		try {
+			if (request.type === "scan-commonjs") {
+				const start = performance.now();
+				if (sha256(request.source) !== request.digest)
+					throw new Error(
+						`${request.moduleId}: abandoned CommonJS scan with different source bytes`,
+					);
+				const source = new TextDecoder().decode(request.source);
+				const { format, parsed } = parseModuleGoal(
+					request.moduleId,
+					source,
+					request.goal,
+					new NameTable(0),
+					{ frontend },
+				);
+				const commonJSDiscovery =
+					format === "commonjs"
+						? detectCommonJSExports(
+								request.moduleId,
+								() =>
+									parsed instanceof Rejection
+										? source
+										: (parsed.typeEdits?.render(source) ?? source),
+								frontend,
+							)
+						: undefined;
+				stats.bodyOpens++;
+				stats.parses++;
+				stats.analyzeMs = performance.now() - start;
+				return {
+					ok: true,
+					job: request.job,
+					threadId: this.#threadId,
+					commonJSDiscovery,
+					emitted: [],
+					stats,
+				};
+			}
 			// A resident module lowers declarations on demand, so emit jobs lower too.
 			const before =
 				request.type === "compile" || !module
@@ -136,16 +198,27 @@ export class JobHandler {
 					...(request.reportShape && onShape ? { onShape } : {}),
 				};
 				const source = new TextDecoder().decode(request.source);
-				const compiled = request.candidateGoal === undefined
-					? analyzeModule(request.moduleId, request.role, source, options, frontend)
-					: this.#candidateModule(key, request, source, options, frontend);
+				const compiled =
+					request.candidateGoal === undefined
+						? analyzeModule(request.moduleId, request.role, source, options, frontend)
+						: this.#candidateModule(key, request, source, options, frontend);
 				if ("commonJSDiscovery" in compiled) {
 					stats.parses++;
 					stats.analyzeMs = performance.now() - started;
-					return { ok: true, job: request.job, threadId: this.#threadId, emitted: [],
-						commonJSDiscovery: compiled.commonJSDiscovery, stats };
+					return {
+						ok: true,
+						job: request.job,
+						threadId: this.#threadId,
+						emitted: [],
+						commonJSDiscovery: compiled.commonJSDiscovery,
+						stats,
+					};
 				}
-				module = compiled;
+				module = "module" in compiled ? compiled.module : compiled;
+				if ("module" in compiled && compiled.stored !== undefined) {
+					resident = compiled.stored.digest;
+					stats.bytesWritten += compiled.stored.written;
+				}
 				if (frontend) {
 					frontend.finishAnalysis();
 					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
@@ -207,6 +280,7 @@ export class JobHandler {
 				job: request.job,
 				threadId: this.#threadId,
 				...(request.type === "compile" ? { outline: module.outline } : {}),
+				...(resident === undefined ? {} : { resident }),
 				emitted,
 				...(stored?.identity === undefined
 					? {}
@@ -255,57 +329,165 @@ export class JobHandler {
 		}
 	}
 
+	/** Compiles with the functions of an earlier version, or whole if that gives any error. */
 	#candidateModule(
 		key: string,
-		request: Extract<JobRequest, { type: "compile" }>,
+		request: CompileRequest,
 		source: string,
 		options: AnalyzeOptions,
 		frontend: SourceProfile | undefined,
-	): AnalyzedModule | { readonly commonJSDiscovery: ReturnType<typeof detectCommonJSExports> } {
-		const id = request.moduleId;
-		let parsed = options.commonJS === undefined ? undefined : this.#awaitingCommonJS.get(key);
-		if (parsed) this.#awaitingCommonJS.delete(key);
-		const names = parsed?.names ?? new NameTable(0);
-		let commonJS = options.commonJS;
+	): CandidateResult {
+		const awaiting =
+			options.commonJS === undefined ? undefined : this.#awaitingCommonJS.get(key);
+		this.#awaitingCommonJS.delete(key);
+		const before = awaiting ? awaiting.before : this.#earlierVersion(request, frontend);
+		if (before === undefined)
+			return this.#compileCandidate(key, request, source, options, frontend, awaiting);
+		const { onShape } = options;
+		let isShaped = false;
+		const reportShape =
+			onShape &&
+			((shape: ModuleShape) => {
+				isShaped = true;
+				onShape(shape);
+			});
 		try {
-			if (parsed === undefined && request.script === undefined && !id.endsWith(".json")) {
-				const selected = parseModuleGoal(id, source, request.candidateGoal!, names, {
+			return this.#compileCandidate(
+				key,
+				request,
+				source,
+				{ ...options, onShape: reportShape },
+				frontend,
+				awaiting,
+				before,
+			);
+		} catch {
+			// What a source is told never depends on the version before it, nor does it matter
+			// what is wrong with that.
+			return this.#compileCandidate(
+				key,
+				request,
+				source,
+				{ ...options, onShape: isShaped ? undefined : onShape },
+				frontend,
+			);
+		}
+	}
+
+	#compileCandidate(
+		key: string,
+		request: CompileRequest,
+		source: string,
+		options: AnalyzeOptions,
+		frontend: SourceProfile | undefined,
+		awaiting?: AwaitingCommonJS,
+		before?: EarlierVersion,
+	): CandidateResult {
+		const id = request.moduleId;
+		let selected = awaiting?.selected;
+		const names =
+			selected?.parsed.names ?? before?.module.parsed.names ?? new NameTable(0);
+		let commonJS = options.commonJS;
+		let commonJSGoal = commonJS !== undefined || request.candidateGoal === "commonjs";
+		try {
+			if (
+				selected === undefined &&
+				request.script === undefined &&
+				!id.endsWith(".json")
+			) {
+				const {
+					format,
+					parsed,
+					options: grammar,
+				} = parseModuleGoal(id, source, request.candidateGoal!, names, {
 					aliases: options.aliases,
 					frontend,
+					before: before?.module,
 				});
-				if (selected.parsed instanceof Rejection) throw selected.parsed;
-				parsed = selected.parsed;
-				if (selected.format === "commonjs" && commonJS === undefined) {
+				commonJSGoal = format === "commonjs";
+				if (parsed instanceof Rejection) throw parsed;
+				selected = { parsed, options: grammar };
+				if (format === "commonjs" && commonJS === undefined) {
 					const facts = detectCommonJSExports(
 						id,
-						() => parsed!.typeEdits?.render(source) ?? source,
+						() => parsed.typeEdits?.render(source) ?? source,
 						frontend,
 					);
 					if (facts.reexports.length > 0) {
-						this.#awaitingCommonJS.set(key, parsed);
+						this.#awaitingCommonJS.set(key, { selected, before });
 						return { commonJSDiscovery: facts };
 					}
 					commonJS = facts.exports.filter(isCommonJSNamedExport).sort();
 				}
 			}
-			return analyzeLoweredModule(
+			const module = analyzeLoweredModule(
 				lowerCandidateModule(
 					id,
 					request.role,
 					source,
 					{ ...options, commonJS },
-					{ parsed, names, frontend },
+					{
+						parsed: selected?.parsed,
+						names,
+						frontend,
+						before: before?.module,
+						isRestored: before?.isRestored,
+						ignoresBindings: this.#fault === "ignore-bindings",
+					},
 				),
 			);
+			return {
+				module,
+				stored:
+					selected &&
+					this.#retain(request, {
+						module: { text: source, ...selected },
+						isRestored: before?.isRestored ?? false,
+					}),
+			};
 		} catch (error) {
 			if (error instanceof Rejection)
 				throw rejectionError(error, {
 					file: id,
 					text: source,
-					commonJS: commonJS !== undefined,
+					commonJS: commonJSGoal,
 				});
 			throw error;
 		}
+	}
+
+	/** The version of the module that this participant has, or else the stored one. */
+	#earlierVersion(
+		{ moduleId, resident }: CompileRequest,
+		frontend: SourceProfile | undefined,
+	): EarlierVersion | undefined {
+		if (resident === undefined) return undefined;
+		const held = this.#sources.get(moduleId);
+		if (held !== undefined) return held;
+		if (resident.stored === undefined) return undefined;
+		const bytes = this.#store.readBlob(resident.stored);
+		if (bytes === undefined) return undefined;
+		try {
+			const module = decodeResident(bytes, new NameTable(0));
+			if (frontend) frontend.bodies().restoredBodies += module.parsed.functions.length;
+			return { module, isRestored: true };
+		} catch {
+			// Its bytes are as they were written, so only a defect in what wrote them gets here.
+			// The source has everything that the version could give.
+			return undefined;
+		}
+	}
+
+	/** Keeps an accepted version for later jobs, here and in the store as far as the request says. */
+	#retain(
+		{ moduleId, resident }: CompileRequest,
+		version: EarlierVersion,
+	): StoredVersion | undefined {
+		if (resident?.keep) this.#sources.keep(moduleId, version);
+		if (!resident?.store) return undefined;
+		const bytes = encodeResident(version.module);
+		const { digest, written } = this.#store.putBlob(bytes);
+		return { digest, written: written ? bytes.length : 0 };
 	}
 
 	release(modules: ReadonlyArray<ModuleHandle>): void {

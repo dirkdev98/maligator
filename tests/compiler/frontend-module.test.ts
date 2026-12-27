@@ -1,17 +1,23 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
+import { CompileError } from "../../src/compiler/diagnostics.ts";
+import { fileGoal, parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import { COMMONJS_WRAPPER } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import {
 	analyzeLoweredModule,
 	lowerModuleDeclarations,
 } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
+import { build, buildWithCandidate } from "../../src/driver/build.ts";
+import { Trace } from "../../src/driver/trace.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 function compare(
@@ -21,8 +27,13 @@ function compare(
 	id = "fixture.js",
 ) {
 	const input = { digest: sha256, ...options };
-	const candidate = lowerCandidateModule(id, role, source, input);
+	const names = new NameTable(0);
+	const candidate = lowerCandidateModule(id, role, source, input, { names });
 	const control = lowerModuleDeclarations(id, role, source, input);
+	for (let index = 0; index < names.size; index++) {
+		const name = names.text(index);
+		expect(candidate.moduleTarget(name), name).toEqual(control.moduleTarget(name));
+	}
 	expect(candidate.inputs).toEqual(control.inputs);
 	expect(candidate.createdRequireSites).toEqual(control.createdRequireSites);
 	expect(candidate.declarations).toEqual(control.declarations);
@@ -54,6 +65,22 @@ test("separates static constants from function declarations", () => {
 	compare("export const limit = 3;\nexport function reads() { return limit; }");
 });
 
+test("shares a module var declared inside a branch with top-level functions", () => {
+	compare("if (enabled) { var limit = 3; }\nexport function reads() { return limit; }");
+});
+
+test("lifts the static part of a mixed variable declaration before evaluation", () => {
+	compare("const limit = 3, initial = initialize(limit);\nexport { limit, initial };");
+});
+
+test("shares one module binding with a second immutable export name", () => {
+	compare("const original = initialize();\nconst alias = original;\nexport { alias };");
+});
+
+test("publishes named constant fields and the index fact of a module table", () => {
+	compare('export const lookup = { north: "cold", "0": "zero", 1: "one" };');
+});
+
 test("lowers a whole entry body and its launcher", () => {
 	compare("\nnotify(5);\nfunction increment(value) { return value + 1; }", "entry");
 });
@@ -71,6 +98,10 @@ test("resolves phase and attributed requests independently", () => {
 
 test("loads the origin-specific metadata cell for import.meta", () => {
 	compare("export function location() { return import.meta.url; }");
+});
+
+test("allocates a tagged template site before metadata inside its callee", () => {
+	compare("export function render() { return import.meta.tag`payload`; }");
 });
 
 test("records a dynamic-only dependency in the whole module", () => {
@@ -96,6 +127,19 @@ test("emits runtime operations for driver-generated data modules", () => {
 	);
 });
 
+test("reads a CommonJS JSON dependency through its generated wrapper", () => {
+	compare('{"value":6}', "dependency", { commonJS: [] }, "fixture.json");
+});
+
+test("lowers the generated factory call of an authorized FFI module", () => {
+	compare(
+		"export const call = __ffi_0();",
+		"dependency",
+		{ ffiModule: true },
+		"maligator:ffi/fixture",
+	);
+});
+
 test("follows a createRequire factory alias across declaration units", () => {
 	compare(
 		[
@@ -103,6 +147,29 @@ test("follows a createRequire factory alias across declaration units", () => {
 			"const factory = createRequire;",
 			'const load = factory("/fixture/entry.js");',
 			'export function lookup() { return load("./dep.js"); }',
+		].join("\n"),
+	);
+});
+
+test("recognizes a createRequire factory read through a literal member key", () => {
+	compare(
+		'const factory = container["createRequire"]; const load = factory("/fixture/main.js"); notify(load("./dep.js"));',
+	);
+});
+
+test("keeps built-ins available when a factory escapes through a return", () => {
+	compare(
+		'import { createRequire } from "node:module"; export function factory() { return createRequire; }',
+	);
+});
+
+test("records a guessed created-require request forwarded through a parameter", () => {
+	compare(
+		[
+			'import { createRequire } from "node:module";',
+			'const load = createRequire("/fixture/main.js");',
+			"function forward(first, request) { return load(request); }",
+			'notify(forward(0, "./dep.js"));',
 		].join("\n"),
 	);
 });
@@ -142,12 +209,141 @@ test("returns the CommonJS wrapper to the runtime loader", () => {
 	);
 });
 
+test("snapshots the named exports of a CommonJS dependency", () => {
+	compare("exports.count = 2;", "dependency", { commonJS: ["count"] }, "fixture.cjs");
+});
+
+test("constructs arguments for the CommonJS wrapper parameters", () => {
+	compare(
+		"module.exports = arguments.length;",
+		"dependency",
+		{ commonJS: [] },
+		"fixture.cjs",
+	);
+});
+
+test("links direct reads of module.require to the wrapper require", () => {
+	const source = 'module.exports = module["require"]("./dep.cjs");';
+	const options = { digest: sha256, commonJS: [] };
+	const candidate = lowerCandidateModule("fixture.cjs", "dependency", source, options);
+	const control = lowerModuleDeclarations("fixture.cjs", "dependency", source, options);
+	const actual = analyzeLoweredModule(candidate);
+	const expected = analyzeLoweredModule(control);
+	expect(actual.outline.imports).toEqual(expected.outline.imports);
+	expect(actual.family(COMMONJS_WRAPPER)).toEqual(expected.family(COMMONJS_WRAPPER));
+});
+
+test("keeps guessed requests where the CommonJS wrapper passes its loader", () => {
+	const source =
+		'function factory(require) { return require("./dep.cjs"); } factory(require);';
+	compare(source, "dependency", { commonJS: [] }, "fixture.cjs");
+});
+
+test("resolves a relative worker URL from its module", () => {
+	compare('notify(new URL("./worker.js", import.meta.url));', "entry");
+});
+
+test("discovers a worker file formed from a module-directory template", () => {
+	compare("notify(`${import.meta.dirname}/worker.js`);", "entry");
+});
+
+test("binds an asset call before its static import", () => {
+	const source = [
+		'notify(materialize("./payload.bin"));',
+		'import { embedFile as materialize } from "maligator:assets";',
+	].join("\n");
+	const options = { digest: sha256 };
+	const candidate = lowerCandidateModule("fixture.js", "entry", source, options);
+	const control = lowerModuleDeclarations("fixture.js", "entry", source, options);
+	expect(analyzeLoweredModule(candidate).outline.imports).toEqual(
+		analyzeLoweredModule(control).outline.imports,
+	);
+	expect(candidate.inputs.lineStarts).toEqual(Int32Array.of(0, source.indexOf("\n") + 1));
+});
+
+test("rejects re-exporting a bound compile-time asset helper", () => {
+	const source = 'import { embedFile as make } from "maligator:assets"; export { make };';
+	const column = source.lastIndexOf("make") + 1;
+	expect(() => lowerCandidateModule("fixture.js", "dependency", source, {})).toThrow(
+		`fixture.js:1:${column}: embedFile from maligator:assets can only be called directly`,
+	);
+});
+
+test("selects the whole parse for an undecided JavaScript file", () => {
+	const goal = fileGoal("fixture.js", undefined);
+	const commonJS = parseModuleGoal("fixture.js", "return;", goal, new NameTable(0));
+	const module = parseModuleGoal(
+		"fixture.js",
+		"export default 3;",
+		goal,
+		new NameTable(0),
+	);
+	expect(commonJS.format).toBe("commonjs");
+	expect(commonJS.parsed).not.toBeInstanceOf(Rejection);
+	expect(module.format).toBe("module");
+	expect(module.parsed).not.toBeInstanceOf(Rejection);
+});
+
+async function compareImage(files: Readonly<Record<string, string>>): Promise<void> {
+	const directory = mkdtempSync(join(tmpdir(), "maligator-module-"));
+	try {
+		const entry = join(directory, "main.mjs");
+		for (const [file, text] of Object.entries(files))
+			writeFileSync(join(directory, file), text);
+		const options = {
+			entry,
+			product: "portable",
+			persistence: "off",
+			schedule: { helpers: 1, coordinatorCompiles: false, spawn: "eager" },
+		} as const;
+		const candidate = join(directory, "candidate.image");
+		const control = join(directory, "control.image");
+		const trace = new Trace(true);
+		await buildWithCandidate(
+			{ ...options, output: candidate, store: `${candidate}.store` },
+			trace,
+		);
+		await build({ ...options, output: control, store: `${control}.store` });
+		expect(
+			trace.frontend
+				?.report()
+				.jobs.some(
+					({ participant, stats }) =>
+						participant > 0 &&
+						stats.grammar.some(({ cause }) => cause === "candidate-module"),
+				),
+		).toBe(true);
+		expect(sha256(readFileSync(candidate))).toBe(sha256(readFileSync(control)));
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+test("links CommonJS re-exported names discovered by a candidate worker", async () => {
+	await compareImage({
+		"main.mjs": 'import { count } from "./forward.cjs";\nconsole.log(count);',
+		"forward.cjs": 'module.exports = require("./leaf.cts");',
+		"leaf.cts": "const count: number = 9; exports.count = count;",
+	});
+});
+
+test("preserves live state shared across an ESM cycle", async () => {
+	await compareImage({
+		"main.mjs": 'import { count, set } from "./counter.mjs"; set(7); console.log(count);',
+		"counter.mjs":
+			'import { read } from "./reader.mjs"; export let count = 0; export function set(value) { count = value; return read(); }',
+		"reader.mjs":
+			'import { count } from "./counter.mjs"; export function read() { return count; }',
+	});
+});
+
 test("rejects exports of absent bindings after reading the complete file", () => {
-	const parsed = parseProgram("export { missing };\nconst present = 1;", {
+	const source = "{ const missing = 1; }\nexport { missing };";
+	const parsed = parseProgram(source, {
 		goal: "module",
 		names: new NameTable(0),
 	});
-	expect(parsed).toMatchObject({ kind: "syntax", start: "export { ".length });
+	expect(parsed).toMatchObject({ kind: "syntax", start: source.lastIndexOf("missing") });
 });
 
 test("matches complete compiler source files accepted by the candidate", () => {
@@ -159,11 +355,18 @@ test("matches complete compiler source files accepted by the candidate", () => {
 		if (!/\.[cm]?[jt]s$/.test(file) || /\.d\.[cm]?ts$/.test(file)) continue;
 		const source = readFileSync(join(root, file), "utf8");
 		const id = `src/${file}`;
+		const names = new NameTable(0);
 		let candidate: ReturnType<typeof lowerCandidateModule>;
 		try {
-			candidate = lowerCandidateModule(id, "dependency", source, { digest: sha256 });
+			candidate = lowerCandidateModule(
+				id,
+				"dependency",
+				source,
+				{ digest: sha256 },
+				{ names },
+			);
 		} catch (error) {
-			if (error instanceof Rejection && error.kind === "unsupported") continue;
+			if (error instanceof Rejection || error instanceof CompileError) continue;
 			differences.push(`${file} candidate: ${String(error)}`);
 			continue;
 		}
@@ -178,13 +381,33 @@ test("matches complete compiler source files accepted by the candidate", () => {
 				differences.push(`${file} declarations`);
 			else if (!isDeepStrictEqual(candidate.inputs, control.inputs))
 				differences.push(`${file} optimization inputs`);
+			else if (candidate.describesCalls !== control.describesCalls)
+				differences.push(`${file} call descriptions`);
+			else if (differentAnswer()) differences.push(`${file} module name answers`);
 			else if (
 				!isDeepStrictEqual(candidate.createdRequireSites, control.createdRequireSites)
 			)
 				differences.push(`${file} createRequire sites`);
 			else if (!isDeepStrictEqual(actual.outline, expected.outline))
 				differences.push(`${file} outline`);
+			else if (
+				expected.outline.families.some(
+					({ name }) => !isDeepStrictEqual(actual.family(name), expected.family(name)),
+				)
+			)
+				differences.push(`${file} optimized families`);
 			else equal++;
+
+			function differentAnswer(): boolean {
+				for (let index = 0; index < names.size; index++) {
+					const name = names.text(index);
+					if (
+						!isDeepStrictEqual(candidate.moduleTarget(name), control.moduleTarget(name))
+					)
+						return true;
+				}
+				return false;
+			}
 		} catch (error) {
 			differences.push(`${file} comparison: ${String(error)}`);
 		}

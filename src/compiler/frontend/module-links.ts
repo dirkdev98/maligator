@@ -2,14 +2,14 @@ import { ffiModuleName } from "../../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../../platform/catalog.ts";
 import { NO_SOURCE_OBJECT } from "../diagnostics.ts";
 import type { EarlyError } from "../diagnostics.ts";
-import { EMBED_REQUEST_PREFIX } from "../embed-declarations.ts";
+import { EMBED_REQUEST_PREFIX } from "../embed-requests.ts";
+import type { BoundEmbedRequest } from "../embed-requests.ts";
 import { DATA_TYPES, importsSource, isEntryRole } from "../graph.ts";
 import type { ModuleRole } from "../graph.ts";
 import { locate } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import {
 	canonicalHostSpecifier,
-	EMBED_SOURCE_MODULE,
 	hostImportForPlatform,
 	hostImportSlot,
 	isPlatformSourceModule,
@@ -20,12 +20,15 @@ import {
 	sourceNodeModule,
 	sourceNodeModuleIds,
 } from "../node-host.ts";
-import { ALIAS_REQUEST_PREFIX, aliasedRequest } from "../request-aliases.ts";
-import { addonImport, requestKey } from "../source.ts";
+import {
+	ALIAS_REQUEST_PREFIX,
+	addonImport,
+	aliasedRequest,
+	requestKey,
+} from "../request-names.ts";
 import type { AnalyzeOptions, ImportRecord, ModuleShape } from "../source.ts";
 import type { ModuleLink, ModuleRequest, ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
-import { Rejection } from "./rejection.ts";
 
 export type RejectModule = (
 	offset: number,
@@ -58,6 +61,7 @@ export function bindModuleLinks(
 	role: ModuleRole,
 	options: AnalyzeOptions,
 	reject: RejectModule,
+	embeds: ReadonlyArray<BoundEmbedRequest>,
 ): ModuleLinks {
 	const imports: Array<ImportRecord> = [];
 	const exports: ModuleLinks["exports"] = [];
@@ -69,13 +73,6 @@ export function bindModuleLinks(
 		const request = item.request;
 		const specifier = requestName(item, request);
 		if (specifier === undefined) continue;
-		if (specifier === EMBED_SOURCE_MODULE)
-			throw new Rejection(
-				"unsupported",
-				"Asset declaration binding",
-				item.start,
-				request.start,
-			);
 		const host = !options.loaded && hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0;
 		if (item.kind === "import") {
 			if (host) {
@@ -169,6 +166,18 @@ export function bindModuleLinks(
 			);
 		}
 	}
+	for (const { local, binding, record: synthetic, origin } of embeds) {
+		scope.set(local, binding);
+		record(
+			{ specifier: binding.specifier, start: origin.start },
+			binding.specifier,
+			synthetic.names,
+			undefined,
+			undefined,
+			undefined,
+			synthetic,
+		);
+	}
 
 	let computedImports = options.evalPolicy === true && isEntryRole(role);
 	let computedDefer = false;
@@ -238,8 +247,12 @@ export function bindModuleLinks(
 		const specifier = canonicalHostSpecifier(
 			aliasedRequest(options.aliases, request.specifier, "import"),
 		);
-		for (const key of request.attributes?.keys() ?? []) {
-			if (key === "type") continue;
+		let type: string | undefined;
+		for (const [key, value] of request.attributes ?? []) {
+			if (key === "type") {
+				type = value;
+				continue;
+			}
 			reject(
 				item.start,
 				`unsupported import attribute ${JSON.stringify(key)}`,
@@ -247,7 +260,6 @@ export function bindModuleLinks(
 			);
 			return undefined;
 		}
-		const type = request.attributes?.get("type");
 		if (type === undefined) return specifier;
 		if (!DATA_TYPES.some((supported) => supported === type)) {
 			reject(
@@ -297,6 +309,7 @@ export function bindModuleLinks(
 		namespace?: true,
 		dynamic?: true,
 		phase?: ImportRecord["phase"],
+		synthetic?: Pick<ImportRecord, "line" | "column">,
 	): void {
 		const requested = aliasedRequest(options.aliases, request.specifier, "import");
 		const path = /^(?:\.\.?\/|\/|file:)/u.test(requested);
@@ -338,11 +351,11 @@ export function bindModuleLinks(
 			records.set(key, imports.length);
 			if (requestCells)
 				requestCells.set(requestKey(specifier, phase === "defer"), imports.length);
-			const { line, column } = locate(program.lineStarts, request.start);
+			const { line, column } = synthetic ?? locate(program.lineStarts, request.start);
 			imports.push({
 				specifier,
 				line,
-				column: column + 1,
+				column: synthetic ? column : column + 1,
 				names: named,
 				...(namespace ? { namespace } : {}),
 				...(dynamic ? { dynamic, dynamicOnly: true } : {}),

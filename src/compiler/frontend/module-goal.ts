@@ -2,17 +2,21 @@ import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
 import { isTypeScript } from "../graph.ts";
 import { loadsCommonJS } from "../packages.ts";
-import type { RequestAliases } from "../request-aliases.ts";
+import type { RequestAliases } from "../request-names.ts";
 import type { NameTable } from "./names.ts";
 import { parseProgram } from "./parser.ts";
 import type { ParsedProgram, ParseOptions } from "./parser.ts";
 import { Rejection } from "./rejection.ts";
+import { ResidentBodies } from "./resident.ts";
+import type { ResidentModule } from "./resident.ts";
 
 export type FileGoal = "commonjs" | "module" | "detect";
 
 export interface SelectedModule {
 	readonly format: Exclude<FileGoal, "detect">;
 	readonly parsed: ParsedProgram | Rejection;
+	/** What the source was parsed with, for the next version to be compared to. */
+	readonly options: ParseOptions;
 }
 
 /** A package decision can be sent without decoding or parsing any source on the coordinator. */
@@ -35,27 +39,30 @@ export function parseModuleGoal(
 		readonly runtimeImports?: boolean;
 		readonly aliases?: RequestAliases;
 		readonly frontend?: FrontendProfile;
+		/** An accepted version of the file, whose names are in `names`. */
+		readonly before?: ResidentModule;
 	} = {},
 ): SelectedModule {
 	const dialect = isTypeScript(file) ? "typescript" : "javascript";
-	if (goal === "module")
-		return {
-			format: "module",
-			parsed: read("module"),
-		};
+	if (goal === "module") return { format: "module", ...read("module") };
 	const commonJS = read("commonjs");
 	if (
 		goal === "commonjs" ||
-		!(commonJS instanceof Rejection) ||
-		commonJS.kind !== "syntax"
+		!(commonJS.parsed instanceof Rejection) ||
+		commonJS.parsed.kind !== "syntax"
 	)
-		return { format: "commonjs", parsed: commonJS };
+		return { format: "commonjs", ...commonJS };
 	const module = read("module");
-	if (!(module instanceof Rejection) || module.kind !== "syntax")
-		return { format: "module", parsed: module };
-	return { format: "commonjs", parsed: commonJS };
+	if (
+		!(module.parsed instanceof Rejection) ||
+		module.parsed.kind !== "syntax" ||
+		commonJS.parsed.message.endsWith("outside a module") ||
+		commonJS.parsed.message === "Unexpected token 'export'"
+	)
+		return { format: "module", ...module };
+	return { format: "commonjs", ...commonJS };
 
-	function read(format: "module" | "commonjs") {
+	function read(format: "module" | "commonjs"): Omit<SelectedModule, "format"> {
 		const parseOptions: ParseOptions = {
 			goal: format === "module" ? "module" : "script",
 			commonJS: format === "commonjs",
@@ -64,13 +71,23 @@ export function parseModuleGoal(
 			runtimeImports: options.runtimeImports,
 			aliases: options.aliases,
 		};
-		return runGrammar(
+		const resident =
+			options.before && new ResidentBodies(options.before, text, parseOptions);
+		const work = options.frontend?.bodies();
+		const parsed = runGrammar(
 			options.frontend,
 			"candidate-module",
 			format,
 			text,
 			parseProgram,
-			parseOptions,
+			resident === undefined && work === undefined
+				? parseOptions
+				: { ...parseOptions, resident, work },
 		);
+		if (work !== undefined && resident !== undefined) {
+			work.reusedBodies += resident.counts.functions;
+			work.skippedUnits += resident.counts.codeUnits;
+		}
+		return { parsed, options: parseOptions };
 	}
 }

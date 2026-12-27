@@ -5,6 +5,8 @@ import {
 	tieCapture,
 } from "../capture-transport.ts";
 import type { CaptureBinding } from "../capture-transport.ts";
+import { bindSuperReceiver } from "../class-emission.ts";
+import { readReceiverContext } from "../invocation-emission.ts";
 import { NO_SOURCE, Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
@@ -20,13 +22,20 @@ export interface OuterLocal extends CaptureBinding {
 	readonly slot: number;
 }
 
+/** The function that some code is only a part of, as the value of a field is of a constructor. */
+export interface HostLocals {
+	readonly locals: Locals;
+	/** Whether the code runs before all that the function itself has. */
+	readonly isAhead: boolean;
+}
+
 const NOTHING: ReadonlySet<CaptureBinding> = new Set();
 
 /**
  * The locals of a function that is lowered: which have a value yet, where that is, and what the
- * functions in it take. The value of a local slot is the variable of that number in the builder.
- * One in a cell has its value in a context instead, which the variable of the first local with a
- * cell in the same scope holds.
+ * functions in it take. The value of a local slot is a variable of the builder, numbered from
+ * `#base` on. One in a cell has its value in a context instead, which the variable of the first
+ * local with a cell in the same scope holds.
  *
  * Most functions have none in cells and share none, so all that is for those comes when needed.
  */
@@ -35,10 +44,16 @@ export class Locals {
 	readonly #reader: BodyReader;
 	/** That of the function around it. */
 	readonly #enclosing: SsaBuilder | undefined;
+	/** Whether its `var`s are those of code outside of it, and no variables of this code. */
+	readonly #sharesVariables: boolean;
+	/** The variable of the first slot. */
+	readonly #base: number;
 	/** By slot: 1 for a local that has no value yet, wherever the code is that runs then. */
 	#unset: Uint8Array | undefined;
 	/** By slot: one more than the slot whose variable holds the context of its cell, or 0. */
 	#contexts: Int32Array | undefined;
+	/** By slot that holds a context: the operation with the size of that. */
+	#sizes: Int32Array | undefined;
 	/** By slot: which one it is in its context. */
 	#places: Int32Array | undefined;
 	#capturedAt: Float64Array | undefined;
@@ -47,23 +62,54 @@ export class Locals {
 	#numbers: Int32Array | undefined;
 	/** What it takes itself when it is made, in the order of the first use. */
 	#captures: Set<CaptureBinding> | undefined;
+	/** By name: how many declarations of it the function has before those of this code. */
+	#before: Map<string, number> | undefined;
+	/** The same for all code that is a part of this function. */
+	#parts: Map<string, number> | undefined;
 
 	constructor(
 		builder: SsaBuilder,
 		reader: BodyReader,
 		enclosing: SsaBuilder | undefined,
+		sharesVariables = false,
+		host?: HostLocals,
 	) {
 		this.#builder = builder;
+		this.#sharesVariables = sharesVariables;
 		this.#reader = reader;
 		this.#enclosing = enclosing;
 		const count = reader.header(Header.locals);
 		const tdzParameters = reader.header(Header.flags) & (BodyFlag.parameterDefaults | BodyFlag.parameterPatterns)
 			? reader.header(Header.parameters)
 			: 0;
+		let base = 0;
 		for (let slot = 0; slot < count; slot++) {
-			builder.newVariable();
-			if (slot < tdzParameters || isLexical(reader.localKind(slot)) || reader.localScope(slot) !== 0)
+			const variable = builder.newVariable();
+			if (slot === 0) base = variable;
+			if (slot < tdzParameters || isLexical(reader.localKind(slot)) || !reader.isOwnLocal(slot))
 				(this.#unset ??= new Uint8Array(count))[slot] = 1;
+		}
+		this.#base = base;
+		if (host !== undefined) {
+			this.#captures = host.locals.#captures ??= new Set();
+			if (count > 0) this.#numberAmong(host);
+		}
+	}
+
+	/** Has the numbers of its names go on from those of the code that comes before it. */
+	#numberAmong({ locals, isAhead }: HostLocals): void {
+		const parts = (locals.#parts ??= new Map());
+		const before = (this.#before = new Map(parts));
+		if (isAhead) locals.#before = parts;
+		else locals.#countNames(before);
+		this.#countNames(parts);
+	}
+
+	#countNames(counts: Map<string, number>): void {
+		const reader = this.#reader;
+		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
+			const name = reader.bindingName(slot);
+			counts.set(name, (counts.get(name) ?? 0) + 1);
 		}
 	}
 
@@ -80,15 +126,28 @@ export class Locals {
 			capturedAt[slot] = captured;
 		}
 		const size = this.#builder.number(cells.length, NO_SOURCE);
+		(this.#sizes ??= new Int32Array(count))[first] = size;
 		this.#builder.write(
-			first,
+			this.#base + first,
 			emitRuntime(this.#builder, "newContext", NO_SOURCE, [size]),
 		);
 	}
 
 	/** The context that holds the cell of a local of the function itself. */
 	context(slot: number, position: number): number {
-		return this.#builder.read(this.#contexts![slot]! - 1, position);
+		return this.#builder.read(this.#base + this.#contexts![slot]! - 1, position);
+	}
+
+	/** Gives the context that holds the cell of a local room for `count` values. */
+	resize(slot: number, count: number): void {
+		this.#builder.setNumber(this.#sizes![this.#contexts![slot]! - 1]!, count);
+	}
+
+	/** Where the cell of a local is, for code that looks it up by its name. */
+	cell(slot: number): { readonly context: CaptureBinding; readonly slot: number } | undefined {
+		return this.hasCell(slot)
+			? { context: this.share(this.#contexts![slot]! - 1), slot: this.#places![slot]! }
+			: undefined;
 	}
 
 	hasCell(slot: number): boolean {
@@ -96,10 +155,12 @@ export class Locals {
 		return this.#contexts !== undefined && this.#contexts[slot] !== 0;
 	}
 
+
 	/** The iterator can run ahead of this binding only when it cannot observe the write. */
 	canBatchPattern(slot: number, assignment: boolean, at: number): boolean {
 		if (slot < 0) return false;
 		if (!assignment) return !this.hasCell(slot) || this.#capturedAt![slot]! > at;
+		if (this.#reader.header(Header.flags) & BodyFlag.containsDirectEval) return false;
 		const kind = this.#reader.localKind(slot);
 		return this.isPlainInput(slot) && kind !== LocalKind.const && kind !== LocalKind.self;
 	}
@@ -170,6 +231,27 @@ export class Locals {
 		else this.#fail(`it assigns a copy of ${owner.#key(slot)}, which needs a cell`);
 	}
 
+	/**
+	 * Reads the `this` of a derived constructor, which `owner` has. Until `super()` returned that
+	 * is a value of its own, which the use of it has to check.
+	 */
+	readReceiver(owner: Locals, slot: number, position: number): number {
+		if (!owner.hasCell(slot)) return this.#readVariable(owner, slot, position);
+		const context = this.#readVariable(owner, owner.#contexts![slot]! - 1, position);
+		return readReceiverContext(this.#builder, context, owner.#places![slot]!, position);
+	}
+
+	/** Gives the `this` of a derived constructor, which `owner` has, what `super()` returned. */
+	bindReceiver(owner: Locals, slot: number, value: number, position: number): void {
+		if (!owner.hasCell(slot)) {
+			if (owner !== this) this.#fail(`it binds a copy of ${owner.#key(slot)}, which needs a cell`);
+			this.#write(slot, value);
+			return;
+		}
+		const context = this.#readVariable(owner, owner.#contexts![slot]! - 1, position);
+		bindSuperReceiver(this.#builder, context, owner.#places![slot]!, value, position);
+	}
+
 	/** What a use of the local stands for in the functions in this one. */
 	share(slot: number): OuterLocal {
 		let shared = this.#shared?.get(slot);
@@ -179,7 +261,7 @@ export class Locals {
 				locals: this,
 				slot,
 				owner: this.#builder,
-				variable: slot,
+				variable: this.#base + slot,
 				key: this.#key(slot),
 				awaited: undefined,
 				taken: false,
@@ -240,13 +322,14 @@ export class Locals {
 		const reader = this.#reader;
 		const count = reader.header(Header.locals);
 		for (let slot = 0; slot < count; slot++) {
-			if (reader.localScope(slot) !== scope) continue;
+			if (reader.isOwnLocal(slot) || reader.localScope(slot) !== scope) continue;
 			const shared = this.#shared?.get(slot);
 			if (shared !== undefined) shared.taken = false;
 			const holdsContext = this.#contexts?.[slot] === slot + 1;
 			if (holdsContext && reader.localKind(slot) === LocalKind.let) {
-				const context = builder.read(slot, position);
-				builder.write(slot, emitRuntime(builder, "copyContext", position, [context]));
+				const variable = this.#base + slot;
+				const context = builder.read(variable, position);
+				builder.write(variable, emitRuntime(builder, "copyContext", position, [context]));
 			}
 		}
 	}
@@ -260,7 +343,7 @@ export class Locals {
 	}
 
 	#readVariable(owner: Locals, slot: number, position: number): number {
-		if (owner === this) return this.#builder.read(slot, position);
+		if (owner === this) return this.#builder.read(this.#base + slot, position);
 		return readCapture(
 			this.#builder,
 			this.#enclosing,
@@ -273,7 +356,7 @@ export class Locals {
 	#write(slot: number, value: number): void {
 		if (this.#shared?.get(slot)?.taken)
 			this.#fail(`${this.#key(slot)} changes after a function took it`);
-		this.#builder.write(slot, value);
+		this.#builder.write(this.#base + slot, value);
 	}
 
 	#fail(rule: string): never {
@@ -308,8 +391,11 @@ export class Locals {
 	/** The name of a local, with a number from the second declaration of that name on. */
 	#key(slot: number): string {
 		const name = this.#reader.bindingName(slot);
-		const number = (this.#numbers ??= declarationNumbers(this.#reader))[slot] ?? 1;
+		const number =
+			((this.#numbers ??= declarationNumbers(this.#reader, this.#sharesVariables))[slot] ?? 1) +
+			(this.#before?.get(name) ?? 0);
 		return number === 1 ? name : `${name}#${number}`;
+
 	}
 }
 
@@ -317,7 +403,7 @@ export class Locals {
  * By local slot: which declaration of its name it is, in the order in which a function gets to
  * their scopes. Empty if that is the first one for all.
  */
-function declarationNumbers(reader: BodyReader): Int32Array {
+function declarationNumbers(reader: BodyReader, sharesVariables: boolean): Int32Array {
 	const count = reader.header(Header.locals);
 	const seen = new Int32Array(reader.header(Header.names));
 	/** Those of blocks and of the statements, whose scopes don't open in the order of slots. */
@@ -325,7 +411,8 @@ function declarationNumbers(reader: BodyReader): Int32Array {
 	let isRepeated = false;
 	for (let slot = 0; slot < count; slot++) {
 		const kind = reader.localKind(slot);
-		if (isLexical(kind) || reader.localScope(slot) !== 0) inner.push(slot);
+		if (sharesVariables && kind === LocalKind.blockFunction) continue;
+		if (isLexical(kind) || !reader.isOwnLocal(slot)) inner.push(slot);
 		if (++seen[reader.localName(slot)]! > 1) isRepeated = true;
 	}
 	if (!isRepeated) return new Int32Array();
@@ -339,10 +426,12 @@ function declarationNumbers(reader: BodyReader): Int32Array {
 		const name = reader.localName(slot);
 		if (slot === self && own[name] === 1) continue;
 		// Two parameters of one name are the same variable.
-		if (!isLexical(reader.localKind(slot)) && reader.localScope(slot) === 0)
+		if (sharesVariables && reader.localKind(slot) === LocalKind.blockFunction) continue;
+		if (!isLexical(reader.localKind(slot)) && reader.isOwnLocal(slot))
 			seen[name] = numbers[slot] = own[name]! + 1;
 	}
-	inner.sort((left, right) => reader.localScope(left) - reader.localScope(right));
+	const scopeOf = (slot: number) => (reader.isOwnLocal(slot) ? -1 : reader.localScope(slot));
+	inner.sort((left, right) => scopeOf(left) - scopeOf(right));
 	for (const slot of inner) numbers[slot] = ++seen[reader.localName(slot)]!;
 	return numbers;
 }

@@ -1,7 +1,9 @@
+import { emitWithObject } from "../dynamic-name-emission.ts";
+import { emitDirectEvalCall, testEvalIntrinsic } from "../eval-call-emission.ts";
 import { COMMONJS_WRAPPER, CommonJSParameter } from "../graph.ts";
 import { GlobalRead, NO_SOURCE, Op } from "../ir.ts";
 import { emitParameterInput } from "../invocation-emission.ts";
-import { emitSourceBuiltinPublication } from "../module-body-emission.ts";
+import { emitEvalRecord, emitSourceBuiltinPublication } from "../module-body-emission.ts";
 import type { FamilyIr } from "../ir.ts";
 import type { LoweredDeclaration, LoweredFamily } from "../lowered-declaration.ts";
 import {
@@ -14,7 +16,7 @@ import {
 	isImmutableGlobal,
 	preparePlainModuleCall,
 } from "../module-names.ts";
-import type { ModuleTarget, RejectName } from "../module-names.ts";
+import type { ModuleBinding, RejectName } from "../module-names.ts";
 import { singleArgumentMethodCall } from "../runtime-operations.ts";
 import type { RuntimeName } from "../runtime-operations.ts";
 import { emitRuntime, SsaBuilder } from "../ssa.ts";
@@ -38,6 +40,10 @@ import type { AsyncEntry } from "../suspension-emission.ts";
 import { emitString } from "./emit.ts";
 import { sharesParameters } from "./arguments-mapping.ts";
 import { Invocation } from "./classes-invocation.ts";
+import { EvalLayout } from "./dynamic-scope.ts";
+import { DynamicNames } from "./dynamic-scope-names.ts";
+import { CallerEnvironment } from "./entries-eval.ts";
+import type { CallerName, DynamicName, NameUser } from "./entries-eval.ts";
 import { ScriptBody } from "./entries-script.ts";
 import { ArrayLiteral } from "./expressions-array.ts";
 import { emitArrayRead } from "./expressions-array-methods.ts";
@@ -58,8 +64,9 @@ import {
 } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import { Locals } from "./locals.ts";
-import { emitComputedImport, emitGeneratedCall, emitLiteralImport, generatedCall } from "./module-emission.ts";
-import type { GeneratedCall, ModuleBodyPlacement, ModulePlacement } from "./module-emission.ts";
+import { emitComputedImport, emitGeneratedCall, emitLiteralImport, generatedCall, planRequireProjection } from "./module-emission.ts";
+import type { GeneratedCall, ModuleBodyPlacement, ModulePlacement, RequireProjection } from "./module-emission.ts";
+import { emitModuleEnum } from "./module-enums.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
@@ -78,9 +85,12 @@ import { valueText } from "./value-text.ts";
 
 /** What a function doesn't say of what it becomes, as it depends on the code around it. */
 export interface Placement {
+	/** The inferred function name of a lifted module constant. */
 	readonly functionName?: string;
 	readonly module?: ModulePlacement;
 	readonly moduleBody?: ModuleBodyPlacement;
+	/** Module state, in declaration order, when it is addressable by a direct eval. */
+	readonly evalModuleScope?: ReadonlyMap<string, ModuleBinding>;
 	/** The name of its own family, which those of the functions in it start with. */
 	readonly family: string;
 	/** The offset in the module that the positions of the body count from. */
@@ -92,7 +102,7 @@ export interface Placement {
 	/** Whether the module is a script, whose `var`s and functions `delete` can find. */
 	readonly script: boolean;
 	/** By outer slot of the body: what its name stands for. See `outerNames`. */
-	readonly answers: ReadonlyArray<ModuleTarget>;
+	readonly answers: ReadonlyArray<OuterAnswer>;
 	/**
 	 * By the offset in the module of a call that makes a `require` function: the file that this
 	 * one looks from.
@@ -168,6 +178,8 @@ interface Declaration {
 	 */
 	called: Map<number, string | undefined> | undefined;
 	iterated?: Map<number, string | undefined>;
+	/** What the code of a direct `eval` gets from the code that calls it. */
+	caller?: CallerEnvironment;
 }
 
 /** What the code that makes a function says of it. */
@@ -181,6 +193,7 @@ interface Making {
 	/** The slot of the `const` around it that always is this function. */
 	readonly constant?: number;
 	readonly around?: FunctionLowering;
+	readonly parentPc?: number | undefined;
 }
 
 /** What a function that ends with calls of itself has for those. */
@@ -248,12 +261,18 @@ class FunctionLowering {
 	#families: Set<string> | undefined;
 	#anonymous = 0;
 	readonly #moduleBody: ModuleBodyPlacement | undefined;
+	readonly #requireProjection: RequireProjection | undefined;
 	#script: ScriptBody | undefined;
+	#dynamic: DynamicNames | undefined;
+	/** Intrinsic tests paired with the callee values still on the operand stack. */
+	#evalTests: Array<number> | undefined;
+	readonly #parentPc: number | undefined;
+	#user: NameUser | undefined;
 
 	constructor(
 		declaration: Declaration,
 		written: FunctionHir,
-		{ family, origin, answers, name = "", method = false, constant = NONE, around }: Making,
+		{ family, origin, answers, name = "", method = false, constant = NONE, around, parentPc }: Making,
 	) {
 		const reader = new BodyReader(written.body, declaration.names);
 		const flags = reader.header(Header.flags);
@@ -269,7 +288,7 @@ class FunctionLowering {
 		const builder = new SsaBuilder({
 			name: family,
 			kind: moduleBody ? "module" : around === undefined ? "function" : "closure",
-			params: parameters,
+			params: moduleBody?.script?.layout === undefined ? parameters : 1,
 			functionName: wrapper ? "" : declaredName === DEFAULT_LOCAL ? "default" :
 				declaredName || (around === undefined ? declaration.placement.functionName : undefined) || name,
 			functionLength: formals?.length ?? parameters,
@@ -281,11 +300,14 @@ class FunctionLowering {
 		});
 		this.family = family;
 		this.around = around;
+		this.#parentPc = parentPc;
 		this.#declaration = declaration;
 		this.#written = written;
 		this.#plan = planOf(reader);
 		this.#steps = stepsByOperation(this.#plan);
 		this.#reader = reader;
+		const requireSites = declaration.placement.module?.requireSites?.get(written.body);
+		this.#requireProjection = requireSites && planRequireProjection(reader, requireSites, origin);
 		this.#spreadCalls = (flags & (BodyFlag.spreadArguments | BodyFlag.chainedMethod | BodyFlag.arrayMethods)) !== 0
 			? planSpreadCalls(reader, declaration.placement.fixedBuiltins)
 			: undefined;
@@ -294,6 +316,7 @@ class FunctionLowering {
 			builder,
 			reader,
 			around === undefined ? undefined : around.#builder,
+			moduleBody?.script?.declarations !== undefined,
 		);
 		this.#origin = origin;
 		this.#answers = answers;
@@ -316,13 +339,20 @@ class FunctionLowering {
 			if (cells[0]?.slot === slot && !locals.hasCell(slot)) locals.enter(cells);
 		};
 		const last = reader.header(Header.locals) - 1;
-		if (last >= 0 && reader.localKind(last) === LocalKind.self)
+		if (last >= 0 && reader.localKind(last) === LocalKind.self) {
+			if (this.#plan.visible.length > 0) locals.enter([{ slot: last, captured: 0 }]);
 			locals.initialize(last, this.around === undefined && this.#declaration.placement.functionName !== undefined
 				? builder.emit(Op.FunctionValue, this.#origin, builder.callee({ kind: "local", family: this.family }))
 				: builder.emit(Op.Invocation, this.#origin, 1));
+		}
 		if ((this.#flags & BodyFlag.boxesReceiver) !== 0) this.invocation.box(this.#origin);
 		if (this.#moduleBody?.script !== undefined) {
-			this.#script = new ScriptBody(builder, this.#moduleBody.script);
+			const { layout } = this.#moduleBody.script;
+			if (layout !== undefined)
+				this.#declaration.caller = new CallerEnvironment(builder, layout);
+			this.#script = new ScriptBody(
+				this.#nameUser, this.#moduleBody.script, this.#declaration.caller,
+			);
 			if (this.#script.completion !== undefined)
 				this.#controlFlow.completion = this.#script.completion;
 		}
@@ -330,6 +360,10 @@ class FunctionLowering {
 			emitRuntime(builder, "setMainModule", NO_SOURCE, [
 				builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module),
 			]);
+		if ((this.#flags & BodyFlag.evalParameterVariables) !== 0 ||
+			((this.#flags & (BodyFlag.evalBodyVariables | BodyFlag.parameterDefaults)) ===
+				BodyFlag.evalBodyVariables))
+			this.#openEvalVariables(0);
 		const loop = this.#startLoop(constant);
 		const values: Array<number> = [];
 		const bindingEnds = this.#formals?.bindingEnds;
@@ -362,6 +396,8 @@ class FunctionLowering {
 	 */
 	#sharesParameters(): boolean {
 		if ((this.#flags & BodyFlag.arguments) === 0 || !this.#hasSloppyArguments) return false;
+		if ((this.#flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith)) !== 0)
+			return true;
 		const reader = this.#reader;
 		const array = this.#answers.findIndex(
 			(_, slot) => reader.bindingName(~slot) === "Array",
@@ -428,9 +464,11 @@ class FunctionLowering {
 			bodyScope === 0 ? variables : (innerVariables.get(bodyScope) ?? NO_CELLS),
 		);
 		const reader = this.#reader;
+		const functions = bodyScope === 0 ? undefined : functionDeclarations(reader);
 		for (const slot of hoisted(reader, bodyScope)) {
 			if (this.#moduleBody?.targets.has(slot)) continue;
-			const parameter = bodyScope === 0 || reader.localKind(slot) !== LocalKind.variable
+			const parameter = bodyScope === 0 || reader.localKind(slot) !== LocalKind.variable ||
+				functions?.has(slot)
 				? undefined
 				: this.#bodyParameter(slot);
 			const value = parameter === undefined
@@ -447,6 +485,9 @@ class FunctionLowering {
 		const formals = reader.header(Header.parameters);
 		for (let parameter = 0; parameter < formals; parameter++)
 			if (reader.localName(parameter) === binding) return parameter;
+		if ((this.#flags & BodyFlag.arguments) !== 0 && reader.bindingName(slot) === "arguments")
+			for (let parameter = formals; parameter < reader.header(Header.locals); parameter++)
+				if (reader.localKind(parameter) === LocalKind.arguments) return parameter;
 		return undefined;
 	}
 
@@ -463,7 +504,7 @@ class FunctionLowering {
 	/** What it reads of the call that runs it. */
 	get invocation(): Invocation {
 		const { around } = this;
-		const { script } = this.#declaration.placement;
+		const { placement: { script }, caller } = this.#declaration;
 		return (this.#invocation ??= new Invocation({
 			around: around?.invocation,
 			builder: this.#builder,
@@ -471,6 +512,10 @@ class FunctionLowering {
 			flags: this.#flags,
 			isProgram: this.#moduleBody !== undefined,
 			script,
+			caller: caller && {
+				receiver: (position) => caller.receiver(this.#nameUser, position),
+				newTarget: (position) => caller.newTarget(this.#nameUser, position),
+			},
 		}));
 	}
 
@@ -486,19 +531,29 @@ class FunctionLowering {
 		const { around } = this;
 		const last = reader.header(Header.locals) - 1;
 		const hasOwnName = last >= 0 && reader.localKind(last) === LocalKind.self;
-		if (!this.#strict || (!hasOwnName && constant === NONE)) return undefined;
-		if ((this.#flags & (BodyFlag.async | BodyFlag.generator | BodyFlag.restParameter)) !== 0)
+		const moduleConstant = around === undefined && this.#declaration.placement.functionName !== undefined
+			? this.family
+			: undefined;
+		if (!this.#strict || (!hasOwnName && constant === NONE && moduleConstant === undefined))
+			return undefined;
+		if ((this.#flags & (BodyFlag.async | BodyFlag.generator | BodyFlag.restParameter |
+			BodyFlag.containsDirectEval)) !== 0)
 			return undefined;
 		const spellings = [
 			hasOwnName ? reader.bindingName(last) : undefined,
 			constant === NONE ? undefined : around!.#reader.bindingName(constant),
+			moduleConstant,
 		];
 		const tails = tailCalls(this.#written, this.#declaration.names, {
 			isSpelled: (operand) => spellings.includes(reader.bindingName(operand)),
 			isSelf: (operand) => {
 				if (operand >= 0) return reader.localKind(operand) === LocalKind.self;
 				const answer = answers[~operand]!;
+				if (moduleConstant !== undefined && reader.bindingName(operand) === moduleConstant)
+					return (answer.kind === "family" && answer.immutable && answer.family === moduleConstant) ||
+						(answer.kind === "moduleCell" && !answer.mutable && answer.family === moduleConstant);
 				return (
+					constant !== NONE &&
 					answer.kind === "local" &&
 					answer.locals === around!.#locals &&
 					answer.slot === constant
@@ -542,6 +597,10 @@ class FunctionLowering {
 		const stack = this.#stack;
 		const tails = this.#loop?.tails;
 		const { fixedBuiltins, script, reject } = this.#declaration.placement;
+		const module = this.#declaration.placement.module;
+		const embedBindings = module?.embeds;
+		const embeds = embedBindings?.reads.get(this.#written.body);
+		const requireProjection = this.#requireProjection;
 		if (this.#stepping !== undefined) {
 			const next = this.#nextOf(this.#stepping);
 			if (next !== undefined) return next;
@@ -556,13 +615,50 @@ class FunctionLowering {
 				reader.seek(skip - 1);
 				continue;
 			}
+			const foldedEnum = this.#moduleBody?.enums?.get(reader.pc);
+			if (foldedEnum !== undefined) {
+				const value = emitModuleEnum(builder, foldedEnum, this.#declaration.names);
+				if (foldedEnum.following === undefined) {
+					stack[height++] = value;
+					reader.seek(foldedEnum.to - 1);
+				} else {
+					const slot = foldedEnum.declaration.slot;
+					const cell = this.#moduleBody?.cells.get(slot);
+					if (cell === undefined) locals.assign(locals, slot, value, foldedEnum.position, strict);
+					else emitModuleCellInitialize(builder, cell, NO_SOURCE, value);
+					reader.seek(foldedEnum.following.to - 1);
+				}
+				continue;
+			}
+			const embed = embeds?.get(reader.pc);
+			if (embed !== undefined && embedBindings !== undefined) {
+				const name = embed.request.local;
+				stack[height++] = emitModuleNameRead(builder, embedBindings.target(name), name,
+					embed.request.origin.start, GlobalRead.strict, reject);
+				reader.seek(embed.end - 1);
+				continue;
+			}
+			const projected = requireProjection?.reads.get(reader.pc);
+			if (projected !== undefined) {
+				const position = origin + reader.position;
+				const target = this.#bindingTarget(projected.slot);
+				if (target !== undefined && target.kind !== "local")
+					throw new Error("A projected module.require must read the CommonJS wrapper binding");
+				if (projected.method) stack[height++] = UNREAD;
+				stack[height++] = target === undefined
+					? locals.read(locals, projected.slot, position)
+					: locals.read(target.locals, target.slot, position);
+				reader.seek(projected.end);
+				continue;
+			}
 			if (this.#spreadCalls) {
 				let args = this.#spreadArguments?.at(-1);
 				if (args?.after === reader.pc) {
 					const spread = args.spreadAt;
 					if (spread !== undefined)
 						this.#nameIterated(
-							origin + (args.plan.firstSpread === args.plan.arguments.length - 1
+							origin + (!args.plan.directEval &&
+								args.plan.firstSpread === args.plan.arguments.length - 1
 								? args.plan.position : spread),
 							this.#textOf(0),
 						);
@@ -576,7 +672,9 @@ class FunctionLowering {
 				if (plan && plan !== args?.plan) {
 					args = new SpreadArguments(
 						builder, plan, origin,
-						plan.method ? stack[height - 2] : undefined,
+						plan.method && !requireProjection?.calls.has(plan.pc) ? stack[height - 2] :
+							plan.construct || plan.directEval ? undefined :
+								this.#dynamic?.receiver(stack[height - 1]!),
 						plan.construct ? this.#textOf(0) : undefined,
 					);
 					(this.#spreadArguments ??= []).push(args);
@@ -692,6 +790,7 @@ class FunctionLowering {
 					const control = this.#controlFlow;
 					control.generator = (this.#flags & BodyFlag.async) !== 0 ? "async" : "sync";
 					emitGeneratorStart(builder, control.protections, position);
+					this.#openEvalBodyVariables(reader.position);
 					this.#hoist((this.#flags & BodyFlag.parameterDefaults) === 0 ? 0 : reader.position);
 					break;
 				}
@@ -702,8 +801,10 @@ class FunctionLowering {
 					break;
 				case HirOp.EndParameters:
 					this.#formalValues = undefined;
-					if ((this.#flags & BodyFlag.generator) === 0)
+					if ((this.#flags & BodyFlag.generator) === 0) {
+						this.#openEvalBodyVariables(reader.position);
 						this.#hoist((this.#flags & BodyFlag.parameterDefaults) === 0 ? 0 : reader.position);
+					}
 					break;
 				case HirOp.Array: {
 					const array = new ArrayLiteral(builder, reader, position, fixedBuiltins);
@@ -799,12 +900,13 @@ class FunctionLowering {
 					height--;
 					const callee = stack[height - 1]!;
 					const method = op === HirOp.EndTaggedMethod;
+					const object = method ? undefined : this.#dynamic?.receiver(callee);
 					if (method) {
 						height--;
 						args.unshift(stack[height - 1]!);
-					}
+					} else if (object !== undefined) args.unshift(object);
 					stack[height - 1] = builder.emit(
-						method ? Op.CallMethod : Op.CallValue,
+						method || object !== undefined ? Op.CallMethod : Op.CallValue,
 						position,
 						callee,
 						builder.operandList(args),
@@ -831,7 +933,17 @@ class FunctionLowering {
 						[stack[height - 1]!, stack[height]!],
 					);
 					break;
+				case HirOp.EvalCallee: {
+					const target = this.#answerOf(operand);
+					const callee = target?.kind === "dynamic"
+						? this.#readDynamic(target, operand, position)
+						: this.#readStatic(target, operand, position);
+					(this.#evalTests ??= []).push(testEvalIntrinsic(builder, callee, position));
+					stack[height++] = callee;
+					break;
+				}
 				case HirOp.ReadBinding:
+				case HirOp.PeekBinding:
 				case HirOp.ProbeBinding:
 				case HirOp.EscapedCalleeBinding:
 				case HirOp.CalleeBinding: {
@@ -839,7 +951,7 @@ class FunctionLowering {
 						stack[height++] = UNREAD;
 						break;
 					}
-					const target = this.#bindingTarget(operand);
+					const target = this.#answerOf(operand);
 					if (target === undefined) {
 						stack[height++] = locals.read(locals, operand, position);
 						break;
@@ -848,11 +960,15 @@ class FunctionLowering {
 						stack[height++] = locals.read(target.locals, target.slot, position);
 						break;
 					}
+					if (target.kind === "dynamic" || target.kind === "caller") {
+						stack[height++] = this.#readDynamic(target, operand, position);
+						break;
+					}
 					const name = reader.bindingName(operand);
 					const isFixedGlobal = target.kind === "global" && fixedBuiltins;
 					let callee: number | GeneratedCall | null | undefined;
 					if (op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding) {
-						const generated = this.#declaration.placement.module?.generated;
+						const generated = target.kind === "global" ? module?.generated : undefined;
 						const count = this.#knownArgumentCount(isFixedGlobal || generated !== undefined);
 						if (count >= 0)
 							callee = (generated && generatedCall(generated, name, count)) ?? preparePlainModuleCall(
@@ -880,6 +996,11 @@ class FunctionLowering {
 					break;
 				}
 				case HirOp.BindingTarget: {
+					const target = this.#answerOf(operand);
+					if (target?.kind === "dynamic") {
+						stack[height++] = this.#targetDynamic(target, operand, position);
+						break;
+					}
 					let exists = UNCHECKED;
 					if (operand < 0 && strict) {
 						const name = reader.bindingName(operand);
@@ -896,9 +1017,10 @@ class FunctionLowering {
 					break;
 				}
 				case HirOp.DeleteBinding: {
-					const target = this.#bindingTarget(operand);
-					stack[height - 1] =
-						target === undefined || target.kind === "local"
+					const answer = this.#answerOf(operand);
+					const target = answer?.kind === "dynamic" ? answer.target : answer;
+					const deleteStatic = () =>
+						target === undefined || target.kind === "local" || target.kind === "caller"
 							? builder.emit(Op.Boolean, position, 0)
 							: emitModuleNameDelete(
 									builder,
@@ -908,6 +1030,10 @@ class FunctionLowering {
 									position,
 									script,
 								);
+					const found = this.#dynamic?.targetOf(stack[height - 1]!)?.found;
+					stack[height - 1] = found
+						? this.#dynamic!.delete(found, position, deleteStatic)
+						: deleteStatic();
 					break;
 				}
 				case HirOp.InitializeBinding: {
@@ -935,9 +1061,14 @@ class FunctionLowering {
 				case HirOp.UpdateBinding: {
 					const value = stack[height - 1]!;
 					const storeAt = this.#patterns?.storePosition(position) ?? position;
-					const target = this.#bindingTarget(operand);
+					const target = this.#answerOf(operand);
 					if (target === undefined)
 						locals.assign(locals, operand, value, storeAt, strict);
+					else if (target.kind === "dynamic")
+						this.#writeDynamic(target, operand, value, position, storeAt, stack[height - 2]!);
+					else if (target.kind === "caller")
+						this.#declaration.caller!.write(this.#nameUser, target.binding, value,
+							origin + assignedNamePosition(reader), storeAt);
 					else if (target.kind === "local")
 						locals.assign(target.locals, target.slot, value, storeAt, strict);
 					else {
@@ -1089,11 +1220,21 @@ class FunctionLowering {
 					]);
 					break;
 				}
+				case HirOp.EvalCall:
+					height -= operand;
+					stack[height - 1] = this.#evalCall(position, height, operand);
+					break;
 				case HirOp.Call:
 				case HirOp.CallMethod: {
 					if (this.#control?.skipsEntriesCall) break;
 					const isMethod = op === HirOp.CallMethod;
 					height -= isMethod ? operand + 1 : operand;
+					const requireAt = requireProjection?.calls.get(reader.pc);
+					if (requireAt !== undefined) {
+						stack.copyWithin(height - 1, height, height + operand + 1);
+						stack[height - 1] = this.#call(false, origin + requireAt, height, operand, "require");
+						break;
+					}
 					if (!this.#control?.protections?.length && tails?.has(reader.pc)) {
 						this.#callItself(position, height, operand);
 						break;
@@ -1124,8 +1265,9 @@ class FunctionLowering {
 						const variable = this.#plan.hoisted.get(pc);
 						if (variable !== undefined && this.#script?.isShared) {
 							const local = reader.operand;
-							this.#script.shareBlockFunction(reader.bindingName(local), position, () =>
-								locals.read(locals, local, position),
+							this.#script.shareBlockFunction(
+								reader.bindingName(local), origin + reader.localPosition(local), position,
+								() => locals.read(locals, local, position),
 							);
 						} else if (variable !== undefined) {
 							const value = locals.read(locals, reader.operand, position);
@@ -1162,16 +1304,24 @@ class FunctionLowering {
 				case HirOp.SpreadCallText:
 				case HirOp.ArrayMethodText:
 					break;
+				case HirOp.EvalSpreadCall: {
+					const args = this.#spreadArguments!.pop()!;
+					stack[height - 1] = this.#evalCall(position, height, operand, args.packed());
+					break;
+				}
 				case HirOp.SpreadCall:
 				case HirOp.SpreadMethod:
 				case HirOp.SpreadConstruct: {
 					const args = this.#spreadArguments!.pop()!;
-					const text = this.#textOf(operand);
+					const requireAt = requireProjection?.calls.get(reader.pc);
+					const text = requireAt === undefined ? this.#textOf(operand) : "require";
 					const callee = stack[--height]!;
-					const receiver = args.plan.method ? stack[--height]! : undefined;
+					const receiver = args.plan.method ? stack[--height]! :
+						args.plan.construct ? undefined : this.#dynamic?.receiver(callee);
 					stack[height++] = this.#requiring(
 						this.#readArrayMethod(position, args.values[0]) ??
-							this.#finishSpread(args, callee, receiver, text, position),
+							this.#finishSpread(args, callee, requireAt === undefined ? receiver : undefined,
+								text, requireAt === undefined ? position : origin + requireAt),
 						position,
 					);
 					break;
@@ -1203,11 +1353,22 @@ class FunctionLowering {
 				case HirOp.Drop:
 					height--;
 					break;
+				case HirOp.LabelName:
+					break;
+				case HirOp.With:
+					this.#dynamicNames.enterObject(
+						emitWithObject(builder, stack[--height]!, position),
+						reader.position,
+					);
+					break;
+				case HirOp.EndWith:
+					this.#dynamic!.leaveObject();
+					break;
 				case HirOp.DeclareScript:
 					this.#script?.declare();
 					break;
 				case HirOp.Complete:
-					this.#script!.complete(stack[--height]!, position);
+					this.#script!.complete(stack[--height], position);
 					break;
 				case HirOp.CompleteEmpty:
 					this.#script!.complete(undefined, position);
@@ -1230,11 +1391,28 @@ class FunctionLowering {
 				case HirOp.ForIn:
 				case HirOp.ForOf:
 				case HirOp.ForAwaitOf:
-					this.#controlFlow.openIteration(fixedBuiltins, (target) => this.#bindingTarget(target)?.kind === "global");
+					this.#controlFlow.openIteration(fixedBuiltins, (target) => this.#answerOf(target)?.kind === "global");
 					break;
 				case HirOp.LoopBody:
 					if (this.#controlFlow.namesIteration) this.#nameIterated(position, this.#textOf(0));
 					this.#controlFlow.enterIteration(stack[--height]!);
+					break;
+				case HirOp.CallAssignment:
+				case HirOp.CallUpdate: {
+					const message = op === HirOp.CallAssignment
+						? "Invalid left-hand side in assignment"
+						: `Invalid left-hand side expression in ${operand & 2 ? "prefix" : "postfix"} operation`;
+					emitRuntime(builder, "referenceError", position, [emitString(builder, message, position)]);
+					stack[height - 1] = builder.emit(Op.Undefined, position);
+					if (op === HirOp.CallAssignment) reader.seek(reader.pc + operand);
+					break;
+				}
+				case HirOp.LoopCallTarget:
+					height--;
+					emitRuntime(builder, "referenceError", position, [
+						emitString(builder, "Invalid left-hand side in for-loop", position),
+					]);
+					builder.emit(Op.Undefined, position);
 					break;
 				case HirOp.Using:
 				case HirOp.AwaitUsing:
@@ -1259,6 +1437,7 @@ class FunctionLowering {
 					height = (this.#patterns ??= new PatternLowering(builder, reader, stack, {
 						origin, locals, flow: this.#controlFlow, fixedBuiltins, answers,
 						functions: this.#written.functions,
+						isDynamic: (operand) => this.#answerOf(operand)?.kind === "dynamic",
 						nameIterated: (at, text) => this.#nameIterated(at, text),
 					})).lower(height, position);
 					break;
@@ -1311,8 +1490,8 @@ class FunctionLowering {
 			return;
 		}
 		const slot = this.#declaredBy(this.#stepping.functions[this.#batched++]!);
-		if (this.#script?.isShared && this.#reader.localScope(slot) === 0) {
-			this.#script.addFunction(value);
+		if (this.#script?.isShared && this.#reader.isOwnLocal(slot)) {
+			this.#script.addFunction(value, this.#origin + this.#reader.localPosition(slot));
 			return;
 		}
 		this.#locals.declareFunction(slot, value, this.#strict);
@@ -1325,6 +1504,7 @@ class FunctionLowering {
 			const cells = this.#ownCells(step.cells);
 			if (cells.length > 0) this.#locals.enter(cells);
 			for (const pc of step.functions) this.#locals.tie(this.#declaredBy(pc));
+			if (step.functions.length > 0) this.#script?.startFunctions();
 			this.#stepping = step;
 			this.#batched = 0;
 			const next = this.#nextOf(step);
@@ -1358,6 +1538,171 @@ class FunctionLowering {
 		return operand < 0 ? this.#answers[~operand]! : this.#moduleBody?.targets.get(operand);
 	}
 
+	/** The same with the objects of a `with` ahead of it that can have the name. */
+	#answerOf(operand: number): OuterAnswer | undefined {
+		const target = this.#bindingTarget(operand);
+		if (this.#dynamic === undefined) return target;
+		return this.#dynamic.answer(
+			target,
+			operand < 0 ? NONE : this.#reader.localScope(operand),
+		);
+	}
+
+	get #nameUser(): NameUser {
+		return (this.#user ??= {
+			builder: this.#builder,
+			locals: this.#locals,
+			strict: this.#strict,
+			reject: this.#declaration.placement.reject,
+		});
+	}
+
+	get #dynamicNames(): DynamicNames {
+		return (this.#dynamic ??= new DynamicNames(this.#nameUser, this.#declaration.caller));
+	}
+
+	#openEvalVariables(start: number): void {
+		this.#dynamicNames.enterVariables(emitEvalRecord(this.#builder, NO_SOURCE), start);
+	}
+
+	#openEvalBodyVariables(start: number): void {
+		const separate = BodyFlag.evalBodyVariables | BodyFlag.parameterDefaults;
+		if ((this.#flags & separate) === separate) this.#openEvalVariables(start);
+	}
+
+	#evalCall(position: number, height: number, count: number, packed?: number): number {
+		const builder = this.#builder;
+		const callee = this.#stack[height - 1]!;
+		return emitDirectEvalCall(
+			builder,
+			callee,
+			this.#dynamic?.receiver(callee),
+			this.#evalTests!.pop()!,
+			packed === undefined
+				? { spread: false, values: valuesOf(this.#stack, height, count) }
+				: { spread: true, packed, calleeText: () => emitString(builder, this.#textOf(count), position) },
+			position,
+			() => this.#evalScope(position),
+			() => this.#call(false, position, height, count),
+		);
+	}
+
+	#evalScope(position: number): readonly [number, number] {
+		const layout = new EvalLayout(this.#nameUser, position);
+		const { caller, placement } = this.#declaration;
+		let invocation = this.#evalInvocationFlags();
+		this.#appendEvalFrame(layout, this.#reader.pc, true);
+		let at = this.#parentPc ?? 0;
+		for (let frame = this.around; frame; frame = frame.around) {
+			invocation ??= frame.#evalInvocationFlags();
+			frame.#appendEvalFrame(layout, at, false);
+			at = frame.#parentPc ?? 0;
+		}
+		return layout.finish(
+			placement.moduleBody?.script?.isEval ? "dynamic"
+				: layout.hasWith ? "with"
+				: this.#moduleBody === undefined ? "function"
+				: placement.script ? "script" : "module",
+			placement.script ? undefined : placement.evalModuleScope,
+			caller,
+			this.#moduleBody !== undefined,
+			{
+				invocation: this.invocation,
+				hasOwn: invocation !== undefined,
+				isInitializer: ((invocation ?? 0) & BodyFlag.fieldInitializer) !== 0,
+			},
+		);
+	}
+
+	#evalInvocationFlags(): number | undefined {
+		return (this.#flags & BodyFlag.arrow) === 0 && this.#moduleBody === undefined
+			? this.#flags : undefined;
+	}
+
+	#appendEvalFrame(layout: EvalLayout, at: number, current: boolean): void {
+		layout.frame({
+			reader: this.#reader, scopes: this.#plan.visible, records: this.#dynamic?.records,
+			locals: this.#locals, projected: this.#moduleBody?.targets,
+			separateParameterVariables: (this.#flags & BodyFlag.parameterDefaults) !== 0,
+		}, at, current);
+	}
+
+	/** Reads the name of the current operation, wherever it is without a look at the objects. */
+	#readStatic(target: DynamicName["target"], operand: number, position: number): number {
+		const locals = this.#locals;
+		if (target === undefined) return locals.read(locals, operand, position);
+		if (target.kind === "local") return locals.read(target.locals, target.slot, position);
+		if (target.kind === "caller")
+			return this.#declaration.caller!.read(this.#nameUser, target.binding, position);
+		const reader = this.#reader;
+		return emitModuleNameRead(
+			this.#builder,
+			target,
+			reader.bindingName(operand),
+			position,
+			reader.op === HirOp.ProbeBinding ? GlobalRead.typeof : GlobalRead.strict,
+			this.#declaration.placement.reject,
+		);
+	}
+
+	#readDynamic(answer: CallerName | DynamicName, operand: number, position: number): number {
+		if (answer.kind === "caller") return this.#readStatic(answer, operand, position);
+		const reader = this.#reader;
+		const { op } = reader;
+		return this.#dynamicNames.read(
+			answer,
+			reader.bindingName(operand),
+			position,
+			{
+				isUpdate: op === HirOp.PeekBinding,
+				isCalled:
+					op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding ||
+					op === HirOp.EvalCallee || isCalledNext(reader),
+			},
+			() => this.#readStatic(answer.target, operand, position),
+		);
+	}
+
+	#targetDynamic(answer: DynamicName, operand: number, position: number): number {
+		const builder = this.#builder;
+		const reader = this.#reader;
+		const name = reader.bindingName(operand);
+		const isUnknown =
+			this.#strict && answer.target?.kind === "global" && !isImmutableGlobal(name) &&
+			canCreateGlobal(reader, this.#answers, true);
+		return this.#dynamicNames.target(answer, name, position, isUnknown
+			? () => emitRuntime(builder, "hasGlobal", position, [
+					builder.emit(Op.String, position, builder.propertyName(name)),
+				])
+			: undefined);
+	}
+
+	/** Assigns `value` to a name that an object may have. `below` is what the stack has under it. */
+	#writeDynamic(
+		answer: DynamicName, operand: number, value: number, position: number, storeAt: number, below: number,
+	): void {
+		const { target } = answer;
+		const builder = this.#builder;
+		const reader = this.#reader;
+		const locals = this.#locals;
+		const name = reader.bindingName(operand);
+		const nameAt = this.#origin + assignedNamePosition(reader);
+		const names = this.#dynamicNames;
+		const held = reader.op === HirOp.SetBinding ? names.targetOf(below)! : undefined;
+		if (held?.exists !== undefined) emitExistenceCheck(builder, held.exists, name, position);
+		const isNew = held === undefined && isLoopStore(reader);
+		names.write(answer, name, value, storeAt, { found: held?.found, isNew, nameAt }, () => {
+			if (target === undefined) locals.assign(locals, operand, value, storeAt, this.#strict);
+			else if (target.kind === "local")
+				locals.assign(target.locals, target.slot, value, storeAt, this.#strict);
+			else if (target.kind === "caller")
+				this.#declaration.caller!.write(this.#nameUser, target.binding, value, nameAt, storeAt);
+			else
+				emitModuleNameWrite(builder, target, name, nameAt, position, value, this.#strict,
+					this.#declaration.placement.reject);
+		});
+	}
+
 	/**
 	 * Starts with the function of the operation at `pc`, which can get its `name` from here, or
 	 * all of what the `constant` in that slot ever is.
@@ -1385,7 +1730,12 @@ class FunctionLowering {
 		reader.seek(pc - written.body[Header.outers]!);
 		for (; reader.pc < pc; reader.next()) {
 			const { operand } = reader;
-			answers.push(this.#bindingTarget(operand) ?? this.#locals.share(operand));
+			const answer = this.#answerOf(operand) ?? this.#locals.share(operand);
+			answers.push(
+				answer.kind === "dynamic" && answer.target === undefined
+					? { ...answer, target: this.#locals.share(operand) }
+					: answer,
+			);
 		}
 		reader.seek(at);
 		const family = this.#familyOf(written, name, method);
@@ -1397,6 +1747,7 @@ class FunctionLowering {
 			method,
 			constant,
 			around: this,
+			parentPc: (written.body[Header.flags]! & BodyFlag.containsDirectEval) !== 0 ? pc : undefined,
 		});
 	}
 
@@ -1471,10 +1822,19 @@ class FunctionLowering {
 	}
 
 	/** Calls the function below `count` arguments, or the method above its receiver. */
-	#call(isMethod: boolean, position: number, height: number, count: number): number {
+	#call(isMethod: boolean, position: number, height: number, count: number, name = this.#textOf(count)): number {
 		const builder = this.#builder;
 		const stack = this.#stack;
-		this.#nameCalled(position, this.#textOf(count));
+		this.#nameCalled(position, name);
+		const object = isMethod ? undefined : this.#dynamic?.receiver(stack[height - 1]!);
+		if (object !== undefined)
+			return builder.emit(
+				Op.CallMethod,
+				position,
+				stack[height - 1],
+				builder.operandList([object, ...valuesOf(stack, height, count)]),
+				count + 1,
+			);
 		if (!isMethod)
 			return builder.emit(
 				Op.CallValue,
@@ -1612,6 +1972,15 @@ function assignsFunction(op: number): boolean {
 	);
 }
 
+function functionDeclarations(reader: BodyReader): ReadonlySet<number> {
+	const at = reader.pc;
+	const slots = new Set<number>();
+	while (reader.next())
+		if (reader.op === HirOp.DeclareFunction) slots.add(reader.operand);
+	reader.seek(at);
+	return slots;
+}
+
 /** The locals besides parameters that have a value from the start: `var`s and then functions. */
 function hoisted(reader: BodyReader, bodyScope: number): ReadonlyArray<number> {
 	if (reader.header(Header.parameters) === reader.header(Header.locals)) return NO_SLOTS;
@@ -1626,7 +1995,10 @@ function hoisted(reader: BodyReader, bodyScope: number): ReadonlyArray<number> {
 		const kind = reader.localKind(slot);
 		if (kind === LocalKind.variable && (bodyScope === 0 || reader.localScope(slot) === bodyScope))
 			variables.push(slot);
-		else if (kind === LocalKind.function && reader.localScope(slot) === bodyScope)
+		else if (
+			kind === LocalKind.function &&
+			(bodyScope === 0 ? reader.isOwnLocal(slot) : reader.localScope(slot) === bodyScope)
+		)
 			functions.push(slot);
 		else if (kind === LocalKind.blockFunction) blockFunctions.push(slot);
 	}
@@ -1655,6 +2027,25 @@ function emitExistenceCheck(
 	builder.jump(join, position);
 	builder.seal(join);
 	builder.switchTo(join);
+}
+
+/** Whether the value that the current operation reads is what an optional call or a tag calls. */
+function isCalledNext(reader: BodyReader): boolean {
+	const { pc } = reader;
+	reader.next();
+	const { op } = reader;
+	reader.seek(pc);
+	return op === HirOp.Chain || op === HirOp.TaggedTemplate;
+}
+
+/** Whether the current operation assigns the value of the next round of a loop. */
+function isLoopStore(reader: BodyReader): boolean {
+	const { pc } = reader;
+	reader.seek(pc - 1);
+	if (reader.op === HirOp.BindingName) reader.seek(pc - 2);
+	const { op } = reader;
+	reader.seek(pc);
+	return op === HirOp.LoopValue;
 }
 
 /** Where the operation is that comes `count` before the current one. */

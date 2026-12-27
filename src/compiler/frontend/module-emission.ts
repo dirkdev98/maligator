@@ -11,6 +11,12 @@ import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "./emit.ts";
 import type { ScriptPlacement } from "./entries-script.ts";
 import { HirOp } from "./hir.ts";
+import type { BodyReader } from "./hir.ts";
+import type { ModuleEmbeds } from "./module-embed.ts";
+import type { ModuleEnum } from "./module-enums.ts";
+import type { ModuleRequireSite, ModuleRequires } from "./module-require.ts";
+import { seekConsumer } from "./outer-uses.ts";
+import { Rejection } from "./rejection.ts";
 
 export interface ModulePlacement {
 	readonly source: string;
@@ -20,7 +26,71 @@ export interface ModulePlacement {
 	readonly meta?: ModuleCell;
 	readonly generated?: GeneratedModule;
 	readonly requestLiterals?: ReadonlyMap<number, string>;
+	readonly requireSites?: ModuleRequires;
 	readonly validateJson?: (text: string) => void;
+	readonly embeds?: {
+		readonly reads: ModuleEmbeds["reads"];
+		readonly target: (name: string) => ModuleTarget;
+	};
+}
+
+export interface RequireRead {
+	readonly end: number;
+	readonly slot: number;
+	readonly method: boolean;
+}
+
+export interface RequireProjection {
+	readonly reads: ReadonlyMap<number, RequireRead>;
+	readonly calls: ReadonlyMap<number, number>;
+}
+
+export function planRequireProjection(
+	reader: BodyReader,
+	sites: ReadonlyMap<number, ModuleRequireSite>,
+	origin: number,
+): RequireProjection {
+	const reads = new Map<number, RequireRead>();
+	const calls = new Map<number, number>();
+	const restore = reader.pc;
+	for (const [member, { require: slot, receiver, key }] of sites) {
+		reader.seek(receiver);
+		const start = origin + reader.position;
+		if (slot === undefined)
+			throw new Rejection(
+				"unsupported",
+				"A module.require read without a wrapper require capture",
+				start,
+				start,
+			);
+		if (
+			member !== receiver + (key === undefined ? 1 : 2) ||
+			(key !== undefined && key !== receiver + 1)
+		)
+			throw new Rejection("unsupported", "An indirect module.require read", start, start);
+		reader.seek(member);
+		const memberOp = reader.op;
+		const method = memberOp === HirOp.PeekNamed || memberOp === HirOp.ElementMethod;
+		if (method) {
+			const count = seekConsumer(reader);
+			if (
+				(reader.op !== HirOp.CallMethod || count !== reader.operand) &&
+				reader.op !== HirOp.SpreadMethod
+			)
+				throw new Rejection(
+					"unsupported",
+					"An optional module.require call",
+					start,
+					start,
+				);
+			const call = reader.pc;
+			reader.seek(receiver);
+			calls.set(call, reader.position);
+		}
+		reads.set(receiver, { end: member, slot, method });
+	}
+	reader.seek(restore);
+	return { reads, calls };
 }
 
 export type GeneratedModule =
@@ -72,6 +142,7 @@ export interface ModuleBodyPlacement {
 	/** Slots projected by module scope instead of the function's local storage. */
 	readonly targets: ReadonlyMap<number, ModuleTarget>;
 	readonly cells: ReadonlyMap<number, ModuleCell>;
+	readonly enums?: ReadonlyMap<number, ModuleEnum>;
 	/** Whole statements lifted into declaration units, by their HIR interval. */
 	readonly skip: ReadonlyMap<number, number>;
 	readonly lifted: ReadonlyMap<

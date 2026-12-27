@@ -57,12 +57,14 @@ function pathText(
 	for (let pc = last; ; pc--) {
 		reader.seek(pc);
 		const { op, operand } = reader;
-		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding)
+		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding ||
+			op === HirOp.EscapedCalleeBinding || op === HirOp.EvalCallee)
 			return cut(reader.bindingName(operand) + links);
 		if (op === HirOp.Construct || op === HirOp.SpreadConstruct ||
 			op === HirOp.EndChain || op === HirOp.EndMethodChain)
 			return cut(INTERMEDIATE + links);
-		if (op === HirOp.Call || op === HirOp.CallMethod) {
+		if (op === HirOp.Call || op === HirOp.CallMethod || op === HirOp.EvalCall ||
+			op === HirOp.EvalSpreadCall) {
 			const callee = called?.get(origin + reader.position);
 			return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
 		}
@@ -107,6 +109,19 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 			case HirOp.String:
 			case HirOp.TemplateString:
 				push(`"${reader.name(operand)}"`);
+				break;
+			case HirOp.ImportLiteral:
+				push(`import("${reader.name(operand)}")`);
+				break;
+			case HirOp.DynamicImport:
+			case HirOp.SourceImport:
+			case HirOp.DeferImport:
+			case HirOp.JsonImport:
+				if (operand !== 0) pop();
+				push(`import(${cut(pop().text)})`);
+				break;
+			case HirOp.ImportMeta:
+				push(INTERMEDIATE);
 				break;
 			case HirOp.BigInt:
 				push(INTERMEDIATE);
@@ -192,8 +207,10 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push("undefined");
 				break;
 			case HirOp.ReadBinding:
+			case HirOp.PeekBinding:
 			case HirOp.ProbeBinding:
 			case HirOp.CalleeBinding:
+			case HirOp.EvalCallee:
 			case HirOp.EscapedCalleeBinding:
 			case HirOp.BindingTarget:
 				push(binding());
@@ -208,10 +225,24 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				store(pop(), pop().text);
 				break;
 			case HirOp.BindingName:
+			case HirOp.EndWith:
+				break;
+			case HirOp.With:
+				pop();
 				break;
 			case HirOp.GetNamed:
 				push(named(pop()));
 				break;
+			case HirOp.PrivateKey:
+				push(reader.name(operand));
+				break;
+			case HirOp.SuperKey: {
+				const key = pop();
+				pop();
+				push(INTERMEDIATE);
+				values.push(key);
+				break;
+			}
 			case HirOp.PeekNamed:
 				push(named(values.at(-1)!));
 				break;
@@ -258,9 +289,22 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				push(text);
 				break;
 			}
+			case HirOp.CallAssignment:
+				pop();
+				push(INTERMEDIATE);
+				reader.seek(reader.pc + operand);
+				break;
+			case HirOp.CallUpdate: {
+				const target = cut(pop().text);
+				const operator = operand & 1 ? "++" : "--";
+				push(operand & 2 ? `(${operator}${target})` : `(${target}${operator})`);
+				break;
+			}
 			case HirOp.Call:
 			case HirOp.CallMethod:
 			case HirOp.SpreadCall:
+			case HirOp.EvalCall:
+			case HirOp.EvalSpreadCall:
 			case HirOp.SpreadMethod: {
 				values.length -= operand;
 				const callee = pop();
@@ -353,12 +397,25 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				values.length -= operand + 1;
 				push(INTERMEDIATE);
 				break;
+			case HirOp.SuperTarget:
+				push("");
+				push("");
+				break;
+			case HirOp.SuperCall:
+				values.length -= 3;
+				push(`${INTERMEDIATE}(...)`);
+				break;
 			case HirOp.Link:
 				break;
 			case HirOp.Function:
 				push(INTERMEDIATE);
 				break;
+			case HirOp.Class:
+				push(INTERMEDIATE);
+				reader.seek(reader.pc + operand);
+				break;
 			case HirOp.This:
+			case HirOp.DerivedThis:
 				push("this");
 				break;
 			case HirOp.NewTarget:
