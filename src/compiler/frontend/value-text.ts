@@ -12,29 +12,167 @@ interface ValueText {
 	readonly op: number;
 }
 
+/** A call from its first operation to its last one, and its text. */
+interface KnownCall {
+	readonly first: number;
+	readonly last: number;
+	readonly text: string;
+}
+
+/** By position in the module: the text of the function of each call. */
+type CalledTexts = ReadonlyMap<number, string | undefined>;
+
+/** Going back over more operations than this for a value takes an index of all of them. */
+const LONG_WALK = 64;
+/** Stands for the start of a value that goes on in the operation before it. */
+const NO_START = -1;
+
 /**
- * How V8 names a value in an error, such as `a.b(...).c`: the one below the last `depth` values
- * before the operation that `reader` is at. A body has no text of its source, so it is put
- * together from the operations. `called` has the text of the function of each call before that
- * operation, by its position in the module, where the body starts at `origin`.
+ * How V8 names the values of one body in an error, such as `a.b(...).c`. A body has no text of its
+ * source, so it is put together from the operations.
+ *
+ * Calls can be in the arguments and in the function of another one, as deep as the source has them,
+ * so what one question found out has to keep the next from going over the same operations.
  */
-export function valueText(
-	reader: BodyReader,
-	depth: number,
-	origin: number,
-	called: ReadonlyMap<number, string | undefined> | undefined,
-): string {
+export class ValueTexts {
+	readonly #reader: BodyReader;
+	/** Where the body starts in the module. */
+	readonly #origin: number;
+	/** By operation: the text of the function of a call that has no position for its name. */
+	#callees: Map<number, string> | undefined;
+	/** By operation: the first one of those that its operands come from. */
+	#starts: Int32Array | undefined;
+
+	constructor(reader: BodyReader, origin: number) {
+		this.#reader = reader;
+		this.#origin = origin;
+	}
+
+	/**
+	 * The text of the value below the last `depth` ones before the operation that the reader is at.
+	 * `called` has those of the calls before that operation.
+	 */
+	at(depth: number, called: CalledTexts | undefined): string {
+		const reader = this.#reader;
+		const { pc } = reader;
+		// The operation that the value is a result of, with `above` of its results above that one.
+		let above = depth;
+		let last = pc - 1;
+		let steps = 0;
+		for (let from = seek(reader, last); above >= from.pushes; from = seek(reader, last)) {
+			if (++steps > LONG_WALK) this.#starts ??= startsOf(reader);
+			const start = this.#starts === undefined ? NO_START : this.#starts[last]!;
+			if (start === NO_START) {
+				above += popsOf(from, reader.operand) - from.pushes;
+				last--;
+			} else {
+				above -= from.pushes;
+				last = start - 1;
+			}
+		}
+		const text =
+			(above === 0 ? this.#pathText(last, called) : undefined) ??
+			this.#textUpTo(last, above, called);
+		reader.seek(pc);
+		return text;
+	}
+
+	/** The same for the function of the call that the reader is at, for a call of what it returns. */
+	ofCallee(depth: number, called: CalledTexts | undefined): string {
+		const text = this.at(depth, called);
+		(this.#callees ??= new Map<number, string>()).set(this.#reader.pc, text);
+		return text;
+	}
+
+	/**
+	 * The text of the last result of the operation at `last` if that is a name, `this` or a call with
+	 * only properties after it, each with a key that is one operation. Nearly every function that is
+	 * called is. This makes no objects, and it never goes back further than one call, however long a
+	 * chain of them is.
+	 */
+	#pathText(last: number, called: CalledTexts | undefined): string | undefined {
+		const reader = this.#reader;
+		let links = "";
+		for (let pc = last; ; pc--) {
+			reader.seek(pc);
+			const { op, operand } = reader;
+			if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding ||
+				op === HirOp.EscapedCalleeBinding || op === HirOp.EvalCallee)
+				return cut(reader.bindingName(operand) + links);
+			if (op === HirOp.This || op === HirOp.DerivedThis) return cut(`this${links}`);
+			if (op === HirOp.Construct || op === HirOp.SpreadConstruct ||
+				op === HirOp.EndChain || op === HirOp.EndMethodChain)
+				return cut(INTERMEDIATE + links);
+			if (isCall(op)) {
+				const callee = this.#calleeOf(called);
+				return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
+			}
+			if (op === HirOp.Chain || op === HirOp.ChainLink) {
+				// V8 leaves the `?.` before a call out.
+				if (links !== "") links = `${links.startsWith("[") ? "?." : "?"}${links}`;
+				continue;
+			}
+			if (op === HirOp.FastMethodName || op === HirOp.RequireName) continue;
+			if (op === HirOp.GetElement || op === HirOp.ElementMethod) {
+				const key = keyLink(reader, --pc);
+				if (key === undefined) return undefined;
+				links = key + links;
+				continue;
+			}
+			if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
+			links = `.${reader.name(operand)}${links}`;
+		}
+	}
+
+	/** The text of the function of the call that the reader is at, if something asked for it before. */
+	#calleeOf(called: CalledTexts | undefined): string | undefined {
+		const reader = this.#reader;
+		return this.#callees?.get(reader.pc) ?? called?.get(this.#origin + reader.position);
+	}
+
+	/** The text of the result of the operation at `last` that has `above` others above it. */
+	#textUpTo(last: number, above: number, called: CalledTexts | undefined): string {
+		const reader = this.#reader;
+		const known: Array<KnownCall> = [];
+		// The first of the operations that its operands come from.
+		let first = last;
+		let steps = 0;
+		for (let missing = popsOf(seek(reader, first), reader.operand); missing > 0;) {
+			const from = seek(reader, --first);
+			if (++steps > LONG_WALK) this.#starts ??= startsOf(reader);
+			const start = this.#starts === undefined ? NO_START : this.#starts[first]!;
+			const callee = start !== NO_START && isCall(reader.op) ? this.#calleeOf(called) : undefined;
+			if (callee === undefined)
+				missing = Math.max(missing - from.pushes, 0) + popsOf(from, reader.operand);
+			else {
+				known.push({ first: start, last: first, text: linked({ text: callee }, "(...)") });
+				missing--;
+				first = start;
+			}
+		}
+		reader.seek(first - 1);
+		return textUpTo(reader, last, above, known);
+	}
+}
+
+function startsOf(reader: BodyReader): Int32Array {
 	const { pc } = reader;
-	// The operation that the value is a result of, with `above` of its results above that one.
-	let above = depth;
-	let last = pc - 1;
-	for (let from = seek(reader, last); above >= from.pushes; from = seek(reader, --last))
-		above += popsOf(from, reader.operand) - from.pushes;
-	const text =
-		(above === 0 ? pathText(reader, last, origin, called) : undefined) ??
-		textUpTo(reader, last, above);
+	const starts: Array<number> = [];
+	/** The start of each value on the stack, as far as it doesn't share its operation with one below. */
+	const stack: Array<number> = [];
+	reader.seek(-1);
+	while (reader.next()) {
+		const operation = OPERATIONS[reader.op]!;
+		const pops = popsOf(operation, reader.operand);
+		const bottom = Math.max(stack.length - pops, 0);
+		const start = pops === 0 ? reader.pc : stack.length < pops ? NO_START : stack[bottom]!;
+		stack.length = bottom;
+		starts.push(start);
+		for (let pushed = 0; pushed < operation.pushes; pushed++)
+			stack.push(pushed === 0 ? start : NO_START);
+	}
 	reader.seek(pc);
-	return text;
+	return Int32Array.from(starts);
 }
 
 function seek(reader: BodyReader, pc: number): Operation {
@@ -42,49 +180,10 @@ function seek(reader: BodyReader, pc: number): Operation {
 	return OPERATIONS[reader.op]!;
 }
 
-/**
- * The text of the last result of the operation at `last` if that is a name, `this` or a call with
- * only properties after it, each with a key that is one operation. Nearly every function that is
- * called is. This makes no objects, and it never goes back further than one call, however long a
- * chain of them is.
- */
-function pathText(
-	reader: BodyReader,
-	last: number,
-	origin: number,
-	called: ReadonlyMap<number, string | undefined> | undefined,
-): string | undefined {
-	let links = "";
-	for (let pc = last; ; pc--) {
-		reader.seek(pc);
-		const { op, operand } = reader;
-		if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding ||
-			op === HirOp.EscapedCalleeBinding || op === HirOp.EvalCallee)
-			return cut(reader.bindingName(operand) + links);
-		if (op === HirOp.This || op === HirOp.DerivedThis) return cut(`this${links}`);
-		if (op === HirOp.Construct || op === HirOp.SpreadConstruct ||
-			op === HirOp.EndChain || op === HirOp.EndMethodChain)
-			return cut(INTERMEDIATE + links);
-		if (op === HirOp.Call || op === HirOp.CallMethod || op === HirOp.EvalCall ||
-			op === HirOp.EvalSpreadCall) {
-			const callee = called?.get(origin + reader.position);
-			return callee === undefined ? undefined : cut(`${callee}(...)${links}`);
-		}
-		if (op === HirOp.Chain || op === HirOp.ChainLink) {
-			// V8 leaves the `?.` before a call out.
-			if (links !== "") links = `${links.startsWith("[") ? "?." : "?"}${links}`;
-			continue;
-		}
-		if (op === HirOp.FastMethodName || op === HirOp.RequireName) continue;
-		if (op === HirOp.GetElement || op === HirOp.ElementMethod) {
-			const key = keyLink(reader, --pc);
-			if (key === undefined) return undefined;
-			links = key + links;
-			continue;
-		}
-		if (op !== HirOp.GetNamed && op !== HirOp.PeekNamed) return undefined;
-		links = `.${reader.name(operand)}${links}`;
-	}
+function isCall(op: number): boolean {
+	return op === HirOp.Call || op === HirOp.CallMethod || op === HirOp.EvalCall ||
+		op === HirOp.EvalSpreadCall || op === HirOp.SpreadCall || op === HirOp.SpreadMethod ||
+		op === HirOp.EndTaggedTemplate || op === HirOp.EndTaggedMethod;
 }
 
 /** The link for the key at `pc`, if that is a single operation without operands. */
@@ -106,16 +205,16 @@ function keyLink(reader: BodyReader, pc: number): string | undefined {
 	}
 }
 
-/** The text of the result of the operation at `last` that has `above` others above it. */
-function textUpTo(reader: BodyReader, last: number, above: number): string {
-	// The first of the operations that its operands come from.
-	let first = last;
-	for (let missing = popsOf(seek(reader, first), reader.operand); missing > 0;) {
-		const from = seek(reader, --first);
-		missing = Math.max(missing - from.pushes, 0) + popsOf(from, reader.operand);
-	}
-	reader.seek(first - 1);
-
+/**
+ * The text of the result of the operation at `last` that has `above` others above it. The reader is
+ * before the first operation of that, and `known` has calls in it that need no reading, last first.
+ */
+function textUpTo(
+	reader: BodyReader,
+	last: number,
+	above: number,
+	known: Array<KnownCall>,
+): string {
 	const values: Array<ValueText> = [];
 	const push = (text: string, op = reader.op) => values.push({ text, op });
 	const pop = () => values.pop()!;
@@ -125,7 +224,14 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 	const store = (value: ValueText, target: string) =>
 		push(value.op === HirOp.PrefixUpdate ? value.text : target);
 
+	let call = known.pop();
 	while (reader.next() && reader.pc <= last) {
+		if (call !== undefined && reader.pc === call.first) {
+			reader.seek(call.last);
+			push(call.text);
+			call = known.pop();
+			continue;
+		}
 		const { op, operand } = reader;
 		switch (op) {
 			case HirOp.SmallInt:
@@ -506,7 +612,7 @@ function isOptional({ op }: ValueText): boolean {
 	return op === HirOp.Chain || op === HirOp.ChainLink;
 }
 
-function linked({ text }: ValueText, link: string): string {
+function linked({ text }: Pick<ValueText, "text">, link: string): string {
 	return text.length < TEXT_LENGTH ? text + link : text;
 }
 

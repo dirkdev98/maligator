@@ -392,3 +392,42 @@ test("registers the worker file that a resolved request has an alias for", () =>
 			"../sorter.cjs",
 		]);
 });
+
+test.each([
+	["a function", "function require(name) { return name; }"],
+	["a variable with a value", "var require = (name) => name;"],
+	["a variable that a pattern fills", "var { require } = { require: (name) => name };"],
+	["the variable of a loop", "for (var require of [(name) => name]);"],
+])("%s called require gets a request as it is written", (_declaration, source) => {
+	const calls = 'require("#sorter"); require.resolve("#tray");';
+	const [candidate] = load(`${source} ${calls}`, true, {
+		"#sorter": { require: "./sorter.cjs" },
+		"#tray": { require: "./tray.cjs" },
+	});
+	const names = candidate!.declarations.flatMap(({ families }) =>
+		[...families.values()].flatMap(({ ir }) => ir.names),
+	);
+	expect(names).toEqual(expect.arrayContaining(["#sorter", "#tray"]));
+	expect(names).not.toEqual(expect.arrayContaining(["./sorter.cjs"]));
+	expect(names).not.toEqual(expect.arrayContaining(["./tray.cjs"]));
+});
+
+test("a variable called require keeps that of the file until it has a value", () => {
+	const source = 'var require = require("#sorter"); require("#sorter");';
+	const [candidate] = load(source, true, { "#sorter": { require: "./sorter.cjs" } });
+	expect(candidate!.shape.imports.map(({ require }) => require)).toEqual([
+		"./sorter.cjs",
+		"#sorter",
+	]);
+});
+
+test.each([
+	["a constant", 'const key = "getBuiltinModule"; process[key]("node:test");'],
+	["a template", "const key = `getBuiltinModule`; process[key]('node:test');"],
+	["a list", 'const [key] = ["getBuiltinModule"]; process[key]("node:test");'],
+	["a pattern", 'const key = "getBuiltinModule", { [key]: load } = process; load("node:test");'],
+])("a lookup whose name is in %s links what it can load", (_place, source) => {
+	for (const commonJS of [false, true])
+		for (const { shape } of load(source, commonJS))
+			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
+});

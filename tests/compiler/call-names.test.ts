@@ -113,6 +113,16 @@ test.each([
 	}
 });
 
+test.each([
+	["a call", "a()`x`", ["1:20 a", "1:23 a(...)"]],
+	["another tag", "a`x``y`", ["1:20 a", "1:24 a(...)"]],
+	["a property of what a call returns", "a().b`x`", ["1:20 a", "1:25 a(...).b"]],
+] as const)("names a tag at its template behind %s", (_, body, expected) => {
+	const source = `function f(a, b) { ${body} }`;
+	const { names } = candidateModule(source).declarations.find(({ name }) => name === "f")!;
+	expect(namedSites(source, names[PositionName.called])).toEqual(expected);
+});
+
 test("names calls through this and new.target", () => {
 	const source = "function f() { this.run(); this(); new.target(); }";
 	const expected = ["1:21 this.run", "1:32 this", "1:46 .new.target"];

@@ -7,6 +7,7 @@ import { Op } from "../../src/compiler/ir.ts";
 import {
 	compareFrontends,
 	controlModule,
+	evaluated,
 	loweredByCandidate,
 	loweredByControl,
 	MODULE,
@@ -334,17 +335,42 @@ test("a lifted module constant rebinds its defaulted arguments on a self tail ca
 	const expected = control.declarations.find(({ name }) => name === "total")!;
 	expect(actual.families).toEqual(expected.families);
 	expect(Object.values(actual.names)).toEqual(Object.values(expected.names));
+	const { ir } = actual.families.get("total")!;
+	expect(evaluated({ ...actual, ir }, [3])).toBe(6);
+	expect(evaluated({ ...actual, ir }, [3, 4])).toBe(10);
 });
 
 test("short fixed-built-in searches preserve NaN handling and literal spread order", () => {
 	const source =
 		"function f(a, b) { return [[a(), ...[2, b()]].includes(b()), [a(), 3].indexOf(b())]; }";
 	expect(compareFrontends(source).different).toEqual([]);
+	const calls: Array<string> = [];
+	const a = () => calls.push("a");
+	const b = () => {
+		calls.push("b");
+		return NaN;
+	};
+	const [candidate] = loweredByCandidate(source);
+	expect(evaluated(candidate!, [a, b])).toEqual([true, -1]);
+	expect(calls).toEqual(["a", "b", "b", "a", "b"]);
 });
 
 test("short fixed-built-in joins evaluate entries before coercion and use the literal separator", () => {
 	const source = "function f(a, b) { return [a(), b(), 3].join('-'); }";
 	expect(compareFrontends(source).different).toEqual([]);
+	const calls: Array<string> = [];
+	const part = (name: string) => () => {
+		calls.push(name);
+		return {
+			toString() {
+				calls.push(`text of ${name}`);
+				return name;
+			},
+		};
+	};
+	const [candidate] = loweredByCandidate(source);
+	expect(evaluated(candidate!, [part("crate"), part("lid")])).toBe("crate-lid-3");
+	expect(calls).toEqual(["crate", "lid", "text of crate", "text of lid"]);
 });
 
 test("literal spreads still select the fixed global builtin when all arguments inline", () => {

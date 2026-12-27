@@ -7,6 +7,8 @@ import type { Choices } from "./syntax.ts";
 export const RUNNING_PARAMETERS = "t, c, k";
 
 const NAMES = ["a", "b", "c1", "d", "e"];
+/** Sizes that find different things: a small program has few names between two that meet. */
+export const RUNNING_SIZES = [6, 10, 14, 18, 24, 32, 48];
 const LITERALS = ["0", "1", "2", '"s"', "true", "null", "undefined"];
 
 type Kind = "let" | "const" | "class" | "function" | "var";
@@ -28,13 +30,26 @@ export function markIn(text: string): string | undefined {
 	return statement ?? method;
 }
 
+/** A program is a function `f`, in which others can wait, or else the code of a file. */
+export const RUNNING_GOALS = [
+	"function",
+	"suspending",
+	"module",
+	"commonjs",
+	"script",
+] as const;
+export type RunningGoal = (typeof RUNNING_GOALS)[number];
+
+/** How a function starts, which says where it can wait: at a `yield`, an `await` or nowhere. */
+type Form = "function" | "function*" | "async function";
+
 /** The code of a module as statements of a strict function, which has no imports or exports. */
 export function withoutExports(text: string): string {
 	return text.replaceAll(/export \{[^}]*\};/g, "").replaceAll("export ", "");
 }
 
 /**
- * A function `f` that ends by itself, or the code of a module, whose order of effects depends on which variable each name
+ * A function `f` that ends by itself, or the code of a file, whose order of effects depends on which variable each name
  * is and when that has its value. A scope chooses its names before its statements, so that those
  * use them early, late and from closures.
  *
@@ -44,18 +59,21 @@ export function withoutExports(text: string): string {
 export function writeRunning(
 	choices: Choices,
 	size: number,
-	goal: "function" | "module" = "function",
+	goal: RunningGoal = "function",
 ): string {
 	// The fewer there are, the more often one of them hides or merges with another.
 	const names = NAMES.slice(0, choices.of([1, 2, 2, 3, 5]));
 	let isStrict = goal === "module" || choices.chance(0.35);
 	const directive = isStrict ? '"use strict"; ' : "";
+	const withEval = goal === "function" && choices.chance(0.2);
 	let budget = size;
 	let depth = 0;
 	let labels = 0;
 	let made = 0;
 	/** How many functions are around the code, each with whether it has `arguments`. */
 	const functions: Array<boolean> = [];
+	/** How the function around the code starts. */
+	let form: Form = "function";
 	const loops: Array<"loop" | "block"> = [];
 
 	const visible = (scope: Scope): Array<string> => {
@@ -74,10 +92,13 @@ export function writeRunning(
 		const all = visible(scope);
 		return all.length === 0 ? "t.x" : choices.of(all);
 	};
-	const inFunction = <T>(hasArguments: boolean, write: () => T): T => {
+	const inFunction = <T>(hasArguments: boolean, write: () => T, own?: Form): T => {
 		functions.push(hasArguments);
 		const outer = loops.splice(0);
+		const outerForm = form;
+		form = own ?? "function";
 		const result = write();
+		form = outerForm;
 		loops.push(...outer);
 		functions.pop();
 		return result;
@@ -114,24 +135,58 @@ export function writeRunning(
 			[1, () => `(${inner()} ${choices.of(["&&", "||", "??"])} ${inner()})`],
 			[1, () => `[${inner()}, ${inner()}][${choices.of(["0", "1"])}]`],
 			[1, () => `({ p: ${inner()}, m() { return ${inFunction(true, inner)}; } })`],
-			[2, () => `function ${choices.chance(0.4) ? choices.of(names) : ""}${rest(scope)}`],
+			[2, () => functionText(scope, choices.chance(0.4) ? choices.of(names) : "")],
 			[1, () => `(${classText(scope, choices.chance(0.4) ? choices.of(names) : "")})`],
 			[
 				1,
-				() => `c(function ${choices.chance(0.4) ? choices.of(names) : ""}${rest(scope)})`,
+				() => `c(${functionText(scope, choices.chance(0.4) ? choices.of(names) : "")})`,
 			],
 			[functions.at(-1) === true ? 1 : 0, () => `arguments[${choices.of(["0", "1"])}]`],
 			[functions.at(-1) === true ? 1 : 0, () => `(arguments[0] = ${inner()})`],
 			[functions.length === 1 ? 1 : 0, () => `${any(scope)}?.()`],
 			[functions.length === 1 ? 1 : 0, () => `new (${classText(scope, "")})().p`],
 			[1, () => `t(this === undefined)`],
+			[withEval ? 3 : 0, () => evaluated(scope)],
+			[goal === "suspending" ? 2 : 0, () => `c(${asyncArrow(scope)})`],
+			[form === "function*" ? 6 : 0, () => `(yield ${inner()})`],
+			[form === "function*" ? 1 : 0, () => `(yield* [${inner()}, ${inner()}])`],
+			[form === "function*" ? 1 : 0, () => `(yield* c(${any(scope)}))`],
+			[form === "async function" ? 6 : 0, () => `(await ${inner()})`],
+			[form === "async function" ? 2 : 0, () => `(await c(${any(scope)}))`],
 		])();
 		depth--;
-		return written.startsWith("function") ? `(${written})` : written;
+		return /^(?:async )?function/.test(written) ? `(${written})` : written;
+	}
+
+	const anyForm = (): Form =>
+		goal === "suspending"
+			? choices.of(["function", "function*", "function*", "async function"])
+			: "function";
+
+	function functionText(scope: Scope, name: string, own = anyForm()): string {
+		return `${own} ${name}${rest(scope, own)}`;
+	}
+
+	function asyncArrow(scope: Scope): string {
+		const mark = made++;
+		const result = inFunction(false, () => expression(scope), "async function");
+		return `async () => { ${mark}; return ${result}; }`;
+	}
+
+	/** A direct `eval`, or what is one unless a name in the program hides the function. */
+	function evaluated(scope: Scope): string {
+		const name = any(scope);
+		if (!names.includes(name)) return name;
+		const text = choices.weighted([
+			[4, name],
+			[1, `typeof ${name}`],
+			[2, `${name} = 7`],
+		]);
+		return `eval("${text}")`;
 	}
 
 	/** The parameters and body of a function in `around`. */
-	function rest(around: Scope): string {
+	function rest(around: Scope, own: Form = "function"): string {
 		const scope = scopeIn(around, true, true);
 		const parameters: Array<string> = [];
 		const isPlain = choices.chance(0.6);
@@ -154,6 +209,8 @@ export function writeRunning(
 				);
 			}
 			const body = isPlain ? scope : scopeIn(scope, true);
+			// Its parameters can't wait.
+			form = own;
 			return `(${parameters.join(", ")}) { ${made++}; ${statements(body)} }`;
 		});
 	}
@@ -222,7 +279,7 @@ export function writeRunning(
 			case "class":
 				return classText(scope, name);
 			case "function":
-				return `function ${name}${rest(scope)}`;
+				return functionText(scope, name);
 			case "const":
 				return choices.weighted([
 					[5, () => `const ${name} = ${value()};`],
@@ -300,6 +357,19 @@ export function writeRunning(
 		return written;
 	};
 
+	/** What a `using` takes, which looks at a variable when it is asked how to dispose and then. */
+	const resource = (scope: Scope) =>
+		choices.of([
+			() =>
+				`{ get [Symbol.dispose]() { ${any(scope)}; return () => t(${any(scope)}); } }`,
+			() => `{ [Symbol.dispose]() { t(${any(scope)}); } }`,
+			() =>
+				`Object.assign(() => ${any(scope)}, { [Symbol.dispose]() { t(${any(scope)}); } })`,
+			() => "null",
+			// The program that runs it lets a function be asked, which calls that function.
+			() => `() => ${any(scope)}`,
+		])();
+
 	/** A declaration that has to find its place through a few scopes with names of their own. */
 	function nested(scope: Scope, left = 1 + choices.below(3)): string {
 		if (left === 0) return `{ ${statements(scopeIn(scope), 1)} }`;
@@ -318,6 +388,7 @@ export function writeRunning(
 			[1, () => `try { throw 1; } catch { ${nested(scopeIn(scope), left - 1)} }`],
 			[1, () => `try {} finally { ${nested(scopeIn(scope), left - 1)} }`],
 			[1, () => `for (let ${name} of [1]) ${headed("let")}`],
+			[1, () => `{ using ${name} = ${resource(scope)}; ${headed("const")} }`],
 			[1, () => `switch (0) { case 0: ${nested(scopeIn(scope), left - 1)} }`],
 			[1, () => `if (true) { ${nested(scopeIn(scope), left - 1)} }`],
 			[
@@ -398,6 +469,24 @@ export function writeRunning(
 			],
 			[1, () => `try ${block(scope)} finally ${block(scope)}`],
 			[
+				functions.at(-1) === true && form !== "function" ? 3 : 0,
+				() => `try ${block(scope)} finally ${block(scope)} t(${any(scope)});`,
+			],
+			[functions.at(-1) === true ? 1 : 0, () => `if (${inner()}) return ${inner()};`],
+			[
+				form === "async function" ? 2 : 0,
+				() => {
+					const head = scopeIn(scope);
+					const name = choices.of(names);
+					head.names.set(name, "let");
+					const items = choices.of([
+						() => `[${expression(head)}, ${expression(head)}]`,
+						() => `[c(${any(head)})]`,
+					])();
+					return `for await (let ${name} of ${items}) ${body(head, "loop")}`;
+				},
+			],
+			[
 				2,
 				() => {
 					const cases = scopeIn(scope);
@@ -426,10 +515,11 @@ export function writeRunning(
 		])();
 	}
 
-	/** The code of a module, which goes on after what throws in most of its statements. */
-	function moduleText(): string {
-		// Unlike in a function, what a module declares as a function is lexical.
-		const scope: Scope = { names: new Map(), around: undefined, isFunction: false };
+	/** The code of a file, which goes on after what throws in most of its statements. */
+	function fileText(): string {
+		// Unlike in other code, what a module declares as a function is lexical.
+		const isFunction = goal !== "module";
+		const scope: Scope = { names: new Map(), around: undefined, isFunction };
 		const written: Array<string> = [];
 		const planned = plan(scope, 1, 6);
 		const exported: Array<string> = [];
@@ -437,8 +527,12 @@ export function writeRunning(
 			if (planned.length > 0 && (budget <= 0 || choices.chance(0.45))) {
 				const [name, kind] = planned.splice(choices.below(planned.length), 1)[0]!;
 				const text = declaration(scope, name, kind);
-				written.push(choices.chance(0.15) ? `export ${text}` : text);
-				if (!written.at(-1)!.startsWith("export") && choices.chance(0.1))
+				written.push(goal === "module" && choices.chance(0.15) ? `export ${text}` : text);
+				if (
+					goal === "module" &&
+					!written.at(-1)!.startsWith("export") &&
+					choices.chance(0.1)
+				)
 					exported.push(name);
 			} else
 				written.push(
@@ -455,7 +549,8 @@ export function writeRunning(
 		return written.join("\n");
 	}
 
-	if (goal === "module") return inFunction(false, moduleText);
+	if (goal !== "function" && goal !== "suspending")
+		return `${goal === "module" ? "" : directive}${inFunction(false, fileText)}`;
 
 	const own = choices.of(["let", "var"] as const);
 	const outer: Scope = {

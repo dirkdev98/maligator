@@ -8,7 +8,7 @@ import {
 } from "../node-host.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import type { ScriptPlacement } from "./entries-script.ts";
 import { HirOp } from "./hir.ts";
 import type { ModuleEmbeds } from "./module-embed.ts";

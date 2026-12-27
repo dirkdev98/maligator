@@ -246,6 +246,33 @@ describe("a call for an asset", () => {
 	});
 });
 
+test.each([
+	["", ["size"]],
+	["crate = { size: 2 };", []],
+	["function pack() { crate = { size: 2 }; } pack();", []],
+	["var crate = { 0: 1, size: 2 };", []],
+])("a `var` with a table is only known without another value: %s", (rest, known) => {
+	const source = `export var crate = { 0: 0, size: 1 }; ${rest}`;
+	const { exports, objects = [] } = outlineOf("module", source);
+	expect(objects.flatMap(({ fields }) => fields.map(([name]) => name))).toEqual(known);
+	const isObject = known.length > 0 ? { object: true } : {};
+	expect(exports).toMatchObject([{ interface: { kind: "state", ...isObject } }]);
+});
+
+test.each([
+	["(Math).max = size;", ["1:1 Math.max"]],
+	['size = ++Math["max"];', ["1:8 Math.max"]],
+	["(Object.is)++;", ["1:1 Object.is"]],
+	['if (!globalThis.hasOwnProperty("Math")) Math = {};', []],
+	["Object.is = Math.max = size;", ["1:1 Object.is", "1:13 Math.max"]],
+])("names the write to a built-in in `%s`", (source, expected) => {
+	const { lockedWrites = [] } = outlineOf("module", `${source} Math = 0;`);
+	const written = lockedWrites.map(
+		({ line, column, target }) => `${line}:${column} ${target}`,
+	);
+	expect(written).toEqual([...expected, `1:${source.length + 2} Math`]);
+});
+
 type Verdict = [goal: Goal, dialect: "javascript" | "typescript", source: string];
 
 function verdict([goal, dialect, source]: Verdict) {
@@ -264,7 +291,13 @@ test.each<Verdict>([
 	["sloppy", "javascript", "class of {}"],
 	["sloppy", "javascript", "function* pack() { yield of; }"],
 	["sloppy", "javascript", "[count = of / size] = list;"],
-	["module", "typescript", "class Crate { async open(): Promise<void>; async open() {} }"],
+	["module", "javascript", "pack((isLess = async < size) => isLess);"],
+	["module", "typescript", "const load = isOpen ? (size): number => size : null;"],
+	[
+		"module",
+		"typescript",
+		"class Crate { async open(): Promise<void>; async open() {} }",
+	],
 	["sloppy", "typescript", "(await) => {};"],
 	["sloppy", "typescript", "let later: await;"],
 	["sloppy", "typescript", "await!;"],
@@ -303,6 +336,16 @@ test.each(["let exports = {};", "const size = 1, module = size;"])(
 );
 
 // The control says something else of these, because it is wrong or more careful, until it goes.
+test.each(["require", "module.require", 'module["require"]'])(
+	"a pattern with %s for a default takes an array apart without an iterator",
+	(loader) => {
+		const source = `var [load = ${loader}] = depots;`;
+		const ir = familiesOf("commonjs", source).get("<commonjs>")!;
+		expect([...ir.op]).toContain(Op.Destructure);
+		expect(runtimeCalls(ir, "getIterator")).toEqual([]);
+	},
+);
+
 describe("where the frontends differ", () => {
 	const LOADER = 'require("module").createRequire(__filename)';
 
@@ -353,6 +396,14 @@ describe("where the frontends differ", () => {
 		expect(requests(goal, source)).toEqual(expected);
 	});
 
+	test("a number as a key replaces what an earlier key of that name had", () => {
+		const { objects } = outlineOf(
+			"module",
+			"export const crate = { Infinity: 1, 1e309: 2, size: 3 };",
+		);
+		expect(objects).toMatchObject([{ name: "crate", fields: [["size", {}]] }]);
+	});
+
 	test("a `var` in a script called `process` is the object of the host", () => {
 		const source = 'var process; process[key](crate.getBuiltinModule("fs"));';
 		expect(requests("sloppy", source)).toEqual(sourceNodeModuleIds);
@@ -369,6 +420,17 @@ describe("where the frontends differ", () => {
 		const source = 'new URL("./x.js", __filename); var URL;';
 		expect(outlineOf("commonjs", source).workerRequests ?? []).toEqual([]);
 		expect(candidate("commonjs", source).inputs.initializesImports).toBe(false);
+	});
+
+	test("a block function in a CommonJS file called `Math` hides that of the host", () => {
+		const { lockedWrites } = outlineOf("commonjs", "Math = 1; { function Math() {} }");
+		expect(lockedWrites).toBeUndefined();
+	});
+
+	test("a parameter with the name of its function isn't that function", () => {
+		const load = (name: string) =>
+			`function ${name}(load = crate.createRequire("/x.js")) { load("./parcel.cjs"); }`;
+		expect(requests("module", load("load"))).toEqual(requests("module", load("pack")));
 	});
 
 	test("a parameter that is a `var` too hands on the loader that it gets", () => {

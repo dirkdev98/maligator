@@ -690,6 +690,7 @@ function writeModule(choices: Choices, goal: ProgramGoal, isTyped: boolean): str
 		withSuspension: choices.chance(0.35),
 		withDynamicScope: choices.chance(0.12),
 		withLoaders: (goal === "module" || goal === "commonjs") && choices.chance(0.4),
+		withConstants: choices.chance(0.2),
 	};
 	const parts = writeProgram(choices, shape).split("\n");
 	const withEmbeds = goal === "module" && choices.chance(0.1);

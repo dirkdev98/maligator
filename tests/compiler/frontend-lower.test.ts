@@ -1,6 +1,7 @@
 import { createContext, runInContext, runInNewContext, runInThisContext } from "node:vm";
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
+import { BodyReader } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
@@ -1209,6 +1210,84 @@ describe("a class in the field of another one, each with a `super()` in both arm
 	test.for([1, 2, 3, 8])("gives the object of the innermost of %i its fields", (depth) => {
 		const lid = opened(nested(depth, "() => [new.target, this.crate.name]"), depth);
 		expect((lid as () => unknown)()).toEqual([undefined, "crate"]);
+	});
+});
+
+describe("four times as much code takes about four times as many reads, for", () => {
+	const listed = (count: number, part: (at: number) => string, separator = "") =>
+		Array.from({ length: count }, (_, at) => part(at)).join(separator);
+	const parameters = (count: number) => listed(count, (at) => `p${at}`, ", ");
+
+	/** How often the lowerer goes to an operation or looks at a local. */
+	function readsIn(source: string, options: typeof MODULE): number {
+		const spies = (["next", "seek", "localName", "localScope", "bindingName"] as const).map(
+			(name) => vi.spyOn(BodyReader.prototype, name),
+		);
+		loweredByCandidate(source, options);
+		const reads = spies.reduce((sum, { mock }) => sum + mock.calls.length, 0);
+		for (const spy of spies) spy.mockRestore();
+		return reads;
+	}
+
+	test.for([
+		[
+			"calls in the arguments of calls",
+			MODULE,
+			(count: number) =>
+				`function f(x) { return ${"x(".repeat(count)}0${")".repeat(count)} }`,
+		],
+		[
+			"calls of a global function in its own arguments",
+			MODULE,
+			(count: number) =>
+				`function f(x) { return ${"Math.abs(".repeat(count)}x${")".repeat(count)} }`,
+		],
+		[
+			"calls of a function in its own arguments",
+			MODULE,
+			(count: number) =>
+				`function f() { const g = (x) => ${"g(".repeat(count)}x${")".repeat(count)}; return g }`,
+		],
+		[
+			"spread calls of what the last one returned",
+			MODULE,
+			(count: number) => `function f(x, xs) { return x${".at(...xs)".repeat(count)} }`,
+		],
+		[
+			"parameters in sloppy code",
+			SLOPPY,
+			(count: number) => `function f(${parameters(count)}) { return 0 }`,
+		],
+		[
+			"parameters that `arguments` has too",
+			SLOPPY,
+			(count: number) => `function f(${parameters(count)}) { p0 = 1; return arguments }`,
+		],
+		[
+			"variables next to parameters with a default",
+			MODULE,
+			(count: number) =>
+				`function f(${parameters(count)} = 0) { ${listed(count, (at) => `var v${at};`)} }`,
+		],
+		[
+			"loops next to a function that takes a variable",
+			MODULE,
+			(count: number) =>
+				`function f() { let x; const use = () => x; ${"for (let i = 0; i < 1; i++) use();".repeat(count)} }`,
+		],
+		[
+			"static blocks with a variable",
+			MODULE,
+			(count: number) => `function f() { class Crate { ${"static { var lid = 1; }".repeat(count)} } }`,
+		],
+		[
+			"fields with a class next to the parameters of the constructor",
+			MODULE,
+			(count: number) =>
+				`function f() { class Crate extends Object { constructor(${parameters(count)}) { super() } ${listed(count, (at) => `x${at} = class C${at} {};`)} } }`,
+		],
+	] as const)("%s", ([, options, source]) => {
+		expect(readsIn(source(400), options) / readsIn(source(100), options)).toBeLessThan(5);
 	});
 });
 

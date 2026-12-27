@@ -9,13 +9,13 @@ import type { ArrayIteration } from "../iteration-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import type { ControlFlow } from "./control-flow.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { arrayEntries } from "./expressions-array.ts";
 import { BodyFlag, Header, HirOp, OPERATIONS, PatternBinding, popsOf } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
 import type { Locals } from "./locals.ts";
 import type { OuterAnswer } from "./outer-uses.ts";
-import { valueText } from "./value-text.ts";
+import { ValueTexts } from "./value-text.ts";
 
 interface BindingPattern {
 	readonly next: number;
@@ -378,7 +378,7 @@ export class PatternLowering {
 			pattern.at === this.#origin + reader.position
 		) {
 			reader.seek(pattern.next);
-			text = valueText(reader, 0, this.#origin, undefined);
+			text = new ValueTexts(reader, this.#origin).at(0, undefined);
 		}
 		reader.seek(pc);
 		return text;
@@ -437,7 +437,9 @@ export class PatternLowering {
 	#isBlindDefault(end: number): boolean {
 		const reader = this.#reader;
 		const first = reader.pc + 1;
-		reader.seek(end - 1);
+		// What is left of a `module.require` that became `require` stands behind its read.
+		do reader.seek(--end);
+		while (reader.op === HirOp.RequireName);
 		const { op, operand } = reader;
 		if (op === HirOp.Function)
 			return (

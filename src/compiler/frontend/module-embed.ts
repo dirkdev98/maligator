@@ -9,8 +9,7 @@ import type {
 } from "../embed-requests.ts";
 import { locate } from "../lowered-declaration.ts";
 import { EMBED_SOURCE_MODULE } from "../node-host.ts";
-import { FieldKind } from "./expressions-object.ts";
-import { BodyReader, HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import { BodyReader, FieldKind, HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";

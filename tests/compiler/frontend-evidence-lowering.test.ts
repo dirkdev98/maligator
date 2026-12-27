@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { PositionName } from "../../src/compiler/abi.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { LoweredDeclaration } from "../../src/compiler/lowered-declaration.ts";
@@ -9,6 +10,8 @@ import {
 	NESTED_COMPUTED_PATTERN,
 	nestedPatternComparison,
 	overwrittenFamilyComparison,
+	TAG_BEHIND_A_CALL,
+	tagPositionComparison,
 } from "./frontend-evidence-lowering.ts";
 import { analyzeOptions, firstDifference } from "./frontend-evidence.ts";
 import type { SourceInput } from "./frontend-evidence.ts";
@@ -89,6 +92,45 @@ describe("a check of a pattern in a pattern ahead of its computed key", () => {
 		);
 		expect(firstDifference(candidate, control)).toBeUndefined();
 		expect(nestedPatternComparison(input, candidate, control)).toBeUndefined();
+	});
+});
+
+describe("the call of a tag that starts with another call", () => {
+	const source = "function open(pick) { return pick()`crate` }";
+
+	test.each([
+		["a call", source],
+		["a tag", "function open(pick) { return pick`crate``lid` }"],
+		[
+			"a property of what a call returns",
+			"function open(pick) { return pick().lid`crate` }",
+		],
+		[
+			"a call in a `try`",
+			"function open(pick) { try { return pick()`crate` } finally { pick() } }",
+		],
+	])("is at its template, which is all that differs behind %s", (_, text) => {
+		const { input, candidate, control } = declarations(text);
+		expect(firstDifference(candidate, control)).toBeDefined();
+		const compared = tagPositionComparison(input, candidate, control);
+		expect(compared?.exclusions).toEqual(new Set([TAG_BEHIND_A_CALL]));
+		expect(firstDifference(candidate, compared?.control)).toBeUndefined();
+	});
+
+	test("doesn't hide a difference in the place of another operation", () => {
+		const { input, candidate, control } = declarations(source);
+		const other = changed(candidate, "open", "position", (op) => op === Op.Return);
+		expect(tagPositionComparison(input, other, control)).toBeUndefined();
+	});
+
+	test("doesn't hide another name", () => {
+		const { input, candidate, control } = declarations(source);
+		const called = new Map(candidate.names[PositionName.called]);
+		called.set(source.indexOf("`"), "lid");
+		const names = { ...candidate.names, [PositionName.called]: called };
+		expect(
+			tagPositionComparison(input, { ...candidate, names }, control),
+		).toBeUndefined();
 	});
 });
 

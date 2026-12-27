@@ -1,4 +1,5 @@
 import type { ESTree } from "meriyah";
+import { PositionName } from "../../src/compiler/abi.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
 import { NO_SOURCE, Op, sourceOffsetOf, toGraph } from "../../src/compiler/ir.ts";
 import type { FamilyIr, Graph } from "../../src/compiler/ir.ts";
@@ -17,6 +18,7 @@ import {
 import type { SourceInput } from "./frontend-evidence.ts";
 
 export const NESTED_COMPUTED_PATTERN = "nested-computed-pattern-source-check";
+export const TAG_BEHIND_A_CALL = "tag-behind-a-call-at-the-start-of-its-template";
 export const FAMILY_OF_ANOTHER_OWNER = "function-overwritten-by-one-of-another-owner";
 
 /** Where the first key of each object pattern is, by offset, if that key is computed. */
@@ -133,6 +135,54 @@ export function nestedPatternComparison(
 				control: { ...control, families },
 				exclusions: new Set([NESTED_COMPUTED_PATTERN]),
 			}
+		: undefined;
+}
+
+/**
+ * Puts the call of a tag where the control has it, which is at the start of the tag. The call that
+ * the tag itself starts with is there too, and a position with two names has none.
+ */
+export function tagPositionComparison(
+	input: SourceInput,
+	candidate: LoweredDeclaration,
+	control: LoweredDeclaration,
+) {
+	if (!input.text.includes("`")) return undefined;
+	const parsed = observe(input, () => controlGrammar(input, erasedSource(input)));
+	if (parsed.status !== "accepted") return undefined;
+	const starts = new Map<number, number>();
+	traverseEstree(parsed.value, (node) => {
+		if (node.type === "TaggedTemplateExpression")
+			starts.set(node.quasi.start!, node.start!);
+	});
+	const families = new Map(
+		Array.from(candidate.families, ([name, family]) => {
+			const { ir } = family;
+			const position = ir.position.map((at, index) => {
+				// What goes on from a call in a `try` has its position.
+				const op = ir.op[ir.op[index] === Op.Check ? index - 1 : index];
+				const isCall = op === Op.CallValue || op === Op.CallMethod;
+				return (isCall ? starts.get(at) : undefined) ?? at;
+			});
+			return [name, { ...family, ir: { ...ir, position } }] as const;
+		}),
+	);
+	const known = candidate.names[PositionName.called];
+	const called = new Map<number, string | undefined>();
+	for (const [at, name] of known) {
+		const start = starts.get(at);
+		if (start === undefined) called.set(at, name);
+		else {
+			const inner = known.get(start);
+			if (inner === undefined || name?.startsWith(`${inner}(...)`) !== true)
+				return undefined;
+			called.set(start, undefined);
+		}
+	}
+	const names = { ...candidate.names, [PositionName.called]: called };
+	const projected = { ...candidate, families, names };
+	return firstDifference(projected, control) === undefined
+		? { control: candidate, exclusions: new Set([TAG_BEHIND_A_CALL]) }
 		: undefined;
 }
 

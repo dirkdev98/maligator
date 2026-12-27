@@ -4,7 +4,7 @@ import type { ConstantExpression } from "../facts.ts";
 import { Op } from "../ir.ts";
 import type { LiteralProperty } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { emitString } from "./emit.ts";
+import { emitString } from "../string-emission.ts";
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import { moduleConstant } from "./module-facts.ts";

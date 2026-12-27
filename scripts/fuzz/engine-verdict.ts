@@ -16,7 +16,7 @@ const NAMED_WORD =
 const NAMED_LET =
 	/\blet\b(?=\s*[)\],;.=:?&|+*/%^<>!-]|\s+(?:as|satisfies|in|instanceof)\b)/g;
 const KEY_PATTERN =
-	/(?<=\bfor\s*\((?:\s*(?:var|let|const)\b)?\s*[[{][^;]*[\]}]\s*)\bin\b/g;
+	/(?<=\bfor\s*\((?:\s*(?:var|let|const)\b)?\s*)[[{][^;]*?[\]}](?=\s*in\b)/g;
 /** An `in` of a typed parameter's default, and the `=` that gives a call something in sloppy code. */
 const REFUSED_OPERATORS = /(?<!\bfor\s*\([^;()]*)\bin\b|(?<=\))\s=(?![=>])/g;
 const BODY_FUNCTION = /(\)|\belse)\s(?=\s*function\b)/g;
@@ -27,12 +27,12 @@ export function withoutTypes(
 	goal: ProgramGoal,
 	text: string,
 ): { readonly text?: string } | undefined {
-	// Node takes `async satisfies` for the head of an arrow, can miss the name in `let of of` and
-	// has no pattern in the head of a `for-in` loop.
+	// Node takes `async as const` for the head of an arrow, can miss the name in `let of of` and
+	// `var of in`, and has no pattern in the head of a `for-in` loop.
 	const readable = text
-		.replaceAll(KEY_PATTERN, "of")
-		.replaceAll(/\basync(?=\s+satisfies\b)/g, ORDINARY.async)
-		.replaceAll(/(?<=\b(?:let|const|var)\s+)of(?=\s+of\b)/g, "o_");
+		.replaceAll(KEY_PATTERN, (pattern) => "_".repeat(pattern.length))
+		.replaceAll(/\basync(?=\s+(?:as|satisfies)\b)/g, ORDINARY.async)
+		.replaceAll(/(?<=\b(?:let|const|var)\s+)of(?=\s+(?:of|in)\b)/g, "o_");
 	const erased = erase(goal, readable);
 	if (erased === undefined) return undefined;
 	if (erased.text !== undefined) return { text: blanksOf(readable, erased.text, text) };

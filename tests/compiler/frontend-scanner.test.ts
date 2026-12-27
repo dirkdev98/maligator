@@ -630,6 +630,26 @@ test.for([
 		"const f = (x = fn<{ n: number }> / a) => x / b",
 		"typescript",
 	],
+	[
+		"a division after a `case` that has a conditional expression",
+		"for ((function () { switch (a) { case b ? c : (d): { quay / 2 } } }).x in y);",
+		"javascript",
+	],
+	[
+		"a division in a function that returns a type",
+		"(x = function (): Tide { quay / 2 }) => x",
+		"typescript",
+	],
+	[
+		"a division in a method that returns an object type",
+		"[x = { berth(): { n: Tide[] } { return quay / 2 } }] = y",
+		"typescript",
+	],
+	[
+		"a regexp yielded in a method that returns a type",
+		'(x = { *f(a): a is { n: Tide } { yield /"/ } }) => x',
+		"typescript",
+	],
 ] as const)("the parser accepts %s", ([, source, dialect]) => {
 	expect(
 		parseProgram(source, { goal: "script", names: new NameTable(0), dialect }),
