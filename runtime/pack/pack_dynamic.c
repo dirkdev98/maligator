@@ -108,7 +108,7 @@ MalValue mal_poc_registered_namespace(MalVm *vm, MalValue registration, MalValue
         source->namespaces = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
         mal_gc_card(&code->header, source->namespaces);
     }
-    MalValue value = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    MalValue value = mal_vm_op_create_module_namespace(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);

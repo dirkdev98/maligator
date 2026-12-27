@@ -1084,28 +1084,9 @@ MalValue mal_vm_create_object_shaped_slow(
     return mal_value_from_ordinary_object(object);
 }
 
-// Every import of one module must observe the same namespace identity.
-MalValue mal_vm_op_create_module_namespace(
-    MalVm *vm, i32 cache_slot, i32 count, const i32 *name_indices, const i32 *slots
-) {
-    if (cache_slot >= 0 && !mal_value_is_undefined(vm->globals[cache_slot])) {
-        return vm->globals[cache_slot];
-    }
-    MalModuleNamespaceExport *exports =
-        count > 0 ? malloc(sizeof(MalModuleNamespaceExport) * (usize) count) : nullptr;
-    if (count > 0 && exports == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    for (i32 i = 0; i < count; i++) {
-        exports[i].name = mal_vm_string_constant(vm, name_indices[i]);
-        exports[i].slot = slots[i];
-    }
-
-    MalModuleNamespaceObject *ns = mal_module_namespace_object_new(&vm->heap, exports, count);
-    MalValue result = mal_value_from_module_namespace_object(ns);
-    if (cache_slot >= 0) vm->globals[cache_slot] = result;
-    return result;
+MalValue mal_vm_op_create_module_namespace(MalVm *vm) {
+    return mal_value_from_module_namespace_object(
+        mal_module_namespace_object_new(&vm->heap, nullptr, 0));
 }
 
 void mal_vm_freeze_template_object(MalVm *vm, MalArrayObject *cooked, MalArrayObject *raw) {

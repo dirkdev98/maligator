@@ -4095,7 +4095,7 @@ static MalValue mal_poc_namespace(MalVm *vm, MalValue id, bool deferred) {
     if (!mal_vm_value_to_property_key(vm, id, &key)) return MAL_VALUE_UNDEFINED;
     MalPropertyLookup found = mal_object_get_own(map, key);
     if (found.present) return found.desc.value;
-    MalValue value = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    MalValue value = mal_vm_op_create_module_namespace(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (deferred)
         mal_module_namespace_configure_deferred_evaluator(
@@ -5405,7 +5405,7 @@ static void mal_poc_graph_push(MalValue table, MalValue first, MalValue second) 
 
 MalValue mal_poc_graph_add(MalVm *vm, MalPocAddedModule module) {
     MalValue index = mal_value_from_i32(mal_poc_graph_count(vm));
-    MalValue ns = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    MalValue ns = mal_vm_op_create_module_namespace(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     mal_poc_graph_push(vm->globals[MAL_POC_GRAPH_LOADED], ns, index);
     mal_poc_graph_push(vm->globals[MAL_POC_GRAPH_MODULES], module.body, module.requests);
@@ -5430,7 +5430,7 @@ MalValue mal_poc_graph_namespace(MalVm *vm, i32 module, bool deferred) {
     if (mal_value_is_undefined(evaluated)) return MAL_VALUE_UNDEFINED;
     // Only a request made while the program runs asks for one the launcher did not prepare.
     MalModuleNamespaceObject *source = mal_value_to_module_namespace_object(evaluated);
-    MalValue ns = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    MalValue ns = mal_vm_op_create_module_namespace(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalModuleNamespaceObject *created = mal_value_to_module_namespace_object(ns);
     created->exports = calloc((usize) source->export_count + 1, sizeof *created->exports);

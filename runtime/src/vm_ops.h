@@ -2854,9 +2854,7 @@ void mal_vm_op_set_function_name(MalVm *vm, MalValue func, MalValue key, u8 pref
 void mal_vm_freeze_template_object(MalVm *vm, MalArrayObject *cooked, MalArrayObject *raw);
 
 /** Reuse a module namespace by cache slot; -1 creates an uncached deferred namespace. */
-MalValue mal_vm_op_create_module_namespace(
-    MalVm *vm, i32 cache_slot, i32 count, const i32 *name_indices, const i32 *slots
-);
+MalValue mal_vm_op_create_module_namespace(MalVm *vm);
 
 /**
  * Allocate a fresh copy. Mode 0 is object rest with exclusions and a coercible
