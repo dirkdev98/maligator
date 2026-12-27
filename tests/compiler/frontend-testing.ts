@@ -8,20 +8,22 @@ import { PositionName } from "../../src/compiler/abi.ts";
 import { BUILTINS } from "../../src/compiler/builtins.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
+import type { PlannedFunction } from "../../src/compiler/frontend/closure-plan.ts";
 import {
 	BodyFlag,
 	BodyReader,
 	Header,
 	outerNames,
 } from "../../src/compiler/frontend/hir.ts";
-import type { SealedBody } from "../../src/compiler/frontend/hir.ts";
-import { lowerBody } from "../../src/compiler/frontend/lower.ts";
-import type { LoweredBody } from "../../src/compiler/frontend/lower.ts";
+import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
+import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
+import type { LoweredFunction } from "../../src/compiler/frontend/lower.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
+import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
+import type { ModuleRole } from "../../src/compiler/graph.ts";
 import {
 	BINARY_OPERATORS,
 	GlobalRead,
@@ -39,6 +41,7 @@ import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
 import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
+import { planned, topLevelFunctions, unplanned } from "./frontend-plans.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 /** The names of every program that a test doesn't give a table of its own. */
@@ -60,38 +63,63 @@ export interface Surroundings {
 	/** The code before it, which only the production frontend reads. */
 	readonly before?: string;
 	readonly control?: AnalyzeOptions;
+	readonly id?: string;
+	readonly role?: ModuleRole;
 }
 
-/** The answers and the options that the production frontend has for a module. */
+/** What the production frontend knows of a module that the new one needs. */
 interface Module {
 	readonly moduleTarget: (name: string) => ModuleTarget;
+	readonly createdRequireSites: ReadonlyMap<number, string>;
 	readonly options: AnalyzeOptions;
+	readonly plan: (
+		written: FunctionHir,
+		names: NameTable,
+		origin: number,
+	) => PlannedFunction;
 }
 
 /** A module that declares nothing. */
-const EMPTY: Module = { moduleTarget: () => GLOBAL_MODULE_TARGET, options: {} };
+const EMPTY: Module = {
+	moduleTarget: () => GLOBAL_MODULE_TARGET,
+	createdRequireSites: new Map(),
+	options: {},
+	plan: unplanned,
+};
 
-/** What a body whose function is at offset `origin` lowers to, checked at both levels. */
+/** What a function has in the SSA of a frontend, before anything optimizes that. */
+export interface Lowered extends LoweredFunction {
+	/** That of the function itself, without those in it. */
+	readonly ir: FamilyIr;
+}
+
+/** What a function at offset `origin` of a module lowers to, checked at both levels. */
 export function lowered(
-	body: SealedBody,
+	written: FunctionHir,
 	names: NameTable,
 	origin: number,
-	{ moduleTarget, options }: Module = EMPTY,
-): LoweredBody {
-	verifyHir(body, names);
+	module: Module = EMPTY,
+	exported = false,
+): Lowered {
+	verifyFunction(written, names);
+	const { body } = written;
+	const { moduleTarget, options, createdRequireSites, plan } = module;
 	const reader = new BodyReader(body, names);
-	const result = lowerBody(body, names, {
-		family: reader.name(reader.header(Header.name)),
+	const family = reader.name(reader.header(Header.name));
+	const result = lowerFunction(plan(written, names, origin), names, {
+		family,
 		origin,
+		exported,
 		fixedBuiltins: options.mutablePrimordials !== true,
 		script: options.script !== undefined,
 		answers: outerNames(body, names).map((name) => moduleTarget(name)),
+		createdRequires: createdRequireSites,
 		reject: (offset, message) => {
 			throw new Error(`${message} @${offset}`);
 		},
 	});
-	verifySsa(result.ir);
-	return result;
+	for (const { ir } of result.families.values()) verifySsa(ir);
+	return { ...result, ir: result.families.get(family)!.ir };
 }
 
 /**
@@ -102,30 +130,22 @@ export function loweredByCandidate(
 	source: string,
 	options = MODULE,
 	around: Surroundings = {},
-): Array<LoweredBody> {
+): Array<Lowered> {
 	const { names, functions } = parsed(source, options);
-	// The production frontend can't take the largest functions, which use no such names.
-	const hasOuterNames = functions.some(({ body }) => body[Header.outers]! > 0);
-	const module = hasOuterNames ? controlModule(source, options, around) : EMPTY;
+	// The production frontend can't take the largest functions, which need nothing from it.
+	const needsModule = functions.some(
+		({ body, functions: written }) => body[Header.outers]! > 0 || written.length > 0,
+	);
+	const module = needsModule ? controlModule(source, options, around) : EMPTY;
 	const origin = around.before?.length ?? 0;
-	return functions.map(({ body, start }) => lowered(body, names, origin + start, module));
-}
-
-type ControlDeclaration = ReturnType<
-	typeof lowerModuleDeclarations
->["declarations"][number];
-
-/** What a frontend has for a function before anything optimizes that. */
-interface ControlFunction {
-	readonly ir: FamilyIr;
-	readonly names: ControlDeclaration["names"];
+	return functions.map((each) => lowered(each, names, origin + each.start, module));
 }
 
 /** A module of the production frontend that ends in `source`, which starts at `start`. */
 export function controlModule(
 	source: string,
 	options = MODULE,
-	{ before = "", control = {} }: Surroundings = {},
+	{ before = "", control = {}, id = "main.js", role = "dependency" }: Surroundings = {},
 ) {
 	const analyzeOptions: AnalyzeOptions = {
 		digest: sha256,
@@ -135,10 +155,26 @@ export function controlModule(
 		...control,
 	};
 	const text = before + source;
+	let nodes: ReturnType<typeof topLevelFunctions> | undefined;
+	const functionAt = (start: number) => {
+		nodes ??= topLevelFunctions(
+			options.goal === "module"
+				? parseModule(text, { ranges: true, next: true })
+				: parseScript(text, {
+						ranges: true,
+						next: true,
+						webcompat: true,
+						impliedStrict: options.strict === true,
+					}),
+		);
+		return nodes.get(start)!;
+	};
 	return {
-		...lowerModuleDeclarations("main.js", "dependency", text, analyzeOptions),
+		...lowerModuleDeclarations(id, role, text, analyzeOptions),
 		options: analyzeOptions,
 		start: before.length,
+		plan: (written: FunctionHir, names: NameTable, origin: number) =>
+			planned(written, names, functionAt(origin)),
 	};
 }
 
@@ -147,20 +183,20 @@ export function loweredByControl(
 	source: string,
 	options = MODULE,
 	around: Surroundings = {},
-): Array<ControlFunction> {
+): Array<Lowered> {
 	return functionsOf(controlModule(source, options, around));
 }
 
 function functionsOf({
 	declarations,
 	start,
-}: ReturnType<typeof controlModule>): Array<ControlFunction> {
+}: ReturnType<typeof controlModule>): Array<Lowered> {
 	return declarations
 		.filter((declaration) => declaration.start >= start)
-		.flatMap(({ families, names }) =>
-			Array.from(families.values(), ({ ir }) => ({ ir, names })),
-		)
-		.filter(({ ir }) => ir.kind === "function")
+		.flatMap(({ name, families, names }) => {
+			const { ir } = families.get(name)!;
+			return ir.kind === "function" ? [{ ir, families, names }] : [];
+		})
 		.sort((left, right) => left.ir.entry - right.ir.entry);
 }
 
@@ -208,7 +244,29 @@ const CALL_WITH_ONE = "(callee, self, value) => Reflect.apply(callee, self, [val
 const deleteStrict = inStrictCode(DELETE_PROPERTY);
 const deleteSloppy = inSloppyCode(DELETE_PROPERTY);
 
+/** What a context has for a binding that has no value yet. */
+const UNSET = Symbol("unset");
+
+function valueIn(context: unknown, slot: unknown, name: unknown): unknown {
+	const value = (context as Array<unknown>)[slot as number];
+	return value === UNSET ? uninitialized(name) : value;
+}
+
+function uninitialized(name: unknown): never {
+	throw new ReferenceError(`Cannot access '${String(name)}' before initialization`);
+}
+
 const RUNTIME_OPERATIONS: Partial<Record<RuntimeName, Evaluate>> = {
+	newContext: (size) => new Array<unknown>(size as number).fill(UNSET),
+	copyContext: (context) => [...(context as Array<unknown>)],
+	readContext: valueIn,
+	initializeContext: (context, slot, value) => {
+		(context as Array<unknown>)[slot as number] = value;
+	},
+	assignContext: (context, slot, value, name) => {
+		valueIn(context, slot, name);
+		(context as Array<unknown>)[slot as number] = value;
+	},
 	bigintLiteral: inStrictCode("(text) => BigInt(text)"),
 	stringCodeUnits: inStrictCode(
 		"(hex) => String.fromCharCode(...hex.match(/.{4}/g).map((unit) => parseInt(unit, 16)))",
@@ -221,9 +279,7 @@ const RUNTIME_OPERATIONS: Partial<Record<RuntimeName, Evaluate>> = {
 	),
 	deleteProperty: (object, key, strict) =>
 		strict ? deleteStrict(object, key) : deleteSloppy(object, key),
-	uninitialized: (name) => {
-		throw new ReferenceError(`Cannot access '${String(name)}' before initialization`);
-	},
+	uninitialized,
 	assignConstant: () => {
 		throw new TypeError("Assignment to constant variable.");
 	},
@@ -244,11 +300,16 @@ const RUNTIME_OPERATIONS: Partial<Record<RuntimeName, Evaluate>> = {
 	stringCharCodeAtCall: inStrictCode(CALL_WITH_ONE),
 };
 
-/** Those that need the global object of the program: the source of a function that does it. */
-const GLOBAL_OPERATIONS: Partial<Record<RuntimeName, string>> = {
-	globalObject: "() => globalThis",
-	hasGlobal: "(name) => name in globalThis",
-	deleteGlobal: "(name) => delete globalThis[name]",
+/**
+ * Those that need the global names of the program: the script that does it for `name`. A script
+ * finds a `let` or `const` of another one before a property of the global object.
+ */
+const GLOBAL_OPERATIONS: Partial<Record<RuntimeName, (name: string) => string>> = {
+	globalObject: () => "globalThis",
+	hasGlobal: (name) => `
+		if ("${name}" in globalThis) true;
+		else try { ${name}; true } catch (error) { error.message !== "${name} is not defined" }`,
+	deleteGlobal: (name) => `delete ${name}`,
 };
 
 /** How many operations `evaluated` runs before it takes a function for one that never ends. */
@@ -259,114 +320,180 @@ const STEPS = 100_000;
  * it, `outside` evaluates a script where those are declared.
  */
 export function evaluated(
-	{ ir, names }: LoweredBody,
+	lowered: Lowered,
 	values: ReadonlyArray<unknown>,
 	outside: (script: string) => unknown = (script) => runInThisContext(script),
 ): unknown {
-	const inScope = (source: string) => outside(source) as Evaluate;
-	const assign = (name: string, value: unknown, isStrict: boolean) =>
-		inScope(`${isStrict ? '"use strict"; ' : ""}(value) => { ${name} = value }`)(value);
-	const localFunction = (index: number) => {
-		const callee = ir.callees[index]!;
-		if (callee.kind !== "local") throw new Error(`${ir.name} calls a ${callee.kind}`);
-		return inScope(callee.family);
-	};
-	const results = new Array<unknown>(ir.length);
-	let index = 0;
-	for (let step = 0; step < STEPS; step++) {
-		const op = ir.op[index]!;
-		const a = ir.a[index]!;
-		const b = ir.b[index]!;
-		const c = ir.c[index]!;
-		const list = () => Array.from(ir.operands.subarray(b, b + c), (at) => results[at]);
-		const result = (): unknown => {
-			const callee = calledValue(ir, index);
-			if (callee !== undefined && typeof results[callee] !== "function") {
-				const text = names[PositionName.called].get(ir.position[index]!);
-				throw new TypeError(`${text} is not a function`);
-			}
-			switch (op) {
-				case Op.Param:
-					return values[a];
-				case Op.Number:
-					return ir.constants[a];
-				case Op.String:
-					return ir.names[a];
-				case Op.Boolean:
-					return a === 1;
-				case Op.Null:
-					return null;
-				case Op.Undefined:
-					return undefined;
-				case Op.Runtime: {
-					const { name } = RUNTIME[a]!;
-					const operation = RUNTIME_OPERATIONS[name] ?? inScope(GLOBAL_OPERATIONS[name]!);
-					return operation(...list());
-				}
-				case Op.Global: {
-					const name = ir.names[a]!;
-					return outside(
-						b === GlobalRead.typeof ? `"${name}" in globalThis ? ${name} : void 0` : name,
-					);
-				}
-				case Op.SetGlobal:
-					return assign(ir.names[a]!, results[c], b === GlobalWrite.strict);
-				case Op.ModuleRead:
-					return outside(ir.names[b]!);
-				case Op.ModuleAssign: {
-					const [, name, value] = list();
-					return assign(name as string, value, true);
-				}
-				case Op.ConstantRead:
-					return outside(ir.constantRefs[a]!.name);
-				case Op.FunctionValue:
-					return localFunction(a);
-				case Op.Call:
-					return localFunction(a)(...list());
-				case Op.BuiltinCall: {
-					const { owner, name } = BUILTINS[a]!;
-					return inScope(`${owner}.${name}`)(...list());
-				}
-				case Op.ToNumber:
-					// Unlike the operator, a call of `Number` converts a BigInt.
-					return b === 1 ? Number(results[a]) : OPERATORS.get(op)!(results[a]);
-				case Op.GetNamed:
-				case Op.SetNamed:
-				case Op.SetNamedSloppy:
-					return OPERATORS.get(op)!(results[a], ir.names[b], results[c]);
-				case Op.CallValue:
-				case Op.CallMethod:
-					return OPERATORS.get(op)!(results[a], list());
-				default:
-					return OPERATORS.get(op)!(results[a], results[b], results[c]);
-			}
-		};
-		switch (op) {
-			case Op.Return:
-				return results[a];
-			case Op.Throw:
-				throw results[a];
-			case Op.Branch:
-				index = ir.blockStart[results[a] ? b : c]!;
-				continue;
-			case Op.Jump: {
-				// The block starts with a phi for each value, all of which get theirs at once.
-				const passed = list();
-				index = ir.blockStart[a]!;
-				for (const value of passed) results[index++] = value;
-				continue;
-			}
-		}
-		results[index] = result();
-		index++;
+	return new Evaluation(lowered, outside).run(lowered.ir, values, new Map(), undefined);
+}
+
+/** By the name of a binding: what a function took of it when it was made. */
+type Captures = Map<string, unknown>;
+
+class Evaluation {
+	readonly #lowered: Lowered;
+	readonly #outside: (script: string) => unknown;
+
+	constructor(lowered: Lowered, outside: (script: string) => unknown) {
+		this.#lowered = lowered;
+		this.#outside = outside;
 	}
-	throw new Error(`${ir.name} doesn't return in ${STEPS} steps`);
+
+	#inScope(source: string): Evaluate {
+		return this.#outside(source) as Evaluate;
+	}
+
+	#assign(name: string, value: unknown, isStrict: boolean): unknown {
+		const parameter = name === "value" ? "other" : "value";
+		return this.#inScope(
+			`${isStrict ? '"use strict"; ' : ""}(${parameter}) => { ${name} = ${parameter} }`,
+		)(value);
+	}
+
+	/** The function that another one makes, whose code the family `name` has. */
+	#closure(name: string, captures: Captures): Evaluate {
+		const { ir } = this.#lowered.families.get(name)!;
+		const run = (values: ReadonlyArray<unknown>) => this.run(ir, values, captures, made);
+		const made: Evaluate = ir.constructible
+			? function (...values) {
+					return run(values);
+				}
+			: (...values) => run(values);
+		Object.defineProperty(made, "name", { value: ir.functionName });
+		return Object.defineProperty(made, "length", { value: ir.functionLength });
+	}
+
+	/** Runs the code of `self`, which took `captures` when it was made. */
+	run(
+		ir: FamilyIr,
+		values: ReadonlyArray<unknown>,
+		captures: Captures,
+		self: Evaluate | undefined,
+	): unknown {
+		const localFunction = (index: number) => {
+			const callee = ir.callees[index]!;
+			if (callee.kind !== "local") throw new Error(`${ir.name} calls a ${callee.kind}`);
+			return this.#inScope(callee.family);
+		};
+		const results = new Array<unknown>(ir.length);
+		let index = 0;
+		for (let step = 0; step < STEPS; step++) {
+			const op = ir.op[index]!;
+			const a = ir.a[index]!;
+			const b = ir.b[index]!;
+			const c = ir.c[index]!;
+			const list = () => Array.from(ir.operands.subarray(b, b + c), (at) => results[at]);
+			const result = (): unknown => {
+				const callee = calledValue(ir, index);
+				if (callee !== undefined && typeof results[callee] !== "function") {
+					const text = this.#lowered.names[PositionName.called].get(ir.position[index]!);
+					throw new TypeError(`${text} is not a function`);
+				}
+				switch (op) {
+					case Op.Param:
+						return values[a];
+					case Op.Number:
+						return ir.constants[a];
+					case Op.String:
+						return ir.names[a];
+					case Op.Boolean:
+						return a === 1;
+					case Op.Null:
+						return null;
+					case Op.Undefined:
+						return undefined;
+					case Op.Invocation:
+						return self;
+					case Op.Captures:
+						return new Map<string, unknown>();
+					case Op.CaptureStore:
+						return (results[c] as Captures).set(ir.bindings[a]!, results[b]);
+					case Op.CaptureRead: {
+						const name = ir.bindings[a]!;
+						if (!captures.has(name)) throw new Error(`${ir.name} has no ${name}`);
+						return captures.get(name);
+					}
+					case Op.Closure:
+						return this.#closure(ir.closures[a]!, results[b] as Captures);
+					case Op.Runtime: {
+						const { name } = RUNTIME[a]!;
+						const operation = RUNTIME_OPERATIONS[name];
+						if (operation) return operation(...list());
+						return this.#outside(GLOBAL_OPERATIONS[name]!(String(list()[0])));
+					}
+					case Op.Global: {
+						const name = ir.names[a]!;
+						return this.#outside(
+							b === GlobalRead.typeof
+								? `typeof ${name} === "undefined" ? void 0 : ${name}`
+								: name,
+						);
+					}
+					case Op.SetGlobal:
+						return this.#assign(ir.names[a]!, results[c], b === GlobalWrite.strict);
+					case Op.ModuleRead:
+						return this.#outside(ir.names[b]!);
+					case Op.ModuleAssign: {
+						const [, name, value] = list();
+						return this.#assign(name as string, value, true);
+					}
+					case Op.ConstantRead:
+						return this.#outside(ir.constantRefs[a]!.name);
+					case Op.FunctionValue:
+						return localFunction(a);
+					case Op.Call:
+						return localFunction(a)(...list());
+					case Op.BuiltinCall: {
+						const { owner, name } = BUILTINS[a]!;
+						return this.#inScope(`${owner}.${name}`)(...list());
+					}
+					case Op.ToNumber:
+						// Unlike the operator, a call of `Number` converts a BigInt.
+						return b === 1 ? Number(results[a]) : OPERATORS.get(op)!(results[a]);
+					case Op.GetNamed:
+					case Op.SetNamed:
+					case Op.SetNamedSloppy:
+						return OPERATORS.get(op)!(results[a], ir.names[b], results[c]);
+					case Op.CallValue:
+					case Op.CallMethod:
+						return OPERATORS.get(op)!(results[a], list());
+					default:
+						return OPERATORS.get(op)!(results[a], results[b], results[c]);
+				}
+			};
+			switch (op) {
+				case Op.Return:
+					return results[a];
+				case Op.Throw:
+					throw results[a];
+				case Op.Branch:
+					index = ir.blockStart[results[a] ? b : c]!;
+					continue;
+				case Op.Jump: {
+					// The block starts with a phi for each value, all of which get theirs at once.
+					const passed = list();
+					index = ir.blockStart[a]!;
+					for (const value of passed) results[index++] = value;
+					continue;
+				}
+			}
+			results[index] = result();
+			index++;
+		}
+		throw new Error(`${ir.name} doesn't return in ${STEPS} steps`);
+	}
 }
 
 /** The value of the function that the operation at `index` calls, if it calls one. */
 function calledValue(ir: FamilyIr, index: number): number | undefined {
 	if (namedKind(ir, index) !== PositionName.called) return undefined;
 	return ir.op[index] === Op.Runtime ? ir.operands[ir.b[index]!] : ir.a[index];
+}
+
+/** One of the functions of a declaration, with the names of the whole declaration. */
+interface Compared {
+	readonly ir: FamilyIr;
+	readonly names: Lowered["names"];
 }
 
 /**
@@ -386,16 +513,16 @@ function misreadDecimals(text: string): ReadonlySet<number> {
 
 /** Two functions with a mark in place of each of `values` that is another one in the second. */
 function withoutMisread(
-	first: ControlFunction,
-	second: ControlFunction,
+	first: Compared,
+	second: Compared,
 	values: ReadonlySet<number>,
-): [ControlFunction, ControlFunction] {
+): [Compared, Compared] {
 	const pairs = Array.from(first.ir.constants, (value, index) => ({
 		index,
 		value,
 		misread: second.ir.constants[index],
 	})).filter(({ value, misread }) => values.has(value) && misread !== value);
-	const masked = ({ ir, names }: ControlFunction, side: "value" | "misread") => {
+	const masked = ({ ir, names }: Compared, side: "value" | "misread") => {
 		const constants = ir.constants.slice();
 		for (const { index } of pairs) constants[index] = 0;
 		const text = (from: string | undefined) =>
@@ -419,27 +546,37 @@ function withoutMisread(
  */
 export function withoutReceiver(ir: FamilyIr): FamilyIr {
 	const count = 2;
+	// A function expression with a name starts with a value for that.
+	const at = ir.op[0] === Op.Invocation ? 1 : 0;
 	const isMade =
-		ir.op[0] === Op.This && ir.op[1] === Op.Runtime && ir.a[1] === runtime("sloppyThis");
+		ir.op[at] === Op.This &&
+		ir.op[at + 1] === Op.Runtime &&
+		ir.a[at + 1] === runtime("sloppyThis");
 	if (!isMade) return ir;
+	const isLeft = (_: number, index: number) => index < at || index >= at + count;
+	const valueLeft = (value: number) => (value < at ? value : value - count);
 	/** What is left of a column, which can hold values or where a list of them starts. */
 	const rest = (name: "a" | "b" | "c") =>
-		ir[name].slice(count).map((entry, index) => {
-			const shape = OPERAND_SHAPE[ir.op[index + count]!]!;
-			if (shape & OperandColumn[name]) return entry - count;
-			// The receiver is the first operand in a list, so an operation without one stays at 0.
-			return name === "b" && shape & OperandColumn.list ? Math.max(entry - 1, 0) : entry;
-		});
+		ir[name]
+			.map((entry, index) => {
+				const shape = OPERAND_SHAPE[ir.op[index]!]!;
+				if (shape & OperandColumn[name]) return valueLeft(entry);
+				// The receiver is the first operand in a list, so an operation without one stays at 0.
+				return name === "b" && shape & OperandColumn.list
+					? Math.max(entry - 1, 0)
+					: entry;
+			})
+			.filter(isLeft);
 	return {
 		...ir,
 		length: ir.length - count,
-		op: ir.op.slice(count),
+		op: ir.op.filter(isLeft),
 		a: rest("a"),
 		b: rest("b"),
 		c: rest("c"),
-		position: ir.position.slice(count),
+		position: ir.position.filter(isLeft),
 		blockStart: ir.blockStart.map((start) => Math.max(start - count, 0)),
-		operands: ir.operands.slice(1).map((value) => value - count),
+		operands: ir.operands.slice(1).map(valueLeft),
 	};
 }
 
@@ -487,11 +624,7 @@ interface Match {
 }
 
 /** Compares one function in both frontends. `sloppyText` is its source if it isn't strict. */
-export function matchOf(
-	candidate: ControlFunction,
-	control: ControlFunction,
-	sloppyText = "",
-): Match {
+export function matchOf(candidate: Compared, control: Compared, sloppyText = ""): Match {
 	const misread = misreadDecimals(sloppyText);
 	const [actual, expected] =
 		misread.size > 0 ? withoutMisread(candidate, control, misread) : [candidate, control];
@@ -510,19 +643,21 @@ export function matchOf(
 }
 
 export interface Comparison {
-	/** How many functions both frontends lower to the same. */
+	/** How many declarations both frontends lower to the same, with all functions in them. */
 	same: number;
+	/** How many functions those are together. */
+	functions: number;
 	/** How many of those are the same without a receiver that only the control makes. */
 	withoutReceiver: number;
 	/** How many of those are the same but for a decimal that the control misreads. */
 	misreadDecimal: number;
 	/** How many of those are the same but for what the control makes for a label. */
 	argumentsLabel: number;
-	/** How many names of values the functions that are the same have. */
+	/** How many names of values the declarations have. */
 	names: number;
 	/**
-	 * The functions that differ, or that only one frontend has: `<name>@<entry>`, and then the
-	 * names of values that differ.
+	 * The functions that differ, or the declarations that only one frontend has:
+	 * `<name>@<entry>`, and then the names of values that differ.
 	 */
 	readonly different: Array<string>;
 }
@@ -549,13 +684,14 @@ export function compareFrontends(
 			? control
 			: byIdentity(controlModule(relabeled, options, around));
 	const declarations = new Map(
-		functions.map(({ body, start }) => {
-			const result = lowered(body, names, module.start + start, module);
-			return [result.ir.name, { result, body, start }];
+		functions.map((written) => {
+			const result = lowered(written, names, module.start + written.start, module);
+			return [result.ir.name, { result, ...written }];
 		}),
 	);
 	const comparison: Comparison = {
 		same: 0,
+		functions: 0,
 		withoutReceiver: 0,
 		misreadDecimal: 0,
 		argumentsLabel: 0,
@@ -572,28 +708,47 @@ export function compareFrontends(
 			continue;
 		}
 		const isStrict = (body[Header.flags]! & BodyFlag.strict) !== 0;
-		const text = source.slice(start, start + body[Header.length]!);
-		const match = matchOf(result, expected, isStrict ? "" : text);
-		if (!match.isSame) {
-			comparison.different.push([id, ...match.differentNames].join());
+		const text = isStrict ? "" : source.slice(start, start + body[Header.length]!);
+		const matches = [...result.families].map(([family, { ir, owner }]) => {
+			const reference = expected.families.get(family);
+			if (reference === undefined || owner !== reference.owner)
+				return { different: `${identity(ir)} in ${owner}` };
+			const match = matchOf(
+				{ ir, names: result.names },
+				{ ir: reference.ir, names: expected.names },
+				text,
+			);
+			return match.isSame
+				? match
+				: { different: [identity(ir), ...match.differentNames].join() };
+		});
+		const different = matches.flatMap((match) =>
+			"different" in match ? [match.different] : [],
+		);
+		const [made, needed] = [result, expected].map(({ families }) => [...families.keys()]);
+		if (!isDeepStrictEqual(made, needed))
+			different.push(`${id} makes ${made!.join()} and not ${needed!.join()}`);
+		if (different.length > 0) {
+			comparison.different.push(...different);
 			continue;
 		}
+		const has = (key: "withoutReceiver" | "misreadDecimal") =>
+			matches.some((match) => !("different" in match) && match[key]) ? 1 : 0;
 		comparison.same++;
+		comparison.functions += matches.length;
+		comparison.withoutReceiver += has("withoutReceiver");
+		comparison.misreadDecimal += has("misreadDecimal");
+		if (!isDeepStrictEqual(original.families, expected.families))
+			comparison.argumentsLabel++;
 		for (const kind of Object.values(PositionName))
 			comparison.names += result.names[kind].size;
-		if (match.withoutReceiver) comparison.withoutReceiver++;
-		if (match.misreadDecimal) comparison.misreadDecimal++;
-		if (!isDeepStrictEqual(original.ir, expected.ir)) comparison.argumentsLabel++;
 	}
 	comparison.different.push(...control.keys());
 	return comparison;
 }
 
 /** The names that only one of two functions has, or that have another text in each. */
-export function differentNames(
-	first: ControlFunction,
-	second: ControlFunction,
-): Array<string> {
+export function differentNames(first: Compared, second: Compared): Array<string> {
 	return Object.values(PositionName).flatMap((kind) => {
 		const [left, right] = [first.names[kind], second.names[kind]];
 		return [...new Set([...left.keys(), ...right.keys()])]
@@ -665,6 +820,7 @@ function collect(
 			used: new Set(),
 			lexical: new Set(),
 			variables: new Set(parameters),
+			isInBlock: false,
 			isInLoop: false,
 			labels: [],
 		};
@@ -689,7 +845,10 @@ function collect(
 		respelled.add(excerpt.code);
 		group.push(excerpt);
 	};
-	const addRuns = (statements: ReadonlyArray<ESTree.Node>) => {
+	const addRuns = (
+		statements: ReadonlyArray<ESTree.Node>,
+		isTaken = (_: ESTree.Node) => true,
+	) => {
 		let run: Array<ESTree.Node> = [];
 		const end = () => {
 			const [first] = run;
@@ -700,8 +859,9 @@ function collect(
 			run = [];
 		};
 		for (const statement of statements)
-			if (excerptOf([statement], "") === undefined) end();
-			else run.push(statement);
+			if (isTaken(statement) && excerptOf([statement], "") !== undefined)
+				run.push(statement);
+			else end();
 		end();
 	};
 	traverseEstree(parseModule(text, { ranges: true, next: true }), (node) => {
@@ -731,6 +891,9 @@ function collect(
 				return false;
 			}
 			case "Program":
+				// Its functions are in groups of their own.
+				addRuns(node.body, ({ type }) => type !== "FunctionDeclaration");
+				return true;
 			case "BlockStatement":
 			case "StaticBlock":
 				addRuns(node.body);
@@ -769,8 +932,9 @@ interface Context {
 	/** The names that the innermost scope uses, and those that it declares itself. */
 	readonly used: Set<string>;
 	readonly lexical: Set<string>;
-	/** Every `var` and parameter. */
+	/** Every `var` and parameter of the function, and the functions that it declares. */
 	readonly variables: Set<string>;
+	readonly isInBlock: boolean;
 	readonly isInLoop: boolean;
 	readonly labels: ReadonlyArray<string>;
 }
@@ -782,16 +946,47 @@ function isSupported(node: ESTree.Node, context: Context): boolean {
 		children.every((child) => !child || isSupported(child, inner));
 	const all = (...children: Children) => allIn(context, children);
 	/** Takes a scope, which hides its own names from what is around it. */
-	const scope = (enter: (inner: Context) => boolean) => {
-		const inner = { ...context, used: new Set<string>(), lexical: new Set<string>() };
+	const scope = (enter: (inner: Context) => boolean, around: Partial<Context> = {}) => {
+		const inner: Context = {
+			...context,
+			isInBlock: true,
+			...around,
+			used: new Set(),
+			lexical: new Set(),
+		};
 		if (!enter(inner)) return false;
-		for (const name of inner.used) if (!inner.lexical.has(name)) context.used.add(name);
+		const { used, lexical, variables } = inner;
+		for (const name of used)
+			if (!lexical.has(name) && (variables === context.variables || !variables.has(name)))
+				context.used.add(name);
 		return true;
 	};
 	switch (node.type) {
 		case "Identifier":
 			context.used.add(node.name);
 			return true;
+		case "FunctionDeclaration":
+		case "FunctionExpression":
+		case "ArrowFunctionExpression": {
+			const { params, body } = node;
+			const isDeclaration = node.type === "FunctionDeclaration";
+			const isArrow = node.type === "ArrowFunctionExpression";
+			const own = isArrow ? undefined : node.id?.name;
+			const names = params.flatMap((parameter) =>
+				parameter.type === "Identifier" ? [parameter.name] : [],
+			);
+			// A script gives a function in a block a `var` too, which isn't supported.
+			if (isDeclaration && context.isInBlock) return false;
+			if (names.length < params.length || node.async || (!isArrow && node.generator))
+				return false;
+			if (isDeclaration) context.variables.add(own!);
+			else if (own !== undefined) names.push(own);
+			const statements = body!.type === "BlockStatement" ? body.body : [body!];
+			return scope(
+				(inner) => allIn(inner, statements) && (isArrow || !inner.used.has("arguments")),
+				{ variables: new Set(names), isInBlock: false, isInLoop: false, labels: [] },
+			);
+		}
 		case "Literal":
 			return !("regex" in node);
 		case "UnaryExpression":

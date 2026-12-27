@@ -132,66 +132,79 @@ export const HirOp = {
 	/** Takes the constructor, its arguments and then its `ConstructorText`. */
 	Construct: 63,
 
+	/**
+	 * Says what the next outer name of the function after it stands for here. A function has one
+	 * for each, in their order and right before its `Function`, at the first use in it.
+	 */
+	Link: 64,
+	/** Makes a function. Its operand says which one of those written in this one. */
+	Function: 65,
+	/**
+	 * Gives a function to the binding of its declaration, which is right before this. The two are
+	 * where it is written, but run when the `ClosurePlan` says so.
+	 */
+	DeclareFunction: 66,
+
 	/** Gives the last of two values. Its operand is 1 if the first one is of the same list. */
-	Comma: 64,
+	Comma: 67,
 	/**
 	 * Store the value of a logical assignment, which stays where it is. They take what they
 	 * store to from below the value that decided about it.
 	 */
-	AssignNamed: 65,
-	AssignElement: 66,
+	AssignNamed: 68,
+	AssignElement: 69,
 
 	/** The end of an expression whose value nothing uses. */
-	Drop: 67,
-	Return: 68,
-	Throw: 69,
+	Drop: 70,
+	Return: 71,
+	Throw: 72,
 
 	// Every operation from here on makes blocks. What they do is at the position of the whole
 	// expression or statement, but for a link of an optional chain.
 	/** Goes on with the right operand, or skips it for the value on the left. */
-	And: 70,
-	Or: 71,
-	Coalesce: 72,
+	And: 73,
+	Or: 74,
+	Coalesce: 75,
 	/** Its operand is 1 if the right operand is an assignment to the left one. */
-	EndLogical: 73,
+	EndLogical: 76,
 	/** `test ? value : value`, where the test comes first. */
-	Choose: 74,
-	Otherwise: 75,
-	EndChoose: 76,
+	Choose: 77,
+	Otherwise: 78,
+	EndChoose: 79,
 	/** Skips the rest of an optional chain for a value that is null or undefined. */
-	Chain: 77,
+	Chain: 80,
 	/** Does so for another value further on in the chain. */
-	ChainLink: 78,
+	ChainLink: 81,
 	/** The value of a chain, which is undefined if something skipped the rest of it. */
-	EndChain: 79,
+	EndChain: 82,
 	/** The value of a chain that ends in a `DeleteProperty`, right before this. */
-	EndDeleteChain: 80,
+	EndDeleteChain: 83,
 
-	If: 81,
-	Else: 82,
-	EndIf: 83,
+	If: 84,
+	Else: 85,
+	EndIf: 86,
 	/** The test comes first. */
-	While: 84,
-	WhileBody: 85,
-	EndWhile: 86,
+	While: 87,
+	WhileBody: 88,
+	EndWhile: 89,
 	/** The body comes first. */
-	Do: 87,
-	DoTest: 88,
-	EndDo: 89,
+	Do: 90,
+	DoTest: 91,
+	EndDo: 92,
 	/** The test comes first, if there is one, and then the update, which runs after the body. */
-	For: 90,
-	ForTest: 91,
+	For: 93,
+	ForTest: 94,
 	/** In place of `ForTest` without a test. */
-	ForEver: 92,
-	ForBody: 93,
-	EndFor: 94,
+	ForEver: 95,
+	ForBody: 96,
+	EndFor: 97,
 	/** A statement that isn't a loop and that has labels. */
-	Label: 95,
-	EndLabel: 96,
+	Label: 98,
+	EndLabel: 99,
 	/** To the end of a loop or of a statement with a label. */
-	Break: 97,
+	Break: 100,
 	/** To what a loop does after its body. */
-	Continue: 98,
+	Continue: 101,
 } as const;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
@@ -220,6 +233,8 @@ export const OperandKind = {
 	span: 9,
 	/** How many of the statements that a jump can leave are around the operation and inside its own. */
 	target: 10,
+	/** An index into the functions written in this one. */
+	function: 11,
 } as const;
 
 export interface Operation {
@@ -347,6 +362,9 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	CallMethod: effect(2, 1, OperandKind.arguments),
 	ConstructorText: value(OperandKind.depth),
 	Construct: effect(2, 1, OperandKind.arguments),
+	Link: effect(0, 0, OperandKind.binding),
+	Function: value(OperandKind.function),
+	DeclareFunction: effect(1, 0, OperandKind.local),
 	Comma: effect(2, 1, OperandKind.boolean),
 	AssignNamed: effect(3, 2, OperandKind.name),
 	AssignElement: effect(4, 2),
@@ -426,7 +444,7 @@ export const Header = {
 	table: 0,
 	/** `BodyFlag` bits. */
 	flags: 1,
-	/** The function's own name, by its index in the names of the body. */
+	/** The function's own name, by its index in the names of the body. It is empty without one. */
 	name: 2,
 	/** How many parameters it has. The first locals are the parameters, by index. */
 	parameters: 3,
@@ -442,11 +460,17 @@ export const Header = {
 	outers: 9,
 	names: 10,
 	constants: 11,
+	/** How many functions are written in it, not counting those in them. */
+	functions: 12,
 } as const;
 
-export const HEADER_LENGTH = 12;
+export const HEADER_LENGTH = 13;
 
-export const BodyFlag = { strict: 1 } as const;
+export const BodyFlag = {
+	strict: 1,
+	/** It has no `arguments` of its own, and can't be a constructor. */
+	arrow: 2,
+} as const;
 
 export const LocalKind = {
 	/** A parameter or a `var`. */
@@ -455,21 +479,36 @@ export const LocalKind = {
 	let: 1,
 	/** A `let` that only its declaration assigns. */
 	const: 2,
+	/** Has the function of the last declaration of its name. With a `var` it is a `variable`. */
+	function: 3,
+	/** The name of a function expression in that itself, which nothing changes. */
+	self: 4,
 } as const;
 
 export type LocalKind = (typeof LocalKind)[keyof typeof LocalKind];
 
 /** The fields of a local. */
 export const Local = {
-	/** Its kind in the low 2 bits, and above them the index of its name in the body. */
+	/** Its kind in the low 3 bits, and above them the index of its name in the body. */
 	name: 0,
 	position: 1,
+	/** Where the scope that declares it starts, which is 0 for that of the function. */
+	scope: 2,
 } as const;
 
-export const LOCAL_LENGTH = 2;
+export const LOCAL_LENGTH = 3;
 
 export function encodeLocalName(name: number, kind: LocalKind): number {
-	return (name << 2) | kind;
+	return (name << 3) | kind;
+}
+
+export function localKindOf(encoded: number): number {
+	return encoded & 7;
+}
+
+/** Whether a local of `kind` is one of its block, which doesn't have a value from the start. */
+export function isLexical(kind: number): boolean {
+	return kind === LocalKind.let || kind === LocalKind.const;
 }
 
 /**
@@ -481,9 +520,16 @@ export function encodeLocalName(name: number, kind: LocalKind): number {
  *
  * What a name from outside the function stands for depends on the code around it, so that isn't
  * in here. An outer slot is only the index of its name, once for all uses of that. Whoever
- * lowers the body gives an answer for each slot.
+ * lowers the body gives an answer for each slot. For a function in another one, the `Link`s
+ * around it say which binding of that one the answer is, or which of its own outer slots.
  */
 export type SealedBody = Readonly<Int32Array>;
+
+/** A function with those written in it, by the operand of the `Function` that makes each. */
+export interface FunctionHir {
+	readonly body: SealedBody;
+	readonly functions: ReadonlyArray<FunctionHir>;
+}
 
 const double = new Float64Array(1);
 const halves = new Int32Array(double.buffer);
@@ -586,16 +632,20 @@ export class BodyReader {
 	}
 
 	localKind(slot: number): number {
-		return this.#local(slot, Local.name) & 3;
+		return localKindOf(this.#local(slot, Local.name));
 	}
 
 	/** The index in the body of the name of a local. */
 	localName(slot: number): number {
-		return this.#local(slot, Local.name) >> 2;
+		return this.#local(slot, Local.name) >> 3;
 	}
 
 	localPosition(slot: number): number {
 		return this.#local(slot, Local.position);
+	}
+
+	localScope(slot: number): number {
+		return this.#local(slot, Local.scope);
 	}
 
 	#local(slot: number, field: number): number {

@@ -254,6 +254,11 @@ function textUpTo(reader: BodyReader, last: number, above: number): string {
 				values.length -= operand + 2;
 				push(INTERMEDIATE);
 				break;
+			case HirOp.Link:
+				break;
+			case HirOp.Function:
+				push(INTERMEDIATE);
+				break;
 			default:
 				push(operatorText(op, pop(), OPERATIONS[op]!.pops === 2 ? pop() : undefined));
 		}

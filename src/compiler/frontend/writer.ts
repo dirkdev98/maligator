@@ -4,14 +4,17 @@ import {
 	encodeLocalName,
 	Header,
 	HEADER_LENGTH,
+	HirOp,
 	Local,
 	LOCAL_LENGTH,
+	LocalKind,
+	localKindOf,
 	MAX_OPERAND,
 	OPERATIONS,
 	popsOf,
 	writeConstant,
 } from "./hir.ts";
-import type { HirOp, LocalKind, SealedBody } from "./hir.ts";
+import type { SealedBody } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 
@@ -27,12 +30,18 @@ function stackChange(op: number, operand: number): number {
 	return takesArguments[op]! ? fixedChange[op]! - operand : fixedChange[op]!;
 }
 
+function popsAt(word: number): number {
+	return popsOf(OPERATIONS[word & 0xff]!, word >> 8);
+}
+
 /** What only the parser knows of a body it finishes. Positions are offsets in the module. */
 export interface BodyFacts {
 	readonly flags: number;
 	readonly parameters: number;
 	readonly entry: number;
 	readonly end: number;
+	/** How many functions are written in it. */
+	readonly functions: number;
 }
 
 /**
@@ -84,6 +93,11 @@ export class BodyWriter {
 		this.#highest = 0;
 		this.#highestAt = -1;
 		this.name(name, start);
+	}
+
+	/** Where the function starts, as an offset in the module. */
+	get start(): number {
+		return this.#start;
 	}
 
 	/** How many operations the body has so far. */
@@ -163,6 +177,17 @@ export class BodyWriter {
 		return word >> 8;
 	}
 
+	/** The first of the operations that give the one at index `at` its value, or that itself. */
+	startOf(at: number): number {
+		let first = at;
+		for (let missing = popsAt(this.#words[first]!); missing > 0;) {
+			const word = this.#words[--first]!;
+			missing = Math.max(missing - OPERATIONS[word & 0xff]!.pushes, 0) + popsAt(word);
+		}
+		while (first > 0 && this.op(first - 1) === HirOp.Link) first--;
+		return first;
+	}
+
 	op(at: number): number {
 		return this.#words[at]! & 0xff;
 	}
@@ -198,8 +223,11 @@ export class BodyWriter {
 		return index;
 	}
 
-	/** Adds a local and returns its slot. The parameters have to come first. */
-	local(name: number, kind: LocalKind, position: number): number {
+	/**
+	 * Adds a local of the scope that starts at `scope` and returns its slot. The parameters have
+	 * to come first, and the name that a function expression has for itself last.
+	 */
+	local(name: number, kind: LocalKind, position: number, scope: number): number {
 		const at = this.#localsLength;
 		const slot = at / LOCAL_LENGTH;
 		limit(slot, "bindings", position);
@@ -208,7 +236,20 @@ export class BodyWriter {
 			this.#locals = grown(this.#locals, this.#localsLength);
 		this.#locals[at + Local.name] = encodeLocalName(this.name(name, position), kind);
 		this.#locals[at + Local.position] = position - this.#start;
+		this.#locals[at + Local.scope] = scope - this.#start;
 		return slot;
+	}
+
+	localKind(slot: number): number {
+		return localKindOf(this.#locals[slot * LOCAL_LENGTH + Local.name]!);
+	}
+
+	/** Makes the function that has the local a `var` too, which is at `position`. */
+	becomeVariable(slot: number, position: number): void {
+		const at = slot * LOCAL_LENGTH;
+		const name = this.#locals[at + Local.name]!;
+		this.#locals[at + Local.name] = name - localKindOf(name) + LocalKind.variable;
+		this.#locals[at + Local.position] = position - this.#start;
 	}
 
 	/**
@@ -230,7 +271,7 @@ export class BodyWriter {
 		return index;
 	}
 
-	seal({ flags, parameters, entry, end }: BodyFacts): SealedBody {
+	seal({ flags, parameters, entry, end, functions }: BodyFacts): SealedBody {
 		const operations = this.#length;
 		const constants = this.#constants.length;
 		const body = new Int32Array(
@@ -254,6 +295,7 @@ export class BodyWriter {
 		body[Header.outers] = this.#outersLength;
 		body[Header.names] = this.#namesLength;
 		body[Header.constants] = constants;
+		body[Header.functions] = functions;
 		let at = HEADER_LENGTH;
 		at = append(body, at, this.#words, operations);
 		at = append(body, at, this.#positions, operations);

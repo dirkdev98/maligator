@@ -9,6 +9,7 @@ import {
 	OperandKind,
 	OPERATIONS,
 } from "../../src/compiler/frontend/hir.ts";
+import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { MAX_NESTING, parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
@@ -38,8 +39,11 @@ test("operands come before their operators, at offsets from the start of the fun
 	]);
 });
 
-/** The slots that the only function in `source` uses, in its order. */
-function slotsOf(source: string): Array<number> {
+/**
+ * For each use of a binding in the only function of `source`, declarations included: which of
+ * those uses, in their order, is the first one of the same binding.
+ */
+function firstUses(source: string): Array<number> {
 	const { names, functions } = parsed(source, SLOPPY);
 	const reader = new BodyReader(functions[0]!.body, names);
 	const slots: Array<number> = [];
@@ -48,29 +52,29 @@ function slotsOf(source: string): Array<number> {
 		if (kind === OperandKind.local || kind === OperandKind.binding)
 			slots.push(reader.operand);
 	}
-	return slots;
+	return slots.map((slot) => slots.indexOf(slot));
 }
 
-test("a name in a block has the slot of the declaration that is in force there", () => {
+test("a name in a block is the declaration that is in force there", () => {
 	expect(
-		slotsOf("function f(x) { { x; { x = 1 } let x = 2; { x } } { x } return x }"),
-	).toEqual([1, 1, 1, 1, 0, 0]);
+		firstUses("function f(x) { { x; { x = 1 } let x = 2; { x } } { x } return x }"),
+	).toEqual([0, 0, 0, 0, 4, 4]);
 });
 
-test("a name in a `for` has the slot of the declaration in its head or its body", () => {
+test("a name in a `for` is the declaration in its head or its body", () => {
 	expect(
-		slotsOf(
+		firstUses(
 			"function f(x) { for (let x = 1; x; x) { x; let x = 2 } x; for (x; x; x) x }",
 		),
-	).toEqual([1, 1, 1, 2, 2, 0, 0, 0, 0, 0]);
+	).toEqual([0, 0, 0, 3, 3, 5, 5, 5, 5, 5]);
 });
 
-test("a name that the function doesn't declare has one slot for all its uses", () => {
+test("a name that the function doesn't declare is the same one for all its uses", () => {
 	expect(
-		slotsOf(
+		firstUses(
 			"function f(x) { y; { y = z; let x = 1; x } { let y = 2; y } { { y } } z; y }",
 		),
-	).toEqual([-1, -2, -1, 1, 1, 2, 2, -1, -2, -1]);
+	).toEqual([0, 1, 0, 3, 3, 5, 5, 0, 1, 0]);
 });
 
 test("each use of an outer name is printed with its slot and its name", () => {
@@ -93,6 +97,22 @@ test("each use of an outer name is printed with its slot and its name", () => {
 	]);
 });
 
+test("a function in another one is printed where it is made, after what it uses", () => {
+	const [text] = printed(
+		"function f(x) { function g() { return x + h(y) } return (y) => x + y }",
+	);
+	expect(text!.split("\n").slice(1)).toEqual([
+		"0 Link 0=x @38",
+		"1 Link -1=h @42",
+		"2 Link -2=y @44",
+		"3 Function 0 @16",
+		"4 DeclareFunction 1=g @16",
+		"5 Link 0=x @63",
+		"6 Function 1 @56",
+		"7 Return @49",
+	]);
+});
+
 test("the start of a region is printed with where it ends", () => {
 	const [text] = printed("function f(x) { x: { if (x) break x } }");
 	expect(text!.split("\n").slice(1)).toEqual([
@@ -111,10 +131,18 @@ test("a function has the same body whatever surrounds it, but for the names of t
 		'function second(a, b) { "two"; return a * 1.5 - b * 2.5 }',
 		"function third(b) { return typeof b + 1n + another }",
 		"function fourth() { other = first(second, other) }",
+		"function fifth(a) { let b = () => a + third; return (c) => () => b(c, fifth) }",
 	];
 	const detached = (source: string) => {
 		const { names, functions } = parsed(source);
-		return functions.map(({ body }) => detach(body, names));
+		const withInner = ({
+			body,
+			functions: inner,
+		}: FunctionHir): ReadonlyArray<unknown> => [
+			detach(body, names),
+			...inner.map(withInner),
+		];
+		return functions.map(withInner);
 	};
 	expect(detached(sources.join("\n"))).toEqual(sources.flatMap(detached));
 });
@@ -170,26 +198,38 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(x) { x.a(¦arguments, y); { arguments } }",
 		"function f(x) { typeof ¦arguments }\nfunction g() { arguments }",
 		"function f(x) { return (x?.y)¦(1) }",
+		"function f() { return __maligator_bytes¦('AAAA') }",
+		"function f() { return __maligator_json¦('{}') }",
+		"function f() { return __maligator_asset¦('x') }",
+		"function f() { return __ffi_12¦() }",
 		"function f(x) { return x¦`` }",
 		"function f(x) { return x.y()¦`` }",
 		"function f(x) { return ¦`${x}` }",
 		"function f(x) { return ¦/x/g }",
 		"function f(x) { x(¦...x) }",
 		"function f(x) { new x(1, ¦...x) }",
-		"function f(x) { return x ¦=> 1 }",
-		"function f(x) { return (x) ¦=> 1 }",
-		"function f(x) { return (x, async) ¦=> 1 }",
-		"function f(x) { return (x, ¦) => 1 }",
 		"function f(x) { return (x, ¦...y) => 1 }",
 		"function f(x) { return (x = 1) ¦=> 1 }",
-		"function f(x) { return (¦) => 1 }",
+		"function f(x) { return (x, y = 1) ¦=> 1 }",
+		"function f(x) { return (¦{ x }) => 1 }",
+		"function f(x) { return (¦[x]) => 1 }",
 		"function f(async) { return ¦async x => x }",
 		"function f(async) { return async() ¦=> 1 }",
+		"function f(x) { return ¦async function () {} }",
+		"function f(x) { for (let y = () => x ¦in x; ; ); }",
+		"function f(x) { ¦async function g() {} }",
+		"function f(x) { return function¦* () {} }",
+		"function f(x) { function ¦*g() {} }",
+		"function f(x) { return function (¦{ x }) {} }",
+		"function f(x) { function g(¦...x) {} }",
+		"function f(x) { return () => ¦arguments }",
+		"function f(x) { function g() { return () => ¦arguments } }",
+		"function f(x) { return () => { ¦this } }",
+		"function f(x) { return () => new¦.target }",
 		"function f(x) { new¦.target }",
 		"function f(x) { return ¦this }",
 		"function f(x) { return ¦{} }",
 		"function f(x) { return ¦[] }",
-		"function f(x) { return ¦function () {} }",
 		"function f(x) { let ¦{ y } = x }",
 		"function f(x) { var y, ¦[z] = x }",
 		"function f(x) { ¦switch (x) {} }",
@@ -212,6 +252,11 @@ describe("valid syntax outside the subset is unsupported where it starts", () =>
 		"function f(eval) { return eval¦(1) }",
 		"function f() { return delete ¦arguments }",
 		"function f() { ¦arguments = arguments }",
+		"function f() { function ¦arguments() {} }",
+		"function f() { return function ¦arguments() {} }",
+		"function f() { { function ¦g() {} } }",
+		"function f(x) { if (x) ¦function g() {} }",
+		"function f() { g: ¦function g() {} }",
 		"function f() { var ¦arguments = 1 }",
 		"function f(x) { x() ¦= 1 }",
 		"function f(x) { x()¦++ }",
@@ -319,6 +364,38 @@ describe("an error in the source is a syntax error where it is", () => {
 		String.raw`function f(x) { ¦\u0069f (x); }`,
 		String.raw`function f(x) { if (x); ¦els\u0065 x }`,
 		"function f(x) { return x\n¦=> 1 }",
+		"function f(x) { return (x)\n¦=> 1 }",
+		"function f(x) { return x => ¦}",
+		"function f(x) { return x => {¦",
+		"function f(x) { return x => {} ¦+ 1 }",
+		"function f(x) { return x => {}¦() }",
+		"function f(x) { x => {} ¦x }",
+		"function f(x) { return x + x ¦=> 1 }",
+		"function f(x) { return x + (x) ¦=> 1 }",
+		"function f(x) { return x || x ¦=> 1 }",
+		"function f(x) { return -x ¦=> 1 }",
+		"function f(x) { return new x ¦=> 1 }",
+		"function f(x) { return x.y ¦=> 1 }",
+		"function f(x) { return x?.y ¦=> 1 }",
+		"function f(x) { return 1 ¦=> 1 }",
+		"function f(x) { return (¦); }",
+		"function f(x) { return (x,¦) }",
+		"function f(x) { return (x, ¦x) => 1 }",
+		"function f(x) { return (¦eval) => 1 }",
+		"function f(x) { return ¦arguments => 1 }",
+		"function f(x) { (x => x) ¦= 1 }",
+		"function f(x) { (function () {}) ¦= 1 }",
+		"function f(x) { (x => x)¦++ }",
+		"function f(x) { function ¦() {} }",
+		"function f(x) { function ¦eval() {} }",
+		"function f(x) { return function ¦arguments() {} }",
+		"function f(x) { return function (x, ¦x) {} }",
+		"function f(x) { function g() {}¦.x }",
+		"function f(x) { if (x) ¦function g() {} }",
+		"function f(x) { while (x) ¦function g() {} }",
+		"function f(x) { y: ¦function g() {} }",
+		"function f(x) { while (x) { () => { ¦break } } }",
+		"function f(x) { y: { () => { break ¦y } } }",
 		String.raw`function f(x) { ¦r\u0065turn x }`,
 		String.raw`function f(x) { return ¦typ\u0065of x }`,
 		String.raw`function f(x) { return ¦n\u0065w x }`,
@@ -367,6 +444,14 @@ describe("a declaration of a name that has one", () => {
 		"function f() { for (let x, ¦x; ; ); }",
 		"function f() { for (let x; ; ) var ¦x }",
 		"function f() { for (let x; ; ) { var ¦x } }",
+		"function f() { let x; function ¦x() {} }",
+		"function f() { function x() {} let ¦x }",
+		"function f() { { function x() {} function ¦x() {} } }",
+		"function f() { { function x() {} var ¦x } }",
+		"function f() { { var x; function ¦x() {} } }",
+		"function f() { return (x) => { let ¦x } }",
+		"function f() { return function (x) { let ¦x } }",
+		"function f() { return () => { let x; let ¦x } }",
 	])("is a syntax error in %s", (marked) => {
 		expect(rejected(marked)).toEqual({ kind: "syntax", start: marked.indexOf("¦") });
 		expect(controlAccepts(marked)).toBe(false);
@@ -382,6 +467,12 @@ describe("a declaration of a name that has one", () => {
 		"function f(x) { for (let x; ; ) { let x } for (const x = 1; ; ); }",
 		"function f(x) { for (var x; ; ); for (var x; ; ) var x }",
 		"function f(x) { x: x; x: { y: x } y: x }",
+		"function f(x) { x: { () => { x: x } } }",
+		"function f(x) { var x; function x() {} var x; function x() {} }",
+		"function f() { let x; return (x) => { var x; { let x } } }",
+		"function f() { { let x; () => { var x } } }",
+		"function f() { function x(x) { var x } function y() { let y } }",
+		"function f() { const x = function x() { let x }; { function x() {} } }",
 	])("is fine in %s", (source) => {
 		expect(parseProgram(source, MODULE)).not.toBeInstanceOf(Rejection);
 		expect(controlAccepts(source)).toBe(true);
@@ -474,6 +565,11 @@ describe("nesting", () => {
 		"else branches": ["if (x); else do ", "; while (x)", 2],
 		loops: ["for (;;) while (x) do ", "; while (x)", 3],
 		"loops with a label": ["y#: for (;;) {", "}", 2],
+		"function declarations": ["function g#(x) { ", " }", 2],
+		"function expressions": ["(function (x) { ", " })", 3],
+		"arrow functions": ["x => ", "", 2],
+		"arrow functions with a block": ["x => { ", " }", 2],
+		"arrow functions as arguments": ["x((x) => ", ")", 3],
 	} as const satisfies Readonly<
 		Record<string, readonly [open: string, close: string, levels?: number]>
 	>;
@@ -590,6 +686,12 @@ describe("a directive makes the function strict from its start", () => {
 		'function f(x) { "use strict"; return delete ¦x }',
 		'function f(x) { "use strict"; ¦eval = x }',
 		'function f(x) { "use strict"; var ¦eval }',
+		'function f() { function ¦eval() { "use strict" } }',
+		'function f() { return function ¦eval() { "use strict" } }',
+		'function f() { return function (x, ¦x) { "use strict" } }',
+		'function f() { return (¦eval) => { "use strict" } }',
+		'function f() { "use strict"; return (¦yield) => 1 }',
+		'function f() { "use strict"; { () => { return ¦010 } } }',
 	])("%s", (marked) => {
 		expect(rejected(marked, SLOPPY)).toEqual({
 			kind: "syntax",

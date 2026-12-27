@@ -33,6 +33,7 @@ tests/poc/portable.test.ts
 tests/poc/frontend-trace.test.ts
 tests/compiler/cli-language.test.ts
 tests/compiler/declaration-runner.test.ts
+tests/compiler/frontend-run.test.ts
 tests/compiler/inline-paths.test.ts
 tests/compiler/allocation-differential.test.ts
 tests/compiler/allocation-differential-facts.test.ts

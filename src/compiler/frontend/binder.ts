@@ -34,8 +34,6 @@ const Scope = {
 	rows: 2,
 } as const;
 const SCOPE_LENGTH = 3;
-/** The scope with the parameters and `var`s of a function. Around it is only the program. */
-const FUNCTION_SCOPE = 1;
 
 /** The columns of a name. */
 const Name = {
@@ -43,8 +41,14 @@ const Name = {
 	row: 0,
 	/** One more than the index of the last operation that waits for its slot, or 0. */
 	use: 1,
+	/** The function that this operation is in, by its number: one more than are around it. */
+	function: 2,
 } as const;
-const NAME_LENGTH = 2;
+const NAME_LENGTH = 3;
+const NO_FUNCTION = 0;
+
+/** What `#waiting` has for a name: that, and its use and function from before this one. */
+const WAITING_LENGTH = 3;
 
 /**
  * The use that waits before `use`. One that isn't earlier is of an operation that was taken back
@@ -65,6 +69,9 @@ function earlier(use: number, before: number): number {
  * waits for the scopes around it to close. Its operand has the waiting use of the same name
  * before it, so a scope finds the uses of what it declares and never sees any other.
  *
+ * Each function has such uses of its own. What still waits when it closes gets a slot outside
+ * it, and that counts as one use by the function around it.
+ *
  * Positions are offsets in the source.
  */
 export class Binder {
@@ -74,8 +81,15 @@ export class Binder {
 	#scopes = new Int32Array(24);
 	/** The innermost scope. */
 	#scope = NO_SCOPE;
-	/** The names that uses wait for, and some that they no longer do. */
+	/** The innermost function, by its number. */
+	#level = NO_FUNCTION;
+	/** By function: the scope with its parameters and `var`s, and what waited before it. */
+	readonly #functionScopes = [NO_SCOPE];
+	readonly #waitingBefore = [0];
+	/** The names that uses wait for, and some that they no longer do; see `WAITING_LENGTH`. */
 	readonly #waiting: Array<number> = [];
+	/** By outer slot of the function that closed last: its name and its first position. */
+	readonly #outers: Array<number> = [];
 
 	constructor() {
 		this.#rows[Row.scope] = NO_SCOPE;
@@ -90,6 +104,24 @@ export class Binder {
 		this.#scopes[at + Scope.rows] = this.#rowsEnd;
 	}
 
+	/** Opens the scope with the parameters and `var`s of a function, which starts at `start`. */
+	openFunction(start: number): void {
+		this.openScope(start);
+		this.#level++;
+		this.#functionScopes[this.#level] = this.#scope;
+		this.#waitingBefore[this.#level] = this.#waiting.length;
+	}
+
+	/** Where the innermost scope starts. */
+	get scopeStart(): number {
+		return this.#scopes[this.#scope * SCOPE_LENGTH + Scope.start]!;
+	}
+
+	/** Whether the innermost scope isn't that of a function. */
+	get isInBlock(): boolean {
+		return this.#scope !== this.#functionScopes[this.#level];
+	}
+
 	/** Gives the uses in the scope that wait for what it declares their slot in `writer`. */
 	closeScope(writer: BodyWriter): void {
 		const rows = this.#rows;
@@ -98,10 +130,12 @@ export class Binder {
 		const start = this.#scopes[scope + Scope.start]!;
 		for (let row = this.#scopes[scope + Scope.last]!; row !== 0;) {
 			const name = rows[row + Row.name]! * NAME_LENGTH;
-			let use = names[name + Name.use]!;
-			while (use !== 0 && writer.position(use - 1) >= start)
-				use = earlier(use, writer.settle(use - 1, rows[row + Row.slot]!));
-			names[name + Name.use] = use;
+			if (names[name + Name.function] === this.#level) {
+				let use = names[name + Name.use]!;
+				while (use !== 0 && writer.position(use - 1) >= start)
+					use = earlier(use, writer.settle(use - 1, rows[row + Row.slot]!));
+				names[name + Name.use] = use;
+			}
 			names[name + Name.row] = rows[row + Row.shadowed]!;
 			row = rows[row + Row.previous]!;
 		}
@@ -109,32 +143,49 @@ export class Binder {
 
 	/**
 	 * Closes the scope of a function. Each name that it uses and doesn't declare gets one slot
-	 * outside it, whatever is around the function. Returns where `implicit`, which every
-	 * function has without a declaration, is used first if it is such a name.
+	 * outside it, whatever is around the function. But for `self`, which a function expression
+	 * calls itself: that has the local at `selfSlot`.
 	 */
-	closeFunction(writer: BodyWriter, implicit: number): number | undefined {
+	closeFunction(writer: BodyWriter, self: number, selfSlot: number): void {
 		// Not when a block closes: a `var` in it has its row among those of the block.
 		this.#rowsEnd = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.rows]!;
 		this.closeScope(writer);
-		let first: number | undefined;
-		// An iterator would be two objects for every function, most of which use only their own names.
-		for (let index = 0; index < this.#waiting.length; index++) {
-			const name = this.#waiting[index]!;
-			const at = name * NAME_LENGTH + Name.use;
-			let use = this.#names[at]!;
+		const names = this.#names;
+		const waiting = this.#waiting;
+		const before = this.#waitingBefore[this.#level--]!;
+		this.#outers.length = 0;
+		for (let index = before; index < waiting.length; index += WAITING_LENGTH) {
+			const name = waiting[index]!;
+			const at = name * NAME_LENGTH;
+			let use = names[at + Name.use]!;
+			names[at + Name.use] = waiting[index + 1]!;
+			names[at + Name.function] = waiting[index + 2]!;
 			// A scope declared the name, or it was a label.
 			if (use === 0) continue;
-			this.#names[at] = 0;
-			const operand = writer.outer(name, writer.position(use - 1));
+			let first = writer.position(use - 1);
+			const operand = name === self ? selfSlot : writer.outer(name, first);
 			do {
-				const position = writer.position(use - 1);
-				if (name === implicit && (first === undefined || position < first))
-					first = position;
+				first = Math.min(first, writer.position(use - 1));
 				use = earlier(use, writer.settle(use - 1, operand));
 			} while (use !== 0);
+			if (operand < 0) this.#outers.push(name, first);
 		}
-		this.#waiting.length = 0;
-		return first;
+		waiting.length = before;
+	}
+
+	/** How many outer slots the function has that closed last. */
+	get outers(): number {
+		return this.#outers.length / 2;
+	}
+
+	/** The name of an outer slot of that function. */
+	outerName(slot: number): number {
+		return this.#outers[2 * slot]!;
+	}
+
+	/** Where it uses that name first. */
+	outerPosition(slot: number): number {
+		return this.#outers[2 * slot + 1]!;
 	}
 
 	/**
@@ -145,10 +196,13 @@ export class Binder {
 	 */
 	declare(name: number, slot: number, variableAt = LEXICAL): boolean {
 		const row = this.#rowOf(name);
+		const scope = this.#rows[row + Row.scope]!;
 		const start = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.start]!;
+		// The name of a function is from the scope around it, though further on than its start.
 		const isTaken =
-			this.#rows[row + Row.scope] === this.#scope ||
-			this.#rows[row + Row.variableAt]! >= start;
+			scope === this.#scope ||
+			(scope >= this.#functionScopes[this.#level]! &&
+				this.#rows[row + Row.variableAt]! >= start);
 		this.#declareIn(this.#scope, name, slot, variableAt);
 		return isTaken;
 	}
@@ -159,7 +213,8 @@ export class Binder {
 	 */
 	variable(name: number, position: number): number {
 		const row = this.#rowOf(name);
-		if (this.#rows[row + Row.scope]! < FUNCTION_SCOPE) return UNRESOLVED;
+		if (this.#rows[row + Row.scope]! < this.#functionScopes[this.#level]!)
+			return UNRESOLVED;
 		if (this.#rows[row + Row.variableAt] === LEXICAL) return CONFLICT;
 		this.#rows[row + Row.variableAt] = position;
 		return this.#rows[row + Row.slot]!;
@@ -167,7 +222,7 @@ export class Binder {
 
 	/** Declares `name` in the scope of the function, from any scope in it. */
 	declareVariable(name: number, slot: number, position: number): void {
-		this.#declareIn(FUNCTION_SCOPE, name, slot, position);
+		this.#declareIn(this.#functionScopes[this.#level]!, name, slot, position);
 	}
 
 	/** The slot of `name` if it is certain, for a use in the innermost scope. */
@@ -180,18 +235,27 @@ export class Binder {
 
 	/** Makes the operation at index `use` wait for the slot of `name`. Returns its operand. */
 	wait(name: number, use: number): number {
-		const at = name * NAME_LENGTH + Name.use;
-		if (at >= this.#names.length) this.#names = grown(this.#names, at + 1);
-		const before = this.#names[at]!;
-		if (before === 0) this.#waiting.push(name);
-		this.#names[at] = use + 1;
+		const at = name * NAME_LENGTH;
+		if (at + NAME_LENGTH > this.#names.length)
+			this.#names = grown(this.#names, at + NAME_LENGTH);
+		const names = this.#names;
+		const isFirst = names[at + Name.function] !== this.#level;
+		const before = isFirst ? 0 : names[at + Name.use]!;
+		if (isFirst) {
+			this.#waiting.push(name, names[at + Name.use]!, names[at + Name.function]!);
+			names[at + Name.function] = this.#level;
+		}
+		names[at + Name.use] = use + 1;
 		return before;
 	}
 
 	/** Forgets the last use of `name`, at index `use` with `operand`, if that waits. */
 	withdraw(name: number, use: number, operand: number): void {
-		const at = name * NAME_LENGTH + Name.use;
-		if (this.#names[at] === use + 1) this.#names[at] = operand;
+		const at = name * NAME_LENGTH;
+		const isWaiting =
+			this.#names[at + Name.function] === this.#level &&
+			this.#names[at + Name.use] === use + 1;
+		if (isWaiting) this.#names[at + Name.use] = operand;
 	}
 
 	#rowOf(name: number): number {
@@ -200,7 +264,7 @@ export class Binder {
 
 	#declareIn(scope: number, name: number, slot: number, variableAt: number): void {
 		const at = name * NAME_LENGTH + Name.row;
-		if (at >= this.#names.length) this.#names = grown(this.#names, at + 1);
+		if (at >= this.#names.length) this.#names = grown(this.#names, at + NAME_LENGTH);
 		const row = this.#rowsEnd;
 		this.#rowsEnd += ROW_LENGTH;
 		if (this.#rowsEnd > this.#rows.length) this.#rows = grown(this.#rows, this.#rowsEnd);
