@@ -364,16 +364,7 @@ struct MalFfiInputs {
     MalValue inline_values[8];
 };
 
-#ifdef MAL_FFI_BUILD_SHIM
-#define MAL_FFI_FUNCTION(name, result, attributes, parameters) [[maybe_unused]] static result (*name) parameters;
-#define MAL_FFI_GLOBAL(name, type) [[maybe_unused]] static type *name;
-#else
-#define MAL_FFI_FUNCTION(name, result, attributes, parameters) attributes result name parameters;
-#define MAL_FFI_GLOBAL(name, type) extern type name;
-#endif
 #include "mal_ffi_api.h"
-#undef MAL_FFI_GLOBAL
-#undef MAL_FFI_FUNCTION
 
 /** An exact integer of at most 32 bits, given as a Number. */
 static inline bool mal_ffi_to_integer(
