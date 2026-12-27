@@ -77,12 +77,6 @@ static MalValue mal_builtin_boolean_prototype_value_of(MalVm *vm, MalValue this_
     return primitive;
 }
 
-const MalNativeFunctionCallback mal_builtin_boolean_callbacks[3] = {
-    mal_builtin_boolean_constructor,
-    mal_builtin_boolean_prototype_value_of,
-    mal_builtin_boolean_prototype_to_string,
-};
-
 void mal_builtin_boolean_install(MalVm *vm) {
     // %Boolean.prototype% is itself a Boolean object with [[BooleanData]] =
     // false, so Boolean.prototype.valueOf()/toString() work on the prototype.

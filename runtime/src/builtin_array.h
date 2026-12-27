@@ -158,23 +158,6 @@ MalValue mal_builtin_array_at(
     MalValue new_target, MalValue callee
 );
 
-/** Only the loaded intrinsic with a numeric index can bypass argument coercion. */
-static inline bool mal_builtin_array_at_try(
-    MalValue callee, MalValue receiver, f64 index, MalValue *out
-) {
-    if (!mal_value_is_array_object(receiver) || !mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_array_at)
-        return false;
-    const MalArrayObject *array = mal_value_to_array_object(receiver);
-    f64 relative = mal_ops_number_to_integer_or_infinity(index);
-    if (relative < 0) relative += (f64) array->length;
-    if (relative < 0 || relative >= (f64) array->length) {
-        *out = MAL_VALUE_UNDEFINED;
-        return true;
-    }
-    return mal_array_object_own_data_get(array, (u32) relative, out);
-}
-
 /**
  * Whether an ordinary Array can execute the intrinsic push algorithm without
  * observing prototype mutation. Direct builtin dispatch rechecks this at the

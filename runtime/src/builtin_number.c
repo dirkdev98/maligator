@@ -321,13 +321,6 @@ static MalValue mal_builtin_number_is_safe_integer(MalVm *vm, MalValue this_valu
     return mal_builtin_number_is_safe_integer_known(args, arg_count);
 }
 
-const MalNativeFunctionCallback mal_builtin_number_predicate_callbacks[4] = {
-    mal_builtin_number_is_nan,
-    mal_builtin_number_is_finite,
-    mal_builtin_number_is_integer,
-    mal_builtin_number_is_safe_integer,
-};
-
 f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64 radix) {
     MalRootSpan root;
     mal_gc_root(&root, &source, 1);

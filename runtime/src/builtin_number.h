@@ -47,22 +47,6 @@ MalValue mal_builtin_number_is_finite_known(const MalValue *args, i32 arg_count)
 MalValue mal_builtin_number_is_integer_known(const MalValue *args, i32 arg_count);
 MalValue mal_builtin_number_is_safe_integer_known(const MalValue *args, i32 arg_count);
 
-typedef enum MalNumberPredicate {
-    MAL_NUMBER_PREDICATE_IS_NAN,
-    MAL_NUMBER_PREDICATE_IS_FINITE,
-    MAL_NUMBER_PREDICATE_IS_INTEGER,
-    MAL_NUMBER_PREDICATE_IS_SAFE_INTEGER,
-} MalNumberPredicate;
-
-extern const MalNativeFunctionCallback mal_builtin_number_predicate_callbacks[4];
-
-// These noncoercing Boolean predicates cannot allocate, throw, or observe their realm.
-static inline bool mal_builtin_number_predicate_callee_matches(MalNumberPredicate predicate, MalValue callee) {
-    return (u32) predicate < countof(mal_builtin_number_predicate_callbacks) &&
-        mal_value_is_native_function_object(callee) &&
-        mal_value_to_native_function_object(callee)->callback == mal_builtin_number_predicate_callbacks[predicate];
-}
-
 // Primitive receiver; radix 2..36, digits 0..100, precision 1..100; -1 means omitted for exponential/precision.
 MalValue mal_builtin_number_to_string_numeric(MalVm *vm, f64 number, i32 radix);
 MalValue mal_builtin_number_to_fixed_numeric(MalVm *vm, f64 number, i32 digits);
