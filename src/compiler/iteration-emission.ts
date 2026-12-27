@@ -8,6 +8,7 @@ import {
 	enterProtection,
 	landProtection,
 	leaveProtection,
+	selectLanding,
 	suspend,
 } from "./protected-regions.ts";
 import type {
@@ -130,6 +131,116 @@ export function finishForOf(
 	}
 	builder.seal(exit);
 	builder.switchTo(exit);
+}
+
+export interface ArrayIteration {
+	readonly iterator: number;
+	readonly done: number;
+	readonly cleanup: FinallyProtection;
+	readonly position: number;
+}
+
+/** Acquisition precedes protection of element targets, defaults and bindings. */
+export function beginArrayIteration(
+	builder: SsaBuilder,
+	stack: ProtectionStack,
+	iterable: number,
+	position: number,
+	iteratorAt: number,
+): ArrayIteration {
+	const iterator = emitRuntime(builder, "getIterator", iteratorAt, [iterable]);
+	const done = builder.newVariable();
+	builder.write(done, builder.emit(Op.Boolean, position, 0));
+	const cleanup = beginCleanup(builder, stack, NO_SOURCE);
+	return { iterator, done, cleanup, position };
+}
+
+/** Step or skip after evaluating the target reference, before its default and store. */
+export function emitArrayStep(
+	builder: SsaBuilder,
+	stack: ProtectionStack,
+	{ iterator, done }: ArrayIteration,
+	position: number,
+	operation: "iteratorStep" | "iteratorSkip" = "iteratorStep",
+): number {
+	const result = builder.newVariable();
+	builder.write(result, builder.emit(Op.Undefined, position));
+	const live = builder.newBlock();
+	const after = builder.newBlock();
+	builder.branch(builder.read(done, position), after, live, position);
+	builder.seal(live);
+	builder.switchTo(live);
+	// A protocol failure bypasses this pattern's close. A default or store still uses it.
+	selectLanding(builder, stack, 1);
+	const next = emitRuntime(builder, operation, position, [iterator]);
+	selectLanding(builder, stack);
+	const finished = builder.newBlock();
+	const yielded = builder.newBlock();
+	builder.branch(builder.emit(Op.IsEmpty, position, next), finished, yielded, position);
+	builder.seal(finished);
+	builder.switchTo(finished);
+	builder.write(done, builder.emit(Op.Boolean, position, 1));
+	builder.jump(after, position);
+	builder.seal(yielded);
+	builder.switchTo(yielded);
+	builder.write(result, next);
+	builder.jump(after, position);
+	builder.seal(after);
+	builder.switchTo(after);
+	return builder.read(result, position);
+}
+
+/** Drain after taking the rest target reference. A failure during the drain bypasses close. */
+export function emitArrayRest(
+	builder: SsaBuilder,
+	stack: ProtectionStack,
+	{ iterator, done }: ArrayIteration,
+	position: number,
+): number {
+	const collected = builder.newVariable();
+	const live = builder.newBlock();
+	const empty = builder.newBlock();
+	const after = builder.newBlock();
+	builder.branch(builder.read(done, position), empty, live, position);
+	builder.seal(live);
+	builder.switchTo(live);
+	selectLanding(builder, stack, 1);
+	const rest = emitRuntime(builder, "iteratorRest", position, [iterator]);
+	selectLanding(builder, stack);
+	builder.write(collected, rest);
+	builder.write(done, builder.emit(Op.Boolean, position, 1));
+	builder.jump(after, position);
+	builder.seal(empty);
+	builder.switchTo(empty);
+	builder.write(
+		collected,
+		builder.emit(Op.Array, position, 0, builder.operandList([]), 0),
+	);
+	builder.jump(after, position);
+	builder.seal(after);
+	builder.switchTo(after);
+	return builder.read(collected, position);
+}
+
+/** After the final binding, close an unexhausted iterator on normal or abrupt completion. */
+export function finishArrayIteration(
+	builder: SsaBuilder,
+	stack: ProtectionStack,
+	{ iterator, done, cleanup, position }: ArrayIteration,
+	emitReturn?: EmitReturn,
+): void {
+	leaveProtection(builder, stack);
+	const open = builder.newBlock();
+	const after = builder.newBlock();
+	builder.branch(builder.read(done, position), after, open, position);
+	builder.seal(open);
+	builder.switchTo(open);
+	iteratorClose(builder, stack, iterator, position, false);
+	builder.jump(after, position);
+	landProtection(builder, cleanup, position);
+	closeOnExit(builder, stack, cleanup, iterator, position, done, false, emitReturn);
+	builder.seal(after);
+	builder.switchTo(after);
 }
 
 /** Quiet closing preserves a pending throw even if the close itself fails. */
