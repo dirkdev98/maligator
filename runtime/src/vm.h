@@ -625,13 +625,7 @@ typedef struct MalDynamicStack {
 typedef struct {
     /** The binding's name: an atom, which the VM's atom store keeps alive. */
     MalString *name;
-    // Only declarative-record bindings have slots; global vars live on the object.
-    i32 global_index;
-    /**
-     * Where the value lives when code outside `vm->globals` owns the binding's storage,
-     * such as compiled script code's own cells; null for `global_index`. It holds the
-     * empty value while the binding is uninitialized, as a slot does.
-     */
+    /** The lexical cell holds the empty value until initialization. */
     MalValue *cell;
 #if MAL_REALMS
     MalHeapHeader *owner;
@@ -643,8 +637,6 @@ typedef struct {
     MalGlobalBinding *bindings;
     i32 count;
     i32 capacity;
-    /** Changes when a lexical binding is added; global property caches compare it. */
-    u32 generation;
 } MalGlobalEnvironment;
 
 typedef enum MalGlobalDeclaration {
@@ -719,43 +711,6 @@ MalRealm *mal_realm_create(MalVm *vm, MalRealmInstaller installer, void *data);
 /** Return the realm's global object. */
 MalValue mal_realm_global(const MalRealm *realm);
 #endif
-
-#define MAL_GLOBAL_PROPERTY_CACHE_BITS 10
-#define MAL_GLOBAL_PROPERTY_CACHE_SIZE (1u << MAL_GLOBAL_PROPERTY_CACHE_BITS)
-
-/**
- * A VM-owned direct-mapped cache for global-object own dictionary entries. It
- * retains entry identity, never a property value; users validate every field and
- * re-read the descriptor before taking a fast path.
- */
-typedef struct MalGlobalPropertyCacheEntry {
-    const MalValue *realm_intrinsics;
-    const struct MalObject *global_object;
-    MalTable *table;
-    void *entry;
-    u64 table_handle_epoch;
-    i32 string_index;
-    /**
-     * Nonzero once a load proved the name has no lexical binding at
-     * `binding_generation` and resolves to this data entry: the entry's exact
-     * key word, which also encodes liveness and property flags.
-     */
-    u32 binding_generation;
-    u64 data_key;
-    /**
-     * Nonzero once a lookup proved the name resolves nowhere: no lexical binding at
-     * `binding_generation`, no own property of `global_object`, and nothing on its
-     * prototype chain. The own half holds while the object keeps `absent_shape` and
-     * `table` keeps its handle epoch and appends no row past `absent_rows`, since a
-     * new key is always appended and compaction advances the epoch. The inherited
-     * half holds while the prototype stays `absent_prototype` and this prototype-chain
-     * epoch, which every structural mutation of a prototype advances.
-     */
-    u64 absent_chain_epoch;
-    const struct MalShape *absent_shape;
-    const struct MalObject *absent_prototype;
-    u32 absent_rows;
-} MalGlobalPropertyCacheEntry;
 
 /**
  * Per-VM versions of broad semantic assumptions used by compiled proof regions.
@@ -1079,9 +1034,6 @@ typedef struct MalVm {
     void (*ffi_callbacks_shutdown)(MalVm *vm);
     /** Library callbacks that entered this VM; bindings compare it around a C call. */
     u64 ffi_reentries;
-
-    /** Bounded cache indexed by runtime-image string index; see vm_ops.c. */
-    MalGlobalPropertyCacheEntry *global_property_cache;
 
     /** Innermost generated-code proof for a native builtin's script callback. */
     MalExactScriptCall *exact_script_call;

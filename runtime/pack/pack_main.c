@@ -1878,7 +1878,7 @@ static MalGlobalBinding *mal_poc_global_lexical(
 }
 
 static MalValue mal_poc_global_lexical_read(MalVm *vm, const MalGlobalBinding *binding, MalValue key) {
-    MalValue value = *mal_vm_global_binding_slot(vm, binding);
+    MalValue value = *binding->cell;
     if (value != MAL_VALUE_EMPTY) return value;
     mal_poc_throw_uninitialized(vm, key);
     return MAL_VALUE_UNDEFINED;
@@ -1887,7 +1887,7 @@ static MalValue mal_poc_global_lexical_read(MalVm *vm, const MalGlobalBinding *b
 static void mal_poc_global_lexical_assign(
     MalVm *vm, const MalGlobalBinding *binding, MalValue key, MalValue value
 ) {
-    MalValue *slot = mal_vm_global_binding_slot(vm, binding);
+    MalValue *slot = binding->cell;
     if (*slot == MAL_VALUE_EMPTY) mal_poc_throw_uninitialized(vm, key);
     else if (binding->immutable)
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,

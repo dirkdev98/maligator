@@ -524,7 +524,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->node_sqlite_run_result_shape = nullptr;
     vm->ffi = nullptr;
     vm->ffi_callbacks_shutdown = nullptr;
-    vm->global_property_cache = nullptr;
     vm->exact_script_call = nullptr;
     vm->global_capacity = program->global_count > 0 ? program->global_count : 1;
 #if !MAL_REALMS
@@ -968,7 +967,6 @@ void mal_vm_free(MalVm *vm) {
         free(vm->inherited_property_stub);
     }
     free(vm->builtin_missing_rows);
-    free(vm->global_property_cache);
     free(vm->value_stack);
 #if !MAL_REALMS
     free(vm->global_environment.bindings);

@@ -2666,11 +2666,6 @@ bool mal_vm_create_data_property_or_throw(MalVm *vm, MalValue target, MalKey key
 /** Keep the dense fast path out of line at one-time initialization sites. */
 void mal_vm_define_default_data_property(MalVm *vm, MalValue object, MalValue key, MalValue value);
 
-/**
- * Raise ReferenceError using the name from the image's string table.
- */
-void mal_vm_op_load_undeclared(MalVm *vm, i32 name_string_index);
-
 /** `delete object[key]`; returns the boolean result, strict failure throws. */
 MalValue mal_vm_op_delete_property(MalVm *vm, MalValue object_value, MalValue key_value, bool strict);
 
@@ -2699,74 +2694,6 @@ static inline MalGlobalEnvironment *mal_vm_global_environment(MalVm *vm) {
 #endif
 }
 
-/* Names such as `Math` resolve to the same global-object data entry on every load;
- * a matching key word proves the entry is still live with the same attributes. */
-static inline bool mal_vm_global_data_property_cached(
-    MalVm *vm, i32 name_string_index, MalValue *out
-) {
-    if (vm->global_property_cache == nullptr) return false;
-    const MalGlobalPropertyCacheEntry *cache = &vm->global_property_cache[
-        (u32) name_string_index & (MAL_GLOBAL_PROPERTY_CACHE_SIZE - 1u)];
-    if (cache->string_index != name_string_index || cache->data_key == 0 ||
-        cache->realm_intrinsics != vm->intrinsics ||
-        cache->binding_generation != mal_vm_global_environment(vm)->generation) {
-        return false;
-    }
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    if (!mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) return false;
-    const MalObject *global_object = (const MalObject *) mal_value_to_heap(global);
-    const MalTable *table = mal_object_overflow(global_object);
-    if (global_object != cache->global_object || table != cache->table) {
-        return false;
-    }
-    const MalTableEntry *row = mal_table_proven_row(
-        table, cache->entry, cache->table_handle_epoch, cache->data_key);
-    if (row == nullptr) return false;
-    *out = row->payload.value;
-    return true;
-}
-
-/* Whether an earlier lookup's proof that the name resolves nowhere still holds; see
- * MalGlobalPropertyCacheEntry.absent_chain_epoch. Feature tests such as
- * `typeof window` repeat that lookup on every call. */
-static inline bool mal_vm_global_name_absent_cached(MalVm *vm, i32 name_string_index) {
-    if (vm->global_property_cache == nullptr) return false;
-    const MalGlobalPropertyCacheEntry *cache = &vm->global_property_cache[
-        (u32) name_string_index & (MAL_GLOBAL_PROPERTY_CACHE_SIZE - 1u)];
-    if (cache->string_index != name_string_index || cache->absent_chain_epoch == 0 ||
-        cache->absent_chain_epoch != vm->isolate->prototype_chain_epoch ||
-        cache->realm_intrinsics != vm->intrinsics ||
-        cache->binding_generation != mal_vm_global_environment(vm)->generation) {
-        return false;
-    }
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    if (!mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) return false;
-    const MalObject *global_object = (const MalObject *) mal_value_to_heap(global);
-    const MalTable *table = mal_object_overflow(global_object);
-    return global_object == cache->global_object && global_object->shape == cache->absent_shape &&
-        table == cache->table && table->handle_epoch == cache->table_handle_epoch &&
-        table->entry_count == cache->absent_rows &&
-        mal_object_prototype(global_object) == cache->absent_prototype;
-}
-
-/** Lexical bindings, the global object's own and inherited properties, and the cache fill. */
-MalValue mal_vm_op_load_global_property_slow(MalVm *vm, i32 name_string_index);
-
-/**
- * Sloppy-mode read of an unresolved name: return the global object's property
- * `name_string_index`, or throw ReferenceError if it is absent.
- */
-static inline MalValue mal_vm_op_load_global_property(MalVm *vm, i32 name_string_index) {
-    MalValue cached;
-    if (mal_vm_global_data_property_cached(vm, name_string_index, &cached)) return cached;
-    return mal_vm_op_load_global_property_slow(vm, name_string_index);
-}
-
-/*
- * The global environment keyed by name rather than by a runtime image's string index,
- * for code compiled outside the image, which declares a script's bindings with these.
- */
-
 #if MAL_REALMS
 /** Declares a lexical binding whose cell belongs to `owner`, which the binding keeps alive. */
 void mal_vm_declare_owned_global_lexical_cell(
@@ -2775,11 +2702,6 @@ void mal_vm_declare_owned_global_lexical_cell(
 
 /** The global lexical binding `name`, or null. */
 MalGlobalBinding *mal_vm_global_lexical_binding(MalVm *vm, const MalString *name);
-
-/** Where a global lexical binding's value lives; it is empty while uninitialized. */
-static inline MalValue *mal_vm_global_binding_slot(MalVm *vm, const MalGlobalBinding *binding) {
-    return binding->cell != nullptr ? binding->cell : &vm->globals[binding->global_index];
-}
 
 /*
  * A SyntaxError unless a script may declare the lexical binding `name`: no global
