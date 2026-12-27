@@ -18,9 +18,6 @@ export function hostInstallerSymbol(specifier: string): string {
 /** Installs the free `process` global, which `node:process` also exports. */
 export const PROCESS_INSTALLER = "mal_host_install_process";
 
-/** Builds the `maligator:assets` handles of an image's embed declarations. */
-export const EMBED_INSTALLER = "mal_host_install_maligator_assets";
-
 /** Natively implemented built-ins, in the order of the runtime's installer table. */
 export const NATIVE_NODE_MODULES = [
 	"node:path",
