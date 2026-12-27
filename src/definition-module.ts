@@ -62,14 +62,6 @@ export const booleanLeaf: Leaf = {
 export const stringLeaf: Leaf = {
 	leaf: (value, at) => expect(typeof value === "string", at, "a string"),
 };
-export const stringArrayLeaf: Leaf = {
-	leaf: (value, at) =>
-		expect(
-			Array.isArray(value) && value.every((item) => typeof item === "string"),
-			at,
-			"an array of strings",
-		),
-};
 export const stringRecordLeaf: Leaf = {
 	leaf: (value, at) =>
 		expect(
@@ -112,8 +104,6 @@ export function validateDefinition(
 		throw error;
 	}
 }
-
-export { stripCompactTypes as stripDefinitionTypes } from "./compiler/compact-type-strip.ts";
 
 /** Parse a definition module with the early errors a module body must satisfy. */
 export function parseDefinitionModule(source: string): ESTree.Program {

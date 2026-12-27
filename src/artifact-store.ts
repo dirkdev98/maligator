@@ -256,7 +256,7 @@ export function withArtifactFileLock<T>(lock: string, publish: () => T): T {
 }
 
 /** Reserve the unpublished copy's bytes before a write to a private fixture store. */
-export function writeCacheArtifact<T>(root: string, bytes: number, write: () => T): T {
+function writeCacheArtifact<T>(root: string, bytes: number, write: () => T): T {
 	const limit = privateTestCacheLimit(root);
 	if (limit === undefined) return write();
 	return withArtifactFileLock(path.join(root, ".private-test-cache-quota"), () => {
@@ -265,7 +265,7 @@ export function writeCacheArtifact<T>(root: string, bytes: number, write: () => 
 	});
 }
 
-export function publishCacheManifest(
+function publishCacheManifest(
 	root: string,
 	file: string,
 	edges: ReadonlyArray<string>,
