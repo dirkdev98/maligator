@@ -466,20 +466,10 @@ enum {
     REGEXP_COMPUTED_TEMPLATE_MAX_FLAGS = 7,
 };
 
-/**
- * The Latin-1 code units that can begin a match of a pattern anchored by `^` without
- * the m flag, as one bit per unit. Such a match starts only at index 0, so a subject
- * whose first unit is absent here cannot match.
- */
-typedef struct MalRegExpFirstUnits {
-    u64 bits[4];
-} MalRegExpFirstUnits;
-
 typedef struct RegexpTemplate {
     const MalString *pattern;
     const MalString *flags;
     void *matcher;
-    MalRegExpFirstUnits *first_units;
     // The object `mal_regexp_shared` gives, or null. `regexp_mark_shared` roots it.
     MalRegExpObject *shared;
     u32 bits;
@@ -514,7 +504,6 @@ static void regexp_templates_free(MalVm *vm) {
     if (templates == nullptr) return;
     for (usize i = 0; i < templates->capacity; i++) {
         mal_gc_process_release(mal_regexp_release_matcher(templates->entries[i].matcher));
-        free(templates->entries[i].first_units);
     }
     if (templates->computed != nullptr) {
         RegexpComputedTemplates *computed = templates->computed;
@@ -685,127 +674,6 @@ static void *regexp_compile_pattern(MalString *pattern, u32 bits, char *reason, 
     return matcher;
 }
 
-static bool regexp_ascii_alnum(c16 unit) {
-    return (unit >= '0' && unit <= '9') || (unit >= 'a' && unit <= 'z') ||
-        (unit >= 'A' && unit <= 'Z');
-}
-
-static void regexp_first_units_add(u64 bits[4], c16 low, c16 high) {
-    for (u32 unit = low; unit <= high; unit++) bits[unit >> 6] |= UINT64_C(1) << (unit & 63);
-}
-
-// The units \d and \w accept, and an identity escape of punctuation; false otherwise.
-static bool regexp_first_units_escape(u64 bits[4], c16 escape) {
-    if (escape == 'd') {
-        regexp_first_units_add(bits, '0', '9');
-    } else if (escape == 'w') {
-        regexp_first_units_add(bits, 'a', 'z');
-        regexp_first_units_add(bits, 'A', 'Z');
-        regexp_first_units_add(bits, '0', '9');
-        regexp_first_units_add(bits, '_', '_');
-    } else if (escape < 0x80 && !regexp_ascii_alnum(escape)) {
-        regexp_first_units_add(bits, escape, escape);
-    } else {
-        return false;
-    }
-    return true;
-}
-
-/**
- * The first units of a pattern `^` followed by a required literal, escape or
- * non-negated class of Latin-1 members, which the engine has already accepted.
- * Null for anything else: case folding, multiline anchors, a top-level alternative,
- * an optional first atom, or a group, which may match away from index 0 or start
- * with any unit.
- */
-static MalRegExpFirstUnits *regexp_first_units(MalString *pattern, u32 bits) {
-    if ((bits & (MAL_REGEXP_JS_IGNORE_CASE | MAL_REGEXP_JS_MULTILINE |
-                 MAL_REGEXP_JS_UNICODE_SETS)) != 0) {
-        return nullptr;
-    }
-    usize length = mal_string_length(pattern);
-    c16 units[256];
-    if (length < 2 || length > countof(units)) return nullptr;
-    mal_string_copy_range_to(pattern, 0, length, units);
-    if (units[0] != '^') return nullptr;
-    i32 depth = 0;
-    bool in_class = false;
-    for (usize i = 0; i < length; i++) {
-        c16 unit = units[i];
-        if (unit == '\\') {
-            i++;
-        } else if (in_class) {
-            in_class = unit != ']';
-        } else if (unit == '[') {
-            in_class = true;
-        } else if (unit == '(') {
-            depth++;
-        } else if (unit == ')') {
-            depth--;
-        } else if (unit == '|' && depth == 0) {
-            return nullptr;
-        }
-    }
-    u64 set[4] = {0};
-    usize i = 1;
-    c16 first = units[i];
-    if (first == '[') {
-        i++;
-        if (i < length && units[i] == '^') return nullptr;
-        while (i < length && units[i] != ']') {
-            c16 low;
-            if (units[i] == '\\') {
-                if (i + 1 >= length) return nullptr;
-                c16 escape = units[i + 1];
-                i += 2;
-                if (escape == 'd' || escape == 'w') {
-                    regexp_first_units_escape(set, escape);
-                    continue;
-                }
-                if (escape >= 0x80 || regexp_ascii_alnum(escape)) return nullptr;
-                low = escape;
-            } else {
-                low = units[i++];
-            }
-            c16 high = low;
-            if (i + 1 < length && units[i] == '-' && units[i + 1] != ']') {
-                if (units[i + 1] == '\\') {
-                    if (i + 2 >= length || units[i + 2] >= 0x80 || regexp_ascii_alnum(units[i + 2])) {
-                        return nullptr;
-                    }
-                    high = units[i + 2];
-                    i += 3;
-                } else {
-                    high = units[i + 1];
-                    i += 2;
-                }
-            }
-            if (high < low || high > UINT8_MAX) return nullptr;
-            regexp_first_units_add(set, low, high);
-        }
-        if (i >= length) return nullptr;
-        i++;
-    } else if (first == '\\') {
-        if (i + 1 >= length || !regexp_first_units_escape(set, units[i + 1])) return nullptr;
-        i += 2;
-    } else {
-        if (first > UINT8_MAX || strchr("$^.()[]{}*+?|", (int) first) != nullptr) return nullptr;
-        regexp_first_units_add(set, first, first);
-        i++;
-    }
-    if (i < length && (units[i] == '*' || units[i] == '?' || units[i] == '{')) return nullptr;
-    MalRegExpFirstUnits *first_units = malloc(sizeof(*first_units));
-    if (first_units == nullptr) return nullptr;
-    memcpy(first_units->bits, set, sizeof(set));
-    return first_units;
-}
-
-static inline bool regexp_first_units_admit(const MalRegExpFirstUnits *first_units, MalString *s) {
-    if (mal_string_length(s) == 0) return false;
-    c16 unit = mal_string_code_unit_at(s, 0);
-    return unit <= UINT8_MAX && ((first_units->bits[unit >> 6] >> (unit & 63)) & 1) != 0;
-}
-
 static void regexp_template_fill(
     MalVm *vm, RegexpTemplate *template, MalString *pattern, MalString *flags, void *matcher,
     u32 bits
@@ -814,7 +682,6 @@ static void regexp_template_fill(
         .pattern = pattern,
         .flags = flags,
         .matcher = matcher,
-        .first_units = regexp_first_units(pattern, bits),
         .bits = bits,
     };
     vm->regexp_templates->count++;
@@ -879,23 +746,6 @@ static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern
     regexp_initialize_state(
         vm, re, binding.matcher, binding.borrowed, pattern, flags_str, binding.bits);
     return true;
-}
-
-// The pair's VM-lifetime template, compiling it into a free entry. Null when the pair
-// cannot have one or does not compile; RegExpCreate then reports the error.
-static const RegexpTemplate *regexp_template_bind(
-    MalVm *vm, MalString *pattern, MalString *flags
-) {
-    if (!regexp_template_has_identity(pattern, flags)) return nullptr;
-    RegexpTemplate *template = regexp_template_slot(vm, pattern, flags);
-    if (template == nullptr) return nullptr;
-    if (template->matcher != nullptr) return template;
-    u32 bits;
-    if (!regexp_parse_flags(flags, &bits)) return nullptr;
-    void *matcher = regexp_compile_pattern(pattern, bits, nullptr, 0);
-    if (matcher == nullptr) return nullptr;
-    regexp_template_fill(vm, template, pattern, flags, matcher, bits);
-    return template;
 }
 
 // `engine.regexp: false` leaves %RegExp% uninstalled. Every RegExp object starts at
@@ -1189,7 +1039,6 @@ typedef enum RegexpBuiltinExecResult {
     REGEXP_BUILTIN_EXEC_RESULT,
     REGEXP_BUILTIN_EXEC_MATCH_ONLY,
     REGEXP_BUILTIN_EXEC_INDEX_ONLY,
-    REGEXP_BUILTIN_EXEC_CAPTURE_PROJECTION,
     REGEXP_BUILTIN_EXEC_OFFSETS,
 } RegexpBuiltinExecResult;
 
@@ -1201,19 +1050,6 @@ typedef struct RegexpMatchOffsets {
     int32_t groups;
     int32_t inline_pairs[32];
 } RegexpMatchOffsets;
-
-typedef struct RegexpCaptureProjection {
-    const u32 *indices;
-    const MalRegExpProjectionRequest *requests;
-    MalValue *values;
-    u32 count;
-    u8 span_mask;
-    i32 *starts;
-    i32 *ends;
-    i32 *match_start;
-    i32 *match_end;
-    RegexpMatchOffsets *offsets;
-} RegexpCaptureProjection;
 
 static bool regexp_match_offsets_reserve(RegexpMatchOffsets *offsets, usize entries) {
     if (offsets->capacity == 0) {
@@ -1447,7 +1283,7 @@ static __attribute__((noinline)) MalValue regexp_new_result(
 // from the matcher's retained copy.
 static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result(
     MalVm *vm, MalRegExpObject *re, MalString *s, RegexpBuiltinExecResult result_kind,
-    const int32_t *match_caps, int32_t ngroups, RegexpCaptureProjection *projection
+    const int32_t *match_caps, int32_t ngroups, RegexpMatchOffsets *offsets
 ) {
     const int32_t *caps = match_caps;
     int32_t *heap_caps = nullptr;
@@ -1471,7 +1307,6 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
     }
 
     int32_t match_start = caps[0];
-    int32_t match_end = caps[1];
 
     regexp_legacy_record(vm, s, caps, ngroups);
 
@@ -1486,81 +1321,13 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
     }
 
     if (result_kind == REGEXP_BUILTIN_EXEC_OFFSETS) {
-        bool stored = regexp_match_offsets_append(projection->offsets, caps, ngroups);
+        bool stored = regexp_match_offsets_append(offsets, caps, ngroups);
         if (heap_caps != nullptr) free(heap_caps);
         if (!stored) {
             regexp_throw_string_length(vm);
             return mal_value_new_undefined();
         }
         return mal_value_new_boolean(true);
-    }
-
-    if (result_kind == REGEXP_BUILTIN_EXEC_CAPTURE_PROJECTION) {
-        assert(projection != nullptr && projection->count > 0);
-        if (projection->match_start != nullptr) {
-            *projection->match_start = match_start;
-        }
-        if (projection->match_end != nullptr) {
-            *projection->match_end = match_end;
-        }
-        MalRegExpGroupLayout *layout = nullptr;
-        bool indices_are_own = true;
-        for (u32 i = 0; i < projection->count; i++) {
-            const MalRegExpProjectionRequest *request = projection->requests == nullptr
-                ? nullptr : &projection->requests[i];
-            if (request != nullptr && request->kind != MAL_REGEXP_PROJECT_CAPTURE) {
-                if ((request->kind == MAL_REGEXP_PROJECT_GROUPS ||
-                     request->kind == MAL_REGEXP_PROJECT_NAMED_CAPTURE) && layout == nullptr) {
-                    // Coercions may replace the matcher and invalidate its old layout.
-                    layout = regexp_group_layout(vm, re);
-                    if (layout == nullptr) {
-                        if (heap_caps != nullptr) free(heap_caps);
-                        return mal_value_new_undefined();
-                    }
-                }
-                continue;
-            }
-            u32 index = request == nullptr ? projection->indices[i] : request->capture_index;
-            if (index >= (u32) ngroups) {
-                indices_are_own = false;
-                break;
-            }
-        }
-        if (indices_are_own) {
-            for (u32 i = 0; i < projection->count; i++) {
-                const MalRegExpProjectionRequest *request = projection->requests == nullptr
-                    ? nullptr : &projection->requests[i];
-                if (request != nullptr && request->kind == MAL_REGEXP_PROJECT_INDEX) {
-                    projection->values[i] = mal_value_from_i32(match_start);
-                    continue;
-                }
-                if (request != nullptr && request->kind == MAL_REGEXP_PROJECT_GROUPS) {
-                    projection->values[i] = layout->count == 0
-                        ? mal_value_new_undefined() : mal_value_new_boolean(true);
-                    continue;
-                }
-                u32 capture_index = request == nullptr ? projection->indices[i] : request->capture_index;
-                if (request != nullptr && request->kind == MAL_REGEXP_PROJECT_NAMED_CAPTURE) {
-                    capture_index = regexp_participating_named_capture(layout, caps, request->name);
-                }
-                MalValue value = mal_value_new_undefined();
-                int32_t capture_start = capture_index == UINT32_MAX ? -1 : caps[2 * capture_index];
-                int32_t capture_end = capture_index == UINT32_MAX ? -1 : caps[2 * capture_index + 1];
-                if ((projection->span_mask & (u8) (1u << i)) != 0) {
-                    projection->starts[i] = capture_start;
-                    projection->ends[i] = capture_end;
-                } else if (capture_start >= 0) {
-                    value = regexp_substring(vm, s, capture_start, capture_end);
-                }
-                projection->values[i] = value;
-            }
-            if (heap_caps != nullptr) free(heap_caps);
-            return mal_value_new_boolean(true);
-        }
-        // The ordinary result Array does not own an out-of-range index, so a
-        // prototype value/getter could be observed by the later indexed load.
-        // Build the complete result from the already computed match instead of
-        // repeating RegExpBuiltinExec and its lastIndex effects.
     }
 
     MalValue result = regexp_new_result(vm, re, s, caps, ngroups);
@@ -1578,7 +1345,7 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
 // ordinary algorithm.
 static __attribute__((noinline)) MalValue regexp_builtin_exec_at(
     MalVm *vm, MalRegExpObject *re, MalValue r_value, MalString *s,
-    RegexpBuiltinExecResult result_kind, i64 last_index, RegexpCaptureProjection *projection
+    RegexpBuiltinExecResult result_kind, i64 last_index, RegexpMatchOffsets *offsets
 ) {
     bool global = (re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0;
     bool sticky = (re->flag_bits & MAL_REGEXP_JS_STICKY) != 0;
@@ -1616,21 +1383,21 @@ static __attribute__((noinline)) MalValue regexp_builtin_exec_at(
             return mal_value_new_undefined();
         }
     }
-    return regexp_builtin_exec_result(vm, re, s, result_kind, caps, ngroups, projection);
+    return regexp_builtin_exec_result(vm, re, s, result_kind, caps, ngroups, offsets);
 }
 
 // RegExpBuiltinExec(R, S), reading lastIndex first unless the caller knows it is 0.
 static MalValue regexp_builtin_exec(
     MalVm *vm, MalRegExpObject *re, MalValue r_value, MalString *s,
     RegexpBuiltinExecResult result_kind, bool last_index_known_zero,
-    RegexpCaptureProjection *projection
+    RegexpMatchOffsets *offsets
 ) {
     i64 last_index = 0;
     if (!last_index_known_zero &&
         !regexp_get_last_index(vm, r_value, &last_index)) {
         return mal_value_new_undefined();
     }
-    return regexp_builtin_exec_at(vm, re, r_value, s, result_kind, last_index, projection);
+    return regexp_builtin_exec_at(vm, re, r_value, s, result_kind, last_index, offsets);
 }
 
 // RegExpExec(R, S): use a user-defined `exec` if callable; else RegExpBuiltinExec.
@@ -1973,83 +1740,6 @@ MalValue mal_regexp_try_test_call(MalVm *vm, MalValue callee, MalValue receiver,
         return MAL_VALUE_EMPTY;
     }
     return regexp_canonical_test(vm, canonical, receiver, mal_value_to_string(argument));
-}
-
-bool mal_regexp_literal_bind(
-    MalVm *vm, MalRegExpLiteralSite *site, MalValue constructor, MalValue pattern, MalValue flags
-) {
-    site->matcher = nullptr;
-    // With string operands and %RegExp% as its own new.target, construction is
-    // RegExpCreate: no IsRegExp or prototype lookup, nor any conversion, can run code.
-    // An unbound site constructs normally, which the engine policy refuses.
-    if ((vm->engine_policy & MAL_ENGINE_POLICY_NO_REGEXP) != 0 ||
-        constructor != vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR] ||
-        !mal_value_is_string(pattern) || !mal_value_is_string(flags)) {
-        return false;
-    }
-    MalString *pattern_string = mal_value_to_string(pattern);
-    MalString *flags_string = mal_value_to_string(flags);
-    if (site->template_matcher == nullptr || site->pattern != pattern_string ||
-        site->flags != flags_string) {
-        const RegexpTemplate *template = regexp_template_bind(vm, pattern_string, flags_string);
-        if (template == nullptr) return false;
-        site->template_matcher = template->matcher;
-        site->first_units = template->first_units;
-        site->pattern = pattern_string;
-        site->flags = flags_string;
-    }
-    site->matcher = site->template_matcher;
-    return true;
-}
-
-static bool regexp_literal_subject(MalVm *vm, MalValue subject, MalString **out) {
-    if (mal_value_is_string(subject)) {
-        *out = mal_value_to_string(subject);
-        return true;
-    }
-    return mal_vm_to_string(vm, subject, out);
-}
-
-// The literal's object stays unobservable until a replaced exec receives it, so it is
-// created only then, holding the lastIndex of 0 that a fresh object starts with.
-static MalValue regexp_literal_test_generic(
-    MalVm *vm, const MalRegExpLiteralSite *site, MalString *s
-) {
-    MalValue values[2] = {
-        mal_regexp_create(vm, site->pattern, site->flags),
-        mal_value_from_string(s),
-    };
-    MalRootSpan root;
-    mal_gc_root(&root, values, 2);
-    bool ok;
-    MalValue match = regexp_exec_abstract(vm, values[0], s, true, &ok);
-    mal_gc_unroot(&root);
-    return ok ? mal_value_new_boolean(!mal_value_is_null(match)) : mal_value_new_undefined();
-}
-
-MalValue mal_regexp_literal_test(MalVm *vm, const MalRegExpLiteralSite *site, MalValue subject) {
-    MalString *s;
-    if (!regexp_literal_subject(vm, subject, &s)) return mal_value_new_undefined();
-    // ToString can run code, and test() looks up `exec` only after it. A fresh object
-    // owns no `exec`, so the lookup finds the realm's own while the protector holds.
-    if (!mal_vm_watched_methods_intact(vm)) return regexp_literal_test_generic(vm, site, s);
-    // A fresh object's lastIndex is 0, and its g or y update is never read.
-    if (site->first_units != nullptr && !regexp_first_units_admit(site->first_units, s)) {
-        return mal_value_new_boolean(false);
-    }
-    int matched = regexp_match_only(vm, site->matcher, s, 0);
-    return matched < 0 ? mal_value_new_undefined() : mal_value_new_boolean(matched > 0);
-}
-
-MalValue mal_regexp_literal_exec(MalVm *vm, const MalRegExpLiteralSite *site, MalValue subject) {
-    MalString *s;
-    if (!regexp_literal_subject(vm, subject, &s)) return mal_value_new_undefined();
-    if (site->first_units != nullptr && !regexp_first_units_admit(site->first_units, s)) {
-        return mal_value_new_null();
-    }
-    int matched = regexp_match_only(vm, site->matcher, s, 0);
-    return matched < 0 ? mal_value_new_undefined()
-        : matched > 0 ? mal_value_new_boolean(true) : mal_value_new_null();
 }
 
 // ---------------------------------------------------------------------------
@@ -2540,8 +2230,7 @@ static bool regexp_canonical_collect(
     if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0) {
         return regexp_canonical_collect_global(vm, re, rx, s, offsets);
     }
-    RegexpCaptureProjection projection = {.offsets = offsets};
-    regexp_builtin_exec(vm, re, rx, s, REGEXP_BUILTIN_EXEC_OFFSETS, false, &projection);
+    regexp_builtin_exec(vm, re, rx, s, REGEXP_BUILTIN_EXEC_OFFSETS, false, offsets);
     return !regexp_threw(vm);
 }
 
@@ -4162,368 +3851,5 @@ void mal_builtin_regexp_install(MalVm *vm) {
     regexp_define_getter(vm, prototype, (const byte *) "hasIndices", (const byte *) "get hasIndices", regexp_proto_get_has_indices);
 }
 
-// The capture projection when ToString or the lastIndex conversion can run code.
-// This is a compiled-frame helper rather than a native callback: the caller
-// already publishes a complete GC frame. The receiver, callee and subject stay
-// rooted, and the native frame count suppresses collection while the exec
-// builder holds an in-progress result only in C locals; the explicit span
-// additionally documents the emitter-only capture roots. Only a locked identity
-// reaches here with a subject that still needs ToString.
-static __attribute__((noinline)) MalValue regexp_exec_capture_projection_rooted(
-    MalVm *vm, MalValue callee, MalValue regexp, MalRegExpObject *canonical,
-    MalValue *subject, RegexpCaptureProjection *projection
-) {
-    MalCalleeRoots call_roots;
-    mal_gc_callee_roots_begin(vm, &call_roots, regexp, mal_value_new_undefined(), callee, subject, 1);
-    MalValue result = mal_value_new_undefined();
-    MalString *subject_string;
-    if (mal_vm_to_string(vm, *subject, &subject_string)) {
-        *subject = mal_value_from_string(subject_string);
-        MalRootSpan root_span;
-        mal_gc_root(&root_span, projection->values, projection->count);
-        vm->gc_native_frames++;
-        result = regexp_builtin_exec(
-            vm, canonical, regexp, subject_string,
-            REGEXP_BUILTIN_EXEC_CAPTURE_PROJECTION, false, projection);
-        vm->gc_native_frames--;
-        mal_gc_unroot(&root_span);
-    }
-    mal_gc_callee_roots_end(vm, &call_roots);
-    return result;
-}
-
-static bool regexp_exec_capture_projection_impl(
-    MalVm *vm,
-    bool locked_identity,
-    MalValue callee,
-    MalValue regexp,
-    MalValue string,
-    const MalRegExpProjectionRequest *requests,
-    MalValue **capture_outputs,
-    u32 capture_count,
-    u8 capture_span_mask,
-    i32 *capture_starts,
-    i32 *capture_ends,
-    MalValue *subject_output,
-    MalValue *result_out
-) {
-    if (capture_count == 0 || capture_count > 8 || requests == nullptr ||
-        capture_outputs == nullptr || subject_output == nullptr || result_out == nullptr) {
-        return false;
-    }
-    u32 valid_span_mask = (1u << capture_count) - 1u;
-    if (((u32) capture_span_mask & ~valid_span_mask) != 0 ||
-        (capture_span_mask != 0 &&
-         (capture_starts == nullptr || capture_ends == nullptr))) {
-        return false;
-    }
-    for (u32 i = 0; i < capture_count; i++) {
-        if (capture_outputs[i] == nullptr || requests[i].kind > MAL_REGEXP_PROJECT_NAMED_CAPTURE ||
-            (requests[i].kind == MAL_REGEXP_PROJECT_NAMED_CAPTURE && requests[i].name == nullptr)) {
-            return false;
-        }
-    }
-    if ((!locked_identity && !mal_value_is_string(string)) ||
-        (!locked_identity &&
-         (!mal_value_is_native_function_object(callee) ||
-          mal_native_function_object_callback(
-              mal_value_to_native_function_object(callee)) != regexp_proto_exec))) {
-        goto guard_miss;
-    }
-#if MAL_REALMS
-    if (!locked_identity && mal_vm_callee_realm(vm, callee) != vm->current_realm) {
-        goto guard_miss;
-    }
-#endif
-    // The resolved callee is the intrinsic exec. Its result has own numeric
-    // captures even on a subclass or an instance with unrelated properties.
-    if (!mal_value_is_regexp_object(regexp)) goto guard_miss;
-    MalRegExpObject *receiver = mal_value_to_regexp_object(regexp);
-
-    MalValue values[8];
-    for (u32 i = 0; i < capture_count; i++) {
-        values[i] = mal_value_new_undefined();
-    }
-    RegexpCaptureProjection projection = {
-        .requests = requests,
-        .values = values,
-        .count = capture_count,
-        .span_mask = capture_span_mask,
-        .starts = capture_starts,
-        .ends = capture_ends,
-        .match_start = nullptr,
-        .match_end = nullptr,
-    };
-    MalValue subject = string;
-    MalValue result;
-    i64 last_index;
-    // As in the exec call form, a string subject and a plain lastIndex run no
-    // JavaScript, so nothing collects while the projected values sit in C locals.
-    if (mal_value_is_string(string) && regexp_plain_last_index(vm, regexp, &last_index)) {
-        result = regexp_builtin_exec_at(
-            vm, receiver, regexp, mal_value_to_string(string),
-            REGEXP_BUILTIN_EXEC_CAPTURE_PROJECTION, last_index, &projection);
-    } else {
-        result = regexp_exec_capture_projection_rooted(
-            vm, callee, regexp, receiver, &subject, &projection);
-    }
-    bool threw = regexp_threw(vm);
-    for (u32 i = 0; i < capture_count; i++) {
-        *capture_outputs[i] = threw ? mal_value_new_undefined() : values[i];
-    }
-    *result_out = threw ? mal_value_new_undefined() : result;
-    *subject_output = !threw && mal_value_is_boolean(result)
-        ? subject
-        : mal_value_new_undefined();
-    return true;
-
-guard_miss:
-    // A previous loop iteration may have populated these permanent compiled-
-    // frame roots. Release them before generic fallback can allocate or collect.
-    for (u32 i = 0; i < capture_count; i++) {
-        *capture_outputs[i] = mal_value_new_undefined();
-    }
-    *subject_output = mal_value_new_undefined();
-    return false;
-}
-
-bool mal_regexp_exec_capture_projection(
-    MalVm *vm,
-    MalValue callee,
-    MalValue regexp,
-    MalValue string,
-    const MalRegExpProjectionRequest *requests,
-    MalValue **capture_outputs,
-    u32 capture_count,
-    u8 capture_span_mask,
-    i32 *capture_starts,
-    i32 *capture_ends,
-    MalValue *subject_output,
-    MalValue *result_out
-) {
-    return regexp_exec_capture_projection_impl(
-        vm, false, callee, regexp, string, requests, capture_outputs,
-        capture_count, capture_span_mask, capture_starts, capture_ends,
-        subject_output, result_out);
-}
-
-void mal_regexp_exec_capture_projection_locked(
-    MalVm *vm,
-    MalValue regexp,
-    MalValue string,
-    const MalRegExpProjectionRequest *requests,
-    MalValue **capture_outputs,
-    u32 capture_count,
-    u8 capture_span_mask,
-    i32 *capture_starts,
-    i32 *capture_ends,
-    MalValue *subject_output,
-    MalValue *result_out
-) {
-    bool handled = regexp_exec_capture_projection_impl(
-        vm, true, mal_value_new_undefined(), regexp, string, requests,
-        capture_outputs, capture_count, capture_span_mask, capture_starts,
-        capture_ends, subject_output, result_out);
-    assert(handled);
-    (void) handled;
-}
-
-MalValue mal_regexp_materialize_capture_span(
-    MalVm *vm, MalValue string, i32 start, i32 end
-) {
-    assert(mal_value_is_string(string));
-    assert(start >= 0 && end >= start &&
-           (usize) end <= mal_string_length(mal_value_to_string(string)));
-    return regexp_substring(vm, mal_value_to_string(string), start, end);
-}
-
-int mal_regexp_try_exact_iterator_capture_projection(
-    MalVm *vm, MalValue iterator_value, MalValue next_method,
-    const u32 *capture_indices, MalValue **capture_outputs, u32 capture_count,
-    i32 *capture_starts, i32 *capture_ends, MalValue *subject_output,
-    MalValue *value_out, bool *done_out
-) {
-    if (capture_count == 0 || capture_count > 8 || capture_indices == nullptr ||
-        capture_outputs == nullptr || capture_starts == nullptr ||
-        capture_ends == nullptr || subject_output == nullptr ||
-        value_out == nullptr || done_out == nullptr) {
-        return 0;
-    }
-    for (u32 i = 0; i < capture_count; i++) {
-        if (capture_outputs[i] == nullptr || capture_indices[i] == 0 ||
-            (i > 0 && capture_indices[i - 1] >= capture_indices[i])) {
-            return 0;
-        }
-        *capture_outputs[i] = mal_value_new_undefined();
-        capture_starts[i] = -1;
-        capture_ends[i] = -1;
-    }
-    *subject_output = mal_value_new_undefined();
-    *value_out = mal_value_new_undefined();
-    *done_out = false;
-
-    if (!mal_value_is_regexp_string_iterator_object(iterator_value) ||
-        !mal_value_is_native_function_object(next_method)) {
-        return 0;
-    }
-    MalNativeFunctionCallback callback =
-        mal_native_function_object_callback(mal_value_to_native_function_object(next_method));
-    if (callback != regexp_string_iterator_next) {
-        return 0;
-    }
-#if MAL_REALMS
-    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) {
-        return 0;
-    }
-#endif
-
-    MalRegExpStringIteratorObject *iterator =
-        mal_value_to_regexp_string_iterator_object(iterator_value);
-    if (!iterator->global) {
-        return 0;
-    }
-    MalRegExpObject *canonical;
-    if (!regexp_canonical_instance(vm, iterator->regexp, &canonical)) {
-        return 0;
-    }
-    if (iterator->done) {
-        *done_out = true;
-        return 1;
-    }
-
-    MalCalleeRoots call_roots;
-    mal_gc_callee_roots_begin(vm,
-        &call_roots, iterator_value, mal_value_new_undefined(),
-        next_method, nullptr, 0);
-    MalValue roots[8];
-    for (u32 i = 0; i < capture_count; i++) {
-        roots[i] = mal_value_new_undefined();
-    }
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, capture_count);
-
-    i32 match_start = -1;
-    i32 match_end = -1;
-    RegexpCaptureProjection projection = {
-        .indices = capture_indices,
-        .values = roots,
-        .count = capture_count,
-        .span_mask = (u8) ((1u << capture_count) - 1u),
-        .starts = capture_starts,
-        .ends = capture_ends,
-        .match_start = &match_start,
-        .match_end = &match_end,
-    };
-
-    vm->gc_native_frames++;
-    MalValue result = regexp_builtin_exec(
-        vm, canonical, iterator->regexp, iterator->string,
-        REGEXP_BUILTIN_EXEC_CAPTURE_PROJECTION, false, &projection);
-    bool ok = !regexp_threw(vm);
-    if (ok && mal_value_is_null(result)) {
-        iterator->done = true;
-        *done_out = true;
-    } else if (ok) {
-        if (match_start == match_end) {
-            i64 this_index;
-            ok = regexp_get_last_index(vm, iterator->regexp, &this_index);
-            if (ok) {
-                i64 next_index = regexp_advance_string_index(
-                    iterator->string, this_index, iterator->unicode);
-                ok = regexp_set_last_index(vm, iterator->regexp, next_index);
-            }
-        }
-        if (ok) {
-            for (u32 i = 0; i < capture_count; i++) {
-                *capture_outputs[i] = roots[i];
-            }
-            *value_out = result;
-            if (mal_value_is_boolean(result)) {
-                *subject_output = mal_value_from_string(iterator->string);
-            }
-        }
-    }
-    vm->gc_native_frames--;
-
-    mal_gc_unroot(&root_span);
-    mal_gc_callee_roots_end(vm, &call_roots);
-    return ok ? 1 : -1;
-}
-
-
-MalValue mal_string_match_result_projection(
-    MalVm *vm, MalValue callee, MalValue string, MalValue regexp
-) {
-    MalRegExpObject *canonical;
-    i64 last_index;
-    if (mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
-            mal_builtin_string_match_callback &&
-        mal_value_is_string(string) &&
-        regexp_canonical_instance(vm, regexp, &canonical) &&
-        (canonical->flag_bits & (MAL_REGEXP_JS_GLOBAL | MAL_REGEXP_JS_STICKY)) == 0 &&
-        regexp_plain_last_index(vm, regexp, &last_index)) {
-        MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
-        MalPropertyLookup lookup = mal_object_get_own(
-            prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_MATCH));
-        if (lookup.present && (lookup.desc.flags & MAL_PROPERTY_ACCESSOR) == 0 &&
-            mal_value_is_native_function_object(lookup.desc.value) &&
-            mal_native_function_object_callback(
-                mal_value_to_native_function_object(lookup.desc.value)) == regexp_proto_match
-#if MAL_REALMS
-            && mal_vm_callee_realm(vm, callee) == vm->current_realm
-            && mal_vm_callee_realm(vm, lookup.desc.value) == vm->current_realm
-#endif
-        ) {
-            MalValue result = regexp_builtin_exec_at(
-                vm, canonical, regexp, mal_value_to_string(string),
-                REGEXP_BUILTIN_EXEC_MATCH_ONLY, last_index, nullptr);
-            return result;
-        }
-    }
-    MalValue args[] = {regexp};
-    return mal_vm_call_cached_value(vm, callee, string, args, 1);
-}
-
-MalValue mal_regexp_exec_result_projection(
-    MalVm *vm, MalValue callee, MalValue regexp, MalValue string
-) {
-    MalValue args[1] = {string};
-    // The captured exec only observes the RegExp brand and lastIndex; unrelated
-    // prototype mutations do not change its authority or matching algorithm.
-    if (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != regexp_proto_exec ||
-        !mal_value_is_regexp_object(regexp)
-#if MAL_REALMS
-        || mal_vm_callee_realm(vm, callee) != vm->current_realm
-#endif
-    ) {
-        return mal_vm_call_cached_value(vm, callee, regexp, args, 1);
-    }
-    MalValue result = mal_value_new_undefined();
-    i64 last_index;
-    // As in the exec call form, a string subject and a plain lastIndex run no
-    // JavaScript, so nothing needs a root.
-    if (mal_value_is_string(string) && regexp_plain_last_index(vm, regexp, &last_index)) {
-        result = regexp_builtin_exec_at(
-            vm, mal_value_to_regexp_object(regexp), regexp, mal_value_to_string(string),
-            REGEXP_BUILTIN_EXEC_MATCH_ONLY, last_index, nullptr);
-    } else {
-        MalCalleeRoots roots;
-        mal_gc_callee_roots_begin(vm,
-            &roots, regexp, mal_value_new_undefined(), callee, args, 1);
-        vm->gc_native_frames++;
-        MalString *subject;
-        if (mal_vm_to_string(vm, args[0], &subject)) {
-            args[0] = mal_value_from_string(subject);
-            result = regexp_builtin_exec(
-                vm, mal_value_to_regexp_object(regexp), regexp, subject,
-                REGEXP_BUILTIN_EXEC_MATCH_ONLY, false, nullptr);
-        }
-        vm->gc_native_frames--;
-        mal_gc_callee_roots_end(vm, &roots);
-    }
-    return result;
-}
 
 #include "generated/known_native_builtin_regexp_c.inc"

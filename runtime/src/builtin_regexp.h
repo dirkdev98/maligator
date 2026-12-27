@@ -6,19 +6,6 @@
 typedef struct MalVm MalVm;
 typedef struct MalString MalString;
 
-typedef enum MalRegExpProjectionKind {
-    MAL_REGEXP_PROJECT_CAPTURE,
-    MAL_REGEXP_PROJECT_INDEX,
-    MAL_REGEXP_PROJECT_GROUPS,
-    MAL_REGEXP_PROJECT_NAMED_CAPTURE,
-} MalRegExpProjectionKind;
-
-typedef struct MalRegExpProjectionRequest {
-    MalRegExpProjectionKind kind;
-    u32 capture_index;
-    MalString *name;
-} MalRegExpProjectionRequest;
-
 /**
  * Install the RegExp constructor, RegExp.prototype (exec/test, the Symbol.*
  * protocol, the flag accessors, toString), and %RegExpStringIteratorPrototype%
@@ -62,105 +49,12 @@ bool mal_regexp_try_canonical_match_all(
 );
 
 /**
- * Execute an exact built-in RegExp.prototype.exec call whose result is proven
- * closed over selected capture, index and named-group reads. A guarded hit returns null
- * or true when projection is possible. If an index is not an own match-result
- * property, it returns the fully materialized result Array from the same matcher
- * execution so inherited indexed properties remain observable.
- */
-bool mal_regexp_exec_capture_projection(
-    MalVm *vm,
-    MalValue callee,
-    MalValue regexp,
-    MalValue string,
-    const MalRegExpProjectionRequest *requests,
-    MalValue **capture_outputs,
-    u32 capture_count,
-    u8 capture_span_mask,
-    i32 *capture_starts,
-    i32 *capture_ends,
-    MalValue *subject_output,
-    MalValue *result_out
-);
-
-/**
  * Try the already loaded RegExp.prototype method without entering a native frame.
  * A guard miss returns MAL_VALUE_EMPTY before any observable effects. A match attempt
  * returns the builtin's result, or undefined with a pending throw.
  */
 MalValue mal_regexp_try_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_regexp_try_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
-
-/** Preserve the captured call while projecting a result observed only as null. */
-MalValue mal_string_match_result_projection(
-    MalVm *vm, MalValue callee, MalValue string, MalValue regexp
-);
-
-MalValue mal_regexp_exec_result_projection(
-    MalVm *vm, MalValue callee, MalValue regexp, MalValue string
-);
-
-/**
- * A regex literal evaluation whose object only reaches its own `test` call or an `exec`
- * call compared with null. The compiled site holds the VM-lifetime template matcher in
- * place of that object, which cannot be observed. A null `matcher` means the latest
- * evaluation built an ordinary object instead. The other fields keep the pair's
- * template for the activation's later evaluations.
- */
-typedef struct MalRegExpLiteralSite {
-    void *matcher;
-    void *template_matcher;
-    /** The code units the pattern's anchored first atom accepts, or null for any unit. */
-    const struct MalRegExpFirstUnits *first_units;
-    MalString *pattern;
-    MalString *flags;
-} MalRegExpLiteralSite;
-
-/**
- * Evaluate `new constructor(pattern, flags)` for a literal site. When the constructor
- * is the realm's %RegExp% and the string pair has a template, bind its matcher and
- * return true. Otherwise clear the site and return false: the caller constructs the
- * object as usual, which also reports an invalid pattern.
- */
-bool mal_regexp_literal_bind(
-    MalVm *vm, MalRegExpLiteralSite *site, MalValue constructor, MalValue pattern, MalValue flags
-);
-
-/**
- * The realm's RegExp.prototype.test on a bound site's object: a boolean, or undefined
- * with a pending throw.
- */
-MalValue mal_regexp_literal_test(MalVm *vm, const MalRegExpLiteralSite *site, MalValue subject);
-
-/**
- * The realm's RegExp.prototype.exec on a bound site's object, for a result compared
- * only with null: true for a match, else null, or undefined with a pending throw.
- */
-MalValue mal_regexp_literal_exec(MalVm *vm, const MalRegExpLiteralSite *site, MalValue subject);
-
-/**
- * Locked-world form for a fresh unaliased RegExp literal. Its property lookup,
- * callback identity, and Realm are compiler-proven; arbitrary input coercion is
- * still performed here in the same order as the builtin call.
- */
-void mal_regexp_exec_capture_projection_locked(
-    MalVm *vm,
-    MalValue regexp,
-    MalValue string,
-    const MalRegExpProjectionRequest *requests,
-    MalValue **capture_outputs,
-    u32 capture_count,
-    u8 capture_span_mask,
-    i32 *capture_starts,
-    i32 *capture_ends,
-    MalValue *subject_output,
-    MalValue *result_out
-);
-
-/** Materialize one participating capture span for a guarded scalar consumer. */
-MalValue mal_regexp_materialize_capture_span(
-    MalVm *vm, MalValue string, i32 start, i32 end
-);
 
 /**
  * Advance an exact RegExp String Iterator without materializing its disposable
@@ -169,13 +63,5 @@ MalValue mal_regexp_materialize_capture_span(
  */
 int mal_regexp_try_exact_iterator_step(
     MalVm *vm, MalValue iterator, MalValue next_method,
-    MalValue *value_out, bool *done_out
-);
-
-/** Exact RegExp String Iterator step with selected capture spans. */
-int mal_regexp_try_exact_iterator_capture_projection(
-    MalVm *vm, MalValue iterator, MalValue next_method,
-    const u32 *capture_indices, MalValue **capture_outputs, u32 capture_count,
-    i32 *capture_starts, i32 *capture_ends, MalValue *subject_output,
     MalValue *value_out, bool *done_out
 );
