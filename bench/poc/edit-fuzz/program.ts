@@ -1,5 +1,3 @@
-import { seededRandom } from "../forecast/sample.ts";
-
 /**
  * A generated multi-module ESM program the edit lane mutates. The model stays inside
  * the source subset the compiler accepts: numbers, `let`, counted loops, `if`,
@@ -8,6 +6,17 @@ import { seededRandom } from "../forecast/sample.ts";
  * String literals are outside it. Every function is reachable from `main.js`, so an
  * edit anywhere changes what some input prints.
  */
+
+function seededRandom(seed: number): () => number {
+	let state = seed >>> 0;
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let value = state;
+		value = Math.imul(value ^ (value >>> 15), value | 1);
+		value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+		return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
+	};
+}
 
 /** Every decision of a run comes from one seeded source, so a seed replays the run. */
 export class Choices {

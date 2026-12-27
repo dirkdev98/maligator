@@ -1808,7 +1808,6 @@
 				"tests/poc-bench-build-record.test.ts": [3.2, 6.8],
 				"tests/poc-bench-manifest.test.ts": [0.7, 1],
 				"tests/poc-bench-native-objects.test.ts": [3.2, 5],
-				"tests/poc-bench-workloads.test.ts": [0, 0],
 				"tests/poc-bench-x64-code.test.ts": [0, 0],
 				"tests/poc/bench-quick.test.ts": [29.4, 33.7],
 				"tests/poc/bench-self-compile.test.ts": [439.3, 1014.9],
