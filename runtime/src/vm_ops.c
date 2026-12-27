@@ -4150,8 +4150,6 @@ static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
 		ic->mode == MAL_IC_MODE_INHERITED_GETTER ||
 		ic->mode == MAL_IC_MODE_INHERITED_SETTER ||
 		(ic->mode == MAL_IC_MODE_TRANSITION && ic->obj != nullptr) ||
-		ic->mode == MAL_IC_MODE_CONSTRUCTOR_LAYOUT ||
-		ic->mode == MAL_IC_MODE_PROTOTYPE_MEMBER ||
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_LENGTH ||
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH ||
         ic->mode == MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH ||
@@ -4647,45 +4645,6 @@ static bool mal_ic_try_record_inherited_slot(
     return true;
 }
 
-bool mal_vm_probe_named_read_miss(
-    MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, MalValue *out
-) {
-    MalValue key_value = mal_value_from_string(vm->string_constant_atoms[string_index]);
-    MalKey key = mal_key_from_value(key_value);
-    MalObject *object = mal_value_to_object(receiver);
-    for (u32 depth = 0; depth < 8; depth++) {
-        if (object->header.type != MAL_HEAP_OBJECT || object->is_arguments) {
-            return false;
-        }
-        MalPropertyLookup own = mal_object_get_own(object, key);
-        if (own.present) {
-            if (own.desc.flags & MAL_PROPERTY_ACCESSOR) {
-                return false;
-            }
-            *out = own.desc.value;
-            if (depth > 0) {
-                (void) mal_ic_try_record_inherited_slot(receiver, key_value,
-                    (MalPropertyResolution) { .found = true, .holder = object, .desc = own.desc },
-                    ic, true);
-            } else if (own.entry != nullptr) {
-                if (object->shape->inline_count == 0)
-                    mal_ic_record_own_entry(ic, MAL_IC_MODE_OWN_TABLE, key_value, own.entry);
-            } else {
-                i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_LOAD_IC);
-                if (index >= 0 && !(object->shape->props[index].attrs & MAL_PROPERTY_ACCESSOR))
-                    mal_vm_record_own_slot(ic, object->shape, key_value,
-                        object->shape->props[index].slot);
-            }
-            return true;
-        }
-        object = mal_object_prototype(object);
-        if (object == nullptr) {
-            return false;
-        }
-    }
-    return false;
-}
-
 static bool mal_ic_try_record_missing(
     MalValue receiver, MalValue key_value, MalInlineCache *ic, bool site_row
 ) {
@@ -5089,71 +5048,6 @@ static void mal_ic_try_record_inherited(
     ic->mode = MAL_IC_MODE_INHERITED_VALUE;
     ic->receiver_type = (u8) object->header.type;
     MAL_PERF_COUNT(ic_inherited_fills);
-}
-
-// Receivers alternating between classes would otherwise re-register the row on every miss.
-#define MAL_ACCESSOR_PROBE_REFILL_LIMIT 4
-
-static bool mal_vm_record_super_property(
-    MalObject *base, MalKey key, MalValue site_key, MalInlineCache *ic, MalPropertyDesc *resolved);
-
-bool mal_vm_probe_accessor_read_miss(
-    MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, bool setter,
-    MalValue *out
-) {
-    u8 mode = setter ? MAL_IC_MODE_INHERITED_SETTER : MAL_IC_MODE_INHERITED_GETTER;
-    // prim_kind is unused by accessor rows; a probe's row counts its refills there.
-    u8 refills = ic->mode == mode || ic->mode == MAL_IC_MODE_OWN_GETTER ||
-            ic->mode == MAL_IC_MODE_SUPER_GETTER
-        ? (u8) (ic->prim_kind + 1) : 0;
-    MalValue key_value = mal_value_from_string(vm->string_constant_atoms[string_index]);
-    MalKey key = mal_key_from_value(key_value);
-    bool recorded = false;
-    // Exotic and primitive receivers decline too: the site's own access serves them.
-    if (refills <= MAL_ACCESSOR_PROBE_REFILL_LIMIT && mal_vm_accessor_row_receiver(receiver)) {
-        MalObject *object = mal_value_to_object(receiver);
-        if (setter) {
-            recorded = mal_ic_try_record_inherited_setter(object, key, key_value, ic);
-        } else {
-            void *entry;
-            MalPropertyResolution resolution = mal_object_resolve_property_with_entry(object, key, &entry);
-            if (resolution.found && (resolution.desc.flags & MAL_PROPERTY_ACCESSOR)) {
-                // A super base, or any object serving as a prototype, is usually the one
-                // receiver its site sees. Its row keeps the getter itself, valid while the
-                // registration from that object through the holder sees no mutation, so
-                // a hit compares identity instead of reading the holder's table. Like an
-                // inherited row it refills for a new object up to the limit; the last
-                // refill leaves alternating receivers to the shape-keyed rows below.
-                MalPropertyDesc resolved;
-                if (refills < MAL_ACCESSOR_PROBE_REFILL_LIMIT && object->is_prototype &&
-                    object->header.type == MAL_HEAP_OBJECT &&
-                    mal_value_is_callable(resolution.desc.getter) &&
-                    mal_vm_record_super_property(object, key, key_value, ic, &resolved)) {
-                    ic->prim_kind = refills;
-                    *out = ic->value;
-                    return true;
-                }
-                if (resolution.own && object->header.type == MAL_HEAP_OBJECT && entry != nullptr &&
-                    mal_value_is_callable(resolution.desc.getter)) {
-                    mal_ic_record_own_entry(ic, MAL_IC_MODE_OWN_GETTER, key_value, entry);
-                    ic->shape = object->shape;
-                    ic->prim_kind = refills;
-                    *out = resolution.desc.getter;
-                    return true;
-                }
-                recorded = !resolution.own &&
-                    mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic);
-            }
-        }
-    }
-    if (!recorded) {
-        mal_ic_detach_prototype_cache(ic);
-        ic->mode = MAL_IC_MODE_ACCESSOR_DECLINED;
-        return false;
-    }
-    ic->prim_kind = refills;
-    // The receiver may have joined the row as its second layout, with its own accessor.
-    return mal_vm_inherited_accessor_row_holds(receiver, key_value, ic, out);
 }
 
 static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {

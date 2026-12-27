@@ -802,7 +802,6 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_TRANSITION 8u
 #define MAL_IC_MODE_OWN_TABLE 9u
 #define MAL_IC_MODE_TYPED_ARRAY_LENGTH 10u
-#define MAL_IC_MODE_CONSTRUCTOR_LAYOUT 11u
 #define MAL_IC_MODE_COLLECTION_SIZE 12u
 // `value` is the getter of an accessor on an ordinary prototype chain, called on a hit.
 #define MAL_IC_MODE_INHERITED_GETTER 13u
@@ -811,9 +810,6 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 // `value` is `key`'s own value on the exact watched intrinsic `obj`, valid while the
 // primitive-method protector holds; shape-mode rows therefore always name a real slot.
 #define MAL_IC_MODE_WATCHED_VALUE 15u
-// An accessor probe's site resolved to something other than its accessor, so the probe
-// leaves every access to the site's own load or store.
-#define MAL_IC_MODE_ACCESSOR_DECLINED 16u
 // `entry` hints `key`'s own accessor in a dictionary receiver's table. Same-layout
 // receivers own different getter closures, so a hit reads the getter from the receiver.
 #define MAL_IC_MODE_OWN_GETTER 17u
@@ -825,7 +821,6 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH 19u
 #define MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH 20u
 #define MAL_IC_MODE_FUNCTION_METADATA 21u
-#define MAL_IC_MODE_PROTOTYPE_MEMBER 22u
 // A super row watches its base through the holder. A data hit reads the current
 // value because native builtins can overwrite a field without changing its layout.
 #define MAL_IC_MODE_SUPER_GETTER 23u
@@ -2966,106 +2961,6 @@ static inline bool mal_vm_count_service_epoch_check(bool valid) {
     return valid;
 }
 
-bool mal_vm_probe_named_read_miss(
-    MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, MalValue *out
-);
-
-// Probes never invoke getters, proxies, coercion, collection, or exception construction.
-static inline __attribute__((always_inline)) bool mal_vm_probe_private_read(
-    MalValue receiver, MalValue key, MalValue *out
-) {
-    *out = MAL_VALUE_UNDEFINED;
-    if (!mal_value_is_object(receiver) || !mal_value_is_symbol(key) ||
-        !mal_value_to_symbol(key)->is_private) {
-        return false;
-    }
-    if (mal_vm_private_try_load(receiver, key, out)) {
-        return true;
-    }
-    bool found = mal_object_get_private(
-        mal_value_to_object(receiver), mal_value_to_symbol(key), out);
-    return found;
-}
-
-/**
- * An in-bounds element of an unshared numeric TypedArray. Integer-indexed [[Get]]
- * never consults the prototype chain, and numeric elements box without allocating.
- */
-static inline bool mal_vm_probe_typed_array_element(
-    const MalTypedArrayObject *array, u32 index, MalValue *out
-) {
-    const MalArrayBufferObject *buffer = array->buffer;
-    MalTypedArrayKind kind = array->kind;
-    if (mal_typed_array_is_bigint(kind) || buffer == nullptr || buffer->detached ||
-        buffer->shared_memory != nullptr) {
-        return false;
-    }
-    u32 element_size = mal_typed_array_element_size(kind);
-    u32 length;
-    if (array->length_tracking) {
-        if (array->byte_offset > buffer->byte_length) return false;
-        length = (buffer->byte_length - array->byte_offset) / element_size;
-    } else {
-        if ((u64) array->byte_offset + (u64) array->length * element_size > buffer->byte_length) {
-            return false;
-        }
-        length = array->length;
-    }
-    if (index >= length) return false;
-    *out = mal_vm_numeric_typed_array_load_at(
-        buffer->data + array->byte_offset, index, kind, false);
-    return true;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_element(
-    MalValue receiver, u32 index, MalValue *out
-) {
-    *out = MAL_VALUE_UNDEFINED;
-    bool array = mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT);
-    if (index == UINT32_MAX || (!array && !mal_value_is_typed_array_object(receiver))) {
-        return false;
-    }
-    bool found = array
-        ? mal_array_object_dense_get(mal_value_to_array_object(receiver), index, out)
-        : mal_vm_probe_typed_array_element(mal_value_to_typed_array_object(receiver), index, out);
-    return found;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_read(
-    MalValue receiver, MalValue key, MalValue *out
-) {
-    u32 index;
-    if (!mal_vm_int32_index(key, &index)) {
-        f64 number;
-        index = mal_ops_try_number_as_f64(key, &number)
-            ? mal_vm_typed_array_numeric_index(number) : UINT32_MAX;
-    }
-    return mal_vm_probe_indexed_element(receiver, index, out);
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_probe_named_read(
-    MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, MalValue *out
-) {
-    *out = MAL_VALUE_UNDEFINED;
-    if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) {
-        if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT) &&
-                vm->string_constant_atoms[string_index] == vm->heap.native_function_length_key) {
-            // Array length is an own data property even with a custom prototype.
-            *out = mal_value_from_u32(mal_value_to_array_object(receiver)->length);
-            return true;
-        }
-        return false;
-    }
-    if (mal_value_to_object(receiver)->is_arguments) {
-        return false;
-    }
-    if (mal_vm_property_try_load_static(vm, receiver, ic, out)) {
-        return true;
-    }
-    bool found = mal_vm_probe_named_read_miss(vm, receiver, string_index, ic, out);
-    return found;
-}
-
 /*
  * Builtin receivers with no exotic string-named own properties: their named properties
  * live in MalObject storage, so the receiver's shape proves which names it owns.
@@ -3230,72 +3125,6 @@ static inline bool mal_vm_compact_private_getter_try_load(
 bool mal_vm_getter_row_try_load(
     MalVm *vm, MalValue object_value, MalValue key_value, const MalInlineCache *ic, MalValue *out
 );
-
-bool mal_vm_probe_accessor_read_miss(
-    MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, bool setter,
-    MalValue *out
-);
-
-/** The getter or setter a static load or store of the name would call, without calling it. */
-static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
-    MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, bool setter,
-    MalValue *out
-) {
-    *out = MAL_VALUE_UNDEFINED;
-    if (ic->mode == (setter ? MAL_IC_MODE_INHERITED_SETTER : MAL_IC_MODE_INHERITED_GETTER) &&
-        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic, out)) {
-        return true;
-    }
-    if (!setter && ic->mode == MAL_IC_MODE_SUPER_GETTER) {
-        const MalObject *object = mal_value_is_object(receiver) ? mal_value_to_object(receiver) : nullptr;
-        if (object != nullptr && object == ic->proto_object[0] && object->shape == ic->shape) {
-            *out = ic->value;
-            return true;
-        }
-    }
-    if (!setter && ic->mode == MAL_IC_MODE_OWN_GETTER) {
-        const MalObject *object = mal_vm_as_object(receiver);
-        MalValue getter;
-        // The shape excludes a shadowing slot. The live table entry supplies this object's closure.
-        if (object != nullptr && object->shape == ic->shape && mal_object_overflow(object) != nullptr &&
-            mal_property_read_getter_hint(mal_object_overflow(object), ic->entry, ic->key, &getter) &&
-            mal_value_is_callable(getter)) {
-            *out = getter;
-            return true;
-        }
-    }
-    return ic->mode != MAL_IC_MODE_ACCESSOR_DECLINED &&
-        mal_vm_probe_accessor_read_miss(vm, receiver, string_index, ic, setter, out);
-}
-
-// An ordinary script function's own data method is the entire GetMethod result.
-// A miss must leave the observable property access to InstanceofOperator.
-static inline bool mal_vm_probe_has_instance(MalVm *vm, MalValue target, MalValue *out) {
-    *out = MAL_VALUE_UNDEFINED;
-    MalValue method;
-    if (!mal_value_is_function_object(target) ||
-        !mal_vm_own_has_instance_data(vm, mal_value_to_object(target), &method) ||
-        !mal_value_is_function_object(method)) return false;
-    *out = method;
-    return true;
-}
-
-static inline bool mal_vm_probe_read(
-    MalVm *vm, MalValue receiver, MalValue key, u8 kind, i32 string_index,
-    MalInlineCache *ic, MalValue *out
-) {
-    switch (kind) {
-        case 0: return mal_vm_probe_private_read(receiver, key, out);
-        case 1: return mal_vm_probe_named_read(vm, receiver, string_index, ic, out);
-        case 2: return mal_vm_probe_indexed_read(receiver, key, out);
-        case 3: return mal_vm_probe_accessor_read(vm, receiver, string_index, ic, false, out);
-        case 4: return mal_vm_probe_accessor_read(vm, receiver, string_index, ic, true, out);
-        case 5: return mal_vm_probe_has_instance(vm, receiver, out);
-        default:
-            *out = MAL_VALUE_UNDEFINED;
-            return false;
-    }
-}
 
 /** PrivateSet; the name must already be installed on the receiver, else throws. */
 void mal_vm_op_store_private(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value);
