@@ -20,14 +20,10 @@ MalAsyncFunctionState *mal_async_function_state_new(MalVm *vm) {
         state->activation = (MalCoroutineActivation) {
             .frame = {
                 .this_value = MAL_VALUE_UNDEFINED,
-                .arguments_object = MAL_VALUE_UNDEFINED,
                 .callee = MAL_VALUE_UNDEFINED,
-                .new_target = MAL_VALUE_UNDEFINED,
             },
             .promise = MAL_VALUE_UNDEFINED,
             .awaited_by = nullptr,
-            .resume_value_register = -1,
-            .resume_mode_register = -1,
             .state = MAL_GENERATOR_SUSPENDED_START,
         };
         state->registers[0] = MAL_VALUE_UNDEFINED;
@@ -67,8 +63,7 @@ static void mal_async_function_release_completed(MalVm *vm, MalAsyncFunctionStat
         mal_gc_write_barrier(mal_value_from_heap(state->activation.awaited_by));
         state->activation.awaited_by = nullptr;
     }
-    // Both backends released their live frame before settlement. The interpreter's
-    // saved snapshot can still name those buffers, so clear it without freeing again.
+    // The buffers were released before settlement. Clear the frame before pooling it.
     state->activation.frame = (MalVmFrame) {0};
     state->registers[0] = MAL_VALUE_UNDEFINED;
     state->registers[1] = MAL_VALUE_UNDEFINED;
@@ -76,41 +71,6 @@ static void mal_async_function_release_completed(MalVm *vm, MalAsyncFunctionStat
     if (vm->async_function_state_pool_count < MAL_ASYNC_FUNCTION_STATE_POOL_LIMIT) {
         vm->async_function_state_pool[vm->async_function_state_pool_count++] = state;
     }
-}
-
-void mal_async_function_start(MalVm *vm, MalVmFrame *frame) {
-    MalPromiseObject *promise = mal_promise_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]));
-    MalValue promise_value = mal_value_from_promise_object(promise);
-    MalRootSpan promise_root;
-    mal_gc_root(&promise_root, &promise_value, 1);
-
-    MalAsyncFunctionState *state = mal_async_function_state_new(vm);
-    state->activation.promise = promise_value;
-    mal_gc_remember_if_old(&state->header);
-    state->activation.state = MAL_GENERATOR_EXECUTING;
-    frame->async_function = state;
-
-    // Link the result promise back to this async state so an awaiting function
-    // can record itself as our `awaited_by` (async stack stitching).
-    promise = mal_value_to_promise_object(promise_value);
-    promise->async_owner = state;
-    mal_gc_remember_if_old(&promise->object.header);
-    mal_promise_note_direct_async_result();
-
-    // Hand the result promise to the caller now (the body keeps running in this
-    // frame until its first await/return/throw). Clearing the caller link makes
-    // RETURN and an uncaught throw settle the promise instead of writing a
-    // caller register.
-    if (frame->caller_frame_index < 0) {
-        // No caller: this is the program entry (a top-level-await module). Record
-        // its result promise so the run can detect a rejected module evaluation.
-        vm->entry_async_promise = promise_value;
-    } else if (frame->return_register >= 0) {
-        vm->frames[frame->caller_frame_index].registers[frame->return_register] = promise_value;
-    }
-    frame->return_register = -1;
-    frame->caller_frame_index = -1;
-    mal_gc_unroot(&promise_root);
 }
 
 void mal_async_function_await(MalVm *vm, MalHeapHeader *state, MalValue awaited) {

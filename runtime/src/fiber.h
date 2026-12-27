@@ -12,11 +12,9 @@
  * friendly": a tight compute loop still hits the poll sites the compiler already
  * emits at loop back-edges / call returns, and yields there.
  *
- * A fiber also owns the per-execution slice of VM state (value stack, interpreter
- * frames, native-frame trace stack, completion, GC root chains, C-stack limit).
- * On a context switch the scheduler swaps this slice in/out of the shared MalVm
- * (the isolate), so the thousands of `vm->value_stack` / `vm->frames` accesses in
- * the builtins need no change — the live MalVm always reflects the running fiber.
+ * A fiber also owns its argument staging, native frame records, completion, GC
+ * root chains and stack limit. The scheduler swaps these into the isolate's
+ * active VM state so reentrant calls and collections see the running fiber.
  *
  * GC correctness: the collector runs only at a safepoint, i.e. only in the
  * currently-running fiber (whose roots live in the MalVm + the global root
@@ -50,9 +48,6 @@ typedef struct MalFiberExec {
     i32 value_stack_size;
     i32 value_stack_capacity;
 
-    MalVmFrame *frames;
-    i32 frame_count;
-    i32 frame_capacity;
 
     MalNativeFrame *native_frames;
     i32 native_frame_count;
@@ -62,7 +57,6 @@ typedef struct MalFiberExec {
     MalExactScriptCall *exact_script_call;
     uptr stack_limit;
     i32 gc_native_frames;
-    u64 frame_seq;
 
     MalCompletion completion;
 
@@ -114,12 +108,7 @@ typedef struct MalFiber {
 /* Default owned C-stack size for a spawned fiber. Lazy-committed on 64-bit
  * (reserved virtual, pages faulted in on use), so the reservation is cheap. */
 #define MAL_FIBER_DEFAULT_STACK_SIZE ((usize) 256 * 1024)
-/* Default per-fiber value-stack capacity (entries). Much smaller than the main
- * fiber's — spawned fibers are not expected to reach deep interpreter recursion.
- * The buffers and C stack are demand-paged by the host allocator/kernel, while
- * their fixed virtual ranges preserve every live frame's register pointers and
- * the existing stack-overflow contract. Do not shrink these semantic limits just
- * to improve a shallow benchmark. */
+/* The fixed staging buffer keeps borrowed argument vectors valid during reentry. */
 #define MAL_FIBER_DEFAULT_VALUE_STACK 8192
 
 /* The running fiber of this mutator's isolate (set on every switch-in). Fibers
@@ -141,7 +130,7 @@ MalFiber *mal_fiber_create(
     MalVm *vm, void (*entry)(void *), void *arg, usize stack_size, i32 value_stack_capacity);
 
 /* Initialize the main fiber in place: it adopts the OS stack and the MalVm's
- * already-allocated exec buffers (value_stack, frames). Registered on the list. */
+ * already-allocated argument buffer. Registered on the list. */
 void mal_fiber_init_main(MalFiber *main_fiber, MalVm *vm);
 
 /* Reap a FINISHED (or otherwise dead) fiber: unlink from the isolate list, free

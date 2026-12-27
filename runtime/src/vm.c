@@ -69,50 +69,9 @@ static MalShape **mal_vm_ensure_literal_shape_cache(
 static void mal_vm_seed_function_known_own_slot_ics(
     MalVm *vm, const MalFunction *function, MalPropertyCachePool *pool
 ) {
-    if (function->instructions != nullptr) {
-        // Interpreted functions retain their ordinary bytecode and side table,
-        // so discover the sparse certified sites once without another metadata
-        // allocation in every MalFunction row.
-        for (i32 ip = 0; ip < function->instruction_count; ip++) {
-            const MalInstruction *instruction = &function->instructions[ip];
-            i32 data_offset;
-            i32 ic_index;
-            if (instruction->opcode == MAL_OP_LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT) {
-                data_offset =
-                    instruction->as.load_property_static_known_own_slot.data_offset;
-                ic_index = instruction->as.load_property_static_known_own_slot.ic_index;
-            } else if (instruction->opcode == MAL_OP_STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT) {
-                data_offset =
-                    instruction->as.store_property_static_known_own_slot.data_offset;
-                ic_index = instruction->as.store_property_static_known_own_slot.ic_index;
-            } else {
-                continue;
-            }
-            if (data_offset < 0 || data_offset > function->instruction_data_count - 2 ||
-                ic_index < 0 || ic_index >= function->property_ic_count) {
-                continue;
-            }
-            const i32 *data = &function->instruction_data[data_offset];
-            i32 candidate_count = data[1];
-            if (data[0] < 0 || data[0] >= vm->runtime_image->string_constant_count ||
-                candidate_count <= 0 ||
-                candidate_count > (function->instruction_data_count - data_offset - 2) / 3) {
-                continue;
-            }
-            MalValue key = mal_value_from_string(vm->string_constant_atoms[data[0]]);
-            mal_vm_seed_known_own_slot_ic(
-                vm, &pool->sites[ic_index], key, candidate_count, &data[2]);
-        }
-        return;
-    }
-
-    // Native emission drops compiled bytecode. Its otherwise-unused instruction
-    // data pointer carries a compact stream:
-    //   seedCount, (icIndex, stringIndex, candidateCount, candidate triples...)*
-    // This preserves one-time seeding without widening the hot MalFunction row.
-    if (function->compiled == nullptr) return;
-    const i32 *data = function->instruction_data;
-    i32 count = function->instruction_data_count;
+    // The compact stream starts with a seed count followed by site, string and candidate rows.
+    const i32 *data = function->cache_seed_data;
+    i32 count = function->cache_seed_data_count;
     if (data == nullptr || count < 1 || data[0] < 0) return;
     i32 seed_count = data[0];
     i32 offset = 1;
@@ -411,25 +370,8 @@ void mal_vm_free_coroutine_buffer_pool(MalVm *vm) {
     }
 }
 
-/**
- * Capacity of the contiguous value stack, in MalValue slots. Recursion deeper
- * than this throws a RangeError, matching engines that cap the call stack. A
- * frame consumes register_count + arg_count slots, so this bounds call depth.
- */
+// Reentrant call helpers keep argument vectors here across calls that may collect.
 #define MAL_VALUE_STACK_CAPACITY (256 * 1024)
-
-/*
- * The interpreter's frame array is allocated once at this fixed capacity and
- * never reallocated, so a frame pointer (`callable` in the op handlers) stays
- * valid across a re-entrant call that pushes more frames — e.g. a property
- * getter or `valueOf` invoked mid-instruction, which would otherwise move the
- * array out from under the handler's pending register write-back. Call depth is
- * already bounded by the value stack (a RangeError on overflow); this is a
- * second, higher backstop (deep recursion overflows the value stack first for
- * any function with a non-trivial register window). Lazily committed, so the
- * resident cost tracks actual depth, not the reservation.
- */
-#define MAL_MAX_CALL_FRAMES (64 * 1024)
 
 static MalEnv *mal_env_new_storage(
     MalVm *vm, MalEnv *parent, i32 function_index, i32 count, bool compact_parent, const MalValue *values
@@ -562,10 +504,8 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->dynamic_script_count = 0;
     vm->literal_cache_count = 0;
     vm->literal_cache_cursor = 0;
-    vm->data_view_accessor_hint = 0;
 #if !MAL_REALMS
     memset(vm->known_primordial_values, 0, sizeof(vm->known_primordial_values));
-    memset(vm->known_math_operations, 0, sizeof(vm->known_math_operations));
 #endif
     vm->error_stack_marker = mal_value_new_undefined();
     vm->error_callsite_marker = mal_value_new_undefined();
@@ -600,37 +540,6 @@ static void mal_vm_init_engine_state(MalVm *vm) {
 	mal_gc_init(vm);
 }
 
-static MalFunction mal_vm_expand_native_function(const MalNativeFunction *row) {
-    return (MalFunction) {
-        .mapped_argument_slots = row->mapped_argument_slots,
-        .closure_captures = row->closure_captures,
-        .instruction_data = row->instruction_data,
-        .compiled = row->compiled,
-        .native_positions = row->positions,
-        .name_string_index = row->name_string_index,
-        .kind = row->kind,
-        .parameter_count = row->parameter_count,
-        .mapped_argument_count = row->mapped_argument_count,
-        .length = row->length,
-        .register_count = row->register_count,
-        .captured_count = row->captured_count,
-        .closure_capture_owner_count = row->closure_capture_owner_count,
-        .argument_retention_limit = row->argument_retention_limit,
-        .property_ic_count = row->property_ic_count,
-        .literal_shape_count = row->literal_shape_count,
-        .instruction_data_count = row->instruction_data_count,
-        .file_index = row->file_index,
-        .position_count = -row->position_count,
-        .strict = row->strict,
-        .needs_arguments = row->needs_arguments,
-        .mapped_arguments = row->mapped_arguments,
-        .is_derived_constructor = row->is_derived_constructor,
-        .is_class_constructor = row->is_class_constructor,
-        .constructor_slot_reserve = row->constructor_slot_reserve,
-        .has_prototype = row->has_prototype,
-    };
-}
-
 static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program) {
 	if (program->initialize_generated_data != nullptr) {
         program->initialize_generated_data();
@@ -643,15 +552,7 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
 
     i32 function_count = program->function_count;
     vm->function_capacity = function_count > 0 ? function_count : 1;
-    vm->shares_functions = !program->native_function_rows;
-    if (program->native_function_rows) {
-        MalFunction *functions = malloc(sizeof(MalFunction) * (usize) vm->function_capacity);
-        for (i32 i = 0; i < function_count; i++) {
-            functions[i] = mal_vm_expand_native_function(&program->native_functions[i]);
-        }
-        vm->live_runtime_image.functions = functions;
-    }
-    vm->live_runtime_image.native_function_rows = false;
+    vm->shares_functions = true;
 
     i32 string_count = program->string_constant_count;
     vm->initial_string_constants = program->string_constants;
@@ -777,7 +678,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->node_sqlite_run_result_shape = nullptr;
     vm->ffi = nullptr;
     vm->ffi_callbacks_shutdown = nullptr;
-    vm->interp_call_cache = nullptr;
     vm->global_property_cache = nullptr;
     vm->exact_script_call = nullptr;
     vm->global_capacity = program->global_count > 0 ? program->global_count : 1;
@@ -785,16 +685,9 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->global_environment = (MalGlobalEnvironment) {0};
     vm->globals = malloc(sizeof(MalValue) * (usize) vm->global_capacity);
 #endif
-    // Fixed-capacity, never reallocated (see MAL_MAX_CALL_FRAMES): keeps every
-    // live frame pointer stable across re-entrant calls.
-    vm->frame_capacity = MAL_MAX_CALL_FRAMES;
-    vm->frames = malloc(mal_vm_frame_storage_bytes(vm->frame_capacity));
-    vm->frame_count = 0;
-
     vm->value_stack_capacity = MAL_VALUE_STACK_CAPACITY;
     vm->value_stack = malloc(sizeof(MalValue) * (usize) vm->value_stack_capacity);
     vm->value_stack_size = 0;
-    vm->service_epoch = 0;
     vm->proxy_dispatch_depth = 0;
     vm->stack_limit = mal_vm_compute_stack_limit();
     vm->native_stack_top = mal_vm_compute_stack_top();
@@ -825,7 +718,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->root_frame_head = nullptr;
 #if MAL_PROFILE
 #endif
-    vm->frame_seq = 0;
     vm->captured_traces = nullptr;
     vm->captured_trace_free_next = nullptr;
     vm->captured_trace_count = 0;
@@ -1114,18 +1006,11 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
 
     i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
     const MalFunction *function = mal_vm_function(vm, function_index);
-    if (function->compiled != nullptr) {
-        mal_vm_ensure_function_caches(vm, function_index);
-        function->compiled(
-            vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,
-            wrapper, nullptr
-        );
-    } else {
-        mal_vm_interpret_function(
-            vm, function_index, mal_value_new_undefined(), args[Exports], args, 5,
-            mal_value_new_undefined(), nullptr
-        );
-    }
+    mal_vm_ensure_function_caches(vm, function_index);
+    function->compiled(
+        vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,
+        wrapper, nullptr
+    );
     if (has_path && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalKey loaded_key = mal_intrinsic_string_key(vm, "loaded");
         if (!mal_vm_set_property(vm, args[Module], loaded_key, MAL_VALUE_TRUE, args[Module])
@@ -1207,7 +1092,7 @@ void mal_vm_free(MalVm *vm) {
 	mal_profile_finish(vm);
     mal_vm_run_runtime_cleanups(vm);
     // Tear down fibers. Spawned fibers own their stack + exec buffers (freed by
-    // mal_fiber_destroy); the main fiber adopted vm->value_stack / vm->frames, so
+    // mal_fiber_destroy); the main fiber borrowed the VM's buffers, so
     // it only gets unlinked here and its struct freed — those buffers are released
     // below with the rest of the VM. At normal teardown only the main fiber is left
     // (workers were reaped by the scheduler), but reap defensively.
@@ -1262,18 +1147,7 @@ void mal_vm_free(MalVm *vm) {
         free(vm->inherited_property_stub);
     }
     free(vm->builtin_missing_rows);
-    free(vm->interp_call_cache);
     free(vm->global_property_cache);
-    // Only heap-resident (generator/async) leftover frames own their buffers;
-    // value-stack frames live in vm->value_stack, freed below.
-    for (i32 i = 0; i < vm->frame_count; i++) {
-        if (vm->frames[i].stack_base < 0) {
-            mal_vm_release_coroutine_buffer(vm, vm->frames[i].registers);
-            mal_vm_release_coroutine_buffer(vm, vm->frames[i].arguments);
-        }
-    }
-
-    free(vm->frames);
     free(vm->value_stack);
 #if !MAL_REALMS
     free(vm->global_environment.bindings);
@@ -1369,9 +1243,6 @@ void mal_vm_free(MalVm *vm) {
     vm->value_stack = nullptr;
     vm->value_stack_size = 0;
     vm->value_stack_capacity = 0;
-    vm->frames = nullptr;
-    vm->frame_count = 0;
-    vm->frame_capacity = 0;
     mal_vm_detach_entry_stack_limit(vm);
 }
 
@@ -1436,71 +1307,15 @@ void mal_vm_reclaim_dynamic_code(MalVm *vm, MalDynamicCode *code) {
 }
 
 MalCallable *mal_vm_create_callable(MalVm *vm, i32 function_index) {
+    (void) vm;
     MalCallable *callable = malloc(sizeof(MalCallable));
-
-    callable->vm = vm;
-    callable->function = mal_vm_function(vm, function_index);
     callable->function_index = function_index;
-    // mal_vm_run pushes a fresh activation; this handle only carries the
-    // function pointer, so it needs no register/argument storage of its own.
-    callable->registers = nullptr;
-    callable->env = nullptr;
-    callable->arguments = nullptr;
-    callable->argument_count = 0;
-    callable->stack_base = -1;
-    callable->this_value = mal_value_new_undefined();
-    callable->arguments_object = mal_value_new_undefined();
-    callable->callee = mal_value_new_undefined();
-    callable->generator = nullptr;
-    callable->is_construct = false;
-    callable->is_compiled = false;
-    callable->instruction_pointer = 0;
-    callable->gc_safepoint_ip = -1;
-    callable->return_register = -1;
-    callable->caller_frame_index = -1;
     return callable;
 }
 
 void mal_vm_free_callable(MalCallable *callable) {
-    free(callable->registers);
-    free(callable->arguments);
     free(callable);
 }
-
-/**
- * Release a frame's register/argument storage. A value-stack frame pops its
- * window by restoring the bump pointer; a heap-resident activation frees its
- * owned buffers. When unwinding several frames, apply this top-down: heap frames
- * carve no value-stack space, so popping the stack frames lands the bump pointer
- * at the correct level regardless of how the two kinds interleave. Generator
- * suspension does NOT use this — it transfers the heap buffers to the generator.
- */
-static void mal_vm_pop_frame_storage(MalVm *vm, MalVmFrame *frame) {
-    // SATB: a heap-resident (coroutine) activation frees its register/argument/with
-    // buffers here — they leave both the heap trace (a COMPLETED coroutine's frame
-    // is skipped) and the root set (frame pop), so shade the live edges first. A
-    // value-stack frame keeps its window on the (root, re-scanned) value stack, so
-    // it needs no shade. Folds out off-cycle.
-    if (mal_gc_marking_active && frame->stack_base < 0) {
-        mal_gc_satb_shade_frame(frame);
-    }
-    if (frame->stack_base >= 0) {
-        vm->value_stack_size = frame->stack_base;
-    } else {
-        mal_vm_release_shaded_coroutine_buffer(vm, frame->registers);
-        mal_vm_release_shaded_coroutine_buffer(vm, frame->arguments);
-    }
-}
-
-#if MAL_REALMS
-/** Restore the realm of the frame exposed by a pop, or the enclosing C seam. */
-static void mal_vm_restore_surviving_realm(MalVm *vm, MalRealm *outer_realm) {
-    MalRealm *realm = vm->frame_count > 0
-        ? vm->frames[vm->frame_count - 1].realm
-        : outer_realm;
-    mal_vm_realm_switch_to(vm, realm);
-}
-#endif
 
 /**
  * The `this` value a callee actually sees. A non-strict (sloppy) function called
@@ -1702,1885 +1517,6 @@ __attribute__((noinline)) bool mal_vm_get_prototype_from_constructor(
     *prototype_out = mal_value_to_object(vm->intrinsics[intrinsic_default_proto]);
 #endif
     return true;
-}
-
-static void mal_vm_execute_argument_snapshot_plan(
-    MalVm *vm,
-    const MalFunction *function,
-    i32 argument_base,
-    i32 argument_count,
-    MalValue *registers,
-    bool aliases_arguments
-) {
-    MalValue scratch = mal_value_new_undefined();
-    for (i32 i = 0; i < function->argument_snapshot_plan_count; i++) {
-        const MalArgumentSnapshotMove *move = &function->argument_snapshot_plan[i];
-        if (move->destination < 0) {
-            scratch = move->source < argument_count
-                ? vm->value_stack[argument_base + move->source]
-                : mal_value_new_undefined();
-            MAL_PERF_COUNT(argument_snapshot_temporary_copies);
-            continue;
-        }
-
-        MalValue value;
-        if (move->source == MAL_ARGUMENT_SNAPSHOT_SOURCE_COUNT) {
-            value = mal_value_from_i32(argument_count);
-        } else if (move->source == MAL_ARGUMENT_SNAPSHOT_SOURCE_SCRATCH) {
-            value = scratch;
-        } else if (move->source < argument_count) {
-            // A present aliased self-move is already in its final register.
-            if (aliases_arguments && move->source == move->destination) {
-                continue;
-            }
-            value = vm->value_stack[argument_base + move->source];
-        } else {
-            value = mal_value_new_undefined();
-        }
-        registers[move->destination] = value;
-    }
-}
-
-static inline void mal_vm_init_function_frame(
-    MalVmFrame *frame, MalVm *vm, const MalFunction *function, i32 function_index,
-    MalEnv *env, MalValue this_value, MalValue callee, MalValue *registers,
-    MalValue *arguments, i32 arg_count, i32 stack_base, i32 return_register,
-    i32 caller_frame_index, bool is_inline_interp_call
-) {
-    frame->vm = vm;
-    frame->function = function;
-    frame->function_index = function_index;
-    frame->env = env;
-    frame->registers = registers;
-    frame->arguments = arguments;
-    frame->argument_count = arg_count;
-    frame->stack_base = stack_base;
-    frame->this_value = is_inline_interp_call ? this_value : mal_vm_callee_this(vm, function, this_value);
-    frame->arguments_object = MAL_VALUE_UNDEFINED;
-    frame->callee = callee;
-    frame->generator = nullptr;
-    frame->is_construct = false;
-    frame->new_target = MAL_VALUE_UNDEFINED;
-    frame->is_compiled = false;
-    frame->instruction_pointer = function->argument_snapshot_count;
-    frame->gc_safepoint_ip = -1;
-    frame->return_register = return_register;
-    frame->caller_frame_index = caller_frame_index;
-    frame->enter_seq = vm->frame_seq++;
-#if MAL_REALMS
-    frame->realm = vm->current_realm;
-#endif
-}
-
-bool mal_vm_push_function_frame(
-    MalVm *vm,
-    i32 function_index,
-    MalEnv *creation_env,
-    MalValue this_value,
-    i32 arg_count,
-    i32 return_register,
-    i32 caller_frame_index
-) {
-    const MalFunction *function = mal_vm_function(vm, function_index);
-    i32 register_count = function->register_count;
-    i32 param_count = function->parameter_count;
-    bool wants_args = arg_count > 0 && arg_count <= function->argument_retention_limit;
-
-    // The frame array is fixed-capacity (never moves); refuse to overflow it
-    // before mutating any value-stack state, so the bail is clean. In practice
-    // the value-stack window check below trips first for any real call depth.
-    if (vm->frame_count >= vm->frame_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return false;
-    }
-
-    // Calling convention: the caller has placed the arguments in the top
-    // arg_count slots of the value stack, so the callee can adopt that region
-    // as the base of its register window — parameters need no copy in the
-    // common case. base points at the first argument.
-    i32 base = vm->value_stack_size - arg_count;
-    i32 params_present = param_count < arg_count ? param_count : arg_count;
-
-    i32 argument_snapshot_count = function->argument_snapshot_count;
-
-    // Generators (and async, later) keep their activation on the heap: it
-    // outlives the synchronous call stack across suspends. Everything else
-    // carves a window from the value stack.
-    bool heap_resident = function->kind != MAL_FUNCTION_KIND_NORMAL;
-
-    // Allocate the captured-slot env now, while the incoming arguments are still
-    // on the value stack (so a collection mal_env_new may trigger finds them as
-    // roots). The heap-resident path below releases that marshaling area before
-    // the frame is published, so the env must be built first. Functions without
-    // captured slots pass the creation chain through so grandchild closures still
-    // find their owners. (creation_env is rooted via the callee function object.)
-    MalEnv *env = creation_env;
-    if (function->captured_count > 0) {
-        env = mal_env_new(vm, creation_env, function_index, function->captured_count);
-    }
-
-    MalValue *registers;
-    MalValue *arguments;
-    i32 stack_base;
-
-    if (heap_resident) {
-        // Copy parameters (and arguments, if read) out of the marshaling area
-        // into owned heap storage, then release the area.
-        registers = mal_vm_alloc_coroutine_buffer(vm, register_count);
-        arguments = (wants_args && arg_count > 0)
-            ? mal_vm_alloc_coroutine_buffer(vm, arg_count)
-            : nullptr;
-        for (i32 i = 0; i < params_present; i++) {
-            registers[i] = vm->value_stack[base + i];
-        }
-        for (i32 i = 0; wants_args && i < arg_count; i++) {
-            arguments[i] = vm->value_stack[base + i];
-        }
-        mal_vm_execute_argument_snapshot_plan(
-            vm, function, base, arg_count, registers, false);
-        vm->value_stack_size = base;
-        stack_base = -1;
-    } else if (wants_args) {
-        // Keep the marshaling area as the arguments slice; the register window
-        // sits above it with parameters copied down.
-        i32 register_base = vm->value_stack_size;
-        if (register_base + register_count > vm->value_stack_capacity) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-            return false;
-        }
-        arguments = &vm->value_stack[base];
-        registers = &vm->value_stack[register_base];
-        for (i32 i = 0; i < register_count; i++) {
-            registers[i] = mal_value_new_undefined();
-        }
-        for (i32 i = 0; i < params_present; i++) {
-            registers[i] = arguments[i];
-        }
-        mal_vm_execute_argument_snapshot_plan(
-            vm, function, base, arg_count, registers, false);
-        vm->value_stack_size = register_base + register_count;
-        stack_base = base;
-    } else {
-        // Common case: the register window IS the marshaling area, so the
-        // parameters already hold the arguments. Only the rest of the window
-        // (unfilled parameters and locals) needs clearing.
-        if (base + register_count > vm->value_stack_capacity) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-            return false;
-        }
-        registers = &vm->value_stack[base];
-        arguments = nullptr;
-        // Execute before clearing locals: extra marshaled arguments can overlap
-        // snapshot destinations, including cycles. The persisted plan preserves
-        // those sources with one scalar scratch only when required.
-        mal_vm_execute_argument_snapshot_plan(
-            vm, function, base, arg_count, registers, true);
-        for (i32 i = params_present; i < param_count; i++) {
-            registers[i] = mal_value_new_undefined();
-        }
-        for (i32 i = param_count + argument_snapshot_count; i < register_count; i++) {
-            registers[i] = mal_value_new_undefined();
-        }
-        vm->value_stack_size = base + register_count;
-        stack_base = base;
-    }
-
-    // Capacity was checked up front; the frame array never moves, so existing
-    // frame pointers held by re-entrant op handlers stay valid.
-    i32 frame_index = vm->frame_count++;
-    MalVmFrame *frame = &vm->frames[frame_index];
-    mal_vm_init_function_frame(
-        frame, vm, function, function_index, env, this_value, MAL_VALUE_UNDEFINED,
-        registers, arguments, arg_count, stack_base, return_register, caller_frame_index, false);
-    mal_vm_frame_mark_native_position(vm, frame_index);
-
-    return true;
-}
-
-/**
- * Find the innermost handler covering the current instruction in the topmost
- * frame that has one, popping all frames above it.
- *
- * Only frames pushed within the current run loop (index >= target_frame_count)
- * are considered: frames below belong to an outer run loop, which performs its
- * own unwinding once the throw completion propagates to it.
- */
-static bool mal_vm_unwind_to_handler(MalVm *vm, i32 target_frame_count) {
-    // A terminating isolate's throw is uncatchable; no catch or finally runs.
-    if (mal_gc_terminating()) return false;
-    for (i32 frame_index = vm->frame_count - 1; frame_index >= target_frame_count; frame_index--) {
-        MalVmFrame *frame = &vm->frames[frame_index];
-        // The instruction pointer was already advanced past the faulting
-        // instruction (or past the call instruction for caller frames).
-        i32 faulting_ip = frame->instruction_pointer - 1;
-
-        const MalExceptionHandler *innermost = nullptr;
-        for (i32 i = 0; i < frame->function->handler_count; i++) {
-            const MalExceptionHandler *handler = &frame->function->handlers[i];
-            if (faulting_ip < handler->start_ip || faulting_ip >= handler->end_ip) {
-                continue;
-            }
-
-            if (innermost == nullptr ||
-                handler->end_ip - handler->start_ip < innermost->end_ip - innermost->start_ip) {
-                innermost = handler;
-            }
-        }
-
-        if (innermost == nullptr) {
-            // An async body's uncaught throw rejects its promise; its callers'
-            // handlers never see it, even before the first await.
-            if (mal_coroutine_is_async(frame->coroutine)) return false;
-            continue;
-        }
-
-        for (i32 i = vm->frame_count - 1; i > frame_index; i--) {
-            mal_vm_pop_frame_storage(vm, &vm->frames[i]);
-        }
-
-        vm->frame_count = frame_index + 1;
-        frame->instruction_pointer = innermost->handler_ip;
-        frame->gc_safepoint_ip = -1;
-#if MAL_REALMS
-        // The handler can belong to a caller realm after the frames above it were
-        // discarded. Enter it before the catch body performs any work.
-        mal_vm_realm_switch_to(vm, frame->realm);
-#endif
-        return true;
-    }
-
-    return false;
-}
-
-typedef struct MalVmInterpreterActivation {
-    MalFiber *fiber;
-    i32 frame_index;
-    u64 enter_seq;
-#if MAL_REALMS
-    MalRealm *realm;
-#endif
-} MalVmInterpreterActivation;
-
-static MalVmInterpreterActivation mal_vm_interpreter_activation(
-    MalVm *vm,
-    const MalVmFrame *frame
-) {
-    return (MalVmInterpreterActivation) {
-        .fiber = vm->current_fiber,
-        .frame_index = vm->frame_count - 1,
-        .enter_seq = frame->enter_seq,
-#if MAL_REALMS
-        .realm = frame->realm,
-#endif
-    };
-}
-
-static bool mal_vm_interpreter_activation_is_current(
-    const MalVm *vm,
-    MalVmInterpreterActivation activation
-) {
-    return vm->completion.kind == MAL_COMPLETION_NORMAL &&
-        vm->current_fiber == activation.fiber &&
-        vm->frame_count == activation.frame_index + 1 &&
-        vm->frames[activation.frame_index].enter_seq == activation.enter_seq
-#if MAL_REALMS
-        && vm->current_realm == activation.realm
-        && vm->frames[activation.frame_index].realm == activation.realm
-#endif
-        ;
-}
-
-// Exact maps omit noncollecting operations, whose stale registers cannot be scanned.
-static bool mal_vm_prepare_interpreter_safepoint_except(
-    MalVmFrame *frame,
-    i32 instruction_ip,
-    i32 preserved_register
-) {
-    const MalFunction *function = frame->function;
-    if (!function->gc_safepoints_trusted) return true;
-    const i32 *row = mal_function_gc_safepoint_row(function, instruction_ip);
-    if (row == nullptr) return false;
-    row += 1 + row[0];
-    i32 clear_count = *row++;
-    for (i32 clear = 0; clear < clear_count; clear++) {
-        if (row[clear] != preserved_register) {
-            frame->registers[row[clear]] = mal_value_new_undefined();
-        }
-    }
-    return true;
-}
-
-static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruction_ip) {
-    return mal_vm_prepare_interpreter_safepoint_except(frame, instruction_ip, -1);
-}
-
-#define MAL_VM_INTERPRETER_ACTIVATION_BOUNDARY(call) \
-    do { \
-        i32 resume_ip = next_instruction - instructions; \
-        mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1); \
-        frame->instruction_pointer = resume_ip; \
-        frame->gc_safepoint_ip = resume_ip - 1; \
-        call; \
-    } while (0)
-
-#define MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE(activation) \
-    do { \
-        frame = &vm->frames[(activation).frame_index]; \
-        instructions = frame->function->instructions; \
-        registers = frame->registers; \
-        next_instruction = instructions + frame->instruction_pointer; \
-        goto mal_vm_interpreter_dispatch; \
-    } while (0)
-
-#define MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(call) \
-    do { \
-        MalVmInterpreterActivation activation = mal_vm_interpreter_activation(vm, frame); \
-        i32 resume_ip = next_instruction - instructions; \
-        mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1); \
-        frame->instruction_pointer = resume_ip; \
-        frame->gc_safepoint_ip = resume_ip - 1; \
-        call; \
-        if (mal_vm_interpreter_activation_is_current(vm, activation)) { \
-            MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE(activation); \
-        } \
-    } while (0)
-
-// Calls and iterator callbacks are safepoints after a synchronous return. Recheck
-// the activation after polling because a fiber switch may have swapped VM state.
-#define MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(call) \
-    do { \
-        MalVmInterpreterActivation activation = mal_vm_interpreter_activation(vm, frame); \
-        i32 resume_ip = next_instruction - instructions; \
-        bool can_poll = mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1); \
-        frame->instruction_pointer = resume_ip; \
-        frame->gc_safepoint_ip = resume_ip - 1; \
-        call; \
-        if (can_poll && mal_vm_interpreter_activation_is_current(vm, activation) && mal_vm_gc_poll_requested(vm)) { \
-            mal_gc_safepoint(vm); \
-        } \
-        if (mal_vm_interpreter_activation_is_current(vm, activation)) { \
-            MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE(activation); \
-        } \
-    } while (0)
-
-#define MAL_VM_INTERPRETER_SYNC_AT(safepoint_ip) \
-    do { \
-        mal_vm_prepare_interpreter_safepoint(frame, (safepoint_ip)); \
-        frame->instruction_pointer = next_instruction - instructions; \
-        frame->gc_safepoint_ip = (safepoint_ip); \
-    } while (0)
-
-#define MAL_VM_INTERPRETER_SYNC() \
-    MAL_VM_INTERPRETER_SYNC_AT(next_instruction - instructions - 1)
-
-static_assert(
-    MAL_DIRECT_BUILTIN_SET_DELETE - MAL_DIRECT_BUILTIN_MAP_GET == 6,
-    "exact collection builtin opcodes must stay contiguous"
-);
-
-// Each handler also carries a label, so GNU C builds can dispatch through a table of
-// handler addresses. That drops the switch's range check and lets the compiler copy
-// the small dispatch block into every handler, giving each one its own indirect
-// branch to predict.
-#if defined(__GNUC__) || defined(__clang__)
-#define MAL_VM_THREADED_DISPATCH 1
-#else
-#define MAL_VM_THREADED_DISPATCH 0
-#endif
-#define MAL_VM_CASE(name) case MAL_OP_##name: mal_vm_op_##name:
-
-enum { MAL_INLINE_INTERPRETER_CALLER = -2 };
-
-void mal_vm_interpret(
-    MalVm *vm,
-    i32 target_frame_count
-#if MAL_REALMS
-    , MalRealm *outer_realm
-#endif
-) {
-#if MAL_VM_THREADED_DISPATCH
-    static const void *const mal_vm_dispatch_table[] = {
-#define BYTECODE_OPERATION(name) [MAL_OP_##name] = &&mal_vm_op_##name,
-#include "generated/bytecode_operations.inc"
-#undef BYTECODE_OPERATION
-#define MAL_VM_QUICK_BINARY_TARGET(name) [MAL_OP_BINARY_##name] = &&mal_vm_op_BINARY_##name,
-        MAL_VM_QUICK_BINARY_TARGET(ADD)
-        MAL_VM_QUICK_BINARY_TARGET(SUB)
-        MAL_VM_QUICK_BINARY_TARGET(MUL)
-        MAL_VM_QUICK_BINARY_TARGET(DIV)
-        MAL_VM_QUICK_BINARY_TARGET(REM)
-        MAL_VM_QUICK_BINARY_TARGET(BIT_AND)
-        MAL_VM_QUICK_BINARY_TARGET(BIT_OR)
-        MAL_VM_QUICK_BINARY_TARGET(BIT_XOR)
-        MAL_VM_QUICK_BINARY_TARGET(SHL)
-        MAL_VM_QUICK_BINARY_TARGET(SHR)
-        MAL_VM_QUICK_BINARY_TARGET(USHR)
-        MAL_VM_QUICK_BINARY_TARGET(LT)
-        MAL_VM_QUICK_BINARY_TARGET(LTE)
-        MAL_VM_QUICK_BINARY_TARGET(GT)
-        MAL_VM_QUICK_BINARY_TARGET(GTE)
-        MAL_VM_QUICK_BINARY_TARGET(EQ)
-        MAL_VM_QUICK_BINARY_TARGET(NEQ)
-        MAL_VM_QUICK_BINARY_TARGET(STRICT_EQ)
-        MAL_VM_QUICK_BINARY_TARGET(STRICT_NEQ)
-        MAL_VM_QUICK_BINARY_TARGET(IN)
-        MAL_VM_QUICK_BINARY_TARGET(LT_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(LTE_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(GT_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(GTE_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(EQ_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(NEQ_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(STRICT_EQ_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(STRICT_NEQ_BRANCH)
-        MAL_VM_QUICK_BINARY_TARGET(IN_BRANCH)
-#undef MAL_VM_QUICK_BINARY_TARGET
-        [MAL_OP_BINARY_ADD_ADD] = &&mal_vm_op_BINARY_ADD_ADD,
-        [MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE] = &&mal_vm_op_LOAD_PROPERTY_STATIC_OWN_TRIPLE,
-    };
-#endif
-    while (vm->frame_count > target_frame_count) {
-        MalVmFrame *frame = &vm->frames[vm->frame_count - 1];
-        const MalInstruction *instructions = frame->function->instructions;
-        MalValue *registers = frame->registers;
-        const MalInstruction *next_instruction = instructions + frame->instruction_pointer;
-
-        while (true) {
-        mal_vm_interpreter_dispatch:
-            const MalInstruction *instruction = next_instruction++;
-#if MAL_VM_THREADED_DISPATCH
-            goto *mal_vm_dispatch_table[instruction->opcode];
-#endif
-
-        switch (instruction->opcode) {
-            MAL_VM_CASE(UNREACHABLE_METHOD)
-                fputs("Maligator internal error: entered an unreachable class method\n", stderr);
-                abort();
-
-            MAL_VM_CASE(MOVE)
-                registers[instruction->as.move.dst] = registers[instruction->as.move.src];
-                continue;
-
-            MAL_VM_CASE(BASE_CONSTRUCT_RESULT) {
-                MalValue value = registers[instruction->as.base_construct_result.value];
-                registers[instruction->as.base_construct_result.dst] =
-                    mal_value_is_object(value)
-                    ? value
-                    : registers[instruction->as.base_construct_result.receiver];
-                continue;
-            }
-
-            MAL_VM_CASE(CREATE_NUMBER)
-                registers[instruction->as.create_number.dst] =
-                    mal_value_from_i32(instruction->as.create_number.value);
-                continue;
-            MAL_VM_CASE(CREATE_F64) {
-                u64 bits = (u64) instruction->as.create_f64.bits_low |
-                    ((u64) instruction->as.create_f64.bits_high << 32);
-                f64 value;
-                memcpy(&value, &bits, sizeof(value));
-                registers[instruction->as.create_f64.dst] = mal_value_from_f64_convert_nan(value);
-                continue;
-            }
-            MAL_VM_CASE(CREATE_BOOLEAN)
-                registers[instruction->as.create_boolean.dst] =
-                    mal_value_new_boolean(instruction->as.create_boolean.value != 0);
-                continue;
-            MAL_VM_CASE(CREATE_STRING)
-                registers[instruction->as.create_string.dst] = mal_value_from_string(
-                    mal_vm_string_constant(vm, instruction->as.create_string.string_index));
-                continue;
-            MAL_VM_CASE(CREATE_BIGINT)
-                registers[instruction->as.create_bigint.dst] = mal_value_from_bigint(
-                    mal_vm_bigint_constant(vm, instruction->as.create_bigint.bigint_index));
-                continue;
-            MAL_VM_CASE(CREATE_OBJECT)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_object(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_BASE_CONSTRUCT_RECEIVER)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    mal_op_create_base_construct_receiver(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_OBJECT_SHAPED)
-                // Successful creation cannot collect or replace this activation.
-                mal_op_create_object_shaped(frame, instruction);
-                if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                    MAL_VM_INTERPRETER_SYNC();
-                    break;
-                }
-                if (next_instruction < instructions + frame->function->instruction_count) {
-                    const MalInstruction *jump = next_instruction;
-                    if (jump->opcode == MAL_OP_JUMP &&
-                        instructions + jump->as.jump.target_ip > next_instruction) {
-                        next_instruction = instructions + jump->as.jump.target_ip;
-                    }
-                }
-                continue;
-            MAL_VM_CASE(CREATE_ARRAY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_array(frame, instruction));
-                break;
-            MAL_VM_CASE(INSTANTIATE_LITERAL_TEMPLATE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_instantiate_literal_template(frame, instruction));
-                break;
-            MAL_VM_CASE(GET_OWN_DESCRIPTOR_VALUE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
-                    frame->registers[instruction->as.get_own_descriptor_value.dst] =
-                        mal_builtin_object_get_own_descriptor_value(
-                            vm, frame->registers[instruction->as.get_own_descriptor_value.object],
-                            frame->registers[instruction->as.get_own_descriptor_value.key],
-                            instruction->as.get_own_descriptor_value.optional));
-                break;
-            MAL_VM_CASE(QUERY_STATIC_DATA)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_query_static_data(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_MODULE_NAMESPACE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_module_namespace(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_TEMPLATE_OBJECT)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_template_object(frame, instruction));
-                break;
-            MAL_VM_CASE(WITH_ENTER)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_with_enter(frame, instruction));
-                break;
-            MAL_VM_CASE(WITH_CAPTURE_OBJECT)
-                registers[instruction->as.with_capture_object.dst] = mal_vm_op_with_capture_object(
-                    frame->env, instruction->as.with_capture_object.function_index,
-                    instruction->as.with_capture_object.scope_index,
-                    instruction->as.with_capture_object.record_kind);
-                continue;
-            MAL_VM_CASE(WITH_EXIT)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_with_exit(frame, instruction));
-                break;
-            MAL_VM_CASE(WITH_GET)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_with_get(frame, instruction));
-                break;
-            MAL_VM_CASE(WITH_RESOLVE_BASE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_with_resolve_base(frame, instruction));
-                break;
-            MAL_VM_CASE(WITH_SET)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_with_set(frame, instruction));
-                break;
-            MAL_VM_CASE(IS_EMPTY)
-                registers[instruction->as.is_empty.dst] = mal_value_new_boolean(
-                    mal_value_is_empty(registers[instruction->as.is_empty.src]));
-                continue;
-            MAL_VM_CASE(CREATE_UNDEFINED)
-                registers[instruction->as.create_undefined.dst] = mal_value_new_undefined();
-                continue;
-            MAL_VM_CASE(CREATE_EMPTY)
-                registers[instruction->as.create_empty.dst] = mal_value_new_empty();
-                continue;
-            MAL_VM_CASE(CREATE_NULL)
-                registers[instruction->as.create_null.dst] = mal_value_new_null();
-                continue;
-            MAL_VM_CASE(CREATE_FUNCTION)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_function(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_ARGUMENTS_OBJECT)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_arguments_object(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_ARGUMENT_COUNT)
-                registers[instruction->as.load_argument_count.dst] =
-                    mal_value_from_i32(frame->argument_count);
-                continue;
-            MAL_VM_CASE(LOAD_ARGUMENT) {
-                i32 index = instruction->as.load_argument.index;
-                registers[instruction->as.load_argument.dst] =
-                    index >= 0 && index < frame->argument_count
-                    ? frame->arguments[index]
-                    : mal_value_new_undefined();
-                continue;
-            }
-            MAL_VM_CASE(LOAD_DYNAMIC_ARGUMENT)
-                registers[instruction->as.load_dynamic_argument.dst] =
-                    mal_vm_load_dynamic_argument(frame->arguments, frame->argument_count,
-                        registers[instruction->as.load_dynamic_argument.key]);
-                continue;
-            MAL_VM_CASE(LOAD_STATIC_ARGUMENT) {
-                i32 index = instruction->as.load_static_argument.index;
-                if (index < frame->argument_count) {
-                    i32 direct = instruction->as.load_static_argument.direct;
-                    registers[instruction->as.load_static_argument.dst] = direct >= 0
-                        ? registers[direct]
-                        : frame->arguments[index];
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    mal_op_load_static_argument(frame, instruction)
-                );
-                break;
-            }
-            MAL_VM_CASE(LOAD_THIS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_this(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_CALLEE)
-                registers[instruction->as.load_callee.dst] = frame->callee;
-                continue;
-            MAL_VM_CASE(LOAD_NEW_TARGET)
-                registers[instruction->as.load_new_target.dst] = frame->new_target;
-                continue;
-            MAL_VM_CASE(BINARY_ADD_ADD) {
-                MalValue result;
-                if (!mal_vm_try_binary_number_fast(
-                        MAL_BIN_ADD, registers[instruction->as.binary.left],
-                        registers[instruction->as.binary.right], &result)) {
-                    goto mal_vm_interpreter_binary_slow;
-                }
-                registers[instruction->as.binary.dst] = result;
-                // Coercion on the second ADD must use its ordinary safepoint.
-                const MalInstruction *second = next_instruction;
-                if (mal_vm_try_binary_number_fast(
-                        MAL_BIN_ADD, registers[second->as.binary.left],
-                        registers[second->as.binary.right], &result)) {
-                    registers[second->as.binary.dst] = result;
-                    next_instruction++;
-                }
-                continue;
-            }
-            MAL_VM_CASE(BINARY) {
-                MalValue left = registers[instruction->as.binary.left];
-                MalValue right = registers[instruction->as.binary.right];
-                MalValue result;
-                if (!mal_vm_try_binary_number_fast(instruction->as.binary.op, left, right, &result) &&
-                    !mal_vm_try_binary_equality_fast(instruction->as.binary.op, left, right, &result)) {
-                    goto mal_vm_interpreter_binary_slow;
-                }
-                registers[instruction->as.binary.dst] = result;
-                if (next_instruction < instructions + frame->function->instruction_count) {
-                    const MalInstruction *branch = next_instruction;
-                    if (branch->opcode == MAL_OP_JUMP_IF &&
-                        branch->as.jump_if.cond == instruction->as.binary.dst &&
-                        instructions + branch->as.jump_if.target_ip > next_instruction) {
-                        bool truthy = mal_value_is_boolean(result)
-                            ? mal_value_to_boolean(result)
-                            : mal_value_is_truthy(result);
-                        next_instruction++;
-                        if (truthy != (branch->as.jump_if.negate != 0)) {
-                            next_instruction = instructions + branch->as.jump_if.target_ip;
-                        }
-                    }
-                }
-                continue;
-            }
-            // Every BINARY form leaves through here when its operands need the generic
-            // operation. A _BRANCH form resumes at its JUMP_IF, which reads the result.
-            mal_vm_interpreter_binary_slow: {
-                MalBinaryOp op = instruction->as.binary.op;
-                MalValue left = registers[instruction->as.binary.left];
-                MalValue right = registers[instruction->as.binary.right];
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    frame->registers[instruction->as.binary.dst] =
-                        mal_vm_binary_op(frame->vm, op, left, right));
-                break;
-            }
-// A constant operator lets the shared fast paths fold to this operator's checks.
-#define MAL_VM_QUICK_BINARY(OPERATOR) \
-            MAL_VM_CASE(BINARY_##OPERATOR) { \
-                MalValue result; \
-                if (!mal_vm_try_binary_leaf( \
-                        vm, MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
-                        registers[instruction->as.binary.right], &result)) { \
-                    goto mal_vm_interpreter_binary_slow; \
-                } \
-                registers[instruction->as.binary.dst] = result; \
-                continue; \
-            }
-// Comparisons and `in` produce a Boolean, so the fused JUMP_IF tests it without truthiness.
-#define MAL_VM_QUICK_COMPARE_BRANCH(OPERATOR) \
-            MAL_VM_CASE(BINARY_##OPERATOR##_BRANCH) { \
-                MalValue result; \
-                if (!mal_vm_try_binary_leaf( \
-                        vm, MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
-                        registers[instruction->as.binary.right], &result)) { \
-                    goto mal_vm_interpreter_binary_slow; \
-                } \
-                registers[instruction->as.binary.dst] = result; \
-                next_instruction = \
-                    (result == MAL_VALUE_TRUE) != \
-                        (next_instruction->as.jump_if.negate != 0) \
-                    ? instructions + next_instruction->as.jump_if.target_ip \
-                    : next_instruction + 1; \
-                continue; \
-            }
-            MAL_VM_QUICK_BINARY(ADD)
-            MAL_VM_QUICK_BINARY(SUB)
-            MAL_VM_QUICK_BINARY(MUL)
-            MAL_VM_QUICK_BINARY(DIV)
-            MAL_VM_QUICK_BINARY(REM)
-            MAL_VM_QUICK_BINARY(BIT_AND)
-            MAL_VM_QUICK_BINARY(BIT_OR)
-            MAL_VM_QUICK_BINARY(BIT_XOR)
-            MAL_VM_QUICK_BINARY(SHL)
-            MAL_VM_QUICK_BINARY(SHR)
-            MAL_VM_QUICK_BINARY(USHR)
-            MAL_VM_QUICK_BINARY(LT)
-            MAL_VM_QUICK_BINARY(LTE)
-            MAL_VM_QUICK_BINARY(GT)
-            MAL_VM_QUICK_BINARY(GTE)
-            MAL_VM_QUICK_BINARY(EQ)
-            MAL_VM_QUICK_BINARY(NEQ)
-            MAL_VM_QUICK_BINARY(STRICT_EQ)
-            MAL_VM_QUICK_BINARY(STRICT_NEQ)
-            MAL_VM_QUICK_BINARY(IN)
-            MAL_VM_QUICK_COMPARE_BRANCH(LT)
-            MAL_VM_QUICK_COMPARE_BRANCH(LTE)
-            MAL_VM_QUICK_COMPARE_BRANCH(GT)
-            MAL_VM_QUICK_COMPARE_BRANCH(GTE)
-            MAL_VM_QUICK_COMPARE_BRANCH(EQ)
-            MAL_VM_QUICK_COMPARE_BRANCH(NEQ)
-            MAL_VM_QUICK_COMPARE_BRANCH(STRICT_EQ)
-            MAL_VM_QUICK_COMPARE_BRANCH(STRICT_NEQ)
-            MAL_VM_QUICK_COMPARE_BRANCH(IN)
-#undef MAL_VM_QUICK_BINARY
-#undef MAL_VM_QUICK_COMPARE_BRANCH
-            MAL_VM_CASE(UNARY) {
-                MalUnaryOp op = instruction->as.unary.op;
-                MalValue value = registers[instruction->as.unary.src];
-                if (op == MAL_UNARY_NOT) {
-                    registers[instruction->as.unary.dst] = mal_value_new_boolean(
-                        !mal_value_is_truthy(value));
-                    continue;
-                }
-                // A Number operand converts nothing, so these match `mal_vm_unary_op`
-                // without the helper boundary.
-                if (mal_ops_is_number(value)) {
-                    MalValue result;
-                    i32 integer = mal_value_to_i32(value);
-                    switch (op) {
-                        case MAL_UNARY_TO_NUMERIC:
-                        case MAL_UNARY_PLUS:
-                            result = value;
-                            break;
-                        case MAL_UNARY_INCREMENT:
-                        case MAL_UNARY_DECREMENT: {
-                            i32 unit = op == MAL_UNARY_INCREMENT ? 1 : -1;
-                            i32 sum;
-                            result = mal_value_is_int32(value) &&
-                                    !__builtin_add_overflow(integer, unit, &sum)
-                                ? mal_value_from_i32(sum)
-                                : mal_ops_number_value(mal_ops_number_as_f64(value) + unit);
-                            break;
-                        }
-                        case MAL_UNARY_NEGATE:
-                            // Zero and INT32_MIN negate through f64 to keep -0 and 2^31 exact.
-                            result = mal_value_is_int32(value) && integer != 0 &&
-                                    integer != INT32_MIN
-                                ? mal_value_from_i32(-integer)
-                                : mal_value_from_f64_convert_nan(-mal_ops_number_as_f64(value));
-                            break;
-                        case MAL_UNARY_BIT_NOT:
-                            result = mal_value_from_i32(~mal_ops_number_value_to_i32(value));
-                            break;
-                        default:
-                            goto mal_vm_interpreter_unary_slow;
-                    }
-                    registers[instruction->as.unary.dst] = result;
-                    continue;
-                }
-            mal_vm_interpreter_unary_slow:
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_unary(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(MATH_UNARY_NUMBER) {
-                MalValue value = registers[instruction->as.math_unary_number.src];
-                registers[instruction->as.math_unary_number.dst] = mal_ops_number_value(
-                    mal_builtin_math_unary_number_known(
-                        (MalMathUnaryOp) instruction->as.math_unary_number.operation,
-                        mal_ops_number_as_f64(value)));
-                continue;
-            }
-            MAL_VM_CASE(MATH_BINARY_NUMBER) {
-                MalValue left = registers[instruction->as.math_binary_number.left];
-                MalValue right = registers[instruction->as.math_binary_number.right];
-                registers[instruction->as.math_binary_number.dst] = mal_ops_number_value(
-                    mal_builtin_math_binary_number_known(
-                        (MalMathBinaryOp) instruction->as.math_binary_number.operation,
-                        mal_ops_number_as_f64(left),
-                        mal_ops_number_as_f64(right)));
-                continue;
-            }
-            MAL_VM_CASE(TYPEOF_COMPARE) {
-                bool result = mal_vm_typeof_compare(
-                    registers[instruction->as.typeof_compare.src],
-                    instruction->as.typeof_compare.expected);
-                registers[instruction->as.typeof_compare.dst] = mal_value_new_boolean(
-                    instruction->as.typeof_compare.negated ? !result : result);
-                continue;
-            }
-
-            MAL_VM_CASE(STORE_GLOBAL)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_global(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_GLOBAL_INDEX)
-                registers[instruction->as.load_global_index.dst] = mal_value_from_i32(instruction->as.load_global_index.index);
-                continue;
-            MAL_VM_CASE(LOAD_GLOBAL) {
-                i32 dst = instruction->as.load_global.dst;
-                MalValue value = vm->globals[instruction->as.load_global.index];
-                registers[dst] = value;
-                if (!mal_value_is_empty(value) &&
-                    next_instruction < instructions + frame->function->instruction_count) {
-                    const MalInstruction *tdz_check = next_instruction;
-                    if (tdz_check->opcode == MAL_OP_THROW_IF_TDZ &&
-                        tdz_check->as.throw_if_tdz.src == dst) {
-                        next_instruction++;
-                    }
-                }
-                continue;
-            }
-            MAL_VM_CASE(LOAD_PRIMORDIAL)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_load_primordial(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_INTRINSIC)
-                registers[instruction->as.load_intrinsic.dst] =
-                    vm->intrinsics[instruction->as.load_intrinsic.intrinsic];
-                continue;
-            MAL_VM_CASE(LOAD_PROPERTY) {
-                MalValue object = registers[instruction->as.load_property.object];
-                MalValue key = registers[instruction->as.load_property.key];
-                MalValue result;
-                if (mal_ops_is_number(key)) {
-                    f64 index = mal_ops_number_as_f64(key);
-                    if (mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT)
-                            ? mal_vm_array_try_get_index(
-                                (const MalArrayObject *) mal_value_to_heap(object), index, &result)
-                            : mal_vm_typed_array_try_get_index(object, index, &result)) {
-                        registers[instruction->as.load_property.dst] = result;
-                        continue;
-                    }
-                }
-                MalInlineCache *ic = mal_vm_property_ic_at(
-                    frame, instruction->as.load_property.ic_index);
-                MalObject *plain_object = mal_vm_as_object(object);
-                bool cache_hit = plain_object != nullptr &&
-                    mal_vm_object_try_load(plain_object, key, ic, &result);
-                if (!cache_hit) {
-                    cache_hit = mal_vm_property_try_load(vm, object, key, ic, &result);
-                }
-                if (cache_hit) {
-                    registers[instruction->as.load_property.dst] = result;
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_property(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(LOAD_PROPERTY_STATIC_OWN_TRIPLE)
-            MAL_VM_CASE(LOAD_PROPERTY_STATIC) {
-                MalValue object = registers[instruction->as.load_property_static.object];
-                MalValue result;
-                MalInlineCache *ic = mal_vm_property_ic_at(
-                    frame, instruction->as.load_property_static.ic_index);
-                // This one dispatch site serves every static name, so it keeps the
-                // monomorphic own-slot and prototype-method rows inline ahead of the
-                // length rows, which are recorded only for `length` sites.
-                const MalObject *plain_object = mal_vm_as_object(object);
-                if (plain_object != nullptr && ic->mode == MAL_IC_MODE_SHAPE &&
-                    plain_object->shape == ic->shape) {
-                    mal_perf_ic_load_mono_hit();
-                    registers[instruction->as.load_property_static.dst] =
-                        mal_object_field_load_shaped(plain_object, ic->slot);
-                    if (instruction->opcode == MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE) {
-                        // The loader proved the first two writes leave the receiver register intact.
-                        const MalInstruction *second = next_instruction;
-                        const MalInstruction *third = next_instruction + 1;
-                        const MalInlineCache *sites =
-                            ic - instruction->as.load_property_static.ic_index;
-                        const MalInlineCache *second_site =
-                            &sites[second->as.load_property_static.ic_index];
-                        const MalInlineCache *third_site =
-                            &sites[third->as.load_property_static.ic_index];
-                        if (second_site->mode == MAL_IC_MODE_SHAPE &&
-                            second_site->shape == ic->shape &&
-                            third_site->mode == MAL_IC_MODE_SHAPE &&
-                            third_site->shape == ic->shape) {
-                            const MalValue *fields = mal_object_fields_nonempty(plain_object);
-                            registers[second->as.load_property_static.dst] = fields[second_site->slot];
-                            mal_perf_ic_load_mono_hit();
-
-                            registers[third->as.load_property_static.dst] = fields[third_site->slot];
-                            mal_perf_ic_load_mono_hit();
-                            next_instruction = third + 1;
-                        }
-                    }
-                    continue;
-                }
-                bool cache_hit = (ic->mode == MAL_IC_MODE_INHERITED_VALUE &&
-                        mal_vm_inherited_value_try_load(vm, object, ic, &result)) ||
-                    mal_vm_typed_array_length_try_load(vm, object, ic, &result) ||
-                    (__builtin_expect(ic->mode == MAL_IC_MODE_FUNCTION_METADATA, 0) &&
-                     mal_vm_function_metadata_try_load(object, ic, &result)) ||
-                    mal_vm_property_try_load_length_static(vm, object, ic, &result);
-                if (cache_hit) {
-                    registers[instruction->as.load_property_static.dst] = result;
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_property_static(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(LOAD_PROPERTY_STATIC_ARRAY_LENGTH) {
-                MalValue object = registers[instruction->as.load_property_static.object];
-                if (mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT)) {
-                    const MalArrayObject *array =
-                        (const MalArrayObject *) mal_value_to_heap(object);
-                    registers[instruction->as.load_property_static.dst] =
-                        mal_value_from_u32(mal_array_object_length(array));
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    mal_op_load_property_static(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT) {
-                const i32 *data = frame->function->instruction_data +
-                    instruction->as.load_property_static_known_own_slot.data_offset;
-                MalValue object = registers[
-                    instruction->as.load_property_static_known_own_slot.object];
-                MalValue result;
-                MalInlineCache *ic = mal_vm_property_ic_at(
-                    frame, instruction->as.load_property_static_known_own_slot.ic_index);
-                if (mal_vm_try_load_known_own_slots(
-                        vm, object, ic, data[1], &data[2], &result)) {
-                    registers[instruction->as.load_property_static_known_own_slot.dst] = result;
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    mal_op_load_property_static_known_own_slot_fallback(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(SELECT_SHAPE_CASE) {
-                const i32 *data = frame->function->instruction_data +
-                    instruction->as.select_shape_case.data_offset;
-                MalValue object = registers[instruction->as.select_shape_case.object];
-                i32 shape_case = mal_vm_select_shape_case(
-                    vm,
-                    object,
-                    instruction->as.select_shape_case.candidate_count,
-                    data);
-                registers[instruction->as.select_shape_case.dst] =
-                    mal_value_from_i32(shape_case);
-                continue;
-            }
-            MAL_VM_CASE(LOAD_PROPERTY_STATIC_SHAPE_CASE) {
-                const i32 *data = frame->function->instruction_data +
-                    instruction->as.load_property_static_shape_case.data_offset;
-                MalValue object = registers[
-                    instruction->as.load_property_static_shape_case.object];
-                MalValue encoded_case = registers[
-                    instruction->as.load_property_static_shape_case.shape_case];
-                i32 shape_case = mal_value_is_int32(encoded_case)
-                    ? mal_value_to_i32(encoded_case)
-                    : -1;
-                MalValue result;
-                if (mal_vm_try_load_shape_case(
-                        object, shape_case, data[2], &data[3], &result)) {
-                    registers[instruction->as.load_property_static_shape_case.dst] = result;
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    mal_op_load_property_static_shape_case_fallback(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(STORE_PROPERTY) {
-                MalValue object = registers[instruction->as.store_property.object];
-                MalValue key = registers[instruction->as.store_property.key];
-                MalValue value = registers[instruction->as.store_property.value];
-                if (mal_ops_is_number(key)) {
-                    f64 index = mal_ops_number_as_f64(key);
-                    if (mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT)
-                            ? mal_vm_array_try_store(
-                                (MalArrayObject *) mal_value_to_heap(object), index, value)
-                            : mal_vm_typed_array_try_set_index(object, index, value)) {
-                        continue;
-                    }
-                }
-                MalInlineCache *ic = mal_vm_property_ic_at(
-                    frame, instruction->as.store_property.ic_index);
-                if (mal_vm_property_try_store(object, key, value, ic)) {
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_property(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(STORE_PROPERTY_STATIC) {
-                MalValue object = registers[instruction->as.store_property_static.object];
-                MalValue value = registers[instruction->as.store_property_static.value];
-                MalInlineCache *ic = mal_vm_property_ic_at(
-                    frame, instruction->as.store_property_static.ic_index);
-                if (mal_vm_property_try_store_static(vm, object, value, ic)) {
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_property_static(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT) {
-                const i32 *data = frame->function->instruction_data +
-                    instruction->as.store_property_static_known_own_slot.data_offset;
-                MalValue object = registers[
-                    instruction->as.store_property_static_known_own_slot.object];
-                MalValue value = registers[
-                    instruction->as.store_property_static_known_own_slot.value];
-                MalInlineCache *ic = mal_vm_property_ic_at(
-                    frame, instruction->as.store_property_static_known_own_slot.ic_index);
-                if (mal_vm_try_store_known_own_slots(
-                        vm, object, value, ic, data[1], &data[2])) {
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
-                    mal_op_store_property_static_known_own_slot_fallback(
-                        frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(TO_PROPERTY_KEY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_to_property_key(frame, instruction));
-                break;
-            MAL_VM_CASE(CALL_SPREAD) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_spread(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CALL_REST_ARGUMENTS) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_rest_arguments(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_REST_ARGUMENTS) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_rest_arguments(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CALL_SPREAD_ITERABLE) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
-                    mal_op_call_spread_iterable(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_SPREAD) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_spread(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_SPREAD_ITERABLE) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
-                    mal_op_construct_spread_iterable(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_SUPER) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_super(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_SUPER_FORWARD) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_super_forward(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_SUPER_SPREAD) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_super_spread(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(CONSTRUCT_SUPER_EXPLICIT) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_super_explicit(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(SET_THIS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_set_this(frame, instruction));
-                break;
-            MAL_VM_CASE(STORE_SUPER_PROPERTY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_super_property(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_SUPER_PROPERTY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_super_property(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_PROTOTYPE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_prototype(frame, instruction));
-                break;
-            MAL_VM_CASE(MERGE_DATA_PROPERTIES)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_merge_data_properties(frame, instruction));
-                break;
-            MAL_VM_CASE(GET_ITERATOR)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_get_iterator(frame, instruction));
-                break;
-            MAL_VM_CASE(GET_ASYNC_ITERATOR)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_get_async_iterator(frame, instruction));
-                break;
-            MAL_VM_CASE(ITERATOR_NEXT)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_iterator_next(frame, instruction));
-                break;
-            MAL_VM_CASE(ITERATOR_STEP) {
-                MalIteratorRecord record = {
-                    .iterator = registers[instruction->as.iterator_step.iterator],
-                    .next_method = registers[instruction->as.iterator_step.next],
-                };
-                MalValue value;
-                bool done;
-                if (mal_vm_iterator_try_dense_array_step(&record, &value, &done)) {
-                    registers[instruction->as.iterator_step.value_dst] = value;
-                    registers[instruction->as.iterator_step.done_dst] = mal_value_new_boolean(done);
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_iterator_step(frame, instruction));
-                break;
-            }
-            MAL_VM_CASE(ITERATOR_CLOSE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_iterator_close(frame, instruction));
-                break;
-            MAL_VM_CASE(FOR_IN_KEYS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_for_in_keys(frame, instruction));
-                break;
-            MAL_VM_CASE(FOR_IN_HAS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_for_in_has(frame, instruction));
-                break;
-
-            MAL_VM_CASE(GENERATOR_START) {
-                MAL_VM_INTERPRETER_SYNC();
-                // The parameter prologue has run; capture this activation into a
-                // generator object, suspend it, and hand the generator back to
-                // the caller like a return. The instance inherits the generator
-                // function's own .prototype (which inherits %GeneratorPrototype%
-                // or %AsyncGeneratorPrototype%).
-                bool start_is_async_generator = frame->function->kind == MAL_FUNCTION_KIND_ASYNC_GENERATOR;
-                MalObject *generator_prototype =
-                    mal_vm_generator_instance_prototype(
-                        vm, frame->callee, start_is_async_generator);
-
-                MalGeneratorObject *generator = start_is_async_generator
-                    ? mal_generator_object_new_async(
-                        &vm->heap, generator_prototype, 0)
-                    : mal_generator_object_new(&vm->heap, generator_prototype, 0);
-
-                i32 return_register = frame->return_register;
-                i32 caller_frame_index = frame->caller_frame_index;
-
-                generator->activation.frame = *frame;
-                mal_generator_note_owned_storage(generator);
-                generator->activation.frame.generator = generator;
-                generator->activation.frame.return_register = -1;
-                generator->activation.frame.caller_frame_index = -1;
-                generator->activation.state = MAL_GENERATOR_SUSPENDED_START;
-                // The generator now owns a frame of (possibly young) register values;
-                // if it is old, remember it so a minor collection traces that frame.
-                mal_gc_remember_if_old(&generator->object.header);
-
-                // Pop without freeing: the storage now belongs to the generator.
-                vm->frame_count--;
-#if MAL_REALMS
-                mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-
-                MalValue generator_value = mal_value_from_object((MalObject *) generator);
-                if (caller_frame_index >= 0) {
-                    vm->frames[caller_frame_index].registers[return_register] = generator_value;
-                }
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = generator_value};
-                break;
-            }
-
-            MAL_VM_CASE(YIELD) {
-                MalGeneratorObject *generator = frame->generator;
-                // Wire frames lack trusted liveness; capture before clearing aliased resume outputs.
-                MalValue transfer_roots[] = {
-                    mal_value_from_object((MalObject *) generator),
-                    frame->registers[instruction->as.yield.yielded_src],
-                };
-                MalRootSpan transfer_root_span;
-                mal_gc_root(&transfer_root_span, transfer_roots, 2);
-                MAL_VM_INTERPRETER_SYNC();
-                // SATB: yielded_value + frame.env are traced heap fields overwritten
-                // here; shade the previous contents (a re-suspend replaces the env
-                // from the last suspend). The register buffer is mutated in place
-                // (root state until this suspend), so its slots need no shade.
-                mal_gc_write_barrier(generator->activation.yielded_value);
-                generator->activation.yielded_value = transfer_roots[1];
-                generator->activation.yielded_result = instruction->as.yield.delegated_result;
-                frame->registers[instruction->as.yield.value_dst] = mal_value_new_undefined();
-                frame->registers[instruction->as.yield.mode_dst] = mal_value_new_undefined();
-                generator->activation.resume_value_register = instruction->as.yield.value_dst;
-                generator->activation.resume_mode_register = instruction->as.yield.mode_dst;
-                generator->activation.state = MAL_GENERATOR_SUSPENDED_YIELD;
-
-                if (generator->activation.frame.env != nullptr) {
-                    mal_gc_write_barrier_env(generator->activation.frame.env);
-                }
-                generator->activation.frame = *frame;
-                mal_generator_note_owned_storage(generator);
-                // Re-suspend: an old generator re-acquires its frame + yielded value,
-                // both potentially holding young objects produced since it last ran.
-                mal_gc_remember_if_old(&generator->object.header);
-
-                // Pop without freeing: the storage belongs to the generator.
-                vm->frame_count--;
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-
-                // An async generator's yield settles the front request promise
-                // with { value, done: false } and drives the next request; a plain
-                // `yield v` first awaits v, and its await job settles instead.
-                if (instruction->as.yield.await_operand) {
-                    mal_async_generator_await_yield(vm, generator);
-                } else if (generator->activation.is_async_generator) {
-                    mal_async_generator_yield(vm, generator);
-                }
-                mal_gc_unroot(&transfer_root_span);
-#if MAL_REALMS
-                // Yield settlement and any queued-request drain are part of the
-                // suspended generator execution; leave its realm only afterwards.
-                mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                break;
-            }
-
-            MAL_VM_CASE(TERMINAL_YIELD) {
-                MAL_VM_INTERPRETER_SYNC();
-                MalGeneratorObject *generator = frame->generator;
-                mal_gc_write_barrier(generator->activation.yielded_value);
-                generator->activation.yielded_value = frame->registers[instruction->as.terminal_yield.yielded_src];
-                generator->activation.state = MAL_GENERATOR_COMPLETED;
-                generator->activation.terminal_yield_pending = true;
-                generator->activation.frame = *frame;
-                mal_generator_note_owned_storage(generator);
-                mal_gc_remember_if_old(&generator->object.header);
-
-                // The result remains { done: false }, but no later call can resume
-                // this activation. Pop before returning its storage to the pool.
-                vm->frame_count--;
-                mal_generator_release_frame(vm, generator);
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-#if MAL_REALMS
-                mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                break;
-            }
-
-            MAL_VM_CASE(ASYNC_START) {
-                // Set up the async function's result promise + hidden state and
-                // hand the promise to the caller, then keep running this frame
-                // synchronously until its first await / return / throw.
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_async_function_start(vm, frame));
-                break;
-            }
-
-            MAL_VM_CASE(AWAIT) {
-                MalHeapHeader *state = frame->coroutine;
-                MalCoroutineActivation *activation = mal_coroutine_activation(state);
-                // PromiseResolve can collect after an aliased operand has left the frame.
-                MalValue transfer_roots[] = {
-                    mal_value_from_heap(state),
-                    frame->registers[instruction->as.await.awaited_src],
-                };
-                MalRootSpan transfer_root_span;
-                mal_gc_root(&transfer_root_span, transfer_roots, 2);
-                MAL_VM_INTERPRETER_SYNC();
-                frame->registers[instruction->as.await.value_dst] = mal_value_new_undefined();
-                frame->registers[instruction->as.await.mode_dst] = mal_value_new_undefined();
-                activation->resume_value_register = instruction->as.await.value_dst;
-                activation->resume_mode_register = instruction->as.await.mode_dst;
-                activation->state = MAL_GENERATOR_SUSPENDED_YIELD;
-
-                // SATB: frame.env is a traced heap field overwritten by the re-suspend.
-                if (activation->frame.env != nullptr) {
-                    mal_gc_write_barrier_env(activation->frame.env);
-                }
-                activation->frame = *frame;
-                if (state->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
-                    mal_async_function_note_owned_storage((MalAsyncFunctionState *) state);
-                } else {
-                    mal_generator_note_owned_storage((MalGeneratorObject *) state);
-                }
-                // Re-suspend at await: old async state re-acquires its frame.
-                mal_gc_remember_if_old(state);
-
-                vm->frame_count--;
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-                mal_async_function_await(vm, state, transfer_roots[1]);
-                mal_gc_unroot(&transfer_root_span);
-#if MAL_REALMS
-                // PromiseResolve and the await reactions belong to the suspended
-                // async execution; restore the resumer only after they are installed.
-                mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                break;
-            }
-            MAL_VM_CASE(DELETE_PROPERTY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_delete_property(frame, instruction));
-                break;
-            MAL_VM_CASE(DEFINE_ACCESSOR)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_define_accessor(frame, instruction));
-                break;
-            MAL_VM_CASE(DEFINE_PROPERTY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_define_property(frame, instruction));
-                break;
-            MAL_VM_CASE(SET_FUNCTION_NAME)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_set_function_name(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_PRIVATE_NAME)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_private_name(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_PRIVATE_NAMES)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_private_names(frame, instruction));
-                break;
-            MAL_VM_CASE(DEFINE_PRIVATE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_define_private(frame, instruction));
-                break;
-            MAL_VM_CASE(INIT_PRIVATE_FIELDS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_init_private_fields(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_PRIVATE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_private(frame, instruction));
-                break;
-            MAL_VM_CASE(GUARD_SERVICE_EPOCH)
-                registers[instruction->as.guard_service_epoch.dst] = mal_value_new_boolean(mal_vm_guard_service_epoch(vm, mal_ops_number_as_f64(registers[instruction->as.guard_service_epoch.epoch])));
-                continue;
-            MAL_VM_CASE(READ_SERVICE_EPOCH)
-                registers[instruction->as.read_service_epoch.dst] = mal_ops_number_value(mal_vm_read_service_epoch(vm));
-                continue;
-            MAL_VM_CASE(GUARD_CLOSURE_ENVIRONMENT)
-                registers[instruction->as.guard_closure_environment.dst] = mal_value_new_boolean(
-                    mal_vm_guard_closure_environment(
-                        vm,
-                        registers[instruction->as.guard_closure_environment.callee],
-                        instruction->as.guard_closure_environment.function_index,
-                        instruction->as.guard_closure_environment.owner_function_index,
-                        mal_vm_capture_owner(
-                            frame->env,
-                            instruction->as.guard_closure_environment.owner_function_index)));
-                continue;
-            MAL_VM_CASE(GUARD_BOUND_FUNCTION)
-                registers[instruction->as.guard_bound_function.dst] = mal_value_new_boolean(
-                    mal_vm_guard_bound_function(
-                        registers[instruction->as.guard_bound_function.callee],
-                        instruction->as.guard_bound_function.bound_argument_count));
-                continue;
-            MAL_VM_CASE(LOAD_BOUND_FUNCTION_SLOT)
-                registers[instruction->as.load_bound_function_slot.dst] =
-                    mal_vm_load_bound_function_slot(
-                        registers[instruction->as.load_bound_function_slot.callee],
-                        instruction->as.load_bound_function_slot.slot);
-                continue;
-            MAL_VM_CASE(GUARD_SEMANTIC_EPOCH)
-                registers[instruction->as.guard_semantic_epoch.dst] = mal_value_new_boolean(mal_vm_guard_semantic_epoch(vm, instruction->as.guard_semantic_epoch.dependencies));
-                continue;
-            MAL_VM_CASE(CHECKED_INT32_ADD) {
-                MalValue left = registers[instruction->as.checked_int32_add.left];
-                MalValue right = registers[instruction->as.checked_int32_add.right];
-                i32 result = 0;
-                bool success = mal_value_is_int32(left) && mal_value_is_int32(right) &&
-                    !__builtin_add_overflow(mal_value_to_i32(left), mal_value_to_i32(right), &result);
-                registers[instruction->as.checked_int32_add.dst] = mal_value_from_i32(result);
-                registers[instruction->as.checked_int32_add.success] = mal_value_new_boolean(success);
-                continue;
-            }
-            MAL_VM_CASE(PROBE_READ) {
-                const i32 *data = frame->function->instruction_data + instruction->as.probe_read.data_offset;
-                MalValue value;
-                bool success = mal_vm_probe_read(vm,
-                    registers[instruction->as.probe_read.object],
-                    registers[data[0]], (u8) data[1], data[2],
-                    mal_vm_probe_read_kind_named((u8) data[1]) ? mal_vm_property_ic_at(frame, data[3]) : nullptr,
-                    &value);
-                registers[instruction->as.probe_read.dst] = value;
-                registers[instruction->as.probe_read.success] = success ? MAL_VALUE_TRUE : MAL_VALUE_FALSE;
-                continue;
-            }
-            MAL_VM_CASE(STORE_PRIVATE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_private(frame, instruction));
-                break;
-            MAL_VM_CASE(HAS_PRIVATE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_has_private(frame, instruction));
-                break;
-            MAL_VM_CASE(SET_PROTOTYPE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_set_prototype(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_UNDECLARED)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_undeclared(frame, instruction));
-                break;
-            MAL_VM_CASE(LOAD_GLOBAL_PROPERTY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_global_property(frame, instruction));
-                break;
-            MAL_VM_CASE(STORE_GLOBAL_PROPERTY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_global_property(frame, instruction));
-                break;
-            MAL_VM_CASE(DECLARE_GLOBAL_LEXICAL)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_declare_global_lexical(frame, instruction));
-                break;
-            MAL_VM_CASE(GLOBAL_BINDING_QUERY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_global_binding_query(frame, instruction));
-                break;
-            MAL_VM_CASE(INIT_GLOBAL_VARS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_init_global_vars(frame, instruction));
-                break;
-            MAL_VM_CASE(THROW_IF_TDZ)
-                if (!mal_value_is_empty(
-                        registers[instruction->as.throw_if_tdz.src])) {
-                    continue;
-                }
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_throw_if_tdz(frame, instruction));
-                break;
-            MAL_VM_CASE(REQUIRE_COERCIBLE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_require_coercible(frame, instruction));
-                break;
-            MAL_VM_CASE(BUILTIN_ERROR)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_builtin_error(frame, instruction));
-                break;
-            MAL_VM_CASE(PREPARED_STRING_COMPARE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_prepared_string_compare(frame, instruction));
-                break;
-            MAL_VM_CASE(PRECISE_NUMBER_SUM)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_precise_number_sum(frame, instruction));
-                break;
-            MAL_VM_CASE(STRING_CONCAT_LENGTH)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_string_concat_length(frame, instruction));
-                break;
-            MAL_VM_CASE(CONCAT_STRINGS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_concat_strings(frame, instruction));
-                break;
-            MAL_VM_CASE(CHECK_SUPER_CLASS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_check_super_class(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_REST_ARGUMENTS)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_rest_arguments(frame, instruction));
-                break;
-            MAL_VM_CASE(ARRAY_REST)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_array_rest(frame, instruction));
-                break;
-            MAL_VM_CASE(CREATE_ARRAY_FROM_ITERABLE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_array_from_iterable(frame, instruction));
-                break;
-            MAL_VM_CASE(COPY_DATA_PROPERTIES)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_copy_data_properties(frame, instruction));
-                break;
-
-            MAL_VM_CASE(LOAD_CAPTURED)
-                registers[instruction->as.load_captured.dst] = mal_vm_load_captured(
-                    frame->env,
-                    instruction->as.load_captured.owner_function_index,
-                    instruction->as.load_captured.index);
-                continue;
-            MAL_VM_CASE(GUARD_FUNCTION_INDEX) {
-                bool matches = mal_vm_callee_has_index(
-                    vm,
-                    registers[instruction->as.guard_function_index.callee],
-                    instruction->as.guard_function_index.function_index);
-                registers[instruction->as.guard_function_index.dst] =
-                    mal_value_new_boolean(matches);
-                if (next_instruction < instructions + frame->function->instruction_count) {
-                    const MalInstruction *branch = next_instruction;
-                    if (branch->opcode == MAL_OP_JUMP_IF &&
-                        branch->as.jump_if.cond == instruction->as.guard_function_index.dst &&
-                        instructions + branch->as.jump_if.target_ip > next_instruction) {
-                        next_instruction++;
-                        if (matches != (branch->as.jump_if.negate != 0)) {
-                            next_instruction = instructions + branch->as.jump_if.target_ip;
-                        }
-                    }
-                }
-                continue;
-            }
-            MAL_VM_CASE(GUARD_BASE_CONSTRUCTOR_LAYOUT) {
-                const i32 *data = &frame->function->instruction_data[
-                    instruction->as.guard_base_constructor_layout.data_offset];
-                bool matches = mal_vm_guard_base_constructor_layout(
-                    vm,
-                    registers[instruction->as.guard_base_constructor_layout.callee],
-                    instruction->as.guard_base_constructor_layout.function_index,
-                    data[0], &data[4], data[2], data[3],
-                    mal_vm_property_ic_at(frame, data[1]));
-                registers[instruction->as.guard_base_constructor_layout.dst] =
-                    mal_value_new_boolean(matches);
-                if (next_instruction < instructions + frame->function->instruction_count) {
-                    const MalInstruction *branch = next_instruction;
-                    if (branch->opcode == MAL_OP_JUMP_IF &&
-                        branch->as.jump_if.cond ==
-                            instruction->as.guard_base_constructor_layout.dst &&
-                        instructions + branch->as.jump_if.target_ip > next_instruction) {
-                        next_instruction++;
-                        if (matches != (branch->as.jump_if.negate != 0)) {
-                            next_instruction = instructions + branch->as.jump_if.target_ip;
-                        }
-                    }
-                }
-                continue;
-            }
-            MAL_VM_CASE(STORE_CAPTURED)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_captured(frame, instruction));
-                break;
-            MAL_VM_CASE(ENV_PUSH)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_push(frame, instruction));
-                break;
-            MAL_VM_CASE(ENV_COPY)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_copy(frame, instruction));
-                break;
-            MAL_VM_CASE(ENV_POP)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_pop(frame));
-                break;
-            MAL_VM_CASE(ENV_SAVE)
-                registers[instruction->as.env_save.dst] = mal_vm_env_save(frame->env);
-                continue;
-            MAL_VM_CASE(ENV_RESTORE)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_restore(frame, instruction));
-                break;
-
-            MAL_VM_CASE(CALL) {
-                const i32 *call_data = frame->function->instruction_data +
-                    instruction->as.call.data_offset;
-                i32 guarded_tag = call_data[3 + call_data[2] + call_data[0]];
-                if ((guarded_tag < 0 ||
-                     (guarded_tag > 0 && guarded_tag <= MAL_MATH_UNARY_ROUND)) &&
-                    mal_op_call_guarded_math(frame, instruction)) {
-                    continue;
-                }
-                if (guarded_tag > MAL_MATH_UNARY_ROUND &&
-                    mal_op_call_guarded_builtin(frame, instruction)) {
-                    if (!mal_vm_gc_poll_requested(vm)) continue;
-                    MalVmInterpreterActivation activation =
-                        mal_vm_interpreter_activation(vm, frame);
-                    i32 resume_ip = next_instruction - instructions;
-                    if (!mal_vm_prepare_interpreter_safepoint_except(
-                        frame, resume_ip - 1, instruction->as.call.dst)) continue;
-                    frame->instruction_pointer = resume_ip;
-                    frame->gc_safepoint_ip = resume_ip - 1;
-                    mal_gc_safepoint(vm);
-                    if (mal_vm_interpreter_activation_is_current(vm, activation)) {
-                        MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE(activation);
-                    }
-                    break;
-                }
-                // Only a DataView receiver pays for identifying the callee.
-                i32 receiver = instruction->as.call.this_value;
-                if (receiver >= 0 &&
-                    mal_value_is_heap_type(registers[receiver], MAL_HEAP_DATA_VIEW_OBJECT) &&
-                    mal_op_call_data_view(frame, instruction, call_data, registers[receiver])) {
-                    continue;
-                }
-                MalValue callee = mal_op_value_operand(frame, instruction->as.call.callee);
-                MalHeapType callee_type = (callee & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE
-                    ? mal_value_heap_type(callee) : MAL_HEAP_TYPE_COUNT;
-#if !MAL_PROFILE
-                if (callee_type != MAL_HEAP_FUNCTION_OBJECT) {
-                    goto mal_vm_interpreter_call_slow;
-                }
-
-                MalFunctionObject *closure = mal_value_to_function_object(callee);
-                i32 function_index = mal_function_object_function_index(closure);
-                const MalFunction *function = mal_vm_function(vm, function_index);
-                i32 base = vm->value_stack_size;
-                i32 available = vm->value_stack_capacity - base;
-                i32 arg_count = call_data[0];
-                i32 frame_index = vm->frame_count;
-                if (!function->inline_interp_call || function->compiled != nullptr ||
-#if MAL_REALMS
-                    (closure->realm != nullptr && closure->realm != vm->current_realm) ||
-#endif
-                    frame_index >= vm->frame_capacity || arg_count > available ||
-                    function->register_count > available) {
-                    goto mal_vm_interpreter_call_slow;
-                }
-                MalValue this_value = mal_op_value_operand(frame, receiver);
-                if (!function->strict) {
-                    if (mal_value_is_undefined(this_value) || mal_value_is_null(this_value)) {
-                        this_value = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-                    } else if (!mal_value_is_object(this_value)) {
-                        goto mal_vm_interpreter_call_slow;
-                    }
-                }
-
-                i32 resume_ip = next_instruction - instructions;
-                if (frame->function->gc_safepoints_trusted) {
-                    mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1);
-                }
-                frame->instruction_pointer = resume_ip;
-                frame->gc_safepoint_ip = resume_ip - 1;
-                const i32 *operands = &call_data[3 + call_data[2]];
-                MalValue *callee_registers = &vm->value_stack[base];
-                i32 present = arg_count < function->parameter_count
-                    ? arg_count : function->parameter_count;
-                for (i32 arg = 0; arg < present; arg++) {
-                    callee_registers[arg] = mal_op_value_operand(frame, operands[arg]);
-                }
-                for (i32 reg = present; reg < function->register_count; reg++) {
-                    callee_registers[reg] = MAL_VALUE_UNDEFINED;
-                }
-                frame = &vm->frames[frame_index];
-                mal_vm_init_function_frame(
-                    frame, vm, function, function_index, closure->creation_env, this_value,
-                    callee, callee_registers, nullptr, arg_count, base,
-                    instruction->as.call.dst, MAL_INLINE_INTERPRETER_CALLER, true);
-#if MAL_NATIVE_FRAME_WALK
-                // Older compiled frames lie above this loop. Any compiled calls
-                // made by the new interpreted frame will lie below it.
-                mal_vm_frame_native_positions(vm)[frame_index] = (uptr) __builtin_frame_address(0);
-#else
-                mal_vm_frame_mark_native_position(vm, frame_index);
-#endif
-                vm->value_stack_size = base + function->register_count;
-                vm->frame_count = frame_index + 1;
-                instructions = function->instructions;
-                registers = callee_registers;
-                next_instruction = instructions;
-                continue;
-
-            mal_vm_interpreter_call_slow:
-#endif
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
-                    mal_op_call(frame, instruction, call_data, callee, callee_type));
-                break;
-            }
-            MAL_VM_CASE(CALL_KNOWN)
-#if !MAL_REALMS
-                if (mal_op_call_known_math(frame, instruction)) {
-                    continue;
-                }
-#endif
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_known(frame, instruction));
-                break;
-            MAL_VM_CASE(CONSTRUCT) {
-                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct(frame, instruction));
-                break;
-            }
-
-            MAL_VM_CASE(THROW)
-                MAL_VM_INTERPRETER_ACTIVATION_BOUNDARY(mal_op_throw(frame, instruction));
-                break;
-            MAL_VM_CASE(CATCH)
-                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_catch(frame, instruction));
-                break;
-            MAL_VM_CASE(TRY_BEGIN)
-            MAL_VM_CASE(TRY_END)
-                // Markers only; protected ranges live in the handler table.
-                continue;
-
-            MAL_VM_CASE(JUMP) {
-                const MalInstruction *target = instructions + instruction->as.jump.target_ip;
-                bool backedge = target < next_instruction;
-                next_instruction = target;
-                if (backedge && mal_vm_gc_poll_requested(vm)) {
-                    MAL_VM_INTERPRETER_SYNC_AT(instruction - instructions);
-                    mal_gc_safepoint(vm);
-                    frame = &vm->frames[vm->frame_count - 1];
-                    instructions = frame->function->instructions;
-                    registers = frame->registers;
-                    next_instruction = instructions + frame->instruction_pointer;
-                    if (mal_gc_poll_termination(vm)) break;
-                }
-                continue;
-            }
-            MAL_VM_CASE(JUMP_IF) {
-                MalValue condition = registers[instruction->as.jump_if.cond];
-                bool truthy = mal_value_is_boolean(condition)
-                    ? mal_value_to_boolean(condition)
-                    : mal_value_is_truthy(condition);
-                bool taken = truthy != (instruction->as.jump_if.negate != 0);
-                bool backedge = taken &&
-                    instructions + instruction->as.jump_if.target_ip < next_instruction;
-                if (taken) {
-                    next_instruction = instructions + instruction->as.jump_if.target_ip;
-                }
-                if (backedge && mal_vm_gc_poll_requested(vm)) {
-                    MAL_VM_INTERPRETER_SYNC_AT(instruction - instructions);
-                    mal_gc_safepoint(vm);
-                    frame = &vm->frames[vm->frame_count - 1];
-                    instructions = frame->function->instructions;
-                    registers = frame->registers;
-                    next_instruction = instructions + frame->instruction_pointer;
-                    if (mal_gc_poll_termination(vm)) break;
-                }
-                continue;
-            }
-
-            MAL_VM_CASE(RETURN) {
-#if !MAL_PROFILE
-                if (frame->caller_frame_index == MAL_INLINE_INTERPRETER_CALLER) {
-                    MalValue return_value = registers[instruction->as.ret.value];
-                    i32 return_register = frame->return_register;
-                    vm->value_stack_size = frame->stack_base;
-                    vm->frame_count--;
-                    frame--;
-                    frame->registers[return_register] = return_value;
-                    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = return_value};
-                    if (mal_vm_gc_poll_requested(vm)) {
-                        mal_gc_safepoint(vm);
-                        break;
-                    }
-                    instructions = frame->function->instructions;
-                    registers = frame->registers;
-                    next_instruction = instructions + frame->instruction_pointer;
-                    continue;
-                }
-#endif
-                MAL_VM_INTERPRETER_SYNC();
-                MalValue return_value = frame->registers[instruction->as.ret.value];
-                if (frame->is_construct && !mal_value_is_object(return_value)) {
-                    // ECMA-262 [[Construct]] step 13: a return statement whose value
-                    // is not an Object is governed by the constructor kind.
-                    if (frame->function->is_derived_constructor) {
-                        // Derived: a non-undefined value is a TypeError (13.c); an
-                        // undefined value falls through to GetThisBinding (15), which
-                        // is a ReferenceError if super() has not bound `this`.
-                        MalIntrinsic error_prototype = MAL_INTRINSIC_COUNT;
-                        const byte *error_message = nullptr;
-                        if (!mal_value_is_undefined(return_value)) {
-                            error_prototype = MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE;
-                            error_message = "Derived constructors may only return an object or undefined";
-                        } else if (mal_value_is_empty(frame->this_value)) {
-                            error_prototype = MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE;
-                            error_message = "Must call super constructor in derived class before returning from derived constructor";
-                        }
-                        if (error_message != nullptr) {
-#if MAL_REALMS
-                            // [[Construct]] performs these checks after removing the
-                            // constructor execution context. Allocate the error from
-                            // the surviving caller/C-seam realm, then restore the
-                            // frame realm for the existing unwind path.
-                            MalRealm *frame_realm = vm->current_realm;
-                            MalRealm *error_realm = frame->caller_frame_index >= 0
-                                ? vm->frames[frame->caller_frame_index].realm
-                                : outer_realm;
-                            mal_vm_realm_switch_to(vm, error_realm);
-#endif
-                            mal_vm_throw_error(vm, error_prototype, error_message);
-#if MAL_REALMS
-                            mal_vm_realm_switch_to(vm, frame_realm);
-#endif
-                            break;
-                        }
-                    }
-                    // Base (13.b) or derived-returning-undefined: substitute `this`.
-                    return_value = frame->this_value;
-                }
-                if (frame->is_construct) {
-                    mal_vm_construct_learn_receiver(
-                        mal_vm_construct_slack(frame->new_target),
-                        frame->this_value, return_value);
-                }
-
-                // A generator/async body returning completes the activation. Its
-                // storage is freed here; for a plain generator the value travels
-                // to the resume caller via the NORMAL completion below (the frame
-                // was reattached with no caller register).
-                MalHeapHeader *coroutine = frame->coroutine;
-                if (coroutine != nullptr) {
-                    mal_coroutine_activation(coroutine)->state = MAL_GENERATOR_COMPLETED;
-                }
-
-                i32 return_register = frame->return_register;
-                i32 caller_frame_index = frame->caller_frame_index;
-
-                mal_vm_pop_frame_storage(vm, frame);
-                vm->frame_count--;
-
-                if (coroutine != nullptr && coroutine->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
-                    mal_async_function_settle_return(
-                        vm, (MalAsyncFunctionState *) coroutine, return_value);
-#if MAL_REALMS
-                    mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                } else if (coroutine != nullptr && ((MalGeneratorObject *) coroutine)->activation.is_async_generator) {
-                    // An async generator's return completes it and settles the
-                    // front request with { value, done: true }.
-                    mal_async_generator_return(vm, (MalGeneratorObject *) coroutine, return_value);
-#if MAL_REALMS
-                    mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                } else {
-#if MAL_REALMS
-                    // Ordinary returns expose the caller before writing its register.
-                    mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                    if (caller_frame_index >= 0) {
-                        vm->frames[caller_frame_index].registers[return_register] = return_value;
-                        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = return_value};
-                    } else {
-                        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = return_value};
-                    }
-                }
-                if (vm->completion.kind == MAL_COMPLETION_NORMAL && mal_vm_gc_poll_requested(vm)) {
-                    mal_gc_safepoint(vm);
-                }
-                break;
-            }
-        }
-
-        if (vm->completion.kind == MAL_COMPLETION_THROW && !mal_vm_unwind_to_handler(vm, target_frame_count)) {
-            // An async function frame catches an otherwise-uncaught throw as a
-            // rejection of its result promise, stopping propagation there (its
-            // synchronous callees above it are unwound first). This is the async
-            // body's implicit try/catch.
-            i32 async_index = -1;
-            for (i32 i = vm->frame_count - 1; i >= target_frame_count; i--) {
-                if (mal_coroutine_is_async(vm->frames[i].coroutine)) {
-                    async_index = i;
-                    break;
-                }
-            }
-
-            if (async_index >= 0) {
-                MalValue reason = vm->completion.value;
-                MalHeapHeader *state = vm->frames[async_index].coroutine;
-#if MAL_REALMS
-                MalRealm *async_realm = vm->frames[async_index].realm;
-#endif
-                for (i32 i = vm->frame_count - 1; i >= async_index; i--) {
-                    mal_vm_pop_frame_storage(vm, &vm->frames[i]);
-                }
-                vm->frame_count = async_index;
-#if MAL_REALMS
-                // A synchronous callee may have thrown from another realm. Reject in
-                // the completing async execution's realm, matching compiled bodies.
-                mal_vm_realm_switch_to(vm, async_realm);
-#endif
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-                if (state->type == MAL_HEAP_GENERATOR_OBJECT) {
-                    // An uncaught throw completes the async generator and rejects
-                    // the front request.
-                    mal_async_generator_throw_done(vm, (MalGeneratorObject *) state, reason);
-                } else {
-                    ((MalAsyncFunctionState *) state)->activation.state = MAL_GENERATOR_COMPLETED;
-                    mal_async_function_settle_throw(vm, (MalAsyncFunctionState *) state, reason);
-                }
-#if MAL_REALMS
-                mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-                break;
-            }
-
-            // No handler within this run loop; eagerly pop the frames it owns
-            // and let the throw completion propagate to the caller.
-            for (i32 i = vm->frame_count - 1; i >= target_frame_count; i--) {
-                mal_vm_pop_frame_storage(vm, &vm->frames[i]);
-            }
-
-            vm->frame_count = target_frame_count;
-#if MAL_REALMS
-            mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-            return;
-        }
-        break;
-        }
-    }
-#if MAL_REALMS
-    // Also cover a normal loop exit at a C seam with no surviving interpreter frame.
-    mal_vm_restore_surviving_realm(vm, outer_realm);
-#endif
-}
-
-#undef MAL_VM_INTERPRETER_SYNC
-#undef MAL_VM_INTERPRETER_SYNC_AT
-#undef MAL_VM_INTERPRETER_SYNCHRONIZED_CALL
-#undef MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER
-#undef MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE
-#undef MAL_VM_INTERPRETER_ACTIVATION_BOUNDARY
-#undef MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF
-#undef MAL_VM_INTERPRETER_DIRECT_LEAF
-
-static inline void mal_vm_dispatch_bytecode(
-    MalVm *vm,
-    i32 target_frame_count
-#if MAL_REALMS
-    , MalRealm *outer_realm
-#endif
-) {
-    if (vm->runtime_image->interpret == nullptr) {
-        fputs("Maligator internal error: bytecode entered without an interpreter\n", stderr);
-        abort();
-    }
-    vm->runtime_image->interpret(
-        vm,
-        target_frame_count
-#if MAL_REALMS
-        , outer_realm
-#endif
-    );
 }
 
 /**
@@ -3794,43 +1730,14 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
 static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable) {
     i32 entry_index = callable->function_index;
     const MalFunction *entry = mal_vm_function(vm, entry_index);
-    if (entry->compiled != nullptr) {
-        mal_vm_ensure_function_caches(vm, entry_index);
-        // Native-backend entry: invoke directly (no interpreter frame). It returns
-        // the module completion value; a throw surfaces via vm->completion. Calls
-        // it makes to interpreted functions push their own frames, so the value
-        // stack needs no entry activation. The entry takes no args and no creation
-        // environment; `this` is OrdinaryCallBindThis'd like the interpreter frame
-        // (mal_vm_callee_this in push_function_frame) — globalThis for a sloppy
-        // script, undefined for a strict script / module — so LOAD_THIS in the entry
-        // (e.g. a `this` inside a `with`, which lowers to LOAD_THIS not GLOBAL_THIS)
-        // sees the same value as the interpreter.
-        MalValue entry_this = mal_vm_callee_this(vm, entry, mal_value_new_undefined());
-        vm->completion =
-            (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-        {
-            MalValue value = entry->compiled(
-                vm, entry_this, nullptr, 0, mal_value_new_undefined(), nullptr,
-                mal_value_new_undefined(), nullptr
-            );
-            // A compiled async entry (a top-level-await module) returns its result
-            // promise; record it so a rejected module evaluation fails the run,
-            // mirroring mal_async_function_start's caller-less branch.
-            if (entry->kind == MAL_FUNCTION_KIND_ASYNC) {
-                vm->entry_async_promise = value;
-            }
-        }
-    } else {
-        // The entry function takes no arguments, so the marshaling region is empty.
-        mal_vm_push_function_frame(vm, entry_index, nullptr, mal_value_new_undefined(), 0, -1, -1);
-        mal_vm_dispatch_bytecode(
-            vm,
-            0
-#if MAL_REALMS
-            , vm->current_realm
-#endif
-        );
-    }
+    mal_vm_ensure_function_caches(vm, entry_index);
+    MalValue entry_this = mal_vm_callee_this(vm, entry, MAL_VALUE_UNDEFINED);
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    MalValue value = entry->compiled(
+        vm, entry_this, nullptr, 0, MAL_VALUE_UNDEFINED, nullptr, MAL_VALUE_UNDEFINED, nullptr
+    );
+    // A top-level-await module returns a promise whose rejection fails the run.
+    if (entry->kind == MAL_FUNCTION_KIND_ASYNC) vm->entry_async_promise = value;
 
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
@@ -3875,75 +1782,17 @@ static void mal_vm_run_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_
 
 #if MAL_REALMS
     // A resume has no caller seam to cross into the coroutine's realm, so enter it
-    // here from the frame's stamped realm. The compiled body never passes through the
-    // interpreter's per-dispatch realm re-entry, and the interpreted path must still
-    // restore the resumer's realm once the body suspends or completes. Every early
-    // return/throw below restores `saved_realm`, so control returns to the driver
-    // (a .next() caller, an awaiting microtask) in the realm it drove from.
+    // here from the frame's stamped realm and restore the resumer's realm afterwards.
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, suspended->realm);
 #endif
 
-    if (function->compiled != nullptr) {
-        if (!mal_vm_enter_compiled_coroutine(vm, owner, activation, function, sent_value, resume_mode) &&
-            owner->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
-            // Termination can bypass async settlement, which releases the compiled snapshot.
-            // Completed, the activation has no finalizer that would.
-            mal_async_function_release_frame(vm, (MalAsyncFunctionState *) owner);
-            mal_heap_cell_owns_nothing(owner);
-        }
-#if MAL_REALMS
-        mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-        return;
-    }
-
-    if (vm->frame_count >= vm->frame_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-#if MAL_REALMS
-        mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-        return;
-    }
-
-    i32 target_frame_count = vm->frame_count;
-    MalVmFrame *frame = &vm->frames[vm->frame_count++];
-    *frame = *suspended;
-    frame->vm = vm;
-    frame->function = function;
-    frame->coroutine = owner;
-    frame->return_register = -1;
-    frame->caller_frame_index = -1;
-    // A resumption is a fresh entry on the logical call stack, so it sorts above
-    // whatever drove the resume (a microtask, .next() caller) in a capture.
-    frame->enter_seq = vm->frame_seq++;
-    mal_vm_frame_mark_native_position(vm, target_frame_count);
-
-    // Deliver the sent value and resume mode to the suspended yield expression,
-    // which the compiler-emitted dispatch following the yield consults. (A
-    // suspended-start resume has no recorded registers and ignores both.)
-    if (activation->resume_value_register >= 0) {
-        frame->registers[activation->resume_value_register] = sent_value;
-    }
-    if (activation->resume_mode_register >= 0) {
-        frame->registers[activation->resume_mode_register] = mal_value_from_i32(resume_mode);
-    }
-
-    activation->state = MAL_GENERATOR_EXECUTING;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-
-    mal_vm_dispatch_bytecode(
-        vm,
-        target_frame_count
-#if MAL_REALMS
-        , saved_realm
-#endif
-    );
-
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        // The body threw past its own handlers; the run loop already popped and
-        // freed the frame, so the generator is finished.
-        activation->state = MAL_GENERATOR_COMPLETED;
+    if (!mal_vm_enter_compiled_coroutine(vm, owner, activation, function, sent_value, resume_mode) &&
+        owner->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
+        // Termination can bypass async settlement, which releases the snapshot.
+        // Completed activations have no finalizer that could release it.
+        mal_async_function_release_frame(vm, (MalAsyncFunctionState *) owner);
+        mal_heap_cell_owns_nothing(owner);
     }
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
@@ -4056,19 +1905,6 @@ __attribute__((cold, noinline)) MalNativeFrame *mal_vm_enter_compiled_slow(
         vm->native_frame_capacity = MAL_NATIVE_CALL_DEPTH_LIMIT;
     }
     return mal_vm_push_native_frame(vm, count, function_index);
-}
-
-/** Source position id for an instruction pointer in a function, or -1. */
-static i32 mal_vm_position_for(const MalFunction *function, i32 instruction_pointer) {
-    i32 found = -1;
-    for (i32 i = 0; i < function->position_count; i++) {
-        if (function->positions[i].start_ip <= instruction_pointer) {
-            found = function->positions[i].pos_id;
-        } else {
-            break;
-        }
-    }
-    return found;
 }
 
 static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
@@ -4216,7 +2052,6 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
 
 #if MAL_PROFILE
 usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, u32 *total) {
-    i32 interpreted = vm->frame_count - 1;
     MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
     MalWalkedFrame native[32];
     usize count = 0;
@@ -4230,28 +2065,14 @@ usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, 
             native_count = mal_vm_walk_compiled_frames(&walk, native, wanted);
             next_native = 0;
         }
-        bool have_native = next_native < native_count;
-        MalProfileFrame row;
-        if (interpreted >= 0 && (!have_native ||
-                mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
-            const MalVmFrame *frame = &vm->frames[interpreted--];
-            i32 ip = frame->instruction_pointer - 1;
-            row = (MalProfileFrame) {
-                .function_index = frame->function_index,
-                .position_id = mal_vm_position_for(frame->function, ip),
-            };
-        } else if (have_native) {
-            const MalNativeFrame *frame = &native[next_native++].row;
-            if (mal_native_frame_hidden(frame)) continue;
-            i32 position = mal_vm_native_frame_pos_id(vm, frame);
-            row = (MalProfileFrame) {
-                .function_index = frame->function_index,
-                .position_id = position,
-            };
-        } else {
-            break;
-        }
-        if (count < capacity) frames[count++] = row;
+        if (next_native == native_count) break;
+        const MalNativeFrame *frame = &native[next_native++].row;
+        if (mal_native_frame_hidden(frame)) continue;
+        i32 position = mal_vm_native_frame_pos_id(vm, frame);
+        if (count < capacity) frames[count++] = (MalProfileFrame) {
+            .function_index = frame->function_index,
+            .position_id = position,
+        };
         visible++;
     }
     if (total != nullptr) *total = visible;
@@ -4286,24 +2107,7 @@ i32 mal_vm_innermost_compiled_function(MalVm *vm) {
 }
 
 i32 mal_vm_innermost_function(MalVm *vm) {
-    // Orders the two frame stacks the way mal_vm_capture_stack merges them. A hidden
-    // compiled record stands for an interpreted frame, which the fallback returns.
-    i32 interpreted = vm->frame_count - 1;
-#if MAL_NATIVE_FRAME_WALK
-    MalWalkedFrame frames[16];
-    MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
-    usize count = mal_vm_walk_compiled_frames(&walk, frames, sizeof frames / sizeof frames[0]);
-    for (usize index = 0; index < count; index++) {
-        if (interpreted >= 0 && mal_vm_frame_native_positions(vm)[interpreted] <= frames[index].frame) break;
-        if (!mal_native_frame_hidden(&frames[index].row)) return frames[index].row.function_index;
-    }
-#else
-    for (i32 native = vm->native_frame_count - 1; native >= 0; native--) {
-        if (interpreted >= 0 && native < vm->frames[interpreted].native_depth) break;
-        if (!mal_native_frame_hidden(&vm->native_frames[native])) return vm->native_frames[native].function_index;
-    }
-#endif
-    return interpreted >= 0 ? vm->frames[interpreted].function_index : -1;
+    return mal_vm_innermost_compiled_function(vm);
 }
 
 /* A capture in progress: the synchronous records it keeps and the logical frames they show. */
@@ -4392,24 +2196,13 @@ static bool mal_stack_capture_record(MalStackCapture *capture, i32 function_inde
     return true;
 }
 
-static bool mal_stack_capture_interpreted(MalStackCapture *capture, const MalVmFrame *frame) {
-    // The instruction pointer was advanced past the executing/call
-    // instruction, so ip - 1 is the responsible site (as in unwinding).
-    return mal_stack_capture_record(
-        capture, frame->function_index, mal_vm_position_for(frame->function, frame->instruction_pointer - 1),
-        !mal_value_is_undefined(frame->new_target));
-}
-
 static bool mal_stack_capture_native(MalStackCapture *capture, const MalNativeFrame *frame, bool constructor) {
     if (mal_native_frame_hidden(frame)) return true;
     return mal_stack_capture_record(capture, frame->function_index, mal_vm_native_frame_pos_id(capture->vm, frame), constructor);
 }
 
-/* Both live-frame stacks are ordered newest first, so the capture merges them from
- * their newest ends, walking compiled frames only as far as it keeps frames. */
 static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
     MalVm *vm = capture->vm;
-    i32 interpreted = vm->frame_count - 1;
 #if MAL_NATIVE_FRAME_WALK
     MalWalkedFrame native[32];
     MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
@@ -4425,26 +2218,13 @@ static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
             native_count = mal_vm_walk_compiled_frames(&walk, native, wanted);
             next_native = 0;
         }
-        bool have_native = next_native < native_count;
-        // A compiled frame is newer than an interpreted one exactly when it lies below it.
-        if (interpreted >= 0 && (!have_native ||
-                mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
-            if (!mal_stack_capture_interpreted(capture, &vm->frames[interpreted--])) return false;
-        } else if (have_native) {
-            MalWalkedFrame *frame = &native[next_native++];
-            if (!mal_stack_capture_native(capture, &frame->row, frame->constructor)) return false;
-        } else {
-            break;
-        }
+        if (next_native == native_count) break;
+        MalWalkedFrame *frame = &native[next_native++];
+        if (!mal_stack_capture_native(capture, &frame->row, frame->constructor)) return false;
     }
 #else
-    i32 native = vm->native_frame_count - 1;
-    while (!mal_stack_capture_full(capture) && (interpreted >= 0 || native >= 0)) {
-        if (interpreted >= 0 && (native < 0 || native < vm->frames[interpreted].native_depth)) {
-            if (!mal_stack_capture_interpreted(capture, &vm->frames[interpreted--])) return false;
-        } else if (!mal_stack_capture_native(capture, &vm->native_frames[native--], false)) {
-            return false;
-        }
+    for (i32 native = vm->native_frame_count - 1; native >= 0 && !mal_stack_capture_full(capture); native--) {
+        if (!mal_stack_capture_native(capture, &vm->native_frames[native], false)) return false;
     }
 #endif
     return true;
@@ -4469,13 +2249,10 @@ static bool mal_stack_capture_async(MalStackCapture *capture) {
         // Runtime eval can move the function table while the awaiter is suspended.
         const MalFunction *function =
             mal_vm_function(vm, parent_frame->function_index);
-        // The awaiter is suspended at its `await`; ip - 1 is that await's site.
         MalStackFrameRecord record = {
             .function_index = parent_frame->function_index,
-            .pos_id = parent_frame->is_compiled
-                ? mal_function_position_entry_id(
-                      function, parent_frame->compiled_suspend_position_entry - 1)
-                : mal_vm_position_for(function, parent_frame->instruction_pointer - 1),
+            .pos_id = mal_function_position_entry_id(
+                function, parent_frame->compiled_suspend_position_entry - 1),
         };
         i32 skipped;
         i32 shown = mal_stack_capture_shown(capture, record.function_index, record.pos_id, &skipped);
@@ -4733,140 +2510,6 @@ done:
     return mal_text_buffer_finish(&vm->heap, &buf);
 }
 
-MalValue mal_vm_interpret_function(
-    MalVm *vm,
-    i32 function_index,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue new_target,
-    MalEnv *env
-) {
-    if (vm->value_stack_size + arg_count > vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return mal_value_new_undefined();
-    }
-
-    // Marshal the arguments onto the top of the value stack: push adopts that
-    // region as the callee's incoming window. `args` may alias the caller's
-    // window lower on the stack (the in-VM call dispatch passes it from there),
-    // but never the region being written, so this copy is safe.
-    i32 base = vm->value_stack_size;
-    for (i32 i = 0; i < arg_count; i++) {
-        vm->value_stack[base + i] = args[i];
-    }
-    vm->value_stack_size = base + arg_count;
-
-    // An async function's result is the promise its ASYNC_START prologue builds,
-    // not its body completion. With no caller frame to receive it (this is a
-    // native -> JS call), the prologue stashes that promise in entry_async_promise
-    // (the same slot a top-level-await entry uses). Capture and restore it so the
-    // promise — not the body's undefined — is returned, and the real entry promise
-    // is preserved across the call.
-    const MalFunction *function = mal_vm_function(vm, function_index);
-    bool returns_promise = function->kind == MAL_FUNCTION_KIND_ASYNC;
-    MalValue saved_entry_async_promise = vm->entry_async_promise;
-    MalRootSpan entry_promise_root;
-    // ASYNC_START temporarily replaces the VM slot while this call can collect.
-    if (returns_promise) mal_gc_root(&entry_promise_root, &saved_entry_async_promise, 1);
-
-#if MAL_REALMS
-    // Re-entrant / native->JS entry: this run loop has no caller frame to restore
-    // from, so bracket the callee's realm at this outer C seam. Entering before the
-    // push stamps the frame with the callee realm; restoring after the nested loop
-    // drains covers both the normal return and a throw that propagated out of it.
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
-#endif
-    i32 target_frame_count = vm->frame_count;
-    if (mal_vm_push_function_frame(vm, function_index, env, this_value, arg_count, -1, -1)) {
-        MalVmFrame *frame = &vm->frames[vm->frame_count - 1];
-        frame->callee = callee;
-        // A construct bail allocates `this` and passes new_target through; the
-        // RETURN handler then substitutes `this` for a non-object result.
-        if (mal_value_is_object(new_target)) {
-            frame->is_construct = true;
-            frame->new_target = new_target;
-        }
-        mal_vm_dispatch_bytecode(
-            vm,
-            target_frame_count
-#if MAL_REALMS
-            , saved_realm
-#endif
-        );
-    } else {
-        vm->value_stack_size = base;
-    }
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-
-    if (returns_promise) {
-        MalValue result_promise = vm->entry_async_promise;
-        vm->entry_async_promise = saved_entry_async_promise;
-        mal_gc_unroot(&entry_promise_root);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            // Callers read the result through vm->completion (mal_vm_call_value's
-            // interpreted branch ignores this function's return value), so the
-            // promise must land there too — the async body left it undefined.
-            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result_promise};
-            return result_promise;
-        }
-    }
-    return vm->completion.value;
-}
-
-MalValue mal_vm_run_entry_with_scope(MalVm *vm, i32 function_index, MalValue context,
-    MalValue records, MalValue this_value, MalValue new_target) {
-    i32 baseline = vm->frame_count;
-    i32 argument_base = vm->value_stack_size;
-    if (argument_base >= vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return mal_value_new_undefined();
-    }
-    vm->value_stack[vm->value_stack_size++] = context;
-    if (!mal_vm_push_function_frame(vm, function_index, nullptr, this_value, 1, -1, -1)) {
-        vm->value_stack_size = argument_base;
-        return mal_value_new_undefined();
-    }
-    MalVmFrame *frame = &vm->frames[vm->frame_count - 1];
-    frame->this_value = this_value;
-    frame->new_target = new_target;
-    MalEnv *outer = frame->env;
-    MalEnv *tail = nullptr;
-    // Keep the old outer chain reachable while appending records in lookup order.
-    while (!mal_value_is_undefined(records)) {
-        MalValue kind, object, next;
-        if (!mal_value_is_array_object(records)) goto invalid;
-        MalArrayObject *record = mal_value_to_array_object(records);
-        if (!mal_array_object_dense_get(record, 0, &kind) ||
-            !mal_array_object_dense_get(record, 1, &object) ||
-            !mal_array_object_dense_get(record, 2, &next) || !mal_value_is_int32(kind)) goto invalid;
-        i32 record_kind = mal_value_to_i32(kind);
-        if (record_kind < MAL_RECORD_WITH || record_kind > MAL_RECORD_VAR) goto invalid;
-        if (mal_value_is_object(object)) {
-            MalEnv *entry = mal_env_new_with_object(vm, outer, object, -1, -1, record_kind);
-            if (tail == nullptr) frame->env = entry;
-            else tail->parent = entry;
-            tail = entry;
-        } else if (record_kind != MAL_RECORD_VAR || !mal_value_is_undefined(object)) goto invalid;
-        records = next;
-    }
-    mal_vm_dispatch_bytecode(vm, baseline
-#if MAL_REALMS
-        , vm->current_realm
-#endif
-    );
-    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : vm->completion.value;
-invalid:
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid eval environment transport");
-    mal_vm_pop_frame_storage(vm, frame);
-    vm->frame_count--;
-    return mal_value_new_undefined();
-}
-
 /**
  * ECMAScript class constructors have [[Construct]] but no [[Call]]. Keep this at
  * the shared script-function entry seam so generic dispatch and compiler-proven
@@ -5035,12 +2678,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     MalCompletion completion = {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
 
 #if MAL_REALMS
-    // Enter the resolved callee's realm for the whole body invocation — the native
-    // callback, the compiled body, or the nested interpreter loop below — and restore
-    // it before returning on both normal completion and a pending throw. Bound
-    // resolution above ran in the caller's realm (the proxy path returned earlier, so
-    // a proxy stays in the caller realm until its trap runs). Same-realm calls skip
-    // the switch entirely.
+    // Bound resolution runs in the caller's realm. Enter the resolved callee's realm
+    // only for its body and restore the caller's realm on both return and throw.
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, resolution.callee));
 #endif
@@ -5072,33 +2711,15 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
 
         if (!mal_vm_require_ordinary_call_target(vm, function)) {
             completion = vm->completion;
-        } else if (function->compiled != nullptr) {
-            // Native-backend function: invoke directly (no stack marshaling). The
-            // C stack, not the value stack, bounds this recursion.
+        } else {
             MalValue this_value = mal_vm_callee_this(vm, function, resolution.this_value);
-            MalValue value = function->compiled(vm, this_value, resolution.args, resolution.arg_count, mal_value_new_undefined(), env, resolution.callee, nullptr);
+            MalValue value = function->compiled(vm, this_value, resolution.args, resolution.arg_count, MAL_VALUE_UNDEFINED, env, resolution.callee, nullptr);
             completion = vm->completion.kind == MAL_COMPLETION_THROW
                 ? vm->completion
                 : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
-        } else {
-            // Interpreted function: marshal args, push a bytecode frame, run.
-            mal_vm_interpret_function(
-                vm,
-                function_index,
-                resolution.callee,
-                resolution.this_value,
-                resolution.args,
-                resolution.arg_count,
-                mal_value_new_undefined(),
-                env
-            );
-            completion = vm->completion;
         }
     } else {
-        // A non-callable callee is a TypeError. Internal callers pre-check
-        // IsCallable, but the native backend dispatches user calls straight
-        // through here, so the throw must live in this shared entry point too
-        // (mirroring mal_vm_call_dispatch).
+        // Compiled calls reach this entry directly with unchecked user values.
         mal_error_throw_not_callable(vm, resolution.callee);
         completion = vm->completion;
     }
@@ -5334,38 +2955,6 @@ void mal_vm_refresh_call_entry(MalVm *vm, i32 function_index) {
         ? function->compiled : nullptr;
 }
 
-#if !MAL_REALMS && !(MAL_PROFILE && MAL_PERF_STATS)
-static MalValue mal_vm_call_interpreted(
-    MalVm *vm, i32 index, const MalFunction *function, MalValue callee, MalEnv *env,
-    MalValue receiver, const MalValue *args, i32 count
-) {
-    i32 base = vm->value_stack_size;
-    i32 available = vm->value_stack_capacity - base;
-    i32 frame_index = vm->frame_count;
-    // The bytecode loader proves this register window needs neither argument
-    // snapshots nor a new capture environment. Extra arguments are unobservable.
-    if (!function->inline_interp_call || frame_index >= vm->frame_capacity ||
-        count > available || function->register_count > available ||
-        (!function->strict && !mal_value_is_nil(receiver) && !mal_value_is_object(receiver))) {
-        return mal_vm_interpret_function(vm, index, callee, receiver, args, count,
-            MAL_VALUE_UNDEFINED, env);
-    }
-    if (!function->strict && mal_value_is_nil(receiver))
-        receiver = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    MalValue *registers = vm->value_stack + base;
-    i32 present = count < function->parameter_count ? count : function->parameter_count;
-    for (i32 i = 0; i < present; i++) registers[i] = args[i];
-    for (i32 i = present; i < function->register_count; i++) registers[i] = MAL_VALUE_UNDEFINED;
-    mal_vm_init_function_frame(&vm->frames[frame_index], vm, function, index, env,
-        receiver, callee, registers, nullptr, count, base, -1, -1, true);
-    mal_vm_frame_mark_native_position(vm, frame_index);
-    vm->value_stack_size = base + function->register_count;
-    vm->frame_count = frame_index + 1;
-    mal_vm_dispatch_bytecode(vm, frame_index);
-    return vm->completion.value;
-}
-#endif
-
 MalValue mal_vm_call_cached_value(
     MalVm *vm,
     MalValue callee,
@@ -5421,11 +3010,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                     function_object->creation_env, callee, nullptr);
             }
             const MalFunction *function = mal_vm_function(vm, function_index);
-            if (function->compiled == nullptr && !function->is_class_constructor) {
-                MalValue value = mal_vm_call_interpreted(vm, function_index, function, callee,
-                    function_object->creation_env, this_value, args, arg_count);
-                return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
-            }
             if (function->compiled != nullptr && !function->is_class_constructor) {
                 MAL_PERF_COUNT(call_cache_compiled_dispatches);
                 if (!function->strict && !mal_value_is_object(this_value))
@@ -5544,19 +3128,13 @@ MalCompletion mal_vm_call_exact_script(
 
     if (!mal_vm_require_ordinary_call_target(vm, function)) {
         completion = vm->completion;
-    } else if (function->compiled != nullptr) {
+    } else {
         MalValue callee_this = mal_vm_callee_this(vm, function, this_value);
         MalValue value = function->compiled(
-            vm, callee_this, args, arg_count, mal_value_new_undefined(),
-            env, callee, nullptr);
+            vm, callee_this, args, arg_count, MAL_VALUE_UNDEFINED, env, callee, nullptr);
         completion = vm->completion.kind == MAL_COMPLETION_THROW
             ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
-    } else {
-        mal_vm_interpret_function(
-            vm, function_index, callee, this_value, args, arg_count,
-            mal_value_new_undefined(), env);
-        completion = vm->completion;
     }
 
 #if MAL_REALMS
@@ -5741,57 +3319,25 @@ MalCompletion mal_vm_construct_direct_with_target(
 
     MalEnv *env = function_object->creation_env;
     MalCompletion completion;
-    if (function->compiled != nullptr) {
-        {
-            MalCalleeRoots ncr;
-            mal_gc_callee_roots_begin(vm,
-                &ncr, this_value, new_target, callee, args, arg_count);
-            MalValue value = mal_vm_construct_compiled(
-                function, vm, this_value, args, arg_count, new_target, env, callee);
-            mal_gc_callee_roots_end(vm, &ncr);
+    MalCalleeRoots ncr;
+    mal_gc_callee_roots_begin(vm,
+        &ncr, this_value, new_target, callee, args, arg_count);
+    MalValue value = mal_vm_construct_compiled(
+        function, vm, this_value, args, arg_count, new_target, env, callee);
+    mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
-            mal_vm_realm_switch_to(vm, saved_realm);
+    mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-            if (vm->completion.kind == MAL_COMPLETION_THROW ||
-                (function->is_derived_constructor &&
-                    !mal_vm_check_derived_construct_result(vm, value))) {
-                completion = vm->completion;
-            } else {
-                completion = (MalCompletion) {
-                    .kind = MAL_COMPLETION_NORMAL,
-                    .value = mal_vm_compiled_construct_result(value, this_value),
-                };
-                mal_vm_construct_learn_receiver(slack, this_value, completion.value);
-            }
-        }
-    } else if (vm->value_stack_size + arg_count > vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Maximum call stack size exceeded");
+    if (vm->completion.kind == MAL_COMPLETION_THROW ||
+        (function->is_derived_constructor &&
+            !mal_vm_check_derived_construct_result(vm, value))) {
         completion = vm->completion;
     } else {
-        i32 base = vm->value_stack_size;
-        for (i32 i = 0; i < arg_count; i++) {
-            vm->value_stack[base + i] = args[i];
-        }
-        vm->value_stack_size = base + arg_count;
-
-        i32 target_frame_count = vm->frame_count;
-        if (mal_vm_push_function_frame(
-                vm, function_index, env, this_value, arg_count, -1, -1)) {
-            vm->frames[vm->frame_count - 1].is_construct = true;
-            vm->frames[vm->frame_count - 1].callee = callee;
-            vm->frames[vm->frame_count - 1].new_target = new_target;
-            mal_vm_dispatch_bytecode(
-                vm,
-                target_frame_count
-#if MAL_REALMS
-                , saved_realm
-#endif
-            );
-        } else {
-            vm->value_stack_size = base;
-        }
-        completion = vm->completion;
+        completion = (MalCompletion) {
+            .kind = MAL_COMPLETION_NORMAL,
+            .value = mal_vm_compiled_construct_result(value, this_value),
+        };
+        mal_vm_construct_learn_receiver(slack, this_value, completion.value);
     }
 
 #if MAL_REALMS
@@ -5972,65 +3518,31 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                 }
             }
 
-            if (function->compiled != nullptr) {
-                // Native-backend constructor: the compiled body returns enough raw
-                // state for the post-body derived-result checks below.
-                {
-                    // The instance exists only as this_value until the body stores
-                    // it, so root it (plus new.target/args) for the call: a
-                    // collection inside the constructor would otherwise sweep it.
-                    MalCalleeRoots ncr;
-                    mal_gc_callee_roots_begin(vm, &ncr, this_value, effective_new_target,
-                                              resolution.callee, resolution.args,
-                                              resolution.arg_count);
-                    MalValue value = mal_vm_construct_compiled(
-                        function, vm, this_value, resolution.args, resolution.arg_count,
-                        effective_new_target, env, resolution.callee);
-                    mal_gc_callee_roots_end(vm, &ncr);
+            // The instance exists only as this_value until the body stores
+            // it, so root it (plus new.target/args) for the call: a
+            // collection inside the constructor would otherwise sweep it.
+            MalCalleeRoots ncr;
+            mal_gc_callee_roots_begin(vm, &ncr, this_value, effective_new_target,
+                                      resolution.callee, resolution.args,
+                                      resolution.arg_count);
+            MalValue value = mal_vm_construct_compiled(
+                function, vm, this_value, resolution.args, resolution.arg_count,
+                effective_new_target, env, resolution.callee);
+            mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
-                    mal_vm_realm_switch_to(vm, saved_realm);
+            mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-                    if (vm->completion.kind == MAL_COMPLETION_THROW ||
-                        (function->is_derived_constructor &&
-                            !mal_vm_check_derived_construct_result(vm, value))) {
-                        completion = vm->completion;
-                    } else {
-                        completion = (MalCompletion) {
-                            .kind = MAL_COMPLETION_NORMAL,
-                            .value = mal_vm_compiled_construct_result(value, this_value),
-                        };
-                        mal_vm_construct_learn_receiver(
-                            slack, this_value, completion.value);
-                    }
-                }
-            } else if (vm->value_stack_size + resolution.arg_count > vm->value_stack_capacity) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
+            if (vm->completion.kind == MAL_COMPLETION_THROW ||
+                (function->is_derived_constructor &&
+                    !mal_vm_check_derived_construct_result(vm, value))) {
                 completion = vm->completion;
             } else {
-                // Interpreted: marshal args, push a construct frame, run. The
-                // RETURN handler performs the non-object→this substitution.
-                i32 base = vm->value_stack_size;
-                for (i32 i = 0; i < resolution.arg_count; i++) {
-                    vm->value_stack[base + i] = resolution.args[i];
-                }
-                vm->value_stack_size = base + resolution.arg_count;
-
-                i32 target_frame_count = vm->frame_count;
-                if (mal_vm_push_function_frame(vm, function_index, env, this_value, resolution.arg_count, -1, -1)) {
-                    vm->frames[vm->frame_count - 1].is_construct = true;
-                    vm->frames[vm->frame_count - 1].callee = resolution.callee;
-                    vm->frames[vm->frame_count - 1].new_target = effective_new_target;
-                    mal_vm_dispatch_bytecode(
-                        vm,
-                        target_frame_count
-#if MAL_REALMS
-                        , saved_realm
-#endif
-                    );
-                } else {
-                    vm->value_stack_size = base;
-                }
-                completion = vm->completion;
+                completion = (MalCompletion) {
+                    .kind = MAL_COMPLETION_NORMAL,
+                    .value = mal_vm_compiled_construct_result(value, this_value),
+                };
+                mal_vm_construct_learn_receiver(
+                    slack, this_value, completion.value);
             }
         }
     } else {

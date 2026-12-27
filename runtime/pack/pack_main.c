@@ -572,7 +572,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     }
     i32 count = linked + launch->definition_count;
     if (count == 0) return;
-    if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows ||
+    if (mal_runtime_image.function_count != 1 ||
         mal_runtime_image.file_count != 0 || mal_runtime_image.source_position_count != 0) {
         // Definitions number from 1 and bring their own files and positions; another
         // image layout would shift every index.
@@ -671,7 +671,6 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             .parameter_count = row->parameter_count,
             .length = row->length,
             .closure_capture_owner_count = -1,
-            .argument_retention_limit = -1,
             .file_index = file_index,
             .position_count = row->position_count,
             .commonjs_wrapper = (row->flags & MAL_POC_DEFINITION_COMMONJS) != 0,
@@ -907,7 +906,6 @@ typedef struct MalPocStackDepths {
     MalRootFrame *root_frame_head;
     i32 native_frame_count;
     i32 value_stack_size;
-    i32 frame_count;
     i32 gc_native_frames;
 } MalPocStackDepths;
 
@@ -917,7 +915,6 @@ static MalPocStackDepths mal_poc_stack_depths(const MalVm *vm) {
         .root_frame_head = vm->root_frame_head,
         .native_frame_count = vm->native_frame_count,
         .value_stack_size = vm->value_stack_size,
-        .frame_count = vm->frame_count,
         .gc_native_frames = vm->gc_native_frames,
     };
 }
@@ -925,7 +922,7 @@ static MalPocStackDepths mal_poc_stack_depths(const MalVm *vm) {
 static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const MalPocStackDepths *after) {
     return before->root_span_head == after->root_span_head && before->root_frame_head == after->root_frame_head &&
         before->native_frame_count == after->native_frame_count &&
-        before->value_stack_size == after->value_stack_size && before->frame_count == after->frame_count &&
+        before->value_stack_size == after->value_stack_size &&
         before->gc_native_frames == after->gc_native_frames;
 }
 
@@ -3078,10 +3075,10 @@ MalValue mal_poc_await(
     mal_poc_save_snapshot(&mal_coroutine_activation(owner)->frame, operands + 2, saved, saved);
     mal_gc_remember_if_old(owner);
     if (kind == MAL_POC_SUSPENSION_AWAIT) {
-        mal_vm_op_await_compiled(vm, owner, operands[0], -1, -1, point, position, env);
+        mal_vm_op_await_compiled(vm, owner, operands[0], point, position, env);
     } else if (kind != MAL_POC_SUSPENSION_START) {
         mal_vm_op_yield_compiled(vm, (MalGeneratorObject *) owner, operands[0],
-            kind == MAL_POC_SUSPENSION_DELEGATE, false, -1, -1, point, position, env);
+            kind == MAL_POC_SUSPENSION_DELEGATE, false, point, position, env);
     }
     return result;
 }
@@ -7051,7 +7048,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 3 || !mal_value_is_int32(operands[2])) abort();
         return mal_vm_string_concat_length(vm, operands[0], operands[1], (u32) mal_value_to_i32(operands[2]));
     case MAL_POC_RUNTIME_TEMPLATE_CONCAT:
-        return mal_vm_concat_strings(vm, operands, count, true);
+        return mal_vm_concat_strings(vm, operands, count);
     MAL_POC_RUNTIME_ELSEWHERE
     case MAL_POC_RUNTIME_FUNCTION_COUNT:
         break;

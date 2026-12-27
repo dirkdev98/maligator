@@ -43,26 +43,6 @@
  * can call JavaScript or throw. String parsing stays outside the numeric leaf. */
 MAL_PRESERVE_MOST MalValue mal_leaf_non_number_i32(MalValue value);
 
-static inline MalValue mal_op_value_operand(MalCallable *callable, i32 operand) {
-    if (operand >= 0) return callable->registers[operand];
-    switch (operand) {
-        case MAL_VALUE_OPERAND_UNDEFINED: return MAL_VALUE_UNDEFINED;
-        case MAL_VALUE_OPERAND_NULL: return MAL_VALUE_NULL;
-        case MAL_VALUE_OPERAND_FALSE: return MAL_VALUE_FALSE;
-        case MAL_VALUE_OPERAND_TRUE: return MAL_VALUE_TRUE;
-    }
-    if (operand <= MAL_VALUE_OPERAND_STRING_BASE && operand >= MAL_VALUE_OPERAND_STRING_MIN) {
-        i32 index = MAL_VALUE_OPERAND_STRING_BASE - operand;
-        return mal_value_from_string(mal_vm_string_constant(callable->vm, index));
-    }
-    if (operand <= MAL_VALUE_OPERAND_I28_BASE && operand >= MAL_VALUE_OPERAND_I28_MIN) {
-        i32 payload = MAL_VALUE_OPERAND_I28_BASE - operand;
-        i32 value = (payload & 1) == 0 ? payload / 2 : -(payload + 1) / 2;
-        return mal_value_from_i32(value);
-    }
-    abort();
-}
-
 static inline MalValue mal_vm_numeric_typed_array_load_at(
     const byte *data, u32 index, MalTypedArrayKind kind, bool shared
 ) {
@@ -176,166 +156,6 @@ static inline bool mal_vm_semantic_dependencies_hold(
         !mal_vm_primordial_bindings_intact(vm)) {
         return false;
     }
-    return true;
-}
-
-/**
- * A compiled speculation's entry check: true while every protector in
- * `dependencies` holds, so the speculation may run instead of its generic twin.
- */
-static inline bool mal_vm_guard_semantic_epoch(const MalVm *vm, u8 dependencies) {
-    return mal_vm_semantic_dependencies_hold(vm, dependencies);
-}
-
-static inline bool mal_vm_try_capture_collection_method(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalValue receiver,
-    MalValue *method_out
-) {
-    if (!mal_vm_watched_methods_intact(vm)) return false;
-
-    MalObject *collection;
-    MalIntrinsic prototype_intrinsic;
-    MalIntrinsic method_intrinsic;
-    const byte *method_name;
-    const bool map_receiver = mal_value_is_map_object(receiver);
-    const bool set_receiver = mal_value_is_set_object(receiver);
-    if (map_receiver) {
-        MalMapObject *map = mal_value_to_map_object(receiver);
-        collection = &map->object;
-        prototype_intrinsic = MAL_INTRINSIC_MAP_PROTOTYPE;
-        switch (operation) {
-            case MAL_GUARDED_BUILTIN_MAP_GET:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_GET:
-                method_intrinsic = MAL_INTRINSIC_MAP_PROTOTYPE_GET;
-                method_name = "get";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_SET:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_SET:
-                method_intrinsic = MAL_INTRINSIC_MAP_PROTOTYPE_SET;
-                method_name = "set";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_SET_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-                method_intrinsic = MAL_INTRINSIC_MAP_PROTOTYPE_HAS;
-                method_name = "has";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_SET_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-                method_intrinsic = MAL_INTRINSIC_MAP_PROTOTYPE_DELETE;
-                method_name = "delete";
-                break;
-            default:
-                return false;
-        }
-    } else if (set_receiver) {
-        MalSetObject *set = mal_value_to_set_object(receiver);
-        collection = &set->object;
-        prototype_intrinsic = MAL_INTRINSIC_SET_PROTOTYPE;
-        switch (operation) {
-            case MAL_GUARDED_BUILTIN_SET_ADD:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_ADD:
-                method_intrinsic = MAL_INTRINSIC_SET_PROTOTYPE_ADD;
-                method_name = "add";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_SET_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-                method_intrinsic = MAL_INTRINSIC_SET_PROTOTYPE_HAS;
-                method_name = "has";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_SET_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-                method_intrinsic = MAL_INTRINSIC_SET_PROTOTYPE_DELETE;
-                method_name = "delete";
-                break;
-            default:
-                return false;
-        }
-    } else if (mal_value_is_weak_map_object(receiver)) {
-        MalWeakMapObject *weak = mal_value_to_weak_map_object(receiver);
-        collection = &weak->object;
-        prototype_intrinsic = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE;
-        switch (operation) {
-            case MAL_GUARDED_BUILTIN_MAP_SET:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_SET:
-                method_intrinsic = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET;
-                method_name = "set";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_GET:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_GET:
-                method_intrinsic = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET;
-                method_name = "get";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_SET_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-                method_intrinsic = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS;
-                method_name = "has";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_SET_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-                method_intrinsic = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE;
-                method_name = "delete";
-                break;
-            default:
-                return false;
-        }
-    } else if (mal_value_is_weak_set_object(receiver)) {
-        MalWeakSetObject *weak = mal_value_to_weak_set_object(receiver);
-        collection = &weak->object;
-        prototype_intrinsic = MAL_INTRINSIC_WEAK_SET_PROTOTYPE;
-        switch (operation) {
-            case MAL_GUARDED_BUILTIN_SET_ADD:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_ADD:
-                method_intrinsic = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD;
-                method_name = "add";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_SET_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-                method_intrinsic = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS;
-                method_name = "has";
-                break;
-            case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_SET_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-                method_intrinsic = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE;
-                method_name = "delete";
-                break;
-            default:
-                return false;
-        }
-    } else {
-        return false;
-    }
-
-    if (mal_object_prototype(collection) !=
-            mal_value_to_object(vm->intrinsics[prototype_intrinsic])) {
-        return false;
-    }
-    // An empty own-property layout cannot shadow a prototype method.
-    if (((collection->shape != nullptr && collection->shape->inline_count != 0) ||
-         mal_object_has_public_overflow(collection)) &&
-        mal_object_get_own(
-            collection,
-            mal_intrinsic_string_key(vm, method_name)).present) {
-        return false;
-    }
-    *method_out = vm->intrinsics[method_intrinsic];
     return true;
 }
 
@@ -588,7 +408,7 @@ MalValue mal_vm_string_concat_length_slow(
     MalVm *vm, MalValue prefix_length, MalValue part, u32 following_quasi_length
 );
 // Joins primitives. Converted operands stay rooted until the result is built.
-MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count, bool template);
+MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count);
 
 /**
  * Spec InstanceofOperator(value, target): `value instanceof target`, deciding by
@@ -613,51 +433,9 @@ bool mal_vm_ordinary_has_instance(MalVm *vm, MalValue target, MalValue value);
  */
 bool mal_vm_is_constructor(MalVm *vm, MalValue value);
 
-void mal_op_move(MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_base_construct_result(
-    MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_create_number(MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_create_f64(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_boolean(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_string(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_bigint(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_object(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_create_base_construct_receiver(
-    MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_object_shaped(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_array(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_instantiate_literal_template(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_query_static_data(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_create_module_namespace(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_create_template_object(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_with_enter(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_with_exit(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_with_get(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_with_resolve_base(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_with_set(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_is_empty(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_undefined(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_create_empty(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_throw_if_tdz(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_null(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_function(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_arguments_object(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_argument_count(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_argument(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_static_argument(MalCallable *callable, const MalInstruction *instruction);
 
 /** Read an incoming value without observing an arguments object's properties. */
 static inline MalValue mal_vm_load_dynamic_argument(
@@ -690,91 +468,13 @@ static inline bool mal_vm_static_argument_absent(MalValue materialized) {
     return mal_value_is_undefined(materialized) && mal_array_elements_protector;
 }
 
-void mal_op_load_this(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_new_target(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_callee(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_call(
-    MalCallable *callable, const MalInstruction *instruction, const i32 *data,
-    MalValue callee, MalHeapType callee_type
-);
-bool mal_op_call_guarded_math(
-    MalCallable *callable, const MalInstruction *instruction);
-bool mal_op_call_guarded_builtin(
-    MalCallable *callable, const MalInstruction *instruction);
-/**
- * A CALL of a primordial DataView accessor, performed in place when its Number
- * operands need no conversion and the access fits a fixed view over an attached,
- * unshared buffer; false leaves the call, and every error it raises, to the builtin.
- */
-MAL_PRESERVE_MOST bool mal_op_call_data_view(
-    MalCallable *callable, const MalInstruction *instruction, const i32 *data, MalValue receiver
-);
 #include "generated/known_native_entries.inc"
-MalValue mal_vm_call_known_dispatch(MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver, const MalValue *args, i32 count, i32 flags);
 
-MalValue mal_vm_call_known(MalVm *vm, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags);
-void mal_op_call_known(MalCallable *callable, const MalInstruction *instruction);
 #if !MAL_REALMS
 /** The offset that marks a binary Math kernel in `MalVm.known_math_operations`. */
-#define MAL_VM_KNOWN_MATH_BINARY 64
-/**
- * A CALL_KNOWN of a loaded Math primordial on Number arguments, computed in place;
- * false leaves the call, and any conversion it performs, to the builtin.
- */
-bool mal_op_call_known_math(MalCallable *callable, const MalInstruction *instruction);
 #endif
 
 
-void mal_op_call_spread(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_call_rest_arguments(MalCallable *callable, const MalInstruction *instruction);
-/** A private, unmaterialized argument list has no observable reads under this protocol. */
-static inline bool mal_vm_rest_arguments_can_forward(
-    MalVm *vm, MalValue callee, MalValue this_value, bool apply
-) {
-    if (!apply) return mal_builtin_array_iterator_protocol_guard(vm);
-    if (!mal_value_is_native_function_object(callee)) return false;
-    MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
-    if (mal_native_function_object_callback(native) != mal_builtin_function_prototype_apply)
-        return false;
-#if MAL_REALMS
-    if (native->realm != vm->current_realm) return false;
-#endif
-    return mal_value_is_callable(this_value);
-}
-
-void mal_op_call_spread_iterable(
-    MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_construct(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_construct_spread(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_construct_spread_iterable(MalCallable *callable, const MalInstruction *instruction);
-
-/**
- * `super(a, b)`: [[Construct]] the parent forwarding the derived constructor's
- * new.target, then bind the result as `this`. The parent comes from
- * registers[parent], the argument registers from the instruction's side data.
- */
-void mal_op_construct_super(MalCallable *callable, const MalInstruction *instruction);
-
-/** The default derived constructor's super(): mal_op_construct_super with this frame's arguments. */
-void mal_op_construct_super_forward(MalCallable *callable, const MalInstruction *instruction);
-
-/** `super(...args)`: mal_op_construct_super with the arguments in an array register. */
-void mal_op_construct_super_spread(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_construct_super_explicit(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_set_this(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_throw(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_catch(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_binary(MalCallable *callable, const MalInstruction *instruction);
 
 /**
  * Fast path for a binary operation over two boxed Numbers.
@@ -1076,8 +776,6 @@ static inline MalValue mal_vm_bigint_binary(MalVm *vm, MalBinaryOp op, MalValue 
     return mal_value_from_bigint(result);
 }
 
-void mal_op_unary(MalCallable *callable, const MalInstruction *instruction);
-
 /**
  * Value-returning core of a unary operator, shared by mal_op_unary and the
  * compiled-function backend. Unary `+` on a BigInt throws via vm->completion.
@@ -1168,20 +866,8 @@ static inline bool mal_vm_typeof_compare(MalValue value, MalTypeofResult expecte
     return false;
 }
 
-void mal_op_typeof_compare(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_store_global(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_global(MalCallable *callable, const MalInstruction *instruction);
-
 MalValue mal_vm_load_primordial(MalVm *vm, i32 node);
-void mal_op_load_primordial(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_intrinsic(MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_load_captured(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_guard_function_index(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_guard_base_constructor_layout(
-    MalCallable *callable, const MalInstruction *instruction);
 
 struct MalInlineCache;
 bool mal_vm_guard_base_constructor_layout(
@@ -1189,12 +875,6 @@ bool mal_vm_guard_base_constructor_layout(
 	const i32 *key_string_indices, i32 method_string_index,
 	i32 method_function_index, struct MalInlineCache *ic);
 
-void mal_op_store_captured(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_env_push(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_env_copy(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_env_pop(MalCallable *callable);
-void mal_op_env_restore(MalCallable *callable, const MalInstruction *instruction);
 
 /**
  * Read/write a captured binding by walking the environment chain to the owning
@@ -1236,17 +916,7 @@ static inline void mal_vm_store_captured(
     mal_vm_store_captured_kernel(env, owner_function_index, index, value, true);
 }
 
-void mal_op_load_property(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_property_static(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_property_static_known_own_slot_fallback(
-    MalCallable *callable, const MalInstruction *instruction);
-void mal_op_load_property_static_shape_case_fallback(
-    MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_store_property(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_store_property_static(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_store_property_static_known_own_slot_fallback(
-    MalCallable *callable, const MalInstruction *instruction);
 
 /**
  * Value-returning Get / completion-signalling Set with an already-evaluated key
@@ -1604,8 +1274,8 @@ static inline u32 mal_inherited_stub_hash(
 }
 
 /**
- * Inline-cached property load/store miss handlers. Generated code and the
- * interpreter first probe plain-object slots and guarded value/length entries;
+ * Inline-cached property load and store misses. Compiled accesses first probe
+ * plain-object slots and guarded value and length entries;
  * everything else falls through here for polymorphic probes, generic semantics,
  * and cache refill. Stores remain limited to plain shaped data slots.
  */
@@ -1634,20 +1304,6 @@ void mal_vm_op_store_property_named(
 typedef struct MalPropertyCachePool {
     MalInlineCache *sites;
 } MalPropertyCachePool;
-
-/** Address a lazily allocated dense property cache entry. */
-static inline MalInlineCache *mal_vm_property_ic_at(
-    MalCallable *callable, i32 ic_index
-) {
-    MalPropertyCachePool *pool =
-        &callable->vm->property_cache[callable->function_index];
-    MalInlineCache *caches = pool->sites;
-    if (__builtin_expect(caches == nullptr, 0)) {
-        mal_vm_ensure_function_caches(callable->vm, callable->function_index);
-        caches = pool->sites;
-    }
-    return &caches[ic_index];
-}
 
 /** Lazily allocate the shared megamorphic property stub array. */
 MalPropertyStubEntry *mal_vm_property_stub_cache(MalVm *vm);
@@ -3353,7 +3009,7 @@ static inline bool mal_vm_array_try_define_index(MalArrayObject *arr, f64 index,
 }
 
 /**
- * Non-calling dense Array-values step shared by native code and interpreter dispatch.
+ * Advance a dense Array iterator without invoking user code.
  * The actual iterator record proves the observed @@iterator and captured next method
  * are still the builtins. Length and dense storage are read fresh on every step; a
  * hole or non-array target misses so the generic path performs the prototype-aware Get.
@@ -3691,8 +3347,6 @@ static inline bool mal_vm_iterator_step_fast(MalVm *vm, const MalIteratorRecord 
     return mal_vm_iterator_step(vm, record, value_out, done_out);
 }
 
-void mal_op_to_property_key(MalCallable *callable, const MalInstruction *instruction);
-
 /**
  * Object-coercibility-check the base (nil throws first, per spec) then run
  * ToPropertyKey once, returning a re-keyable value (index/string/symbol) so a
@@ -4013,8 +3667,6 @@ void mal_vm_declare_global(
 /** Annex B's test for a block function's global var: no lexical binding, and CanDeclareGlobalVar. */
 bool mal_vm_global_var_definable(MalVm *vm, MalString *name);
 MalValue mal_vm_op_global_binding_query(MalVm *vm, i32 name_string_index, u8 query);
-void mal_op_declare_global_lexical(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_global_binding_query(MalCallable *callable, const MalInstruction *instruction);
 
 /** Write or declaration-initialize a global object property. */
 void mal_vm_op_store_global_property(
@@ -4154,17 +3806,8 @@ static inline bool mal_vm_private_try_store(
     return true;
 }
 
-static inline f64 mal_vm_read_service_epoch(MalVm *vm) {
-    return vm->service_epoch == 9007199254740991ULL ? NAN : (f64) vm->service_epoch;
-}
-
 static inline bool mal_vm_count_service_epoch_check(bool valid) {
     return valid;
-}
-
-static inline bool mal_vm_guard_service_epoch(MalVm *vm, f64 expected) {
-    return mal_vm_count_service_epoch_check(
-        vm->service_epoch < 9007199254740991ULL && expected == (f64) vm->service_epoch);
 }
 
 bool mal_vm_probe_named_read_miss(
@@ -4624,29 +4267,9 @@ MalArrayObject *mal_vm_shape_key_list(MalVm *vm, MalShape *shape);
  */
 MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value);
 
-void mal_op_store_super_property(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_super_property(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_prototype(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_get_iterator(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_get_async_iterator(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_iterator_next(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_iterator_step(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_iterator_close(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_for_in_keys(MalCallable *callable, const MalInstruction *instruction);
-
 // for-in enumeration key array for `source`; shared by the interpreter op and
 // compiled code. On a proxy-trap exception sets vm->completion (caller checks).
 MalValue mal_for_in_keys(MalVm *vm, MalValue source);
-
-void mal_op_for_in_has(MalCallable *callable, const MalInstruction *instruction);
 
 bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key);
 
@@ -4735,71 +4358,13 @@ static inline bool mal_for_in_has(MalVm *vm, MalValue source, MalValue key) {
     return answer == MAL_STUB_UNKNOWN ? mal_for_in_has_slow(vm, source, key) : answer != MAL_STUB_ABSENT;
 }
 
-void mal_op_delete_property(MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_define_accessor(MalCallable *callable, const MalInstruction *instruction);
 
-void mal_op_define_property(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_set_function_name(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_private_name(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_private_names(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_define_private(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_init_private_fields(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_private(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_store_private(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_has_private(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_set_prototype(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_undeclared(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_load_global_property(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_store_global_property(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_init_global_vars(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_require_coercible(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_builtin_error(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_prepared_string_compare(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_precise_number_sum(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_string_concat_length(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_concat_strings(MalCallable *callable, const MalInstruction *instruction);
-void mal_op_check_super_class(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_create_rest_arguments(MalCallable *callable, const MalInstruction *instruction);
-
-// Rest-parameter array from `args[start..]`; shared by the interpreter op and
-// compiled code.
+// Build the rest array from the arguments the call retained.
 MalValue mal_create_rest_arguments(MalVm *vm, const MalValue *args, i32 arg_count, i32 start);
 
-void mal_op_array_rest(MalCallable *callable, const MalInstruction *instruction);
-
-// Array-destructuring rest from `source[start..]`; shared by the interpreter op
-// and compiled code. On null/undefined source or a throwing read sets
-// vm->completion (caller checks).
+// Array-destructuring rest from `source[start..]`. Propagates coercion and indexed-read throws.
 MalValue mal_array_rest(MalVm *vm, MalValue source, u32 start);
-
-void mal_op_create_array_from_iterable(
-    MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_copy_data_properties(MalCallable *callable, const MalInstruction *instruction);
-
-void mal_op_merge_data_properties(MalCallable *callable, const MalInstruction *instruction);
-
-// ---------------------------------------------------------------------------
-// Compiled coroutines (native-backend generators & async). These have no
-// interpreter counterpart: the interpreter drives GENERATOR_START/YIELD/AWAIT/
-// RETURN inline in its dispatch loop, whereas a compiled coroutine is a single
-// C function that suspends by returning and resumes by re-entry.
-// ---------------------------------------------------------------------------
 
 // Replacing suspended heap edges must retain the marker's previous snapshot.
 void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count, const u32 *trace_mask);
@@ -4816,14 +4381,12 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
 MalObject *mal_vm_generator_instance_prototype(
     MalVm *vm, MalValue callee, bool is_async_generator);
 
-// YIELD (compiled): record the yielded value, resume registers, and resume IP on
-// the coroutine, save the current env, mark SUSPENDED_YIELD, and (for an async
-// generator) settle the front request, or for an async generator's `yield v`
-// (await_operand) await v first. The compiled body then returns. A delegated
-// result is a sync yield*'s inner result object, handed out unchanged.
+// Publish a yield and its continuation before settling the front async request.
+// An async generator may await the operand first. A delegated result preserves
+// the inner iterator result's identity.
 void mal_vm_op_yield_compiled(
     MalVm *vm, MalGeneratorObject *generator, MalValue yielded, bool delegated_result,
-    bool await_operand, i32 value_dst, i32 mode_dst, i32 resume_ip, i32 suspend_position_entry,
+    bool await_operand, i32 resume_ip, i32 suspend_position_entry,
     MalEnv *env);
 
 // Coroutine RETURN (compiled): mark COMPLETED (before freeing, so the finalizer's
@@ -4845,13 +4408,10 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
     i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, MalValue promise);
 
-// AWAIT (compiled): record the resume registers, resume point, and env on the
-// async state, mark it suspended, then hook the settlement continuation on the
-// awaited value (mal_async_function_await). Shared by async functions and async
-// generators; the compiled body returns immediately after.
+// Publish the continuation and environment before promise resolution can resume it.
 void mal_vm_op_await_compiled(
-    MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 value_dst, i32 mode_dst,
-    i32 resume_ip, i32 suspend_position_entry, MalEnv *env);
+    MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 resume_ip,
+    i32 suspend_position_entry, MalEnv *env);
 
 // A throw during parameter initialization propagates before a generator exists.
 // A resumed generator releases its frame and an async generator rejects its request.

@@ -211,7 +211,7 @@ the curated WPT set, and duplicate stage invocations.
 Native coverage is also deliberately non-Cartesian. The explicit
 `tests/test-suite-native-sanitizer.txt` manifest owns files with elevated C/Rust UB
 risk: allocator and GC lifetime, suspended or re-entrant work, untrusted byte and
-buffer boundaries, interpreter memory access, and native FFI services. Those files
+buffer boundaries, portable image execution, and native FFI services. Those files
 run under UBSan on macOS and ASan+UBSan on Linux. Sanitizer runs enable
 `MAL_GC_AT_EXIT=1` so VM teardown is exercised and leak detection checks allocations
 that survive cleanup. Every other authored native test runs once in the ordinary
@@ -928,8 +928,8 @@ node fuzz-case/case.mjs
 
 Programs that evaluate source through `eval`, `Function`, or `node:vm` run for
 correctness. Discovery draws them less often because dynamically compiled code
-runs in the interpreter. Other cases also time the hot loop before and after the
-transition. A short pass records the original observations. Node calibrates each phase toward
+runs through the portable executor. Other cases also time the hot loop before and after
+the transition. A short pass records the original observations. Node calibrates each phase toward
 3 ms, up to 262144 iterations. Both engines then start with fresh case state
 and run the same counts, checking the amplified loop's observations as well.
 Setup, the transition, output and process startup fall outside the timers.

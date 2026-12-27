@@ -31,64 +31,6 @@ static_assert((MAL_SHAPE_COPY_CACHE_CAPACITY
                & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)) == 0,
               "shape copy cache capacity must be a power of two");
 
-typedef enum MalOpcode {
-#define BYTECODE_OPERATION(name) MAL_OP_##name,
-#include "generated/bytecode_operations.inc"
-#undef BYTECODE_OPERATION
-    MAL_OP_COUNT,
-    // Interpreter-only BINARY forms. The image loader substitutes them once it has
-    // validated a function, and static images are emitted with them, so dispatch
-    // selects the operator instead of testing it at every execution; they keep the
-    // BINARY operands and never appear on the wire.
-    // The _BRANCH forms also perform the forward JUMP_IF on their result that follows.
-    MAL_OP_BINARY_ADD,
-    MAL_OP_BINARY_SUB,
-    MAL_OP_BINARY_MUL,
-    MAL_OP_BINARY_DIV,
-    MAL_OP_BINARY_REM,
-    MAL_OP_BINARY_BIT_AND,
-    MAL_OP_BINARY_BIT_OR,
-    MAL_OP_BINARY_BIT_XOR,
-    MAL_OP_BINARY_SHL,
-    MAL_OP_BINARY_SHR,
-    MAL_OP_BINARY_USHR,
-    MAL_OP_BINARY_LT,
-    MAL_OP_BINARY_LTE,
-    MAL_OP_BINARY_GT,
-    MAL_OP_BINARY_GTE,
-    MAL_OP_BINARY_EQ,
-    MAL_OP_BINARY_NEQ,
-    MAL_OP_BINARY_STRICT_EQ,
-    MAL_OP_BINARY_STRICT_NEQ,
-    MAL_OP_BINARY_IN,
-    MAL_OP_BINARY_LT_BRANCH,
-    MAL_OP_BINARY_LTE_BRANCH,
-    MAL_OP_BINARY_GT_BRANCH,
-    MAL_OP_BINARY_GTE_BRANCH,
-    MAL_OP_BINARY_EQ_BRANCH,
-    MAL_OP_BINARY_NEQ_BRANCH,
-    MAL_OP_BINARY_STRICT_EQ_BRANCH,
-    MAL_OP_BINARY_STRICT_NEQ_BRANCH,
-    MAL_OP_BINARY_IN_BRANCH,
-    // Superinstructions retain the operands and position of each original slot.
-    MAL_OP_BINARY_ADD_ADD,
-    MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE,
-} MalOpcode;
-
-typedef enum MalBuiltinError {
-#define MAL_KNOWN_BUILTIN_ERROR(name, prototype, message) MAL_BUILTIN_ERROR_##name,
-#include "generated/known_builtin_errors.inc"
-#undef MAL_KNOWN_BUILTIN_ERROR
-    MAL_BUILTIN_ERROR_COUNT,
-} MalBuiltinError;
-
-/** Exact builtin dispatch order, generated from `DIRECT_BUILTIN_OPERATIONS` in
- * contracts/runtime/primordial-registry.ts. */
-typedef enum MalDirectBuiltinOp {
-#define MAL_DIRECT_BUILTIN_OP(operation) operation,
-#include "generated/primordial_registry.inc"
-} MalDirectBuiltinOp;
-
 typedef enum MalGuardedBuiltinCallOp {
     MAL_GUARDED_BUILTIN_MAP_GET,
     MAL_GUARDED_BUILTIN_MAP_SET,
@@ -206,717 +148,6 @@ typedef struct MalCompletion {
     MalValue value;
 } MalCompletion;
 
-#define MAL_VALUE_OPERAND_UNDEFINED (-1)
-#define MAL_VALUE_OPERAND_NULL (-2)
-#define MAL_VALUE_OPERAND_FALSE (-3)
-#define MAL_VALUE_OPERAND_TRUE (-4)
-#define MAL_VALUE_OPERAND_STRING_BASE (-5)
-#define MAL_VALUE_OPERAND_MAX_PAYLOAD 0x0fffffff
-#define MAL_VALUE_OPERAND_STRING_MIN (MAL_VALUE_OPERAND_STRING_BASE - MAL_VALUE_OPERAND_MAX_PAYLOAD)
-#define MAL_VALUE_OPERAND_I28_BASE (-0x20000000)
-#define MAL_VALUE_OPERAND_I28_MIN (MAL_VALUE_OPERAND_I28_BASE - MAL_VALUE_OPERAND_MAX_PAYLOAD)
-
-// Deferred argument-list flags. Observable fallback preserves the owning arguments object.
-#define MAL_REST_FORWARD_APPLY 1
-#define MAL_REST_FORWARD_ARGUMENTS_OBJECT 2
-#define MAL_REST_FORWARD_POSITIONAL 4
-#define MAL_REST_FORWARD_CONSTRUCT 8
-#define MAL_REST_FORWARD_MAPPED 16
-
-typedef struct MalInstruction {
-    MalOpcode opcode;
-
-    union {
-        struct {
-            i32 dst, src;
-        } move;
-
-        struct {
-            i32 dst, receiver, value;
-        } base_construct_result;
-
-        struct {
-            i32 value;
-        } ret;
-
-        struct {
-            i32 value;
-        } thrown;
-
-        struct {
-            i32 dst;
-        } caught;
-
-        struct {
-            // `negate` jumps when the condition is falsy; only the image loader sets it.
-            i32 cond, target_ip, negate;
-        } jump_if;
-
-        struct {
-            i32 target_ip;
-        } jump;
-
-        struct {
-            i32 dst, value;
-        } create_number;
-
-        struct {
-            i32 dst;
-            u32 bits_low, bits_high;
-        } create_f64;
-
-        struct {
-            i32 dst, value;
-        } create_boolean;
-
-        struct {
-            i32 dst, string_index;
-        } create_string;
-
-        struct {
-            i32 dst, bigint_index;
-        } create_bigint;
-
-        struct {
-            i32 dst, reserve_source, slot_reserve;
-        } create_object;
-
-        struct {
-            i32 dst, new_target, constructor_slot_reserve;
-        } create_base_construct_receiver;
-
-        struct {
-            // Side data: [count, string-constant indices..., value registers...].
-            i32 dst, data_offset, shape_cache_index;
-        } create_object_shaped;
-
-        struct {
-            i32 dst, length;
-        } create_array;
-
-        struct {
-            i32 dst, template_offset, cache_slot;
-        } instantiate_literal_template;
-
-        struct {
-            i32 dst, needle, from_index, data_offset;
-        } query_static_data;
-
-        struct {
-            i32 dst, object, key;
-            bool optional;
-        } get_own_descriptor_value;
-
-        struct {
-            // Side data: [count, name string indices..., global slots...].
-            i32 dst, data_offset, cache_slot;
-        } create_module_namespace;
-
-        struct {
-            // Build (once, caching in global slot `cache_slot`) a tagged-template
-            // strings object. Side data: [count, cooked indices..., raw indices...].
-            // A cooked index of -1 encodes an invalid escape sequence.
-            i32 dst, cache_slot, data_offset;
-        } create_template_object;
-
-        struct {
-            // `with (obj)`: ToObject([object]) and push onto the frame with-stack.
-            i32 object, function_index, scope_index;
-            u8 record_kind;
-        } with_enter;
-
-        struct {
-            i32 dst, function_index, scope_index;
-            u8 record_kind;
-        } with_capture_object;
-
-        struct {
-            // Pop the innermost with-object.
-            i32 unused;
-        } with_exit;
-
-        struct {
-            // [dst] = with-object value for the name, or the EMPTY sentinel on a
-            // miss (so the compiler falls back to the static binding).
-            i32 dst, name_string_index;
-            bool strict;
-        } with_get;
-
-        struct {
-            // [dst] = the with-object that provides the name (the reference base),
-            // or the EMPTY sentinel on a miss. Captures the base without reading the
-            // value so an assignment resolves the reference before evaluating the RHS.
-            i32 dst, kind_dst, name_string_index;
-        } with_resolve_base;
-
-        struct {
-            // [found] = whether a with-object provided the name (and was written
-            // [value]); false → the compiler falls back to the static store.
-            i32 found, value, name_string_index;
-            bool strict;
-        } with_set;
-
-        struct {
-            // [dst] = ([src] is the EMPTY sentinel).
-            i32 dst, src;
-        } is_empty;
-
-        struct {
-            i32 dst;
-        } create_undefined;
-
-        struct {
-            i32 dst;
-        } create_empty;
-
-        struct {
-            i32 dst;
-        } create_null;
-
-        struct {
-            i32 dst, function_index;
-        } create_function;
-
-        struct {
-            i32 dst;
-        } create_arguments_object;
-
-        struct {
-            i32 dst;
-        } load_argument_count;
-
-        struct {
-            i32 dst, index;
-        } load_argument;
-
-        struct {
-            i32 dst, key;
-        } load_dynamic_argument;
-
-        struct {
-            i32 dst, direct, fallback, index;
-        } load_static_argument;
-
-        struct {
-            i32 dst;
-        } load_this;
-
-        struct {
-            i32 dst;
-        } load_new_target;
-
-        struct {
-            i32 dst;
-        } load_callee;
-
-        struct {
-            i32 dst, owner_function_index, index;
-        } load_captured;
-
-        struct {
-            i32 dst, callee, function_index;
-        } guard_function_index;
-
-        struct { i32 dst, callee, bound_argument_count; } guard_bound_function;
-        struct { i32 dst, callee, function_index, owner_function_index; } guard_closure_environment;
-        struct { i32 dst, callee, slot; } load_bound_function_slot;
-
-        // Side data keeps both destinations inside the packed instruction ABI.
-        struct {
-            i32 dst, success, object, data_offset;
-        } probe_read;
-
-        struct { i32 dst, success, left, right; } checked_int32_add;
-        struct { i32 dst; } read_service_epoch;
-        struct { i32 dst, epoch; } guard_service_epoch;
-        struct { i32 dst; u8 dependencies; } guard_semantic_epoch;
-
-        struct {
-            i32 dst, callee, function_index, data_offset;
-        } guard_base_constructor_layout;
-
-        struct {
-            i32 dst, index;
-        } load_global;
-
-        struct {
-            i32 dst, index;
-        } load_global_index;
-
-        struct {
-            i32 dst, intrinsic;
-        } load_intrinsic;
-
-        struct {
-            i32 src, owner_function_index, index;
-        } store_captured;
-
-        // ENV_PUSH / ENV_COPY (scope_id = the synthetic per-iteration loop-scope id;
-        // slot_count = number of captured loop-head bindings). ENV_POP needs neither.
-        struct {
-            i32 scope_id, slot_count;
-        } env_scope;
-
-        // ENV_SAVE stores the activation's env in dst before a protected range;
-        // ENV_RESTORE reinstates it at handler entry.
-        struct { i32 dst; } env_save;
-        struct { i32 src; } env_restore;
-
-        struct {
-            i32 src, index;
-        } store_global;
-
-        struct {
-            i32 dst, object, key, ic_index;
-        } load_property;
-
-        struct {
-            i32 object, key, value, ic_index;
-        } store_property;
-
-        struct {
-            i32 dst, object, string_index, ic_index;
-        } load_property_static;
-
-        struct {
-            // Side data: [string_index, candidate_count, (function, shape, slot)...].
-            i32 dst, object, data_offset, ic_index;
-        } load_property_static_known_own_slot;
-
-        struct {
-            // Side data: [string_index, candidate_count, (function, shape, slot)...].
-            i32 object, value, data_offset, ic_index;
-        } store_property_static_known_own_slot;
-
-        struct {
-            // Side data: candidate_count pairs of (function, shape cache row).
-            i32 dst, object, data_offset, candidate_count;
-        } select_shape_case;
-
-        struct {
-            // Side data: [string_index, ic_index, slot_count, slots...].
-            i32 dst, object, shape_case, data_offset;
-        } load_property_static_shape_case;
-
-        struct {
-            i32 object, value, string_index, ic_index;
-        } store_property_static;
-
-        struct {
-            i32 dst, object, key;
-        } to_property_key;
-
-        /**
-         * super.x = v: the property lookup walks object (the super base)
-         * while the write applies to receiver (this), per
-         * OrdinarySetWithOwnDescriptor.
-         */
-        struct {
-            i32 object, key, value, receiver;
-        } store_super_property;
-
-        /**
-         * super.x: read from object (the super base) but call any getter with
-         * receiver (this) — the thisValue of the Super Reference.
-         */
-        struct {
-            i32 dst, object, data_offset, ic_index;
-        } load_super_property;
-
-        /**
-         * The object's [[Prototype]]; null for non-objects and chain ends.
-         */
-        struct {
-            i32 dst, object;
-        } load_prototype;
-
-        /**
-         * Spec GetIterator: iterator object and its cached next method land
-         * in two registers (the IteratorRecord).
-         */
-        struct {
-            i32 iterator_dst, next_dst, source;
-        } get_iterator;
-
-        /**
-         * GetIterator(source, async): the async iterator object + cached next
-         * (or the sync iterator wrapped so next returns a promise). Same shape
-         * as get_iterator; used by for-await-of.
-         */
-        struct {
-            i32 iterator_dst, next_dst, source;
-        } get_async_iterator;
-
-        /**
-         * Call the iterator's cached next() and leave the RAW result (a promise,
-         * for async iteration) in result_dst — for-await-of awaits it before
-         * unpacking. (Sync iteration uses iterator_step, which unpacks inline.)
-         */
-        struct {
-            i32 result_dst, iterator, next;
-        } iterator_next;
-
-        /**
-         * Spec IteratorStep + value read: the step value and a done boolean.
-         */
-        struct {
-            i32 value_dst, done_dst, iterator, next;
-        } iterator_step;
-
-        /**
-         * Spec IteratorClose. `normal` selects the normal-completion variant
-         * (mal_vm_iterator_close_normal: propagates return()'s throw and throws
-         * TypeError on a non-object result) used after a destructuring pattern
-         * finishes without exhausting the iterator. The default (false) is the
-         * abrupt-completion variant for break/return/throw loop exits, which
-         * preserves any pending throw and swallows return()'s own errors.
-         */
-        struct {
-            i32 iterator;
-            bool normal;
-        } iterator_close;
-
-        /**
-         * for-in head: collect the enumerable string property keys of source
-         * (own + inherited, with shadowing) into a fresh array in dst, which
-         * the loop then iterates with the ordinary iterator protocol.
-         */
-        struct {
-            i32 dst, source;
-        } for_in_keys;
-
-        /** Whether for-in key `key` from array `keys` is still a property of `object`. */
-        struct {
-            i32 dst, object, key, keys;
-        } for_in_has;
-
-        /**
-         * yield <src>: suspend the generator frame, leaving src as the yielded
-         * value. On resume, the sent value lands in value_dst and the resume
-         * mode (next / throw / return) in mode_dst, which the compiler-emitted
-         * dispatch following the yield consults.
-         */
-        struct {
-            i32 yielded_src, value_dst, mode_dst;
-            // A sync yield* hands out its inner result object rather than a value.
-            bool delegated_result;
-            // An async generator's `yield v`: Await(v), then yield the fulfillment.
-            bool await_operand;
-        } yield;
-
-        /**
-         * A synchronous yield whose continuation is only ordinary completion.
-         * The yielded result remains done:false, but there is no resume point.
-         */
-        struct {
-            i32 yielded_src;
-        } terminal_yield;
-
-        /**
-         * await <src>: suspend the async-function frame on the value in
-         * awaited_src. The runtime resolves it to a promise and resumes the
-         * frame when it settles — fulfilled delivers the value in value_dst
-         * with a NEXT mode in mode_dst, rejected delivers the reason with a
-         * THROW mode — reusing the yield resume-dispatch the compiler emits.
-         */
-        struct {
-            i32 awaited_src, value_dst, mode_dst;
-        } await;
-
-        struct {
-            i32 dst, object, key;
-        } delete_property;
-
-        struct {
-            i32 object, key, accessor;
-            bool is_setter;
-            bool enumerable;
-        } define_accessor;
-
-        struct {
-            i32 object, key, value;
-            bool enumerable;
-            bool writable;
-            bool configurable;
-        } define_property;
-
-        struct {
-            // SetFunctionName([func], [key]): name an anonymous function/class value
-            // from a computed property key (string → the key, symbol → "[desc]"/"").
-            // prefix: 0 none, 1 "get ", 2 "set " (accessor NamedEvaluation prefix).
-            i32 func, key;
-            u8 prefix;
-        } set_function_name;
-
-        /**
-         * Private class members are keyed by per-class-evaluation hidden
-         * symbols. create_private_name mints one; the others take the symbol
-         * in key and operate own-only (no prototype walk). define_private
-         * installs (throws on re-install), load/store require presence
-         * (TypeError otherwise), has_private answers the `#x in o` brand check.
-         */
-        struct {
-            i32 dst;
-        } create_private_name;
-
-        struct {
-            // Side data: [count, captured slot indices...]. All slots belong to
-            // owner_function_index and receive freshly minted private symbols.
-            i32 owner_function_index, data_offset;
-        } create_private_names;
-
-        struct {
-            i32 object, key, value;
-        } define_private;
-
-        struct {
-            // Side data: [count, key registers...]. Installs undefined-valued
-            // private fields in order and stops on the first duplicate stamp.
-            i32 object, data_offset;
-        } init_private_fields;
-
-        struct {
-            i32 dst, object, key;
-        } load_private;
-
-        struct {
-            i32 object, key, value;
-        } store_private;
-
-        struct {
-            i32 dst, object, key;
-        } has_private;
-
-        struct {
-            i32 object, prototype;
-
-            // Object literal `__proto__:` property definitions ignore values that are
-            // neither object nor null; class extends wiring always applies.
-            bool literal;
-        } set_prototype;
-
-        struct {
-            i32 dst, name_string_index;
-        } load_undeclared;
-
-        struct {
-            i32 dst, name_string_index;
-        } load_global_property;
-
-        struct {
-            // Write `src` to the global object property `name_string_index`
-            // (created if absent) — a script `var`/`function` binding. Declaration
-            // mode preserves an existing property and creates a non-configurable
-            // var property when absent.
-            i32 src, name_string_index;
-            bool declaration;
-            bool declaration_configurable;
-        } store_global_property;
-
-        struct {
-            // Side data: [count, name string indices...]. Each property is
-            // declaration-initialized to undefined with the shared configurability.
-            i32 data_offset;
-            bool declaration_configurable;
-        } init_global_vars;
-
-        struct {
-            i32 name_string_index, index;
-            bool immutable, check_only;
-        } declare_global_lexical;
-
-        struct {
-            i32 dst, name_string_index;
-            u8 query;
-        } global_binding_query;
-
-        struct {
-            // Throw ReferenceError if `src` holds the uninitialized sentinel (the
-            // binding named by name_string_index is still in its TDZ).
-            i32 src, name_string_index;
-        } throw_if_tdz;
-
-        struct {
-            i32 src;
-        } require_coercible;
-
-        struct {
-            i32 parent;
-        } check_super_class;
-
-        struct {
-            i32 dst, start_index;
-        } create_rest_arguments;
-
-        struct {
-            i32 dst, src, start_index;
-        } array_rest;
-
-		struct {
-			// Side data: [prefix count, prefix element registers...].
-			i32 dst, src, reserve, data_offset;
-		} create_array_from_iterable;
-
-        struct {
-            // Side data: [count, excluded key registers...].
-            i32 dst, src, data_offset;
-            u8 copy_mode;
-            u8 slot_reserve;
-        } copy_data_properties;
-
-        /**
-         * Object spread `{...src}`: merge src's own enumerable properties into
-         * the target object with CreateDataProperty semantics. nil sources are
-         * a no-op (unlike destructuring rest).
-         */
-        struct {
-            i32 target, src;
-        } merge_data_properties;
-
-        struct {
-            // callee/this_value and side data entries are tagged value operands:
-            // non-negative registers or negative primitive/string immediates.
-            i32 dst, callee, this_value, data_offset;
-        } call;
-
-        /** Locked canonical Math calls after exact Number proof and twin erasure. */
-        struct {
-            i32 dst, src, operation;
-        } math_unary_number;
-
-        struct {
-            i32 dst, left, right, operation;
-        } math_binary_number;
-
-        struct {
-            i32 dst, this_value, data_offset;
-            // Flags occupy bits 0..3, operation 4..23, and MalDirectBuiltinOp + 1 the top byte.
-            u32 operation;
-        } call_known;
-
-        struct {
-            i32 dst, data_offset;
-        } precise_number_sum;
-
-        struct {
-            i32 dst, prefix_length, part;
-            u32 following_quasi_length;
-        } string_concat_length;
-
-        struct {
-            i32 dst, data_offset;
-        } concat_strings;
-
-        struct {
-            i32 dst;
-            MalBuiltinError error;
-        } builtin_error;
-
-        struct {
-            i32 dst, left, right;
-            // Six option bits share the locale index word to preserve the 20-byte opcode ABI.
-            u32 locale_options;
-        } prepared_string_compare;
-
-        struct {
-            // callee and side data use the same tagged value operands as call.
-            i32 dst, callee, data_offset;
-        } construct;
-
-        /**
-         * Calls with spread arguments take a materialized arguments array.
-         */
-        struct {
-            i32 dst, callee, this_value, arguments_array;
-        } call_spread;
-
-        struct {
-            // Side data retains [iterable, prefix count, prefix registers] within the opcode ABI.
-            i32 dst, callee, this_value, data_offset;
-        } call_spread_iterable;
-
-        struct {
-            i32 dst, callee, data_offset;
-        } construct_spread_iterable;
-
-        // Side data: [receiver, start, flags, state, owning callee, prefix count, prefix].
-        struct {
-            i32 dst, callee, this_value, data_offset;
-        } call_rest_arguments;
-
-        struct {
-            i32 dst, callee, arguments_array;
-        } construct_spread;
-
-        struct {
-            i32 dst, parent, data_offset;
-        } construct_super;
-
-        struct {
-            i32 dst, parent;
-        } construct_super_forward;
-
-        struct {
-            i32 dst, parent, arguments_array;
-        } construct_super_spread;
-
-        struct {
-            i32 dst, parent, arguments_array, data_offset;
-        } construct_super_explicit;
-
-        struct {
-            i32 value;
-        } set_this;
-
-        struct {
-            i32 dst, left, right;
-            MalBinaryOp op;
-        } binary;
-
-        struct {
-            i32 dst, src;
-            MalUnaryOp op;
-        } unary;
-
-        struct {
-            i32 dst, src;
-            MalTypeofResult expected;
-            bool negated;
-        } typeof_compare;
-    } as;
-} MalInstruction;
-
-_Static_assert(sizeof(MalInstruction) == 20, "MalInstruction must remain densely packed");
-
-/**
- * Probe kinds are private, named, indexed, getter and setter. Named, getter and
- * setter probes carry a string constant and a property cache row in their side data.
- */
-static inline bool mal_vm_probe_read_kind_named(u8 kind) {
-    return kind == 1 || kind == 3 || kind == 4;
-}
-
-/**
- * Statically known protected instruction range. While the instruction pointer
- * is inside [start_ip, end_ip), a throw unwinds to handler_ip.
- */
-typedef struct MalExceptionHandler {
-    i32 start_ip;
-    i32 end_ip;
-    i32 handler_ip;
-} MalExceptionHandler;
-
-/**
- * Debug-info: one run in a function's position table. Instructions in
- * [start_ip, next entry's start_ip) map to source position `pos_id` (an index
- * into MalRuntimeImage.source_positions). Sorted ascending by start_ip; a frame's
- * position is the last entry with start_ip <= its instruction pointer.
- */
-typedef struct MalLineEntry {
-    i32 start_ip;
-    i32 pos_id;
-} MalLineEntry;
-
 typedef enum MalStackInitializer {
     MAL_STACK_INITIALIZER_NONE,
     MAL_STACK_INITIALIZER_INSTANCE,
@@ -945,8 +176,7 @@ typedef struct MalSourcePos {
 
 /**
  * Calling a generator function runs its parameter prologue eagerly, then the
- * MAL_OP_GENERATOR_START prologue instruction suspends and returns a generator
- * object instead of running the body.
+ * invocation suspends before the body and returns the generator object.
  */
 typedef enum MalFunctionKind {
     MAL_FUNCTION_KIND_NORMAL,
@@ -1057,19 +287,6 @@ typedef void (*MalNumericSortKernel)(MalValue *values, MalValue *scratch, f64 *k
 typedef bool (*MalRecordSortKernel)(
     MalValue *values, MalValue *scratch, void *keys, u32 count, u32 string_fields);
 
-enum {
-    MAL_ARGUMENT_SNAPSHOT_SOURCE_COUNT = -1,
-    MAL_ARGUMENT_SNAPSHOT_SOURCE_SCRATCH = -2,
-};
-
-/** One operation in a function's cycle-safe argument snapshot entry plan. */
-typedef struct MalArgumentSnapshotMove {
-    /** Negative means save source to scratch; the eventual destination is ~this. */
-    i32 destination;
-    /** Raw argument index, count sentinel, or scratch sentinel. */
-    i32 source;
-} MalArgumentSnapshotMove;
-
 typedef struct MalClosureCaptureValue {
     i32 owner_function_index;
     i32 captured_index;
@@ -1087,27 +304,14 @@ typedef struct MalFunction {
      * Pointer-sized fields lead the structure, followed by the i32 metadata and
      * packed flags. Functions live for the VM's lifetime and large programs can
      * carry thousands of them, so avoiding the former pointer-alignment holes is
-     * worthwhile. All producers use named fields; this is not a wire-format ABI.
+     * worthwhile.
      */
-    const MalArgumentSnapshotMove *argument_snapshot_plan;
-    const i32 *mapped_argument_slots;
     const MalClosureCaptureLayout *closure_captures;
-    const MalInstruction *instructions;
-    const i32 *instruction_data;
-    /**
-     * gc_safepoint_count [ip, offset] pairs sorted by IP, then one row
-     * [root_count, roots..., clear_count, clears...] per pair at its offset from
-     * the start of the array. Interpreted frames find their row at every helper
-     * and call boundary, so the index keeps that lookup logarithmic. Rows of
-     * jumps the loader removes stay in place, unreferenced.
-     */
-    const i32 *gc_safepoints;
-    const MalExceptionHandler *handlers;
+    const i32 *cache_seed_data;
     MalCompiledFunction compiled;
     /** Its entry for Numbers, or null. */
     MalNumbersFunction numbers;
     union {
-        const MalLineEntry *positions;
         const u16 *native_positions;
         /** The position id of the first entry with `consecutive_positions`; the others follow it. */
         i32 first_position;
@@ -1117,14 +321,6 @@ typedef struct MalFunction {
     MalFunctionKind kind;
     i32 parameter_count;
 
-    /** Number of leading raw-argument snapshot instructions run at frame entry. */
-    i32 argument_snapshot_count;
-
-    i32 argument_snapshot_plan_count;
-
-    /** Captured binding slot per mapped argument index; empty for unmapped functions. */
-    i32 mapped_argument_count;
-
     /**
      * Function.prototype.length: formal parameters before the first default
      * or rest parameter. parameter_count keeps the full formal count for the
@@ -1132,31 +328,17 @@ typedef struct MalFunction {
      */
     i32 length;
 
-    i32 register_count;
     i32 captured_count;
     /** -1 retains the dynamic chain; otherwise the immutable external-owner layout. */
     i32 closure_capture_owner_count;
-    /** -1 never retains; INT32_MAX always retains nonempty input; otherwise the
-     * largest static index whose absence requires the supplied argument slice. */
-    i32 argument_retention_limit;
-
     /** Dense VM-owned inline-cache rows used by this function's property sites. */
     i32 property_ic_count;
     /** Dense VM-owned shape memo rows used by this function's shaped literals. */
     i32 literal_shape_count;
-    i32 instruction_count;
-    i32 instruction_data_count;
+    i32 cache_seed_data_count;
 
-    i32 gc_safepoint_count;
-
-    i32 handler_count;
-
-    /**
-     * Debug-info (stack traces). file_index points into MalRuntimeImage.files;
-     * positions is a run-length position table (position_count entries) mapping
-     * instruction pointers to source positions. Native-only rows use a negative
-     * count and store only the position IDs, indexed by the published entry.
-     */
+    /** Debug information for stack traces. `file_index` indexes MalRuntimeImage.files.
+     * A negative position count gives the number of explicitly stored position IDs. */
     i32 file_index;
     i32 position_count;
 
@@ -1171,10 +353,6 @@ typedef struct MalFunction {
     bool binds_sloppy_this;
     /** Whether any activation can retain supplied arguments after entry. */
     bool needs_arguments;
-    bool mapped_arguments;
-    /** False for loader-provided metadata that cannot prove semantic completeness. */
-    bool gc_safepoints_trusted;
-
     /**
      * A derived class constructor. Its `this` is uninitialized (the EMPTY
      * sentinel) until super() binds it, so the construct site allocates no eager
@@ -1200,67 +378,11 @@ typedef struct MalFunction {
      */
     bool has_prototype;
 
-    /** Interpreter calls that can adopt a value-stack window without allocating. */
-    bool inline_interp_call;
-
     /** The compiled entry also takes arguments in registers; see MAL_COMPILED_REGISTER_ARGUMENTS. */
     bool takes_register_arguments;
     /** No activation can tell whether arguments after the declared parameters were passed. */
     bool ignores_further_arguments;
 } MalFunction;
-
-static_assert(sizeof(MalFunction) <= (MAL_PROFILE ? 176 : 168),
-              "function metadata outgrew its packed layout");
-
-/* The [root_count, roots..., clear_count, clears...] row for an exact safepoint at
- * `ip`, or nullptr when the function records none there. */
-static inline const i32 *mal_function_gc_safepoint_row(const MalFunction *function, i32 ip) {
-    const i32 *index = function->gc_safepoints;
-    i32 low = 0;
-    i32 high = function->gc_safepoint_count;
-    while (low < high) {
-        i32 middle = (i32) (((u32) low + (u32) high) >> 1);
-        i32 middle_ip = index[2 * middle];
-        if (middle_ip == ip) return index + index[2 * middle + 1];
-        if (middle_ip < ip) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    return nullptr;
-}
-
-/* Static native rows omit bytecode fields. The VM expands them before execution. */
-typedef struct MalNativeFunction {
-    const i32 *mapped_argument_slots;
-    const MalClosureCaptureLayout *closure_captures;
-    const i32 *instruction_data;
-    MalCompiledFunction compiled;
-    const u16 *positions;
-    i32 name_string_index;
-    MalFunctionKind kind;
-    i32 parameter_count;
-    i32 mapped_argument_count;
-    i32 length;
-    i32 register_count;
-    i32 captured_count;
-    i32 closure_capture_owner_count;
-    i32 argument_retention_limit;
-    i32 property_ic_count;
-    i32 literal_shape_count;
-    i32 instruction_data_count;
-    i32 file_index;
-    i32 position_count;
-    bool strict;
-    bool needs_arguments;
-    bool mapped_arguments;
-    bool is_derived_constructor;
-    bool is_class_constructor;
-    u8 constructor_slot_reserve;
-    bool has_prototype;
-} MalNativeFunction;
-static_assert(sizeof(MalNativeFunction) <= 104, "native function metadata outgrew its layout");
 
 typedef struct MalPreparedValue {
     struct MalPreparedValue *next;
@@ -1383,10 +505,7 @@ typedef enum MalEnginePolicy {
 
 typedef struct MalRuntimeImage {
     i32 function_count;
-    union {
-        const MalFunction *functions;
-        const MalNativeFunction *native_functions;
-    };
+    const MalFunction *functions;
 
     /** MalEnginePolicy bits. Only the image an isolate starts from sets its policy. */
     u32 engine_policy;
@@ -1398,8 +517,6 @@ typedef struct MalRuntimeImage {
      * stacks. Precise images publish shadow-frame roots. */
     bool conservative_stack_roots;
     bool compiled_entry_polls;
-    /** Fixed native rows are widened once when the VM adopts the image. */
-    bool native_function_rows;
     /** The entry evaluates inside the ES module loader's microtask checkpoint. */
     bool module_entry;
     /** Whether `read_source_position` stands for the table of positions. */
@@ -1419,8 +536,7 @@ typedef struct MalRuntimeImage {
     /**
      * Immortal string constants baked into the program image (static storage,
      * EXTERNAL code units). Hashes are computed lazily by mal_string_hash, so the
-     * array is not const. CREATE_STRING and property-key loads hand back a pointer
-     * to one of these instead of allocating per execution.
+     * array is not const. Property-key loads reuse these constants.
      */
     i32 string_constant_count;
     MalString *string_constants;
@@ -1487,13 +603,6 @@ typedef struct MalRuntimeImage {
      */
     i32 host_install_count;
     const MalHostInstall *host_installs;
-
-    /** Entry point for images that execute register bytecode. */
-    void (*interpret)(MalVm *vm, i32 target_frame_count
-#if MAL_REALMS
-        , MalRealm *outer_realm
-#endif
-    );
 } MalRuntimeImage;
 
 static inline bool mal_image_source_position(
@@ -1852,24 +961,6 @@ MalValue mal_realm_global(const MalRealm *realm);
 #define MAL_GLOBAL_PROPERTY_CACHE_BITS 10
 #define MAL_GLOBAL_PROPERTY_CACHE_SIZE (1u << MAL_GLOBAL_PROPERTY_CACHE_BITS)
 
-#define MAL_INTERP_CALL_CACHE_BITS 10
-#define MAL_INTERP_CALL_CACHE_SIZE (1u << MAL_INTERP_CALL_CACHE_BITS)
-
-/**
- * One entry in the interpreter's bounded direct-mapped call cache. The callee
- * value is an unrooted identity guard, not an owning reference: heap_epoch must
- * match before it is trusted, closing the freed-cell/reuse ABA hole. Function
- * rows are always re-derived from callee_function_index because eval can realloc
- * the runtime image's function table.
- */
-typedef struct MalInterpCallCacheEntry {
-    MalValue callee;
-    i32 caller_function_index;
-    i32 call_ip;
-    i32 callee_function_index;
-    u32 heap_epoch;
-} MalInterpCallCacheEntry;
-
 /**
  * A VM-owned direct-mapped cache for global-object own dictionary entries. It
  * retains entry identity, never a property value; users validate every field and
@@ -2111,10 +1202,8 @@ typedef struct MalVm {
 
     /**
      * Native (compiled-backend) call frames, for stack traces — see
-     * MalNativeFrame. Each compiled entry pushes its own row, so the row count is
-     * also the compiled nesting depth: interpreted recursion is bounded by the
-     * value stack, compiled recursion by MAL_NATIVE_CALL_DEPTH_LIMIT rows. The
-     * array is allocated once at that capacity and never moves, so a running entry
+     * MalNativeFrame. The array is allocated at MAL_NATIVE_CALL_DEPTH_LIMIT and
+     * never moves, so a running entry
      * keeps a pointer to its own row.
      */
     MalNativeFrame *native_frames;
@@ -2123,8 +1212,6 @@ typedef struct MalVm {
     /** Innermost compiled-function root frame; a field, not a thread-local, so
      * generated prologues and epilogues need no thread-local lookup. */
     struct MalRootFrame *root_frame_head;
-    /** Interpreted-frame entry counter; see MalVmFrame.enter_seq. */
-    u64 frame_seq;
     /**
      * The isolate's state of code an embedder compiled ahead of time, such as its
      * property caches, which the image's `initialize_isolate` attaches and whose
@@ -2149,18 +1236,7 @@ typedef struct MalVm {
      * nodes must leave it unchanged.
      */
     MalValue known_primordial_values[MAL_KNOWN_PRIMORDIAL_CAPACITY];
-    /**
-     * Per known operation, the Math kernel its loaded primordial runs, resolved by an
-     * interpreted CALL_KNOWN: a unary operation, `MAL_VM_KNOWN_MATH_BINARY` plus a
-     * binary one, -1 for none, or 0 while unresolved.
-     */
-    i8 known_math_operations[MAL_KNOWN_OPERATION_CAPACITY];
 #endif
-    /**
-     * The DataView accessor an interpreted call matched last, tested before scanning
-     * the accessor callbacks; a loop seldom alternates between accessors.
-     */
-    u8 data_view_accessor_hint;
     const MalRuntimeImage *runtime_image;
 
     /** Initial immutable string table retained for native code's direct constants. */
@@ -2291,9 +1367,6 @@ typedef struct MalVm {
     void (*ffi_callbacks_shutdown)(MalVm *vm);
     /** Library callbacks that entered this VM; bindings compare it around a C call. */
     u64 ffi_reentries;
-
-    /** Bounded plain interpreted-function call cache; see vm_ops.c. */
-    MalInterpCallCacheEntry *interp_call_cache;
 
     /** Bounded cache indexed by runtime-image string index; see vm_ops.c. */
     MalGlobalPropertyCacheEntry *global_property_cache;
@@ -2535,25 +1608,10 @@ typedef struct MalVm {
         bool upper;
     } string_case_cache[128];
 
-    /**
-     * Contiguous register/argument storage for non-suspendable frames. Each such
-     * frame carves a window [stack_base, stack_base+slots); return pops it by
-     * restoring value_stack_size. Fixed capacity — overflow throws a RangeError
-     * ("Maximum call stack size exceeded") — so it never reallocates and the
-     * register/argument pointers held by live frames stay valid. Generator and
-     * (later) async activations live on the heap instead, since they outlive the
-     * synchronous stack across suspends, and so do not use this.
-     */
+    /** Fixed-capacity argument staging keeps every borrowed vector stable across reentry. */
     MalValue *value_stack;
     i32 value_stack_size;
     i32 value_stack_capacity;
-
-    struct MalVmFrame *frames;
-    i32 frame_count;
-    i32 frame_capacity;
-
-    // Saturation makes every prepared-prefix comparison miss instead of wrapping.
-    u64 service_epoch;
 
     /** Active nested Proxy meta-object dispatches; bounds recursive Proxy chains. */
     i32 proxy_dispatch_depth;
@@ -3124,7 +2182,7 @@ static inline bool mal_vm_enter_compiled(MalVm *vm, i32 function_index) {
 bool mal_vm_innermost_compiled_frame(MalVm *vm, MalNativeFrame *out);
 /** The innermost visible compiled JavaScript function on the running stack, or -1. */
 i32 mal_vm_innermost_compiled_function(MalVm *vm);
-/** The innermost JavaScript function on the running stack, interpreted or compiled, or -1. */
+/** The innermost JavaScript function on the running stack, or -1. */
 i32 mal_vm_innermost_function(MalVm *vm);
 
 /** Source position id of entry `entry` in a function's position table, or -1 outside it. */
@@ -3137,7 +2195,7 @@ static inline i32 mal_function_position_entry_id(const MalFunction *function, i3
         return id == UINT16_MAX ? -1 : (i32) id;
     }
     if (entry >= count) return -1;
-    return function->consecutive_positions ? function->first_position + entry : function->positions[entry].pos_id;
+    return function->consecutive_positions ? function->first_position + entry : -1;
 }
 
 static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFrame *frame) {
@@ -3206,137 +2264,35 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace);
 typedef struct MalGeneratorObject MalGeneratorObject;
 typedef struct MalAsyncFunctionState MalAsyncFunctionState;
 
+/** The suspended state restored by a generator or async body. */
 typedef struct MalVmFrame {
-    /*
-     * Fields are grouped 8-byte members first, then the i32 cluster, then the
-     * lone bool, so a per-call frame carries no interior padding (it is on the
-     * interpreter's hot frame stack and embedded in every generator).
-     */
-    MalVm *vm;
-    /** Resolved by function index for the interpreter dispatch loop. */
     const MalFunction *function;
     MalValue *registers;
     MalValue *arguments;
     MalValue this_value;
-    union {
-        MalValue arguments_object;
-        // Compiled bodies root their arguments object as a local. The static mask
-        // covers every spill state; nullptr means every snapshot slot is traced.
-        const u32 *compiled_trace_mask;
-    };
-
-    /**
-     * The function object that was called to push this frame (undefined for the
-     * top-level frame). GENERATOR_START reads its .prototype for the generator
-     * instance's [[Prototype]].
-     */
+    /** A null trace mask means every snapshot slot is traced. */
+    const u32 *compiled_trace_mask;
     MalValue callee;
-
-    /**
-     * The coroutine owning this frame's storage. Its heap type distinguishes a
-     * public generator object from an ordinary async function's hidden activation.
-     */
     union {
         MalGeneratorObject *generator;
         struct MalAsyncFunctionState *async_function;
         MalHeapHeader *coroutine;
     };
-
-    /**
-     * Own captured-slot node when the function has captured slots, otherwise
-     * the callee's creation environment passed through for chain walks.
-     */
     MalEnv *env;
-
-    /**
-     * The new.target for this activation: the constructor when invoked through
-     * `new`/construct, undefined for an ordinary call. LOAD_NEW_TARGET reads it.
-     */
-    MalValue new_target;
-
-    /**
-     * Monotonic sequence number assigned when this frame was pushed (or a
-     * generator/async frame resumed); it identifies one activation of a reused slot.
-     */
-    u64 enter_seq;
-
 #if MAL_REALMS
-    /**
-     * The realm this activation runs in, stamped when the frame is pushed (from the
-     * callee's owning realm, via the current realm at push time). The shared
-     * interpreter loop re-enters this frame's realm at the top of every dispatch, so
-     * a RETURN or exception unwind that exposes a caller/handler frame automatically
-     * restores that frame's realm — no separate save/restore in the loop body.
-     */
     MalRealm *realm;
 #endif
-
     i32 function_index;
     i32 argument_count;
-
-    /**
-     * For a value-stack frame, the value_stack_size to restore when this frame
-     * is torn down (also the base of its register/argument window). -1 marks a
-     * heap-resident activation (generators/async): its registers and arguments
-     * are owned heap buffers, freed on teardown rather than popped off the stack.
-     */
-    i32 stack_base;
-
     i32 instruction_pointer;
-    /** Published operation IP while execution is inside a GC-capable boundary. */
-    i32 gc_safepoint_ip;
-    // Compiled coroutines have no interpreter caller; their storage/IP contract uses this space.
-    union {
-        struct {
-            i32 return_register;
-            /** An in-loop call uses the preceding frame as its caller. */
-            i32 caller_frame_index;
-        };
-        struct {
-            i32 compiled_register_count;
-            /** One past the suspending site's entry in the function's position table. */
-            i32 compiled_suspend_position_entry;
-        };
-    };
-    bool is_compiled;
-    /**
-     * Construct frames replace non-object return values with this_value.
-     */
-    bool is_construct;
-#if !MAL_NATIVE_FRAME_WALK
-    /**
-     * Native rows live when this frame was pushed or resumed. Both frame stacks are
-     * LIFO, so native row n is older than this frame exactly when n < native_depth;
-     * stack-trace capture merges the stacks by it. See mal_vm_capture_stack.
-     */
-    u16 native_depth;
-#endif
+    i32 compiled_register_count;
+    /** One past the suspension site's entry in the source position table. */
+    i32 compiled_suspend_position_entry;
 } MalVmFrame;
 
-static_assert(sizeof(MalVmFrame) <= (MAL_REALMS ? 144 : 136),
-              "interpreter frame outgrew its packed layout");
-
-#if MAL_NATIVE_FRAME_WALK
-/*
- * A walked build keeps, after a frame stack's frames in the same allocation, the
- * frame pointer of the C function that pushed or resumed each frame. Every compiled
- * frame that activation later runs lies strictly below it and every older one at or
- * above it, so stack-trace capture merges the two stacks by it.
- */
-#define mal_vm_frame_storage_bytes(capacity) \
-    ((usize) (capacity) * (sizeof(MalVmFrame) + sizeof(uptr)))
-#define mal_vm_frame_native_positions(vm) ((uptr *) ((vm)->frames + (vm)->frame_capacity))
-// Inlined into its caller this reads the next frame up, which still orders correctly.
-#define mal_vm_frame_mark_native_position(vm, index) \
-    (mal_vm_frame_native_positions(vm)[index] = \
-        *(const uptr *) __builtin_frame_address(0))
-#else
-#define mal_vm_frame_storage_bytes(capacity) ((usize) (capacity) * sizeof(MalVmFrame))
-#define mal_vm_frame_mark_native_position(vm, index) \
-    ((vm)->frames[index].native_depth = (u16) (vm)->native_frame_count)
-#endif
-
-typedef MalVmFrame MalCallable;
+typedef struct MalCallable {
+    i32 function_index;
+} MalCallable;
 
 /**
  * Initialize one isolate through ordered engine, program-adoption, execution,
@@ -3390,11 +2346,8 @@ static inline void mal_vm_run_host_installs(MalVm *vm, const MalHostLaunchContex
 
 void mal_vm_free(MalVm *vm);
 
-/** Allocate a captured-slot environment node (parent chain + `count` slots
- * initialized to undefined) as a GC cell. Used by both the interpreter and
- * compiled code to build a function's per-activation env. May trigger a
- * collection: the caller must have rooted `parent` and any live frame slots
- * before calling (the compiled prologue publishes its root frame first). */
+/** Allocate a traced environment with `count` slots initialized to undefined.
+ * The caller roots `parent` and its live values across allocation. */
 MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
 
 // A new block scope's chain certificate: one more than the function chain directly
@@ -3410,9 +2363,8 @@ static inline u16 mal_env_block_chain_length(const MalEnv *parent) {
 
 /**
  * A parentless environment of compiled code, such as a lexical cell or a closure's
- * capture vector, with every slot holding `value`. Its negative scope id matches no
- * bytecode capture operation. Same collection contract as mal_env_new; a heap
- * `value` must stay rooted until the call returns.
+ * capture vector, with every slot holding `value`. An incoming heap value must
+ * stay rooted across allocation.
  */
 static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
     MalVm *vm, i32 count, MalValue value
@@ -3474,49 +2426,19 @@ MalCallable *mal_vm_create_callable(MalVm *vm, i32 function_index);
 
 void mal_vm_free_callable(MalCallable *callable);
 
-/**
- * Push an activation for the given function. The caller must have placed the
- * arg_count arguments in the top arg_count slots of the value stack (the callee
- * adopts that region as its register window). Returns false without pushing when
- * the value stack would overflow (a RangeError is left pending in that case);
- * callers must not touch vm->frames[frame_count - 1] when it returns false.
- */
-bool mal_vm_push_function_frame(
-    MalVm *vm,
-    i32 function_index,
-    MalEnv *creation_env,
-    MalValue this_value,
-    i32 arg_count,
-    i32 return_register,
-    i32 caller_frame_index
-);
-
 void mal_vm_run(MalVm *vm, MalCallable *callable);
 /** Evaluate a linked image in the current job, leaving callbacks queued for its importer. */
 void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable);
-void mal_vm_interpret(MalVm *vm, i32 target_frame_count
-#if MAL_REALMS
-    , MalRealm *outer_realm
-#endif
-);
 bool mal_vm_check_entry_evaluation(MalVm *vm);
 
-/**
- * Resume a suspended generator: reattach its frame, deliver the sent value to
- * the pending yield's resume register, and run until it yields, returns, or
- * throws. Afterwards the generator state distinguishes a yield (SUSPENDED_YIELD,
- * with yielded_value set) from completion (COMPLETED, with the return value in
- * vm->completion.value); a throw leaves vm->completion as THROW and marks the
- * generator COMPLETED.
- */
+/** Resume a suspended coroutine until it yields, returns, awaits or throws. */
 /** The driver roots the owner and incoming value across entry, which can poll. */
 void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_value, i32 resume_mode);
 
 /**
  * Reject an ordinary [[Call]] entry into an ECMAScript class constructor.
  * Callers invoke this after entering (or proving they are already in) the
- * resolved callee realm and before entering either a compiled body or an
- * interpreted frame.
+ * resolved callee realm and before entering the body.
  */
 bool mal_vm_require_ordinary_call_target(
     MalVm *vm,
@@ -3752,34 +2674,8 @@ MalCompletion mal_vm_call_function_call_direct(
 );
 
 /**
- * Push a bytecode frame for `function_index` and run it to completion, marshaling
- * `args` onto the top of the value stack as the callee's incoming window, and
- * returning the result (vm->completion carries a throw out). Unlike
- * mal_vm_call_value / the call dispatchers this ALWAYS interprets, ignoring
- * function->compiled: it is the bail target for a native-backend function whose
- * entry-guard speculation failed, where re-dispatching (which honors .compiled)
- * would re-enter the same compiled function and loop forever. `callee` sets
- * frame.callee (for generator .prototype); when `new_target` is an object the
- * frame runs as a construct (is_construct, for a constructor bail).
- */
-MalValue mal_vm_interpret_function(
-    MalVm *vm,
-    i32 function_index,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue new_target,
-    MalEnv *env
-);
-
-/** Run eval with private entry context and innermost-first dynamic records. */
-MalValue mal_vm_run_entry_with_scope(MalVm *vm, i32 function_index, MalValue context,
-    MalValue records, MalValue this_value, MalValue new_target);
-
-/**
  * `new callee(args)` as a value: allocate the instance, run the constructor
- * (compiled, interpreted, or native) to completion, and return its result (a
+ * to completion and return its result (a
  * non-object body completion becomes the instance). The construct analogue of
  * mal_vm_call_value, used by the native backend's CONSTRUCT.
  */

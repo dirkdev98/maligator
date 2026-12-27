@@ -211,8 +211,8 @@ gh workflow run release-packages.yml --ref <branch> -f linker=true # all three
 ## Products and placement
 
 A native product is an executable: the program's object files linked against a runtime
-pack. A portable product is an image that a prebuilt runner loads and interprets. Tests
-use it to compare the interpreter with native code, and only the driver builds it:
+pack. The driver builds portable images for a prebuilt runner. Tests compare execution
+through the portable executor with native code:
 
 ```shell
 npm run driver -- build entry.ts --product portable -o entry.image

@@ -48,8 +48,6 @@ typedef struct MalGeneratorAsyncData {
 /** The owner heap type selects the promise/yield and awaiter/queue link fields. */
 typedef struct MalCoroutineActivation {
     MalVmFrame frame;
-    i32 resume_value_register;
-    i32 resume_mode_register;
     union {
         MalValue yielded_value;
         MalValue promise;
@@ -71,8 +69,7 @@ typedef struct MalCoroutineActivation {
 } MalCoroutineActivation;
 
 /**
- * Public generators own their activation and JavaScript object storage. Suspended
- * buffers transfer between the activation and VM frames until completion.
+ * A generator owns its object storage and the snapshot needed at its next resume.
  */
 struct MalGeneratorObject {
     MalObject object;

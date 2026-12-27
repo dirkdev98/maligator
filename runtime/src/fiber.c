@@ -163,9 +163,6 @@ MalFiber *mal_fiber_create(
     f->exec.value_stack = malloc(sizeof(MalValue) * (usize) value_stack_capacity);
     f->exec.value_stack_capacity = value_stack_capacity;
     f->exec.value_stack_size = 0;
-    f->exec.frames = malloc(mal_vm_frame_storage_bytes(MAL_FIBER_DEFAULT_FRAMES));
-    f->exec.frame_capacity = MAL_FIBER_DEFAULT_FRAMES;
-    f->exec.frame_count = 0;
     f->exec.native_frames = nullptr;
     f->exec.native_frame_count = 0;
     f->exec.native_frame_capacity = 0;
@@ -173,7 +170,6 @@ MalFiber *mal_fiber_create(
     f->exec.exact_script_call = nullptr;
     f->exec.stack_limit = (uptr) base + page + MAL_FIBER_STACK_MARGIN;
     f->exec.gc_native_frames = 0;
-    f->exec.frame_seq = 0;
     f->exec.completion = (MalCompletion) {
         .kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     /* A newly spawned execution inherits the context active at creation. */
@@ -220,7 +216,6 @@ void mal_fiber_destroy(MalVm *vm, MalFiber *fiber) {
 
     if (!fiber->is_main) {
         free(fiber->exec.value_stack);
-        free(fiber->exec.frames);
         free(fiber->exec.native_frames);
     }
     if (fiber->stack_base != nullptr) {
@@ -240,9 +235,6 @@ void mal_fiber_save_exec(MalFiber *f, MalVm *vm) {
     f->exec.value_stack = vm->value_stack;
     f->exec.value_stack_size = vm->value_stack_size;
     f->exec.value_stack_capacity = vm->value_stack_capacity;
-    f->exec.frames = vm->frames;
-    f->exec.frame_count = vm->frame_count;
-    f->exec.frame_capacity = vm->frame_capacity;
     f->exec.native_frames = vm->native_frames;
     f->exec.native_frame_count = vm->native_frame_count;
     f->exec.native_frame_capacity = vm->native_frame_capacity;
@@ -250,7 +242,6 @@ void mal_fiber_save_exec(MalFiber *f, MalVm *vm) {
     f->exec.exact_script_call = vm->exact_script_call;
     f->exec.stack_limit = vm->stack_limit;
     f->exec.gc_native_frames = vm->gc_native_frames;
-    f->exec.frame_seq = vm->frame_seq;
     f->exec.completion = vm->completion;
     f->exec.async_context = vm->async_context;
     f->exec.async_execution = vm->async_execution;
@@ -265,9 +256,6 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
     vm->value_stack = f->exec.value_stack;
     vm->value_stack_size = f->exec.value_stack_size;
     vm->value_stack_capacity = f->exec.value_stack_capacity;
-    vm->frames = f->exec.frames;
-    vm->frame_count = f->exec.frame_count;
-    vm->frame_capacity = f->exec.frame_capacity;
     vm->native_frames = f->exec.native_frames;
     vm->native_frame_count = f->exec.native_frame_count;
     vm->native_frame_capacity = f->exec.native_frame_capacity;
@@ -276,7 +264,6 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
     vm->stack_limit = f->exec.stack_limit;
     mal_vm_sync_entry_stack_limit(vm);
     vm->gc_native_frames = f->exec.gc_native_frames;
-    vm->frame_seq = f->exec.frame_seq;
     vm->completion = f->exec.completion;
     vm->async_context = f->exec.async_context;
     vm->async_execution = f->exec.async_execution;

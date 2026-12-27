@@ -114,18 +114,6 @@ static void mal_profile_terminate_signal(int signal_number) {
     mal_profile_request_owner_safepoint();
 }
 
-#if !MAL_NATIVE_FRAME_WALK
-static i32 mal_profile_position_for(const MalFunction *function, i32 ip) {
-    i32 found = -1;
-    for (i32 index = 0; index < function->position_count; index++) {
-        if (function->positions[index].start_ip > ip) break;
-        found = function->positions[index].pos_id;
-    }
-    return found;
-}
-
-#endif
-
 static bool mal_profile_grow(
     void **items, u32 *capacity, u32 needed, u32 maximum, usize item_size
 ) {
@@ -181,7 +169,7 @@ static MalProfileStackCopy mal_profile_copy_stack(MalProfileState *state, MalVm 
     for (i32 index = 0; index < vm->native_frame_count; index++) {
         if (!mal_native_frame_hidden(&vm->native_frames[index])) visible_native++;
     }
-    u32 total = (u32) vm->frame_count + visible_native;
+    u32 total = visible_native;
     u32 target = total > MAL_PROFILE_MAX_STACK ? MAL_PROFILE_MAX_STACK : total;
     u32 omission_flags = total > target ? MAL_PROFILE_FRAME_DEPTH_TRUNCATED : 0;
     u32 available = MAL_PROFILE_MAX_FRAMES - state->frame_count;
@@ -200,32 +188,12 @@ static MalProfileStackCopy mal_profile_copy_stack(MalProfileState *state, MalVm 
     u32 start = state->frame_count;
     u32 skip = total - target;
     u32 seen = 0;
-    i32 interpreted = 0;
-    i32 native = 0;
-    while ((interpreted < vm->frame_count || native < vm->native_frame_count) &&
-           state->frame_count - start < target) {
-        while (native < vm->native_frame_count &&
-               mal_native_frame_hidden(&vm->native_frames[native])) native++;
-        bool take_interpreted = interpreted < vm->frame_count;
-        if (take_interpreted && native < vm->native_frame_count) {
-            take_interpreted = native >= vm->frames[interpreted].native_depth;
-        }
-        i32 function_index;
-        i32 position_id;
-        if (take_interpreted) {
-            MalVmFrame *frame = &vm->frames[interpreted++];
-            function_index = frame->function_index;
-            i32 ip = frame->instruction_pointer - 1;
-            position_id = mal_profile_position_for(frame->function, ip);
-        } else {
-            MalNativeFrame *frame = &vm->native_frames[native++];
-            function_index = frame->function_index;
-            position_id = mal_vm_native_frame_pos_id(vm, frame);
-        }
-        if (seen++ < skip) continue;
+    for (i32 native = 0; native < vm->native_frame_count && state->frame_count - start < target; native++) {
+        const MalNativeFrame *frame = &vm->native_frames[native];
+        if (mal_native_frame_hidden(frame) || seen++ < skip) continue;
         MalProfileFrame *output = &state->frames[state->frame_count++];
-        output->function_index = function_index;
-        output->position_id = position_id;
+        output->function_index = frame->function_index;
+        output->position_id = mal_vm_native_frame_pos_id(vm, frame);
     }
     u32 count = state->frame_count - start;
     u32 omitted = total - count;

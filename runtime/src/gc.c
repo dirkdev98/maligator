@@ -1897,49 +1897,22 @@ void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count, const u32
     for (i32 slot = 0; slot < slot_count; slot++) registers[slot] = MAL_VALUE_UNDEFINED;
 }
 
-static bool mal_gc_visit_exact_frame_registers(
-    MalVmFrame *frame,
-    MalGcFrameValueVisitor visit) {
-    const MalFunction *function = frame->function;
-    if (function == nullptr || !function->gc_safepoints_trusted ||
-        frame->gc_safepoint_ip < 0 || frame->registers == nullptr) {
-        return false;
-    }
-    const i32 *row = mal_function_gc_safepoint_row(function, frame->gc_safepoint_ip);
-    if (row == nullptr) return false;
-    i32 root_count = *row++;
-    for (i32 root = 0; root < root_count; root++) {
-        visit(frame->registers[row[root]]);
-    }
-    return true;
-}
-
 static void mal_gc_visit_frame_registers(
     MalVmFrame *frame,
     MalGcFrameValueVisitor visit) {
     if (frame->function == nullptr || frame->registers == nullptr) {
         return;
     }
-    if (frame->is_compiled) {
-        mal_gc_visit_snapshot_registers(
-            frame->registers, frame->compiled_register_count, frame->compiled_trace_mask, visit);
-        return;
-    }
-    if (mal_gc_visit_exact_frame_registers(frame, visit)) return;
-    for (i32 register_index = 0; register_index < frame->function->register_count; register_index++) {
-        visit(frame->registers[register_index]);
-    }
+    mal_gc_visit_snapshot_registers(
+        frame->registers, frame->compiled_register_count, frame->compiled_trace_mask, visit);
 }
 
-/** Trace an interpreter / generator activation frame. */
 static void mal_gc_trace_frame_metadata_in(MalGcThreadContext *ctx, MalVmFrame *frame) {
     // An ignored result promise must not release an activation still executing here.
     if (frame->coroutine != nullptr) mal_gc_shade_in(ctx, frame->coroutine);
     mal_gc_mark_values_in(ctx, frame->arguments, frame->argument_count);
     mal_gc_mark_value_in(ctx, frame->this_value);
-    if (!frame->is_compiled) mal_gc_mark_value_in(ctx, frame->arguments_object);
     mal_gc_mark_value_in(ctx, frame->callee);
-    mal_gc_mark_value_in(ctx, frame->new_target);
     mal_gc_trace_env_in(ctx, frame->env);
 }
 
@@ -1948,12 +1921,8 @@ static void mal_gc_trace_frame_in(MalGcThreadContext *ctx, MalVmFrame *frame) {
     mal_gc_trace_frame_metadata_in(ctx, frame);
 }
 
-static void mal_gc_trace_frame(MalVmFrame *frame) {
-    mal_gc_trace_frame_in(&g_gc_thread, frame);
-}
-
-/* SATB teardown/resume shade: see gc.h. Mirrors mal_gc_trace_frame but records
- * each edge into the SATB snapshot instead of marking. Only reached while marking
+/* SATB teardown/resume shade: see gc.h. Mirrors mal_gc_trace_frame_in but records
+ * each edge into the SATB snapshot. Only reached while marking
  * is active (call sites gate on mal_gc_marking_active). Compact lexical links are
  * frame-owned edges, so record the full chain before the frame disappears. */
 void mal_gc_satb_shade_frame(MalVmFrame *frame) {
@@ -1967,9 +1936,7 @@ void mal_gc_satb_shade_frame(MalVmFrame *frame) {
         }
     }
     mal_gc_satb_record(frame->this_value);
-    if (!frame->is_compiled) mal_gc_satb_record(frame->arguments_object);
     mal_gc_satb_record(frame->callee);
-    mal_gc_satb_record(frame->new_target);
     mal_gc_satb_record_env(frame->env);
 }
 
@@ -2021,12 +1988,7 @@ static void mal_gc_trace_coroutine_frame_in(
         }
         frame->function = mal_vm_function(ctx->vm, frame->function_index);
     }
-    // The active interpreter owns the advancing safepoint row, not this snapshot.
-    if (state == MAL_GENERATOR_EXECUTING && !frame->is_compiled) {
-        mal_gc_trace_frame_metadata_in(ctx, frame);
-    } else {
-        mal_gc_trace_frame_in(ctx, frame);
-    }
+    mal_gc_trace_frame_in(ctx, frame);
 }
 
 /*
@@ -2674,7 +2636,7 @@ static void mal_gc_note_rooted_jobs(MalJobQueue *queue) {
 }
 
 /*
- * Scan one fiber's execution slice: its value stack, interpreter frames, current
+ * Scan one fiber's staged arguments and current
  * completion, and its GC root chains (compiled-frame shadow stack + transient
  * root spans). For the *running* fiber these come from the live MalVm fields + the
  * global root-chain heads; for a *suspended* fiber they come from its saved slice
@@ -2684,49 +2646,10 @@ static void mal_gc_note_rooted_jobs(MalJobQueue *queue) {
 static void mal_gc_scan_fiber_exec(
     MalValue *value_stack,
     i32 value_stack_size,
-    MalVmFrame *frames,
-    i32 frame_count,
     MalValue completion_value,
     MalRootFrame *root_frame_head,
     MalRootSpan *root_span_head) {
-    i32 stack_cursor = 0;
-    bool exact_stack_windows = true;
-    for (i32 i = 0; i < frame_count; i++) {
-        const MalVmFrame *frame = &frames[i];
-        if (frame->stack_base < 0) continue;
-        if (frame->function == nullptr) {
-            exact_stack_windows = false;
-            break;
-        }
-        i32 retained_arguments = frame->arguments == nullptr ? 0 : frame->argument_count;
-        i64 frame_end = (i64) frame->stack_base + retained_arguments +
-            frame->function->register_count;
-        if (frame->stack_base < stack_cursor ||
-            frame_end < frame->stack_base || frame_end > value_stack_size) {
-            exact_stack_windows = false;
-            break;
-        }
-        stack_cursor = (i32) frame_end;
-    }
-    if (!exact_stack_windows) {
-        mal_gc_mark_values(value_stack, value_stack_size);
-    } else {
-        stack_cursor = 0;
-        for (i32 i = 0; i < frame_count; i++) {
-            const MalVmFrame *frame = &frames[i];
-            if (frame->stack_base < 0) continue;
-            mal_gc_mark_values(
-                value_stack + stack_cursor,
-                frame->stack_base - stack_cursor);
-            i32 retained_arguments = frame->arguments == nullptr ? 0 : frame->argument_count;
-            stack_cursor = frame->stack_base + retained_arguments +
-                frame->function->register_count;
-        }
-        mal_gc_mark_values(value_stack + stack_cursor, value_stack_size - stack_cursor);
-    }
-    for (i32 i = 0; i < frame_count; ++i) {
-        mal_gc_trace_frame(&frames[i]);
-    }
+    mal_gc_mark_values(value_stack, value_stack_size);
     mal_gc_mark_value(completion_value);
     for (MalRootFrame *frame = root_frame_head; frame != nullptr; frame = frame->prev) {
         i32 slot_count = frame->desc->slot_count;
@@ -2957,8 +2880,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
     mal_gc_scan_fiber_exec(
         vm->value_stack,
         vm->value_stack_size,
-        vm->frames,
-        vm->frame_count,
+
         vm->completion.value,
         vm->root_frame_head,
         mal_root_span_head);
@@ -2972,8 +2894,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
         mal_gc_scan_fiber_exec(
             f->exec.value_stack,
             f->exec.value_stack_size,
-            f->exec.frames,
-            f->exec.frame_count,
+
             f->exec.completion.value,
             f->exec.root_frame_head,
             f->exec.root_span_head);
@@ -5309,8 +5230,6 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
 static void gc_safepoint_step(MalVm *vm);
 
 void mal_gc_safepoint(MalVm *vm) {
-    // Invalidate retained read relationships before any service or re-entry.
-    if (vm->service_epoch < 9007199254740991ULL) vm->service_epoch++;
     mal_gc_pause_with_native_roots(vm, gc_safepoint_step);
     // Preemption: this is a safe point to switch fibers (no un-rooted native frame is
     // live — the gate in the step). It runs after the pause so a collection never
@@ -5323,9 +5242,8 @@ void mal_gc_safepoint(MalVm *vm) {
 }
 
 static void gc_safepoint_step(MalVm *vm) {
-    // Only safe to collect when no native builtin is active: it may hold derived
-    // pointers into buffers whose owners it no longer references. Compiled frames
-    // are fine; all other live state is in the interpreter frames + value stack.
+    // An unrooted builtin may hold a derived pointer after losing its owner.
+    // Wait until it returns or publishes roots for the temporaries it retains.
 	if (vm->gc_native_frames != 0) {
 		return;
 	}

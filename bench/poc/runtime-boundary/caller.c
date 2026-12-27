@@ -65,7 +65,6 @@ static const MalFunction functions[] = {
         .name_string_index = -1,
         .kind = MAL_FUNCTION_KIND_NORMAL,
         .closure_capture_owner_count = -1,
-        .argument_retention_limit = -1,
         .file_index = -1,
         .strict = true,
     },
@@ -76,7 +75,6 @@ static const MalFunction functions[] = {
         .parameter_count = 1,
         .length = 1,
         .closure_capture_owner_count = -1,
-        .argument_retention_limit = -1,
         .file_index = 0,
         .position_count = -(i32) countof(read_owner_positions),
         .strict = true,
@@ -244,7 +242,6 @@ typedef struct BoundarySnapshot {
     MalRootFrame *root_frame_head;
     i32 native_frame_count;
     i32 value_stack_size;
-    i32 frame_count;
     i32 gc_native_frames;
 } BoundarySnapshot;
 
@@ -254,7 +251,6 @@ static BoundarySnapshot boundary_snapshot(const MalVm *vm) {
         .root_frame_head = vm->root_frame_head,
         .native_frame_count = vm->native_frame_count,
         .value_stack_size = vm->value_stack_size,
-        .frame_count = vm->frame_count,
         .gc_native_frames = vm->gc_native_frames,
     };
 }
@@ -264,7 +260,6 @@ static bool snapshots_equal(const BoundarySnapshot *before, const BoundarySnapsh
         before->root_frame_head == after->root_frame_head &&
         before->native_frame_count == after->native_frame_count &&
         before->value_stack_size == after->value_stack_size &&
-        before->frame_count == after->frame_count &&
         before->gc_native_frames == after->gc_native_frames;
 }
 

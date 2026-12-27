@@ -601,8 +601,7 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.promise_combinator_typed_jobs);
     fprintf(
         stderr,
-        "[perf-arguments-stats] temporary_copies=%llu objects=%llu\n",
-        (unsigned long long) mal_perf_stats.argument_snapshot_temporary_copies,
+        "[perf-arguments-stats] objects=%llu\n",
         (unsigned long long) mal_perf_stats.arguments_objects);
     fprintf(
         stderr,

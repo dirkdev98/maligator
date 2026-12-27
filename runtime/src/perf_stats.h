@@ -172,7 +172,6 @@ typedef struct MalPerfStats {
     u64 error_stack_trace_releases;
     u64 error_stack_trace_peak_live;
 
-    u64 argument_snapshot_temporary_copies;
     u64 arguments_objects;
 
 	u64 call_cache_probes;

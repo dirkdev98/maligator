@@ -97,10 +97,6 @@ u64 mal_vm_stack_object_materialization_count(void) {
     return g_stack_object_materializations;
 }
 
-static const i32 *mal_op_instruction_data(MalCallable *callable, i32 offset) {
-    return callable->function->instruction_data + offset;
-}
-
 MalValue mal_vm_add(MalVm *vm, MalValue left, MalValue right) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return mal_value_new_undefined();
@@ -162,10 +158,9 @@ MalValue mal_vm_string_concat_length_slow(
     return mal_ops_number_value((f64) length);
 }
 
-static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 count, bool template) {
+static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 count) {
     usize length = 0;
     bool integers = false, converted = false;
-    // A fused chain must raise a prefix length error before converting a later part.
     for (i32 i = 0; i < count; i++) {
         usize part_length;
         if (mal_value_is_int32(parts[i])) {
@@ -183,7 +178,7 @@ static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 coun
             return nullptr;
     }
     if (integers && converted) {
-        MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, parts, count, template);
+        MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, parts, count, true);
         if (flat != nullptr) return flat;
     }
     // A rope keeps real heap strings as children, including its integer leaves.
@@ -194,14 +189,13 @@ static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 coun
         strings[i] = mal_value_to_string(parts[i]);
     }
     MalString *result;
-    bool built = template ? mal_string_new_template_parts_checked(&vm->heap, strings, (usize) count, &result)
-        : mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result);
+    bool built = mal_string_new_template_parts_checked(&vm->heap, strings, (usize) count, &result);
     return built ? result : nullptr;
 }
 
 // Keeps the rooted copy of the operands, which conversions replace, off the short case's frame.
 static __attribute__((noinline)) MalValue mal_vm_concat_strings_rooted(
-    MalVm *vm, const MalValue *operands, i32 count, bool template
+    MalVm *vm, const MalValue *operands, i32 count
 ) {
     MalString *result = nullptr;
     MalValue parts[MAL_STRING_CONCAT_MAX_INPUTS];
@@ -217,13 +211,12 @@ static __attribute__((noinline)) MalValue mal_vm_concat_strings_rooted(
         if (mal_ops_is_number(parts[i]))
             result = mal_ops_try_concat_number_parts(&vm->heap, parts, count);
         if (result != nullptr) break;
-        result = mal_vm_concat_mixed_parts(vm, parts, count, template);
+        result = mal_vm_concat_mixed_parts(vm, parts, count);
         if (result == nullptr) goto overflow;
         break;
     }
     if (result == nullptr) {
-        bool built = template ? mal_string_new_template_parts_checked(&vm->heap, strings, (usize) count, &result)
-            : mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result);
+        bool built = mal_string_new_template_parts_checked(&vm->heap, strings, (usize) count, &result);
         if (!built) goto overflow;
     }
     mal_gc_unroot(&span);
@@ -234,13 +227,13 @@ overflow:
     return MAL_VALUE_UNDEFINED;
 }
 
-MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count, bool template) {
+MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || operands == nullptr) abort();
     // Allocation runs no collection, so a result that takes one copy needs no roots.
-    MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, operands, count, template);
+    MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, operands, count, true);
     if (flat != nullptr) return mal_value_from_string(flat);
-    return mal_vm_concat_strings_rooted(vm, operands, count, template);
+    return mal_vm_concat_strings_rooted(vm, operands, count);
 }
 
 /**
@@ -1032,49 +1025,6 @@ bool mal_vm_prevent_extensions(MalVm *vm, MalValue object_value, bool *prevented
     return ok;
 }
 
-void mal_op_move(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.move.dst] = callable->registers[instruction->as.move.src];
-}
-
-void mal_op_base_construct_result(
-    MalCallable *callable, const MalInstruction *instruction) {
-    MalValue value = callable->registers[instruction->as.base_construct_result.value];
-    callable->registers[instruction->as.base_construct_result.dst] =
-        mal_value_is_object(value)
-        ? value
-        : callable->registers[instruction->as.base_construct_result.receiver];
-}
-
-void mal_op_create_number(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_number.dst] = mal_value_from_i32(instruction->as.create_number.value);
-}
-
-void mal_op_create_f64(MalCallable *callable, const MalInstruction *instruction) {
-    u64 bits = (u64) instruction->as.create_f64.bits_low |
-        ((u64) instruction->as.create_f64.bits_high << 32);
-    f64 value;
-    memcpy(&value, &bits, sizeof(value));
-    callable->registers[instruction->as.create_f64.dst] = mal_value_from_f64_convert_nan(value);
-}
-
-void mal_op_create_boolean(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_boolean.dst] = mal_value_new_boolean(instruction->as.create_boolean.value != 0);
-}
-
-void mal_op_create_string(MalCallable *callable, const MalInstruction *instruction) {
-    // The string constant is an immortal, pre-hashed static; hand back a
-    // pointer instead of allocating a fresh MalString per execution.
-    MalString *string = mal_vm_string_constant(callable->vm, instruction->as.create_string.string_index);
-    callable->registers[instruction->as.create_string.dst] = mal_value_from_string(string);
-}
-
-void mal_op_create_bigint(MalCallable *callable, const MalInstruction *instruction) {
-    // The bigint constant is an immortal static with its value baked at compile
-    // time; hand back a pointer instead of parsing and allocating per execution.
-    MalBigInt *bigint = mal_vm_bigint_constant(callable->vm, instruction->as.create_bigint.bigint_index);
-    callable->registers[instruction->as.create_bigint.dst] = mal_value_from_bigint(bigint);
-}
-
 MalValue mal_vm_op_create_object(MalVm *vm) {
     MalObject *object = mal_object_try_new(
         &vm->heap,
@@ -1187,24 +1137,6 @@ MalValue mal_vm_create_object_shaped_slow(
     return mal_value_from_ordinary_object(object);
 }
 
-void mal_op_create_object(MalCallable *callable, const MalInstruction *instruction) {
-    i32 source = instruction->as.create_object.reserve_source;
-    callable->registers[instruction->as.create_object.dst] = source < 0
-        ? mal_vm_op_create_object(callable->vm)
-        : mal_vm_op_create_object_for_spread(callable->vm, callable->registers[source],
-            (u8) instruction->as.create_object.slot_reserve);
-}
-
-void mal_op_create_base_construct_receiver(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    callable->registers[instruction->as.create_base_construct_receiver.dst] =
-        mal_vm_op_create_base_construct_receiver(
-            callable->vm,
-            callable->registers[instruction->as.create_base_construct_receiver.new_target],
-            (u8) instruction->as.create_base_construct_receiver.constructor_slot_reserve);
-}
-
 MalShape *mal_vm_mixed_literal_shape(MalVm *vm, const i32 *key_indices, u32 count) {
     MalShape *shape = mal_shape_root(&vm->heap);
     for (u32 i = 0; i < count; ++i) {
@@ -1252,33 +1184,6 @@ __attribute__((minsize, noinline)) MalValue mal_vm_create_object_shaped_compact(
     return mal_vm_create_object_shaped(vm, shape, values, count);
 }
 
-void mal_op_create_object_shaped(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_ensure_function_caches(
-        callable->vm, callable->function_index);
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.create_object_shaped.data_offset);
-    u32 count = (u32) data[0];
-    const i32 *key_indices = &data[1];
-    const i32 *value_registers = &data[1 + count];
-    MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
-    MalShape **cache = &callable->vm->literal_shape_cache[callable->function_index][
-        instruction->as.create_object_shaped.shape_cache_index];
-    for (u32 i = 0; i < count; ++i) {
-        values[i] = callable->registers[value_registers[i]];
-    }
-    MalShape *shape = *cache;
-    if (shape == nullptr) {
-        bool mixed = false;
-        for (u32 i = 0; i < count; ++i) mixed |= key_indices[i] < 0;
-        shape = mixed ? mal_vm_mixed_literal_shape(callable->vm, key_indices, count)
-            : mal_vm_literal_shape_from_indices(callable->vm, cache, key_indices, count);
-        if (shape == nullptr) return;
-        *cache = shape;
-    }
-    callable->registers[instruction->as.create_object_shaped.dst] =
-        mal_vm_create_object_shaped(callable->vm, shape, values, count);
-}
-
 MalValue mal_vm_op_create_array_sparse(MalVm *vm, i32 length) {
     MalArrayObject *array = mal_array_object_new(
         &vm->heap,
@@ -1286,11 +1191,6 @@ MalValue mal_vm_op_create_array_sparse(MalVm *vm, i32 length) {
     );
     mal_array_object_set_length(array, (u32) length);
     return mal_value_from_array_object(array);
-}
-
-void mal_op_create_array(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_array.dst] =
-        mal_vm_op_create_array(callable->vm, instruction->as.create_array.length);
 }
 
 typedef struct MalLiteralBuildFrame {
@@ -1512,14 +1412,6 @@ MalValue mal_vm_query_static_data(MalVm *vm, i32 template_offset, i32 query_kind
         return MAL_VALUE_UNDEFINED;
     }
     return returns_index ? mal_value_from_i32(found) : mal_value_new_boolean(found >= 0);
-}
-
-void mal_op_query_static_data(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.query_static_data.data_offset);
-    callable->registers[instruction->as.query_static_data.dst] = mal_vm_query_static_data(
-        callable->vm, data[0], data[1],
-        callable->registers[instruction->as.query_static_data.needle],
-        callable->registers[instruction->as.query_static_data.from_index]);
 }
 
 #define MAL_LITERAL_SHAPE_CACHE_COUNT 64
@@ -1825,13 +1717,6 @@ MalValue mal_vm_instantiate_literal_template(MalVm *vm, i32 template_offset, i32
     return result;
 }
 
-void mal_op_instantiate_literal_template(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.instantiate_literal_template.dst] =
-        mal_vm_instantiate_literal_template(
-            callable->vm, instruction->as.instantiate_literal_template.template_offset,
-            instruction->as.instantiate_literal_template.cache_slot);
-}
-
 // Every import of one module must observe the same namespace identity.
 MalValue mal_vm_op_create_module_namespace(
     MalVm *vm, i32 cache_slot, i32 count, const i32 *name_indices, const i32 *slots
@@ -1854,19 +1739,6 @@ MalValue mal_vm_op_create_module_namespace(
     MalValue result = mal_value_from_module_namespace_object(ns);
     if (cache_slot >= 0) vm->globals[cache_slot] = result;
     return result;
-}
-
-void mal_op_create_module_namespace(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.create_module_namespace.data_offset);
-    i32 count = data[0];
-    callable->registers[instruction->as.create_module_namespace.dst] = mal_vm_op_create_module_namespace(
-        callable->vm,
-        instruction->as.create_module_namespace.cache_slot,
-        count,
-        &data[1],
-        &data[1 + count]
-    );
 }
 
 // One of a tagged template's two string arrays, still unfrozen so the cooked array
@@ -1914,19 +1786,6 @@ MalValue mal_vm_op_create_template_object(
     vm->globals[cache_slot] = roots[1];
     mal_gc_unroot(&span);
     return roots[1];
-}
-
-void mal_op_create_template_object(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.create_template_object.data_offset);
-    i32 count = data[0];
-    callable->registers[instruction->as.create_template_object.dst] = mal_vm_op_create_template_object(
-        callable->vm,
-        instruction->as.create_template_object.cache_slot,
-        count,
-        &data[1],
-        &data[1 + count]
-    );
 }
 
 // HasBinding filters HasProperty through @@unscopables. A failed probe must
@@ -2033,22 +1892,6 @@ MalValue mal_vm_op_with_capture_object(MalEnv *env, i32 function_index, i32 scop
     return mal_value_new_undefined();
 }
 
-void mal_op_with_enter(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue object = callable->registers[instruction->as.with_enter.object];
-    MalEnv *env = mal_vm_op_with_enter(callable->vm, callable->env, object,
-        instruction->as.with_enter.function_index, instruction->as.with_enter.scope_index,
-        instruction->as.with_enter.record_kind);
-    if (env != nullptr) {
-        callable->env = env;
-    }
-}
-
-void mal_op_with_exit(MalCallable *callable, const MalInstruction *instruction) {
-    (void) instruction;
-    // Pop the with object environment record pushed by the matching WITH_ENTER.
-    callable->env = callable->env->parent;
-}
-
 // Shared by the interpreter op and the native backend: resolve a name against the
 // `with` object environment records on the env chain (innermost first). Returns the
 // bound value, or the EMPTY sentinel on a miss (the compiled/interpreted fallback
@@ -2084,13 +1927,6 @@ MalValue mal_vm_op_with_get(MalVm *vm, MalEnv *env, i32 name_string_index, bool 
     return mal_value_new_empty();
 }
 
-void mal_op_with_get(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.with_get.dst] = mal_vm_op_with_get(
-        callable->vm, callable->env, instruction->as.with_get.name_string_index,
-        instruction->as.with_get.strict
-    );
-}
-
 // Shared: resolve the reference BASE (the with-object itself, not its value) so the
 // caller reads/writes the property through it. EMPTY sentinel on a miss.
 MalValue mal_vm_op_with_resolve_base(MalVm *vm, MalEnv *env, i32 name_string_index, MalValue *record_kind) {
@@ -2115,13 +1951,6 @@ MalValue mal_vm_op_with_resolve_base(MalVm *vm, MalEnv *env, i32 name_string_ind
     }
     // Miss: the EMPTY sentinel tells the caller to use the static binding.
     return mal_value_new_empty();
-}
-
-void mal_op_with_resolve_base(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.with_resolve_base.dst] = mal_vm_op_with_resolve_base(
-        callable->vm, callable->env, instruction->as.with_resolve_base.name_string_index,
-        &callable->registers[instruction->as.with_resolve_base.kind_dst]
-    );
 }
 
 bool mal_vm_op_with_set(
@@ -2155,44 +1984,10 @@ bool mal_vm_op_with_set(
     return false;
 }
 
-void mal_op_with_set(MalCallable *callable, const MalInstruction *instruction) {
-    bool found = mal_vm_op_with_set(
-        callable->vm, callable->env, instruction->as.with_set.name_string_index,
-        callable->registers[instruction->as.with_set.value],
-        instruction->as.with_set.strict
-    );
-    callable->registers[instruction->as.with_set.found] = mal_value_new_boolean(found);
-}
-
-void mal_op_is_empty(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.is_empty.dst] =
-        mal_value_new_boolean(mal_value_is_empty(callable->registers[instruction->as.is_empty.src]));
-}
-
-void mal_op_create_undefined(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_undefined.dst] = mal_value_new_undefined();
-}
-
-void mal_op_create_empty(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_empty.dst] = mal_value_new_empty();
-}
-
 // Throw a ReferenceError for the uninitialized binding. Callers read the
 // completion to propagate the throw.
 void mal_vm_op_throw_if_tdz(MalVm *vm, MalValue value, i32 name_string_index) {
     if (mal_value_is_empty(value)) mal_vm_throw_uninitialized(vm, mal_vm_string_constant(vm, name_string_index));
-}
-
-void mal_op_throw_if_tdz(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_throw_if_tdz(
-        callable->vm,
-        callable->registers[instruction->as.throw_if_tdz.src],
-        instruction->as.throw_if_tdz.name_string_index
-    );
-}
-
-void mal_op_create_null(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_null.dst] = mal_value_new_null();
 }
 
 // Resolve a sorted unique selection in one traversal. No allocation or safepoint.
@@ -2707,14 +2502,6 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
     return mal_value_from_function_object(function);
 }
 
-void mal_op_create_function(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_function.dst] = mal_vm_op_create_function(
-        callable->vm,
-        instruction->as.create_function.function_index,
-        callable->env
-    );
-}
-
 // A repeated computed method name can use one immutable variant of the definition.
 static bool mal_vm_share_computed_function_name(MalFunctionObject *function, MalValue name) {
     if (function->object.is_prototype || !mal_object_storage_is_borrowed(&function->object)) {
@@ -2795,15 +2582,6 @@ void mal_vm_op_set_function_name(MalVm *vm, MalValue func, MalValue key, u8 pref
     mal_object_define_own(mal_value_to_object(func), mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NAME), &name_desc);
 }
 
-void mal_op_set_function_name(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_set_function_name(
-        callable->vm,
-        callable->registers[instruction->as.set_function_name.func],
-        callable->registers[instruction->as.set_function_name.key],
-        instruction->as.set_function_name.prefix
-    );
-}
-
 MalEnv *mal_vm_capture_owner(MalEnv *env, i32 owner_function_index) {
     for (; env != nullptr; env = env->parent) {
         if (mal_env_is_single_owner(env)) {
@@ -2833,77 +2611,6 @@ MalValue mal_vm_load_captured_slow(MalEnv *env, i32 owner_function_index, i32 in
         ? value : mal_value_new_undefined();
 }
 
-void mal_op_load_captured(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_captured.dst] = mal_vm_load_captured(
-        callable->env,
-        instruction->as.load_captured.owner_function_index,
-        instruction->as.load_captured.index
-    );
-}
-
-void mal_op_guard_function_index(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.guard_function_index.dst] = mal_value_new_boolean(
-        mal_vm_callee_has_index(
-            callable->vm,
-            callable->registers[instruction->as.guard_function_index.callee],
-            instruction->as.guard_function_index.function_index
-        )
-    );
-}
-
-void mal_op_guard_base_constructor_layout(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.guard_base_constructor_layout.data_offset);
-    callable->registers[instruction->as.guard_base_constructor_layout.dst] =
-        mal_value_new_boolean(mal_vm_guard_base_constructor_layout(
-            callable->vm,
-            callable->registers[instruction->as.guard_base_constructor_layout.callee],
-            instruction->as.guard_base_constructor_layout.function_index,
-            data[0], &data[4], data[2], data[3],
-            mal_vm_property_ic_at(callable, data[1])));
-}
-
-void mal_op_store_captured(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_store_captured(
-        callable->env,
-        instruction->as.store_captured.owner_function_index,
-        instruction->as.store_captured.index,
-        callable->registers[instruction->as.store_captured.src]
-    );
-}
-
-// Enter a per-iteration loop scope: a fresh env whose parent is the current env,
-// tagged with the synthetic scope id, becomes the activation's capture env.
-void mal_op_env_push(MalCallable *callable, const MalInstruction *instruction) {
-    callable->env = mal_env_new(
-        callable->vm, callable->env, instruction->as.env_scope.scope_id, instruction->as.env_scope.slot_count
-    );
-}
-
-// Copy the loop bindings forward into a fresh sibling env (same parent as the
-// current scope env), per CreatePerIterationEnvironment. The old env stays alive
-// for any closures that captured it this iteration.
-void mal_op_env_copy(MalCallable *callable, const MalInstruction *instruction) {
-    MalEnv *old = callable->env;
-    i32 slot_count = instruction->as.env_scope.slot_count;
-    MalEnv *fresh = mal_env_new(callable->vm, old->parent, instruction->as.env_scope.scope_id, slot_count);
-    for (i32 i = 0; i < slot_count; i++) {
-        mal_env_slot_store(fresh, i, mal_env_slot_load(old, i));
-    }
-    callable->env = fresh;
-}
-
-// Leave the loop scope: restore the enclosing env.
-void mal_op_env_pop(MalCallable *callable) {
-    callable->env = callable->env->parent;
-}
-
-void mal_op_env_restore(MalCallable *callable, const MalInstruction *instruction) {
-    callable->env = mal_vm_env_restored(callable->registers[instruction->as.env_restore.src]);
-}
-
 MalValue mal_create_arguments_object(
     MalVm *vm, const MalValue *args, i32 arg_count, MalValue callee, MalEnv *env,
     i32 owner_function_index, bool mapped, i32 mapped_argument_count,
@@ -2917,247 +2624,6 @@ MalValue mal_create_arguments_object(
     MalArgumentsObject *arguments = mal_arguments_object_new(vm, parameter_env,
         mapped_argument_slots, mapped ? mapped_argument_count : 0, args, arg_count, mapped, callee);
     return mal_value_from_object(&arguments->object);
-}
-
-void mal_op_create_arguments_object(MalCallable *callable, const MalInstruction *instruction) {
-    if (!mal_value_is_undefined(callable->arguments_object)) {
-        callable->registers[instruction->as.create_arguments_object.dst] = callable->arguments_object;
-        return;
-    }
-
-    callable->arguments_object = mal_create_arguments_object(
-        callable->vm, callable->arguments, callable->argument_count,
-        callable->callee, callable->env, callable->function_index,
-        callable->function->mapped_arguments,
-        callable->function->mapped_argument_count,
-        callable->function->mapped_argument_slots
-    );
-    callable->registers[instruction->as.create_arguments_object.dst] = callable->arguments_object;
-}
-
-void mal_op_load_argument_count(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_argument_count.dst] =
-        mal_value_from_i32(callable->argument_count);
-}
-
-void mal_op_load_argument(MalCallable *callable, const MalInstruction *instruction) {
-    i32 index = instruction->as.load_argument.index;
-    callable->registers[instruction->as.load_argument.dst] = index >= 0 && index < callable->argument_count
-        ? callable->arguments[index]
-        : mal_value_new_undefined();
-}
-
-void mal_op_load_static_argument(MalCallable *callable, const MalInstruction *instruction) {
-    i32 index = instruction->as.load_static_argument.index;
-    i32 direct = instruction->as.load_static_argument.direct;
-    MalValue fallback = callable->registers[instruction->as.load_static_argument.fallback];
-    if (index < callable->argument_count) {
-        callable->registers[instruction->as.load_static_argument.dst] = direct >= 0
-            ? callable->registers[direct]
-            : callable->arguments[index];
-        return;
-    }
-
-    if (mal_value_is_undefined(fallback)) {
-        if (mal_vm_static_argument_absent(callable->arguments_object)) {
-            callable->registers[instruction->as.load_static_argument.dst] =
-                mal_value_new_undefined();
-            return;
-        }
-        if (mal_value_is_undefined(callable->arguments_object)) {
-            callable->arguments_object = mal_create_arguments_object(
-                callable->vm, callable->arguments, callable->argument_count,
-                callable->callee, callable->env, callable->function_index,
-                callable->function->mapped_arguments,
-                callable->function->mapped_argument_count,
-                callable->function->mapped_argument_slots
-            );
-        }
-        fallback = callable->arguments_object;
-    }
-    callable->registers[instruction->as.load_static_argument.fallback] = fallback;
-    callable->registers[instruction->as.load_static_argument.dst] = mal_vm_op_load_property(
-        callable->vm, fallback, mal_value_from_i32(index)
-    );
-}
-
-void mal_op_load_this(MalCallable *callable, const MalInstruction *instruction) {
-    // GetThisBinding: `this` in a derived constructor is in a TDZ until super()
-    // binds it. Reading it (directly, or as the receiver of a super property
-    // reference) before then is a ReferenceError.
-    if (mal_value_is_empty(callable->this_value)) {
-        mal_vm_throw_error(callable->vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-            "Must call super constructor in derived class before accessing 'this'");
-        return;
-    }
-    callable->registers[instruction->as.load_this.dst] = callable->this_value;
-}
-
-void mal_op_load_new_target(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_new_target.dst] = callable->new_target;
-}
-
-void mal_op_load_callee(MalCallable *callable, const MalInstruction *instruction) {
-    // The executing function is independent of a constructor's new.target.
-    callable->registers[instruction->as.load_callee.dst] = callable->callee;
-}
-
-/**
- * A bound function's combined arguments aren't the region the caller marshaled
- * at `base`, so replace that region with them in place — restoring the calling
- * convention (args are the top arg_count slots) before the frame is pushed.
- * Leaves a pending RangeError (and the stack reset to base) on overflow.
- */
-static void mal_vm_remarshal_bound_args(MalVm *vm, i32 base, const MalBoundResolution *resolution) {
-    if (!resolution->args_merged) {
-        return;
-    }
-
-    vm->value_stack_size = base;
-    if (base + resolution->arg_count > vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return;
-    }
-    for (i32 i = 0; i < resolution->arg_count; i++) {
-        vm->value_stack[base + i] = resolution->args[i];
-    }
-    vm->value_stack_size = base + resolution->arg_count;
-}
-
-static MalInterpCallCacheEntry *mal_vm_interp_call_cache_entry(
-    MalVm *vm, i32 caller_function_index, i32 call_ip
-) {
-    if (vm->interp_call_cache == nullptr) {
-        vm->interp_call_cache = calloc(
-            (usize) MAL_INTERP_CALL_CACHE_SIZE,
-            sizeof(MalInterpCallCacheEntry));
-    }
-    u32 hash = (u32) caller_function_index * 2654435761u ^ (u32) call_ip;
-    hash ^= hash >> 16;
-    return &vm->interp_call_cache[hash & (MAL_INTERP_CALL_CACHE_SIZE - 1u)];
-}
-
-static bool mal_vm_try_interp_call_targets(
-    MalVm *vm, i32 exact_function_index,
-    const i32 *guarded_function_indices, i32 guarded_function_count, MalValue callee,
-    MalValue this_value, i32 base, i32 argument_count, i32 dst
-) {
-    MalFunctionObject *function_object = mal_value_to_function_object(callee);
-    i32 actual_function_index = mal_function_object_function_index(function_object);
-    i32 expected_function_index = -1;
-    if (exact_function_index == actual_function_index) {
-        expected_function_index = exact_function_index;
-    } else {
-        for (i32 i = 0; i < guarded_function_count; i++) {
-            if (guarded_function_indices[i] == actual_function_index) {
-                expected_function_index = actual_function_index;
-                break;
-            }
-        }
-    }
-    if (expected_function_index < 0 ||
-        expected_function_index >= vm->runtime_image->function_count) {
-        return false;
-    }
-
-    const MalFunction *function = mal_vm_function(vm, expected_function_index);
-    if (function->compiled != nullptr || function->is_class_constructor) {
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCompletion completion = mal_vm_call_exact_script(
-            vm, expected_function_index, callee, this_value,
-            &vm->value_stack[base], argument_count);
-        if (completion.kind == MAL_COMPLETION_NORMAL) {
-            vm->frames[caller_frame_index].registers[dst] = completion.value;
-        }
-        vm->value_stack_size = base;
-        return true;
-    }
-
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
-#endif
-    if (mal_vm_push_function_frame(
-            vm, expected_function_index,
-            mal_value_to_function_object(callee)->creation_env, this_value,
-            argument_count, dst, vm->frame_count - 1)) {
-        vm->frames[vm->frame_count - 1].callee = callee;
-    } else {
-        vm->value_stack_size = base;
-#if MAL_REALMS
-        mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    }
-    return true;
-}
-
-static bool mal_vm_try_interp_construct_exact(
-    MalVm *vm, i32 expected_function_index, MalValue callee,
-    i32 base, i32 argument_count, i32 dst
-) {
-    if (expected_function_index < 0 ||
-        expected_function_index >= vm->runtime_image->function_count ||
-        !mal_value_is_function_object(callee)) {
-        return false;
-    }
-    MalFunctionObject *function_object = mal_value_to_function_object(callee);
-    if (mal_function_object_function_index(function_object) != expected_function_index) {
-        return false;
-    }
-    const MalFunction *function = mal_vm_function(vm, expected_function_index);
-    if (function->compiled != nullptr) {
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCompletion completion = mal_vm_construct_direct(
-            vm, expected_function_index, callee,
-            &vm->value_stack[base], argument_count);
-        if (completion.kind == MAL_COMPLETION_NORMAL) {
-            vm->frames[caller_frame_index].registers[dst] = completion.value;
-        }
-        vm->value_stack_size = base;
-        return true;
-    }
-    if (function->kind != MAL_FUNCTION_KIND_NORMAL || !function->has_prototype) {
-        return false;
-    }
-
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
-#endif
-    MalValue this_value;
-    if (function->is_derived_constructor) {
-        this_value = mal_value_new_empty();
-    } else {
-        MalObject *prototype;
-        if (!mal_vm_get_prototype_from_constructor(
-                vm, callee, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
-            vm->value_stack_size = base;
-#if MAL_REALMS
-            mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-            return true;
-        }
-        this_value = mal_value_from_ordinary_object(mal_object_new_reserved(
-            &vm->heap, prototype,
-            mal_vm_construct_receiver_reserve(
-                &function_object->construct_slack, function->constructor_slot_reserve)));
-    }
-
-    if (mal_vm_push_function_frame(
-            vm, expected_function_index,
-            mal_value_to_function_object(callee)->creation_env, this_value,
-            argument_count, dst, vm->frame_count - 1)) {
-        MalVmFrame *frame = &vm->frames[vm->frame_count - 1];
-        frame->is_construct = true;
-        frame->callee = callee;
-        frame->new_target = callee;
-    } else {
-        vm->value_stack_size = base;
-#if MAL_REALMS
-        mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    }
-    return true;
 }
 
 MalPropertyStubEntry *mal_vm_property_stub_cache(MalVm *vm) {
@@ -3927,382 +3393,6 @@ mal_vm_property_try_load_static_rows_full(
 }
 
 /**
- * Enter a cached plain interpreted function through the same realm/frame seam as
- * the generic dispatcher. No collectable pointer is retained by the cache: the
- * closure environment is read from the exact live callee after the epoch guard.
- */
-static bool mal_vm_try_interp_call_cached(
-    MalVm *vm, i32 caller_function_index, i32 call_ip, MalValue callee,
-    MalValue this_value, i32 base, i32 argument_count, i32 dst
-) {
-    u32 heap_epoch = vm->heap.epoch;
-    MalInterpCallCacheEntry *entry = mal_vm_interp_call_cache_entry(
-        vm, caller_function_index, call_ip);
-    if (entry->heap_epoch != heap_epoch ||
-        entry->caller_function_index != caller_function_index ||
-        entry->call_ip != call_ip || entry->callee != callee ||
-        entry->callee_function_index < 0) {
-        return false;
-    }
-
-    // Fill admits only an ordinary direct interpreted function. Exact identity in
-    // the same epoch means this is still that live function object and its index is
-    // immutable.
-    i32 function_index = entry->callee_function_index;
-    MalFunctionObject *function_object = mal_value_to_function_object(callee);
-
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
-#endif
-    if (mal_vm_push_function_frame(
-            vm, function_index, function_object->creation_env, this_value,
-            argument_count, dst, vm->frame_count - 1)) {
-        vm->frames[vm->frame_count - 1].callee = callee;
-    } else {
-        vm->value_stack_size = base;
-#if MAL_REALMS
-        mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    }
-    return true;
-}
-
-static void mal_vm_fill_interp_call_cache(
-    MalVm *vm, i32 caller_function_index, i32 call_ip, MalValue callee
-) {
-    if (!mal_value_is_function_object(callee)) {
-        return;
-    }
-    i32 function_index = mal_function_object_function_index(mal_value_to_function_object(callee));
-    if (function_index < 0 || function_index >= vm->runtime_image->function_count ||
-        mal_vm_function(vm, function_index)->compiled != nullptr ||
-        mal_vm_function(vm, function_index)->is_class_constructor) {
-        return;
-    }
-
-    u32 heap_epoch = vm->heap.epoch;
-    MalInterpCallCacheEntry *entry = mal_vm_interp_call_cache_entry(
-        vm, caller_function_index, call_ip);
-    *entry = (MalInterpCallCacheEntry) {
-        .callee = callee,
-        .caller_function_index = caller_function_index,
-        .call_ip = call_ip,
-        .callee_function_index = function_index,
-        .heap_epoch = heap_epoch,
-    };
-}
-
-/**
- * Invoke a native function for an interpreted call whose arguments start at `base`
- * on the value stack, storing its result in the caller frame's `dst` register.
- */
-static void mal_vm_call_native_into(
-    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count,
-    i32 base, i32 dst
-) {
-    MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
-    MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
-    // The callback may push frames and realloc the frame array, which
-    // invalidates any frame pointers. Snapshot what we need and
-    // re-resolve the frame afterwards.
-    i32 caller_frame_index = vm->frame_count - 1;
-    // A native builtin holds MalValue scratch in C locals the root scan
-    // cannot see, and many re-enter JS for callbacks; count it as a live C
-    // frame so a safepoint inside it does not collect (see gc_native_frames).
-    // The receiver/args/new.target are rooted so a builtin that lifts that
-    // suppression itself cannot lose them to a collection.
-    MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(vm, &ncr, this_value, mal_value_new_undefined(), callee, args, arg_count);
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
-#endif
-    vm->gc_native_frames++;
-    MalValue result = callback(vm, this_value, args, arg_count, mal_value_new_undefined(), callee);
-    vm->gc_native_frames--;
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    mal_gc_callee_roots_end(vm, &ncr);
-    vm->frames[caller_frame_index].registers[dst] = result;
-    vm->value_stack_size = base;
-}
-
-/**
- * Shared call dispatch: bound resolution, then script frame push or native
- * invocation. The arguments occupy the top `argument_count` value-stack slots
- * starting at `base`. The result register lives on the frame that was current
- * when the dispatch started.
- */
-static void mal_vm_call_dispatch(MalVm *vm, MalValue callee, MalValue this_value, i32 base, i32 argument_count, i32 dst) {
-    // A callable proxy routes [[Call]] through its apply trap. Snapshot the
-    // caller frame by index — the trap may relocate the frame array.
-    if (mal_value_is_proxy_object(callee)) {
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCompletion completion = mal_proxy_traps.apply(vm, mal_value_to_proxy_object(callee), this_value, &vm->value_stack[base], argument_count);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
-            vm->completion = completion;
-        } else {
-            vm->frames[caller_frame_index].registers[dst] = completion.value;
-        }
-        vm->value_stack_size = base;
-        return;
-    }
-
-    MalValue inline_args[MAL_BOUND_INLINE_ARGS];
-    MalBoundResolution resolution = mal_bound_function_object_resolve(
-        callee, this_value, &vm->value_stack[base], argument_count, true,
-        inline_args, countof(inline_args));
-
-    // A bound function's target can be a callable proxy, which only its apply trap calls.
-    if (mal_value_is_proxy_object(resolution.callee)) {
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCompletion completion = mal_proxy_traps.apply(
-            vm, mal_value_to_proxy_object(resolution.callee), resolution.this_value,
-            resolution.args, resolution.arg_count);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
-            vm->completion = completion;
-        } else {
-            vm->frames[caller_frame_index].registers[dst] = completion.value;
-        }
-        vm->value_stack_size = base;
-        free(resolution.owned_args);
-        return;
-    }
-
-    if (mal_value_is_function_object(resolution.callee)) {
-        mal_vm_remarshal_bound_args(vm, base, &resolution);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            i32 function_index = mal_function_object_function_index(mal_value_to_function_object(resolution.callee));
-            const MalFunction *function = mal_vm_function(vm, function_index);
-            MalEnv *env = mal_value_to_function_object(resolution.callee)->creation_env;
-
-#if MAL_REALMS
-            // Enter the callee's realm for the body. The compiled arm restores before
-            // returning to the caller frame; the interpreted arm keeps it entered and
-            // lets the shared loop restore the caller's realm when the pushed frame
-            // (stamped with this realm) returns or unwinds.
-            MalRealm *saved_realm = vm->current_realm;
-            mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, resolution.callee));
-#endif
-            if (!mal_vm_require_ordinary_call_target(vm, function)) {
-                vm->value_stack_size = base;
-#if MAL_REALMS
-                mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-            } else if (function->compiled != nullptr) {
-                // Native-backend function: invoke directly, no bytecode frame.
-                // The C stack, not the value stack, bounds this recursion.
-                i32 caller_frame_index = vm->frame_count - 1;
-                MalValue this_value = mal_vm_callee_this(vm, function, resolution.this_value);
-                MalValue result = function->compiled(vm, this_value, &vm->value_stack[base], resolution.arg_count, mal_value_new_undefined(), env, resolution.callee, nullptr);
-                vm->frames[caller_frame_index].registers[dst] = result;
-                vm->value_stack_size = base;
-#if MAL_REALMS
-                mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-            } else if (mal_vm_push_function_frame(vm, function_index, env, resolution.this_value, resolution.arg_count, dst, vm->frame_count - 1)) {
-                vm->frames[vm->frame_count - 1].callee = resolution.callee;
-            } else {
-                vm->value_stack_size = base;
-#if MAL_REALMS
-                mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-            }
-        }
-    } else if (mal_value_is_native_function_object(resolution.callee)) {
-        mal_vm_call_native_into(
-            vm, resolution.callee, resolution.this_value, resolution.args,
-            resolution.arg_count, base, dst);
-    } else {
-        mal_error_throw_not_callable(vm, resolution.callee);
-        vm->value_stack_size = base;
-    }
-
-    free(resolution.owned_args);
-}
-
-/**
- * Shared construct dispatch, mirroring mal_vm_call_dispatch.
- */
-static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 argument_count, i32 dst) {
-    // A constructable proxy routes [[Construct]] through its construct trap, with
-    // newTarget = the proxy itself (the spec forwards the proxy as new.target).
-    if (mal_value_is_proxy_object(callee)) {
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCompletion completion = mal_proxy_traps.construct(vm, mal_value_to_proxy_object(callee), &vm->value_stack[base], argument_count, callee);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
-            vm->completion = completion;
-        } else {
-            vm->frames[caller_frame_index].registers[dst] = completion.value;
-        }
-        vm->value_stack_size = base;
-        return;
-    }
-
-    // The bound this is ignored when constructing.
-    MalValue inline_args[MAL_BOUND_INLINE_ARGS];
-    MalBoundResolution resolution = mal_bound_function_object_resolve(
-        callee, mal_value_new_undefined(), &vm->value_stack[base], argument_count,
-        false, inline_args, countof(inline_args));
-
-    if (mal_value_is_proxy_object(resolution.callee)) {
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCalleeRoots roots;
-        mal_gc_callee_roots_begin(vm, &roots, MAL_VALUE_UNDEFINED, resolution.callee,
-            resolution.callee, resolution.args, resolution.arg_count);
-        MalCompletion completion = mal_proxy_traps.construct(vm,
-            mal_value_to_proxy_object(resolution.callee), resolution.args,
-            resolution.arg_count, resolution.callee);
-        mal_gc_callee_roots_end(vm, &roots);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
-            vm->completion = completion;
-        } else {
-            vm->frames[caller_frame_index].registers[dst] = completion.value;
-        }
-        vm->value_stack_size = base;
-    } else if (mal_value_is_function_object(resolution.callee)) {
-        i32 callee_index = mal_function_object_function_index(mal_value_to_function_object(resolution.callee));
-        const MalFunction *callee_fn = mal_vm_function(vm, callee_index);
-        if (callee_fn->kind != MAL_FUNCTION_KIND_NORMAL || !callee_fn->has_prototype) {
-            // Not a constructor: generators/async (non-normal kind) and, among
-            // normal-kind functions, methods/getters/setters/arrows (no prototype).
-            mal_error_throw_not_constructor(vm, resolution.callee);
-            vm->value_stack_size = base;
-            free(resolution.owned_args);
-            return;
-        }
-
-        mal_vm_remarshal_bound_args(vm, base, &resolution);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            free(resolution.owned_args);
-            return;
-        }
-
-        const MalFunction *function = mal_vm_function(vm, callee_index);
-
-#if MAL_REALMS
-        // Enter the constructor's realm BEFORE allocating the default `this`, so a
-        // base constructor's instance is built from the constructor realm's
-        // %Object.prototype%. The compiled arm restores before returning; the
-        // interpreted arm keeps it entered and lets the shared loop restore the
-        // caller's realm when the pushed construct frame returns or unwinds. Bound
-        // resolution and remarshaling above ran in the caller realm.
-        MalRealm *saved_realm = vm->current_realm;
-        mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, resolution.callee));
-#endif
-
-        // A derived constructor's `this` is uninitialized (the EMPTY sentinel)
-        // until super() binds it; a base constructor gets `this` created from the
-        // callee's prototype property (OrdinaryCreateFromConstructor).
-        MalValue this_value;
-        if (function->is_derived_constructor) {
-            this_value = mal_value_new_empty();
-        } else {
-            MalObject *prototype;
-            if (!mal_vm_get_prototype_from_constructor(
-                    vm, resolution.callee, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
-                vm->value_stack_size = base;
-#if MAL_REALMS
-                mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-                free(resolution.owned_args);
-                return;
-            }
-            this_value = mal_value_from_ordinary_object(mal_object_new_reserved(
-                &vm->heap, prototype,
-                mal_vm_construct_receiver_reserve(
-                    &mal_value_to_function_object(resolution.callee)->construct_slack,
-                    function->constructor_slot_reserve)));
-        }
-        MalEnv *env = mal_value_to_function_object(resolution.callee)->creation_env;
-
-        if (function->compiled != nullptr) {
-            // Native-backend constructor: invoke directly with the allocated
-            // `this` and new_target = the constructor. A promoted-param guard that
-            // bails reaches mal_vm_interpret_function, which re-runs as a construct
-            // because new_target is an object.
-            i32 caller_frame_index = vm->frame_count - 1;
-            // The instance exists only as this_value until the body stores it,
-            // so root it (plus new.target/args) for the call: a collection
-            // inside the constructor would otherwise sweep it.
-            MalCalleeRoots ncr;
-            mal_gc_callee_roots_begin(vm, &ncr, this_value, resolution.callee,
-                                      resolution.callee, &vm->value_stack[base], resolution.arg_count);
-            MalValue result = mal_vm_construct_compiled(
-                function, vm, this_value, &vm->value_stack[base], resolution.arg_count,
-                resolution.callee, env, resolution.callee);
-            mal_gc_callee_roots_end(vm, &ncr);
-#if MAL_REALMS
-            mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-            if (vm->completion.kind != MAL_COMPLETION_THROW &&
-                function->is_derived_constructor)
-                (void) mal_vm_check_derived_construct_result(vm, result);
-            if (vm->completion.kind != MAL_COMPLETION_THROW) {
-                MalValue instance = mal_vm_compiled_construct_result(result, this_value);
-                mal_vm_construct_learn_receiver(
-                    &mal_value_to_function_object(resolution.callee)->construct_slack,
-                    this_value, instance);
-                vm->frames[caller_frame_index].registers[dst] = instance;
-            }
-            vm->value_stack_size = base;
-        } else if (mal_vm_push_function_frame(vm, callee_index, env, this_value, resolution.arg_count, dst, vm->frame_count - 1)) {
-            vm->frames[vm->frame_count - 1].is_construct = true;
-            vm->frames[vm->frame_count - 1].callee = resolution.callee;
-            // new.target is the constructor being invoked through `new`.
-            vm->frames[vm->frame_count - 1].new_target = resolution.callee;
-            // Realm stays entered: the pushed construct frame is stamped with it and
-            // the shared loop restores the caller's realm when it returns/unwinds.
-        } else {
-            vm->value_stack_size = base;
-#if MAL_REALMS
-            mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-        }
-    } else if (mal_value_is_native_function_object(resolution.callee)) {
-        // Native constructors allocate their own this; new_target carries the
-        // construct-ness signal. A native that does not implement [[Construct]]
-        // (a prototype method, accessor, parseInt, …) is not new-able.
-        if (!mal_native_function_object_is_constructor(mal_value_to_native_function_object(resolution.callee))) {
-            mal_error_throw_not_constructor(vm, resolution.callee);
-            vm->value_stack_size = base;
-            free(resolution.owned_args);
-            return;
-        }
-        MalNativeFunctionObject *native_function =
-            mal_value_to_native_function_object(resolution.callee);
-        MalNativeFunctionCallback callback =
-            mal_native_function_object_callback(native_function);
-        i32 caller_frame_index = vm->frame_count - 1;
-        MalCalleeRoots ncr;
-        mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), resolution.callee,
-                                  resolution.callee, resolution.args, resolution.arg_count);
-#if MAL_REALMS
-        // Native constructors allocate their own instance; enter their realm so those
-        // default allocations come from it, and restore after.
-        MalRealm *saved_realm = vm->current_realm;
-        mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, resolution.callee));
-#endif
-        vm->gc_native_frames++;
-        MalValue result = callback(vm, mal_value_new_undefined(), resolution.args, resolution.arg_count, resolution.callee, resolution.callee);
-        vm->gc_native_frames--;
-#if MAL_REALMS
-        mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-        mal_gc_callee_roots_end(vm, &ncr);
-        vm->frames[caller_frame_index].registers[dst] = result;
-        vm->value_stack_size = base;
-    } else {
-        mal_error_throw_not_constructor(vm, resolution.callee);
-        vm->value_stack_size = base;
-    }
-
-    free(resolution.owned_args);
-}
-
-/**
  * Marshal a spread-call array's elements onto the top of the value stack,
  * returning their count (the new top region for the call to adopt). Returns -1
  * with a pending RangeError on overflow.
@@ -4463,698 +3553,6 @@ static i32 mal_vm_marshal_spread_iterable(
     return count;
 }
 
-void mal_op_call(
-    MalCallable *callable, const MalInstruction *instruction, const i32 *data,
-    MalValue callee, MalHeapType callee_type
-) {
-    MalVm *vm = callable->vm;
-    i32 caller_function_index = callable->function_index;
-    i32 call_ip = callable->instruction_pointer - 1;
-    MalValue this_value = mal_op_value_operand(callable, instruction->as.call.this_value);
-    i32 dst = instruction->as.call.dst;
-    i32 argument_count = data[0];
-    i32 exact_function_index = data[1];
-    i32 guarded_function_count = data[2];
-    const i32 *guarded_function_indices = &data[3];
-    const i32 *arguments = &data[3 + guarded_function_count];
-
-    // Marshal the arguments onto the top of the value stack; the callee adopts
-    // that region as its register window (no temp allocation, no param copy).
-    if (vm->value_stack_size + argument_count > vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return;
-    }
-    i32 base = vm->value_stack_size;
-    for (i32 i = 0; i < argument_count; i++) {
-        vm->value_stack[base + i] = mal_op_value_operand(callable, arguments[i]);
-    }
-    vm->value_stack_size = base + argument_count;
-
-    // Builtin methods such as `view.setUint32` have no script target to probe
-    // and need no bound resolution.
-    if (callee_type == MAL_HEAP_NATIVE_FUNCTION_OBJECT) {
-        mal_vm_call_native_into(
-            vm, callee, this_value, &vm->value_stack[base], argument_count, base, dst);
-        return;
-    }
-    if (callee_type == MAL_HEAP_FUNCTION_OBJECT && mal_vm_try_interp_call_targets(
-            vm, exact_function_index,
-            guarded_function_indices, guarded_function_count, callee, this_value,
-            base, argument_count, dst)) {
-        return;
-    }
-    if (mal_vm_try_interp_call_cached(
-            vm, caller_function_index, call_ip, callee, this_value,
-            base, argument_count, dst)) {
-        return;
-    }
-    mal_vm_call_dispatch(vm, callee, this_value, base, argument_count, dst);
-    mal_vm_fill_interp_call_cache(vm, caller_function_index, call_ip, callee);
-}
-
-bool mal_op_call_guarded_math(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.call.data_offset);
-    i32 argument_count = data[0];
-    i32 guarded_function_count = data[2];
-    const i32 *arguments = &data[3 + guarded_function_count];
-    i32 math_tag = arguments[argument_count];
-    MalValue callee = mal_op_value_operand(callable, instruction->as.call.callee);
-    MalValue result;
-    if (math_tag > 0) {
-        MalMathUnaryOp operation = (MalMathUnaryOp) math_tag;
-        if (!mal_builtin_math_unary_fast(
-                callee, &operation,
-                mal_op_value_operand(callable, arguments[0]), &result)) {
-            return false;
-        }
-    } else if (math_tag < 0) {
-        MalMathBinaryOp operation = (MalMathBinaryOp) -math_tag;
-        if (!mal_builtin_math_binary_fast(
-                callee, &operation,
-                mal_op_value_operand(callable, arguments[0]),
-                mal_op_value_operand(callable, arguments[1]), &result)) {
-            return false;
-        }
-    } else {
-        return false;
-    }
-    callable->registers[instruction->as.call.dst] = result;
-    return true;
-}
-
-MAL_PRESERVE_MOST bool mal_op_call_data_view(
-    MalCallable *callable, const MalInstruction *instruction, const i32 *data, MalValue receiver
-) {
-    static const u8 sizes[MAL_DATA_VIEW_ACCESSOR_COUNT] = {
-        [MAL_DATA_VIEW_GET_INT8] = 1, [MAL_DATA_VIEW_GET_UINT8] = 1,
-        [MAL_DATA_VIEW_GET_INT16] = 2, [MAL_DATA_VIEW_GET_UINT16] = 2,
-        [MAL_DATA_VIEW_GET_INT32] = 4, [MAL_DATA_VIEW_GET_UINT32] = 4,
-        [MAL_DATA_VIEW_GET_FLOAT32] = 4, [MAL_DATA_VIEW_GET_FLOAT64] = 8,
-        [MAL_DATA_VIEW_SET_INT8] = 1, [MAL_DATA_VIEW_SET_UINT8] = 1,
-        [MAL_DATA_VIEW_SET_INT16] = 2, [MAL_DATA_VIEW_SET_UINT16] = 2,
-        [MAL_DATA_VIEW_SET_INT32] = 4, [MAL_DATA_VIEW_SET_UINT32] = 4,
-        [MAL_DATA_VIEW_SET_FLOAT32] = 4, [MAL_DATA_VIEW_SET_FLOAT64] = 8,
-    };
-    MalValue callee = mal_op_value_operand(callable, instruction->as.call.callee);
-    if (!mal_value_is_native_function_object(callee)) return false;
-    MalNativeFunctionCallback callback =
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee));
-    MalVm *vm = callable->vm;
-    MalDataViewAccessor accessor = (MalDataViewAccessor) vm->data_view_accessor_hint;
-    if (mal_data_view_accessor_callbacks[accessor] != callback) {
-        accessor = MAL_DATA_VIEW_ACCESSOR_COUNT;
-        for (i32 candidate = 0; candidate < MAL_DATA_VIEW_ACCESSOR_COUNT; candidate++) {
-            if (mal_data_view_accessor_callbacks[candidate] == callback) {
-                accessor = (MalDataViewAccessor) candidate;
-                break;
-            }
-        }
-        if (accessor == MAL_DATA_VIEW_ACCESSOR_COUNT) return false;
-        vm->data_view_accessor_hint = (u8) accessor;
-    }
-    bool set = accessor >= MAL_DATA_VIEW_SET_INT8;
-
-    i32 argument_count = data[0];
-    const i32 *arguments = &data[3 + data[2]];
-    if (argument_count >= 2 &&
-        (accessor == MAL_DATA_VIEW_SET_INT32 || accessor == MAL_DATA_VIEW_SET_UINT32)) {
-        MalValue offset = mal_op_value_operand(callable, arguments[0]);
-        MalValue value = mal_op_value_operand(callable, arguments[1]);
-        if (mal_value_is_int32(offset) && mal_value_is_int32(value)) {
-            byte *bytes = mal_data_view_try_bytes(receiver, mal_value_to_i32(offset), sizeof(u32), true);
-            if (bytes == nullptr) return false;
-            bool little_endian = argument_count >= 3 &&
-                mal_value_is_truthy(mal_op_value_operand(callable, arguments[2]));
-            mal_data_view_write_bits(bytes, accessor, (u32) mal_value_to_i32(value), little_endian);
-            callable->registers[instruction->as.call.dst] = MAL_VALUE_UNDEFINED;
-            return true;
-        }
-    }
-    // ToIndex(undefined) is 0; any other non-Number offset may convert through user code.
-    f64 index = 0.0;
-    if (argument_count >= 1) {
-        MalValue offset = mal_op_value_operand(callable, arguments[0]);
-        if (!mal_ops_is_number(offset)) return false;
-        index = mal_ops_number_as_f64(offset);
-    }
-    // ToNumber(undefined) is NaN; any other non-Number value may convert through user code.
-    MalValue value = MAL_VALUE_UNDEFINED;
-    if (set && argument_count >= 2) {
-        value = mal_op_value_operand(callable, arguments[1]);
-        if (!mal_ops_is_number(value)) return false;
-    }
-    i32 endian_argument = set ? 2 : 1;
-    bool little_endian = argument_count > endian_argument &&
-        mal_value_is_truthy(mal_op_value_operand(callable, arguments[endian_argument]));
-    byte *bytes = mal_data_view_try_bytes(receiver, index, sizes[accessor], set);
-    if (bytes == nullptr) return false;
-    if (set) {
-        if (accessor <= MAL_DATA_VIEW_SET_UINT32 && mal_value_is_int32(value)) {
-            mal_data_view_write_bits(bytes, accessor, (u32) mal_value_to_i32(value), little_endian);
-        } else {
-            f64 number = argument_count < 2 ? NAN : mal_ops_number_as_f64(value);
-            mal_data_view_write(bytes, accessor, number, little_endian);
-        }
-        callable->registers[instruction->as.call.dst] = MAL_VALUE_UNDEFINED;
-    } else {
-        callable->registers[instruction->as.call.dst] =
-            mal_ops_number_value(mal_data_view_read(bytes, accessor, little_endian));
-    }
-    return true;
-}
-
-bool mal_op_call_guarded_builtin(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    MalVm *vm = callable->vm;
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.call.data_offset);
-    i32 argument_count = data[0];
-    i32 guarded_function_count = data[2];
-    const i32 *argument_operands = &data[3 + guarded_function_count];
-    i32 operation = argument_operands[argument_count] -
-        (MAL_MATH_UNARY_ROUND + 1);
-    MalValue receiver = mal_op_value_operand(
-        callable, instruction->as.call.this_value);
-    if (operation >= MAL_GUARDED_BUILTIN_BOOLEAN_CALL &&
-        operation <= MAL_GUARDED_BUILTIN_BOOLEAN_TO_STRING) {
-        MalValue argument = argument_count == 0 ? MAL_VALUE_UNDEFINED
-            : mal_op_value_operand(callable, argument_operands[0]);
-        MalValue result;
-        if (!mal_builtin_boolean_try_direct(vm,
-                (MalBooleanOperation) (operation - MAL_GUARDED_BUILTIN_BOOLEAN_CALL),
-                mal_op_value_operand(callable, instruction->as.call.callee),
-                receiver, argument, &result)) return false;
-        callable->registers[instruction->as.call.dst] = result;
-        return true;
-    }
-    if (operation >= MAL_GUARDED_BUILTIN_NUMBER_IS_NAN &&
-        operation <= MAL_GUARDED_BUILTIN_NUMBER_IS_SAFE_INTEGER) {
-        MalValue callee = mal_op_value_operand(callable, instruction->as.call.callee);
-        if (!mal_value_is_native_function_object(callee)) return false;
-        MalNumberPredicate predicate = (MalNumberPredicate) (operation - MAL_GUARDED_BUILTIN_NUMBER_IS_NAN);
-        MalValue argument = argument_count == 0 ? MAL_VALUE_UNDEFINED
-            : mal_op_value_operand(callable, argument_operands[0]);
-        MalValue result;
-        if (!mal_builtin_number_predicate_try_direct(predicate, callee, argument, &result)) return false;
-        callable->registers[instruction->as.call.dst] = result;
-        return true;
-    }
-    if (operation >= MAL_GUARDED_BUILTIN_NUMBER_TO_STRING &&
-        operation <= MAL_GUARDED_BUILTIN_NUMBER_TO_PRECISION) {
-        if (!mal_ops_is_number(receiver)) return false;
-        MalNumberFormatMethod method = (MalNumberFormatMethod) (operation - MAL_GUARDED_BUILTIN_NUMBER_TO_STRING);
-        MalValue option = argument_count == 0 ? MAL_VALUE_UNDEFINED
-            : mal_op_value_operand(callable, argument_operands[0]);
-        MalValue result;
-        if (!mal_builtin_number_format_try_direct(vm, method,
-                mal_op_value_operand(callable, instruction->as.call.callee), receiver, option, &result)) return false;
-        callable->registers[instruction->as.call.dst] = result;
-        return true;
-    }
-    if (operation == MAL_GUARDED_BUILTIN_ARRAY_PUSH) {
-        if (argument_count > 4) {
-            return false;
-        }
-        MalValue arguments[4] = {
-            mal_value_new_undefined(),
-            mal_value_new_undefined(),
-            mal_value_new_undefined(),
-            mal_value_new_undefined(),
-        };
-        for (i32 i = 0; i < argument_count; i++) {
-            arguments[i] = mal_op_value_operand(callable, argument_operands[i]);
-        }
-        MalValue result;
-        if (!mal_builtin_array_push_try_direct(
-                vm,
-                mal_op_value_operand(callable, instruction->as.call.callee),
-                receiver,
-                arguments,
-                argument_count,
-                &result)) {
-            return false;
-        }
-        callable->registers[instruction->as.call.dst] = result;
-        return true;
-    }
-    if (operation == MAL_GUARDED_BUILTIN_ARRAY_POP ||
-        operation == MAL_GUARDED_BUILTIN_ARRAY_SHIFT ||
-        operation == MAL_GUARDED_BUILTIN_ARRAY_UNSHIFT) {
-        if (argument_count > 4) {
-            return false;
-        }
-        MalValue arguments[4];
-        for (i32 i = 0; i < argument_count; i++) {
-            arguments[i] = mal_op_value_operand(callable, argument_operands[i]);
-        }
-        MalValue result;
-        if (!mal_builtin_array_deque_try_direct(
-                vm,
-                (MalGuardedBuiltinCallOp) operation,
-                mal_op_value_operand(callable, instruction->as.call.callee),
-                receiver,
-                arguments,
-                argument_count,
-                &result)) {
-            return false;
-        }
-        callable->registers[instruction->as.call.dst] = result;
-        return true;
-    }
-    if (operation == MAL_GUARDED_BUILTIN_ARRAY_AT) {
-        MalValue argument = argument_count == 0 ? MAL_VALUE_UNDEFINED
-            : mal_op_value_operand(callable, argument_operands[0]);
-        MalValue result;
-        if ((!mal_value_is_undefined(argument) && !mal_ops_is_number(argument)) ||
-            !mal_builtin_array_at_try(
-                mal_op_value_operand(callable, instruction->as.call.callee), receiver,
-                mal_value_is_undefined(argument) ? 0 : mal_ops_number_as_f64(argument), &result))
-            return false;
-        callable->registers[instruction->as.call.dst] = result;
-        return true;
-    }
-    MalValue callee = mal_op_value_operand(callable, instruction->as.call.callee);
-    if (operation == MAL_GUARDED_BUILTIN_MAP_SET ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_MAP_SET) {
-        if (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_SET]) {
-            operation = MAL_GUARDED_BUILTIN_MAP_SET;
-        } else if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET]) {
-            operation = MAL_GUARDED_BUILTIN_WEAK_MAP_SET;
-        }
-    } else if (operation == MAL_GUARDED_BUILTIN_SET_ADD ||
-               operation == MAL_GUARDED_BUILTIN_WEAK_SET_ADD) {
-        if (callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_ADD]) {
-            operation = MAL_GUARDED_BUILTIN_SET_ADD;
-        } else if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD]) {
-            operation = MAL_GUARDED_BUILTIN_WEAK_SET_ADD;
-        }
-    }
-    MalIntrinsic expected;
-    bool receiver_matches;
-    switch ((MalGuardedBuiltinCallOp) operation) {
-        case MAL_GUARDED_BUILTIN_MAP_GET:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_GET;
-            receiver_matches = mal_value_is_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_SET:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_SET;
-            receiver_matches = mal_value_is_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_HAS:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_HAS;
-            receiver_matches = mal_value_is_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_DELETE;
-            receiver_matches = mal_value_is_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_SET_ADD:
-            expected = MAL_INTRINSIC_SET_PROTOTYPE_ADD;
-            receiver_matches = mal_value_is_set_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_SET_HAS:
-            expected = MAL_INTRINSIC_SET_PROTOTYPE_HAS;
-            receiver_matches = mal_value_is_set_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_SET_DELETE:
-            expected = MAL_INTRINSIC_SET_PROTOTYPE_DELETE;
-            receiver_matches = mal_value_is_set_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_GET:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET;
-            receiver_matches = mal_value_is_weak_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_SET:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET;
-            receiver_matches = mal_value_is_weak_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS;
-            receiver_matches = mal_value_is_weak_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE;
-            receiver_matches = mal_value_is_weak_map_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-            expected = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS;
-            receiver_matches = mal_value_is_weak_set_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_ADD:
-            expected = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD;
-            receiver_matches = mal_value_is_weak_set_object(receiver);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-            expected = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE;
-            receiver_matches = mal_value_is_weak_set_object(receiver);
-            break;
-        default:
-            return false;
-    }
-    if (!receiver_matches || callee != vm->intrinsics[expected]) return false;
-
-    MalValue arguments[2] = {
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-    };
-    for (i32 i = 0; i < argument_count && i < 2; i++) {
-        arguments[i] = mal_op_value_operand(callable, argument_operands[i]);
-    }
-    // Interpreter direct hits cannot throw or collect before their caller state is synchronized.
-    if ((operation == MAL_GUARDED_BUILTIN_WEAK_MAP_SET ||
-         operation == MAL_GUARDED_BUILTIN_WEAK_SET_ADD) &&
-        !mal_weak_key_can_be_held(arguments[0])) return false;
-    MalValue result;
-    switch ((MalGuardedBuiltinCallOp) operation) {
-        case MAL_GUARDED_BUILTIN_MAP_GET:
-            result = mal_builtin_map_get_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_SET:
-            result = mal_builtin_map_set_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_HAS:
-            result = mal_builtin_map_has_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            result = mal_builtin_map_delete_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_SET_ADD:
-            result = mal_builtin_set_add_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_SET_HAS:
-            result = mal_builtin_set_has_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_SET_DELETE:
-            result = mal_builtin_set_delete_known(vm, receiver, arguments, argument_count);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_GET:
-            result = mal_builtin_weak_map_get_key(receiver, arguments[0]);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_SET:
-            result = mal_builtin_weak_map_set_key_value(vm, receiver, arguments[0], arguments[1]);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            result = mal_value_new_boolean(mal_builtin_weak_map_has_key(receiver, arguments[0]));
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            result = mal_value_new_boolean(mal_builtin_weak_map_delete_key(receiver, arguments[0]));
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-            result = mal_value_new_boolean(mal_builtin_weak_set_has_key(receiver, arguments[0]));
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_ADD:
-            result = mal_builtin_weak_set_add_key(vm, receiver, arguments[0]);
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-            result = mal_value_new_boolean(mal_builtin_weak_set_delete_key(receiver, arguments[0]));
-            break;
-        default:
-            abort();
-    }
-    callable->registers[instruction->as.call.dst] = result;
-    return true;
-}
-
-/** The primordial node each known operation calls. */
-static const i32 mal_known_operation_nodes[] = {
-#define MAL_KNOWN_OPERATION(index, node) node,
-#include "generated/known_primordials.inc"
-#undef MAL_KNOWN_OPERATION
-};
-
-#if !MAL_REALMS
-static_assert(MAL_MATH_UNARY_ROUND < MAL_VM_KNOWN_MATH_BINARY, "Math kernel tags overlap");
-static_assert(MAL_VM_KNOWN_MATH_BINARY + MAL_MATH_BINARY_MAX <= INT8_MAX, "Math kernel tags overflow");
-
-static i8 mal_vm_resolve_known_math(MalValue callee) {
-    if (!mal_value_is_native_function_object(callee)) return -1;
-    MalNativeFunctionCallback callback =
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee));
-    for (i32 unary = MAL_MATH_UNARY_NONE + 1; unary <= MAL_MATH_UNARY_ROUND; unary++) {
-        if (mal_builtin_math_unary_callbacks[unary] == callback) return (i8) unary;
-    }
-    for (i32 binary = MAL_MATH_BINARY_NONE + 1; binary <= MAL_MATH_BINARY_MAX; binary++) {
-        if (mal_builtin_math_binary_callbacks[binary] == callback) {
-            return (i8) (MAL_VM_KNOWN_MATH_BINARY + binary);
-        }
-    }
-    return -1;
-}
-
-bool mal_op_call_known_math(MalCallable *callable, const MalInstruction *instruction) {
-    u32 operation = instruction->as.call_known.operation;
-    u32 known = (operation >> 4) & 0xfffffu;
-    if ((operation & 15) != 0 || known >= MAL_KNOWN_OPERATION_COUNT) return false;
-    MalVm *vm = callable->vm;
-    i8 kernel = vm->known_math_operations[known];
-    if (kernel < 0) return false;
-    if (kernel == 0) {
-        // An unloaded primordial is left to the generic call, which loads it.
-        MalValue callee = vm->known_primordial_values[mal_known_operation_nodes[known]];
-        if (callee == 0) return false;
-        kernel = mal_vm_resolve_known_math(callee);
-        vm->known_math_operations[known] = kernel;
-        if (kernel < 0) return false;
-    }
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.call_known.data_offset);
-    i32 count = data[0];
-    f64 result;
-    if (kernel < MAL_VM_KNOWN_MATH_BINARY) {
-        if (count < 1) return false;
-        MalValue argument = mal_op_value_operand(callable, data[1]);
-        if (!mal_ops_is_number(argument)) return false;
-        result = mal_builtin_math_unary_number_known(
-            (MalMathUnaryOp) kernel, mal_ops_number_as_f64(argument));
-    } else {
-        if (count != 2) return false;
-        MalValue left = mal_op_value_operand(callable, data[1]);
-        MalValue right = mal_op_value_operand(callable, data[2]);
-        if (!mal_ops_is_number(left) || !mal_ops_is_number(right)) return false;
-        result = mal_builtin_math_binary_number_known(
-            (MalMathBinaryOp) (kernel - MAL_VM_KNOWN_MATH_BINARY),
-            mal_ops_number_as_f64(left), mal_ops_number_as_f64(right));
-    }
-    callable->registers[instruction->as.call_known.dst] = mal_ops_number_value(result);
-    return true;
-}
-#endif
-
-static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
-    MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver,
-    const MalValue *args, i32 count, i32 flags
-);
-
-// The calls of a loaded primordial return before the general path's rooted frame,
-// which is out of line so that they do not save its registers or guard its buffers.
-MalValue mal_vm_call_known_dispatch(MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver, const MalValue *args, i32 count, i32 flags) {
-#if !MAL_REALMS
-    // A plain call to a loaded primordial cannot collect before the exact call roots
-    // its own operands, so it needs neither this frame's roots nor its value stack.
-    // Interpreted calls pass no callback; a native primordial supplies its own.
-    if (flags == 0 && (u32) node < MAL_KNOWN_PRIMORDIAL_COUNT) {
-        MalValue loaded = vm->known_primordial_values[node];
-        MalNativeFunctionCallback exact = callback;
-        if (exact == nullptr && loaded != 0 && mal_value_is_native_function_object(loaded)) {
-            exact = mal_native_function_object_callback(mal_value_to_native_function_object(loaded));
-        }
-        if (loaded != 0 && exact != nullptr) {
-            MalCompletion completion =
-                mal_vm_call_exact_native(vm, exact, loaded, receiver, args, count);
-            if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
-            return completion.value;
-        }
-    }
-    // `new P(...)` of a loaded primordial with P as new.target, such as a regex literal.
-    if (flags == 1 && callback != nullptr && (u32) node < MAL_KNOWN_PRIMORDIAL_COUNT) {
-        MalValue loaded = vm->known_primordial_values[node];
-        if (loaded != 0 && receiver == loaded) {
-            MalCompletion completion =
-                mal_vm_construct_exact_native(vm, callback, loaded, args, count, receiver);
-            if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
-            return completion.value;
-        }
-    }
-#endif
-    return mal_vm_call_known_native_general(vm, callback, node, receiver, args, count, flags);
-}
-
-static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
-    MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver,
-    const MalValue *args, i32 count, i32 flags
-) {
-    i32 mode = flags >> 1;
-    bool construct = (flags & 1) != 0;
-    if ((u32) node >= MAL_KNOWN_PRIMORDIAL_COUNT || flags < 0 || flags > 9 || (mode != 0 && count < 1)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid known operation");
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(vm, &roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
-    i32 base = vm->value_stack_size;
-    MalValue result = MAL_VALUE_UNDEFINED;
-    MalValue callee = mal_vm_load_primordial(vm, node);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    roots.receiver_slots[2] = callee;
-    // Reflect checks constructors before reading its array-like argument list.
-    if (construct && mode < 3 && (!mal_vm_is_constructor(vm, callee) || !mal_vm_is_constructor(vm, receiver))) {
-        mal_error_throw_not_constructor(vm, mal_vm_is_constructor(vm, callee) ? receiver : callee);
-        goto done;
-    }
-    if (mode != 0) {
-        MalValue list = args[count - 1];
-        i32 prefix = count - 1;
-        if (prefix > vm->value_stack_capacity - base) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-            goto done;
-        }
-        for (i32 i = 0; i < prefix; i++) vm->value_stack[base + i] = args[i];
-        vm->value_stack_size = base + prefix;
-        i32 expanded = 0;
-        if (mode == 1 || mode == 2) {
-            if (!(mode == 2 && (mal_value_is_null(list) || mal_value_is_undefined(list)))) {
-                MalValue inline_items[16];
-                MalValue *items;
-                if (!mal_vm_create_list_from_array_like(vm, list, inline_items, countof(inline_items), &items, &expanded)) goto done;
-                if (expanded > vm->value_stack_capacity - vm->value_stack_size) {
-                    if (items != inline_items) free(items);
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-                    goto done;
-                }
-                memcpy(&vm->value_stack[vm->value_stack_size], items, (usize) expanded * sizeof(MalValue));
-                vm->value_stack_size += expanded;
-                if (items != inline_items) free(items);
-            }
-        } else {
-            expanded = mode == 3 ? mal_vm_marshal_spread(vm, list) : mal_vm_marshal_spread_iterable(vm, list);
-            if (expanded < 0 || vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-        }
-        args = &vm->value_stack[base];
-        count = prefix + expanded;
-    }
-    MalCompletion completion = construct
-        ? (callback == nullptr ? mal_vm_construct_value_with_target(vm, callee, args, count, receiver)
-                               : mal_vm_construct_exact_native(vm, callback, callee, args, count, receiver))
-        : (callback == nullptr ? mal_vm_call_value(vm, callee, receiver, args, count)
-                               : mal_vm_call_exact_native(vm, callback, callee, receiver, args, count));
-    if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
-    result = completion.value;
-done:
-    vm->value_stack_size = base;
-    mal_gc_callee_roots_end(vm, &roots);
-    return result;
-}
-
-MalValue mal_vm_call_known(MalVm *vm, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags) {
-    i32 node = (u32) operation < MAL_KNOWN_OPERATION_COUNT ? mal_known_operation_nodes[operation] : -1;
-    return mal_vm_call_known_dispatch(vm, nullptr, node, receiver, args, count, flags);
-}
-
-void mal_op_call_known(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.call_known.data_offset);
-    i32 count = data[0];
-    if ((instruction->as.call_known.operation & 15) == 0) {
-        // Fixed consumers preserve the callee selected before argument reentry.
-        switch (instruction->as.call_known.operation >> 24) {
-            case MAL_DIRECT_BUILTIN_NUMBER_IS_NAN + 1: {
-                MalValue first = count == 0 ? MAL_VALUE_UNDEFINED : mal_op_value_operand(callable, data[1]);
-                callable->registers[instruction->as.call_known.dst] = mal_builtin_number_is_nan_known(&first, count == 0 ? 0 : 1);
-                return;
-            }
-            case MAL_DIRECT_BUILTIN_NUMBER_IS_FINITE + 1: {
-                MalValue first = count == 0 ? MAL_VALUE_UNDEFINED : mal_op_value_operand(callable, data[1]);
-                callable->registers[instruction->as.call_known.dst] = mal_builtin_number_is_finite_known(&first, count == 0 ? 0 : 1);
-                return;
-            }
-            case MAL_DIRECT_BUILTIN_NUMBER_IS_INTEGER + 1: {
-                MalValue first = count == 0 ? MAL_VALUE_UNDEFINED : mal_op_value_operand(callable, data[1]);
-                callable->registers[instruction->as.call_known.dst] = mal_builtin_number_is_integer_known(&first, count == 0 ? 0 : 1);
-                return;
-            }
-            case MAL_DIRECT_BUILTIN_NUMBER_IS_SAFE_INTEGER + 1: {
-                MalValue first = count == 0 ? MAL_VALUE_UNDEFINED : mal_op_value_operand(callable, data[1]);
-                callable->registers[instruction->as.call_known.dst] = mal_builtin_number_is_safe_integer_known(&first, count == 0 ? 0 : 1);
-                return;
-            }
-            case MAL_DIRECT_BUILTIN_DATE_PARSE + 1: {
-                if (count < 1) break;
-                MalValue first = mal_op_value_operand(callable, data[1]);
-                if (!mal_value_is_string(first)) break;
-                const MalDateOperations *date = mal_language_component_operations(MAL_LANGUAGE_COMPONENT_DATE);
-                if (date == nullptr) break;
-                callable->registers[instruction->as.call_known.dst] = date->parse(vm, &first, 1);
-                return;
-            }
-            default: break;
-        }
-    }
-    if (vm->value_stack_size + count > vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return;
-    }
-    i32 base = vm->value_stack_size;
-    for (i32 i = 0; i < count; i++) vm->value_stack[base + i] = mal_op_value_operand(callable, data[i + 1]);
-    vm->value_stack_size = base + count;
-    MalValue receiver = mal_op_value_operand(callable, instruction->as.call_known.this_value);
-    MalValue result = mal_vm_call_known(vm, (instruction->as.call_known.operation >> 4) & 0xfffffu, receiver, &vm->value_stack[base], count, instruction->as.call_known.operation & 15);
-    vm->value_stack_size = base;
-    callable->registers[instruction->as.call_known.dst] = result;
-}
-
-void mal_op_call_spread(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    MalValue callee = callable->registers[instruction->as.call_spread.callee];
-    MalValue this_value = callable->registers[instruction->as.call_spread.this_value];
-    MalValue arguments_array = callable->registers[instruction->as.call_spread.arguments_array];
-    i32 dst = instruction->as.call_spread.dst;
-
-    i32 base = vm->value_stack_size;
-    i32 argument_count = mal_vm_marshal_spread(vm, arguments_array);
-    if (argument_count < 0) {
-        return;
-    }
-
-    mal_vm_call_dispatch(vm, callee, this_value, base, argument_count, dst);
-}
-
-void mal_op_call_spread_iterable(
-    MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    MalValue callee =
-        callable->registers[instruction->as.call_spread_iterable.callee];
-    MalValue this_value =
-        callable->registers[
-            instruction->as.call_spread_iterable.this_value];
-    const i32 *data = mal_op_instruction_data(callable,
-        instruction->as.call_spread_iterable.data_offset);
-    MalValue iterable = callable->registers[data[0]];
-    i32 prefix_count = data[1];
-    i32 dst = instruction->as.call_spread_iterable.dst;
-
-    i32 base = vm->value_stack_size;
-    if (prefix_count > vm->value_stack_capacity - base) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Maximum call stack size exceeded");
-        return;
-    }
-    for (i32 i = 0; i < prefix_count; i++)
-        vm->value_stack[base + i] = callable->registers[data[2 + i]];
-    vm->value_stack_size = base + prefix_count;
-    i32 argument_count =
-        mal_vm_marshal_spread_iterable(vm, iterable);
-    if (argument_count < 0) {
-        vm->value_stack_size = base;
-        return;
-    }
-
-    mal_vm_call_dispatch(
-        vm, callee, this_value, base, prefix_count + argument_count, dst);
-}
-
 // Shared spread call/construct for the native backend: marshal the spread array's
 // elements onto the value stack (bounds-checked — RangeError on overflow), dispatch
 // through the compiled calling convention, then pop the marshaled window and return
@@ -5218,112 +3616,6 @@ MalCompletion mal_vm_op_construct_spread_iterable(
     return completion;
 }
 
-static MalValue mal_vm_rest_forward_state(
-    MalVm *vm, const MalValue *args, i32 arg_count, i32 start, i32 flags,
-    MalValue owner_callee, MalEnv *owner_env, i32 owner_index) {
-    if ((flags & MAL_REST_FORWARD_ARGUMENTS_OBJECT) == 0)
-        return mal_create_rest_arguments(vm, args, arg_count, start);
-    bool mapped = (flags & MAL_REST_FORWARD_MAPPED) != 0;
-    const MalFunction *owner = mapped ? mal_vm_function(vm, owner_index) : nullptr;
-    return mal_create_arguments_object(vm, args, arg_count, owner_callee,
-        owner_env, owner_index, mapped, mapped ? owner->mapped_argument_count : 0,
-        mapped ? owner->mapped_argument_slots : nullptr);
-}
-
-static MalValue mal_vm_rest_forward_argument(
-    const MalValue *args, i32 index, const MalFunction *owner, MalEnv *parameter_env) {
-    i32 slot = owner != nullptr && index < owner->mapped_argument_count
-        ? owner->mapped_argument_slots[index] : -1;
-    return slot < 0 ? args[index] : parameter_env->slots[slot];
-}
-
-void mal_op_call_rest_arguments(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    MalValue callee = callable->registers[instruction->as.call_rest_arguments.callee];
-    MalValue this_value = callable->registers[instruction->as.call_rest_arguments.this_value];
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.call_rest_arguments.data_offset);
-    MalValue receiver = callable->registers[data[0]];
-    i32 start = data[1];
-    i32 flags = data[2];
-    bool apply = (flags & MAL_REST_FORWARD_APPLY) != 0;
-    bool construct = (flags & MAL_REST_FORWARD_CONSTRUCT) != 0;
-    bool mapped = (flags & MAL_REST_FORWARD_MAPPED) != 0;
-    MalValue owner_callee = data[4] < 0 ? MAL_VALUE_UNDEFINED : callable->registers[data[4]];
-    const MalFunction *owner = mapped ? mal_vm_function(vm, callable->function_index) : nullptr;
-    bool mapped_values = mapped && owner->mapped_argument_count > 0;
-    MalEnv *parameter_env = mapped_values ? mal_vm_capture_owner(callable->env, callable->function_index) : nullptr;
-    MalValue *state = &callable->registers[data[3]];
-    i32 prefix_count = data[5];
-    MalValue positional[16];
-    const MalValue *arguments = callable->arguments;
-    i32 argument_count = callable->argument_count;
-    if ((flags & MAL_REST_FORWARD_POSITIONAL) != 0) {
-        argument_count = data[6 + prefix_count];
-        if (argument_count < 0 || argument_count > (i32) countof(positional)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid forwarded argument span");
-            return;
-        }
-        for (i32 index = 0; index < argument_count; index++)
-            positional[index] = callable->registers[data[7 + prefix_count + index]];
-        arguments = positional;
-    }
-    i32 count = argument_count > start ? argument_count - start : 0;
-    i32 base = vm->value_stack_size;
-    if (mal_value_is_undefined(*state)
-        && prefix_count <= vm->value_stack_capacity - base
-        && count <= vm->value_stack_capacity - base - prefix_count
-        && mal_vm_rest_arguments_can_forward(vm, callee, this_value, apply)) {
-        for (i32 i = 0; i < prefix_count; i++)
-            vm->value_stack[base + i] = callable->registers[data[6 + i]];
-        if (mapped_values) {
-            for (i32 i = 0; i < count; i++)
-                vm->value_stack[base + prefix_count + i] =
-                    mal_vm_rest_forward_argument(arguments, start + i, owner, parameter_env);
-        } else if (count > 0) {
-            memcpy(&vm->value_stack[base + prefix_count], arguments + start, (usize) count * sizeof(MalValue));
-        }
-        count += prefix_count;
-        vm->value_stack_size = base + count;
-        if (apply) {
-            callee = this_value;
-            this_value = receiver;
-        }
-    } else {
-        if (mal_value_is_undefined(*state)) {
-            MalRootSpan source_roots;
-            mal_gc_root(&source_roots, (MalValue *) arguments, argument_count);
-            *state = mal_vm_rest_forward_state(vm, arguments, argument_count, start, flags, owner_callee, callable->env, callable->function_index);
-            mal_gc_unroot(&source_roots);
-        }
-        if (apply) {
-            if (vm->value_stack_capacity - base < 2) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-                return;
-            }
-            vm->value_stack[base] = receiver;
-            vm->value_stack[base + 1] = *state;
-            count = 2;
-            vm->value_stack_size = base + count;
-        } else {
-            if (prefix_count > vm->value_stack_capacity - base) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-                return;
-            }
-            for (i32 i = 0; i < prefix_count; i++)
-                vm->value_stack[base + i] = callable->registers[data[6 + i]];
-            vm->value_stack_size = base + prefix_count;
-            count = mal_vm_marshal_spread_iterable(vm, *state);
-            if (count < 0) { vm->value_stack_size = base; return; }
-            count += prefix_count;
-        }
-    }
-    // The iterative dispatcher preserves interpreter stack depth for repeated forwarding.
-    if (construct)
-        mal_vm_construct_dispatch(vm, callee, base, count, instruction->as.call_rest_arguments.dst);
-    else
-        mal_vm_call_dispatch(vm, callee, this_value, base, count, instruction->as.call_rest_arguments.dst);
-}
-
 MalCompletion mal_vm_op_construct_spread(MalVm *vm, MalValue callee, MalValue arguments_array) {
     i32 base = vm->value_stack_size;
     i32 argument_count = mal_vm_marshal_spread(vm, arguments_array);
@@ -5336,79 +3628,11 @@ MalCompletion mal_vm_op_construct_spread(MalVm *vm, MalValue callee, MalValue ar
     return completion;
 }
 
-void mal_op_construct(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    MalValue callee = mal_op_value_operand(callable, instruction->as.construct.callee);
-    i32 dst = instruction->as.construct.dst;
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.construct.data_offset);
-    i32 argument_count = data[0];
-    i32 exact_function_index = data[1];
-    const i32 *arguments = &data[3];
-
-    if (vm->value_stack_size + argument_count > vm->value_stack_capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return;
-    }
-    i32 base = vm->value_stack_size;
-    for (i32 i = 0; i < argument_count; i++) {
-        vm->value_stack[base + i] = mal_op_value_operand(callable, arguments[i]);
-    }
-    vm->value_stack_size = base + argument_count;
-
-    if (mal_vm_try_interp_construct_exact(
-            vm, exact_function_index, callee, base, argument_count, dst)) {
-        return;
-    }
-
-    mal_vm_construct_dispatch(vm, callee, base, argument_count, dst);
-}
-
-void mal_op_construct_spread(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    MalValue callee = callable->registers[instruction->as.construct_spread.callee];
-    MalValue arguments_array = callable->registers[instruction->as.construct_spread.arguments_array];
-    i32 dst = instruction->as.construct_spread.dst;
-
-    i32 base = vm->value_stack_size;
-    i32 argument_count = mal_vm_marshal_spread(vm, arguments_array);
-    if (argument_count < 0) {
-        return;
-    }
-
-    mal_vm_construct_dispatch(vm, callee, base, argument_count, dst);
-}
-
-void mal_op_construct_spread_iterable(
-    MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    MalValue callee = callable->registers[instruction->as.construct_spread_iterable.callee];
-    const i32 *data = mal_op_instruction_data(callable,
-        instruction->as.construct_spread_iterable.data_offset);
-    MalValue iterable = callable->registers[data[0]];
-    i32 prefix_count = data[1];
-    i32 dst = instruction->as.construct_spread_iterable.dst;
-    i32 base = vm->value_stack_size;
-    if (prefix_count > vm->value_stack_capacity - base) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Maximum call stack size exceeded");
-        return;
-    }
-    for (i32 i = 0; i < prefix_count; i++)
-        vm->value_stack[base + i] = callable->registers[data[2 + i]];
-    vm->value_stack_size = base + prefix_count;
-    i32 argument_count = mal_vm_marshal_spread_iterable(vm, iterable);
-    if (argument_count < 0) {
-        vm->value_stack_size = base;
-        return;
-    }
-    mal_vm_construct_dispatch(vm, callee, base, prefix_count + argument_count, dst);
-}
-
-// Shared by the interpreter ops and the native backend: `super(a, b)`. Constructs
+// `super(a, b)` constructs
 // the parent with the derived new.target and BindThisValue-binds the result as
 // `this`. `current_this` is the (uninitialized EMPTY) binding; on success *this_out
 // receives the bound `this` (which the caller stores back into its this binding and
-// the dst register). Sets vm->completion and returns it on any throw.
+// the result). Sets vm->completion and returns it on any throw.
 MalCompletion mal_vm_op_construct_super_arguments(
     MalVm *vm, MalValue parent, const MalValue *args, i32 arg_count, MalValue new_target,
     MalValue current_this, MalValue *this_out
@@ -5510,120 +3734,9 @@ MalCompletion mal_vm_op_construct_super_explicit(
     return completion;
 }
 
-void mal_op_construct_super(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    // Frames may relocate while the parent constructor runs; address the caller
-    // by index for the post-construct writes rather than holding `callable`.
-    i32 caller_frame_index = vm->frame_count - 1;
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.construct_super.data_offset);
-    i32 argument_count = data[0];
-    i32 base = vm->value_stack_size;
-    if (argument_count > vm->value_stack_capacity - base) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Maximum call stack size exceeded");
-        return;
-    }
-    for (i32 i = 0; i < argument_count; i++) {
-        vm->value_stack[base + i] = callable->registers[data[1 + i]];
-    }
-    vm->value_stack_size = base + argument_count;
-    MalValue bound_this;
-    MalCompletion completion = mal_vm_op_construct_super_arguments(
-        vm,
-        callable->registers[instruction->as.construct_super.parent],
-        &vm->value_stack[base],
-        argument_count,
-        callable->new_target,
-        callable->this_value,
-        &bound_this
-    );
-    vm->value_stack_size = base;
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        return;
-    }
-    vm->frames[caller_frame_index].this_value = bound_this;
-    vm->frames[caller_frame_index].registers[instruction->as.construct_super.dst] = bound_this;
-}
-
-void mal_op_construct_super_forward(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    i32 caller_frame_index = vm->frame_count - 1;
-    MalValue bound_this;
-    // The frame's arguments sit below its registers on the fixed-capacity value
-    // stack, so they stay put and rooted while the parent runs.
-    MalCompletion completion = mal_vm_op_construct_super_arguments(
-        vm,
-        callable->registers[instruction->as.construct_super_forward.parent],
-        callable->arguments,
-        callable->argument_count,
-        callable->new_target,
-        callable->this_value,
-        &bound_this
-    );
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        return;
-    }
-    vm->frames[caller_frame_index].this_value = bound_this;
-    vm->frames[caller_frame_index].registers[instruction->as.construct_super_forward.dst] = bound_this;
-}
-
-void mal_op_construct_super_spread(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    // Frames may relocate while the parent constructor runs; address the caller
-    // by index for the post-construct writes rather than holding `callable`.
-    i32 caller_frame_index = vm->frame_count - 1;
-    MalValue bound_this;
-    MalCompletion completion = mal_vm_op_construct_super(
-        vm,
-        callable->registers[instruction->as.construct_super_spread.parent],
-        callable->registers[instruction->as.construct_super_spread.arguments_array],
-        callable->new_target,
-        callable->this_value,
-        &bound_this
-    );
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        return;
-    }
-    vm->frames[caller_frame_index].this_value = bound_this;
-    vm->frames[caller_frame_index].registers[instruction->as.construct_super_spread.dst] = bound_this;
-}
-
-void mal_op_construct_super_explicit(MalCallable *callable, const MalInstruction *instruction) {
-    MalVm *vm = callable->vm;
-    i32 caller_frame_index = vm->frame_count - 1;
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.construct_super_explicit.data_offset);
-    MalCompletion completion = mal_vm_op_construct_super_explicit(
-        vm,
-        callable->registers[instruction->as.construct_super_explicit.parent],
-        callable->registers[instruction->as.construct_super_explicit.arguments_array],
-        callable->registers[data[0]],
-        callable->registers[data[1]],
-        callable->registers[data[2]]
-    );
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        return;
-    }
-    vm->frames[caller_frame_index].registers[instruction->as.construct_super_explicit.dst] = completion.value;
-}
-
-void mal_op_set_this(MalCallable *callable, const MalInstruction *instruction) {
-    callable->this_value = callable->registers[instruction->as.set_this.value];
-}
-
 __attribute__((cold, noinline)) void mal_vm_throw_this_before_super(MalVm *vm) {
     mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
         "Must call super constructor in derived class before accessing 'this'");
-}
-
-void mal_op_throw(MalCallable *callable, const MalInstruction *instruction) {
-    callable->vm->completion = (MalCompletion) {
-        .kind = MAL_COMPLETION_THROW,
-        .value = callable->registers[instruction->as.thrown.value],
-    };
-}
-
-void mal_op_catch(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.caught.dst] = callable->vm->completion.value;
-    callable->vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
 }
 
 static bool mal_vm_op_is_bigint_arith(MalBinaryOp op) {
@@ -6044,15 +4157,6 @@ __attribute__((noinline)) MalValue mal_vm_add_number_left(MalVm *vm, f64 left, M
     return result;
 }
 
-void mal_op_binary(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.binary.dst] = mal_vm_binary_op(
-        callable->vm,
-        instruction->as.binary.op,
-        callable->registers[instruction->as.binary.left],
-        callable->registers[instruction->as.binary.right]
-    );
-}
-
 MalTypeofResult mal_vm_typeof_result(MalValue value) {
     if (mal_value_is_undefined(value)) {
         return MAL_TYPEOF_UNDEFINED;
@@ -6177,39 +4281,6 @@ MalValue mal_vm_unary_op(MalVm *vm, MalUnaryOp op, MalValue value) {
     }
 
     return mal_value_new_undefined();
-}
-
-void mal_op_unary(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.unary.dst] = mal_vm_unary_op(
-        callable->vm,
-        instruction->as.unary.op,
-        callable->registers[instruction->as.unary.src]
-    );
-}
-
-void mal_op_typeof_compare(MalCallable *callable, const MalInstruction *instruction) {
-    bool result = mal_vm_typeof_compare(
-        callable->registers[instruction->as.typeof_compare.src],
-        instruction->as.typeof_compare.expected
-    );
-    callable->registers[instruction->as.typeof_compare.dst] =
-        mal_value_new_boolean(instruction->as.typeof_compare.negated ? !result : result);
-}
-
-void mal_op_store_global(MalCallable *callable, const MalInstruction *instruction) {
-    callable->vm->globals[instruction->as.store_global.index] = callable->registers[instruction->as.store_global.src];
-}
-
-void mal_op_load_global(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_global.dst] = callable->vm->globals[instruction->as.load_global.index];
-}
-
-void mal_op_load_primordial(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_intrinsic.dst] = mal_vm_load_primordial(callable->vm, instruction->as.load_intrinsic.intrinsic);
-}
-
-void mal_op_load_intrinsic(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_intrinsic.dst] = callable->vm->intrinsics[instruction->as.load_intrinsic.intrinsic];
 }
 
 static bool mal_vm_key_is_prototype(MalKey key) {
@@ -9721,44 +7792,6 @@ void mal_vm_op_store_property_named(
     mal_vm_op_store_property_named_slow(vm, object_value, key_value, value, strict);
 }
 
-void mal_op_load_property(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_property.dst] = mal_vm_indexed_fast_load(
-        callable->vm,
-        callable->registers[instruction->as.load_property.object],
-        callable->registers[instruction->as.load_property.key],
-        mal_vm_property_ic_at(callable, instruction->as.load_property.ic_index)
-    );
-}
-
-void mal_op_load_property_static(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue key = mal_value_from_string(
-        callable->vm->string_constant_atoms[
-            instruction->as.load_property_static.string_index]);
-    callable->registers[instruction->as.load_property_static.dst] = mal_vm_indexed_fast_load(
-        callable->vm,
-        callable->registers[instruction->as.load_property_static.object],
-        key,
-        mal_vm_property_ic_at(callable, instruction->as.load_property_static.ic_index)
-    );
-}
-
-void mal_op_load_property_static_known_own_slot_fallback(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.load_property_static_known_own_slot.data_offset);
-    MalValue key = mal_value_from_string(callable->vm->string_constant_atoms[data[0]]);
-    callable->registers[instruction->as.load_property_static_known_own_slot.dst] =
-        mal_vm_indexed_fast_load(
-            callable->vm,
-            callable->registers[
-                instruction->as.load_property_static_known_own_slot.object],
-            key,
-            mal_vm_property_ic_at(
-                callable,
-                instruction->as.load_property_static_known_own_slot.ic_index));
-}
-
 // ToPropertyKey applied once and returned as a re-keyable value, so a
 // read-modify-write member access (compound assignment, ++/--) converts the key
 // (running its @@toPrimitive / valueOf / toString) exactly once and feeds the
@@ -9780,28 +7813,6 @@ MalValue mal_vm_op_to_property_key(MalVm *vm, MalValue object_value, MalValue ke
         return mal_value_new_undefined();
     }
     return key.value;
-}
-
-void mal_op_to_property_key(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.to_property_key.dst] = mal_vm_op_to_property_key(
-        callable->vm,
-        callable->registers[instruction->as.to_property_key.object],
-        callable->registers[instruction->as.to_property_key.key]
-    );
-}
-
-void mal_op_load_property_static_shape_case_fallback(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.load_property_static_shape_case.data_offset);
-    MalValue key = mal_value_from_string(callable->vm->string_constant_atoms[data[0]]);
-    callable->registers[instruction->as.load_property_static_shape_case.dst] =
-        mal_vm_indexed_fast_load(
-            callable->vm,
-            callable->registers[instruction->as.load_property_static_shape_case.object],
-            key,
-            mal_vm_property_ic_at(callable, data[1]));
 }
 
 // Spec Set with an already-converted key — no further ToPropertyKey, so the
@@ -9909,51 +7920,6 @@ void mal_vm_op_store_property(MalVm *vm, MalValue object_value, MalValue key_val
     mal_vm_op_store_property_keyed(vm, object_value, key, value, strict);
 }
 
-void mal_op_store_property(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_indexed_fast_store(
-        callable->vm,
-        callable->registers[instruction->as.store_property.object],
-        callable->registers[instruction->as.store_property.key],
-        callable->registers[instruction->as.store_property.value],
-        callable->function->strict,
-        mal_vm_property_ic_at(callable, instruction->as.store_property.ic_index)
-    );
-}
-
-void mal_op_store_property_static(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue key = mal_value_from_string(
-        callable->vm->string_constant_atoms[
-            instruction->as.store_property_static.string_index]);
-    mal_vm_indexed_fast_store(
-        callable->vm,
-        callable->registers[instruction->as.store_property_static.object],
-        key,
-        callable->registers[instruction->as.store_property_static.value],
-        callable->function->strict,
-        mal_vm_property_ic_at(callable, instruction->as.store_property_static.ic_index)
-    );
-}
-
-void mal_op_store_property_static_known_own_slot_fallback(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.store_property_static_known_own_slot.data_offset);
-    MalValue key = mal_value_from_string(callable->vm->string_constant_atoms[data[0]]);
-    mal_vm_indexed_fast_store(
-        callable->vm,
-        callable->registers[
-            instruction->as.store_property_static_known_own_slot.object],
-        key,
-        callable->registers[
-            instruction->as.store_property_static_known_own_slot.value],
-        callable->function->strict,
-        mal_vm_property_ic_at(
-            callable,
-            instruction->as.store_property_static_known_own_slot.ic_index)
-    );
-}
-
 // Shared by the interpreter op and the native backend: `super.p = value` /
 // `super[k] = value`. `object` is the [[HomeObject]]'s prototype (the controlling
 // descriptor's source); the write applies to `receiver` (the derived `this`). A
@@ -10044,93 +8010,6 @@ MalValue mal_vm_load_super_property_miss(
     }
     mal_gc_unroot(&span);
     return out;
-}
-
-void mal_op_load_super_property(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.load_super_property.data_offset);
-    callable->registers[instruction->as.load_super_property.dst] =
-        mal_vm_op_load_super_property(
-            callable->vm,
-            callable->registers[instruction->as.load_super_property.object],
-            callable->registers[data[0]], callable->registers[data[1]],
-            mal_vm_property_ic_at(callable, instruction->as.load_super_property.ic_index), false);
-}
-
-void mal_op_store_super_property(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_store_super_property(
-        callable->vm,
-        callable->registers[instruction->as.store_super_property.object],
-        callable->registers[instruction->as.store_super_property.key],
-        callable->registers[instruction->as.store_super_property.value],
-        callable->registers[instruction->as.store_super_property.receiver],
-        callable->function->strict
-    );
-}
-
-void mal_op_get_iterator(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue source = callable->registers[instruction->as.get_iterator.source];
-
-    MalIteratorRecord record;
-    if (!mal_vm_get_iterator(callable->vm, source, &record)) {
-        return;
-    }
-
-    callable->registers[instruction->as.get_iterator.iterator_dst] = record.iterator;
-    callable->registers[instruction->as.get_iterator.next_dst] = record.next_method;
-}
-
-void mal_op_get_async_iterator(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue source = callable->registers[instruction->as.get_async_iterator.source];
-
-    MalIteratorRecord record;
-    if (!mal_vm_get_async_iterator(callable->vm, source, &record)) {
-        return;
-    }
-
-    callable->registers[instruction->as.get_async_iterator.iterator_dst] = record.iterator;
-    callable->registers[instruction->as.get_async_iterator.next_dst] = record.next_method;
-}
-
-void mal_op_iterator_next(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue iterator = callable->registers[instruction->as.iterator_next.iterator];
-    MalValue next = callable->registers[instruction->as.iterator_next.next];
-
-    MalCompletion completion = mal_vm_call_value(callable->vm, next, iterator, nullptr, 0);
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        return; // throw left pending; the run loop unwinds
-    }
-    callable->registers[instruction->as.iterator_next.result_dst] = completion.value;
-}
-
-void mal_op_iterator_step(MalCallable *callable, const MalInstruction *instruction) {
-    MalIteratorRecord record = {
-        .iterator = callable->registers[instruction->as.iterator_step.iterator],
-        .next_method = callable->registers[instruction->as.iterator_step.next],
-    };
-
-    MalValue value;
-    bool done;
-    if (!mal_vm_iterator_step(callable->vm, &record, &value, &done)) {
-        return;
-    }
-
-    callable->registers[instruction->as.iterator_step.value_dst] = value;
-    callable->registers[instruction->as.iterator_step.done_dst] = mal_value_new_boolean(done);
-}
-
-void mal_op_iterator_close(MalCallable *callable, const MalInstruction *instruction) {
-    MalIteratorRecord record = {
-        .iterator = callable->registers[instruction->as.iterator_close.iterator],
-        .next_method = mal_value_new_undefined(),
-    };
-
-    if (instruction->as.iterator_close.normal) {
-        // A normal-completion close: any throw it raises is left pending and the
-        // interpreter's post-op unwinder propagates it.
-        mal_vm_iterator_close_normal(callable->vm, &record);
-    } else {
-        mal_vm_iterator_close(callable->vm, &record);
-    }
 }
 
 static MalValue mal_vm_for_in_key_string(MalVm *vm, MalKey key) {
@@ -10476,27 +8355,6 @@ bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key_value) {
         mal_vm_has_property(vm, vm->intrinsics[mal_vm_primitive_method_proto_slot(prim_kind)], key);
 }
 
-void mal_op_for_in_has(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue source = callable->registers[instruction->as.for_in_has.object];
-    bool present =
-        mal_for_in_snapshot_holds(
-            source, callable->registers[instruction->as.for_in_has.keys]) ||
-        mal_for_in_has(callable->vm, source, callable->registers[instruction->as.for_in_has.key]);
-    if (callable->vm->completion.kind != MAL_COMPLETION_THROW) {
-        callable->registers[instruction->as.for_in_has.dst] = mal_value_new_boolean(present);
-    }
-}
-
-void mal_op_for_in_keys(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.for_in_keys.dst] =
-        mal_for_in_keys(callable->vm, callable->registers[instruction->as.for_in_keys.source]);
-}
-
-void mal_op_load_prototype(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_prototype.dst] =
-        mal_vm_op_load_prototype(callable->registers[instruction->as.load_prototype.object]);
-}
-
 /**
  * Store a delete result, upgrading failures to the strict-mode TypeError.
  */
@@ -10552,25 +8410,12 @@ MalValue mal_vm_op_delete_property(MalVm *vm, MalValue object_value, MalValue ke
     return result;
 }
 
-void mal_op_delete_property(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.delete_property.dst] = mal_vm_op_delete_property(
-        callable->vm,
-        callable->registers[instruction->as.delete_property.object],
-        callable->registers[instruction->as.delete_property.key],
-        callable->function->strict
-    );
-}
-
 static void mal_vm_throw_undeclared_name(MalVm *vm, MalValue name) {
     mal_error_throw_words(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "%1 is not defined", name, name);
 }
 
 void mal_vm_op_load_undeclared(MalVm *vm, i32 name_string_index) {
     mal_vm_throw_undeclared_name(vm, mal_value_from_string(mal_vm_string_constant(vm, name_string_index)));
-}
-
-void mal_op_load_undeclared(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_load_undeclared(callable->vm, instruction->as.load_undeclared.name_string_index);
 }
 
 static MalPropertyLookup mal_vm_global_dictionary_lookup(
@@ -10736,12 +8581,6 @@ void mal_vm_op_declare_global_lexical(
     else mal_vm_add_global_lexical_binding(vm, name, index, nullptr, immutable);
 }
 
-void mal_op_declare_global_lexical(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_declare_global_lexical(callable->vm, instruction->as.declare_global_lexical.name_string_index,
-        instruction->as.declare_global_lexical.index, instruction->as.declare_global_lexical.immutable,
-        instruction->as.declare_global_lexical.check_only);
-}
-
 /* Let `mal_vm_global_data_property_cached` answer a name that a lookup just resolved
  * to this own data entry of the global object, with no lexical binding in the way. */
 static void mal_vm_global_note_data(
@@ -10843,11 +8682,6 @@ MalValue mal_vm_op_load_global_property_slow(MalVm *vm, i32 name_string_index) {
     // Unresolved even on the global object: a ReferenceError, as in strict mode.
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_op_load_undeclared(vm, name_string_index);
     return mal_value_new_undefined();
-}
-
-void mal_op_load_global_property(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.load_global_property.dst] =
-        mal_vm_op_load_global_property(callable->vm, instruction->as.load_global_property.name_string_index);
 }
 
 static bool mal_vm_can_declare_global_var(MalVm *vm, MalPropertyLookup own) {
@@ -11018,22 +8852,6 @@ MalValue mal_vm_op_global_binding_query(MalVm *vm, i32 name_string_index, u8 que
     return mal_vm_typeof_string(vm, value);
 }
 
-void mal_op_global_binding_query(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.global_binding_query.dst] = mal_vm_op_global_binding_query(
-        callable->vm, instruction->as.global_binding_query.name_string_index, instruction->as.global_binding_query.query);
-}
-
-void mal_op_store_global_property(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_store_global_property(
-        callable->vm,
-        instruction->as.store_global_property.name_string_index,
-        callable->registers[instruction->as.store_global_property.src],
-        callable->function->strict,
-        instruction->as.store_global_property.declaration,
-        instruction->as.store_global_property.declaration_configurable
-    );
-}
-
 void mal_vm_op_init_global_vars(
     MalVm *vm, i32 count, const i32 *name_string_indices, bool declaration_configurable
 ) {
@@ -11045,72 +8863,12 @@ void mal_vm_op_init_global_vars(
     }
 }
 
-void mal_op_init_global_vars(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.init_global_vars.data_offset);
-    mal_vm_op_init_global_vars(
-        callable->vm, data[0], &data[1],
-        instruction->as.init_global_vars.declaration_configurable);
-}
-
 // Shared by the interpreter op and the native backend: throw a TypeError when
 // `value` is null or undefined (RequireObjectCoercible). Sets vm->completion.
 void mal_vm_op_require_coercible(MalVm *vm, MalValue value) {
     if (mal_value_is_nil(value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot destructure null or undefined");
     }
-}
-
-void mal_op_require_coercible(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_require_coercible(
-        callable->vm,
-        callable->registers[instruction->as.require_coercible.src]
-    );
-}
-
-void mal_op_builtin_error(MalCallable *callable, const MalInstruction *instruction) {
-    static const struct {
-        MalIntrinsic prototype;
-        const byte *message;
-    } failures[] = {
-#define MAL_KNOWN_BUILTIN_ERROR(name, prototype, message) { prototype, message },
-#include "generated/known_builtin_errors.inc"
-#undef MAL_KNOWN_BUILTIN_ERROR
-    };
-    const MalBuiltinError error = instruction->as.builtin_error.error;
-    callable->registers[instruction->as.builtin_error.dst] = MAL_VALUE_UNDEFINED;
-    mal_vm_throw_error(callable->vm, failures[error].prototype, failures[error].message);
-}
-
-void mal_op_precise_number_sum(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.precise_number_sum.data_offset);
-    f64 values[MAL_PRECISE_NUMBER_SUM_MAX_INPUTS];
-    for (i32 index = 0; index < data[0]; index++)
-        values[index] = mal_ops_number_as_f64(callable->registers[data[index + 1]]);
-    f64 result = mal_builtin_math_sum_precise_numbers(callable->vm, values, (usize) data[0]);
-    callable->registers[instruction->as.precise_number_sum.dst] = mal_ops_number_value(result);
-}
-
-void mal_op_string_concat_length(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.string_concat_length.dst] = mal_vm_string_concat_length(
-        callable->vm, callable->registers[instruction->as.string_concat_length.prefix_length],
-        callable->registers[instruction->as.string_concat_length.part],
-        instruction->as.string_concat_length.following_quasi_length);
-}
-
-void mal_op_concat_strings(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(callable, instruction->as.concat_strings.data_offset);
-    MalValue parts[MAL_STRING_CONCAT_MAX_INPUTS];
-    for (i32 i = 0; i < data[0]; i++) parts[i] = callable->registers[data[i + 1]];
-    callable->registers[instruction->as.concat_strings.dst] = mal_vm_concat_strings(callable->vm, parts, data[0], false);
-}
-
-void mal_op_prepared_string_compare(MalCallable *callable, const MalInstruction *instruction) {
-    u32 plan = instruction->as.prepared_string_compare.locale_options;
-    callable->registers[instruction->as.prepared_string_compare.dst] = mal_builtin_string_locale_compare_prepared_tag(
-        callable->vm, callable->registers[instruction->as.prepared_string_compare.left],
-        callable->registers[instruction->as.prepared_string_compare.right],
-        mal_vm_string_constant(callable->vm, plan >> 6), (u8) (plan & 63));
 }
 
 // ClassDefinitionEvaluation heritage check: the superclass must be null or a
@@ -11120,13 +8878,6 @@ void mal_vm_op_check_super_class(MalVm *vm, MalValue parent) {
     if (!mal_value_is_null(parent) && !mal_vm_is_constructor(vm, parent)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Class extends value is not a constructor or null");
     }
-}
-
-void mal_op_check_super_class(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_check_super_class(
-        callable->vm,
-        callable->registers[instruction->as.check_super_class.parent]
-    );
 }
 
 MalValue mal_create_rest_arguments(MalVm *vm, const MalValue *args, i32 arg_count, i32 start) {
@@ -11141,13 +8892,6 @@ MalValue mal_create_rest_arguments(MalVm *vm, const MalValue *args, i32 arg_coun
     );
 
     return mal_value_from_array_object(rest);
-}
-
-void mal_op_create_rest_arguments(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_rest_arguments.dst] = mal_create_rest_arguments(
-        callable->vm, callable->arguments, callable->argument_count,
-        instruction->as.create_rest_arguments.start_index
-    );
 }
 
 // Build the array-destructuring rest (`[a, ...rest] = source`): the source's
@@ -11191,39 +8935,6 @@ MalValue mal_array_rest(MalVm *vm, MalValue source, u32 start) {
     }
 
     return mal_value_from_array_object(rest);
-}
-
-void mal_op_array_rest(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.array_rest.dst] = mal_array_rest(
-        callable->vm,
-        callable->registers[instruction->as.array_rest.src],
-        (u32) instruction->as.array_rest.start_index
-    );
-}
-
-void mal_op_create_array_from_iterable(
-    MalCallable *callable, const MalInstruction *instruction
-) {
-    MalVm *vm = callable->vm;
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.create_array_from_iterable.data_offset);
-    i32 prefix_count = data[0];
-    i32 base = vm->value_stack_size;
-    if (prefix_count > vm->value_stack_capacity - base) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Maximum call stack size exceeded");
-        return;
-    }
-    // The value stack keeps the gathered prefix rooted and never reallocates.
-    for (i32 i = 0; i < prefix_count; i++)
-        vm->value_stack[base + i] = callable->registers[data[1 + i]];
-    vm->value_stack_size = base + prefix_count;
-    MalValue array = mal_builtin_array_from_spread_literal(
-        vm, callable->registers[instruction->as.create_array_from_iterable.src],
-        &vm->value_stack[base], (u32) prefix_count,
-        (u32) instruction->as.create_array_from_iterable.reserve);
-    vm->value_stack_size = base;
-    callable->registers[instruction->as.create_array_from_iterable.dst] = array;
 }
 
 static void mal_vm_define_copied_property(MalObject *target, MalKey key, MalValue value) {
@@ -11368,29 +9079,6 @@ MalValue mal_vm_op_copy_data_properties(
     mal_gc_unroot(&copy_span);
     mal_gc_unroot(&excluded_span);
     return ok ? mal_value_from_object(copy) : mal_value_new_undefined();
-}
-
-void mal_op_copy_data_properties(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.copy_data_properties.data_offset);
-    i32 excluded_count = data[0];
-    const i32 *excluded = &data[1];
-    // Marshal the excluded-key registers into a contiguous buffer for the shared
-    // op. The values alias rooted frame registers and no collection runs before
-    // the op consumes them (allocation only requests a poll), so the copies stay live.
-    MalValue excluded_keys[excluded_count > 0 ? excluded_count : 1];
-    for (i32 i = 0; i < excluded_count; i++) {
-        excluded_keys[i] = callable->registers[excluded[i]];
-    }
-
-    MalValue result = mal_vm_op_copy_data_properties(
-        callable->vm, callable->registers[instruction->as.copy_data_properties.src],
-        excluded_keys, excluded_count, instruction->as.copy_data_properties.copy_mode,
-        instruction->as.copy_data_properties.slot_reserve
-    );
-    if (callable->vm->completion.kind != MAL_COMPLETION_THROW) {
-        callable->registers[instruction->as.copy_data_properties.dst] = result;
-    }
 }
 
 static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
@@ -11570,14 +9258,6 @@ void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue 
     mal_vm_copy_own_properties(vm, target_value, source, nullptr, 0);
 }
 
-void mal_op_merge_data_properties(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_merge_data_properties(
-        callable->vm,
-        callable->registers[instruction->as.merge_data_properties.target],
-        callable->registers[instruction->as.merge_data_properties.src]
-    );
-}
-
 // Shared by the interpreter op and the native backend: define a getter or setter
 // on an object literal / class. Cannot run user code, so no completion to check.
 void mal_vm_op_define_accessor(
@@ -11616,17 +9296,6 @@ void mal_vm_op_define_accessor(
     if (mal_object_define_own(object, key, &desc) != MAL_DEFINE_OWN_APPLIED) {
         mal_error_throw_refused(vm, mal_value_from_object(object), key, MAL_REFUSED_DEFINE);
     }
-}
-
-void mal_op_define_accessor(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_define_accessor(
-        callable->vm,
-        callable->registers[instruction->as.define_accessor.object],
-        callable->registers[instruction->as.define_accessor.key],
-        callable->registers[instruction->as.define_accessor.accessor],
-        instruction->as.define_accessor.enumerable,
-        instruction->as.define_accessor.is_setter
-    );
 }
 
 /**
@@ -11756,18 +9425,6 @@ void mal_vm_op_define_property_static(MalVm *vm, MalValue object_value,
         vm, object_value, key, value, enumerable, writable, configurable);
 }
 
-void mal_op_define_property(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_define_property(
-        callable->vm,
-        callable->registers[instruction->as.define_property.object],
-        callable->registers[instruction->as.define_property.key],
-        callable->registers[instruction->as.define_property.value],
-        instruction->as.define_property.enumerable,
-        instruction->as.define_property.writable,
-        instruction->as.define_property.configurable
-    );
-}
-
 /**
  * The shared error for reading or writing a private member on a receiver that
  * was not branded by the declaring class (PrivateElementFind returned empty).
@@ -11781,11 +9438,6 @@ MalValue mal_vm_op_create_private_name(MalVm *vm) {
     return mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
 }
 
-void mal_op_create_private_name(MalCallable *callable, const MalInstruction *instruction) {
-    callable->registers[instruction->as.create_private_name.dst] =
-        mal_vm_op_create_private_name(callable->vm);
-}
-
 void mal_vm_op_create_private_names(
     MalVm *vm, MalEnv *env, i32 owner_function_index, i32 count, const i32 *captured_indices
 ) {
@@ -11793,14 +9445,6 @@ void mal_vm_op_create_private_names(
         mal_vm_store_captured(
             env, owner_function_index, captured_indices[i], mal_vm_op_create_private_name(vm));
     }
-}
-
-void mal_op_create_private_names(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.create_private_names.data_offset);
-    mal_vm_op_create_private_names(
-        callable->vm, callable->env,
-        instruction->as.create_private_names.owner_function_index, data[0], &data[1]);
 }
 
 // Shared by the interpreter op and the native backend: AddPrivateName — install a
@@ -11872,27 +9516,6 @@ void mal_vm_op_define_private(MalVm *vm, MalValue object_value, MalValue key_val
     mal_vm_append_private_elements(vm, mal_value_to_object(object_value), 1, &key_value, &value);
 }
 
-void mal_op_define_private(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_define_private(
-        callable->vm,
-        callable->registers[instruction->as.define_private.object],
-        callable->registers[instruction->as.define_private.key],
-        callable->registers[instruction->as.define_private.value]
-    );
-}
-
-void mal_op_init_private_fields(MalCallable *callable, const MalInstruction *instruction) {
-    const i32 *data = mal_op_instruction_data(
-        callable, instruction->as.init_private_fields.data_offset);
-    for (i32 i = 0; i < data[0]; i++) {
-        mal_vm_op_define_private(
-            callable->vm,
-            callable->registers[instruction->as.init_private_fields.object],
-            callable->registers[data[i + 1]], mal_value_new_undefined());
-        if (callable->vm->completion.kind == MAL_COMPLETION_THROW) return;
-    }
-}
-
 // Shared by the interpreter op and the native backend: PrivateGet. A receiver not
 // branded by the declaring class throws; sets vm->completion and returns undefined.
 MalValue mal_vm_op_load_private(MalVm *vm, MalValue object_value, MalValue key_value) {
@@ -11917,17 +9540,6 @@ MalValue mal_vm_native_private_getter(
     (void) args, (void) argc, (void) new_target;
     MalNativeFunctionObject *getter = mal_value_to_native_function_object(callee);
     return mal_vm_op_load_private(vm, receiver, getter->slots[getter->slot_count - 1]);
-}
-
-void mal_op_load_private(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue result = mal_vm_op_load_private(
-        callable->vm,
-        callable->registers[instruction->as.load_private.object],
-        callable->registers[instruction->as.load_private.key]
-    );
-    if (callable->vm->completion.kind != MAL_COMPLETION_THROW) {
-        callable->registers[instruction->as.load_private.dst] = result;
-    }
 }
 
 // Shared by the interpreter op and the native backend: PrivateSet. Requires the
@@ -11961,15 +9573,6 @@ void mal_vm_op_store_private(MalVm *vm, MalValue object_value, MalValue key_valu
     mal_gc_card(&object->header, value); // old instance -> young private field value
 }
 
-void mal_op_store_private(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_store_private(
-        callable->vm,
-        callable->registers[instruction->as.store_private.object],
-        callable->registers[instruction->as.store_private.key],
-        callable->registers[instruction->as.store_private.value]
-    );
-}
-
 // Shared by the interpreter op and the native backend: the ergonomic brand check
 // `#x in obj`. `#x in <non-object>` throws; otherwise returns the presence boolean.
 MalValue mal_vm_op_has_private(MalVm *vm, MalValue object_value, MalValue key_value) {
@@ -11980,17 +9583,6 @@ MalValue mal_vm_op_has_private(MalVm *vm, MalValue object_value, MalValue key_va
         "Cannot use 'in' to check for a private member of a non-object"
     );
     return mal_value_new_undefined();
-}
-
-void mal_op_has_private(MalCallable *callable, const MalInstruction *instruction) {
-    MalValue result = mal_vm_op_has_private(
-        callable->vm,
-        callable->registers[instruction->as.has_private.object],
-        callable->registers[instruction->as.has_private.key]
-    );
-    if (callable->vm->completion.kind != MAL_COMPLETION_THROW) {
-        callable->registers[instruction->as.has_private.dst] = result;
-    }
 }
 
 // Shared by the interpreter op and the native backend: set [[Prototype]] for an
@@ -12008,15 +9600,6 @@ void mal_vm_op_set_prototype(MalVm *vm, MalValue object_value, MalValue prototyp
 
     MalObject *prototype = mal_value_is_object(prototype_value) ? mal_value_to_object(prototype_value) : nullptr;
     mal_object_set_prototype(mal_value_to_object(object_value), prototype);
-}
-
-void mal_op_set_prototype(MalCallable *callable, const MalInstruction *instruction) {
-    mal_vm_op_set_prototype(
-        callable->vm,
-        callable->registers[instruction->as.set_prototype.object],
-        callable->registers[instruction->as.set_prototype.prototype],
-        instruction->as.set_prototype.literal
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -12088,27 +9671,21 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
     if (register_count > 0 && generator->activation.frame.registers == nullptr) {
         generator->activation.frame.registers = mal_vm_alloc_coroutine_buffer(vm, register_count);
     }
-    generator->activation.frame.vm = vm;
     generator->activation.frame.function_index = function_index;
     generator->activation.frame.function = mal_vm_function(vm, function_index);
     generator->activation.frame.compiled_register_count = register_count;
     generator->activation.frame.compiled_suspend_position_entry = 0;
-    generator->activation.frame.is_compiled = true;
     generator->activation.frame.arguments = owned_arguments;
     mal_generator_note_owned_storage(generator);
     generator->activation.frame.argument_count = generator->activation.frame.function->needs_arguments
         ? argument_count
         : 0;
-    generator->activation.frame.stack_base = -1;
     generator->activation.frame.this_value = this_value;
     generator->activation.frame.compiled_trace_mask = trace_mask;
     generator->activation.frame.callee = callee;
     generator->activation.frame.generator = generator;
     generator->activation.frame.env = env;
-    generator->activation.frame.is_construct = false;
-    generator->activation.frame.new_target = mal_value_new_undefined();
     generator->activation.frame.instruction_pointer = resume_ip;
-    generator->activation.frame.gc_safepoint_ip = -1;
 #if MAL_REALMS
     generator->activation.frame.realm = vm->current_realm;
 #endif
@@ -12122,10 +9699,8 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
 
 void mal_vm_op_yield_compiled(
     MalVm *vm, MalGeneratorObject *generator, MalValue yielded, bool delegated_result,
-    bool await_operand, i32 value_dst, i32 mode_dst, i32 resume_ip, i32 suspend_position_entry,
+    bool await_operand, i32 resume_ip, i32 suspend_position_entry,
     MalEnv *env) {
-    generator->activation.resume_value_register = value_dst;
-    generator->activation.resume_mode_register = mode_dst;
     if (generator->activation.frame.env != nullptr) {
         mal_gc_write_barrier_env(generator->activation.frame.env);
     }
@@ -12153,7 +9728,7 @@ void mal_vm_op_coroutine_return_compiled(MalVm *vm, MalGeneratorObject *generato
     mal_gc_root(&root_span, roots, 2);
     // COMPLETED before freeing: the finalizer frees the buffers only while
     // suspended, so marking first keeps a swept-after-completion object from
-    // double-freeing (matching the interpreter's RETURN + finalizer contract).
+    // double-freeing.
     generator->activation.state = MAL_GENERATOR_COMPLETED;
     // Shade and release before settlement can collect after the activation leaves the graph.
     mal_generator_release_frame(vm, generator);
@@ -12177,7 +9752,6 @@ void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator
     // Capture the pending exception, then reset the completion to NORMAL *before*
     // settling: settle_* / throw_done re-enter the VM via mal_vm_call_value, which
     // must not run the reject reaction with a pending THROW (it would swallow it).
-    // This mirrors the interpreter's async-uncaught-throw handler (vm.c).
     MalValue reason = vm->completion.value;
     MalValue roots[] = {mal_value_from_object((MalObject *) generator), reason};
     MalRootSpan root_span;
@@ -12255,28 +9829,22 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
         registers = mal_vm_alloc_coroutine_buffer(vm, register_count);
     }
 
-    state->activation.frame.vm = vm;
     state->activation.frame.function_index = function_index;
     state->activation.frame.function = mal_vm_function(vm, function_index);
     state->activation.frame.registers = registers;
     state->activation.frame.compiled_register_count = register_count;
     state->activation.frame.compiled_suspend_position_entry = 0;
-    state->activation.frame.is_compiled = true;
     state->activation.frame.arguments = owned_arguments;
     mal_async_function_note_owned_storage(state);
     state->activation.frame.argument_count = state->activation.frame.function->needs_arguments
         ? argument_count
         : 0;
-    state->activation.frame.stack_base = -1;
     state->activation.frame.this_value = this_value;
     state->activation.frame.compiled_trace_mask = trace_mask;
     state->activation.frame.callee = callee;
     state->activation.frame.async_function = state;
     state->activation.frame.env = env;
-    state->activation.frame.is_construct = false;
-    state->activation.frame.new_target = mal_value_new_undefined();
     state->activation.frame.instruction_pointer = -1; // set at each await
-    state->activation.frame.gc_safepoint_ip = -1;
 #if MAL_REALMS
     state->activation.frame.realm = vm->current_realm;
 #endif
@@ -12288,14 +9856,12 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
 }
 
 void mal_vm_op_await_compiled(
-    MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 value_dst, i32 mode_dst,
-    i32 resume_ip, i32 suspend_position_entry, MalEnv *env) {
+    MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 resume_ip,
+    i32 suspend_position_entry, MalEnv *env) {
     MalValue roots[] = {mal_value_from_heap(state), awaited};
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, 2);
     MalCoroutineActivation *activation = mal_coroutine_activation(state);
-    activation->resume_value_register = value_dst;
-    activation->resume_mode_register = mode_dst;
     activation->state = MAL_GENERATOR_SUSPENDED_YIELD;
     activation->frame.instruction_pointer = resume_ip;
     activation->frame.compiled_suspend_position_entry = suspend_position_entry + 1;

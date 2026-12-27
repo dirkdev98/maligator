@@ -15,13 +15,6 @@ typedef struct MalAsyncFunctionState MalAsyncFunctionState;
  * reusing the same resume-mode dispatch the compiler emits for yield.
  */
 
-/**
- * MAL_OP_ASYNC_START: create the result promise and hidden async state, attach
- * the state to `frame`, and write the promise into the caller's return slot
- * (the body then keeps running in the same frame).
- */
-void mal_async_function_start(MalVm *vm, MalVmFrame *frame);
-
 /** Borrow a completed activation or allocate its hidden suspendable state. */
 MalAsyncFunctionState *mal_async_function_state_new(MalVm *vm);
 
@@ -29,9 +22,8 @@ MalAsyncFunctionState *mal_async_function_state_new(MalVm *vm);
 void mal_async_function_release_frame(MalVm *vm, MalAsyncFunctionState *state);
 
 /**
- * MAL_OP_AWAIT tail: resolve `awaited` to a promise and schedule resumption of
- * the suspended async `state` when it settles. The frame must already have been
- * saved into `state` and popped.
+ * Resolve `awaited` and resume `state` when the promise settles. The caller
+ * publishes the snapshot first because promise resolution can resume synchronously.
  */
 void mal_async_function_await(MalVm *vm, MalHeapHeader *state, MalValue awaited);
 

@@ -32,14 +32,10 @@ static MalGeneratorObject *mal_generator_object_alloc(
         .argument_count = 0,
         .env = nullptr,
         .this_value = mal_value_new_undefined(),
-        .arguments_object = mal_value_new_undefined(),
         .callee = mal_value_new_undefined(),
-        .new_target = mal_value_new_undefined(),
     };
 
     generator->activation.state = MAL_GENERATOR_SUSPENDED_START;
-    generator->activation.resume_value_register = -1;
-    generator->activation.resume_mode_register = -1;
     generator->activation.yielded_value = mal_value_new_undefined();
     generator->activation.async_data = nullptr;
     generator->activation.is_async_generator = with_async_data;
