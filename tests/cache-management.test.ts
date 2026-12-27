@@ -12,13 +12,14 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	artifactActionKey,
 	artifactDigest,
 	artifactProducer,
 } from "../src/artifact-store.ts";
 import {
+	ARTIFACT_STORE_DIRECTORY,
 	cacheBudget,
 	clearAllMaligatorCaches,
 	createCacheLease,
@@ -37,17 +38,27 @@ import {
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { createProcessScratch } from "../src/process-scratch.ts";
+import { COMPILER_STORE_MARKER } from "../src/store/inventory.ts";
 import { bootTag, isCurrentBoot } from "../src/store/process.ts";
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 const GIB = 1024 ** 3;
 // Fixture ages must follow the real creation time, which utimes cannot backdate on Linux.
-const pruneNowMs = Date.now() + 30 * DAY;
+const pruneNowMs = Date.now() + 40 * DAY;
+
+const temporaryRoots = new Set<string>();
 
 function cacheRoot(): string {
-	return mkdtempSync(path.join(os.tmpdir(), "mal-cache-management-"));
+	const root = mkdtempSync(path.join(os.tmpdir(), "mal-cache-management-"));
+	temporaryRoots.add(root);
+	return root;
 }
+
+afterEach(() => {
+	for (const root of temporaryRoots) rmSync(root, { recursive: true, force: true });
+	temporaryRoots.clear();
+});
 
 /** A user cache root that automatic maintenance treats as the default one. */
 function defaultCacheRoot(): { root: string; environment: NodeJS.ProcessEnv } {
@@ -82,8 +93,10 @@ function artifact(
 ) {
 	const directory = path.join(root, family, name);
 	mkdirSync(directory, { recursive: true });
-	writeFileSync(path.join(directory, "artifact"), Buffer.alloc(bytes));
+	const payload = path.join(directory, "artifact");
+	writeFileSync(payload, Buffer.alloc(bytes));
 	const usedAt = new Date(pruneNowMs - ageDays * DAY);
+	utimesSync(payload, usedAt, usedAt);
 	utimesSync(directory, usedAt, usedAt);
 	return directory;
 }
@@ -100,14 +113,14 @@ function abandonedPruneLock(root: string): string {
 	return lock;
 }
 
-/** A legacy one-output action left by an earlier installation. */
 function publishedAction(root: string, stage: string, index: number, idleMs: number) {
 	const producer = artifactProducer(stage, 1, "test");
 	const action = artifactActionKey(producer, index);
 	const bytes = Buffer.from(`${stage} ${index} `.repeat(100));
 	const digest = artifactDigest(bytes);
-	const blob = path.join(root, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
-	const manifest = path.join(root, "actions", stage, producer, `${action}.json`);
+	const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
+	const blob = path.join(store, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
+	const manifest = path.join(store, "actions", stage, producer, `${action}.json`);
 	mkdirSync(path.dirname(blob), { recursive: true });
 	mkdirSync(path.dirname(manifest), { recursive: true });
 	writeFileSync(blob, bytes);
@@ -127,99 +140,187 @@ function publishedAction(root: string, stage: string, index: number, idleMs: num
 }
 
 describe("Maligator cache management", () => {
-	it("retains recent entries and prunes old excess entries to a size target", () => {
+	it("invalidates the warm smoke marker when an owned artifact is evicted", () => {
 		const root = cacheRoot();
 		const smokeStamp = path.join(root, "test-suite-smoke.json");
-		mkdirSync(path.dirname(smokeStamp), { recursive: true });
 		writeFileSync(smokeStamp, "{}\n");
-		const oldest = artifact(root, "compiler-wire", "oldest", 100, 10);
-		const old = artifact(root, "compiler-wire", "old", 100, 9);
-		const recent = Array.from({ length: 6 }, (_, index) =>
-			artifact(root, "compiler-wire", `recent-${index}`, 100, 0),
-		);
+		artifact(root, "work/runtime", "old", 100, 10);
+		artifact(root, "work/runtime", "newer", 100, 1);
+		artifact(root, "work/runtime", "newest", 100, 0);
+
+		pruneMaligatorCache({ cacheRoot: root, maxBytes: 203, nowMs: pruneNowMs });
+
+		expect(existsSync(smokeStamp)).toBe(false);
+	});
+
+	it("counts owned artifacts and unowned directory entries once", () => {
+		const root = cacheRoot();
+		artifact(root, "test262-corpora", "current", 100, 0);
+		artifact(root, "other-artifacts", "result", 40, 0);
+
+		expect(inspectMaligatorCache(root).totalBytes).toBe(140);
+	});
+
+	it("expires unowned directory entries within budget after 30 days without use", () => {
+		const root = cacheRoot();
+		const expired = artifact(root, "other-artifacts", "expired", 40, 31);
+		const recent = artifact(root, "other-artifacts", "recent", 40, 29);
+
+		maintainMaligatorCache({
+			cacheRoot: root,
+			nowMs: pruneNowMs,
+			freeBytes: 500 * GIB,
+			environment: {},
+		});
+
+		expect(existsSync(expired)).toBe(false);
+		expect(existsSync(recent)).toBe(true);
+	});
+
+	it("evicts the oldest unowned directory entry ahead of eligible owned artifacts", () => {
+		const root = cacheRoot();
+		const owned = artifact(root, "work/runtime", "old", 100, 10);
+		artifact(root, "work/runtime", "newer", 100, 1);
+		artifact(root, "work/runtime", "newest", 100, 0);
+		const newer = artifact(root, "other-artifacts", "newer", 100, 2 / 24);
+		const oldest = artifact(root, "other-artifacts", "oldest", 100, 3 / 24);
 
 		const result = pruneMaligatorCache({
 			cacheRoot: root,
-			maxBytes: 650,
-			minAgeMs: DAY,
+			maxBytes: 400,
 			nowMs: pruneNowMs,
 		});
 
-		expect(result.removed.map((entry) => entry.path)).toContain(oldest);
-		expect(result.removed.map((entry) => entry.path)).toContain(old);
+		expect(result.removed.map((entry) => entry.path)).toEqual([oldest]);
 		expect(existsSync(oldest)).toBe(false);
-		expect(existsSync(old)).toBe(false);
-		expect(existsSync(smokeStamp)).toBe(false);
-		for (const directory of recent) expect(existsSync(directory)).toBe(true);
+		expect(existsSync(newer)).toBe(true);
+		expect(existsSync(owned)).toBe(true);
 	});
 
-	it("counts every file of the cache once", () => {
+	it("protects recently used unowned directory entries under budget pressure", () => {
 		const root = cacheRoot();
-		artifact(root, "compiler-wire", "current", 100, 0);
-		artifact(root, "file-digests", "of-another-version", 40, 0);
-		writeFileSync(path.join(root, "test-suite-smoke.json"), "{}\n");
+		const recent = artifact(root, "other-artifacts", "recent", 100, 0);
 
-		const status = inspectMaligatorCache(root);
+		pruneMaligatorCache({ cacheRoot: root, maxBytes: 1, nowMs: pruneNowMs });
 
-		expect(status.managedBytes).toBe(140);
-		expect(status.totalBytes).toBe(143);
+		expect(existsSync(recent)).toBe(true);
 	});
 
-	it("removes what another version left once it is unused for a month, within budget too", () => {
+	it.each(["stray-result", ".other-version-marker"])(
+		"counts and expires an old unowned root file named %s",
+		(name) => {
+			const root = cacheRoot();
+			const file = path.join(root, name);
+			writeFileSync(file, Buffer.alloc(40));
+
+			expect(inspectMaligatorCache(root).totalBytes).toBe(40);
+			const result = maintainMaligatorCache({
+				cacheRoot: root,
+				nowMs: pruneNowMs,
+				freeBytes: 500 * GIB,
+				environment: {},
+			});
+
+			expect(result?.pruned?.removedBytes).toBe(40);
+			expect(existsSync(file)).toBe(false);
+		},
+	);
+
+	it("gives unowned root files and dot entries their full grace period under budget pressure", () => {
 		const root = cacheRoot();
-		// The files' real creation time counts as a use, so it has to lie further back.
-		const nowMs = pruneNowMs + 10 * DAY;
-		const unusedFor = (days: number, family: string, name: string) => {
-			const directory = artifact(root, family, name, 40, 0);
-			const usedAt = new Date(nowMs - days * DAY);
-			for (const target of [path.join(directory, "artifact"), directory])
-				utimesSync(target, usedAt, usedAt);
-			return directory;
-		};
-		const retired = unusedFor(31, "file-digests", "retired");
-		const recent = unusedFor(29, "file-digests", "recent");
-		const owned = unusedFor(31, "compiler-wire", "owned");
+		const plain = path.join(root, "other-version-marker");
+		const hidden = artifact(root, ".other-version-lock", "owner", 40, 10);
+		writeFileSync(plain, Buffer.alloc(40));
+		const idleSince = new Date(pruneNowMs - 10 * DAY);
+		utimesSync(plain, idleSince, idleSince);
+		utimesSync(path.dirname(hidden), idleSince, idleSince);
 
-		const prune = (dryRun: boolean) =>
-			pruneMaligatorCache({ cacheRoot: root, nowMs, dryRun }).removed.map(
-				(entry) => entry.path,
-			);
+		pruneMaligatorCache({ cacheRoot: root, maxBytes: 1, nowMs: pruneNowMs });
 
-		expect(prune(true)).toEqual([retired]);
-		expect(existsSync(retired)).toBe(true);
-		expect(prune(false)).toEqual([retired]);
-		expect([retired, recent, owned].map((directory) => existsSync(directory))).toEqual([
-			false,
-			true,
-			true,
-		]);
+		expect(existsSync(plain)).toBe(true);
+		expect(existsSync(hidden)).toBe(true);
+	});
+
+	it("keeps owned root metadata while expiring unowned entries", () => {
+		const root = cacheRoot();
+		const files = [
+			"test-suite-smoke.json",
+			".maintenance-started",
+			".private-test-cache-reserved",
+			`.maligator-write-probe-${crypto.randomUUID()}`,
+		];
+		for (const name of files) writeFileSync(path.join(root, name), "1");
+		const installOwner = artifact(root, ".runtime-install.lock", "owner", 40, 31);
+		const stray = path.join(root, ".other-version-marker");
+		writeFileSync(stray, "1");
+
+		maintainMaligatorCache({
+			cacheRoot: root,
+			nowMs: pruneNowMs,
+			freeBytes: 500 * GIB,
+			environment: {},
+		});
+
+		expect(existsSync(stray)).toBe(false);
+		for (const name of files) expect(existsSync(path.join(root, name))).toBe(true);
+		expect(existsSync(installOwner)).toBe(true);
+	});
+
+	it("expires what the user cache's compiler store holds beside its areas", () => {
+		const root = cacheRoot();
+		const expired = artifact(root, "compiler-store/retired-area", "expired", 40, 31);
+		const recent = artifact(root, "compiler-store/retired-area", "recent", 40, 29);
+
+		expect(inspectMaligatorCache(root).totalBytes).toBe(80);
+		maintainMaligatorCache({
+			cacheRoot: root,
+			nowMs: pruneNowMs,
+			freeBytes: 500 * GIB,
+			environment: {},
+		});
+
+		expect(existsSync(expired)).toBe(false);
+		expect(existsSync(recent)).toBe(true);
+	});
+
+	it("counts but never removes what shares a directory with a store outside the user cache", () => {
+		const store = cacheRoot();
+		writeFileSync(path.join(store, COMPILER_STORE_MARKER), "");
+		const theirs = artifact(store, "notes", "draft", 40, 31);
+
+		const result = pruneMaligatorCache({
+			cacheRoot: store,
+			maxBytes: 0,
+			nowMs: pruneNowMs,
+		});
+
+		expect(result.totalBytes).toBe(40);
+		expect(existsSync(theirs)).toBe(true);
 	});
 
 	it("previews without deleting", () => {
 		const root = cacheRoot();
-		const smokeStamp = path.join(root, "test-suite-smoke.json");
-		mkdirSync(path.dirname(smokeStamp), { recursive: true });
-		writeFileSync(smokeStamp, "{}\n");
-		const old = artifact(root, "compiler-wire", "old", 100, 10);
-		for (let index = 0; index < 6; index++) {
-			artifact(root, "compiler-wire", `retained-${index}`, 100, 9 - index);
-		}
+		const old = artifact(root, "test262-corpora", "old", 100, 10);
+		artifact(root, "test262-corpora", "newer", 100, 1);
+		artifact(root, "test262-corpora", "newest", 100, 0);
+
 		const preview = pruneMaligatorCache({
 			cacheRoot: root,
-			maxBytes: 1,
-			minAgeMs: 0,
+			maxBytes: 200,
 			nowMs: pruneNowMs,
 			dryRun: true,
 		});
-		expect(preview.removed.map((entry) => entry.path)).toContain(old);
+
+		expect(preview.removed.map((entry) => entry.path)).toEqual([old]);
 		expect(existsSync(old)).toBe(true);
-		expect(existsSync(smokeStamp)).toBe(true);
 	});
 
 	it("prunes beside a running command but keeps what it may still be using", () => {
 		const root = cacheRoot();
-		const old = artifact(root, "thinlto/toolchain", "old", 100, 10);
-		const recent = artifact(root, "thinlto/toolchain", "in-use", 100, 10 / (24 * 60));
+		const old = artifact(root, "work/runtime", "old", 100, 10);
+		const recent = artifact(root, "work/runtime", "in-use", 100, 10 / (24 * 60));
+		artifact(root, "work/runtime", "newer", 100, 1 / (24 * 60));
+		artifact(root, "work/runtime", "newest", 100, 0);
 		const lease = createCacheLease("dev", root);
 		try {
 			const result = pruneMaligatorCache({
@@ -233,22 +334,6 @@ describe("Maligator cache management", () => {
 		} finally {
 			lease.release();
 		}
-	});
-
-	it("manages the linker's ThinLTO cache files", () => {
-		const root = cacheRoot();
-		const old = artifact(root, "thinlto/toolchain-a", "llvmcache-old", 100, 10);
-		const recent = artifact(root, "thinlto/toolchain-b", "llvmcache-recent", 100, 0);
-
-		const result = pruneMaligatorCache({
-			cacheRoot: root,
-			maxBytes: 150,
-			minAgeMs: DAY,
-			nowMs: pruneNowMs,
-		});
-
-		expect(result.removed.map((entry) => entry.path)).toEqual([old]);
-		expect(existsSync(recent)).toBe(true);
 	});
 
 	it("evicts old Zig local outputs and invalidates their manifests", () => {
@@ -344,7 +429,7 @@ describe("Maligator cache management", () => {
 
 	it("estimates growth since the last measurement without scanning", () => {
 		const root = cacheRoot();
-		artifact(root, "compiler-wire", "measured", 100, 0);
+		artifact(root, "test262-corpora", "measured", 100, 0);
 		expect(estimateCacheBytes(root)).toBeUndefined();
 
 		maintainMaligatorCache({ cacheRoot: root, freeBytes: 500 * GIB, environment: {} });
@@ -359,8 +444,10 @@ describe("Maligator cache management", () => {
 
 	it("maintains an over-budget cache back to its target", () => {
 		const root = cacheRoot();
-		const old = artifact(root, "thinlto/toolchain", "old", 1000, 10);
-		const recent = artifact(root, "thinlto/toolchain", "recent", 1000, 0);
+		const oldest = artifact(root, "work/runtime", "oldest", 500, 10);
+		const older = artifact(root, "work/runtime", "older", 500, 2);
+		artifact(root, "work/runtime", "newer", 500, 1);
+		artifact(root, "work/runtime", "newest", 500, 0);
 
 		const result = maintainMaligatorCache({
 			cacheRoot: root,
@@ -369,33 +456,8 @@ describe("Maligator cache management", () => {
 			environment: { MALIGATOR_CACHE_MAX_GB: String(1500 / GIB) },
 		});
 
-		expect(result?.pruned?.removed.map((entry) => entry.path)).toEqual([old]);
-		expect(existsSync(recent)).toBe(true);
+		expect(result?.pruned?.removed.map((entry) => entry.path)).toEqual([oldest, older]);
 		expect(readCacheUsage(root)).toMatchObject({ bytes: 1000, removedBytes: 1000 });
-	});
-
-	it("evicts linked binaries unused for minutes from an over-budget cache", () => {
-		const root = cacheRoot();
-		const newest = Array.from({ length: 8 }, (_, index) =>
-			publishedAction(root, "linked-binary", index, 10_000),
-		);
-		const recent = publishedAction(root, "linked-binary", 8, MINUTE);
-		const idle = publishedAction(root, "linked-binary", 9, 5 * MINUTE);
-		const archive = publishedAction(root, "runtime-archive", 0, 5 * MINUTE);
-
-		maintainMaligatorCache({
-			cacheRoot: root,
-			nowMs: pruneNowMs,
-			freeBytes: 500 * GIB,
-			environment: { MALIGATOR_CACHE_MAX_GB: String(1 / GIB) },
-		});
-
-		expect(existsSync(idle.manifest)).toBe(false);
-		expect(existsSync(idle.blob)).toBe(false);
-		for (const kept of [...newest, recent, archive]) {
-			expect(existsSync(kept.manifest)).toBe(true);
-			expect(existsSync(kept.blob)).toBe(true);
-		}
 	});
 
 	it("evicts programs unused for minutes, except one a live process holds", () => {
@@ -416,42 +478,6 @@ describe("Maligator cache management", () => {
 		for (const directory of recent) expect(existsSync(directory)).toBe(true);
 	});
 
-	it("evicts linked binaries before older entries of other action families", () => {
-		const root = cacheRoot();
-		const family = (stage: string, oldestIdleMs: number) =>
-			Array.from({ length: 9 }, (_, index) =>
-				publishedAction(root, stage, index, index === 0 ? oldestIdleMs : 10_000),
-			)[0]!;
-		const binary = family("linked-binary", 2 * DAY);
-		const object = family("compiler-overlay-object", 3 * DAY);
-		const binaryBytes = statSync(binary.blob).size + statSync(binary.manifest).size;
-
-		pruneMaligatorCache({
-			cacheRoot: root,
-			maxBytes: inspectMaligatorCache(root).totalBytes - binaryBytes,
-			minAgeMs: 0,
-			nowMs: pruneNowMs,
-		});
-
-		expect(existsSync(binary.blob)).toBe(false);
-		expect(existsSync(object.blob)).toBe(true);
-	});
-
-	it("leaves a cache within budget untouched", () => {
-		const root = cacheRoot();
-		const old = artifact(root, "compiler-wire", "old", 1000, 10);
-
-		const result = maintainMaligatorCache({
-			cacheRoot: root,
-			nowMs: pruneNowMs,
-			freeBytes: 500 * GIB,
-			environment: {},
-		});
-
-		expect(result?.pruned?.removed).toEqual([]);
-		expect(existsSync(old)).toBe(true);
-	});
-
 	it("removes only the scratch of processes that are gone from a cache within budget", () => {
 		const root = cacheRoot();
 		try {
@@ -461,7 +487,7 @@ describe("Maligator cache management", () => {
 				path.join(work, "link"),
 			]);
 			const live = createProcessScratch(path.join(work, "link"));
-			const shared = artifact(root, "work/local-runner", "0123abcd", 100, 10);
+			const shared = artifact(root, "work/native-profile", "0123abcd", 100, 10);
 
 			maintainMaligatorCache({
 				cacheRoot: root,
@@ -592,21 +618,12 @@ describe("Maligator cache management", () => {
 		}
 	});
 
-	it("takes over a prune lock that an interrupted earlier release left without an owner", () => {
+	it("takes over an abandoned ownerless prune lock", () => {
 		const root = cacheRoot();
 		const lock = abandonedPruneLock(root);
-		const oldest = artifact(root, "compiler-wire", "oldest", 100, 10);
-		for (let index = 0; index < 6; index++)
-			artifact(root, "compiler-wire", `recent-${index}`, 100, 0);
 
-		const result = pruneMaligatorCache({
-			cacheRoot: root,
-			maxBytes: 650,
-			minAgeMs: DAY,
-			nowMs: pruneNowMs,
-		});
+		pruneMaligatorCache({ cacheRoot: root });
 
-		expect(result.removed.map((entry) => entry.path)).toContain(oldest);
 		expect(existsSync(lock)).toBe(false);
 	});
 
@@ -616,25 +633,6 @@ describe("Maligator cache management", () => {
 		abandonedPruneLock(root);
 
 		expect(startCacheMaintenanceIfDue(root, { freeBytes: GIB, environment })).toBe(true);
-	});
-
-	it("retains a complete Test262 ProgramImage compiler generation", () => {
-		const root = cacheRoot();
-		const old = artifact(root, "test262-program-images", "old-compiler", 100, 10);
-		const current = artifact(root, "test262-program-images", "current-compiler", 100, 0);
-		mkdirSync(path.join(current, "aa", "image-a"), { recursive: true });
-		writeFileSync(path.join(current, "aa", "image-a", "program.malc"), "image");
-
-		const result = pruneMaligatorCache({
-			cacheRoot: root,
-			maxBytes: 1,
-			minAgeMs: 0,
-			nowMs: pruneNowMs,
-		});
-
-		expect(result.removed.map((entry) => entry.path)).toContain(old);
-		expect(existsSync(old)).toBe(false);
-		expect(existsSync(path.join(current, "aa", "image-a", "program.malc"))).toBe(true);
 	});
 
 	it("retains the two most recently used shared Test262 corpus revisions", () => {
@@ -664,8 +662,8 @@ describe("Maligator cache management", () => {
 		const recent = [
 			artifact(root, "work/rust", "recent-a", 100, 2),
 			artifact(root, "work/rust-tests", "recent-b", 100, 1),
-			artifact(root, "work/selfhost-frontend", "compiler-a", 100, 0),
-			artifact(root, "work/selfhost-frontend", "compiler-b", 100, 0),
+			artifact(root, "work/runtime", "compiler-a", 100, 0),
+			artifact(root, "work/runtime", "compiler-b", 100, 0),
 		];
 
 		const result = pruneMaligatorCache({
@@ -689,9 +687,9 @@ describe("Maligator cache management", () => {
 				artifact(root, "work/rust-tests", "more-tests", 100, 1),
 			];
 			const compiler = [
-				artifact(root, "work/selfhost-frontend", "old-compiler", 100, 10),
-				artifact(root, "work/selfhost-frontend", "recent-a", 100, 1),
-				artifact(root, "work/selfhost-frontend", "recent-b", 100, 0),
+				artifact(root, "work/runtime", "old-compiler", 100, 10),
+				artifact(root, "work/runtime", "recent-a", 100, 1),
+				artifact(root, "work/runtime", "recent-b", 100, 0),
 			];
 			const result = pruneMaligatorCache({
 				cacheRoot: root,
@@ -706,31 +704,27 @@ describe("Maligator cache management", () => {
 		}
 	});
 
-	it("prunes compiler actions before older Rust library actions", () => {
+	it("prunes runtime actions and their blobs before older Rust library actions", () => {
 		const root = cacheRoot();
-		try {
-			const actions = (family: string) =>
-				Array.from({ length: 9 }, (_, index) => {
-					const target = path.join(root, "actions", family, `${index}.json`);
-					mkdirSync(path.dirname(target), { recursive: true });
-					writeFileSync(target, "x".repeat(100));
-					const age = index === 0 ? (family === "rust-library" ? 20 : 10) : 1;
-					const usedAt = new Date(pruneNowMs - age * DAY);
-					utimesSync(target, usedAt, usedAt);
-					return target;
-				});
-			const rust = actions("rust-library");
-			const compiler = actions("runtime-object");
-			const result = pruneMaligatorCache({
-				cacheRoot: root,
-				maxBytes: 1700,
-				minAgeMs: 0,
-				nowMs: pruneNowMs,
-			});
-			expect(result.removed.map((entry) => entry.path)).toEqual([compiler[0]]);
-			for (const target of rust) expect(existsSync(target)).toBe(true);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
+		const actions = (stage: string, idleMs: number) =>
+			Array.from({ length: 9 }, (_, index) =>
+				publishedAction(root, stage, index, index === 0 ? idleMs : DAY),
+			);
+		const rust = actions("rust-library", 20 * DAY);
+		const [oldestRuntime] = actions("runtime-object", 10 * DAY);
+		const { manifest, blob } = oldestRuntime!;
+		const bytes = statSync(manifest).size + statSync(blob).size;
+
+		const result = pruneMaligatorCache({
+			cacheRoot: root,
+			maxBytes: inspectMaligatorCache(root).totalBytes - bytes,
+			nowMs: pruneNowMs,
+		});
+
+		expect(result.removed.map((entry) => entry.path)).toEqual([manifest, blob]);
+		for (const action of rust) {
+			expect(existsSync(action.manifest)).toBe(true);
+			expect(existsSync(action.blob)).toBe(true);
 		}
 	});
 
@@ -808,7 +802,7 @@ describe("Maligator cache management", () => {
 		expect(() => inspectMaligatorCache(root)).toThrow("is a file, not a directory");
 	});
 
-	it("clears every layout generation without retaining old machinery", () => {
+	it("clears every cache layout after commands release their leases", () => {
 		const base = cacheRoot();
 		const firstRoot = path.join(base, "v1");
 		const first = artifact(firstRoot, "runtime", "first", 100, 10);

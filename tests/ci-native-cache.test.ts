@@ -255,14 +255,14 @@ describe("CI native cache snapshots", () => {
 		const now = Date.now();
 		const runtime = publishAction(root, "runtime-object", "runtime", 10, now);
 		const stale = publishAction(root, "runtime-object", "stale", 10, now - 15 * DAY_MS);
-		const binary = publishAction(root, "linked-binary", "binary", 10, now);
+		const unlisted = publishAction(root, "fixture-action", "unlisted", 10, now);
 
 		const snapshot = path.join(directory, "snapshot");
 		exportSnapshot(snapshot, root);
 
 		expect(existsSync(path.join(snapshot, runtime))).toBe(true);
 		expect(existsSync(path.join(snapshot, stale))).toBe(false);
-		expect(existsSync(path.join(snapshot, binary))).toBe(false);
+		expect(existsSync(path.join(snapshot, unlisted))).toBe(false);
 	});
 
 	it("restores verified actions with their last-use time and skips corrupt blobs", () => {

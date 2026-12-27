@@ -391,6 +391,10 @@ Maligator keeps reusable inputs separate from project outputs:
 <project>/.cache/mal-build/definitions/                  entries of configs and contracts that compute their value
 ```
 
+The shared cache contains the artifact families this version writes and the metadata
+that coordinates cache access. Other entries at the cache root count toward the
+same budget and follow the [unowned entry policy](testing.md#cache-ownership).
+
 The user cache lives under `~/Library/Caches` on macOS and under
 `$XDG_CACHE_HOME` (default `~/.cache`) on Linux.
 `MALIGATOR_CACHE_DIR` replaces `<user-cache>/maligator` as a whole. Cache keys include

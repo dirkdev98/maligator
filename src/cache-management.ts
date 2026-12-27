@@ -52,37 +52,24 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const LEASE_DIRECTORY = ".leases";
 const PRUNE_LOCK = ".prune-lock";
+const PRUNE_CLAIM = /^\.prune-(recover-)?(owner-.+)$/;
 const ARTIFACT_READERS = ".artifact-readers-v1";
 const ARTIFACT_PUBLICATIONS = ".artifact-publications-v1";
 const ARTIFACT_REMOVAL = "artifact-removal";
 const PUBLICATION_COMPLETE = "complete";
-// Older installations treat these families as unmanaged and never sweep their entries.
+// The store layout lets each version coordinate eviction with its own publishers.
 export const ARTIFACT_STORE_DIRECTORY = "artifact-store-v3";
-export const FRONTEND_ARTIFACT_DIRECTORY = "frontend-v3";
-export const BUILD_FRONTEND_DIRECTORY = "build-frontend-v3";
-export const LINKED_IMAGE_DIRECTORY = "linked-images-v3";
-export const NATIVE_RENDER_DIRECTORY = "native-render-v1";
 /** Programs that commands run themselves: a directory per digest, touched on each use. */
 export const PROGRAM_DIRECTORY = "programs";
-const ACTION_STORES = ["artifact-store-v2", ARTIFACT_STORE_DIRECTORY];
-const PINNED_FAMILIES = new Set([
-	...ACTION_STORES,
-	"frontend-v2",
-	FRONTEND_ARTIFACT_DIRECTORY,
-	"build-frontend-v2",
-	BUILD_FRONTEND_DIRECTORY,
-	LINKED_IMAGE_DIRECTORY,
-	PROGRAM_DIRECTORY,
-]);
 const PUBLICATION_SCRATCH = "publication-scratch";
 const ZIG_LOCAL = "zig/local";
 const ZIG_LOCAL_PRUNE = "zig-local";
 const TEST_SUITE_SMOKE_FILE = "test-suite-smoke.json";
-/** Prefixes the family of an entry in a directory that this version doesn't write. */
-const UNOWNED_FAMILY = "unowned/";
+const UNOWNED_FAMILY = "unowned";
 /**
- * Another version may still be in use in a project now and then, and this one knows
- * nothing about how it uses its files, so they go by age alone, whatever the budget.
+ * Unowned entries expire even within budget. Under pressure, idle entries inside visible
+ * unowned directories go first. A file or dot entry beside owned directories gets the
+ * full grace period, because another version may use it as a lock or marker.
  */
 const UNOWNED_AGE_MS = 30 * DAY;
 const GLOBAL_CLEAR_LOCK = ".clear-lock";
@@ -96,16 +83,11 @@ const PRIVATE_TEST_RESERVATIONS = ".private-test-cache-reserved";
 const MAINTENANCE_MARKER = ".maintenance-started";
 /** Entries used this recently may belong to a command that is still running. */
 const PROTECTION_MS = HOUR;
-const LINKED_BINARY_FAMILY = "actions/linked-binary";
 /**
- * Linked binaries are most of the cache's growth: each native test links its own, about
- * 100 MB, and every source change makes a tree's earlier ones unreachable. A command runs
- * a copy it materialized from the cache, never the cached file, and relinking costs about
- * half a second, so maintenance evicts them by recency once they sit unused this long,
- * instead of letting an hour of test runs pile up beyond the budget. Programs are as
- * large and as cheap to link again, and a pin keeps the ones that still run.
+ * Programs can fill the budget quickly and are cheap to relink. A reader pin protects
+ * a program throughout execution, so unused programs need only a short grace period.
  */
-const LINKED_BINARY_PROTECTION_MS = 2 * MINUTE;
+const PROGRAM_PROTECTION_MS = 2 * MINUTE;
 /** Below this much free space maintenance starts at once and protects less. */
 const DISK_RESERVE_BYTES = 10 * GIB;
 const LOW_DISK_PROTECTION_MS = 10 * MINUTE;
@@ -122,36 +104,16 @@ const ROOMY_VOLUME_BYTES = 200 * GIB;
 interface CacheFamilyPolicy {
 	path: string;
 	keep: number;
-	entryKind?: "children" | "grandchildren" | "self" | "files";
+	entryKind?: "grandchildren";
 }
 
 const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
 	{ path: PROGRAM_DIRECTORY, keep: 8 },
-	{ path: "build-frontend", keep: 64, entryKind: "grandchildren" },
-	{ path: "build-frontend-v2", keep: 64, entryKind: "grandchildren" },
-	{ path: BUILD_FRONTEND_DIRECTORY, keep: 64, entryKind: "files" },
-	{ path: "build-fragments", keep: 64, entryKind: "grandchildren" },
-	{ path: "dependency-fragments", keep: 64, entryKind: "grandchildren" },
-	{ path: "test", keep: 64, entryKind: "grandchildren" },
-	{ path: "frontend", keep: 512, entryKind: "grandchildren" },
-	{ path: "frontend-v2", keep: 512, entryKind: "grandchildren" },
-	{ path: FRONTEND_ARTIFACT_DIRECTORY, keep: 512, entryKind: "files" },
-	{ path: LINKED_IMAGE_DIRECTORY, keep: 128, entryKind: "files" },
-	// One directory per compiler identity; an older compiler's renders never restore.
-	{ path: NATIVE_RENDER_DIRECTORY, keep: 2 },
-	{ path: "compiler-wire", keep: 2 },
 	{ path: "test262-corpora", keep: 2 },
-	{ path: "test262-artifacts", keep: 2 },
-	// ProgramImages are grouped by compiler generation; retain one complete
-	// generation rather than a few hundred arbitrary corpus entries.
-	{ path: "test262-program-images", keep: 1 },
-	{ path: "test262-wires", keep: 512, entryKind: "grandchildren" },
 	{ path: "toolchains", keep: 8 },
 	{ path: "runtime-packs", keep: 16 },
 	{ path: "portable-runners", keep: 16 },
 	{ path: "source-digests", keep: 8 },
-	// ThinLTO objects of other versions; each file is independent and safe to remove.
-	{ path: "thinlto", keep: 0, entryKind: "grandchildren" },
 	{ path: "work", keep: 2, entryKind: "grandchildren" },
 ];
 
@@ -196,10 +158,7 @@ export interface CachePruneOptions {
 	/** Size to prune back to; defaults to the budget's target. */
 	maxBytes?: number;
 	minAgeMs?: number;
-	/**
-	 * Entries used within this window are never removed, even in an emergency. Linked
-	 * binaries and programs use a shorter one.
-	 */
+	/** Recent-use protection, including under budget pressure. Programs cap it at two minutes. */
 	protectMs?: number;
 	dryRun?: boolean;
 	nowMs?: number;
@@ -297,10 +256,7 @@ function visibleChildren(directory: string): Array<string> {
 function familyEntries(root: string, policy: CacheFamilyPolicy): Array<CacheEntry> {
 	const familyPath = path.join(root, policy.path);
 	if (policy.path === PROGRAM_DIRECTORY) return programEntries(familyPath);
-	if (policy.entryKind === "files")
-		return fileEntries(familyPath, () => policy.path, true);
 	if (!existsSync(familyPath)) return [];
-	if (policy.entryKind === "self") return [entry(familyPath, policy.path)];
 	const children = visibleChildren(familyPath);
 	if (policy.entryKind !== "grandchildren") {
 		return children.map((target) => entry(target, policy.path));
@@ -346,7 +302,6 @@ function programEntries(directory: string): Array<CacheEntry> {
 function walkFiles(
 	directory: string,
 	visit: (file: string, temporary: boolean) => void,
-	includePublicationScratch: boolean,
 ): void {
 	let children;
 	try {
@@ -358,9 +313,8 @@ function walkFiles(
 	for (const item of children) {
 		const target = path.join(directory, item.name);
 		if (item.name.startsWith(".")) {
-			if (includePublicationScratch && publicationScratchOwner(item.name) !== undefined)
-				visit(target, true);
-		} else if (item.isDirectory()) walkFiles(target, visit, includePublicationScratch);
+			if (publicationScratchOwner(item.name) !== undefined) visit(target, true);
+		} else if (item.isDirectory()) walkFiles(target, visit);
 		else if (item.isFile()) visit(target, false);
 	}
 }
@@ -368,45 +322,29 @@ function walkFiles(
 function fileEntries(
 	directory: string,
 	family: (file: string) => string,
-	includePublicationScratch: boolean,
 ): Array<CacheEntry> {
 	const entries: Array<CacheEntry> = [];
-	walkFiles(
-		directory,
-		(file, temporary) => {
-			try {
-				entries.push(entry(file, temporary ? PUBLICATION_SCRATCH : family(file)));
-			} catch (error) {
-				// Publication can rename a staged file while the inventory is reading it.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			}
-		},
-		includePublicationScratch,
-	);
+	walkFiles(directory, (file, temporary) => {
+		try {
+			entries.push(entry(file, temporary ? PUBLICATION_SCRATCH : family(file)));
+		} catch (error) {
+			// Publication can rename a staged file while the inventory is reading it.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	});
 	return entries;
 }
 
-function actionEntries(
-	root: string,
-	includePublicationScratch = false,
-): Array<CacheEntry> {
+function actionEntries(root: string): Array<CacheEntry> {
 	const actionsRoot = path.join(root, "actions");
-	return fileEntries(
-		actionsRoot,
-		(file) => {
-			const relative = path.relative(actionsRoot, file).split(path.sep);
-			return `actions/${relative[0] ?? "unknown"}`;
-		},
-		includePublicationScratch,
-	);
+	return fileEntries(actionsRoot, (file) => {
+		const relative = path.relative(actionsRoot, file).split(path.sep);
+		return `actions/${relative[0] ?? "unknown"}`;
+	});
 }
 
-function blobEntries(root: string, includePublicationScratch = false): Array<CacheEntry> {
-	return fileEntries(
-		path.join(root, "blobs", "sha256"),
-		() => "blobs",
-		includePublicationScratch,
-	);
+function blobEntries(root: string): Array<CacheEntry> {
+	return fileEntries(path.join(root, "blobs", "sha256"), () => "blobs");
 }
 
 /** An entry that was last used when any file in it was. */
@@ -426,20 +364,25 @@ function treeEntry(target: string, family: string): CacheEntry {
 
 const zigOutputEntry = (target: string) => treeEntry(target, ZIG_LOCAL);
 
-/** What other versions left in directories that no family of this one owns. */
-function unownedEntries(root: string): Array<CacheEntry> {
-	if (!existsSync(root)) return [];
-	return visibleChildren(root)
-		.filter(
-			(directory) =>
-				!MANAGED_ROOTS.has(path.basename(directory)) &&
-				lstatSync(directory).isDirectory(),
-		)
-		.flatMap((directory) =>
-			readdirSync(directory).map((name) =>
-				treeEntry(path.join(directory, name), UNOWNED_FAMILY + path.basename(directory)),
-			),
-		);
+/** What `directory` holds that `owned` doesn't name, with `prefix` leading its families. */
+function unownedEntries(
+	directory: string,
+	owned: (name: string) => boolean,
+	prefix = "",
+): Array<CacheEntry> {
+	return directoryNames(directory).flatMap((name) => {
+		if (owned(name)) return [];
+		const target = path.join(directory, name);
+		const stats = lstatSync(target, { throwIfNoEntry: false });
+		if (stats === undefined) return [];
+		if (name.startsWith(".") || !stats.isDirectory())
+			return [treeEntry(target, UNOWNED_FAMILY)];
+		const family = `${UNOWNED_FAMILY}/${prefix}${name}`;
+		const children = directoryNames(target);
+		return children.length === 0
+			? [treeEntry(target, family)]
+			: children.map((child) => treeEntry(path.join(target, child), family));
+	});
 }
 
 function zigEntries(root: string): Array<CacheEntry> {
@@ -494,42 +437,68 @@ function activeCacheCommands(
 function managedEntries(root: string): Array<CacheEntry> {
 	if (existsSync(path.join(root, COMPILER_STORE_MARKER)))
 		return compilerStoreEntries(root);
+	const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
+	const compilerStore = path.join(root, COMPILER_STORE_DIRECTORY);
 	return [
-		...compilerStoreEntries(path.join(root, COMPILER_STORE_DIRECTORY)),
+		...compilerStoreEntries(compilerStore),
 		...CACHE_FAMILIES.flatMap((policy) => familyEntries(root, policy)),
 		...zigEntries(root),
-		...unownedEntries(root),
-		...actionEntries(root),
-		...blobEntries(root),
-		...ACTION_STORES.flatMap((name) => {
-			const store = path.join(root, name);
-			const includePublicationScratch = name === ARTIFACT_STORE_DIRECTORY;
-			return [
-				...actionEntries(store, includePublicationScratch),
-				...blobEntries(store, includePublicationScratch),
-			];
-		}),
+		...unownedEntries(root, ownedRootName),
+		// Maligator owns the user cache as a whole, so it also reclaims what its store
+		// directory holds beside the store's areas. A store elsewhere can share its
+		// directory with someone's own files, which are counted and never removed.
+		...unownedEntries(compilerStore, ownedStoreName, COMPILER_FAMILY),
+		...actionEntries(store),
+		...blobEntries(store),
 	];
 }
 
 const MANAGED_ROOTS = new Set([
-	...CACHE_FAMILIES.map((policy) => policy.path.split("/")[0]!),
-	"actions",
-	"blobs",
-	...ACTION_STORES,
+	...CACHE_FAMILIES.map((policy) => policy.path),
+	ARTIFACT_STORE_DIRECTORY,
 	COMPILER_STORE_DIRECTORY,
 	"zig",
 ]);
+
+const ROOT_METADATA = new Set([
+	LEASE_DIRECTORY,
+	PRUNE_LOCK,
+	ARTIFACT_READERS,
+	ARTIFACT_PUBLICATIONS,
+	USAGE_FILE,
+	USAGE_JOURNAL,
+	MAINTENANCE_MARKER,
+	PRIVATE_TEST_RESERVATIONS,
+	TEST_SUITE_SMOKE_FILE,
+	COMPILER_STORE_MARKER,
+	GLOBAL_CLEAR_LOCK,
+	".runtime-install.lock",
+	".private-test-cache-quota",
+]);
+
+const ownedRootName = (name: string) => MANAGED_ROOTS.has(name) || ownedMetadata(name);
+const ownedStoreName = (name: string) =>
+	COMPILER_AREAS.includes(name) || ownedMetadata(name);
+
+function ownedMetadata(name: string): boolean {
+	return (
+		ROOT_METADATA.has(name) ||
+		PRUNE_CLAIM.test(name) ||
+		name.startsWith(`${USAGE_JOURNAL}.`) ||
+		name.startsWith(`${GLOBAL_CLEAR_LOCK}-`) ||
+		// Atomic writers, artifact locks, and the environment probe own their staging names.
+		/^\.(?:publish-[1-9]\d*-|maligator-write-probe-)[0-9a-f-]{36}$/.test(name) ||
+		/^\.claim-[1-9]\d*-[a-zA-Z0-9]{6}$/.test(name)
+	);
+}
 
 const pinnedFiles = new Set<string>();
 const pinWait = new Int32Array(new SharedArrayBuffer(4));
 
 /**
- * Pins live in append-only reader journals named `<pid>-<uuid>`: one per isolate and
- * cache root, plus one per compiler request a worker runs for a scope. `+<key>` pins an
- * artifact and `-<key>` drops one such pin; a key stays pinned while a live process's
- * journal holds more of the first. An append costs a fraction of the directory that
- * each pin used to create and remove, which dominated a warm `run`'s cache check.
+ * Each isolate appends its pins to one reader journal per cache root. A key stays pinned
+ * while a live process's journal contains more `+<key>` records than `-<key>` records.
+ * Appending lets a warm run register multiple pins with one write.
  */
 interface ReaderJournal {
 	readonly file: string;
@@ -565,16 +534,7 @@ function appendReaderRecords(file: string, records: string): void {
 
 export interface CacheArtifactScope {
 	readonly root: string;
-	readonly id: string;
 }
-
-export interface TransferredCacheArtifactScope extends CacheArtifactScope {
-	readonly borrowed: ReadonlyArray<string>;
-}
-
-export type CacheArtifactScopeReceipt = Array<
-	readonly [file: string, newPinKey?: string]
->;
 
 interface ScopedArtifactPin {
 	readonly file: string;
@@ -590,8 +550,6 @@ interface CacheArtifactScopeGroup {
 interface OwnedCacheArtifactScope {
 	group: CacheArtifactScopeGroup;
 	pins: Map<string, ScopedArtifactPin>;
-	borrowed?: Array<ScopedArtifactPin>;
-	closed: boolean;
 }
 
 const artifactScopeGroups = new Map<string, CacheArtifactScopeGroup>();
@@ -601,61 +559,37 @@ const scopedArtifactPins = new AsyncLocalStorage<{
 	pin(file: string): void;
 }>();
 
-/** The journal of the scope's current worker request; the scope id comes from a message. */
-function transferJournal(scope: CacheArtifactScope): string {
-	if (!/^[1-9]\d*-[0-9a-f-]{36}$/.test(scope.id))
-		throw new Error("invalid Maligator cache artifact scope");
-	return path.join(scope.root, ARTIFACT_READERS, scope.id);
-}
-
 /** Hold cache paths until the owner of the prepared generation joins its consumers. */
 export function createCacheArtifactScope(
 	root = maligatorCacheDirectory(),
 ): CacheArtifactScope {
-	const scope = { root: path.resolve(root), id: `${process.pid}-${randomUUID()}` };
+	const scope = { root: path.resolve(root) };
 	let group = artifactScopeGroups.get(scope.root);
 	if (group === undefined) {
 		group = { pins: new Map(), scopes: 0 };
 		artifactScopeGroups.set(scope.root, group);
 	}
 	group.scopes++;
-	ownedArtifactScopes.set(scope, { group, pins: new Map(), closed: false });
+	ownedArtifactScopes.set(scope, { group, pins: new Map() });
 	return scope;
 }
 
-function openArtifactScope(scope: CacheArtifactScope): OwnedCacheArtifactScope {
-	const owned = ownedArtifactScopes.get(scope);
-	if (owned === undefined || owned.closed)
-		throw new Error("cache artifact scope is closed");
-	return owned;
-}
-
-/**
- * Returns the record that adopts a pin a worker registered under `newPinKey`; its
- * transfer journal holds the artifact until the owner has appended that record.
- */
 function retainScopedArtifact(
 	scope: CacheArtifactScope,
 	owned: OwnedCacheArtifactScope,
 	file: string,
-	newPinKey?: string,
-): string {
-	let record = "";
+): void {
+	if (owned.pins.has(file)) return;
 	let pin = owned.group.pins.get(file);
 	if (pin === undefined) {
-		const key = newPinKey ?? artifactPinKey(scope.root, file);
-		if (newPinKey === undefined) {
-			const journal = readerJournal(scope.root);
-			registerArtifactPins(scope.root, [key], journal.file, journal.clearLock);
-		} else record = `+${key}\n`;
+		const key = artifactPinKey(scope.root, file);
+		const journal = readerJournal(scope.root);
+		registerArtifactPins(scope.root, [key], journal.file, journal.clearLock);
 		pin = { file, key, readers: 0 };
 		owned.group.pins.set(file, pin);
 	}
-	if (!owned.pins.has(file)) {
-		pin.readers++;
-		owned.pins.set(file, pin);
-	}
-	return record;
+	pin.readers++;
+	owned.pins.set(file, pin);
 }
 
 /** Returns the record that drops the pin once its last reader releases it. */
@@ -677,101 +611,29 @@ export function withCacheArtifactScope<T>(
 	use: () => T,
 ): T {
 	if (scope === undefined) return use();
-	const owned = openArtifactScope(scope);
+	const owned = ownedArtifactScopes.get(scope);
+	if (owned === undefined) throw new Error("cache artifact scope is closed");
 	return scopedArtifactPins.run(
 		{
 			root: scope.root,
 			pin(file) {
-				if (!owned.pins.has(file)) retainScopedArtifact(scope, owned, file);
+				retainScopedArtifact(scope, owned, file);
 			},
 		},
 		use,
 	);
 }
 
-/** Lend existing pins until the worker replies or has stopped running the request. */
-export function transferCacheArtifactScope(
-	scope: CacheArtifactScope | undefined,
-): TransferredCacheArtifactScope | undefined {
-	if (scope === undefined) return undefined;
-	const owned = openArtifactScope(scope);
-	if (owned.borrowed !== undefined)
-		throw new Error("cache artifact scope already transferred");
-	// The owner removes the worker's journal when it settles the transfer, or exits.
-	removeAtProcessEnd(transferJournal(scope));
-	const borrowed = [...owned.group.pins.values()];
-	for (const pin of borrowed) pin.readers++;
-	owned.borrowed = borrowed;
-	return { ...scope, borrowed: borrowed.map(({ file }) => file) };
-}
-
-export function withTransferredCacheArtifactScope<T extends object>(
-	scope: TransferredCacheArtifactScope | undefined,
-	use: () => T,
-): T & { artifactPins?: CacheArtifactScopeReceipt } {
-	if (scope === undefined) return use();
-	const borrowed = new Set(scope.borrowed);
-	const pins = new Map<string, string | undefined>();
-	const journal = transferJournal(scope);
-	const clearLock = globalClearLock(scope.root);
-	return scopedArtifactPins.run(
-		{
-			root: scope.root,
-			pin(file) {
-				if (pins.has(file)) return;
-				let key: string | undefined;
-				if (!borrowed.has(file)) {
-					key = artifactPinKey(scope.root, file);
-					registerArtifactPins(scope.root, [key], journal, clearLock);
-				}
-				pins.set(file, key);
-			},
-		},
-		() => ({ ...use(), artifactPins: [...pins] }),
-	);
-}
-
-function finishClosedArtifactScope(
-	scope: CacheArtifactScope,
-	owned: OwnedCacheArtifactScope,
-): void {
-	ownedArtifactScopes.delete(scope);
-	if (--owned.group.scopes === 0) artifactScopeGroups.delete(scope.root);
-}
-
-/** Adopt the worker's pins before returning its loan. An absent receipt discards the work. */
-export function settleCacheArtifactScopeTransfer(
-	scope: CacheArtifactScope | undefined,
-	receipt: CacheArtifactScopeReceipt | undefined,
-): void {
-	if (scope === undefined) return;
-	const owned = ownedArtifactScopes.get(scope);
-	if (owned?.borrowed === undefined) return;
-	const journal = readerJournal(scope.root).file;
-	if (receipt !== undefined && !owned.closed) {
-		let adopted = "";
-		for (const [file, newPinKey] of receipt)
-			adopted += retainScopedArtifact(scope, owned, file, newPinKey);
-		appendReaderRecords(journal, adopted);
-	}
-	removeBeforeProcessEnd(transferJournal(scope));
-	let released = "";
-	for (const pin of owned.borrowed) released += releaseScopedArtifact(owned.group, pin);
-	owned.borrowed = undefined;
-	appendReaderRecords(journal, released);
-	if (owned.closed) finishClosedArtifactScope(scope, owned);
-}
-
 export function releaseCacheArtifactScope(scope: CacheArtifactScope): void {
 	const owned = ownedArtifactScopes.get(scope);
-	if (owned === undefined || owned.closed) return;
+	if (owned === undefined) return;
 	let released = "";
 	for (const pin of owned.pins.values())
 		released += releaseScopedArtifact(owned.group, pin);
 	owned.pins.clear();
-	owned.closed = true;
+	ownedArtifactScopes.delete(scope);
+	if (--owned.group.scopes === 0) artifactScopeGroups.delete(scope.root);
 	appendReaderRecords(readerJournal(scope.root).file, released);
-	if (owned.borrowed === undefined) finishClosedArtifactScope(scope, owned);
 }
 
 function pinDirectory(root: string, key: string, family: string): string {
@@ -897,23 +759,15 @@ export function pinCompilerArtifacts(
  * must finish first so validation observes the post-sweep state.
  */
 export function pinCacheArtifact(root: string, file: string): boolean {
-	return pinCacheArtifacts(root, [file]);
-}
-
-/**
- * `pinCacheArtifact` for several paths under one root. They share one journal append and
- * one check for a clear or a sweep, the cost of pinning a single path.
- */
-export function pinCacheArtifacts(root: string, files: ReadonlyArray<string>): boolean {
 	try {
-		holdCacheArtifacts(root, files);
+		holdCacheArtifacts(root, [file]);
 		return true;
 	} catch {
 		return false;
 	}
 }
 
-/** `pinCacheArtifacts` for a caller that can't go on without, and says why. */
+/** Pin several paths in one append and report any failure to the caller. */
 export function holdCacheArtifacts(root: string, files: ReadonlyArray<string>): void {
 	const unpinned = [
 		...new Set(
@@ -1026,7 +880,7 @@ export function reservePrivateTestCacheSpace(
 	writeFileAtomically(file, String(reserved + bytes));
 }
 
-function pinEntries(directory: string): Array<string> {
+function directoryNames(directory: string): Array<string> {
 	try {
 		return readdirSync(directory);
 	} catch (error) {
@@ -1047,7 +901,7 @@ function removeEmptyPinDirectory(directory: string): void {
 
 function livePublicationPins(directory: string, clean: boolean): boolean {
 	let pinned = false;
-	for (const name of pinEntries(directory)) {
+	for (const name of directoryNames(directory)) {
 		const marker = path.join(directory, name);
 		const pid = Number(name.split("-", 1)[0]);
 		if (
@@ -1115,7 +969,7 @@ class ArtifactReaders {
 	}
 
 	pinned(key: string): boolean {
-		for (const name of pinEntries(this.#directory)) {
+		for (const name of directoryNames(this.#directory)) {
 			if (!readerIsAlive(name)) continue;
 			let position = this.#journals.get(name);
 			if (position === undefined) {
@@ -1133,7 +987,7 @@ class ArtifactReaders {
 function sweepArtifactPins(root: string): boolean {
 	let live = false;
 	const readers = path.join(root, ARTIFACT_READERS);
-	for (const name of pinEntries(readers)) {
+	for (const name of directoryNames(readers)) {
 		const file = path.join(readers, name);
 		if (!readerIsAlive(name)) {
 			rmSync(file, { recursive: true, force: true });
@@ -1149,7 +1003,7 @@ function sweepArtifactPins(root: string): boolean {
 			live = true;
 	}
 	const publications = path.join(root, ARTIFACT_PUBLICATIONS);
-	for (const key of pinEntries(publications))
+	for (const key of directoryNames(publications))
 		if (livePublicationPins(path.join(publications, key), true)) live = true;
 	return live;
 }
@@ -1177,7 +1031,7 @@ function removeCacheArtifact(
 		// A completed publication can still be absent from this sweep's inventory.
 		if (
 			readers.pinned(key) ||
-			(hasPublicationPins && pinEntries(publications).length > 0)
+			(hasPublicationPins && directoryNames(publications).length > 0)
 		)
 			return false;
 		rmSync(file, { recursive: hasPublicationPins, force: true });
@@ -1210,15 +1064,10 @@ export function discardPrograms(root: string, files: ReadonlyArray<string>): voi
 }
 
 function unmanagedBytes(root: string): number {
-	if (!existsSync(root)) return 0;
-	const compiler = existsSync(path.join(root, COMPILER_STORE_MARKER));
-	// Dot entries are the cache's own leases, locks and usage records.
+	if (!existsSync(path.join(root, COMPILER_STORE_MARKER)))
+		return treeSize(path.join(root, TEST_SUITE_SMOKE_FILE));
 	return readdirSync(root, { withFileTypes: true })
-		.filter(
-			(item) =>
-				!item.name.startsWith(".") &&
-				(compiler ? !COMPILER_AREAS.includes(item.name) : !item.isDirectory()),
-		)
+		.filter((item) => !item.name.startsWith(".") && !COMPILER_AREAS.includes(item.name))
 		.reduce((total, { name }) => total + treeSize(path.join(root, name)), 0);
 }
 
@@ -1368,14 +1217,12 @@ function ownerIsAlive(name: string): boolean {
 
 function pruneOwner(root: string): string | undefined {
 	const lock = path.join(root, PRUNE_LOCK);
-	const owner = pinEntries(lock).find((name) => LOCK_OWNER.test(name));
+	const owner = directoryNames(lock).find((name) => LOCK_OWNER.test(name));
 	return owner === undefined ? undefined : path.join(lock, owner);
 }
 
-const PRUNE_CLAIM = /^\.prune-(recover-)?(owner-.+)$/;
-
 function interruptedPruneRecovery(root: string): boolean {
-	return pinEntries(root).some((name) => {
+	return directoryNames(root).some((name) => {
 		const claim = PRUNE_CLAIM.exec(name);
 		return claim?.[1] !== undefined && !ownerIsAlive(claim[2]!);
 	});
@@ -1391,7 +1238,7 @@ function abandonedPruneLock(root: string, nowMs: number): boolean {
 	try {
 		return (
 			pruneOwner(root) === undefined &&
-			!pinEntries(root).some((name) => {
+			!directoryNames(root).some((name) => {
 				const claim = PRUNE_CLAIM.exec(name);
 				return claim !== null && (claim[1] !== undefined || ownerIsAlive(claim[2]!));
 			}) &&
@@ -1464,7 +1311,7 @@ function acquirePruneLock(root: string): string {
 	try {
 		if (clearIsActive(clear))
 			throw new CacheClearActive("Maligator cache clear started concurrently");
-		for (const name of pinEntries(root)) {
+		for (const name of directoryNames(root)) {
 			const pending = PRUNE_CLAIM.exec(name);
 			if (pending !== null && !ownerIsAlive(pending[2]!))
 				rmSync(path.join(root, name), { recursive: true, force: true });
@@ -1494,10 +1341,15 @@ function actionBlobDigests(file: string): Array<string> {
 }
 
 function actionBlobFiles(root: string, action: string): Array<string> {
-	const family = path.relative(root, action).split(path.sep, 1)[0]!;
-	const store = ACTION_STORES.includes(family) ? path.join(root, family) : root;
 	return actionBlobDigests(action).map((digest) =>
-		path.join(store, "blobs", "sha256", digest.slice(0, 2), digest.slice(2)),
+		path.join(
+			root,
+			ARTIFACT_STORE_DIRECTORY,
+			"blobs",
+			"sha256",
+			digest.slice(0, 2),
+			digest.slice(2),
+		),
 	);
 }
 
@@ -1519,12 +1371,15 @@ function lastUsedMs(target: string): number {
 	}
 }
 
+function isUnowned({ family }: CacheEntry): boolean {
+	return family === UNOWNED_FAMILY || family.startsWith(`${UNOWNED_FAMILY}/`);
+}
+
 /** When the entry that a scan found was last used by now. */
-function currentUseMs({ path: target, family }: CacheEntry): number {
+function currentUseMs(candidate: CacheEntry): number {
+	const { path: target, family } = candidate;
 	if (family === PROGRAM_DIRECTORY) return programLastUsedMs(target);
-	return family.startsWith(UNOWNED_FAMILY)
-		? treeEntry(target, family).lastUsedMs
-		: lastUsedMs(target);
+	return isUnowned(candidate) ? treeEntry(target, family).lastUsedMs : lastUsedMs(target);
 }
 
 /** Scratch ownership stays with its process until the process exits. */
@@ -1557,16 +1412,9 @@ function pruneLocked(
 	const actionEdges = new Map(
 		actions.map((action) => [action.path, new Set(actionBlobFiles(root, action.path))]),
 	);
-	const linkedBinaryBlobs = new Set(
-		actions
-			.filter((candidate) => candidate.family === LINKED_BINARY_FAMILY)
-			.flatMap((candidate) => [...actionEdges.get(candidate.path)!]),
-	);
 	const protectionMs = (candidate: CacheEntry): number =>
-		candidate.family === LINKED_BINARY_FAMILY ||
-		candidate.family === PROGRAM_DIRECTORY ||
-		linkedBinaryBlobs.has(candidate.path)
-			? Math.min(protectMs, LINKED_BINARY_PROTECTION_MS)
+		candidate.family === PROGRAM_DIRECTORY
+			? Math.min(protectMs, PROGRAM_PROTECTION_MS)
 			: protectMs;
 	const recordRemoval = (candidate: CacheEntry): void => {
 		removedPaths.add(candidate.path);
@@ -1575,14 +1423,18 @@ function pruneLocked(
 	};
 	// Commands keep running while maintenance does, so a candidate that a command used
 	// after the scan stays; any read that still races a removal sees an ordinary miss.
-	const remove = (candidate: CacheEntry): boolean => {
+	const remove = (
+		candidate: CacheEntry,
+		minIdleMs = protectionMs(candidate),
+	): boolean => {
 		if (removedPaths.has(candidate.path)) return false;
 		const staged = candidate.family === PUBLICATION_SCRATCH;
-		if (!staged && !dryRun && nowMs - currentUseMs(candidate) < protectionMs(candidate))
-			return false;
+		if (!staged && !dryRun && nowMs - currentUseMs(candidate) < minIdleMs) return false;
 		if (
 			!staged &&
-			PINNED_FAMILIES.has(path.relative(root, candidate.path).split(path.sep, 1)[0]!)
+			(candidate.family === PROGRAM_DIRECTORY ||
+				candidate.family === "blobs" ||
+				candidate.family.startsWith("actions/"))
 		) {
 			if (!removeCacheArtifact(root, candidate.path, dryRun, readers, owner))
 				return false;
@@ -1608,12 +1460,20 @@ function pruneLocked(
 		)
 			remove(candidate);
 	}
-	for (const candidate of before.entries)
-		if (
-			candidate.family.startsWith(UNOWNED_FAMILY) &&
-			nowMs - candidate.lastUsedMs >= UNOWNED_AGE_MS
-		)
-			remove(candidate);
+	const unowned = before.entries
+		.filter(isUnowned)
+		.sort((left, right) => left.lastUsedMs - right.lastUsedMs);
+	const unownedParents = [root, path.join(root, COMPILER_STORE_DIRECTORY)];
+	for (const candidate of unowned) {
+		const budgetEligible =
+			!unownedParents.includes(path.dirname(candidate.path)) &&
+			!path.basename(candidate.path).startsWith(".");
+		const minIdleMs =
+			projectedBytes > maxBytes && budgetEligible
+				? Math.min(protectMs, UNOWNED_AGE_MS)
+				: UNOWNED_AGE_MS;
+		if (nowMs - candidate.lastUsedMs >= minIdleMs) remove(candidate, minIdleMs);
+	}
 
 	const blobs = before.entries.filter((candidate) => candidate.family === "blobs");
 	const blobByPath = new Map(blobs.map((candidate) => [candidate.path, candidate]));
@@ -1704,11 +1564,7 @@ function pruneLocked(
 		}
 	}
 
-	// Linked binaries are the cheapest entries to rebuild per byte, so they go first.
-	const actionFamilies = [...new Set(actions.map((candidate) => candidate.family))].sort(
-		(left, right) =>
-			Number(right === LINKED_BINARY_FAMILY) - Number(left === LINKED_BINARY_FAMILY),
-	);
+	const actionFamilies = new Set(actions.map((candidate) => candidate.family));
 	const pruneActionFamily = (familyName: string) => {
 		const family = actions.filter((candidate) => candidate.family === familyName);
 		const retained = retainedPerFamily(family, 8);
@@ -1799,7 +1655,12 @@ function pruneLocked(
 		if (nestedOwner !== undefined) releasePruneLock(nestedOwner);
 	}
 
-	if (!dryRun && removed.some((candidate) => scratchOwner(candidate) === undefined)) {
+	if (
+		!dryRun &&
+		removed.some(
+			(candidate) => !isUnowned(candidate) && scratchOwner(candidate) === undefined,
+		)
+	) {
 		// The smoke marker means its native/runtime prerequisites are warm. Any
 		// real artifact removal invalidates that premise, so the next gate must
 		// use its cold-start fuse instead of reporting a false warm timeout.
@@ -1917,8 +1778,7 @@ export function maintainMaligatorCache(
 			const lowDisk = freeBytes < DISK_RESERVE_BYTES;
 			result = { budget, freeBytes, measuredBytes: before.totalBytes };
 			const shortfall = lowDisk ? 2 * DISK_RESERVE_BYTES - freeBytes : 0;
-			// Within budget, pruning to the current size removes only finished processes'
-			// scratch, which leaks whenever a process is killed before its exit cleanup.
+			// A target equal to the current size still sweeps expired entries and scratch.
 			result.pruned = pruneLocked(root, lockPath, before, {
 				maxBytes:
 					before.totalBytes <= budget.maxBytes && !lowDisk
@@ -2131,7 +1991,7 @@ function acquireClearLock(base: string): () => void {
 	const claim = path.join(base, `${GLOBAL_CLEAR_LOCK}-${process.pid}-${randomUUID()}`);
 	try {
 		mkdirSync(path.join(claim, newLockOwner()), { recursive: true });
-		for (const owner of pinEntries(lock))
+		for (const owner of directoryNames(lock))
 			if (!ownerIsAlive(owner))
 				rmSync(path.join(lock, owner), { recursive: true, force: true });
 		renameSync(claim, lock);

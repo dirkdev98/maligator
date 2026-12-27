@@ -31,9 +31,9 @@ function entriesOwnedBy(root: string, pid: string): Array<string> {
 
 it("leaves no cache pin or scratch of a closed pool's workers after the program ends", () => {
 	const root = mkdtempSync(path.join(outDir, "cache-"));
-	const artifact = path.join(root, "frontend-v3", "wire");
-	mkdirSync(path.dirname(artifact));
-	writeFileSync(artifact, "wire");
+	const artifact = path.join(root, "programs", "fixture", "program");
+	mkdirSync(path.dirname(artifact), { recursive: true });
+	writeFileSync(artifact, "fixture program");
 	const invocation = resolveHarnessExecutionInvocation(binary);
 	const result = spawnSync(invocation.executable, [...invocation.args, root, artifact], {
 		encoding: "utf8",

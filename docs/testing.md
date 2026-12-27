@@ -825,9 +825,11 @@ maintenance budget.
 
 ## Cache ownership
 
-Maligator bounds its shared user-cache artifacts without touching project source,
-committed baselines, or user output. Shared Test262 snapshots are rebuildable cache
-entries; pruning retains the two most recently used corpus revisions.
+The [shared user cache](native-builds.md#cache-layout) contains the artifact families
+this version writes and the metadata it uses to coordinate access and track usage.
+The sweep applies each owned family's retention policy and leaves coordination
+metadata to its own lifecycle. Shared Test262 snapshots are rebuildable cache entries.
+Pruning retains the two most recently used corpus revisions.
 
 Commands keep the cache within a budget on their own. When a command ends it compares
 the last measured size plus the bytes it published since against the budget, which
@@ -845,22 +847,24 @@ cache (free space plus its own size) it is 100 GiB, pruned back to 40 GiB.
 explicitly.
 
 Maintenance runs beside other commands, including long-running `dev` and `run` processes
-in other projects. It never removes an entry used in the last hour (ten minutes on a
-nearly full volume) or scratch that belongs to a running process, and a read that races
-removal before it pins a path sees a cache miss. Artifact-store blobs and worker
-manifests live in versioned directories. Other commands hold paths through process exit
-so a linker or runner can still open them. Scratch left behind by a killed or crashed
-process is removed by every maintenance run and prune, regardless of the budget. So is
-what another version of Maligator wrote in directories that this one doesn't use, once
-nothing read it for 30 days. The
-sweep also reclaims temporary publication files left by finished publishers. [Zig's
-local cross-build cache](native-builds.md#cache-layout) is a managed family. Zig's local
-outputs are eligible when no cross build holds their lease.
+in other projects. Entries subject to the recent-use window get an hour of protection
+(ten minutes on a nearly full volume). Cached programs get two minutes, and reader
+pins keep them available for as long as a command uses them. The sweep also reclaims
+scratch and temporary publication files from finished processes. Zig's local outputs
+are eligible when no cross build holds their lease.
+
+Entries outside the current cache families and metadata are unowned, as is anything
+the user cache's `compiler-store/` holds beside the store's own areas. They count
+toward the cache size and expire after 30 days without use, even within budget. Over
+budget, idle entries inside visible unowned directories go first, oldest first, once
+the recent-use window has passed. Files and dot entries beside owned directories get
+the full 30-day grace period. A store outside the user cache counts what else its
+directory holds and never removes it.
 
 Inspect usage, the budget and the last maintenance with `maligator cache status`;
 preview or apply reclamation with `maligator cache prune --dry-run` and
 `maligator cache prune`. Explicit prune targets the budget's prune-back size and
-normally considers entries unused for at least one day. Above twice the target it
+normally considers owned entries unused for at least one day. Above twice the target it
 applies the per-family retention floors immediately, which prevents a burst of
 content-addressed artifacts from filling the disk. Eligible Rust work and Rust library
 artifacts are pruned after compiler work and other action artifacts, so stable Cargo
