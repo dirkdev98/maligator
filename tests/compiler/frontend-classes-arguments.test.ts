@@ -33,11 +33,13 @@ test.each([
 ])("shares the parameter with its arguments object for %s", (_, source, result) => {
 	expect(runInNewContext(source)).toBe(result);
 	const lowered = lowerCandidateModule("shelf.js", "dependency", source, {
-		script: "sloppy", evalPolicy: true,
+		script: "sloppy",
+		evalPolicy: true,
 	});
 	const ir = lowered.declarations.find(({ name }) => name === "f")!.families.get("f")!.ir;
-	const argumentsObject = ir.op.findIndex((op, index) =>
-		op === Op.Runtime && ir.a[index] === runtime("argumentsObject"));
+	const argumentsObject = ir.op.findIndex(
+		(op, index) => op === Op.Runtime && ir.a[index] === runtime("argumentsObject"),
+	);
 	expect(argumentsObject).toBeGreaterThanOrEqual(0);
 	const firstMapping = ir.operands[ir.b[argumentsObject]! + 3]!;
 	expect(ir.c[argumentsObject]).toBe(4);

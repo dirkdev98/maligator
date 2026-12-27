@@ -1,13 +1,23 @@
 import type { ESTree } from "meriyah";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
 import {
-	compact, forEachValueOperand, NO_SOURCE, Op, sourceOffsetOf, toGraph,
+	compact,
+	forEachValueOperand,
+	NO_SOURCE,
+	Op,
+	sourceOffsetOf,
+	toGraph,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { boundNames } from "../../src/compiler/lexical-binding.ts";
 import type { LoweredDeclaration } from "../../src/compiler/lowered-declaration.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
-import { controlGrammar, erasedSource, firstDifference, observe } from "./frontend-evidence.ts";
+import {
+	controlGrammar,
+	erasedSource,
+	firstDifference,
+	observe,
+} from "./frontend-evidence.ts";
 import type { SourceInput } from "./frontend-evidence.ts";
 
 type Rule = { name: string; controlMaps: boolean; neverUsed?: true; assignment?: number };
@@ -26,10 +36,15 @@ function enclosingSyntax(root: ESTree.Program) {
 }
 
 function callsWithArguments(node: ESTree.Node | null | undefined, member: string) {
-	return node?.type === "CallExpression" && node.callee.type === "MemberExpression" &&
-		!node.callee.computed && node.callee.property.type === "Identifier" &&
-		node.callee.property.name === member && node.arguments[0]?.type === "Identifier" &&
-		node.arguments[0].name === "arguments" ? node.callee.object : undefined;
+	return node?.type === "CallExpression" &&
+		node.callee.type === "MemberExpression" &&
+		!node.callee.computed &&
+		node.callee.property.type === "Identifier" &&
+		node.callee.property.name === member &&
+		node.arguments[0]?.type === "Identifier" &&
+		node.arguments[0].name === "arguments"
+		? node.callee.object
+		: undefined;
 }
 
 function mappingRule(
@@ -51,60 +66,116 @@ function mappingRule(
 	for (let outer = parents.get(owner); outer !== undefined; outer = parents.get(outer)) {
 		if (outer.type !== "BlockStatement") continue;
 		for (const statement of outer.body)
-			if (statement.type === "VariableDeclaration" && statement.kind !== "var" &&
-				statement.declarations.some(({ id }) => boundNames(id).includes("Array")))
+			if (
+				statement.type === "VariableDeclaration" &&
+				statement.kind !== "var" &&
+				statement.declarations.some(({ id }) => boundNames(id).includes("Array"))
+			)
 				shadowed = true;
 	}
 	traverseEstree(owner.body, (node, { parent }) => {
-		if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" ||
-			node.type === "ArrowFunctionExpression") {
+		if (
+			node.type === "FunctionDeclaration" ||
+			node.type === "FunctionExpression" ||
+			node.type === "ArrowFunctionExpression"
+		) {
 			// An arrow can use the enclosing arguments binding even though it has its own body.
 			if (node.type === "ArrowFunctionExpression") dynamic = true;
 			return false;
 		}
-		if (node.type === "WithStatement" || (node.type === "CallExpression" &&
-			node.callee.type === "Identifier" && node.callee.name === "eval")) dynamic = true;
+		if (
+			node.type === "WithStatement" ||
+			(node.type === "CallExpression" &&
+				node.callee.type === "Identifier" &&
+				node.callee.name === "eval")
+		)
+			dynamic = true;
 		if (argument(node)) {
-			if ((parent?.type === "LabeledStatement" || parent?.type === "BreakStatement" ||
-				parent?.type === "ContinueStatement") && parent.label === node) label = true;
+			if (
+				(parent?.type === "LabeledStatement" ||
+					parent?.type === "BreakStatement" ||
+					parent?.type === "ContinueStatement") &&
+				parent.label === node
+			)
+				label = true;
 			else argumentsReads++;
 		}
 		if (node.type === "VariableDeclarator" && parameter(node.id) && argument(node.init)) {
 			const declaration = parent;
 			const block = declaration === null ? undefined : parents.get(declaration);
 			const clause = block === undefined ? undefined : parents.get(block);
-			if (declaration?.type === "VariableDeclaration" && declaration.kind === "var" &&
-				clause?.type === "CatchClause" && clause.param?.type === "Identifier" &&
-				node.id.type === "Identifier" && clause.param.name === node.id.name) {
+			if (
+				declaration?.type === "VariableDeclaration" &&
+				declaration.kind === "var" &&
+				clause?.type === "CatchClause" &&
+				clause.param?.type === "Identifier" &&
+				node.id.type === "Identifier" &&
+				clause.param.name === node.id.name
+			) {
 				rule = { name: "caught-var-maps-arguments", controlMaps: false };
 			} else if (clause?.type !== "CatchClause") {
-				rule = { name: "mapped-arguments-parameter-name-alias", controlMaps: false,
+				rule = {
+					name: "mapped-arguments-parameter-name-alias",
+					controlMaps: false,
 					...(declaration?.type === "VariableDeclaration" && declaration.kind === "var"
-						? { assignment: node.id.start! } : {}) };
+						? { assignment: node.id.start! }
+						: {}),
+				};
 			}
 		}
 		const receiver = callsWithArguments(node, "call");
-		if (receiver?.type === "MemberExpression" && !receiver.computed &&
-			receiver.property.type === "Identifier" && receiver.property.name === "slice" &&
-			receiver.object.type === "ArrayExpression" && receiver.object.elements.length === 0)
+		if (
+			receiver?.type === "MemberExpression" &&
+			!receiver.computed &&
+			receiver.property.type === "Identifier" &&
+			receiver.property.name === "slice" &&
+			receiver.object.type === "ArrayExpression" &&
+			receiver.object.elements.length === 0
+		)
 			slice = true;
-		if (node.type === "VariableDeclarator" && node.id.type === "ArrayPattern" &&
-			node.id.elements.some((item) => item?.type === "AssignmentPattern" && parameter(item.right)) &&
-			callsWithArguments(node.init, "call") !== undefined)
+		if (
+			node.type === "VariableDeclarator" &&
+			node.id.type === "ArrayPattern" &&
+			node.id.elements.some(
+				(item) => item?.type === "AssignmentPattern" && parameter(item.right),
+			) &&
+			callsWithArguments(node.init, "call") !== undefined
+		)
 			rule = { name: "mapped-arguments-deferred-read", controlMaps: false };
 		if (node.type === "SwitchStatement") {
 			const defaultCase = node.cases.findIndex(({ test }) => test === null);
-			if (defaultCase >= 0 && node.cases[defaultCase]!.consequent.some((statement) =>
-				statement.type === "ExpressionStatement" && statement.expression.type === "AssignmentExpression" &&
-				parameter(statement.expression.right)) &&
-				node.cases.slice(defaultCase + 1).some(({ test }) => callsWithArguments(test, "call") !== undefined))
+			if (
+				defaultCase >= 0 &&
+				node.cases[defaultCase]!.consequent.some(
+					(statement) =>
+						statement.type === "ExpressionStatement" &&
+						statement.expression.type === "AssignmentExpression" &&
+						parameter(statement.expression.right),
+				) &&
+				node.cases
+					.slice(defaultCase + 1)
+					.some(({ test }) => callsWithArguments(test, "call") !== undefined)
+			)
 				rule = { name: "mapped-arguments-deferred-read", controlMaps: false };
 		}
 		if (node.type === "ClassExpression" || node.type === "ClassDeclaration") {
-			const field = node.body.body.findIndex((member) => member.type === "PropertyDefinition" &&
-				member.static && parameter(member.value));
-			if (field >= 0 && node.body.body.slice(field + 1).some((member) =>
-				member.type === "MethodDefinition" && member.computed && callsWithArguments(member.key, "call") !== undefined))
+			const field = node.body.body.findIndex(
+				(member) =>
+					member.type === "PropertyDefinition" &&
+					member.static &&
+					parameter(member.value),
+			);
+			if (
+				field >= 0 &&
+				node.body.body
+					.slice(field + 1)
+					.some(
+						(member) =>
+							member.type === "MethodDefinition" &&
+							member.computed &&
+							callsWithArguments(member.key, "call") !== undefined,
+					)
+			)
 				rule = { name: "mapped-arguments-deferred-read", controlMaps: false };
 		}
 	});
@@ -135,28 +206,51 @@ function literalNumber(ir: FamilyIr, at: number, value: number) {
 }
 
 /** Projects the cells opened solely for the arguments index map. */
-function unmapArguments(ir: FamilyIr, at: number, names: ReadonlyArray<string>, rule: Rule) {
+function unmapArguments(
+	ir: FamilyIr,
+	at: number,
+	names: ReadonlyArray<string>,
+	rule: Rule,
+) {
 	const operands = operandsAt(ir, at);
 	const [rest, sloppy, callee] = operands;
-	if (rest === undefined || sloppy === undefined || callee === undefined ||
-		ir.op[rest] !== Op.Rest || ir.a[rest] !== 0 ||
-		ir.op[sloppy] !== Op.Boolean || ir.a[sloppy] !== 1 ||
-		ir.op[callee] !== Op.Invocation || ir.a[callee] !== 1 ||
-		(operands.length !== names.length + 3 && !(rule.neverUsed && operands.length === 3))) return undefined;
+	if (
+		rest === undefined ||
+		sloppy === undefined ||
+		callee === undefined ||
+		ir.op[rest] !== Op.Rest ||
+		ir.a[rest] !== 0 ||
+		ir.op[sloppy] !== Op.Boolean ||
+		ir.a[sloppy] !== 1 ||
+		ir.op[callee] !== Op.Invocation ||
+		ir.a[callee] !== 1 ||
+		(operands.length !== names.length + 3 && !(rule.neverUsed && operands.length === 3))
+	)
+		return undefined;
 	const removed = new Set<number>();
 	const aliases = new Map<number, number>();
-	const formals = new Map<number, { name: string; param: number; value: number; initialized: boolean }>();
+	const formals = new Map<
+		number,
+		{ name: string; param: number; value: number; initialized: boolean }
+	>();
 	for (const [slot, context] of operands.subarray(3).entries()) {
 		const name = names[slot]!;
 		if (names.lastIndexOf(name) !== slot) {
-			if (ir.op[context] !== Op.Undefined || ir.position[context] !== ir.position[at]) return undefined;
+			if (ir.op[context] !== Op.Undefined || ir.position[context] !== ir.position[at])
+				return undefined;
 			removed.add(context);
 			continue;
 		}
 		const param = ir.op.findIndex((op, index) => op === Op.Param && ir.a[index] === slot);
 		const size = ir.operands[ir.b[context]!]!;
-		if (param < 0 || !runtimeIs(ir, context, "newContext") || ir.c[context] !== 1 ||
-			ir.position[context] !== NO_SOURCE || !literalNumber(ir, size, 1)) return undefined;
+		if (
+			param < 0 ||
+			!runtimeIs(ir, context, "newContext") ||
+			ir.c[context] !== 1 ||
+			ir.position[context] !== NO_SOURCE ||
+			!literalNumber(ir, size, 1)
+		)
+			return undefined;
 		removed.add(size);
 		removed.add(context);
 		formals.set(context, { name, param, value: param, initialized: false });
@@ -167,18 +261,35 @@ function unmapArguments(ir: FamilyIr, at: number, names: ReadonlyArray<string>, 
 		if (context === undefined || offset === undefined || value === undefined) continue;
 		const formal = formals.get(context);
 		if (formal === undefined) continue;
-		if (!literalNumber(ir, offset, 0) || ir.position[offset] !== ir.position[index]) return undefined;
-		if (runtimeIs(ir, index, "initializeContext") && !formal.initialized &&
-			value === formal.param && ir.position[index] === NO_SOURCE) {
+		if (!literalNumber(ir, offset, 0) || ir.position[offset] !== ir.position[index])
+			return undefined;
+		if (
+			runtimeIs(ir, index, "initializeContext") &&
+			!formal.initialized &&
+			value === formal.param &&
+			ir.position[index] === NO_SOURCE
+		) {
 			formal.initialized = true;
-		} else if (runtimeIs(ir, index, "readContext") && formal.initialized &&
-			ir.op[value] === Op.String && ir.names[ir.a[value]!] === formal.name && ir.position[value] === ir.position[index]) {
+		} else if (
+			runtimeIs(ir, index, "readContext") &&
+			formal.initialized &&
+			ir.op[value] === Op.String &&
+			ir.names[ir.a[value]!] === formal.name &&
+			ir.position[value] === ir.position[index]
+		) {
 			removed.add(value);
 			aliases.set(index, formal.value);
-		} else if (runtimeIs(ir, index, "assignContext") && formal.initialized &&
-			sourceOffsetOf(ir.position[index]!) === rule.assignment && ir.blocks === 1 && value === at &&
-			name !== undefined && ir.op[name] === Op.String && ir.names[ir.a[name]!] === formal.name &&
-			ir.position[name] === ir.position[index]) {
+		} else if (
+			runtimeIs(ir, index, "assignContext") &&
+			formal.initialized &&
+			sourceOffsetOf(ir.position[index]!) === rule.assignment &&
+			ir.blocks === 1 &&
+			value === at &&
+			name !== undefined &&
+			ir.op[name] === Op.String &&
+			ir.names[ir.a[name]!] === formal.name &&
+			ir.position[name] === ir.position[index]
+		) {
 			removed.add(name);
 			formal.value = at;
 		} else return undefined;
@@ -205,12 +316,19 @@ function projectInstructions(
 		if (ir.op[index] === Op.Number) numbers.add(ir.a[index]!);
 		if (ir.op[index] === Op.String) strings.add(ir.a[index]!);
 	}
-	const namesInB = new Set<number>([Op.GetNamed, Op.SetNamed, Op.SetNamedSloppy, Op.ModuleRead]);
+	const namesInB = new Set<number>([
+		Op.GetNamed,
+		Op.SetNamed,
+		Op.SetNamedSloppy,
+		Op.ModuleRead,
+	]);
 	const namesInA = new Set<number>([Op.String, Op.Global, Op.SetGlobal]);
 	for (const [index, op] of ir.op.entries()) {
 		if (removed.has(index)) continue;
 		let missing = false;
-		forEachValueOperand(graph, index, (value) => { missing ||= removed.has(value) && !aliases.has(value); });
+		forEachValueOperand(graph, index, (value) => {
+			missing ||= removed.has(value) && !aliases.has(value);
+		});
 		if (missing) return undefined;
 		if (op === Op.Number) numbers.delete(ir.a[index]!);
 		if (namesInA.has(op)) strings.delete(ir.a[index]!);
@@ -244,7 +362,11 @@ function projectInstructions(
 }
 
 /** Requires the original IR to differ by just the index map or an unused arguments object. */
-export function argumentsRecordComparison(input: SourceInput, candidate: LoweredDeclaration, control: LoweredDeclaration) {
+export function argumentsRecordComparison(
+	input: SourceInput,
+	candidate: LoweredDeclaration,
+	control: LoweredDeclaration,
+) {
 	if (!input.text.includes("arguments")) return undefined;
 	const parsed = observe(input, () => controlGrammar(input, erasedSource(input)));
 	if (parsed.status !== "accepted") return undefined;
@@ -257,49 +379,87 @@ export function argumentsRecordComparison(input: SourceInput, candidate: Lowered
 		if (left === undefined || firstDifference(left, right) === undefined) continue;
 		const leftAt = argumentsObject(left);
 		const rightAt = argumentsObject(right);
-		const controlMaps = leftAt < 0 || (rightAt >= 0 && right.c[rightAt]! > left.c[leftAt]!);
+		const controlMaps =
+			leftAt < 0 || (rightAt >= 0 && right.c[rightAt]! > left.c[leftAt]!);
 		const mapped = controlMaps ? right : left;
 		const at = controlMaps ? rightAt : leftAt;
 		if (at < 0 || !mapped.sloppy) continue;
 		const owner = functions.get(sourceOffsetOf(mapped.position[at]!));
-		if (owner === undefined || !owner.params.every((param) => param.type === "Identifier")) continue;
+		if (
+			owner === undefined ||
+			!owner.params.every((param) => param.type === "Identifier")
+		)
+			continue;
 		const names = owner.params.map((param) => param.name);
 		if (names.includes("arguments")) continue;
 		const rule = mappingRule(owner, parents, new Set(names));
-		if (rule === undefined || rule.controlMaps !== controlMaps ||
-			(rule.name === "literal-array-slice-with-shadowed-array" && !left.fixedBuiltins)) continue;
+		if (
+			rule === undefined ||
+			rule.controlMaps !== controlMaps ||
+			(rule.name === "literal-array-slice-with-shadowed-array" && !left.fixedBuiltins)
+		)
+			continue;
 		const unmapped = controlMaps ? left : right;
 		const projected = unmapArguments(mapped, at, names, rule);
-		if (projected === undefined || firstDifference(projected, unmapped) !== undefined) continue;
+		if (projected === undefined || firstDifference(projected, unmapped) !== undefined)
+			continue;
 		families.set(name, { ...family, ir: left });
 		exclusions.add(rule.name);
 	}
-	return exclusions.size === 0 ? undefined : { control: { ...control, families }, exclusions };
+	return exclusions.size === 0
+		? undefined
+		: { control: { ...control, families }, exclusions };
 }
 
 /** Pairs the function cell with the var cell in its own static block. */
-export function staticBlockCellComparison(input: SourceInput, candidate: LoweredDeclaration, control: LoweredDeclaration) {
+export function staticBlockCellComparison(
+	input: SourceInput,
+	candidate: LoweredDeclaration,
+	control: LoweredDeclaration,
+) {
 	if (!/\bstatic\b/.test(input.text) || !/\bvar\b/.test(input.text)) return undefined;
 	const parsed = observe(input, () => controlGrammar(input, erasedSource(input)));
 	if (parsed.status !== "accepted") return undefined;
 	const families = new Map(control.families);
 	let changed = false;
 	traverseEstree(parsed.value, (node) => {
-		if (node.type !== "StaticBlock" || node.start! < control.start || node.end! > control.end) return;
-		const declared = new Map(node.body.flatMap((statement) =>
-			statement.type === "FunctionDeclaration" && statement.id !== null
-				? [[statement.id.name, statement] as const] : []));
+		if (
+			node.type !== "StaticBlock" ||
+			node.start! < control.start ||
+			node.end! > control.end
+		)
+			return;
+		const declared = new Map(
+			node.body.flatMap((statement) =>
+				statement.type === "FunctionDeclaration" && statement.id !== null
+					? [[statement.id.name, statement] as const]
+					: [],
+			),
+		);
 		if (declared.size !== 1) return;
 		const [binding, declaration] = [...declared][0]!;
 		let initializer: number | undefined;
 		traverseEstree(node, (child) => {
-			if (child.type === "ClassExpression" || child.type === "ClassDeclaration" ||
-				child.type === "FunctionDeclaration" || child.type === "FunctionExpression" ||
-				child.type === "ArrowFunctionExpression") return false;
-			if (child.type === "VariableDeclaration" && child.kind === "var" &&
-				child.declarations.length === 1) {
+			if (
+				child.type === "ClassExpression" ||
+				child.type === "ClassDeclaration" ||
+				child.type === "FunctionDeclaration" ||
+				child.type === "FunctionExpression" ||
+				child.type === "ArrowFunctionExpression"
+			)
+				return false;
+			if (
+				child.type === "VariableDeclaration" &&
+				child.kind === "var" &&
+				child.declarations.length === 1
+			) {
 				const [{ id, init }] = child.declarations as [ESTree.VariableDeclarator];
-				if (id.type === "Identifier" && id.name === binding && init !== null && init !== undefined)
+				if (
+					id.type === "Identifier" &&
+					id.name === binding &&
+					init !== null &&
+					init !== undefined
+				)
 					initializer = id.start;
 			}
 		});
@@ -308,16 +468,26 @@ export function staticBlockCellComparison(input: SourceInput, candidate: Lowered
 			const actual = candidate.families.get(name)?.ir;
 			if (actual === undefined) continue;
 			const projection = mergeStaticContexts(family.ir, actual, {
-				binding, block: node.start!, declaration: declaration.start!, initializer,
+				binding,
+				block: node.start!,
+				declaration: declaration.start!,
+				initializer,
 			});
 			if (projection === undefined) continue;
 			const children = new Map<string, NonNullable<ReturnType<typeof families.get>>>();
 			for (const childName of projection.children) {
 				const child = families.get(childName);
 				if (child?.owner !== name) return;
-				const replaced = { ...child.ir, bindings: child.ir.bindings.map((key) =>
-					key === `${binding}#2` ? binding : key) };
-				if (firstDifference(replaced, candidate.families.get(childName)?.ir) !== undefined) return;
+				const replaced = {
+					...child.ir,
+					bindings: child.ir.bindings.map((key) =>
+						key === `${binding}#2` ? binding : key,
+					),
+				};
+				if (
+					firstDifference(replaced, candidate.families.get(childName)?.ir) !== undefined
+				)
+					return;
 				children.set(childName, { ...child, ir: replaced });
 			}
 			for (const [childName, child] of children) families.set(childName, child);
@@ -325,36 +495,71 @@ export function staticBlockCellComparison(input: SourceInput, candidate: Lowered
 			changed = true;
 		}
 	});
-	return changed ? { control: { ...control, families }, exclusions: new Set(["static-block-function-var-cell"]) } : undefined;
+	return changed
+		? {
+				control: { ...control, families },
+				exclusions: new Set(["static-block-function-var-cell"]),
+			}
+		: undefined;
 }
 
-function mergeStaticContexts(ir: FamilyIr, candidate: FamilyIr,
-	{ binding, block, declaration, initializer }: { binding: string; block: number; declaration: number; initializer: number }) {
-	const allocation = (context: number) => runtimeIs(ir, context, "newContext") &&
-		ir.position[context] === NO_SOURCE && literalNumber(ir, operandsAt(ir, context)[0]!, 1);
-	const initialized = (at: number) => runtimeIs(ir, at, "initializeContext") &&
-		ir.position[at] === NO_SOURCE && literalNumber(ir, operandsAt(ir, at)[1]!, 0);
+function mergeStaticContexts(
+	ir: FamilyIr,
+	candidate: FamilyIr,
+	{
+		binding,
+		block,
+		declaration,
+		initializer,
+	}: { binding: string; block: number; declaration: number; initializer: number },
+) {
+	const allocation = (context: number) =>
+		runtimeIs(ir, context, "newContext") &&
+		ir.position[context] === NO_SOURCE &&
+		literalNumber(ir, operandsAt(ir, context)[0]!, 1);
+	const initialized = (at: number) =>
+		runtimeIs(ir, at, "initializeContext") &&
+		ir.position[at] === NO_SOURCE &&
+		literalNumber(ir, operandsAt(ir, at)[1]!, 0);
 	const base = ir.op.findIndex((_, index) => {
 		if (!initialized(index)) return false;
 		const [context, , value] = operandsAt(ir, index);
-		return allocation(context!) && ir.op[value!] === Op.Undefined && sourceOffsetOf(ir.position[value!]!) === block;
+		return (
+			allocation(context!) &&
+			ir.op[value!] === Op.Undefined &&
+			sourceOffsetOf(ir.position[value!]!) === block
+		);
 	});
 	const extra = ir.op.findIndex((_, index) => {
 		if (!initialized(index)) return false;
 		const [context, , value] = operandsAt(ir, index);
-		return allocation(context!) && ir.op[value!] === Op.Closure && sourceOffsetOf(ir.position[value!]!) === declaration;
+		return (
+			allocation(context!) &&
+			ir.op[value!] === Op.Closure &&
+			sourceOffsetOf(ir.position[value!]!) === declaration
+		);
 	});
 	if (base < 0 || extra <= base) return undefined;
 	const [kept] = operandsAt(ir, base);
 	const [removedContext, offset, closure] = operandsAt(ir, extra);
-	if (kept === undefined || removedContext === undefined || offset === undefined || closure === undefined ||
-		kept === removedContext) return undefined;
+	if (
+		kept === undefined ||
+		removedContext === undefined ||
+		offset === undefined ||
+		closure === undefined ||
+		kept === removedContext
+	)
+		return undefined;
 	const assign = candidate.op.findIndex((_, index) => {
 		if (!runtimeIs(candidate, index, "assignContext")) return false;
 		const [, slot, value, name] = operandsAt(candidate, index);
-		return literalNumber(candidate, slot!, 0) && candidate.op[value!] === Op.Closure &&
+		return (
+			literalNumber(candidate, slot!, 0) &&
+			candidate.op[value!] === Op.Closure &&
 			sourceOffsetOf(candidate.position[value!]!) === declaration &&
-			candidate.op[name!] === Op.String && candidate.names[candidate.a[name!]!] === binding;
+			candidate.op[name!] === Op.String &&
+			candidate.names[candidate.a[name!]!] === binding
+		);
 	});
 	const key = `${binding}#2`;
 	const property = ir.names.indexOf(binding);
@@ -363,14 +568,28 @@ function mergeStaticContexts(ir: FamilyIr, candidate: FamilyIr,
 	let sawInitializer = false;
 	for (const [index, op] of ir.op.entries()) {
 		let usesCell = false;
-		forEachValueOperand(ir, index, (value) => { usesCell ||= value === removedContext; });
+		forEachValueOperand(ir, index, (value) => {
+			usesCell ||= value === removedContext;
+		});
 		if (!usesCell || index === extra) continue;
-		if (op === Op.CaptureStore && ir.b[index] === removedContext && ir.bindings[ir.a[index]!] === key)
+		if (
+			op === Op.CaptureStore &&
+			ir.b[index] === removedContext &&
+			ir.bindings[ir.a[index]!] === key
+		)
 			vectors.add(ir.c[index]!);
-		else if (runtimeIs(ir, index, "assignContext") && sourceOffsetOf(ir.position[index]!) === initializer) {
+		else if (
+			runtimeIs(ir, index, "assignContext") &&
+			sourceOffsetOf(ir.position[index]!) === initializer
+		) {
 			const [context, slot, , field] = operandsAt(ir, index);
-			if (context !== removedContext || !literalNumber(ir, slot!, 0) ||
-				ir.op[field!] !== Op.String || ir.names[ir.a[field!]!] !== binding) return undefined;
+			if (
+				context !== removedContext ||
+				!literalNumber(ir, slot!, 0) ||
+				ir.op[field!] !== Op.String ||
+				ir.names[ir.a[field!]!] !== binding
+			)
+				return undefined;
 			sawInitializer = true;
 		} else return undefined;
 	}
@@ -379,14 +598,24 @@ function mergeStaticContexts(ir: FamilyIr, candidate: FamilyIr,
 	const vectorSlots = new Set([...vectors].map((vector) => ir.a[vector]!));
 	const children = new Set<string>();
 	for (const [index, op] of ir.op.entries()) {
-		if (op === Op.CaptureStore && ir.bindings[ir.a[index]!] === key && !vectors.has(ir.c[index]!)) return undefined;
+		if (
+			op === Op.CaptureStore &&
+			ir.bindings[ir.a[index]!] === key &&
+			!vectors.has(ir.c[index]!)
+		)
+			return undefined;
 		if (op === Op.CaptureRead && ir.bindings[ir.a[index]!] === key) return undefined;
-		if (op === Op.Captures && vectorSlots.has(ir.a[index]!) && !vectors.has(index)) return undefined;
-		if (op === Op.Closure && vectors.has(ir.b[index]!)) children.add(ir.closures[ir.a[index]!]!);
+		if (op === Op.Captures && vectorSlots.has(ir.a[index]!) && !vectors.has(index))
+			return undefined;
+		if (op === Op.Closure && vectors.has(ir.b[index]!))
+			children.add(ir.closures[ir.a[index]!]!);
 	}
-	for (const slot of vectorSlots) graph.vectors[slot] = ir.vectors[slot]!.map((name) => name === key ? binding : name);
+	for (const slot of vectorSlots)
+		graph.vectors[slot] = ir.vectors[slot]!.map((name) =>
+			name === key ? binding : name,
+		);
 	graph.bindings[ir.bindings.indexOf(key)] = binding;
-	const position = candidate.position[assign]!;
+	const position = 0;
 	const label = graph.op.push(Op.String) - 1;
 	graph.a.push(property);
 	graph.b.push(0);
@@ -401,6 +630,13 @@ function mergeStaticContexts(ir: FamilyIr, candidate: FamilyIr,
 	graph.c[extra] = 4;
 	graph.operands.push(kept, offset, closure, label);
 	const removed = new Set([removedContext, operandsAt(ir, removedContext)[0]!]);
-	const projected = projectInstructions(ir, graph, removed, new Map([[removedContext, kept]]));
-	return firstDifference(projected, candidate) === undefined ? { ir: candidate, children } : undefined;
+	const projected = projectInstructions(
+		ir,
+		graph,
+		removed,
+		new Map([[removedContext, kept]]),
+	);
+	return firstDifference(projected, candidate) === undefined
+		? { ir: candidate, children }
+		: undefined;
 }

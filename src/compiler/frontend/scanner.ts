@@ -108,6 +108,14 @@ export const Before = {
 	asyncParameters: 16,
 	paren: 17,
 	catchHead: 18,
+	member: 19,
+	memberName: 20,
+	asyncMember: 21,
+	memberBody: 22,
+	staticMember: 23,
+	label: 24,
+	jump: 25,
+	jumpLabel: 26,
 } as const;
 
 export const SkimMode = {
@@ -120,10 +128,61 @@ const SKIM_KIND = 0xff;
 const LOOP_HEAD = 1 << 11;
 const FUNCTION_ASYNC = 1 << 12;
 const FUNCTION_GENERATOR = 1 << 13;
+const MEMBERS = 1 << 14;
+const CASE_TEST = 1 << 15;
+const CONCISE_ARROW = 1 << 16;
+const ENCLOSING_AWAIT = 1 << 17;
+const ENCLOSING_YIELD = 1 << 18;
+const SUSPENSION = SkimMode.await | SkimMode.yield;
+const FUNCTION_KIND = FUNCTION_ASYNC | FUNCTION_GENERATOR;
+const CONCISE_CONTEXT = CONCISE_ARROW | ENCLOSING_AWAIT | ENCLOSING_YIELD;
 
 function isValueBefore(kind: number): boolean {
-	return kind === Before.literal || kind === Before.paren || kind === Before.asyncParameters ||
-		kind === Before.asyncWord || kind === Before.asyncStatement;
+	return (
+		kind === Before.literal ||
+		kind === Before.paren ||
+		kind === Before.asyncParameters ||
+		kind === Before.asyncWord ||
+		kind === Before.asyncStatement ||
+		kind === Before.label
+	);
+}
+
+function isMemberBefore(kind: number): boolean {
+	return (
+		kind >= Before.member && kind <= Before.staticMember && kind !== Before.memberBody
+	);
+}
+
+function exitConciseArrow(mode: number): number {
+	if (!(mode & CONCISE_ARROW)) return mode;
+	return (
+		(mode & ~(CONCISE_CONTEXT | SUSPENSION)) |
+		(mode & ENCLOSING_AWAIT ? SkimMode.await : 0) |
+		(mode & ENCLOSING_YIELD ? SkimMode.yield : 0)
+	);
+}
+
+const skimKeywords = new Array<Array<readonly [string, Token]> | undefined>(11 * 26);
+for (const [word, token] of keywords) {
+	if (word.length <= 10)
+		(skimKeywords[word.length * 26 + word.charCodeAt(0) - 97] ??= []).push([word, token]);
+}
+
+function skimKeyword(
+	text: string,
+	start: number,
+	end: number,
+	first: number,
+): Token | undefined {
+	if (first < 97 || first > 122 || end - start > 10) return undefined;
+	const group = skimKeywords[(end - start) * 26 + first - 97];
+	if (group !== undefined)
+		for (let index = 0; index < group.length; index++) {
+			const [word, token] = group[index]!;
+			if (text.startsWith(word, start)) return token;
+		}
+	return undefined;
 }
 
 /** Where a comment that no line terminator ends stops, or the text. */
@@ -142,16 +201,17 @@ function wordEnd(text: string, start: number, trackEscapes = false): number {
 		const ch = text.charCodeAt(at);
 		if (ch === 92) {
 			escaped = true;
-			at += 2;
+			at = Math.min(at + 2, text.length);
 			if (text.charCodeAt(at) === 123)
 				while (at < text.length && text.charCodeAt(at++) !== 125);
-		} else if (
-			ch < 128
-				? ASCII_ID_PART[ch] === 1 || ch === 35 || (ch === 46 && isNumber)
-				: !isWhitespace(ch) && !isLineTerminator(ch)
-		)
+		} else if (ch < 128) {
+			if (ASCII_ID_PART[ch] !== 1 && ch !== 35 && (ch !== 46 || !isNumber)) break;
 			at++;
-		else break;
+		} else {
+			const cp = text.codePointAt(at)!;
+			if (!isIdPart(cp)) break;
+			at += cp > 0xffff ? 2 : 1;
+		}
 	}
 	return trackEscapes && escaped ? ~at : at;
 }
@@ -194,8 +254,7 @@ function regExpBodyEnd(text: string, start: number): number {
 		at++;
 		if (ch === 92) {
 			if (at < text.length && !isLineTerminator(text.charCodeAt(at))) at++;
-		}
-		else if (ch === 91) inClass = true;
+		} else if (ch === 91) inClass = true;
 		else if (ch === 93) inClass = false;
 		else if (ch === 47 && !inClass) return at;
 	}
@@ -225,6 +284,8 @@ export class Scanner {
 	/** Lexical contexts immediately inside and after the bracket found by `skim`. */
 	skimInside: number = Before.operator;
 	skimAfter: number = Before.literal;
+	skimAngles = 0;
+	skimQuestions = 0;
 	/** Offsets at which each line starts; `lineStarts[0]` is 0. */
 	readonly lineStarts: Array<number> = [0];
 
@@ -483,42 +544,89 @@ export class Scanner {
 	 * `before` carries a `Before` context and the surrounding `SkimMode` bits. In a loop head the
 	 * caller can also ask to stop at `;`, `?`, `:` and the operators `in` and `of`.
 	 */
-	skim(before: number, head: boolean): Token {
+	skim(before: number, head: boolean, angles = 0, questions = 0): Token {
 		const { text } = this;
 		let mode = before & ~SKIM_KIND;
 		before &= SKIM_KIND;
 		let at = this.pos;
-		let angles = 0;
 		for (;;) {
 			at = this.skipTrivia(at);
 			if (at >= text.length) return this.skimmed(at, 0, Token.EndOfFile);
 			const ch = text.charCodeAt(at);
+			const lineBreak = this.hasPrecedingLineBreak();
+			if (lineBreak && (before === Before.jump || before === Before.jumpLabel))
+				before = Before.statement;
+			if (
+				ch !== 123 &&
+				(before === Before.arrowBody || before === Before.asyncArrowBody)
+			) {
+				if (!(mode & CONCISE_ARROW))
+					mode |=
+						CONCISE_ARROW |
+						(mode & SkimMode.await ? ENCLOSING_AWAIT : 0) |
+						(mode & SkimMode.yield ? ENCLOSING_YIELD : 0);
+				mode =
+					(mode & ~SUSPENSION) | (before === Before.asyncArrowBody ? SkimMode.await : 0);
+				before = Before.operator;
+				questions = 0;
+			}
 			if (ch >= 128 || ASCII_ID_PART[ch] === 1 || ch === 35 || ch === 92) {
 				const start = at;
 				const end = wordEnd(text, start, true);
 				at = end < 0 ? ~end : end;
+				if (at === start) at++;
 				if (before === Before.property) {
 					before = Before.literal;
 					continue;
 				}
-				if (before === Before.functionExpression || before === Before.functionDeclaration ||
-					before === Before.classExpression || before === Before.classDeclaration)
+				if (
+					before === Before.functionExpression ||
+					before === Before.functionDeclaration ||
+					before === Before.classExpression ||
+					before === Before.classDeclaration
+				)
 					continue;
-				const word = at - start <= 10 && ch >= 97 && ch <= 122
-					? keywords.get(text.slice(start, at))
-					: undefined;
+				const word = skimKeyword(text, start, at, ch);
+				if (before === Before.jump) {
+					before = Before.jumpLabel;
+					continue;
+				}
+				if (isMemberBefore(before)) {
+					if (before === Before.asyncMember && !lineBreak) mode |= FUNCTION_ASYNC;
+					before =
+						word === Token.Async && before === Before.member
+							? Before.asyncMember
+							: word === Token.Static && before === Before.member
+								? Before.staticMember
+								: Before.memberName;
+					continue;
+				}
 				if (before === Before.forHead && word === Token.Await) continue;
 				const loopHead = head || (mode & LOOP_HEAD) !== 0;
-				const operator = loopHead && angles === 0 && isValueBefore(before)
-					? word === Token.Of || word === Token.In ? word :
-						end < 0 ? this.escapedIterationOperator(start, at) : undefined
-					: undefined;
+				const operator =
+					loopHead && angles === 0 && isValueBefore(before)
+						? word === Token.Of || word === Token.In
+							? word
+							: end < 0
+								? this.escapedIterationOperator(start, at)
+								: undefined
+						: undefined;
 				if (operator !== undefined) {
 					// `async of =>` has a parameter named `of`, even in a classic for initializer.
-					if (operator !== Token.Of ||
+					if (
+						operator !== Token.Of ||
 						(before !== Before.asyncWord && before !== Before.asyncStatement) ||
-						!text.startsWith("=>", this.skipTrivia(at))) {
-						if (head) return this.skimmed(start, at - start, operator);
+						!text.startsWith("=>", this.skipTrivia(at))
+					) {
+						if (head)
+							return this.skimBoundary(
+								start,
+								at - start,
+								operator,
+								mode,
+								angles,
+								questions,
+							);
 						before = Before.operator;
 						continue;
 					}
@@ -539,20 +647,26 @@ export class Scanner {
 						before = Before.catchHead;
 						break;
 					case Token.Class:
-						before = before === Before.statement ? Before.classDeclaration : Before.classExpression;
+						before =
+							before === Before.statement
+								? Before.classDeclaration
+								: Before.classExpression;
 						break;
 					case Token.Function: {
-						const async = !this.hasPrecedingLineBreak() &&
+						const async =
+							!lineBreak &&
 							(before === Before.asyncWord || before === Before.asyncStatement);
 						mode &= ~(FUNCTION_ASYNC | FUNCTION_GENERATOR);
 						if (async) mode |= FUNCTION_ASYNC;
-						before = before === Before.statement || (async && before === Before.asyncStatement)
-							? Before.functionDeclaration
-							: Before.functionExpression;
+						before =
+							before === Before.statement || (async && before === Before.asyncStatement)
+								? Before.functionDeclaration
+								: Before.functionExpression;
 						break;
 					}
 					case Token.Async:
-						before = before === Before.statement ? Before.asyncStatement : Before.asyncWord;
+						before =
+							before === Before.statement ? Before.asyncStatement : Before.asyncWord;
 						break;
 					case Token.Await:
 						before = mode & SkimMode.await ? Before.operator : Before.literal;
@@ -567,6 +681,22 @@ export class Scanner {
 						before = Before.statement;
 						break;
 					case Token.Case:
+					case Token.Default:
+						mode |= CASE_TEST;
+						before = Before.operator;
+						break;
+					case Token.Break:
+					case Token.Continue:
+					case Token.Debugger:
+						before = Before.jump;
+						break;
+					case Token.As:
+					case Token.Satisfies:
+						before =
+							mode & SkimMode.types && !lineBreak && isValueBefore(before)
+								? Before.operator
+								: Before.literal;
+						break;
 					case Token.Delete:
 					case Token.In:
 					case Token.Instanceof:
@@ -578,54 +708,113 @@ export class Scanner {
 						before = Before.operator;
 						break;
 					default:
-						before = before === Before.asyncWord && !this.hasPrecedingLineBreak()
-							? Before.asyncParameters : Before.literal;
+						before =
+							before === Before.asyncWord && !lineBreak
+								? Before.asyncParameters
+								: before === Before.statement
+									? Before.label
+									: Before.literal;
 				}
 				continue;
 			}
 			switch (ch) {
 				case 40: {
-					const inside = mode & ~(LOOP_HEAD | FUNCTION_ASYNC | FUNCTION_GENERATOR);
+					const inside =
+						mode & ~(LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT);
 					this.skimInside = inside | (before === Before.forHead ? LOOP_HEAD : 0);
-					this.skimAfter =
-						before === Before.functionExpression ? mode | Before.functionExpressionBody :
-						before === Before.functionDeclaration ? mode | Before.functionDeclarationBody :
-						before === Before.head || before === Before.forHead || before === Before.catchHead
-							? mode | Before.statement :
-						before === Before.classExpression || before === Before.classDeclaration ? mode | before :
-						before === Before.asyncWord || before === Before.asyncStatement
-							? mode | Before.asyncParameters : mode | Before.paren;
-					return this.skimmed(at, 1, Token.OpenParen);
+					const after =
+						before === Before.functionExpression
+							? Before.functionExpressionBody
+							: before === Before.functionDeclaration
+								? Before.functionDeclarationBody
+								: isMemberBefore(before)
+									? Before.memberBody
+									: before === Before.head ||
+										  before === Before.forHead ||
+										  before === Before.catchHead
+										? Before.statement
+										: before === Before.classExpression ||
+											  before === Before.classDeclaration
+											? before
+											: before === Before.asyncWord || before === Before.asyncStatement
+												? Before.asyncParameters
+												: Before.paren;
+					return this.skimBoundary(
+						at,
+						1,
+						Token.OpenParen,
+						mode | after,
+						angles,
+						questions,
+					);
 				}
 				case 41:
 					return this.skimmed(at, 1, Token.CloseParen);
 				case 91:
-					this.skimInside = mode & ~LOOP_HEAD;
-					this.skimAfter = mode | Before.literal;
-					return this.skimmed(at, 1, Token.OpenBracket);
+					this.skimInside =
+						mode & ~(LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT);
+					if (before === Before.asyncMember) mode |= FUNCTION_ASYNC;
+					return this.skimBoundary(
+						at,
+						1,
+						Token.OpenBracket,
+						mode |
+							(isMemberBefore(before)
+								? Before.memberName
+								: before === Before.classExpression || before === Before.classDeclaration
+									? before
+									: Before.literal),
+						angles,
+						questions,
+					);
 				case 93:
 					return this.skimmed(at, 1, Token.CloseBracket);
 				case 123: {
-					const functionBody = before === Before.functionExpressionBody ||
-						before === Before.functionDeclarationBody;
-					const arrowBody = before === Before.arrowBody || before === Before.asyncArrowBody;
-					const block = functionBody || arrowBody || before === Before.statement ||
-						before === Before.paren || before === Before.asyncParameters ||
-						before === Before.classExpression || before === Before.classDeclaration ||
-						before === Before.catchHead;
-					let inside = mode & ~(LOOP_HEAD | FUNCTION_ASYNC | FUNCTION_GENERATOR);
+					const functionBody =
+						before === Before.functionExpressionBody ||
+						before === Before.functionDeclarationBody ||
+						before === Before.memberBody;
+					const arrowBody =
+						before === Before.arrowBody || before === Before.asyncArrowBody;
+					const block =
+						functionBody ||
+						arrowBody ||
+						before === Before.statement ||
+						before === Before.paren ||
+						before === Before.asyncParameters ||
+						before === Before.catchHead ||
+						before === Before.staticMember;
+					let inside =
+						mode & ~(LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT);
 					if (functionBody || arrowBody) {
 						inside &= ~(SkimMode.await | SkimMode.yield);
-						if (before === Before.asyncArrowBody || (functionBody && mode & FUNCTION_ASYNC))
+						if (
+							before === Before.asyncArrowBody ||
+							(functionBody && mode & FUNCTION_ASYNC)
+						)
 							inside |= SkimMode.await;
 						if (functionBody && mode & FUNCTION_GENERATOR) inside |= SkimMode.yield;
 					}
-					this.skimInside = inside | (block ? Before.statement : Before.operator);
-					const declaration = before === Before.functionDeclarationBody ||
-						before === Before.classDeclaration || before === Before.statement || before === Before.catchHead;
-					this.skimAfter = (mode & ~(FUNCTION_ASYNC | FUNCTION_GENERATOR)) |
-						(declaration ? Before.statement : Before.literal);
-					return this.skimmed(at, 1, Token.OpenBrace);
+					this.skimInside = inside | (block ? Before.statement : MEMBERS | Before.member);
+					const declaration =
+						before === Before.functionDeclarationBody ||
+						before === Before.classDeclaration ||
+						before === Before.statement ||
+						before === Before.catchHead;
+					const after =
+						before === Before.memberBody || before === Before.staticMember
+							? Before.member
+							: declaration
+								? Before.statement
+								: Before.literal;
+					return this.skimBoundary(
+						at,
+						1,
+						Token.OpenBrace,
+						(mode & ~FUNCTION_KIND) | after,
+						angles,
+						questions,
+					);
 				}
 				case 125:
 					return this.skimmed(at, 1, Token.CloseBrace);
@@ -638,9 +827,16 @@ export class Scanner {
 					const start = at;
 					at = templatePieceEnd(text, start + 1);
 					if (text.charCodeAt(at - 1) === 123) {
-						this.skimInside = mode & ~LOOP_HEAD;
-						this.skimAfter = mode | Before.literal;
-						return this.skimmed(start, at - start, Token.TemplateHead);
+						this.skimInside =
+							mode & ~(LOOP_HEAD | FUNCTION_KIND | MEMBERS | CASE_TEST | CONCISE_CONTEXT);
+						return this.skimBoundary(
+							start,
+							at - start,
+							Token.TemplateHead,
+							mode | Before.literal,
+							angles,
+							questions,
+						);
 					}
 					before = Before.literal;
 					continue;
@@ -658,7 +854,11 @@ export class Scanner {
 					angles = 0;
 					continue;
 				case 42: // *
-					if (before === Before.functionExpression || before === Before.functionDeclaration)
+					if (
+						before === Before.functionExpression ||
+						before === Before.functionDeclaration ||
+						isMemberBefore(before)
+					)
 						mode |= FUNCTION_GENERATOR;
 					else before = Before.operator;
 					break;
@@ -670,29 +870,47 @@ export class Scanner {
 					angles = 0;
 					break;
 				case 33: // !
-					if (!(mode & SkimMode.types) || this.hasPrecedingLineBreak() ||
-						text.charCodeAt(at + 1) === 61)
+					if (
+						!(mode & SkimMode.types) ||
+						this.hasPrecedingLineBreak() ||
+						text.charCodeAt(at + 1) === 61
+					)
 						before = Before.operator;
 					break;
 				case 46: // .
 					if (text.startsWith("...", at)) {
 						at += 2;
 						before = Before.operator;
-					} else before = Before.property;
+					} else if (
+						before !== Before.classExpression &&
+						before !== Before.classDeclaration
+					)
+						before = Before.property;
 					break;
 				case 60: // <
-					if ((mode & SkimMode.types) && (angles > 0 || isValueBefore(before)) &&
-						text.charCodeAt(at + 1) !== 61)
+					if (
+						mode & SkimMode.types &&
+						(angles > 0 || isValueBefore(before)) &&
+						text.charCodeAt(at + 1) !== 61
+					)
 						angles++;
 					before = Before.operator;
 					break;
 				case 62: // >
-					before = angles > 0 ? (--angles === 0 ? Before.literal : Before.operator) : Before.operator;
+					before =
+						angles > 0
+							? --angles === 0
+								? Before.literal
+								: Before.operator
+							: Before.operator;
 					break;
 				case 61: // =
 					if (text.charCodeAt(at + 1) === 62) {
 						at++;
-						before = before === Before.asyncParameters ? Before.asyncArrowBody : Before.arrowBody;
+						before =
+							before === Before.asyncParameters
+								? Before.asyncArrowBody
+								: Before.arrowBody;
 					} else before = Before.operator;
 					break;
 				case 63: // ?
@@ -701,21 +919,61 @@ export class Scanner {
 					else if (text.charCodeAt(at + 1) === 46 && !isDigit(text.charCodeAt(at + 2))) {
 						at++;
 						before = Before.property;
-					} else if (head) return this.skimmed(at, 1, Token.Question);
+					} else {
+						if (mode & CONCISE_ARROW) questions++;
+						if (head)
+							return this.skimBoundary(at, 1, Token.Question, mode, angles, questions);
+					}
 					break;
 				case 58:
-					if (head) return this.skimmed(at, 1, Token.Colon);
-					before = Before.operator;
+					if (questions > 0) questions--;
+					else mode = exitConciseArrow(mode);
+					before =
+						before === Before.label || mode & CASE_TEST
+							? Before.statement
+							: Before.operator;
+					mode &= ~CASE_TEST;
+					if (head)
+						return this.skimBoundary(
+							at,
+							1,
+							Token.Colon,
+							mode | before,
+							angles,
+							questions,
+						);
 					break;
 				case 59:
 					if (head) return this.skimmed(at, 1, Token.Semicolon);
-					before = Before.statement;
+					mode = exitConciseArrow(mode) & ~(FUNCTION_KIND | CASE_TEST);
+					before = mode & MEMBERS ? Before.member : Before.statement;
+					break;
+				case 44:
+					if (angles === 0) {
+						mode = exitConciseArrow(mode) & ~FUNCTION_KIND;
+						questions = 0;
+						before = mode & MEMBERS ? Before.member : Before.operator;
+					} else before = Before.operator;
 					break;
 				default:
 					before = Before.operator;
 			}
 			at++;
 		}
+	}
+
+	private skimBoundary(
+		start: number,
+		length: number,
+		token: Token,
+		after: number,
+		angles: number,
+		questions: number,
+	): Token {
+		this.skimAfter = after;
+		this.skimAngles = angles;
+		this.skimQuestions = questions;
+		return this.skimmed(start, length, token);
 	}
 
 	/** The parser reports an escaped iteration operator only if it can find that boundary. */
@@ -744,8 +1002,11 @@ export class Scanner {
 		const at = this.skipTrivia(this.pos);
 		const lineBreak = this.hasPrecedingLineBreak();
 		this.flags = flags;
-		return (!sameLine || !lineBreak) && this.text.startsWith(word, at) &&
-			wordEnd(this.text, at) === at + word.length;
+		return (
+			(!sameLine || !lineBreak) &&
+			this.text.startsWith(word, at) &&
+			wordEnd(this.text, at) === at + word.length
+		);
 	}
 
 	/**

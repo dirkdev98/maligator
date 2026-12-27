@@ -192,7 +192,7 @@ export function wordToken(name: number): Token {
 	return name < keywordCount ? ((firstKeyword + name) as Token) : Token.Identifier;
 }
 
-export function isKeyword(kind: Token): boolean {
+function isKeyword(kind: Token): boolean {
 	return kind >= firstKeyword && kind <= lastKeyword;
 }
 

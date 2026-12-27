@@ -446,10 +446,12 @@ export function verifyHir(body: SealedBody, names: NameTable): void {
 			// logical assignment take that themselves, and leave one value in place of it.
 			const isAssignment = op === HirOp.EndLogical && operand === 1;
 			if (op === HirOp.EndLogical || op === HirOp.Otherwise || op === HirOp.EndChoose) {
-				const saved = isAssignment
-					? before === HirOp.AssignElement ? 2 :
-						before === HirOp.AssignNamed || before === HirOp.SetBinding ? 1 : 0
-					: 0;
+				let saved = 0;
+				if (isAssignment) {
+					if (before === HirOp.AssignElement) saved = 2;
+					else if (before === HirOp.AssignNamed || before === HirOp.SetBinding) saved = 1;
+					else if (before !== HirOp.WriteBinding) fail(`@${pc}: ${name} ends no assignment`);
+				}
 				if (height !== region.height - saved)
 					fail(`@${pc}: ${name} has no single result`);
 			}

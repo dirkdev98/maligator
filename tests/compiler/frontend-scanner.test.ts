@@ -286,9 +286,7 @@ test("an escape that is not an identifier character is reported", () => {
 });
 
 test("non-ASCII identifier parts continue a name and other symbols do not", () => {
-	expect(
-		tokens("ä\u200Cb·\u{1F600}").map(([kind, start, end]) => [kind, start, end]),
-	).toEqual([
+	expect(tokens("ä\u200Cb·\u{1F600}")).toEqual([
 		[Token.Identifier, 0, 4],
 		[Token.Unknown, 4, 6],
 	]);
@@ -304,11 +302,12 @@ test("identifiers of the Unicode version Test262 pins scan as names", () => {
 
 test("a word has one name however it is spelled", () => {
 	const names = new NameTable(0);
-	const { scanner: s } = scanner("ab \\u0061b #x \\u0061b l\\u0065t let", true, names);
-	const found: Array<string> = [];
-	while (s.scan() !== Token.EndOfFile)
-		if (s.token !== Token.PrivateName) found.push(names.text(s.name));
-	expect(found).toEqual(["ab", "ab", "ab", "let", "let"]);
+	const { scanner: s } = scanner("ab \\u0061b l\\u0065t let", true, names);
+	const found: Array<number> = [];
+	while (s.scan() !== Token.EndOfFile) found.push(s.name);
+	const ab = names.intern("ab");
+	const letName = names.intern("let");
+	expect(found).toEqual([ab, ab, letName, letName]);
 });
 
 test("a known word keeps its number when the scanner reads it again", () => {
@@ -339,9 +338,11 @@ test("names get consecutive numbers in the order they are first seen, however ma
 test("the number of a private name is that of its text with the hash sign", () => {
 	const names = new NameTable(0);
 	const { scanner: s } = scanner("#keel #ke\\u0065l keel", true, names);
-	const found: Array<string> = [];
-	while (s.scan() !== Token.EndOfFile) found.push(names.text(s.name));
-	expect(found).toEqual(["#keel", "#keel", "keel"]);
+	const found: Array<number> = [];
+	while (s.scan() !== Token.EndOfFile) found.push(s.name);
+	const privateKeel = names.intern("#keel");
+	expect(found).toEqual([privateKeel, privateKeel, names.intern("keel")]);
+	expect(found[2]).not.toBe(privateKeel);
 });
 
 test("private names scan with their name", () => {
@@ -552,33 +553,94 @@ test.for([
 });
 
 test.for([
-	["a function expression in an arrow default", "(x = function() {} / a) => x / b", "javascript"],
+	[
+		"a function expression in an arrow default",
+		"(x = function() {} / a) => x / b",
+		"javascript",
+	],
 	["a class expression in an arrow default", "(x = class {} / a) => x / b", "javascript"],
-	["a sloppy yield identifier in an arrow default", "(x = yield / a) => x / b", "javascript"],
-	["a sloppy await identifier in an arrow default", "(x = await / a) => x / b", "javascript"],
+	[
+		"a sloppy yield identifier in an arrow default",
+		"(x = yield / a) => x / b",
+		"javascript",
+	],
+	[
+		"a sloppy await identifier in an arrow default",
+		"(x = await / a) => x / b",
+		"javascript",
+	],
 	["a division in an array assignment pattern", "[c = yield / a] = b / c", "javascript"],
-	["a division in an object assignment pattern", "({v: c = function() {} / a} = b / c)", "javascript"],
-	["a division in an iteration pattern", "for ([c = function() {} / a] of b / c);", "javascript"],
+	[
+		"a division in an object assignment pattern",
+		"({v: c = function() {} / a} = b / c)",
+		"javascript",
+	],
+	[
+		"a division in an iteration pattern",
+		"for ([c = function() {} / a] of b / c);",
+		"javascript",
+	],
 	["type arguments before division", "const f = (x = fn<T> / a) => x / b", "typescript"],
-	["a type assertion before division", "const f = (x: number = a as Foo<number> / 2) => x / 2", "typescript"],
-	["a comment after a control keyword", '(x = () => {if /**/ (a) /"/}) => x', "javascript"],
+	[
+		"a type assertion before division",
+		"const f = (x: number = a as Foo<number> / 2) => x / 2",
+		"typescript",
+	],
+	[
+		"a comment after a control keyword",
+		'(x = () => {if /**/ (a) /"/}) => x',
+		"javascript",
+	],
 	["a non-ASCII prefix on a call", "(x = πif(a) / b) => x / c", "javascript"],
 	["a non-ASCII iteration target", "(x = () => {for(π of /]/) {}}) => x", "javascript"],
 	["a comment after a property access", "for (obj./**/in of xs);", "javascript"],
 	["an async arrow parameter named of", "for (let x = async of => of; ;);", "javascript"],
-	["an await operand named of", "async function f(){for (a = await of();;);}", "javascript"],
+	[
+		"an await operand named of",
+		"async function f(){for (a = await of();;);}",
+		"javascript",
+	],
 	["a yield operand named of", "function* f(){for (a = yield of + x;;);}", "javascript"],
-	["a regexp awaited in a concise async arrow", '(x = [async () => await /"/]) => x', "javascript"],
-	["a regexp awaited in an object method", '(x = { async f(){ await /"/ } }) => x', "javascript"],
-	["a regexp yielded in an object method", '(x = { *f(){ yield /"/ } }) => x', "javascript"],
+	[
+		"a regexp awaited in a concise async arrow",
+		'(x = [async () => await /"/]) => x',
+		"javascript",
+	],
+	[
+		"a regexp awaited in an object method",
+		'(x = { async f(){ await /"/ } }) => x',
+		"javascript",
+	],
+	[
+		"a regexp yielded in an object method",
+		'(x = { *f(){ yield /"/ } }) => x',
+		"javascript",
+	],
 	["a regexp after a labeled block", '(x = () => { quay: {} /"/ }) => x', "javascript"],
-	["a regexp after a switch case block", '(x = () => { switch(i){ case 1: {} /"/ }}) => x', "javascript"],
-	["a regexp expression after a labeled break", '(x = () => { quay: while(true){ break quay\n /"/ } }) => x', "javascript"],
-	["a class expression extending a property", "(x = class extends pier.base {} / a) => x / b", "javascript"],
-	["object type arguments before division", "const f = (x = fn<{ n: number }> / a) => x / b", "typescript"],
+	[
+		"a regexp after a switch case block",
+		'(x = () => { switch(i){ case 1: {} /"/ }}) => x',
+		"javascript",
+	],
+	[
+		"a regexp expression after a labeled break",
+		'(x = () => { quay: while(true){ break quay\n /"/ } }) => x',
+		"javascript",
+	],
+	[
+		"a class expression extending a property",
+		"(x = class extends pier.base {} / a) => x / b",
+		"javascript",
+	],
+	[
+		"object type arguments before division",
+		"const f = (x = fn<{ n: number }> / a) => x / b",
+		"typescript",
+	],
 ] as const)("the parser accepts %s", ([, source, dialect]) => {
-	expect(parseProgram(source, { goal: "script", names: new NameTable(0), dialect }))
-		.not.toBeInstanceOf(Rejection);
+	expect(
+		parseProgram(source, { goal: "script", names: new NameTable(0), dialect }),
+	).not.toBeInstanceOf(Rejection);
 });
 
 test("one bracket lookahead reads nested divisions in linear work", () => {

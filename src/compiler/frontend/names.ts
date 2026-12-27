@@ -122,7 +122,6 @@ export class NameTable {
 		this.#units += end - start;
 		slots[slot] = name + 1;
 		slots[slot + 1] = hash;
-		// A table that is at most half full has a free slot near every hash.
 		if (2 * SLOT_LENGTH * (name + 1) > slots.length) this.#grow();
 		return name;
 	}

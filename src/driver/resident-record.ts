@@ -208,7 +208,9 @@ function verifyPlaces(
 	const { ranges, replacements } = typeEdits ?? { ranges: [], replacements: [] };
 	if (
 		ranges.length !== 2 * replacements.length ||
-		!replacements.every((_, edit) => isAscending(ranges[2 * edit]!, ranges[2 * edit + 1]!))
+		!replacements.every((_, edit) =>
+			isAscending(ranges[2 * edit]!, ranges[2 * edit + 1]!),
+		)
 	)
 		throw new DamagedResident("a type is outside of the text");
 	if (
@@ -217,7 +219,9 @@ function verifyPlaces(
 			({ start, sourceStart }) =>
 				isAscending(start, sourceStart) && text.startsWith("import", start),
 		) ||
-		![...(program.embedCalls ?? [])].every(([, { start, end }]) => isAscending(start, end))
+		![...(program.embedCalls ?? [])].every(([, { start, end }]) =>
+			isAscending(start, end),
+		)
 	)
 		throw new DamagedResident("a site isn't where it says");
 }

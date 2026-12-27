@@ -264,12 +264,7 @@ export class ResidentBodies {
 		const templates = this.#templates.within(from, to);
 		const imports = this.#dynamicImports.within(from, to);
 		const calls = this.#embedCallsByStart.within(from, to);
-		if (
-			!hasMeta &&
-			templates.length === 0 &&
-			imports.length === 0 &&
-			calls.length === 0
-		)
+		if (!hasMeta && templates.length === 0 && imports.length === 0 && calls.length === 0)
 			return undefined;
 		const shift = start - from;
 		return {
@@ -405,11 +400,14 @@ export class ResidentBodies {
 		const { parsed, text } = this.#before;
 		const byStart = new Map<number, ResidentFunction>();
 		const byKey = new Map<number, ResidentFunction | undefined>();
-		const end = written === parsed.program ? text.length : start + written.body[Header.length]!;
+		const end =
+			written === parsed.program ? text.length : start + written.body[Header.length]!;
 		const add = (child: FunctionHir, at: number, madeAt: number, member?: Role) => {
 			// Going on after one that ends too late would skip code that isn't in it.
 			if (at < start || at + child.body[Header.length]! > end)
-				throw new Error("a function of the version before is outside of the one around it");
+				throw new Error(
+					"a function of the version before is outside of the one around it",
+				);
 			const reader = new BodyReader(child.body, parsed.names);
 			const name = reader.tableName(reader.header(Header.name));
 			const key = keyOf(name, member ?? roleOf(reader));

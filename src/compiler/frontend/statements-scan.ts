@@ -15,7 +15,7 @@ export class PatternProbe {
 	/** Bounds of the last look, which can run ahead of the live parse in a signature. */
 	#from = -1;
 	#through = -1;
-	/** Per open bracket or template: its start, token, and the lexical contexts inside and after it. */
+	/** Saves the enclosing lexical context while scanning each open bracket or template. */
 	readonly #delimiters: Array<number> = [];
 	#ends: Map<number, number> | undefined;
 	#endsFrom = -1;
@@ -78,10 +78,14 @@ export class PatternProbe {
 
 	#iteration(scanner: Scanner, mode: number): Token {
 		let before = mode | Before.operator;
+		let angles = 0;
+		let questions = 0;
 		let conditions = 0;
 		for (;;) {
-			const token = scanner.skim(before, true);
-			before = mode | Before.operator;
+			const token = scanner.skim(before, true, angles, questions);
+			before = scanner.skimAfter;
+			angles = scanner.skimAngles;
+			questions = scanner.skimQuestions;
 			switch (token) {
 				case Token.In:
 				case Token.Of:
@@ -97,7 +101,6 @@ export class PatternProbe {
 				case Token.OpenBracket:
 				case Token.OpenBrace:
 				case Token.TemplateHead:
-					before = scanner.skimAfter;
 					if (!this.#skim(scanner, false, scanner.skimInside)) return Token.Semicolon;
 					break;
 				default:
@@ -126,6 +129,8 @@ export class PatternProbe {
 		let { token } = scanner;
 		let before = inside;
 		let after: number = Before.literal;
+		let angles = 0;
+		let questions = 0;
 		for (;;) {
 			if (
 				token === Token.OpenBrace ||
@@ -133,25 +138,34 @@ export class PatternProbe {
 				token === Token.OpenParen ||
 				token === Token.TemplateHead
 			) {
-				delimiters.push(scanner.tokenStart, token, before, after);
+				delimiters.push(scanner.tokenStart, token, before, after, angles, questions);
+				angles = 0;
+				questions = 0;
 			} else {
-				const open = delimiters.at(-3);
-				before = delimiters.at(-1)!;
+				const open = delimiters.at(-5);
+				before = delimiters.at(-3)!;
+				angles = delimiters.at(-2)!;
+				questions = delimiters.at(-1)!;
 				if (open === Token.TemplateHead && token === Token.CloseBrace) {
-					if (scanner.skimTemplate()) before = delimiters.at(-2)!;
-					else delimiters.length -= 4;
+					if (scanner.skimTemplate()) {
+						before = delimiters.at(-4)!;
+						angles = 0;
+						questions = 0;
+					} else delimiters.length -= 6;
 				} else {
 					if (!matches(open, token)) return false;
-					const start = delimiters.at(-4)!;
-					delimiters.length -= 4;
+					const start = delimiters.at(-6)!;
+					delimiters.length -= 6;
 					ends?.set(start, scanner.pos);
 					if (notes) this.#note(start, token, scanner.follower(this.#typeFollowers));
 				}
 				if (delimiters.length === 0) return true;
 			}
-			token = scanner.skim(before, false);
+			token = scanner.skim(before, false, angles, questions);
 			before = scanner.skimInside;
 			after = scanner.skimAfter;
+			angles = scanner.skimAngles;
+			questions = scanner.skimQuestions;
 		}
 	}
 

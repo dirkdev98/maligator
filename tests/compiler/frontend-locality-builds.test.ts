@@ -101,11 +101,11 @@ class Program {
 	}
 
 	/** The image that a build without anything from before makes of the same files. */
-	async cleanImage(): Promise<Buffer> {
+	async cleanImage(options: Partial<BuildOptions> = {}): Promise<Buffer> {
 		const output = path.join(this.#root, "clean.image");
 		const store = path.join(this.#root, "clean-store");
 		rmSync(store, { recursive: true, force: true });
-		await this.build(undefined, { output, store });
+		await this.build(undefined, { ...options, output, store });
 		return readFileSync(output);
 	}
 }
@@ -333,6 +333,24 @@ console.log(new Buoy().read());
 				});
 				expect(readFileSync(program.image)).toEqual(image);
 			}),
+	);
+});
+
+describe("a build that is given the goals of its scripts", () => {
+	test.each(modes)("edits a file as the goal that it was found to have (%s)", (mode) =>
+		inMode(mode, async (session) => {
+			// The package says CommonJS, which such a build has none of.
+			const program = new Program({
+				"package.json": '{ "type": "commonjs" }\n',
+				"main.mjs": 'import { count } from "./count.js";\nconsole.log(count);\n',
+				"count.js": "export const count = 1;\n",
+			});
+			const options = { entry: path.join(program.source, "main.mjs"), scriptGoals: {} };
+			await program.build(session, options);
+			program.save({ "count.js": "export const count = 2;\n" });
+			await program.build(session, options);
+			expect(readFileSync(program.image)).toEqual(await program.cleanImage(options));
+		}),
 	);
 });
 

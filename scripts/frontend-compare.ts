@@ -443,10 +443,10 @@ function compareWhole(input: SourceInput, totals: Totals, evalPolicy?: true): Wh
 			}
 		}
 		if ("before" in row && row.before !== undefined && /\.ir\./.test(row.before)) {
-			const mapped = argumentsRecordComparison(input, left, reference) ??
+			const cells = argumentsRecordComparison(input, left, reference) ??
 				staticBlockCellComparison(input, left, reference);
-			if (mapped !== undefined) {
-				recordExclusions(mapped);
+			if (cells !== undefined) {
+				recordExclusions(cells);
 				row = compare(reference);
 			}
 		}

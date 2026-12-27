@@ -61,7 +61,7 @@ export function sharesParameters(
 	let isWritten = false;
 	let isCaptured = false;
 	let bindsArray = !hasArray;
-	for (const { body, isNested } of reached) {
+	for (const { body, isNested, sharesArguments } of reached) {
 		const reader = new BodyReader(body, names);
 		const formals = reader.header(Header.parameters);
 		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
@@ -77,6 +77,7 @@ export function sharesParameters(
 			for (let slot = 0; slot < reader.header(Header.outers); slot++)
 				isCaptured ||= parameters.has(reader.tableName(reader.outerName(slot)));
 		let isObject = false;
+		let isOwnObject = false;
 		let inParameters = false;
 		while (reader.next()) {
 			const { op, operand } = reader;
@@ -84,13 +85,19 @@ export function sharesParameters(
 			if (op === HirOp.InitializeBinding && isObject) {
 				// The initializer can target the parameter itself or an alias in an inner scope.
 				// In either case the initializer alone doesn't say how the object will be used.
-				if (parameters.has(name)) return true;
-				aliases.add(name);
+				if (parameters.has(name)) {
+					if (isOwnObject) return true;
+				} else aliases.add(name);
 			}
 			// A resource is registered before its name has it.
-			isObject =
-				(op === HirOp.ReadBinding && name === object) ||
-				(isObject && (op === HirOp.Using || op === HirOp.AwaitUsing));
+			const readsObject = op === HirOp.ReadBinding && name === object;
+			const keepsValue = op === HirOp.Using || op === HirOp.AwaitUsing;
+			isOwnObject =
+				(readsObject &&
+					sharesArguments &&
+					(operand < 0 || reader.localKind(operand) === LocalKind.arguments)) ||
+				(isOwnObject && keepsValue);
+			isObject = readsObject || (isObject && keepsValue);
 			if (op === HirOp.BeginParameters) inParameters = true;
 			else if (op === HirOp.EndParameters) inParameters = false;
 			if (!parameters.has(name)) continue;
@@ -110,7 +117,8 @@ export function sharesParameters(
 		const reader = new BodyReader(body, names);
 		/** Per value on the stack: the method that it is, by the operation that reads that. */
 		const methods: Array<number> = [];
-		const deferred: Array<{ start: number; end: number }> = [];
+		let deferredFrom = Infinity;
+		let deferredUntil = -1;
 		let loops = 0;
 		let patternEnd = -1;
 		let lastHandedOverAt = -1;
@@ -123,14 +131,17 @@ export function sharesParameters(
 		}
 		while (reader.next()) {
 			const { op, operand, pc } = reader;
-			while (deferred.length > 0 && deferred.at(-1)!.end <= pc) deferred.pop();
-			if (op === HirOp.Class || op === HirOp.Switch)
-				deferred.push({ start: pc, end: pc + operand });
-			else if (op === HirOp.Pattern) {
-				const source = pc + operand;
-				reader.seek(source);
-				deferred.push({ start: pc, end: source + reader.operand });
-				reader.seek(pc);
+			if (pc >= deferredUntil) {
+				deferredFrom = Infinity;
+				if (op === HirOp.Class || op === HirOp.Switch || op === HirOp.Pattern) {
+					deferredFrom = pc;
+					deferredUntil = pc + operand;
+					if (op === HirOp.Pattern) {
+						reader.seek(deferredUntil);
+						deferredUntil += reader.operand;
+						reader.seek(pc);
+					}
+				}
 			}
 			// What a `for` starts with counts as in the loop, though its operations come first.
 			if (op === HirOp.For && lastHandedOverAt > reader.position) return true;
@@ -170,7 +181,7 @@ export function sharesParameters(
 							if (!handsOver || isNested || loops > 0) return true;
 							// Keys, pattern sources and case tests can run before earlier operations
 							// in the same class, pattern or switch.
-							if (lastRead > (deferred[0]?.start ?? Infinity)) return true;
+							if (lastRead > deferredFrom) return true;
 							lastHandedOverAt = Math.max(lastHandedOverAt, reader.position);
 							if (position.call < handedOver) {
 								handedOver = position.call;
