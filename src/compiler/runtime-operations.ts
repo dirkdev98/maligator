@@ -1,6 +1,10 @@
 import type { HELPERS } from "./abi.ts";
 import { ANY, Type } from "./value-types.ts";
 
+/**
+ * The most operands one string concatenation takes. The runtime stages them in fixed
+ * buffers of this size and aborts on more, so pack preparation checks that both agree.
+ */
 export const MAX_STRING_CONCAT_INPUTS = 64;
 
 /**

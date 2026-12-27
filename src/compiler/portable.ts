@@ -19,10 +19,16 @@ import { sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 
 /**
- * A portable image encodes each family's verified plan for a prebuilt runner.
- * The runner is linked with the runtime pack and executes the plan through the
- * helpers used by native code. Image production is independent of pack preparation
- * and native linking. Execution needs a compatible runner on the host.
+ * The portable image: every family's verified plan, encoded for a prebuilt runner
+ * instead of lowered to machine code. A runner links the pack's runtime once, at
+ * preparation, and executes the plan through the same helpers native code calls, so
+ * both products share the handwritten runtime's semantics and differ only in how
+ * operations are dispatched. Building an image therefore needs no pack, encoder,
+ * linker or signature, and runs on any host that has a runner.
+ *
+ * The image carries the plan rather than a lower bytecode, because the plan is
+ * already verified and every output starts from it; a second instruction set would
+ * need its own lowering and verifier before it could be trusted.
  *
  * All integers are little-endian; a string is a u32 byte length and UTF-8 bytes, and
  * `bytes` a u32 length and that many bytes.
