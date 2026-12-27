@@ -27,6 +27,9 @@ export type FunctionNode =
 	| ESTree.FunctionExpression
 	| ESTree.ArrowFunctionExpression;
 
+/** A function, or the value of a field, which the new frontend has a function for. */
+type Code = Pick<FunctionNode, "params" | "body" | "start">;
+
 /** The plan of a function, apart from its functions in blocks, and those of the ones in it. */
 export interface PlanTree extends Omit<ClosurePlan, "hoisted" | "visible"> {
 	readonly functions: ReadonlyArray<PlanTree>;
@@ -70,8 +73,15 @@ export function topLevelFunctions(
 	);
 }
 
+const NO_PLAN: PlanTree = {
+	variables: [],
+	innerVariables: new Map(),
+	steps: [],
+	functions: [],
+};
+
 function withPlan(
-	node: FunctionNode,
+	node: Code,
 	{ body, functions }: FunctionHir,
 	names: NameTable,
 	cells: CellNames,
@@ -79,7 +89,8 @@ function withPlan(
 ): PlanTree {
 	const reader = new BodyReader(body, names);
 	const origin = node.start!;
-	const written: Array<FunctionNode> = [];
+	/** The functions in it, by where they start. */
+	const written = new Map<number, Code>();
 	const steps: Array<PlanStep> = [];
 	/** The operations that make functions, by where those start. */
 	const made = new Map<number, number>();
@@ -90,8 +101,12 @@ function withPlan(
 	const operationIn = (start: number, end: number): number => {
 		reader.seek(-1);
 		while (reader.next()) {
-			// These are at the start of the body, but come before it.
-			if (reader.op === HirOp.EndParameters || reader.op === HirOp.StartGenerator)
+			// These are at the start of what they come before.
+			if (
+				reader.op === HirOp.EndParameters ||
+				reader.op === HirOp.StartGenerator ||
+				reader.op === HirOp.Static
+			)
 				continue;
 			if (reader.position >= start && reader.position < end) return reader.pc;
 		}
@@ -104,14 +119,17 @@ function withPlan(
 	};
 	const isSeparate = node.params.some(hasBindingInitializer);
 	const bodyStart = isSeparate ? node.body!.start! - origin : 0;
+	const variableScopes = new Set([0, bodyStart]);
+	const innerVariables = new Map<number, ReadonlyArray<Cell>>();
 	/** The cells that `scope` has for the locals of the scope that starts at `start`. */
 	const cellsOf = (scope: object, start: number, isVariable = false): Array<Cell> => {
 		const found = cells.get(scope);
 		if (found === undefined) return [];
-		const isOfFunction = start === 0 || start === bodyStart;
 		return declarationOrder(reader, start)
 			.filter(
-				(slot) => isVariable === (isOfFunction && !isLexical(reader.localKind(slot))),
+				(slot) =>
+					isVariable ===
+					(variableScopes.has(start) && !isLexical(reader.localKind(slot))),
 			)
 			.flatMap((slot) => {
 				const captured = found.get(reader.bindingName(slot));
@@ -120,16 +138,38 @@ function withPlan(
 	};
 	const visit = (inner: ESTree.Node): void => {
 		traverseEstree(inner, (each) => {
+			const start = each.start! - origin;
 			if (isFunction(each)) {
-				written.push(each);
+				written.set(start, each);
 				return false;
 			}
-			const start = each.start! - origin;
-			if (each.type === "ForStatement") step(each, { cells: cellsOf(each, start) });
-			if (each.type !== "BlockStatement") return true;
+			if (
+				each.type === "ForStatement" ||
+				each.type === "ClassDeclaration" ||
+				each.type === "ClassExpression"
+			)
+				step(each, { cells: cellsOf(each, start) });
+			if (each.type === "PropertyDefinition" && !each.static) {
+				if (each.computed) visit(each.key);
+				if (each.value)
+					written.set(each.value.start! - origin, {
+						params: [],
+						body: each.value,
+						start: each.value.start!,
+					});
+				return false;
+			}
+			if (each.type !== "BlockStatement" && each.type !== "StaticBlock") return true;
+			if (each.type === "StaticBlock") {
+				variableScopes.add(start);
+				keepVariables(cellsOf(each.body, start, true), start);
+			}
 			visitList(each.body, each, cellsOf(each.body, start));
 			return false;
 		});
+	};
+	const keepVariables = (cells: ReadonlyArray<Cell>, start: number) => {
+		if (cells.length > 0) innerVariables.set(start, cells);
 	};
 	const visitList = (
 		statements: ReadonlyArray<ESTree.Statement>,
@@ -152,21 +192,21 @@ function withPlan(
 		}
 	};
 	for (const param of node.params) visit(param);
-	const innerVariables = new Map<number, ReadonlyArray<Cell>>();
 	if (node.body!.type === "BlockStatement") {
 		const { body: statements } = node.body;
-		const own = isSeparate ? cellsOf(statements, bodyStart, true) : [];
-		if (own.length > 0) innerVariables.set(bodyStart, own);
+		if (isSeparate) keepVariables(cellsOf(statements, bodyStart, true), bodyStart);
 		visitList(statements, node.body, cellsOf(statements, bodyStart));
 	} else visit(node.body!);
-	written.sort((left, right) => left.start! - right.start!);
+	const starts = [...made.keys()];
 	return {
 		variables: cellsOf(node, 0, true),
 		innerVariables,
 		steps: steps.sort((left, right) => left.at - right.at),
-		functions: functions.map((each, index) =>
-			withPlan(written[index]!, each, names, cells, late),
-		),
+		functions: functions.map((each, index) => {
+			const inner = written.get(starts[index]!);
+			// Only an implicit constructor isn't written anywhere.
+			return inner ? withPlan(inner, each, names, cells, late) : NO_PLAN;
+		}),
 	};
 }
 
@@ -188,6 +228,7 @@ function declarationOrder(reader: BodyReader, start: number): Array<number> {
 		.filter((slot) => reader.localKind(slot) === LocalKind.variable)
 		.sort((left, right) => reader.localPosition(left) - reader.localPosition(right));
 	return [
+		...others.filter((slot) => reader.localKind(slot) === LocalKind.receiver),
 		...(start === 0 ? own : []),
 		...variables,
 		...others.filter((slot) => isLexical(reader.localKind(slot))),

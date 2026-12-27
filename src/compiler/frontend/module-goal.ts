@@ -37,6 +37,8 @@ export function parseModuleGoal(
 	names: NameTable,
 	options: {
 		readonly runtimeImports?: boolean;
+		/** Whether a call of `eval` can run code, so that it needs what is around it. */
+		readonly directEval?: boolean;
 		readonly aliases?: RequestAliases;
 		readonly frontend?: FrontendProfile;
 		/** An accepted version of the file, whose names are in `names`. */
@@ -69,6 +71,7 @@ export function parseModuleGoal(
 			names,
 			dialect,
 			runtimeImports: options.runtimeImports,
+			directEval: options.directEval,
 			aliases: options.aliases,
 		};
 		const resident =

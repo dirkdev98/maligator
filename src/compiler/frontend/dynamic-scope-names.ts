@@ -14,6 +14,9 @@ import type {
 	NameRecord,
 	NameUser,
 } from "./entries-eval.ts";
+import { planSpreadCalls } from "./expressions-spread.ts";
+import type { SpreadCall } from "./expressions-spread.ts";
+import type { BodyReader } from "./hir.ts";
 
 export interface ActiveNameRecord {
 	readonly record: NameRecord & { readonly at: CaptureBinding };
@@ -36,7 +39,8 @@ export class DynamicNames {
 	/** The same for those that read the name first. */
 	readonly #updating: Array<EnvironmentReference> = [];
 	/** By the value of a function that is called next: the object of the `with` that has it. */
-	readonly #receivers = new Map<number, number>();
+	readonly #receivers = new Map<number, number | undefined>();
+	#unflattenedCalls: ReadonlyMap<number, SpreadCall> | undefined;
 
 	constructor(user: NameUser, caller: CallerEnvironment | undefined) {
 		this.#user = user;
@@ -121,14 +125,20 @@ export class DynamicNames {
 		const found = this.#find(answer, name, position);
 		if (isUpdate) this.#updating.push(found);
 		const value = readEnvironmentReference(builder, found, position, strict, other);
-		if (isCalled && found.receiver !== undefined)
-			this.#receivers.set(value, found.receiver);
+		if (isCalled) this.#receivers.set(value, found.receiver);
 		return value;
 	}
 
 	/** What a call of `callee` has for `this`. */
 	receiver(callee: number): number | undefined {
 		return this.#receivers.get(callee);
+	}
+
+	/** Object-backed calls keep the original argument list when resolving the receiver. */
+	spread(reader: BodyReader, callee: number, plan: SpreadCall): SpreadCall {
+		if (!this.#receivers.has(callee)) return plan;
+		const calls = (this.#unflattenedCalls ??= planSpreadCalls(reader, false).atCall);
+		return calls.get(plan.pc) ?? plan;
 	}
 
 	/**

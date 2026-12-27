@@ -2,6 +2,7 @@ import { COMMONJS_WRAPPER, CommonJSParameter } from "../graph.ts";
 import { EMBED_SOURCE_MODULE } from "../node-host.ts";
 import { aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
+import { singleArgumentMethodCall } from "../runtime-operations.ts";
 import { Binder, CONFLICT, ScopeKind, UNRESOLVED } from "./binder.ts";
 import { Checkpoints } from "./columns.ts";
 import { SharedNames } from "./entries-script.ts";
@@ -52,6 +53,7 @@ import {
 } from "./tokens.ts";
 import { TypeEdits, TypeSyntax } from "./type-syntax.ts";
 import { visibleRequires, wrapperRequires } from "./wrapper-require.ts";
+import type { RequireReads } from "./wrapper-require.ts";
 import { BodyWriter, limit } from "./writer.ts";
 
 export interface ParseOptions {
@@ -77,8 +79,8 @@ export interface ParseOptions {
 	readonly names: NameTable;
 	/** Gets what the parse did, for a build that is traced. */
 	readonly work?: ParseWork;
-	/** The offsets of each `module` whose `.require` is read as the name `require`. */
-	readonly requireReads?: ReadonlySet<number>;
+	/** Which `module.require` to read as the name `require`. */
+	readonly requireReads?: RequireReads;
 	/** What this one can take from the version before it, whose `names` it has to share. */
 	readonly resident?: ResidentBodies;
 }
@@ -197,7 +199,7 @@ const FIELD_MEMBERS: Readonly<Record<number, number>> = {
 
 const CallFlag = {
 	method: 1, async: 2, construct: 4, regExpArgument: 8, spread: 16, itemSpread: 32,
-	arrayMethod: 64, optional: 128, directEval: 256,
+	arrayMethod: 64, optional: 128, directEval: 256, fastMethod: 512,
 } as const;
 
 
@@ -452,10 +454,14 @@ class Parser {
 	#privateNames: PrivateNames | undefined;
 	/** The operation that gives `this` for the property of `super` that was read last. */
 	#superAt = 0;
+	/** Where the last statement starts that is an expression, or a label. */
+	#expressionStatementAt = -1;
+
 	/** The numbers of `this`, `arguments` and an empty name in the table. */
 	readonly #thisName: number;
 	readonly #argumentsName: number;
 	readonly #emptyName: number;
+	readonly #requireName: number;
 	#receiverSpelling: ReceiverSpelling | undefined;
 
 	// What there is to know of the expression that ended last, besides its shape.
@@ -484,7 +490,7 @@ class Parser {
 	#moduleDeclarators: Array<WrittenDeclarator> | undefined;
 	#enumSyntax: true | undefined;
 	#embedCalls: Map<number, EmbedCallSpan> | undefined;
-	readonly #requireReads: ReadonlySet<number> | undefined;
+	readonly #requireReads: RequireReads | undefined;
 	#importMeta: number | undefined;
 	#templateSites: Array<TemplateSite> | undefined;
 	readonly #resident: ResidentBodies | undefined;
@@ -513,6 +519,7 @@ class Parser {
 		this.#thisName = names.intern("this");
 		this.#argumentsName = names.intern("arguments");
 		this.#emptyName = names.intern("");
+		this.#requireName = commonJS ? names.intern("require") : NO_NAME;
 		this.#current = new OpenFunction(names);
 		this.#open.push(this.#current);
 		this.#module = goal === "module";
@@ -1055,7 +1062,7 @@ class Parser {
 	#passOn({ body, context = 0 }: FunctionHir): void {
 		const current = this.#current;
 		const flags = body[Header.flags]!;
-		current.kind |= flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith);
+		current.kind |= flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith | BodyFlag.containsSuper);
 		if ((flags & BodyFlag.containsDirectEval) !== 0) this.#binder.markEval();
 		current.context |= context & WITHIN;
 		if ((flags & BodyFlag.arrow) === 0) return;
@@ -1153,6 +1160,7 @@ class Parser {
 					for (const at of calls) writer.changeOperation(at, HirOp.CalleeBinding);
 		}
 		const binder = this.#binder;
+		const spellsReceiver = writer.isIdentifier(this.#thisName);
 		const hasArguments = !isArrow && this.#declareArguments(seesEval);
 		if ((this.#current.classFlags & BodyFlag.derivedConstructor) !== 0) {
 			binder.closeBody(writer);
@@ -1163,6 +1171,10 @@ class Parser {
 		const selfSlot =
 			self === NO_NAME ? 0 : writer.local(self, LocalKind.self, start);
 		binder.closeFunction(writer, self, selfSlot);
+		// That of a derived constructor has a slot like a name does, also in the functions between.
+		if (!spellsReceiver) writer.hideName(this.#thisName);
+
+
 		const readsInvocation = this.#current.readsInvocation || usesReceiver ||
 			writer.isIdentifier(this.#argumentsName);
 		const boxesReceiver = !isArrow && !strict &&
@@ -1538,6 +1550,7 @@ class Parser {
 				this.#with(start);
 				return;
 		}
+		this.#expressionStatementAt = start;
 		const shape = this.#expression();
 		if (shape === Shape.name && isIdentifierOrKeyword(token) && this.#at(Token.Colon)) {
 			this.#labeled(start, end, isPart);
@@ -2714,11 +2727,8 @@ class Parser {
 				}
 				case ExpressionStage.suffix: {
 					const hasCalls = mode !== ExpressionMode.constructor;
-					if (this.#types?.tryNonNull()) {
-						this.#end = scanner.previousEnd;
-						continue;
-					}
-					if (this.#types?.tryExpressionTypeArguments()) this.#end = scanner.previousEnd;
+					if (this.#types?.tryNonNull()) continue;
+					this.#types?.tryExpressionTypeArguments();
 					if (this.#requireReads !== undefined && this.#readsRequire(shape, start)) continue;
 					const isOptional = this.#at(Token.QuestionDot);
 					if (isOptional) {
@@ -2743,6 +2753,11 @@ class Parser {
 							? this.#lastPosition()
 							: tokenStart;
 						formFlags = this.#beginCall(shape, isOptional, chain !== 0, formAt);
+						if ((formFlags & CallFlag.fastMethod) !== 0) {
+							const marker = writer.length;
+							writer.emit(HirOp.FastMethodName, 0, calleeAt);
+							calleeAt = marker;
+						}
 						formCount = 0;
 						chain ||= Number(isOptional);
 						scanner.scan();
@@ -2941,7 +2956,6 @@ class Parser {
 							this.#typeEdits!.add(before, start, "(");
 							this.#typeEdits!.add(assertion, scanner.previousEnd, ")");
 						}
-						this.#end = scanner.previousEnd;
 					}
 					// The scanner leaves `>` alone, as it can't tell the end of type arguments.
 					if (mode < ExpressionMode.constructor && this.#at(Token.GreaterThan)) scanner.rescanGreaterThan();
@@ -3244,7 +3258,8 @@ class Parser {
 				scanner.previousEnd,
 			);
 		this.#current.readsInvocation = true;
-		this.#writer.emit(isOfClass ? HirOp.Undefined : HirOp.NewTarget, 0, start);
+		this.#writer.emit(HirOp.NewTarget, isOfClass ? 1 : 0, start);
+
 		this.#start = start;
 		this.#end = scanner.previousEnd;
 	}
@@ -3464,22 +3479,32 @@ class Parser {
 
 	/** Where V8 has the value of the expression just read: an access or call at its name. */
 	#position(shape: Shape): number {
-		return isValue(shape) ? this.#start : this.#lastPosition();
+		if (!isValue(shape)) return this.#lastPosition();
+		const writer = this.#writer;
+		const last = writer.length - 1;
+		if (writer.op(last) !== HirOp.SuperCall) return this.#start;
+		// That is at its `(`, where its arguments start.
+		return writer.position(writer.startOf(last - 1));
 	}
+
 
 	#lastPosition(): number {
 		return this.#writer.position(this.#writer.length - 1);
 	}
 
 	#noteLoaderProperty(name: string): void {
-		if (name === "createRequire" || name === "getBuiltinModule") this.#current.context |= Context.loader;
+		if (name === "createRequire" || name === "getBuiltinModule" || (this.#commonJS && name === "require"))
+			this.#current.context |= Context.loader;
 	}
 
-	/** Turns the `module` from `start` on and the `.require` after it into a use of `require`. */
+	/** Turns the `module` just read, from `start` on, and the `.require` after it into a use of `require`. */
 	#readsRequire(shape: Shape, start: number): boolean {
-		if (shape !== Shape.name || !this.#requireReads!.has(start) || this.#names.text(this.#name) !== "module")
-			return false;
 		const scanner = this.#scanner;
+		if (shape !== Shape.name || this.#at(Token.CloseParen)) return false;
+		const reads = this.#requireReads!;
+		const receiver = this.#lastPosition();
+		if (!reads.has(receiver) || this.#names.text(this.#name) !== "module") return false;
+		reads.set(receiver, start);
 		const writer = this.#writer;
 		const operand = writer.takeBack();
 		this.#binder.withdraw(this.#name, writer.length, operand);
@@ -3526,6 +3551,7 @@ class Parser {
 				object--;
 			writer.flip(HirOp.PeekNamed, position);
 			flags = CallFlag.method;
+			if (singleArgumentMethodCall(name) !== undefined) flags |= CallFlag.fastMethod;
 			if (!isOptional && !isChain && writer.op(member - 1) === HirOp.EndArray && isArrayReader(name)) {
 				flags |= CallFlag.arrayMethod;
 				this.#current.arrayMethods = true;
@@ -3576,6 +3602,14 @@ class Parser {
 
 	#endCall(flags: number, position: number, count: number, start: number, calleeAt: number): Shape {
 		const writer = this.#writer;
+		if ((flags & CallFlag.fastMethod) !== 0) {
+			const marker = calleeAt;
+			calleeAt = writer.position(marker);
+			if ((flags & CallFlag.spread) === 0 && count === 1) {
+				writer.settle(marker, 1);
+				writer.movePosition(marker, position);
+			}
+		}
 		this.#embedCalls?.set(position, {
 			start,
 			end: this.#scanner.previousEnd,
@@ -3674,6 +3708,7 @@ class Parser {
 			case Token.Function:
 				return this.#functionExpression();
 			case Token.Super:
+				this.#current.kind |= BodyFlag.containsSuper;
 				return this.#superReference(constructorOperand);
 			default:
 				throw this.#unexpected();
@@ -4080,7 +4115,9 @@ class Parser {
 			this.#staticBlock(start);
 			return;
 		}
+		if (types?.tryMemberOverload(written) === true) return;
 		const mode = this.#objectFieldKind();
+
 		const { token, tokenStart: keyStart, tokenEnd: keyEnd } = scanner;
 		const isPrivate = token === Token.PrivateName;
 		let key = NO_NAME;
@@ -4316,6 +4353,7 @@ class Parser {
 		if (written === undefined) {
 			this.#openFunction(this.#emptyName, start, false, undefined, flags);
 			this.#current.isMethod = true;
+			this.#current.isMember = true;
 			written = this.#restOfFunction(start, NO_NAME);
 		}
 		this.#checkAccessor(written, mode, start);
@@ -4438,8 +4476,15 @@ class Parser {
 	#use(op: HirOp, name: number, position: number): void {
 		const writer = this.#writer;
 		limit(writer.length + 1, "operations", position);
-		if (name === this.#argumentsName && this.#current.initializer !== Initializer.none)
+		if (name === this.#requireName) this.#current.context |= Context.loader;
+		if (
+			name === this.#argumentsName &&
+			this.#current.initializer !== Initializer.none &&
+			// It can still turn out to be a label.
+			!(this.#at(Token.Colon) && position === this.#expressionStatementAt)
+		)
 			throw new Rejection(
+
 				"syntax",
 				"'arguments' is not allowed in class field initializer or static initialization block",
 				position,

@@ -24,6 +24,12 @@ test("a later spread operand is evaluated before buffered entries are appended",
 	expect(compareFrontends(source).different).toEqual([]);
 });
 
+test("a call diagnostic truncates an array before its closing bracket", () => {
+	const first = JSON.stringify("item".repeat(59));
+	const source = `function collect() { return [${first},"tail"].serve(); }`;
+	expect(compareFrontends(source).different).toEqual([]);
+});
+
 test("literal spreads inline only without holes and with the built-in iterator", () => {
 	const source = "function f(a, b) { return [...[a(), ...[], ...[b()]], ...[, a()]]; }";
 	expect(compareFrontends(source).different).toEqual([]);
@@ -52,6 +58,20 @@ test("methods, accessors and inferred function names use their property names", 
 test("computed accessors retain their getter and setter kinds", () => {
 	const source =
 		"function make(key) { let value; return { get [key]() { return value; }, set [key](next) { value = next; } }; }";
+	expect(compareFrontends(source).different).toEqual([]);
+});
+
+test.each(["first: seed()", "...seed()"])(
+	"an object method reaches its home after %s",
+	(prefix) => {
+		const source = `function make(base, seed) { return { ${prefix}, __proto__: base, read() { return () => super.read(); } }; }`;
+		expect(compareFrontends(source).different).toEqual([]);
+	},
+);
+
+test("a computed property names its anonymous class before static initialization", () => {
+	const source =
+		"function make(key) { return { [key]: class { static label = this.name; } }; }";
 	expect(compareFrontends(source).different).toEqual([]);
 });
 
@@ -108,6 +128,16 @@ test("a string method shares its regular-expression argument on the saved receiv
 	const source = "function f(x) { return [x.match(/a+/gi), x.match(/a/y)]; }";
 	expect(compareFrontends(source).different).toEqual([]);
 });
+
+test.each(["text()", "...[text()]"])(
+	"a guarded method records its diagnostic name before the name in %s",
+	(argument) => {
+		const source = `function matches(text) { return /parcel/.test(${argument}); }`;
+		const actual = loweredByCandidate(source)[0]!;
+		const expected = loweredByControl(source)[0]!;
+		expect([...actual.names[0]]).toEqual([...expected.names[0]]);
+	},
+);
 
 test("a flattened spread can supply the RegExp shared by a string method", () => {
 	const source = "function f(x) { return x.match(...[/a/]); }";
@@ -277,6 +307,17 @@ test("erasing an assertion preserves the start of a grouped iterable", () => {
 			.different,
 	).toEqual([]);
 });
+
+test.each(["(item as Record<string, unknown>)", "item!"])(
+	"an optional access skips from the last JavaScript token of %s",
+	(target) => {
+		const source = `function read(item: unknown) { return ${target}?.field === "ready"; }`;
+		expect(
+			compareFrontends(source, { ...MODULE, dialect: "typescript" }, { id: "fixture.ts" })
+				.different,
+		).toEqual([]);
+	},
+);
 
 test.each([
 	["awaited literal import", '(await import("./catalog.js")).items.find(() => true)'],

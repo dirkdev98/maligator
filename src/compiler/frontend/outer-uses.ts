@@ -273,6 +273,7 @@ function operationEffect(
 		case HirOp.SpreadArgument:
 		case HirOp.SpreadCallText:
 		case HirOp.ArrayMethodText:
+		case HirOp.FastMethodName:
 			return first & EFFECT;
 		case HirOp.EndArrayValue:
 			return operand === 0 ? inOrder : beforeCode(inOrder);

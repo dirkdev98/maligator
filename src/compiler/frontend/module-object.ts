@@ -1,10 +1,11 @@
 import { CALLED_WITH_OBJECT } from "../constant-objects.ts";
 import type { ConstantExpression } from "../facts.ts";
+import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { isArrayIndex } from "../object-emission.ts";
 import { FieldKind, HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
-import { moduleConstant } from "./module-facts.ts";
+import { inertInitializer, moduleConstant } from "./module-facts.ts";
 
 export interface ModuleObject {
 	readonly from: number;
@@ -75,7 +76,8 @@ export function moduleObjectFields(
 		reader.seek(pc);
 		const end = pc + reader.operand;
 		reader.seek(end);
-		if (reader.operand !== FieldKind.data) return undefined;
+		if (reader.operand !== FieldKind.data && reader.operand !== FieldKind.method)
+			return undefined;
 		reader.seek(pc + 1);
 		if (opAt(reader) !== HirOp.ObjectName) return undefined;
 		const name = reader.name(reader.operand);
@@ -89,6 +91,86 @@ export function moduleObjectFields(
 		pc = end + 1;
 	}
 	return fields.size === 0 ? undefined : [...fields];
+}
+
+/** An initializer may read a binding, but it may not invoke code to obtain its value. */
+export function initializerRunsNoCode(
+	reader: BodyReader,
+	from: number,
+	to: number,
+	source: string,
+	scope: ReadonlyMap<string, ModuleBinding>,
+	constants: ReadonlySet<string>,
+	primitives: ReadonlySet<string>,
+): boolean {
+	const parts: Array<readonly [number, number]> = [[from, to]];
+	const taken = new Set<string>();
+	while (parts.length > 0) {
+		const [first, end] = parts.pop()!;
+		taken.clear();
+		if (inertInitializer(reader, first, end, taken, undefined, false)) {
+			for (const name of taken)
+				if (!scope.has(name) && !isImmutableGlobal(name)) return false;
+			continue;
+		}
+		const object = moduleObject(reader, first, end, source, scope.has("Object"));
+		if (object !== undefined) {
+			for (let pc = object.from + 1; pc < object.to - 1;) {
+				reader.seek(pc);
+				const endOfField = pc + reader.operand;
+				reader.seek(pc + 1);
+				if (opAt(reader) !== HirOp.ObjectName) return false;
+				parts.push([pc + 2, endOfField]);
+				pc = endOfField + 1;
+			}
+			continue;
+		}
+		reader.seek(first);
+		if (opAt(reader) === HirOp.Array && first + reader.operand === end - 1) {
+			for (let pc = first + 1; pc < end - 1;) {
+				reader.seek(pc);
+				if (opAt(reader) === HirOp.ArrayHoles) pc++;
+				else {
+					if (opAt(reader) !== HirOp.ArrayValue) return false;
+					const endOfValue = pc + reader.operand;
+					parts.push([pc + 1, endOfValue]);
+					pc = endOfValue + 1;
+				}
+			}
+			continue;
+		}
+		const expression = moduleConstant(reader, first, end, scope, constants);
+		if (expression === undefined || !modulePrimitive(expression, primitives))
+			return false;
+	}
+	return true;
+}
+
+export function modulePrimitive(
+	expression: ConstantExpression,
+	own: ReadonlySet<string>,
+): boolean {
+	const pending = [expression];
+	while (pending.length > 0) {
+		const value = pending.pop()!;
+		switch (value.kind) {
+			case "literal":
+				break;
+			case "read":
+				if (value.specifier !== null || !own.has(value.name)) return false;
+				break;
+			case "unary":
+				pending.push(value.argument);
+				break;
+			case "binary":
+				pending.push(value.left, value.right);
+				break;
+			case "conditional":
+				pending.push(value.test, value.then, value.otherwise);
+				break;
+		}
+	}
+	return true;
 }
 
 function identifierKey(first: string): boolean {

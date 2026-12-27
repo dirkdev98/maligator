@@ -40,21 +40,27 @@ function eachFunction(
 }
 
 /**
- * The offset of each `module` in a CommonJS module with a read of `module.require` that gives
- * the `require` of the wrapper, unless something may hide that name there. Undefined without any.
+ * Reads of `module.require` by the offset of their `module`, with where a parse has the use of
+ * `require` that it makes of each. It starts earlier if the `module` is in parentheses.
+ */
+export type RequireReads = Map<number, number>;
+
+/**
+ * The reads of `module.require` in a CommonJS module that give the `require` of the wrapper, unless
+ * something may hide that name there. Undefined without any.
  */
 export function wrapperRequires(
 	text: string,
 	wrapper: FunctionHir,
 	names: NameTable,
-): Set<number> | undefined {
+): RequireReads | undefined {
 	const sites = moduleRequires(text, wrapper, names, () => false);
 	if (sites === undefined) return undefined;
-	const reads = new Set<number>();
+	const reads: RequireReads = new Map();
 	eachFunction(wrapper, names, ({ body }, start, _, reader) => {
 		for (const { receiver } of sites.get(body)?.values() ?? []) {
 			reader.seek(receiver);
-			reads.add(start + reader.position);
+			reads.set(start + reader.position, start + reader.position);
 		}
 	});
 	return reads.size > 0 ? reads : undefined;
@@ -62,22 +68,23 @@ export function wrapperRequires(
 
 /** Those of `reads` that are uses of the wrapper's own `require` once they are parsed as such. */
 export function visibleRequires(
-	reads: ReadonlySet<number>,
+	reads: RequireReads,
 	wrapper: FunctionHir,
 	names: NameTable,
-): Set<number> {
-	const visible = new Set<number>();
+): RequireReads {
+	const uses = new Map(Array.from(reads, ([receiver, use]) => [use, receiver]));
+	const visible: RequireReads = new Map();
 	eachFunction(wrapper, names, (written, start, links, reader) => {
 		while (reader.next()) {
 			const { op, operand } = reader;
 			if (OPERATIONS[op]!.operand !== OperandKind.binding) continue;
-			const at = start + reader.position;
-			if (!reads.has(at)) continue;
+			const receiver = uses.get(start + reader.position);
+			if (receiver === undefined) continue;
 			const isVisible =
 				operand < 0
 					? links[~operand] === true
 					: written === wrapper && operand === CommonJSParameter.require;
-			if (isVisible) visible.add(at);
+			if (isVisible) visible.set(receiver, receiver);
 		}
 	});
 	return visible;

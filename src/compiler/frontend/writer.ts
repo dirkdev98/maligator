@@ -245,6 +245,12 @@ export class BodyWriter {
 		return index >= 0 && (this.#names[index]! & 1) !== 0;
 	}
 
+	/** Says that no identifier spells `name`, though something has a slot with it. */
+	hideName(name: number): void {
+		const index = (this.#nameIndexes[name] ?? 0) - 1;
+		if (index >= 0) this.#names[index]! &= ~1;
+	}
+
 	/** The index in the body of what the table calls `name`, for a text at `position`. */
 	text(name: number, position: number): number {
 		if (name >= this.#nameIndexes.length)

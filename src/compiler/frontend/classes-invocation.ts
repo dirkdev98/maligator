@@ -126,7 +126,8 @@ export class Invocation {
 	get brand(): HiddenBinding | undefined {
 		if (this.#static !== undefined) return undefined;
 		const owner = this.#hasOwn ? this : this.#owner();
-		return owner?.#static === undefined ? owner?.#invoked.member?.brand : undefined;
+		if (owner === undefined || owner.#static !== undefined) return undefined;
+		return owner.#invoked.member?.brand;
 	}
 
 	/** The function that is called, which for an arrow function is the one around it. */

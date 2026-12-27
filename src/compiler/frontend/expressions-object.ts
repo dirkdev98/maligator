@@ -1,15 +1,18 @@
 import { emitNamedField } from "../class-emission.ts";
 import type { LiteralProperty } from "../ir.ts";
 import {
+	bindObjectHome,
 	emitObjectClone,
 	emitObjectDefinition,
 	emitObjectLiteral,
 } from "../object-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
+import { HiddenBinding } from "./classes-hidden.ts";
+import type { ClassFunction, ClassNames } from "./classes-hidden.ts";
 import { emitString } from "./emit.ts";
-import { FieldKind, HirOp } from "./hir.ts";
-import type { BodyReader } from "./hir.ts";
+import { BodyFlag, FieldKind, Header, HirOp } from "./hir.ts";
+import type { BodyReader, FunctionHir } from "./hir.ts";
 
 export { FieldKind } from "./hir.ts";
 
@@ -20,23 +23,32 @@ export function isMethod(kind: number): boolean {
 
 /** The spelling of a known field is retained until its complete value has been evaluated. */
 export class ObjectLiteral {
+	readonly needsHome: boolean;
+	member: ClassFunction | undefined;
 	readonly #builder: SsaBuilder;
 	readonly #position: number;
 	readonly #properties: Array<LiteralProperty> = [];
 	readonly #values: Array<number> = [];
 	readonly #reserve: number;
 	readonly #prefixEnd: number;
+	#homeNames: ClassNames | undefined;
 	#object: number | undefined;
 	#name: string | undefined;
 	#key: number | undefined;
 	#anonymous = false;
 
-	constructor(builder: SsaBuilder, reader: BodyReader, position: number) {
+	constructor(
+		builder: SsaBuilder,
+		reader: BodyReader,
+		position: number,
+		functions: ReadonlyArray<FunctionHir>,
+	) {
 		this.#builder = builder;
 		this.#position = position;
 		const start = reader.pc;
 		const end = start + reader.operand;
 		let dynamic = false;
+		let needsHome = false;
 		let prefixEnd = end;
 		let reserve = 0;
 		for (let field = start + 1; field < end;) {
@@ -45,6 +57,12 @@ export class ObjectLiteral {
 			reader.seek(last);
 			const kind = reader.operand;
 			if (kind !== FieldKind.spread) reserve++;
+			if (!needsHome && isMethod(kind)) {
+				reader.seek(last - 1);
+				const flags = functions[reader.operand]!.body[Header.flags]!;
+				needsHome =
+					(flags & (BodyFlag.containsSuper | BodyFlag.containsDirectEval)) !== 0;
+			}
 			reader.seek(field + 1);
 			const name =
 				reader.op === HirOp.ObjectName ? reader.name(reader.operand) : undefined;
@@ -54,8 +72,13 @@ export class ObjectLiteral {
 			field = last + 1;
 		}
 		reader.seek(start);
-		this.#prefixEnd = dynamic ? prefixEnd : end;
+		this.needsHome = needsHome;
+		this.#prefixEnd = dynamic || needsHome ? prefixEnd : end;
 		this.#reserve = reserve;
+	}
+
+	enableHome(names: ClassNames): void {
+		this.#homeNames = names;
 	}
 
 	beginField(reader: BodyReader): void {
@@ -69,7 +92,7 @@ export class ObjectLiteral {
 			this.#properties.length === 0 && reader.operand === FieldKind.spread;
 		reader.seek(pc);
 		// In the first-spread form the object is created only after its operand.
-		if (!spreadsFirst) this.#object = this.#fixed();
+		if (!spreadsFirst) this.#create(this.#fixed());
 	}
 
 	name(name: string, position: number): void {
@@ -101,12 +124,8 @@ export class ObjectLiteral {
 		const object = this.#object;
 		if (kind === FieldKind.spread) {
 			if (object === undefined)
-				this.#object = emitObjectClone(
-					builder,
-					value,
-					this.#reserve,
-					position,
-					this.#position,
+				this.#create(
+					emitObjectClone(builder, value, this.#reserve, position, this.#position),
 				);
 			else emitRuntime(builder, "objectSpread", position, [object, value]);
 			return;
@@ -147,6 +166,22 @@ export class ObjectLiteral {
 
 	finish(): number {
 		return this.#object ?? this.#fixed();
+	}
+
+	#create(value: number): void {
+		this.#object = value;
+		const names = this.#homeNames;
+		if (names === undefined) return;
+		const builder = this.#builder;
+		bindObjectHome(value, this.#position, (name, value) => {
+			const home = new HiddenBinding(name, {
+				owner: builder,
+				variable: builder.newVariable(),
+				key: names.keyOf(name),
+			});
+			home.initialize(builder, value);
+			this.member = { home };
+		});
 	}
 
 	#fixed(): number {

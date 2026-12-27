@@ -58,6 +58,8 @@ export class Locals {
 	#places: Int32Array | undefined;
 	#capturedAt: Float64Array | undefined;
 	#shared: Map<number, OuterLocal> | undefined;
+	/** By slot: the bindings of the module, which are none of this code. */
+	readonly #elsewhere: ReadonlyMap<number, unknown> | undefined;
 	/** By slot: which declaration of its name it is. Empty if no name has two. */
 	#numbers: Int32Array | undefined;
 	/** What it takes itself when it is made, in the order of the first use. */
@@ -73,8 +75,10 @@ export class Locals {
 		enclosing: SsaBuilder | undefined,
 		sharesVariables = false,
 		host?: HostLocals,
+		elsewhere?: ReadonlyMap<number, unknown>,
 	) {
 		this.#builder = builder;
+		this.#elsewhere = elsewhere;
 		this.#sharesVariables = sharesVariables;
 		this.#reader = reader;
 		this.#enclosing = enclosing;
@@ -98,8 +102,8 @@ export class Locals {
 
 	/** Has the numbers of its names go on from those of the code that comes before it. */
 	#numberAmong({ locals, isAhead }: HostLocals): void {
-		const parts = (locals.#parts ??= new Map());
-		const before = (this.#before = new Map(parts));
+		const parts = (locals.#parts ??= new Map<string, number>());
+		const before = (this.#before = new Map<string, number>(parts));
 		if (isAhead) locals.#before = parts;
 		else locals.#countNames(before);
 		this.#countNames(parts);
@@ -158,7 +162,7 @@ export class Locals {
 
 	/** The iterator can run ahead of this binding only when it cannot observe the write. */
 	canBatchPattern(slot: number, assignment: boolean, at: number): boolean {
-		if (slot < 0) return false;
+		if (slot < 0 || this.#elsewhere?.has(slot)) return false;
 		if (!assignment) return !this.hasCell(slot) || this.#capturedAt![slot]! > at;
 		if (this.#reader.header(Header.flags) & BodyFlag.containsDirectEval) return false;
 		const kind = this.#reader.localKind(slot);
@@ -166,7 +170,12 @@ export class Locals {
 	}
 
 	isPlainInput(slot: number): boolean {
-		return slot >= 0 && !this.hasCell(slot) && this.#unset?.[slot] !== 1;
+		return (
+			slot >= 0 &&
+			!this.#elsewhere?.has(slot) &&
+			!this.hasCell(slot) &&
+			this.#unset?.[slot] !== 1
+		);
 	}
 
 	/** Gives a local its first value. */
@@ -392,8 +401,11 @@ export class Locals {
 	#key(slot: number): string {
 		const name = this.#reader.bindingName(slot);
 		const number =
-			((this.#numbers ??= declarationNumbers(this.#reader, this.#sharesVariables))[slot] ?? 1) +
-			(this.#before?.get(name) ?? 0);
+			((this.#numbers ??= declarationNumbers(
+				this.#reader,
+				this.#sharesVariables,
+				this.#elsewhere,
+			))[slot] ?? 1) + (this.#before?.get(name) ?? 0);
 		return number === 1 ? name : `${name}#${number}`;
 
 	}
@@ -401,9 +413,13 @@ export class Locals {
 
 /**
  * By local slot: which declaration of its name it is, in the order in which a function gets to
- * their scopes. Empty if that is the first one for all.
+ * their scopes, without those from `elsewhere`. Empty if that is the first one for all.
  */
-function declarationNumbers(reader: BodyReader, sharesVariables: boolean): Int32Array {
+function declarationNumbers(
+	reader: BodyReader,
+	sharesVariables: boolean,
+	elsewhere: ReadonlyMap<number, unknown> | undefined,
+): Int32Array {
 	const count = reader.header(Header.locals);
 	const seen = new Int32Array(reader.header(Header.names));
 	/** Those of blocks and of the statements, whose scopes don't open in the order of slots. */
@@ -412,6 +428,7 @@ function declarationNumbers(reader: BodyReader, sharesVariables: boolean): Int32
 	for (let slot = 0; slot < count; slot++) {
 		const kind = reader.localKind(slot);
 		if (sharesVariables && kind === LocalKind.blockFunction) continue;
+		if (elsewhere?.has(slot)) continue;
 		if (isLexical(kind) || !reader.isOwnLocal(slot)) inner.push(slot);
 		if (++seen[reader.localName(slot)]! > 1) isRepeated = true;
 	}
@@ -427,6 +444,7 @@ function declarationNumbers(reader: BodyReader, sharesVariables: boolean): Int32
 		if (slot === self && own[name] === 1) continue;
 		// Two parameters of one name are the same variable.
 		if (sharesVariables && reader.localKind(slot) === LocalKind.blockFunction) continue;
+		if (elsewhere?.has(slot)) continue;
 		if (!isLexical(reader.localKind(slot)) && reader.isOwnLocal(slot))
 			seen[name] = numbers[slot] = own[name]! + 1;
 	}

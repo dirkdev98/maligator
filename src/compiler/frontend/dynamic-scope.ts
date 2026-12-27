@@ -49,6 +49,8 @@ interface EvalInvocation {
 	readonly invocation: Invocation;
 	readonly hasOwn: boolean;
 	readonly isInitializer: boolean;
+	readonly hasSuperHome: boolean;
+	readonly receiverCell: EvalCell | undefined;
 }
 
 /** Gives a direct eval a way to reach each live location, even one shared by several names. */
@@ -169,7 +171,7 @@ export class EvalLayout {
 		moduleScope: ReadonlyMap<string, ModuleBinding> | undefined,
 		caller: CallerEnvironment | undefined,
 		isProgram: boolean,
-		{ invocation, hasOwn, isInitializer }: EvalInvocation,
+		{ invocation, hasOwn, isInitializer, hasSuperHome, receiverCell }: EvalInvocation,
 	): readonly [number, number] {
 		const { builder, strict } = this.#user;
 		const position = this.#position;
@@ -194,7 +196,9 @@ export class EvalLayout {
 		const receiver =
 			!hasOwn && inherited?.receiver !== undefined
 				? { ...inherited.receiver, index: inherit(inherited.receiver.index) }
-				: { index: this.add(invocation.receiver(position)) };
+				: receiverCell !== undefined
+					? this.cell(receiverCell)
+					: { index: this.add(invocation.receiver(position)) };
 		const classInitializer =
 			isInitializer || (!hasOwn && inherited?.classInitializer === true);
 		const newTarget = isInitializer
@@ -204,8 +208,9 @@ export class EvalLayout {
 				: inherited?.newTarget === undefined
 					? undefined
 					: inherit(inherited.newTarget);
-		const superHome =
-			hasOwn || inherited?.superHome === undefined
+		const superHome = hasSuperHome
+			? this.add(invocation.superHome(position))
+			: hasOwn || inherited?.superHome === undefined
 				? undefined
 				: inherit(inherited.superHome);
 		const inheritedSuper =

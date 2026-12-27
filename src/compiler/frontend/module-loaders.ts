@@ -50,6 +50,7 @@ interface Value {
 	readonly returnsReceiver?: Value;
 	readonly parameter?: { readonly owner: Flow; readonly index: number };
 	readonly wrapperResolve?: true;
+	readonly identifier?: true;
 	readonly template?: { head: string; tail: string; value: Value; count: number };
 }
 
@@ -130,13 +131,10 @@ export function moduleLoaders(
 ): LoaderFacts {
 	if (
 		options.runtimeSource ||
-		(!options.commonJS &&
-			!options.possibleLoaders &&
+		(!options.possibleLoaders &&
 			!options.meta &&
 			!options.workers &&
-			![...scope.values()].some(
-				(binding) => binding.kind === "host" && hostLoader(binding.slot) !== undefined,
-			))
+			options.requireSites === undefined)
 	)
 		return NO_LOADERS;
 	const files = new Map<string, ImportRecord>();
@@ -317,7 +315,7 @@ export function moduleLoaders(
 				case HirOp.ReadBinding:
 				case HirOp.CalleeBinding:
 				case HirOp.EscapedCalleeBinding:
-					stack.push({ ...binding(operand), at });
+					stack.push({ ...binding(operand), at, identifier: true });
 					break;
 				case HirOp.Link:
 					links.push(binding(operand));
@@ -404,7 +402,9 @@ export function moduleLoaders(
 						parameterResolve:
 							key === "resolve" && object.parameterRequire ? true : undefined,
 						wrapperResolve:
-							key === "resolve" && object.wrapper === "require" ? true : undefined,
+							key === "resolve" && object.identifier && object.name === "require"
+								? true
+								: undefined,
 						path: metaFile ? "." : object.meta && key === "dirname" ? ".." : undefined,
 						metaResolve:
 							options.meta && key === "resolve"
@@ -504,6 +504,7 @@ export function moduleLoaders(
 							loader,
 							forwarded === undefined ? argument : (args?.[forwarded] ?? EMPTY),
 							at,
+							callee,
 						);
 						if (result !== undefined) give(output, result);
 					});
@@ -643,6 +644,11 @@ export function moduleLoaders(
 					handOn(value, value.at ?? at);
 					break;
 				}
+				case HirOp.Chain:
+				case HirOp.ChainLink:
+				case HirOp.EndChain:
+				case HirOp.EndMethodChain:
+					break;
 				default: {
 					const effect = OPERATIONS[op]!;
 					stack.length = Math.max(0, stack.length - popsOf(effect, operand));
@@ -725,7 +731,7 @@ export function moduleLoaders(
 		construct: boolean,
 	): string | undefined {
 		const argument = sourceValue(args[0] ?? EMPTY);
-		const name = sourceValue(callee).name;
+		const name = callee.name;
 		if (construct) return name === "URL" && args.length === 1 ? argument.path : undefined;
 		if (name === "fileURLToPath" || name === "pathToFileURL") return argument.path;
 		if (name === "dirname")
@@ -758,7 +764,7 @@ export function moduleLoaders(
 		const argument = args[0] ?? EMPTY;
 		const first = sourceValue(argument);
 		const specifier = first.literal?.text;
-		if (construct && target.name === "Worker") {
+		if (construct && callee.name === "Worker") {
 			if (first.path === ".")
 				workerRequests.push({ ...place(at), order: at, specifier: ".", from: "module" });
 			else if (specifier !== undefined && /^\.\.?\//.test(specifier))
@@ -766,11 +772,11 @@ export function moduleLoaders(
 			return;
 		}
 		const host =
-			target.binding?.kind === "host" ? HOST_IMPORTS[target.binding.slot] : undefined;
+			callee.binding?.kind === "host" ? HOST_IMPORTS[callee.binding.slot] : undefined;
 		const url =
-			(target.name === "URL" &&
-				target.binding === undefined &&
-				shared.get("URL")?.flow === target.flow) ||
+			(callee.name === "URL" &&
+				callee.binding === undefined &&
+				shared.get("URL")?.flow === callee.flow) ||
 			(host?.specifier === "node:url" && host.imported === "URL");
 		const explicit =
 			host?.specifier === INTERNAL_WORKERS_MODULE && host.imported === "createWorkerUrl";
@@ -798,7 +804,12 @@ export function moduleLoaders(
 		});
 	}
 
-	function call(loader: Loader, value: Value, at: number): Loader | undefined {
+	function call(
+		loader: Loader,
+		value: Value,
+		at: number,
+		callee: Value,
+	): Loader | undefined {
 		if (loader === "factory") {
 			const base =
 				value.literal?.text ?? (value.metaFile || value.filename ? "" : undefined);
@@ -809,6 +820,8 @@ export function moduleLoaders(
 			options.computed(at);
 			return undefined;
 		}
+		if (loader === "wrapper" && callee.wrapper !== "require") return undefined;
+		if (loader === "wrapperResolve" && !callee.wrapperResolve) return undefined;
 		if (
 			loader === "module" ||
 			loader === "prototype" ||
@@ -818,7 +831,11 @@ export function moduleLoaders(
 			return undefined;
 		const literal = value.literal;
 		if (literal === undefined) {
-			if (loader !== "wrapperResolve" && (typeof loader === "string" || !loader.resolve))
+			if (
+				loader !== "wrapper" &&
+				loader !== "wrapperResolve" &&
+				(typeof loader === "string" || !loader.resolve)
+			)
 				options.computed(at);
 			if (
 				typeof loader !== "string" &&

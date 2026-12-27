@@ -372,6 +372,7 @@ test.each([
 	["construction", "new Parcel()"],
 	["a logical negation", "!earlier"],
 	["a deletion", "delete target.count"],
+	["a deletion through an optional chain", "delete target?.count"],
 	["a numeric unary operation", "~2"],
 	["a unary plus", "+2"],
 	["a typeof operation", "typeof earlier"],

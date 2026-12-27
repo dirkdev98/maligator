@@ -210,6 +210,8 @@ export const HirOp = {
 	EndCallAssignment: 103,
 	/** The increment/decrement bit and whether the update is a prefix. */
 	CallUpdate: 104,
+	/** Records a guarded method's diagnostic name before its argument evaluates. */
+	FastMethodName: 105,
 	Try: 150,
 	Catch: 151,
 	Caught: 152,
@@ -592,6 +594,7 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	CallAssignment: start(1, 1),
 	EndCallAssignment: end(2, 1, HirOp.CallAssignment),
 	CallUpdate: effect(1, 1, OperandKind.integer),
+	FastMethodName: effect(1, 1, OperandKind.boolean),
 	Try: start(0, 0),
 	Catch: turn(0, 0, HirOp.Try),
 	Caught: effect(0, 1),
@@ -672,7 +675,9 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	ArrayMethodText: effect(1, 1),
 	RuntimeRegExp: effect(1, 1, OperandKind.name),
 	This: value(OperandKind.none),
-	NewTarget: value(OperandKind.none),
+	/** 1 in the code of a class element, where no call decides it and it is `undefined`. */
+	NewTarget: value(OperandKind.boolean),
+
 	Await: effect(1, 1),
 	Yield: effect(1, 1),
 	YieldDelegate: effect(1, 1),
@@ -832,6 +837,8 @@ export const BodyFlag = {
 	fieldInitializer: 8388608,
 	/** It has a static block of a class, whose `var`s are locals of that. */
 	staticBlocks: 16777216,
+	/** This body or one nested inside it uses `super`. */
+	containsSuper: 33554432,
 } as const;
 
 /** The flags that are of one function only, as far as `verifyHir` knows them. */

@@ -1,14 +1,20 @@
 import { Script } from "node:vm";
 import { describe, expect, test } from "vitest";
 import { generate } from "../../scripts/fuzz/generator.ts";
+import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
-import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
+import {
+	analyzeLoaded,
+	compileDynamicSource,
+	emitImage,
+} from "../../src/compiler/dynamic-source.ts";
 import type { DynamicFunctionPrefix } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
 import { readCandidateDefinition } from "../../src/compiler/frontend/entries-definition.ts";
 import { rejectionDiagnostic } from "../../src/compiler/frontend/entries-diagnostics.ts";
 import { compileCandidateDynamicSource } from "../../src/compiler/frontend/entries-dynamic.ts";
+import { LoadedFiles } from "../../src/compiler/frontend/entries-loader.ts";
 import {
 	isFunctionExportName,
 	requireModuleSyntax,
@@ -19,7 +25,11 @@ import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import type { RejectionKind } from "../../src/compiler/frontend/rejection.ts";
 import { isTypeScript } from "../../src/compiler/graph.ts";
-import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
+import { loadsCommonJS } from "../../src/compiler/packages.ts";
+import {
+	detectsModuleSyntax,
+	lowerModuleDeclarations,
+} from "../../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import {
 	parseDefinitionModule,
@@ -470,6 +480,8 @@ describe("code of an indirect eval", () => {
 		["a function in a block", "row; { function f() {} } f"],
 		["a function in a block and a `var`", "var f; { function f() {} } f"],
 		["an import", "import('shelf')"],
+		["a direct eval", "var row = 1; eval('row')"],
+		["the object of a `with`", "with (row) { size = 1; size(...row); () => size }"],
 		["an arrow function that uses `arguments`", "(() => arguments)()"],
 	])("is the image of the control with %s", (_, text) => {
 		sameImage(indirect(text));
@@ -631,6 +643,7 @@ describe("code of a direct eval", () => {
 		["patterns", "[value, other] = inner; ({ value, other: value = other } = inner)"],
 		["declarations", "var [row, size] = inner; let own = row; own = 2; own"],
 		["functions", "() => other"],
+		["another direct eval", "let own = 1; eval('own + value + other')"],
 	])("looks in the object of a `with` around it first: %s", (_, text) => {
 		sameImage(direct(text, caller({ object: 8 })));
 	});
@@ -688,6 +701,7 @@ describe("a function made of texts", () => {
 		["the name `anonymous` as a `var`", "", "var anonymous = 1; return anonymous"],
 		["its own name, which it doesn't have", "", "return anonymous"],
 		["`new.target`", "", "return new.target"],
+		["a direct eval", "row", "var size = 1; return eval(row)"],
 	])("is the image of the control with %s", (_, parameters, body) => {
 		sameImage(functionOf(parameters, body));
 	});
@@ -758,7 +772,12 @@ describe("a build that rejects code made at run time", () => {
 		["spread arguments", "eval(...row); new Function(...row)", ["1:1", "1:19"]],
 		["calls in calls", "eval(Function(new Function()))", ["1:1", "1:6", "1:19"]],
 		["functions", "export const make = () => () => eval('row')", ["1:33"]],
-		["a parameter in front of a `var`", "row((a = eval(a)) => { var eval })", ["1:10"], { script: "sloppy" }],
+		[
+			"a parameter in front of a `var`",
+			"row((a = eval(a)) => { var eval })",
+			["1:10"],
+			{ script: "sloppy" },
+		],
 		["the object of a `with`", "with (eval(row)) size", ["1:7"], { script: "sloppy" }],
 		[
 			"a function that a later one replaces",
@@ -797,6 +816,130 @@ describe("a build that rejects code made at run time", () => {
 		(_, text, options = {}) => {
 			if (options.commonJS) text = text.replace("export const", "exports.row = 1; const");
 			expect(audited(text, options)).toEqual([]);
+		},
+	);
+});
+
+describe("a file that a running program loads", () => {
+	const erased = (path: string, text: string) =>
+		isTypeScript(path) ? stripCompactTypes(text, path) : text;
+
+	test.each([
+		["requires", "exports.row = require('./shelf')"],
+		["nothing of either", "globalThis.row = 1"],
+		[
+			"a `return`",
+			"if (globalThis.row) return\nexports.row = await_()\nfunction await_() {}",
+		],
+		["`await` as a name", "var await = 1; exports.row = await"],
+		["a call of `import`", "import('./shelf.js').then(show)"],
+		["an import", "import row from './shelf.js'\nrow()"],
+		["an export", "export const row = 1"],
+		["`import.meta`", "show(import.meta.url)"],
+		["`await` outside of a function", "const row = await fetchRow()"],
+		["an own `require`", "const require = makeRequire()\nrequire('./shelf')"],
+		["an own `exports` in a pattern", "const { exports, ...rest } = row"],
+		["an error in a module", "import row from './shelf.js'\nlet row"],
+		["an error in either", "let row\nlet row"],
+	])("without a type loads as its syntax says, with %s", (_, text) => {
+		const files = new LoadedFiles();
+		for (const [path, source] of [
+			["/app/panel.js", text],
+			["/app/panel.ts", `type Row = string\n${text}`],
+		] as const)
+			expect(files.loadsCommonJS(path, undefined, () => source)).toBe(
+				loadsCommonJS(path, undefined, () =>
+					detectsModuleSyntax(source, () => erased(path, source)),
+				),
+			);
+	});
+
+	test.each([
+		["/app/panel.cjs", "module", true],
+		["/app/panel.mts", "commonjs", false],
+		["/app/panel.js", "commonjs", true],
+		["/app/panel.ts", "module", false],
+	])(
+		"isn't read if %s in a package of type %s says how to load it",
+		(path, type, expected) => {
+			const read = () => {
+				throw new Error("read");
+			};
+			expect(new LoadedFiles().loadsCommonJS(path, type, read)).toBe(expected);
+		},
+	);
+
+	const image = (files: LoadedFiles, path: string, text: string, commonJS: boolean) =>
+		emitImage(files.analyze(path.slice(1), path, text, POLICY, commonJS), POLICY, "/");
+
+	test.each([
+		["/app/panel.js", "exports.row = require('./shelf')\nexports.size = (a) => a + 1"],
+		["/app/panel.js", "import row from './shelf.js'\nexport const size = row + 1"],
+		["/app/panel.js", "export default import.meta.url\nexport * from './shelf.js'"],
+		["/app/panel.js", "export const row = await import('./shelf.js')"],
+		["/app/panel.ts", "const row: string = require('./shelf')\nexports.row = row as any"],
+		["/app/panel.ts", "import type { Row } from './row.ts'\nexport let row: Row | 1 = 1"],
+		["/app/panel.js", "exports.make = (text) => eval(text)"],
+	])("is the image of the control: %s with %s", (path, text) => {
+		const files = new LoadedFiles();
+		const commonJS = files.loadsCommonJS(path, undefined, () => text);
+		const control = emitImage(
+			analyzeLoaded(path.slice(1), text, POLICY, commonJS),
+			POLICY,
+			"/",
+		);
+		expect(Buffer.compare(image(files, path, text, commonJS), control)).toBe(0);
+	});
+
+	test("is compiled as what it is by then, if it changed since it was located", () => {
+		const files = new LoadedFiles();
+		const path = "/app/panel.js";
+		files.loadsCommonJS(path, undefined, () => "exports.row = 1");
+		const text = "exports.row = 2";
+		expect(image(files, path, text, true)).toEqual(
+			image(new LoadedFiles(), path, text, true),
+		);
+	});
+
+	test("can be compiled as CommonJS by the program, though it would load as a module", () => {
+		const files = new LoadedFiles();
+		const path = "/app/panel.js";
+		const text = "const row = await exports.row";
+		expect(files.loadsCommonJS(path, undefined, () => text)).toBe(false);
+		expect(() => files.analyze("app/panel.js", path, text, POLICY, true)).toThrow(
+			/^app\/panel\.js:1:\d+: unsupported CommonJS module syntax: /,
+		);
+	});
+
+	test("gives the JavaScript in it for the search for the names that it exports", () => {
+		const text = "const row: string = 'a'\nexports.row = row as any";
+		expect(new LoadedFiles().javaScript("/app/panel.ts", text)).toBe(
+			stripCompactTypes(text, "/app/panel.ts"),
+		);
+	});
+
+	test.each([
+		["module", "import row from './shelf.js'\nlet row", false],
+		["CommonJS file", "exports.row = 1\nlet row\nlet row", true],
+	])(
+		"is an early error of the control if it is a %s with an error",
+		(_, text, commonJS) => {
+			const errorOf = (analyze: () => unknown) => {
+				try {
+					analyze();
+				} catch (error) {
+					if (error instanceof CompileError) return error.diagnostics;
+					throw error;
+				}
+				throw new Error("compiled");
+			};
+			const files = new LoadedFiles();
+			expect(files.loadsCommonJS("/app/panel.js", undefined, () => text)).toBe(commonJS);
+			expect(
+				errorOf(() =>
+					files.analyze("app/panel.js", "/app/panel.js", text, POLICY, commonJS),
+				),
+			).toEqual(errorOf(() => analyzeLoaded("app/panel.js", text, POLICY, commonJS)));
 		},
 	);
 });

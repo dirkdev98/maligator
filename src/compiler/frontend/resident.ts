@@ -585,11 +585,11 @@ function privateTests(reader: BodyReader): ReadonlySet<number> {
 
 /** Whether what has the key at the current operation is only called right there. */
 function isCalled(reader: BodyReader): boolean {
-	if (!reader.next() || reader.op !== HirOp.ElementMethod) return false;
-	reader.next();
-	const next = reader.op;
+	const next = () => (reader.next() ? reader.op : undefined);
+	if (next() !== HirOp.ElementMethod) return false;
+	const after = next();
 	// A method that is called with `?.` counts as read.
-	return next !== HirOp.TaggedMethod && next !== HirOp.EndMethodChain;
+	return after !== HirOp.TaggedMethod && after !== HirOp.EndMethodChain;
 }
 
 /** Where `import.meta` comes first in a function that has it, from the start of that. */
