@@ -1,4 +1,11 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -19,7 +26,10 @@ import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/pa
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { residentBytes, ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
+import { TypeEdits } from "../../src/compiler/frontend/type-syntax-edits.ts";
 import * as verification from "../../src/compiler/frontend/verify-hir.ts";
+import type { RequestAliases } from "../../src/compiler/request-names.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import type {
 	CompileRequest,
@@ -142,6 +152,93 @@ describe("the record of a version", () => {
 		expect(() => decodeResident(damaged, new NameTable(0))).toThrow();
 	});
 
+	describe("of a version that says something else than its text", () => {
+		const TYPED =
+			"function moor(ship: string) {\n\treturn tag`${ship}`;\n}\nmoor`aft`;\n";
+		const read = (change: (parsed: ParsedProgram) => ParsedProgram) => {
+			const module = accepted(TYPED, { dialect: "typescript" });
+			const bytes = encodeResident({ ...module, parsed: change(module.parsed) });
+			return decodeResident(bytes, new NameTable(0));
+		};
+		const ranged = (start: number, end: number) => {
+			const typeEdits = new TypeEdits();
+			typeEdits.add(start, end);
+			return typeEdits;
+		};
+
+		test.each<[string, (parsed: ParsedProgram) => ParsedProgram]>([
+			[
+				"a function goes on after its end",
+				(parsed) => {
+					const [moor] = parsed.functions;
+					const body = moor!.body.slice();
+					body[Header.length]! += 4;
+					return { ...parsed, functions: [{ ...moor!, body }] };
+				},
+			],
+			[
+				"a function ends after the text",
+				(parsed) => {
+					const [moor] = parsed.functions;
+					const start = TYPED.length - 4;
+					const end = start + moor!.body[Header.length]!;
+					return { ...parsed, functions: [{ ...moor!, start, end }] };
+				},
+			],
+			[
+				"it lost a line",
+				(parsed) => ({
+					...parsed,
+					program: { ...parsed.program, lineStarts: parsed.program.lineStarts.slice(1) },
+				}),
+			],
+			[
+				"a type ends after the text",
+				(parsed) => ({ ...parsed, typeEdits: ranged(0, TYPED.length + 1) }),
+			],
+			[
+				"a type ends before it starts",
+				(parsed) => ({ ...parsed, typeEdits: ranged(9, 8) }),
+			],
+			[
+				"a template is somewhere else",
+				(parsed) => ({
+					...parsed,
+					templateSites: parsed.templateSites!.map((site) => ({
+						...site,
+						quasi: site.quasi + 1,
+					})),
+				}),
+			],
+			[
+				"an import is somewhere else",
+				(parsed) => ({
+					...parsed,
+					program: {
+						...parsed.program,
+						dynamicImports: [{ start: 3, sourceStart: 5, options: false }],
+					},
+				}),
+			],
+		])("is refused when %s", (_, change) => {
+			expect(() => read(change)).toThrow(DamagedResident);
+		});
+
+		test("is read when nothing is changed", () => {
+			expect(read((parsed) => parsed).text).toBe(TYPED);
+		});
+
+		test("is refused when it has words that belong to nothing", () => {
+			const bytes = encodeResident(accepted(HARBOUR));
+			const [words] = new Int32Array(bytes.buffer, 0, 1);
+			const longer = new Uint8Array(bytes.length + 4);
+			longer.set(bytes.subarray(0, 12 + words!));
+			longer.set(bytes.subarray(12 + words!), 16 + words!);
+			new Int32Array(longer.buffer, 0, 1)[0] = words! + 4;
+			expect(() => decodeResident(longer, new NameTable(0))).toThrow(DamagedResident);
+		});
+	});
+
 	test("is refused when a function lost those in it", () => {
 		const { text, options, parsed } = accepted(HARBOUR);
 		const [moor, sail] = parsed.functions;
@@ -220,6 +317,17 @@ describe("the versions that a participant keeps", () => {
 		expect(sources.bytes).toBeGreaterThanOrEqual(first + 2 * HARBOUR.length);
 	});
 
+	test("have the names of a rejected one taken into account when the next edit comes", () => {
+		const names = new NameTable(0);
+		const sources = new ResidentSources();
+		sources.keep("north.js", version(HARBOUR, { names }), KEEP);
+		const before = sources.bytes;
+		parseProgram(`const name = "${"n".repeat(1000)}"; const`, { goal: "module", names });
+		const { module } = sources.get("north.js")!;
+		expect(sources.bytes).toBeGreaterThanOrEqual(before + 2000);
+		expect(sources.bytes).toBeGreaterThanOrEqual(residentBytes(module));
+	});
+
 	test.each([
 		[
 			"accepted",
@@ -241,6 +349,33 @@ describe("the versions that a participant keeps", () => {
 		expect(edits).toBeGreaterThan(1);
 		expect(edits).toBeLessThan(50);
 		expect(sources.bytes).toBe(0);
+	});
+});
+
+describe("a table of names that a rejected version added to", () => {
+	/** Enough of them for the table to grow, which gives each one another place. */
+	const names = Array.from({ length: 2000 }, (_, index) => `berth${index}`);
+
+	test("has the same numbers for the others once it forgets those", () => {
+		const table = new NameTable(0);
+		const numbers = names.slice(0, 700).map((name) => table.intern(name));
+		const { size, bytes } = table;
+		for (const name of names) table.intern(name);
+		table.truncate(size);
+		expect(table.size).toBe(size);
+		expect(names.slice(0, 700).map((name) => table.intern(name))).toEqual(numbers);
+		expect(table.size).toBe(size);
+		// Its places for names stay, which are all that it has more of.
+		expect(table.bytes - bytes).toBeLessThan(names.length * 32);
+	});
+
+	test("gives a name that it forgot a number like a new one", () => {
+		const table = new NameTable(0);
+		const { size } = table;
+		for (const name of names) table.intern(name);
+		table.truncate(size);
+		expect(table.intern("berth1999")).toBe(size);
+		expect(table.text(size)).toBe("berth1999");
 	});
 });
 
@@ -286,7 +421,14 @@ describe("a job for a module that was compiled before", () => {
 	function compile(
 		worker: JobHandler,
 		text: string,
-		{ store, ...resident }: Omit<ResidentRequest, "store"> & { store?: boolean } = {},
+		{
+			store,
+			aliases,
+			...resident
+		}: Omit<ResidentRequest, "store"> & {
+			store?: boolean;
+			aliases?: RequestAliases;
+		} = {},
 		before?: Compiled,
 	): Compiled {
 		const compiled = reply(
@@ -294,6 +436,8 @@ describe("a job for a module that was compiled before", () => {
 			text,
 			{ ...resident, ...(store ? { store: keyOf(text) } : {}) },
 			before,
+			undefined,
+			aliases,
 		);
 		if (store) save(worker);
 		return compiled;
@@ -314,6 +458,7 @@ describe("a job for a module that was compiled before", () => {
 		resident: ResidentRequest,
 		before?: Compiled,
 		moduleId = text.includes("interface ") ? "harbour.ts" : "harbour.js",
+		aliases?: RequestAliases,
 	): Compiled {
 		const source = new TextEncoder().encode(text);
 		const request: CompileRequest = {
@@ -325,6 +470,7 @@ describe("a job for a module that was compiled before", () => {
 			digest: sha256(source),
 			source,
 			frontendSource: "harbour.js",
+			aliases,
 			previous: before?.outline.families ?? [],
 			want: [],
 			facts: {},
@@ -503,6 +649,104 @@ export function count(x) {
 				const { outline, parses } = edited("memory", before, after, fault);
 				restoreChecks();
 				expect({ outline, parses }).not.toEqual({ outline: clean(after), parses: 1 });
+			});
+		},
+	);
+
+	const sign = "export function sign(tag) {\n\treturn tag`north`;\n}\n";
+	const lamp = "export function lamp(tag) {\n\treturn tag`south`;\n}\n";
+	const loads = (request: string) => `import { createRequire } from "node:module";
+const other = (x) => x;
+let get;
+get = other;
+export function load() {
+	return get("${request}");
+}
+`;
+	const chart = 'export function chart() {\n\treturn import("#chart");\n}\n';
+	const loop = `interface Ship {}
+type Hull = Ship;
+type spin = Ship;
+export const turn = function spin(ship: Ship, times: number) {
+	const hull: Hull = ship;
+	if (times === 0) return hull;
+	return \\u0073pin(ship, times - 1);
+};
+`;
+
+	// The text of the function that is named stays, and so does all that its names stand for.
+	describe.each<{
+		edit: string;
+		stays: string;
+		before: string;
+		after: string;
+		aliases?: readonly [RequestAliases, RequestAliases];
+	}>([
+		{
+			edit: "that has two tagged templates trade places",
+			stays: "sign",
+			before: `${sign}${lamp}`,
+			after: `${lamp.replace("south", "seven")}${sign}`,
+		},
+		{
+			edit: "that makes what a call uses a loader",
+			stays: "load",
+			before: loads("/charts/north.js"),
+			after: loads("/charts/north.js").replace("= other", "= createRequire"),
+		},
+		{
+			edit: "that has the request of a call go through an alias",
+			stays: "load",
+			before: loads("chart"),
+			after: loads("chart").replace("= other", '= createRequire("/charts/north.js")'),
+			aliases: [{ chart: "node:path" }, { chart: "node:path" }],
+		},
+		{
+			edit: "that comes with another alias",
+			stays: "chart",
+			before: chart,
+			after: `${chart}// Drawn again.\n`,
+			aliases: [{ "#chart": "node:fs" }, { "#chart": "node:path" }],
+		},
+		{
+			edit: "of a type that is called like a function",
+			stays: "turn",
+			before: loop,
+			after: loop.replace("hull: Hull", "hull: spin"),
+		},
+	])(
+		"gives what a clean job gives after an edit $edit",
+		({ stays, before, after, aliases: [first, second] = [{}, {}] }) => {
+			const cleanly = (text: string, aliases: RequestAliases) =>
+				compile(participant(), text, { aliases }).outline;
+
+			test.each(["memory", "the store"] as const)("from %s", (from) => {
+				const worker = participant();
+				const old = compile(worker, before, { keep: true, store: true, aliases: first });
+				const next = from === "memory" ? worker : participant();
+				const edit = compile(
+					next,
+					after,
+					{ stored: old.key, keep: true, aliases: second },
+					old,
+				);
+				expect(edit.outline).toEqual(cleanly(after, second));
+				expect(edit.outline.families.map(({ name }) => name)).toContain(stays);
+			});
+
+			test("with the summaries of the version before only", () => {
+				const file = after.includes("interface ") ? "harbour.ts" : "harbour.js";
+				const analyze = (
+					text: string,
+					aliases: RequestAliases,
+					previous?: Compiled["outline"]["families"],
+				) =>
+					analyzeModule(file, "dependency", text, { digest: sha256, aliases, previous });
+				const old = analyze(before, first);
+				const edit = analyze(after, second, old.outline.families);
+				expect(edit.outline).toEqual(analyze(after, second).outline);
+				// It throws if the record of the function isn't what the text gives now.
+				expect(() => edit.family(stays)).not.toThrow();
 			});
 		},
 	);
@@ -709,6 +953,51 @@ export { Tide, seal, open, count };
 		expect(readBeside(128)).toBe(readBeside(8));
 	});
 
+	describe("after an edit that is no program", () => {
+		const long = "n".repeat(1000);
+		const broken = `${LEAVES}const name = "${long}";\nconst`;
+		const namesOf = (sources: ResidentSources) => {
+			const { names } = sources.get("harbour.js")!.module.parsed;
+			return Array.from({ length: names.size }, (_, name) => names.text(name));
+		};
+
+		test("has nothing of it in the version that it goes on from", () => {
+			const sources = new ResidentSources();
+			const worker = new JobHandler(root, 0, undefined, undefined, sources);
+			compile(worker, LEAVES, { keep: true });
+			const names = namesOf(sources);
+			const { bytes } = sources;
+			expect(() => compile(worker, broken, { keep: true })).toThrow();
+			expect(namesOf(sources)).toEqual(names);
+			expect(sources.bytes).toBe(bytes);
+		});
+
+		test("stores nothing of it with the next version", () => {
+			const worker = participant();
+			compile(worker, LEAVES, { keep: true });
+			expect(() => compile(worker, broken, { keep: true })).toThrow();
+			const after = compile(worker, LEAVES.replace("+ 2", "+ 21"), {
+				keep: true,
+				store: true,
+			});
+			const bytes = new Store(root).readBlob(blobOf(after))!;
+			expect(new TextDecoder().decode(bytes)).not.toContain(long);
+		});
+	});
+
+	test("starts over with its names after many restarts", () => {
+		let old: Compiled | undefined;
+		let restarts = 0;
+		for (let isWhole = false; !isWhole && restarts < 100; restarts++) {
+			const text = `${LEAVES}const ship${restarts} = "${restarts}";\n`;
+			const next = compile(participant(), text, { stored: old?.key, store: true }, old);
+			isWhole = old !== undefined && next.work.reused === 0;
+			old = next;
+		}
+		expect(restarts).toBeGreaterThan(3);
+		expect(restarts).toBeLessThan(50);
+	});
+
 	test("goes on from the last version that it accepted", () => {
 		const worker = participant();
 		const first = compile(worker, LEAVES, { keep: true });
@@ -814,7 +1103,7 @@ export { Tide, seal, open, count };
 			const file = new Store(root).blobPath(blobOf(old));
 			happens(file);
 			const edit = compile(participant(), after, { stored: old.key }, old);
-			rmSync(file, { force: true });
+			rmSync(file, { force: true, recursive: true });
 			return edit;
 		}
 		/** Has the stored body of `starboard` add 3 instead of 2, in one word. */
@@ -838,8 +1127,23 @@ export { Tide, seal, open, count };
 		test.each([
 			["were evicted", (file: string) => rmSync(file)],
 			["changed", change],
+			[
+				"can't be read",
+				(file: string) => {
+					rmSync(file);
+					mkdirSync(file);
+				},
+			],
 		])("parses all of the module if they %s", (_, happens) => {
 			const { outline, work } = afterwards(happens);
+			expect(outline).toEqual(clean(after));
+			expect(work).toMatchObject({ parsed: 3, reused: 0, restored: 0, lowered: 1 });
+		});
+
+		test("parses all of the module if nothing says which they are", () => {
+			const old = compile(participant(), LEAVES, { store: true });
+			new Store(root).putRecord("bodies", old.key, {});
+			const { outline, work } = compile(participant(), after, { stored: old.key }, old);
 			expect(outline).toEqual(clean(after));
 			expect(work).toMatchObject({ parsed: 3, reused: 0, restored: 0, lowered: 1 });
 		});
@@ -855,6 +1159,27 @@ export { Tide, seal, open, count };
 			restoreChecks();
 			expect(work).toMatchObject({ parsed: 1, reused: 2 });
 		});
+	});
+
+	test("keeps the statement after a function whose stored version ends too late", () => {
+		const call = "sound(2);\n";
+		const before = `export function sound(x) {\n\treturn x;\n}\n${call}export function depth(x) {\n\treturn x.valueOf();\n}\n`;
+		const after = before.replace("x.valueOf()", "x.valueOf() + 1");
+		const old = compile(participant(), before, { store: true });
+		const module = decodeResident(
+			new Store(root).readBlob(blobOf(old))!,
+			new NameTable(0),
+		);
+		const [sound, depth] = module.parsed.functions;
+		const body = sound!.body.slice();
+		body[Header.length]! += call.length;
+		const functions = [{ ...sound!, body }, depth!];
+		const { digest } = new Store(root).putBlob(
+			encodeResident({ ...module, parsed: { ...module.parsed, functions } }),
+		);
+		new Store(root).putRecord("bodies", old.key, { blob: digest });
+		const { outline } = compile(participant(), after, { stored: old.key }, old);
+		expect(outline).toEqual(clean(after));
 	});
 
 	describe("with a stored body that no parser makes", () => {

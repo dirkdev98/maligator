@@ -1447,7 +1447,12 @@ export class Binder {
 		if (this.#names[at + Name.function] === this.#level) {
 			let use = this.#names[at + Name.use]!;
 			for (; use > index; use = writer.operand(use - 1))
-				if (isElsewhere(use - 1) && !this.#isDeadLink(writer, use - 1, name, mark))
+				if (
+					isElsewhere(use - 1) &&
+					// It reads the member of `module`, not the variable.
+					writer.op(use - 1) !== HirOp.RequireName &&
+					!this.#isDeadLink(writer, use - 1, name, mark)
+				)
 					return true;
 		}
 		const captures = this.#captures;

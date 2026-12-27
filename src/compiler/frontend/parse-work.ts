@@ -95,8 +95,8 @@ export class CountingScanner extends Scanner {
 		return this.#counted(() => super.rescanTemplateContinuation());
 	}
 
-	override skim(before: number, head: boolean): Token {
-		return this.#counted(() => super.skim(before, head));
+	override skim(before: number, head: boolean, angles = 0, questions = 0): Token {
+		return this.#counted(() => super.skim(before, head, angles, questions));
 	}
 
 	override skimTemplate(): boolean {

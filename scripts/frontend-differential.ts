@@ -599,6 +599,24 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutLateCalls,
 	},
 	{
+		name: "a slice of an empty array's method doesn't depend on what is called Array",
+		rewrite: ({ text }) =>
+			/\]\s*\.\s*slice\b/.test(text)
+				? text.replace(/\bArray\b(?!\s*<)/g, "Arraz")
+				: undefined,
+	},
+	{
+		name: "a function of a static block that is a var too has one cell for both",
+		rewrite: withoutStaticVariables,
+	},
+	{
+		name: "a module that has the words import and meta counts as one that names its file",
+		rewrite: ({ text }) =>
+			/\bimport\b/.test(text) && !/\bimport\s*\.\s*meta\b/.test(text)
+				? text.replaceAll("meta", "metb")
+				: undefined,
+	},
+	{
 		name: "a tag that is module.require in parentheses starts at those",
 		rewrite: ({ goal, text }) =>
 			goal === "commonjs"
@@ -818,6 +836,27 @@ function withoutLoaderNames(input: SourceInput): string | undefined {
 			insert(name.start, "$0", name.end);
 			insert(part("body")!.start + 1, ` let ${written} = $0;`);
 		}
+	});
+}
+
+/** The program where each `var` of a static block with the name of a function there assigns that. */
+function withoutStaticVariables(input: SourceInput): string | undefined {
+	return edited(input, (block, insert) => {
+		if (block.kind !== "StaticBlock") return;
+		const functions = new Set(
+			block.children.flatMap(({ kind, children }) =>
+				kind === "FunctionDeclaration"
+					? children.slice(0, 1).map(({ start, end }) => input.text.slice(start, end))
+					: [],
+			),
+		);
+		for (const { kind, children } of spansIn(block))
+			for (const child of children)
+				if (
+					isVariables(input, child) &&
+					boundIn(input, child).some((name) => functions.has(name))
+				)
+					insert(child.start, assignmentIn(kind), child.start + 3);
 	});
 }
 

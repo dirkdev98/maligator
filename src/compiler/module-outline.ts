@@ -1,4 +1,5 @@
 import type { SourceOrigin } from "./abi.ts";
+import type { AnalyzedModule, FamilySummary, ModuleShape } from "./analyzed-module.ts";
 import type { CallSites } from "./calls.ts";
 import type { Growth } from "./code-size.ts";
 import { privateEntries, requestsWithin } from "./entries.ts";
@@ -12,7 +13,6 @@ import type {
 	OptimizeDeclarationInputs,
 	optimizeDeclaration,
 } from "./lowered-declaration.ts";
-import type { AnalyzedModule, FamilySummary, ModuleShape } from "./analyzed-module.ts";
 
 export type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 

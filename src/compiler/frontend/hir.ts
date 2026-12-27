@@ -159,8 +159,6 @@ export const HirOp = {
 	Return: 71,
 	Throw: 72,
 
-	// Every operation from here on makes blocks. What they do is at the position of the whole
-	// expression or statement, but for a link of an optional chain.
 	/** Goes on with the right operand, or skips it for the value on the left. */
 	And: 73,
 	Or: 74,
@@ -871,8 +869,7 @@ export const LocalKind = {
 	blockFunction: 5,
 	/** The `this` of a derived constructor, which `super()` gives its value. */
 	receiver: 6,
-	/** The object that
- a function has of its arguments, which can also be one of its `var`s. */
+	/** The arguments object, which can share a slot with a `var` of the same name. */
 	arguments: 7,
 } as const;
 
@@ -1181,10 +1178,11 @@ export function detach(body: SealedBody, table: NameTable): DetachedBody {
  */
 export function attach({ body, names }: DetachedBody, table: NameTable): SealedBody {
 	verifyLayout(body);
-	if (!Array.isArray(names)) fail("the names aren't an array");
+	if (!Array.isArray(names as unknown)) fail("the names aren't an array");
 	if (names.length !== body[Header.names])
 		fail(`${names.length} texts for ${body[Header.names]} names`);
-	for (const text of names) if (typeof text !== "string") fail("the names aren't all texts");
+	for (let index = 0; index < names.length; index++)
+		if (typeof names[index] !== "string") fail("the names aren't all texts");
 	const attached = Int32Array.from(body);
 	attached[Header.table] = table.id;
 	const { names: first } = new BodyReader(attached, table);

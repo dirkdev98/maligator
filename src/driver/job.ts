@@ -399,19 +399,17 @@ export class JobHandler {
 		let commonJS = options.commonJS;
 		let commonJSGoal = commonJS !== undefined || request.candidateGoal === "commonjs";
 		if (selected === undefined && request.script === undefined && !id.endsWith(".json")) {
-			const { format, parsed: result, options: grammar } = parseModuleGoal(
-				id,
-				source,
-				request.candidateGoal!,
-				names,
-				{
-					aliases: options.aliases,
-					directEval: options.evalPolicy === true,
-					mutablePrimordials: options.mutablePrimordials,
-					frontend,
-					before: before?.module,
-				},
-			);
+			const {
+				format,
+				parsed: result,
+				options: grammar,
+			} = parseModuleGoal(id, source, request.candidateGoal!, names, {
+				aliases: options.aliases,
+				directEval: options.evalPolicy === true,
+				mutablePrimordials: options.mutablePrimordials,
+				frontend,
+				before: before?.module,
+			});
 			parsed = result;
 			commonJSGoal = format === "commonjs";
 			if (!(result instanceof Rejection)) {
