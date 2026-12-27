@@ -8,10 +8,6 @@
 void mal_host_install_node_http(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch);
-void mal_host_install_node_http_without_websocket(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
-void mal_host_install_node_http_server(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 
 /* Keeps the JS resolver and its result on the VM side of the host operation. */
 MalValue mal_node_http_lookup(MalVm *vm, const char *hostname, u16 port, MalHostHandle operation,

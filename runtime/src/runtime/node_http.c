@@ -666,11 +666,6 @@ typedef struct MalNodeHttpClientState {
 } MalNodeHttpClientState;
 
 typedef struct {
-    void (*install_methods)(MalVm *, MalObject *);
-    void (*install_constructors)(MalVm *, MalObject *, MalObject *);
-    /* The client's own queues, and its tasks in the host's shared queue. */
-    bool (*drain_private)(MalVm *);
-    bool (*drain_shared)(MalVm *);
     void (*cleanup)(MalVm *);
     void (*scan_roots)(MalVm *);
     void (*read_response)(MalVm *, MalValue, usize);
@@ -11874,8 +11869,6 @@ static void http_client_install_constructors(MalVm *vm, MalObject *module, MalOb
     mal_intrinsic_define_data(vm, module, (const byte *) "ClientRequest", roots[1], HTTP_VISIBLE);
     mal_intrinsic_define_data(vm, module, (const byte *) "Agent", roots[3], HTTP_VISIBLE);
     mal_intrinsic_define_data(vm, module, (const byte *) "globalAgent", roots[4], HTTP_VISIBLE);
-    // Upgrading a cached server must leave any previously installed, mutable exports alone.
-    mal_object_set(module, mal_key_from_value(vm->node_http_headers_marker), mal_value_new_boolean(true));
     mal_gc_unroot(&root);
 }
 
@@ -13214,10 +13207,6 @@ void mal_host_install_node_http_sockets(
 }
 
 static const MalNodeHttpClientHooks http_client_operations = {
-    .install_methods = http_client_install_methods,
-    .install_constructors = http_client_install_constructors,
-    .drain_private = http_client_drain_private,
-    .drain_shared = http_client_drain_shared,
     .cleanup = http_client_cleanup,
     .scan_roots = http_client_scan_roots,
     .read_response = http_client_read_response,
@@ -13228,24 +13217,22 @@ static const MalNodeHttpClientHooks http_client_operations = {
     .uncork_request = http_client_release_corked,
 };
 
-static void http_install_drain(const MalNodeHttpClientHooks *client) {
+static void http_install_drain(void) {
     if (!http_roots_installed) {
         mal_gc_register_root_source(http_scan_roots, nullptr);
         mal_host_register_macrotask_drain(http_ready_drain, http_ready_peek, MAL_HOST_DRAIN_PRIVATE);
         mal_host_register_macrotask_drain(http_server_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
         http_roots_installed = true;
     }
-    if (client != nullptr && http_client_hooks == nullptr) {
-        mal_host_register_macrotask_drain(client->drain_private, nullptr, MAL_HOST_DRAIN_PRIVATE);
-        mal_host_register_macrotask_drain(client->drain_shared, nullptr, MAL_HOST_DRAIN_SHARED);
+    if (http_client_hooks == nullptr) {
+        mal_host_register_macrotask_drain(http_client_drain_private, nullptr, MAL_HOST_DRAIN_PRIVATE);
+        mal_host_register_macrotask_drain(http_client_drain_shared, nullptr, MAL_HOST_DRAIN_SHARED);
+        http_client_hooks = &http_client_operations;
     }
-    if (client != nullptr) http_client_hooks = client;
 }
 
-static void http_install(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count,
-    const MalHostLaunchContext *launch, const MalNodeHttpClientHooks *client,
-    typeof(mal_web_websocket_install) *websocket) {
+void mal_host_install_node_http(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     if (!mal_vm_register_runtime_cleanup(vm, http_cleanup)) {
         mal_vm_throw_allocation_error(vm);
         return;
@@ -13254,19 +13241,9 @@ static void http_install(
         vm->node_http_headers_marker = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_MODULE];
     if (!mal_value_is_undefined(cached)) {
-        MalObject *module = mal_value_to_object(cached);
-        if (client != nullptr && !mal_object_get_own(
-                module, mal_key_from_value(vm->node_http_headers_marker)).present) {
-            MalObject *response = mal_value_to_object(
-                vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE]);
-            client->install_methods(vm, module);
-            client->install_constructors(vm, module, mal_object_get_prototype(response));
-        }
-        http_install_drain(client);
-        if (websocket == nullptr) {
-            mal_node_module_export(vm, slots, count, cached);
-        } else if (!mal_node_module_install_cached(vm, "node:http", slots, count)) {
-            websocket(vm, mal_value_to_object(cached));
+        http_install_drain();
+        if (!mal_node_module_install_cached(vm, "node:http", slots, count)) {
+            mal_web_websocket_install(vm, mal_value_to_object(cached));
             if (vm->completion.kind != MAL_COMPLETION_THROW)
                 MAL_NODE_MODULE_PUBLISH(vm, "node:http", slots, count, cached, node_http);
         }
@@ -13428,7 +13405,7 @@ static void http_install(
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[HTTP_MODULE]),
         (const byte *) "createServer", roots[HTTP_EXPORT_METHOD], HTTP_VISIBLE);
     roots[HTTP_METHODS] = http_methods(vm);
-    if (client != nullptr) client->install_methods(vm, mal_value_to_object(roots[HTTP_MODULE]));
+    http_client_install_methods(vm, mal_value_to_object(roots[HTTP_MODULE]));
     roots[HTTP_STATUS_CODES] = http_status_codes(vm);
     roots[HTTP_EXPORT_METHOD] = mal_value_from_native_function_object(
         mal_native_function_object_new_arity(
@@ -13454,7 +13431,7 @@ static void http_install(
         http_is_valid_header_value);
     mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "setMaxIdleHTTPParsers", 1,
         http_set_max_idle_parsers);
-    if (websocket != nullptr) websocket(vm, mal_value_to_object(roots[HTTP_MODULE]));
+    mal_web_websocket_install(vm, mal_value_to_object(roots[HTTP_MODULE]));
     // Node's default --max-http-header-size.
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "maxHeaderSize",
         mal_value_from_i32(16384), HTTP_VISIBLE);
@@ -13468,8 +13445,8 @@ static void http_install(
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[HTTP_MODULE]),
                                   (const byte *) names[i], values[i], HTTP_VISIBLE);
     }
-    if (client != nullptr)
-        client->install_constructors(vm, mal_value_to_object(roots[HTTP_MODULE]), mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]));
+    http_client_install_constructors(vm, mal_value_to_object(roots[HTTP_MODULE]),
+        mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]));
     vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_INCOMING_MESSAGE_CONSTRUCTOR] = roots[HTTP_INCOMING];
     vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_INCOMING_MESSAGE_PROTOTYPE] = roots[HTTP_INCOMING_PROTOTYPE];
     vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR] = roots[HTTP_RESPONSE];
@@ -13502,24 +13479,7 @@ static void http_install(
         http_object_property_count(mal_value_to_object(roots[HTTP_INCOMING_PROTOTYPE]));
     vm->node_http_server_response_prototype_properties =
         http_object_property_count(mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]));
-    http_install_drain(client);
-    if (websocket == nullptr) mal_node_module_export(vm, slots, count, roots[HTTP_MODULE]);
-    else MAL_NODE_MODULE_PUBLISH(vm, "node:http", slots, count, roots[HTTP_MODULE], node_http);
+    http_install_drain();
+    MAL_NODE_MODULE_PUBLISH(vm, "node:http", slots, count, roots[HTTP_MODULE], node_http);
     mal_gc_unroot(&root);
-}
-
-
-void mal_host_install_node_http(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    http_install(vm, slots, count, launch, &http_client_operations, mal_web_websocket_install);
-}
-
-void mal_host_install_node_http_without_websocket(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    http_install(vm, slots, count, launch, &http_client_operations, nullptr);
-}
-
-void mal_host_install_node_http_server(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    http_install(vm, slots, count, launch, nullptr, nullptr);
 }
