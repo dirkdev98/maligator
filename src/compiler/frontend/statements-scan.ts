@@ -17,6 +17,23 @@ export class PatternProbe {
 	/** Per open bracket or template: where it starts, and its token. */
 	readonly #delimiters: Array<number> = [];
 
+	readonly #typeFollowers: boolean;
+
+	constructor(typeFollowers = false) {
+		this.#typeFollowers = typeFollowers;
+	}
+
+	afterParen(scanner: Scanner, checkpoints: Checkpoints): Token | undefined {
+		return this.#follower(scanner, checkpoints);
+	}
+
+	/** Advances a marked scanner past a bracketed type or binding before the mark is rewound. */
+	skipBrackets(scanner: Scanner): boolean {
+		if (!this.#skim(scanner, false)) return false;
+		scanner.scan();
+		return true;
+	}
+
 	arrow(scanner: Scanner, checkpoints: Checkpoints): boolean {
 		return this.#follower(scanner, checkpoints) === Token.EqualsGreaterThan;
 	}
@@ -111,7 +128,7 @@ export class PatternProbe {
 					if (!matches(open, token)) return false;
 					before = delimiters.at(-2)!;
 					delimiters.length -= 2;
-					if (notes) this.#note(before, token, scanner.follower());
+					if (notes) this.#note(before, token, scanner.follower(this.#typeFollowers));
 				}
 				if (delimiters.length === 0) return true;
 			}
@@ -123,7 +140,8 @@ export class PatternProbe {
 		// Of what follows parentheses only an arrow says anything about what they are.
 		if (
 			follower !== undefined &&
-			(close !== Token.CloseParen || follower === Token.EqualsGreaterThan)
+			(close !== Token.CloseParen || follower === Token.EqualsGreaterThan ||
+				follower === Token.Colon || follower === Token.OpenBrace)
 		)
 			this.#followers.set(from, follower);
 	}

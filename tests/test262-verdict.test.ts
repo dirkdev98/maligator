@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { analyzeModule } from "../src/compiler/analyzed-module.ts";
 import { CompileError } from "../src/compiler/diagnostics.ts";
 import type { Diagnostic } from "../src/compiler/diagnostics.ts";
-import { analyzeModule } from "../src/compiler/source.ts";
 import { sha256 } from "../src/store/store.ts";
 import type { Test262Frontmatter } from "../src/test262/types.ts";
 import {

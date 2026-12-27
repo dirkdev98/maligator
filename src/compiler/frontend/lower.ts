@@ -21,7 +21,7 @@ import { singleArgumentMethodCall } from "../runtime-operations.ts";
 import type { RuntimeName } from "../runtime-operations.ts";
 import { emitRuntime, SsaBuilder } from "../ssa.ts";
 import { emitImportMeta } from "../site-emission.ts";
-import { planOf } from "./closure-plan.ts";
+import { planInModule, planOf } from "./closure-plan.ts";
 import type { Cell, ClosurePlan, PlanStep } from "./closure-plan.ts";
 import { ControlFlow, UNREAD } from "./control-flow.ts";
 import {
@@ -308,6 +308,8 @@ class FunctionLowering implements PrivateScope {
 	#fastCalls: Map<number, RuntimeName> | undefined;
 	/** What to call for each `UNREAD` on the stack that is the function of a call. */
 	#known: Array<number | GeneratedCall> | undefined;
+	/** By operation: whether something comes before it. See `#dueOperations`. */
+	#due: Uint8Array | undefined;
 	/** How many of the steps before the next operation are done, and which one waits for functions. */
 	#stepsDone = 0;
 	#stepping: PlanStep | undefined;
@@ -391,7 +393,10 @@ class FunctionLowering implements PrivateScope {
 		this.#parentPc = parentPc;
 		this.#declaration = declaration;
 		this.#written = written;
-		this.#plan = planOf(reader);
+		const plan = planOf(reader);
+		this.#plan = moduleBody === undefined
+			? plan
+			: planInModule(plan, reader, moduleBody.skip, moduleBody.lexicalVariables);
 		this.#steps = stepsByOperation(this.#plan);
 		this.#reader = reader;
 		this.#spreadCalls = (flags & (BodyFlag.spreadArguments | BodyFlag.chainedMethod | BodyFlag.arrayMethods)) !== 0
@@ -767,8 +772,6 @@ class FunctionLowering implements PrivateScope {
 		const tails = this.#loop?.tails;
 		const { fixedBuiltins, script, reject } = this.#declaration.placement;
 		const module = this.#declaration.placement.module;
-		const embedBindings = module?.embeds;
-		const embeds = embedBindings?.reads.get(this.#written.body);
 		if (this.#isWaiting) {
 			const next = this.#goOn(this.#received);
 			if (next !== undefined) return next;
@@ -777,108 +780,20 @@ class FunctionLowering implements PrivateScope {
 			const next = this.#nextOf(this.#stepping);
 			if (next !== undefined) return next;
 		}
-		const steps = this.#steps;
 		const resources = (reader.header(Header.flags) & BodyFlag.resources) === 0 ? undefined
 			: (this.#resources ??= new Resources(builder, this.#controlFlow, reader, origin, this.#moduleBody));
+		const due = (this.#due ??= this.#dueOperations(resources));
 		let height = this.#height;
 		while (reader.next()) {
-			const skip = this.#moduleBody?.skip.get(reader.pc);
-			if (skip !== undefined) {
-				reader.seek(skip - 1);
-				continue;
-			}
-			const foldedEnum = this.#moduleBody?.enums?.get(reader.pc);
-			if (foldedEnum !== undefined) {
-				resources?.enter(reader.pc);
-				const value = emitModuleEnum(builder, foldedEnum, this.#declaration.names);
-				if (foldedEnum.following === undefined) {
-					stack[height++] = value;
-					reader.seek(foldedEnum.to - 1);
-				} else {
-					const slot = foldedEnum.declaration.slot;
-					const cell = this.#moduleBody?.cells.get(slot);
-					if (cell === undefined) locals.assign(locals, slot, value, foldedEnum.position, strict);
-					else emitModuleCellInitialize(builder, cell, NO_SOURCE, value);
-					reader.seek(foldedEnum.following.to - 1);
-				}
-				continue;
-			}
-			const embed = embeds?.get(reader.pc);
-			if (embed !== undefined && embedBindings !== undefined) {
-				const name = embed.request.local;
-				stack[height++] = emitModuleNameRead(builder, embedBindings.target(name), name,
-					embed.request.origin.start, GlobalRead.strict, reject);
-				reader.seek(embed.end - 1);
-				continue;
-			}
-			if (this.#spreadCalls) {
-				let args = this.#spreadArguments?.at(-1);
-				if (args?.after === reader.pc) {
-					const spread = args.spreadAt;
-					if (spread !== undefined)
-						this.#nameIterated(
-							origin + (!args.plan.directEval &&
-								args.plan.firstSpread === args.plan.arguments.length - 1
-								? args.plan.position : spread),
-							this.#textOf(0),
-						);
-					args.accept(stack[--height]!, origin);
-					if (args.first !== reader.pc) {
-						reader.seek(args.first - 1);
-						continue;
-					}
-				}
-				const written = this.#spreadCalls.beforeArguments.get(reader.pc);
-				if (written && written.pc !== args?.plan.pc) {
-					const plan = written.method || written.construct || written.directEval
-						? written : (this.#dynamic?.spread(reader, stack[height - 1]!, written) ?? written);
-					if (plan.method && plan.firstSpread === -1 && plan.arguments.length === 1 &&
-						this.#fastCalls?.has(stack[height - 1]!))
-						this.#nameCalled(origin + plan.position, this.#textOf(0));
-					args = new SpreadArguments(
-						builder, plan, origin,
-						plan.method ? stack[height - 2] :
-							plan.construct || plan.directEval ? undefined :
-								this.#dynamic?.receiver(stack[height - 1]!),
-						plan.construct ? this.#textOf(0) : undefined,
-					);
-					(this.#spreadArguments ??= []).push(args);
-					if (args.first !== reader.pc) {
-						reader.seek(args.first - 1);
-						continue;
-					}
-				}
-				if (args?.first === reader.pc) args.beginArgument();
-			}
-			const skipArgument = this.#spreadCalls?.skippedArguments.get(reader.pc);
-			if (skipArgument !== undefined) {
-				stack[height++] = 0;
-				reader.seek(skipArgument - 1);
-				continue;
+			if (due !== undefined && due[reader.pc] !== 0) {
+				this.#height = height;
+				const next = this.#comeBefore(resources);
+				height = this.#height;
+				if (next === false) continue;
+				if (next !== true) return next;
 			}
 			const { op, operand } = reader;
-			const due = steps?.get(reader.pc);
-			if (due !== undefined) {
-				const next = this.#step(due, resources);
-				if (next !== undefined) {
-					// The operation has its turn after its last step.
-					reader.seek(reader.pc - 1);
-					this.#height = height;
-					return next;
-				}
-			}
 			const position = origin + reader.position;
-			const chains = this.#spreadCalls?.methodChains.get(reader.pc);
-			if (chains !== undefined) {
-				const receivers = (this.#methodReceivers ??= new Map());
-				for (let index = chains.length - 1; index >= 0; index--) {
-					const { end, position } = chains[index]!;
-					const receiver = builder.newVariable();
-					builder.write(receiver, builder.emit(Op.Undefined, origin + position));
-					receivers.set(end, receiver);
-				}
-			}
-			resources?.enter(reader.pc);
 			switch (op) {
 				case HirOp.SmallInt:
 					stack[height++] = builder.number(operand, position);
@@ -1293,7 +1208,7 @@ class FunctionLowering implements PrivateScope {
 						if (
 							answers[~operand]!.kind === "global" &&
 							!isImmutableGlobal(name) &&
-							canCreateGlobal(reader, answers)
+							canCreateGlobal(reader, answers, false, this.#moduleBody?.targets)
 						)
 							exists = emitRuntime(builder, "hasGlobal", position, [
 								builder.emit(Op.String, position, builder.propertyName(name)),
@@ -1333,7 +1248,9 @@ class FunctionLowering implements PrivateScope {
 							origin + loopNamePosition(reader, this.#moduleBody!.repeatedVariables), storeAt, value, strict, reject);
 					else if (moduleCell !== undefined)
 						emitModuleCellInitialize(builder, moduleCell, NO_SOURCE, value);
-					else if (this.#formalValues !== undefined && operand < reader.header(Header.parameters))
+					// The `var`s of a static block in a default are among the parameters.
+					else if (this.#formalValues !== undefined && operand < reader.header(Header.parameters) &&
+						reader.isOwnLocal(operand))
 						locals.initialize(operand, value);
 					else if (
 						(reader.localKind(operand) === LocalKind.variable &&
@@ -1566,7 +1483,7 @@ class FunctionLowering implements PrivateScope {
 					const isTied =
 						reader.op === HirOp.InitializeBinding ||
 						(reader.op === HirOp.WriteBinding && reader.operand >= 0 &&
-							reader.localKind(reader.operand) === LocalKind.let);
+							reader.localKind(reader.operand) === LocalKind.let && locals.isSet(reader.operand));
 					const tied = isTied && !this.#moduleBody?.targets.has(reader.operand)
 						? reader.operand
 						: NONE;
@@ -1758,6 +1675,144 @@ class FunctionLowering implements PrivateScope {
 			}
 		}
 		return undefined;
+	}
+
+	/**
+	 * Marks the operations that something comes before which the operation itself doesn't say. Most
+	 * functions have none, and one that has some looks only there.
+	 */
+	#dueOperations(resources: Resources | undefined): Uint8Array | undefined {
+		const steps = this.#steps;
+		const module = this.#moduleBody;
+		const embeds = this.#declaration.placement.module?.embeds?.reads.get(this.#written.body);
+		if (steps === undefined && this.#spreadCalls === undefined && resources === undefined &&
+			module === undefined && embeds === undefined)
+			return undefined;
+		const due = new Uint8Array(this.#reader.header(Header.operations));
+		// An open call compares each operation to where its next argument starts or ends.
+		if (this.#spreadCalls !== undefined) return due.fill(1);
+		for (const at of [steps, module?.skip, module?.enums, embeds, resources?.starts])
+			if (at !== undefined) for (const pc of at.keys()) due[pc] = 1;
+		return due;
+	}
+
+	/**
+	 * Does what comes before the current operation. Returns the next function that has to be there
+	 * for it, or else whether the operation still has its turn.
+	 */
+	#comeBefore(resources: Resources | undefined): FunctionLowering | boolean {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const locals = this.#locals;
+		const origin = this.#origin;
+		const stack = this.#stack;
+		const { reject } = this.#declaration.placement;
+		const skip = this.#moduleBody?.skip.get(reader.pc);
+		if (skip !== undefined) {
+			reader.seek(skip - 1);
+			return false;
+		}
+		const foldedEnum = this.#moduleBody?.enums?.get(reader.pc);
+		if (foldedEnum !== undefined) {
+			resources?.enter(reader.pc);
+			const value = emitModuleEnum(builder, foldedEnum, this.#declaration.names);
+			if (foldedEnum.following === undefined) {
+				stack[this.#height++] = value;
+				reader.seek(foldedEnum.to - 1);
+			} else {
+				const slot = foldedEnum.declaration.slot;
+				const cell = this.#moduleBody?.cells.get(slot);
+				if (cell === undefined)
+					locals.assign(locals, slot, value, foldedEnum.position, this.#strict);
+				else emitModuleCellInitialize(builder, cell, NO_SOURCE, value);
+				reader.seek(foldedEnum.following.to - 1);
+			}
+			return false;
+		}
+		const embeds = this.#declaration.placement.module?.embeds;
+		const embed = embeds?.reads.get(this.#written.body)?.get(reader.pc);
+		if (embed !== undefined && embeds !== undefined) {
+			const name = embed.request.local;
+			stack[this.#height++] = emitModuleNameRead(builder, embeds.target(name), name,
+				embed.request.origin.start, GlobalRead.strict, reject);
+			reader.seek(embed.end - 1);
+			return false;
+		}
+		if (this.#spreadCalls !== undefined && !this.#passArgument(this.#spreadCalls)) return false;
+		const due = this.#steps?.get(reader.pc);
+		if (due !== undefined) {
+			const next = this.#step(due, resources);
+			if (next !== undefined) {
+				// The operation has its turn after its last step.
+				reader.seek(reader.pc - 1);
+				return next;
+			}
+		}
+		const chains = this.#spreadCalls?.methodChains.get(reader.pc);
+		if (chains !== undefined) {
+			const receivers = (this.#methodReceivers ??= new Map());
+			for (let index = chains.length - 1; index >= 0; index--) {
+				const { end, position } = chains[index]!;
+				const receiver = builder.newVariable();
+				builder.write(receiver, builder.emit(Op.Undefined, origin + position));
+				receivers.set(end, receiver);
+			}
+		}
+		resources?.enter(reader.pc);
+		return true;
+	}
+
+	/**
+	 * Takes the argument of a spread call that ends before the current operation, and starts the
+	 * one that begins with it. Returns whether the operation still has its turn.
+	 */
+	#passArgument(calls: SpreadCalls): boolean {
+		const reader = this.#reader;
+		const stack = this.#stack;
+		const origin = this.#origin;
+		let args = this.#spreadArguments?.at(-1);
+		if (args?.after === reader.pc) {
+			const spread = args.spreadAt;
+			if (spread !== undefined)
+				this.#nameIterated(
+					origin + (!args.plan.directEval &&
+						args.plan.firstSpread === args.plan.arguments.length - 1
+						? args.plan.position : spread),
+					this.#textOf(0),
+				);
+			args.accept(stack[--this.#height]!, origin);
+			if (args.first !== reader.pc) {
+				reader.seek(args.first - 1);
+				return false;
+			}
+		}
+		const written = calls.beforeArguments.get(reader.pc);
+		if (written && written.pc !== args?.plan.pc) {
+			const height = this.#height;
+			const plan = written.method || written.construct || written.directEval
+				? written : (this.#dynamic?.spread(reader, stack[height - 1]!, written) ?? written);
+			if (plan.method && plan.firstSpread === -1 && plan.arguments.length === 1 &&
+				this.#fastCalls?.has(stack[height - 1]!))
+				this.#nameCalled(origin + plan.position, this.#textOf(0));
+			args = new SpreadArguments(
+				this.#builder, plan, origin,
+				plan.method ? stack[height - 2] :
+					plan.construct || plan.directEval ? undefined :
+						this.#dynamic?.receiver(stack[height - 1]!),
+				plan.construct ? this.#textOf(0) : undefined,
+			);
+			(this.#spreadArguments ??= []).push(args);
+			if (args.first !== reader.pc) {
+				reader.seek(args.first - 1);
+				return false;
+			}
+		}
+		if (args?.first === reader.pc) args.beginArgument();
+		const skipped = calls.skippedArguments.get(reader.pc);
+		if (skipped === undefined) return true;
+		stack[this.#height++] = 0;
+		reader.seek(skipped - 1);
+		return false;
 	}
 
 	#setElement(object: number, key: number, value: number, position: number): void {

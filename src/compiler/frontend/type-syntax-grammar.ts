@@ -1,3 +1,4 @@
+import { ExpressionStack } from "./expressions-stack.ts";
 import { Rejection } from "./rejection.ts";
 import type { RejectionKind } from "./rejection.ts";
 import type { Scanner } from "./scanner.ts";
@@ -16,18 +17,62 @@ export interface TypeSyntaxHost {
 		| "rescanLessThan"
 		| "rescanTemplateContinuation"
 		| "reportInvalidTemplateEscape"
+		| "followsWord"
 	>;
 	mark(): void;
 	reset(): void;
 	commit(): void;
 	erase(start: number, end: number, replacement?: string): void;
 	reject(kind: RejectionKind, message: string, start: number, end: number): never;
+	parenFollower(): Token | undefined;
+	skipBrackets(): boolean;
 	erasedExpression(context: "assignment" | "heritage" | "arrow-body"): void;
 }
 
 const noMatch = new Error("Type syntax did not match");
 
-const MAX_TYPE_NESTING = 5_000;
+const TypeFrame = {
+	arguments: 0,
+	parameters: 1,
+	type: 2,
+	signature: 3,
+	binding: 4,
+	members: 5,
+	index: 6,
+	propertyName: 7,
+	property: 8,
+	functionResult: 9,
+	conditional: 10,
+	intersection: 11,
+	conditionalQuestion: 12,
+	conditionalColon: 13,
+	inferConstraint: 14,
+	postfix: 15,
+	indexClose: 16,
+	parenClose: 17,
+	argumentEnd: 18,
+	typeParameter: 19,
+	typeParameterDefault: 20,
+	typeParameterEnd: 21,
+	signatureStart: 22,
+	signatureParameter: 23,
+	signatureAnnotation: 24,
+	signatureParameterEnd: 25,
+	bindingItem: 26,
+	bindingProperty: 27,
+	bindingDefault: 28,
+	tupleItem: 29,
+	tupleItemEnd: 30,
+	templatePiece: 31,
+	templateSubstitutionEnd: 32,
+	memberEnd: 33,
+	mappedAlias: 34,
+	mappedValue: 35,
+	mappedEnd: 36,
+	indexResult: 37,
+	propertyAnnotation: 38,
+	propertyEnd: 39,
+} as const;
 
 /** A type is outside any async function for TypeScript, so `await` names one everywhere. */
 export function isTypeName(token: Token): boolean {
@@ -77,7 +122,9 @@ function isPrimitive(token: Token): boolean {
 export class TypeGrammar {
 	protected readonly scanner: TypeSyntaxHost["scanner"];
 	protected readonly host: TypeSyntaxHost;
-	#depth = 0;
+	readonly #frames = new ExpressionStack();
+	readonly #inferMarks = new ExpressionStack();
+	#annotated = false;
 	#guessing = 0;
 
 	constructor(host: TypeSyntaxHost) {
@@ -170,16 +217,6 @@ export class TypeGrammar {
 		this.unsupported("parameter property");
 	}
 
-	protected enter(): void {
-		if (this.#depth === MAX_TYPE_NESTING)
-			this.reject("limit", "TypeScript syntax nests too deeply");
-		this.#depth++;
-	}
-
-	protected leave(): void {
-		this.#depth--;
-	}
-
 	protected lookAhead<T>(read: () => T): T {
 		this.host.mark();
 		try {
@@ -244,23 +281,268 @@ export class TypeGrammar {
 	}
 
 	protected typeArgumentsRaw(): void {
-		this.scanner.rescanLessThan();
-		this.expect(Token.LessThan, "Expected '<' before type arguments");
-		do {
-			this.readType();
-		} while (this.take(Token.Comma) && !this.at(Token.GreaterThan));
-		this.expect(Token.GreaterThan, "Expected '>' after type arguments");
+		this.#run(TypeFrame.arguments);
 	}
 
 	protected typeParametersRaw(): void {
-		this.expect(Token.LessThan, "Expected '<' before type parameters");
-		do {
-			while (this.typeParameterModifier()) this.scan();
-			this.name("Expected a type parameter");
-			if (this.takeWord(Token.Extends)) this.readType();
-			if (this.take(Token.Equals)) this.readType();
-		} while (this.take(Token.Comma) && !this.at(Token.GreaterThan));
-		this.expect(Token.GreaterThan, "Expected '>' after type parameters");
+		this.#run(TypeFrame.parameters);
+	}
+
+	protected readType(conditional = true, predicate = false): void {
+		this.#run(TypeFrame.type, Number(conditional) | (predicate ? 2 : 0));
+	}
+
+	protected signature(returnAnnotation = true, constructor = false): void {
+		this.#run(TypeFrame.signature, (returnAnnotation ? 1 : 0) | (constructor ? 2 : 0));
+	}
+
+	protected bindingPattern(): void {
+		this.#run(TypeFrame.binding);
+	}
+
+	protected typeMembers(): void {
+		this.#run(TypeFrame.members);
+	}
+
+	protected indexSignature(): void {
+		this.#run(TypeFrame.index);
+	}
+
+	protected propertyName(privateAllowed = false): void {
+		this.#run(TypeFrame.propertyName, Number(privateAllowed));
+	}
+
+	protected propertySignature(classMember = false): boolean {
+		this.#run(TypeFrame.property, Number(classMember));
+		return this.#annotated;
+	}
+
+	#run(step: number, flags = 0): void {
+		const frames = this.#frames;
+		const base = frames.length;
+		const guesses = this.#inferMarks;
+		const guessBase = guesses.length;
+		frames.push(flags, step);
+		try {
+			while (frames.length > base) {
+				try {
+					this.#step(frames.pop(), frames.pop());
+				} catch (error) {
+					if (
+						guesses.length === guessBase ||
+						(error !== noMatch &&
+							!(error instanceof Rejection && error.kind === "syntax"))
+					)
+						throw error;
+					frames.length = guesses.pop();
+					this.#guessing--;
+					this.host.reset();
+				}
+			}
+		} finally {
+			frames.length = base;
+			while (guesses.length > guessBase) {
+				guesses.pop();
+				this.#guessing--;
+				this.host.reset();
+			}
+		}
+	}
+
+	#step(step: number, flags: number): void {
+		const frames = this.#frames;
+		switch (step) {
+			case TypeFrame.type:
+				if ((flags & 2) !== 0 && this.#predicate()) return;
+				if (this.functionTypeStart()) {
+					if (this.takeWord(Token.Abstract))
+						this.expectWord(Token.New, "Expected 'new' after 'abstract'");
+					else this.takeWord(Token.New);
+					frames.push(0, TypeFrame.functionResult, 0, TypeFrame.signature);
+					return;
+				}
+				frames.push(flags & 1, TypeFrame.conditional);
+				this.#intersection(flags & 1, this.take(Token.Bar));
+				return;
+			case TypeFrame.intersection:
+				if (this.take(Token.Ampersand)) this.#operator(flags, true);
+				else if (this.take(Token.Bar)) this.#intersection(flags, true);
+				return;
+			case TypeFrame.conditional:
+				if (flags !== 0 && !this.lineBreak && this.takeWord(Token.Extends))
+					frames.push(0, TypeFrame.conditionalQuestion, 0, TypeFrame.type);
+				return;
+			case TypeFrame.conditionalQuestion:
+				this.expect(Token.Question, "Expected '?' in conditional type");
+				frames.push(0, TypeFrame.conditionalColon, 1, TypeFrame.type);
+				return;
+			case TypeFrame.conditionalColon:
+				this.expect(Token.Colon, "Expected ':' in conditional type");
+				frames.push(1, TypeFrame.type);
+				return;
+			case TypeFrame.inferConstraint:
+				this.#inferMarks.pop();
+				this.#guessing--;
+				if (flags !== 0 && this.at(Token.Question)) this.host.reset();
+				else this.host.commit();
+				return;
+			case TypeFrame.postfix:
+				this.#postfix(flags);
+				return;
+			case TypeFrame.indexClose:
+				this.expect(Token.CloseBracket, "Expected ']' after indexed access type");
+				this.#postfix(flags);
+				return;
+			case TypeFrame.parenClose:
+				this.expect(Token.CloseParen, "Expected ')' after parenthesized type");
+				return;
+			case TypeFrame.arguments:
+				this.scanner.rescanLessThan();
+				this.expect(Token.LessThan, "Expected '<' before type arguments");
+				frames.push(0, TypeFrame.argumentEnd, 1, TypeFrame.type);
+				return;
+			case TypeFrame.argumentEnd:
+				if (this.take(Token.Comma) && !this.at(Token.GreaterThan))
+					frames.push(0, TypeFrame.argumentEnd, 1, TypeFrame.type);
+				else this.expect(Token.GreaterThan, "Expected '>' after type arguments");
+				return;
+			case TypeFrame.parameters:
+				this.expect(Token.LessThan, "Expected '<' before type parameters");
+				this.#typeParameter();
+				return;
+			case TypeFrame.typeParameter:
+				this.#typeParameter();
+				return;
+			case TypeFrame.typeParameterDefault:
+				if (this.take(Token.Equals))
+					frames.push(0, TypeFrame.typeParameterEnd, 1, TypeFrame.type);
+				else this.#typeParameterEnd();
+				return;
+			case TypeFrame.typeParameterEnd:
+				this.#typeParameterEnd();
+				return;
+			case TypeFrame.functionResult:
+				this.expect(
+					Token.EqualsGreaterThan,
+					"Expected '=>' in function or constructor type",
+				);
+				frames.push(3, TypeFrame.type);
+				return;
+			case TypeFrame.signature:
+				if (this.at(Token.LessThan))
+					frames.push(flags, TypeFrame.signatureStart, 0, TypeFrame.parameters);
+				else this.#signatureStart(flags);
+				return;
+			case TypeFrame.signatureStart:
+				this.#signatureStart(flags);
+				return;
+			case TypeFrame.signatureParameter:
+				this.#signatureParameter(flags);
+				return;
+			case TypeFrame.signatureAnnotation:
+				this.#signatureAnnotation(flags);
+				return;
+			case TypeFrame.signatureParameterEnd:
+				this.#signatureParameterEnd(flags);
+				return;
+			case TypeFrame.binding:
+				if (this.at(Token.OpenBrace) || this.at(Token.OpenBracket)) {
+					const object = this.at(Token.OpenBrace);
+					this.scan();
+					this.#bindingItem(Number(object));
+				} else this.name("Expected a binding name");
+				return;
+			case TypeFrame.bindingItem:
+				this.#bindingItem(flags);
+				return;
+			case TypeFrame.bindingProperty:
+				if (this.take(Token.Colon))
+					frames.push(flags & 1, TypeFrame.bindingDefault, 0, TypeFrame.binding);
+				else {
+					if ((flags & 2) === 0) this.fail("Expected ':' after binding property name");
+					this.#bindingDefault(flags & 1);
+				}
+				return;
+			case TypeFrame.bindingDefault:
+				this.#bindingDefault(flags);
+				return;
+			case TypeFrame.tupleItem:
+				this.#tupleItem();
+				return;
+			case TypeFrame.tupleItemEnd:
+				if ((flags & 2) === 0 && this.take(Token.Question)) flags |= 4;
+				if ((flags & 5) === 5) this.fail("A tuple rest element cannot be optional");
+				if (this.take(Token.Comma)) this.#tupleItem();
+				else this.expect(Token.CloseBracket, "Expected ']' after tuple type");
+				return;
+			case TypeFrame.templatePiece:
+				this.#templatePiece();
+				return;
+			case TypeFrame.templateSubstitutionEnd:
+				if (!this.at(Token.CloseBrace))
+					this.fail("Expected '}' in template literal type");
+				this.scanner.rescanTemplateContinuation();
+				this.#templatePiece();
+				return;
+			case TypeFrame.members:
+				this.#member();
+				return;
+			case TypeFrame.memberEnd:
+				this.memberEnd();
+				this.#member();
+				return;
+			case TypeFrame.mappedAlias:
+				if (this.takeWord(Token.As))
+					frames.push(0, TypeFrame.mappedValue, 1, TypeFrame.type);
+				else this.#mappedValue();
+				return;
+			case TypeFrame.mappedValue:
+				this.#mappedValue();
+				return;
+			case TypeFrame.mappedEnd:
+				this.memberEnd();
+				this.expect(Token.CloseBrace, "Expected '}' after mapped type");
+				return;
+			case TypeFrame.index:
+				this.scan();
+				this.name("Expected an index parameter");
+				this.expect(Token.Colon, "Expected ':' after index parameter name");
+				frames.push(0, TypeFrame.indexResult, 1, TypeFrame.type);
+				return;
+			case TypeFrame.indexResult:
+				this.expect(Token.CloseBracket, "Expected ']' after index parameter");
+				this.expect(Token.Colon, "Expected a return type for index signature");
+				frames.push(1, TypeFrame.type);
+				return;
+			case TypeFrame.propertyName:
+				this.#propertyName(flags !== 0);
+				return;
+			case TypeFrame.property:
+				this.#property(flags !== 0);
+				return;
+			case TypeFrame.propertyAnnotation:
+				this.#propertyAnnotation(flags);
+				return;
+			case TypeFrame.propertyEnd:
+				this.#annotated = true;
+				return;
+			default:
+				throw new Error("Unknown TypeScript grammar continuation");
+		}
+	}
+
+	#typeParameter(): void {
+		while (this.typeParameterModifier()) this.scan();
+		this.name("Expected a type parameter");
+		if (this.takeWord(Token.Extends))
+			this.#frames.push(0, TypeFrame.typeParameterDefault, 1, TypeFrame.type);
+		else this.#step(TypeFrame.typeParameterDefault, 0);
+	}
+
+	#typeParameterEnd(): void {
+		if (this.take(Token.Comma) && !this.at(Token.GreaterThan))
+			this.#frames.push(0, TypeFrame.typeParameter);
+		else this.expect(Token.GreaterThan, "Expected '>' after type parameters");
 	}
 
 	private typeParameterModifier(): boolean {
@@ -273,89 +555,70 @@ export class TypeGrammar {
 		);
 	}
 
-	protected readType(conditional = true, predicate = false): void {
-		this.enter();
-		try {
-			if (predicate && this.predicate()) return;
-			if (this.functionTypeStart()) {
-				this.functionType();
-				return;
-			}
-			const leading = this.take(Token.Bar);
-			this.intersection(leading, conditional);
-			while (this.take(Token.Bar)) this.intersection(true, conditional);
-			if (conditional && !this.lineBreak && this.takeWord(Token.Extends)) {
-				this.readType(false);
-				this.expect(Token.Question, "Expected '?' in conditional type");
-				this.readType();
-				this.expect(Token.Colon, "Expected ':' in conditional type");
-				this.readType();
-			}
-		} catch (error) {
-			if (
-				error instanceof RangeError &&
-				error.message === "Maximum call stack size exceeded" &&
-				this.#depth > 100
-			)
-				this.reject("limit", "TypeScript type nesting exceeded the parser stack");
-			throw error;
-		} finally {
-			this.leave();
-		}
-	}
-
-	private intersection(afterBar: boolean, conditional: boolean): void {
+	#intersection(flags: number, afterBar: boolean): void {
 		const leading = this.take(Token.Ampersand);
-		this.typeOperator(afterBar || leading, conditional);
-		while (this.take(Token.Ampersand)) this.typeOperator(true, conditional);
+		this.#operator(flags, afterBar || leading);
 	}
 
-	private typeOperator(afterSeparator: boolean, conditional: boolean): void {
+	#operator(flags: number, afterSeparator: boolean): void {
+		const frames = this.#frames;
+		frames.push(flags, TypeFrame.intersection);
 		if (afterSeparator && this.functionTypeStart())
 			this.fail("Parenthesize a function or constructor type in a union or intersection");
 		while (this.takeWord(Token.Keyof));
-		if (this.takeWord(Token.Readonly)) {
-			if (!this.postfixType()) this.fail("'readonly' requires an array or tuple type");
-		} else if (this.takeWord(Token.Unique)) {
+		if (this.takeWord(Token.Unique)) {
 			this.expectWord(Token.Symbol, "Expected 'symbol' after 'unique'");
-		} else if (this.takeWord(Token.Infer)) {
-			this.name("Expected an inferred type parameter");
-			if (this.word(Token.Extends))
-				this.guess(() => {
-					this.scan();
-					this.readType(false);
-					return !conditional || !this.at(Token.Question);
-				});
-		} else this.postfixType();
-	}
-
-	private postfixType(): boolean {
-		let arrayOrTuple = this.primaryType();
-		while (!this.lineBreak && this.take(Token.OpenBracket)) {
-			arrayOrTuple = this.at(Token.CloseBracket);
-			if (!arrayOrTuple) this.readType();
-			this.expect(Token.CloseBracket, "Expected ']' after indexed access type");
+			return;
 		}
-		return arrayOrTuple;
+		if (this.takeWord(Token.Infer)) {
+			this.name("Expected an inferred type parameter");
+			if (this.word(Token.Extends)) {
+				this.host.mark();
+				this.#guessing++;
+				this.#inferMarks.push(frames.length);
+				this.scan();
+				frames.push(flags, TypeFrame.inferConstraint, 0, TypeFrame.type);
+			}
+			return;
+		}
+		const readonly = this.takeWord(Token.Readonly);
+		this.#primary(readonly ? 2 : 0);
 	}
 
-	private primaryType(): boolean {
+	#postfix(flags: number): void {
+		while (!this.lineBreak && this.take(Token.OpenBracket)) {
+			if (!this.take(Token.CloseBracket)) {
+				this.#frames.push(flags & 2, TypeFrame.indexClose, 1, TypeFrame.type);
+				return;
+			}
+			flags |= 1;
+		}
+		if (flags === 2) this.fail("'readonly' requires an array or tuple type");
+	}
+
+	#primary(postfix: number): void {
+		const frames = this.#frames;
 		const token = this.token;
 		switch (token) {
 			case Token.OpenParen:
 				this.scan();
-				this.readType();
-				this.expect(Token.CloseParen, "Expected ')' after parenthesized type");
-				break;
+				frames.push(postfix, TypeFrame.postfix, 0, TypeFrame.parenClose);
+				frames.push(1, TypeFrame.type);
+				return;
 			case Token.OpenBrace:
-				this.objectType();
-				break;
+				this.scan();
+				frames.push(postfix, TypeFrame.postfix);
+				this.#objectType();
+				return;
 			case Token.OpenBracket:
-				this.tupleType();
-				return true;
+				this.scan();
+				frames.push(postfix | 1, TypeFrame.postfix);
+				this.#tupleItem();
+				return;
 			case Token.TemplateHead:
-				this.templateType();
-				break;
+				frames.push(postfix, TypeFrame.postfix);
+				this.#templatePiece();
+				return;
 			case Token.NoSubstitutionTemplate:
 				this.scanner.reportInvalidTemplateEscape();
 				this.scan();
@@ -363,11 +626,13 @@ export class TypeGrammar {
 			case Token.Typeof:
 				this.expectWord(Token.Typeof, "Expected unescaped 'typeof'");
 				if (this.word(Token.Import)) this.importType();
-				else this.reference(true);
-				break;
+				else this.entityName(true);
+				this.#referenceTail(postfix);
+				return;
 			case Token.Import:
 				this.importType();
-				break;
+				this.#referenceTail(postfix);
+				return;
 			case Token.Minus:
 				this.scan();
 				if (!this.at(Token.NumericLiteral) && !this.at(Token.BigIntLiteral))
@@ -389,21 +654,22 @@ export class TypeGrammar {
 			default:
 				if (isPrimitive(token)) {
 					this.scan();
-					if (this.at(Token.Dot)) {
-						this.qualifiedTail();
-						if (!this.lineBreak && this.angle()) this.typeArgumentsRaw();
-					}
-				} else this.reference();
+					if (!this.at(Token.Dot)) break;
+					this.qualifiedTail();
+				} else this.entityName();
+				this.#referenceTail(postfix);
+				return;
 		}
-		return false;
+		this.#postfix(postfix);
 	}
 
-	private reference(query = false): void {
-		this.entityName(query);
-		if (!this.lineBreak && this.angle()) this.typeArgumentsRaw();
+	#referenceTail(postfix: number): void {
+		if (!this.lineBreak && this.angle())
+			this.#frames.push(postfix, TypeFrame.postfix, 0, TypeFrame.arguments);
+		else this.#postfix(postfix);
 	}
 
-	private predicate(): boolean {
+	#predicate(): boolean {
 		if (
 			this.word(Token.Asserts) &&
 			this.lookAhead(() => {
@@ -413,19 +679,16 @@ export class TypeGrammar {
 		) {
 			this.scan();
 			if (!this.takeWord(Token.This)) this.name();
-			if (this.takeWord(Token.Is)) this.readType();
+			if (this.takeWord(Token.Is)) this.#frames.push(1, TypeFrame.type);
 			return true;
 		}
 		if (
 			(isTypeName(this.token) || this.word(Token.This)) &&
-			this.lookAhead(() => {
-				this.scan();
-				return !this.lineBreak && this.word(Token.Is);
-			})
+			this.scanner.followsWord("is", true)
 		) {
 			this.scan();
 			this.scan();
-			this.readType();
+			this.#frames.push(1, TypeFrame.type);
 			return true;
 		}
 		return false;
@@ -441,13 +704,7 @@ export class TypeGrammar {
 					this.scan();
 					if (this.at(Token.CloseParen) || this.at(Token.DotDotDot)) return true;
 					if (this.at(Token.OpenBrace) || this.at(Token.OpenBracket)) {
-						if (
-							!this.guess(() => {
-								this.bindingPattern();
-								return true;
-							})
-						)
-							return false;
+						if (!this.host.skipBrackets()) return false;
 					} else {
 						if (!isTypeName(this.token) && !this.at(Token.This)) return false;
 						this.scan();
@@ -467,119 +724,113 @@ export class TypeGrammar {
 		);
 	}
 
-	private functionType(): void {
-		if (this.takeWord(Token.Abstract))
-			this.expectWord(Token.New, "Expected 'new' after 'abstract'");
-		else this.takeWord(Token.New);
-		this.signature(false);
-		this.expect(Token.EqualsGreaterThan, "Expected '=>' in function or constructor type");
-		this.readType(true, true);
-	}
-
-	protected signature(returnAnnotation = true, constructor = false): void {
-		if (this.at(Token.LessThan)) this.typeParametersRaw();
+	#signatureStart(flags: number): void {
 		this.expect(Token.OpenParen, "Expected '(' before signature parameters");
-		let first = true;
-		while (!this.at(Token.CloseParen)) {
-			const rest = this.take(Token.DotDotDot);
-			if (isTypeModifier(this.token) && this.modifierFollower()) {
-				if (constructor) this.rejectParameterProperty();
-				this.fail("Unexpected modifier on a type signature parameter");
-			}
-			const isThis = this.word(Token.This);
-			if (isThis) {
-				if (!first || rest || constructor) this.fail("Unexpected 'this' parameter");
-				this.scan();
-			} else this.bindingPattern();
-			const optional = this.take(Token.Question);
-			if ((isThis || rest) && optional)
-				this.fail("Unexpected optional signature parameter");
-			if (this.take(Token.Colon)) this.readType();
-			else if (isThis) this.fail("Expected a type annotation on the 'this' parameter");
-			if (this.at(Token.Equals))
-				this.fail("A signature parameter cannot have an initializer");
-			first = false;
-			if (!this.take(Token.Comma)) break;
-			if (rest) this.fail("A rest parameter must be last");
-		}
-		this.expect(Token.CloseParen, "Expected ')' after signature parameters");
-		if (returnAnnotation && this.take(Token.Colon)) this.readType(true, true);
+		this.#signatureParameter(flags | 4);
 	}
 
-	protected bindingPattern(): void {
-		if (!this.at(Token.OpenBrace) && !this.at(Token.OpenBracket)) {
-			this.name("Expected a binding name");
+	#signatureParameter(flags: number): void {
+		if (this.at(Token.CloseParen)) {
+			this.#signatureClose(flags);
 			return;
 		}
-		this.enter();
-		try {
-			const object = this.at(Token.OpenBrace);
-			const close = object ? Token.CloseBrace : Token.CloseBracket;
-			this.scan();
-			while (!this.at(close)) {
-				if (!object && this.take(Token.Comma)) continue;
-				const rest = this.take(Token.DotDotDot);
-				if (object && !rest) {
-					const shorthand = isTypeName(this.token);
-					this.propertyName();
-					if (this.take(Token.Colon)) this.bindingPattern();
-					else if (!shorthand) this.fail("Expected ':' after binding property name");
-				} else this.bindingPattern();
-				if (this.take(Token.Equals)) {
-					if (rest) this.fail("A rest binding cannot have an initializer");
-					this.host.erasedExpression("assignment");
-				}
-				if (!this.take(Token.Comma)) break;
-				if (rest) this.fail("A rest binding must be last");
-			}
-			this.expect(
-				close,
-				object
-					? "Expected '}' after binding pattern"
-					: "Expected ']' after binding pattern",
+		if (this.take(Token.DotDotDot)) flags |= 8;
+		if (isTypeModifier(this.token) && this.modifierFollower()) {
+			if ((flags & 2) !== 0) this.rejectParameterProperty();
+			this.fail("Unexpected modifier on a type signature parameter");
+		}
+		if (this.takeWord(Token.This)) {
+			if ((flags & 14) !== 4) this.fail("Unexpected 'this' parameter");
+			this.#signatureAnnotation(flags | 16);
+		} else this.#frames.push(flags, TypeFrame.signatureAnnotation, 0, TypeFrame.binding);
+	}
+
+	#signatureAnnotation(flags: number): void {
+		if (this.take(Token.Question) && (flags & 24) !== 0)
+			this.fail("Unexpected optional signature parameter");
+		if (this.take(Token.Colon))
+			this.#frames.push(flags, TypeFrame.signatureParameterEnd, 1, TypeFrame.type);
+		else {
+			if ((flags & 16) !== 0)
+				this.fail("Expected a type annotation on the 'this' parameter");
+			this.#signatureParameterEnd(flags);
+		}
+	}
+
+	#signatureParameterEnd(flags: number): void {
+		if (this.at(Token.Equals))
+			this.fail("A signature parameter cannot have an initializer");
+		if (this.take(Token.Comma)) {
+			if ((flags & 8) !== 0) this.fail("A rest parameter must be last");
+			this.#frames.push(flags & 3, TypeFrame.signatureParameter);
+		} else this.#signatureClose(flags);
+	}
+
+	#signatureClose(flags: number): void {
+		this.expect(Token.CloseParen, "Expected ')' after signature parameters");
+		if ((flags & 1) !== 0 && this.take(Token.Colon)) this.#frames.push(3, TypeFrame.type);
+	}
+
+	#bindingItem(flags: number): void {
+		const object = flags !== 0;
+		const close = object ? Token.CloseBrace : Token.CloseBracket;
+		while (!object && this.take(Token.Comma));
+		if (this.take(close)) return;
+		if (this.take(Token.DotDotDot)) {
+			this.#frames.push(flags | 2, TypeFrame.bindingDefault, 0, TypeFrame.binding);
+		} else if (object) {
+			const shorthand = isTypeName(this.token);
+			this.#frames.push(
+				shorthand ? 3 : 1,
+				TypeFrame.bindingProperty,
+				0,
+				TypeFrame.propertyName,
 			);
-		} finally {
-			this.leave();
-		}
+		} else this.#frames.push(flags, TypeFrame.bindingDefault, 0, TypeFrame.binding);
 	}
 
-	private tupleType(): void {
-		this.scan();
-		while (!this.at(Token.CloseBracket)) {
-			const rest = this.take(Token.DotDotDot);
-			const labeled =
-				isIdentifierOrKeyword(this.token) &&
-				this.lookAhead(() => {
-					this.scan();
-					this.take(Token.Question);
-					return this.at(Token.Colon);
-				});
-			let optional = false;
-			if (labeled) {
-				this.scan();
-				optional = this.take(Token.Question);
-				this.scan(); // colon, confirmed by the lookahead
-			}
-			this.readType();
-			if (!labeled) optional = this.take(Token.Question);
-			if (rest && optional) this.fail("A tuple rest element cannot be optional");
-			if (!this.take(Token.Comma)) break;
+	#bindingDefault(flags: number): void {
+		if (this.take(Token.Equals)) {
+			if ((flags & 2) !== 0) this.fail("A rest binding cannot have an initializer");
+			this.host.erasedExpression("assignment");
 		}
-		this.expect(Token.CloseBracket, "Expected ']' after tuple type");
+		if (this.take(Token.Comma)) {
+			if ((flags & 2) !== 0) this.fail("A rest binding must be last");
+			this.#frames.push(flags, TypeFrame.bindingItem);
+		} else if ((flags & 1) !== 0)
+			this.expect(Token.CloseBrace, "Expected '}' after binding pattern");
+		else this.expect(Token.CloseBracket, "Expected ']' after binding pattern");
 	}
 
-	private templateType(): void {
-		for (;;) {
-			this.scanner.reportInvalidTemplateEscape();
-			if (this.at(Token.TemplateTail)) {
+	#tupleItem(): void {
+		if (this.take(Token.CloseBracket)) return;
+		const rest = this.take(Token.DotDotDot);
+		const labeled =
+			isIdentifierOrKeyword(this.token) &&
+			this.lookAhead(() => {
 				this.scan();
-				return;
-			}
+				this.take(Token.Question);
+				return this.at(Token.Colon);
+			});
+		let optional = false;
+		if (labeled) {
 			this.scan();
-			this.readType();
-			if (!this.at(Token.CloseBrace)) this.fail("Expected '}' in template literal type");
-			this.scanner.rescanTemplateContinuation();
+			optional = this.take(Token.Question);
+			this.scan();
 		}
+		this.#frames.push(
+			Number(rest) | (labeled ? 2 : 0) | (optional ? 4 : 0),
+			TypeFrame.tupleItemEnd,
+			1,
+			TypeFrame.type,
+		);
+	}
+
+	#templatePiece(): void {
+		this.scanner.reportInvalidTemplateEscape();
+		if (this.take(Token.TemplateTail)) return;
+		this.scan();
+		this.#frames.push(0, TypeFrame.templateSubstitutionEnd, 1, TypeFrame.type);
 	}
 
 	private importType(): void {
@@ -596,7 +847,6 @@ export class TypeGrammar {
 		}
 		this.expect(Token.CloseParen, "Expected ')' after import type");
 		this.qualifiedTail();
-		if (!this.lineBreak && this.angle()) this.typeArgumentsRaw();
 	}
 
 	private attributeKeyword(): void {
@@ -624,9 +874,12 @@ export class TypeGrammar {
 		return isIdentifierOrKeyword(this.token) || this.at(Token.StringLiteral);
 	}
 
-	private objectType(): void {
-		this.scan();
-		if (
+	#objectType(): void {
+		const mapped =
+			(this.word(Token.Readonly) ||
+				this.at(Token.OpenBracket) ||
+				this.at(Token.Plus) ||
+				this.at(Token.Minus)) &&
 			this.lookAhead(() => {
 				if (this.take(Token.Plus) || this.take(Token.Minus)) {
 					if (!this.takeWord(Token.Readonly)) return false;
@@ -634,48 +887,45 @@ export class TypeGrammar {
 				if (!this.take(Token.OpenBracket) || !isTypeName(this.token)) return false;
 				this.scan();
 				return this.word(Token.In);
-			})
-		) {
-			this.mappedType();
+			});
+		if (!mapped) {
+			this.#member();
 			return;
 		}
-		this.typeMembers();
-	}
-
-	protected typeMembers(): void {
-		while (!this.take(Token.CloseBrace)) {
-			if (
-				this.at(Token.OpenParen) ||
-				this.at(Token.LessThan) ||
-				(this.word(Token.New) && this.signatureFollower())
-			) {
-				this.takeWord(Token.New);
-				this.signature();
-			} else {
-				if (this.word(Token.Readonly) && this.modifierFollower()) this.scan();
-				if (this.indexSignatureStart()) this.indexSignature();
-				else this.propertySignature();
-			}
-			this.memberEnd();
-		}
-	}
-
-	private mappedType(): void {
 		if (this.take(Token.Plus) || this.take(Token.Minus))
 			this.expectWord(Token.Readonly, "Expected 'readonly' after mapped type modifier");
 		else this.takeWord(Token.Readonly);
 		this.expect(Token.OpenBracket, "Expected '[' in mapped type");
 		this.name("Expected a mapped type parameter");
 		this.expectWord(Token.In, "Expected 'in' in mapped type");
-		this.readType();
-		if (this.takeWord(Token.As)) this.readType();
+		this.#frames.push(0, TypeFrame.mappedAlias, 1, TypeFrame.type);
+	}
+
+	#member(): void {
+		if (this.take(Token.CloseBrace)) return;
+		const frames = this.#frames;
+		frames.push(0, TypeFrame.memberEnd);
+		if (
+			this.at(Token.OpenParen) ||
+			this.at(Token.LessThan) ||
+			(this.word(Token.New) && this.signatureFollower())
+		) {
+			this.takeWord(Token.New);
+			frames.push(1, TypeFrame.signature);
+		} else {
+			if (this.word(Token.Readonly) && this.modifierFollower()) this.scan();
+			frames.push(0, this.indexSignatureStart() ? TypeFrame.index : TypeFrame.property);
+		}
+	}
+
+	#mappedValue(): void {
 		this.expect(Token.CloseBracket, "Expected ']' after mapped type parameter");
 		if (this.take(Token.Plus) || this.take(Token.Minus))
 			this.expect(Token.Question, "Expected '?' after mapped type modifier");
 		else this.take(Token.Question);
-		if (this.take(Token.Colon)) this.readType();
-		this.memberEnd();
-		this.expect(Token.CloseBrace, "Expected '}' after mapped type");
+		if (this.take(Token.Colon))
+			this.#frames.push(0, TypeFrame.mappedEnd, 1, TypeFrame.type);
+		else this.#step(TypeFrame.mappedEnd, 0);
 	}
 
 	protected modifierFollower(): boolean {
@@ -708,17 +958,7 @@ export class TypeGrammar {
 		);
 	}
 
-	protected indexSignature(): void {
-		this.scan();
-		this.name("Expected an index parameter");
-		this.expect(Token.Colon, "Expected ':' after index parameter name");
-		this.readType();
-		this.expect(Token.CloseBracket, "Expected ']' after index parameter");
-		this.expect(Token.Colon, "Expected a return type for index signature");
-		this.readType();
-	}
-
-	protected propertyName(privateAllowed = false): void {
+	#propertyName(privateAllowed: boolean): void {
 		if (this.take(Token.OpenBracket)) {
 			this.host.erasedExpression("assignment");
 			this.expect(Token.CloseBracket, "Expected ']' after computed property name");
@@ -729,7 +969,7 @@ export class TypeGrammar {
 		}
 	}
 
-	protected propertySignature(classMember = false): boolean {
+	#property(classMember: boolean): void {
 		const accessor =
 			(this.word(Token.Get) || this.word(Token.Set)) && this.modifierFollower();
 		if (accessor) this.scan();
@@ -738,16 +978,27 @@ export class TypeGrammar {
 			!accessor &&
 			this.word(Token.Constructor) &&
 			this.signatureFollower();
-		this.propertyName(classMember);
+		this.#frames.push(
+			Number(classMember) | (accessor ? 2 : 0) | (constructor ? 4 : 0),
+			TypeFrame.propertyAnnotation,
+			Number(classMember),
+			TypeFrame.propertyName,
+		);
+	}
+
+	#propertyAnnotation(flags: number): void {
 		const optional = this.take(Token.Question);
-		if (classMember && !optional) this.take(Token.Exclamation);
-		if (accessor || this.at(Token.OpenParen) || this.at(Token.LessThan)) {
-			this.signature(true, constructor);
-			return true;
-		}
-		if (!this.take(Token.Colon)) return false;
-		this.readType();
-		return true;
+		if ((flags & 1) !== 0 && !optional) this.take(Token.Exclamation);
+		if ((flags & 2) !== 0 || this.at(Token.OpenParen) || this.at(Token.LessThan)) {
+			this.#frames.push(
+				0,
+				TypeFrame.propertyEnd,
+				1 | ((flags & 4) >> 1),
+				TypeFrame.signature,
+			);
+		} else if (this.take(Token.Colon)) {
+			this.#frames.push(0, TypeFrame.propertyEnd, 1, TypeFrame.type);
+		} else this.#annotated = false;
 	}
 
 	protected memberEnd(): void {

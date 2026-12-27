@@ -67,6 +67,11 @@ export class Resources {
 		reader.seek(pc);
 	}
 
+	/** The operations that a scope starts before. */
+	get starts(): ReadonlyMap<number, unknown> {
+		return this.#before;
+	}
+
 	/** Starts the scopes before the operation at `pc`, but not those that start after `last`. */
 	enter(pc: number, last = Infinity): void {
 		const scopes = this.#before.get(pc);

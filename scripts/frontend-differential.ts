@@ -376,14 +376,43 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		name: "the engine and the candidate reject it",
 		covers: (input, found) =>
 			found.candidate.startsWith("rejects") &&
-			(found.control === "accepts" || isTyped(input)) &&
-			engineAccepts(input.goal, input.text, isTyped(input)) === false,
+			(found.control === "accepts"
+				? engineAccepts(input.goal, input.text, isTyped(input)) === false
+				: isTyped(input) && engineAccepts(input.goal, input.text, true) !== true),
+	},
+	{
+		name: "an overload of a generator is no TypeScript, though its types can be erased",
+		covers: (input, found, policy) => {
+			const text = withoutOverloads(input.text);
+			return (
+				isTyped(input) &&
+				found.candidate.startsWith("rejects") &&
+				text !== input.text &&
+				differenceOf({ ...input, text }, policy) === undefined
+			);
+		},
+	},
+	{
+		name: "the type eraser takes a case in parentheses for the head of an arrow",
+		covers: (input, found, policy) => {
+			const text = input.text.replace(/\bcase\s*(?=\()/g, "case 0, ");
+			return (
+				isTyped(input) &&
+				found.control.startsWith("rejects") &&
+				text !== input.text &&
+				differenceOf({ ...input, text }, policy) === undefined
+			);
+		},
 	},
 	{
 		name: "a file is a module as it can't be CommonJS",
 		covers: ({ text, ...input }, { path }) => {
 			if (path !== "$.goal") return false;
-			const isCommonJS = engineAccepts("commonjs", text, isTyped({ ...input, text }));
+			const isTypes = isTyped({ ...input, text });
+			const isCommonJS = engineAccepts("commonjs", text, isTypes);
+			// The two only differ in what they say of a file that is neither.
+			if (isCommonJS === false && engineAccepts("module", text, isTypes) === false)
+				return true;
 			const { format } = parseModuleGoal(input.file, text, "detect", new NameTable(0));
 			return isCommonJS !== undefined && isCommonJS === (format === "commonjs");
 		},
@@ -421,7 +450,7 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			differenceOf(input, policy, { ignoresNumbers: true }) === undefined,
 	},
 	{
-		name: "the variable of a for-in loop comes before those of its body",
+		name: "the body of a for-in loop comes before what it goes over",
 		covers: (input, _, policy) => {
 			const text = withoutKeyLoops(input);
 			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
@@ -488,8 +517,10 @@ function withoutCatchVariables(input: SourceInput): string | undefined {
 		if (clause.kind !== "CatchClause") continue;
 		for (const { kind, children } of spansIn(clause))
 			for (const child of children)
-				if (!/^For(?:In|Of)Statement$/.test(kind) && isVariables(input, child))
-					text = `${text.slice(0, child.start)}0, ${text.slice(child.start + 3)}`;
+				if (isVariables(input, child)) {
+					const start = /^For(?:In|Of)Statement$/.test(kind) ? "   " : "0, ";
+					text = `${text.slice(0, child.start)}${start}${text.slice(child.start + 3)}`;
+				}
 	}
 	return text === input.text ? undefined : text;
 }
@@ -518,7 +549,18 @@ function withoutNamedFunctions(input: SourceInput): string | undefined {
 	return functions.size === 0 ? undefined : text;
 }
 
-/** The program with `of` for the `in` of each loop that declares variables twice over. */
+/** The program without the `*` of each generator that has no body. */
+function withoutOverloads(text: string): string {
+	return text.replace(
+		/(\bfunction\s*|[{;}]\s*)\*(?=\s*[\w$]+\s*\([^(){}]*\)\s*(?::[^{}=;]*)?(?:[;}\n]|$))/g,
+		"$1 ",
+	);
+}
+
+/**
+ * The program with `of` for the `in` of each loop where the order of its parts matters: with
+ * variables or templates both in its body and ahead of that.
+ */
 function withoutKeyLoops(input: SourceInput): string | undefined {
 	const root = readSyntaxFor(input.file, input.goal)(input.text);
 	if (root === undefined) return undefined;
@@ -528,7 +570,12 @@ function withoutKeyLoops(input: SourceInput): string | undefined {
 		if (kind !== "ForInStatement") continue;
 		const part = (field: string) => children.find((child) => child.field === field)!;
 		const [left, right, body] = [part("left"), part("right"), part("body")];
-		if (!isVariable(left) || !spansIn(body).some(isVariable)) continue;
+		const isTagged = ({ kind }: SyntaxSpan) => kind === "TaggedTemplateExpression";
+		const matters =
+			(isVariable(left) && spansIn(body).some(isVariable)) ||
+			([left, right].some((ahead) => spansIn(ahead).some(isTagged)) &&
+				spansIn(body).some(isTagged));
+		if (!matters) continue;
 		const between = text.slice(left.end, right.start).replace(/\bin\b/, "of");
 		text = text.slice(0, left.end) + between + text.slice(right.start);
 	}

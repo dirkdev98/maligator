@@ -99,6 +99,15 @@ export const Before = {
 const reservedOperators: ReadonlyArray<string> =
 	"case delete do else in instanceof new return throw typeof void".split(" ");
 const reservedOperatorWords: ReadonlySet<string> = new Set(reservedOperators);
+/** Those after which an `of` is a name. */
+const wordsBeforeNames: ReadonlySet<string> = new Set([
+	...reservedOperators,
+	"class",
+	"extends",
+	"function",
+]);
+/** The words that are an operator in some functions and a name in others. */
+const contextualOperatorWords: ReadonlySet<string> = new Set(["await", "yield"]);
 /** Also those that can be names, which a `/` rarely comes after. */
 const operatorWords: ReadonlySet<string> = new Set([
 	...reservedOperators,
@@ -490,7 +499,15 @@ export class Scanner {
 				at = wordEnd(text, start);
 				if (head && before !== Before.operator) {
 					const operator = this.iterationOperator(start, at);
-					if (operator !== undefined && !this.isWordOf(reservedOperatorWords, before))
+					if (
+						operator !== undefined &&
+						!this.isWordOf(wordsBeforeNames, before) &&
+						// What a loop goes over starts with none of these.
+						!(
+							";,)=".includes(text.charAt(this.skipTrivia(at))) &&
+							this.isWordOf(contextualOperatorWords, before)
+						)
+					)
 						return this.skimmed(start, at - start, operator);
 				}
 				before = start;
@@ -593,15 +610,29 @@ export class Scanner {
 		return this.text.charCodeAt(this.pos - 1) === 123;
 	}
 
+	/** Whether the next unescaped word spells a contextual keyword. */
+	followsWord(word: string, sameLine: boolean): boolean {
+		const flags = this.flags;
+		const at = this.skipTrivia(this.pos);
+		const lineBreak = this.hasPrecedingLineBreak();
+		this.flags = flags;
+		return (!sameLine || !lineBreak) && this.text.startsWith(word, at) &&
+			wordEnd(this.text, at) === at + word.length;
+	}
+
 	/**
-	 * What follows the bracket that a skim went on to, if it says what that closed: `=`, or `=>`
-	 * on the same line, or `.` for anything that goes on from a value.
+	 * What follows a skimmed bracket when it distinguishes a pattern, an arrow head,
+	 * a TypeScript signature or a continued value.
 	 */
-	follower(): Token | undefined {
+	follower(types = false): Token | undefined {
 		const { text } = this;
 		const at = this.skipTrivia(this.pos);
 		const next = text.charCodeAt(at + 1);
 		switch (text.charCodeAt(at)) {
+			case 58:
+				return types && this.token === Token.CloseParen ? Token.Colon : undefined;
+			case 123:
+				return types && this.token === Token.CloseParen ? Token.OpenBrace : undefined;
 			case 61: // =
 				if (next === 62)
 					return this.hasPrecedingLineBreak() ? undefined : Token.EqualsGreaterThan;

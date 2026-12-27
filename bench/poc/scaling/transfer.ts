@@ -1,7 +1,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { deserialize, serialize } from "node:v8";
-import { analyzeModule } from "../../../src/compiler/source.ts";
+import { analyzeModule } from "../../../src/compiler/analyzed-module.ts";
 import { JobHandler } from "../../../src/driver/job.ts";
 import { nativeTargetForPack, readPackManifest } from "../../../src/driver/pack.ts";
 import type { CompileRequest, JobReply } from "../../../src/driver/protocol.ts";
@@ -51,6 +51,7 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 				digest: sha256(source),
 				source,
 				previous: [],
+				candidateGoal: "module",
 				want: null,
 				facts: {},
 				output: { kind: "native", target },

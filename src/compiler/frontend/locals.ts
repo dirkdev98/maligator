@@ -83,14 +83,20 @@ export class Locals {
 		this.#reader = reader;
 		this.#enclosing = enclosing;
 		const count = reader.header(Header.locals);
-		const tdzParameters = reader.header(Header.flags) & (BodyFlag.parameterDefaults | BodyFlag.parameterPatterns)
-			? reader.header(Header.parameters)
-			: 0;
+		const tdzParameters =
+			reader.header(Header.flags) &
+			(BodyFlag.parameterDefaults | BodyFlag.parameterPatterns)
+				? reader.header(Header.parameters)
+				: 0;
 		let base = 0;
 		for (let slot = 0; slot < count; slot++) {
 			const variable = builder.newVariable();
 			if (slot === 0) base = variable;
-			if (slot < tdzParameters || isLexical(reader.localKind(slot)) || !reader.isOwnLocal(slot))
+			if (
+				slot < tdzParameters ||
+				isLexical(reader.localKind(slot)) ||
+				!reader.isOwnLocal(slot)
+			)
 				(this.#unset ??= new Uint8Array(count))[slot] = 1;
 		}
 		this.#base = base;
@@ -148,7 +154,9 @@ export class Locals {
 	}
 
 	/** Where the cell of a local is, for code that looks it up by its name. */
-	cell(slot: number): { readonly context: CaptureBinding; readonly slot: number } | undefined {
+	cell(
+		slot: number,
+	): { readonly context: CaptureBinding; readonly slot: number } | undefined {
 		return this.hasCell(slot)
 			? { context: this.share(this.#contexts![slot]! - 1), slot: this.#places![slot]! }
 			: undefined;
@@ -251,7 +259,8 @@ export class Locals {
 	/** Gives the `this` of a derived constructor, which `owner` has, what `super()` returned. */
 	bindReceiver(owner: Locals, slot: number, value: number, position: number): void {
 		if (!owner.hasCell(slot)) {
-			if (owner !== this) this.#fail(`it binds a copy of ${owner.#key(slot)}, which needs a cell`);
+			if (owner !== this)
+				this.#fail(`it binds a copy of ${owner.#key(slot)}, which needs a cell`);
 			this.#write(slot, value);
 			return;
 		}
@@ -339,6 +348,11 @@ export class Locals {
 				builder.write(variable, emitRuntime(builder, "copyContext", position, [context]));
 			}
 		}
+	}
+
+	/** Whether the function has given the local a value. */
+	isSet(slot: number): boolean {
+		return this.#unset?.[slot] !== 1;
 	}
 
 	/** Whether a local without a cell has its value by the time that the code of `user` runs. */
@@ -445,7 +459,8 @@ function declarationNumbers(
 		if (!isLexical(reader.localKind(slot)) && reader.isOwnLocal(slot))
 			seen[name] = numbers[slot] = own[name]! + 1;
 	}
-	const scopeOf = (slot: number) => (reader.isOwnLocal(slot) ? -1 : reader.localScope(slot));
+	const scopeOf = (slot: number) =>
+		reader.isOwnLocal(slot) ? -1 : reader.localScope(slot);
 	inner.sort((left, right) => scopeOf(left) - scopeOf(right));
 	for (const slot of inner) numbers[slot] = ++seen[reader.localName(slot)]!;
 	return numbers;

@@ -3,6 +3,7 @@ import { Checkpoints } from "../../src/compiler/frontend/columns.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { Scanner } from "../../src/compiler/frontend/scanner.ts";
+import { PatternProbe } from "../../src/compiler/frontend/statements-scan.ts";
 import { Token } from "../../src/compiler/frontend/tokens.ts";
 import { TypeEdits, TypeSyntax } from "../../src/compiler/frontend/type-syntax.ts";
 
@@ -16,6 +17,7 @@ function input(text: string) {
 	});
 	const edits = new TypeEdits();
 	const checkpoints = new Checkpoints();
+	const patterns = new PatternProbe(true);
 	const types = new TypeSyntax({
 		scanner,
 		mark() {
@@ -34,6 +36,12 @@ function input(text: string) {
 		},
 		erase(start, end, replacement) {
 			edits.add(start, end, replacement);
+		},
+		skipBrackets() {
+			return patterns.skipBrackets(scanner);
+		},
+		parenFollower() {
+			return patterns.afterParen(scanner, checkpoints);
 		},
 		reject(kind, message, start, end) {
 			throw new Rejection(kind, message, start, end);

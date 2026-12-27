@@ -1126,7 +1126,7 @@ export class Binder {
 			// That is only the last one, and what the loop assigns to comes before its head.
 			for (let op = from; op < head; op++)
 				if (
-					ASSIGNS[writer.op(op)] === 1 &&
+					(ASSIGNS[writer.op(op)] === 1 || writer.op(op) === HirOp.InitializeBinding) &&
 					writer.operand(op) === this.#rows[row + Row.slot]
 				)
 					return true;

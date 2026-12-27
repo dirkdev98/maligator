@@ -1,3 +1,4 @@
+import { ExpressionStack } from "./expressions-stack.ts";
 import { Token, TokenFlag } from "./tokens.ts";
 import {
 	isPropertyName,
@@ -7,9 +8,13 @@ import {
 } from "./type-syntax-grammar.ts";
 
 export class TypeDeclarations extends TypeGrammar {
+	readonly #namespaces = new ExpressionStack();
+
 	tryDeclaration(): boolean {
 		const start = this.start;
+		const base = this.#namespaces.length;
 		if (!this.declaration(false)) return false;
+		this.#namespaceMembers(base);
 		this.eraseStatement(start);
 		return true;
 	}
@@ -33,7 +38,9 @@ export class TypeDeclarations extends TypeGrammar {
 		if (this.word(Token.Function) || this.word(Token.Async))
 			return this.tryFunctionOverload(start, isDefault);
 		if (isDefault && !this.word(Token.Interface)) return false;
+		const base = this.#namespaces.length;
 		if (!this.erasedExport(false, undefined, start)) return false;
+		this.#namespaceMembers(base);
 		this.eraseStatement(start);
 		return true;
 	}
@@ -81,6 +88,17 @@ export class TypeDeclarations extends TypeGrammar {
 
 	/** The same for a method of a class that starts at `start`, from its name on. */
 	tryMemberOverload(start: number): boolean {
+		if (
+			!this.lookAhead(() => {
+				if (this.at(Token.OpenBracket)) {
+					if (!this.host.skipBrackets()) return false;
+				} else if (isPropertyName(this.token) || this.at(Token.PrivateName)) this.scan();
+				else return false;
+				this.take(Token.Question);
+				return this.#couldBeOverload();
+			})
+		)
+			return false;
 		return this.guess(() => {
 			const isConstructor = this.word(Token.Constructor) && this.signatureFollower();
 			this.propertyName(true);
@@ -92,10 +110,19 @@ export class TypeDeclarations extends TypeGrammar {
 	}
 
 	/** Signatures never introduce a JavaScript binding. */
-	tryFunctionOverload(
-start = this.start, anonymous = false): boolean {
+	tryFunctionOverload(start = this.start, anonymous = false): boolean {
 		const async = this.word(Token.Async);
 		if (!this.word(Token.Function) && !(async && this.peek(true) === Token.Function))
+			return false;
+		if (
+			!this.lookAhead(() => {
+				if (async) this.scan();
+				this.scan();
+				if (isTypeName(this.token)) this.scan();
+				else if (!anonymous) return false;
+				return this.#couldBeOverload();
+			})
+		)
 			return false;
 		return this.guess(() => {
 			if (async) this.scan();
@@ -103,6 +130,20 @@ start = this.start, anonymous = false): boolean {
 			if (!anonymous || isTypeName(this.token)) this.name("Expected a function name");
 			this.signature();
 			return this.tryOverload(start);
+		});
+	}
+
+	#couldBeOverload(): boolean {
+		if (this.at(Token.LessThan)) return true;
+		if (!this.at(Token.OpenParen)) return false;
+		const follower = this.host.parenFollower();
+		if (follower === Token.OpenBrace) return false;
+		if (follower !== Token.Colon) return true;
+		return !this.guess(() => {
+			if (!this.host.skipBrackets()) return false;
+			this.expect(Token.Colon, "Expected ':' before the return type");
+			this.readType(true, true);
+			return this.at(Token.OpenBrace);
 		});
 	}
 
@@ -189,7 +230,7 @@ start = this.start, anonymous = false): boolean {
 				this.namespaceBody(true);
 				return true;
 			case Token.Const:
-				if (this.peek(true) === Token.Enum) {
+				if (this.scanner.followsWord("enum", true)) {
 					if (!ambient) this.unsupported("enum");
 					this.scan();
 					this.enumDeclaration();
@@ -201,7 +242,7 @@ start = this.start, anonymous = false): boolean {
 				this.enumDeclaration();
 				return true;
 			case Token.Abstract:
-				if (!ambient || this.peek(true) !== Token.Class) return false;
+				if (!ambient || !this.scanner.followsWord("class", true)) return false;
 				this.scan();
 				this.ambientClass();
 				return true;
@@ -285,10 +326,21 @@ start = this.start, anonymous = false): boolean {
 	}
 
 	private namespaceBody(ambient: boolean, namespaceStart?: number): void {
-		this.enter();
+		this.expect(Token.OpenBrace, "Expected '{' for namespace body");
+		this.#namespaces.push(namespaceStart ?? -1, Number(ambient));
+	}
+
+	#namespaceMembers(base: number): void {
+		const namespaces = this.#namespaces;
 		try {
-			this.expect(Token.OpenBrace, "Expected '{' for namespace body");
-			while (!this.take(Token.CloseBrace)) {
+			while (namespaces.length > base) {
+				if (this.take(Token.CloseBrace)) {
+					namespaces.length -= 2;
+					continue;
+				}
+				const ambient = namespaces.at(-1) !== 0;
+				const start = namespaces.at(-2);
+				const namespaceStart = start < 0 ? undefined : start;
 				if (this.at(Token.EndOfFile)) this.fail("Expected '}' after namespace body");
 				if (this.at(Token.Semicolon)) {
 					if (namespaceStart !== undefined)
@@ -314,7 +366,7 @@ start = this.start, anonymous = false): boolean {
 				this.unsupported("namespace declaration", namespaceStart);
 			}
 		} finally {
-			this.leave();
+			namespaces.length = base;
 		}
 	}
 
@@ -387,7 +439,7 @@ start = this.start, anonymous = false): boolean {
 				if (this.word(Token.Function)) this.ambientFunction(true);
 				else if (
 					this.word(Token.Class) ||
-					(this.word(Token.Abstract) && this.peek(true) === Token.Class)
+					(this.word(Token.Abstract) && this.scanner.followsWord("class", true))
 				) {
 					this.takeWord(Token.Abstract);
 					this.ambientClass(true);

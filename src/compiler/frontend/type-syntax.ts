@@ -166,7 +166,7 @@ export class TypeSyntax extends TypeDeclarations {
 	}
 
 	tryAbstractClass(): boolean {
-		if (!this.word(Token.Abstract) || this.peek(true) !== Token.Class) return false;
+		if (!this.word(Token.Abstract) || !this.scanner.followsWord("class", true)) return false;
 		return this.eraseToken(Token.Abstract);
 	}
 
@@ -195,19 +195,17 @@ export class TypeSyntax extends TypeDeclarations {
 	/** A head probe runs before the surrounding parser opens a function or binds a formal. */
 	looksLikeArrow(conditionalArm = false): boolean {
 		if (!this.at(Token.LessThan) && !this.at(Token.OpenParen)) return false;
+		if (this.at(Token.OpenParen)) {
+			const follower = this.host.parenFollower();
+			if (follower !== Token.Colon) return follower === Token.EqualsGreaterThan;
+		}
 		return this.lookAhead(() =>
 			this.guess(() => {
 				if (this.at(Token.LessThan)) this.typeParametersRaw();
-				if (!this.take(Token.OpenParen)) return false;
-				while (!this.at(Token.CloseParen)) {
-					this.take(Token.DotDotDot);
-					this.bindingPattern();
-					this.take(Token.Question);
-					if (this.take(Token.Colon)) this.readType();
-					if (this.take(Token.Equals)) this.host.erasedExpression("assignment");
-					if (!this.take(Token.Comma)) break;
-				}
-				if (!this.take(Token.CloseParen)) return false;
+				if (!this.at(Token.OpenParen)) return false;
+				const follower = this.host.parenFollower();
+				if (follower === Token.EqualsGreaterThan) return true;
+				if (follower !== Token.Colon || !this.host.skipBrackets()) return false;
 				const hasReturnType = this.take(Token.Colon);
 				if (hasReturnType) this.readType(true, true);
 				if (this.lineBreak || !this.at(Token.EqualsGreaterThan)) return false;

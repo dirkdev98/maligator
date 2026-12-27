@@ -155,6 +155,40 @@ export function sealPlan(
 	return words;
 }
 
+/**
+ * The plan of the body of a module, which leaves out the statements in `skip` and treats some
+ * `var`s as `lexical`: they are there from the start of the body, like those of a `let`, and that
+ * is ahead of the first statement that is left.
+ */
+export function planInModule(
+	plan: ClosurePlan,
+	reader: BodyReader,
+	skip: ReadonlyMap<number, number>,
+	lexical?: ReadonlySet<number>,
+): ClosurePlan {
+	const isLexical = ({ slot }: Cell) => lexical?.has(slot) === true;
+	const start = plan.steps.find(
+		({ cells }) => cells.length > 0 && reader.isOwnLocal(cells[0]!.slot),
+	);
+	const cells = [...plan.variables.filter(isLexical), ...(start?.cells ?? [])];
+	if (cells.length === 0) return plan;
+	let at = 0;
+	for (let next = skip.get(at); next !== undefined; next = skip.get(at)) at = next;
+	return {
+		...plan,
+		variables: plan.variables.filter((cell) => !isLexical(cell)),
+		steps: [
+			{
+				functions: [],
+				...start,
+				at,
+				cells: cells.sort((left, right) => left.slot - right.slot),
+			},
+			...plan.steps.filter((step) => step !== start),
+		],
+	};
+}
+
 /** The plan in the body of `reader`, which most functions have none in. */
 export function planOf(reader: BodyReader): ClosurePlan {
 	const words = reader.planWords;

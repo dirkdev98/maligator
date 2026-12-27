@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DefinitionField } from "../../../src/compiler/abi.ts";
+import { analyzeModule } from "../../../src/compiler/analyzed-module.ts";
 import { emitFamily } from "../../../src/compiler/compile.ts";
 import type { EmittedFamily, TargetOptions } from "../../../src/compiler/compile.ts";
 import { familyInputs, programScope, solveProgram } from "../../../src/compiler/facts.ts";
-import { analyzeModule } from "../../../src/compiler/source.ts";
 import { decode } from "../../../src/compiler/x64/assembler.ts";
 import type { FamilyRecord, FrozenWorkload, Options } from "./records.ts";
 

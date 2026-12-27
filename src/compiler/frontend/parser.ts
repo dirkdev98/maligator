@@ -206,8 +206,6 @@ function isValue(shape: Shape): boolean {
 	return shape <= Shape.optional;
 }
 
-/** The former parser budget, retained while resident contexts still use nesting depth. */
-export const MAX_NESTING = 500;
 const MAX_TYPE_EXPRESSION_NESTING = 64;
 /** How many of those a function counts for, as it is an expression with statements in it. */
 const FUNCTION_LEVELS = 2;
@@ -611,6 +609,7 @@ class Parser {
 			const edits = (this.#typeEdits = new TypeEdits());
 			const checkpoints = this.#checkpoints;
 			const scanner = this.#scanner;
+			const patterns = (this.#patternProbe = new PatternProbe(true));
 			this.#types = new TypeSyntax({
 				scanner,
 				mark: () => {
@@ -626,6 +625,8 @@ class Parser {
 				},
 				commit: () => (checkpoints.length = checkpoints.pop()),
 				erase: (start, end, replacement) => edits.add(start, end, replacement),
+				parenFollower: () => patterns.afterParen(scanner, checkpoints),
+				skipBrackets: () => patterns.skipBrackets(scanner),
 				reject: (kind, message, start, end) => {
 					throw new Rejection(kind, message, start, end, true);
 				},
@@ -1698,6 +1699,9 @@ class Parser {
 		const { token, tokenStart: start, tokenEnd: end } = scanner;
 		if (!isPart && this.#skipTypeDeclaration()) {
 			if (this.#current.entry === start) this.#current.entry = scanner.tokenStart;
+			const scopes = this.#current.resourceScopes;
+			if (scopes !== undefined && scopes.at(-2) === start)
+				scopes[scopes.length - 2] = scanner.tokenStart;
 			return Grammar.done;
 		}
 		if (!isPart && this.#types?.tryAbstractClass()) {
@@ -2134,8 +2138,8 @@ class Parser {
 		return this.#accept(Token.Comma) ? this.#nextDeclaration(kind, statement) : Grammar.done;
 	}
 
-	#resourceOp(): ResourceOp | undefined {
-		if (this.#at(Token.Using)) return this.#startsDeclaration() ? HirOp.Using : undefined;
+	#resourceOp(inLoop = false): ResourceOp | undefined {
+		if (this.#at(Token.Using)) return this.#startsDeclaration(false, inLoop) ? HirOp.Using : undefined;
 		if (!this.#at(Token.Await)) return undefined;
 		const scanner = this.#scanner;
 		scanner.mark(this.#checkpoints);
@@ -2422,7 +2426,8 @@ class Parser {
 
 	#endPatternTarget(load: HirOp, at: number, targetAt: number, store: HirOp, key: number, name: number, parenthesized: boolean): number {
 		const writer = this.#writer;
-		const storeAt = load === HirOp.LoopValue ? at : targetAt;
+		const storeAt = load === HirOp.LoopValue && at < targetAt &&
+			this.#scanner.text.charCodeAt(at) !== 40 ? at : targetAt;
 		if (store === HirOp.WriteBinding || store === HirOp.SetBinding) {
 			if (storeAt !== targetAt || parenthesized) writer.emit(HirOp.BindingName, 0, targetAt);
 			this.#use(store, key, storeAt);
@@ -2547,7 +2552,7 @@ class Parser {
 	 * this line or the next, and `using` only a word on the same line. Where no declaration can
 	 * be, a line break ends a statement that is only `let`, but for a `[`.
 	 */
-	#startsDeclaration(isPart = false): boolean {
+	#startsDeclaration(isPart = false, inLoop = false): boolean {
 		const scanner = this.#scanner;
 		const isLet = this.#at(Token.Let);
 		if (!isLet && !this.#at(Token.Using)) return false;
@@ -2559,7 +2564,9 @@ class Parser {
 		const starts = isLet
 			? next === Token.OpenBracket ||
 				((isWord || next === Token.OpenBrace) && (isSameLine || !isPart))
-			: isWord && isSameLine;
+			: isWord && isSameLine &&
+				(!inLoop || next !== Token.Of || (scanner.flags & TokenFlag.Escaped) !== 0 ||
+					scanner.scan() === Token.Equals);
 		scanner.rewind(this.#checkpoints);
 		return starts;
 	}
@@ -2649,7 +2656,7 @@ class Parser {
 			this.#keyword();
 		}
 		this.#expect(Token.OpenParen);
-		const resource = this.#resourceOp();
+		const resource = this.#resourceOp(true);
 		const isLexical = resource !== undefined || this.#at(Token.Const) || this.#startsDeclaration();
 		const isVar = this.#at(Token.Var);
 		const iteration = (this.#patternProbe ??= new PatternProbe()).iteration(scanner, this.#checkpoints, isLexical || isVar);
@@ -2980,6 +2987,7 @@ class Parser {
 			);
 		labels.set(name, targets.length);
 		names.push(name);
+		if (name === this.#argumentsName) this.#current.mentionsArguments = true;
 		this.#labelName(name, start);
 		this.#scanner.scan();
 	}
@@ -4875,13 +4883,7 @@ class Parser {
 
 	/** The number of the private name at the current token, with its `#`. */
 	#privateName(): number {
-		const scanner = this.#scanner;
-		const { text, flags, tokenStart, tokenEnd } = scanner;
-		return this.#names.intern(
-			(flags & TokenFlag.Escaped) === 0
-				? text.slice(tokenStart, tokenEnd)
-				: `#${scanner.identifierName()}`,
-		);
+		return this.#scanner.name;
 	}
 
 	/** Takes a private name that is the key of an access, or one that an `in` looks for. */
@@ -5096,6 +5098,7 @@ class Parser {
 			(types !== undefined && this.#at(Token.LessThan));
 		let kind = isMethod && isPlain ? MemberKind.method : FIELD_MEMBERS[mode & 7]!;
 		if (key !== NO_NAME) {
+			if (key === this.#argumentsName) this.#current.mentionsArguments = true;
 			const text = this.#names.text(key);
 			const reject = (message: string) => {
 				throw new Rejection("syntax", message, keyStart, keyEnd);
