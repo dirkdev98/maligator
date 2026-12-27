@@ -56,47 +56,6 @@ MalValue mal_builtin_string_char_code_at_rope_in_bounds(
     MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, usize position
 );
 
-/** A flat or sliced string's code units, borrowed like typed-array bytes until a poll. */
-typedef struct MalStringUnitSpan {
-    const u8 *latin1;
-    const c16 *units;
-    u32 length;
-} MalStringUnitSpan;
-
-/**
- * A short rope, such as a header value assembled from a few parts, is flattened
- * in place when a loop region enters: the copy costs about as much as a few reads
- * through its leaves. A longer rope declines to the original loop, whose leaf cache
- * reads one that repeated appends keep extending without recopying it per entry.
- */
-#define MAL_STRING_UNIT_SPAN_FLATTEN_CODE_UNITS 256u
-
-/** Rope tail of `mal_string_unit_span`. Allocates but cannot collect. */
-bool mal_string_unit_span_rope(MalString *string, MalStringUnitSpan *span);
-
-/** The code units of a string a loop region reads, flattening a short rope. */
-static inline bool mal_string_unit_span(MalValue value, MalStringUnitSpan *span) {
-    if (!mal_value_is_string(value)) return false;
-    MalString *string = mal_value_to_string(value);
-    const MalString *flat = string;
-    usize offset = 0;
-    if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
-        flat = string->parent;
-        offset = string->slice_offset;
-    } else if (string->storage > MAL_STRING_STORAGE_DEPENDENT) {
-        return mal_string_unit_span_rope(string, span);
-    }
-    bool inline_units = flat->storage == MAL_STRING_STORAGE_INLINE;
-    *span = (MalStringUnitSpan) {
-        .latin1 = !flat->latin1 ? nullptr
-            : (inline_units ? mal_string_inline_latin1(flat) : flat->latin1_units) + offset,
-        .units = flat->latin1 ? nullptr
-            : (inline_units ? mal_string_inline_utf16(flat) : flat->code_units) + offset,
-        .length = string->length,
-    };
-    return true;
-}
-
 /** Flat in-range reads can finish inline. The caller handles ropes and conversion. */
 static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_at_flat(
     MalValue this_value, f64 position, MalValue *out
@@ -135,28 +94,6 @@ static inline __attribute__((always_inline)) MalValue mal_builtin_string_char_co
         return result;
     }
     return mal_builtin_string_char_code_at_rope_in_bounds(vm, cache, this_value, position);
-}
-
-/** Every `mal_builtin_string_char_code_at_cached_number` case off the flat path. */
-MalValue mal_builtin_string_char_code_at_cached_number_slow(
-    MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, f64 position
-);
-
-/** `mal_builtin_string_char_code_at_number` for generated sites, which keep a leaf
- * cache so repeated reads of one rope do not walk it from the root. */
-static inline __attribute__((always_inline)) MalValue mal_builtin_string_char_code_at_cached_number(
-    MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, f64 position
-) {
-    MalValue result;
-    if (mal_builtin_string_char_code_at_flat(this_value, position, &result)) return result;
-    // Cached leaves only cover in-range positions, so a hit needs no conversion.
-    if (position >= 0 && position < (f64) mal_string_length(mal_value_to_string(this_value))) {
-        if (mal_builtin_string_char_code_at_cached_leaf(vm, cache, this_value, (usize) position, &result)) {
-            return result;
-        }
-        return mal_builtin_string_char_code_at_rope_in_bounds(vm, cache, this_value, (usize) position);
-    }
-    return mal_builtin_string_char_code_at_cached_number_slow(vm, cache, this_value, position);
 }
 
 /** Identifies a callee as the unreplaced `String.prototype.charCodeAt`. */

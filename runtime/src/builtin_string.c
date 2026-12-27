@@ -1267,20 +1267,6 @@ static MalValue mal_builtin_string_prototype_char_code_at(MalVm *vm, MalValue th
 const MalNativeFunctionCallback mal_builtin_string_char_code_at_callback =
     mal_builtin_string_prototype_char_code_at;
 
-bool mal_string_unit_span_rope(MalString *string, MalStringUnitSpan *span) {
-    if (string->storage != MAL_STRING_STORAGE_CONS ||
-        string->length > MAL_STRING_UNIT_SPAN_FLATTEN_CODE_UNITS) {
-        return false;
-    }
-    MalStringSegment segment = mal_string_flat_segment(string);
-    *span = (MalStringUnitSpan) {
-        .latin1 = segment.latin1 ? segment.latin1_units : nullptr,
-        .units = segment.latin1 ? nullptr : segment.utf16_units,
-        .length = string->length,
-    };
-    return true;
-}
-
 MalValue mal_builtin_string_char_code_at_rope_in_bounds(
     MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, usize position
 ) {
@@ -1320,16 +1306,6 @@ MalValue mal_builtin_string_char_code_at_rope_in_bounds(
     MalValue result = mal_value_from_i32(mal_string_flat_code_unit_at(
         cache->leaf, cache->leaf_offset + position - cache->start));
     return result;
-}
-
-MalValue mal_builtin_string_char_code_at_cached_number_slow(
-    MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, f64 position
-) {
-    position = mal_ops_number_to_integer_or_infinity(position);
-    if (position < 0 || position >= (f64) mal_string_length(mal_value_to_string(this_value))) {
-        return mal_value_new_nan();
-    }
-    return mal_builtin_string_char_code_at_rope_in_bounds(vm, cache, this_value, (usize) position);
 }
 
 static MalValue mal_builtin_string_prototype_at(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
