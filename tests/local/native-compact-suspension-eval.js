@@ -46,7 +46,7 @@ if (
 	literalRestored.value !== literalSource ||
 	!literalRestored.done
 )
-	throw new Error("immutable literal changed across widening, collection or eval splice");
+	throw new Error("immutable literal changed across widening, collection or eval");
 console.log("compact-immutable-literal", literalResult, literalRestored.done);
 
 async function immortalLiteralAcrossAwait(gate) {
@@ -65,7 +65,7 @@ gc();
 releaseLiteral();
 literalPromise.then((text) => {
 	if (text !== "caf\u00e9")
-		throw new Error("immutable literal changed across await or eval splice");
+		throw new Error("immutable literal changed across await or eval");
 	console.log("compact-immutable-await", text);
 });
 
@@ -81,7 +81,5 @@ const bigintLiteral = bigintIterator.next().value;
 gc();
 const bigintRestored = bigintIterator.next();
 if (!bigintRestored.done || bigintRestored.value !== bigintLiteral)
-	throw new Error(
-		"immutable BigInt changed across suspension, collection or eval splice",
-	);
+	throw new Error("immutable BigInt changed across suspension, collection or eval");
 console.log("compact-immutable-bigint", String(bigintRestored.value));
