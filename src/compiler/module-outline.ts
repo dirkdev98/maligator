@@ -1,0 +1,195 @@
+import type { SourceOrigin } from "./abi.ts";
+import type { CallSites } from "./calls.ts";
+import type { Growth } from "./code-size.ts";
+import { privateEntries, requestsWithin } from "./entries.ts";
+import type { PrivateEntry } from "./entries.ts";
+import { addEntry, calleesWithin } from "./facts.ts";
+import { familySymbol } from "./graph.ts";
+import type { FamilyIr, PositionTable } from "./ir.ts";
+import type {
+	LoweredDeclaration,
+	LoweredSummary,
+	OptimizeDeclarationInputs,
+	optimizeDeclaration,
+} from "./lowered-declaration.ts";
+import type { AnalyzedModule, FamilySummary, ModuleShape } from "./source.ts";
+
+export type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
+
+export interface ModuleOutlineUnit {
+	readonly name: string;
+	readonly identity: string;
+	readonly origin: SourceOrigin;
+	reused: ReadonlyArray<LoweredSummary> | undefined;
+	optimized: OptimizedDeclaration | undefined;
+}
+
+export interface ModuleOutlineFinalization<Unit extends ModuleOutlineUnit> {
+	readonly shape: ModuleShape;
+	readonly text: string;
+	readonly units: ReadonlyArray<Unit>;
+	readonly inputs: OptimizeDeclarationInputs;
+	readonly work: AnalyzedModule["work"];
+	readonly requestCells: ReadonlyMap<string, number> | undefined;
+	readonly contradicted: ReadonlyArray<string> | undefined;
+	readonly reproduce: (unit: Unit) => OptimizedDeclaration;
+	readonly lap: ((stage: string) => void) | undefined;
+}
+
+const encoder = new TextEncoder();
+
+/** Reuse the previous summaries without their positions or their caller-selected private entries. */
+export function selectPendingDeclarations<Unit extends ModuleOutlineUnit>(
+	units: ReadonlyArray<Unit>,
+	previousSummaries: ReadonlyArray<FamilySummary> | undefined,
+): Array<Unit> {
+	const previous = new Map<string, Array<LoweredSummary>>();
+	for (const { origin: _origin, ...summary } of previousSummaries ?? []) {
+		if (summary.entry !== undefined) continue;
+		const group = previous.get(summary.declaration);
+		if (group) group.push(summary);
+		else previous.set(summary.declaration, [summary]);
+	}
+	for (const unit of units) {
+		const reused = previous.get(unit.identity);
+		if (reused) unit.reused = reused;
+	}
+	return units.filter((unit) => unit.reused === undefined);
+}
+
+export function describesCallsIn(
+	runtimeSource: boolean,
+	declarations: ReadonlyArray<LoweredDeclaration>,
+): boolean {
+	// A script without functions calls none whose description could change its code.
+	return (
+		!runtimeSource ||
+		declarations.some(({ families }) =>
+			[...families.values()].some(({ ir }) => ir.kind !== "module"),
+		)
+	);
+}
+
+/** Place every summary in the current revision, then resolve private entries across the module. */
+export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
+	{
+		shape,
+		text,
+		units,
+		inputs,
+		work,
+		requestCells,
+		contradicted,
+		reproduce,
+		lap,
+	}: ModuleOutlineFinalization<Unit>,
+	optimized: ReadonlyArray<OptimizedDeclaration>,
+): AnalyzedModule {
+	const { id, role, limits, digest } = inputs;
+	const unitOf = new Map<string, Unit>();
+	const entries = new Map<string, PrivateEntry>();
+	/** The family that a family's own operations and positions are kept under. */
+	const bodyOf = (name: string) => entries.get(name)?.family ?? name;
+	const families: Array<FamilySummary> = [];
+	let next = 0;
+	for (const unit of units) {
+		if (unit.reused === undefined) unit.optimized = optimized[next++]!;
+		for (const summary of unit.optimized?.summaries ?? unit.reused!) {
+			unitOf.set(summary.name, unit);
+			families.push({ ...summary, origin: unit.origin });
+		}
+	}
+	const outline = { ...shape, families };
+	const entryName = ({ family, fields, takes }: PrivateEntry) =>
+		`${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
+	const added = privateEntries(
+		families,
+		calleesWithin(outline),
+		limits,
+		(entry) => contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
+	);
+	const byName = new Map(
+		added.length > 0 ? families.map((base) => [base.name, base]) : [],
+	);
+	for (const entry of added) {
+		const base = byName.get(entry.family)!;
+		const { calls, ...shared } = base;
+		const name = entryName(entry);
+		addEntry(outline, {
+			...shared,
+			name,
+			symbol: familySymbol(id, role, name),
+			exported: false,
+			body:
+				digest?.(
+					encoder.encode(
+						JSON.stringify([
+							base.body,
+							entry.fields,
+							entry.signature,
+							entry.takes,
+							entry.kinds,
+							entry.whole,
+							entry.iterated,
+						]),
+					),
+				) ?? "",
+			...(calls?.requests === undefined
+				? {}
+				: { calls: { requests: requestsWithin(calls, entry) } }),
+			entry,
+		});
+		unitOf.set(name, unitOf.get(base.name)!);
+		entries.set(name, entry);
+	}
+
+	lap?.("summarize");
+	return {
+		outline,
+		...(requestCells ? { requestCells } : {}),
+		text,
+		largestCopy: limits.copy,
+		work,
+		family,
+		positions(name: string): PositionTable {
+			family(name);
+			return unitOf.get(name)!.optimized!.positions.get(bodyOf(name))!;
+		},
+		callSites(name: string): CallSites {
+			family(name);
+			return unitOf.get(name)!.optimized!.callSites.get(bodyOf(name)) ?? [];
+		},
+		revisits(name: string): number {
+			family(name);
+			return unitOf.get(name)!.optimized!.revisits.get(bodyOf(name))!;
+		},
+		growth(name: string): Growth {
+			family(name);
+			return unitOf.get(name)!.optimized!.growth.get(bodyOf(name))!;
+		},
+		entry(name: string): PrivateEntry | undefined {
+			return entries.get(name);
+		},
+		origin(name: string): SourceOrigin {
+			const unit = unitOf.get(name);
+			if (!unit) throw new Error(`${id} has no family ${name}`);
+			return unit.origin;
+		},
+	};
+
+	function family(name: string): FamilyIr {
+		const unit = unitOf.get(name);
+		if (!unit) throw new Error(`${id} has no family ${name}`);
+		if (unit.optimized === undefined) {
+			const result = reproduce(unit);
+			// The reused summaries chose this family's record key, so the body about to
+			// be emitted must be the one they describe.
+			if (JSON.stringify(result.summaries) !== JSON.stringify(unit.reused))
+				throw new Error(
+					`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
+				);
+			unit.optimized = result;
+		}
+		return unit.optimized.lowered.get(bodyOf(name))!;
+	}
+}

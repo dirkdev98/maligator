@@ -3,12 +3,7 @@ import type { ESTree, ParseError } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
-import {
-	PositionInitializer,
-	PositionName,
-	PrivateRefusal,
-	ScriptDeclaration,
-} from "./abi.ts";
+import { PositionName, PrivateRefusal, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { builtinOf } from "./builtins.ts";
 import type { CallSites, FamilyCalls } from "./calls.ts";
@@ -27,18 +22,45 @@ import {
 	isFunctionValue,
 	lexicalNames,
 } from "./captured-bindings.ts";
+import {
+	beginClass,
+	bindSuperReceiver,
+	emitClassBrand,
+	emitClassField,
+	emitClassKey,
+	emitClassMethod,
+	emitClassPrototype,
+	emitDerivedReturn,
+	emitNamedField,
+	emitPrivateAccessor,
+	emitPrivateCheck,
+	emitPrivateHas,
+	emitPrivateName,
+	emitPrivateRead,
+	emitPrivateRefusal,
+	emitPrivateWrite,
+	emitSuperBase,
+	emitSuperCall,
+	emitSuperGet,
+	emitSuperSet,
+	linkClass,
+	prepareSuperProperty,
+	recordClassInitializer,
+} from "./class-emission.ts";
+import type { SuperArguments, SuperReference } from "./class-emission.ts";
 import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CALLED_WITH_OBJECT } from "./constant-objects.ts";
 import type { ConstantObject, MemberReads } from "./constant-objects.ts";
 import { CompileError, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
+import { beginDisposal, finishDisposal, registerResource } from "./disposal-emission.ts";
+import type { DisposalKind, DisposalScope } from "./disposal-emission.ts";
 import {
 	EMBED_MODULE_PREFIX,
 	EMBED_REQUEST_PREFIX,
 	transformEmbedDeclarations,
 } from "./embed-declarations.ts";
-import { privateEntries, requestsWithin } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
 import { writeEnums } from "./enums.ts";
 import { traverseEstree } from "./estree-traversal.ts";
@@ -47,7 +69,7 @@ import type {
 	EvalScopeEnvironment,
 	EvalScopeLayout,
 } from "./eval-scope.ts";
-import { addEntry, calleesWithin, encodeConstant } from "./facts.ts";
+import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import { kindsGiven, namesReadLater } from "./first-reads.ts";
 import { runGrammar } from "./frontend-grammar.ts";
@@ -69,14 +91,19 @@ import {
 } from "./graph.ts";
 import type { DataType, ExportInterface, ModuleRole } from "./graph.ts";
 import {
-	BINARY_OPERATORS,
-	GlobalRead,
-	moduleCell,
-	NO_SOURCE,
-	Op,
-	ResumeMode,
-	Suspension,
-} from "./ir.ts";
+	appendArgumentMapping,
+	beginArguments,
+	captureInvocation,
+	emitInvocationValue,
+	emitParameterInput,
+	emitReceiver,
+	emitTailLoopJump,
+	emitTailParameter,
+	finishArguments,
+	readReceiverContext,
+	requireReceiver,
+} from "./invocation-emission.ts";
+import { BINARY_OPERATORS, GlobalRead, moduleCell, NO_SOURCE, Op } from "./ir.ts";
 import type {
 	FamilyHeader,
 	FamilyIr,
@@ -92,9 +119,6 @@ import {
 	emitArrayStep,
 	finishArrayIteration,
 	finishForOf,
-	iteratorClose,
-	iteratorField,
-	iteratorInvoke,
 } from "./iteration-emission.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
@@ -105,7 +129,6 @@ import { locate, optimizeDeclaration, relativePosition } from "./lowered-declara
 import type {
 	LoweredDeclaration,
 	LoweredFamily,
-	LoweredSummary,
 	OptimizeDeclarationInputs,
 } from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
@@ -130,6 +153,12 @@ import type {
 	ModuleTarget,
 	RejectName,
 } from "./module-names.ts";
+import {
+	describesCallsIn,
+	finalizeModuleOutline,
+	selectPendingDeclarations,
+} from "./module-outline.ts";
+import type { ModuleOutlineUnit, OptimizedDeclaration } from "./module-outline.ts";
 import { replaceModuleRequire } from "./module-require.ts";
 import {
 	canonicalHostSpecifier,
@@ -152,26 +181,16 @@ import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import {
 	beginCatch,
-	beginCleanup,
 	beginFinally,
 	beginTry,
-	completeNormally,
-	Completion,
-	createCatchProtection,
-	dispatchFinally,
 	emitJump,
 	emitThrow,
-	enterProtection,
 	finishTry,
-	landProtection,
-	leaveProtection,
 	routeReturn,
-	selectLanding,
 	suspend,
 	writeCompletion,
 } from "./protected-regions.ts";
 import type {
-	CatchProtection,
 	EmitReturn,
 	FinallyProtection,
 	JumpTarget,
@@ -188,8 +207,26 @@ import {
 	runtime,
 	singleArgumentMethodCall,
 } from "./runtime-operations.ts";
-import type { RuntimeName } from "./runtime-operations.ts";
+import { beginCachedSite, emitImportMeta, finishCachedSite } from "./site-emission.ts";
 import { emitRuntime, SsaBuilder } from "./ssa.ts";
+import {
+	beginAsync,
+	emitAsyncReturn,
+	emitGeneratorReturn,
+	emitGeneratorStart,
+	emitYield,
+	emitYieldDelegate,
+	finishAsync,
+} from "./suspension-emission.ts";
+import type { AsyncEntry } from "./suspension-emission.ts";
+import {
+	beginSwitch,
+	beginSwitchCase,
+	emitSwitchTest,
+	finishSwitch,
+	finishSwitchCase,
+	finishSwitchTests,
+} from "./switch-emission.ts";
 import { childFields } from "./syntax-children.ts";
 import { observeSyntax, syntaxProfile } from "./syntax-observation.ts";
 import type { ValueFlow } from "./value-flow.ts";
@@ -544,20 +581,12 @@ interface ScriptDeclarations {
 }
 
 /** A top-level declaration and everything its lowering produces. */
-interface LoweringUnit {
-	readonly name: string;
-	readonly identity: string;
-	/** Where the declaration starts, which its families' positions count from. */
-	readonly origin: SourceOrigin;
+interface LoweringUnit extends ModuleOutlineUnit {
 	/** The source offsets its statements span. */
 	readonly start: number;
 	readonly end: number;
 	readonly run: (context: ModuleContext, declaration: DeclarationOutput) => void;
-	reused: ReadonlyArray<LoweredSummary> | undefined;
-	optimized: OptimizedDeclaration | undefined;
 }
-
-type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 
 interface LoweredModule {
 	/** Returns the same module answer for a spelling after local and enclosing scopes miss. */
@@ -593,12 +622,7 @@ type Member =
 			/** Whether nothing but an object with the brand can be here. */
 			readonly branded?: boolean;
 	  }
-	| {
-			readonly kind: "super";
-			readonly object: number;
-			readonly receiver: number;
-			readonly key: number;
-	  };
+	| SuperReference;
 
 /** The functions that a private method or accessor stands for. */
 type PrivateFunctions<Value> = Partial<Record<"method" | "get" | "set", Value>>;
@@ -2217,21 +2241,8 @@ function lowerModule(
 	};
 	options.onShape?.(shape);
 
-	// Origins are where this revision places the declarations, never reused.
-	const previous = new Map<string, Array<LoweredSummary>>();
-	for (const { origin: _origin, ...summary } of options.previous ?? []) {
-		// Whether a function has a private entry is up to its callers in this revision.
-		if (summary.entry !== undefined) continue;
-		const group = previous.get(summary.declaration);
-		if (group) group.push(summary);
-		else previous.set(summary.declaration, [summary]);
-	}
 	const work = { declarations: 0, families: 0 };
-	for (const unit of units) {
-		const reused = previous.get(unit.identity);
-		if (reused) unit.reused = reused;
-	}
-	const pending = units.filter((unit) => unit.reused === undefined);
+	const pending = selectPendingDeclarations(units, options.previous);
 	lap?.("identify");
 	const lowered = lower(pending, lap);
 	const inputs: OptimizeDeclarationInputs = {
@@ -2255,7 +2266,7 @@ function lowerModule(
 		moduleTarget,
 		createdRequireSites,
 		inputs,
-		describesCalls: describesCallsIn(lowered),
+		describesCalls: describesCallsIn(runtimeSource, lowered),
 		lap,
 		outline,
 	};
@@ -2271,121 +2282,39 @@ function lowerModule(
 	}
 
 	function outline(optimized: ReadonlyArray<OptimizedDeclaration>): AnalyzedModule {
-		const unitOf = new Map<string, LoweringUnit>();
-		const entries = new Map<string, PrivateEntry>();
-		/** The family that a family's own operations and positions are kept under. */
-		const bodyOf = (name: string) => entries.get(name)?.family ?? name;
-		const families: Array<FamilySummary> = [];
-		let next = 0;
-		for (const unit of units) {
-			if (unit.reused === undefined) unit.optimized = optimized[next++]!;
-			for (const summary of unit.optimized?.summaries ?? unit.reused!) {
-				unitOf.set(summary.name, unit);
-				families.push({ ...summary, origin: unit.origin });
-			}
-		}
-		const outline = { ...shape, families };
-		const entryName = ({ family, fields, takes }: PrivateEntry) =>
-			`${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
-		const added = privateEntries(
-			families,
-			calleesWithin(outline),
-			limits,
-			(entry) =>
-				options.contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
+		const result = finalizeModuleOutline(
+			{
+				shape,
+				text: input,
+				units,
+				inputs,
+				work,
+				requestCells: loaded?.namespaces,
+				contradicted: options.contradicted,
+				reproduce,
+				lap,
+			},
+			optimized,
 		);
-		const byName = new Map(
-			added.length > 0 ? families.map((base) => [base.name, base]) : [],
-		);
-		for (const entry of added) {
-			const base = byName.get(entry.family)!;
-			const { calls, ...shared } = base;
-			const name = entryName(entry);
-			addEntry(outline, {
-				...shared,
-				name,
-				symbol: familySymbol(id, role, name),
-				exported: false,
-				body: digestOf(() => [
-					base.body,
-					entry.fields,
-					entry.signature,
-					entry.takes,
-					entry.kinds,
-					entry.whole,
-					entry.iterated,
-				]),
-				...(calls?.requests === undefined
-					? {}
-					: { calls: { requests: requestsWithin(calls, entry) } }),
-				entry,
-			});
-			unitOf.set(name, unitOf.get(base.name)!);
-			entries.set(name, entry);
-		}
-
-		lap?.("summarize");
 		frontend?.retainSource(input, text);
-		return {
-			outline,
-			...(loaded ? { requestCells: loaded.namespaces } : {}),
-			text: input,
-			largestCopy: limits.copy,
-			work,
-			family,
-			positions(name: string): PositionTable {
-				family(name);
-				return unitOf.get(name)!.optimized!.positions.get(bodyOf(name))!;
-			},
-			callSites(name: string): CallSites {
-				family(name);
-				return unitOf.get(name)!.optimized!.callSites.get(bodyOf(name)) ?? [];
-			},
-			revisits(name: string): number {
-				family(name);
-				return unitOf.get(name)!.optimized!.revisits.get(bodyOf(name))!;
-			},
-			growth(name: string): Growth {
-				family(name);
-				return unitOf.get(name)!.optimized!.growth.get(bodyOf(name))!;
-			},
-			entry(name: string): PrivateEntry | undefined {
-				return entries.get(name);
-			},
-			origin(name: string): SourceOrigin {
-				const unit = unitOf.get(name);
-				if (!unit) throw new Error(`${id} has no family ${name}`);
-				return unit.origin;
-			},
-		};
+		return result;
+	}
 
-		function family(name: string): FamilyIr {
-			const unit = unitOf.get(name);
-			if (!unit) throw new Error(`${id} has no family ${name}`);
-			if (unit.optimized === undefined) {
-				const batch = [unit];
-				const lap = stageProfile && stageTimer(stageProfile);
-				const declarations =
-					frontend === syntaxProfile
-						? lower(batch, lap)
-						: observeSyntax(frontend, lower, batch, lap);
-				const result = optimizeDeclaration(
-					declarations[0]!,
-					inputs,
-					describesCallsIn(declarations),
-					lap,
-				);
-				lap?.("summarize");
-				// The reused summaries chose this family's record key, so the body about to
-				// be emitted must be the one they describe.
-				if (JSON.stringify(result.summaries) !== JSON.stringify(unit.reused))
-					throw new Error(
-						`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
-					);
-				unit.optimized = result;
-			}
-			return unit.optimized.lowered.get(bodyOf(name))!;
-		}
+	function reproduce(unit: LoweringUnit): OptimizedDeclaration {
+		const batch = [unit];
+		const lap = stageProfile && stageTimer(stageProfile);
+		const declarations =
+			frontend === syntaxProfile
+				? lower(batch, lap)
+				: observeSyntax(frontend, lower, batch, lap);
+		const result = optimizeDeclaration(
+			declarations[0]!,
+			inputs,
+			describesCallsIn(runtimeSource, declarations),
+			lap,
+		);
+		lap?.("summarize");
+		return result;
 	}
 
 	function digestOf(value: () => unknown): string {
@@ -2526,16 +2455,6 @@ function lowerModule(
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		lap?.("ssa");
 		return declarations;
-	}
-
-	function describesCallsIn(declarations: ReadonlyArray<LoweredDeclaration>): boolean {
-		// A script without functions calls none whose description could change its code.
-		return (
-			!runtimeSource ||
-			declarations.some(({ families }) =>
-				[...families.values()].some(({ ir }) => ir.kind !== "module"),
-			)
-		);
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
@@ -5199,14 +5118,14 @@ function lexicalKind(kind: DeclarationKind): "let" | "const" | undefined {
 	return kind === "let" ? "let" : "const";
 }
 
-function disposalKind(kind: DeclarationKind): "using" | "await using" | undefined {
+function disposalKind(kind: DeclarationKind): DisposalKind | undefined {
 	return kind === "using" || kind === "await using" ? kind : undefined;
 }
 
 function scopeDisposal(
 	statements: ReadonlyArray<ESTree.Statement>,
-): DeclarationKind | undefined {
-	let kind: DeclarationKind | undefined;
+): DisposalKind | undefined {
+	let kind: DisposalKind | undefined;
 	for (const statement of statements) {
 		if (statement.type !== "VariableDeclaration") continue;
 		if (statement.kind === "await using") return statement.kind;
@@ -5337,10 +5256,10 @@ class FamilyLowering {
 	 */
 	#protections: ProtectionStack | undefined;
 	#resumedReturn: EmitReturn | undefined;
-	#disposeCapability: number | undefined;
+	#disposal: DisposalScope | undefined;
 	/** In an async function: its result promise and the handler that rejects it. */
-	#async: { readonly promise: number; readonly rescue: CatchProtection } | undefined;
-	#generator: { readonly async: boolean } | undefined;
+	#async: AsyncEntry | undefined;
+	#generator: "sync" | "async" | undefined;
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
 	/**
@@ -5518,7 +5437,7 @@ class FamilyLowering {
 			);
 			emitRuntime(this.builder, "publishSourceBuiltin", NO_SOURCE, [name, value]);
 		}
-		if (this.#async) this.#settle();
+		if (this.#async) finishAsync(this.builder, this.#protections!, this.#async);
 		this.#finish(false);
 	}
 
@@ -5828,7 +5747,7 @@ class FamilyLowering {
 			this.#declare(node.id.name, "const", false).functionName = true;
 			const position = node.start ?? 0;
 			const self = this.owner
-				? this.builder.emit(Op.Invocation, position, 1)
+				? emitInvocationValue(this.builder, "callee", position)
 				: this.builder.emit(
 						Op.FunctionValue,
 						position,
@@ -5841,7 +5760,7 @@ class FamilyLowering {
 		if (constructor?.constructorKind === "derived") {
 			const receiver = this.#declare("this", "let");
 			this.#receiverBinding = receiver;
-			this.#initialize("this", this.builder.emit(Op.This, node.start ?? 0));
+			this.#initialize("this", emitReceiver(this.builder, "direct", node.start ?? 0));
 		}
 		if (constructor?.constructorKind === "base")
 			this.#initializeInstance(constructor, this.#this(node.start ?? 0));
@@ -5858,13 +5777,12 @@ class FamilyLowering {
 			this.#declare("<receiver>", "const", false);
 			this.#initialize(
 				"<receiver>",
-				emitRuntime(this.builder, "sloppyThis", node.start ?? 0, [
-					this.builder.emit(Op.This, node.start ?? 0),
-				]),
+				emitReceiver(this.builder, "sloppy", node.start ?? 0),
 			);
 			this.#receiverBinding = this.#lookup("<receiver>");
 		}
-		if ("generator" in node && node.generator) this.#generator = { async: node.async };
+		if ("generator" in node && node.generator)
+			this.#generator = node.async ? "async" : "sync";
 		// Before the parameters, whose `require` reads the main module when it is created.
 		if (this.name === COMMONJS_WRAPPER && this.#context.entry)
 			emitRuntime(this.builder, "setMainModule", NO_SOURCE, [
@@ -5888,16 +5806,8 @@ class FamilyLowering {
 		}
 		this.#tailLoop = this.#startTailLoop(node);
 		this.#parameters(node);
-		if (this.#generator) {
-			const position = node.body?.start ?? 0;
-			suspend(
-				this.builder,
-				this.#protections,
-				this.builder.emit(Op.Undefined, position),
-				position,
-				Suspension.start,
-			);
-		}
+		if (this.#generator)
+			emitGeneratorStart(this.builder, this.#protections, node.body?.start ?? 0);
 		if (constructor?.defaultDerived) this.#constructSuper(node, [], true);
 		if (node.body?.type === "BlockStatement") {
 			this.#functionBody(node.body.body, node.params, bodyEval === true && separate);
@@ -5908,7 +5818,7 @@ class FamilyLowering {
 			}
 			this.#returnExpression(node.body, node.body.start ?? 0);
 		}
-		if (this.#async) this.#settle();
+		if (this.#async) finishAsync(this.builder, this.#protections!, this.#async);
 		this.#finish(exported);
 	}
 
@@ -5982,11 +5892,9 @@ class FamilyLowering {
 		else collect(body);
 		if (tails.size === 0 || (this.#receiver && readsInvocation(node))) return undefined;
 		const builder = this.builder;
-		const args = node.params.map((param, index) => {
-			const variable = builder.newVariable();
-			builder.write(variable, builder.emit(Op.Param, param.start ?? 0, index));
-			return variable;
-		});
+		const args = node.params.map((param, index) =>
+			emitTailParameter(builder, index, param.start ?? 0),
+		);
 		const header = builder.enterLoop(node.start ?? 0);
 		return { header, args, tails, constant };
 	}
@@ -6035,9 +5943,7 @@ class FamilyLowering {
 					return false;
 				const at = this.#positionOf(node);
 				const values = this.#values(node.arguments);
-				for (const [index, variable] of loop.args.entries())
-					builder.write(variable, values[index] ?? builder.emit(Op.Undefined, at));
-				builder.jump(loop.header, at);
+				emitTailLoopJump(builder, loop.header, loop.args, values, at);
 				return true;
 			}
 			case "ConditionalExpression": {
@@ -6070,38 +5976,8 @@ class FamilyLowering {
 		}
 	}
 
-	/**
-	 * Creates an async function's result promise and protects the rest of the body,
-	 * so that an exception rejects the promise instead of leaving the call.
-	 */
 	#startAsync(position: number): void {
-		const builder = this.builder;
-		const start = builder.newBlock();
-		builder.jump(start, position);
-		builder.seal(start);
-		builder.switchTo(start);
-		const promise = emitRuntime(this.builder, "asyncStart", position, []);
-		const rescue = createCatchProtection(builder);
-		enterProtection(builder, (this.#protections ??= []), rescue, position);
-		this.#async = { promise, rescue };
-	}
-
-	/** Ends an async function's body: completing resolves its promise with undefined, throwing rejects it. */
-	#settle(): void {
-		const builder = this.builder;
-		const { promise, rescue } = this.#async!;
-		if (!builder.terminated)
-			this.#return(builder.emit(Op.Undefined, NO_SOURCE), NO_SOURCE);
-		leaveProtection(builder, this.#protections!);
-		landProtection(builder, rescue, NO_SOURCE);
-		builder.seal(rescue.entry);
-		if (!builder.entered(rescue.entry)) return;
-		builder.switchTo(rescue.entry);
-		emitRuntime(this.builder, "asyncReject", NO_SOURCE, [
-			promise,
-			builder.read(rescue.thrown, NO_SOURCE),
-		]);
-		builder.emit(Op.Return, NO_SOURCE, promise);
+		this.#async = beginAsync(this.builder, (this.#protections ??= []), position);
 	}
 
 	#functionBody(
@@ -6184,13 +6060,14 @@ class FamilyLowering {
 
 	#finish(exported: boolean): void {
 		if (!this.builder.terminated) {
-			// A derived constructor returns `this` raw, empty before super(), for the
-			// construct seam to check in the caller's realm.
-			const value =
-				this.#classFunction?.constructorKind === "derived"
-					? this.#thisRaw(NO_SOURCE)
-					: this.builder.emit(Op.Undefined, NO_SOURCE);
-			this.builder.emit(Op.Return, NO_SOURCE, value);
+			if (this.#classFunction?.constructorKind === "derived")
+				emitDerivedReturn(this.builder, undefined, this.#thisRaw(NO_SOURCE), NO_SOURCE);
+			else
+				this.builder.emit(
+					Op.Return,
+					NO_SOURCE,
+					this.builder.emit(Op.Undefined, NO_SOURCE),
+				);
 		}
 		const lap = activeLoweringLap;
 		lap?.("ssa");
@@ -6246,15 +6123,13 @@ class FamilyLowering {
 					this.#declare(name, "param", mapped || undefined, mapped);
 			return {
 				target,
-				argument: this.#tailLoop
-					? this.builder.read(this.#tailLoop.args[index]!, position)
-					: rest
-						? this.builder.emit(Op.Rest, position, index)
-						: this.builder.current === 0
-							? // In order, since a CommonJS wrapper has set the main module by now.
-								this.builder.emit(Op.Param, position, index)
-							: // Field initializers run first and may have left the entry block.
-								this.builder.atEntry(Op.Param, position, index),
+				argument: emitParameterInput(
+					this.builder,
+					index,
+					rest,
+					position,
+					this.#tailLoop?.args[index],
+				),
 				initializer: param.type === "AssignmentPattern" ? param.right : undefined,
 				position,
 			};
@@ -6262,41 +6137,29 @@ class FamilyLowering {
 		if (needsArguments) {
 			const position = node.start ?? 0;
 			const builder = this.builder;
-			let args: number;
-			if (this.name === COMMONJS_WRAPPER) {
-				// The wrapper's require comes from the prepared module graph. Its
-				// unmapped arguments object must expose that same function.
-				const operands = formals.map(({ argument }) => argument);
-				args = builder.emit(
-					Op.Array,
-					position,
-					0,
-					builder.operandList(operands),
-					operands.length,
-				);
-			} else args = builder.emit(Op.Rest, position, 0);
-			const values = [
-				args,
-				builder.emit(Op.Boolean, position, Number(sloppyArguments)),
-				sloppyArguments
-					? this.builder.emit(Op.Invocation, position, 1)
-					: this.builder.emit(Op.Undefined, position),
-			];
+			const values = beginArguments(
+				builder,
+				sloppyArguments,
+				position,
+				this.name === COMMONJS_WRAPPER
+					? formals.map(({ argument }) => argument)
+					: undefined,
+			);
 			if (mapped) {
 				const names = params.flatMap(boundNames);
 				const last = new Map(names.map((name, index) => [name, index]));
 				for (const [index, name] of names.entries())
-					values.push(
+					appendArgumentMapping(
+						builder,
+						values,
 						index === last.get(name)
 							? this.#rawBinding(bindings.get(name)!, position)
-							: this.builder.emit(Op.Undefined, position),
+							: undefined,
+						position,
 					);
 			}
 			this.#declare("arguments", "let");
-			this.#initialize(
-				"arguments",
-				emitRuntime(this.builder, "argumentsObject", position, values),
-			);
+			this.#initialize("arguments", finishArguments(builder, values, position));
 		}
 		if (node.async && !this.#generator) this.#startAsync(node.start ?? 0);
 		for (const { target, argument, initializer, position } of formals) {
@@ -6553,12 +6416,13 @@ class FamilyLowering {
 		statements: ReadonlyArray<ESTree.Statement>,
 		prepare?: (statement: ESTree.Statement) => void,
 	): void {
-		this.#resourceScope(scopeDisposal(statements), statements[0]?.start ?? 0, () => {
-			for (const statement of statements) {
-				prepare?.(statement);
-				this.#statement(statement);
-			}
-		});
+		const disposal = scopeDisposal(statements);
+		const outer = this.#beginResourceScope(disposal, statements[0]?.start ?? 0);
+		for (const statement of statements) {
+			prepare?.(statement);
+			this.#statement(statement);
+		}
+		this.#finishResourceScope(disposal, outer);
 	}
 
 	#statement(statement: ESTree.Statement, labels?: ReadonlyArray<string>): void {
@@ -6595,12 +6459,15 @@ class FamilyLowering {
 				const value = statement.argument
 					? this.#expression(statement.argument)
 					: builder.emit(Op.Undefined, position);
-				this.#return(
-					statement.argument && this.#generator?.async
-						? suspend(this.builder, this.#protections, value, position)
-						: value,
-					position,
-				);
+				if (this.#generator)
+					emitGeneratorReturn(
+						builder,
+						this.#protections,
+						value,
+						this.#generator === "async" && statement.argument !== null,
+						position,
+					);
+				else this.#return(value, position);
 				return;
 			}
 			case "ThrowStatement": {
@@ -6701,33 +6568,31 @@ class FamilyLowering {
 						emitRuntime(this.builder, "copyContext", position, [prior]),
 					);
 				};
-				this.#resourceScope(
-					init?.type === "VariableDeclaration" ? init.kind : undefined,
-					position,
-					() => {
-						if (init?.type === "VariableDeclaration") this.#declaration(init);
-						else if (init) this.#expression(init);
-						nextIteration();
-						const header = builder.enterLoop(position);
-						const body = builder.newBlock();
-						const update = builder.newBlock();
-						const exit = builder.newBlock();
-						if (test) this.#condition(test, body, exit, position);
-						else builder.jump(body, position);
-						builder.seal(body);
-						builder.switchTo(body);
-						this.#loopBody(statement.body, exit, update, labels);
-						builder.jump(update, position);
-						builder.seal(update);
-						builder.switchTo(update);
-						nextIteration();
-						if (step) this.#expression(step);
-						builder.jump(header, position);
-						builder.seal(header);
-						builder.seal(exit);
-						builder.switchTo(exit);
-					},
-				);
+				const disposal =
+					init?.type === "VariableDeclaration" ? disposalKind(init.kind) : undefined;
+				const outer = this.#beginResourceScope(disposal, position);
+				if (init?.type === "VariableDeclaration") this.#declaration(init);
+				else if (init) this.#expression(init);
+				nextIteration();
+				const header = builder.enterLoop(position);
+				const body = builder.newBlock();
+				const update = builder.newBlock();
+				const exit = builder.newBlock();
+				if (test) this.#condition(test, body, exit, position);
+				else builder.jump(body, position);
+				builder.seal(body);
+				builder.switchTo(body);
+				this.#loopBody(statement.body, exit, update, labels);
+				builder.jump(update, position);
+				builder.seal(update);
+				builder.switchTo(update);
+				nextIteration();
+				if (step) this.#expression(step);
+				builder.jump(header, position);
+				builder.seal(header);
+				builder.seal(exit);
+				builder.switchTo(exit);
+				this.#finishResourceScope(disposal, outer);
 				this.#scopes.pop();
 				return;
 			}
@@ -6866,39 +6731,31 @@ class FamilyLowering {
 		this.#declareLexical(statements);
 		const functions = this.#declareFunctions(statements);
 		this.#makeFunctions(functions, functions.keys());
-		this.#resourceScope(scopeDisposal(statements), position, () => {
-			const exit = builder.newBlock();
-			const bodies = node.cases.map(() => builder.newBlock());
-			node.cases.forEach((switchCase, index) => {
-				if (switchCase.test === null) return;
-				const at = switchCase.test.start ?? position;
-				const matches = builder.emit(
-					Op.StrictEq,
-					at,
-					discriminant,
-					this.#expression(switchCase.test),
-				);
-				const next = builder.newBlock();
-				builder.branch(matches, bodies[index]!, next, at);
-				builder.seal(next);
-				builder.switchTo(next);
-			});
-			const fallback = node.cases.findIndex((switchCase) => switchCase.test === null);
-			builder.jump(fallback < 0 ? exit : bodies[fallback]!, position);
-			this.#loops.push({
-				break: { block: exit, depth: this.#protections?.length ?? 0 },
-				continue: this.#loops.at(-1)?.continue,
-			});
-			node.cases.forEach((switchCase, index) => {
-				builder.seal(bodies[index]!);
-				builder.switchTo(bodies[index]!);
-				for (const statement of switchCase.consequent) this.#statement(statement);
-				builder.jump(bodies[index + 1] ?? exit, position);
-			});
-			this.#loops.pop();
-			builder.seal(exit);
-			builder.switchTo(exit);
+		const disposal = scopeDisposal(statements);
+		const outer = this.#beginResourceScope(disposal, position);
+		const dispatch = beginSwitch(
+			builder,
+			discriminant,
+			node.cases.length,
+			this.#protections?.length ?? 0,
+			position,
+		);
+		node.cases.forEach((switchCase, index) => {
+			if (switchCase.test === null) return;
+			const at = switchCase.test.start ?? position;
+			emitSwitchTest(builder, dispatch, index, this.#expression(switchCase.test), at);
 		});
+		const fallback = node.cases.findIndex((switchCase) => switchCase.test === null);
+		finishSwitchTests(builder, dispatch, fallback);
+		this.#loops.push({ break: dispatch, continue: this.#loops.at(-1)?.continue });
+		node.cases.forEach((switchCase, index) => {
+			beginSwitchCase(builder, dispatch, index);
+			for (const statement of switchCase.consequent) this.#statement(statement);
+			finishSwitchCase(builder, dispatch, index);
+		});
+		this.#loops.pop();
+		finishSwitch(builder, dispatch);
+		this.#finishResourceScope(disposal, outer);
 		this.#scopes.pop();
 	}
 
@@ -7000,7 +6857,7 @@ class FamilyLowering {
 	#forOf(node: ESTree.ForOfStatement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = node.start ?? 0;
-		if (node.await && !this.#async && !this.#generator?.async) {
+		if (node.await && !this.#async && this.#generator !== "async") {
 			this.#reject(node, "unsupported top-level `for await`");
 			return;
 		}
@@ -7029,16 +6886,11 @@ class FamilyLowering {
 		);
 		this.#enterScope(node);
 		this.#markEvalScope([node.left, node.body]);
-		this.#resourceScope(kind, position, () => {
-			this.#bindLoopValue(target, kind, loop.value, left.start ?? position);
-			this.#loopBody(
-				node.body,
-				loop.breakTarget,
-				loop.continueTarget,
-				labels,
-				loop.depth,
-			);
-		});
+		const disposal = kind && disposalKind(kind);
+		const outer = this.#beginResourceScope(disposal, position);
+		this.#bindLoopValue(target, kind, loop.value, left.start ?? position);
+		this.#loopBody(node.body, loop.breakTarget, loop.continueTarget, labels, loop.depth);
+		this.#finishResourceScope(disposal, outer);
 		this.#scopes.pop();
 		finishForOf(builder, protections, loop, this.#returnPolicy());
 	}
@@ -7141,132 +6993,43 @@ class FamilyLowering {
 
 	#finishReturn(value: number, position: number): void {
 		if (this.#async) {
-			// Resolving never throws: a thenable's `then` that throws rejects the promise.
-			const builder = this.builder;
-			builder.protect(undefined);
-			emitRuntime(this.builder, "asyncResolve", position, [this.#async.promise, value]);
-			builder.emit(Op.Return, position, this.#async.promise);
-			selectLanding(builder, this.#protections);
+			emitAsyncReturn(this.builder, this.#protections, this.#async, value, position);
 			return;
 		}
-		// [[Construct]] checks a derived constructor's result only once the caller's
-		// context runs again, so its errors belong to the caller's realm. The body
-		// returns the raw result, with `this` (empty before super()) for undefined, and
-		// the construct seam that restored the caller's realm checks it.
 		if (this.#classFunction?.constructorKind === "derived")
-			value = emitRuntime(this.builder, "derivedReturn", position, [
-				value,
-				this.#thisRaw(position),
-			]);
-		this.builder.emit(Op.Return, position, value);
+			emitDerivedReturn(this.builder, value, this.#thisRaw(position), position);
+		else this.builder.emit(Op.Return, position, value);
 	}
 
-	#resourceScope(
-		kind: DeclarationKind | undefined,
+	#beginResourceScope(
+		kind: DisposalKind | undefined,
 		position: number,
-		body: () => void,
+	): DisposalScope | undefined {
+		if (!kind) return undefined;
+		const outer = this.#disposal;
+		this.#disposal = beginDisposal(
+			this.builder,
+			(this.#protections ??= []),
+			kind,
+			position,
+		);
+		return outer;
+	}
+
+	#finishResourceScope(
+		kind: DisposalKind | undefined,
+		outer: DisposalScope | undefined,
 	): void {
-		const disposal = kind && disposalKind(kind);
-		if (!disposal) {
-			body();
-			return;
-		}
-		const builder = this.builder;
-		const capability = emitRuntime(this.builder, "newDisposeCapability", position, []);
-		const outer = this.#disposeCapability;
-		this.#disposeCapability = capability;
-		const cleanup = beginCleanup(builder, (this.#protections ??= []), NO_SOURCE);
-		const after = builder.newBlock();
-		body();
-		completeNormally(builder, cleanup, position);
-		this.#disposeCapability = outer;
-		leaveProtection(builder, this.#protections);
-		landProtection(builder, cleanup, position);
-		builder.seal(cleanup.entry);
-		if (builder.entered(cleanup.entry)) {
-			builder.switchTo(cleanup.entry);
-			const thrown = cleanup.codes.has(Completion.throw);
-			const hasError = thrown
-				? builder.emit(
-						Op.StrictEq,
-						position,
-						builder.read(cleanup.completion, position),
-						builder.number(Completion.throw, position),
-					)
-				: builder.emit(Op.Boolean, position, 0);
-			const error = thrown
-				? builder.read(cleanup.value, position)
-				: builder.emit(Op.Undefined, position);
-			if (disposal === "await using")
-				this.#disposeAsync(capability, hasError, error, position);
-			else
-				emitRuntime(this.builder, "disposeScope", position, [
-					capability,
-					hasError,
-					error,
-				]);
-			dispatchFinally(
-				builder,
-				this.#protections,
-				cleanup,
-				after,
-				position,
-				this.#returnPolicy(),
-			);
-		}
-		builder.seal(after);
-		builder.switchTo(after);
+		if (!kind) return;
+		const disposal = this.#disposal!;
+		this.#disposal = outer;
+		finishDisposal(this.builder, this.#protections!, disposal, this.#returnPolicy());
 	}
 
 	#registerResource(kind: DeclarationKind, value: number, position: number): void {
 		const disposal = disposalKind(kind);
-		if (!disposal) return;
-		emitRuntime(this.builder, "addDisposableResource", position, [
-			this.#disposeCapability!,
-			value,
-			this.builder.emit(Op.Boolean, position, Number(disposal === "await using")),
-		]);
-	}
-
-	/** The runtime runs until the next required Await, or finishes with the accumulated completion. */
-	#disposeAsync(
-		capability: number,
-		hasError: number,
-		error: number,
-		position: number,
-	): void {
-		const builder = this.builder;
-		const rejected = builder.newVariable();
-		const reason = builder.newVariable();
-		builder.write(rejected, hasError);
-		builder.write(reason, error);
-		const header = builder.enterLoop(position);
-		const pending = builder.newBlock();
-		const done = builder.newBlock();
-		const rescue = createCatchProtection(builder);
-		const next = emitRuntime(this.builder, "disposeScopeStep", position, [
-			capability,
-			builder.read(rejected, position),
-			builder.read(reason, position),
-		]);
-		builder.branch(builder.emit(Op.IsEmpty, position, next), done, pending, position);
-		builder.seal(pending);
-		builder.switchTo(pending);
-		enterProtection(builder, (this.#protections ??= []), rescue);
-		suspend(this.builder, this.#protections, next, position);
-		leaveProtection(builder, this.#protections);
-		builder.write(rejected, builder.emit(Op.Boolean, position, 0));
-		builder.write(reason, builder.emit(Op.Undefined, position));
-		builder.jump(header, position);
-		landProtection(builder, rescue, position);
-		builder.seal(rescue.entry);
-		builder.switchTo(rescue.entry);
-		builder.write(rejected, builder.emit(Op.Boolean, position, 1));
-		builder.write(reason, builder.read(rescue.thrown, position));
-		builder.jump(header, position);
-		builder.seal(header);
-		builder.seal(done);
-		builder.switchTo(done);
+		if (disposal)
+			registerResource(this.builder, this.#disposal!, disposal, value, position);
 	}
 
 	#declaration(statement: ESTree.VariableDeclaration): void {
@@ -7930,10 +7693,7 @@ class FamilyLowering {
 				if (node.operator === "in" && node.left.type === "PrivateIdentifier") {
 					const key = this.#privateKey(node.left);
 					this.#nameValue("private", position, `#${node.left.name}`);
-					return emitRuntime(this.builder, "hasPrivate", position, [
-						this.#expression(node.right),
-						key,
-					]);
+					return emitPrivateHas(builder, this.#expression(node.right), key, position);
 				}
 				if (node.operator === "in")
 					return emitRuntime(
@@ -8059,15 +7819,11 @@ class FamilyLowering {
 				if (node.meta.name === "new" && node.property.name === "target")
 					return this.#newTarget(position);
 				if (node.meta.name === "import" && node.property.name === "meta")
-					return this.#cachedSite(this.#context.meta!, position, () =>
-						emitRuntime(this.builder, "importMeta", position, [
-							builder.emit(
-								Op.FunctionValue,
-								position,
-								builder.callee({ kind: "local", family: MODULE_BODY }),
-							),
-							builder.emit(Op.Boolean, position, Number(this.#context.entry)),
-						]),
+					return emitImportMeta(
+						builder,
+						this.#context.meta!,
+						this.#context.entry,
+						position,
 					);
 				return this.#reject(node, `unsupported ${node.meta.name}.${node.property.name}`);
 			case "ThisExpression":
@@ -8079,7 +7835,7 @@ class FamilyLowering {
 			case "FunctionExpression":
 				return this.#ordinaryFunction(node, node.id?.name ?? bindingName ?? "");
 			case "AwaitExpression":
-				if (!this.#async && !this.#generator?.async)
+				if (!this.#async && this.#generator !== "async")
 					return this.#reject(node, "unsupported top-level await");
 				return suspend(
 					this.builder,
@@ -8099,203 +7855,21 @@ class FamilyLowering {
 		const value = node.argument
 			? this.#expression(node.argument)
 			: builder.emit(Op.Undefined, position);
-		if (node.delegate) return this.#yieldDelegate(value, position);
-		const async = this.#generator?.async;
-		const sent = suspend(
-			this.builder,
-			this.#protections,
-			async ? suspend(this.builder, this.#protections, value, position) : value,
-			position,
-			Suspension.yield,
-		);
-		const mode = builder.emit(Op.ResumeMode, position);
-		const returned = builder.newBlock();
-		const checkThrow = builder.newBlock();
-		builder.branch(
-			builder.emit(
-				Op.StrictEq,
-				position,
-				mode,
-				builder.number(ResumeMode.return, position),
-			),
-			returned,
-			checkThrow,
-			position,
-		);
-		builder.seal(returned);
-		builder.switchTo(returned);
-		this.#return(
-			async ? suspend(this.builder, this.#protections, sent, position) : sent,
-			position,
-		);
-		builder.seal(checkThrow);
-		builder.switchTo(checkThrow);
-		const thrown = builder.newBlock();
-		const next = builder.newBlock();
-		builder.branch(
-			builder.emit(
-				Op.StrictEq,
-				position,
-				mode,
-				builder.number(ResumeMode.throw, position),
-			),
-			thrown,
-			next,
-			position,
-		);
-		builder.seal(thrown);
-		builder.switchTo(thrown);
-		emitThrow(this.builder, this.#protections, sent, position);
-		builder.seal(next);
-		builder.switchTo(next);
-		return sent;
-	}
-
-	#yieldDelegate(iterable: number, position: number): number {
-		const builder = this.builder;
-		const async = this.#generator?.async;
-		const undefinedValue = builder.emit(Op.Undefined, position);
-		const record = emitRuntime(
-			this.builder,
-			async ? "getAsyncIterator" : "getIterator",
-			position,
-			[iterable],
-		);
-		const sent = builder.newVariable();
-		const mode = builder.newVariable();
-		builder.write(sent, undefinedValue);
-		builder.write(mode, builder.number(ResumeMode.next, position));
-
-		const header = builder.enterLoop(position);
-		const missing = builder.newBlock();
-		const resultBlock = builder.newBlock();
-		const receivedMode = builder.read(mode, position);
-		const receivedValue = builder.read(sent, position);
-		const isReturn = builder.emit(
-			Op.StrictEq,
-			position,
-			receivedMode,
-			builder.number(ResumeMode.return, position),
-		);
-		const invocation = iteratorInvoke(
-			builder,
-			record,
-			receivedMode,
-			receivedValue,
-			true,
-			position,
-		);
-		builder.branch(
-			builder.emit(Op.IsEmpty, position, invocation),
-			missing,
-			resultBlock,
-			position,
-		);
-
-		builder.seal(missing);
-		builder.switchTo(missing);
-		const returnValue = builder.newBlock();
-		const missingThrow = builder.newBlock();
-		builder.branch(isReturn, returnValue, missingThrow, position);
-		builder.seal(returnValue);
-		builder.switchTo(returnValue);
-		this.#return(
-			async
-				? suspend(this.builder, this.#protections, receivedValue, position)
-				: receivedValue,
-			position,
-		);
-		builder.seal(missingThrow);
-		builder.switchTo(missingThrow);
-		iteratorClose(builder, this.#protections, record, position, !!async);
-		emitRuntime(this.builder, "missingIteratorThrow", position, []);
-		emitThrow(this.builder, this.#protections, undefinedValue, position);
-
-		builder.seal(resultBlock);
-		builder.switchTo(resultBlock);
-		const result = emitRuntime(this.builder, "iteratorResult", position, [
-			async ? suspend(this.builder, this.#protections, invocation, position) : invocation,
-		]);
-		const done = builder.newBlock();
-		const yielding = builder.newBlock();
-		builder.branch(
-			iteratorField(builder, result, "done", position),
-			done,
-			yielding,
-			position,
-		);
-		builder.seal(yielding);
-		builder.switchTo(yielding);
-		// A synchronous delegation hands the inner result object to the caller.
-		const outbound = async ? iteratorField(builder, result, "value", position) : result;
-		const resumed = suspend(
-			this.builder,
-			this.#protections,
-			outbound,
-			position,
-			async ? Suspension.yield : Suspension.delegate,
-		);
-		const resumedMode = builder.emit(Op.ResumeMode, position);
-		if (async) {
-			const unwrap = builder.newBlock();
-			const proceed = builder.newBlock();
-			builder.branch(
-				builder.emit(
-					Op.StrictEq,
-					position,
-					resumedMode,
-					builder.number(ResumeMode.return, position),
-				),
-				unwrap,
-				proceed,
+		if (node.delegate)
+			return emitYieldDelegate(
+				builder,
+				this.#protections,
+				value,
+				this.#generator === "async",
 				position,
 			);
-			builder.seal(unwrap);
-			builder.switchTo(unwrap);
-			this.#delegateAwaitReturn(resumed, sent, mode, header, position);
-			builder.seal(proceed);
-			builder.switchTo(proceed);
-		}
-		builder.write(sent, resumed);
-		builder.write(mode, resumedMode);
-		builder.jump(header, position);
-		builder.seal(header);
-
-		builder.seal(done);
-		builder.switchTo(done);
-		const value = iteratorField(builder, result, "value", position);
-		const returned = builder.newBlock();
-		const next = builder.newBlock();
-		builder.branch(isReturn, returned, next, position);
-		builder.seal(returned);
-		builder.switchTo(returned);
-		this.#return(value, position);
-		builder.seal(next);
-		builder.switchTo(next);
-		return value;
-	}
-
-	/** Rejection of the return's operand becomes a throw sent to the delegate. */
-	#delegateAwaitReturn(
-		value: number,
-		sent: number,
-		mode: number,
-		header: number,
-		position: number,
-	): void {
-		const builder = this.builder;
-		const rescue = createCatchProtection(builder);
-		enterProtection(builder, (this.#protections ??= []), rescue);
-		builder.write(sent, suspend(this.builder, this.#protections, value, position));
-		builder.write(mode, builder.number(ResumeMode.return, position));
-		builder.jump(header, position);
-		leaveProtection(builder, this.#protections);
-		landProtection(builder, rescue, position);
-		builder.seal(rescue.entry);
-		builder.switchTo(rescue.entry);
-		builder.write(sent, builder.read(rescue.thrown, position));
-		builder.write(mode, builder.number(ResumeMode.throw, position));
-		builder.jump(header, position);
+		return emitYield(
+			builder,
+			this.#protections,
+			value,
+			this.#generator === "async",
+			position,
+		);
 	}
 
 	/**
@@ -8498,21 +8072,6 @@ class FamilyLowering {
 		return emitRuntime(this.builder, "templateConcat", position, parts);
 	}
 
-	#cachedSite(binding: ModuleCell, position: number, create: () => number): number {
-		const existing = emitModuleCellRead(
-			this.builder,
-			binding.slot,
-			binding,
-			position,
-			binding.name,
-		);
-		return this.#logical("??", existing, position, () => {
-			const value = create();
-			emitModuleCellInitialize(this.builder, binding, position, value);
-			return value;
-		});
-	}
-
 	#taggedTemplate(node: ESTree.TaggedTemplateExpression): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
@@ -8534,31 +8093,31 @@ class FamilyLowering {
 			receiver = reference?.receiver;
 			callee = this.#readIdentifier(tag, reference);
 		} else callee = this.#expression(tag);
-		const template = this.#cachedSite(
+		const site = beginCachedSite(
+			builder,
 			this.#context.templates.get(quasi.start ?? 0)!,
 			position,
-			() => {
-				const strings = (kind: "cooked" | "raw") => {
-					const values = quasi.quasis.map((part) => {
-						const value = part.value[kind];
-						return value === null || value === undefined
-							? builder.emit(Op.Undefined, position)
-							: this.#string(part, value);
-					});
-					return builder.emit(
-						Op.Array,
-						position,
-						0,
-						builder.operandList(values),
-						values.length,
-					);
-				};
-				return emitRuntime(this.builder, "templateObject", position, [
-					strings("cooked"),
-					strings("raw"),
-				]);
-			},
 		);
+		const strings = (kind: "cooked" | "raw") => {
+			const values = quasi.quasis.map((part) => {
+				const value = part.value[kind];
+				return value === null || value === undefined
+					? builder.emit(Op.Undefined, position)
+					: this.#string(part, value);
+			});
+			return builder.emit(
+				Op.Array,
+				position,
+				0,
+				builder.operandList(values),
+				values.length,
+			);
+		};
+		const value = emitRuntime(builder, "templateObject", position, [
+			strings("cooked"),
+			strings("raw"),
+		]);
+		const template = finishCachedSite(builder, site, value);
 		return this.#invokeValues(
 			callee,
 			receiver,
@@ -8603,14 +8162,10 @@ class FamilyLowering {
 	}
 
 	#thisRaw(position: number, binding = this.#capturedReceiver()): number {
+		const value = this.#rawBinding(binding, position);
 		return binding.storage
-			? emitRuntime(
-					this.builder,
-					"rawContext",
-					position,
-					this.#contextOperands(binding, position),
-				)
-			: this.#rawBinding(binding, position);
+			? readReceiverContext(this.builder, value, binding.storage.slot, position)
+			: value;
 	}
 
 	#this(position: number): number {
@@ -8618,12 +8173,10 @@ class FamilyLowering {
 		if (this.#staticReceiver !== undefined) return this.#staticReceiver;
 		if (this.#receiver) {
 			if (this.#classFunction?.constructorKind === "derived")
-				return emitRuntime(this.builder, "requireThis", position, [
-					this.#thisRaw(position),
-				]);
+				return requireReceiver(builder, this.#thisRaw(position), position);
 			if (this.#receiverBinding)
 				return this.#readBinding(this.#receiverBinding, position);
-			return builder.emit(Op.This, position);
+			return emitReceiver(builder, "direct", position);
 		}
 		const outer = this.#lexicalReceiver();
 		if (outer === undefined) {
@@ -8631,24 +8184,20 @@ class FamilyLowering {
 			if (receiver) {
 				const value = this.#evalLocation(receiver.index, position);
 				if (receiver.slot === undefined) return value;
-				return emitRuntime(this.builder, "requireThis", position, [
-					emitRuntime(this.builder, "rawContext", position, [
-						value,
-						builder.number(receiver.slot, position),
-					]),
-				]);
+				return requireReceiver(
+					builder,
+					readReceiverContext(builder, value, receiver.slot, position),
+					position,
+				);
 			}
-			const absent = builder.emit(Op.Undefined, position);
-			return this.#context.script
-				? emitRuntime(this.builder, "sloppyThis", position, [absent])
-				: absent;
+			return emitReceiver(builder, this.#context.script ? "global" : "absent", position);
 		}
 		const binding = outer.#staticReceiverBinding ?? outer.#capturedReceiver();
 		const value = this.#thisRaw(position, binding);
-		// Only `super()` gives a derived constructor its receiver.
+		// Only super() gives a derived constructor its receiver.
 		return binding === outer.#receiverBinding &&
 			outer.#classFunction?.constructorKind === "derived"
-			? emitRuntime(this.builder, "requireThis", position, [value])
+			? requireReceiver(builder, value, position)
 			: value;
 	}
 
@@ -8677,7 +8226,7 @@ class FamilyLowering {
 		if (this.#receiver)
 			return this.#async || this.#generator
 				? this.#rawBinding(this.#capturedTarget(), position)
-				: builder.emit(Op.Invocation, position, 0);
+				: emitInvocationValue(builder, "newTarget", position);
 		for (let outer = this.#outer; outer !== undefined; outer = outer.#outer) {
 			if (outer.#initializingField || outer.#staticReceiverBinding)
 				return builder.emit(Op.Undefined, position);
@@ -8690,54 +8239,32 @@ class FamilyLowering {
 	}
 
 	#capturedTarget(): Binding {
-		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", 0));
+		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", "newTarget"));
 	}
 
 	#invocationCallee(owner: FamilyLowering, position: number): number {
 		return owner === this
-			? this.builder.emit(Op.Invocation, position, 1)
+			? emitInvocationValue(this.builder, "callee", position)
 			: this.#rawBinding(
-					(owner.#calleeBinding ??= owner.#captureInvocation("<callee>", 1)),
+					(owner.#calleeBinding ??= owner.#captureInvocation("<callee>", "callee")),
 					position,
 				);
 	}
 
-	#captureInvocation(name: string, field: number): Binding {
-		const binding: Binding = {
+	#captureInvocation(name: string, field: "receiver" | "newTarget" | "callee"): Binding {
+		return {
 			name,
 			key: name,
 			owner: this.builder,
-			variable: this.builder.newVariable(),
+			variable: captureInvocation(this.builder, field),
 			kind: "const",
 			storage: undefined,
 			initialized: true,
 		};
-		this.builder.writeAtEntry(
-			binding.variable,
-			this.builder.atEntry(Op.Invocation, NO_SOURCE, field),
-		);
-		return binding;
 	}
 
-	/**
-	 * The binding starts at entry even if its first read appears after a branch.
-	 * A derived constructor updates it only when its super call binds the receiver.
-	 */
 	#capturedReceiver(): Binding {
-		if (this.#receiverBinding) return this.#receiverBinding;
-		const builder = this.builder;
-		const binding: Binding = {
-			name: "this",
-			variable: builder.newVariable(),
-			key: "this",
-			owner: builder,
-			kind: "const",
-			storage: undefined,
-			initialized: true,
-		};
-		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, NO_SOURCE));
-		this.#receiverBinding = binding;
-		return binding;
+		return (this.#receiverBinding ??= this.#captureInvocation("this", "receiver"));
 	}
 
 	#collectEnvironmentObjects(
@@ -8967,7 +8494,7 @@ class FamilyLowering {
 		const local = this.#lookup(node.name);
 		if (local) return this.#readBinding(local, position);
 		if (this.#classFunction?.constructorKind && this.#classFunction.name === node.name)
-			return builder.emit(Op.Invocation, position, 1);
+			return emitInvocationValue(builder, "callee", position);
 		const outer = this.#outerBinding(node.name);
 		if (outer) return this.#readBinding(outer, position);
 		const target = this.#context.moduleTarget(node.name);
@@ -9431,10 +8958,7 @@ class FamilyLowering {
 		for (const { binding } of privateFunctions.values())
 			if (binding.storage === undefined) tied.push(binding);
 
-		const heritage =
-			parent === undefined
-				? undefined
-				: emitRuntime(this.builder, "classHeritage", position, [parent]);
+		const definition = beginClass(builder, parent, position);
 		let constructor: ESTree.FunctionExpression | undefined;
 		const methods: Array<{ node: ESTree.MethodDefinition; key: ClassKey }> = [];
 		const fields: Array<ClassField> = [];
@@ -9469,7 +8993,8 @@ class FamilyLowering {
 			else if (element.static) statics.push({ node: element, key });
 			else fields.push({ node: element, key });
 		}
-		const defaultDerived = constructor === undefined && parent !== undefined;
+		const defaultDerived =
+			constructor === undefined && definition.constructorKind === "derived";
 		const empty: ESTree.FunctionExpression = {
 			type: "FunctionExpression",
 			id: null,
@@ -9488,33 +9013,13 @@ class FamilyLowering {
 			true,
 			{
 				...(name === undefined ? {} : { name }),
-				constructorKind: parent === undefined ? "base" : "derived",
+				constructorKind: definition.constructorKind,
 				fields,
 				brand: brands.instance && { binding: brands.instance, position },
 				defaultDerived,
 			},
 		);
-		// Static elements see the name and may redefine it, so it cannot wait for the
-		// definition under `key`. The property on the scratch object goes unused.
-		if (key !== undefined)
-			emitRuntime(this.builder, "defineMethod", position, [
-				this.#nullPrototypeObject(position),
-				key,
-				ctor,
-			]);
-		const prototype = builder.emit(
-			Op.GetNamed,
-			position,
-			ctor,
-			builder.propertyName("prototype"),
-		);
-		if (parent !== undefined && heritage !== undefined)
-			emitRuntime(this.builder, "classLink", position, [
-				ctor,
-				prototype,
-				parent,
-				heritage,
-			]);
+		const prototype = linkClass(builder, definition, ctor, key);
 		if (name !== undefined) this.#initialize(name, ctor);
 		this.#declare(home, "const");
 		this.#initialize(home, prototype);
@@ -9543,17 +9048,14 @@ class FamilyLowering {
 				true,
 				{ home: method.static ? staticHome : home },
 			);
-			const operation =
-				method.kind === "get"
-					? "defineGetter"
-					: method.kind === "set"
-						? "defineSetter"
-						: "defineMethod";
-			emitRuntime(this.builder, operation, method.start ?? position, [
+			emitClassMethod(
+				builder,
 				method.static ? ctor : prototype,
 				this.#readClassKey(key, method),
 				value,
-			]);
+				method.kind === "get" || method.kind === "set" ? method.kind : "method",
+				method.start ?? position,
+			);
 		}
 		const previousReceiver = this.#staticReceiver;
 		const previousBinding = this.#staticReceiverBinding;
@@ -9632,26 +9134,18 @@ class FamilyLowering {
 
 	#declarePrivateName(name: string, position: number): Binding {
 		const binding = this.#declare(name, "const");
-		this.#initialize(name, emitRuntime(this.builder, "privateName", position, []));
+		this.#initialize(name, emitPrivateName(this.builder, position));
 		return binding;
 	}
 
 	/** Gives `object` the methods that `brand` stands for, which it can't have already. */
 	#brand(object: number, brand: Binding, position: number): void {
-		emitRuntime(this.builder, "definePrivate", position, [
-			object,
-			this.#readBinding(brand, position),
-			this.builder.emit(Op.Undefined, position),
-		]);
+		emitClassBrand(this.builder, object, this.#readBinding(brand, position), position);
 	}
 
 	/** A class static block has a variable scope and completion of its own. */
 	#staticBlock(block: ESTree.StaticBlock): void {
-		this.#initializers.push({
-			start: block.start ?? 0,
-			end: block.end ?? 0,
-			kind: PositionInitializer.static,
-		});
+		recordClassInitializer(this.#initializers, block.start ?? 0, block.end ?? 0, true);
 		const outer = this.#variables;
 		this.#enterScope(block);
 		const variables = this.#scopes.at(-1)!;
@@ -9694,7 +9188,7 @@ class FamilyLowering {
 		this.#declare(binding, "const");
 		this.#initialize(
 			binding,
-			emitRuntime(this.builder, "key", key.start ?? 0, [this.#expression(key)]),
+			emitClassKey(this.builder, this.#expression(key), key.start ?? 0),
 		);
 		return { type: "binding", value: binding };
 	}
@@ -9756,11 +9250,12 @@ class FamilyLowering {
 		this.#initializingField = true;
 		for (const { node, key } of fields) {
 			const position = node.start ?? 0;
-			this.#initializers.push({
-				start: position,
-				end: node.end ?? position,
-				kind: node.static ? PositionInitializer.static : PositionInitializer.instance,
-			});
+			recordClassInitializer(
+				this.#initializers,
+				position,
+				node.end ?? position,
+				node.static,
+			);
 			const name = this.#readClassKey(key, node);
 			if (key.type === "binding" && node.value && isAnonymousFunction(node.value)) {
 				this.#defineNamed(receiver, name, node.value, position);
@@ -9772,11 +9267,13 @@ class FamilyLowering {
 						node.key.type === "PrivateIdentifier" ? `#${node.key.name}` : key.value,
 					)
 				: this.builder.emit(Op.Undefined, position);
-			emitRuntime(
+			emitClassField(
 				this.builder,
-				key.type === "private" ? "definePrivate" : "defineField",
+				receiver,
+				name,
+				value,
+				key.type === "private",
 				position,
-				[receiver, name, value],
 			);
 		}
 		this.#initializingField = previous;
@@ -9790,12 +9287,8 @@ class FamilyLowering {
 		position: number,
 	): void {
 		const isClass = node.type === "ClassExpression";
-		emitRuntime(this.builder, "literalDefine", position, [
-			object,
-			key,
-			isClass ? this.#class(node, undefined, key) : this.#expression(node),
-			this.builder.number(isClass ? 0 : 3, position),
-		]);
+		const value = isClass ? this.#class(node, undefined, key) : this.#expression(node);
+		emitNamedField(this.builder, object, key, value, isClass, position);
 	}
 
 	#superHome(node: ESTree._Node): number {
@@ -9814,11 +9307,10 @@ class FamilyLowering {
 		if (owner && home !== undefined)
 			return this.#readBinding(owner.#outerBinding(home)!, position);
 		if (owner && owner.#classFunction?.constructorKind)
-			return this.builder.emit(
-				Op.GetNamed,
-				position,
+			return emitClassPrototype(
+				this.builder,
 				this.#invocationCallee(owner, position),
-				this.builder.propertyName("prototype"),
+				position,
 			);
 		const inherited = !owner ? this.#context.evalLayout?.superHome : undefined;
 		return inherited === undefined ? undefined : this.#evalLocation(inherited, position);
@@ -9835,9 +9327,11 @@ class FamilyLowering {
 		if (!owner) {
 			const inherited = this.#context.evalLayout?.superCall;
 			if (inherited) {
-				const parent = emitRuntime(this.builder, "getPrototype", position, [
+				const parent = emitSuperBase(
+					this.builder,
 					this.#evalLocation(inherited.constructor, position),
-				]);
+					position,
+				);
 				return this.#invokeValues(
 					this.#evalLocation(inherited.invoke, position),
 					undefined,
@@ -9849,34 +9343,28 @@ class FamilyLowering {
 		if (!owner || constructor?.constructorKind !== "derived")
 			return this.#reject(node, "unsupported lexical super call");
 		const builder = this.builder;
-		const parent = emitRuntime(this.builder, "getPrototype", position, [
+		const parent = emitSuperBase(
+			builder,
 			this.#invocationCallee(owner, position),
-		]);
+			position,
+		);
 		const target = this.#newTarget(position);
 		const last = this.#lastSpread(args, position);
 		const spread = forward || args.some((arg) => arg.type === "SpreadElement");
-		const [operation, values]: [RuntimeName, Array<number>] =
+		const [mode, values]: [SuperArguments, Array<number>] =
 			last !== undefined
-				? ["superConstructIterable", last]
+				? ["iterable", last]
 				: spread
 					? [
-							"superConstructSpread",
+							"spread",
 							[
 								forward
 									? builder.emit(Op.Rest, position, 0)
 									: this.#array(args, position, true),
 							],
 						]
-					: ["superConstruct", this.#values(args)];
-		return this.#finishSuper(
-			owner,
-			constructor,
-			parent,
-			target,
-			values,
-			operation,
-			position,
-		);
+					: ["fixed", this.#values(args)];
+		return this.#finishSuper(owner, constructor, parent, target, values, mode, position);
 	}
 
 	#finishSuper(
@@ -9885,24 +9373,26 @@ class FamilyLowering {
 		parent: number,
 		target: number,
 		values: ReadonlyArray<number>,
-		operation: RuntimeName,
+		mode: SuperArguments,
 		position: number,
 	): number {
 		const receiver = owner.#capturedReceiver();
-		const result = emitRuntime(this.builder, operation, position, [
+		const result = emitSuperCall(
+			this.builder,
 			parent,
 			target,
 			this.#thisRaw(position, receiver),
-			...values,
-		]);
-		// An arrow can run super() while the parent constructor runs, so a captured
-		// receiver is checked when that constructor returns, not when this call began.
+			values,
+			mode,
+			position,
+		);
 		if (receiver.storage)
-			emitRuntime(
+			bindSuperReceiver(
 				this.builder,
-				"bindThis",
+				this.#rawBinding(receiver, position),
+				receiver.storage.slot,
+				result,
 				position,
-				this.#contextOperands(receiver, position, result),
 			);
 		else this.#assign(receiver, result);
 		this.#initializeInstance(constructor, result, owner);
@@ -9937,7 +9427,7 @@ class FamilyLowering {
 			parent,
 			child.#newTarget(position),
 			[args],
-			"superConstructSpread",
+			"spread",
 			position,
 		);
 		builder.emit(Op.Return, position, result);
@@ -10832,8 +10322,7 @@ class FamilyLowering {
 				? this.#expression(property)
 				: this.#string(property, (property as ESTree.Identifier).name);
 			const home = this.#superHome(node);
-			const object = emitRuntime(this.builder, "getPrototype", position, [home]);
-			return { kind: "super", object, key, receiver };
+			return prepareSuperProperty(this.builder, receiver, key, home, position);
 		}
 		if (node.object.type === "Super") return undefined;
 		const object = this.#expression(node.object);
@@ -10889,18 +10378,13 @@ class FamilyLowering {
 				this.#requirePrivate(member, false, position);
 				if (methods.method) return methods.method();
 				return methods.get
-					? this.#invokeValues(methods.get(), object, [], position)
-					: this.#refusePrivate(member, PrivateRefusal.get, position);
+					? emitPrivateAccessor(this.builder, methods.get(), object, position)
+					: emitPrivateRefusal(this.builder, member.name, PrivateRefusal.get, position);
 			}
 			this.#nameValue("private", position, member.name);
-			return emitRuntime(this.builder, "loadPrivate", position, [object, member.key]);
+			return emitPrivateRead(this.builder, object, member.key, position);
 		}
-		if (member.kind === "super")
-			return emitRuntime(this.builder, "superGet", position, [
-				member.object,
-				member.key,
-				member.receiver,
-			]);
+		if (member.kind === "super") return emitSuperGet(this.builder, member, position);
 		return member.kind === "named"
 			? this.builder.emit(Op.GetNamed, position, member.object, member.name)
 			: this.builder.emit(Op.GetElement, position, member.object, member.key);
@@ -10914,23 +10398,7 @@ class FamilyLowering {
 	): void {
 		if (branded) return;
 		this.#nameValue("private", position, name);
-		emitRuntime(this.builder, "requirePrivate", position, [
-			object,
-			key,
-			this.builder.emit(Op.Boolean, position, Number(writes)),
-		]);
-	}
-
-	/** Throws for a use that a private method or accessor has no function for. */
-	#refusePrivate(
-		{ name }: Member & { kind: "private" },
-		refusal: number,
-		position: number,
-	): number {
-		return emitRuntime(this.builder, "refusePrivate", position, [
-			this.builder.emit(Op.String, position, this.builder.propertyName(name)),
-			this.builder.number(refusal, position),
-		]);
+		emitPrivateCheck(this.builder, object, key, writes, position);
 	}
 
 	#set(member: Member, value: number, position: number): void {
@@ -10938,25 +10406,21 @@ class FamilyLowering {
 			const { methods, object } = member;
 			if (methods) {
 				this.#requirePrivate(member, true, position);
-				if (methods.set) this.#invokeValues(methods.set(), object, [value], position);
+				if (methods.set)
+					emitPrivateAccessor(this.builder, methods.set(), object, position, value);
 				else
-					this.#refusePrivate(
-						member,
+					emitPrivateRefusal(
+						this.builder,
+						member.name,
 						methods.method ? PrivateRefusal.assign : PrivateRefusal.set,
 						position,
 					);
 				return;
 			}
 			this.#nameValue("private", position, member.name);
-			emitRuntime(this.builder, "storePrivate", position, [object, member.key, value]);
+			emitPrivateWrite(this.builder, object, member.key, value, position);
 		} else if (member.kind === "super")
-			emitRuntime(this.builder, "superSet", position, [
-				member.object,
-				member.key,
-				member.receiver,
-				value,
-				this.builder.emit(Op.Boolean, position, Number(this.#strict)),
-			]);
+			emitSuperSet(this.builder, member, value, this.#strict, position);
 		else if (member.kind === "named")
 			this.builder.emit(
 				this.#strict ? Op.SetNamed : Op.SetNamedSloppy,
