@@ -2342,6 +2342,7 @@ class Parser {
 
 	#patternReference(shape: Shape, load: HirOp, at: number, targetAt: number, name: number): number {
 		const writer = this.#writer;
+		const defaultAt = targetAt;
 		let store: HirOp;
 		let key: number;
 		let parenthesized = false;
@@ -2380,16 +2381,16 @@ class Parser {
 			store = HirOp.SetElement;
 			key = 0;
 		} else throw this.#invalid(INVALID_ASSIGNMENT);
-		return this.#patternValue(load, at, targetAt, store, key, name, parenthesized);
+		return this.#patternValue(load, at, targetAt, store, key, name, parenthesized, defaultAt);
 	}
 
-	#patternValue(load: HirOp, at: number, targetAt: number, store: HirOp, key: number, name: number, parenthesized: boolean): number {
+	#patternValue(load: HirOp, at: number, targetAt: number, store: HirOp, key: number, name: number, parenthesized: boolean, defaultAt = targetAt): number {
 		const writer = this.#writer;
 		writer.emit(load, 0, at);
 		if (load === HirOp.PatternElement && this.#at(Token.Equals)) {
 			this.#continuations.push(load, at, targetAt, store);
 			this.#continuations.push(key, name, Number(parenthesized), Grammar.patternStore);
-			return this.#patternDefault(targetAt);
+			return this.#patternDefault(defaultAt);
 		}
 		return this.#endPatternTarget(load, at, targetAt, store, key, name, parenthesized);
 	}
@@ -3599,7 +3600,7 @@ class Parser {
 					)
 						throw this.#invalid("Invalid tagged template on optional chain");
 					if (token === Token.NoSubstitutionTemplate || token === Token.TemplateHead) {
-						formAt = this.#start;
+						formAt = start;
 						formFlags = this.#beginTaggedTemplate(shape, formAt, tokenStart);
 						stage = ExpressionStage.template;
 						continue;

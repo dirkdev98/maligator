@@ -157,6 +157,7 @@ export function moduleLoaders(
 		readonly workers: boolean;
 		readonly requireSites?: ModuleRequires;
 		readonly aliases: RequestAliases | undefined;
+		readonly source: () => string;
 		readonly computed: (at: number) => void;
 		readonly onHost: (specifier: string) => void;
 		readonly linkedImports: Array<ImportRecord>;
@@ -206,17 +207,26 @@ export function moduleLoaders(
 	let passedWrapper = false;
 	let keptWrapper = false;
 	let computed = false;
+	let followLookups = false;
 
 	addBody(root, 0, 0, 0);
 	for (const written of functions) addBody(written, written.start, 0, 0);
 	for (let index = 0; index < bodies.length; index++) collect(bodies[index]!, index);
+	followLookups =
+		tracksLoaders &&
+		(named.some(isLookup) || options.source().includes("getBuiltinModule"));
 	// Imported bindings queue their uses before the syntax seeds are classified. Within a seed, an
 	// expression is followed immediately, and each binding it assigns queues its uses in turn.
 	for (const [name, binding] of scope) {
 		if (binding.kind !== "host") continue;
 		const loader = hostLoader(binding.slot);
 		const slot = shared.get(name);
-		if (slot !== undefined && loader !== 0) start(slot, loader);
+		if (
+			slot !== undefined &&
+			loader !== 0 &&
+			(followLookups || loader !== Loader.process)
+		)
+			start(slot, loader);
 	}
 	for (const node of named.sort(byPosition)) {
 		const loader = namedLoader(text(node));
@@ -225,16 +235,21 @@ export function moduleLoaders(
 			loader,
 		);
 	}
-	for (const name of ["process", "globalThis", "global"]) {
-		if (scope.has(name)) continue;
-		const slot = shared.get(name);
-		if (slot !== undefined)
-			start(slot, name === "process" ? Loader.process : Loader.global, true);
+	if (followLookups)
+		for (const name of ["process", "globalThis", "global"]) {
+			if (scope.has(name)) continue;
+			const slot = shared.get(name);
+			if (slot !== undefined)
+				start(slot, name === "process" ? Loader.process : Loader.global, true);
+		}
+	for (const node of dynamic.sort(byPosition)) {
+		const loader = values.get(node, Value.constant);
+		if (followLookups || loader !== Loader.importedProcess) start(node, loader);
 	}
-	for (const node of dynamic.sort(byPosition))
-		start(node, values.get(node, Value.constant));
-	for (const node of wrapperLoads.sort(byPosition))
-		start(node, values.get(node, Value.constant));
+	for (const node of wrapperLoads.sort(byPosition)) {
+		const loader = values.get(node, Value.constant);
+		if (followLookups || loader !== Loader.process) start(node, loader);
+	}
 	for (let next = 1; next < queue.end; next += 2)
 		propagate(queue.get(next), queue.get(next + 1));
 	for (const { text, at, guessed } of required.sort(
@@ -306,6 +321,10 @@ export function moduleLoaders(
 
 	function byPosition(left: number, right: number): number {
 		return position(left) - position(right);
+	}
+
+	function isLookup(node: number): boolean {
+		return text(node) === "getBuiltinModule";
 	}
 
 	function literal(node: number): string | undefined {
@@ -624,6 +643,13 @@ export function moduleLoaders(
 					const input = operands.pop();
 					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
 					handOn(input, at, frames.get(frame, Frame.callable));
+					break;
+				}
+				case HirOp.EndObjectField:
+				case HirOp.EndArrayValue: {
+					const input = operands.pop();
+					if ((flags(input) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
+					handOn(input, at);
 					break;
 				}
 				case HirOp.FastMethodName:
@@ -949,6 +975,7 @@ export function moduleLoaders(
 		const route = created[loader - Loader.created];
 		const argument = arg(call, Math.max(0, route?.forward ?? 0));
 		const at = position(call);
+		const start = position(values.get(call, Value.receiver));
 		const request = literal(argument);
 		if (loader === Loader.factory) {
 			const base =
@@ -958,10 +985,10 @@ export function moduleLoaders(
 			return createdLoader(base);
 		}
 		if (loader === Loader.importedModule || loader === Loader.importedProcess)
-			recordComputed(at);
+			recordComputed(start);
 		if (loader !== Loader.lookup && route === undefined) return 0;
 		if (request === undefined) {
-			if (route?.resolve !== true) recordComputed(at);
+			if (route?.resolve !== true) recordComputed(start);
 			const binding = values.get(argument, Value.binding);
 			const owner = values.get(binding, Value.owner);
 			if (route?.base !== undefined && !route.resolve && owner !== 0)
@@ -981,7 +1008,8 @@ export function moduleLoaders(
 		const builtin = hostImportSlot(specifier, NODE_HOST_NAMESPACE);
 		if (builtin >= 0) {
 			if (loader === Loader.lookup) options.onHost(specifier);
-			return hostLoader(builtin);
+			const value = hostLoader(builtin);
+			return value === Loader.process && !followLookups ? 0 : value;
 		}
 		const imports = options.linkedImports;
 		if (sourceNodeModule(specifier) !== undefined) {

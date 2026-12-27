@@ -81,7 +81,8 @@ export function sharesParameters(
 		while (reader.next()) {
 			const { op, operand } = reader;
 			const name = bindingOf(reader);
-			if (op === HirOp.InitializeBinding && isObject) aliases.add(name);
+			if (op === HirOp.InitializeBinding && isObject && !parameters.has(name))
+				aliases.add(name);
 			isObject = op === HirOp.ReadBinding && name === object;
 			if (op === HirOp.BeginParameters) inParameters = true;
 			else if (op === HirOp.EndParameters) inParameters = false;
@@ -95,26 +96,40 @@ export function sharesParameters(
 	}
 	let lastRead = -1;
 	let handedOver = Infinity;
+	/** The same two in the source, as the name in `let a = f.apply(b, arguments)` is before the call. */
+	let lastDeclared = -1;
+	let handedOverAt = Infinity;
 	for (const { body, isNested, sharesArguments } of reached) {
 		const reader = new BodyReader(body, names);
 		/** Per value on the stack: the method that it is, by the operation that reads that. */
 		const methods: Array<number> = [];
 		let loops = 0;
+		let patternEnd = -1;
+		let isCaught = false;
 		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
 			const name = reader.tableName(reader.localName(slot));
 			if (!aliases.has(name) || (name === object && !sharesArguments)) continue;
-			// Any declaration but that of a variable counts as a use.
-			const isParameter = isNested && slot < reader.header(Header.parameters);
-			if (isParameter || FUNCTIONS.has(reader.localKind(slot))) return true;
+			if (isNested && slot < reader.header(Header.parameters)) return true;
+			if (name !== object && FUNCTIONS.has(reader.localKind(slot))) return true;
 		}
 		while (reader.next()) {
 			const { op, operand, pc } = reader;
 			if (LOOPS.has(op)) loops++;
 			else if (LOOP_ENDS.has(op)) loops--;
 			const name = bindingOf(reader);
-			if (!isNested && name >= 0 && parameters.has(name)) lastRead = pc;
-			const isAlias = READS.has(op) && aliases.has(name);
-			if (isAlias && (name !== object || sharesArguments)) {
+			if (!isNested && name >= 0 && parameters.has(name)) {
+				if (op !== HirOp.InitializeBinding) lastRead = pc;
+				else lastDeclared = Math.max(lastDeclared, reader.localPosition(operand));
+			}
+			if (op === HirOp.Pattern) patternEnd = Math.max(patternEnd, pc + operand);
+			const isAlias = aliases.has(name) && (name !== object || sharesArguments);
+			// Of all declarations only `var c`, `let c` and the like are no use of the name, and
+			// neither is a function called `arguments`.
+			if (isAlias && op === HirOp.InitializeBinding && (isCaught || pc < patternEnd))
+				return true;
+			if (isAlias && name !== object && NAMES.has(op)) return true;
+			isCaught = op === HirOp.Caught;
+			if (isAlias && READS.has(op)) {
 				const depth = methods.length;
 				switch (useOf(reader, name === object)) {
 					case Use.none:
@@ -133,7 +148,10 @@ export function sharesParameters(
 						if (!isSlice) {
 							const handsOver = isFirst || (text === "apply" && position.index === 1);
 							if (!handsOver || isNested || loops > 0) return true;
-							handedOver = Math.min(handedOver, position.call);
+							if (position.call < handedOver) {
+								handedOver = position.call;
+								handedOverAt = reader.position;
+							}
 						}
 						break;
 					}
@@ -149,7 +167,10 @@ export function sharesParameters(
 			if (op === HirOp.PeekNamed) methods[methods.length - 1] = pc;
 		}
 	}
-	return handedOver < Infinity && (isCaptured || lastRead > handedOver);
+	return (
+		handedOver < Infinity &&
+		(isCaptured || lastRead > handedOver || lastDeclared > handedOverAt)
+	);
 }
 
 /** What code does with a value. */
@@ -185,6 +206,8 @@ const FUNCTIONS: ReadonlySet<number> = new Set([
 	LocalKind.blockFunction,
 	LocalKind.self,
 ]);
+/** Operations that name a function or class which is declared beside a variable of that name. */
+const NAMES: ReadonlySet<number> = new Set([HirOp.DeclareFunction, HirOp.ClassName]);
 const LOOPS: ReadonlySet<number> = new Set([
 	HirOp.While,
 	HirOp.Do,

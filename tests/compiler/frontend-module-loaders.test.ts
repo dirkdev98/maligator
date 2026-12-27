@@ -91,6 +91,31 @@ test("keeps the written wrapper request when an alias asks for the same module",
 	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
 });
 
+test("locates a computed builtin lookup at the start of its call", () => {
+	const [candidate, control] = load(
+		"consume(globalThis.process.getBuiltinModule(request));",
+	);
+	expect(control!.shape.imports.length).toBeGreaterThan(0);
+	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+});
+
+test("links source builtins at the first stored lookup function", () => {
+	const [candidate, control] = load(`
+		consume({ load: process.getBuiltinModule });
+		process.getBuiltinModule(request);
+	`);
+	expect(control!.shape.imports.length).toBeGreaterThan(0);
+	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+});
+
+test("links no source builtins for a computed process member without a lookup spelling", () => {
+	const [candidate, control] = load(
+		'require("node:path"); consume(process[selector]);',
+		true,
+	);
+	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+});
+
 test("discovers worker paths by the written noncomputed callee name", () => {
 	const [candidate, control] = load(
 		`

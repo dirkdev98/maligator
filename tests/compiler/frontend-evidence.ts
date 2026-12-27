@@ -113,13 +113,17 @@ function packageType(directory: string): unknown {
 	return type;
 }
 
-export function loadGoal(file: string, text: string): Goal {
-	return loadsCommonJS(file, packageType(dirname(resolve(file))), () =>
-		detectsModuleSyntax(
-			text,
-			isTypeScript(file) ? () => stripCompactTypes(text, file) : undefined,
-		),
+export function detectGoal(file: string, text: string): "commonjs" | "module" {
+	return detectsModuleSyntax(
+		text,
+		isTypeScript(file) ? () => stripCompactTypes(text, file) : undefined,
 	)
+		? "module"
+		: "commonjs";
+}
+
+export function loadGoal(file: string, text: string): Goal {
+	return loadsCommonJS(file, packageType(dirname(resolve(file))), () => detectGoal(file, text) === "module")
 		? "commonjs"
 		: "module";
 }

@@ -399,6 +399,50 @@ describe("the lowerer takes what the validator accepts:", () => {
 				writer.close(HirOp.EndDeleteChain);
 			},
 		],
+		[
+			"an object with a computed field",
+			(writer) => {
+				writer.open(HirOp.Object, 1);
+				writer.open(HirOp.ObjectField, 1);
+				number(writer);
+				writer.emit(HirOp.ObjectKey, 0, 1);
+				number(writer);
+				writer.close(HirOp.EndObjectField, 1, 0);
+				writer.close(HirOp.EndObject);
+			},
+		],
+		[
+			"a template with a substitution",
+			(writer, names) => {
+				const text = writer.text(names.intern(""), 1);
+				writer.open(HirOp.Template, 1);
+				writer.emit(HirOp.TemplateText, text, 1);
+				writer.open(HirOp.TemplateExpression, 1);
+				number(writer);
+				writer.close(HirOp.EndTemplateExpression, 1);
+				writer.emit(HirOp.TemplateText, text, 1);
+				writer.close(HirOp.EndTemplate);
+			},
+		],
+		[
+			"an assignment to a call",
+			(writer) => {
+				number(writer);
+				writer.emit(HirOp.Call, 0, 1);
+				writer.open(HirOp.CallAssignment, 1);
+				number(writer);
+				writer.close(HirOp.EndCallAssignment);
+			},
+		],
+		[
+			"a default",
+			(writer) => {
+				number(writer);
+				writer.open(HirOp.DefaultValue, 1);
+				number(writer);
+				writer.close(HirOp.EndDefault);
+			},
+		],
 	];
 	/** The least code with each other region. */
 	const STATEMENTS: ReadonlyArray<readonly [string, (writer: BodyWriter) => void]> = [
@@ -437,6 +481,31 @@ describe("the lowerer takes what the validator accepts:", () => {
 				writer.open(HirOp.Label, 1);
 				writer.emit(HirOp.Break, 0, 1);
 				writer.close(HirOp.EndLabel);
+			},
+		],
+		[
+			"try with catch and finally",
+			(writer) => {
+				writer.open(HirOp.Try, 1);
+				writer.turn(HirOp.Catch);
+				writer.emit(HirOp.Caught, 0, 1);
+				writer.emit(HirOp.Drop, 0, 1);
+				writer.turn(HirOp.Finally);
+				writer.close(HirOp.EndTry);
+			},
+		],
+		[
+			"switch with a case and a default",
+			(writer) => {
+				number(writer);
+				writer.open(HirOp.Switch, 1);
+				writer.open(HirOp.Case, 1);
+				number(writer);
+				writer.turn(HirOp.CaseBody, 1);
+				writer.close(HirOp.EndCaseBody);
+				writer.open(HirOp.DefaultBody, 1);
+				writer.close(HirOp.EndCaseBody);
+				writer.close(HirOp.EndSwitch);
 			},
 		],
 	];
@@ -512,10 +581,22 @@ describe("the lowerer takes what the validator accepts:", () => {
 
 	test("the least code of every region has every operation that makes blocks", () => {
 		const used = new Set<number>();
-		for (const [, write, left, flags] of regions) {
-			const { body, names } = bodyOf(write, left, flags);
+		const include = (body: FunctionHir["body"], names: NameTable) => {
 			const reader = new BodyReader(body, names);
 			while (reader.next()) if (isControlFlow(reader.op)) used.add(reader.op);
+		};
+		for (const [, write, left, flags] of regions) {
+			const { body, names } = bodyOf(write, left, flags);
+			include(body, names);
+		}
+		for (const source of [
+			"function collect(rows) { for (const key in rows) {} for (const row of rows) {} }",
+			"async function collect(rows) { for await (const row of rows) {} }",
+			"function dispose(resource) { { using held = resource; } }",
+			"function label(tag) { tag`text`; tag.mark`text`; (tag?.mark)(); }",
+		]) {
+			const { names, functions } = parsed(source);
+			for (const written of functions) include(written.body, names);
 		}
 		expect([...used].sort((left, right) => left - right)).toEqual(
 			Object.values(HirOp)
