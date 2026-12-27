@@ -1,13 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { JobSpan } from "../../src/driver/trace.ts";
-import { ShapeCheck } from "./manifest.ts";
-import { cli, matchesOracle } from "./scaling/harness.ts";
-import type { BuildRequest, Expected, TraceDocument } from "./scaling/harness.ts";
+import type { TraceDocument } from "./scaling/harness.ts";
 
-/** Version of `BuildRecord`; a reader rejects any other. */
-export const BUILD_RECORD_SCHEMA = 1;
+const BUILD_RECORD_SCHEMA = 1;
 
 /**
  * What one CLI build did, reduced from its `--trace` document to the fields a result
@@ -38,10 +33,6 @@ export interface BuildRecord {
 		readonly buildToRecordsMs?: number;
 		/** The coordinator thread alone, build start to records. */
 		readonly coordinatorBuildToRecordsMs?: number;
-		/** Retired instructions of the CLI process alone, when the caller measured them. */
-		readonly instructionsRetired?: number;
-		/** User and system CPU of the CLI and every tool it ran, when measured. */
-		readonly withToolsMs?: number;
 	};
 	readonly memory: {
 		readonly peakRssBytes: number;
@@ -80,12 +71,6 @@ export interface BuildRecord {
 		readonly product?: { readonly digest: string; readonly bytes: number };
 		/** Digest of every family's object and text digests, when families were listed. */
 		readonly familiesDigest?: string;
-		/** Executable runs the caller checked against Node. */
-		readonly runs?: ReadonlyArray<{
-			readonly args: ReadonlyArray<string>;
-			readonly stdoutSha256: string;
-			readonly status: number | null;
-		}>;
 	};
 }
 
@@ -125,13 +110,6 @@ export interface CriticalPath {
 export interface BuildRecordInputs {
 	readonly label?: string;
 	readonly wallMs?: number;
-	readonly instructionsRetired?: number;
-	readonly withToolsMs?: number;
-	readonly runs?: ReadonlyArray<{
-		readonly args: ReadonlyArray<string>;
-		readonly stdout: string;
-		readonly status: number | null;
-	}>;
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -151,7 +129,7 @@ const defined = <T extends Record<string, unknown>>(record: T) =>
  * longer of the two. When the coordinator's own discovery released a job, that reply
  * is only earlier in time, so the result is an upper bound.
  */
-export function criticalPath(jobs: ReadonlyArray<JobSpan>): CriticalPath {
+function criticalPath(jobs: ReadonlyArray<JobSpan>): CriticalPath {
 	const finished = jobs.filter(
 		(job) => job.startedMs !== undefined && job.finishedMs !== undefined,
 	);
@@ -281,8 +259,6 @@ export function buildRecord(
 				trace.coordinatorCpu.buildStart,
 				trace.coordinatorCpu.records,
 			),
-			instructionsRetired: inputs.instructionsRetired,
-			withToolsMs: inputs.withToolsMs,
 		}),
 		memory: defined({
 			// `maxRSS` is in kilobytes on every platform.
@@ -320,222 +296,6 @@ export function buildRecord(
 					? undefined
 					: { digest: trace.product.digest, bytes: trace.product.size },
 			familiesDigest,
-			runs: inputs.runs?.map((run) => ({
-				args: run.args,
-				stdoutSha256: sha256(run.stdout),
-				status: run.status,
-			})),
 		}),
 	};
-}
-
-export function validateBuildRecord(value: unknown, at = "build record"): BuildRecord {
-	const check = new ShapeCheck();
-	const optionalNumbers = (
-		record: Record<string, unknown>,
-		keys: ReadonlyArray<string>,
-		where: string,
-	) => {
-		for (const key of keys)
-			check.optional(record, key, where, (entry, path) => check.number(entry, path));
-	};
-	if (check.object(value, at)) {
-		const r = value;
-		check.oneOf(r.schema, `${at}.schema`, [BUILD_RECORD_SCHEMA]);
-		check.optional(r, "label", at, (entry, path) => check.string(entry, path));
-		check.boolean(r.ok, `${at}.ok`);
-		check.optional(r, "mode", at, (entry, path) => check.string(entry, path));
-		check.array(r.argv, `${at}.argv`, (entry, path) => check.string(entry, path));
-		if (check.object(r.clocks, `${at}.clocks`)) {
-			check.number(r.clocks.buildStartMs, `${at}.clocks.buildStartMs`);
-			optionalNumbers(
-				r.clocks,
-				["recordsMs", "publishedMs", "exitMs", "wallMs"],
-				`${at}.clocks`,
-			);
-		}
-		if (check.object(r.cpu, `${at}.cpu`)) {
-			check.number(r.cpu.totalMs, `${at}.cpu.totalMs`);
-			optionalNumbers(
-				r.cpu,
-				[
-					"throughRecordsMs",
-					"buildToRecordsMs",
-					"coordinatorBuildToRecordsMs",
-					"instructionsRetired",
-					"withToolsMs",
-				],
-				`${at}.cpu`,
-			);
-		}
-		if (check.object(r.memory, `${at}.memory`)) {
-			check.number(r.memory.peakRssBytes, `${at}.memory.peakRssBytes`);
-			optionalNumbers(
-				r.memory,
-				["peakHeapUsedBytes", "peakExternalBytes"],
-				`${at}.memory`,
-			);
-		}
-		check.array(r.stages, `${at}.stages`, (entry, path) => {
-			if (!check.object(entry, path)) return;
-			check.string(entry.name, `${path}.name`);
-			check.number(entry.startMs, `${path}.startMs`);
-			check.number(entry.wallMs, `${path}.wallMs`);
-			optionalNumbers(
-				entry,
-				[
-					"cpuMs",
-					"coordinatorCpuMs",
-					"rssBytes",
-					"maxRssBytes",
-					"heapUsedBytes",
-					"externalBytes",
-				],
-				path,
-			);
-		});
-		check.array(r.jobs, `${at}.jobs`, (entry, path) => {
-			if (!check.object(entry, path)) return;
-			check.number(entry.id, `${path}.id`);
-			check.string(entry.type, `${path}.type`);
-			check.string(entry.module, `${path}.module`);
-			check.number(entry.generation, `${path}.generation`);
-			check.number(entry.readyMs, `${path}.readyMs`);
-			optionalNumbers(
-				entry,
-				[
-					"parent",
-					"participant",
-					"startedMs",
-					"finishedMs",
-					"cpuMs",
-					"requestBytes",
-					"replyBytes",
-				],
-				path,
-			);
-		});
-		if (check.object(r.criticalPath, `${at}.criticalPath`)) {
-			check.array(r.criticalPath.jobIds, `${at}.criticalPath.jobIds`, (entry, path) =>
-				check.number(entry, path),
-			);
-			check.number(r.criticalPath.busyMs, `${at}.criticalPath.busyMs`);
-		}
-		if (check.object(r.bytes, `${at}.bytes`)) {
-			for (const key of [
-				"sourceRead",
-				"recordsRead",
-				"cachedObjectsRead",
-				"linkInputs",
-				"output",
-				"hashed",
-				"patchWritten",
-			])
-				check.number(r.bytes[key], `${at}.bytes.${key}`);
-			optionalNumbers(r.bytes, ["jobRequests", "jobReplies"], `${at}.bytes`);
-		}
-		if (check.object(r.counters, `${at}.counters`))
-			for (const [key, entry] of Object.entries(r.counters))
-				check.number(entry, `${at}.counters.${key}`);
-		if (check.object(r.cache, `${at}.cache`)) {
-			check.number(r.cache.damagedRecords, `${at}.cache.damagedRecords`);
-			check.number(r.cache.staleLocalRecords, `${at}.cache.staleLocalRecords`);
-			for (const key of ["changedInputs", "dirtyModules"])
-				check.optional(r.cache, key, `${at}.cache`, (entry, path) =>
-					check.array(entry, path, (item, itemPath) => check.string(item, itemPath)),
-				);
-			check.optional(r.cache, "rediscoverBecause", `${at}.cache`, (entry, path) =>
-				check.string(entry, path),
-			);
-		}
-		if (check.object(r.output, `${at}.output`)) {
-			check.optional(r.output, "product", `${at}.output`, (entry, path) => {
-				if (!check.object(entry, path)) return;
-				check.string(entry.digest, `${path}.digest`);
-				check.number(entry.bytes, `${path}.bytes`);
-			});
-			check.optional(r.output, "familiesDigest", `${at}.output`, (entry, path) =>
-				check.string(entry, path),
-			);
-			check.optional(r.output, "runs", `${at}.output`, (entry, path) =>
-				check.array(entry, path, (run, runPath) => {
-					if (!check.object(run, runPath)) return;
-					check.string(run.stdoutSha256, `${runPath}.stdoutSha256`);
-				}),
-			);
-		}
-	}
-	check.throwIfInvalid(at);
-	return value as BuildRecord;
-}
-
-export interface RecordedBuild {
-	readonly trace: TraceDocument;
-	readonly record: BuildRecord;
-}
-
-/**
- * Runs one build in a new CLI process with `--trace` and returns its record. On
- * macOS it runs under `time -l`, which adds the CLI's retired instructions and the
- * CPU of the tools it ran; contention on a shared machine distorts both less than
- * time. With `expected`, the executable must print what Node printed.
- */
-export function recordedBuild(
-	request: BuildRequest & {
-		readonly label: string;
-		readonly expected?: ReadonlyArray<Expected>;
-		/** List every family in the trace; reading reused modules' records costs time. */
-		readonly families?: boolean;
-	},
-): RecordedBuild {
-	rmSync(request.traceFile, { force: true });
-	const argv = [
-		cli,
-		"build",
-		request.entry,
-		"-o",
-		request.output,
-		"--pack",
-		request.pack,
-		"--store",
-		request.store,
-		"--trace",
-		request.traceFile,
-		...(request.families ? [] : ["--trace-brief"]),
-		...(request.args ?? []),
-	];
-	const timed = process.platform === "darwin";
-	const started = performance.now();
-	const result = timed
-		? spawnSync("/usr/bin/time", ["-l", process.execPath, ...argv], { encoding: "utf8" })
-		: spawnSync(process.execPath, argv, { encoding: "utf8" });
-	const wallMs = performance.now() - started;
-	if (result.status !== 0 || !existsSync(request.traceFile))
-		throw new Error(
-			`${request.label}: build failed (${result.status}):\n${result.stderr}`,
-		);
-	const trace = JSON.parse(readFileSync(request.traceFile, "utf8")) as TraceDocument;
-	if (request.expected) {
-		const check = matchesOracle(request.output, request.expected);
-		if (!check.ok)
-			throw new Error(
-				`${request.label}: executable differs from Node: ${JSON.stringify(check.mismatches)}`,
-			);
-	}
-	const instructions = /(\d+)\s+instructions retired/.exec(result.stderr)?.[1];
-	const times = /([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys/.exec(result.stderr);
-	const record = validateBuildRecord(
-		buildRecord(trace, {
-			label: request.label,
-			wallMs,
-			...(instructions === undefined
-				? {}
-				: { instructionsRetired: Number(instructions) }),
-			...(times === null
-				? {}
-				: { withToolsMs: (Number(times[2]) + Number(times[3])) * 1000 }),
-			...(request.expected ? { runs: request.expected } : {}),
-		}),
-	);
-	return { trace, record };
 }

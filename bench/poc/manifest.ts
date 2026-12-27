@@ -14,7 +14,7 @@ export const RUN_MANIFEST_SCHEMA = 2;
  * number can be traced to the exact source, toolchain, machine and power state that
  * produced it.
  */
-export interface RunManifest {
+interface RunManifest {
 	readonly schema: typeof RUN_MANIFEST_SCHEMA;
 	readonly experiment: string;
 	readonly command: ReadonlyArray<string>;
@@ -264,7 +264,7 @@ export function captureRunManifest(
 }
 
 /** Collects every shape violation, so one validation reports all of them. */
-export class ShapeCheck {
+class ShapeCheck {
 	readonly problems: Array<string> = [];
 
 	#fail(at: string, expected: string, value: unknown): void {

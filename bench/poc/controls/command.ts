@@ -35,15 +35,6 @@ function tail(text: string, keep: number): string {
 		: `[${text.length - keep} chars dropped]\n${text.slice(-keep)}`;
 }
 
-/** The same record with each output stream cut to its last `keep` characters, for committing. */
-export function withOutputTails(record: CommandRecord, keep: number): CommandRecord {
-	return {
-		...record,
-		stdout: tail(record.stdout, keep),
-		stderr: tail(record.stderr, keep),
-	};
-}
-
 export function runCommand(
 	label: string,
 	argv: ReadonlyArray<string>,
@@ -77,34 +68,6 @@ export function runCommand(
 	};
 }
 
-/** Reads `--name=value` integer flags such as `--repeat=5`. */
-export function integerFlag(name: string, fallback: number): number {
-	const prefix = `--${name}=`;
-	const raw = process.argv.find((argument) => argument.startsWith(prefix));
-	if (raw === undefined) return fallback;
-	const value = Number(raw.slice(prefix.length));
-	if (!Number.isInteger(value) || value < 0)
-		throw new Error(`--${name} needs a non-negative integer`);
-	return value;
-}
-
-/** Reads a comma-separated `--name=a,b` selection, or every choice when absent. */
-export function selectionFlag<T extends string>(
-	name: string,
-	choices: ReadonlyArray<T>,
-): ReadonlyArray<T> {
-	const prefix = `--${name}=`;
-	const raw = process.argv.find((argument) => argument.startsWith(prefix));
-	if (raw === undefined) return choices;
-	const picked = raw.slice(prefix.length).split(",");
-	for (const choice of picked) {
-		if (!choices.includes(choice as T)) {
-			throw new Error(`--${name}: unknown ${choice}; choose from ${choices.join(", ")}`);
-		}
-	}
-	return picked as Array<T>;
-}
-
 export function median(values: ReadonlyArray<number>): number {
 	if (values.length === 0) return Number.NaN;
 	const sorted = [...values].sort((left, right) => left - right);
@@ -113,5 +76,3 @@ export function median(values: ReadonlyArray<number>): number {
 		? sorted[middle]!
 		: (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
-
-export const scratchRoot = path.join(repositoryRoot, ".cache", "poc", "controls");
