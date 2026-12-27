@@ -60,9 +60,6 @@ u32 mal_ops_number_to_uint32(f64 number) {
 }
 
 
-// mal_ops_is_number lives in value_ops.h (static inline) so both the
-// interpreter and the native-C backend share one definition.
-
 static f64 mal_ops_to_f64(MalValue value) {
     // Precondition: value is a Number (every caller checks). Defers to the
     // shared inline recovery in value_ops.h.
@@ -452,9 +449,6 @@ static i32 mal_ops_to_i32(MalValue value) {
 
     return mal_ops_number_to_i32(mal_ops_to_number(value));
 }
-
-// mal_ops_number_value is now static inline in value_ops.h (inlined into the
-// emitted native-C backend's boundary boxing).
 
 // The case of mal_ops_add_string_int32 whose text isn't Latin-1 in one leaf, out of line so
 // that case keeps its registers. A rope takes the general path. A UTF-16 leaf can be a slice

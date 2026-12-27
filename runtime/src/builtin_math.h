@@ -125,7 +125,6 @@ static inline __attribute__((always_inline)) f64 mal_builtin_math_imul_number(f6
 f64 mal_builtin_math_pow_number(f64 base, f64 exponent);
 f64 mal_builtin_math_f16round_number(f64 argument);
 f64 mal_builtin_math_hypot_numbers(const f64 *arguments, i32 argument_count);
-f64 mal_builtin_math_min_max_numbers(const f64 *arguments, i32 argument_count, bool is_max);
 f64 mal_builtin_math_random_number(void);
 MalValue mal_builtin_math_sum_precise_known(MalVm *vm, MalValue items);
 f64 mal_builtin_math_sum_precise_numbers(MalVm *vm, const f64 *values, usize count);

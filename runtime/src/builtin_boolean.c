@@ -77,10 +77,6 @@ static MalValue mal_builtin_boolean_prototype_value_of(MalVm *vm, MalValue this_
     return primitive;
 }
 
-MalValue mal_builtin_boolean_value_of_known(MalValue this_value) {
-    return this_value;
-}
-
 const MalNativeFunctionCallback mal_builtin_boolean_callbacks[3] = {
     mal_builtin_boolean_constructor,
     mal_builtin_boolean_prototype_value_of,

@@ -7,9 +7,6 @@
 // Requires primitive strings and valid UTF-16 ranges; parsing cannot collect or reenter.
 f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64 radix);
 f64 mal_builtin_parse_float_range(MalValue source, usize offset, usize length);
-bool mal_builtin_number_span_parse(
-    MalVm *vm, MalValue callee, bool locked, MalValue source, usize start, usize end,
-    MalValue radix, bool integer, f64 *result);
 f64 mal_builtin_parse_int_string(MalValue source, f64 radix);
 f64 mal_builtin_parse_float_string(MalValue source);
 
@@ -67,9 +64,6 @@ static inline bool mal_builtin_number_predicate_callee_matches(MalNumberPredicat
 }
 bool mal_builtin_number_predicate_try_direct(
     MalNumberPredicate predicate, MalValue callee, MalValue argument, MalValue *result);
-
-/** Exact locked Number.prototype.valueOf after primitive-receiver proof. */
-MalValue mal_builtin_number_value_of_known(MalValue this_value);
 
 // Primitive receiver; radix 2..36, digits 0..100, precision 1..100; -1 means omitted for exponential/precision.
 MalValue mal_builtin_number_to_string_numeric(MalVm *vm, f64 number, i32 radix);

@@ -147,15 +147,9 @@ static inline f64 mal_number_min_max(f64 left, f64 right, bool maximum) {
 }
 
 /**
- * Number::remainder (JS `%`). Semantically `fmod`, but libm `fmod` dominates any
- * modulo-heavy loop. A finite dividend smaller in magnitude than the divisor is
- * already the exact remainder; otherwise, real code overwhelmingly uses integer
- * operands (indices, hashes, ring buffers), which can take a native integer `%`.
- * Guarded to |operand| <= 2^53 so the double→int64 cast is exact and can't
- * overflow (which rules out the INT64_MIN % -1 UB), and a zero dividend returns
- * the input to preserve -0 (sign of the dividend). Kept `static inline`
- * (value_ops.h reaches both the runtime and the emitted C) so the native `%` path
- * inlines in hot loops. Everything else defers to fmod.
+ * The bounded integer path is exact for integral operands up to 2^53 and avoids
+ * signed division overflow. A zero result keeps the dividend's sign. Operations
+ * outside the inline fast paths use fmod.
  */
 static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64 b) {
     // This test comes first: a running total kept below its modulus, such as
@@ -164,9 +158,8 @@ static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64
     if (fabs(a) < fabs(b)) {
         return a;
     }
-    // Emitted code divides by constants such as `x % 4`. A positive int32 constant
-    // lets an int32-valued dividend take a 32-bit remainder, which cannot overflow;
-    // a zero result keeps the dividend's sign, so -4 % 4 is -0.
+    // A positive int32 divisor known at C compile time allows a 32-bit remainder
+    // without signed division overflow.
     if (__builtin_constant_p(b) && b >= 1.0 && b <= INT32_MAX && b == (f64) (i32) b &&
         a >= INT32_MIN && a <= INT32_MAX) {
         i32 integer = (i32) a;
@@ -301,13 +294,7 @@ static inline i32 mal_ops_int32_tagged_number_to_i32(MalValue value) {
     return mal_ops_number_to_i32_cold(mal_value_to_f64(value));
 }
 
-/**
- * Box a f64 as an int32 when integral and in range, else as f64/NaN. Kept
- * `static inline` (value_ops.h reaches both the runtime and the emitted C) so the
- * native-C backend's boundary boxing inlines in the hot loop instead of a cross-TU
- * call per boxed arithmetic result — and so `mal_ops_number_as_f64` composed with
- * it (a chained guarded-numeric op re-boxing then re-unboxing) can fold to identity.
- */
+/** Use the int32 tag for exact integers in range. Preserve -0 and canonicalize NaNs. */
 static inline __attribute__((always_inline)) MalValue mal_ops_number_value(f64 value) {
     if (value >= INT32_MIN && value <= INT32_MAX) {
         i32 integer = (i32) value;

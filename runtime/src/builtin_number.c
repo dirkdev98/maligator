@@ -382,19 +382,6 @@ f64 mal_builtin_parse_float_string(MalValue source) {
     return mal_builtin_parse_float_range(source, 0, mal_string_length(mal_value_to_string(source)));
 }
 
-bool mal_builtin_number_span_parse(
-    MalVm *vm, MalValue callee, bool locked, MalValue source, usize start, usize end,
-    MalValue radix, bool integer, f64 *result
-) {
-    if (!mal_value_is_string(source) || start > end || end > mal_string_length(mal_value_to_string(source)) ||
-        (!locked && callee != vm->intrinsics[integer ? MAL_INTRINSIC_PARSE_INT : MAL_INTRINSIC_PARSE_FLOAT])) return false;
-    f64 number = 0;
-    if (integer && !mal_ops_try_primitive_to_number(radix, &number)) return false;
-    *result = integer ? mal_builtin_parse_int_range(source, start, end - start, number)
-                      : mal_builtin_parse_float_range(source, start, end - start);
-    return true;
-}
-
 static MalValue mal_builtin_parse_int(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -855,10 +842,6 @@ static MalValue mal_builtin_number_prototype_value_of(MalVm *vm, MalValue this_v
         return mal_value_new_undefined();
     }
     return primitive;
-}
-
-MalValue mal_builtin_number_value_of_known(MalValue this_value) {
-    return this_value;
 }
 
 #define MAL_NUMBER_MEMBERS_1(X) \

@@ -94,15 +94,6 @@ typedef u64 MalValue;
 #define MAL_VALUE_NEGATIVE_INFINITY 0xFFF0000000000000
 
 
-/**
- * The numeric and tag-classification primitives below are `static inline` so
- * the interpreter's hot loop and the native-C backend's boxed fallbacks lower
- * to a few bit tests over the NaN-boxing layout instead of cross-TU calls (the
- * same treatment mal_ops_is_number already gets in value_ops.h). They depend
- * only on the heap header (heap.h, included above), so any value.h includer can
- * use them. Definitions are ordered so each callee precedes its callers.
- */
-
 /** Reinterpret f64 as MalValue; a NaN must already be MAL_VALUE_NAN. */
 static inline MalValue mal_value_from_f64(f64 value) {
     MalValue bits;
@@ -601,15 +592,8 @@ static inline MalIteratorHelperObject *mal_value_to_iterator_helper_object(MalVa
     return (MalIteratorHelperObject *) mal_value_to_heap(value);
 }
 
-/**
- * Box a string. Inline (a single tagged-pointer or) so a constant string key in
- * the emitted native-C backend folds to an immediate instead of a cross-TU call
- * per hot-loop property access (the emitted TU links -O2 with no LTO).
- */
 static inline MalValue mal_value_from_string(MalString *string) {
-    // Hardcode the STRING class (type-exact by construction) rather than reading
-    // string->header.type, so a baked constant-string address still folds to an
-    // immediate in the emitted backend.
+    // MalString pointers are type-exact, so boxing needs no heap header load.
     return MAL_VALUE_STRING | ((uptr) string & MAKS_PTR);
 }
 

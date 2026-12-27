@@ -12780,56 +12780,6 @@ void mal_vm_op_await_bound_compiled(
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
 }
 
-MalCompletion mal_builtin_sort_numeric(
-    MalVm *vm, bool copy, bool via_call, i32 function_index,
-    MalNumericSortComparator comparator, MalNumericSortKernel kernel,
-    MalRecordSortKernel record_kernel,
-    MalString *const *field_keys, u32 field_count, MalValue callee,
-    MalValue receiver, const MalValue *args, i32 arg_count
-) {
-    MalNativeFunctionCallback expected = mal_value_is_native_function_object(callee)
-        ? mal_native_function_object_callback(mal_value_to_native_function_object(callee)) : nullptr;
-    if (arg_count != (via_call ? 2 : 1))
-        return mal_vm_call_cached_checked(vm, callee, receiver, args, arg_count);
-    MalValue sort_callee = via_call ? receiver : callee;
-    MalValue sort_receiver = via_call ? args[0] : receiver;
-    MalValue callback = args[via_call ? 1 : 0];
-    MalNativeFunctionCallback sort = mal_value_is_native_function_object(sort_callee)
-        ? mal_native_function_object_callback(mal_value_to_native_function_object(sort_callee)) : nullptr;
-    bool array_sort = sort == (copy ? mal_builtin_array_to_sorted : mal_builtin_array_sort);
-    bool typed_sort = sort == (copy ? mal_builtin_typed_array_to_sorted : mal_builtin_typed_array_sort);
-    bool numeric = comparator != nullptr && field_count == 0 && field_keys == nullptr;
-    bool records = comparator == nullptr && (kernel != nullptr || record_kernel != nullptr) &&
-        field_keys != nullptr && field_count > 0 && field_count <= 4 && array_sort;
-    bool admitted = (numeric || records) && function_index >= 0 &&
-        function_index < vm->runtime_image->function_count &&
-        (!via_call || expected == mal_builtin_function_prototype_call) &&
-        ((array_sort && mal_value_is_array_object(sort_receiver)) ||
-         (typed_sort && mal_value_is_typed_array_object(sort_receiver))) &&
-        mal_value_is_function_object(callback) &&
-        mal_function_object_function_index(mal_value_to_function_object(callback)) == function_index;
-#if MAL_REALMS
-    admitted = admitted && mal_vm_callee_realm(vm, callee) == vm->current_realm &&
-        mal_vm_callee_realm(vm, sort_callee) == vm->current_realm;
-#endif
-    if (!admitted) return mal_vm_call_cached_checked(vm, callee, receiver, args, arg_count);
-    MalExactScriptCall exact = {
-        .previous = vm->exact_script_call,
-        .callee = callback,
-        .function_index = function_index,
-        .numeric_sort_comparator = comparator,
-        .numeric_sort_kernel = kernel,
-        .record_sort_kernel = record_kernel,
-        .numeric_sort_keys = field_keys,
-        .numeric_sort_key_count = field_count,
-        .env = mal_value_to_function_object(callback)->creation_env,
-    };
-    vm->exact_script_call = &exact;
-    MalCompletion completion = mal_vm_call_exact_native(vm, expected, callee, receiver, args, arg_count);
-    vm->exact_script_call = exact.previous;
-    return completion;
-}
-
 bool mal_vm_iterator_try_string_cursor_step_full(
     MalVm *vm, MalIteratorObject *iterator, MalValue *value_out, bool *done_out
 ) {

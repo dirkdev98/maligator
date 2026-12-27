@@ -92,14 +92,6 @@ void mal_promise_note_direct_async_result(void);
 bool mal_promise_resolve_value(MalVm *vm, MalValue value, MalValue *out_promise);
 
 /**
- * A primitive's intrinsic resolved Promise can stay virtual when only an
- * immediate Await consumes it. The protector also rules out constructor getters
- * that Await would otherwise observe on the intermediate Promise.
- */
-bool mal_promise_can_elide_await_resolve(
-    MalVm *vm, MalNativeFunctionCallback entry, MalValue receiver, MalValue value);
-
-/**
  * Register a typed async-function continuation against an intrinsic Promise.
  * The caller must first normalize the awaited value with
  * mal_promise_resolve_value. Settlement queues a direct await job rather than

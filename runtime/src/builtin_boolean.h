@@ -10,9 +10,6 @@
  */
 void mal_builtin_boolean_install(MalVm *vm);
 
-/** Exact locked Boolean.prototype.valueOf after primitive-receiver proof. */
-MalValue mal_builtin_boolean_value_of_known(MalValue this_value);
-
 typedef enum MalBooleanOperation {
     MAL_BOOLEAN_CALL,
     MAL_BOOLEAN_VALUE_OF,

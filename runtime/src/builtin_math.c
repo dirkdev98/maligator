@@ -407,12 +407,6 @@ static f64 mal_builtin_math_min_max_add(f64 result, f64 value, bool is_max) {
     return mal_number_min_max(result, value, is_max);
 }
 
-f64 mal_builtin_math_min_max_numbers(const f64 *args, i32 arg_count, bool is_max) {
-    f64 result = is_max ? -INFINITY : INFINITY;
-    for (i32 i = 0; i < arg_count; i++) result = mal_builtin_math_min_max_add(result, args[i], is_max);
-    return result;
-}
-
 static MalValue mal_builtin_math_min_max(MalVm *vm, const MalValue *args, i32 arg_count, bool is_max) {
     f64 result = is_max ? -INFINITY : INFINITY;
     // A NaN result cannot short-circuit the remaining observable conversions.

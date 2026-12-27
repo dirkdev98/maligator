@@ -83,13 +83,6 @@ static bool mal_builtin_bigint_this(MalVm *vm, MalValue this_value, MalBigInt **
     return false;
 }
 
-MalValue mal_builtin_bigint_to_string_radix(MalVm *vm, MalValue receiver, i32 radix) {
-    MalBigInt *value;
-    if (!mal_builtin_bigint_this(vm, receiver, &value)) return mal_value_new_undefined();
-    MalString *text = mal_bigint_to_string(&vm->heap, value, radix);
-    return text != nullptr ? mal_value_from_string(text) : mal_value_new_undefined();
-}
-
 static MalValue mal_builtin_bigint_prototype_to_string(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;

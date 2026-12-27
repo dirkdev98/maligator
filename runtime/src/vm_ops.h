@@ -5047,13 +5047,6 @@ static inline MalNumericSortComparison mal_vm_try_numeric_sort_comparison(
     return MAL_NUMERIC_SORT_COMPLETE;
 }
 
-MalCompletion mal_builtin_sort_numeric(
-    MalVm *vm, bool copy, bool via_call, i32 function_index,
-    MalNumericSortComparator comparator, MalNumericSortKernel kernel,
-    MalRecordSortKernel record_kernel,
-    MalString *const *field_keys, u32 field_count, MalValue callee,
-    MalValue receiver, const MalValue *args, i32 arg_count);
-
 /** Elements each sort block orders by insertion before the merges start. */
 #define MAL_SORT_INSERTION_BLOCK 8u
 #define MAL_SORT_LINEAR_INSERTION_BLOCK 16u
@@ -5174,20 +5167,3 @@ static inline __attribute__((always_inline)) void mal_numeric_leaf_merge_sort(
     for (u32 index = 0; index < count; index++) keys[index] = mal_ops_number_as_f64(values[index]);
     MAL_LEAF_MERGE_SORT_BODY(f64, compare, keys);
 }
-
-/** Below this many elements the merge beats the radix passes' fixed cost. */
-#define MAL_NUMERIC_RADIX_SORT_MIN 128u
-
-typedef struct {
-    u32 field;
-    bool descending;
-} MalNumericSortKeyOrder;
-
-/**
- * Stable lexicographic order over interleaved Number keys. Key priority follows
- * `key_order`; equal Numbers, including signed zeros, retain their input order.
- * Returns false without moving values for a NaN key or unavailable pass storage.
- */
-bool mal_numeric_radix_sort(
-    MalValue *values, MalValue *scratch, const f64 *keys, u32 count,
-    u32 stride, const MalNumericSortKeyOrder *key_order, u32 key_count);
