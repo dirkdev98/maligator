@@ -39,7 +39,7 @@ export const defineDeleteWriterCases = [
 	"reflect-define",
 ] as const;
 
-export function expectedGuardOutput(file: string, mode: string): string {
+function expectedGuardOutput(file: string, mode: string): string {
 	return execFileSync(process.execPath, [file], {
 		encoding: "utf8",
 		env: { ...process.env, PRIMORDIAL_BINDING_CASE: mode },
