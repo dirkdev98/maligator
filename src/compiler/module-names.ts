@@ -2,8 +2,7 @@ import { GLOBAL_FUNCTIONS, builtinOf } from "./builtins.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { GlobalRead, GlobalWrite, Op, moduleCell } from "./ir.ts";
 import type { CellFacts, ConstantRef, OpCode } from "./ir.ts";
-import { runtime } from "./runtime-operations.ts";
-import type { RuntimeName } from "./runtime-operations.ts";
+import { emitRuntime } from "./ssa.ts";
 import type { SsaBuilder } from "./ssa.ts";
 
 export type ModuleBinding =
@@ -134,21 +133,6 @@ export function projectModuleTarget(
 		default:
 			return GLOBAL_MODULE_TARGET;
 	}
-}
-
-function emitRuntime(
-	builder: SsaBuilder,
-	name: RuntimeName,
-	position: number,
-	values: ReadonlyArray<number>,
-): number {
-	return builder.emit(
-		Op.Runtime,
-		position,
-		runtime(name),
-		builder.operandList(values),
-		values.length,
-	);
 }
 
 function emitCall(

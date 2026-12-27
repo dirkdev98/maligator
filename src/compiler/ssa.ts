@@ -17,6 +17,8 @@ import type {
 	LiteralProperty,
 	OpCode,
 } from "./ir.ts";
+import { runtime } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
 
 /**
  * Builds SSA while the frontend walks a body, after Braun et al., "Simple and
@@ -476,6 +478,21 @@ export class SsaBuilder {
 		}
 		return compact(graph, this.#forward?.find);
 	}
+}
+
+export function emitRuntime(
+	builder: SsaBuilder,
+	name: RuntimeName,
+	position: number,
+	values: ReadonlyArray<number>,
+): number {
+	return builder.emit(
+		Op.Runtime,
+		position,
+		runtime(name),
+		builder.operandList(values),
+		values.length,
+	);
 }
 
 /** No block, for one whose dominator is not known. */

@@ -1,4 +1,4 @@
-import { Op } from "./ir.ts";
+import { Op, Suspension } from "./ir.ts";
 import type { SsaBuilder } from "./ssa.ts";
 
 /** Each finally assigns break and continue targets codes in first-use order, starting at jump. */
@@ -123,6 +123,24 @@ export function selectLanding(
 	skip = 0,
 ): void {
 	builder.protect(stack?.at(-1 - skip)?.landing);
+}
+
+/** An unprotected suspension needs an explicit boundary for its resumption. */
+export function suspend(
+	builder: SsaBuilder,
+	stack: ProtectionStack | undefined,
+	value: number,
+	position: number,
+	kind: number = Suspension.await,
+): number {
+	const resumed = builder.emit(Op.Await, position, value, kind);
+	if (!stack?.length) {
+		const next = builder.newBlock();
+		builder.jump(next, position);
+		builder.seal(next);
+		builder.switchTo(next);
+	}
+	return resumed;
 }
 
 /** The continuation block identifies the try throughout its clauses. */
