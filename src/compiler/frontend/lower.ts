@@ -1358,13 +1358,13 @@ class FunctionLowering implements PrivateScope {
 					else {
 						const name = reader.bindingName(operand);
 						if (op === HirOp.SetBinding && stack[height - 2] !== UNCHECKED)
-							emitExistenceCheck(builder, stack[height - 2]!, name, position);
+							emitExistenceCheck(builder, stack[height - 2]!, name, storeAt);
 						emitModuleNameWrite(
 							builder,
 							target,
 							name,
 							origin + assignedNamePosition(reader),
-							position,
+							storeAt,
 							value,
 							strict,
 							reject,
@@ -2203,7 +2203,7 @@ class FunctionLowering implements PrivateScope {
 		const nameAt = this.#origin + assignedNamePosition(reader);
 		const names = this.#dynamicNames;
 		const held = reader.op === HirOp.SetBinding ? names.targetOf(below)! : undefined;
-		if (held?.exists !== undefined) emitExistenceCheck(builder, held.exists, name, position);
+		if (held?.exists !== undefined) emitExistenceCheck(builder, held.exists, name, storeAt);
 		const isNew = held === undefined && isLoopStore(reader);
 		names.write(answer, name, value, storeAt, { found: held?.found, isNew, nameAt }, () => {
 			if (target === undefined) locals.assign(locals, operand, value, storeAt, this.#strict);
@@ -2212,7 +2212,7 @@ class FunctionLowering implements PrivateScope {
 			else if (target.kind === "caller")
 				this.#declaration.caller!.write(this.#nameUser, target.binding, value, nameAt, storeAt);
 			else
-				emitModuleNameWrite(builder, target, name, nameAt, position, value, this.#strict,
+				emitModuleNameWrite(builder, target, name, nameAt, storeAt, value, this.#strict,
 					this.#declaration.placement.reject);
 		});
 	}

@@ -22,3 +22,23 @@ export function nestedExpression(
 	const [open, close] = NESTED_EXPRESSIONS[kind];
 	return `function f(x) { ${open.repeat(depth)}x${close.repeat(depth)} }`;
 }
+
+const WRAPPERS = [
+	["while (item) {", "}"],
+	["item(() => {", "});"],
+	["class Parcel { static {", "} }"],
+	["item(({ [item]: () => {", "} }));"],
+] as const;
+
+export function mixedNesting(depth: number): string {
+	const layers = Array.from(
+		{ length: depth },
+		(_, index) => WRAPPERS[index % WRAPPERS.length]!,
+	);
+	const open = layers.map(([start]) => start).join("\n");
+	const close = layers
+		.reverse()
+		.map(([, end]) => end)
+		.join("\n");
+	return `function entry(item) {\n${open}\nitem;\n${close}\n}`;
+}
