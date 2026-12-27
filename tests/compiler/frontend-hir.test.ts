@@ -1,7 +1,9 @@
 import { Worker } from "node:worker_threads";
 import { describe, expect, test } from "vitest";
+import type { PlannedFunction } from "../../src/compiler/frontend/closure-plan.ts";
 import {
 	attach,
+	BodyFlag,
 	BodyReader,
 	detach,
 	encode,
@@ -15,16 +17,17 @@ import {
 	OPERATIONS,
 	popsOf,
 } from "../../src/compiler/frontend/hir.ts";
-import type { Operation, SealedBody } from "../../src/compiler/frontend/hir.ts";
-import { lowerBody } from "../../src/compiler/frontend/lower.ts";
+import type { FunctionHir, Operation } from "../../src/compiler/frontend/hir.ts";
+import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import type { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
+import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
 import { BodyWriter } from "../../src/compiler/frontend/writer.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { VerificationError } from "../../src/compiler/verify-ssa.ts";
-import { lowered, MODULE, parsed } from "./frontend-testing.ts";
+import { unplanned } from "./frontend-plans.ts";
+import { controlModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
 
 /** A writer in a function `f` that has no operations yet, at offset 0. */
 function writerOfF(): { names: NameTable; writer: BodyWriter } {
@@ -34,7 +37,7 @@ function writerOfF(): { names: NameTable; writer: BodyWriter } {
 	return { names, writer };
 }
 
-const FACTS = { flags: 0, parameters: 0, entry: 0, end: 100 };
+const FACTS = { flags: 0, parameters: 0, functions: 0, entry: 0, end: 100 };
 
 test("the smallest and the largest operand survive in 24 bits", () => {
 	const { names, writer } = writerOfF();
@@ -54,7 +57,7 @@ test.for([MAX_OPERAND + 1, -MAX_OPERAND - 2, 1.5, Number.NaN])(
 
 test.for([
 	["names", (writer: BodyWriter, index: number) => writer.name(index, 30)],
-	["bindings", (writer: BodyWriter) => writer.local(1, LocalKind.variable, 30)],
+	["bindings", (writer: BodyWriter) => writer.local(1, LocalKind.variable, 30, 0)],
 	["outer names", (writer: BodyWriter) => writer.outer(1, 30)],
 	["constants", (writer: BodyWriter) => writer.constant(1.5, 30)],
 ] as const)(
@@ -122,7 +125,9 @@ describe("the names of a body", () => {
 		for (const text of ["x", "A", "y"]) others.intern(text);
 		const attached = attach(detach(body, names), others);
 		expect(attached).not.toEqual(body);
-		expect(lowered(attached, others, start)).toStrictEqual(lowered(body, names, start));
+		expect(lowered({ body: attached, functions: [] }, others, start)).toStrictEqual(
+			lowered({ body, functions: [] }, names, start),
+		);
 	});
 
 	test("leave the attached body as it was when they detach", () => {
@@ -138,12 +143,14 @@ describe("the names of a body", () => {
 		[
 			"lowers",
 			(body, names) =>
-				lowerBody(body, names, {
+				lowerFunction(unplanned({ body, functions: [] }), names, {
 					family: "f",
 					origin: 0,
+					exported: false,
 					fixedBuiltins: true,
 					script: false,
 					answers: [GLOBAL_MODULE_TARGET],
+					createdRequires: new Map(),
 					reject: () => {},
 				}),
 		],
@@ -208,7 +215,7 @@ describe("the lowerer takes what the validator accepts:", () => {
 		use: (writer: BodyWriter) => void = () => {},
 	) {
 		const { names, writer } = writerOfF();
-		const local = writer.local(names.intern("a"), LocalKind.variable, 1);
+		const local = writer.local(names.intern("a"), LocalKind.variable, 1, 0);
 		const operand = {
 			[OperandKind.none]: 0,
 			[OperandKind.local]: local,
@@ -222,7 +229,14 @@ describe("the lowerer takes what the validator accepts:", () => {
 			// Only what makes blocks has these.
 			[OperandKind.span]: 0,
 			[OperandKind.target]: 0,
+			[OperandKind.function]: 0,
 		}[operation.operand];
+		const functions: Array<FunctionHir> = [];
+		/** Makes a function that uses the binding, if it is linked, and nothing else. */
+		const makeFunction = (isLinked: boolean) => {
+			writer.emit(HirOp.Function, 0, 1);
+			functions.push(functionUsing(isLinked ? [isOuter ? "b" : "a"] : [], names));
+		};
 		// A depth is of a value that stays where it is, under as many others.
 		const kept = operation.operand === OperandKind.depth ? operand + 1 : 0;
 		const pops = popsOf(operation, operand);
@@ -230,7 +244,16 @@ describe("the lowerer takes what the validator accepts:", () => {
 		if (takesTarget) writer.emit(HirOp.BindingTarget, operand, 1);
 		for (let count = takesTarget ? 1 : 0; count < kept + pops; count++)
 			writer.emit(HirOp.SmallInt, 1, 1);
-		writer.emit(code as HirOp, operand, 1);
+		if (code === HirOp.DeclareFunction) {
+			writer.takeBack();
+			makeFunction(false);
+		}
+		if (code === HirOp.Function) makeFunction(false);
+		else writer.emit(code as HirOp, operand, 1);
+		if (code === HirOp.Link) {
+			makeFunction(true);
+			writer.emit(HirOp.Drop, 0, 1);
+		}
 		// What isn't a value to compute with goes to what can take it.
 		if (code === HirOp.CalleeBinding) writer.emit(HirOp.Call, 0, 1);
 		if (code === HirOp.BindingTarget) writer.emit(HirOp.DeleteBinding, operand, 1);
@@ -238,7 +261,19 @@ describe("the lowerer takes what the validator accepts:", () => {
 		if (left > 0) use(writer);
 		for (let count = 1; count < left; count++) writer.emit(HirOp.StrictEq, 0, 1);
 		if (left > 0) writer.emit(HirOp.Drop, 0, 1);
-		return { body: writer.seal({ ...FACTS, parameters: 1 }), names };
+		const facts = { ...FACTS, parameters: 1, functions: functions.length };
+		return { written: { body: writer.seal(facts), functions }, names };
+	}
+
+	/** A function that reads each of these names from the code around it. */
+	function functionUsing(outers: ReadonlyArray<string>, names: NameTable): FunctionHir {
+		const writer = new BodyWriter(names);
+		writer.begin(names.intern(""), 0);
+		for (const name of outers) {
+			writer.emit(HirOp.ReadBinding, writer.outer(names.intern(name), 1), 1);
+			writer.emit(HirOp.Drop, 0, 1);
+		}
+		return { body: writer.seal(FACTS), functions: [] };
 	}
 
 	const operations = OPERATIONS.flatMap<
@@ -255,18 +290,18 @@ describe("the lowerer takes what the validator accepts:", () => {
 	});
 
 	test.for(operations)("%s", ([, code, operation, isOuter]) => {
-		const { body, names } = minimalBody(code, operation, isOuter);
-		expect(() => lowered(body, names, 0)).not.toThrow();
+		const { written, names } = minimalBody(code, operation, isOuter);
+		expect(() => lowered(written, names, 0)).not.toThrow();
 	});
 
 	// The text of a constructor is made of the operations that its value comes from.
 	test.for(operations)("a construction of -%s", ([, code, operation, isOuter]) => {
-		const { body, names } = minimalBody(code, operation, isOuter, (writer) => {
+		const { written, names } = minimalBody(code, operation, isOuter, (writer) => {
 			writer.emit(HirOp.Neg, 0, 1);
 			writer.emit(HirOp.ConstructorText, 0, 1);
 			writer.emit(HirOp.Construct, 0, 1);
 		});
-		expect(() => lowered(body, names, 0)).not.toThrow();
+		expect(() => lowered(written, names, 0)).not.toThrow();
 	});
 
 	test("a built-in method that is the receiver of a call", () => {
@@ -277,7 +312,9 @@ describe("the lowerer takes what the validator accepts:", () => {
 		writer.emit(HirOp.CallMethod, 0, 1);
 		writer.emit(HirOp.StrictEq, 0, 1);
 		writer.emit(HirOp.Drop, 0, 1);
-		expect(() => lowered(writer.seal(FACTS), names, 0)).not.toThrow();
+		expect(() =>
+			lowered({ body: writer.seal(FACTS), functions: [] }, names, 0),
+		).not.toThrow();
 	});
 
 	const number = (writer: BodyWriter) => writer.emit(HirOp.SmallInt, 1, 1);
@@ -389,7 +426,7 @@ describe("the lowerer takes what the validator accepts:", () => {
 
 	test.for(regions)("a function of one %s", ([, write, left]) => {
 		const { body, names } = bodyOf(write, left);
-		expect(() => lowered(body, names, 0)).not.toThrow();
+		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
 	});
 
 	test.for(VALUES)("a construction of one %s", ([, write]) => {
@@ -398,7 +435,27 @@ describe("the lowerer takes what the validator accepts:", () => {
 			writer.emit(HirOp.ConstructorText, 0, 1);
 			writer.emit(HirOp.Construct, 0, 1);
 		}, 1);
-		expect(() => lowered(body, names, 0)).not.toThrow();
+		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
+	});
+
+	test.for([
+		["continues", HirOp.Continue],
+		["leaves", HirOp.Break],
+	] as const)("the test of a `do` that %s the loop around it", ([, op]) => {
+		const { body, names } = bodyOf((writer) => {
+			writer.open(HirOp.While, 1);
+			number(writer);
+			writer.turn(HirOp.WhileBody);
+			writer.open(HirOp.Label, 1);
+			writer.open(HirOp.Do, 1);
+			writer.turn(HirOp.DoTest);
+			writer.emit(op, 1, 1);
+			number(writer);
+			writer.close(HirOp.EndDo);
+			writer.close(HirOp.EndLabel);
+			writer.close(HirOp.EndWhile);
+		}, 0);
+		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
 	});
 
 	test("the least code of every region has every operation that makes blocks", () => {
@@ -484,6 +541,15 @@ describe("the validator rejects a body with", () => {
 		}, "function f() { return outer }");
 	});
 
+	test("two outer slots of one name", () => {
+		const slots = (other: string) => (writer: BodyWriter, names: NameTable) => {
+			writer.outer(names.intern("a"), 1);
+			writer.outer(names.intern(other), 1);
+		};
+		expectVerdict(true, slots("b"));
+		expectVerdict(false, slots("a"));
+	});
+
 	test("more parameters than locals", () => {
 		expectViolation(({ body }) => {
 			body[Header.parameters]!++;
@@ -518,11 +584,11 @@ describe("the validator rejects a body with", () => {
 	function expectVerdict(
 		isValid: boolean,
 		write: (writer: BodyWriter, names: NameTable) => void,
-		parameters = 0,
+		facts: Partial<typeof FACTS> = {},
 	): void {
 		const { names, writer } = writerOfF();
 		write(writer, names);
-		const verdict = expect(() => verifyHir(writer.seal({ ...FACTS, parameters }), names));
+		const verdict = expect(() => verifyHir(writer.seal({ ...FACTS, ...facts }), names));
 		if (isValid) verdict.not.toThrow();
 		else verdict.toThrow(VerificationError);
 	}
@@ -530,7 +596,7 @@ describe("the validator rejects a body with", () => {
 	/** Writes `count` declarations of one local `a`. */
 	const declarations =
 		(count: number, kind: LocalKind) => (writer: BodyWriter, names: NameTable) => {
-			const slot = writer.local(names.intern("a"), kind, 1);
+			const slot = writer.local(names.intern("a"), kind, 1, 0);
 			for (let index = 0; index < count; index++) {
 				writer.emit(HirOp.SmallInt, 1, 1);
 				writer.emit(HirOp.InitializeBinding, slot, 1);
@@ -548,12 +614,12 @@ describe("the validator rejects a body with", () => {
 	});
 
 	test("a local of an unknown kind", () => {
-		expectVerdict(false, declarations(1, 3 as LocalKind));
+		expectVerdict(false, declarations(1, 5 as LocalKind));
 	});
 
 	test("a parameter that is a `let`", () => {
-		expectVerdict(false, declarations(1, LocalKind.let), 1);
-		expectVerdict(true, declarations(1, LocalKind.variable), 1);
+		expectVerdict(false, declarations(1, LocalKind.let), { parameters: 1 });
+		expectVerdict(true, declarations(1, LocalKind.variable), { parameters: 1 });
 	});
 
 	test.for(["", "1n", "0x1f", "-1", "1_0", "a"])("a BigInt whose text is %j", (text) => {
@@ -569,7 +635,7 @@ describe("the validator rejects a body with", () => {
 		[
 			"a parameter",
 			(writer: BodyWriter, name: number): void => {
-				writer.local(name, LocalKind.variable, 1);
+				writer.local(name, LocalKind.variable, 1, 0);
 			},
 		],
 		[
@@ -653,6 +719,73 @@ describe("the validator rejects a body with", () => {
 		writer.close(HirOp.EndIf);
 	};
 
+	/** Writes a declaration of a function in a local `a` of `kind`, whose value `make` writes. */
+	const functionDeclaration =
+		(kind: LocalKind, make = (writer: BodyWriter) => writer.emit(HirOp.Function, 0, 1)) =>
+		(writer: BodyWriter, names: NameTable) => {
+			const slot = writer.local(names.intern("a"), kind, 1, 0);
+			make(writer);
+			writer.emit(HirOp.DeclareFunction, slot, 1);
+		};
+
+	test("a function declaration for a lexical name", () => {
+		const facts = { functions: 1 };
+		for (const kind of [LocalKind.function, LocalKind.variable])
+			expectVerdict(true, functionDeclaration(kind), facts);
+		for (const kind of [LocalKind.let, LocalKind.const])
+			expectVerdict(false, functionDeclaration(kind), facts);
+	});
+
+	test("a function declaration of what is no function", () => {
+		expectVerdict(false, functionDeclaration(LocalKind.function, number));
+	});
+
+	test("a value for the name of a function declaration", () => {
+		expectVerdict(false, declarations(1, LocalKind.function));
+	});
+
+	/** Makes the functions with these numbers. */
+	const functions =
+		(...made: ReadonlyArray<number>) =>
+		(writer: BodyWriter) => {
+			for (const index of made) {
+				writer.emit(HirOp.Function, index, 1);
+				writer.emit(HirOp.Drop, 0, 1);
+			}
+		};
+
+	test.for([[[]], [[0]], [[1, 0]], [[0, 0]], [[0, 1, 1]]] as const)(
+		"functions 0 and 1 made as %j",
+		([made]) => {
+			expectVerdict(true, functions(0, 1), { functions: 2 });
+			expectVerdict(false, functions(...made), { functions: 2 });
+		},
+	);
+
+	test("an outer name for what is no function", () => {
+		const linked = (op: HirOp) => (writer: BodyWriter, names: NameTable) => {
+			writer.outer(names.intern("a"), 1);
+			writer.emit(HirOp.Link, -1, 1);
+			writer.emit(HirOp.Link, -1, 1);
+			writer.emit(op, 0, 1);
+			writer.emit(HirOp.Drop, 0, 1);
+		};
+		expectVerdict(true, linked(HirOp.Function), { functions: 1 });
+		expectVerdict(false, linked(HirOp.SmallInt));
+	});
+
+	test("a name for itself that isn't the last local or that an arrow function has", () => {
+		const locals =
+			(...kinds: ReadonlyArray<LocalKind>) =>
+			(writer: BodyWriter, names: NameTable) => {
+				for (const kind of kinds) writer.local(names.intern("a"), kind, 1, 0);
+			};
+		const { self, variable } = LocalKind;
+		expectVerdict(true, locals(variable, self));
+		expectVerdict(false, locals(self, variable));
+		expectVerdict(false, locals(variable, self), { flags: BodyFlag.arrow });
+	});
+
 	test("a region that another kind of end closes", () => {
 		const region = (end: HirOp) => (writer: BodyWriter) => {
 			writer.open(HirOp.Label, 1);
@@ -706,17 +839,19 @@ describe("the validator rejects a body with", () => {
 	});
 
 	test("a region that takes a value from before the one around it", () => {
-		const region = (takes: boolean) => (writer: BodyWriter) => {
+		// Only a logical assignment may take what is before it: the object that it assigns to.
+		const region = (takes: boolean) => (writer: BodyWriter, names: NameTable) => {
 			number(writer);
 			number(writer);
-			writer.open(HirOp.Chain, 1);
+			writer.open(HirOp.Or, 1);
+			if (!takes) number(writer);
+			number(writer);
 			writer.open(HirOp.And, 1);
-			if (takes) writer.emit(HirOp.StrictEq, 0, 1);
 			number(writer);
+			writer.emit(HirOp.AssignNamed, writer.name(names.intern("a"), 1), 1);
+			writer.close(HirOp.EndLogical, 1, 1);
 			writer.close(HirOp.EndLogical);
-			if (takes) number(writer);
-			writer.close(HirOp.EndChain);
-			writer.emit(HirOp.StrictEq, 0, 1);
+			if (!takes) writer.emit(HirOp.StrictEq, 0, 1);
 			writer.emit(HirOp.Drop, 0, 1);
 		};
 		expectVerdict(true, region(false));
@@ -739,6 +874,53 @@ describe("the validator rejects a body with", () => {
 			writer.emit(HirOp.ChainLink, 0, 1);
 			writer.emit(HirOp.Drop, 0, 1);
 		});
+	});
+
+	/** A value that takes the one below it to compute something that nothing uses. */
+	const taking = (writer: BodyWriter) => {
+		writer.emit(HirOp.Neg, 0, 1);
+		number(writer);
+	};
+
+	test.for([
+		["first", taking, number],
+		["second", number, taking],
+	] as const)(
+		"a conditional whose %s arm takes the value of its test",
+		([, then, otherwise]) => {
+			const conditional = (...arms: ReadonlyArray<(writer: BodyWriter) => void>) => {
+				return (writer: BodyWriter) => {
+					number(writer);
+					writer.open(HirOp.Choose, 1);
+					arms[0]!(writer);
+					writer.turn(HirOp.Otherwise);
+					arms[1]!(writer);
+					writer.close(HirOp.EndChoose);
+					writer.emit(HirOp.Return, 0, 1);
+				};
+			};
+			expectVerdict(true, conditional(number, number));
+			expectVerdict(false, conditional(then, otherwise));
+		},
+	);
+
+	test("a right operand that drops the left one", () => {
+		const and = (write: (writer: BodyWriter) => void) => (writer: BodyWriter) => {
+			number(writer);
+			writer.open(HirOp.And, 1);
+			write(writer);
+			writer.close(HirOp.EndLogical);
+			writer.emit(HirOp.Drop, 0, 1);
+		};
+		expectVerdict(true, and(number));
+		expectVerdict(
+			false,
+			and((writer) => {
+				writer.emit(HirOp.Drop, 0, 1);
+				number(writer);
+				number(writer);
+			}),
+		);
 	});
 
 	/** A loop in a statement with a label, and in that a branch that jumps to `target`. */
@@ -768,14 +950,29 @@ describe("the validator rejects a body with", () => {
 		});
 	});
 
-	test("a jump to a loop from its test", () => {
-		expectVerdict(false, (writer) => {
-			writer.open(HirOp.While, 1);
-			writer.emit(HirOp.Break, 0, 1);
-			number(writer);
-			writer.turn(HirOp.WhileBody);
-			writer.close(HirOp.EndWhile);
-		});
+	test.for([
+		[
+			"while",
+			(writer: BodyWriter) => {
+				writer.open(HirOp.While, 1);
+				writer.emit(HirOp.Break, 0, 1);
+				number(writer);
+				writer.turn(HirOp.WhileBody);
+				writer.close(HirOp.EndWhile);
+			},
+		],
+		[
+			"do",
+			(writer: BodyWriter) => {
+				writer.open(HirOp.Do, 1);
+				writer.turn(HirOp.DoTest);
+				writer.emit(HirOp.Break, 0, 1);
+				number(writer);
+				writer.close(HirOp.EndDo);
+			},
+		],
+	] as const)("a jump to a `%s` loop from its test", ([, write]) => {
+		expectVerdict(false, write);
 	});
 
 	test.for([
@@ -791,48 +988,73 @@ describe("the validator rejects a body with", () => {
 	});
 });
 
-test("a body with any one word damaged is rejected or still lowers", () => {
-	const { functions, names } = parsed(
-		[
-			`function f(a) { "s"; let b = a.c, d = 10n; { const e = 1.5; d += e } b[a](d, "t").c++; return new a.b(typeof b) }`,
-			"function g(a, b) { x: for (let i = 0; !(a && i) || b; i++) { if (a?.b?.[i](b)) continue; else break x } do { a.c ??= (a, b) } while (!a); while (b) { throw a ? b : 1 } delete a?.b; new (a || b?.c)() }",
-			"function h(a) { y = a(z); (y) = typeof z; y += Math.max(String(a), Number?.(a)); w ||= (y)++ - Math?.imul(w(1), 2); y = z ? (y, 1) : a[y]; return new w.a(-y) }",
-		].join("\n"),
-	);
-	const wrong: Array<string> = [];
-	for (const { body } of functions) damageWords(body);
-	expect(wrong).toEqual([]);
+test("functions that don't fit the one that makes them are rejected", () => {
+	const names = new NameTable(0);
+	const functionOf = (source: string) =>
+		parsed(source, { ...MODULE, names }).functions[0]!;
+	const { body } = functionOf("function f(x) { return () => x + y }");
+	const verdict = (made: string) => {
+		const { functions } = functionOf(`function f() { ${made} }`);
+		return expect(() => verifyFunction({ body, functions }, names));
+	};
+	verdict("() => x - y").not.toThrow();
+	for (const made of [
+		"",
+		"() => x + y; () => x + y",
+		"() => x",
+		"() => y + x",
+		"() => x + y + z",
+	])
+		verdict(made).toThrow(VerificationError);
+});
 
-	function damageWords(body: SealedBody): void {
-		for (let index = 0; index < body.length; index++) {
-			const word = body[index]!;
-			// Another operand, another operation, and what no field can be.
-			for (const damage of [
-				word + 1,
-				word - 1,
-				word + 256,
-				word - 256,
-				0,
-				-1,
-				2 ** 31 - 1,
-			]) {
-				const damaged = Int32Array.from(body);
-				damaged[index] = damage;
-				try {
-					verifyHir(damaged, names);
-				} catch (error) {
-					if (error instanceof VerificationError || error instanceof NameTableError)
-						continue;
-					wrong.push(`${index}=${damage}: verifying throws ${String(error)}`);
-					continue;
-				}
-				try {
-					lowered(damaged, names, 0);
-				} catch (error) {
-					wrong.push(`${index}=${damage}: lowering throws ${String(error)}`);
-				}
+test("a function with any one word damaged is rejected or still lowers", () => {
+	const source = [
+		`function f(a) { "s"; let b = a.c, d = 10n; { const e = 1.5; d += e } b[a](d, "t").c++; return new a.b(typeof b) }`,
+		"function g(a, b) { x: for (let i = 0; !(a && i) || b; i++) { if (a?.b?.[i](b)) continue; else break x } do { a.c ??= (a, b) } while (!a); while (b) { throw a ? b : 1 } delete a?.b; new (a || b?.c)() }",
+		"function h(a) { y = a(z); (y) = typeof z; y += Math.max(String(a), Number?.(a)); w ||= (y)++ - Math?.imul(w(1), 2); y = z ? (y, 1) : a[y]; return new w.a(-y) }",
+		"function i(a) { let n = 1; const b = 2, c = () => m; { let x = a; z(() => x++) } const m = n; for (let i = 0; i < a; i++) z(() => i, () => i++); n++; return d(a) + b; function d(j) { return j ? e(j - 1) : c } function e(j) { return j && d(j - 1) } }",
+		"function j(a) { const g = (i, x) => i ? g(i - 1, function h(y) { return y ? h(y - 1) : a }) : x; var v = g(3); return (z) => () => z + v }",
+	].join("\n");
+	const { functions, names } = parsed(source);
+	const module = controlModule(source);
+	const wrong: Array<string> = [];
+	for (const { body, functions: written, start } of functions)
+		for (const [damage, damaged] of damagedOnce(
+			module.plan({ body, functions: written }, names, start),
+		)) {
+			try {
+				verifyFunction(damaged, names);
+			} catch (error) {
+				if (!(error instanceof VerificationError || error instanceof NameTableError))
+					wrong.push(`${start} ${damage}: verifying throws ${String(error)}`);
+				continue;
+			}
+			try {
+				// Another name can be one that the module has and that no function may assign.
+				const moduleTarget = () => GLOBAL_MODULE_TARGET;
+				lowered(damaged, names, start, { ...module, moduleTarget, plan: () => damaged });
+			} catch (error) {
+				wrong.push(`${start} ${damage}: lowering throws ${String(error)}`);
 			}
 		}
+	expect(wrong).toEqual([]);
+
+	/** The function with one word of it or of a function in it changed, for each that it has. */
+	function* damagedOnce(planned: PlannedFunction): Generator<[string, PlannedFunction]> {
+		const { body, functions } = planned;
+		for (const [index, word] of body.entries()) {
+			// Another operand, another operation, and what no field can be.
+			const values = [word + 1, word - 1, word + 256, word - 256, 0, -1, 2 ** 31 - 1];
+			for (const value of values)
+				yield [`${index}=${value}`, { ...planned, body: body.with(index, value) }];
+		}
+		for (const [index, inner] of functions.entries())
+			for (const [damage, damaged] of damagedOnce(inner))
+				yield [
+					`in ${index}: ${damage}`,
+					{ ...planned, functions: functions.with(index, damaged) },
+				];
 	}
 });
 

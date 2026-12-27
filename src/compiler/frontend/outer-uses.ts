@@ -3,6 +3,10 @@ import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleTarget } from "../module-names.ts";
 import { HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
+import type { OuterLocal } from "./locals.ts";
+
+/** What a name from outside a function stands for. */
+export type OuterAnswer = ModuleTarget | OuterLocal;
 
 /**
  * What the lowerer has to know at the use of an outer name of the operations after it. Nearly
@@ -81,7 +85,7 @@ const PRIMITIVE = 4;
  */
 export function canCreateGlobal(
 	reader: BodyReader,
-	answers: ReadonlyArray<ModuleTarget>,
+	answers: ReadonlyArray<OuterAnswer>,
 ): boolean {
 	const { pc, operand } = reader;
 	const effect = valueEffect(reader, operand, answers);
@@ -92,10 +96,11 @@ export function canCreateGlobal(
 function valueEffect(
 	reader: BodyReader,
 	assigned: number,
-	answers: ReadonlyArray<ModuleTarget>,
+	answers: ReadonlyArray<OuterAnswer>,
 ): number {
 	const stack: Array<number> = [];
 	while (reader.next()) {
+		if (reader.op === HirOp.Link) continue;
 		const operation = OPERATIONS[reader.op]!;
 		const taken = stack.length - popsOf(operation, reader.operand);
 		// The assignment takes its target as well.
@@ -124,7 +129,7 @@ function operationEffect(
 	first: number,
 	last: number,
 	assigned: number,
-	answers: ReadonlyArray<ModuleTarget>,
+	answers: ReadonlyArray<OuterAnswer>,
 ): number {
 	const { op, operand } = reader;
 	const inOrder = (first & EFFECT) === Effect.none ? last & EFFECT : first & EFFECT;
@@ -159,6 +164,7 @@ function operationEffect(
 		case HirOp.BindingName:
 			return first;
 		case HirOp.ConstructorText:
+		case HirOp.Function:
 			return Effect.none;
 		case HirOp.GetNamed:
 		case HirOp.PeekNamed:
@@ -191,7 +197,7 @@ function operationEffect(
 function readEffect(
 	reader: BodyReader,
 	assigned: number,
-	answers: ReadonlyArray<ModuleTarget>,
+	answers: ReadonlyArray<OuterAnswer>,
 ): number {
 	const { operand } = reader;
 	if (operand >= 0) return Effect.none;
@@ -201,6 +207,7 @@ function readEffect(
 			return isImmutableGlobal(reader.bindingName(operand))
 				? Effect.none
 				: Effect.unknown;
+		case "local":
 		case "moduleCell":
 		case "constant":
 		case "family":

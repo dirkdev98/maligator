@@ -2,6 +2,8 @@ import { Op } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
+import type { Locals } from "./locals.ts";
+import type { TailCalls } from "./tail-calls.ts";
 
 /** Stands for a block or variable that there is no need for. */
 const NONE = -1;
@@ -21,10 +23,12 @@ export const UNREAD = -1;
 export class ControlFlow {
 	readonly #builder: SsaBuilder;
 	readonly #reader: BodyReader;
+	readonly #locals: Locals;
 	/** The offset in the module that the positions of the body count from. */
 	readonly #origin: number;
 	/** The value of each operand of the operations further on. */
 	readonly #stack: Int32Array;
+	readonly #tails: TailCalls | undefined;
 	/** Per open region, innermost last: what its end needs, which the start of each pushes. */
 	readonly #regions: Array<number> = [];
 	/** Per open region that a jump can leave: the block after it, and the one of `continue`. */
@@ -45,13 +49,17 @@ export class ControlFlow {
 	constructor(
 		builder: SsaBuilder,
 		reader: BodyReader,
+		locals: Locals,
 		origin: number,
 		stack: Int32Array,
+		tails: TailCalls | undefined,
 	) {
 		this.#builder = builder;
 		this.#reader = reader;
+		this.#locals = locals;
 		this.#origin = origin;
 		this.#stack = stack;
+		this.#tails = tails;
 	}
 
 	/**
@@ -66,10 +74,10 @@ export class ControlFlow {
 		const targets = this.#targets;
 		const { op, operand } = reader;
 		const position = this.#position;
-		const last = stack[height - 1]!;
 		switch (op) {
 			case HirOp.And:
 			case HirOp.Or: {
+				const left = stack[height - 1]!;
 				this.#lookAhead();
 				const tests = this.#tests;
 				tests.pop();
@@ -78,17 +86,17 @@ export class ControlFlow {
 				const otherwise = tests.pop()!;
 				const then = tests.pop()!;
 				if (then === NONE) {
-					this.#startValue(op, last, position);
+					this.#startValue(op, left, position);
 					break;
 				}
-				if (op === HirOp.And) this.#branch(last, right, otherwise, at);
-				else this.#branch(last, then, right, at);
+				if (op === HirOp.And) this.#branch(left, right, otherwise, at);
+				else this.#branch(left, then, right, at);
 				this.#enter(right);
 				regions.push(NONE, NONE, then, otherwise, at);
 				break;
 			}
 			case HirOp.Coalesce:
-				this.#startValue(op, last, position);
+				this.#startValue(op, stack[height - 1]!, position);
 				break;
 			case HirOp.EndLogical: {
 				const at = regions.pop()!;
@@ -96,47 +104,57 @@ export class ControlFlow {
 				const then = regions.pop()!;
 				const join = regions.pop()!;
 				const result = regions.pop()!;
-				height--;
-				if (then === NONE) stack[height - 1] = this.#join(join, result, last, position);
+				const right = stack[--height]!;
+				if (join !== NONE) stack[height - 1] = this.#join(join, result, right, position);
+				else if (then === NONE) this.#return(right);
 				else {
-					this.#branch(last, then, otherwise, at);
+					this.#branch(right, then, otherwise, at);
 					this.#isDecided = true;
 				}
 				break;
 			}
 			case HirOp.Choose: {
-				const otherwise = this.#test(last, position);
-				regions.push(builder.newVariable(), builder.newBlock(), otherwise);
+				const otherwise = this.#test(stack[height - 1]!, position);
+				if (this.#tails?.has(reader.pc)) regions.push(NONE, NONE, otherwise);
+				else regions.push(builder.newVariable(), builder.newBlock(), otherwise);
 				break;
 			}
 			case HirOp.Otherwise: {
 				const otherwise = regions.pop()!;
-				builder.write(regions.at(-2)!, last);
-				builder.jump(regions.at(-1)!, position);
+				const join = regions.at(-1)!;
+				const value = stack[--height]!;
+				if (join === NONE) this.#return(value);
+				else {
+					builder.write(regions.at(-2)!, value);
+					builder.jump(join, position);
+				}
 				this.#enter(otherwise);
-				height--;
 				break;
 			}
 			case HirOp.EndChoose: {
 				const join = regions.pop()!;
-				height--;
-				stack[height - 1] = this.#join(join, regions.pop()!, last, position);
+				const result = regions.pop()!;
+				const value = stack[--height]!;
+				if (join === NONE) this.#return(value);
+				else stack[height - 1] = this.#join(join, result, value, position);
 				break;
 			}
-			case HirOp.Chain:
+			case HirOp.Chain: {
+				const value = stack[height - 1]!;
 				regions.push(builder.newBlock());
 				// What is known without a read is never null or undefined.
-				if (last !== UNREAD) this.#link(last, position);
+				if (value !== UNREAD) this.#link(value, position);
 				break;
+			}
 			case HirOp.ChainLink:
-				this.#link(last, position);
+				this.#link(stack[height - 1]!, position);
 				break;
 			case HirOp.EndChain:
 			case HirOp.EndDeleteChain: {
 				const skipped = regions.pop()!;
 				const result = builder.newVariable();
 				const join = builder.newBlock();
-				builder.write(result, last);
+				builder.write(result, stack[height - 1]!);
 				builder.jump(join, position);
 				this.#enter(skipped);
 				stack[height - 1] = this.#join(
@@ -151,8 +169,7 @@ export class ControlFlow {
 				break;
 			}
 			case HirOp.If:
-				regions.push(this.#test(last, position));
-				height--;
+				regions.push(this.#test(stack[--height]!, position));
 				break;
 			case HirOp.Else: {
 				const otherwise = regions.pop()!;
@@ -169,8 +186,7 @@ export class ControlFlow {
 				regions.push(builder.enterLoop(position));
 				break;
 			case HirOp.WhileBody:
-				targets.push(this.#test(last, position), regions.pop()!);
-				height--;
+				targets.push(this.#test(stack[--height]!, position), regions.pop()!);
 				break;
 			case HirOp.EndWhile: {
 				const header = targets.pop()!;
@@ -183,29 +199,30 @@ export class ControlFlow {
 				regions.push(builder.enterLoop(position));
 				targets.push(builder.newBlock(), builder.newBlock());
 				break;
-			case HirOp.DoTest:
-				this.#leave(targets.at(-1)!, position);
+			case HirOp.DoTest: {
+				// The test isn't in the loop: a jump in it can only be to something around that.
+				const test = targets.pop()!;
+				regions.push(targets.pop()!);
+				this.#leave(test, position);
 				break;
+			}
 			case HirOp.EndDo: {
+				const exit = regions.pop()!;
 				const body = regions.pop()!;
-				targets.pop();
-				const exit = targets.pop()!;
-				this.#branch(last, body, exit, position);
+				this.#branch(stack[--height]!, body, exit, position);
 				builder.seal(body);
 				this.#enter(exit);
-				height--;
 				break;
 			}
 			case HirOp.For:
+				this.#locals.startRound(reader.position, position);
 				regions.push(builder.enterLoop(position));
 				break;
 			case HirOp.ForTest:
 			case HirOp.ForEver: {
 				let exit: number;
-				if (op === HirOp.ForTest) {
-					exit = this.#test(last, position);
-					height--;
-				} else {
+				if (op === HirOp.ForTest) exit = this.#test(stack[--height]!, position);
+				else {
 					exit = builder.newBlock();
 					this.#leave(builder.newBlock(), position);
 				}
@@ -220,6 +237,7 @@ export class ControlFlow {
 				const update = targets.pop()!;
 				targets.pop();
 				this.#leave(update, position);
+				this.#locals.startRound(reader.position, position);
 				reader.seek(regions.at(-1)!);
 				break;
 			}
@@ -317,8 +335,8 @@ export class ControlFlow {
 			otherwise = this.#regions.at(-2)!;
 			then = this.#regions.at(-3)!;
 		} else if (reader.op === HirOp.EndDo) {
-			then = this.#regions.at(-1)!;
-			otherwise = this.#targets.at(-2)!;
+			then = this.#regions.at(-2)!;
+			otherwise = this.#regions.at(-1)!;
 		} else if (this.#isTest()) {
 			then = builder.newBlock();
 			otherwise = builder.newBlock();
@@ -369,16 +387,32 @@ export class ControlFlow {
 	/** Goes on with the right operand of `op`, or to its end with `left` as the value. */
 	#startValue(op: number, left: number, position: number): void {
 		const builder = this.#builder;
-		const result = builder.newVariable();
+		const isTail = this.#tails?.has(this.#reader.pc) === true;
+		const result = isTail ? NONE : builder.newVariable();
 		const right = builder.newBlock();
 		const join = builder.newBlock();
-		builder.write(result, left);
+		if (!isTail) builder.write(result, left);
 		if (op === HirOp.And) builder.branch(left, right, join, position);
 		else if (op === HirOp.Or) builder.branch(left, join, right, position);
 		else
 			builder.branch(builder.emit(Op.IsNullish, position, left), right, join, position);
+		if (isTail) {
+			this.#enter(join);
+			this.#return(left);
+		}
 		this.#enter(right);
-		this.#regions.push(result, join, NONE, NONE, position);
+		this.#regions.push(result, isTail ? NONE : join, NONE, NONE, position);
+	}
+
+	/**
+	 * Returns `value` from inside of the expression that has it, unless the operation before the
+	 * current one, which gave it, did so itself.
+	 */
+	#return(value: number): void {
+		const { pc } = this.#reader;
+		const tails = this.#tails!;
+		if (!tails.has(pc - 1))
+			this.#builder.emit(Op.Return, this.#origin + tails.get(pc)!, value);
 	}
 
 	/** Ends the last branch to `join`, where `result` is `value`, and returns that of them all. */

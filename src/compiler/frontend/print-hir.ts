@@ -8,9 +8,11 @@ export function printHir(body: SealedBody, names: NameTable): string {
 	const parameters = Array.from({ length: reader.header(Header.parameters) }, (_, slot) =>
 		reader.bindingName(slot),
 	).join(", ");
-	const strict = reader.header(Header.flags) & BodyFlag.strict ? "strict " : "";
+	const flags = reader.header(Header.flags);
+	const strict = flags & BodyFlag.strict ? "strict " : "";
+	const kind = flags & BodyFlag.arrow ? "arrow" : "function";
 	const lines = [
-		`${strict}function ${reader.name(reader.header(Header.name))}(${parameters})`,
+		`${strict}${kind} ${reader.name(reader.header(Header.name))}(${parameters})`,
 	];
 	const operandText = (kind: number | undefined, operand: number, pc: number): string => {
 		switch (kind) {
