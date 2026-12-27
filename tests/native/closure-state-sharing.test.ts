@@ -12,7 +12,7 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-it("retains selected closure storage and active lexical roots through collection", () => {
+it("traces capture environments and their writes through collection", () => {
 	const outDir = mkdtempSync(join(tmpdir(), "mal-closure-capture-retention-"));
 	try {
 		const binary = buildNativeBinary({

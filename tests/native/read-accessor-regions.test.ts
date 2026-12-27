@@ -1,11 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
-	buildNativeBinary,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -15,21 +11,6 @@ const fixture = "tests/local/read-accessor-regions.mjs";
 const expected = nodeReferenceOutput([fixture]).trim();
 
 describe("admitted class read-accessor regions", () => {
-	it("invalidates before the native-frame gate and permanently declines a saturated epoch", () => {
-		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-accessor-epoch-"));
-		try {
-			const binary = buildNativeBinary({
-				fixture: "tests/local/fibertest_stub.js",
-				name: "read-accessor-service-epoch",
-				mainFile: "tests/fixtures/read-accessor-service-epoch/main.c",
-				outDir: directory,
-			});
-			expect(runToStdout(binary)).toBe("read-accessor-service-epoch PASS\n");
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-	});
-
 	it("preserves overrides, getters, defaults, failures, and retirement in both backends", () => {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,

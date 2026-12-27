@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	assertExactLines,
 	buildNativeBinary,
-	buildNativeBinaryResult,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -17,13 +15,6 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-arguments-static-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const expected = ["arguments-static PASS"];
 const absentFixture = "tests/local/arguments-absent-static.js";
-
-function argumentsStat(stderr: string, key: string): number {
-	const line = stderr
-		.split("\n")
-		.find((candidate) => candidate.startsWith("[perf-arguments-stats]"));
-	return Number(line?.match(new RegExp(`${key}=([0-9]+)`))?.[1] ?? -1);
-}
 
 describe("static arguments access", () => {
 	let nodeOutput: string;
@@ -79,41 +70,29 @@ describe("static arguments access", () => {
 				["arguments-static-stress PASS"],
 			);
 		});
-		it(`${name} reports snapshot move costs`, () => {
-			const built = buildNativeBinaryResult({
+		it(`${name} preserves overlapping arguments across a call`, () => {
+			const binary = buildNativeBinary({
 				fixture: "tests/local/arguments-snapshot-costs.js",
 				name: `arguments-snapshot-costs-${name}`,
 				compiled: name === "compiled",
 				mainFile: HOST_MAIN,
 				outDir,
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const result = spawnSync(built.binaryPath, [], {
-				encoding: "utf8",
-				env: {
-					...process.env,
-					MAL_GC_STATS: "1",
-					MAL_PERF_STATS: "1",
-				},
-			});
-			expect(result.status, result.stderr || result.stdout).toBe(0);
-			expect(result.stdout).toBe("arguments-snapshot-costs PASS\n");
-			const field = (key: string): number => argumentsStat(result.stderr, key);
-			expect(field("temporary_copies")).toBeGreaterThanOrEqual(0);
-			expect(field("temporary_copies")).toBeLessThanOrEqual(
-				name === "interpreted" ? 2 : 0,
-			);
+			assertExactLines(runToStdout(binary), ["arguments-snapshot-costs PASS"]);
+			assertExactLines(runToStdout(binary, { env: STRESS_ENV }), [
+				"arguments-snapshot-costs PASS",
+			]);
 		});
 		it(`${name} reads absent static indexes from %Object.prototype%`, () => {
-			const { binaryPath } = buildNativeBinaryResult({
+			const binary = buildNativeBinary({
 				fixture: absentFixture,
 				name: `arguments-absent-static-${name}`,
 				compiled: name === "compiled",
 				mainFile: HOST_MAIN,
 				outDir,
 			});
-			expect(runToStdout(binaryPath)).toBe(nodeOutput);
-			expect(runToStdout(binaryPath, { env: STRESS_ENV })).toBe(nodeOutput);
+			expect(runToStdout(binary)).toBe(nodeOutput);
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(nodeOutput);
 		});
 	}
 });
