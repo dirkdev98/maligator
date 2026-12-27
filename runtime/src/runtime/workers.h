@@ -29,8 +29,8 @@ MalWorkerDomain *mal_worker_domain_adopt(
 void mal_worker_domain_retain(MalWorkerDomain *domain);
 void mal_worker_domain_release(MalWorkerDomain *domain);
 
-/* Owner-mutator only, after host attach. Existing descriptors and children retain
- * their original domain when this isolate installs a different generation. */
+/* Owner-mutator only, after host attach. Binding sets the isolate's domain for
+ * future lookups. Existing descriptors and children retain their own domains. */
 bool mal_workers_bind_domain(MalVm *vm, MalWorkerDomain *domain);
 
 /* Worker threads in this process not yet joined. */

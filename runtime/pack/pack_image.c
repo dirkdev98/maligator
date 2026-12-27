@@ -24,8 +24,8 @@
  * member lists of its own builtins. The pack builds the runtime without eval, and the
  * policy says so.
  *
- * Generated code keeps values in native registers and frames, so collections scan
- * native stacks conservatively, as the previous compiler's native images did.
+ * Values can live in native registers and frames. The image defaults to
+ * conservative root scanning until the linked program selects its root policy.
  */
 extern MalValue mal_poc_entry(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,

@@ -7,8 +7,7 @@
 
 #include <stdlib.h> // getenv
 
-// Harness entry for generated test262 translation units: run the compiled
-// program and report uncaught throws through the exit code.
+// C fixture entry with an optional Test262 host. An uncaught throw fails the process.
 extern const MalRuntimeImage mal_runtime_image;
 
 int main(int argc, char **argv) {

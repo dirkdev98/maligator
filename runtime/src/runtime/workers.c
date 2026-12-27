@@ -4281,7 +4281,7 @@ static MalValue url_descriptor_for(MalVm *vm, MalWorkerDomain *domain, const Mal
     mal_intrinsic_define_data(vm, mal_value_to_object(descriptor), (const byte *) "href",
         str_value(vm, entry->href), MAL_PROPERTY_ENUMERABLE);
     mal_object_set_integrity_level(mal_value_to_object(descriptor), true);
-    // The registry must not pin every old generation in a long-lived isolate.
+    // A weak descriptor lets pruning release the retained domain after collection.
     MalWeakRefObject *weak = mal_heap_alloc(&vm->heap, sizeof(MalWeakRefObject), MAL_HEAP_WEAK_REF_OBJECT);
     mal_object_init(&vm->heap, &weak->object, MAL_HEAP_WEAK_REF_OBJECT, nullptr);
     weak->target = descriptor;
