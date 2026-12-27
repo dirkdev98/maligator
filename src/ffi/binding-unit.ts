@@ -49,19 +49,13 @@ function resourceIndexes(resource: ResultResource): ReadonlyArray<ResourceIndex>
 export interface BindingUnit {
 	readonly library: string;
 	readonly specifier: string;
-	/** The host installer symbol the program image references. */
-	readonly installer: string;
-	/** Export names in byte order, matching the installer's table. */
+	/** Export names in byte order. The complete list defines the thunk indices. */
 	readonly exports: ReadonlyArray<string>;
 	readonly source: string;
 }
 
 export function ffiModuleSpecifier(library: string): string {
 	return `maligator:ffi/${library}`;
-}
-
-export function ffiInstallerSymbol(library: string): string {
-	return `mal_ffi_install_${library}`;
 }
 
 function globalArrayStorage(binding: BoundFunction): string {
@@ -5084,7 +5078,7 @@ function bindingExports(plan: BindingPlan): Array<BindingExport> {
 	].sort((left, right) => byteOrder(left.name, right.name));
 }
 
-/** Describe the host ABI without rendering C wrappers. */
+/** Describe the module's export ABI without rendering C wrappers. */
 export function describeBindingUnit(
 	library: string,
 	plan: BindingPlan,
@@ -5092,7 +5086,6 @@ export function describeBindingUnit(
 	return {
 		library,
 		specifier: ffiModuleSpecifier(library),
-		installer: ffiInstallerSymbol(library),
 		exports: bindingExports(plan).map(({ name }) => name),
 	};
 }
@@ -5160,7 +5153,6 @@ export function generateBindingUnit(
 	]);
 	const exports = bindingExports(plan).filter(({ name }) => exported(name));
 	const specifier = ffiModuleSpecifier(library);
-	const installer = ffiInstallerSymbol(library);
 	const globalArrays = new Set<string>();
 	const retainedGlobals = new Set<string>();
 	const source = [
@@ -5300,14 +5292,10 @@ export function generateBindingUnit(
 		`\t${String(exports.length)},`,
 		"};",
 		"",
-		`void ${installer}(MalVm *vm, const MalHostInstallSlot *slots, int32_t count, const MalHostLaunchContext *launch) {`,
-		"\t(void) launch;",
-		"\tmal_ffi_install(vm, &mal_ffi_library, slots, count);",
-		"}",
-		"",
 	].join("\n");
 	return {
-		...describeBindingUnit(library, plan),
+		library,
+		specifier,
 		exports: exports.map((entry) => entry.name),
 		source,
 	};

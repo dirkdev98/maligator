@@ -184,16 +184,10 @@ export async function prepareNativeFfi(
 		changedInput: () => inputs.changed(),
 		async link(reached, publish) {
 			if (reached.size === 0) return await publish([], [], false);
-			const selected = new Map(
-				prepared.libraries.flatMap(({ unit }) => {
-					const names = reached.get(unit.specifier);
-					return names === undefined ? [] : [[unit.installer, names] as const];
-				}),
-			);
 			const { externalUnits, linkInputs, needsHostEventLoop } = nativeLibraryInputs(
 				prepared,
 				path.join(path.dirname(path.resolve(manifest)), PACK_FFI_INCLUDE),
-				selected,
+				reached,
 			);
 			const scratch = mkdtempSync(path.join(tmpdir(), "mal-ffi-"));
 			try {

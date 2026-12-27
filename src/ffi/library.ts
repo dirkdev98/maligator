@@ -229,7 +229,7 @@ export function nativeLibraryInputs(
 	const bindingArguments = [FFI_C_STANDARD, "-I", runtimeHeaders];
 	const selections = prepared.libraries.map((entry) => {
 		if (selectedExports === undefined) return { plan: entry.plan, exports: undefined };
-		const exports = selectedExports.get(entry.unit.installer) ?? new Set<string>();
+		const exports = selectedExports.get(entry.unit.specifier) ?? new Set<string>();
 		return { plan: reachableBindingPlan(entry.plan, exports), exports };
 	});
 	// A shared C dependency can call a callback registered through another library.
