@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { controlGrammar, observe, parseCandidate } from "./frontend-evidence.ts";
-import { compareFrontends, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
+import { compareFrontends, loweredByCandidate, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
 
 test.for([
 	[
@@ -214,6 +216,38 @@ test("a sloppy loop call target throws after the call", () => {
 	const result = compareFrontends(source, SLOPPY);
 	expect(result.different).toEqual([]);
 	expect(result.same).toBe(1);
+});
+
+test.for([
+	["for ((item) of rows) {}", "WriteBinding -1=item @6"],
+	["for ((receiver().value) of rows) continue;", 'SetNamed "value" @6'],
+] as const)("a parenthesized loop target has an inner store position in %s", ([source, store]) => {
+	const { program, names } = parsed(source, SLOPPY);
+	expect(printHir(program.body, names)).toContain(store);
+});
+
+test("a for-of assigns to an identifier spelled using before an iterable named of", () => {
+	const source = "function take(using, of) { for (using of of [0, 1, 2]) {} return using; }";
+	const { functions: [written], names } = parsed(source, SLOPPY);
+	const hir = printHir(written!.body, names);
+	expect(hir).toContain("WriteBinding 0=using @32");
+	expect(hir).toContain("GetElement @44");
+	expect(hir).not.toContain("EndDisposal");
+	expect(compareFrontends(source, SLOPPY).different).toEqual([]);
+});
+
+test("a nested array rest pattern opens its iterator at the inner bracket of a literal rest", () => {
+	const source = "function unpack() { const [...[first, second]] = [3, 4]; return first + second; }";
+	const [lowered] = loweredByCandidate(source);
+	const { ir } = lowered!;
+	const positions: Array<number> = [];
+	for (let at = 0; at < ir.length; at++) {
+		if (ir.op[at] === Op.Destructure ||
+			(ir.op[at] === Op.Runtime && ir.a[at] === runtime("getIterator")))
+			positions.push(ir.position[at]!);
+	}
+	expect(positions).toEqual([30]);
+	expect(compareFrontends(source).different).toEqual([]);
 });
 
 test("a labeled block function updates its Annex B var when reached", () => {

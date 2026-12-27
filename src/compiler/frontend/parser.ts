@@ -660,11 +660,6 @@ class Parser {
 		parser.#current.classFlags = BodyFlag.derivedConstructor;
 		parser.#privateNames = new PrivateNames(this.#names);
 		parser.#privateNames.open();
-		if (context === "arrow-body" && parser.#accept(Token.OpenBrace)) {
-			parser.#statements(start);
-			parser.#expect(Token.CloseBrace);
-			return;
-		}
 		parser.#assignment(context === "heritage" ? ExpressionMode.heritage : ExpressionMode.assignment);
 	}
 
@@ -784,6 +779,7 @@ class Parser {
 				topLevelAwait: suspends ? true : undefined,
 				loaderSyntax: (this.#current.context & Context.loader) !== 0 ? true : undefined,
 				embedCalls: this.#embedCalls && [...this.#embedCalls],
+				capturedSlots: this.#binder.capturedSlots,
 				shared: this.#shared?.declarations,
 			},
 		};
@@ -1293,12 +1289,6 @@ class Parser {
 		this.#closedFunction = this.#closeFunction(parameters, scanner.tokenEnd, self, start);
 		scanner.scan();
 		return Grammar.done;
-	}
-
-	/** Takes the statements of a function up to its `}`. Without any its entry is at `start`. */
-	#statements(start: number): void {
-		const base = this.#continuations.length;
-		this.#drive(this.#startFunctionList(start), base);
 	}
 
 	#startFunctionList(start: number): number {
@@ -3020,7 +3010,6 @@ class Parser {
 			);
 		labels.set(name, targets.length);
 		names.push(name);
-		if (name === this.#argumentsName) this.#current.mentionsArguments = true;
 		this.#labelName(name, start);
 		this.#scanner.scan();
 	}

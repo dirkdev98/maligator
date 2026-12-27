@@ -186,7 +186,11 @@ export function moduleLoaders(
 		readonly workers: boolean;
 		readonly requireSites?: ModuleRequires;
 		/** The names that other modules get, by where the module exports them. */
-		readonly exported: ReadonlyArray<{ readonly local: string; readonly read: number }>;
+		readonly exported: ReadonlyArray<{
+			readonly local: string;
+			readonly read: number;
+			readonly isDeclared: boolean;
+		}>;
 		/** The host exports that the module passes on without a variable. */
 		readonly reexported: ReadonlyArray<{ readonly slot: number; readonly read: number }>;
 		readonly aliases: RequestAliases | undefined;
@@ -244,6 +248,8 @@ export function moduleLoaders(
 		[];
 	const createdIds = new Map<string, number>();
 	const reached = new Set<number>();
+	/** The variables that their own declarations export, which others have as soon as those do. */
+	const exportedSlots = new Map<number, number>();
 	let passedWrapper = false;
 	let keptWrapper = false;
 	let computed = false;
@@ -258,10 +264,33 @@ export function moduleLoaders(
 	addBody(root, 0, 0, 0);
 	for (const written of functions) addBody(written, written.start, 0, 0);
 	for (let index = 0; index < bodies.length; index++) collect(bodies[index]!, index);
-	for (const { local, read } of options.exported) {
+	for (const { text, at, guessed } of required.sort(
+		(left, right) => left.at - right.at,
+	)) {
+		if (
+			guessed &&
+			(files.has(text) ||
+				(!passedWrapper && !(keptWrapper && !/^(\.{0,2}\/|\.{1,2}$)/.test(text))))
+		)
+			continue;
+		if (canonicalHostSpecifier(text) === "node:worker_threads")
+			options.onHost("node:worker_threads");
+		files.set(text, {
+			...place(at),
+			names: [],
+			specifier: `\0require:${text}`,
+			require: text,
+			...(guessed ? { guessed } : {}),
+		});
+	}
+	for (const { local, read, isDeclared } of options.exported) {
 		const isHost = scope.get(local)?.kind === "host";
 		const slot = isHost ? moduleSlot(names.intern(local)) : shared.get(local);
 		if (slot === undefined) continue;
+		if (isDeclared) {
+			exportedSlots.set(slot, read);
+			continue;
+		}
 		const node = value(read);
 		follow(slot, node);
 		handOn(node);
@@ -304,25 +333,6 @@ export function moduleLoaders(
 	}
 	for (let next = 1; next < queue.end; next += 2)
 		propagate(queue.get(next), queue.get(next + 1));
-	for (const { text, at, guessed } of required.sort(
-		(left, right) => left.at - right.at,
-	)) {
-		if (
-			guessed &&
-			(files.has(text) ||
-				(!passedWrapper && !(keptWrapper && !/^(\.{0,2}\/|\.{1,2}$)/.test(text))))
-		)
-			continue;
-		if (canonicalHostSpecifier(text) === "node:worker_threads")
-			options.onHost("node:worker_threads");
-		files.set(text, {
-			...place(at),
-			names: [],
-			specifier: `\0require:${text}`,
-			require: text,
-			...(guessed ? { guessed } : {}),
-		});
-	}
 	for (const node of workers) reportWorker(node);
 	const metaSpecifiers = new Set<string>();
 	for (const node of metaRequests) {
@@ -539,7 +549,8 @@ export function moduleLoaders(
 	function isVariable(slot: number): boolean {
 		return (
 			(flags(slot) & Flag.given) === 0 &&
-			((flags(slot) & Flag.moduleSlot) === 0 || scope.has(text(slot)!))
+			((flags(slot) & Flag.moduleSlot) === 0 ||
+				scope.get(text(slot)!)?.kind === "module-lexical")
 		);
 	}
 
@@ -1113,7 +1124,10 @@ export function moduleLoaders(
 			if (reached.has(pair)) return;
 			reached.add(pair);
 		}
-		const pending = (flags(node) & Flag.slot) !== 0 ? queue : work;
+		const isSlot = (flags(node) & Flag.slot) !== 0;
+		const exportedAt = isSlot ? exportedSlots.get(node) : undefined;
+		if (exportedAt !== undefined && escapes(loader)) recordComputed(exportedAt);
+		const pending = isSlot ? queue : work;
 		pending.push(node);
 		pending.push(loader);
 	}

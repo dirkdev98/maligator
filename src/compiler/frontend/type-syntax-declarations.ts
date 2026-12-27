@@ -134,10 +134,14 @@ export class TypeDeclarations extends TypeGrammar {
 	}
 
 	#couldBeOverload(): boolean {
-		if (this.at(Token.LessThan) && !this.guess(() => {
-			this.typeParametersRaw();
-			return true;
-		})) return false;
+		if (
+			this.at(Token.LessThan) &&
+			!this.guess(() => {
+				this.typeParametersRaw();
+				return true;
+			})
+		)
+			return false;
 		if (!this.at(Token.OpenParen)) return false;
 		const follower = this.host.parenFollower();
 		if (follower === Token.OpenBrace) return false;
@@ -145,7 +149,7 @@ export class TypeDeclarations extends TypeGrammar {
 		return !this.guess(() => {
 			if (!this.host.skipBrackets()) return false;
 			this.expect(Token.Colon, "Expected ':' before the return type");
-			this.readType(true, true);
+			this.probeReturnType();
 			return this.at(Token.OpenBrace);
 		});
 	}
@@ -179,6 +183,19 @@ export class TypeDeclarations extends TypeGrammar {
 		namespaceStart?: number,
 		declarationStart = this.start,
 	): boolean {
+		if (!this.word(Token.Declare) || !this.ambientFollows())
+			return this.#bareDeclaration(ambient, namespaceStart, declarationStart);
+		this.scan();
+		if (!this.#bareDeclaration(true, namespaceStart, declarationStart))
+			this.fail("Expected an ambient declaration");
+		return true;
+	}
+
+	#bareDeclaration(
+		ambient: boolean,
+		namespaceStart: number | undefined,
+		declarationStart: number,
+	): boolean {
 		if ((this.scanner.flags & TokenFlag.Escaped) !== 0) return false;
 		const token = this.token;
 		if (
@@ -206,12 +223,6 @@ export class TypeDeclarations extends TypeGrammar {
 				if (!this.nameFollows(false)) return false;
 				this.scan();
 				this.interfaceDeclaration();
-				return true;
-			case Token.Declare:
-				if (!this.ambientFollows()) return false;
-				this.scan();
-				if (!this.declaration(true, namespaceStart, declarationStart))
-					this.fail("Expected an ambient declaration");
 				return true;
 			case Token.Namespace:
 			case Token.Module: {

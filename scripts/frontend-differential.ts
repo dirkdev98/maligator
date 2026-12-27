@@ -11,6 +11,7 @@ import type { FamilyIr } from "../src/compiler/ir.ts";
 import { Op } from "../src/compiler/ir.ts";
 import { optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
 import type { LoweredDeclaration } from "../src/compiler/lowered-declaration.ts";
+import { sourceNodeModuleIds } from "../src/compiler/node-host.ts";
 import { ALIAS_REQUEST_PREFIX } from "../src/compiler/request-names.ts";
 import type { RequestAliases } from "../src/compiler/request-names.ts";
 import { RUNTIME } from "../src/compiler/runtime-operations.ts";
@@ -269,15 +270,15 @@ function outcomeDifference(
 interface Comparison {
 	/** What the candidate is compared to instead: itself, on a file without types. */
 	readonly untyped?: string;
-	/** Compares what declarations are called without the number of those of one name. */
-	readonly ignoresNumbers?: boolean;
+	/** Takes out what the comparison leaves aside. */
+	readonly without?: (module: LoweredModule) => LoweredModule;
 }
 
 /** The first difference between what both frontends make of a program, before and after optimization. */
 export function differenceOf(
 	input: SourceInput,
 	policy: Policy = {},
-	{ untyped, ignoresNumbers = false }: Comparison = {},
+	{ untyped, without = (module) => module }: Comparison = {},
 ): Difference | undefined {
 	const options = { ...analyzeOptions(input.goal), ...policy };
 	const lower = (
@@ -287,7 +288,7 @@ export function differenceOf(
 		observe(input, () => {
 			const lowered = frontend(input.file, "dependency", text, options);
 			if (untyped !== undefined) return withoutSpans(lowered);
-			return ignoresNumbers ? withoutNumbers(lowered) : lowered;
+			return without(lowered);
 		});
 	const candidate = lower(lowerCandidateModule, input.text);
 	const control =
@@ -329,6 +330,7 @@ function withFamilies(
 	return { ...module, declarations };
 }
 
+/** Without the number that tells the declarations of one name apart. */
 function withoutNumbers(module: LoweredModule): LoweredModule {
 	const plain = <Value>(value: Value) =>
 		typeof value === "string" ? value.replace(/#\d+$/, "") : value;
@@ -337,6 +339,27 @@ function withoutNumbers(module: LoweredModule): LoweredModule {
 		bindings: ir.bindings.map(plain),
 		vectors: ir.vectors.map((vector) => vector.map(plain)),
 	}));
+}
+
+/** Without the places of the built-ins that a load of any module links. */
+function withoutLoadPlaces(module: LoweredModule): LoweredModule {
+	const plain = (imports: LoweredModule["inputs"]["imports"]) =>
+		imports.map((record) =>
+			record.dynamicOnly &&
+			record.namespace &&
+			sourceNodeModuleIds.includes(record.specifier)
+				? { ...record, line: 0, column: 0 }
+				: record,
+		);
+	return {
+		...module,
+		inputs: { ...module.inputs, imports: plain(module.inputs.imports) },
+		outline: (optimized) => {
+			const analyzed = module.outline(optimized);
+			const { outline } = analyzed;
+			return { ...analyzed, outline: { ...outline, imports: plain(outline.imports) } };
+		},
+	};
 }
 
 /** Without where code starts and ends and what it says there, which is all that types change. */
@@ -449,7 +472,7 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		name: "declarations of one name have the numbers of their place in the source",
 		covers: (input, found, policy) =>
 			/\.ir\.(?:bindings|vectors\[\])\[\]$/.test(found.group) &&
-			differenceOf(input, policy, { ignoresNumbers: true }) === undefined,
+			differenceOf(input, policy, { without: withoutNumbers }) === undefined,
 	},
 	{
 		name: "the body of a for-in loop comes before what it goes over",
@@ -478,6 +501,33 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 			input.goal === "commonjs" &&
 			/^(?:for|while|do)\b/.test(input.text) &&
 			differenceOf({ ...input, text: ` ${input.text}` }, policy) === undefined,
+	},
+	{
+		name: "a load of any module is at another part of the code that does it",
+		covers: (input, { group }, policy) =>
+			/^\$\.inputs\.imports\[\]\.(?:column|line)$/.test(group) &&
+			differenceOf(input, policy, { without: withoutLoadPlaces }) === undefined,
+	},
+	{
+		name: "a loader that the head of a for statement only reads goes nowhere",
+		covers: (input, _, policy) => {
+			const text = withoutLoopValues(input);
+			return text !== undefined && differenceOf({ ...input, text }, policy) === undefined;
+		},
+	},
+	{
+		name: "adding to require passes it on",
+		covers: (input, _, policy) => {
+			const text = input.text.replace(
+				/\b(require|module)\s*([-+*/%&|^]|\*\*|<<|>>>?)=(?!=)/g,
+				"$1 = $1 $2 ",
+			);
+			return (
+				input.goal === "commonjs" &&
+				text !== input.text &&
+				differenceOf({ ...input, text }, policy) === undefined
+			);
+		},
 	},
 	{
 		name: "the optimizer loses the flow of a function called __proto__",
@@ -551,6 +601,25 @@ function withoutNamedFunctions(input: SourceInput): string | undefined {
 	return functions.size === 0 ? undefined : text;
 }
 
+/** The program where the first and last part of each `for` head give 0, or nothing without any. */
+function withoutLoopValues(input: SourceInput): string | undefined {
+	const root = readSyntaxFor(input.file, input.goal)(input.text);
+	const ends: Array<number> = [];
+	for (const { kind, children } of root === undefined ? [] : spansIn(root)) {
+		if (kind !== "ForStatement") continue;
+		const body = children.find(({ field }) => field === "body")!;
+		// Parentheses around a part are outside of its node.
+		for (const { field, kind, end } of children)
+			if (field === "init" && kind !== "VariableDeclaration")
+				ends.push(input.text.indexOf(";", end));
+			else if (field === "update") ends.push(input.text.lastIndexOf(")", body.start - 1));
+	}
+	let { text } = input;
+	for (const end of ends.sort((left, right) => right - left))
+		text = `${text.slice(0, end)}, 0${text.slice(end)}`;
+	return ends.length === 0 ? undefined : text;
+}
+
 /** The program without the `*` of each generator that has no body. */
 function withoutOverloads(text: string): string {
 	return text.replace(
@@ -561,7 +630,8 @@ function withoutOverloads(text: string): string {
 
 /**
  * The program with `of` for the `in` of each loop where the order of its parts matters: with
- * variables or templates both in its body and ahead of that.
+ * variables, or what gets a cell of the module where it's first used, both in its body and ahead
+ * of that.
  */
 function withoutKeyLoops(input: SourceInput): string | undefined {
 	const root = readSyntaxFor(input.file, input.goal)(input.text);
@@ -572,11 +642,12 @@ function withoutKeyLoops(input: SourceInput): string | undefined {
 		if (kind !== "ForInStatement") continue;
 		const part = (field: string) => children.find((child) => child.field === field)!;
 		const [left, right, body] = [part("left"), part("right"), part("body")];
-		const isTagged = ({ kind }: SyntaxSpan) => kind === "TaggedTemplateExpression";
+		const hasCell = ({ kind }: SyntaxSpan) =>
+			kind === "TaggedTemplateExpression" || kind === "MetaProperty";
 		const matters =
 			(isVariable(left) && spansIn(body).some(isVariable)) ||
-			([left, right].some((ahead) => spansIn(ahead).some(isTagged)) &&
-				spansIn(body).some(isTagged));
+			([left, right].some((ahead) => spansIn(ahead).some(hasCell)) &&
+				spansIn(body).some(hasCell));
 		if (!matters) continue;
 		const between = text.slice(left.end, right.start).replace(/\bin\b/, "of");
 		text = text.slice(0, left.end) + between + text.slice(right.start);

@@ -16,6 +16,8 @@ export class PatternProbe {
 	#through = -1;
 	/** Per open bracket or template: where it starts, and its token. */
 	readonly #delimiters: Array<number> = [];
+	#ends: Map<number, number> | undefined;
+	#endsThrough = -1;
 
 	readonly #typeFollowers: boolean;
 
@@ -29,7 +31,14 @@ export class PatternProbe {
 
 	/** Advances a marked scanner past a bracketed type or binding before the mark is rewound. */
 	skipBrackets(scanner: Scanner): boolean {
-		if (!this.#skim(scanner, false)) return false;
+		const ends = (this.#ends ??= new Map());
+		const known = ends.get(scanner.tokenStart);
+		if (known !== undefined) scanner.pos = known;
+		else if (scanner.tokenStart >= this.#endsThrough) {
+			ends.clear();
+			if (!this.#skim(scanner, false, ends)) return false;
+			this.#endsThrough = scanner.pos;
+		} else if (!this.#skim(scanner, false)) return false;
 		scanner.scan();
 		return true;
 	}
@@ -104,7 +113,7 @@ export class PatternProbe {
 	}
 
 	/** Skims from the current bracket through the one that closes it, if that is there. */
-	#skim(scanner: Scanner, notes: boolean): boolean {
+	#skim(scanner: Scanner, notes: boolean, ends?: Map<number, number>): boolean {
 		const delimiters = this.#delimiters;
 		delimiters.length = 0;
 		let { token } = scanner;
@@ -128,6 +137,7 @@ export class PatternProbe {
 					if (!matches(open, token)) return false;
 					before = delimiters.at(-2)!;
 					delimiters.length -= 2;
+					ends?.set(before, scanner.pos);
 					if (notes) this.#note(before, token, scanner.follower(this.#typeFollowers));
 				}
 				if (delimiters.length === 0) return true;
@@ -137,7 +147,6 @@ export class PatternProbe {
 	}
 
 	#note(from: number, close: Token, follower: Token | undefined): void {
-		// Of what follows parentheses only an arrow says anything about what they are.
 		if (
 			follower !== undefined &&
 			(close !== Token.CloseParen || follower === Token.EqualsGreaterThan ||

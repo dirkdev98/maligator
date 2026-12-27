@@ -199,6 +199,7 @@ export class TypeSyntax extends TypeDeclarations {
 		if (this.at(Token.OpenParen)) {
 			const follower = this.host.parenFollower();
 			if (follower !== Token.Colon) return follower === Token.EqualsGreaterThan;
+			if (this.#definiteArrowHead()) return true;
 		}
 		return this.lookAhead(() =>
 			this.guess(() => {
@@ -208,15 +209,33 @@ export class TypeSyntax extends TypeDeclarations {
 				if (follower === Token.EqualsGreaterThan) return true;
 				if (follower !== Token.Colon || !this.host.skipBrackets()) return false;
 				const hasReturnType = this.take(Token.Colon);
-				if (hasReturnType) this.readType(true, true);
+				if (hasReturnType) this.probeReturnType();
 				if (this.lineBreak || !this.at(Token.EqualsGreaterThan)) return false;
 				if (!hasReturnType || !conditionalArm) return true;
 				// The colon belongs to the head only if a second colon terminates its body.
 				this.scan();
+				if (this.at(Token.OpenBrace))
+					return this.host.skipBrackets() && this.at(Token.Colon);
 				this.host.erasedExpression("arrow-body");
 				return this.at(Token.Colon);
 			}),
 		);
+	}
+
+	#definiteArrowHead(): boolean {
+		return this.lookAhead(() => {
+			this.scan();
+			if (!isTypeName(this.token) && !this.at(Token.This)) return false;
+			this.scan();
+			if (this.at(Token.Colon)) return true;
+			return (
+				this.take(Token.Question) &&
+				(this.at(Token.Colon) ||
+					this.at(Token.Comma) ||
+					this.at(Token.Equals) ||
+					this.at(Token.CloseParen))
+			);
+		});
 	}
 
 	/** On a multiline generic arrow, place the surviving opening paren beside `async`. */

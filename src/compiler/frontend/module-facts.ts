@@ -4,7 +4,6 @@ import { BINARY_OPERATORS } from "../ir.ts";
 import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { ANY, Type } from "../value-types.ts";
-import { planOf } from "./closure-plan.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -23,7 +22,6 @@ interface Mentions {
 	readonly names: Set<string>;
 	readonly writes?: ReadonlySet<string>;
 	readonly nestedWrites?: ReadonlySet<string>;
-	readonly captures?: ReadonlySet<string>;
 	readonly directEval: boolean;
 }
 
@@ -98,15 +96,13 @@ class FoundMentions implements Mentions {
 	readonly names = new Set<string>();
 	writes: Set<string> | undefined;
 	nestedWrites: Set<string> | undefined;
-	captures: Set<string> | undefined;
 	directEval = false;
 	/** The functions that are still to be added. */
-	readonly pending: Array<{ readonly written: FunctionHir; readonly origin: number }> = [];
+	readonly pending: Array<{ readonly written: FunctionHir; readonly origin: number }> =
+		[];
 	readonly #table: NameTable;
 	readonly #source: string | undefined;
 	readonly #collection = ++collections;
-	/** What the next function uses of this one. */
-	readonly #linked: Array<string> = [];
 
 	constructor(table: NameTable, source: string | undefined) {
 		this.#table = table;
@@ -137,9 +133,6 @@ class FoundMentions implements Mentions {
 				case HirOp.ClassBody:
 				case HirOp.EndClass:
 					elements.enter(reader.op);
-					break;
-				case HirOp.Link:
-					if (own) this.#link(reader);
 					break;
 				case HirOp.WriteBinding:
 				case HirOp.SetBinding:
@@ -212,8 +205,8 @@ class FoundMentions implements Mentions {
 				case HirOp.EndClass:
 					elements.enter(op);
 					break;
+				// The function that comes next spells the name itself.
 				case HirOp.Link:
-					if (own && range === undefined) this.#link(reader);
 					break;
 				case HirOp.EvalCallee:
 					this.directEval = true;
@@ -297,22 +290,11 @@ class FoundMentions implements Mentions {
 
 	/** Returns whether it is an implicit constructor, whose receiver the source doesn't spell. */
 	#addFunction(written: FunctionHir, reader: BodyReader, origin: number): boolean {
-		if (this.#linked.length > 0) {
-			if (isMade(reader))
-				for (const name of this.#linked) (this.captures ??= new Set()).add(name);
-			this.#linked.length = 0;
-		}
 		const child = written.functions[reader.operand]!;
 		const isImplicit = (child.body[Header.flags]! & BodyFlag.implicitConstructor) !== 0;
 		if (!isImplicit)
 			this.pending.push({ written: child, origin: origin + reader.position });
 		return isImplicit;
-	}
-
-	#link(reader: BodyReader): void {
-		const { operand } = reader;
-		if (operand >= 0 && reader.isOwnLocal(operand))
-			this.#linked.push(reader.bindingName(operand));
 	}
 
 	#addWrite(reader: BodyReader, isDirect: boolean): void {
@@ -350,16 +332,6 @@ class ClassElements {
 	isConstructor(operand: number): boolean {
 		return (operand & 7) === MemberKind.constructor && !this.isImplicit;
 	}
-}
-
-/** Whether the function at the current operation is ever made, which an unused declaration isn't. */
-function isMade(reader: BodyReader): boolean {
-	const { pc } = reader;
-	const isDeclared = moduleOpAt(reader, pc + 1) === HirOp.DeclareFunction;
-	reader.seek(pc);
-	return (
-		!isDeclared || planOf(reader).steps.some(({ functions }) => functions.includes(pc))
-	);
 }
 
 function identifierKey(source: string | undefined, at: number): boolean {

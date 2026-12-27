@@ -94,7 +94,13 @@ export class EvalLayout {
 	/** A child sees the scopes at its declaration even when the closure is made early. */
 	frame(
 		{
-			reader, scopes, records, locals, projected, separateParameterVariables, classes,
+			reader,
+			scopes,
+			records,
+			locals,
+			projected,
+			separateParameterVariables,
+			classes,
 		}: EvalFrame,
 		at: number,
 		isCurrent: boolean,
@@ -122,11 +128,15 @@ export class EvalLayout {
 		for (const { start, hasName, privates } of classes) {
 			if (privates.size === 0) continue;
 			// Of what starts at the same place, the class is the innermost.
-			const named = hasName ? open.find(({ scope }) => scope?.start === start) : undefined;
+			const named = hasName
+				? open.find(({ scope }) => scope?.start === start)
+				: undefined;
 			if (named === undefined) open.unshift({ start, privates });
 			else named.privates = privates;
 		}
-		open.sort((left, right) => right.start - left.start);
+		// A `with` that the scope around it starts with is inside of that.
+		const depth = ({ object }: LiveScope) => Number(object !== undefined);
+		open.sort((left, right) => right.start - left.start || depth(right) - depth(left));
 		for (const { scope, object, variables, privates } of open) {
 			const bindings: Array<EvalScopeBinding> = [];
 			for (const slot of scope?.slots ?? []) {

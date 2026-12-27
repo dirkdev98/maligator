@@ -1380,12 +1380,11 @@ describe("on the code of the compiler", () => {
 		});
 	});
 
-	test("every other function declaration is unsupported rather than wrong", () => {
-		const wrong = excerpts.others.flatMap(({ at, source }) => {
+	test("accepts the remaining function declarations from the compiler", () => {
+		const rejected = excerpts.others.flatMap(({ at, source }) => {
 			const result = parseProgram(source, MODULE);
-			if (!(result instanceof Rejection)) return [`accepted ${at}`];
-			return result.kind === "unsupported" ? [] : [`${result.message} ${at}`];
+			return result instanceof Rejection ? [`${at}: ${result.message}`] : [];
 		});
-		expect(wrong).toEqual([]);
+		expect(rejected).toEqual([]);
 	});
 });
