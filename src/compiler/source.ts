@@ -12,6 +12,13 @@ import {
 import type { SourceOrigin } from "./abi.ts";
 import { builtinOf } from "./builtins.ts";
 import type { CallSites, FamilyCalls } from "./calls.ts";
+import {
+	emitClosure,
+	readCapture,
+	settleCapture,
+	tieCapture,
+} from "./capture-transport.ts";
+import type { CaptureBinding } from "./capture-transport.ts";
 import type { CellNames, LateFunctions } from "./captured-bindings.ts";
 import {
 	declaredFunction,
@@ -94,6 +101,7 @@ import type { LanguageMember } from "./member-installers.ts";
 import {
 	GLOBAL_MODULE_TARGET,
 	IMMUTABLE_GLOBALS,
+	emitCreatedRequire,
 	emitGlobalWrite,
 	emitModuleCellInitialize,
 	emitModuleCellRead,
@@ -463,7 +471,7 @@ interface ModuleContext {
 	readonly closureFree: WeakSet<ESTree.Node>;
 	readonly cells: CellNames;
 	readonly late: LateFunctions;
-	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
+	readonly createdRequireSites: ReadonlyMap<number, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly moduleTarget: (name: string) => ModuleTarget;
 	readonly reject: (node: ESTree._Node, message: string, earlyError?: EarlyError) => void;
@@ -516,6 +524,8 @@ type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 interface LoweredModule {
 	/** Returns the same module answer for a spelling after local and enclosing scopes miss. */
 	readonly moduleTarget: (name: string) => ModuleTarget;
+	/** Known bases keyed by the call's absolute UTF-16 emission position. */
+	readonly createdRequireSites: ReadonlyMap<number, string>;
 	readonly declarations: ReadonlyArray<LoweredDeclaration>;
 	readonly inputs: OptimizeDeclarationInputs;
 	readonly describesCalls: boolean;
@@ -720,25 +730,14 @@ interface BindingContext {
 	slots: number;
 }
 
-interface Binding {
+interface Binding extends CaptureBinding {
 	functionName?: boolean;
 	readonly name: string;
-	readonly variable: number;
-	/** Unique within the declaring family; names its capture slot. */
-	readonly key: string;
-	readonly owner: string;
 	readonly kind: "const" | "let" | "param";
 	storage: { readonly context: BindingContext; readonly slot: number } | undefined;
 	/** The position from which a closure can hold its cell. */
 	readonly captured?: number | undefined;
 	initialized: boolean;
-	/**
-	 * While it waits for a function that uses it: the capture vectors to fill once it has
-	 * its value. None of those closures can run before.
-	 */
-	awaited?: Array<{ readonly key: string; readonly vector: number }> | undefined;
-	/** Whether a closure took its value, so that a later one would escape that closure. */
-	taken?: boolean;
 	/** Of the name of a private method, which has no value itself. */
 	privateMethod?: PrivateMethod;
 }
@@ -1537,9 +1536,10 @@ function lowerModule(
 			ancestors,
 		);
 	}
-	const createdRequireSites = new Map<ESTree.CallExpression, string>();
+	const createdRequireSites = new Map<number, string>();
 	collectLoaders({
 		program,
+		text,
 		scope,
 		imports,
 		aliases,
@@ -2258,6 +2258,7 @@ function lowerModule(
 	return {
 		declarations: lowered,
 		moduleTarget,
+		createdRequireSites,
 		inputs,
 		describesCalls: describesCallsIn(lowered),
 		lap,
@@ -3554,6 +3555,29 @@ function tokenAt(text: string, from: number, token: string, parens: boolean): nu
 	return at;
 }
 
+function bracketAt(
+	text: string,
+	from: number | undefined,
+	optional: boolean,
+	token: string,
+): number {
+	const start = from ?? 0;
+	return tokenAt(
+		text,
+		optional ? tokenAt(text, start, "?.", true) + 2 : start,
+		token,
+		true,
+	);
+}
+
+/** A call's start can be shared with its callee. Its emission token belongs to this call. */
+function callPosition(text: string, { callee, optional }: ESTree.CallExpression): number {
+	if (callee.type === "Identifier") return callee.start ?? 0;
+	if (callee.type === "MemberExpression" && !callee.computed)
+		return callee.property.start ?? 0;
+	return bracketAt(text, callee.end, optional, "(");
+}
+
 function isLineTerminator(code: number): boolean {
 	return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
 }
@@ -3888,11 +3912,12 @@ function loaderProperty(value: LoaderValue, key: string): LoaderValue | undefine
 
 interface LoaderAnalysis {
 	readonly program: ESTree.Program;
+	readonly text: string;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly imports: Array<ImportRecord>;
 	readonly aliases: RequestAliases | undefined;
 	/** Takes the `createRequire` calls whose base is known, with that base. */
-	readonly sites: Map<ESTree.CallExpression, string> | undefined;
+	readonly sites: Map<number, string> | undefined;
 	/** A CommonJS module's free `require` returns the modules it names. */
 	readonly commonJS: boolean;
 	/** Whether the module requests `node:module` other than through a static import. */
@@ -3923,6 +3948,7 @@ interface LoaderAnalysis {
  */
 function collectLoaders({
 	program,
+	text,
 	scope,
 	imports,
 	sites,
@@ -4224,7 +4250,7 @@ function collectLoaders({
 		if (parent.type === "CallExpression" && parent.callee === node) {
 			if (value.kind === "factory") {
 				const base = sites && requireBase(parent.arguments[0]);
-				if (base !== undefined) sites!.set(parent, base);
+				if (base !== undefined) sites!.set(callPosition(text, parent), base);
 				return classify(parent, { kind: "require", base });
 			}
 			if ("base" in value || value.kind === "lookup") {
@@ -5297,7 +5323,7 @@ class FamilyLowering {
 	/** Closure families this family creates, in creation order. */
 	readonly closures = new Set<string>();
 	/** In a closure: the owner bindings it reads. */
-	readonly captures = new Set<Binding>();
+	readonly #captures = new Set<CaptureBinding>();
 	readonly #context: ModuleContext;
 	readonly #output: DeclarationOutput;
 	readonly #outer: FamilyLowering | undefined;
@@ -6362,7 +6388,7 @@ class FamilyLowering {
 			name,
 			variable: this.builder.newVariable(),
 			key,
-			owner: this.name,
+			owner: this.builder,
 			kind,
 			storage: undefined,
 			captured,
@@ -7440,12 +7466,13 @@ class FamilyLowering {
 			if ((moduleVar || functionVar) && init === null) continue;
 			if (target.type === "Identifier") {
 				const self = isFunctionValue(init) ? this.#lookup(target.name) : undefined;
-				const settle = this.#tie(self ? [self] : []);
+				const tied = self?.storage === undefined ? self : undefined;
+				if (tied) tieCapture(tied);
 				if (dynamicVar || scriptVar) {
 					const reference = this.#targetReference(target, init!);
 					const value = this.#expression(init!, target.name);
 					this.#writeTarget(target, value, declarator.start ?? 0, reference);
-					settle();
+					if (tied) settleCapture(tied);
 					continue;
 				}
 				const module =
@@ -7473,7 +7500,7 @@ class FamilyLowering {
 				// Annex B lets a catch parameter shadow a hoisted var during initialization.
 				if (functionVar) this.#assignIdentifier(target, value, declarator.start ?? 0);
 				else this.#initialize(target.name, value);
-				settle();
+				if (tied) settleCapture(tied);
 			} else if (init) {
 				const value = this.#expression(init);
 				// V8 iterates at the token after `=`, a parenthesis included.
@@ -8205,41 +8232,29 @@ class FamilyLowering {
 		);
 	}
 
-	#captureKey(binding: Binding): string {
-		return this.#outer?.name === binding.owner
-			? binding.key
-			: `\0${binding.owner}\0${binding.key}`;
-	}
-
 	#rawBinding(binding: Binding, position: number): number {
 		binding = binding.storage?.context.binding ?? binding;
-		if (binding.owner === this.name) return this.builder.read(binding.variable, position);
-		// One that isn't awaited has the value now that this closure is going to take.
-		if (binding.awaited === undefined) {
-			let owner = this.#outer!;
-			while (owner.name !== binding.owner) owner = owner.#outer!;
-			const value = owner.builder.read(binding.variable, position);
-			const constant = this.builder.constantOf(owner.builder, value, position);
-			if (constant !== undefined) return constant;
-		}
-		this.captures.add(binding);
-		return this.builder.emit(
-			Op.CaptureRead,
-			position,
-			this.builder.binding(this.#captureKey(binding)),
-		);
+		return binding.owner === this.builder
+			? this.builder.read(binding.variable, position)
+			: readCapture(
+					this.builder,
+					this.#outer?.builder,
+					this.#captures,
+					binding,
+					position,
+				);
 	}
 
 	/** Whether `binding`, which is in no cell, has its value by the time this code runs. */
 	#hasValue(binding: Binding): boolean {
 		return (
 			binding.initialized ||
-			(binding.awaited !== undefined && binding.owner !== this.name)
+			(binding.awaited !== undefined && binding.owner !== this.builder)
 		);
 	}
 
 	#write(binding: Binding, value: number): void {
-		if (binding.taken || binding.owner !== this.name)
+		if (binding.taken || binding.owner !== this.builder)
 			throw new Error(
 				`${this.name}: \`${binding.name}\` changes after a closure took it`,
 			);
@@ -9114,7 +9129,7 @@ class FamilyLowering {
 		const binding: Binding = {
 			name,
 			key: name,
-			owner: this.name,
+			owner: this.builder,
 			variable: this.builder.newVariable(),
 			kind: "const",
 			storage: undefined,
@@ -9138,7 +9153,7 @@ class FamilyLowering {
 			name: "this",
 			variable: builder.newVariable(),
 			key: "this",
-			owner: this.name,
+			owner: builder,
 			kind: "const",
 			storage: undefined,
 			initialized: true,
@@ -9784,25 +9799,13 @@ class FamilyLowering {
 	}
 
 	#closureValue(child: FamilyLowering, position: number): number {
-		const captures = [...child.captures];
-		const vector = this.builder.emit(
-			Op.Captures,
+		return emitClosure(
+			this.builder,
+			this.#outer?.builder,
+			this.#captures,
+			child.name,
+			child.#captures,
 			position,
-			this.builder.vector(captures.map((binding) => child.#captureKey(binding))),
-		);
-		for (const binding of captures) {
-			const key = child.#captureKey(binding);
-			if (binding.awaited && binding.owner === this.name) {
-				binding.awaited.push({ key, vector });
-				continue;
-			}
-			this.#capture(key, binding, vector, position);
-		}
-		return this.builder.emit(
-			Op.Closure,
-			position,
-			this.builder.closure(child.name),
-			vector,
 		);
 	}
 
@@ -9812,28 +9815,10 @@ class FamilyLowering {
 	 */
 	#tie(bindings: ReadonlyArray<Binding>): () => void {
 		const tied = bindings.filter(({ storage }) => storage === undefined);
-		for (const binding of tied) binding.awaited = [];
+		for (const binding of tied) tieCapture(binding);
 		return () => {
-			for (const binding of tied) {
-				const vectors = binding.awaited ?? [];
-				binding.awaited = undefined;
-				for (const { key, vector } of vectors)
-					this.#capture(key, binding, vector, NO_SOURCE);
-			}
+			for (const binding of tied) settleCapture(binding);
 		};
-	}
-
-	/** Puts the value of `binding` in the vector of a closure, which keeps that one. */
-	#capture(key: string, binding: Binding, vector: number, position: number): void {
-		const value = this.#rawBinding(binding, position);
-		if (binding.owner === this.name) binding.taken = true;
-		this.builder.emit(
-			Op.CaptureStore,
-			position,
-			this.builder.binding(key),
-			value,
-			vector,
-		);
 	}
 
 	/** An anonymous class is named `inferred`, or by the property key `key` at run time. */
@@ -10369,20 +10354,16 @@ class FamilyLowering {
 	}
 
 	#call(node: ESTree.CallExpression): number {
-		const result = this.#calledValue(node);
-		const base = this.#context.createdRequireSites.get(node);
-		if (base === undefined) return result;
-		const { builder } = this;
-		const position = this.#positionOf(node);
-		return this.#runtime("attachCreatedRequire", position, [
-			result,
-			builder.emit(Op.String, position, builder.propertyName(base)),
-		]);
+		const position = callPosition(this.#context.text, node);
+		const result = this.#calledValue(node, position);
+		const base = this.#context.createdRequireSites.get(position);
+		return base === undefined
+			? result
+			: emitCreatedRequire(this.builder, position, result, base);
 	}
 
-	#calledValue(node: ESTree.CallExpression): number {
+	#calledValue(node: ESTree.CallExpression, position: number): number {
 		const builder = this.builder;
-		const position = this.#positionOf(node);
 		const { callee } = node;
 		const reference =
 			callee.type === "Identifier" ? this.#resolveEnvironment(callee) : undefined;
@@ -11463,13 +11444,8 @@ class FamilyLowering {
 				return node.computed
 					? this.#bracket(node.object.end, node.optional, "[")
 					: (node.property.start ?? 0);
-			case "CallExpression": {
-				const { callee } = node;
-				if (callee.type === "Identifier") return callee.start ?? 0;
-				if (callee.type === "MemberExpression" && !callee.computed)
-					return callee.property.start ?? 0;
-				return this.#bracket(callee.end, node.optional, "(");
-			}
+			case "CallExpression":
+				return callPosition(this.#context.text, node);
 			default:
 				return node.start ?? 0;
 		}
@@ -11489,7 +11465,7 @@ class FamilyLowering {
 
 	/** The `[` or `(` that follows `from`, past the `?.` of an optional link. */
 	#bracket(from: number | undefined, optional: boolean, token: string): number {
-		return this.#token(optional ? this.#token(from, "?.") + 2 : from, token);
+		return bracketAt(this.#context.text, from, optional, token);
 	}
 
 	/**
