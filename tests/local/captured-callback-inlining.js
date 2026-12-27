@@ -103,4 +103,20 @@ check(
 	"borrowed forEach visits inherited array-like elements",
 );
 
+class Example {
+	field = [2, 4].map((item) => item + 1);
+
+	constructor(option = false, required) {
+		this.option = option;
+		this.required = required;
+	}
+}
+
+for (const example of [
+	new Example(undefined, "default"),
+	new Example(true, "explicit"),
+]) {
+	console.log(example.field.join(","), example.option, example.required);
+}
+
 console.log(`captured-callback-inlining:${passed}`);
