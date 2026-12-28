@@ -98,9 +98,12 @@ interface SchedulerOptions {
 	 * `exhaust-worker-memory` only to the first one started, so the build has somewhere
 	 * left to retry what it loses. `refuse-job` has the port of the first helper refuse the
 	 * second job posted to it, as the port of a thread that just exited does.
-	 * `stop-in-dispatch` stops the whole process with SIGSTOP once a helper has a job whose
-	 * work a later build can use, which one that only opens a module doesn't leave, so a
-	 * test can cancel the build while helpers hold work.
+	 * `stall-worker` has the second helper wait before each of its jobs. The entry
+	 * module's job goes to the first, so the second is handed a queue before it has answered
+	 * once, and the first runs out of work while jobs still wait there. `stop-in-dispatch`
+	 * stops the whole process with SIGSTOP once a helper has a job whose work a later build
+	 * can use, which one that only opens a module doesn't leave, so a test can cancel the
+	 * build while helpers hold work.
 	 */
 	readonly fault?: SchedulerFault;
 	/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
@@ -152,6 +155,7 @@ export const SCHEDULER_FAULTS = [
 	"kill-worker",
 	"exhaust-worker-memory",
 	"refuse-job",
+	"stall-worker",
 	"stop-in-dispatch",
 ] as const;
 export type SchedulerFault = (typeof SCHEDULER_FAULTS)[number];
@@ -280,6 +284,12 @@ const HELPER_MAX_DEPTH = 6;
  * how slow the host is, so a test that tries several seeds also tries longer delays.
  */
 const PERTURB_DELAYS_MS = [25, 50, 100, 200];
+/**
+ * How long the `stall-worker` fault holds each job of the second helper: long enough for
+ * the first, in a fresh isolate on a busy machine, to finish a full queue of jobs that
+ * only open a module.
+ */
+const STALL_MS = 500;
 
 /**
  * Runs jobs on participants: the coordinator (participant 0) and helper threads.
@@ -1065,7 +1075,11 @@ export class Scheduler {
 			postedAt: performance.timeOrigin + performance.now(),
 			...(this.#shareFamilies(job) ? { shareFamilies: true } : {}),
 			...(claim === undefined ? {} : { claim }),
-			...(this.#options.perturb === undefined ? {} : { delayMs: this.#perturbDelayMs() }),
+			...(this.#options.fault === "stall-worker" && helper.index === 2
+				? { delayMs: STALL_MS }
+				: this.#options.perturb === undefined
+					? {}
+					: { delayMs: this.#perturbDelayMs() }),
 		};
 		if (this.#options.measureTransport) {
 			const { bytes, ms } = helperHost.measure!(envelope);
