@@ -1712,6 +1712,55 @@ function emptyOutline({ id, role }: Node): ModuleOutline {
 	return { id, role, imports: [], exports: [], constants: [], families: [] };
 }
 
+/**
+ * What a frontend trace says of the discovered graph: how many modules were placed as if
+ * something could call them before their body ran against the `reachedEarly` ones for which
+ * that holds, the state cells that the constants of each group got, and how many of the
+ * import requests name a specifier that another module of the same directory asked for too.
+ */
+function graphShape(
+	nodes: ReadonlyArray<Node>,
+	reachedEarly: ReadonlySet<string>,
+): Record<string, number> {
+	let placedEarly = 0;
+	let cells = 0;
+	let cellsNotEarly = 0;
+	let requests = 0;
+	const distinct = new Set<string>();
+	for (const { id, path: file, reachedEarly: told, outline } of nodes) {
+		const assumed =
+			told === true ||
+			outline!.imports.some(
+				({ dynamicOnly, resolveOnly }) => !dynamicOnly && !resolveOnly,
+			);
+		if (assumed) placedEarly++;
+		const own = outline!.constants.filter(({ cell }) => cell).length;
+		cells += own;
+		if (assumed && !reachedEarly.has(id)) cellsNotEarly += own;
+		const directory = path.dirname(file);
+		for (const { specifier, require, resolveOnly } of outline!.imports) {
+			requests++;
+			distinct.add(
+				JSON.stringify([
+					directory,
+					specifier,
+					require !== undefined,
+					resolveOnly === true,
+				]),
+			);
+		}
+	}
+	return {
+		modules: nodes.length,
+		placedEarly,
+		reachedEarly: reachedEarly.size,
+		cells,
+		cellsNotEarly,
+		requests,
+		distinctRequests: distinct.size,
+	};
+}
+
 function notFound(
 	at: { readonly id: string; readonly line: number; readonly column: number },
 	message: string,
@@ -2443,6 +2492,7 @@ class BuildRun {
 	}
 
 	#exportsOf(id: string): ModuleOutline["exports"] | undefined {
+		this.#c.trace.count("exportLookups");
 		const node = this.#nodes.get(id);
 		return node ? node.exports : this.#baseModule(id)?.exports;
 	}
@@ -2452,6 +2502,7 @@ class BuildRun {
 		specifier: string,
 		resolveOnly?: true,
 	): string | undefined {
+		this.#c.trace.count("importLookups");
 		const imports =
 			this.#nodes.get(importer)?.imports ?? this.#baseModule(importer)?.imports;
 		if (imports === undefined) return undefined;
@@ -2500,6 +2551,7 @@ class BuildRun {
 	/** Visits the graph from the entry, reusing outlines and families by record key. */
 	async #rediscover(): Promise<BuildOutcome> {
 		const { trace } = this.#c;
+		trace.count("discoveryPasses");
 		this.#workerRoleChanged = false;
 		this.#earlyLeavesChanged = false;
 		this.#nodes.clear();
@@ -3386,6 +3438,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		owner?: number,
 	): void {
 		const job = this.#c.scheduler.nextJob();
+		// A request with a parent resumes the parse that its parent parked.
+		if (parent === undefined) {
+			this.#c.trace.count("moduleCompiles");
+			if (this.#compiled.get(node.id)?.compileJob !== undefined)
+				this.#c.trace.count("modulesCompiledAgain");
+		}
 		node.compileJob = job;
 		let shaped = false;
 		this.#track(
@@ -4318,14 +4376,15 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			this.#rethrow();
 			this.#stopIfStale();
 			if (this.#base === undefined && this.#constants === undefined) {
-				const discovered = this.#discoverWorkers();
+				const { trace } = this.#c;
+				const discovered = trace.stage("discover-workers", () => this.#discoverWorkers());
 				this.#rethrow();
 				if (discovered || this.#work.size > 0) continue;
 				if (this.#workerRoleChanged) return;
 				this.#checkIdentityImporters();
-				this.#linkGraph();
+				trace.stage("link-graph", () => this.#linkGraph());
 				this.#rethrow();
-				this.#findEarlyLeaves();
+				trace.stage("early-leaves", () => this.#findEarlyLeaves());
 				if (this.#earlyLeavesChanged) return;
 			}
 			if (this.#deferred.size === 0) return;
@@ -4353,6 +4412,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		this.#earlyLeavesChanged = nodes.some(
 			(node) => (node.reachedEarly === true) !== this.#earlyLeaves.has(node.id),
 		);
+		if (this.#c.trace.frontend)
+			this.#c.trace.details.graphShape = graphShape(nodes, early);
 	}
 
 	/**

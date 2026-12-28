@@ -181,6 +181,11 @@ interface ParticipantFamilies {
  * the host's transport refused to admit to a helper, such as one over the native queue
  * limits. `jobsTakenBack` counts jobs that left a helper's queue for a participant
  * without work. `temporariesReclaimed` counts files that killed writers left in the store.
+ * Discovery is judged by `discoveryPasses` walks of the graph from the entry,
+ * `moduleCompiles` modules given to a compile job and `modulesCompiledAgain` those among
+ * them that an earlier pass of the same build compiled already. `importLookups` counts
+ * import edges looked up by specifier and `exportLookups` export lists read by whatever
+ * derives a fact from the graph, so repeated walks of it show.
  */
 export const COUNTERS = [
 	"sourceChecks",
@@ -209,6 +214,11 @@ export const COUNTERS = [
 	"familyBatchesTakenBack",
 	"familyBytesSent",
 	"familyBytesReturned",
+	"discoveryPasses",
+	"moduleCompiles",
+	"modulesCompiledAgain",
+	"importLookups",
+	"exportLookups",
 	"moduleVisits",
 	"modulesReopened",
 	"familyVisits",
