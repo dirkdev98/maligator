@@ -23,7 +23,7 @@ export interface ParseWork {
 	restoredBodies: number;
 	/** Versions of a module that went into the store, after the reply of the job that parsed them. */
 	savedVersions: number;
-	/** The bytes that those were encoded to. */
+	/** The bytes that those added to the store. */
 	savedBytes: number;
 	/** Versions that couldn't be stored, so that a later process parses their module whole. */
 	unsavedVersions: number;

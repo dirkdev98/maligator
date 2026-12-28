@@ -322,15 +322,14 @@ export class Store {
 		if (this.pins !== undefined) endCompilerStorePins(this.root, this.pins);
 	}
 
-	maintainAfterPublication(): void {
+	/** How much the store grew by what this object wrote to it. */
+	get bytesAdded(): number {
 		const { blobBytesWritten, segmentBytesWritten } = this.counters;
-		maintainCompilerStoreAfterBuild(
-			this.root,
-			this.jobBytesWritten +
-				blobBytesWritten +
-				segmentBytesWritten +
-				this.#recordBytesAdded,
-		);
+		return blobBytesWritten + segmentBytesWritten + this.#recordBytesAdded;
+	}
+
+	maintainAfterPublication(): void {
+		maintainCompilerStoreAfterBuild(this.root, this.jobBytesWritten + this.bytesAdded);
 	}
 
 	blobPath(digest: string): string {

@@ -511,14 +511,17 @@ export class JobHandler {
 		const version = this.#sources.takeUnsaved();
 		if (version === undefined) return undefined;
 		try {
-			const bytes = encodeResident(version.module);
-			const { digest } = this.#store.putBlob(bytes);
+			const before = this.#store.bytesAdded;
+			const { digest } = this.#store.putBlob(encodeResident(version.module));
 			// The blob comes first, so that nothing names one that isn't there.
 			this.#store.putRecord<StoredVersion>(STORED_VERSION, version.key, {
 				blob: digest,
 				texts: version.texts,
 			});
-			return { bytes: bytes.length, traceGeneration: version.traceGeneration };
+			return {
+				bytes: this.#store.bytesAdded - before,
+				traceGeneration: version.traceGeneration,
+			};
 		} catch {
 			// Such as a full disk. The build has all it needs, so this is no reason for it to fail.
 			return { bytes: undefined, traceGeneration: version.traceGeneration };
