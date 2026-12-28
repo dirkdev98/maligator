@@ -90,9 +90,6 @@ struct MalGcLarge {
     u8 kind;    /* MalGcBlockKind */
     u8 accounted;
     u8 finalized; /* teardown already ran its finalizer */
-#if MAL_OPERATION_ASSERTIONS
-    u64 allocation_epoch;
-#endif
 };
 
 static inline usize mal_gc_align_up(usize value) {
@@ -110,29 +107,69 @@ static inline usize mal_gc_large_data_offset(void) {
 }
 
 #if MAL_OPERATION_ASSERTIONS
-// The stamp belongs to a cell's allocation, even when a sweep reuses its address.
-// Keeping it beside the cell preserves the layouts used by generated machine code.
 static _Atomic(u64) allocation_epoch;
 
 u64 mal_heap_allocation_epoch(void) {
     return atomic_load_explicit(&allocation_epoch, memory_order_relaxed);
 }
 
-u64 mal_heap_next_allocation_epoch(void) {
-    u64 epoch = atomic_fetch_add_explicit(&allocation_epoch, 1, memory_order_relaxed) + 1;
-    if (epoch == 0) abort();
-    return epoch;
+#define MAL_GC_STAMP_UNIT_SHIFT 4u
+#define MAL_GC_STAMP_BITS 11u
+#define MAL_GC_STAMP_FANOUT (1u << MAL_GC_STAMP_BITS)
+#define MAL_GC_STAMP_TOP_SHIFT (MAL_GC_STAMP_UNIT_SHIFT + 3u * MAL_GC_STAMP_BITS)
+
+static_assert(1u << MAL_GC_STAMP_UNIT_SHIFT == MAL_GC_CELL_ALIGN, "one stamp per alignment unit");
+static_assert(MAL_GC_BLOCK_SIZE / MAL_GC_CELL_ALIGN == MAL_GC_STAMP_FANOUT, "one leaf per block");
+static_assert(sizeof(uptr) <= sizeof(u64), "a slot holds a table's address");
+
+// The stamp belongs to a cell's allocation, even when a sweep reuses its address. It lives in
+// a table over addresses and not in the block or the large record: a header that grows takes
+// cells from a block, and the heap that runs under the assertions has to be the one that
+// ships. Three levels of tables split the address bits above a block, and a leaf holds the
+// stamps of the units of one block. Heaps of several threads share the table, so its slots
+// are atomic and a table is never freed.
+typedef struct MalGcStampTable {
+    _Atomic(u64) slots[MAL_GC_STAMP_FANOUT];
+} MalGcStampTable;
+
+static MalGcStampTable allocation_stamps;
+
+/* The slot of the stamp of the cell at an address. Without `create` it is nullptr when no
+ * cell near the address was ever stamped. */
+static _Atomic(u64) *mal_gc_stamp_slot(const MalHeapHeader *cell, bool create) {
+    uptr address = (uptr) cell;
+    if (address >> (MAL_GC_STAMP_TOP_SHIFT + MAL_GC_STAMP_BITS) != 0) abort();
+    MalGcStampTable *table = &allocation_stamps;
+    for (unsigned shift = MAL_GC_STAMP_TOP_SHIFT; shift > MAL_GC_STAMP_UNIT_SHIFT;
+        shift -= MAL_GC_STAMP_BITS) {
+        _Atomic(u64) *slot = &table->slots[(address >> shift) & (MAL_GC_STAMP_FANOUT - 1)];
+        u64 next = atomic_load_explicit(slot, memory_order_acquire);
+        if (next == 0) {
+            if (!create) return nullptr;
+            MalGcStampTable *made = calloc(1, sizeof(MalGcStampTable));
+            if (made == nullptr) abort();
+            if (atomic_compare_exchange_strong_explicit(
+                    slot, &next, (u64) (uptr) made, memory_order_acq_rel, memory_order_acquire)) {
+                next = (u64) (uptr) made;
+            } else {
+                free(made);
+            }
+        }
+        table = (MalGcStampTable *) (uptr) next;
+    }
+    return &table->slots[(address >> MAL_GC_STAMP_UNIT_SHIFT) & (MAL_GC_STAMP_FANOUT - 1)];
 }
 
-static MalGcLarge *mal_gc_large_for_cell(const MalHeapHeader *cell) {
-    return (MalGcLarge *) ((const u8 *) cell - mal_gc_large_data_offset());
+void mal_heap_cell_stamp_allocation(const MalHeapHeader *cell) {
+    u64 epoch = atomic_fetch_add_explicit(&allocation_epoch, 1, memory_order_relaxed) + 1;
+    if (epoch == 0) abort();
+    atomic_store_explicit(mal_gc_stamp_slot(cell, true), epoch, memory_order_relaxed);
 }
 
 u64 mal_heap_cell_allocation_epoch(const MalHeapHeader *cell) {
     if (cell->storage == MAL_HEAP_STORAGE_IMMORTAL) return 0;
-    if (mal_heap_mark_load(cell) & MAL_MARK_BLOCK)
-        return mal_heap_cell_block(cell)->allocation_epochs[mal_heap_cell_unit(cell)];
-    return mal_gc_large_for_cell(cell)->allocation_epoch;
+    _Atomic(u64) *slot = mal_gc_stamp_slot(cell, false);
+    return slot == nullptr ? 0 : atomic_load_explicit(slot, memory_order_relaxed);
 }
 #endif
 
@@ -735,7 +772,7 @@ static MalHeapHeader *mal_gc_alloc_cell(MalHeap *heap, usize size, MalHeapType t
         if (cell == nullptr) return nullptr;
         mal_heap_header_init(cell, type, MAL_HEAP_STORAGE_DYNAMIC, heap->alloc_mark, heap->layout_readers);
 #if MAL_OPERATION_ASSERTIONS
-        mal_gc_large_for_cell(cell)->allocation_epoch = mal_heap_next_allocation_epoch();
+        mal_heap_cell_stamp_allocation(cell);
 #endif
         return cell;
     }

@@ -84,9 +84,6 @@ struct MalGcBlock {
     u64 young_cells[MAL_GC_BLOCK_WORDS];
     u64 free_cells[MAL_GC_BLOCK_WORDS];
     u64 finalizable[MAL_GC_BLOCK_WORDS];
-#if MAL_OPERATION_ASSERTIONS
-    u64 allocation_epochs[MAL_GC_BLOCK_SIZE / MAL_GC_CELL_ALIGN];
-#endif
 };
 
 /* The free cells of one claimed bitmap word; allocation hands them out lowest first. */
@@ -981,7 +978,7 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell(
 
 #if MAL_OPERATION_ASSERTIONS
 u64 mal_heap_allocation_epoch(void);
-u64 mal_heap_next_allocation_epoch(void);
+void mal_heap_cell_stamp_allocation(const MalHeapHeader *cell);
 u64 mal_heap_cell_allocation_epoch(const MalHeapHeader *cell);
 #endif
 
@@ -1166,7 +1163,7 @@ static inline __attribute__((always_inline)) void mal_heap_cell_init(
     mal_heap_header_init(cell, type, MAL_HEAP_STORAGE_DYNAMIC,
         heap->alloc_mark | MAL_MARK_BLOCK, heap->layout_readers);
 #if MAL_OPERATION_ASSERTIONS
-    mal_heap_cell_block(cell)->allocation_epochs[mal_heap_cell_unit(cell)] = mal_heap_next_allocation_epoch();
+    mal_heap_cell_stamp_allocation(cell);
 #endif
     if (mal_heap_type_finalizes_at_birth(type)) {
         usize unit = mal_heap_cell_unit(cell);
