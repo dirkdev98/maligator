@@ -234,4 +234,6 @@ export const TokenFlag = {
 	InvalidTemplateEscape: 1 << 4,
 	/** A decimal literal with a fraction or exponent. */
 	Scientific: 1 << 5,
+	/** A template piece has a CR, which its value doesn't. */
+	CarriageReturn: 1 << 6,
 } as const;

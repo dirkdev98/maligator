@@ -1,11 +1,11 @@
 import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
+import type { DominatorTree } from "./dominators.ts";
 import {
 	isConstant,
 	definesValue,
 	GlobalRead,
 	guardedPrefix,
-	hasOperandList,
 	isTerminator,
 	LAST_OP,
 	mayThrow,
@@ -47,20 +47,26 @@ const scratch = new Scratch();
  * exceptional edges alone lead, and side-table indices are in range.
  */
 export function verifySsa(ir: FamilyIr): void {
-	const fail = (message: string): never => failure(ir, message);
-	const columns = [ir.op, ir.a, ir.b, ir.c, ir.position];
-	if (columns.some((column) => column.length !== ir.length))
-		fail("column lengths differ");
-	if (ir.blocks < 1 || ir.blockStart.length !== ir.blocks + 1) fail("block table size");
-	if (ir.blockStart[0] !== 0 || ir.blockStart[ir.blocks] !== ir.length)
-		fail("block table bounds");
+	const { length, blocks, blockStart } = ir;
+	if (
+		ir.op.length !== length ||
+		ir.a.length !== length ||
+		ir.b.length !== length ||
+		ir.c.length !== length ||
+		ir.position.length !== length
+	)
+		failure(ir, "column lengths differ");
+	if (blocks < 1 || blockStart.length !== blocks + 1) failure(ir, "block table size");
+	if (blockStart[0] !== 0 || blockStart[blocks] !== length)
+		failure(ir, "block table bounds");
 
 	scratch.reset();
-	const operationBlock = scratch.int32(ir.length);
-	const phiCount = scratch.int32(ir.blocks);
-	verifyBlocks(ir, operationBlock, phiCount);
-	if (verifyOperations(ir, phiCount)) verifyExceptions(ir, phiCount);
-	verifyOperands(ir, operationBlock);
+	const phiCount = scratch.int32(blocks);
+	verifyBlocks(ir, phiCount);
+	// One block can't jump, so it dominates all there is.
+	const tree = blocks === 1 ? undefined : dominatorTree(ir, scratch);
+	if (tree !== undefined && tree.reachable !== blocks) failure(ir, "unreachable blocks");
+	if (verifyOperations(ir, phiCount, tree)) verifyExceptions(ir, phiCount);
 }
 
 function failure(ir: FamilyIr, message: string): never {
@@ -72,29 +78,39 @@ function inRange(value: number, size: number): boolean {
 	return value >= 0 && value < size;
 }
 
-/** Fills in the block of each operation and how many phis each block has. */
-function verifyBlocks(
-	ir: FamilyIr,
-	operationBlock: Int32Array,
-	phiCount: Int32Array,
-): void {
-	const fail = (message: string): never => failure(ir, message);
-	for (let blockIndex = 0; blockIndex < ir.blocks; blockIndex++) {
-		const start = ir.blockStart[blockIndex]!;
-		const end = ir.blockStart[blockIndex + 1]!;
-		if (end <= start) fail(`block ${blockIndex} is empty`);
-		let inPhis = true;
-		for (let index = start; index < end; index++) {
-			operationBlock[index] = blockIndex;
-			const op = ir.op[index]!;
-			if (op === Op.Phi) {
-				if (!inPhis) fail(`v${index}: phi after a non-phi in block ${blockIndex}`);
-				if (blockIndex === 0) fail("the entry block has a phi");
-				phiCount[blockIndex] = phiCount[blockIndex]! + 1;
-			} else inPhis = false;
-			if (isTerminator(op) !== (index === end - 1))
-				fail(`block ${blockIndex} must end in exactly one terminator (v${index})`);
-		}
+/** Counts the phis at the start of each block and checks where its last operation leads. */
+function verifyBlocks(ir: FamilyIr, phiCount: Int32Array): void {
+	const { op, a, b, c, blocks, blockStart } = ir;
+	for (let block = 0; block < blocks; block++) {
+		const start = blockStart[block]!;
+		const end = blockStart[block + 1]!;
+		if (end <= start) failure(ir, `block ${block} is empty`);
+		let index = start;
+		while (index < end && op[index] === Op.Phi) index++;
+		phiCount[block] = index - start;
+	}
+	if (phiCount[0] !== 0) failure(ir, "the entry block has a phi");
+	for (let block = 0; block < blocks; block++) {
+		const last = blockStart[block + 1]! - 1;
+		const code = op[last]!;
+		if (code === Op.Jump) {
+			const target = a[last]!;
+			if (!inRange(target, blocks)) failure(ir, `v${last}: jump target ${target}`);
+			if (target === 0) failure(ir, `v${last}: jump to the entry block`);
+			if (c[last] !== phiCount[target])
+				failure(
+					ir,
+					`v${last}: ${c[last]} arguments for ${phiCount[target]} phis of block ${target}`,
+				);
+		} else if (code === Op.Branch || code === Op.Check) {
+			const one = b[last]!;
+			const other = c[last]!;
+			if (!inRange(one, blocks) || !inRange(other, blocks) || one === 0 || other === 0)
+				failure(ir, `v${last}: branch targets ${one}, ${other}`);
+			if (phiCount[one]! > 0 || phiCount[other]! > 0)
+				failure(ir, `v${last}: branch into a block with phis`);
+		} else if (!isTerminator(code))
+			failure(ir, `block ${block} must end in exactly one terminator (v${last})`);
 	}
 }
 
@@ -112,19 +128,19 @@ const TABLES = [
 	"literal",
 ] as const;
 
-function tableSizes(ir: FamilyIr): ReadonlyArray<number> {
-	return [
-		0,
-		ir.params,
-		ir.constants.length,
-		ir.callees.length,
-		ir.names.length,
-		ir.constantRefs.length,
-		ir.vectors.length,
-		ir.bindings.length,
-		ir.closures.length,
-		ir.literals.length,
-	];
+/** How many entries each of `TABLES` has in the family that is being checked. */
+const tableSizes = new Int32Array(TABLES.length);
+
+function measureTables(ir: FamilyIr): void {
+	tableSizes[1] = ir.params;
+	tableSizes[2] = ir.constants.length;
+	tableSizes[3] = ir.callees.length;
+	tableSizes[4] = ir.names.length;
+	tableSizes[5] = ir.constantRefs.length;
+	tableSizes[6] = ir.vectors.length;
+	tableSizes[7] = ir.bindings.length;
+	tableSizes[8] = ir.closures.length;
+	tableSizes[9] = ir.literals.length;
 }
 
 /** Per operation: the index in `TABLES` of the one that `a` names an entry of, or 0. */
@@ -165,209 +181,314 @@ function tableColumn(
 	return column;
 }
 
-/** Checks what each operation can name and reports whether exception edges need validation. */
-function verifyOperations(ir: FamilyIr, phiCount: Int32Array): boolean {
-	const fail = (message: string): never => failure(ir, message);
-	// A resumable family's entry block only tells a call from a resumption, and the
-	// call continues at the block that reads the parameters.
-	const resumable = ir.op[0] === Op.Resuming;
-	if (
-		resumable &&
-		(ir.blockStart[1] !== 2 || ir.op[1] !== Op.Branch || ir.a[1] !== 0 || ir.blocks < 3)
-	)
-		fail("a resumable entry block must branch on `Resuming` alone");
-	const parameterBlock = resumable ? ir.c[1]! : 0;
-	const resume = resumable ? ir.blockStart[ir.b[1]!]! : -1;
-	if (resumable && ir.op[resume] !== Op.Resume)
-		fail("a resumption must start by taking back its slots");
-	const capacity = resumable ? ir.a[resume]! : 0;
+/** Where a resumable family takes its slots back and what each of its suspensions saves. */
+interface Resumption {
+	/** The block that reads the parameters. */
+	readonly parameterBlock: number;
+	/** The operation that takes the slots back, or -1. */
+	readonly resume: number;
+	readonly capacity: number;
 	/** Per suspension point, the slots it saves. */
+	readonly savedSlots: ReadonlyArray<number>;
+}
+
+const NEVER_RESUMES: Resumption = {
+	parameterBlock: 0,
+	resume: -1,
+	capacity: 0,
+	savedSlots: [],
+};
+
+function resumptionOf(ir: FamilyIr): Resumption {
+	const { op, a, b, c, length, blocks, blockStart } = ir;
+	if (op[0] !== Op.Resuming) return NEVER_RESUMES;
+	// The entry block only tells a call from a resumption, and the call continues at the
+	// block that reads the parameters.
+	if (blockStart[1] !== 2 || op[1] !== Op.Branch || a[1] !== 0 || blocks < 3)
+		failure(ir, "a resumable entry block must branch on `Resuming` alone");
+	const resume = blockStart[b[1]!]!;
+	if (op[resume] !== Op.Resume)
+		failure(ir, "a resumption must start by taking back its slots");
 	const savedSlots: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Suspend) {
-			const point = ir.a[index]! >>> Suspension.kindBits;
-			if (!inRange(point, ir.length) || savedSlots[point] !== undefined)
-				fail(`v${index}: suspension point ${point} is out of range or taken`);
-			savedSlots[point] = ir.c[index]! - 2;
+	for (let index = 0; index < length; index++)
+		if (op[index] === Op.Suspend) {
+			const point = a[index]! >>> Suspension.kindBits;
+			if (!inRange(point, length) || savedSlots[point] !== undefined)
+				failure(ir, `v${index}: suspension point ${point} is out of range or taken`);
+			savedSlots[point] = c[index]! - 2;
 		}
-	const listInRange = (start: number, count: number) =>
-		count >= 0 && start >= 0 && start + count <= ir.operands.length;
-	const isVector = (value: number) =>
-		inRange(value, ir.length) && ir.op[value] === Op.Captures;
-	const sizes = tableSizes(ir);
+	return { parameterBlock: c[1]!, resume, capacity: a[resume]!, savedSlots };
+}
+
+/**
+ * Checks each operation: where it stands, what it names and that its operands dominate it.
+ * Reports whether exception edges need validation.
+ */
+function verifyOperations(
+	ir: FamilyIr,
+	phiCount: Int32Array,
+	tree: DominatorTree | undefined,
+): boolean {
+	const resumption = resumptionOf(ir);
+	const homes = scratch.int32(ir.length);
+	measureTables(ir);
 	let needsHandlerIndex = false;
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		const a = ir.a[index]!;
-		const b = ir.b[index]!;
-		const c = ir.c[index]!;
-		if (op < Op.Param || op > LAST_OP) fail(`v${index}: unknown operation ${op}`);
-		const tableA = TABLE_OF_A[op]!;
-		if (tableA !== 0 && !inRange(a, sizes[tableA]!))
-			fail(`v${index}: ${TABLES[tableA]} ${a} out of range`);
-		const tableB = TABLE_OF_B[op]!;
-		if (tableB !== 0 && !inRange(b, sizes[tableB]!))
-			fail(`v${index}: ${TABLES[tableB]} ${b} out of range`);
-		if (hasOperandList(op) && !listInRange(b, c))
-			fail(`v${index}: operand list ${b}+${c} out of range`);
-		switch (op) {
-			case Op.Param:
-				if (
-					index < ir.blockStart[parameterBlock]! ||
-					index >= ir.blockStart[parameterBlock + 1]!
-				)
-					fail(`v${index}: parameter outside the entry block`);
-				break;
-			case Op.ToNumber:
-				if (b !== 0 && b !== 1) fail(`v${index}: invalid numeric conversion`);
-				break;
-			case Op.Boolean:
-				if (a !== 0 && a !== 1) fail(`v${index}: boolean ${a}`);
-				break;
-			case Op.GuardedCallValue:
-			case Op.GuardedCallMethod:
-				if (c < guardedPrefix(op))
-					fail(`v${index}: guarded call without its function or receiver`);
-				break;
-			case Op.IsCallee:
-				if (c !== 0 && c !== 1) fail(`v${index}: callee test ${c}`);
-				break;
-			case Op.ModuleRead:
-				if (b === -1 ? c >= 0 : !inRange(b, ir.names.length))
-					fail(`v${index}: module read without the name its error gives`);
-				break;
-			case Op.ModuleInitialize:
-			case Op.ModuleAssign:
-				if (c !== (op === Op.ModuleAssign ? 3 : 2))
-					fail(`v${index}: invalid module state operation`);
-				break;
-			case Op.Invocation:
-				if (ir.kind === "module" || (a !== 0 && a !== 1))
-					fail(`v${index}: invalid invocation binding`);
-				break;
-			case Op.Rest:
-				if (ir.kind === "module" || a < 0) fail(`v${index}: rest parameter ${a}`);
-				break;
-			case Op.Resuming:
-				if (index !== 0) fail(`v${index}: resumption test outside the entry`);
-				break;
-			case Op.Resume:
-				if (index !== resume) fail(`v${index}: slots taken back outside the dispatch`);
-				break;
-			case Op.Restore:
-				if (ir.op[a] !== Op.Resume || !inRange(c, savedSlots.length))
-					fail(`v${index}: restore from v${a} at point ${c}`);
-				if (!inRange(b, savedSlots[c] ?? 0))
-					fail(`v${index}: point ${c} saves no slot ${b}`);
-				break;
-			case Op.Suspend:
-				if (!resumable || c < 2 || c - 2 > capacity)
-					fail(`v${index}: suspension of ${c} operands with ${capacity} slots`);
-				break;
-			case Op.ResumeMode:
-				if (!ir.generator) fail(`v${index}: resume mode outside a generator`);
-				break;
-			// A unit answers only for the object and key it was read from.
-			case Op.UnitElement:
-				if (ir.op[c] !== Op.CodeUnit || ir.a[c] !== a || ir.b[c] !== b)
-					fail(`v${index}: element of v${a}[v${b}] with unit v${c}`);
-				break;
-			case Op.UnitEq:
-			case Op.UnitNe:
-				if (
-					ir.op[a] !== Op.CodeUnit ||
-					ir.op[b] !== Op.UnitElement ||
-					ir.c[b] !== a ||
-					!inRange(c, 0x10000)
-				)
-					fail(`v${index}: comparison of v${b} with unit v${a} against ${c}`);
-				break;
-			case Op.TypeofIs:
-				if (!inRange(b, TYPEOF_ANSWERS.length) || !inRange(c, 2))
-					fail(`v${index}: test for answer ${b} of typeof, or not: ${c}`);
-				break;
-			case Op.Resumed:
-				if (!resumable || !inRange(a, 2))
-					fail(`v${index}: resumption outside a resumable family`);
-				break;
-			case Op.Await:
-				if (resumable || !inRange(b, 4) || (b !== Suspension.await && !ir.generator))
-					fail(`v${index}: invalid suspension before lowering`);
-				break;
-			case Op.Runtime: {
-				const operation = RUNTIME[a];
-				if (operation === undefined || !takesOperands(operation.operands, c))
-					fail(`v${index}: runtime operation ${operation?.name ?? a} with ${c} operands`);
-				break;
-			}
-			case Op.CaptureRead:
-				if (b < 0) fail(`v${index}: capture read of slot ${b}`);
-				if (ir.kind !== "closure") fail(`v${index}: capture read outside a closure`);
-				break;
-			case Op.CaptureStore:
-				if (!isVector(c)) fail(`v${index}: capture store into v${c}`);
-				break;
-			case Op.Closure:
-				if (!isVector(b)) fail(`v${index}: closure over v${b}`);
-				break;
-			case Op.Element:
-				if (ir.op[a] === Op.Call) {
-					const callee = ir.callees[ir.a[a]!];
-					const fields = callee?.kind === "symbol" ? (callee.fields?.length ?? 0) : 0;
-					if (b < 1 || !inRange(b, fields))
-						fail(`v${index}: field ${b} of call v${a}, which returns ${fields}`);
-					// The next operation may reuse the argument vector the field is in.
-					for (let between = a + 1; between < index; between++)
-						if (ir.op[between] !== Op.Element || ir.a[between] !== a)
-							fail(`v${index}: field ${b} read after v${between}`);
-				} else if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))
-					fail(`v${index}: element ${b} of v${a}`);
-				break;
-			case Op.Return:
-				if (c > 0 && (ir.async || ir.generator || ir.kind === "module"))
-					fail(`v${index}: ${c} further fields returned from no private entry`);
-				break;
-			case Op.This:
-				if (ir.kind === "module") fail(`v${index}: \`this\` in a module body`);
-				break;
-			case Op.Global:
-				if (b !== GlobalRead.strict && b !== GlobalRead.typeof)
-					fail(`v${index}: global read mode ${b} is unknown`);
-				break;
-			case Op.Object:
-				if (ir.literals[a]!.length !== c)
-					fail(`v${index}: literal ${a} does not describe ${c} values`);
-				break;
-			case Op.CallMethod:
-				if (c < 1) fail(`v${index}: method call without a receiver`);
-				break;
-			case Op.MathCall:
-			case Op.BuiltinCall:
-				if (!inRange(a, BUILTINS.length) || c < BUILTINS[a]!.arity)
-					fail(`v${index}: built-in ${a} with ${c} arguments`);
-				break;
-			case Op.Jump:
-				if (!inRange(a, ir.blocks)) fail(`v${index}: jump target ${a}`);
-				if (a === 0) fail(`v${index}: jump to the entry block`);
-				if (c !== phiCount[a])
-					fail(`v${index}: ${c} arguments for ${phiCount[a]} phis of block ${a}`);
-				break;
-			case Op.Branch:
-			case Op.Check:
-				needsHandlerIndex ||= op === Op.Check;
-				if (!inRange(b, ir.blocks) || !inRange(c, ir.blocks) || b === 0 || c === 0)
-					fail(`v${index}: branch targets ${b}, ${c}`);
-				if (phiCount[b]! > 0 || phiCount[c]! > 0)
-					fail(`v${index}: branch into a block with phis`);
-				break;
-			case Op.Exception:
-				needsHandlerIndex = true;
-				break;
-			default:
-				break;
-		}
+	for (let block = 0; block < ir.blocks; block++) {
+		const start = ir.blockStart[block]!;
+		const first = start + phiCount[block]!;
+		for (let index = start; index < first; index++) homes[index] = block;
+		if (verifyBlock(ir, block, first, homes, tree, resumption)) needsHandlerIndex = true;
 	}
 	return needsHandlerIndex;
+}
+
+/**
+ * Checks the operations of a block from `first`, which follows its phis, and gives them their
+ * place in `homes`: the block of each operation so far.
+ */
+function verifyBlock(
+	ir: FamilyIr,
+	block: number,
+	first: number,
+	homes: Int32Array,
+	tree: DominatorTree | undefined,
+	resumption: Resumption,
+): boolean {
+	const { op, a, b, c, operands, blockStart } = ir;
+	const start = blockStart[block]!;
+	const last = blockStart[block + 1]! - 1;
+	let needsHandlerIndex = false;
+	for (let index = first; index <= last; index++) {
+		homes[index] = block;
+		const code = op[index]!;
+		if (code < Op.Param || code > LAST_OP)
+			failure(ir, `v${index}: unknown operation ${code}`);
+		if (code === Op.Phi) failure(ir, `v${index}: phi after a non-phi in block ${block}`);
+		if (index !== last && isTerminator(code))
+			failure(ir, `block ${block} must end in exactly one terminator (v${index})`);
+		const inA = a[index]!;
+		const inB = b[index]!;
+		const inC = c[index]!;
+		const tableA = TABLE_OF_A[code]!;
+		if (tableA !== 0 && !inRange(inA, tableSizes[tableA]!))
+			failure(ir, `v${index}: ${TABLES[tableA]} ${inA} out of range`);
+		const tableB = TABLE_OF_B[code]!;
+		if (tableB !== 0 && !inRange(inB, tableSizes[tableB]!))
+			failure(ir, `v${index}: ${TABLES[tableB]} ${inB} out of range`);
+		const shape = OPERAND_SHAPE[code]!;
+		if ((shape & OperandColumn.a) !== 0 && !isNear(op, inA, start, index))
+			verifyOperand(ir, homes, tree, inA, index, block);
+		if ((shape & OperandColumn.b) !== 0 && !isNear(op, inB, start, index))
+			verifyOperand(ir, homes, tree, inB, index, block);
+		if ((shape & OperandColumn.c) !== 0 && !isNear(op, inC, start, index))
+			verifyOperand(ir, homes, tree, inC, index, block);
+		if ((shape & OperandColumn.list) !== 0) {
+			const end = inB + inC;
+			if (inC < 0 || inB < 0 || end > operands.length)
+				failure(ir, `v${index}: operand list ${inB}+${inC} out of range`);
+			for (let entry = inB; entry < end; entry++) {
+				const value = operands[entry]!;
+				if (!isNear(op, value, start, index))
+					verifyOperand(ir, homes, tree, value, index, block);
+			}
+		}
+		verifyRule(ir, index, code, inA, inB, inC, resumption);
+		if (code === Op.Check || code === Op.Exception) needsHandlerIndex = true;
+	}
+	return needsHandlerIndex;
+}
+
+/** Whether an operation before `index` in the block that starts at `start` gives the value. */
+function isNear(op: Uint8Array, value: number, start: number, index: number): boolean {
+	return value >= start && value < index && definesValue(op[value]!);
+}
+
+/** Checks an operand of `index` in the block `use` that isn't a value from before it there. */
+function verifyOperand(
+	ir: FamilyIr,
+	homes: Int32Array,
+	tree: DominatorTree | undefined,
+	value: number,
+	index: number,
+	use: number,
+): void {
+	const { op, blockStart } = ir;
+	if (!inRange(value, ir.length))
+		failure(ir, `v${index}: operand v${value} out of range`);
+	if (!definesValue(op[value]!))
+		failure(ir, `v${index}: operand v${value} defines no value`);
+	let home = homes[value]!;
+	if (value >= blockStart[use]!) for (home = use; blockStart[home + 1]! <= value;) home++;
+	if (home !== use && tree !== undefined) {
+		// A handler does not get the value of the operation that threw.
+		const end = blockStart[home + 1]! - 1;
+		if (op[end] === Op.Check && mayThrow(op[value]!)) home = ir.b[end]!;
+		if (dominates(tree, home, use)) return;
+	}
+	failure(ir, `v${index}: operand v${value} does not dominate its use`);
+}
+
+function isVector(ir: FamilyIr, value: number): boolean {
+	return inRange(value, ir.length) && ir.op[value] === Op.Captures;
+}
+
+/** Checks what holds for one kind of operation only. */
+function verifyRule(
+	ir: FamilyIr,
+	index: number,
+	op: number,
+	a: number,
+	b: number,
+	c: number,
+	resumption: Resumption,
+): void {
+	const isResumable = resumption !== NEVER_RESUMES;
+	switch (op) {
+		case Op.Param:
+			if (
+				index < ir.blockStart[resumption.parameterBlock]! ||
+				index >= ir.blockStart[resumption.parameterBlock + 1]!
+			)
+				failure(ir, `v${index}: parameter outside the entry block`);
+			break;
+		case Op.ToNumber:
+			if (b !== 0 && b !== 1) failure(ir, `v${index}: invalid numeric conversion`);
+			break;
+		case Op.Boolean:
+			if (a !== 0 && a !== 1) failure(ir, `v${index}: boolean ${a}`);
+			break;
+		case Op.GuardedCallValue:
+		case Op.GuardedCallMethod:
+			if (c < guardedPrefix(op))
+				failure(ir, `v${index}: guarded call without its function or receiver`);
+			break;
+		case Op.IsCallee:
+			if (c !== 0 && c !== 1) failure(ir, `v${index}: callee test ${c}`);
+			break;
+		case Op.ModuleRead:
+			if (b === -1 ? c >= 0 : !inRange(b, ir.names.length))
+				failure(ir, `v${index}: module read without the name its error gives`);
+			break;
+		case Op.ModuleInitialize:
+		case Op.ModuleAssign:
+			if (c !== (op === Op.ModuleAssign ? 3 : 2))
+				failure(ir, `v${index}: invalid module state operation`);
+			break;
+		case Op.Invocation:
+			if (ir.kind === "module" || (a !== 0 && a !== 1))
+				failure(ir, `v${index}: invalid invocation binding`);
+			break;
+		case Op.Rest:
+			if (ir.kind === "module" || a < 0) failure(ir, `v${index}: rest parameter ${a}`);
+			break;
+		case Op.Resuming:
+			if (index !== 0) failure(ir, `v${index}: resumption test outside the entry`);
+			break;
+		case Op.Resume:
+			if (index !== resumption.resume)
+				failure(ir, `v${index}: slots taken back outside the dispatch`);
+			break;
+		case Op.Restore:
+			if (ir.op[a] !== Op.Resume || !inRange(c, resumption.savedSlots.length))
+				failure(ir, `v${index}: restore from v${a} at point ${c}`);
+			if (!inRange(b, resumption.savedSlots[c] ?? 0))
+				failure(ir, `v${index}: point ${c} saves no slot ${b}`);
+			break;
+		case Op.Suspend:
+			if (!isResumable || c < 2 || c - 2 > resumption.capacity)
+				failure(
+					ir,
+					`v${index}: suspension of ${c} operands with ${resumption.capacity} slots`,
+				);
+			break;
+		case Op.ResumeMode:
+			if (!ir.generator) failure(ir, `v${index}: resume mode outside a generator`);
+			break;
+		// A unit answers only for the object and key it was read from.
+		case Op.UnitElement:
+			if (ir.op[c] !== Op.CodeUnit || ir.a[c] !== a || ir.b[c] !== b)
+				failure(ir, `v${index}: element of v${a}[v${b}] with unit v${c}`);
+			break;
+		case Op.UnitEq:
+		case Op.UnitNe:
+			if (
+				ir.op[a] !== Op.CodeUnit ||
+				ir.op[b] !== Op.UnitElement ||
+				ir.c[b] !== a ||
+				!inRange(c, 0x10000)
+			)
+				failure(ir, `v${index}: comparison of v${b} with unit v${a} against ${c}`);
+			break;
+		case Op.TypeofIs:
+			if (!inRange(b, TYPEOF_ANSWERS.length) || !inRange(c, 2))
+				failure(ir, `v${index}: test for answer ${b} of typeof, or not: ${c}`);
+			break;
+		case Op.Resumed:
+			if (!isResumable || !inRange(a, 2))
+				failure(ir, `v${index}: resumption outside a resumable family`);
+			break;
+		case Op.Await:
+			if (isResumable || !inRange(b, 4) || (b !== Suspension.await && !ir.generator))
+				failure(ir, `v${index}: invalid suspension before lowering`);
+			break;
+		case Op.Runtime: {
+			const operation = RUNTIME[a];
+			if (operation === undefined || !takesOperands(operation.operands, c))
+				failure(
+					ir,
+					`v${index}: runtime operation ${operation?.name ?? a} with ${c} operands`,
+				);
+			break;
+		}
+		case Op.CaptureRead:
+			if (b < 0) failure(ir, `v${index}: capture read of slot ${b}`);
+			if (ir.kind !== "closure") failure(ir, `v${index}: capture read outside a closure`);
+			break;
+		case Op.CaptureStore:
+			if (!isVector(ir, c)) failure(ir, `v${index}: capture store into v${c}`);
+			break;
+		case Op.Closure:
+			if (!isVector(ir, b)) failure(ir, `v${index}: closure over v${b}`);
+			break;
+		case Op.Element:
+			if (ir.op[a] === Op.Call) {
+				const callee = ir.callees[ir.a[a]!];
+				const fields = callee?.kind === "symbol" ? (callee.fields?.length ?? 0) : 0;
+				if (b < 1 || !inRange(b, fields))
+					failure(ir, `v${index}: field ${b} of call v${a}, which returns ${fields}`);
+				// The next operation may reuse the argument vector the field is in.
+				for (let between = a + 1; between < index; between++)
+					if (ir.op[between] !== Op.Element || ir.a[between] !== a)
+						failure(ir, `v${index}: field ${b} read after v${between}`);
+			} else if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))
+				failure(ir, `v${index}: element ${b} of v${a}`);
+			break;
+		case Op.Return:
+			if (c > 0 && (ir.async || ir.generator || ir.kind === "module"))
+				failure(ir, `v${index}: ${c} further fields returned from no private entry`);
+			break;
+		case Op.This:
+			if (ir.kind === "module") failure(ir, `v${index}: \`this\` in a module body`);
+			break;
+		case Op.Global:
+			if (b !== GlobalRead.strict && b !== GlobalRead.typeof)
+				failure(ir, `v${index}: global read mode ${b} is unknown`);
+			break;
+		case Op.Object:
+			if (ir.literals[a]!.length !== c)
+				failure(ir, `v${index}: literal ${a} does not describe ${c} values`);
+			break;
+		case Op.CallMethod:
+			if (c < 1) failure(ir, `v${index}: method call without a receiver`);
+			break;
+		case Op.MathCall:
+		case Op.BuiltinCall:
+			if (!inRange(a, BUILTINS.length) || c < BUILTINS[a]!.arity)
+				failure(ir, `v${index}: built-in ${a} with ${c} arguments`);
+			break;
+		default:
+			break;
+	}
 }
 
 /** Checks where a block may throw, and that only a handler takes an exception. */
@@ -438,42 +559,6 @@ function verifyExceptions(ir: FamilyIr, phiCount: Int32Array): void {
 				if (!ok) fail(`v${index}: exception taken where none may be pending`);
 			}
 			if (!entered) fail(`v${index}: exception taken in a block nothing enters`);
-		}
-	}
-}
-
-/** Checks that every block is reachable and every operand dominates its use. */
-function verifyOperands(ir: FamilyIr, operationBlock: Int32Array): void {
-	const fail = (message: string): never => failure(ir, message);
-	const tree = dominatorTree(ir, scratch);
-	if (tree.reachable !== ir.blocks) fail("unreachable blocks");
-
-	const { op, a, b, c, operands, blockStart } = ir;
-	const checkOperand = (value: number, index: number, use: number) => {
-		if (!inRange(value, ir.length)) fail(`v${index}: operand v${value} out of range`);
-		if (!definesValue(op[value]!)) fail(`v${index}: operand v${value} defines no value`);
-		let home = operationBlock[value]!;
-		if (home === use) {
-			if (value < index) return;
-		} else {
-			// A handler does not get the value of the operation that threw.
-			const end = blockStart[home + 1]! - 1;
-			if (op[end] === Op.Check && mayThrow(op[value]!)) home = b[end]!;
-			if (dominates(tree, home, use)) return;
-		}
-		fail(`v${index}: operand v${value} does not dominate its use`);
-	};
-	for (let use = 0, index = 0; use < ir.blocks; use++) {
-		const end = blockStart[use + 1]!;
-		for (; index < end; index++) {
-			const shape = OPERAND_SHAPE[op[index]!]!;
-			if ((shape & OperandColumn.a) !== 0) checkOperand(a[index]!, index, use);
-			if ((shape & OperandColumn.b) !== 0) checkOperand(b[index]!, index, use);
-			if ((shape & OperandColumn.c) !== 0) checkOperand(c[index]!, index, use);
-			if ((shape & OperandColumn.list) === 0) continue;
-			const last = b[index]! + c[index]!;
-			for (let entry = b[index]!; entry < last; entry++)
-				checkOperand(operands[entry]!, index, use);
 		}
 	}
 }

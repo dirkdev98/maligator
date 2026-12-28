@@ -7,7 +7,6 @@ import { parseModule, parseScript } from "meriyah";
 import { PositionName } from "../src/compiler/abi.ts";
 import type { ImportRecord } from "../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
-import { mayWriteLockedTyped } from "../src/compiler/frontend/module-locked-writes.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
 import { NameTable } from "../src/compiler/frontend/names.ts";
 import { parseProgram } from "../src/compiler/frontend/parser.ts";
@@ -1715,7 +1714,7 @@ function edited(
  */
 function withoutKeyLoops(input: SourceInput): string | undefined {
 	const isVariable = isVariables.bind(undefined, input);
-	const writesLocked = mayWriteLocked(input.text) || mayWriteLockedTyped(input.text);
+	const writesLocked = mayWriteLocked(input.text);
 	const isListed = ({ kind, start, end }: SyntaxSpan) =>
 		(writesLocked && /^(?:Assignment|Update)Expression$/.test(kind)) ||
 		kind === "TaggedTemplateExpression" ||

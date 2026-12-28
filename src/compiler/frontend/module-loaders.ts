@@ -23,6 +23,7 @@ import {
 	LocalKind,
 	MemberKind,
 	OPERATIONS,
+	operationSet,
 	popsOf,
 } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
@@ -175,6 +176,13 @@ const SITE_NAMES: ReadonlySet<string> = new Set([
 	"getBuiltinModule",
 	"require",
 	"Worker",
+]);
+
+const SITES = operationSet([
+	HirOp.GetNamed,
+	HirOp.PeekNamed,
+	HirOp.DynamicImport,
+	HirOp.ImportLiteral,
 ]);
 
 /**
@@ -348,7 +356,8 @@ export function moduleLoaders(
 	const workerRequests: Array<WorkerRequest & { readonly order: number }> = [];
 	const created: Array<Route> = [];
 	const createdIds = new Map<string, number>();
-	const reached = new Set<number>();
+	/** The values that each created loader got to. One set for all of them can get too large. */
+	const reached: Array<Set<number>> = [];
 	/** The parameters of each function by what its callers use, once the function is read. */
 	const parameters = new Map<number, Array<number>>();
 	/** Where `bodies` has the function of a value or variable, for the first `placed` of them. */
@@ -402,13 +411,13 @@ export function moduleLoaders(
 	const nothing = options.possibleLoaders ? value(0) : 0;
 	const repeated = new Set(root.repeatedVariables?.map(({ slot }) => slot));
 	const scriptNames = options.script ? scriptVariables() : undefined;
+	const siteNames = siteNamesOf(names);
 
 	addBody(root, 0, 0, 0);
 	for (const written of functions) addBody(written, written.start, 0, 0);
 	collect(root, 0);
-	const outermost = bodies.length;
 	for (let index = 1; index < bodies.length; index++)
-		if (index >= outermost || isNeeded(index)) collect(bodies[index]!, index);
+		if (isNeeded(index)) collect(bodies[index]!, index);
 	// What the module exports is in none of its functions.
 	enclosing = 0;
 	for (const { text, written, at, guessed } of required.sort(
@@ -541,19 +550,12 @@ export function moduleLoaders(
 	 */
 	function isNeeded(index: number): boolean {
 		const written = bodies[index]!;
-		if (hasSite(written, names)) return true;
+		if (hasSite(written, siteNames)) return true;
 		const reader = new BodyReader(written.body, names);
 		const frame = (index + 1) * Frame.width;
 		const count = reader.header(Header.outers);
-		for (let outer = 0; outer < count; outer++) {
-			const slot = binding(reader, frame, ~outer);
-			if (
-				(flags(slot) & WRAPPER) !== 0 ||
-				values.get(slot, Value.path) !== 0 ||
-				pathOf(values.get(slot, Value.constant)) !== undefined
-			)
-				return true;
-		}
+		for (let outer = 0; outer < count; outer++)
+			if (givesSite(binding(reader, frame, ~outer))) return true;
 		if (tracksLoaders)
 			for (let outer = 0; outer < count; outer++) {
 				const slot = binding(reader, frame, ~outer);
@@ -562,6 +564,19 @@ export function moduleLoaders(
 				else waiting.push(index);
 			}
 		return false;
+	}
+
+	/** Whether what a variable always has can count in a function without a site of its own. */
+	function givesSite(slot: number): boolean {
+		if ((flags(slot) & WRAPPER) !== 0 || values.get(slot, Value.path) !== 0) return true;
+		const constant = sourceValue(values.get(slot, Value.constant));
+		return (
+			constant !== 0 &&
+			(values.get(constant, Value.path) !== 0 ||
+				((flags(constant) | flags(values.get(constant, Value.receiver))) & Flag.meta) !==
+					0 ||
+				namedLoader(constantText(constant)) !== 0)
+		);
 	}
 
 	/** Reads the functions that have `slot` from around them, as a loader is about to get there. */
@@ -1645,9 +1660,9 @@ export function moduleLoaders(
 			if ((seen & bit) !== 0) return;
 			values.set(node, Value.seen, seen | bit);
 		} else {
-			const pair = node * 2 ** 24 + loader;
-			if (reached.has(pair)) return;
-			reached.add(pair);
+			const seen = (reached[loader - Loader.created] ??= new Set());
+			if (seen.has(node)) return;
+			seen.add(node);
 		}
 		const isSlot = (flags(node) & Flag.slot) !== 0;
 		const exportedAt = isSlot ? exportedSlots.get(node) : undefined;
@@ -1833,7 +1848,13 @@ export function moduleLoaders(
 
 	/** What the functions of the module that `callee` can be are called by. */
 	function functionsOf(callee: number): Array<number> {
-		return sourcesOf(callee).filter(
+		let sources = sourcesOf(callee);
+		// Any function with one of the variables can give it another value.
+		while (sources.some((node) => waitingFor.has(node))) {
+			for (const node of sources) readWaiting(node);
+			sources = sourcesOf(callee);
+		}
+		return sources.filter(
 			(node) =>
 				(flags(node) & Flag.functionValue) !== 0 || placeOfCallable(node) !== undefined,
 		);
@@ -2363,34 +2384,61 @@ export function moduleLoaders(
 	}
 }
 
+/** The numbers that a file has for `SITE_NAMES`, and that of `resolve`, or -1 without it. */
+interface SiteNames {
+	readonly table: NameTable;
+	readonly numbers: ReadonlyArray<number>;
+	readonly resolve: number;
+}
+
+function siteNamesOf(table: NameTable): SiteNames {
+	return {
+		table,
+		numbers: [...SITE_NAMES]
+			.filter((name) => table.has(name))
+			.map((name) => table.intern(name)),
+		resolve: table.has("resolve") ? table.intern("resolve") : -1,
+	};
+}
+
 /** Whether `sites` has it for a function. It looks at each function in it only once. */
-function hasSite(written: FunctionHir, names: NameTable): boolean {
-	let has = sites.get(written.body);
-	if (has === undefined) {
-		const pending = [written];
-		for (const { functions } of pending)
-			for (const inner of functions) pending.push(inner);
-		has = pending.some((inner) => hasOwnSite(inner, names));
-		sites.set(written.body, has);
+function hasSite(written: FunctionHir, siteNames: SiteNames): boolean {
+	const known = sites.get(written.body);
+	if (known !== undefined) return known;
+	const pending = [written];
+	for (const { functions } of pending)
+		for (const inner of functions) if (!sites.has(inner.body)) pending.push(inner);
+	// From the last on, as each function comes after the one that has it.
+	for (let index = pending.length - 1; index >= 0; index--) {
+		const outer = pending[index]!;
+		sites.set(
+			outer.body,
+			outer.functions.some((inner) => sites.get(inner.body)) ||
+				hasOwnSite(outer, siteNames),
+		);
 	}
-	return has;
+	return sites.get(written.body)!;
 }
 
 function hasOwnSite(
 	{ body, context = Context.importMeta }: FunctionHir,
-	names: NameTable,
+	{ table, numbers, resolve }: SiteNames,
 ): boolean {
 	if ((context & Context.importMeta) !== 0) return true;
-	const reader = new BodyReader(body, names);
-	for (let index = 0; index < reader.header(Header.names); index++)
-		if (SITE_NAMES.has(reader.name(index))) return true;
-	while (reader.next()) {
+	const reader = new BodyReader(body, table);
+	let resolves = false;
+	for (let index = 0; index < reader.header(Header.names); index++) {
+		const name = reader.tableName(index);
+		if (numbers.includes(name)) return true;
+		if (name === resolve) resolves = true;
+	}
+	while (reader.nextOf(SITES)) {
 		const { op, operand } = reader;
 		// Whether its object is an `import.meta` that a variable has isn't known.
 		if (op === HirOp.GetNamed || op === HirOp.PeekNamed) {
-			if (reader.name(operand) === "resolve") return true;
+			if (resolves && reader.tableName(operand) === resolve) return true;
 		} else if (op === HirOp.DynamicImport) return true;
-		else if (op === HirOp.ImportLiteral) {
+		else {
 			const module = canonicalHostSpecifier(reader.name(operand));
 			if (hostLoader(hostImportSlot(module, NODE_HOST_NAMESPACE)) !== 0) return true;
 		}

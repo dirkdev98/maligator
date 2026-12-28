@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
+import type { CompileError } from "../../src/compiler/diagnostics.ts";
 import { fileGoal, parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
@@ -471,6 +472,25 @@ test.each(SOURCE_PARTS)("matches complete compiler source files, part %i", (part
 	}
 	expect(equal).toBeGreaterThan(0);
 	expect(differences, `${equal} other files agree`).toEqual([]);
+});
+
+test("the key of an import attribute can be any string, and no loader takes this one", () => {
+	const source = 'import "./tray.mjs" with { "\\ud800": "on" };';
+	expect(
+		parseProgram(source, { goal: "module", names: new NameTable(0) }),
+	).not.toBeInstanceOf(Rejection);
+	let diagnostics: CompileError["diagnostics"] = [];
+	try {
+		lowerCandidateModule("crate.mjs", "dependency", source, { digest: sha256 });
+	} catch (error) {
+		diagnostics = (error as CompileError).diagnostics;
+	}
+	expect(diagnostics).toMatchObject([
+		{
+			message: 'unsupported import attribute "\\ud800"',
+			earlyError: { phase: "resolution" },
+		},
+	]);
 });
 
 test.each(["import", "export"])(

@@ -1207,83 +1207,267 @@ export interface Graph extends FamilyHeader {
 	readonly phiInputs: Map<number, Array<number>>;
 }
 
-export function emptyGraph(header: FamilyHeader): Graph {
-	return {
-		name: header.name,
-		kind: header.kind,
-		params: header.params,
-		functionName: header.functionName,
-		functionLength: header.functionLength,
-		constructible: header.constructible,
-		classConstructor: header.classConstructor,
-		async: header.async === true,
-		generator: header.generator === true,
-		sloppy: header.sloppy === true,
-		fixedBuiltins: header.fixedBuiltins === true,
-		moduleEntry: header.moduleEntry === true,
-		entry: header.entry,
-		signature: header.signature,
-		op: [],
-		a: [],
-		b: [],
-		c: [],
-		position: [],
-		operands: [],
-		constants: [],
-		callees: [],
-		bindings: [],
-		closures: [],
-		vectors: [],
-		constantRefs: [],
-		names: [],
-		literals: [],
-		blocks: [],
-		edges: [],
-		phiInputs: new Map(),
-	};
-}
+/** Where a row of a `Draft` has what of an operation, and how far to shift an index for its row. */
+export const Row = {
+	op: 0,
+	a: 1,
+	b: 2,
+	c: 3,
+	position: 4,
+	/**
+	 * The operation after it in its block. In what ends a block: one more than the route of
+	 * its first way out.
+	 */
+	next: 5,
+	/**
+	 * Of a phi that is gone: one more than the value in its place. In a jump: one more than
+	 * the number of its edge, if the phis it feeds have their inputs by edge. In a branch: one
+	 * more than the route of its second way out.
+	 */
+	forward: 6,
+	/** Its index in the finished family, or -1. */
+	index: 7,
+	shift: 3,
+} as const;
 
-/** The last operation of `block`, which ends it. */
-function terminatorOf(graph: Graph, block: number): number {
-	const body = graph.blocks[block]!;
-	const last = body[body.length - 1];
-	if (last === undefined)
-		throw new Error(`${graph.name}: block ${block} has no terminator`);
-	return last;
-}
+/** Where a row of a `Draft` has what of a block. */
+export const BlockRow = {
+	first: 0,
+	last: 1,
+	/** The last of the phis it starts with, or -1. */
+	lastPhi: 2,
+	firstEdge: 3,
+	lastEdge: 4,
+	edges: 5,
+	/** The phis whose inputs are known by edge: where their list starts in `phis`, and how many. */
+	phis: 6,
+	phiCount: 7,
+	index: 8,
+	/** While the blocks are put in order: one more than the ways out left to take, or 0. */
+	left: 9,
+	/** While the blocks are put in order: the block that it was reached from. */
+	above: 10,
+	/** Fields from here on are the builder's. */
+	size: 24,
+	builder: 11,
+} as const;
+
+/** Where a row of a `Draft` has what of an edge. */
+export const EdgeRow = { from: 0, slot: 1, next: 2, size: 3 } as const;
+
+/** No operation, block or edge. */
+export const NONE = -1;
+
+/** Above this many integers a column of a draft goes with it instead of waiting for the next one. */
+const LARGEST_KEPT = 1 << 20;
 
 /**
- * The reachable blocks in reverse postorder. The search takes a branch's falsy successor
- * first, so a loop body follows its header and a then-block precedes its else-block.
- * Taking the body first would lay it out after all the code following the loop, and every
- * value the loop carries would then stay live across that code.
+ * A family under construction, as rows of integers in columns that the next family uses
+ * again: a row is one cache line, and nothing is allocated for an operation, a block or an
+ * edge. Whoever takes one gives every field of a row its value as it adds the row, since what
+ * an earlier family left is still there.
  */
-function reversePostorder(graph: Graph, reached: Uint8Array): Array<number> {
-	const { op, a, b, c } = graph;
-	const order: Array<number> = [];
-	const stack = [0];
-	/** Per block on the stack: its successors that are left to visit. */
-	const left = [waysOut(op[terminatorOf(graph, 0)]!)];
-	reached[0] = 1;
-	while (stack.length > 0) {
-		const top = stack.length - 1;
-		const block = stack[top]!;
-		const way = left[top]!;
+export class Draft {
+	static readonly #idle: Array<Draft> = [];
+
+	rows = new Int32Array(256 << Row.shift);
+	length = 0;
+	blockRows = new Int32Array(32 * BlockRow.size);
+	blocks = 0;
+	edgeRows = new Int32Array(64 * EdgeRow.size);
+	edges = 0;
+	operands = new Int32Array(512);
+	operandCount = 0;
+	constants = new Float64Array(64);
+	constantCount = 0;
+	/** The inputs of phis, each a range in the order of its block's edges. */
+	inputs = new Int32Array(128);
+	inputCount = 0;
+	/** The phis of blocks, each a range in order. */
+	phis = new Int32Array(64);
+	phiCount = 0;
+	/** The first phi of a builder, whose `a` leads to the next one, or -1. */
+	firstPhi: number = NONE;
+	/** For `layOut` only. */
+	order = new Int32Array(32);
+	starts = new Int32Array(32);
+	sequence = new Int32Array(256);
+	routes = new Int32Array(32);
+	named = new Int32Array(32);
+
+	/** An empty draft. Families nest, so each open one has its own. */
+	static take(): Draft {
+		const draft = Draft.#idle.pop() ?? new Draft();
+		draft.length = 0;
+		draft.blocks = 0;
+		draft.edges = 0;
+		draft.operandCount = 0;
+		draft.constantCount = 0;
+		draft.inputCount = 0;
+		draft.phiCount = 0;
+		draft.firstPhi = NONE;
+		return draft;
+	}
+
+	/** Hands the columns to the next family. Nothing may use the draft after this. */
+	release(): void {
+		if (
+			this.rows.length <= LARGEST_KEPT &&
+			this.blockRows.length <= LARGEST_KEPT &&
+			this.operands.length <= LARGEST_KEPT &&
+			this.constants.length <= LARGEST_KEPT &&
+			this.inputs.length <= LARGEST_KEPT
+		)
+			Draft.#idle.push(this);
+	}
+
+	/** Adds an operation without its place in a block. */
+	add(op: number, a: number, b: number, c: number, position: number): number {
+		const index = this.length++;
+		const row = index << Row.shift;
+		if (row === this.rows.length) this.rows = grown(this.rows, row + 1);
+		const { rows } = this;
+		rows[row] = op;
+		rows[row + Row.a] = a;
+		rows[row + Row.b] = b;
+		rows[row + Row.c] = c;
+		rows[row + Row.position] = position;
+		rows[row + Row.next] = 0;
+		rows[row + Row.forward] = 0;
+		rows[row + Row.index] = NONE;
+		return index;
+	}
+
+	/** Adds a block without operations or edges. */
+	addBlock(): number {
+		const block = this.blocks++;
+		const row = block * BlockRow.size;
+		if (row + BlockRow.size > this.blockRows.length)
+			this.blockRows = grown(this.blockRows, row + BlockRow.size);
+		const { blockRows } = this;
+		blockRows[row + BlockRow.first] = NONE;
+		blockRows[row + BlockRow.last] = NONE;
+		blockRows[row + BlockRow.lastPhi] = NONE;
+		blockRows[row + BlockRow.firstEdge] = NONE;
+		blockRows[row + BlockRow.lastEdge] = NONE;
+		blockRows[row + BlockRow.edges] = 0;
+		blockRows[row + BlockRow.phis] = 0;
+		blockRows[row + BlockRow.phiCount] = 0;
+		blockRows[row + BlockRow.left] = 0;
+		return block;
+	}
+
+	/** Adds a way into `block`, after those that it has. */
+	addEdge(block: number, from: number, slot: number): void {
+		const edge = this.edges++;
+		const row = edge * EdgeRow.size;
+		if (row + EdgeRow.size > this.edgeRows.length)
+			this.edgeRows = grown(this.edgeRows, row + EdgeRow.size);
+		const { edgeRows, blockRows } = this;
+		edgeRows[row + EdgeRow.from] = from;
+		edgeRows[row + EdgeRow.slot] = slot;
+		edgeRows[row + EdgeRow.next] = NONE;
+		const into = block * BlockRow.size;
+		const last = blockRows[into + BlockRow.lastEdge]!;
+		if (last === NONE) blockRows[into + BlockRow.firstEdge] = row;
+		else edgeRows[last + EdgeRow.next] = row;
+		blockRows[into + BlockRow.lastEdge] = row;
+		blockRows[into + BlockRow.edges] = blockRows[into + BlockRow.edges]! + 1;
+	}
+
+	addOperand(value: number): void {
+		if (this.operandCount === this.operands.length)
+			this.operands = grown(this.operands, this.operandCount + 1);
+		this.operands[this.operandCount++] = value;
+	}
+
+	addConstant(value: number): number {
+		if (this.constantCount === this.constants.length) {
+			const constants = new Float64Array(this.constantCount * 2);
+			constants.set(this.constants);
+			this.constants = constants;
+		}
+		this.constants[this.constantCount] = value;
+		return this.constantCount++;
+	}
+
+	/** Makes room for `count` inputs and returns where they start. */
+	addInputs(count: number): number {
+		const start = this.inputCount;
+		this.inputCount += count;
+		if (this.inputCount > this.inputs.length)
+			this.inputs = grown(this.inputs, this.inputCount);
+		return start;
+	}
+
+	/** Adds a phi to those of `block` whose inputs are known by edge, in the order of the block. */
+	addPhi(block: number, phi: number): void {
+		if (this.phiCount === this.phis.length)
+			this.phis = grown(this.phis, this.phiCount + 1);
+		const row = block * BlockRow.size;
+		if (this.blockRows[row + BlockRow.phiCount] === 0)
+			this.blockRows[row + BlockRow.phis] = this.phiCount;
+		this.blockRows[row + BlockRow.phiCount] =
+			this.blockRows[row + BlockRow.phiCount]! + 1;
+		this.phis[this.phiCount++] = phi;
+	}
+}
+
+/** A larger copy of a column, with room for `needed` integers. */
+export function grown(column: Int32Array, needed: number): Int32Array<ArrayBuffer> {
+	const larger = new Int32Array(Math.max(needed, column.length * 2));
+	larger.set(column);
+	return larger;
+}
+
+/** What a family has besides its integers. */
+type FamilyTables = Pick<
+	FamilyIr,
+	"callees" | "bindings" | "closures" | "vectors" | "constantRefs" | "names" | "literals"
+>;
+
+/**
+ * Puts the reachable blocks at the end of `draft.order` in reverse postorder and returns where
+ * they start. The search takes a branch's falsy successor first, so a loop body follows its
+ * header and a then-block precedes its else-block. Taking the body first would lay it out after
+ * all the code following the loop, and every value the loop carries would then stay live across
+ * that code.
+ */
+function reversePostorder(name: string, draft: Draft): number {
+	const { rows, blockRows, blocks } = draft;
+	if (draft.order.length < blocks) draft.order = grown(draft.order, blocks);
+	const { order } = draft;
+	const reach = (block: number, above: number) => {
+		if (block >>> 0 >= blocks) throw new Error(`${name}: no block ${block}`);
+		const row = block * BlockRow.size;
+		const last = blockRows[row + BlockRow.last]!;
+		if (last === NONE) throw new Error(`${name}: block ${block} has no terminator`);
+		blockRows[row + BlockRow.left] = waysOut(rows[last << Row.shift]!) + 1;
+		blockRows[row + BlockRow.above] = above;
+	};
+	let start = blocks;
+	reach(0, NONE);
+	for (let block = 0; block !== NONE;) {
+		const row = block * BlockRow.size;
+		const way = blockRows[row + BlockRow.left]! - 1;
 		if (way === 0) {
-			order.push(block);
-			stack.pop();
-			left.pop();
+			order[--start] = block;
+			block = blockRows[row + BlockRow.above]!;
 			continue;
 		}
-		left[top] = way - 1;
-		const last = terminatorOf(graph, block);
-		const successor = way === 2 ? c[last]! : op[last] === Op.Jump ? a[last]! : b[last]!;
-		if (reached[successor] === 1) continue;
-		reached[successor] = 1;
-		stack.push(successor);
-		left.push(waysOut(op[terminatorOf(graph, successor)]!));
+		blockRows[row + BlockRow.left] = way;
+		const last = blockRows[row + BlockRow.last]! << Row.shift;
+		const successor =
+			rows[last + (way === 2 ? Row.c : rows[last] === Op.Jump ? Row.a : Row.b)]!;
+		if (
+			successor >>> 0 < blocks &&
+			blockRows[successor * BlockRow.size + BlockRow.left] !== 0
+		)
+			continue;
+		reach(successor, block);
+		block = successor;
 	}
-	return order.reverse();
+	return start;
 }
 
 function waysOut(terminator: number): number {
@@ -1291,301 +1475,348 @@ function waysOut(terminator: number): number {
 	return terminator === Op.Branch || terminator === Op.Check ? 2 : 0;
 }
 
-const identityValue = (value: number): number => value;
+/** Where a row of `Draft.routes` has what of a block that only jumps. */
+const RouteRow = { branch: 0, target: 1, edge: 2, index: 3, size: 4 } as const;
 
-function isIndex(value: number, length: number): boolean {
-	return value === value >>> 0 && value < length;
-}
-
-/** When the graph's numbering survives compaction, only the typed columns need packing. */
-function compactInOrder(
-	graph: Graph,
-	order?: ReadonlyArray<number>,
-): FamilyIr | undefined {
-	const { op, a, b, c, position, blocks, operands, callees, constantRefs } = graph;
-	const { length } = op;
-	if (order !== undefined && order.length !== blocks.length) return;
-	if (
-		a.length !== length ||
-		b.length !== length ||
-		c.length !== length ||
-		position.length !== length
-	)
-		return;
-
-	let next = 0;
-	for (let block = 0; block < blocks.length; block++) {
-		if (order !== undefined && order[block] !== block) return;
-		const body = blocks[block]!;
-		// Inserting at entry gives an operation a new index but an earlier position in its block.
-		for (let entry = 0; entry < body.length; entry++) if (body[entry] !== next++) return;
-	}
-	if (next !== length) return;
-
-	let operand = 0;
-	let callee = 0;
-	let constantRef = 0;
-	for (let index = 0; index < length; index++) {
-		const code = op[index]!;
-		if (code === Op.Phi) return;
-		const shape = OPERAND_SHAPE[code]!;
-		const first = a[index]!;
-		const second = b[index]!;
-		const third = c[index]!;
-		if ((shape & A) !== 0 && !isIndex(first, length)) return;
-		if ((shape & B) !== 0 && !isIndex(second, length)) return;
-		if ((shape & C) !== 0 && !isIndex(third, length)) return;
-		if (code === Op.Jump && !isIndex(first, blocks.length)) return;
-		if (
-			(code === Op.Branch || code === Op.Check) &&
-			(!isIndex(second, blocks.length) || !isIndex(third, blocks.length))
-		)
-			return;
-		// The canonical pool visits every list in layout order, including empty lists.
-		if ((shape & LIST) !== 0) {
-			if (second !== operand || !isIndex(third, operands.length - operand + 1)) return;
-			const end = operand + third;
-			for (; operand < end; operand++) if (!isIndex(operands[operand]!, length)) return;
-		}
-		// Compaction orders these tables by first use and removes unreferenced entries.
-		if (namesCallee(code)) {
-			if (!isIndex(first, callee + 1) || callees[first] === undefined) return;
-			if (first === callee) callee++;
-		} else if (code === Op.ConstantRead) {
-			if (!isIndex(first, constantRef + 1) || constantRefs[first] === undefined) return;
-			if (first === constantRef) constantRef++;
+/**
+ * Tells what enters a block with phis from where: a jump gets the number of its edge, and a
+ * branch or `Check` a block that only jumps, as nothing else can pass a phi its inputs. Returns
+ * how many such blocks there are.
+ */
+function routeEdges(draft: Draft, start: number): number {
+	const { rows, blockRows, edgeRows, order, blocks } = draft;
+	let routes = 0;
+	for (let at = start; at < blocks; at++) {
+		const block = order[at]!;
+		const into = block * BlockRow.size;
+		if (blockRows[into + BlockRow.phiCount] === 0) continue;
+		let edge = 0;
+		for (
+			let way = blockRows[into + BlockRow.firstEdge]!;
+			way !== NONE;
+			way = edgeRows[way + EdgeRow.next]!, edge++
+		) {
+			const from = edgeRows[way + EdgeRow.from]! * BlockRow.size;
+			if (blockRows[from + BlockRow.left] === 0) continue;
+			const last = blockRows[from + BlockRow.last]!;
+			const row = last << Row.shift;
+			if (rows[row] === Op.Jump) {
+				rows[row + Row.forward] = edge + 1;
+				continue;
+			}
+			const route = routes * RouteRow.size;
+			if (route === draft.routes.length) draft.routes = grown(draft.routes, route + 1);
+			draft.routes[route + RouteRow.branch] = last;
+			draft.routes[route + RouteRow.target] = block;
+			draft.routes[route + RouteRow.edge] = edge;
+			routes++;
+			rows[row + (edgeRows[way + EdgeRow.slot] === 0 ? Row.next : Row.forward)] = routes;
 		}
 	}
-	if (
-		operand !== operands.length ||
-		callee !== callees.length ||
-		constantRef !== constantRefs.length
-	)
-		return;
-
-	const blockStart = new Int32Array(blocks.length + 1);
-	for (let block = 0; block < blocks.length; block++)
-		blockStart[block + 1] = blockStart[block]! + blocks[block]!.length;
-	return familyIr(graph, {
-		length,
-		op: new Uint8Array(op),
-		a: new Int32Array(a),
-		b: new Int32Array(b),
-		c: new Int32Array(c),
-		position: new Int32Array(position),
-		blocks: blocks.length,
-		blockStart,
-		operands: new Int32Array(operands),
-		constants: new Float64Array(graph.constants),
-		callees: callees.slice(),
-		bindings: graph.bindings,
-		closures: graph.closures,
-		vectors: graph.vectors,
-		constantRefs: constantRefs.slice(),
-		names: graph.names,
-		literals: graph.literals,
-	});
+	return routes;
 }
 
 /**
- * Lays a graph out as compact SSA. `replace` forwards removed values (collapsed
- * phis, folded operations) to their replacement. A phi's inputs come from
- * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
- * back from compact SSA, from the predecessors' existing jump arguments. `placed`
- * receives where each operation of the graph went, or -1 for one that is gone.
+ * Lays a draft out as compact SSA. `tables` has what isn't an integer, `bodies` the operations
+ * of each block if the rows of the draft don't link them, and `replace` forwards removed values
+ * to their replacement.
  *
  * Every pass that changes a family ends here, so it works on plain columns: an array or
  * a callback per operation or block would cost more than the rest of the layout.
  */
-export function compact(
-	graph: Graph,
-	replace: (value: number) => number = identityValue,
-	placed?: (index: Int32Array) => void,
+export function layOut(
+	header: FamilyHeader,
+	isSloppy: boolean,
+	draft: Draft,
+	tables: FamilyTables,
+	bodies?: ReadonlyArray<ReadonlyArray<number>>,
+	replace?: (value: number) => number,
 ): FamilyIr {
-	const { op, a, b, c, position, operands, blocks, phiInputs } = graph;
-	const canKeepOrder =
-		replace === identityValue && placed === undefined && phiInputs.size === 0;
-	const straightLine =
-		canKeepOrder && blocks.length === 1 && waysOut(op[terminatorOf(graph, 0)]!) === 0;
-	if (straightLine) {
-		const packed = compactInOrder(graph);
-		if (packed !== undefined) return packed;
-	}
-	const reached = new Uint8Array(blocks.length);
-	const order = reversePostorder(graph, reached);
-	if (canKeepOrder && !straightLine) {
-		const packed = compactInOrder(graph, order);
-		if (packed !== undefined) return packed;
-	}
+	const start = reversePostorder(header.name, draft);
+	const routed = draft.phiCount === 0 ? 0 : routeEdges(draft, start);
+	const { rows, blockRows, order, routes } = draft;
+	const blocks = draft.blocks - start + routed;
+	if (draft.starts.length < blocks) draft.starts = grown(draft.starts, blocks);
+	if (draft.sequence.length < draft.length + routed)
+		draft.sequence = grown(draft.sequence, draft.length + routed);
+	const { starts } = draft;
+	let { sequence } = draft;
 
-	/** What a jump passes on, where that isn't its own list. */
-	const jumpArguments = new Map<number, ReadonlyArray<number>>();
-	/** The blocks that carry an edge of a branch into a block with phis; see `routed`. */
-	const edges: Array<{ branch: number; target: number; passes: ReadonlyArray<number> }> =
-		[];
-	/** Per branch and way out of it, `2 * branch + slot`: its entry in `edges`. */
-	const routed = new Map<number, number>();
-	if (phiInputs.size > 0)
-		for (const block of order) {
-			const phis = blocks[block]!.filter((index) => op[index] === Op.Phi);
-			if (!phis.some((phi) => phiInputs.has(phi))) continue;
-			graph.edges[block]!.forEach(({ from, slot }, edge) => {
-				if (reached[from] === 0) return;
-				const passes = phis.map((phi, at) => {
-					const inputs = phiInputs.get(phi);
-					return inputs ? inputs[edge]! : existingJumpArgument(graph, from, block, at);
-				});
-				const last = terminatorOf(graph, from);
-				if (op[last] === Op.Jump) jumpArguments.set(last, passes);
-				// A branch or exceptional edge: route it through a block that only jumps.
-				else
-					routed.set(
-						2 * last + slot,
-						edges.push({ branch: last, target: block, passes }) - 1,
-					);
-			});
-		}
-
-	const valueIndex = new Int32Array(op.length).fill(-1);
-	const blockIndex = new Int32Array(blocks.length);
-	const edgeIndex = new Int32Array(edges.length);
-	/** Edge blocks follow the branch that owns them, in the order they were made. */
-	const edgesOf = (last: number): ReadonlyArray<number> => {
-		if (edges.length === 0) return [];
-		return [routed.get(2 * last), routed.get(2 * last + 1)]
-			.filter((edge) => edge !== undefined)
-			.sort((one, other) => one - other);
-	};
+	// First where everything goes, so that the columns are made at their size.
 	let length = 0;
-	let count = 0;
-	for (const block of order) {
-		const body = blocks[block]!;
-		blockIndex[block] = count++;
-		for (let entry = 0; entry < body.length; entry++) valueIndex[body[entry]!] = length++;
-		if (edges.length > 0)
-			for (const edge of edgesOf(body[body.length - 1]!)) {
-				edgeIndex[edge] = count++;
-				length++;
+	let operandCount = 0;
+	let laidOut = 0;
+	for (let at = start; at < draft.blocks; at++) {
+		const block = order[at]!;
+		const blockRow = block * BlockRow.size;
+		starts[laidOut] = length;
+		blockRows[blockRow + BlockRow.index] = laidOut++;
+		const last = blockRows[blockRow + BlockRow.last]!;
+		if (bodies === undefined)
+			for (let index = blockRows[blockRow]!; ;) {
+				const row = index << Row.shift;
+				const op = rows[row]!;
+				if (op !== Op.Phi || rows[row + Row.forward] === 0) {
+					sequence[length] = index;
+					rows[row + Row.index] = length++;
+					if ((OPERAND_SHAPE[op]! & LIST) !== 0) operandCount += rows[row + Row.c]!;
+				}
+				if (index === last) break;
+				index = rows[row + Row.next]!;
 			}
+		else {
+			const body = bodies[block]!;
+			// A pass can lay one operation out twice.
+			if (length + body.length + routed > sequence.length)
+				sequence = draft.sequence = grown(sequence, length + body.length + routed);
+			for (let entry = 0; entry < body.length; entry++) {
+				const index = body[entry]!;
+				const row = index << Row.shift;
+				sequence[length] = index;
+				rows[row + Row.index] = length++;
+				if ((OPERAND_SHAPE[rows[row]!]! & LIST) !== 0) operandCount += rows[row + Row.c]!;
+			}
+		}
+		if (routed === 0 && draft.phiCount === 0) continue;
+		const row = last << Row.shift;
+		const op = rows[row];
+		if (op === Op.Jump) {
+			if (rows[row + Row.forward] !== 0)
+				operandCount +=
+					blockRows[rows[row + Row.a]! * BlockRow.size + BlockRow.phiCount]! -
+					rows[row + Row.c]!;
+		} else if (op === Op.Branch || op === Op.Check) {
+			// These blocks follow the one that owns them, in the order they were made.
+			const one = rows[row + Row.next]!;
+			const other = rows[row + Row.forward]!;
+			for (const route of one < other ? [one, other] : [other, one]) {
+				if (route === 0) continue;
+				const routeRow = (route - 1) * RouteRow.size;
+				starts[laidOut] = length;
+				routes[routeRow + RouteRow.index] = laidOut++;
+				sequence[length++] = -route;
+				operandCount +=
+					blockRows[
+						routes[routeRow + RouteRow.target]! * BlockRow.size + BlockRow.phiCount
+					]!;
+			}
+		}
 	}
-	placed?.(valueIndex);
-	const resolve = (value: number): number => {
-		const mapped = valueIndex[replace(value)];
-		if (mapped === undefined || mapped < 0)
-			throw new Error(`${graph.name}: operand v${value} is not laid out`);
-		return mapped;
-	};
+	for (let phi = draft.firstPhi; phi !== NONE; phi = rows[(phi << Row.shift) + Row.a]!) {
+		const row = phi << Row.shift;
+		const forward = rows[row + Row.forward]!;
+		if (forward !== 0)
+			rows[row + Row.index] = rows[((forward - 1) << Row.shift) + Row.index]!;
+	}
 
-	const outOp = new Uint8Array(length);
-	const outA = new Int32Array(length);
-	const outB = new Int32Array(length);
-	const outC = new Int32Array(length);
-	const outPosition = new Int32Array(length);
-	const outOperands: Array<number> = [];
-	const blockStart = new Int32Array(count + 1);
+	const { constantCount } = draft;
+	const constantBytes = constantCount * 8;
+	const integers = 4 * length + blocks + 1 + operandCount;
+	const buffer = new ArrayBuffer(constantBytes + integers * 4 + length);
+	const constants = new Float64Array(buffer, 0, constantCount);
+	const outA = new Int32Array(buffer, constantBytes, length);
+	const outB = new Int32Array(buffer, constantBytes + 4 * length, length);
+	const outC = new Int32Array(buffer, constantBytes + 8 * length, length);
+	const outPosition = new Int32Array(buffer, constantBytes + 12 * length, length);
+	const blockStart = new Int32Array(buffer, constantBytes + 16 * length, blocks + 1);
+	const outOperands = new Int32Array(
+		buffer,
+		constantBytes + 16 * length + 4 * (blocks + 1),
+		operandCount,
+	);
+	const outOp = new Uint8Array(buffer, constantBytes + integers * 4, length);
+	for (let index = 0; index < constantCount; index++)
+		constants[index] = draft.constants[index]!;
+	for (let block = 0; block < blocks; block++) blockStart[block] = starts[block]!;
+	blockStart[blocks] = length;
+
+	const { name } = header;
+	let operand = 0;
 	// Only the callees and constants the laid-out operations still name stay in their
 	// tables: emission resolves every entry through facts, and a summary lists only
 	// the reads and calls of operations, so an entry left behind by code that turned
 	// out unreachable would have no fact to resolve it.
 	const callees: Array<CalleeRef> = [];
-	const calleeIndex = new Map<number, number>();
 	const constantRefs: Array<ConstantRef> = [];
-	const constantRefIndex = new Map<number, number>();
-	let at = 0;
-	let laidOut = 0;
-	for (const block of order) {
-		blockStart[laidOut++] = at;
-		const body = blocks[block]!;
-		for (let entry = 0; entry < body.length; entry++) {
-			const index = body[entry]!;
-			const code = op[index]!;
-			let first = a[index]!;
-			let second = b[index]!;
-			let third = c[index]!;
-			const shape = OPERAND_SHAPE[code]!;
-			if (code === Op.Jump) {
-				const passes = jumpArguments.get(index);
-				const start = outOperands.length;
-				if (passes) for (const value of passes) outOperands.push(resolve(value));
-				else
-					for (let item = second, end = second + third; item < end; item++)
-						outOperands.push(resolve(operands[item]!));
-				first = blockIndex[first]!;
-				second = start;
-				third = outOperands.length - start;
-			} else if (code === Op.Branch || code === Op.Check) {
-				if (code === Op.Branch) first = resolve(first);
-				const truthy = routed.get(2 * index);
-				const falsy = routed.get(2 * index + 1);
-				second = truthy === undefined ? blockIndex[second]! : edgeIndex[truthy]!;
-				third = falsy === undefined ? blockIndex[third]! : edgeIndex[falsy]!;
-			} else {
-				if ((shape & A) !== 0) first = resolve(first);
-				if ((shape & LIST) !== 0) {
-					const start = outOperands.length;
-					for (let item = second, end = second + third; item < end; item++)
-						outOperands.push(resolve(operands[item]!));
-					second = start;
-				} else {
-					if ((shape & B) !== 0) second = resolve(second);
-					if ((shape & C) !== 0) third = resolve(third);
-				}
-				if (namesCallee(code)) {
-					let named = calleeIndex.get(first);
-					if (named === undefined) {
-						named = callees.push(graph.callees[first]!) - 1;
-						calleeIndex.set(first, named);
-					}
-					first = named;
-				} else if (code === Op.ConstantRead) {
-					let named = constantRefIndex.get(first);
-					if (named === undefined) {
-						named = constantRefs.push(graph.constantRefs[first]!) - 1;
-						constantRefIndex.set(first, named);
-					}
-					first = named;
-				}
-			}
-			outOp[at] = code;
-			outA[at] = first;
-			outB[at] = second;
-			outC[at] = third;
-			outPosition[at] = position[index]!;
-			at++;
+	const namedCallees = tables.callees.length;
+	const tabled = namedCallees + tables.constantRefs.length;
+	if (draft.named.length < tabled) draft.named = grown(draft.named, tabled);
+	const { named, operands } = draft;
+	for (let entry = 0; entry < tabled; entry++) named[entry] = NONE;
+	for (let at = 0; at < length; at++) {
+		const index = sequence[at]!;
+		if (index < 0) {
+			const route = (-index - 1) * RouteRow.size;
+			const target = routes[route + RouteRow.target]!;
+			outOp[at] = Op.Jump;
+			outA[at] = blockRows[target * BlockRow.size + BlockRow.index]!;
+			outB[at] = operand;
+			const edge = routes[route + RouteRow.edge]!;
+			operand = passInputs(name, draft, target, edge, replace, outOperands, operand);
+			outC[at] = operand - outB[at]!;
+			outPosition[at] =
+				rows[(routes[route + RouteRow.branch]! << Row.shift) + Row.position]!;
+			continue;
 		}
-		if (edges.length > 0)
-			for (const edge of edgesOf(body[body.length - 1]!)) {
-				const { branch, target, passes } = edges[edge]!;
-				blockStart[laidOut++] = at;
-				outOp[at] = Op.Jump;
-				outA[at] = blockIndex[target]!;
-				outB[at] = outOperands.length;
-				for (const value of passes) outOperands.push(resolve(value));
-				outC[at] = passes.length;
-				outPosition[at] = position[branch]!;
-				at++;
-			}
+		const row = index << Row.shift;
+		const code = rows[row]!;
+		outOp[at] = code;
+		outPosition[at] = rows[row + Row.position]!;
+		// Its fields hold what the draft needs to know of it.
+		if (code === Op.Phi) continue;
+		let a = rows[row + Row.a]!;
+		let b = rows[row + Row.b]!;
+		let c = rows[row + Row.c]!;
+		const shape = OPERAND_SHAPE[code]!;
+		if ((shape & A) !== 0) a = placeOf(name, draft, a, replace);
+		if ((shape & LIST) !== 0) {
+			const from = operand;
+			const edge = code === Op.Jump ? rows[row + Row.forward]! : 0;
+			if (edge !== 0)
+				operand = passInputs(name, draft, a, edge - 1, replace, outOperands, operand);
+			else
+				for (let item = b, end = b + c; item < end; item++)
+					outOperands[operand++] = placeOf(name, draft, operands[item]!, replace);
+			b = from;
+			c = operand - from;
+		} else {
+			if ((shape & B) !== 0) b = placeOf(name, draft, b, replace);
+			if ((shape & C) !== 0) c = placeOf(name, draft, c, replace);
+		}
+		if (code === Op.Jump) a = blockRows[a * BlockRow.size + BlockRow.index]!;
+		else if (code === Op.Branch || code === Op.Check) {
+			const truthy = rows[row + Row.next]!;
+			const falsy = rows[row + Row.forward]!;
+			b =
+				truthy === 0
+					? blockRows[b * BlockRow.size + BlockRow.index]!
+					: routes[(truthy - 1) * RouteRow.size + RouteRow.index]!;
+			c =
+				falsy === 0
+					? blockRows[c * BlockRow.size + BlockRow.index]!
+					: routes[(falsy - 1) * RouteRow.size + RouteRow.index]!;
+		} else if (namesCallee(code)) {
+			if (named[a] === NONE) named[a] = callees.push(tables.callees[a]!) - 1;
+			a = named[a]!;
+		} else if (code === Op.ConstantRead) {
+			const entry = namedCallees + a;
+			if (named[entry] === NONE)
+				named[entry] = constantRefs.push(tables.constantRefs[a]!) - 1;
+			a = named[entry]!;
+		}
+		outA[at] = a;
+		outB[at] = b;
+		outC[at] = c;
 	}
-	blockStart[count] = at;
-	return familyIr(graph, {
+	const body = {
 		length,
 		op: outOp,
 		a: outA,
 		b: outB,
 		c: outC,
 		position: outPosition,
-		blocks: count,
+		blocks,
 		blockStart,
-		operands: new Int32Array(outOperands),
-		constants: new Float64Array(graph.constants),
+		operands: outOperands,
+		constants,
 		callees,
-		bindings: graph.bindings,
-		closures: graph.closures,
-		vectors: graph.vectors,
+		bindings: tables.bindings,
+		closures: tables.closures,
+		vectors: tables.vectors,
 		constantRefs,
-		names: graph.names,
-		literals: graph.literals,
-	});
+		names: tables.names,
+		literals: tables.literals,
+	};
+	return familyIr(header, body, isSloppy);
+}
+
+/** The number that `value` gets, or what `replace` has for it. */
+function placeOf(
+	name: string,
+	draft: Draft,
+	value: number,
+	replace: ((value: number) => number) | undefined,
+): number {
+	const found = replace === undefined ? value : replace(value);
+	const place =
+		found >>> 0 < draft.length ? draft.rows[(found << Row.shift) + Row.index]! : NONE;
+	if (place < 0) throw new Error(`${name}: operand v${value} is not laid out`);
+	return place;
+}
+
+/**
+ * Passes the phis of `target` what they take from its edge number `edge`, from `at` in `out`.
+ * Returns where that ends.
+ */
+function passInputs(
+	name: string,
+	draft: Draft,
+	target: number,
+	edge: number,
+	replace: ((value: number) => number) | undefined,
+	out: Int32Array,
+	at: number,
+): number {
+	const { rows, blockRows, phis, inputs } = draft;
+	const row = target * BlockRow.size;
+	const first = blockRows[row + BlockRow.phis]!;
+	const end = first + blockRows[row + BlockRow.phiCount]!;
+	for (let entry = first; entry < end; entry++) {
+		const phi = phis[entry]! << Row.shift;
+		// An edge that came after the block was sealed has no input.
+		const isKnown = edge < rows[phi + Row.c]!;
+		const input = isKnown ? inputs[rows[phi + Row.b]! + edge]! : NONE;
+		out[at++] = placeOf(name, draft, input, replace);
+	}
+	return at;
+}
+
+/**
+ * Lays a graph out as compact SSA. `replace` forwards removed values (collapsed
+ * phis, folded operations) to their replacement. A phi's inputs come from
+ * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
+ * back from compact SSA, from the predecessors' existing jump arguments.
+ */
+export function compact(graph: Graph, replace?: (value: number) => number): FamilyIr {
+	const { op, a, b, c, position, operands, constants, blocks, phiInputs } = graph;
+	const draft = Draft.take();
+	for (let index = 0; index < op.length; index++)
+		draft.add(op[index]!, a[index]!, b[index]!, c[index]!, position[index]!);
+	for (let index = 0; index < operands.length; index++)
+		draft.addOperand(operands[index]!);
+	for (let index = 0; index < constants.length; index++)
+		draft.addConstant(constants[index]!);
+	for (let block = 0; block < blocks.length; block++) {
+		const body = blocks[block]!;
+		draft.addBlock();
+		if (body.length > 0)
+			draft.blockRows[block * BlockRow.size + BlockRow.last] = body[body.length - 1]!;
+	}
+	if (phiInputs.size > 0)
+		for (let block = 0; block < blocks.length; block++) addJoin(graph, draft, block);
+	const ir = layOut(graph, graph.sloppy === true, draft, graph, blocks, replace);
+	draft.release();
+	return ir;
+}
+
+/** Collects what enters `block` for each of its phis, if the graph has inputs of any. */
+function addJoin(graph: Graph, draft: Draft, block: number): void {
+	const { op, phiInputs } = graph;
+	const phis = graph.blocks[block]!.filter((index) => op[index] === Op.Phi);
+	if (!phis.some((phi) => phiInputs.has(phi))) return;
+	const edges = graph.edges[block]!;
+	for (const { from, slot } of edges) draft.addEdge(block, from, slot);
+	for (const [at, phi] of phis.entries()) {
+		const known = phiInputs.get(phi);
+		const start = draft.addInputs(edges.length);
+		draft.rows[(phi << Row.shift) + Row.b] = start;
+		draft.rows[(phi << Row.shift) + Row.c] = edges.length;
+		for (const [edge, { from }] of edges.entries())
+			draft.inputs[start + edge] = known
+				? known[edge]!
+				: existingJumpArgument(graph, from, block, at);
+		draft.addPhi(block, phi);
+	}
 }
 
 /**
@@ -1595,6 +1826,7 @@ export function compact(
 export function familyIr(
 	header: FamilyHeader,
 	body: Omit<FamilyIr, keyof FamilyHeader>,
+	isSloppy = header.sloppy === true,
 ): FamilyIr {
 	return {
 		name: header.name,
@@ -1606,7 +1838,7 @@ export function familyIr(
 		classConstructor: header.classConstructor,
 		async: header.async === true,
 		generator: header.generator === true,
-		sloppy: header.sloppy === true,
+		sloppy: isSloppy,
 		fixedBuiltins: header.fixedBuiltins === true,
 		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
@@ -1677,16 +1909,15 @@ function sameEntries<Entry>(one: ArrayLike<Entry>, other: ArrayLike<Entry>): boo
 	return true;
 }
 
+/** What a block that the graph was read with passes to a phi, or `NONE` if it doesn't jump there. */
 function existingJumpArgument(
 	graph: Graph,
 	predecessor: number,
 	block: number,
 	phi: number,
 ): number {
-	const body = graph.blocks[predecessor]!;
-	const last = body[body.length - 1]!;
-	if (graph.op[last] !== Op.Jump || graph.a[last] !== block)
-		throw new Error(`${graph.name}: phi input from block ${predecessor} has no jump`);
+	const last = graph.blocks[predecessor]!.at(-1)!;
+	if (graph.op[last] !== Op.Jump || graph.a[last] !== block) return NONE;
 	return graph.operands[graph.b[last]! + phi]!;
 }
 
@@ -1716,41 +1947,63 @@ export class Forwarding {
 }
 
 /**
- * Adds `column` to `to`, which can grow. Every pass copies all columns of a family, and a
- * loop does that some ten times faster than spreading or `Array.from`, which iterate a
- * typed array.
+ * The entries of a column in an array, which can grow. Every pass copies all columns of a
+ * family, and a loop into an array of that length does it some ten times faster than
+ * spreading or `Array.from`, which iterate a typed array.
  */
-function addAll<Entry>(to: Array<Entry>, column: ArrayLike<Entry>): void {
-	const { length } = column;
-	for (let index = 0; index < length; index++) to.push(column[index]!);
+function listOf(column: Int32Array | Uint8Array | Float64Array): Array<number> {
+	const list = new Array<number>(column.length);
+	for (let index = 0; index < list.length; index++) list[index] = column[index]!;
+	return list;
 }
 
 /** A graph holding the operations of a compact family, for rewriting passes. */
 export function toGraph(ir: FamilyIr): Graph {
-	const graph = emptyGraph(ir);
-	addAll(graph.op, ir.op);
-	addAll(graph.a, ir.a);
-	addAll(graph.b, ir.b);
-	addAll(graph.c, ir.c);
-	addAll(graph.position, ir.position);
-	addAll(graph.operands, ir.operands);
-	addAll(graph.constants, ir.constants);
-	addAll(graph.callees, ir.callees);
-	addAll(graph.bindings, ir.bindings);
-	addAll(graph.closures, ir.closures);
-	addAll(graph.vectors, ir.vectors);
-	addAll(graph.constantRefs, ir.constantRefs);
-	addAll(graph.names, ir.names);
-	addAll(graph.literals, ir.literals);
+	const blocks: Array<Array<number>> = [];
+	const edges: Graph["edges"] = [];
 	for (let block = 0; block < ir.blocks; block++) {
-		const body: Array<number> = [];
-		const end = ir.blockStart[block + 1]!;
-		for (let index = ir.blockStart[block]!; index < end; index++) body.push(index);
-		graph.blocks.push(body);
-		graph.edges.push([]);
+		const start = ir.blockStart[block]!;
+		const body = new Array<number>(ir.blockStart[block + 1]! - start);
+		for (let entry = 0; entry < body.length; entry++) body[entry] = start + entry;
+		blocks.push(body);
+		edges.push([]);
 	}
-	return graph;
+	return {
+		name: ir.name,
+		kind: ir.kind,
+		params: ir.params,
+		functionName: ir.functionName,
+		functionLength: ir.functionLength,
+		constructible: ir.constructible,
+		classConstructor: ir.classConstructor,
+		async: ir.async === true,
+		generator: ir.generator === true,
+		sloppy: ir.sloppy === true,
+		fixedBuiltins: ir.fixedBuiltins === true,
+		moduleEntry: ir.moduleEntry === true,
+		entry: ir.entry,
+		signature: ir.signature,
+		op: listOf(ir.op),
+		a: listOf(ir.a),
+		b: listOf(ir.b),
+		c: listOf(ir.c),
+		position: listOf(ir.position),
+		operands: listOf(ir.operands),
+		constants: listOf(ir.constants),
+		callees: ir.callees.slice(),
+		bindings: ir.bindings.slice(),
+		closures: ir.closures.slice(),
+		vectors: ir.vectors.slice(),
+		constantRefs: ir.constantRefs.slice(),
+		names: ir.names.slice(),
+		literals: ir.literals.slice(),
+		blocks,
+		edges,
+		phiInputs: new Map(),
+	};
 }
+
+const TEXT_ENCODER = new TextEncoder();
 
 /**
  * The canonical bytes of a family: every operation, operand, constant and name it
@@ -1825,7 +2078,7 @@ export function canonicalBytes(
 			string(property.name);
 		}
 	}
-	const encodedText = new TextEncoder().encode(JSON.stringify(text));
+	const encodedText = TEXT_ENCODER.encode(JSON.stringify(text));
 	const columns = [ir.op, ir.a, ir.b, ir.c, ir.blockStart, ir.operands];
 	let size = 1 + words.length;
 	for (const column of columns) size += column.length;

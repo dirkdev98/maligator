@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { buildWithCandidate } from "../../src/driver/build.ts";
+import { STRESS_ENV } from "../../src/test-harness.ts";
 import {
 	buildsNative,
 	evaluatesSource,
@@ -42,7 +43,7 @@ describe.skipIf(!buildsNative)("a program that finds files in another way", () =
 		readonly evalPack?: string;
 	}
 
-	/** What a program prints, whose first file starts it. */
+	/** What a program prints, whose first file starts it. It has to do so with a collection at each step too. */
 	async function printed(
 		files: Files,
 		{ aliases, evalPack }: Settings = {},
@@ -71,7 +72,11 @@ describe.skipIf(!buildsNative)("a program that finds files in another way", () =
 				),
 			}),
 		});
-		return execFileSync(output, { encoding: "utf8" }).trim().split("\n");
+		const run = (env?: NodeJS.ProcessEnv) =>
+			execFileSync(output, { encoding: "utf8", env: { ...process.env, ...env } });
+		const text = run();
+		expect(run(STRESS_ENV)).toBe(text);
+		return text.trim().split("\n");
 	}
 
 	test("loads the files that constant requests name", async () => {

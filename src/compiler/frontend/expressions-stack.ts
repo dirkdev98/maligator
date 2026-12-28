@@ -1,4 +1,4 @@
-import { grown } from "./columns.ts";
+import { Integers } from "./columns.ts";
 
 export const ExpressionMode = {
 	assignment: 0,
@@ -151,32 +151,24 @@ export const ExpressionResume = {
 } as const;
 
 /** Reused across nested expressions and across functions in the same parser. */
-export class ExpressionStack {
-	#words: Int32Array | undefined;
-	length = 0;
+export class ExpressionStack extends Integers {
+	/** How many entries it has room for. */
+	get size(): number {
+		return this.values.length;
+	}
 
 	at(offset: number): number {
-		return this.#words![this.length + offset]!;
+		return this.values[this.length + offset]!;
 	}
 
-	pop(): number {
-		return this.#words![--this.length]!;
-	}
-
-	push(first: number, second?: number, third?: number, fourth?: number): void {
-		const at = this.length;
-		const words = this.#reserve(at + 4);
-		words[at] = first;
-		if (second !== undefined) words[at + 1] = second;
-		if (third !== undefined) words[at + 2] = third;
-		if (fourth !== undefined) words[at + 3] = fourth;
-		this.length =
-			at +
-			(fourth !== undefined ? 4 : third !== undefined ? 3 : second !== undefined ? 2 : 1);
-	}
-
-	#reserve(length: number): Int32Array {
-		const words = (this.#words ??= new Int32Array(64));
-		return length <= words.length ? words : (this.#words = grown(words, length));
+	override push(first: number, second?: number, third?: number, fourth?: number): void {
+		const at = this.extend(
+			fourth !== undefined ? 4 : third !== undefined ? 3 : second !== undefined ? 2 : 1,
+		);
+		const { values } = this;
+		values[at] = first;
+		if (second !== undefined) values[at + 1] = second;
+		if (third !== undefined) values[at + 2] = third;
+		if (fourth !== undefined) values[at + 3] = fourth;
 	}
 }

@@ -1,4 +1,5 @@
-import { grown } from "./columns.ts";
+import { grown, Integers } from "./columns.ts";
+import type { BodyRoom } from "./columns.ts";
 import {
 	ASSIGNED_LOCAL,
 	encode,
@@ -24,13 +25,14 @@ import { Rejection } from "./rejection.ts";
 const fixedChange = Int8Array.from(OPERATIONS, (operation) =>
 	operation === undefined ? 0 : operation.pushes - operation.pops,
 );
-const takesArguments = OPERATIONS.map(
-	(operation) => operation !== undefined && popsOf(operation, 1) !== operation.pops,
+/** All bits of the operand of an operation that pops as many values as that says, or none. */
+const ARGUMENTS = Int8Array.from(OPERATIONS, (operation) =>
+	operation !== undefined && popsOf(operation, 1) !== operation.pops ? -1 : 0,
 );
 
 /** By how much an operation makes the operand stack higher. */
 function stackChange(op: number, operand: number): number {
-	return takesArguments[op]! ? fixedChange[op]! - operand : fixedChange[op]!;
+	return fixedChange[op]! - (ARGUMENTS[op]! & operand);
 }
 
 const NO_PLAN: ReadonlyArray<number> = [];
@@ -50,7 +52,8 @@ interface BodyFacts {
  * next and only grow, so all that a function keeps is the exact range `seal` copies out.
  */
 export class BodyWriter {
-	readonly #table: NameTable;
+	#table: NameTable;
+	#room: BodyRoom | undefined;
 	#words = new Int32Array(256);
 	#positions = new Int32Array(256);
 	#wide: Map<number, number> | undefined;
@@ -67,9 +70,11 @@ export class BodyWriter {
 	#namesLength = 0;
 	/** By hash of the table name: one more than its index in the body, or 0. */
 	#nameIndexes = new Int32Array(64);
+	/** Per name of the body: where that index is. */
+	#nameSlots = new Int32Array(32);
 	readonly #constants: Array<number> = [];
 	/** The operations that started the open regions, innermost last. */
-	readonly #regions: Array<number> = [];
+	readonly #regions = new Integers();
 	/** The operation that started the region that ended last. */
 	#endedRegion = 0;
 	/** The start of a pattern, indexed by its source marker or its closing operation. */
@@ -78,16 +83,29 @@ export class BodyWriter {
 	#height = 0;
 	#highest = 0;
 	/** Operation and previous height for each increase of the maximum. */
-	readonly #peaks: Array<number> = [];
+	readonly #peaks = new Integers();
 
 	constructor(table: NameTable) {
 		this.#table = table;
 	}
 
+	/** Has the bodies from here on have their names in `table`, and be in `room` if there is one. */
+	attach(table: NameTable, room?: BodyRoom): void {
+		this.#table = table;
+		this.#room = room;
+	}
+
+	/** How many operations it has room for. */
+	get size(): number {
+		return this.#words.length;
+	}
+
 	/** Starts the body of the function `name` at offset `start` of the module. */
 	begin(name: number, start: number): void {
 		if (this.#nameIndexes.length > 256) this.#nameIndexes = new Int32Array(64);
-		else this.#nameIndexes.fill(0);
+		else
+			for (let index = 0; index < this.#namesLength; index++)
+				this.#nameIndexes[this.#nameSlots[index]!] = 0;
 		this.#namesLength = 0;
 		this.#start = start;
 		this.#length = 0;
@@ -96,9 +114,11 @@ export class BodyWriter {
 		this.#outersLength = 0;
 		this.#mentions = 0;
 		this.#plan = NO_PLAN;
-		this.#constants.length = 0;
+		if (this.#constants.length > 0) this.#constants.length = 0;
 		this.#regions.length = 0;
-		this.#patternStarts?.clear();
+		// Clearing makes another table, also if there is nothing in this one.
+		if (this.#patternStarts !== undefined && this.#patternStarts.size > 0)
+			this.#patternStarts.clear();
 		this.#height = 0;
 		this.#highest = 0;
 		this.#peaks.length = 0;
@@ -128,7 +148,8 @@ export class BodyWriter {
 		this.#positions[at] = position - this.#start;
 		this.#height += stackChange(op, operand);
 		if (this.#height > this.#highest) {
-			this.#peaks.push(this.#highest, at);
+			this.#peaks.push(this.#highest);
+			this.#peaks.push(at);
 			this.#highest = this.#height;
 		}
 	}
@@ -141,7 +162,7 @@ export class BodyWriter {
 
 	/** Ends the innermost region, by default at the position where it started. */
 	close(op: HirOp, position = this.#regionPosition(), operand = 0): void {
-		const start = this.#regions.pop()!;
+		const start = this.#regions.pop();
 		const span = this.#length - start;
 		this.settle(start, span);
 		this.#endedRegion = start;
@@ -165,7 +186,7 @@ export class BodyWriter {
 	}
 
 	#regionPosition(): number {
-		return this.position(this.#regions.at(-1)!);
+		return this.position(this.#regions.last());
 	}
 
 	/**
@@ -185,9 +206,9 @@ export class BodyWriter {
 		const at = --this.#length;
 		const operand = this.operand(at);
 		this.#wide?.delete(at);
-		if (this.#length === this.#peaks.at(-1)) {
+		if (this.#peaks.length > 0 && this.#peaks.last() === at) {
 			this.#peaks.pop();
-			this.#highest = this.#peaks.pop()!;
+			this.#highest = this.#peaks.pop();
 		}
 		this.#height -= stackChange(this.op(at), operand);
 		return operand;
@@ -213,7 +234,7 @@ export class BodyWriter {
 
 	#popsAt(at: number, op: number): number {
 		const { pops } = OPERATIONS[op]!;
-		return takesArguments[op] ? pops + this.operand(at) : pops;
+		return pops + (ARGUMENTS[op]! & this.operand(at));
 	}
 
 	op(at: number): number {
@@ -288,13 +309,20 @@ export class BodyWriter {
 		limit(name + 1, "module names", position, (MAX_OPERAND >>> 1) + 1);
 		if (index * 2 === this.#nameIndexes.length) {
 			this.#nameIndexes = new Int32Array(index * 4);
-			for (let previous = 0; previous < index; previous++)
-				this.#nameIndexes[this.#nameSlot(this.#names[previous]! >> 1)] = previous + 1;
+			for (let previous = 0; previous < index; previous++) {
+				slot = this.#nameSlot(this.#names[previous]! >> 1);
+				this.#nameIndexes[slot] = previous + 1;
+				this.#nameSlots[previous] = slot;
+			}
 			slot = this.#nameSlot(name);
 		}
 		this.#namesLength++;
-		if (index === this.#names.length) this.#names = grown(this.#names, index + 1);
+		if (index === this.#names.length) {
+			this.#names = grown(this.#names, index + 1);
+			this.#nameSlots = grown(this.#nameSlots, index + 1);
+		}
 		this.#names[index] = name << 1;
+		this.#nameSlots[index] = slot;
 		this.#nameIndexes[slot] = index + 1;
 		return index;
 	}
@@ -312,7 +340,12 @@ export class BodyWriter {
 	}
 
 	nameText(index: number): string {
-		return this.#table.text(this.#names[index]! >> 1);
+		return this.#table.text(this.tableName(index));
+	}
+
+	/** What the table calls the name that is at `index` in the body. */
+	tableName(index: number): number {
+		return this.#names[index]! >> 1;
 	}
 
 	/**
@@ -369,7 +402,12 @@ export class BodyWriter {
 		if (this.#outersLength > this.#outers.length)
 			this.#outers = grown(this.#outers, this.#outersLength);
 		const outerName = this.name(name, position);
-		limit(outerName + 1, "names before an outer binding", position, (MAX_OPERAND >>> 3) + 1);
+		limit(
+			outerName + 1,
+			"names before an outer binding",
+			position,
+			(MAX_OPERAND >>> 3) + 1,
+		);
 		this.#outers[at + Outer.name] = outerName << 3;
 		return ~slot;
 	}
@@ -403,16 +441,16 @@ export class BodyWriter {
 		const operations = this.#length;
 		const constants = this.#constants.length;
 		const wide = this.#wide;
-		const body = new Int32Array(
+		const length =
 			HEADER_LENGTH +
-				2 * operations +
-				this.#localsLength +
-				this.#outersLength +
-				this.#namesLength +
-				2 * constants +
-				this.#plan.length +
-				2 * (wide?.size ?? 0),
-		);
+			2 * operations +
+			this.#localsLength +
+			this.#outersLength +
+			this.#namesLength +
+			2 * constants +
+			this.#plan.length +
+			2 * (wide?.size ?? 0);
+		const body = this.#room?.take(length) ?? new Int32Array(length);
 		body[Header.table] = this.#table.id;
 		body[Header.flags] = flags;
 		// `begin` adds the function's own name before any other.
@@ -451,7 +489,12 @@ export class BodyWriter {
 }
 
 /** Rejects a count that cannot fit the table that represents it. */
-export function limit(count: number, what: string, position: number, maximum = MAX_OPERAND): void {
+export function limit(
+	count: number,
+	what: string,
+	position: number,
+	maximum = MAX_OPERAND,
+): void {
 	if (count > maximum)
 		throw new Rejection(
 			"limit",

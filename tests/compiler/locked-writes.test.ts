@@ -21,6 +21,10 @@ test.each([
 	['Array.prototype["last"] = function () {};', "1:1 Array.prototype.last"],
 	["delete Math.floor;", "1:1 Math.floor"],
 	["Math.PI++;", "1:1 Math.PI"],
+	["--Math.PI;", "1:1 Math.PI"],
+	["Math . PI >>>= 1;", "1:1 Math.PI"],
+	["Math\n\t.PI **= 2;", "1:1 Math.PI"],
+	["Array.prototype['a[b'] = null;", "1:1 Array.prototype.a[b"],
 	[
 		'Object.defineProperty(Array.prototype, "last", { value: 1 });',
 		"1:1 Array.prototype.last",

@@ -13,29 +13,6 @@ import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 import type { ParsedFunction, ParsedProgram, StatementBoundary } from "./parser.ts";
 
-const TYPES = "(?:<[^()=]*>\\s*)?";
-const ASSERTED = "(?:\\s*!(?!=))?";
-const INITIALS = new Set([...LOCKED_MEMBERS.keys()].map((name) => name[0]));
-const NAME = `([${[...INITIALS].join("")}]\\w*)`;
-/** What `mayWriteLocked` looks for with the types that can stand in it, or something close to that. */
-const TYPED_WRITE = new RegExp(
-	[
-		String.raw`(?:\+\+|--|\bdelete\b|\b(?:Object|Reflect)${ASSERTED}\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)${ASSERTED}\s*${TYPES}\()\s*${TYPES}${NAME}`,
-		String.raw`\b${NAME}${ASSERTED}(?:\s*\.\s*\w+${ASSERTED}|\s*\[\s*["'][^"'\]]*["'][^\]]*\]${ASSERTED})*\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
-	].join("|"),
-	"g",
-);
-
-/**
- * `mayWriteLocked` for a text that can have types, before they are gone. It is also true of
- * types that look like a write, such as `let found: Found | undefined = first()`.
- */
-export function mayWriteLockedTyped(text: string): boolean {
-	for (const [, target, assigned] of text.matchAll(TYPED_WRITE))
-		if (LOCKED_MEMBERS.has((target ?? assigned)!)) return true;
-	return false;
-}
-
 type Truth = boolean | undefined;
 
 interface Value {
