@@ -1100,11 +1100,16 @@ export class Scheduler {
 		}
 	}
 
+	/**
+	 * Whether a job is long enough to split. One that may lend stops for messages and optimizes
+	 * what it lowered in small groups, which costs time even when it finds no idle helper. Only a
+	 * module that the end of the build waits for earns that back.
+	 */
 	#shareFamilies(job: PendingJob): boolean {
 		return (
 			this.#options.policy.helpers > 0 &&
 			job.request.type === "compile" &&
-			job.placement.costUs >= 2 * this.#familyBatchUs
+			job.placement.costUs >= 12 * this.#familyBatchUs
 		);
 	}
 
