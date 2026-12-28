@@ -96,7 +96,7 @@ export function patternedFormals(reader: BodyReader): {
 		if (pattern) {
 			const source = reader.pc + reader.operand;
 			for (reader.next(); reader.pc < source; reader.next())
-				if ((reader.op as number) === HirOp.InitializeBinding)
+				if (reader.op === HirOp.InitializeBinding)
 					bound = Math.max(bound, reader.operand + 1);
 			sourceEnd = source + reader.operand;
 			reader.next();
