@@ -48,6 +48,7 @@ import {
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, cellSlot, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
+import type { LinkResolution, ModuleLinks, SealedGraph } from "./module-graph.ts";
 import {
 	canonicalHostSpecifier,
 	HOST_IMPORTS,
@@ -375,7 +376,37 @@ export type ExportScope = Pick<ProgramScope, "exportsOf" | "resolve"> & {
 	outlineOf?(moduleId: string): ModuleOutline | undefined;
 	/** Told of each question about a module before it is looked up, found or not. */
 	read?(moduleId: string, key: ReadKey): void;
+	/** Answers found before; see `ExportMemo` for which scopes may share one. */
+	readonly memo?: ExportMemo;
 };
+
+/** What a walk along exports looks at, whether the modules are placed or not. */
+export interface LinkScope {
+	exportsOf(moduleId: string): ModuleLinks["exports"] | undefined;
+	readonly resolve: ImportResolver;
+}
+
+/**
+ * The answers of `resolveExport` and `exportedNames` for one revision of a graph. Scopes
+ * share it only when their `exportsOf` and `resolve` agree on every module, and only once
+ * the exports of every module are known, since an answer is never looked up again.
+ *
+ * An answer keeps the questions its walk asked. Each scope that gets the answer is told of
+ * them, because an edit finds whom it affects by who asked.
+ */
+export class ExportMemo {
+	readonly resolutions = new Map<
+		string,
+		Map<
+			string,
+			{
+				readonly resolution: ExportResolution;
+				readonly asked: ReadonlyArray<readonly [moduleId: string, key: ReadKey]>;
+			}
+		>
+	>();
+	readonly names = new Map<string, ReadonlyArray<string>>();
+}
 
 /**
  * One question about a module: a letter of `Question` and what it asks about. A head keeps
@@ -511,7 +542,7 @@ const familyWith = byName(
 );
 
 function starTarget(
-	scope: ExportScope,
+	scope: LinkScope,
 	module: string,
 	specifier: string,
 ): string | undefined {
@@ -522,7 +553,12 @@ function starTarget(
 }
 
 /** The names a namespace of `module` could have, before ambiguous ones drop out. */
-export function exportedNames(scope: ExportScope, module: string): Array<string> {
+export function exportedNames(
+	scope: LinkScope & Pick<ExportScope, "memo">,
+	module: string,
+): ReadonlyArray<string> {
+	const known = scope.memo?.names.get(module);
+	if (known !== undefined) return known;
 	const names = new Set<string>();
 	const visited = new Set<string>();
 	const collect = (id: string) => {
@@ -544,26 +580,40 @@ export function exportedNames(scope: ExportScope, module: string): Array<string>
 		}
 	};
 	collect(module);
-	return [...names].sort();
+	const sorted = [...names].sort();
+	scope.memo?.names.set(module, sorted);
+	return sorted;
 }
 
-type ResolvedBinding = Exclude<ExportResolution, "ambiguous" | undefined>;
+type ResolvedLink = Exclude<LinkResolution, "ambiguous" | undefined>;
+
+/** What a module calls the binding behind one of its exports. */
+function bindingName({ exported, interface: entry }: ResolvedLink): string {
+	if (entry.kind === "function") return entry.symbol;
+	return ("local" in entry ? entry.local : undefined) ?? exported;
+}
 
 /** Whether two exports are one binding, not two that share the cell of a value. */
-function isSameBinding(one: ResolvedBinding, other: ResolvedBinding): boolean {
-	const bindingOf = ({ name, interface: entry }: ResolvedBinding) =>
-		("binding" in entry ? entry.binding : undefined) ?? name;
-	return one.module === other.module && bindingOf(one) === bindingOf(other);
+function isSameBinding(one: ResolvedLink, other: ResolvedLink): boolean {
+	if (one.module !== other.module) return false;
+	// Before its placement a module doesn't tell which of its exports share a binding. Taking
+	// them for one is right for every program that links, and placement reports the others.
+	if (one.interface.kind === "local" && other.interface.kind === "local") return true;
+	const bindingOf = (link: ResolvedLink) =>
+		("binding" in link.interface ? link.interface.binding : undefined) ??
+		bindingName(link);
+	return bindingOf(one) === bindingOf(other);
 }
 
 /** ResolveExport follows aliases and star edges to the binding that owns the export. */
-export function resolveExport(
-	scope: ExportScope,
+export function walkExport(
+	scope: LinkScope,
 	module: string,
 	name: string,
-): ExportResolution {
+	read?: (moduleId: string, key: ReadKey) => void,
+): LinkResolution {
 	const visited = new Map<string, Set<string>>();
-	const visit = (id: string, exported: string): ExportResolution => {
+	const visit = (id: string, exported: string): LinkResolution => {
 		const seen = visited.get(id) ?? new Set<string>();
 		if (seen.has(exported)) return undefined;
 		seen.add(exported);
@@ -571,11 +621,13 @@ export function resolveExport(
 		if (hostImportSlot(id, "default") >= 0) {
 			const slot = hostImportSlot(id, exported);
 			if (slot >= 0 && exported !== NODE_HOST_NAMESPACE)
-				return { module: id, name: exported, interface: { kind: "host", slot } };
+				return { module: id, exported, interface: { kind: "host", slot } };
 		}
-		scope.read?.(id, Question.export + exported);
+		read?.(id, Question.export + exported);
 		const entries = scope.exportsOf(id);
-		const entry = entries && explicitExport(entries, exported)?.interface;
+		// The index goes by the name and by which exports are stars, which links tell as well.
+		const entry: ModuleLinks["exports"][number]["interface"] | undefined =
+			entries && explicitExport(entries as ModuleOutline["exports"], exported)?.interface;
 		if (entry?.kind === "reexport") {
 			const target = scope.resolve(id, entry.specifier);
 			return target === undefined ? undefined : visit(target, entry.name);
@@ -584,20 +636,16 @@ export function resolveExport(
 			const target = scope.resolve(id, entry.specifier);
 			return target === undefined
 				? undefined
-				: { module: target, name: "", interface: entry };
+				: { module: target, exported: "", interface: entry };
 		}
 		if (entry?.kind === "host") {
 			const binding = HOST_IMPORTS[entry.slot]!;
-			return { module: binding.specifier, name: binding.imported, interface: entry };
+			return { module: binding.specifier, exported: binding.imported, interface: entry };
 		}
 		if (entry !== undefined && entry.kind !== "star" && entry.kind !== "missing")
-			return {
-				module: id,
-				name: entry.kind === "function" ? entry.symbol : (entry.local ?? exported),
-				interface: entry,
-			};
+			return { module: id, exported, interface: entry };
 		if (exported === "default") return undefined;
-		let found: ExportResolution;
+		let found: LinkResolution;
 		for (const { interface: star } of entries ?? []) {
 			if (star.kind !== "star") continue;
 			const target = starTarget(scope, id, star.specifier);
@@ -612,6 +660,42 @@ export function resolveExport(
 		return found;
 	};
 	return visit(module, name);
+}
+
+/** The binding of an export among placed modules, by the name its module gives it. */
+export function resolveExport(
+	scope: ExportScope,
+	module: string,
+	name: string,
+): ExportResolution {
+	const { memo } = scope;
+	let resolutions = memo?.resolutions.get(module);
+	const known = resolutions?.get(name);
+	if (known !== undefined) {
+		if (scope.read !== undefined)
+			for (const [id, key] of known.asked) scope.read(id, key);
+		return known.resolution;
+	}
+	const asked: Array<readonly [moduleId: string, key: ReadKey]> = [];
+	const found = walkExport(scope, module, name, (id, key) => {
+		if (memo !== undefined) asked.push([id, key]);
+		scope.read?.(id, key);
+	});
+	let resolution: ExportResolution;
+	if (found === undefined || found === "ambiguous") resolution = found;
+	else {
+		const { interface: entry } = found;
+		if (entry.kind === "local") throw new Error(`${found.module} is not placed yet`);
+		resolution = { module: found.module, name: bindingName(found), interface: entry };
+	}
+	if (memo !== undefined) {
+		if (resolutions === undefined) {
+			resolutions = new Map();
+			memo.resolutions.set(module, resolutions);
+		}
+		resolutions.set(name, { resolution, asked });
+	}
+	return resolution;
 }
 
 /** Where a read inside a module lands, after resolving reexports. */
@@ -897,17 +981,19 @@ export function moduleLinkDiagnostics(
 				earlyError: { phase: "resolution", name: "SyntaxError" },
 				message: NO_SOURCE_OBJECT,
 			});
+		if (record.names.length === 0) continue;
 		const requested = JSON.stringify(withoutDataType(record.specifier));
+		const target = scope.resolve(module.id, record.specifier);
 		for (const name of record.names) {
-			const { kind } = readTarget(scope, module, record.specifier, name);
-			if (kind === "missing" || kind === "ambiguous") {
+			const found = target === undefined ? undefined : resolveExport(scope, target, name);
+			if (found === undefined || found === "ambiguous") {
 				diagnostics.push({
 					file: module.id,
 					line: record.line,
 					column: record.column,
 					earlyError: { phase: "resolution", name: "SyntaxError" },
 					message:
-						kind === "ambiguous"
+						found === "ambiguous"
 							? `${requested} has conflicting star exports for \`${name}\``
 							: `${requested} has no export \`${name}\`${isTypeScript(module.id) && isTypeScript(record.specifier) ? "; if it is a type, import it with `import type`" : ""}`,
 				});
@@ -920,7 +1006,8 @@ export function moduleLinkDiagnostics(
 /**
  * Solves the facts of a whole program from its outlines. With a previous solution
  * only the constants whose definition or evaluation position changed are
- * recomputed, together with whatever reads them.
+ * recomputed, together with whatever reads them. `graph` is the sealed graph of the same
+ * modules, and `memo` one for their exports, when the caller has them.
  */
 export function solveProgram(
 	entry: string,
@@ -928,8 +1015,11 @@ export function solveProgram(
 	resolve: ImportResolver,
 	previous?: ProgramFacts,
 	importErrors: ReadonlyMap<string, string> = new Map(),
+	graph?: SealedGraph,
+	memo: ExportMemo = new ExportMemo(),
 ): ProgramFacts {
-	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
+	const evaluation =
+		graph?.evaluation ?? evaluationOrder(entry, outlines, resolve, true, true);
 	let commonJS = false;
 	let dynamic = false;
 	let computedImports = false;
@@ -938,17 +1028,18 @@ export function solveProgram(
 		dynamic ||= module.imports.some((record) => record.dynamic);
 		computedImports ||= module.computedImports === true;
 	}
-	const scope: ProgramScope = {
+	const scope: ProgramScope & ExportScope = {
 		evaluation,
 		exportsOf: (id) => outlines.get(id)?.exports,
 		resolve,
+		memo,
 	};
 	const problem = constantProblem(scope, outlines.values(), () => undefined);
-	const { graph, definitions } = problem;
+	const { graph: constantGraph, definitions } = problem;
 
 	const dirty = new Set<string>();
 	if (previous) {
-		for (const node of graph.nodes) {
+		for (const node of constantGraph.nodes) {
 			const before = previousDefinition(previous, node);
 			const { module: outline, constant } = definitions.get(node)!;
 			if (
@@ -961,7 +1052,7 @@ export function solveProgram(
 				dirty.add(node);
 		}
 		// A read resolves through the exports of the module it names.
-		for (const node of graph.nodes) {
+		for (const node of constantGraph.nodes) {
 			const { module, constant } = definitions.get(node)!;
 			for (const read of readsOf(constant.expression)) {
 				const resolved = readTarget(scope, module, read.specifier, read.name);
@@ -974,8 +1065,8 @@ export function solveProgram(
 		}
 	}
 	const constants = previous
-		? refreshFacts(graph, previous.constants, dirty, { reset: true })
-		: solveFacts(graph);
+		? refreshFacts(constantGraph, previous.constants, dirty, { reset: true })
+		: solveFacts(constantGraph);
 	const diagnostics = problem.diagnose(constants.values);
 	for (const module of outlines.values()) {
 		diagnostics.push(...moduleLinkDiagnostics(scope, module));
@@ -990,7 +1081,8 @@ export function solveProgram(
 		dynamic,
 		computedImports,
 		importErrors,
-		reachedEarly: reachedEarly({ outlines, evaluation, dynamic, resolve }),
+		reachedEarly:
+			graph?.reachedEarly ?? reachedEarly({ outlines, evaluation, dynamic, resolve }),
 		changes: objectChanges(scope, outlines),
 		resolve,
 		constants,
@@ -1032,15 +1124,14 @@ export function modulesReachedEarly(
  * before the first of its modules. A module that waits for another one or runs on demand
  * leaves open what is first.
  */
-function reachedEarly({
+export function reachedEarly({
 	outlines,
 	evaluation,
 	dynamic,
 	resolve,
-}: Pick<
-	ProgramFacts,
-	"outlines" | "evaluation" | "dynamic" | "resolve"
->): ReadonlySet<string> {
+}: Pick<ProgramFacts, "evaluation" | "dynamic" | "resolve"> & {
+	readonly outlines: ReadonlyMap<string, ModuleLinks>;
+}): ReadonlySet<string> {
 	const early = new Set<string>();
 	const nodes = [...evaluation.keys()];
 	const edges = new Map(
@@ -1315,7 +1406,7 @@ function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
  */
 export function evaluationOrder(
 	entry: string,
-	outlines: ReadonlyMap<string, ModuleOutline>,
+	outlines: ReadonlyMap<string, Pick<ModuleLinks, "imports" | "topLevelAwait">>,
 	resolve: ImportResolver,
 	staticOnly = false,
 	includeLazyRoots = false,
@@ -2739,10 +2830,20 @@ export function usesModuleRecords(program: ProgramFacts): boolean {
 	return (program.dynamic && program.reachedEarly.size > 0) || hasAskingModule(program);
 }
 
-function hasAskingModule(program: Pick<ProgramFacts, "outlines" | "resolve">): boolean {
-	const scope = launchScope(program);
-	return [...program.outlines.values()].some((outline) =>
-		needsModuleRecords(scope, outline),
+function hasAskingModule({
+	outlines,
+	resolve,
+}: Pick<ProgramFacts, "resolve"> & {
+	readonly outlines: ReadonlyMap<string, ModuleLinks>;
+}): boolean {
+	const scope: LaunchScope = {
+		target: (importer, { specifier }) => resolve(importer, specifier),
+		moduleOf: (id) => outlines.get(id),
+	};
+	return [...outlines].some(
+		([id, { role, imports, topLevelAwait, computedImports }]) =>
+			role === undefined ||
+			needsModuleRecords(scope, { id, role, imports, topLevelAwait, computedImports }),
 	);
 }
 

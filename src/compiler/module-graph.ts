@@ -1,5 +1,13 @@
 import type { ModuleOutline } from "./analyzed-module.ts";
-import type { ExportInterface } from "./graph.ts";
+import {
+	byName,
+	evaluationOrder,
+	exportedNames,
+	reachedEarly,
+	walkExport,
+} from "./facts.ts";
+import { startsThread } from "./graph.ts";
+import type { ExportInterface, ImportResolver } from "./graph.ts";
 
 /**
  * An export as far as the graph goes: whether another module supplies it. What a binding of
@@ -64,7 +72,10 @@ export interface ModuleLinks extends Pick<
 	| "workerRequests"
 	| "nodeWorkers"
 	| "reach"
+	| "sourceBuiltin"
 > {
+	/** Without one, the module counts as one that a thread may start. */
+	readonly role?: ModuleOutline["role"];
 	readonly exports: ReadonlyArray<{
 		readonly name: string;
 		readonly interface: LinkExport | ExportInterface;
@@ -77,4 +88,231 @@ export interface ModuleGraphFacts {
 	readonly reachedEarly: boolean;
 	/** The units that nothing mentions, as sorted indexes into `ModuleReach.units`. */
 	readonly unreached?: ReadonlyArray<number>;
+}
+
+/** The binding an export leads to; `"ambiguous"` when stars lead to several. */
+export type LinkResolution =
+	| {
+			/** The module that owns the binding, and what that module exports it as. */
+			readonly module: string;
+			/** Empty for a namespace, which stands for all that `module` exports. */
+			readonly exported: string;
+			readonly interface: Exclude<
+				LinkExport | ExportInterface,
+				{ kind: "reexport" | "star" | "missing" }
+			>;
+	  }
+	| "ambiguous"
+	| undefined;
+
+/** What follows from the links of a graph's modules alone, found once for one revision. */
+export interface SealedGraph {
+	readonly entry: string;
+	/** Static dependencies precede importers, including subgraphs reached on demand. */
+	readonly evaluation: ReadonlyMap<string, number>;
+	/** The modules that other code can reach before they have run. */
+	readonly reachedEarly: ReadonlySet<string>;
+	/** Absence bits, so a consumer skips an analysis that has nothing to find. */
+	readonly dynamic: boolean;
+	readonly computedImports: boolean;
+	readonly commonJS: boolean;
+	readonly topLevelAwait: boolean;
+	/** Whether static imports form a cycle, which a module that imports itself does too. */
+	readonly cyclic: boolean;
+	/** The resolver the graph was sealed with, which looks each request up once. */
+	readonly resolve: ImportResolver;
+	/**
+	 * The binding an export names, through re-exports and stars. Each (module, name) is
+	 * walked once. Modules that aren't placed don't tell which of their exports share a
+	 * binding, so two names of one such module count as the same one.
+	 */
+	resolveExport(module: string, name: string): LinkResolution;
+	/** What the placement of a module follows from. */
+	facts(id: string): ModuleGraphFacts;
+}
+
+/**
+ * Settles a graph whose modules are all known. `keepAll` is for a program that can reach
+ * its declarations in ways the links don't tell, so that none of them counts as unreached.
+ */
+export function sealGraph(
+	entry: string,
+	modules: ReadonlyMap<string, ModuleLinks>,
+	resolve: ImportResolver,
+	{ keepAll = false }: { readonly keepAll?: boolean } = {},
+): SealedGraph {
+	const resolveOnce = rememberTargets(resolve);
+	let dynamic = false;
+	let computedImports = false;
+	let commonJS = false;
+	let topLevelAwait = false;
+	let computedDefer = false;
+	for (const module of modules.values()) {
+		dynamic ||= module.imports.some((record) => record.dynamic);
+		computedImports ||= module.computedImports === true;
+		commonJS ||= module.commonJS === true;
+		topLevelAwait ||= module.topLevelAwait === true;
+		computedDefer ||= module.computedDefer === true;
+	}
+	const evaluation = evaluationOrder(entry, modules, resolveOnce, true, true);
+	const early = reachedEarly({
+		outlines: modules,
+		evaluation,
+		dynamic,
+		resolve: resolveOnce,
+	});
+
+	const scope = {
+		exportsOf: (id: string) => modules.get(id)?.exports,
+		resolve: resolveOnce,
+	};
+	const resolutions = new Map<string, Map<string, LinkResolution>>();
+	const resolveExport = (module: string, name: string): LinkResolution => {
+		let known = resolutions.get(module);
+		if (known === undefined) {
+			known = new Map();
+			resolutions.set(module, known);
+		}
+		if (known.has(name)) return known.get(name);
+		const resolution = walkExport(scope, module, name);
+		known.set(name, resolution);
+		return resolution;
+	};
+
+	// Such code can name any module of the program, and gets its whole namespace.
+	const keepsAll = keepAll || computedImports || computedDefer;
+	let unreached: ReadonlyMap<string, ReadonlyArray<number>> | undefined;
+	return {
+		entry,
+		evaluation,
+		reachedEarly: early,
+		dynamic,
+		computedImports,
+		commonJS,
+		topLevelAwait,
+		// Every module of a cycle is reached early, and nothing is without one.
+		cyclic: early.size > 0,
+		resolve: resolveOnce,
+		resolveExport,
+		facts(id) {
+			unreached ??= keepsAll
+				? new Map()
+				: unreachedUnits(modules, resolveOnce, resolveExport, (module) =>
+						exportedNames(scope, module),
+					);
+			const units = unreached.get(id);
+			return {
+				reachedEarly: early.has(id),
+				...(units === undefined ? {} : { unreached: units }),
+			};
+		},
+	};
+}
+
+function rememberTargets(resolve: ImportResolver): ImportResolver {
+	const targets = new Map<string, Map<string, string | undefined>>();
+	return (importer, specifier, resolveOnly) => {
+		// These look for a file as `require` does, so the same specifier can lead elsewhere.
+		if (resolveOnly) return resolve(importer, specifier, resolveOnly);
+		let known = targets.get(importer);
+		if (known === undefined) {
+			known = new Map();
+			targets.set(importer, known);
+		}
+		if (known.has(specifier)) return known.get(specifier);
+		const target = resolve(importer, specifier);
+		known.set(specifier, target);
+		return target;
+	};
+}
+
+const exportedUnit = byName(
+	({ exports }: ModuleReach) => exports,
+	([name]) => name,
+);
+
+/** The modules whose exports code can get at without naming them. */
+function wholeModules(
+	modules: ReadonlyMap<string, ModuleLinks>,
+	resolve: ImportResolver,
+): Set<string> {
+	const whole = new Set<string>();
+	const add = (importer: string, specifier: string) => {
+		const target = resolve(importer, specifier);
+		if (target !== undefined) whole.add(target);
+	};
+	for (const [id, { role, sourceBuiltin, imports, exports }] of modules) {
+		// A thread and `process.getBuiltinModule` find the namespace by the module's name.
+		if (role === undefined || startsThread(role) || sourceBuiltin !== undefined)
+			whole.add(id);
+		for (const record of imports)
+			if (
+				!record.resolveOnly &&
+				(record.namespace ||
+					record.require !== undefined ||
+					record.dynamic ||
+					record.phase === "defer")
+			)
+				add(id, record.specifier);
+		for (const { interface: entry } of exports)
+			if (entry.kind === "namespace") add(id, entry.specifier);
+	}
+	return whole;
+}
+
+/** Per module the units that no code of the program mentions, of modules that have any. */
+function unreachedUnits(
+	modules: ReadonlyMap<string, ModuleLinks>,
+	resolve: ImportResolver,
+	resolveExport: SealedGraph["resolveExport"],
+	namesOf: (module: string) => ReadonlyArray<string>,
+): ReadonlyMap<string, ReadonlyArray<number>> {
+	const reached = new Map<string, Set<number>>();
+	const uses: Array<readonly [module: string, use: ReachUse]> = [];
+	const reachUnit = (id: string, unit: number) => {
+		let units = reached.get(id);
+		if (units === undefined) reached.set(id, (units = new Set()));
+		if (units.has(unit)) return;
+		units.add(unit);
+		uses.push([id, modules.get(id)!.reach!.units[unit]!]);
+	};
+	const reachExport = (module: string, name: string) => {
+		const found = resolveExport(module, name);
+		// A namespace that an export holds keeps its module whole from the start.
+		if (found === undefined || found === "ambiguous") return;
+		const reach = modules.get(found.module)?.reach;
+		const unit = reach && exportedUnit(reach, found.exported)?.[1];
+		if (unit !== undefined) reachUnit(found.module, unit);
+	};
+
+	for (const [id, { reach, imports }] of modules) {
+		if (reach !== undefined) uses.push([id, reach.root]);
+		else
+			for (const record of imports) {
+				if (record.resolveOnly) continue;
+				const target = resolve(id, record.specifier);
+				if (target !== undefined)
+					for (const name of record.names) reachExport(target, name);
+			}
+	}
+	for (const id of wholeModules(modules, resolve)) {
+		for (const unit of modules.get(id)?.reach?.units.keys() ?? []) reachUnit(id, unit);
+		// What it passes on from other modules is part of its namespace too.
+		for (const name of namesOf(id)) reachExport(id, name);
+	}
+	for (const [id, { units = [], imports = [] }] of uses) {
+		for (const unit of units) reachUnit(id, unit);
+		for (const [request, name] of imports) {
+			const target = resolve(id, modules.get(id)!.imports[request]!.specifier);
+			if (target !== undefined) reachExport(target, name);
+		}
+	}
+
+	const unreached = new Map<string, ReadonlyArray<number>>();
+	for (const [id, { reach }] of modules) {
+		const units = reached.get(id);
+		const left = [...(reach?.units.keys() ?? [])].filter((unit) => !units?.has(unit));
+		if (left.length > 0) unreached.set(id, left);
+	}
+	return unreached;
 }
