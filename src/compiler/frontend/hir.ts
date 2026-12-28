@@ -26,7 +26,7 @@ import type { NameTable } from "./names.ts";
  * The numbers are part of sealed bytes and mean nothing outside HIR. Zero is no operation, so
  * that a cleared word never passes for one.
  */
-const operations = {
+export const HirOp = Object.freeze({
 	// The position of an operator is that of its token, as V8 reports it.
 	Add: 1,
 	Sub: 2,
@@ -71,7 +71,7 @@ const operations = {
 	Null: 35,
 	Undefined: 36,
 
-	// A reference starts out as the operation that reads it, which `BodyWriter.flip` turns into
+	// A reference starts out as the operation that reads it, which `flipLast` turns into
 	// another one when the source after it or around it turns out to use it in another way.
 	ReadBinding: 37,
 	/** Reads for `typeof`, for which a name that nothing declares is undefined. */
@@ -373,13 +373,13 @@ const operations = {
 	/** Until `EndWith` the properties of this value are names. */
 	With: 254,
 	EndWith: 255,
-} as const;
+} as const);
 
 /**
- * The operations as a copy of the literal. V8 makes a hash table of a literal with 128 or more
- * properties, so that each `HirOp.x` would be a lookup. In a copy it is a constant.
+ * V8 makes a hash table of a literal with 128 or more properties, so that each `HirOp.x` would be
+ * a lookup, until something reads one of them from an object that inherits it.
  */
-export const HirOp: typeof operations = { ...operations };
+void (Object.create(HirOp) as typeof HirOp).Add;
 
 export type HirOp = (typeof HirOp)[keyof typeof HirOp];
 
@@ -768,11 +768,11 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
  */
 export const OPERATIONS: ReadonlyArray<Operation | undefined> = (() => {
 	const table = new Array<Operation | undefined>(256).fill(undefined);
-	for (const [name, code] of Object.entries(HirOp)) {
+	for (const [name, effect] of Object.entries(effects)) {
+		const code = HirOp[name as keyof typeof HirOp];
 		if (code < 1 || code >= table.length || table[code] !== undefined)
 			throw new Error(`HIR operation ${name} can't have the code ${code}`);
-		const { pops, pushes, operand, ssa, symbol, takenBy, ends, within, isLoop } =
-			effects[name as keyof typeof HirOp];
+		const { pops, pushes, operand, ssa, symbol, takenBy, ends, within, isLoop } = effect;
 		// All rows have all properties, in one order, so that reading one is the same for each row.
 		table[code] = {
 			name,
@@ -1062,89 +1062,94 @@ export function operationSet(operations: ReadonlyArray<number>): Uint8Array {
 	return set;
 }
 
-/** Decodes a sealed body, one operation at a time. */
+/** By operation: the operands that don't fit a word, which a body has from `from` on. */
+function wideOperands(body: SealedBody, from: number): ReadonlyMap<number, number> {
+	const wide = new Map<number, number>();
+	for (let at = from; at < body.length; at += 2) wide.set(body[at]!, body[at + 1]!);
+	return wide;
+}
+
+/**
+ * Decodes a sealed body, one operation at a time. Every function has a few of these, so its fields
+ * are only declared and the constructor assigns each one: Maligator defines the fields of a class
+ * one by one, which takes seven times as long.
+ */
 export class BodyReader {
-	readonly #body: SealedBody;
-	readonly #table: NameTable;
-	/** Where each part of the body starts. */
-	readonly operations = HEADER_LENGTH;
-	readonly positions: number;
-	readonly locals: number;
-	readonly outers: number;
-	readonly names: number;
-	readonly constants: number;
-	readonly plan: number;
-	#at = HEADER_LENGTH - 1;
-	#wide: Map<number, number> | undefined;
-	#firstWideAt = HEADER_LENGTH;
-	#lastWideAt = 0;
+	/**
+	 * The current operation, decoded once for all who read it. Before the first one and after the
+	 * last one they have no meaning. Only the reader itself sets them.
+	 */
+	declare pc: number;
+	declare op: number;
+	declare operand: number;
+	declare position: number;
+	declare readonly body: SealedBody;
+	declare readonly table: NameTable;
+	/** Where the operations of the body start, and each part after them. */
+	declare readonly start: number;
+	declare readonly positions: number;
+	declare readonly locals: number;
+	declare readonly outers: number;
+	declare readonly names: number;
+	declare readonly constants: number;
+	declare readonly plan: number;
+	/** By operation: the operands that don't fit a word. */
+	declare readonly wide: ReadonlyMap<number, number> | undefined;
 
 	constructor(body: SealedBody, table: NameTable) {
 		if (body[Header.table] !== table.id) throw new NameTableError(body, table);
 		const { positions, locals, outers, names, constants, plan, length } = layoutOf(body);
-		this.#body = body;
-		this.#table = table;
+		this.pc = -1;
+		this.op = 0;
+		this.operand = 0;
+		this.position = 0;
+		this.body = body;
+		this.table = table;
+		this.start = HEADER_LENGTH;
 		this.positions = positions;
 		this.locals = locals;
 		this.outers = outers;
 		this.names = names;
 		this.constants = constants;
 		this.plan = plan;
-		if (length < body.length) this.#readWideOperands(length);
-	}
-
-	#readWideOperands(from: number): void {
-		const body = this.#body;
-		const wide = (this.#wide = new Map<number, number>());
-		this.#firstWideAt = this.operations + body[from]!;
-		this.#lastWideAt = this.operations + body[body.length - 2]!;
-		for (let at = from; at < body.length; at += 2)
-			wide.set(this.operations + body[at]!, body[at + 1]!);
+		this.wide = length < body.length ? wideOperands(body, length) : undefined;
 	}
 
 	/** Goes on to the next operation, if there is one. */
 	next(): boolean {
-		return ++this.#at < this.positions;
+		const { body } = this;
+		const pc = this.pc + 1;
+		const at = this.start + pc;
+		const word = body[at]!;
+		this.pc = pc;
+		this.op = word & 0xff;
+		this.operand = this.wide === undefined ? word >> 8 : (this.wide.get(pc) ?? word >> 8);
+		// There is none after the last operation, and nothing at all if that is where the body ends.
+		this.position = body[this.positions + pc]! | 0;
+		return at < this.positions;
 	}
 
-	/** Goes on to the next operation of `operations`, a set from `operationSet`, if there is one. */
-	nextOf(operations: Uint8Array): boolean {
-		const body = this.#body;
-		const end = this.positions;
-		let at = this.#at + 1;
+	/**
+	 * Goes on to the next operation of `operations`, a set from `operationSet`, if there is one
+	 * before `to`.
+	 */
+	nextOf(operations: Uint8Array, to?: number): boolean {
+		const { body, start } = this;
+		const end = to === undefined ? this.positions : start + to;
+		let at = start + this.pc + 1;
 		while (at < end && operations[body[at]! & 0xff] === 0) at++;
-		this.#at = at;
+		this.seek(at - start);
 		return at < end;
 	}
 
 	/** Makes the operation at index `pc` the current one. */
 	seek(pc: number): void {
-		this.#at = this.operations + pc;
-	}
-
-	/** The index of the current operation. */
-	get pc(): number {
-		return this.#at - this.operations;
-	}
-
-	get op(): number {
-		return this.#body[this.#at]! & 0xff;
-	}
-
-	get operand(): number {
-		const at = this.#at;
-		const inline = this.#body[at]! >> 8;
-		// Readers share one accessor so a wide body does not change the dispatch of the lowering loop.
-		if (at < this.#firstWideAt || at > this.#lastWideAt) return inline;
-		return this.#wide?.get(at) ?? inline;
-	}
-
-	get position(): number {
-		return this.#body[this.positions + this.pc]!;
+		this.pc = pc - 1;
+		this.next();
 	}
 
 	header(field: number): number {
-		return this.#body[field]!;
+		return this.body[field]!;
 	}
 
 	localKind(slot: number): number {
@@ -1171,21 +1176,21 @@ export class BodyReader {
 	}
 
 	#local(slot: number, field: number): number {
-		return this.#body[this.locals + LOCAL_LENGTH * slot + field]!;
+		return this.body[this.locals + LOCAL_LENGTH * slot + field]!;
 	}
 
 	/** The index in the body of the name that an outer slot stands for. */
 	outerName(slot: number): number {
-		return this.#body[this.outers + OUTER_LENGTH * slot + Outer.name]! >> 3;
+		return this.body[this.outers + OUTER_LENGTH * slot + Outer.name]! >> 3;
 	}
 
 	/** The `OuterFlag` bits of an outer slot, or of a mention, whose slots come after those. */
 	outerFlags(slot: number): number {
-		return this.#body[this.outers + OUTER_LENGTH * slot + Outer.name]! & 7;
+		return this.body[this.outers + OUTER_LENGTH * slot + Outer.name]! & 7;
 	}
 
 	outerPosition(slot: number): number {
-		return this.#body[this.outers + OUTER_LENGTH * slot + Outer.position]!;
+		return this.body[this.outers + OUTER_LENGTH * slot + Outer.position]!;
 	}
 
 	/** Whether the function itself assigns the local or the outer slot that `operand` is. */
@@ -1197,12 +1202,12 @@ export class BodyReader {
 
 	/** The words of the `ClosurePlan`, which `planOf` reads. */
 	get planWords(): Int32Array {
-		return this.#body.subarray(this.plan, this.plan + this.header(Header.plan));
+		return this.body.subarray(this.plan, this.plan + this.header(Header.plan));
 	}
 
 	/** The name of the local or the outer slot that `operand` is. */
 	bindingName(operand: number): string {
-		return this.#table.text(this.bindingNumber(operand));
+		return this.table.text(this.bindingNumber(operand));
 	}
 
 	/** The number of that name in the table of the body. */
@@ -1214,22 +1219,22 @@ export class BodyReader {
 
 	/** The number that the table of the body has for one of its names. */
 	tableName(index: number): number {
-		return this.#body[this.names + index]! >> 1;
+		return this.body[this.names + index]! >> 1;
 	}
 
 	/** Whether an identifier in the function spells the name, and not only a text or a quoted key. */
 	isIdentifier(index: number): boolean {
-		return (this.#body[this.names + index]! & 1) !== 0;
+		return (this.body[this.names + index]! & 1) !== 0;
 	}
 
 	name(index: number): string {
-		return this.#table.text(this.tableName(index));
+		return this.table.text(this.tableName(index));
 	}
 
 	constant(index: number): number {
 		const at = this.constants + 2 * index;
-		halves[0] = this.#body[at]!;
-		halves[1] = this.#body[at + 1]!;
+		halves[0] = this.body[at]!;
+		halves[1] = this.body[at + 1]!;
 		return double[0]!;
 	}
 }

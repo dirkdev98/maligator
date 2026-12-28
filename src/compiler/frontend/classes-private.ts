@@ -1,6 +1,7 @@
 import { MemberFlag, MemberKind } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
+import { operandAt, settle } from "./writer.ts";
 import type { BodyWriter } from "./writer.ts";
 
 /** The columns of a use. */
@@ -150,7 +151,7 @@ export class PrivateNames {
 			for (let at = 0; at < methods.length; at += 2) {
 				const member = methods[at + 1]!;
 				if (seesEval || escaping.has(methods[at]!))
-					writer.settle(member, writer.operand(member) | MemberFlag.escapes);
+					settle(writer, member, operandAt(writer, member) | MemberFlag.escapes);
 			}
 		}
 		if (declared !== undefined)

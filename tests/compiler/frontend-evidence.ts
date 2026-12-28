@@ -486,7 +486,11 @@ export function detectGoal(file: string, text: string): "commonjs" | "module" {
 }
 
 export function loadGoal(file: string, text: string): Goal {
-	return loadsCommonJS(file, packageType(dirname(resolve(file))), () => detectGoal(file, text) === "module")
+	return loadsCommonJS(
+		file,
+		packageType(dirname(resolve(file))),
+		() => detectGoal(file, text) === "module",
+	)
 		? "commonjs"
 		: "module";
 }
@@ -589,8 +593,8 @@ function diagnosticToken(input: SourceInput, at: number) {
 	scanner.scan();
 	return {
 		start: scanner.tokenStart,
-		end: scanner.tokenEnd,
-		text: input.text.slice(scanner.tokenStart, scanner.tokenEnd),
+		end: scanner.pos,
+		text: input.text.slice(scanner.tokenStart, scanner.pos),
 		escaped: (scanner.flags & TokenFlag.Escaped) !== 0,
 	};
 }
@@ -692,8 +696,12 @@ function diagnosticDisplacement(
 				if (depth === 0) break;
 				depth--;
 			}
-			if (depth === 0 && word === "__proto__" && tokens[index + 1]?.text === ":" &&
-				(tokens[index - 1]?.text === "{" || tokens[index - 1]?.text === ","))
+			if (
+				depth === 0 &&
+				word === "__proto__" &&
+				tokens[index + 1]?.text === ":" &&
+				(tokens[index - 1]?.text === "{" || tokens[index - 1]?.text === ",")
+			)
 				precedingKeys++;
 		}
 		if (precedingKeys === 1) return "diagnostic-target-prototype-token";

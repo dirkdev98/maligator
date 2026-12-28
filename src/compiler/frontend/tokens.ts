@@ -6,7 +6,7 @@
 // what the frontend scans.
 
 /** Token kinds of the frontend scanner. Keywords form one contiguous range, see `isKeyword`. */
-const tokens = {
+export const Token = Object.freeze({
 	EndOfFile: 0,
 	Identifier: 1,
 	PrivateName: 2,
@@ -169,13 +169,13 @@ const tokens = {
 	Meta: 183,
 	Defer: 184,
 	Source: 185,
-} as const;
+} as const);
 
 /**
- * The token kinds as a copy of the literal. V8 makes a hash table of a literal with 128 or more
- * properties, so that each `Token.x` would be a lookup. In a copy it is a constant.
+ * V8 makes a hash table of a literal with 128 or more properties, so that each `Token.x` would be
+ * a lookup, until something reads one of them from an object that inherits it.
  */
-export const Token: typeof tokens = { ...tokens };
+void (Object.create(Token) as typeof Token).EndOfFile;
 
 export type Token = (typeof Token)[keyof typeof Token];
 

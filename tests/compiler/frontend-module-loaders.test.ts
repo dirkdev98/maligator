@@ -220,6 +220,13 @@ test.each([
 		created: "2:17",
 	},
 	{
+		loader: "a dynamic import with options",
+		source: `const { createRequire } = await import("loader-kit", {});
+			const load = createRequire(import.meta.url);
+			load("./parcel.cjs");`,
+		created: "2:17",
+	},
+	{
 		loader: "a CommonJS require",
 		commonJS: true,
 		source: `const { createRequire } = require("loader-kit");
@@ -345,10 +352,13 @@ test.each([
 );
 
 test("a function that gives a module of loaders to others links every source builtin", () => {
-	for (const { shape } of load('take(function () { return import("node:module"); });'))
-		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
-			expect.arrayContaining(sourceNodeModuleIds),
-		);
+	for (const options of ["", ", {}"])
+		for (const { shape } of load(
+			`take(function () { return import("node:module"${options}); });`,
+		))
+			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
+				expect.arrayContaining(sourceNodeModuleIds),
+			);
 });
 
 test("finds what a function resolves with an `import.meta` from a variable", () => {
@@ -764,6 +774,26 @@ test("a require that the file assigns gets the text that the program has", () =>
 		]);
 	}
 });
+
+test.each([
+	[
+		"a require that the file assigns",
+		'notify(require.resolve("#tray")); require = pick();',
+	],
+	["another name of require", 'const load = require; notify(load.resolve("#tray"));'],
+])(
+	"%s resolves the file that an alias stands for by the text of the program",
+	(_loader, source) => {
+		const [candidate] = load(source, true, { "#tray": "./tray.cjs" });
+		const names = candidate!.declarations.flatMap(({ families }) =>
+			[...families.values()].flatMap(({ ir }) => ir.names),
+		);
+		expect(names).toContain("#tray");
+		expect(candidate!.shape.imports).toMatchObject([
+			{ specifier: "./tray.cjs", written: "#tray", resolveOnly: true },
+		]);
+	},
+);
 
 test.each([
 	["a loader of the file", 'open("#path");'],

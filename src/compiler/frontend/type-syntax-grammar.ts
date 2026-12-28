@@ -1,4 +1,4 @@
-import { ExpressionStack } from "./expressions-stack.ts";
+import { newIntegers, popFrom, pushTo } from "./columns.ts";
 import { Rejection } from "./rejection.ts";
 import type { RejectionKind } from "./rejection.ts";
 import type { Scanner } from "./scanner.ts";
@@ -27,7 +27,7 @@ export interface TypeSyntaxHost {
 		| "token"
 		| "flags"
 		| "tokenStart"
-		| "tokenEnd"
+		| "pos"
 		| "previousEnd"
 		| "scan"
 		| "rescanLessThan"
@@ -42,6 +42,8 @@ export interface TypeSyntaxHost {
 	erase(start: number, end: number, replacement?: string, before?: number): void;
 	reject(kind: RejectionKind, message: string, start: number, end: number): never;
 	parenFollower(): Token | undefined;
+	/** Where each `<` is that a guess has read and that can't start the type arguments of a value. */
+	readonly comparisons: Set<number>;
 	/** Skips what the current bracket is around, which can be the block of an arrow function. */
 	skipBrackets(block?: "arrow-body" | "async-arrow-body"): boolean;
 	rememberReturnType?(start: number): void;
@@ -157,12 +159,39 @@ function isPrimitive(token: Token): boolean {
 	);
 }
 
+function expressionAfterArguments(token: Token): boolean {
+	return (
+		isTypeName(token) ||
+		(token >= Token.NumericLiteral && token <= Token.StringLiteral) ||
+		token === Token.PrivateName ||
+		token === Token.True ||
+		token === Token.False ||
+		token === Token.Null ||
+		token === Token.This ||
+		token === Token.Super ||
+		token === Token.OpenBracket ||
+		token === Token.OpenBrace ||
+		token === Token.Function ||
+		token === Token.Class ||
+		token === Token.New ||
+		token === Token.Import ||
+		token === Token.At ||
+		token === Token.Typeof ||
+		token === Token.Void ||
+		token === Token.Delete ||
+		token === Token.Exclamation ||
+		token === Token.Tilde ||
+		token === Token.PlusPlus ||
+		token === Token.MinusMinus
+	);
+}
+
 /** Shared cursor and type grammar for the runtime seams and wholly erased declarations. */
 export class TypeGrammar {
 	protected readonly scanner: TypeSyntaxHost["scanner"];
 	protected readonly host: TypeSyntaxHost;
-	readonly #frames = new ExpressionStack();
-	readonly #inferMarks = new ExpressionStack();
+	readonly #frames = newIntegers();
+	readonly #inferMarks = newIntegers();
 	#memberShape: MemberShape = MemberShape.bare;
 	/** Whether the current token is in a declaration of code that is elsewhere. */
 	protected isAmbient = false;
@@ -230,7 +259,7 @@ export class TypeGrammar {
 	}
 
 	protected reject(kind: RejectionKind, message: string): never {
-		return this.host.reject(kind, message, this.start, this.scanner.tokenEnd);
+		return this.host.reject(kind, message, this.start, this.scanner.pos);
 	}
 
 	protected unsupported(syntax: string, start = this.start): never {
@@ -238,7 +267,7 @@ export class TypeGrammar {
 			"unsupported",
 			`TypeScript ${syntax} is not supported in strip-only mode`,
 			start,
-			this.scanner.tokenEnd,
+			this.scanner.pos,
 		);
 	}
 
@@ -448,7 +477,7 @@ export class TypeGrammar {
 	#run(step: number, flags = 0): TypeTask | undefined {
 		const base = this.#frames.length;
 		const guessBase = this.#inferMarks.length;
-		this.#frames.push(flags, step);
+		pushTo(this.#frames, flags, step);
 		let erased: ErasedExpression | undefined;
 		try {
 			erased = this.#advance(base, guessBase);
@@ -483,7 +512,7 @@ export class TypeGrammar {
 		const frames = this.#frames;
 		while (frames.length > base) {
 			try {
-				this.#step(frames.pop(), frames.pop());
+				this.#step(popFrom(frames), popFrom(frames));
 			} catch (error) {
 				this.#retry(error, guessBase);
 				continue;
@@ -501,17 +530,67 @@ export class TypeGrammar {
 	#retry(error: unknown, guessBase: number): void {
 		if (this.#inferMarks.length === guessBase || !this.#isSyntaxFailure(error))
 			throw error;
-		this.#frames.length = this.#inferMarks.pop();
+		this.#dropFrames(popFrom(this.#inferMarks));
 		this.#guessing--;
 		this.host.reset();
 	}
 
 	#abandon(base: number, guessBase: number): void {
-		this.#frames.length = base;
+		this.#dropFrames(base);
 		while (this.#inferMarks.length > guessBase) {
-			this.#inferMarks.pop();
+			popFrom(this.#inferMarks);
 			this.#guessing--;
 			this.host.reset();
+		}
+	}
+
+	/**
+	 * Drops the frames from `base` on, as what comes next is wrong in all of them. Type arguments
+	 * among those are none on their own either, whatever is around them. Without a note of that, each
+	 * `<` of a list of comparisons has a guess that reads the rest of the list as types.
+	 */
+	#dropFrames(base: number): void {
+		const { values, length } = this.#frames;
+		if (this.#guessing > 0)
+			for (let at = base; at < length; at += 2)
+				// Nobody asks again about the ones that a guess started with.
+				if (at > 0 && values[at + 1] === TypeFrame.argumentEnd)
+					this.host.comparisons.add(values[at]!);
+		this.#frames.length = base;
+	}
+
+	/** Ends the type arguments that started at `start`. */
+	#endArguments(start: number): void {
+		const isClosed = this.take(Token.GreaterThan);
+		if (
+			this.#guessing > 0 &&
+			this.#frames.length > 0 &&
+			!(isClosed && this.endsExpression())
+		)
+			this.host.comparisons.add(start);
+		if (!isClosed) this.fail("Expected '>' after type arguments");
+	}
+
+	/** Whether what comes after `>` says that it ended type arguments and compared nothing. */
+	protected endsExpression(): boolean {
+		// In `a < b >= c` the last one is a part of the operator `>=`.
+		if (this.scanner.text[this.end] === "=") return false;
+		switch (this.token) {
+			case Token.OpenParen:
+			case Token.NoSubstitutionTemplate:
+			case Token.TemplateHead:
+			case Token.As:
+			case Token.Satisfies:
+				return true;
+			case Token.LessThan:
+			case Token.GreaterThan:
+			case Token.Plus:
+			case Token.Minus:
+				return false;
+			case Token.OpenBracket:
+				return this.lineBreak;
+			default:
+				return this.lineBreak || !expressionAfterArguments(this.token);
 		}
 	}
 
@@ -524,10 +603,10 @@ export class TypeGrammar {
 					if (this.takeWord(Token.Abstract))
 						this.expectWord(Token.New, "Expected 'new' after 'abstract'");
 					else this.takeWord(Token.New);
-					frames.push(0, TypeFrame.functionResult, 0, TypeFrame.signature);
+					pushTo(frames, 0, TypeFrame.functionResult, 0, TypeFrame.signature);
 					return;
 				}
-				frames.push(flags & 1, TypeFrame.conditional);
+				pushTo(frames, flags & 1, TypeFrame.conditional);
 				this.#intersection(flags & 1, this.take(Token.Bar));
 				return;
 			case TypeFrame.intersection:
@@ -536,18 +615,18 @@ export class TypeGrammar {
 				return;
 			case TypeFrame.conditional:
 				if (flags !== 0 && !this.lineBreak && this.takeWord(Token.Extends))
-					frames.push(0, TypeFrame.conditionalQuestion, 0, TypeFrame.type);
+					pushTo(frames, 0, TypeFrame.conditionalQuestion, 0, TypeFrame.type);
 				return;
 			case TypeFrame.conditionalQuestion:
 				this.expect(Token.Question, "Expected '?' in conditional type");
-				frames.push(0, TypeFrame.conditionalColon, 1, TypeFrame.type);
+				pushTo(frames, 0, TypeFrame.conditionalColon, 1, TypeFrame.type);
 				return;
 			case TypeFrame.conditionalColon:
 				this.expect(Token.Colon, "Expected ':' in conditional type");
-				frames.push(1, TypeFrame.type);
+				pushTo(frames, 1, TypeFrame.type);
 				return;
 			case TypeFrame.inferConstraint:
-				this.#inferMarks.pop();
+				popFrom(this.#inferMarks);
 				this.#guessing--;
 				if (flags !== 0 && this.at(Token.Question)) this.host.reset();
 				else this.host.commit();
@@ -562,15 +641,17 @@ export class TypeGrammar {
 			case TypeFrame.parenClose:
 				this.expect(Token.CloseParen, "Expected ')' after parenthesized type");
 				return;
-			case TypeFrame.arguments:
+			case TypeFrame.arguments: {
+				const { start } = this;
 				this.scanner.rescanLessThan();
 				this.expect(Token.LessThan, "Expected '<' before type arguments");
-				frames.push(0, TypeFrame.argumentEnd, 1, TypeFrame.type);
+				pushTo(frames, start, TypeFrame.argumentEnd, 1, TypeFrame.type);
 				return;
+			}
 			case TypeFrame.argumentEnd:
 				if (this.take(Token.Comma) && !this.at(Token.GreaterThan))
-					frames.push(0, TypeFrame.argumentEnd, 1, TypeFrame.type);
-				else this.expect(Token.GreaterThan, "Expected '>' after type arguments");
+					pushTo(frames, flags, TypeFrame.argumentEnd, 1, TypeFrame.type);
+				else this.#endArguments(flags);
 				return;
 			case TypeFrame.parameters:
 				this.expect(Token.LessThan, "Expected '<' before type parameters");
@@ -581,7 +662,7 @@ export class TypeGrammar {
 				return;
 			case TypeFrame.typeParameterDefault:
 				if (this.take(Token.Equals))
-					frames.push(0, TypeFrame.typeParameterEnd, 1, TypeFrame.type);
+					pushTo(frames, 0, TypeFrame.typeParameterEnd, 1, TypeFrame.type);
 				else this.#typeParameterEnd();
 				return;
 			case TypeFrame.typeParameterEnd:
@@ -592,13 +673,13 @@ export class TypeGrammar {
 					Token.EqualsGreaterThan,
 					"Expected '=>' in function or constructor type",
 				);
-				frames.push(3, TypeFrame.type);
+				pushTo(frames, 3, TypeFrame.type);
 				return;
 			case TypeFrame.signature:
 				if (this.at(Token.LessThan) && (flags & NOT_GENERIC) !== 0)
 					this.fail("Unexpected type parameters");
 				if (this.at(Token.LessThan))
-					frames.push(flags, TypeFrame.signatureStart, 0, TypeFrame.parameters);
+					pushTo(frames, flags, TypeFrame.signatureStart, 0, TypeFrame.parameters);
 				else this.#signatureStart(flags);
 				return;
 			case TypeFrame.signatureStart:
@@ -625,7 +706,7 @@ export class TypeGrammar {
 				return;
 			case TypeFrame.bindingProperty:
 				if (this.take(Token.Colon))
-					frames.push(flags & 1, TypeFrame.bindingDefault, 0, TypeFrame.binding);
+					pushTo(frames, flags & 1, TypeFrame.bindingDefault, 0, TypeFrame.binding);
 				else {
 					if ((flags & 2) === 0) this.fail("Expected ':' after binding property name");
 					this.#bindingDefault(flags & 1);
@@ -661,7 +742,7 @@ export class TypeGrammar {
 				return;
 			case TypeFrame.mappedAlias:
 				if (this.takeWord(Token.As))
-					frames.push(0, TypeFrame.mappedValue, 1, TypeFrame.type);
+					pushTo(frames, 0, TypeFrame.mappedValue, 1, TypeFrame.type);
 				else this.#mappedValue();
 				return;
 			case TypeFrame.mappedValue:
@@ -675,12 +756,12 @@ export class TypeGrammar {
 				this.scan();
 				this.name("Expected an index parameter");
 				this.expect(Token.Colon, "Expected ':' after index parameter name");
-				frames.push(0, TypeFrame.indexResult, 1, TypeFrame.type);
+				pushTo(frames, 0, TypeFrame.indexResult, 1, TypeFrame.type);
 				return;
 			case TypeFrame.indexResult:
 				this.expect(Token.CloseBracket, "Expected ']' after index parameter");
 				this.expect(Token.Colon, "Expected a return type for index signature");
-				frames.push(1, TypeFrame.type);
+				pushTo(frames, 1, TypeFrame.type);
 				return;
 			case TypeFrame.propertyName:
 				this.#propertyName(flags !== 0);
@@ -703,13 +784,13 @@ export class TypeGrammar {
 		while (this.typeParameterModifier()) this.scan();
 		this.name("Expected a type parameter");
 		if (this.takeWord(Token.Extends))
-			this.#frames.push(0, TypeFrame.typeParameterDefault, 1, TypeFrame.type);
+			pushTo(this.#frames, 0, TypeFrame.typeParameterDefault, 1, TypeFrame.type);
 		else this.#step(TypeFrame.typeParameterDefault, 0);
 	}
 
 	#typeParameterEnd(): void {
 		if (this.take(Token.Comma) && !this.at(Token.GreaterThan))
-			this.#frames.push(0, TypeFrame.typeParameter);
+			pushTo(this.#frames, 0, TypeFrame.typeParameter);
 		else this.expect(Token.GreaterThan, "Expected '>' after type parameters");
 	}
 
@@ -730,7 +811,7 @@ export class TypeGrammar {
 
 	#operator(flags: number, afterSeparator: boolean): void {
 		const frames = this.#frames;
-		frames.push(flags, TypeFrame.intersection);
+		pushTo(frames, flags, TypeFrame.intersection);
 		if (afterSeparator && this.functionTypeStart())
 			this.fail("Parenthesize a function or constructor type in a union or intersection");
 		while (this.takeWord(Token.Keyof));
@@ -743,9 +824,9 @@ export class TypeGrammar {
 			if (this.word(Token.Extends)) {
 				this.host.mark();
 				this.#guessing++;
-				this.#inferMarks.push(frames.length);
+				pushTo(this.#inferMarks, frames.length);
 				this.scan();
-				frames.push(flags, TypeFrame.inferConstraint, 0, TypeFrame.type);
+				pushTo(frames, flags, TypeFrame.inferConstraint, 0, TypeFrame.type);
 			}
 			return;
 		}
@@ -756,7 +837,7 @@ export class TypeGrammar {
 	#postfix(flags: number): void {
 		while (!this.lineBreak && this.take(Token.OpenBracket)) {
 			if (!this.take(Token.CloseBracket)) {
-				this.#frames.push(flags & 2, TypeFrame.indexClose, 1, TypeFrame.type);
+				pushTo(this.#frames, flags & 2, TypeFrame.indexClose, 1, TypeFrame.type);
 				return;
 			}
 			flags |= 1;
@@ -770,21 +851,21 @@ export class TypeGrammar {
 		switch (token) {
 			case Token.OpenParen:
 				this.scan();
-				frames.push(postfix, TypeFrame.postfix, 0, TypeFrame.parenClose);
-				frames.push(1, TypeFrame.type);
+				pushTo(frames, postfix, TypeFrame.postfix, 0, TypeFrame.parenClose);
+				pushTo(frames, 1, TypeFrame.type);
 				return;
 			case Token.OpenBrace:
 				this.scan();
-				frames.push(postfix, TypeFrame.postfix);
+				pushTo(frames, postfix, TypeFrame.postfix);
 				this.#objectType();
 				return;
 			case Token.OpenBracket:
 				this.scan();
-				frames.push(postfix | 1, TypeFrame.postfix);
+				pushTo(frames, postfix | 1, TypeFrame.postfix);
 				this.#tupleItem();
 				return;
 			case Token.TemplateHead:
-				frames.push(postfix, TypeFrame.postfix);
+				pushTo(frames, postfix, TypeFrame.postfix);
 				this.#templatePiece();
 				return;
 			case Token.NoSubstitutionTemplate:
@@ -833,7 +914,7 @@ export class TypeGrammar {
 
 	#referenceTail(postfix: number): void {
 		if (!this.lineBreak && this.angle())
-			this.#frames.push(postfix, TypeFrame.postfix, 0, TypeFrame.arguments);
+			pushTo(this.#frames, postfix, TypeFrame.postfix, 0, TypeFrame.arguments);
 		else this.#postfix(postfix);
 	}
 
@@ -847,7 +928,7 @@ export class TypeGrammar {
 		) {
 			this.scan();
 			if (!this.takeWord(Token.This)) this.name();
-			if (this.takeWord(Token.Is)) this.#frames.push(1, TypeFrame.type);
+			if (this.takeWord(Token.Is)) pushTo(this.#frames, 1, TypeFrame.type);
 			return true;
 		}
 		if (
@@ -856,7 +937,7 @@ export class TypeGrammar {
 		) {
 			this.scan();
 			this.scan();
-			this.#frames.push(1, TypeFrame.type);
+			pushTo(this.#frames, 1, TypeFrame.type);
 			return true;
 		}
 		return false;
@@ -911,14 +992,15 @@ export class TypeGrammar {
 			if ((flags & ~SignatureFlag.returns) !== SignatureFlag.first)
 				this.fail("Unexpected 'this' parameter");
 			this.#signatureAnnotation(flags | SignatureFlag.receiver);
-		} else this.#frames.push(flags, TypeFrame.signatureAnnotation, 0, TypeFrame.binding);
+		} else
+			pushTo(this.#frames, flags, TypeFrame.signatureAnnotation, 0, TypeFrame.binding);
 	}
 
 	#signatureAnnotation(flags: number): void {
 		if (this.take(Token.Question) && (flags & NOT_OPTIONAL) !== 0)
 			this.fail("Unexpected optional signature parameter");
 		if (this.take(Token.Colon))
-			this.#frames.push(flags, TypeFrame.signatureParameterEnd, 1, TypeFrame.type);
+			pushTo(this.#frames, flags, TypeFrame.signatureParameterEnd, 1, TypeFrame.type);
 		else this.#signatureParameterEnd(flags);
 	}
 
@@ -932,14 +1014,14 @@ export class TypeGrammar {
 				!(this.isAmbient && this.at(Token.CloseParen))
 			)
 				this.fail("A rest parameter must be last");
-			this.#frames.push(flags & SIGNATURE_KIND, TypeFrame.signatureParameter);
+			pushTo(this.#frames, flags & SIGNATURE_KIND, TypeFrame.signatureParameter);
 		} else this.#signatureClose(flags);
 	}
 
 	#signatureClose(flags: number): void {
 		this.expect(Token.CloseParen, "Expected ')' after signature parameters");
 		if ((flags & SignatureFlag.returns) !== 0 && this.take(Token.Colon))
-			this.#frames.push(3, TypeFrame.type);
+			pushTo(this.#frames, 3, TypeFrame.type);
 	}
 
 	#bindingItem(flags: number): void {
@@ -949,22 +1031,23 @@ export class TypeGrammar {
 		if (this.take(close)) return;
 		if (this.take(Token.DotDotDot)) {
 			if (object && !isTypeName(this.token)) this.fail("Expected a name after '...'");
-			this.#frames.push(flags | 2, TypeFrame.bindingDefault, 0, TypeFrame.binding);
+			pushTo(this.#frames, flags | 2, TypeFrame.bindingDefault, 0, TypeFrame.binding);
 		} else if (object) {
 			const shorthand = isTypeName(this.token);
-			this.#frames.push(
+			pushTo(
+				this.#frames,
 				shorthand ? 3 : 1,
 				TypeFrame.bindingProperty,
 				0,
 				TypeFrame.propertyName,
 			);
-		} else this.#frames.push(flags, TypeFrame.bindingDefault, 0, TypeFrame.binding);
+		} else pushTo(this.#frames, flags, TypeFrame.bindingDefault, 0, TypeFrame.binding);
 	}
 
 	#bindingDefault(flags: number): void {
 		if (this.take(Token.Equals)) {
 			if ((flags & 2) !== 0) this.fail("A rest binding cannot have an initializer");
-			this.#frames.push(flags, TypeFrame.bindingAfterDefault);
+			pushTo(this.#frames, flags, TypeFrame.bindingAfterDefault);
 			this.#erased = "assignment";
 		} else this.#endBindingItem(flags);
 	}
@@ -972,7 +1055,7 @@ export class TypeGrammar {
 	#endBindingItem(flags: number): void {
 		if (this.take(Token.Comma)) {
 			if ((flags & 2) !== 0) this.fail("A rest binding must be last");
-			this.#frames.push(flags, TypeFrame.bindingItem);
+			pushTo(this.#frames, flags, TypeFrame.bindingItem);
 		} else if ((flags & 1) !== 0)
 			this.expect(Token.CloseBrace, "Expected '}' after binding pattern");
 		else this.expect(Token.CloseBracket, "Expected ']' after binding pattern");
@@ -994,7 +1077,8 @@ export class TypeGrammar {
 			optional = this.take(Token.Question);
 			this.scan();
 		}
-		this.#frames.push(
+		pushTo(
+			this.#frames,
 			Number(rest) | (labeled ? 2 : 0) | (optional ? 4 : 0),
 			TypeFrame.tupleItemEnd,
 			1,
@@ -1006,7 +1090,7 @@ export class TypeGrammar {
 		this.scanner.reportInvalidTemplateEscape();
 		if (this.take(Token.TemplateTail)) return;
 		this.scan();
-		this.#frames.push(0, TypeFrame.templateSubstitutionEnd, 1, TypeFrame.type);
+		pushTo(this.#frames, 0, TypeFrame.templateSubstitutionEnd, 1, TypeFrame.type);
 	}
 
 	private importType(): void {
@@ -1074,23 +1158,27 @@ export class TypeGrammar {
 		this.expect(Token.OpenBracket, "Expected '[' in mapped type");
 		this.name("Expected a mapped type parameter");
 		this.expectWord(Token.In, "Expected 'in' in mapped type");
-		this.#frames.push(0, TypeFrame.mappedAlias, 1, TypeFrame.type);
+		pushTo(this.#frames, 0, TypeFrame.mappedAlias, 1, TypeFrame.type);
 	}
 
 	#member(): void {
 		if (this.take(Token.CloseBrace)) return;
 		const frames = this.#frames;
-		frames.push(0, TypeFrame.memberEnd);
+		pushTo(frames, 0, TypeFrame.memberEnd);
 		if (
 			this.at(Token.OpenParen) ||
 			this.at(Token.LessThan) ||
 			(this.word(Token.New) && this.signatureFollower())
 		) {
 			this.takeWord(Token.New);
-			frames.push(SignatureFlag.returns, TypeFrame.signature);
+			pushTo(frames, SignatureFlag.returns, TypeFrame.signature);
 		} else {
 			if (this.word(Token.Readonly) && this.modifierFollower()) this.scan();
-			frames.push(0, this.indexSignatureStart() ? TypeFrame.index : TypeFrame.property);
+			pushTo(
+				frames,
+				0,
+				this.indexSignatureStart() ? TypeFrame.index : TypeFrame.property,
+			);
 		}
 	}
 
@@ -1100,7 +1188,7 @@ export class TypeGrammar {
 			this.expect(Token.Question, "Expected '?' after mapped type modifier");
 		else this.take(Token.Question);
 		if (this.take(Token.Colon))
-			this.#frames.push(0, TypeFrame.mappedEnd, 1, TypeFrame.type);
+			pushTo(this.#frames, 0, TypeFrame.mappedEnd, 1, TypeFrame.type);
 		else this.#step(TypeFrame.mappedEnd, 0);
 	}
 
@@ -1146,7 +1234,7 @@ export class TypeGrammar {
 			return;
 		}
 		if (this.take(Token.OpenBracket)) {
-			this.#frames.push(0, TypeFrame.computedPropertyEnd);
+			pushTo(this.#frames, 0, TypeFrame.computedPropertyEnd);
 			this.#erased = "assignment";
 		} else {
 			if (!isPropertyName(this.token) && !(privateAllowed && this.at(Token.PrivateName)))
@@ -1165,7 +1253,8 @@ export class TypeGrammar {
 			if (!this.signatureFollower()) this.fail("Expected '(' after 'constructor'");
 			kind = SignatureFlag.constructor;
 		}
-		this.#frames.push(
+		pushTo(
+			this.#frames,
 			kind,
 			TypeFrame.propertyAnnotation,
 			Number(classMember),
@@ -1177,14 +1266,21 @@ export class TypeGrammar {
 		const isAccessor = (kind & SignatureFlag.accessor) !== 0;
 		if (!isAccessor) this.take(Token.Question);
 		if (isAccessor || this.at(Token.OpenParen) || this.at(Token.LessThan)) {
-			this.#frames.push(
+			pushTo(
+				this.#frames,
 				kind === SignatureFlag.constructor ? MemberShape.constructor : MemberShape.method,
 				TypeFrame.propertyEnd,
 				kind,
 				TypeFrame.signature,
 			);
 		} else if (this.take(Token.Colon)) {
-			this.#frames.push(MemberShape.annotated, TypeFrame.propertyEnd, 1, TypeFrame.type);
+			pushTo(
+				this.#frames,
+				MemberShape.annotated,
+				TypeFrame.propertyEnd,
+				1,
+				TypeFrame.type,
+			);
 		} else this.#memberShape = MemberShape.bare;
 	}
 

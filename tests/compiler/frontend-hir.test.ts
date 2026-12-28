@@ -24,7 +24,27 @@ import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
-import { BodyWriter, limit } from "../../src/compiler/frontend/writer.ts";
+import {
+	addConstant,
+	addLocal,
+	addOuter,
+	beginBody,
+	closeRegion,
+	describeOuter,
+	emit,
+	limit,
+	mentionOuter,
+	nameIndex,
+	nameText,
+	newWriter,
+	openRegion,
+	sealBody,
+	settle,
+	takeBack,
+	textIndex,
+	turnRegion,
+} from "../../src/compiler/frontend/writer.ts";
+import type { BodyWriter } from "../../src/compiler/frontend/writer.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { VerificationError } from "../../src/compiler/verify-ssa.ts";
 import { candidateModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
@@ -32,8 +52,8 @@ import { candidateModule, lowered, MODULE, parsed } from "./frontend-testing.ts"
 /** A writer in a function `f` that has no operations yet, at offset 0. */
 function writerOfF(): { names: NameTable; writer: BodyWriter } {
 	const names = new NameTable(0);
-	const writer = new BodyWriter(names);
-	writer.begin(names.intern("f"), 0);
+	const writer = newWriter(names);
+	beginBody(writer, names.intern("f"), 0);
 	return { names, writer };
 }
 
@@ -99,13 +119,13 @@ test("a field span can cross the inline operand boundary", () => {
 
 test("verifying sibling functions is independent of the host argument count", () => {
 	const { names, writer } = writerOfF();
-	const child = { body: writer.seal(FACTS), functions: [] };
+	const child = { body: sealBody(writer, FACTS), functions: [] };
 	const count = 150_000;
 	for (let index = 0; index < count; index++) {
-		writer.emit(HirOp.Function, index, 1);
-		writer.emit(HirOp.Drop, 0, 1);
+		emit(writer, HirOp.Function, index, 1);
+		emit(writer, HirOp.Drop, 0, 1);
 	}
-	const body = writer.seal({ ...FACTS, functions: count });
+	const body = sealBody(writer, { ...FACTS, functions: count });
 	const functions = Array.from({ length: count }, () => child);
 	expect(() => verifyFunction({ body, functions }, names)).not.toThrow();
 });
@@ -210,21 +230,21 @@ test.for([
 	["an empty body requiring a formal parameter prologue", BodyFlag.parameterDefaults, []],
 ] as const)("verification rejects %s", ([, flags, operations]) => {
 	const { names, writer } = writerOfF();
-	for (const [op, operand = 0] of operations) writer.emit(op, operand, 1);
-	const body = writer.seal({ ...FACTS, flags });
+	for (const [op, operand = 0] of operations) emit(writer, op, operand, 1);
+	const body = sealBody(writer, { ...FACTS, flags });
 	expect(() => verifyHir(body, names)).toThrow(VerificationError);
 });
 
 test("an outer slot has its first use within the function", () => {
 	const { names, writer } = writerOfF();
-	writer.describeOuter(writer.outer(names.intern("o"), 1), 12345, 0);
-	expect(() => verifyHir(writer.seal(FACTS), names)).toThrow(VerificationError);
+	describeOuter(writer, addOuter(writer, names.intern("o"), 1), 12345, 0);
+	expect(() => verifyHir(sealBody(writer, FACTS), names)).toThrow(VerificationError);
 });
 
 test("an outer mention refers to a name in its body", () => {
 	const { names, writer } = writerOfF();
-	writer.mentionOuter(names.intern("p"), 0);
-	const body = Int32Array.from(writer.seal(FACTS));
+	mentionOuter(writer, names.intern("p"), 0);
+	const body = Int32Array.from(sealBody(writer, FACTS));
 	const reader = new BodyReader(body, names);
 	body[reader.outers] = body[Header.names]! << 3;
 	expect(() => verifyHir(body, names)).toThrow(VerificationError);
@@ -232,8 +252,8 @@ test("an outer mention refers to a name in its body", () => {
 
 test("a trailing link without a function fails verification", () => {
 	const { names, writer } = writerOfF();
-	writer.emit(HirOp.Link, writer.outer(names.intern("p"), 1), 1);
-	expect(() => verifyHir(writer.seal(FACTS), names)).toThrow(VerificationError);
+	emit(writer, HirOp.Link, addOuter(writer, names.intern("p"), 1), 1);
+	expect(() => verifyHir(sealBody(writer, FACTS), names)).toThrow(VerificationError);
 });
 
 test.for([
@@ -241,14 +261,14 @@ test.for([
 	["a peak produced by one operation that pushes twice", [HirOp.SuperTarget]],
 ] as const)("taking back %s restores the earlier maximum stack height", ([, ops]) => {
 	const { writer } = writerOfF();
-	for (const op of ops) writer.emit(op, 0, 1);
-	for (const _ of ops) writer.takeBack();
-	expect(writer.seal(FACTS)[Header.stack]).toBe(0);
+	for (const op of ops) emit(writer, op, 0, 1);
+	for (const _ of ops) takeBack(writer);
+	expect(sealBody(writer, FACTS)[Header.stack]).toBe(0);
 });
 
 test("attaching a detached body rejects a missing name even in a sparse array", () => {
 	const { names, writer } = writerOfF();
-	const detached = detach(writer.seal(FACTS), names);
+	const detached = detach(sealBody(writer, FACTS), names);
 	expect(() =>
 		attach({ ...detached, names: Array<string>(1) }, new NameTable(0)),
 	).toThrow(VerificationError);
@@ -259,9 +279,12 @@ test("narrow and wide operands decode at the same logical program counters", () 
 	const operands = [
 		-2_147_483_648, -8_388_608, -1, 0, 8_388_607, 8_388_608, 2_147_483_647,
 	];
-	for (const operand of operands) writer.emit(HirOp.SmallInt, operand, 1);
+	for (const operand of operands) emit(writer, HirOp.SmallInt, operand, 1);
 	const other = new NameTable(0);
-	const reader = new BodyReader(attach(detach(writer.seal(FACTS), names), other), other);
+	const reader = new BodyReader(
+		attach(detach(sealBody(writer, FACTS), names), other),
+		other,
+	);
 	expect(
 		operands.map(() => reader.next() && [reader.op, reader.operand, reader.position]),
 	).toEqual(operands.map((operand) => [HirOp.SmallInt, operand, 1]));
@@ -271,10 +294,10 @@ test("narrow and wide operands decode at the same logical program counters", () 
 
 test("backpatching an operand to its inline form removes its wide entry", () => {
 	const { names, writer } = writerOfF();
-	writer.emit(HirOp.SmallInt, 8_388_608, 1);
-	expect(writer.settle(0, 23)).toBe(8_388_608);
-	writer.emit(HirOp.Return, 0, 1);
-	const body = writer.seal(FACTS);
+	emit(writer, HirOp.SmallInt, 8_388_608, 1);
+	expect(settle(writer, 0, 23)).toBe(8_388_608);
+	emit(writer, HirOp.Return, 0, 1);
+	const body = sealBody(writer, FACTS);
 	expect(() => verifyHir(body, names)).not.toThrow();
 	const reader = new BodyReader(body, names);
 	expect([reader.next(), reader.operand]).toEqual([true, 23]);
@@ -284,9 +307,9 @@ test("backpatching an operand to its inline form removes its wide entry", () => 
 test("a copy with changed operations keeps every wide operand at its own program counter", () => {
 	const { names, writer } = writerOfF();
 	for (const operand of [8_388_608, 1, 8_388_609])
-		writer.emit(HirOp.SmallInt, operand, 1);
+		emit(writer, HirOp.SmallInt, operand, 1);
 	const copy = withOperations(
-		writer.seal(FACTS),
+		sealBody(writer, FACTS),
 		0,
 		new Map([
 			[1, { op: HirOp.SmallInt, operand: -8_388_609, position: 3 }],
@@ -305,9 +328,9 @@ test("a copy with changed operations keeps every wide operand at its own program
 
 test("a restored wide operand cannot have two entries at one program counter", () => {
 	const { names, writer } = writerOfF();
-	writer.emit(HirOp.SmallInt, 8_388_608, 1);
-	writer.emit(HirOp.Return, 0, 1);
-	const body = writer.seal(FACTS);
+	emit(writer, HirOp.SmallInt, 8_388_608, 1);
+	emit(writer, HirOp.Return, 0, 1);
+	const body = sealBody(writer, FACTS);
 	const invalid = new Int32Array(body.length + 2);
 	invalid.set(body);
 	invalid.set(body.subarray(body.length - 2), body.length);
@@ -318,7 +341,7 @@ test.for([MAX_OPERAND + 1, -MAX_OPERAND - 2, 1.5, Number.NaN])(
 	"an operand of %d is refused rather than cut off",
 	(operand) => {
 		const { writer } = writerOfF();
-		expect(() => writer.emit(HirOp.SmallInt, operand, 1)).toThrow(RangeError);
+		expect(() => emit(writer, HirOp.SmallInt, operand, 1)).toThrow(RangeError);
 	},
 );
 
@@ -335,13 +358,13 @@ test("the first count beyond the table budget yields a source limit", () => {
 
 test("an operation that is taken back leaves the stack size of those that stay", () => {
 	const { names, writer } = writerOfF();
-	writer.emit(HirOp.SmallInt, 1, 1);
-	writer.emit(HirOp.SmallInt, 1, 1);
-	writer.takeBack();
-	writer.emit(HirOp.Neg, 0, 1);
-	writer.takeBack();
-	writer.emit(HirOp.Drop, 0, 1);
-	const body = writer.seal(FACTS);
+	emit(writer, HirOp.SmallInt, 1, 1);
+	emit(writer, HirOp.SmallInt, 1, 1);
+	takeBack(writer);
+	emit(writer, HirOp.Neg, 0, 1);
+	takeBack(writer);
+	emit(writer, HirOp.Drop, 0, 1);
+	const body = sealBody(writer, FACTS);
 	expect(body[Header.stack]).toBe(1);
 	expect(() => verifyHir(body, names)).not.toThrow();
 });
@@ -363,12 +386,12 @@ test("small function bodies with high name ids allocate space for their own name
 	const name = names.intern("quay");
 	const before = process.memoryUsage().arrayBuffers;
 	const writers = Array.from({ length: 64 }, () => {
-		const writer = new BodyWriter(names);
-		writer.begin(name, 0);
+		const writer = newWriter(names);
+		beginBody(writer, name, 0);
 		return writer;
 	});
 	expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(1024 * 1024);
-	expect(writers.map((writer) => writer.nameText(0))).toEqual(
+	expect(writers.map((writer) => nameText(writer, 0))).toEqual(
 		Array<string>(64).fill("quay"),
 	);
 });
@@ -487,14 +510,14 @@ describe("the lowerer takes what the validator accepts:", () => {
 		use: (writer: BodyWriter) => void = () => {},
 	) {
 		const { names, writer } = writerOfF();
-		const local = writer.local(names.intern("a"), LocalKind.variable, 1);
+		const local = addLocal(writer, names.intern("a"), LocalKind.variable, 1);
 		const operand = {
 			[OperandKind.none]: 0,
 			[OperandKind.local]: local,
-			[OperandKind.binding]: isOuter ? writer.outer(names.intern("b"), 1) : local,
+			[OperandKind.binding]: isOuter ? addOuter(writer, names.intern("b"), 1) : local,
 			[OperandKind.integer]: 1,
-			[OperandKind.constant]: writer.constant(1.5, 1),
-			[OperandKind.name]: writer.name(names.intern("1"), 1),
+			[OperandKind.constant]: addConstant(writer, 1.5, 1),
+			[OperandKind.name]: nameIndex(writer, names.intern("1"), 1),
 			[OperandKind.boolean]: 1,
 			[OperandKind.arguments]:
 				code === HirOp.DynamicImport ||
@@ -511,46 +534,46 @@ describe("the lowerer takes what the validator accepts:", () => {
 		const functions: Array<FunctionHir> = [];
 		/** Makes a function that uses the binding, if it is linked, and nothing else. */
 		const makeFunction = (isLinked: boolean) => {
-			writer.emit(HirOp.Function, 0, 1);
+			emit(writer, HirOp.Function, 0, 1);
 			functions.push(functionUsing(isLinked ? [isOuter ? "b" : "a"] : [], names));
 		};
 		// A depth is of a value that stays where it is, under as many others.
 		const kept = operation.operand === OperandKind.depth ? operand + 1 : 0;
 		const pops = popsOf(operation, operand);
 		const takesTarget = code === HirOp.SetBinding || code === HirOp.DeleteBinding;
-		if (takesTarget) writer.emit(HirOp.BindingTarget, operand, 1);
+		if (takesTarget) emit(writer, HirOp.BindingTarget, operand, 1);
 		for (let count = takesTarget ? 1 : 0; count < kept + pops; count++)
-			writer.emit(HirOp.SmallInt, 1, 1);
+			emit(writer, HirOp.SmallInt, 1, 1);
 		if (code === HirOp.DeclareFunction) {
-			writer.takeBack();
+			takeBack(writer);
 			makeFunction(false);
 		}
 		if (code === HirOp.Function) makeFunction(false);
-		else writer.emit(code as HirOp, operand, 1);
+		else emit(writer, code as HirOp, operand, 1);
 		if (code === HirOp.Link) {
 			makeFunction(true);
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		}
 		// What isn't a value to compute with goes to what can take it.
-		if (code === HirOp.CalleeBinding) writer.emit(HirOp.Call, 0, 1);
-		if (code === HirOp.BindingTarget) writer.emit(HirOp.DeleteBinding, operand, 1);
+		if (code === HirOp.CalleeBinding) emit(writer, HirOp.Call, 0, 1);
+		if (code === HirOp.BindingTarget) emit(writer, HirOp.DeleteBinding, operand, 1);
 		const left = kept + operation.pushes;
 		if (left > 0) use(writer);
-		for (let count = 1; count < left; count++) writer.emit(HirOp.StrictEq, 0, 1);
-		if (left > 0) writer.emit(HirOp.Drop, 0, 1);
+		for (let count = 1; count < left; count++) emit(writer, HirOp.StrictEq, 0, 1);
+		if (left > 0) emit(writer, HirOp.Drop, 0, 1);
 		const facts = { ...FACTS, parameters: 1, functions: functions.length };
-		return { written: { body: writer.seal(facts), functions }, names };
+		return { written: { body: sealBody(writer, facts), functions }, names };
 	}
 
 	/** A function that reads each of these names from the code around it. */
 	function functionUsing(outers: ReadonlyArray<string>, names: NameTable): FunctionHir {
-		const writer = new BodyWriter(names);
-		writer.begin(names.intern(""), 0);
+		const writer = newWriter(names);
+		beginBody(writer, names.intern(""), 0);
 		for (const name of outers) {
-			writer.emit(HirOp.ReadBinding, writer.outer(names.intern(name), 1), 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.ReadBinding, addOuter(writer, names.intern(name), 1), 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		}
-		return { body: writer.seal(FACTS), functions: [] };
+		return { body: sealBody(writer, FACTS), functions: [] };
 	}
 
 	// The verifier must not decide which fixtures exercise lowering.
@@ -663,41 +686,41 @@ describe("the lowerer takes what the validator accepts:", () => {
 	// The text of a constructor is made of the operations that its value comes from.
 	test.for(standalone)("a construction of -%s", ([, code, operation, isOuter]) => {
 		const { written, names } = minimalBody(code, operation, isOuter, (writer) => {
-			writer.emit(HirOp.Neg, 0, 1);
-			writer.emit(HirOp.ConstructorText, 0, 1);
-			writer.emit(HirOp.Construct, 0, 1);
+			emit(writer, HirOp.Neg, 0, 1);
+			emit(writer, HirOp.ConstructorText, 0, 1);
+			emit(writer, HirOp.Construct, 0, 1);
 		});
 		expect(() => lowered(written, names, 0)).not.toThrow();
 	});
 
 	test("a built-in method that is the receiver of a call", () => {
 		const { names, writer } = writerOfF();
-		writer.emit(HirOp.ReadBinding, writer.outer(names.intern("Math"), 1), 1);
-		writer.emit(HirOp.PeekNamed, writer.name(names.intern("max"), 1), 1);
-		writer.emit(HirOp.SmallInt, 1, 1);
-		writer.emit(HirOp.CallMethod, 0, 1);
-		writer.emit(HirOp.StrictEq, 0, 1);
-		writer.emit(HirOp.Drop, 0, 1);
+		emit(writer, HirOp.ReadBinding, addOuter(writer, names.intern("Math"), 1), 1);
+		emit(writer, HirOp.PeekNamed, nameIndex(writer, names.intern("max"), 1), 1);
+		emit(writer, HirOp.SmallInt, 1, 1);
+		emit(writer, HirOp.CallMethod, 0, 1);
+		emit(writer, HirOp.StrictEq, 0, 1);
+		emit(writer, HirOp.Drop, 0, 1);
 		expect(() =>
-			lowered({ body: writer.seal(FACTS), functions: [] }, names, 0),
+			lowered({ body: sealBody(writer, FACTS), functions: [] }, names, 0),
 		).not.toThrow();
 	});
 
-	const number = (writer: BodyWriter) => writer.emit(HirOp.SmallInt, 1, 1);
+	const number = (writer: BodyWriter) => emit(writer, HirOp.SmallInt, 1, 1);
 	const logical = (op: HirOp) => (writer: BodyWriter) => {
 		number(writer);
-		writer.open(op, 1);
+		openRegion(writer, op, 1);
 		number(writer);
-		writer.close(HirOp.EndLogical);
+		closeRegion(writer, HirOp.EndLogical);
 	};
 	const loop = (test: typeof HirOp.ForTest | typeof HirOp.ForEver) => {
 		return (writer: BodyWriter) => {
-			writer.open(HirOp.For, 1);
+			openRegion(writer, HirOp.For, 1);
 			if (test === HirOp.ForTest) number(writer);
-			writer.turn(test);
-			writer.turn(HirOp.ForBody);
-			writer.emit(HirOp.Continue, 0, 1);
-			writer.close(HirOp.EndFor);
+			turnRegion(writer, test);
+			turnRegion(writer, HirOp.ForBody);
+			emit(writer, HirOp.Continue, 0, 1);
+			closeRegion(writer, HirOp.EndFor);
 		};
 	};
 	type WriteRegion = (writer: BodyWriter, names: NameTable) => void;
@@ -706,23 +729,23 @@ describe("the lowerer takes what the validator accepts:", () => {
 		["and", logical(HirOp.And)],
 		["or", logical(HirOp.Or)],
 		["coalesce", logical(HirOp.Coalesce)],
-		["`import.meta`", (writer) => writer.emit(HirOp.ImportMeta, 0, 1)],
+		["`import.meta`", (writer) => emit(writer, HirOp.ImportMeta, 0, 1)],
 		[
 			"direct eval",
 			(writer, names) => {
-				writer.emit(HirOp.EvalCallee, writer.outer(names.intern("eval"), 1), 1);
-				writer.emit(HirOp.EvalCall, 0, 1);
+				emit(writer, HirOp.EvalCallee, addOuter(writer, names.intern("eval"), 1), 1);
+				emit(writer, HirOp.EvalCall, 0, 1);
 			},
 			BodyFlag.containsDirectEval,
 		],
 		[
 			"direct eval with spread",
 			(writer, names) => {
-				writer.emit(HirOp.EvalCallee, writer.outer(names.intern("eval"), 1), 1);
+				emit(writer, HirOp.EvalCallee, addOuter(writer, names.intern("eval"), 1), 1);
 				number(writer);
-				writer.emit(HirOp.SpreadArgument, 0, 1);
-				writer.emit(HirOp.SpreadCallText, 0, 1);
-				writer.emit(HirOp.EvalSpreadCall, 1, 1);
+				emit(writer, HirOp.SpreadArgument, 0, 1);
+				emit(writer, HirOp.SpreadCallText, 0, 1);
+				emit(writer, HirOp.EvalSpreadCall, 1, 1);
 			},
 			BodyFlag.containsDirectEval | BodyFlag.spreadArguments,
 		],
@@ -730,65 +753,65 @@ describe("the lowerer takes what the validator accepts:", () => {
 			"conditional",
 			(writer) => {
 				number(writer);
-				writer.open(HirOp.Choose, 1);
+				openRegion(writer, HirOp.Choose, 1);
 				number(writer);
-				writer.turn(HirOp.Otherwise);
+				turnRegion(writer, HirOp.Otherwise);
 				number(writer);
-				writer.close(HirOp.EndChoose);
+				closeRegion(writer, HirOp.EndChoose);
 			},
 		],
 		[
 			"optional chain",
 			(writer) => {
 				number(writer);
-				writer.open(HirOp.Chain, 1);
-				writer.emit(HirOp.ChainLink, 0, 1);
-				writer.close(HirOp.EndChain);
+				openRegion(writer, HirOp.Chain, 1);
+				emit(writer, HirOp.ChainLink, 0, 1);
+				closeRegion(writer, HirOp.EndChain);
 			},
 		],
 		[
 			"`delete` of an optional chain",
 			(writer) => {
 				number(writer);
-				writer.open(HirOp.Chain, 1);
+				openRegion(writer, HirOp.Chain, 1);
 				number(writer);
-				writer.emit(HirOp.DeleteProperty, 0, 1);
-				writer.close(HirOp.EndDeleteChain);
+				emit(writer, HirOp.DeleteProperty, 0, 1);
+				closeRegion(writer, HirOp.EndDeleteChain);
 			},
 		],
 		[
 			"an object with a computed field",
 			(writer) => {
-				writer.open(HirOp.Object, 1);
-				writer.open(HirOp.ObjectField, 1);
+				openRegion(writer, HirOp.Object, 1);
+				openRegion(writer, HirOp.ObjectField, 1);
 				number(writer);
-				writer.emit(HirOp.ObjectKey, 0, 1);
+				emit(writer, HirOp.ObjectKey, 0, 1);
 				number(writer);
-				writer.close(HirOp.EndObjectField, 1, 0);
-				writer.close(HirOp.EndObject);
+				closeRegion(writer, HirOp.EndObjectField, 1, 0);
+				closeRegion(writer, HirOp.EndObject);
 			},
 		],
 		[
 			"a template with a substitution",
 			(writer, names) => {
-				const text = writer.text(names.intern(""), 1);
-				writer.open(HirOp.Template, 1);
-				writer.emit(HirOp.TemplateText, text, 1);
-				writer.open(HirOp.TemplateExpression, 1);
+				const text = textIndex(writer, names.intern(""), 1);
+				openRegion(writer, HirOp.Template, 1);
+				emit(writer, HirOp.TemplateText, text, 1);
+				openRegion(writer, HirOp.TemplateExpression, 1);
 				number(writer);
-				writer.close(HirOp.EndTemplateExpression, 1);
-				writer.emit(HirOp.TemplateText, text, 1);
-				writer.close(HirOp.EndTemplate);
+				closeRegion(writer, HirOp.EndTemplateExpression, 1);
+				emit(writer, HirOp.TemplateText, text, 1);
+				closeRegion(writer, HirOp.EndTemplate);
 			},
 		],
 		[
 			"an assignment to a call",
 			(writer) => {
 				number(writer);
-				writer.emit(HirOp.Call, 0, 1);
-				writer.open(HirOp.CallAssignment, 1);
+				emit(writer, HirOp.Call, 0, 1);
+				openRegion(writer, HirOp.CallAssignment, 1);
 				number(writer);
-				writer.close(HirOp.EndCallAssignment);
+				closeRegion(writer, HirOp.EndCallAssignment);
 			},
 		],
 	];
@@ -798,27 +821,27 @@ describe("the lowerer takes what the validator accepts:", () => {
 			"branch",
 			(writer) => {
 				number(writer);
-				writer.open(HirOp.If, 1);
-				writer.turn(HirOp.Else);
-				writer.close(HirOp.EndIf);
+				openRegion(writer, HirOp.If, 1);
+				turnRegion(writer, HirOp.Else);
+				closeRegion(writer, HirOp.EndIf);
 			},
 		],
 		[
 			"`while` loop",
 			(writer) => {
-				writer.open(HirOp.While, 1);
+				openRegion(writer, HirOp.While, 1);
 				number(writer);
-				writer.turn(HirOp.WhileBody);
-				writer.close(HirOp.EndWhile);
+				turnRegion(writer, HirOp.WhileBody);
+				closeRegion(writer, HirOp.EndWhile);
 			},
 		],
 		[
 			"`do` loop",
 			(writer) => {
-				writer.open(HirOp.Do, 1);
-				writer.turn(HirOp.DoTest);
+				openRegion(writer, HirOp.Do, 1);
+				turnRegion(writer, HirOp.DoTest);
 				number(writer);
-				writer.close(HirOp.EndDo);
+				closeRegion(writer, HirOp.EndDo);
 			},
 		],
 		["`for` loop", loop(HirOp.ForTest)],
@@ -826,42 +849,42 @@ describe("the lowerer takes what the validator accepts:", () => {
 		[
 			"label",
 			(writer) => {
-				writer.open(HirOp.Label, 1);
-				writer.emit(HirOp.Break, 0, 1);
-				writer.close(HirOp.EndLabel);
+				openRegion(writer, HirOp.Label, 1);
+				emit(writer, HirOp.Break, 0, 1);
+				closeRegion(writer, HirOp.EndLabel);
 			},
 		],
 		[
 			"try with catch and finally",
 			(writer) => {
-				writer.open(HirOp.Try, 1);
-				writer.turn(HirOp.Catch);
-				writer.emit(HirOp.Caught, 0, 1);
-				writer.emit(HirOp.Drop, 0, 1);
-				writer.turn(HirOp.Finally);
-				writer.close(HirOp.EndTry);
+				openRegion(writer, HirOp.Try, 1);
+				turnRegion(writer, HirOp.Catch);
+				emit(writer, HirOp.Caught, 0, 1);
+				emit(writer, HirOp.Drop, 0, 1);
+				turnRegion(writer, HirOp.Finally);
+				closeRegion(writer, HirOp.EndTry);
 			},
 		],
 		[
 			"switch with a case and a default",
 			(writer) => {
 				number(writer);
-				writer.open(HirOp.Switch, 1);
-				writer.open(HirOp.Case, 1);
+				openRegion(writer, HirOp.Switch, 1);
+				openRegion(writer, HirOp.Case, 1);
 				number(writer);
-				writer.turn(HirOp.CaseBody, 1);
-				writer.close(HirOp.EndCaseBody);
-				writer.open(HirOp.DefaultBody, 1);
-				writer.close(HirOp.EndCaseBody);
-				writer.close(HirOp.EndSwitch);
+				turnRegion(writer, HirOp.CaseBody, 1);
+				closeRegion(writer, HirOp.EndCaseBody);
+				openRegion(writer, HirOp.DefaultBody, 1);
+				closeRegion(writer, HirOp.EndCaseBody);
+				closeRegion(writer, HirOp.EndSwitch);
 			},
 		],
 	];
 
 	const generates = (op: HirOp) => (writer: BodyWriter) => {
-		writer.emit(HirOp.StartGenerator, 0, 1);
+		emit(writer, HirOp.StartGenerator, 0, 1);
 		number(writer);
-		writer.emit(op, 0, 1);
+		emit(writer, op, 0, 1);
 	};
 	/** The least code with each value that a function waits for, in the only kind that can. */
 	const SUSPENSIONS: ReadonlyArray<
@@ -871,7 +894,7 @@ describe("the lowerer takes what the validator accepts:", () => {
 			"`await`",
 			(writer) => {
 				number(writer);
-				writer.emit(HirOp.Await, 0, 1);
+				emit(writer, HirOp.Await, 0, 1);
 			},
 			BodyFlag.async,
 		],
@@ -883,8 +906,8 @@ describe("the lowerer takes what the validator accepts:", () => {
 	function bodyOf(write: WriteRegion, left: number, flags = 0) {
 		const { names, writer } = writerOfF();
 		write(writer, names);
-		if (left > 0) writer.emit(HirOp.Drop, 0, 1);
-		return { body: writer.seal({ ...FACTS, flags: FACTS.flags | flags }), names };
+		if (left > 0) emit(writer, HirOp.Drop, 0, 1);
+		return { body: sealBody(writer, { ...FACTS, flags: FACTS.flags | flags }), names };
 	}
 
 	const regions = [
@@ -902,8 +925,8 @@ describe("the lowerer takes what the validator accepts:", () => {
 		const { body, names } = bodyOf(
 			(writer, names) => {
 				write(writer, names);
-				writer.emit(HirOp.ConstructorText, 0, 1);
-				writer.emit(HirOp.Construct, 0, 1);
+				emit(writer, HirOp.ConstructorText, 0, 1);
+				emit(writer, HirOp.Construct, 0, 1);
 			},
 			1,
 			flags,
@@ -916,17 +939,17 @@ describe("the lowerer takes what the validator accepts:", () => {
 		["leaves", HirOp.Break],
 	] as const)("the test of a `do` that %s the loop around it", ([, op]) => {
 		const { body, names } = bodyOf((writer) => {
-			writer.open(HirOp.While, 1);
+			openRegion(writer, HirOp.While, 1);
 			number(writer);
-			writer.turn(HirOp.WhileBody);
-			writer.open(HirOp.Label, 1);
-			writer.open(HirOp.Do, 1);
-			writer.turn(HirOp.DoTest);
-			writer.emit(op, 1, 1);
+			turnRegion(writer, HirOp.WhileBody);
+			openRegion(writer, HirOp.Label, 1);
+			openRegion(writer, HirOp.Do, 1);
+			turnRegion(writer, HirOp.DoTest);
+			emit(writer, op, 1, 1);
 			number(writer);
-			writer.close(HirOp.EndDo);
-			writer.close(HirOp.EndLabel);
-			writer.close(HirOp.EndWhile);
+			closeRegion(writer, HirOp.EndDo);
+			closeRegion(writer, HirOp.EndLabel);
+			closeRegion(writer, HirOp.EndWhile);
 		}, 0);
 		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
 	});
@@ -980,7 +1003,7 @@ describe("the validator rejects a body with", () => {
 
 	const replaced = (pc: number, op: HirOp, operand: number) =>
 		expectViolation(({ body, reader }) => {
-			body[reader.operations + pc] = encode(op, operand);
+			body[reader.start + pc] = encode(op, operand);
 		});
 
 	test("a missing end", () => {
@@ -1001,7 +1024,7 @@ describe("the validator rejects a body with", () => {
 
 	test("an unknown operation", () => {
 		expectViolation(({ body, reader }) => {
-			body[reader.operations] = 0;
+			body[reader.start] = 0;
 		});
 	});
 
@@ -1031,8 +1054,8 @@ describe("the validator rejects a body with", () => {
 
 	test("two outer slots of one name", () => {
 		const slots = (other: string) => (writer: BodyWriter, names: NameTable) => {
-			writer.outer(names.intern("a"), 1);
-			writer.outer(names.intern(other), 1);
+			addOuter(writer, names.intern("a"), 1);
+			addOuter(writer, names.intern(other), 1);
 		};
 		expectVerdict(true, slots("b"));
 		expectVerdict(false, slots("a"));
@@ -1076,7 +1099,9 @@ describe("the validator rejects a body with", () => {
 	): void {
 		const { names, writer } = writerOfF();
 		write(writer, names);
-		const verdict = expect(() => verifyHir(writer.seal({ ...FACTS, ...facts }), names));
+		const verdict = expect(() =>
+			verifyHir(sealBody(writer, { ...FACTS, ...facts }), names),
+		);
 		if (isValid) verdict.not.toThrow();
 		else verdict.toThrow(VerificationError);
 	}
@@ -1084,10 +1109,10 @@ describe("the validator rejects a body with", () => {
 	/** Writes `count` declarations of one local `a`. */
 	const declarations =
 		(count: number, kind: LocalKind) => (writer: BodyWriter, names: NameTable) => {
-			const slot = writer.local(names.intern("a"), kind, 1);
+			const slot = addLocal(writer, names.intern("a"), kind, 1);
 			for (let index = 0; index < count; index++) {
-				writer.emit(HirOp.SmallInt, 1, 1);
-				writer.emit(HirOp.InitializeBinding, slot, 1);
+				emit(writer, HirOp.SmallInt, 1, 1);
+				emit(writer, HirOp.InitializeBinding, slot, 1);
 			}
 		};
 
@@ -1112,8 +1137,8 @@ describe("the validator rejects a body with", () => {
 
 	test.for(["", "1n", "0x1f", "-1", "1_0", "a"])("a BigInt whose text is %j", (text) => {
 		const bigInt = (of: string) => (writer: BodyWriter, names: NameTable) => {
-			writer.emit(HirOp.BigInt, writer.name(names.intern(of), 1), 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.BigInt, nameIndex(writer, names.intern(of), 1), 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(false, bigInt(text));
 		expectVerdict(true, bigInt("10"));
@@ -1123,21 +1148,21 @@ describe("the validator rejects a body with", () => {
 		[
 			"a parameter",
 			(writer: BodyWriter, name: number): void => {
-				writer.local(name, LocalKind.variable, 1);
+				addLocal(writer, name, LocalKind.variable, 1);
 			},
 		],
 		[
 			"a property",
 			(writer: BodyWriter, name: number): void => {
-				writer.emit(HirOp.Null, 0, 1);
-				writer.emit(HirOp.GetNamed, writer.name(name, 1), 1);
-				writer.emit(HirOp.Drop, 0, 1);
+				emit(writer, HirOp.Null, 0, 1);
+				emit(writer, HirOp.GetNamed, nameIndex(writer, name, 1), 1);
+				emit(writer, HirOp.Drop, 0, 1);
 			},
 		],
 		[
 			"an outer slot",
 			(writer: BodyWriter, name: number): void => {
-				writer.outer(name, 1);
+				addOuter(writer, name, 1);
 			},
 		],
 	] as const)("half a character in the name of %s", ([, write]) => {
@@ -1149,26 +1174,26 @@ describe("the validator rejects a body with", () => {
 
 	test("a declaration of an outer name", () => {
 		const assigned = (op: HirOp) => (writer: BodyWriter, names: NameTable) => {
-			writer.emit(HirOp.SmallInt, 1, 0);
-			writer.emit(op, writer.outer(names.intern("a"), 0), 0);
-			if (op === HirOp.WriteBinding) writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.SmallInt, 1, 0);
+			emit(writer, op, addOuter(writer, names.intern("a"), 0), 0);
+			if (op === HirOp.WriteBinding) emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(false, assigned(HirOp.InitializeBinding));
 		expectVerdict(true, assigned(HirOp.WriteBinding));
 	});
 
-	const number = (writer: BodyWriter) => writer.emit(HirOp.SmallInt, 1, 1);
+	const number = (writer: BodyWriter) => emit(writer, HirOp.SmallInt, 1, 1);
 
 	/** Writes operations on two outer names, of which the first is the operand 0 here. */
 	const onOuterNames =
 		(...operations: ReadonlyArray<readonly [op: HirOp, operand?: number]>) =>
 		(writer: BodyWriter, names: NameTable) => {
-			const slots = ["a", "b"].map((name) => writer.outer(names.intern(name), 1));
+			const slots = ["a", "b"].map((name) => addOuter(writer, names.intern(name), 1));
 			for (const [op, operand = 0] of operations) {
 				const isOfBinding = OPERATIONS[op]!.operand === OperandKind.binding;
-				writer.emit(op, isOfBinding ? slots[operand]! : operand, 1);
+				emit(writer, op, isOfBinding ? slots[operand]! : operand, 1);
 			}
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 
 	test("the function of a call that something else takes", () => {
@@ -1203,10 +1228,10 @@ describe("the validator rejects a body with", () => {
 		const scriptAfter =
 			(...before: ReadonlyArray<HirOp>) =>
 			(writer: BodyWriter) => {
-				for (const op of before) writer.emit(op, 0, 1);
+				for (const op of before) emit(writer, op, 0, 1);
 				number(writer);
-				writer.emit(HirOp.Complete, 0, 1);
-				writer.emit(HirOp.CompleteEmpty, 0, 1);
+				emit(writer, HirOp.Complete, 0, 1);
+				emit(writer, HirOp.CompleteEmpty, 0, 1);
 			};
 		expectVerdict(true, scriptAfter(HirOp.DeclareScript));
 		expectVerdict(false, scriptAfter());
@@ -1216,18 +1241,21 @@ describe("the validator rejects a body with", () => {
 	/** An `if` around what `write` writes. */
 	const branch = (writer: BodyWriter, write: () => void) => {
 		number(writer);
-		writer.open(HirOp.If, 1);
+		openRegion(writer, HirOp.If, 1);
 		write();
-		writer.close(HirOp.EndIf);
+		closeRegion(writer, HirOp.EndIf);
 	};
 
 	/** Writes a declaration of a function in a local `a` of `kind`, whose value `make` writes. */
 	const functionDeclaration =
-		(kind: LocalKind, make = (writer: BodyWriter) => writer.emit(HirOp.Function, 0, 1)) =>
+		(
+			kind: LocalKind,
+			make = (writer: BodyWriter) => emit(writer, HirOp.Function, 0, 1),
+		) =>
 		(writer: BodyWriter, names: NameTable) => {
-			const slot = writer.local(names.intern("a"), kind, 1);
+			const slot = addLocal(writer, names.intern("a"), kind, 1);
 			make(writer);
-			writer.emit(HirOp.DeclareFunction, slot, 1);
+			emit(writer, HirOp.DeclareFunction, slot, 1);
 		};
 
 	test("a function declaration for a lexical name", () => {
@@ -1251,8 +1279,8 @@ describe("the validator rejects a body with", () => {
 		(...made: ReadonlyArray<number>) =>
 		(writer: BodyWriter) => {
 			for (const index of made) {
-				writer.emit(HirOp.Function, index, 1);
-				writer.emit(HirOp.Drop, 0, 1);
+				emit(writer, HirOp.Function, index, 1);
+				emit(writer, HirOp.Drop, 0, 1);
 			}
 		};
 
@@ -1266,11 +1294,11 @@ describe("the validator rejects a body with", () => {
 
 	test("an outer name for what is no function", () => {
 		const linked = (op: HirOp) => (writer: BodyWriter, names: NameTable) => {
-			writer.outer(names.intern("a"), 1);
-			writer.emit(HirOp.Link, -1, 1);
-			writer.emit(HirOp.Link, -1, 1);
-			writer.emit(op, 0, 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			addOuter(writer, names.intern("a"), 1);
+			emit(writer, HirOp.Link, -1, 1);
+			emit(writer, HirOp.Link, -1, 1);
+			emit(writer, op, 0, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(true, linked(HirOp.Function), { functions: 1 });
 		expectVerdict(false, linked(HirOp.SmallInt));
@@ -1280,7 +1308,7 @@ describe("the validator rejects a body with", () => {
 		const locals =
 			(...kinds: ReadonlyArray<LocalKind>) =>
 			(writer: BodyWriter, names: NameTable) => {
-				for (const kind of kinds) writer.local(names.intern("a"), kind, 1);
+				for (const kind of kinds) addLocal(writer, names.intern("a"), kind, 1);
 			};
 		const { self, variable } = LocalKind;
 		expectVerdict(true, locals(variable, self));
@@ -1290,30 +1318,30 @@ describe("the validator rejects a body with", () => {
 
 	test("a region that another kind of end closes", () => {
 		const region = (end: HirOp) => (writer: BodyWriter) => {
-			writer.open(HirOp.Label, 1);
-			writer.close(end);
+			openRegion(writer, HirOp.Label, 1);
+			closeRegion(writer, end);
 		};
 		expectVerdict(false, region(HirOp.EndIf));
 		expectVerdict(true, region(HirOp.EndLabel));
 	});
 
 	test("the end of a region that nothing starts", () => {
-		expectVerdict(false, (writer) => writer.emit(HirOp.EndIf, 0, 1));
+		expectVerdict(false, (writer) => emit(writer, HirOp.EndIf, 0, 1));
 	});
 
 	test("a region that nothing ends", () => {
 		expectVerdict(false, (writer) => {
-			writer.open(HirOp.Label, 1);
-			writer.settle(0, 1);
+			openRegion(writer, HirOp.Label, 1);
+			settle(writer, 0, 1);
 		});
 	});
 
 	test("a region that ends before or after its start says", () => {
 		const region = (span: number) => (writer: BodyWriter) => {
-			writer.open(HirOp.Label, 1);
+			openRegion(writer, HirOp.Label, 1);
 			branch(writer, () => {});
-			writer.close(HirOp.EndLabel);
-			writer.settle(0, span);
+			closeRegion(writer, HirOp.EndLabel);
+			settle(writer, 0, span);
 		};
 		expectVerdict(true, region(4));
 		for (const span of [-1, 0, 3, 5, 100]) expectVerdict(false, region(span));
@@ -1323,17 +1351,17 @@ describe("the validator rejects a body with", () => {
 		const region = (write: (writer: BodyWriter) => void) => (writer: BodyWriter) => {
 			number(writer);
 			number(writer);
-			writer.open(HirOp.And, 1);
+			openRegion(writer, HirOp.And, 1);
 			write(writer);
-			writer.close(HirOp.EndLogical);
-			writer.emit(HirOp.StrictEq, 0, 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			closeRegion(writer, HirOp.EndLogical);
+			emit(writer, HirOp.StrictEq, 0, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(true, region(number));
 		expectVerdict(
 			false,
 			region((writer) => {
-				writer.emit(HirOp.StrictEq, 0, 1);
+				emit(writer, HirOp.StrictEq, 0, 1);
 				number(writer);
 				number(writer);
 			}),
@@ -1345,16 +1373,16 @@ describe("the validator rejects a body with", () => {
 		const region = (takes: boolean) => (writer: BodyWriter, names: NameTable) => {
 			number(writer);
 			number(writer);
-			writer.open(HirOp.Or, 1);
+			openRegion(writer, HirOp.Or, 1);
 			if (!takes) number(writer);
 			number(writer);
-			writer.open(HirOp.And, 1);
+			openRegion(writer, HirOp.And, 1);
 			number(writer);
-			writer.emit(HirOp.AssignNamed, writer.name(names.intern("a"), 1), 1);
-			writer.close(HirOp.EndLogical, 1, 1);
-			writer.close(HirOp.EndLogical);
-			if (!takes) writer.emit(HirOp.StrictEq, 0, 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.AssignNamed, nameIndex(writer, names.intern("a"), 1), 1);
+			closeRegion(writer, HirOp.EndLogical, 1, 1);
+			closeRegion(writer, HirOp.EndLogical);
+			if (!takes) emit(writer, HirOp.StrictEq, 0, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(true, region(false));
 		expectVerdict(false, region(true));
@@ -1363,24 +1391,24 @@ describe("the validator rejects a body with", () => {
 	test("a link of an optional chain outside of one", () => {
 		const link = (op: HirOp, end: HirOp) => (writer: BodyWriter) => {
 			number(writer);
-			writer.open(op, 1);
-			writer.emit(HirOp.ChainLink, 0, 1);
+			openRegion(writer, op, 1);
+			emit(writer, HirOp.ChainLink, 0, 1);
 			if (end === HirOp.EndLogical) number(writer);
-			writer.close(end);
-			writer.emit(HirOp.Drop, 0, 1);
+			closeRegion(writer, end);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(true, link(HirOp.Chain, HirOp.EndChain));
 		expectVerdict(false, link(HirOp.And, HirOp.EndLogical));
 		expectVerdict(false, (writer) => {
 			number(writer);
-			writer.emit(HirOp.ChainLink, 0, 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.ChainLink, 0, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		});
 	});
 
 	/** A value that takes the one below it to compute something that nothing uses. */
 	const taking = (writer: BodyWriter) => {
-		writer.emit(HirOp.Neg, 0, 1);
+		emit(writer, HirOp.Neg, 0, 1);
 		number(writer);
 	};
 
@@ -1393,12 +1421,12 @@ describe("the validator rejects a body with", () => {
 			const conditional = (...arms: ReadonlyArray<(writer: BodyWriter) => void>) => {
 				return (writer: BodyWriter) => {
 					number(writer);
-					writer.open(HirOp.Choose, 1);
+					openRegion(writer, HirOp.Choose, 1);
 					arms[0]!(writer);
-					writer.turn(HirOp.Otherwise);
+					turnRegion(writer, HirOp.Otherwise);
 					arms[1]!(writer);
-					writer.close(HirOp.EndChoose);
-					writer.emit(HirOp.Return, 0, 1);
+					closeRegion(writer, HirOp.EndChoose);
+					emit(writer, HirOp.Return, 0, 1);
 				};
 			};
 			expectVerdict(true, conditional(number, number));
@@ -1409,16 +1437,16 @@ describe("the validator rejects a body with", () => {
 	test("a right operand that drops the left one", () => {
 		const and = (write: (writer: BodyWriter) => void) => (writer: BodyWriter) => {
 			number(writer);
-			writer.open(HirOp.And, 1);
+			openRegion(writer, HirOp.And, 1);
 			write(writer);
-			writer.close(HirOp.EndLogical);
-			writer.emit(HirOp.Drop, 0, 1);
+			closeRegion(writer, HirOp.EndLogical);
+			emit(writer, HirOp.Drop, 0, 1);
 		};
 		expectVerdict(true, and(number));
 		expectVerdict(
 			false,
 			and((writer) => {
-				writer.emit(HirOp.Drop, 0, 1);
+				emit(writer, HirOp.Drop, 0, 1);
 				number(writer);
 				number(writer);
 			}),
@@ -1427,13 +1455,13 @@ describe("the validator rejects a body with", () => {
 
 	/** A loop in a statement with a label, and in that a branch that jumps to `target`. */
 	const jump = (op: HirOp, target: number) => (writer: BodyWriter) => {
-		writer.open(HirOp.Label, 1);
-		writer.open(HirOp.While, 1);
+		openRegion(writer, HirOp.Label, 1);
+		openRegion(writer, HirOp.While, 1);
 		number(writer);
-		writer.turn(HirOp.WhileBody);
-		branch(writer, () => writer.emit(op, target, 1));
-		writer.close(HirOp.EndWhile);
-		writer.close(HirOp.EndLabel);
+		turnRegion(writer, HirOp.WhileBody);
+		branch(writer, () => emit(writer, op, target, 1));
+		closeRegion(writer, HirOp.EndWhile);
+		closeRegion(writer, HirOp.EndLabel);
 	};
 
 	test.for([
@@ -1448,7 +1476,7 @@ describe("the validator rejects a body with", () => {
 	test("a jump to a loop that has ended", () => {
 		expectVerdict(false, (writer) => {
 			jump(HirOp.Break, 0)(writer);
-			writer.emit(HirOp.Break, 0, 1);
+			emit(writer, HirOp.Break, 0, 1);
 		});
 	});
 
@@ -1456,21 +1484,21 @@ describe("the validator rejects a body with", () => {
 		[
 			"while",
 			(writer: BodyWriter) => {
-				writer.open(HirOp.While, 1);
-				writer.emit(HirOp.Break, 0, 1);
+				openRegion(writer, HirOp.While, 1);
+				emit(writer, HirOp.Break, 0, 1);
 				number(writer);
-				writer.turn(HirOp.WhileBody);
-				writer.close(HirOp.EndWhile);
+				turnRegion(writer, HirOp.WhileBody);
+				closeRegion(writer, HirOp.EndWhile);
 			},
 		],
 		[
 			"do",
 			(writer: BodyWriter) => {
-				writer.open(HirOp.Do, 1);
-				writer.turn(HirOp.DoTest);
-				writer.emit(HirOp.Break, 0, 1);
+				openRegion(writer, HirOp.Do, 1);
+				turnRegion(writer, HirOp.DoTest);
+				emit(writer, HirOp.Break, 0, 1);
 				number(writer);
-				writer.close(HirOp.EndDo);
+				closeRegion(writer, HirOp.EndDo);
 			},
 		],
 	] as const)("a jump to a `%s` loop from its test", ([, write]) => {
@@ -1483,9 +1511,9 @@ describe("the validator rejects a body with", () => {
 		["a constructor below the first value", HirOp.ConstructorText, 1],
 	] as const)("%s", ([, op, operand]) => {
 		expectVerdict(false, (writer) => {
-			writer.emit(HirOp.SmallInt, 1, 1);
-			writer.emit(op, operand, 1);
-			writer.emit(HirOp.Drop, 0, 1);
+			emit(writer, HirOp.SmallInt, 1, 1);
+			emit(writer, op, operand, 1);
+			emit(writer, HirOp.Drop, 0, 1);
 		});
 	});
 });

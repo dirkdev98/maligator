@@ -128,6 +128,15 @@ test("nullish coalescing skips its right side for a false builtin existence test
 	expect(candidateWrites(source)).toEqual([]);
 });
 
+test.each([
+	"(crate && !Math.random) ?? (Math.random = patch);",
+	"((crate && !Math.random) && size) ?? (Math.random = patch);",
+	"(!Array || (crate && !Math.random)) ?? (Math.random = patch);",
+	"if ((crate && !Math.random) ?? size) Math.random = patch;",
+])("finds a write that runs if the crate is null: `%s`", (source) => {
+	expect(candidateWrites(source).map(({ target }) => target)).toEqual(["Math.random"]);
+});
+
 test("a parameter called undefined does not prove a locked write is unreachable", () => {
 	const source =
 		"function check(undefined) { if (Math.random === undefined) Math.random = patch; }";

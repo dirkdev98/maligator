@@ -1,4 +1,9 @@
 import { describe, expect, test } from "vitest";
+import {
+	differenceOf,
+	exclusionOf,
+	isUndecided,
+} from "../../scripts/frontend-differential.ts";
 import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
@@ -514,5 +519,227 @@ describe("where the frontends differ", () => {
 	])("%s called `arguments` makes no such object", (_, goal, source) => {
 		const ir = familiesOf(goal, source, { evalPolicy: true }).get("pack")!;
 		expect(runtimeCalls(ir, "argumentsObject")).toEqual([]);
+	});
+});
+
+describe("a known difference of the frontends", () => {
+	const REPLACED = "a function of a script that a later one replaces loads nothing";
+	const LOOP = "the body of a for-in loop comes before what it goes over";
+	const START =
+		"a CommonJS file with a loop or a call of its own functions at its very start has no place ahead of that";
+	const REQUEST =
+		"a call can name a file where the control doesn't follow the loader or the text";
+	const MEMBER =
+		"a member that a pattern or a loop assigns isn't read, also if it has the name of a loader";
+	const WRITTEN =
+		"a call that can also be one of another function gets the text that it is written with";
+	const EVAL = "a call ahead of a function that is called eval isn't known to be of that";
+	const LINK =
+		"an optional link after arguments beside a spread keeps theirs to the parameters";
+	const BUILT_IN = "a built-in is a var of a block in a module";
+	const FALSE = "what is false is no reason for the control to skip what follows a ??";
+	const NULLISH =
+		"what is false after an && can be null, so that the control skips too much after a ??";
+	const EMPTY = "a text that is no path has no files next to it";
+	const ALIAS =
+		"an alias of the arguments that is called like a parameter or the function keeps their link";
+	const PLACE =
+		"a call that names a file starts at its callee in parentheses, not at those";
+	const ENGINE = "the engine and the candidate accept it";
+	const JOIN = "the link of module?.require makes a block without any code";
+	const USING =
+		"the control takes a using at the top of a module for one that runs no code";
+	const SEVERAL = "more than one of the others";
+	type Policy = Pick<AnalyzeOptions, "aliases" | "evalPolicy">;
+	const EVALS: Policy = { evalPolicy: true };
+	const ALIASES: Policy = { aliases: { depot: "./tray.cjs" } };
+
+	function expectKnown(name: string, goal: Goal, text: string, policy: Policy = {}) {
+		const input = { file: FILES[goal], goal, text };
+		const found = differenceOf(input, policy)!;
+		expect(exclusionOf(input, found, policy)).toBe(name);
+		const failed = { ...found, candidate: "crashes: the records", control: "accepts" };
+		expect(exclusionOf(input, failed, policy)).toBeUndefined();
+	}
+
+	function expectReported(
+		name: string,
+		goal: Goal,
+		text: string,
+		policy: Policy = {},
+		path = "$.<module>@0.identity",
+	) {
+		const input = { file: FILES[goal], goal, text };
+		expect(differenceOf(input, policy)).toBeUndefined();
+		const other = {
+			path,
+			group: path,
+			candidate: '"one"',
+			control: '"another"',
+		};
+		expect(exclusionOf(input, other, policy)).not.toBe(name);
+	}
+
+	test.each<[string, Goal, string]>([
+		[
+			REPLACED,
+			"strict",
+			'function load() { process.getBuiltinModule("fs"); } function load() {}',
+		],
+		[
+			LOOP,
+			"module",
+			'let load = crate.createRequire(import.meta.url); for (name in load("./parcel.js")) load--;',
+		],
+		[
+			START,
+			"commonjs",
+			"pack(); function module() {} function pack() { return module; }",
+		],
+		[REQUEST, "commonjs", 'const load = require; load("node:worker_threads");'],
+		[REQUEST, "module", "export const load = () => import(`node:worker_threads`);"],
+		[MEMBER, "module", 'import crate from "node:module"; [crate.prototype] = sizes;'],
+		[
+			MEMBER,
+			"module",
+			'import crate from "node:process"; for (crate["getBuiltinModule"] of sizes);',
+		],
+		[LINK, "sloppy", "function pack(size) { return stack(...sizes, arguments?.[0]); }"],
+		[BUILT_IN, "module", "{ var NaN; } export const size = NaN;"],
+		[FALSE, "module", "!Math.random ?? (Math.random = pack);"],
+		[NULLISH, "module", "if ((crate && !Math.random) ?? size) Math.random = pack;"],
+		[
+			EMPTY,
+			"commonjs",
+			'const { createRequire } = crate; try { createRequire(""); } catch {}',
+		],
+		[ALIAS, "sloppy", "pack(function stack(size) { const stack = arguments; });"],
+		[PLACE, "module", 'pack((require).resolve("./tray.cjs"), import.meta);'],
+		[ENGINE, "commonjs", "using static = tray; async () => { static *= await size; };"],
+		[JOIN, "commonjs", 'module?.require("./tray.cjs");'],
+		[
+			USING,
+			"module",
+			"using lid = null; const crate = { size: 1 }; export function pack() { return crate.size; }",
+		],
+		[
+			SEVERAL,
+			"commonjs",
+			'const pack = crate.createRequire("depot"); if (size) function pack() {} let { next: { [size]: [] } } = crate;',
+		],
+		[
+			SEVERAL,
+			"module",
+			'import * as assets from "maligator:assets"; export { pack }; function pack() { var pack = assets.embedFile("./a.txt")(getBuiltinModule); try {} catch (pack) { var { pack } = crate; } }',
+		],
+	])("%s: %s `%s`", (name, goal, source) => {
+		expectKnown(name, goal, source);
+	});
+
+	test.each<[string, string, Policy]>([
+		[REQUEST, 'c.resolve("depot"); const c = c.createRequire(__filename);', ALIASES],
+		[WRITTEN, 'require.resolve("depot"); require = pack;', ALIASES],
+		[EVAL, "eval(); const eval = function () {};", EVALS],
+	])("%s: `%s` in a build that has %o", (name, source, policy) => {
+		expectKnown(name, "commonjs", source, policy);
+	});
+
+	test.each<[string, Goal, string]>([
+		[
+			REPLACED,
+			"strict",
+			'function load() {} function load() { process.getBuiltinModule("fs"); }',
+		],
+		[REPLACED, "strict", "function load() { return 1; } function load() {}"],
+		[
+			LOOP,
+			"module",
+			'let load = crate.createRequire(import.meta.url); for (name in load("./parcel.js")) name;',
+		],
+		[START, "commonjs", "pack(); function crate() {} function pack() { return crate; }"],
+		[
+			START,
+			"commonjs",
+			" pack(); function module() {} function pack() { return module; }",
+		],
+		[REQUEST, "commonjs", 'require("node:worker_threads");'],
+		[MEMBER, "module", 'import crate from "node:module"; pack([crate.prototype]);'],
+		[
+			MEMBER,
+			"module",
+			'import crate from "node:module"; [crate.size = crate.prototype] = sizes;',
+		],
+	])("%s: that covers nothing that would differ in %s `%s`", (name, goal, source) => {
+		expectReported(name, goal, source);
+	});
+
+	const WRITES = "$.outline.lockedWrites[0].column";
+	const CODE = '$.<commonjs>@0.families["<commonjs>"].ir.v5';
+	test.each<[string, Goal, string, string]>([
+		[LINK, "sloppy", "function pack() { return arguments?.[0]; }", CODE],
+		[
+			LINK,
+			"sloppy",
+			"function pack(size) { return stack(arguments?.[0], ...sizes); }",
+			CODE,
+		],
+		[BUILT_IN, "module", "{ var crate; } export const size = NaN;", CODE],
+		[BUILT_IN, "module", "var NaN; export const size = NaN;", CODE],
+		[FALSE, "module", "pack() ?? (Math.random = pack);", WRITES],
+		[FALSE, "module", "!Math.random || (Math.random = pack);", WRITES],
+		[FALSE, "module", "(crate && !Math.random) ?? (Math.random = pack);", WRITES],
+		[NULLISH, "module", "(crate && !Math.random) ?? (Math.random = pack);", WRITES],
+		[EMPTY, "commonjs", 'const { createRequire } = crate; createRequire("/");', CODE],
+		[ALIAS, "sloppy", "pack(function stack(size) { const all = arguments; });", CODE],
+		[JOIN, "commonjs", "module?.exports;", CODE],
+		[JOIN, "commonjs", 'module?.require?.("./tray.cjs");', CODE],
+		[USING, "module", "{ using lid = pack; } export const size = 1;", CODE],
+	])("%s: that covers no difference of %s `%s` at %s", (name, goal, source, path) => {
+		expectReported(name, goal, source, {}, path);
+	});
+
+	test.each<[string, string, Policy]>([
+		[REQUEST, 'require.resolve("depot");', ALIASES],
+		[WRITTEN, 'require.resolve("depot");', ALIASES],
+		[EVAL, "const eval = function () {}; eval();", EVALS],
+		[EVAL, "eval(); let eval = function () {};", EVALS],
+	])(
+		"%s: that covers nothing that would differ in `%s` in a build that has %o",
+		(name, source, policy) => {
+			expectReported(name, "commonjs", source, policy);
+		},
+	);
+});
+
+describe("a program with types that only the new frontend rejects", () => {
+	const found = {
+		path: "$",
+		group: "candidate rejects as unsupported, control accepts",
+		candidate: "rejects as unsupported: this isn't supported",
+		control: "accepts",
+	};
+	const inputOf = (text: string) => ({ file: "crate.ts", goal: "strict", text }) as const;
+
+	test.each(["class Crate { constructor(private size) {} }", "enum Size { Small }"])(
+		"is undecided if the engine can't read it: `%s`",
+		(source) => {
+			expect(exclusionOf(inputOf(source), found)).toBeUndefined();
+			expect(isUndecided(inputOf(source), found)).toBe(true);
+		},
+	);
+
+	test.each(["let size; let size: number;", "enum Size { Small } let crate; let crate;"])(
+		"is known if the engine rejects it too: `%s`",
+		(source) => {
+			expect(exclusionOf(inputOf(source), found)).toBe(
+				"the engine and the candidate reject it",
+			);
+		},
+	);
+
+	test("is a difference if the engine takes it", () => {
+		const input = inputOf("let size: number = 1;");
+		expect(exclusionOf(input, found)).toBeUndefined();
+		expect(isUndecided(input, found)).toBe(false);
 	});
 });

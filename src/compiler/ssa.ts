@@ -7,10 +7,11 @@ import {
 	isConstant,
 	isTerminator,
 	layOut,
-	mayThrow,
 	NONE,
 	Op,
 	Row,
+	Trait,
+	TRAITS,
 } from "./ir.ts";
 import type {
 	CalleeRef,
@@ -69,13 +70,16 @@ export class SsaBuilder {
 	readonly #header: FamilyHeader;
 	#draft = Draft.take();
 	#variables = Variables.take();
-	readonly #callees: Array<CalleeRef> = [];
-	readonly #bindings: Array<string> = [];
-	readonly #closures: Array<string> = [];
-	readonly #vectors: Array<ReadonlyArray<string>> = [];
-	readonly #constantRefs: Array<ConstantRef> = [];
-	readonly #names: Array<string> = [];
-	readonly #literals: Array<ReadonlyArray<LiteralProperty>> = [];
+	/** One record, as Maligator makes that much faster than a field for each. */
+	readonly #tables = {
+		callees: [] as Array<CalleeRef>,
+		bindings: [] as Array<string>,
+		closures: [] as Array<string>,
+		vectors: [] as Array<ReadonlyArray<string>>,
+		constantRefs: [] as Array<ConstantRef>,
+		names: [] as Array<string>,
+		literals: [] as Array<ReadonlyArray<LiteralProperty>>,
+	};
 	#calleeKeys: Map<string, number> | undefined;
 	#bindingKeys: Map<string, number> | undefined;
 	#constantKeys: Map<string, number> | undefined;
@@ -223,22 +227,11 @@ export class SsaBuilder {
 
 	emit(op: OpCode, position: number, a = 0, b = 0, c = 0): number {
 		if (this.#terminated) this.switchTo(this.#unreachableBlock());
-		const index = this.#append(op, position, a, b, c);
-		if (isTerminator(op)) this.#terminated = true;
-		else if (this.#handler !== undefined && mayThrow(op)) this.#check(position);
-		return index;
-	}
-
-	/** Adds an operation at the end of the current block. */
-	#append(op: OpCode, position: number, a: number, b: number, c: number): number {
-		const draft = this.#draft;
-		const index = draft.add(op, a, b, c, position);
-		const { blockRows } = draft;
-		const block = this.#current * BlockRow.size;
-		const last = blockRows[block + BlockRow.last]!;
-		if (last === NONE) blockRows[block + BlockRow.first] = index;
-		else draft.rows[(last << Row.shift) + Row.next] = index;
-		blockRows[block + BlockRow.last] = index;
+		const index = this.#draft.add(op, a, b, c, position, this.#current);
+		const traits = TRAITS[op]!;
+		if ((traits & Trait.terminator) !== 0) this.#terminated = true;
+		else if (this.#handler !== undefined && (traits & Trait.throws) !== 0)
+			this.#check(position);
 		return index;
 	}
 
@@ -250,7 +243,7 @@ export class SsaBuilder {
 			throw new Error(`${this.name}: protected code must start after the entry block`);
 		const handler = this.#handler!;
 		const next = this.newBlock();
-		this.#append(Op.Check, position, 0, next, handler);
+		this.#draft.add(Op.Check, 0, next, handler, position, this.#current);
 		this.#draft.addEdge(next, this.#current, 0);
 		this.#draft.addEdge(handler, this.#current, 1);
 		this.#leave(next, handler);
@@ -284,7 +277,7 @@ export class SsaBuilder {
 		const a = rows[(value << Row.shift) + Row.a]!;
 		if (op === Op.Number) return this.number(constants[a]!, position);
 		if (op === Op.String)
-			return this.emit(op, position, this.propertyName(owner.#names[a]!));
+			return this.emit(op, position, this.propertyName(owner.#tables.names[a]!));
 		return isConstant(op) ? this.emit(op, position, a) : undefined;
 	}
 
@@ -324,7 +317,7 @@ export class SsaBuilder {
 					: `s\0${ref.symbol}`;
 		return intern(
 			(this.#calleeKeys ??= new Map<string, number>()),
-			this.#callees,
+			this.#tables.callees,
 			key,
 			ref,
 		);
@@ -333,7 +326,7 @@ export class SsaBuilder {
 	binding(key: string): number {
 		return intern(
 			(this.#bindingKeys ??= new Map<string, number>()),
-			this.#bindings,
+			this.#tables.bindings,
 			key,
 			key,
 		);
@@ -342,31 +335,31 @@ export class SsaBuilder {
 	constantRef(ref: ConstantRef): number {
 		return intern(
 			(this.#constantKeys ??= new Map<string, number>()),
-			this.#constantRefs,
+			this.#tables.constantRefs,
 			`${ref.specifier ?? ""}\0${constantRefKind(ref)}\0${ref.name}\0${ref.local ?? ""}`,
 			ref,
 		);
 	}
 
 	closure(name: string): number {
-		return this.#closures.push(name) - 1;
+		return this.#tables.closures.push(name) - 1;
 	}
 
 	vector(bindings: ReadonlyArray<string>): number {
-		return this.#vectors.push(bindings) - 1;
+		return this.#tables.vectors.push(bindings) - 1;
 	}
 
 	propertyName(text: string): number {
 		return intern(
 			(this.#nameKeys ??= new Map<string, number>()),
-			this.#names,
+			this.#tables.names,
 			text,
 			text,
 		);
 	}
 
 	literal(properties: ReadonlyArray<LiteralProperty>): number {
-		return this.#literals.push(properties) - 1;
+		return this.#tables.literals.push(properties) - 1;
 	}
 
 	jump(target: number, position: number): void {
@@ -532,7 +525,7 @@ export class SsaBuilder {
 	/** An operation placed after the block's phis, valid wherever they are. */
 	#leading(block: number, op: OpCode, position: number, a: number): number {
 		const draft = this.#draft;
-		const index = draft.add(op, a, 0, 0, position);
+		const index = draft.add(op, a, 0, 0, position, NONE);
 		const { rows, blockRows } = draft;
 		const row = block * BlockRow.size;
 		const phi = blockRows[row + BlockRow.lastPhi]!;
@@ -696,15 +689,7 @@ export class SsaBuilder {
 				this.seal(block);
 		if (draft.firstPhi !== NONE) this.#settlePhis();
 		const header = this.#header;
-		const ir = layOut(header, header.constructible && !strict, draft, {
-			callees: this.#callees,
-			bindings: this.#bindings,
-			closures: this.#closures,
-			vectors: this.#vectors,
-			constantRefs: this.#constantRefs,
-			names: this.#names,
-			literals: this.#literals,
-		});
+		const ir = layOut(header, header.constructible && !strict, draft, this.#tables);
 		draft.release();
 		this.#variables.release();
 		// The next family has them now, so a late use of this builder has to fail.

@@ -349,7 +349,7 @@ export function moduleLoaders(
 	const files = new Map<string, ImportRecord>();
 	const required: Array<{ text: string; written?: string; at: number; guessed?: true }> =
 		[];
-	const resolved: Array<{ specifier: string; at: number }> = [];
+	const resolved: Array<{ specifier: string; written?: string; at: number }> = [];
 	const literals = new Map<number, string>();
 	const createdRequires = new Map<number, string>();
 	const createdImports = new Map<string, number>();
@@ -434,14 +434,10 @@ export function moduleLoaders(
 		recordRequired(text, written, at, guessed);
 	}
 	const resolvedFiles = new Map<string, ImportRecord>();
-	for (const { specifier, at } of resolved.sort((left, right) => left.at - right.at))
-		if (!files.has(specifier))
-			resolvedFiles.set(specifier, {
-				...place(at),
-				names: [],
-				specifier,
-				resolveOnly: true,
-			});
+	for (const { specifier, written, at } of resolved.sort(
+		(left, right) => left.at - right.at,
+	))
+		recordResolved(specifier, written, at);
 	for (const { local, read, isDeclared } of options.exported) {
 		const isHost = scope.get(local)?.kind === "host";
 		const slot = isHost ? moduleSlot(names.intern(local)) : shared.get(local);
@@ -885,9 +881,7 @@ export function moduleLoaders(
 		at: number,
 		guessed: true | undefined,
 	): void {
-		const text = written ?? request;
-		const isWritten = written !== undefined;
-		const key = isWritten ? `${request}\0${written}` : text;
+		const key = fileKey(request, written);
 		if (files.has(key) && (guessed || isAdding)) return;
 		if (canonicalHostSpecifier(request) === "node:worker_threads")
 			options.onHost("node:worker_threads");
@@ -896,9 +890,30 @@ export function moduleLoaders(
 			names: [],
 			specifier: `\0require:${key}`,
 			require: request,
-			...(isWritten ? { written } : {}),
+			...(written === undefined ? {} : { written }),
 			...(guessed ? { guessed } : {}),
 		});
+	}
+
+	/** Has the `resolve` of the wrapper's `require` find the name of a file that isn't loaded. */
+	function recordResolved(
+		specifier: string,
+		written: string | undefined,
+		at: number,
+	): void {
+		const key = fileKey(specifier, written);
+		if (files.has(key)) return;
+		resolvedFiles.set(key, {
+			...place(at),
+			names: [],
+			specifier,
+			...(written === undefined ? {} : { written }),
+			resolveOnly: true,
+		});
+	}
+
+	function fileKey(request: string, written: string | undefined): string {
+		return written === undefined ? request : `${request}\0${written}`;
 	}
 
 	/**
@@ -910,6 +925,15 @@ export function moduleLoaders(
 		if (aliased === request || isReplaced) return request;
 		requireIsFunction ??= isFunction(CommonJSParameter.require);
 		return requireIsFunction ? request : aliased;
+	}
+
+	/** Whether it names a built-in, whose name no table can give `resolve` for the text of an alias. */
+	function isBuiltinRequest(request: string): boolean {
+		const specifier = canonicalHostSpecifier(request);
+		return (
+			hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0 ||
+			sourceNodeModule(specifier) !== undefined
+		);
 	}
 
 	/** Whether all values of a variable come from its declaration and assignments in the module. */
@@ -1274,31 +1298,17 @@ export function moduleLoaders(
 					give(node, at);
 					break;
 				}
-				case HirOp.ImportLiteral: {
-					const loader = hostLoader(
-						hostImportSlot(
-							canonicalHostSpecifier(reader.name(operand)),
-							NODE_HOST_NAMESPACE,
-						),
-					);
-					if (loader === Loader.module || loader === Loader.process) {
-						const node = value(at);
-						values.set(
-							node,
-							Value.constant,
-							loader === Loader.module ? Loader.importedModule : Loader.importedProcess,
-						);
-						dynamic.push(node);
-						give(node, at);
-					} else give(0, at);
+				case HirOp.ImportLiteral:
+					give(importedHost(reader.name(operand), at), at);
 					break;
-				}
 				case HirOp.DynamicImport: {
 					for (let count = operand; count > 0; count--) handOut(take());
 					const request = take();
 					handOut(request);
 					if (request !== 0) computedImports.push(request, at);
-					give(0, Math.min(at, lowest));
+					// One with options is of this kind too, also if its request is written out.
+					const isWritten = (flags(request) & Flag.literal) !== 0;
+					give(isWritten ? importedHost(text(request)!, at) : 0, Math.min(at, lowest));
 					break;
 				}
 				case HirOp.Return: {
@@ -1533,12 +1543,18 @@ export function moduleLoaders(
 				} else if ((calleeFlags & Flag.parameterRequire) !== 0)
 					required.push({ text: request, at: requestedAt, guessed: true });
 				else if ((calleeFlags & (Flag.wrapperResolve | Flag.parameterResolve)) !== 0) {
-					const isOwn =
-						(calleeFlags & Flag.wrapperResolve) !== 0 &&
-						!isAssigned(CommonJSParameter.require);
+					const isOwn = (calleeFlags & Flag.wrapperResolve) !== 0;
 					const aliased = isOwn ? wrapperRequest(request) : request;
-					rewrite(argument, aliased);
-					resolved.push({ specifier: aliased, at: requestedAt });
+					const isKept =
+						aliased !== request &&
+						!isBuiltinRequest(aliased) &&
+						isAssigned(CommonJSParameter.require);
+					if (!isKept) rewrite(argument, aliased);
+					resolved.push({
+						specifier: aliased,
+						at: requestedAt,
+						...(isKept ? { written: request } : {}),
+					});
 				}
 			}
 		}
@@ -1604,6 +1620,22 @@ export function moduleLoaders(
 	}
 
 	/** Also counts the module's own `require` as passed on, which a key of a member isn't. */
+	/** What an `import()` of `request` gives, if a loader can be had from that. */
+	function importedHost(request: string, at: number): number {
+		const loader = hostLoader(
+			hostImportSlot(canonicalHostSpecifier(request), NODE_HOST_NAMESPACE),
+		);
+		if (loader !== Loader.module && loader !== Loader.process) return 0;
+		const node = value(at);
+		values.set(
+			node,
+			Value.constant,
+			loader === Loader.module ? Loader.importedModule : Loader.importedProcess,
+		);
+		dynamic.push(node);
+		return node;
+	}
+
 	function handOut(node: number): void {
 		if ((flags(node) & (Flag.require | Flag.module)) !== 0) passedWrapper = true;
 		handOn(node);
@@ -2176,13 +2208,12 @@ export function moduleLoaders(
 			return 0;
 		const aliased = aliasedRequest(options.aliases, request, "require");
 		if (resolve) {
-			if (aliased === request && !files.has(request) && !resolvedFiles.has(request))
-				resolvedFiles.set(request, {
-					...place(at),
-					names: [],
-					specifier: request,
-					resolveOnly: true,
-				});
+			const written = aliased === request ? undefined : request;
+			if (
+				!resolvedFiles.has(fileKey(aliased, written)) &&
+				(written === undefined || !isBuiltinRequest(aliased))
+			)
+				recordResolved(aliased, written, at);
 			return 0;
 		}
 		recordRequired(aliased, aliased === request ? undefined : request, at, guessed);

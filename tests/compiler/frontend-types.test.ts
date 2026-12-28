@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
-import { Checkpoints } from "../../src/compiler/frontend/columns.ts";
+import { newIntegers, popFrom, pushTo } from "../../src/compiler/frontend/columns.ts";
 import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
 import type {
 	ParsedFunction,
 	ParsedProgram,
@@ -39,27 +40,28 @@ function input(text: string) {
 		},
 	});
 	const edits = new TypeEdits();
-	const checkpoints = new Checkpoints();
+	const checkpoints = newIntegers();
 	const patterns = new PatternProbe(true);
 	const types = new TypeSyntax({
 		scanner,
 		mark() {
 			const mark = checkpoints.length;
-			checkpoints.push(edits.length);
+			pushTo(checkpoints, edits.length);
 			scanner.mark(checkpoints);
-			checkpoints.push(mark);
+			pushTo(checkpoints, mark);
 		},
 		reset() {
-			checkpoints.pop();
+			popFrom(checkpoints);
 			scanner.rewind(checkpoints);
-			edits.rewind(checkpoints.pop());
+			edits.rewind(popFrom(checkpoints));
 		},
 		commit() {
-			checkpoints.length = checkpoints.pop();
+			checkpoints.length = popFrom(checkpoints);
 		},
 		erase(start, end, replacement) {
 			edits.add(start, end, replacement);
 		},
+		comparisons: new Set(),
 		skipBrackets() {
 			return patterns.skipBrackets(scanner);
 		},
@@ -183,7 +185,7 @@ test("restores the original token boundary when a type argument guess loses", ()
 	const { scanner, types, stripped } = input(text);
 	expect(complete(types.tryExpressionTypeArguments())).toBe(false);
 	expect(scanner.token).toBe(Token.LessThanLessThan);
-	expect(scanner.tokenEnd).toBe(2);
+	expect(scanner.pos).toBe(2);
 	expect(stripped()).toBe(text);
 });
 
@@ -993,6 +995,10 @@ test.each([
 	"class Crate { constructor(size: number); pack() {} }",
 	"class Crate { [Symbol.iterator](): void; pack() {} }",
 	"class Crate { #pack(): void; pack() {} }",
+	"class Crate { pack(): void; [pack]() {} }",
+	'class Crate { ["pack"](): void; unpack() {} }',
+	'class Crate { ["pack" + size](): void; pack() {} }',
+	"class Crate { [-1](): void; 1() {} }",
 ])("rejects a signature without a function right after it in `%s`", (source) => {
 	expect(rejected(source)?.kind).toBe("syntax");
 });
@@ -1015,6 +1021,10 @@ test.each([
 	["[Symbol.iterator](): any; *[Symbol.iterator]() {}", "*[Symbol.iterator]() {}"],
 	["#pack(): void; #pack() {}", "#pack() {}"],
 	["'pack'(): void; pack() {}", "pack() {}"],
+	["pack(): void; ['pack']() {}", "; ['pack']() {}"],
+	["[`pack`](): void; pack() {}", "pack() {}"],
+	["0x1(): void; 1() {}", "1() {}"],
+	["[-1](): void; '-1'() {}", "; '-1'() {}"],
 	["pack?(): void; size = 1", "size = 1"],
 	["async(): void; async() {}", "async() {}"],
 	["static(): void; static() {}", "static() {}"],
@@ -1129,6 +1139,12 @@ describe("a signature without its function, which only the old eraser takes,", (
 		"class Crate { get size(): number }",
 		"class Crate { constructor(size: number) }",
 		"{ function pack(size: number): void; pack }",
+		"{ function pack(size: number): void; var pack }",
+		"function pack<Size extends () => void>(size: Size): { size: Size } | null;",
+		"class Crate { of<Size>(sizes: ReadonlyArray<Size>) }",
+		"class Crate { static pack(): void; pack }",
+		"class Crate { static pack(): void; pack() {} }",
+		"class Crate { pack(): void; get pack() { return 1 } }",
 	])("is a known difference in `%s`", (source) => {
 		const input = inputOf(source);
 		expect(exclusionOf(input, differenceOf(input)!)).toBe(KNOWN);
@@ -1138,6 +1154,10 @@ describe("a signature without its function, which only the old eraser takes,", (
 		"function pack(size: number): void; function pack(size: any) {}",
 		"class Crate { static pack(): void; static async pack() {} }",
 		"class Crate { constructor(size: number); constructor(size: any) {} }",
+		"class Crate { static pack<Size>(): { size: Size }; /* one */ public static pack() {} }",
+		'class Crate { pack(): void; ["pack"]() {} }',
+		"function pack(size: number): void {}; pack",
+		"pack(size);",
 		"declare function pack(size: number): void;",
 		"abstract class Crate { abstract pack(): void }",
 	])("covers no rejection of `%s`", (source) => {
@@ -1149,4 +1169,60 @@ describe("a signature without its function, which only the old eraser takes,", (
 		};
 		expect(exclusionOf(inputOf(source), failed)).not.toBe(KNOWN);
 	});
+});
+
+/** The units that a parse reads of a program, each time that it reads them. */
+function unitsRead(source: string): number {
+	const work = noParseWork();
+	parsed(source, { ...MODULE, dialect: "typescript", work });
+	return work.scannedUnits;
+}
+
+const REPEATED: Readonly<Record<string, (count: number) => string>> = {
+	"a list of comparisons": (count) => `bins = [${"load < room, ".repeat(count)}];`,
+	"arguments that are comparisons": (count) => `pack(${"load < room, ".repeat(count)});`,
+	"comparisons of properties": (count) =>
+		`bins = [${"crate.load < bin.room, ".repeat(count)}];`,
+	"a union of comparisons": (count) => `bins = 0${" | load < room".repeat(count)};`,
+	"comparisons in parentheses": (count) =>
+		`bins = ${"load < (".repeat(count)}room${")".repeat(count)};`,
+	"comparisons in templates": (count) =>
+		`bins = ${"load < `${".repeat(count)}room${"}`".repeat(count)};`,
+	"a comparison of comparisons": (count) => `bins = load${" < room".repeat(count)};`,
+};
+
+test.for(Object.entries(REPEATED))(
+	"twice as much of %s is twice the work",
+	([, source]) => {
+		expect(unitsRead(source(80)) / unitsRead(source(40))).toBeLessThan(2.2);
+	},
+);
+
+test("finds type arguments behind and inside comparisons that were read as types", () => {
+	expect(
+		erased(
+			"bins = [load < room<Crate>(size), pack<Crate>, load < sort<Bin<Crate>>(size)];",
+		),
+	).toBe(
+		"bins = [load < room       (size), pack       , load < sort            (size)];",
+	);
+});
+
+test.each([
+	"{ pack<Size>() {} }",
+	"{ async pack<Size>() {} }",
+	"{ *pack<Size>() {} }",
+	"{ async *pack<Size>() {} }",
+	"{ 'pack' <Size>() {} }",
+	"{ [size]<Size>() {} }",
+	"{ get<Size extends { [size]: 1 }>() {} }",
+	"class { pack<Size>() {} }",
+	"class { static async *[size]<Size>() {} }",
+	"class { #pack<Size>() {} }",
+])("a method starts behind its type parameters in `%s`", (value) => {
+	const source = `crate = ${value};`;
+	const { program, names } = parsed(source, { ...MODULE, dialect: "typescript" });
+	expect(printHir(program.body, names)).toContain(
+		`Function 0 @${source.indexOf("()")}\n`,
+	);
 });
