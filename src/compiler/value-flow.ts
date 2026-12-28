@@ -1125,6 +1125,7 @@ class FlowReader {
 			case Op.UnitElement:
 			case Op.PresentElement:
 				if (slot === "a") this.#keyed(base + ir.b[index]!, base + index, at, uses);
+				else lose(AS_KEY);
 				return;
 			case Op.SetElement:
 			case Op.SetElementSloppy:
@@ -1136,6 +1137,7 @@ class FlowReader {
 						at,
 						uses,
 					);
+				else lose(AS_KEY);
 				return;
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
@@ -1614,12 +1616,13 @@ class FlowReader {
 				return;
 			case Runtime.hasProperty:
 				if (position === 1) this.#keyed(operand(0), undefined, at, uses);
+				else uses.push({ ...at, kind: "!", why: AS_KEY });
 				return;
 			case Runtime.deleteProperty:
 				if (position === 0) {
 					this.#keyed(operand(1), undefined, at, uses);
 					uses.push({ ...at, kind: "~" });
-				}
+				} else uses.push({ ...at, kind: "!", why: AS_KEY });
 				return;
 			case Runtime.cloneObject:
 			case Runtime.forInHas:
@@ -2143,6 +2146,8 @@ class FlowReader {
 }
 
 const ITERATED = "iterated";
+/** A key is converted to a name, and its own conversion gets it as `this`. */
+const AS_KEY = "used as a computed name";
 const REPARENTED = "given another prototype";
 export const COMPUTED_METHOD = "a method called by a computed name";
 /** The array methods that pass each element to a callback first, and only read the array. */
