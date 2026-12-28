@@ -1600,7 +1600,8 @@ class FlowReader {
 			case Runtime.requireCommonJS:
 				return;
 			case Runtime.instanceOf: {
-				if (position !== 0) return;
+				// The constructor's own `Symbol.hasInstance` gets it as `this`.
+				if (position !== 0) return this.#invoked(SYMBOL_NAME, undefined, at, uses);
 				const others = this.#originOf(operand(1)).filter(
 					(origin) => !this.#testsPrototype(origin),
 				);
