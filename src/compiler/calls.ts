@@ -289,6 +289,22 @@ export type Found = ReadonlyArray<Origin> | typeof SEVERAL;
 const NONE: ReadonlyArray<Origin> = [];
 const ALTERNATIVES = 4;
 
+/**
+ * What describing a family finds for the callee of one call: the one function the language
+ * fixes, origins to resolve, more origins than it follows, none at all, or a construction
+ * that no copy can take.
+ */
+export type CalleeFound = "exact" | "origins" | "several" | "none" | "refused";
+
+type CallObserver = (ir: FamilyIr, call: number, found: CalleeFound) => void;
+
+let observer: CallObserver | undefined;
+
+/** Diagnostic mode: tells what the callee of every described call comes to from now on. */
+export function observeCalls(observe: CallObserver | undefined): void {
+	observer = observe;
+}
+
 export function join(left: Found, right: Found): Found {
 	if (left === SEVERAL || right === SEVERAL) return SEVERAL;
 	if (left.length === 0 || left === right) return right;
@@ -1104,7 +1120,10 @@ function requestsOf(
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
 		const constructs = isConstruct(ir, index);
-		if (constructs && refuses(index) !== undefined) continue;
+		if (constructs && refuses(index) !== undefined) {
+			observer?.(ir, index, "refused");
+			continue;
+		}
 		const named = exact ? calledFamily(ir, index) : undefined;
 		const callee = exact
 			? named === undefined
@@ -1112,7 +1131,11 @@ function requestsOf(
 				: [named]
 			: (methodOfUnknown(reader, body, index, refuses) ??
 				reader.originOf(body, constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!));
-		if (callee === SEVERAL || callee.length === 0) continue;
+		if (callee === SEVERAL || callee.length === 0) {
+			observer?.(ir, index, callee === SEVERAL ? "several" : "none");
+			continue;
+		}
+		observer?.(ir, index, exact ? "exact" : "origins");
 		if (constructs) {
 			const key = `new ${JSON.stringify(callee)}`;
 			const same = known.get(key);

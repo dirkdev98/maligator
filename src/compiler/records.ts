@@ -114,7 +114,9 @@ export function takeLiteralsApart(
 	const fields = new RecordFields(analysis, revisits);
 	// A literal comes after those it holds, and whether they are private depends on it.
 	for (const literal of literals.reverse()) fields.add(literal);
-	if (!fields.follow()) return ir;
+	const leaves = fields.follow();
+	fields.report("literals");
+	if (!leaves) return ir;
 	const graph = toGraph(ir);
 	const forward = new Forwarding();
 	fields.edit(graph, forward, false);
@@ -161,7 +163,9 @@ export function takeFoldedApart(
 	for (let literal = ir.length - 1; literal >= 0; literal--)
 		if (isLiteral(ir.op[literal]!) && folded.executable[blockOf[literal]!] === 1)
 			fields.add(literal);
-	return fields.follow() ? fields.fold(graph) : undefined;
+	const leaves = fields.follow();
+	fields.report("folded");
+	return leaves ? fields.fold(graph) : undefined;
 }
 
 /** The records of a family that its plan can do without. */
@@ -253,7 +257,9 @@ export function takeApart(
 		for (const { parameter } of takes) paid.add(ir.operands[ir.b[call]! + parameter]!);
 	for (const value of optional)
 		if (!fields.add(value)) fields.addLate(value, paid.has(value));
-	return fields.follow() || returned !== undefined
+	const leaves = fields.follow();
+	fields.report("plan");
+	return leaves || returned !== undefined
 		? {
 				edit: (graph, forward) => fields.edit(graph, forward, copied.size > 0),
 				entered: fields.entered(),
@@ -377,9 +383,32 @@ export type KeptBecause =
 	| "loop";
 
 /** What keeps the object of a record, and the operation that does. */
-interface Keeper {
+export interface Keeper {
 	readonly because: KeptBecause;
 	readonly at: number;
+}
+
+/**
+ * The look at a family that decides about a record: the optimizer's first, its second once
+ * branches are folded, or the plan's.
+ */
+export type RecordLook = "literals" | "folded" | "plan";
+
+type RecordObserver = (
+	look: RecordLook,
+	ir: FamilyIr,
+	maker: number,
+	keeper: Keeper | undefined,
+) => void;
+
+let observer: RecordObserver | undefined;
+
+/**
+ * Diagnostic mode: tells what every look makes of each record it is asked about from now on,
+ * with the first thing that keeps the object when something does.
+ */
+export function observeRecords(observe: RecordObserver | undefined): void {
+	observer = observe;
 }
 
 /** What a copied body gets and gives in place of records. */
@@ -524,6 +553,8 @@ class RecordFields {
 	/** What phis join records with and is no record itself. */
 	readonly #others = new Set<number>();
 	readonly #groups: Array<Group> = [];
+	/** Every maker that was asked about with its group, kept only for an observer. */
+	readonly #asked: Array<readonly [maker: number, group: Group]> = [];
 	readonly #phis: Array<FieldPhi> = [];
 	readonly #created: Array<NewOperation> = [];
 	/** Per maker: which of its values has a name, the last one when a literal repeats it. */
@@ -628,8 +659,15 @@ class RecordFields {
 			keeper: undefined,
 		};
 		this.#collect(maker, group);
+		if (observer !== undefined) this.#asked.push([maker, group]);
 		if (group.keeper === undefined) this.#groups.push(group);
 		return group.keeper === undefined;
+	}
+
+	/** Tells the observer what the walk left of every record that was asked about. */
+	report(look: RecordLook): void {
+		for (const [maker, { keeper }] of this.#asked)
+			observer?.(look, this.#analysis.ir, maker, keeper);
 	}
 
 	/**
