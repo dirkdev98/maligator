@@ -5,6 +5,7 @@ import type { DominatorTree } from "./dominators.ts";
 import { opcodeResultKinds } from "./effects.ts";
 import {
 	cellKinds,
+	countOf,
 	FamilyFlag,
 	hasFamilyFlag,
 	hasLoop,
@@ -164,16 +165,17 @@ class Places {
 	/** What asked about a tested value, but for phis and restored slots, in the order it did. */
 	#readers: Array<number> | undefined = [];
 
-	private constructor(ir: FamilyIr, analysis: Indices, work: SolverWork) {
+	private constructor(ir: FamilyIr, analysis: Indices, work: SolverWork, proofs: Proofs) {
 		this.#ir = ir;
 		this.#analysis = analysis;
-		this.#proofs = analysis.proofs;
+		this.#proofs = proofs;
 		this.#work = work;
 	}
 
 	/** Undefined when every value has the same kinds everywhere. */
 	static of(ir: FamilyIr, analysis: Indices, work: SolverWork): Places | undefined {
-		return analysis.proofs.testsKinds ? new Places(ir, analysis, work) : undefined;
+		const { proofs } = analysis;
+		return proofs.testsKinds ? new Places(ir, analysis, work, proofs) : undefined;
 	}
 
 	/** `kindsWhere`, which leaves out the call when no branch tests a value. */
@@ -1459,11 +1461,8 @@ export function findProofs(
 	alloc: Allocator,
 	cost: { visits: number; bytes: number },
 ): Proofs {
-	const endOf = (block: number) => ir.blockStart[block + 1]! - 1;
-	cost.visits += ir.blocks;
-	let first = 0;
-	while (first < ir.blocks && ir.op[endOf(first)] !== Op.Branch) first++;
-	if (first === ir.blocks) return NO_PROOFS;
+	let branches = countOf(ir, FamilyFlag.branches);
+	if (branches === 0) return NO_PROOFS;
 	const { predecessorStart } = analysis.predecessors;
 	const conditions = alloc.int32(ir.blocks).fill(-1);
 	const factStart = alloc.int32(ir.length + 1);
@@ -1477,68 +1476,83 @@ export function findProofs(
 	}> = [];
 	const hasRoom = (value: number) => factStart[value]! < FACTS_PER_VALUE;
 	const isLiteral = (value: number) => literalKinds(ir.op[value]!) !== 0;
-	const add = (fact: (typeof found)[number]) => {
-		if (isLiteral(fact.value) || !hasRoom(fact.value)) return;
-		factStart[fact.value]!++;
-		found.push(fact);
+	let testsKinds = false;
+	const add = (
+		value: number,
+		block: number,
+		test: number,
+		kinds: number,
+		relation: number,
+		other: number,
+	) => {
+		factStart[value]!++;
+		found.push({ value, block, test, kinds, relation, other });
+		testsKinds ||= kinds !== ANY;
 	};
-	// A suspension between a test and its branch saves the answer and not what it was about, so
-	// `lowerSuspensions` would take back these kinds after a caller was told of them.
+	const onlyWayIn = (block: number) =>
+		predecessorStart[block + 1]! - predecessorStart[block]! === 1;
+	// A suspension can save the condition past the point where it constrains its input.
 	const mayForget = hasFamilyFlag(ir, FamilyFlag.await);
-	const prove = (tested: number, holds: boolean, from: number, block: number) => {
-		const test = 2 * tested + Number(holds);
-		conditions[block] = test;
-		const isKept = !mayForget || tested >= ir.blockStart[from]!;
-		const asked = isKept ? kindTestOf(ir, tested) : undefined;
-		const kinds = holds ? asked?.holds : asked?.fails;
-		const compared = relationOf(ir, tested, holds);
-		const isCompared =
-			compared !== undefined &&
-			(asked?.value === compared.left || asked?.value === compared.right);
-		if (asked !== undefined && kinds !== ANY && !isCompared)
-			add({
-				value: asked.value,
-				block,
-				test,
-				kinds: kinds!,
-				relation: NO_RELATION,
-				other: -1,
-			});
-		if (compared === undefined) return;
-		const { left, right, relation } = compared;
-		// About both or neither: when the bounds of one change, its facts lead to who reads the
-		// other.
-		if (!(isLiteral(left) || hasRoom(left)) || !(isLiteral(right) || hasRoom(right)))
-			return;
-		for (const [value, other, own] of [
-			[left, right, relation],
-			[right, left, mirrored[relation]!],
-		] as const)
-			add({
-				value,
-				block,
-				test,
-				kinds: asked?.value === value ? kinds! : ANY,
-				relation: own,
-				other,
-			});
-	};
-	for (let block = first; block < ir.blocks; block++) {
-		const last = endOf(block);
+	let block = 0;
+	for (; branches > 0 && block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
 		if (ir.op[last] !== Op.Branch) continue;
-		let test = ir.a[last]!;
+		branches--;
+		const truthy = ir.b[last]!;
+		const falsy = ir.c[last]!;
+		const provesTruthy = onlyWayIn(truthy);
+		const provesFalsy = onlyWayIn(falsy);
+		if (!provesTruthy && !provesFalsy) continue;
+		let tested = ir.a[last]!;
 		let holds = true;
-		for (; ir.op[test] === Op.Not; test = ir.a[test]!) holds = !holds;
-		for (const [target, isTruthy] of [
-			[ir.b[last]!, holds],
-			[ir.c[last]!, !holds],
-		] as const)
-			if (predecessorStart[target + 1]! - predecessorStart[target]! === 1)
-				prove(test, isTruthy, block, target);
+		for (; ir.op[tested] === Op.Not; tested = ir.a[tested]!) holds = !holds;
+		const asked =
+			!mayForget || tested >= ir.blockStart[block]! ? kindTestOf(ir, tested) : undefined;
+		const compared = comparisonOf(ir, tested);
+		const left = compared?.left ?? -1;
+		const right = compared?.right ?? -1;
+		const leftIsLiteral = compared !== undefined && isLiteral(left);
+		const rightIsLiteral = compared !== undefined && isLiteral(right);
+		const askedIsLiteral = asked !== undefined && isLiteral(asked.value);
+		for (let edge = 0; edge < 2; edge++) {
+			if (!(edge === 0 ? provesTruthy : provesFalsy)) continue;
+			const target = edge === 0 ? truthy : falsy;
+			const isTruthy = edge === 0 ? holds : !holds;
+			const test = 2 * tested + Number(isTruthy);
+			conditions[target] = test;
+			const kinds = (isTruthy ? asked?.holds : asked?.fails) ?? ANY;
+			const relation = isTruthy ? compared?.whenTrue : compared?.whenFalse;
+			const isCompared =
+				relation !== undefined && (asked?.value === left || asked?.value === right);
+			if (
+				asked !== undefined &&
+				kinds !== ANY &&
+				!isCompared &&
+				!askedIsLiteral &&
+				hasRoom(asked.value)
+			)
+				add(asked.value, target, test, kinds, NO_RELATION, -1);
+			if (relation === undefined) continue;
+			// A relation takes a slot from both operands, since both can make their readers revisit it.
+			if (!(leftIsLiteral || hasRoom(left)) || !(rightIsLiteral || hasRoom(right)))
+				continue;
+			if (!leftIsLiteral)
+				add(left, target, test, asked?.value === left ? kinds : ANY, relation, right);
+			if (!rightIsLiteral && hasRoom(right))
+				add(
+					right,
+					target,
+					test,
+					asked?.value === right ? kinds : ANY,
+					mirrored[relation]!,
+					left,
+				);
+		}
 	}
-	cost.visits += ir.blocks - first + 2 * found.length;
-	cost.bytes += conditions.byteLength + factStart.byteLength;
+	cost.visits += block + 2 * found.length;
+	cost.bytes += conditions.byteLength;
 	if (found.length === 0) return { ...NO_PROOFS, conditions };
+	cost.bytes += factStart.byteLength;
 	const proofs: Proofs = {
 		conditions,
 		factStart,
@@ -1548,12 +1562,13 @@ export function findProofs(
 		factKinds: alloc.uint8(found.length),
 		factRelations: alloc.uint8(found.length),
 		factOthers: alloc.int32(found.length),
-		testsKinds: found.some(({ kinds }) => kinds !== ANY),
+		testsKinds,
 	};
 	// First where the facts of each value end, and from the last fact on where they start.
 	for (let value = 1; value <= ir.length; value++)
 		factStart[value]! += factStart[value - 1]!;
-	for (const fact of found.toReversed()) {
+	for (let entry = found.length - 1; entry >= 0; entry--) {
+		const fact = found[entry]!;
 		const at = --factStart[fact.value]!;
 		proofs.factValues[at] = fact.value;
 		proofs.factBlocks[at] = fact.block;
@@ -1702,20 +1717,20 @@ function equalityTest(
 	return { value, holds: kinds, fails: isNullish ? ANY & ~kinds : ANY };
 }
 
-/** How the operands of a comparison relate once it held or failed, if both can be Numbers. */
-function relationOf(ir: FamilyIr, test: number, holds: boolean) {
-	if (!isComparison(ir.op[test]!)) return undefined;
-	const [whenTrue, whenFalse] = relations(ir.op[test]!);
-	const relation = holds ? whenTrue : whenFalse;
+/** How operands that can both be Numbers relate on each edge. */
+function comparisonOf(ir: FamilyIr, test: number) {
+	const code = ir.op[test]!;
+	if (!isComparison(code)) return undefined;
+	const [whenTrue, whenFalse] = relations(code);
 	const left = ir.a[test]!;
 	const right = ir.b[test]!;
 	const canBeNumber = (value: number) => {
 		const kinds = opcodeResultKinds(ir.op[value]!);
 		return kinds === 0 || (kinds & NUMBER) !== 0;
 	};
-	return relation === undefined || !canBeNumber(left) || !canBeNumber(right)
-		? undefined
-		: { left, right, relation };
+	return canBeNumber(left) && canBeNumber(right)
+		? { left, right, whenTrue, whenFalse }
+		: undefined;
 }
 
 /**

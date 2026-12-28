@@ -1,5 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import { definesValue, isConstant, Op } from "./ir.ts";
+import { definesValue, hasLoop, isConstant, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { loopDepths } from "./loops.ts";
 import { fresh } from "./scratch.ts";
@@ -101,20 +101,33 @@ export function liveness(
 	const count = ir.length;
 	const blocks = ir.blocks;
 	const blockStart = ir.blockStart;
-	const { blockOf } = analysis;
 	const { userStart, users } = analysis.uses;
-	const { predecessorStart, predecessors } = analysis.predecessors;
-	// One use weighs 4 to the power of how deep its block is nested, up to 6.
-	const depth = loopDepths(analysis, alloc);
-	const blockWeight = alloc.float64(blocks);
-	for (let block = 0; block < blocks; block++)
-		blockWeight[block] = 4 ** Math.min(depth[block]!, 6);
 
 	const end = alloc.int32(count).fill(-1);
 	const weight = alloc.float64(count);
 	const rangeIndex = alloc.int32(count + 1);
 	let ranges = alloc.int32(Math.max(16, 2 * count));
 	let used = 0;
+	if (blocks === 1) {
+		for (let value = 0; value < count; value++) {
+			rangeIndex[value] = used;
+			const first = userStart[value]!;
+			const last = userStart[value + 1]!;
+			if (first === last || !isLive(ir.op[value]!)) continue;
+			end[value] = 2 * users[last - 1]!;
+			ranges[used++] = 2 * value + 1;
+			ranges[used++] = end[value]!;
+			weight[value] = last - first;
+		}
+		rangeIndex[count] = used;
+		return { end, rangeIndex, ranges, weight };
+	}
+
+	const { blockOf } = analysis;
+	const { predecessorStart, predecessors } = analysis.predecessors;
+	const depth = hasLoop(ir) ? loopDepths(analysis, alloc) : undefined;
+	// One use weighs 4 to the power of how deep its block is nested, up to 6.
+	const blockWeight = depth?.map((loops) => 4 ** Math.min(loops, 6));
 	// Per block, the value it was last marked for: touched at all, live in, live out.
 	const touchedFor = alloc.int32(blocks).fill(-1);
 	const liveInFor = alloc.int32(blocks).fill(-1);
@@ -133,32 +146,25 @@ export function liveness(
 			grown.set(ranges.subarray(0, used));
 			ranges = grown;
 		}
-		let local = true;
-		let read = -1;
-		let total = 0;
-		for (let use = firstUse; use < lastUse; use++) {
-			const user = users[use]!;
-			const block = blockOf[user]!;
-			total += blockWeight[block]!;
-			if (block !== home) local = false;
-			else if (2 * user > read) read = 2 * user;
-		}
-		weight[value] = total;
-		if (local) {
-			// Every use follows the definition in its own block.
+		// Uses are ordered by site, and the definition dominates every use.
+		const last = users[lastUse - 1]!;
+		if (blockOf[last] === home) {
 			ranges[used++] = 2 * value + 1;
-			ranges[used++] = read;
-			end[value] = read;
+			ranges[used++] = 2 * last;
+			end[value] = 2 * last;
+			weight[value] = (lastUse - firstUse) * (blockWeight?.[home] ?? 1);
 			continue;
 		}
 
 		let touchedCount = 0;
+		let total = 0;
 		touchedFor[home] = value;
 		lastRead[home] = -1;
 		touched[touchedCount++] = home;
 		for (let use = firstUse; use < lastUse; use++) {
 			const user = users[use]!;
 			const block = blockOf[user]!;
+			total += blockWeight?.[block] ?? 1;
 			if (touchedFor[block] !== value) {
 				touchedFor[block] = value;
 				lastRead[block] = -1;
@@ -186,6 +192,7 @@ export function liveness(
 				}
 			}
 		}
+		weight[value] = total;
 		touched.subarray(0, touchedCount).sort();
 		const firstPair = used;
 		for (let entry = 0; entry < touchedCount; entry++) {

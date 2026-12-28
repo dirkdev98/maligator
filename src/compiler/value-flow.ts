@@ -995,7 +995,7 @@ class FlowReader {
 		};
 		for (const body of this.#bodies) {
 			const { ir, base } = body;
-			if (lacksFamilyFlag(ir, FamilyFlag.runtime)) continue;
+			if (lacksFamilyFlag(ir, FamilyFlag.contextAccesses)) continue;
 			const sources = this.#sourcesIn(body);
 			for (const { slot, site } of sources.contextWrites)
 				file(shared.contextStores, slot, base + site);

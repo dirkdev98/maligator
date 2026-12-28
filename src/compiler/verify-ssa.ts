@@ -3,7 +3,6 @@ import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
 	CENSUS_CLASSES,
-	classesOf,
 	isConstant,
 	definesValue,
 	FamilyFlag,
@@ -83,11 +82,11 @@ const FAMILY_FLAGS = Object.entries(FamilyFlag);
 function verifyCensus({ name, census }: FamilyIr, found: Int32Array): void {
 	if (census.length !== FAMILY_FLAGS.length)
 		throw new VerificationError(name, "the census is missing");
-	for (const [counted, flag] of FAMILY_FLAGS)
+	for (let flag = 0; flag < FAMILY_FLAGS.length; flag++)
 		if (census[flag] !== found[flag])
 			throw new VerificationError(
 				name,
-				`the census has ${census[flag]} ${counted} where there are ${found[flag]}`,
+				`the census has ${census[flag]} ${FAMILY_FLAGS[flag]![0]} where there are ${found[flag]}`,
 			);
 }
 
@@ -318,8 +317,12 @@ function verifyBlock(
 			}
 		}
 		verifyRule(ir, index, code, inA, inB, inC, resumption);
-		for (let at = classesOf(code, inA); CENSUS_CLASSES[at]! > 0; at++)
-			census[CENSUS_CLASSES[at]!]!++;
+		for (
+			let classes = CENSUS_CLASSES[code === Op.Runtime ? LAST_OP + 1 + inA : code]!;
+			classes !== 0;
+			classes >>>= 6
+		)
+			census[classes & 63]!++;
 	}
 }
 

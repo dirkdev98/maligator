@@ -33,6 +33,16 @@ describe("a family tells what a pass would find in it", () => {
 			"function f(x, y) { return x ? x.a : y }",
 			"function f(x, y) { if (x) return x.a; return y }",
 		],
+		[
+			"branches",
+			"function f(x) { return x ? x.a : x.b }",
+			"function f(x) { return x.a }",
+		],
+		[
+			"contextAccesses",
+			"function f(x) { return () => ++x }",
+			"function f(x) { return () => x }",
+		],
 		["loop", "function f(x, y) { while (x()) y() }", "function f(x, y) { if (x()) y() }"],
 		[
 			"handlers",

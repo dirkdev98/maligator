@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
-import { Op } from "../../src/compiler/ir.ts";
+import { familyIr, Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { findLoops } from "../../src/compiler/loops.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
@@ -233,10 +233,15 @@ test("a loop that a branch enters has no block for a guard", () => {
 	const preheader = ir.b[gate]!;
 	const entry = ir.blockStart[preheader + 1]! - 1;
 	expect([ir.op[entry], ir.a[entry]]).toEqual([Op.Jump, header]);
-	ir.op[entry] = Op.Branch;
-	[ir.b[entry], ir.c[entry], ir.a[entry]] = [header, ir.c[gate]!, ir.a[gate]!];
-	verifySsa(ir);
-	expect(accesses(ir)).toMatchObject([{ covers: "checked" }]);
+	const branched = familyIr(ir, {
+		...ir,
+		op: ir.op.with(entry, Op.Branch),
+		a: ir.a.with(entry, ir.a[gate]!),
+		b: ir.b.with(entry, header),
+		c: ir.c.with(entry, ir.c[gate]!),
+	});
+	verifySsa(branched);
+	expect(accesses(branched)).toMatchObject([{ covers: "checked" }]);
 });
 
 describe("a loop that a resumption can enter past its header has no proof", () => {

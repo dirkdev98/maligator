@@ -35,6 +35,20 @@ import { ANY, NULLISH, Type } from "./value-types.ts";
 export const SOURCE_ALTERNATIVES = 24;
 export const SOURCE_PATH_LENGTH = 6;
 
+type ValueWork =
+	| "sources.joins"
+	| "sources.bindings"
+	| "fates.rows"
+	| "fates.uses"
+	| "fates.transfers";
+
+let observeWork: ((what: ValueWork, visits: number, bytes: number) => void) | undefined;
+
+/** Measures deferred work, which can run after the analysis that built the answer. */
+export function observeValueWork(observe: typeof observeWork): void {
+	observeWork = observe;
+}
+
 type Source<Kind extends string, Fields = object> = {
 	readonly kind: Kind;
 	readonly site: number;
@@ -84,6 +98,8 @@ export interface ContextWrite {
 }
 
 interface BindingSites {
+	readonly visits: number;
+	readonly bytes: number;
 	readonly reads: ReadonlyArray<number>;
 	readonly captures: ReadonlyMap<string, ReadonlyArray<CaptureWrite>>;
 	readonly vectors: ReadonlyMap<number, ReadonlyMap<string, CaptureWrite | undefined>>;
@@ -215,31 +231,54 @@ function checkedReceiver(ir: FamilyIr, value: number): number {
 /** Sources contain local definitions only. Declaration readers substitute captures and other inputs. */
 export class ValueSources {
 	readonly #ir: FamilyIr;
-	readonly #joins: ReadonlyMap<number, SourceSet>;
-	readonly #bindings: BindingSites;
-	readonly captureReads: ReadonlyArray<number>;
-	readonly contextReads: BindingSites["contextReads"];
-	readonly contextWrites: BindingSites["contextWrites"];
-	readonly mappedArguments: BindingSites["mappedArguments"];
-	readonly visits: number;
-	readonly bytes: number;
+	readonly #readPhis: (() => PhiIndex) | undefined;
+	#joins: Map<number, SourceSet> | undefined;
+	#joinVisits = 0;
+	#joinBytes = 0;
+	#bindings: BindingSites | undefined;
 
-	constructor(
-		ir: FamilyIr,
-		joins: ReadonlyMap<number, SourceSet>,
-		bindings: BindingSites,
-		visits: number,
-		bytes: number,
-	) {
+	constructor(ir: FamilyIr, readPhis?: () => PhiIndex) {
 		this.#ir = ir;
-		this.#joins = joins;
-		this.#bindings = bindings;
-		this.captureReads = bindings.reads;
-		this.contextReads = bindings.contextReads;
-		this.contextWrites = bindings.contextWrites;
-		this.mappedArguments = bindings.mappedArguments;
-		this.visits = visits;
-		this.bytes = bytes;
+		this.#readPhis = readPhis;
+	}
+
+	get visits(): number {
+		return this.#joinVisits + (this.#bindings?.visits ?? 0);
+	}
+
+	get bytes(): number {
+		return 80 + this.#joinBytes + (this.#bindings?.bytes ?? 0);
+	}
+
+	get captureReads(): BindingSites["reads"] {
+		return hasFamilyFlag(this.#ir, FamilyFlag.captureReads)
+			? this.#bindingSites().reads
+			: EMPTY;
+	}
+
+	get contextReads(): BindingSites["contextReads"] {
+		return hasFamilyFlag(this.#ir, FamilyFlag.contextAccesses)
+			? this.#bindingSites().contextReads
+			: EMPTY;
+	}
+
+	get contextWrites(): BindingSites["contextWrites"] {
+		return hasFamilyFlag(this.#ir, FamilyFlag.contextAccesses)
+			? this.#bindingSites().contextWrites
+			: EMPTY;
+	}
+
+	get mappedArguments(): BindingSites["mappedArguments"] {
+		return hasFamilyFlag(this.#ir, FamilyFlag.contextAccesses)
+			? this.#bindingSites().mappedArguments
+			: EMPTY;
+	}
+
+	#bindingSites(): BindingSites {
+		if (this.#bindings !== undefined) return this.#bindings;
+		const bindings = bindingSites(this.#ir);
+		observeWork?.("sources.bindings", bindings.visits, bindings.bytes);
+		return (this.#bindings = bindings);
 	}
 
 	of(value: number): SourceSet;
@@ -247,14 +286,28 @@ export class ValueSources {
 	of(value: number, revisits?: OptionalRevisits): SourceSet | undefined {
 		const { op, a, b, operands, length } = this.#ir;
 		for (;;) {
-			const joined = this.#joins.get(value);
-			const cost = joined?.overflow
-				? SOURCE_ALTERNATIVES + 1
-				: Math.max(1, joined?.members.length ?? 1);
-			if (revisits?.spend(cost) === false) return undefined;
-			if (joined !== undefined) return joined;
-			if (value < 0 || value >= length) return UNKNOWN;
+			if (revisits !== undefined && revisits.left < 1) return undefined;
+			if (value < 0 || value >= length) {
+				revisits?.spend();
+				return UNKNOWN;
+			}
 			const operation = op[value]!;
+			if (operation === Op.Phi) {
+				const joins = (this.#joins ??= new Map<number, SourceSet>());
+				let joined = joins.get(value);
+				if (joined === undefined) {
+					const cost = gatherSources(this.#ir, this.#readPhis!(), value, joins);
+					observeWork?.("sources.joins", cost.visits, cost.bytes);
+					this.#joinVisits += cost.visits;
+					this.#joinBytes += cost.bytes;
+					joined = joins.get(value)!;
+				}
+				const cost = joined.overflow
+					? SOURCE_ALTERNATIVES + 1
+					: Math.max(1, joined.members.length);
+				return revisits?.spend(cost) === false ? undefined : joined;
+			}
+			revisits?.spend();
 			if (operation === Op.Runtime && a[value] === REQUIRE_THIS) {
 				value = operands[b[value]!]!;
 				continue;
@@ -267,47 +320,31 @@ export class ValueSources {
 	}
 
 	isJoin(value: number): boolean {
-		return this.#joins.has(value);
+		return this.#readPhis !== undefined && this.#ir.op[value] === Op.Phi;
 	}
 
 	captures(binding: string): ReadonlyArray<CaptureWrite> {
-		return this.#bindings.captures.get(binding) ?? EMPTY;
+		if (lacksFamilyFlag(this.#ir, FamilyFlag.captureStores)) return EMPTY;
+		return this.#bindingSites().captures.get(binding) ?? EMPTY;
 	}
 
 	captureAt(vector: number, binding: string): CaptureWrite | undefined {
-		return this.#bindings.vectors.get(vector)?.get(binding);
+		if (lacksFamilyFlag(this.#ir, FamilyFlag.captureStores)) return undefined;
+		return this.#bindingSites().vectors.get(vector)?.get(binding);
 	}
 }
 
-/**
- * Solve copies as a finite union. A loop carries the origins of its entering values. A
- * component with no incoming source is unknown, including to a join reached from it.
- */
-export function buildValueSources(ir: FamilyIr, phis: PhiIndex): ValueSources {
-	const joins = new Map<number, SourceSet>();
+function bindingSites(ir: FamilyIr): BindingSites {
 	const captures = new Map<string, Array<CaptureWrite>>();
 	const vectors = new Map<number, Map<string, CaptureWrite | undefined>>();
 	const reads: Array<number> = [];
 	const contextReads: Array<readonly [slot: number, site: number]> = [];
 	const contextWrites: Array<ContextWrite> = [];
 	const mappedArguments: Array<number> = [];
-	const copies = new Map<number, Int32Array>();
-	let visits = 0;
-	let bytes = 240;
-	const scans =
-		phis.phiValues.length > 0 ||
-		hasFamilyFlag(ir, FamilyFlag.captureReads) ||
-		hasFamilyFlag(ir, FamilyFlag.captureStores) ||
-		!lacksFamilyFlag(ir, FamilyFlag.runtime);
-	for (let site = 0; scans && site < ir.length; site++) {
-		visits++;
+	let visits = ir.length;
+	let bytes = 160;
+	for (let site = 0; site < ir.length; site++) {
 		switch (ir.op[site]) {
-			case Op.Phi:
-				copies.set(
-					site,
-					phis.phiValues.subarray(phis.phiStart[site], phis.phiStart[site + 1]),
-				);
-				break;
 			case Op.CaptureRead:
 				reads.push(site);
 				bytes += 8;
@@ -358,74 +395,117 @@ export function buildValueSources(ir: FamilyIr, phis: PhiIndex): ValueSources {
 			}
 		}
 	}
+	return {
+		captures,
+		vectors,
+		reads,
+		contextReads,
+		contextWrites,
+		mappedArguments,
+		visits,
+		bytes:
+			bytes +
+			contextReads.length * 32 +
+			contextWrites.length * 72 +
+			mappedArguments.length * 8,
+	};
+}
+
+export function buildValueSources(
+	analysis: Pick<FamilyAnalysis, "ir" | "readLater">,
+): ValueSources {
+	const { ir } = analysis;
+	return new ValueSources(
+		ir,
+		hasFamilyFlag(ir, FamilyFlag.phis) ? analysis.readLater("phis") : undefined,
+	);
+}
+
+/** Settles the queried join and the joins that feed it as a bounded union. */
+function gatherSources(
+	ir: FamilyIr,
+	{ phiStart, phiValues }: PhiIndex,
+	root: number,
+	joins: Map<number, SourceSet>,
+): { visits: number; bytes: number } {
+	let visits = 0;
+	let bytes = 0;
+	const pending = new Set([root]);
 	const users = new Map<number, Array<number>>();
 	const atoms = new Map<number, ValueSource>();
 	const known = new Map<number, Map<number, ValueSource>>();
 	const work = new Set<number>();
 	const unknown = new Set<number>();
-	for (const [site, inputs] of copies) {
+	const saturated = new Set<number>();
+	const merge = (into: Map<number, ValueSource>, from: Iterable<ValueSource>) => {
+		for (const origin of from) {
+			into.set(origin.site, origin);
+			if (into.size > SOURCE_ALTERNATIVES) return true;
+		}
+		return false;
+	};
+	for (const site of pending) {
 		const members = new Map<number, ValueSource>();
 		known.set(site, members);
-		for (const operand of inputs) {
+		for (let at = phiStart[site]!; at < phiStart[site + 1]!; at++) {
 			visits++;
-			const input = checkedReceiver(ir, operand);
-			if (copies.has(input)) {
-				const next = users.get(input);
-				if (next === undefined) users.set(input, [site]);
-				else next.push(site);
-			} else if (members.size <= SOURCE_ALTERNATIVES) {
+			const input = checkedReceiver(ir, phiValues[at]!);
+			if (phiStart[input] !== phiStart[input + 1]) {
+				const cached = joins.get(input);
+				if (cached !== undefined) {
+					if (cached.unknown) unknown.add(site);
+					if (cached.overflow || (!saturated.has(site) && merge(members, cached.members)))
+						saturated.add(site);
+				} else {
+					pending.add(input);
+					const next = users.get(input);
+					if (next === undefined) users.set(input, [site]);
+					else next.push(site);
+				}
+			} else if (!saturated.has(site)) {
 				let origin = atoms.get(input);
 				if (origin === undefined) atoms.set(input, (origin = directSource(ir, input)));
 				if (origin.kind === "opaque") unknown.add(site);
-				else members.set(input, origin);
+				else {
+					members.set(input, origin);
+					if (members.size > SOURCE_ALTERNATIVES) saturated.add(site);
+				}
 			}
 		}
-		if (members.size > 0) work.add(site);
+		if (members.size > 0 || saturated.has(site)) work.add(site);
 	}
 	for (const site of work) {
 		work.delete(site);
 		const members = known.get(site)!;
+		const overflow = saturated.has(site);
 		for (const next of users.get(site) ?? EMPTY) {
 			visits++;
+			if (saturated.has(next)) continue;
 			const to = known.get(next)!;
-			if (to.size > SOURCE_ALTERNATIVES) continue;
 			const before = to.size;
-			for (const [input, origin] of members) {
-				to.set(input, origin);
-				if (to.size > SOURCE_ALTERNATIVES) break;
-			}
-			if (before !== to.size) work.add(next);
+			if (overflow || merge(to, members.values())) saturated.add(next);
+			if (before !== to.size || saturated.has(next)) work.add(next);
 		}
 	}
 	for (const [site, members] of known)
-		if (members.size === 0 || members.size > SOURCE_ALTERNATIVES) unknown.add(site);
+		if (members.size === 0 || saturated.has(site)) unknown.add(site);
 	for (const site of unknown)
 		for (const next of users.get(site) ?? EMPTY) {
 			visits++;
 			unknown.add(next);
 		}
 	for (const [site, members] of known) {
-		const found =
-			members.size > SOURCE_ALTERNATIVES
-				? OVERFLOW
-				: {
-						members: [...members.values()].sort((one, other) => one.site - other.site),
-						unknown: unknown.has(site),
-						overflow: false,
-					};
+		const found = saturated.has(site)
+			? OVERFLOW
+			: {
+					members: [...members.values()].sort((one, other) => one.site - other.site),
+					unknown: unknown.has(site),
+					overflow: false,
+				};
 		joins.set(site, found);
 		bytes += 64 + found.members.length * 40;
 	}
-	return new ValueSources(
-		ir,
-		joins,
-		{ captures, vectors, reads, contextReads, contextWrites, mappedArguments },
-		visits,
-		bytes +
-			contextReads.length * 32 +
-			contextWrites.length * 72 +
-			mappedArguments.length * 8,
-	);
+	return { visits, bytes };
 }
 
 export const Fate = {
@@ -455,6 +535,10 @@ export const Fate = {
 	yields: 1 << 23,
 } as const;
 
+// Each filed use puts its fate flags in the low bits and its helper operand contract above them.
+const FATE_BITS = 24;
+const FATE_MASK = (1 << FATE_BITS) - 1;
+
 export interface ValueUse {
 	readonly site: number;
 	readonly slot: OperandSlot;
@@ -482,26 +566,26 @@ function helperFlags(operand: number, effects: number): number {
 }
 
 function helperOperand(ir: FamilyIr, site: number, op: number, slot: number): number {
-	const position = slot - ir.b[site]!;
-	if (op === Op.Runtime) return operandUse(ir.a[site]!, position);
-	if (op === Op.BuiltinCall) return builtinOperandUse(ir.a[site]!, position);
+	if (op === Op.Runtime) return operandUse(ir.a[site]!, slot - ir.b[site]!);
+	if (op === Op.BuiltinCall) return builtinOperandUse(ir.a[site]!, slot - ir.b[site]!);
 	if (op === Op.MathCall)
-		return ir.fixedBuiltins ? builtinOperandUse(ir.a[site]!, position) : ANY_OPERAND;
+		return ir.fixedBuiltins
+			? builtinOperandUse(ir.a[site]!, slot - ir.b[site]!)
+			: ANY_OPERAND;
 	return 0;
 }
 
 function callArgument(ir: FamilyIr, site: number, op: number, slot: number): number {
 	if (slot < 0) return -1;
-	const entry = slot - ir.b[site]!;
 	switch (op) {
 		case Op.Call:
 		case Op.CallValue:
-			return entry;
+			return slot - ir.b[site]!;
 		case Op.CallMethod:
 		case Op.GuardedCallValue:
-			return entry - 1;
+			return slot - ir.b[site]! - 1;
 		case Op.GuardedCallMethod:
-			return entry - 2;
+			return slot - ir.b[site]! - 2;
 		default:
 			return -1;
 	}
@@ -645,36 +729,19 @@ export class ValueFates {
 	readonly #ir: FamilyIr;
 	readonly #userStart: Int32Array;
 	readonly #users: Int32Array;
-	readonly #slots: Int32Array;
-	readonly #flags: Int32Array;
-	readonly #arguments: Int32Array;
-	readonly #operands: Uint8Array;
-	readonly #names = new Map<number, string>();
-	readonly #longLists = new Map<number, Map<number, Array<number>>>();
-	readonly #takers: Int32Array;
-	readonly #takerStart: Int32Array;
-	#bytes: number;
+	readonly #readTakers: (() => TakerIndex) | undefined;
+	#transfers: Pick<TakerIndex, "takers" | "takerStart"> | undefined;
+	#rows: Int32Array | undefined;
+	#names: Map<number, string> | undefined;
+	#longLists: Map<number, Map<number, Array<number>>> | undefined;
+	#bytes = 144;
 
-	constructor(ir: FamilyIr, uses: UseIndex, takers: TakerIndex | undefined) {
+	constructor(ir: FamilyIr, uses: UseIndex, readTakers: (() => TakerIndex) | undefined) {
 		this.#ir = ir;
 		this.#userStart = uses.userStart.slice();
 		this.#users = uses.users.slice();
-		this.#slots = new Int32Array(uses.users.length);
-		this.#flags = new Int32Array(uses.users.length);
-		this.#arguments = new Int32Array(uses.users.length);
-		this.#operands = new Uint8Array(uses.users.length);
-		this.#takers = takers?.takers.slice() ?? NO_TAKERS;
-		this.#takerStart = takers?.takerStart.slice() ?? NO_TAKERS;
-		this.#bytes =
-			256 +
-			this.#userStart.byteLength +
-			this.#users.byteLength +
-			this.#slots.byteLength +
-			this.#flags.byteLength +
-			this.#arguments.byteLength +
-			this.#operands.byteLength +
-			this.#takers.byteLength +
-			this.#takerStart.byteLength;
+		this.#bytes += this.#userStart.byteLength + this.#users.byteLength;
+		this.#readTakers = readTakers;
 	}
 
 	get bytes(): number {
@@ -682,26 +749,37 @@ export class ValueFates {
 	}
 
 	*of(value: number): Iterable<ValueUse> {
+		const first = this.#userStart[value]!;
 		const end = this.#userStart[value + 1]!;
-		for (let at = this.#userStart[value]!; at < end; at++) {
-			const site = this.#users[at]!;
-			if (this.#flags[at] === 0) this.#file(value, site, at, end);
-			const slot = this.#slots[at]!;
-			const flags = this.#flags[at]!;
+		if (!(first < end)) return;
+		const rows = (this.#rows ??= this.#makeRows());
+		for (let at = first; at < end; at++) {
+			const row = at * 3;
+			if (rows[row] === 0) this.#file(value, this.#users[at]!, at, end);
+			const flags = rows[row]! & FATE_MASK;
+			const slot = rows[row + 1]!;
 			yield {
-				site,
+				site: this.#users[at]!,
 				slot: slot === A ? "a" : slot === B ? "b" : slot === C ? "c" : { list: slot },
 				flags,
-				name: (flags & (Fate.read | Fate.write)) === 0 ? undefined : this.#names.get(at),
-				argument: this.#arguments[at]!,
-				operand: this.#operands[at]!,
+				name: (flags & (Fate.read | Fate.write)) === 0 ? undefined : this.#names?.get(at),
+				argument: rows[row + 2]!,
+				operand: rows[row]! >>> FATE_BITS,
 			};
 		}
+	}
+
+	#makeRows(): Int32Array {
+		const rows = new Int32Array(this.#users.length * 3);
+		this.#bytes += rows.byteLength;
+		observeWork?.("fates.rows", 0, rows.byteLength);
+		return rows;
 	}
 
 	#file(value: number, site: number, at: number, end: number): void {
 		const { op, a, b, c, operands } = this.#ir;
 		const code = op[site]!;
+		observeWork?.("fates.uses", 1, 0);
 		const shape = OPERAND_SHAPE[code]!;
 		// The use index lists repeated occurrences in operand order.
 		if ((shape & OperandColumn.a) !== 0 && a[site] === value)
@@ -729,24 +807,26 @@ export class ValueFates {
 		const ir = this.#ir;
 		const operand = helperOperand(ir, site, op, slot);
 		const flags = flagsOf(ir, site, op, slot, operand);
-		if ((flags & (Fate.read | Fate.write)) !== 0) {
-			const name =
-				op === Op.Runtime && ir.a[site] === DEFINE_FIELD && slot === ir.b[site]
+		const name =
+			(flags & (Fate.read | Fate.write)) === 0
+				? undefined
+				: op === Op.Runtime && ir.a[site] === DEFINE_FIELD && slot === ir.b[site]
 					? definedFieldName(ir, site)
 					: accessedField(ir, site, op);
-			if (name !== undefined) {
-				this.#names.set(at, name);
-				this.#bytes += 48 + 2 * name.length;
-			}
+		if (name !== undefined) {
+			(this.#names ??= new Map<number, string>()).set(at, name);
+			this.#bytes += 48 + 2 * name.length;
 		}
-		this.#slots[at] = slot;
-		this.#flags[at] = flags;
-		this.#arguments[at] = callArgument(ir, site, op, slot);
-		this.#operands[at] = operand;
+		const rows = this.#rows!;
+		const row = at * 3;
+		rows[row] = flags | (operand << FATE_BITS);
+		rows[row + 1] = slot;
+		rows[row + 2] = callArgument(ir, site, op, slot);
 	}
 
 	#longList(site: number, first: number, length: number): Map<number, Array<number>> {
-		const known = this.#longLists.get(site);
+		const lists = (this.#longLists ??= new Map<number, Map<number, Array<number>>>());
+		const known = lists.get(site);
 		if (known !== undefined) return known;
 		const { operands } = this.#ir;
 		const slots = new Map<number, Array<number>>();
@@ -756,8 +836,10 @@ export class ValueFates {
 			if (positions === undefined) slots.set(value, [slot]);
 			else positions.push(slot);
 		}
-		this.#longLists.set(site, slots);
-		this.#bytes += 64 + slots.size * 64 + length * 8;
+		lists.set(site, slots);
+		const bytes = 64 + slots.size * 64 + length * 8;
+		this.#bytes += bytes;
+		observeWork?.("fates.uses", length, bytes);
 		return slots;
 	}
 
@@ -770,19 +852,32 @@ export class ValueFates {
 	}
 
 	takers(value: number): Int32Array {
-		return this.#takers.length === 0
-			? this.#takers
-			: this.#takers.subarray(this.#takerStart[value], this.#takerStart[value + 1]);
+		if (this.#readTakers === undefined) return NO_TAKERS;
+		let transfers = this.#transfers;
+		if (transfers === undefined) {
+			const { takers, takerStart } = this.#readTakers();
+			transfers = this.#transfers = {
+				takers: takers.slice(),
+				takerStart: takerStart.slice(),
+			};
+			const bytes = takers.byteLength + takerStart.byteLength;
+			this.#bytes += bytes;
+			observeWork?.("fates.transfers", 0, bytes);
+		}
+		const { takers, takerStart } = transfers;
+		return takers.length === 0
+			? takers
+			: takers.subarray(takerStart[value], takerStart[value + 1]);
 	}
 }
 
 export function buildValueFates(
-	analysis: Pick<FamilyAnalysis, "ir" | "uses" | "takers">,
+	analysis: Pick<FamilyAnalysis, "ir" | "uses" | "readLater">,
 ): ValueFates {
 	const { ir, uses } = analysis;
 	const transfers =
 		hasFamilyFlag(ir, FamilyFlag.phis) || hasFamilyFlag(ir, FamilyFlag.suspend);
-	return new ValueFates(ir, uses, transfers ? analysis.takers : undefined);
+	return new ValueFates(ir, uses, transfers ? analysis.readLater("takers") : undefined);
 }
 
 interface CapturingFamily {

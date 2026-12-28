@@ -6,6 +6,7 @@ import {
 	checkKeptAnswers,
 	FamilyAnalysis,
 	observeAnalyses,
+	observeAnalysisStorage,
 } from "../../../src/compiler/analysis.ts";
 import type {
 	AnalysisConsumer,
@@ -22,6 +23,7 @@ import type { FamilyIr } from "../../../src/compiler/ir.ts";
 import { observeStages } from "../../../src/compiler/profile.ts";
 import { observeRecords } from "../../../src/compiler/records.ts";
 import { pathsOf, RUNTIME, UNKNOWN } from "../../../src/compiler/runtime-operations.ts";
+import { observeValueWork } from "../../../src/compiler/value-answers.ts";
 import { ANY } from "../../../src/compiler/value-types.ts";
 import { build } from "../../../src/driver/build.ts";
 
@@ -65,6 +67,41 @@ if (entry === undefined)
 
 type Row = QuestionCounts & { revisions: number; repeated: number };
 const rows = new Map<`${AnalysisConsumer}.${Question}`, Row>();
+const storage: Record<
+	string,
+	{
+		count: number;
+		copiedBytes: number;
+		keptBytes: number;
+		waitTotal: number;
+		longestWait: number;
+	}
+> = {};
+observeAnalysisStorage((consumer, question, event, copied, owned, producer, age = 0) => {
+	const path =
+		event === "read"
+			? `${producer ?? "rewrite/verifier"} -> ${consumer}`
+			: (consumer ?? "rewrite/verifier");
+	const row = (storage[`${question} ${event} ${path}`] ??= {
+		count: 0,
+		copiedBytes: 0,
+		keptBytes: 0,
+		waitTotal: 0,
+		longestWait: 0,
+	});
+	row.count++;
+	row.copiedBytes += copied;
+	row.keptBytes += owned;
+	row.waitTotal += age;
+	row.longestWait = Math.max(row.longestWait, age);
+});
+const valueWork: Record<string, { requests: number; visits: number; bytes: number }> = {};
+observeValueWork((what, visits, bytes) => {
+	const row = (valueWork[what] ??= { requests: 0, visits: 0, bytes: 0 });
+	row.requests++;
+	row.visits += visits;
+	row.bytes += bytes;
+});
 const rebuilds: Record<string, number> = {};
 const computed = new WeakMap<FamilyIr, Set<Question>>();
 let peakLiveBytes = 0;
@@ -194,6 +231,8 @@ try {
 }
 // The counts below ask analyses of their own, which are no part of the build.
 observeAnalyses(undefined);
+observeAnalysisStorage(undefined);
+observeValueWork(undefined);
 observeStages(undefined);
 
 const operations: Tally = {};
@@ -238,6 +277,9 @@ function largest(tally: Tally, shown = 40): Tally {
 const tables = {
 	questions: Object.fromEntries(rows),
 	rebuilds,
+	storage,
+	valueWork,
+	reused: counters?.reused ?? {},
 	lost: counters?.lost ?? {},
 	restarts: counters?.restarts ?? {},
 	peakLiveBytes,

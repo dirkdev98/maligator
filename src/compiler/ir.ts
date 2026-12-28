@@ -498,11 +498,14 @@ export const FamilyFlag = {
 	conversions: 35,
 	/** What `mayThrow` holds for. */
 	throws: 36,
+	/** Context reads, writes and mapped arguments that can share a context. */
+	contextAccesses: 37,
+	branches: 38,
 } as const;
 
 export type FamilyFlag = (typeof FamilyFlag)[keyof typeof FamilyFlag];
 
-const CENSUS_SIZE = FamilyFlag.throws + 1;
+const CENSUS_SIZE = FamilyFlag.branches + 1;
 
 interface FamilyFacts {
 	/** Per `FamilyFlag`: how many there are. One column, as most families are small and stay. */
@@ -1652,21 +1655,21 @@ function routeEdges(draft: Draft, start: number): number {
 	return routes;
 }
 
-const CLASSES_SHIFT = 3;
-
 /**
- * Rows of the classes that an operation counts for, each up to a zero: a row per opcode, then
- * one per `Runtime` operation. No operation counts for `phiArguments`, whose place is zero.
+ * A word per opcode, followed by a word per runtime operation. Each six-bit field
+ * holds one class; zero ends the word. Phi arguments are counted on the edges.
  */
 export const CENSUS_CLASSES = (() => {
-	const rows = new Uint8Array((LAST_OP + 1 + RUNTIME.length) << CLASSES_SHIFT);
+	const rows = new Uint32Array(LAST_OP + 1 + RUNTIME.length);
 	const join = (row: number, flag: FamilyFlag) => {
-		let at = row << CLASSES_SHIFT;
-		while (rows[at] !== 0) at++;
-		rows[at] = flag;
+		const previous = rows[row]!;
+		if (flag === 0 || flag > 63 || previous >>> 24 !== 0)
+			throw new Error("the operation's classes do not fit its census row");
+		rows[row] = (previous << 6) | flag;
 	};
 	const ops: ReadonlyArray<readonly [FamilyFlag, ReadonlyArray<OpCode>]> = [
 		[FamilyFlag.phis, [Op.Phi]],
+		[FamilyFlag.branches, [Op.Branch]],
 		[FamilyFlag.handlers, [Op.Check, Op.Exception]],
 		[FamilyFlag.await, [Op.Await]],
 		[FamilyFlag.suspend, [Op.Suspend]],
@@ -1735,19 +1738,26 @@ export const CENSUS_CLASSES = (() => {
 				break;
 			}
 		if (mayThrow(Op.Runtime)) join(row, FamilyFlag.throws);
+		if (
+			name === "initializeContext" ||
+			name === "assignContext" ||
+			name === "readContext" ||
+			name === "rawContext" ||
+			name === "argumentsObject"
+		)
+			join(row, FamilyFlag.contextAccesses);
 	}
 	return rows;
 })();
 
-/** Where the row of `CENSUS_CLASSES` starts for an operation with `a` as its first column. */
-export function classesOf(op: number, a: number): number {
-	return (op === Op.Runtime ? LAST_OP + 1 + a : op) << CLASSES_SHIFT;
-}
-
 /** Counts an operation in `census`, or takes it out with -1 for `by`. */
 function tally(census: Int32Array, op: number, a: number, by = 1): void {
-	for (let at = classesOf(op, a); CENSUS_CLASSES[at]! > 0; at++)
-		census[CENSUS_CLASSES[at]!]! += by;
+	for (
+		let classes = CENSUS_CLASSES[op === Op.Runtime ? LAST_OP + 1 + a : op]!;
+		classes !== 0;
+		classes >>>= 6
+	)
+		census[classes & 63]! += by;
 }
 
 /**
@@ -1896,7 +1906,13 @@ export function layOut(
 		const row = index << Row.shift;
 		const code = rows[row]!;
 		outOp[at] = code;
-		tally(census, code, rows[row + Row.a]!);
+		for (
+			let classes =
+				CENSUS_CLASSES[code === Op.Runtime ? LAST_OP + 1 + rows[row + Row.a]! : code]!;
+			classes !== 0;
+			classes >>>= 6
+		)
+			census[classes & 63]!++;
 		outPosition[at] = rows[row + Row.position]!;
 		// Its fields hold what the draft needs to know of it.
 		if (code === Op.Phi) continue;
@@ -2332,23 +2348,30 @@ export function toGraph(ir: FamilyIr): Graph {
  */
 export function rewrittenOperations(ir: FamilyIr, graph: Graph): Array<number> {
 	const found: Array<number> = [];
-	const readsTheSame = (index: number) => {
-		if ((OPERAND_SHAPE[ir.op[index]!]! & LIST) === 0)
-			return graph.b[index] === ir.b[index];
-		const from = ir.b[index]!;
-		const to = graph.b[index]!;
-		for (let entry = 0; entry < ir.c[index]!; entry++)
-			if (graph.operands[to + entry] !== ir.operands[from + entry]) return false;
-		return true;
-	};
-	for (let index = 0; index < ir.length; index++)
+	const { op, a, b, c, operands } = ir;
+	for (let index = 0; index < ir.length; index++) {
+		const code = op[index]!;
+		const count = c[index]!;
 		if (
-			graph.op[index] !== ir.op[index] ||
-			graph.a[index] !== ir.a[index] ||
-			graph.c[index] !== ir.c[index] ||
-			!readsTheSame(index)
-		)
+			graph.op[index] !== code ||
+			graph.a[index] !== a[index] ||
+			graph.c[index] !== count
+		) {
 			found.push(index);
+			continue;
+		}
+		const from = b[index]!;
+		const to = graph.b[index]!;
+		if ((OPERAND_SHAPE[code]! & LIST) === 0) {
+			if (from !== to) found.push(index);
+			continue;
+		}
+		for (let entry = 0; entry < count; entry++)
+			if (graph.operands[to + entry] !== operands[from + entry]) {
+				found.push(index);
+				break;
+			}
+	}
 	return found;
 }
 

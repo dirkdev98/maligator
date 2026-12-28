@@ -121,6 +121,20 @@ test("loose equality can convert an object where strict equality observes it", (
 	expect(loose?.flags).toBe(Fate.identity | Fate.converts);
 });
 
+test("a fate answer can first follow a phi after its producer finishes", () => {
+	const ir = family("export function f(test, x, y) { return [test ? x : y]; }");
+	const other = family("export function f(a) { return [a, a, a, a]; }");
+	const value = ir.op.findIndex((op, site) => op === Op.Param && ir.a[site] === 1);
+	const producer = FamilyAnalysis.begin(ir, "calls");
+	const answer = FamilyAnalysis.answer(ir, "calls", "fates");
+	producer.finish();
+
+	const unrelated = FamilyAnalysis.begin(other, "optimize");
+	expect(unrelated.uses.users.length).toBeGreaterThan(0);
+	expect([...answer.takers(value)]).toEqual([arrayResult(ir)]);
+	unrelated.finish();
+});
+
 test("a builtin that reads its receiver does not retain it", () => {
 	const ir = family("export function f(value, callback) { return callback(value); }");
 	const call = ir.op.indexOf(Op.CallValue);

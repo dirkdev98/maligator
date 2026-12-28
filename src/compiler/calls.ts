@@ -694,7 +694,7 @@ class CallOrigins {
 		if (active === undefined) this.#active.set(body, (active = new Set()));
 		if (active.has(value)) return NONE;
 		const local = this.#sourcesOf(body);
-		if (budget !== undefined && local.isJoin(value) && !this.#joinsRead.has(body)) {
+		if (budget !== undefined && !this.#joinsRead.has(body) && local.isJoin(value)) {
 			if (!this.#pay(body.ir.blocks)) return NONE;
 			this.#joinsRead.add(body);
 		}
@@ -1184,6 +1184,7 @@ class CallOrigins {
 			if (
 				body.evaluates ||
 				(hasFamilyFlag(body.ir, FamilyFlag.rest) &&
+					hasFamilyFlag(body.ir, FamilyFlag.contextAccesses) &&
 					this.#sourcesOf(body).mappedArguments.length !== 0)
 			)
 				return undefined;

@@ -210,6 +210,98 @@ let counters:
 	  }
 	| undefined;
 
+type StorageEvent = "published" | "carried" | "read" | AnswerLoss;
+type ObserveStorage = (
+	consumer: AnalysisConsumer | undefined,
+	question: Question,
+	event: StorageEvent,
+	copied: number,
+	owned: number,
+	producer?: AnalysisConsumer,
+	publishedWhileWaiting?: number,
+) => void;
+
+let storageObserver: ObserveStorage | undefined;
+let storageOrdinal = 0;
+let published = new WeakMap<
+	object,
+	{
+		producer: AnalysisConsumer | undefined;
+		copied: number;
+		bytes: number;
+		ordinal: number;
+		read: boolean;
+	}
+>();
+
+/** Reports the storage published for another consumer and its first subsequent use. */
+export function observeAnalysisStorage(observe: ObserveStorage | undefined): void {
+	storageObserver = observe;
+	storageOrdinal = 0;
+	published = new WeakMap();
+}
+
+function readStored(
+	consumer: AnalysisConsumer | undefined,
+	question: Question,
+	answer: object,
+): void {
+	const first = published.get(answer);
+	if (first === undefined || first.read) return;
+	first.read = true;
+	storageObserver?.(
+		consumer,
+		question,
+		"read",
+		first.copied,
+		first.bytes,
+		first.producer,
+		storageOrdinal - first.ordinal,
+	);
+}
+
+function reportStored(
+	consumer: AnalysisConsumer | undefined,
+	answers: Answers,
+	taken: Answers,
+	kept: Answers,
+	freshColumns: boolean,
+): void {
+	if (storageObserver === undefined) return;
+	for (const question of QUESTION_NAMES) {
+		const answer = answers[question];
+		const saved = kept[question];
+		if (saved === undefined || answer === undefined) continue;
+		if (answer === taken[question]) {
+			storageObserver(consumer, question, "carried", 0, 0);
+			continue;
+		}
+		let copied = 0;
+		const rule = ruleOf(question);
+		rule.copy(answer, (column) => {
+			copied += column.byteLength;
+			return column;
+		});
+		const owned = rule.owns?.bytes(answer) ?? 0;
+		if (copied + owned === 0) continue;
+		const transferred = {
+			producer: consumer,
+			copied: freshColumns ? 0 : copied,
+			bytes: copied + owned,
+			ordinal: ++storageOrdinal,
+			read: false,
+		};
+		storageObserver(
+			consumer,
+			question,
+			"published",
+			transferred.copied,
+			transferred.bytes,
+		);
+		published.set(saved, transferred);
+	}
+}
+
 function count<Key extends string | number>(
 	counts: Partial<Record<Key, number>> | undefined,
 	key: Key,
@@ -316,6 +408,8 @@ interface Rule<Answer> {
 	build(analysis: FamilyAnalysis, alloc: Allocator, cost: Cost): Answer;
 	/** The answer with `column` applied to each typed array in it, always in the same order. */
 	copy(answer: Answer, column: Column): Answer;
+	/** Whether the next stage uses this after the current consumer finishes. */
+	readonly handoff?: (consumer: AnalysisConsumer) => boolean;
 	/** What still holds after a rewrite: the answer, a part to go on from, or undefined. */
 	keep(answer: Answer, change: Change): Answer | undefined;
 	/** For an answer that has storage of its own, which `copy` then leaves as it is. */
@@ -391,6 +485,7 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 			takers: column(takers),
 			takerJumps: column(takerJumps),
 		}),
+		handoff: (consumer) => consumer !== "optimize",
 		keep: keepTransfers,
 	},
 	blocks: {
@@ -491,12 +586,13 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 	},
 	sources: {
 		build(analysis, _alloc, cost) {
-			const sources = buildValueSources(analysis.ir, analysis.phis);
+			const sources = buildValueSources(analysis);
 			cost.visits += sources.visits;
 			cost.bytes += sources.bytes;
 			return sources;
 		},
 		copy: (sources) => sources,
+		handoff: (consumer) => consumer !== "optimize",
 		keep: keepAll,
 		owns: {
 			bytes: ({ bytes }) => bytes,
@@ -518,16 +614,16 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 	},
 	proofs: {
 		build: (analysis, alloc, cost) => findProofs(analysis.ir, analysis, alloc, cost),
-		copy: ({ testsKinds, ...facts }, column) => ({
-			conditions: column(facts.conditions),
-			factStart: column(facts.factStart),
-			factValues: column(facts.factValues),
-			factBlocks: column(facts.factBlocks),
-			factTests: column(facts.factTests),
-			factKinds: column(facts.factKinds),
-			factRelations: column(facts.factRelations),
-			factOthers: column(facts.factOthers),
-			testsKinds,
+		copy: (proofs, column) => ({
+			conditions: column(proofs.conditions),
+			factStart: column(proofs.factStart),
+			factValues: column(proofs.factValues),
+			factBlocks: column(proofs.factBlocks),
+			factTests: column(proofs.factTests),
+			factKinds: column(proofs.factKinds),
+			factRelations: column(proofs.factRelations),
+			factOthers: column(proofs.factOthers),
+			testsKinds: proofs.testsKinds,
 		}),
 		// A test that reads another value, and a branch with another test, are as good as new, and
 		// a layout moves the operations that all of it names. Finding them again is one look at
@@ -573,8 +669,6 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 };
 
 const QUESTION_NAMES = Object.keys(QUESTIONS) as ReadonlyArray<Question>;
-
-const OWNERS = QUESTION_NAMES.filter((question) => ruleOf(question).owns !== undefined);
 
 /** The rule of a question that the code asking for it doesn't know. */
 function ruleOf(question: Question): Rule<unknown> {
@@ -660,24 +754,36 @@ interface Waiting {
  */
 const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 
-/** The answers of revisions whose next consumer has not begun, as copies off the buffer. */
-let waiting = new WeakMap<FamilyIr, Waiting>();
+interface WaitingBatch {
+	entries: WeakMap<FamilyIr, Waiting> | undefined;
+	bytes: number;
+}
+
+const WAITING_BATCH_BYTES = MAX_WAITING_BYTES / 16;
+const waiting = new WeakMap<FamilyIr, WaitingBatch>();
+const waitingBatches: Array<WaitingBatch> = [];
 let waitingBytes = 0;
 
-/**
- * `answers` with what `column` makes of their columns. Those that are in `taken` as well stay
- * as they are.
- */
-function mapColumns(answers: Answers, taken: Answers, column: Column): Answers {
-	const mapped: Record<Question, unknown> = noAnswers();
-	for (const question of QUESTION_NAMES) {
-		const answer = answers[question];
-		mapped[question] =
-			answer === undefined || answer === taken[question]
-				? answer
-				: ruleOf(question).copy(answer, column);
+function waitingFor(ir: FamilyIr): Waiting | undefined {
+	return waiting.get(ir)?.entries?.get(ir);
+}
+
+function leaveWaiting(ir: FamilyIr, answer: Waiting): void {
+	const { bytes } = answer;
+	while (waitingBytes + bytes > MAX_WAITING_BYTES) {
+		const oldest = waitingBatches.shift()!;
+		waitingBytes -= oldest.bytes;
+		oldest.entries = undefined;
 	}
-	return mapped as Answers;
+	let batch = waitingBatches.at(-1);
+	if (batch === undefined || batch.bytes + bytes > WAITING_BATCH_BYTES) {
+		batch = { entries: new WeakMap(), bytes: 0 };
+		waitingBatches.push(batch);
+	}
+	batch.entries!.set(ir, answer);
+	waiting.set(ir, batch);
+	batch.bytes += bytes;
+	waitingBytes += bytes;
 }
 
 /** Where a column of this type can start in a buffer of which `used` bytes are taken. */
@@ -688,48 +794,61 @@ function alignedTo(view: { readonly BYTES_PER_ELEMENT: number }, used: number): 
 /**
  * Keeps `answers` for the next consumer of `ir`. What is in `taken`, which an earlier
  * consumer handed over, is off the worker's buffer already. Each other column is copied
- * into one new buffer of exactly their size, since thousands of small columns wait at once
- * and an allocation of its own would cost more than its copy. No two revisions share a
- * buffer, so taking the answers of one gives back all that they were charged for.
+ * into one new buffer of exactly their size. An aside already allocated its columns off
+ * scratch, so it leaves those columns where they are.
  */
-function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
+function wait(
+	ir: FamilyIr,
+	answers: Answers,
+	taken: Waiting,
+	from?: AnalysisConsumer,
+	freshColumns = false,
+	producer = from,
+): void {
 	let copied = 0;
-	mapColumns(answers, taken.answers, (view) => {
-		copied = alignedTo(view, copied) + view.byteLength;
+	let bytes = 0;
+	let retainsTaken = false;
+	let kept: Record<Question, unknown> = answers;
+	const columns: Array<Question> = [];
+	const size: Column = (view) => {
+		if (freshColumns) bytes += view.byteLength;
+		else copied = alignedTo(view, copied) + view.byteLength;
 		return view;
-	});
-	let owned = 0;
-	for (const question of OWNERS) {
+	};
+	for (const question of QUESTION_NAMES) {
 		const answer = answers[question];
-		if (answer !== undefined && answer !== taken.answers[question])
-			owned += ruleOf(question).owns!.bytes(answer);
+		if (answer === undefined) continue;
+		const rule = ruleOf(question);
+		if (from !== undefined && rule.handoff?.(from) === false) {
+			if (kept === answers) kept = { ...answers };
+			kept[question] = undefined;
+		} else if (answer === taken.answers[question]) {
+			retainsTaken = true;
+		} else if (rule.owns !== undefined) {
+			bytes += rule.owns.bytes(answer);
+		} else {
+			const before = copied;
+			rule.copy(answer, size);
+			if (copied !== before) columns.push(question);
+		}
 	}
-	const retainsTaken =
-		taken.bytes > 0 &&
-		QUESTION_NAMES.some(
-			(question) =>
-				answers[question] !== undefined && answers[question] === taken.answers[question],
-		);
-	const bytes = copied + owned + (retainsTaken ? taken.bytes : 0);
+	bytes += copied + (retainsTaken ? taken.bytes : 0);
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
-	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
-		waiting = new WeakMap();
-		waitingBytes = 0;
+	if (copied !== 0) {
+		if (kept === answers) kept = { ...answers };
+		const copies = new ArrayBuffer(copied);
+		let used = 0;
+		const copy: Column = (view) => {
+			const at = alignedTo(view, used);
+			used = at + view.byteLength;
+			return copyInto(copies, at, view);
+		};
+		for (const question of columns)
+			kept[question] = ruleOf(question).copy(answers[question], copy);
 	}
-	if (copied === 0) {
-		waiting.set(ir, { answers, bytes });
-		waitingBytes += bytes;
-		return;
-	}
-	const copies = new ArrayBuffer(copied);
-	let used = 0;
-	const kept = mapColumns(answers, taken.answers, (view) => {
-		const at = alignedTo(view, used);
-		used = at + view.byteLength;
-		return copyInto(copies, at, view);
-	});
-	waiting.set(ir, { answers: kept, bytes });
-	waitingBytes += bytes;
+	leaveWaiting(ir, { answers: kept as Answers, bytes });
+	if (storageObserver !== undefined)
+		reportStored(producer, answers, taken.answers, kept as Answers, freshColumns);
 }
 
 function copyInto<View extends Int32Array | Uint8Array | Float64Array>(
@@ -747,14 +866,16 @@ function copyInto<View extends Int32Array | Uint8Array | Float64Array>(
 	return copy;
 }
 
-function nothingWaited(): Waiting {
-	return { answers: noAnswers(), bytes: 0 };
-}
+const NO_WAITING: Waiting = { answers: NO_ANSWERS, bytes: 0 };
 
 function takeWaiting(ir: FamilyIr): Waiting {
-	const found = waiting.get(ir);
-	if (found === undefined) return nothingWaited();
+	const batch = waiting.get(ir);
+	const found = batch?.entries?.get(ir);
+	if (found === undefined) return NO_WAITING;
 	waiting.delete(ir);
+	batch!.entries!.delete(ir);
+	batch!.bytes -= found.bytes;
+	if (batch!.bytes === 0) waitingBatches.splice(waitingBatches.indexOf(batch!), 1);
 	waitingBytes -= found.bytes;
 	return found;
 }
@@ -831,6 +952,7 @@ export function checkKeptAnswers(on: boolean): void {
 	checksAnswers = on;
 }
 
+/** Whether independent checks are enabled for computed compiler answers. */
 export function checkingKeptAnswers(): boolean {
 	return checksAnswers;
 }
@@ -945,7 +1067,7 @@ export class FamilyAnalysis {
 	#laidOut:
 		| (Pick<Change, "changed"> & {
 				readonly ir: FamilyIr;
-				readonly places: Int32Array;
+				readonly places: Int32Array | undefined;
 		  })
 		| undefined;
 
@@ -1006,7 +1128,7 @@ export class FamilyAnalysis {
 		if (
 			dominators === undefined ||
 			live?.ir === ir ||
-			waiting.get(ir)?.answers.dominators !== undefined
+			waitingFor(ir)?.answers.dominators !== undefined
 		)
 			return;
 		const taken = takeWaiting(ir);
@@ -1025,7 +1147,7 @@ export class FamilyAnalysis {
 	): void {
 		if (from === to) return;
 		if (live?.ir === from) live.handOver();
-		if (!waiting.has(from)) return;
+		if (waitingFor(from) === undefined) return;
 		const taken = takeWaiting(from);
 		const change = changeInPlace(from, to, reason, changed, fresh);
 		const kept = retained(taken.answers, change);
@@ -1058,15 +1180,16 @@ export class FamilyAnalysis {
 		question: Asked,
 	): AnswerTypes[Asked] {
 		if (live?.ir === ir) return live.ask(question);
-		const left = waiting.get(ir)?.answers[question];
+		const left = waitingFor(ir)?.answers[question];
 		if (left !== undefined) {
 			count(counters?.reused, question);
+			if (storageObserver !== undefined) readStored(consumer, question, left);
 			return left;
 		}
 		const taken = takeWaiting(ir);
 		const aside = new FamilyAnalysis(ir, consumer, undefined, taken, undefined, fresh);
 		const answer = aside.ask(question);
-		wait(ir, aside.#handoffAnswers(), taken);
+		wait(ir, aside.#handoffAnswers(), taken, undefined, true, consumer);
 		const others = live === undefined ? 0 : live.#taken.bytes;
 		aside.#report("handed over", buffer.bytes + others + waitingBytes);
 		return answer;
@@ -1074,12 +1197,12 @@ export class FamilyAnalysis {
 
 	/** The answer to `question` that waits for the next consumer of `ir`, and stays there. */
 	static left<Asked extends Question>(ir: FamilyIr, question: Asked): Answers[Asked] {
-		return waiting.get(ir)?.answers[question];
+		return waitingFor(ir)?.answers[question];
 	}
 
 	/** Computes what waits for `ir` after a rewrite again and compares. */
 	static #check(ir: FamilyIr): void {
-		const kept = waiting.get(ir)?.answers;
+		const kept = waitingFor(ir)?.answers;
 		if (kept === undefined) return;
 		const again = FamilyAnalysis.#afresh(ir);
 		for (const question of QUESTION_NAMES) {
@@ -1100,7 +1223,7 @@ export class FamilyAnalysis {
 
 	/** An analysis that starts from nothing and that no observer hears of. */
 	static #afresh(ir: FamilyIr, revisits?: OptionalRevisits): FamilyAnalysis {
-		return new FamilyAnalysis(ir, undefined, revisits, nothingWaited(), undefined, fresh);
+		return new FamilyAnalysis(ir, undefined, revisits, NO_WAITING, undefined, fresh);
 	}
 
 	/**
@@ -1134,8 +1257,8 @@ export class FamilyAnalysis {
 			const kept = retained(answers, change);
 			recordInvalidation(answers, kept, change.reason);
 			if (change.reason !== "control flow") {
-				wait(ir, kept, this.#taken);
-				this.#taken = nothingWaited();
+				wait(ir, kept, this.#taken, undefined, false, this.#consumer);
+				this.#taken = NO_WAITING;
 				if (checksAnswers) FamilyAnalysis.#check(ir);
 			}
 		}
@@ -1165,14 +1288,19 @@ export class FamilyAnalysis {
 	): FamilyIr {
 		this.#assertLive();
 		const before = this.ir;
-		const places = this.#alloc.int32(graph.op.length);
+		const keepsTypes =
+			this.#answers.types !== undefined ||
+			this.#taken.answers.types !== undefined ||
+			this.#answers.speculativeTypes !== undefined ||
+			this.#taken.answers.speculativeTypes !== undefined;
+		const places = keepsTypes ? this.#alloc.int32(graph.op.length) : undefined;
 		const ir = compact(graph, replace, places);
 		this.#laidOut = {
 			ir,
 			places,
 			changed: () => {
 				// The kinds of a parameter are in the signature and not in its operation.
-				if (ir.signature !== before.signature) return undefined;
+				if (places === undefined || ir.signature !== before.signature) return undefined;
 				const found: Array<number> = [];
 				const add = (index: number) => {
 					if (places[index]! >= 0) found.push(places[index]!);
@@ -1198,9 +1326,9 @@ export class FamilyAnalysis {
 	/** Ends the analysis and leaves its answers to the revision's next consumer. */
 	handOver(): void {
 		this.#assertLive();
-		wait(this.ir, this.#handoffAnswers(), this.#taken);
+		wait(this.ir, this.#handoffAnswers(), this.#taken, this.#consumer);
 		// What this consumer took over waits again.
-		this.#taken = nothingWaited();
+		this.#taken = NO_WAITING;
 		this.#end("handed over");
 	}
 
@@ -1246,6 +1374,15 @@ export class FamilyAnalysis {
 			return NO_PHIS;
 		}
 		return this.#answers.phis ?? this.#compute("phis");
+	}
+
+	/** A value answer can first read a dependency after its analysis ends. */
+	readLater<Asked extends "phis" | "takers">(question: Asked): () => AnswerTypes[Asked] {
+		const { ir } = this;
+		const consumer = this.#consumer;
+		return consumer === undefined
+			? () => FamilyAnalysis.#afresh(ir).ask(question)
+			: () => FamilyAnalysis.answer(ir, consumer, question);
 	}
 
 	/** Visits the inputs of a phi in this revision. */
@@ -1368,12 +1505,16 @@ export class FamilyAnalysis {
 		const left = this.#taken.answers[question];
 		if (left?.kinds !== undefined && this.#revisits?.spend(left.revisits) !== false) {
 			count(counters?.reused, question);
+			if (storageObserver !== undefined) readStored(this.#consumer, question, left);
 			return (this.#answers[question] = left);
 		}
 		// Going on after a rewrite makes up for nothing that was lost.
 		const goesOn = left !== undefined && left.kinds === undefined;
 		if (!goesOn || this.#diary?.lost.get(question) === "too wide") this.#begin(question);
-		if (left !== undefined) count(counters?.restarts, question);
+		if (left !== undefined) {
+			count(counters?.restarts, question);
+			if (storageObserver !== undefined) readStored(this.#consumer, question, left);
+		}
 		const work = noWork();
 		const speculate = question === "speculativeTypes";
 		const quota = this.#revisits?.left;
@@ -1413,6 +1554,7 @@ export class FamilyAnalysis {
 			this.#assertLive();
 			revisits.spend(Math.min(left.revisits, revisits.left));
 			count(counters?.reused, "int32");
+			if (storageObserver !== undefined) readStored(this.#consumer, "int32", left);
 			return (this.#answers.int32 = left).values;
 		}
 		this.#begin("int32");
@@ -1437,6 +1579,7 @@ export class FamilyAnalysis {
 		) {
 			revisits.spend(left.revisits);
 			count(counters?.reused, "ranges");
+			if (storageObserver !== undefined) readStored(this.#consumer, "ranges", left);
 			return (this.#answers.ranges = left).facts;
 		}
 		this.#begin("ranges");
@@ -1462,14 +1605,22 @@ export class FamilyAnalysis {
 	/** Counts a request. For a diary only, as the passes ask in their hottest loops. */
 	#requested(question: Question): void {
 		this.#diary!.questions[question].requests++;
-		if (this.#answers[question] !== undefined) count(counters?.reused, question);
+		const answer = this.#answers[question];
+		if (answer !== undefined) {
+			count(counters?.reused, question);
+			if (storageObserver !== undefined && answer === this.#taken.answers[question])
+				readStored(this.#consumer, question, answer);
+		}
 	}
 
 	/** Runs before a computation asks for what it needs itself, so a rebuild names its cause. */
 	#begin(question: Question): void {
 		this.#assertLive();
 		const because = this.#diary?.lost.get(question);
-		if (because !== undefined) this.#diary!.rebuilt ??= { question, because };
+		if (because !== undefined) {
+			this.#diary!.rebuilt ??= { question, because };
+			storageObserver?.(this.#consumer, question, because, 0, 0);
+		}
 	}
 
 	#computed(
@@ -1507,10 +1658,17 @@ export class FamilyAnalysis {
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;
 		const left = this.#taken.answers;
-		// Handed over answers are only missed when they were evicted.
-		for (const question of QUESTION_NAMES)
-			if (this.#answers[question] !== undefined || left[question] !== undefined)
-				diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
+		for (const question of QUESTION_NAMES) {
+			if (this.#answers[question] === undefined && left[question] === undefined) continue;
+			const endedHere =
+				this.#alloc === buffer &&
+				this.#consumer !== undefined &&
+				ruleOf(question).handoff?.(this.#consumer) === false;
+			diary.lost.set(
+				question,
+				ended === "handed over" ? (endedHere ? "finished" : "evicted") : ended,
+			);
+		}
 		if (ended === "handed over" || ended === "replaced")
 			for (const question of this.#tooWide) diary.lost.set(question, "too wide");
 		losses.set(this.ir, diary.lost);
