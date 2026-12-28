@@ -126,8 +126,8 @@ describe("frontend work through verified records", () => {
 		expect(
 			compile.stats.grammar.map(({ cause, goal, bytes }) => [cause, goal, bytes]),
 		).toEqual([
-			["candidate-module", "commonjs", bytes],
-			["candidate-module", "module", bytes],
+			["module", "commonjs", bytes],
+			["module", "module", bytes],
 		]);
 		expect(report.sources[source]).toEqual({
 			entries: 2,
@@ -210,7 +210,6 @@ describe("a single grammar entry with text screens", () => {
 			script: zero,
 			commonjs: zero,
 			"commonjs-discovery": zero,
-			"type-erasure": zero,
 			json: zero,
 		});
 	});

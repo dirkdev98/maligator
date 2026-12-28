@@ -78,8 +78,7 @@ elif [[ "$test_file" == tests/native/* || "$test_file" == packages/*/tests/nativ
   vitest_arguments=(run --project native)
 fi
 dependencies_id=$(
-  shopt -s nullglob
-  shasum -a 256 package.json package-lock.json patches/*.patch | shasum -a 256 | cut -c1-12
+  shasum -a 256 package.json package-lock.json | shasum -a 256 | cut -c1-12
 )
 
 exec docker run --rm --init --platform linux/amd64 --cpus=4 --memory=5g \

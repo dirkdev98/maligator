@@ -626,6 +626,36 @@ describe("a build that was given up for a newer edit", () => {
 	});
 });
 
+test("attributes deferred saves to the build that compiled the versions", async () => {
+	const files = Object.fromEntries(
+		Array.from({ length: 34 }, (_, index) => [
+			`part${index}.mjs`,
+			`export const part = ${index};`,
+		]),
+	);
+	const main = Object.keys(files)
+		.map((file) => `import "./${file}";`)
+		.join("\n");
+	const program = new Program({ ...files, "main.js": main });
+	const session = new BuildSession();
+	const first = new Trace(true);
+	const second = new Trace(true);
+	const saved = () => first.frontend!.report().bodies?.savedVersions ?? 0;
+	try {
+		await build(program.options(), first, session);
+		session.settle();
+		const reported = saved();
+		const unchanged = await build(program.options(), second, session);
+		expect(unchanged.mode).toBe("unchanged");
+		session.settle(true);
+		expect(saved()).toBeGreaterThan(reported);
+		expect(saved()).toBe(Object.keys(files).length + 1);
+		expect(second.frontend!.report().bodies?.savedVersions ?? 0).toBe(0);
+	} finally {
+		await session.close();
+	}
+});
+
 describe("with helpers", () => {
 	const HELPERS = { helpers: 2, coordinatorCompiles: false, spawn: "eager" } as const;
 
