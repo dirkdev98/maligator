@@ -327,10 +327,9 @@ describe("the record of a version", () => {
 	test("has bodies that pass the checks of new ones, in the table of their reader", () => {
 		const names = new NameTable(1);
 		const { parsed } = decodeResident(encodeResident(accepted(HARBOUR)), names);
-		expect(parsed.functions.map(({ body }) => body[Header.table])).toEqual([
-			names.id,
-			names.id,
-		]);
+		expect(parsed.functions.map(({ body }) => body[Header.table])).toEqual(
+			accepted(HARBOUR).parsed.functions.map(() => names.id),
+		);
 		for (const written of parsed.functions)
 			expect(() => verifyFunction(written, names)).not.toThrow();
 	});

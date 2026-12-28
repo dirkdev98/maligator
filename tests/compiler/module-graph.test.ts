@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
-import { ExportMemo, exportedNames, resolveExport } from "../../src/compiler/exports.ts";
+import {
+	ExportMemo,
+	exportedNames,
+	Question,
+	resolveExport,
+} from "../../src/compiler/exports.ts";
 import type { ExportScope } from "../../src/compiler/exports.ts";
 import { moduleLinkDiagnostics, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
@@ -149,7 +154,10 @@ test("each request is resolved once", () => {
 	});
 	graph.resolveExport("shelf", "book");
 	graph.facts("store");
-	expect(asked.sort()).toEqual(["main shelf", "shelf main", "shelf store"]);
+	const requests = Object.entries(modules).flatMap(([importer, { imports }]) =>
+		imports.map(({ specifier }) => `${importer} ${specifier}`),
+	);
+	expect(asked.sort()).toEqual(requests.sort());
 });
 
 describe("an export of the sealed graph resolves", () => {
@@ -207,36 +215,35 @@ describe("scopes that share a memo", () => {
 		),
 	);
 
-	function scopeWith(memo: ExportMemo | undefined) {
+	function scopeWith(memo: ExportMemo) {
 		const looked: Array<string> = [];
-		const heard: Array<readonly [string, string]> = [];
+		const heard = new Set<string>();
 		const scope: ExportScope = {
 			exportsOf(id) {
 				looked.push(id);
 				return outlines.get(id)?.exports;
 			},
 			resolve: resolveSpecifier,
-			read: (id, key) => heard.push([id, key]),
+			read: (id, key) => heard.add(`${id}:${key}`),
 			memo,
 		};
 		return { scope, looked, heard };
 	}
 
-	test("look an export up once, while each hears every question it rests on", () => {
-		const alone = scopeWith(undefined);
-		const expected = resolveExport(alone.scope, "shelf.js", "book");
-		expect(expected).toMatchObject({ module: "store.js" });
-		expect(new Set(alone.heard.map(([id]) => id))).toEqual(
-			new Set(["shelf.js", "attic.js", "store.js"]),
+	const questionsAbout = (name: string) =>
+		new Set(
+			["shelf.js", "attic.js", "store.js"].map((id) => `${id}:${Question.export}${name}`),
 		);
 
+	test("look an export up once, while each hears every question it rests on", () => {
 		const memo = new ExportMemo();
 		const first = scopeWith(memo);
-		expect(resolveExport(first.scope, "shelf.js", "book")).toEqual(expected);
-		expect(first.heard).toEqual(alone.heard);
+		const expected = resolveExport(first.scope, "shelf.js", "book");
+		expect(expected).toMatchObject({ module: "store.js", name: "book" });
+		expect(first.heard).toEqual(questionsAbout("book"));
 		const second = scopeWith(memo);
 		expect(resolveExport(second.scope, "shelf.js", "book")).toEqual(expected);
-		expect(second.heard).toEqual(alone.heard);
+		expect(second.heard).toEqual(questionsAbout("book"));
 		expect(second.looked).toEqual([]);
 	});
 
@@ -244,10 +251,10 @@ describe("scopes that share a memo", () => {
 		const memo = new ExportMemo();
 		const first = scopeWith(memo);
 		expect(resolveExport(first.scope, "shelf.js", "chair")).toBeUndefined();
+		expect(first.heard).toEqual(questionsAbout("chair"));
 		const second = scopeWith(memo);
 		expect(resolveExport(second.scope, "shelf.js", "chair")).toBeUndefined();
-		expect(second.heard).toEqual(first.heard);
-		expect(second.heard).not.toEqual([]);
+		expect(second.heard).toEqual(questionsAbout("chair"));
 		expect(second.looked).toEqual([]);
 	});
 

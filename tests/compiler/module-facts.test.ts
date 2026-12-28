@@ -132,7 +132,10 @@ test("makes a no-substitution template available as a module constant", () => {
 	const options = { digest: sha256 };
 	const actual = lowerModule("tag.mjs", "dependency", source, options);
 	expect(analyzeLoweredModule(actual).outline.constants).toContainEqual(
-		expect.objectContaining({ name: "tag" }),
+		expect.objectContaining({
+			name: "tag",
+			expression: { kind: "literal", value: { kind: "string", value: "parcel" } },
+		}),
 	);
 });
 

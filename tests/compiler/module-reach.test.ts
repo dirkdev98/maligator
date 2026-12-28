@@ -186,19 +186,26 @@ test("keeps reachability in the placed outline for the next graph", () => {
 		BOX,
 		'import { ring } from "./bell.mjs"; export function open() { ring(); }',
 	);
-	const bell = open(BELL, "export function ring() {}");
+	const bellSource = "export function ring() {}";
+	const bell = open(BELL, bellSource);
 	const first = seal({ [ENTRY]: ledger, [BOX]: box, [BELL]: bell });
 	const { outline } = box.place(first.facts(BOX));
-	const next = sealGraph(
-		ENTRY,
-		new Map([
-			[ENTRY, open(ENTRY, 'import { open } from "./box.mjs"; open();').links],
-			[BOX, structuredClone(outline)],
-			[BELL, bell.links],
-		]),
-		(_, specifier) => specifier,
-	);
-	expect(familyNames(bell.place(next.facts(BELL)))).toContain("ring");
+	const snapshot = structuredClone(outline);
+	const reseal = (entry: OpenedModule) =>
+		sealGraph(
+			ENTRY,
+			new Map([
+				[ENTRY, entry.links],
+				[BOX, snapshot],
+				[BELL, bell.links],
+			]),
+			(_, specifier) => specifier,
+		);
+	expect(
+		familyNames(open(BELL, bellSource).place(reseal(ledger).facts(BELL))),
+	).not.toContain("ring");
+	const calling = open(ENTRY, 'import { open } from "./box.mjs"; open();');
+	expect(familyNames(bell.place(reseal(calling).facts(BELL)))).toContain("ring");
 });
 
 test("replaces the family set when a later placement changes which unit is reached", () => {
