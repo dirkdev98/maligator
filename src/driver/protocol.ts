@@ -359,14 +359,24 @@ export interface JobIdentity {
 }
 
 /**
- * Whether the calling thread runs a job that waits in a helper's queue. A posted message
- * can't be recalled, so the coordinator leaves the job's number in a shared cell, and
- * whoever swaps it out first has the job: the helper that reaches the message, or the
+ * Whether the calling thread runs the work that a posted message asks for. A posted message
+ * can't be recalled, so the coordinator leaves a token of it in a shared cell, and whoever
+ * swaps that out first has the work: the helper that reaches the message, or the
  * coordinator that finds another participant without work. The helper then skips the
- * message, also when the cell holds a later job by that time.
+ * message, also when the cell holds a later message's token by that time.
  */
-export function claimJob(claims: Int32Array, cell: number, job: number): boolean {
-	return Atomics.compareExchange(claims, cell, job, 0) === job;
+export function claimJob(claims: Int32Array, cell: number, token: number): boolean {
+	return Atomics.compareExchange(claims, cell, token, 0) === token;
+}
+
+/**
+ * Where a posted job waits to be claimed. The token is the post's and not the job's: a job
+ * that was taken back can be posted to the same helper again, into the cell it left, before
+ * the helper reaches the first message, which then must not run it.
+ */
+export interface JobClaim {
+	readonly cell: number;
+	readonly token: number;
 }
 
 /** What a thread posts to a worker. Timestamps are epoch milliseconds, comparable across threads. */
@@ -374,8 +384,8 @@ export interface RequestEnvelope {
 	readonly identity: JobIdentity;
 	readonly request: JobRequest;
 	readonly postedAt: number;
-	/** The cell that decides who runs a job which any participant may run; see `claimJob`. */
-	readonly claim?: number;
+	/** Decides who runs a job which any participant may run; see `claimJob`. */
+	readonly claim?: JobClaim;
 	/** Test-only delay before the worker starts the job, to perturb completion order. */
 	readonly delayMs?: number;
 	readonly shareFamilies?: true;

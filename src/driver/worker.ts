@@ -105,7 +105,7 @@ function receive(message: Exclude<HelperInbound, { familyDone: unknown }>): void
 		return;
 	}
 	const { identity, request, claim, delayMs } = message;
-	if (claim !== undefined && !claimJob(claims, claim, identity.job)) return;
+	if (claim !== undefined && !claimJob(claims, claim.cell, claim.token)) return;
 	if (delayMs !== undefined && delayMs > 0) Atomics.wait(pause, 0, 0, delayMs);
 	const startedAt = clock();
 	const cpu = process.threadCpuUsage();

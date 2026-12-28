@@ -25,6 +25,7 @@ import type {
 	FamilyOffer,
 	FamilyReply,
 	InitMessage,
+	JobClaim,
 	JobIdentity,
 	JobReply,
 	JobRequest,
@@ -204,8 +205,8 @@ interface PendingJob {
 
 interface PostedJob {
 	readonly job: PendingJob;
-	/** Its claim cell, unless only this helper can run it. */
-	readonly claim: number | undefined;
+	/** Its claim, unless only this helper can run it. */
+	readonly claim: JobClaim | undefined;
 }
 
 type MutableSpan = { -readonly [K in keyof JobSpan]: JobSpan[K] };
@@ -228,7 +229,7 @@ interface Helper {
 	exited: boolean;
 	/** The jobs posted and not yet answered, oldest (running) first. */
 	readonly inFlight: Array<PostedJob>;
-	/** The number of the job that waits in each cell, or 0; see `claimJob`. */
+	/** The token of the job that waits in each cell, or 0; see `JobClaim`. */
 	readonly claims: Int32Array;
 	readonly pace: Pace;
 	/** When the first job in `inFlight` started, as far as the coordinator can tell. */
@@ -333,6 +334,7 @@ export class Scheduler {
 	#generation = 0;
 	#workStarted = false;
 	#nextJob = 0;
+	#lastClaimToken = 0;
 	/** Helpers started by this scheduler, replacements included. */
 	#spawned = 0;
 	#stoppedInDispatch = false;
@@ -398,6 +400,12 @@ export class Scheduler {
 
 	nextJob(): number {
 		return ++this.#nextJob;
+	}
+
+	/** A token for one post: never 0, which marks a free cell, and small enough for a cell. */
+	#claimToken(): number {
+		this.#lastClaimToken = (this.#lastClaimToken % 0x7fff_ffff) + 1;
+		return this.#lastClaimToken;
 	}
 
 	run(request: JobRequest, placement: JobPlacement): Promise<JobResult> {
@@ -805,7 +813,7 @@ export class Scheduler {
 		if (helper === undefined) return undefined;
 		const index = lastWaiting(helper);
 		const { job, claim } = helper.inFlight[index]!;
-		if (!claimJob(helper.claims, claim!, job.identity.job)) return undefined;
+		if (!claimJob(helper.claims, claim!.cell, claim!.token)) return undefined;
 		helper.inFlight.splice(index, 1);
 		job.participant = undefined;
 		this.#requireTrace().count("jobsTakenBack");
@@ -1066,8 +1074,10 @@ export class Scheduler {
 		if (helper.inFlight.length === 0) helper.runningSince = performance.now();
 		// The queue is never deeper than there are cells, so one is free.
 		const claim =
-			job.placement.owner === undefined ? helper.claims.indexOf(0) : undefined;
-		if (claim !== undefined) Atomics.store(helper.claims, claim, job.identity.job);
+			job.placement.owner === undefined
+				? { cell: helper.claims.indexOf(0), token: this.#claimToken() }
+				: undefined;
+		if (claim !== undefined) Atomics.store(helper.claims, claim.cell, claim.token);
 		helper.inFlight.push({ job, claim });
 		const envelope: RequestEnvelope = {
 			identity: job.identity,
