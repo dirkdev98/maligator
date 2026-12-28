@@ -20,7 +20,7 @@ import {
 } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir, Operation } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { verifyFunction, verifyHir } from "../../src/compiler/frontend/verify-hir.ts";
@@ -47,7 +47,7 @@ import {
 import type { BodyWriter } from "../../src/compiler/frontend/writer.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { VerificationError } from "../../src/compiler/verify-ssa.ts";
-import { candidateModule, lowered, MODULE, parsed } from "./frontend-testing.ts";
+import { loweredModule, lowered, MODULE, parsed } from "./lowering-testing.ts";
 
 /** A writer in a function `f` that has no operations yet, at offset 0. */
 function writerOfF(): { names: NameTable; writer: BodyWriter } {
@@ -74,33 +74,21 @@ test.for(['foo(module.require("x"))', 'function f(){ return 1 + module.require("
 	"a restored CommonJS require can open above an existing value in %s",
 	(source) => {
 		expect(() =>
-			lowerCandidateModule(
-				"f.cjs",
-				"dependency",
-				source,
-				{ commonJS: [] },
-				{ isRestored: true },
-			),
+			lowerModule("f.cjs", "dependency", source, { commonJS: [] }, { isRestored: true }),
 		).not.toThrow();
 	},
 );
 
 test("a restored empty CommonJS wrapper has a zero-width entry and parameters", () => {
 	expect(() =>
-		lowerCandidateModule(
-			"f.cjs",
-			"dependency",
-			"",
-			{ commonJS: [] },
-			{ isRestored: true },
-		),
+		lowerModule("f.cjs", "dependency", "", { commonJS: [] }, { isRestored: true }),
 	).not.toThrow();
 });
 
 test("a restored dynamic import literal can contain an unpaired surrogate", () => {
 	const source = String.raw`function f(){ return import("\ud800") }`;
 	expect(() =>
-		lowerCandidateModule("f.mjs", "dependency", source, {}, { isRestored: true }),
+		lowerModule("f.mjs", "dependency", source, {}, { isRestored: true }),
 	).not.toThrow();
 });
 
@@ -1547,7 +1535,7 @@ test("a function with any one word damaged is rejected or still lowers", () => {
 		"function j(a) { const g = (i, x) => i ? g(i - 1, function h(y) { return y ? h(y - 1) : a }) : x; var v = g(3); return (z) => () => z + v }",
 	].join("\n");
 	const { functions, names } = parsed(source);
-	const module = candidateModule(source);
+	const module = loweredModule(source);
 	const wrong: Array<string> = [];
 	for (const { body, functions: written, start } of functions)
 		for (const [damage, damaged] of damagedOnce({ body, functions: written })) {

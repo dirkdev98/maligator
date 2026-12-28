@@ -1,5 +1,5 @@
 import { compileDynamicSource } from "./dynamic-source.ts";
-import { LoadedFiles } from "./frontend/entries-loader.ts";
+import { LoadedFiles } from "./frontend/loaded-files.ts";
 import { installRuntimeCompiler } from "./runtime-compiler-bindings.ts";
 
 /**

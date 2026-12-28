@@ -1,4 +1,4 @@
-import { requireModuleSyntax } from "../../src/compiler/frontend/entries-syntax.ts";
+import { requireModuleSyntax } from "../../src/compiler/frontend/syntax-checks.ts";
 import { generate, sides } from "./generator.ts";
 import type { Program } from "./generator.ts";
 import { confirmation, screens } from "./perf.ts";

@@ -2,13 +2,13 @@ import { expect, test } from "vitest";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import type { CompileError } from "../../src/compiler/diagnostics.ts";
 import { fileGoal, parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import { analyzeOptions } from "./frontend-testing.ts";
+import { analyzeOptions } from "./lowering-testing.ts";
 import { sha256 } from "./program.ts";
 
 test("inherits a script directive after hashbang trivia", () => {
@@ -40,13 +40,13 @@ test("allows a return at the root of a CommonJS wrapper", () => {
 test("links direct reads of module.require to the wrapper require", () => {
 	const source = 'module.exports = module["require"]("./dep.cjs");';
 	const options = { digest: sha256, commonJS: [] };
-	const candidate = lowerCandidateModule("fixture.cjs", "dependency", source, options);
-	expect(candidate.inputs.imports.map(({ require }) => require)).toEqual(["./dep.cjs"]);
+	const result = lowerModule("fixture.cjs", "dependency", source, options);
+	expect(result.inputs.imports.map(({ require }) => require)).toEqual(["./dep.cjs"]);
 });
 
 test("registers the literal file named by an optional module.require call", () => {
 	const source = 'module.exports = module?.require?.("./dep.cjs");';
-	const module = lowerCandidateModule("fixture.cjs", "dependency", source, {
+	const module = lowerModule("fixture.cjs", "dependency", source, {
 		digest: sha256,
 		commonJS: [],
 	});
@@ -58,9 +58,9 @@ test("keeps the original source coordinates for an asset call before its static 
 		'notify(materialize("./payload.bin"));',
 		'import { embedFile as materialize } from "maligator:assets";',
 	].join("\n");
-	const candidate = lowerCandidateModule("fixture.js", "entry", source, {});
-	expect(candidate.inputs.lineStarts).toEqual(Int32Array.of(0, source.indexOf("\n") + 1));
-	expect(candidate.declarations.find(({ name }) => name === MODULE_BODY)?.end).toBe(
+	const result = lowerModule("fixture.js", "entry", source, {});
+	expect(result.inputs.lineStarts).toEqual(Int32Array.of(0, source.indexOf("\n") + 1));
+	expect(result.declarations.find(({ name }) => name === MODULE_BODY)?.end).toBe(
 		source.indexOf("\n"),
 	);
 });
@@ -68,7 +68,7 @@ test("keeps the original source coordinates for an asset call before its static 
 test("finds an asset in a function ahead of the import that names it", () => {
 	const source = `export function load() { return embedFile("./payload.bin"); }
 		import { embedFile } from "maligator:assets";`;
-	const { inputs } = lowerCandidateModule("fixture.js", "entry", source, {});
+	const { inputs } = lowerModule("fixture.js", "entry", source, {});
 	expect(inputs.imports).toMatchObject([
 		{ specifier: "maligator:assets" },
 		{ specifier: 'maligator:embed?{"kind":"file","specifier":"./payload.bin"}' },
@@ -79,7 +79,7 @@ test("keeps an asset apart from a variable that has its name with an escape", ()
 	const source = String.raw`import { embedFile } from "maligator:assets";
 		const $\u005fe0 = 1;
 		notify($\u005fe0 === embedFile("./payload.bin"));`;
-	const { declarations } = lowerCandidateModule("fixture.js", "entry", source, {});
+	const { declarations } = lowerModule("fixture.js", "entry", source, {});
 	const { ir } = declarations
 		.find(({ name }) => name === MODULE_BODY)!
 		.families.get(MODULE_BODY)!;
@@ -93,14 +93,14 @@ test("keeps an asset apart from a variable that has its name with an escape", ()
 test("an import that is called namespace is no namespace of assets", () => {
 	const source = `import { namespace as assets } from "maligator:assets";
 		notify(assets.embedFile("./payload.bin"));`;
-	const { inputs } = lowerCandidateModule("fixture.js", "entry", source, {});
+	const { inputs } = lowerModule("fixture.js", "entry", source, {});
 	expect(inputs.imports).toMatchObject([{ specifier: "maligator:assets" }]);
 });
 
 test("rejects re-exporting a bound compile-time asset helper", () => {
 	const source = 'import { embedFile as make } from "maligator:assets"; export { make };';
 	const column = source.lastIndexOf("make") + 1;
-	expect(() => lowerCandidateModule("fixture.js", "dependency", source, {})).toThrow(
+	expect(() => lowerModule("fixture.js", "dependency", source, {})).toThrow(
 		`fixture.js:1:${column}: embedFile from maligator:assets can only be called directly`,
 	);
 });
@@ -138,7 +138,7 @@ test("the key of an import attribute can be any string, and no loader takes this
 	).not.toBeInstanceOf(Rejection);
 	let diagnostics: CompileError["diagnostics"] = [];
 	try {
-		lowerCandidateModule("crate.mjs", "dependency", source, { digest: sha256 });
+		lowerModule("crate.mjs", "dependency", source, { digest: sha256 });
 	} catch (error) {
 		diagnostics = (error as CompileError).diagnostics;
 	}
@@ -154,7 +154,7 @@ test.each(["import", "export"])(
 	"no built-in has a name for all it exports that an %s can ask for",
 	(keyword) => {
 		const lower = (name: string) =>
-			lowerCandidateModule(
+			lowerModule(
 				"crate.mjs",
 				"dependency",
 				`${keyword} { ${name} as tool } from "node:path";`,
@@ -169,7 +169,7 @@ test("only an eval in the file keeps an enum the call that it is written as", ()
 	const source =
 		'var Size; (function (Size) { Size["Big"] = "big"; })(Size || (Size = {}));';
 	const functionsOf = (text: string) =>
-		lowerCandidateModule("fixture.js", "dependency", text, {
+		lowerModule("fixture.js", "dependency", text, {
 			evalPolicy: true,
 		}).declarations.flatMap(({ families }) => [...families.keys()]);
 	expect(functionsOf(source)).toEqual([MODULE_BODY]);
@@ -183,7 +183,7 @@ test("an eval beside a constant is lowered again once that has another name", ()
 	const options: AnalyzeOptions = { ...analyzeOptions("module"), evalPolicy: true };
 	const [first, second] = ["limit", "bound"].map((name) => {
 		const source = `const ${name} = 1, value = eval("limit");`;
-		const module = lowerCandidateModule("fixture.mjs", "dependency", source, options);
+		const module = lowerModule("fixture.mjs", "dependency", source, options);
 		return module.declarations.find(({ name }) => name === MODULE_BODY)!.identity;
 	});
 	expect(first).not.toBe(second);
@@ -270,9 +270,7 @@ test.each<[string, (count: number) => string, AnalyzeOptions?]>([
 	"looks at each part of %s a bounded number of times",
 	(_shape, write, options = {}) => {
 		const [few, more] = [40, 160].map((count) =>
-			itemsVisited(() =>
-				lowerCandidateModule("fixture.js", "dependency", write(count), options),
-			),
+			itemsVisited(() => lowerModule("fixture.js", "dependency", write(count), options)),
 		);
 		expect(more! / few!).toBeLessThan(5);
 	},

@@ -817,6 +817,23 @@ console.log(f());
 			(
 				[
 					[
+						"a module binding added and removed beside unchanged readers",
+						[
+							"function size() { return typeof missing; } function room() { return typeof empty; } console.log(size(), room());",
+							"const missing = 1; function size() { return typeof missing; } function room() { return typeof empty; } console.log(size(), room());",
+							"function size() { return typeof missing; } function room() { return typeof empty; } console.log(size(), room());",
+						],
+						["undefined undefined", "number undefined", "undefined undefined"],
+					],
+					[
+						"the statement boundary after an arrow expression",
+						[
+							"const read = x => x\n; +1\nconsole.log(read(2));",
+							"const read = x => x\n +1\nconsole.log(read(2));",
+						],
+						["2", "3"],
+					],
+					[
 						"a name that a nearer declaration takes",
 						[nested(1, "y", 1), nested(1, "x", 1), nested(2, "x", 1), nested(2, "x", 3)],
 						["1", "1", "1", "3"],

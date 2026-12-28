@@ -3,7 +3,7 @@ import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
-import { loweredByCandidate, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
+import { loweredFunctions, MODULE, parsed, SLOPPY } from "./lowering-testing.ts";
 
 test.for([
 	["for ((item) of rows) {}", "WriteBinding -1=item @6"],
@@ -141,7 +141,7 @@ test.for([
 test("a nested array rest pattern opens its iterator at the inner bracket of a literal rest", () => {
 	const source =
 		"function unpack() { const [...[first, second]] = [3, 4]; return first + second; }";
-	const [lowered] = loweredByCandidate(source);
+	const [lowered] = loweredFunctions(source);
 	const { ir } = lowered!;
 	const positions: Array<number> = [];
 	for (let at = 0; at < ir.length; at++) {

@@ -1168,8 +1168,8 @@ names the worker with the other answer and the first place that differs, such as
 `session $.outline.families[].body`, and the run exits with 1. The report under
 `.cache/frontend-edits/` has the seed, both answers and the versions of the module,
 reduced for as long as the difference stays. Turn the versions into a case of
-[`frontend-locality.test.ts`](../tests/compiler/frontend-locality.test.ts) with the fix.
-[`frontend-locality-edits.test.ts`](../tests/compiler/frontend-locality-edits.test.ts)
+[`edit-locality.test.ts`](../tests/compiler/edit-locality.test.ts) with the fix.
+[`edit-locality-edits.test.ts`](../tests/compiler/edit-locality-edits.test.ts)
 keeps a fixed sample in the unit tests.
 
 ## Manual Diagnostics

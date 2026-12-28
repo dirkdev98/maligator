@@ -5,7 +5,7 @@ import { BodyReader, Header, outerNames } from "../../src/compiler/frontend/hir.
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import type { LoweredFunction } from "../../src/compiler/frontend/lower.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
@@ -50,15 +50,18 @@ export interface PlanTree extends Omit<ClosurePlan, "hoisted" | "visible"> {
 	readonly functions: ReadonlyArray<PlanTree>;
 }
 
-export function foundPlans({ body, functions }: FunctionHir, names: NameTable): PlanTree {
+export function closurePlans(
+	{ body, functions }: FunctionHir,
+	names: NameTable,
+): PlanTree {
 	const { hoisted: _, visible: _visible, ...plan } = planOf(new BodyReader(body, names));
-	return { ...plan, functions: functions.map((each) => foundPlans(each, names)) };
+	return { ...plan, functions: functions.map((each) => closurePlans(each, names)) };
 }
 
 /** What a function is in, besides its place in that. */
 export interface Surroundings {
 	readonly before?: string;
-	readonly control?: AnalyzeOptions;
+	readonly analysis?: AnalyzeOptions;
 	readonly id?: string;
 	readonly role?: ModuleRole;
 }
@@ -124,7 +127,7 @@ export function lowered(
 }
 
 /** The functions that `source` declares, in source order. */
-export function loweredByCandidate(
+export function loweredFunctions(
 	source: string,
 	options = MODULE,
 	around: Surroundings = {},
@@ -135,9 +138,9 @@ export function loweredByCandidate(
 			({ body, functions: written }) => body[Header.outers]! > 0 || written.length > 0,
 		) ||
 		around.before !== undefined ||
-		around.control !== undefined;
+		around.analysis !== undefined;
 	const module = needsModule
-		? candidateModule(source, options, around)
+		? loweredModule(source, options, around)
 		: {
 				...EMPTY,
 				options: optionsOf(options),
@@ -157,19 +160,19 @@ function optionsOf(options: ParseOptions, overrides?: AnalyzeOptions): AnalyzeOp
 	return { ...analyzeOptions(goal), ...overrides };
 }
 
-export function candidateModule(
+export function loweredModule(
 	source: string,
 	options = MODULE,
 	{
 		before = "",
-		control,
+		analysis,
 		id = options.dialect === "typescript" ? "main.ts" : "main.js",
 		role = "dependency",
 	}: Surroundings = {},
 ) {
-	const context = optionsOf(options, control);
+	const context = optionsOf(options, analysis);
 	return {
-		...lowerCandidateModule(id, role, before + source, context, { names: options.names }),
+		...lowerModule(id, role, before + source, context, { names: options.names }),
 		options: context,
 	};
 }

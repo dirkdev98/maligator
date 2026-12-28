@@ -8,25 +8,25 @@ import { emitImage } from "../../src/compiler/dynamic-source.ts";
 import type { DynamicFunctionPrefix } from "../../src/compiler/dynamic-source.ts";
 import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
-import { readCandidateDefinition } from "../../src/compiler/frontend/entries-definition.ts";
-import { rejectionDiagnostic } from "../../src/compiler/frontend/entries-diagnostics.ts";
-import { LoadedFiles } from "../../src/compiler/frontend/entries-loader.ts";
+import { readLiteralDefinition } from "../../src/compiler/frontend/definition.ts";
+import { LoadedFiles } from "../../src/compiler/frontend/loaded-files.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { rejectionDiagnostic } from "../../src/compiler/frontend/rejection-diagnostics.ts";
+import { Rejection } from "../../src/compiler/frontend/rejection.ts";
+import type { RejectionKind } from "../../src/compiler/frontend/rejection.ts";
 import {
 	isFunctionExportName,
 	requireModuleSyntax,
-} from "../../src/compiler/frontend/entries-syntax.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
-import { NameTable } from "../../src/compiler/frontend/names.ts";
-import { parseProgram } from "../../src/compiler/frontend/parser.ts";
-import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import type { RejectionKind } from "../../src/compiler/frontend/rejection.ts";
+} from "../../src/compiler/frontend/syntax-checks.ts";
 import { isTypeScript, MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 
 type Goal = "module" | "commonjs" | "sloppy" | "strict";
 
-/** What the candidate reports about `text`, or undefined if it takes it. */
+/** The diagnostic for rejected text, or undefined for accepted text. */
 function reported(
 	text: string,
 	goal: Goal = "module",
@@ -315,8 +315,7 @@ describe("a diagnostic of a rejected source", () => {
 });
 
 describe("a definition module", () => {
-	const readDefinition = (source: string) =>
-		readCandidateDefinition(source, "defineBuild");
+	const readDefinition = (source: string) => readLiteralDefinition(source, "defineBuild");
 	const HEAD = 'import { defineBuild } from "@maligator/cli";\n';
 
 	test("is read without running if its default export is a literal", () => {
@@ -485,7 +484,7 @@ function rejected(
 describe("a script that a running program compiles", () => {
 	test("global vars of a for-in statement are declared in source order", () => {
 		const source = "for (var key in rows) { var label; }";
-		const { declarations } = lowerCandidateModule("rows.js", "dependency", source, {
+		const { declarations } = lowerModule("rows.js", "dependency", source, {
 			script: "sloppy",
 		});
 		const { ir } = declarations
@@ -516,7 +515,7 @@ describe("a script that a running program compiles", () => {
 describe("code of an indirect eval", () => {
 	test("a shared function in eval contributes only its written binding to the identity", () => {
 		const source = "function load() {} load()";
-		const { declarations } = lowerCandidateModule("snippet.js", "dependency", source, {
+		const { declarations } = lowerModule("snippet.js", "dependency", source, {
 			script: "sloppy",
 			evalCode: true,
 			evalPolicy: true,
@@ -755,7 +754,7 @@ describe("a function made of texts", () => {
 describe("a build that rejects code made at run time", () => {
 	const audited = (text: string, options: AnalyzeOptions) => {
 		try {
-			lowerCandidateModule("panel.ts", "dependency", text, {
+			lowerModule("panel.ts", "dependency", text, {
 				...options,
 				evalPolicy: "compile-check",
 			});

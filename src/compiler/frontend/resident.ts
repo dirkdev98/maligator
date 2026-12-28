@@ -1,4 +1,3 @@
-import type { ModuleTarget } from "../module-names.ts";
 import type { PrivateNames } from "./classes-private.ts";
 import {
 	BodyFlag,
@@ -653,38 +652,6 @@ export function residentBytes({ text, parsed }: ResidentModule): number {
 	}
 	for (const { byteLength } of buffers) bytes += byteLength;
 	return bytes;
-}
-
-/** A function that is lowered on its own, and what the names from outside it stand for by slot. */
-export interface ResidentUnit {
-	readonly written: FunctionHir;
-	readonly answers: ReadonlyArray<ModuleTarget>;
-}
-
-export interface Rebinding {
-	/** Whether the unit has other operations. */
-	readonly changed: boolean;
-	/** The outer slots that have another answer, unless the unit changed and has other slots. */
-	readonly slots: ReadonlyArray<number>;
-}
-
-/**
- * What is different of a unit since `before`, or undefined if its record can stay. It asks once
- * per name, however often the unit uses that.
- */
-export function rebind(
-	before: ResidentUnit | undefined,
-	{ written, answers }: ResidentUnit,
-): Rebinding | undefined {
-	if (before === undefined || !isSameFunction(before.written, written))
-		return { changed: true, slots: [] };
-	// Its record names all that is around it, which no slot stands for.
-	if (written.body[Header.flags]! & BodyFlag.containsDirectEval)
-		return { changed: true, slots: [] };
-	const slots: Array<number> = [];
-	for (const [slot, answer] of answers.entries())
-		if (!isSameData(before.answers[slot], answer)) slots.push(slot);
-	return slots.length > 0 ? { changed: false, slots } : undefined;
 }
 
 /** Whether two values are equal that are made of plain objects and primitives. */

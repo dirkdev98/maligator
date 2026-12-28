@@ -10,12 +10,8 @@ import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import { decodeResident, encodeResident } from "../../src/driver/resident-record.ts";
-import {
-	DEEP_TYPE_CASES,
-	mixedNesting,
-	nestedTypedDefaults,
-} from "./frontend-nesting.ts";
-import { parsed } from "./frontend-testing.ts";
+import { parsed } from "./lowering-testing.ts";
+import { DEEP_TYPE_CASES, mixedNesting, nestedTypedDefaults } from "./nesting.ts";
 
 test("verifies HIR across 5,001 nested statement, function, class and expression wrappers", () => {
 	const { functions, names } = parsed(mixedNesting(5_001));
@@ -39,7 +35,7 @@ export function entry() { return 7; }`,
 ])("lowers $name with a cold 656 KB stack", ({ source, functions }) => {
 	const frontend = new URL("../../src/compiler/frontend/", import.meta.url);
 	const script = `
-		import { lowerCandidateModule } from ${JSON.stringify(new URL("module.ts", frontend).href)};
+		import { lowerModule } from ${JSON.stringify(new URL("module.ts", frontend).href)};
 		import { NameTable } from ${JSON.stringify(new URL("names.ts", frontend).href)};
 		import { parseProgram } from ${JSON.stringify(new URL("parser.ts", frontend).href)};
 		import { verifyFunction } from ${JSON.stringify(new URL("verify-hir.ts", frontend).href)};
@@ -55,7 +51,7 @@ export function entry() { return 7; }`,
 			count++;
 			pending.push(...pending.pop().functions);
 		}
-		lowerCandidateModule("nesting.ts", "dependency", source, {});
+		lowerModule("nesting.ts", "dependency", source, {});
 		console.log(count);
 	`;
 	const result = spawnSync(

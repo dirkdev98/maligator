@@ -33,7 +33,7 @@ interface Reached {
  * an element of that in a parameter. If neither can, the parameters need no cells for the object
  * to point to, and it holds nothing but the incoming values.
  *
- * As in the production frontend, names stand for bindings here, so shadowing only makes the
+ * The spelling check is conservative when a local binding shadows a parameter, so it only makes the
  * answer more careful:
  * - The only thing read of `arguments`, or of a variable that starts out as it, is the length,
  *   which no write to a parameter changes.

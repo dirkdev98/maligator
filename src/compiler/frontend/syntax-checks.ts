@@ -1,6 +1,6 @@
-import { rejectionError } from "./entries-diagnostics.ts";
 import { NameTable } from "./names.ts";
 import { parseProgram } from "./parser.ts";
+import { rejectionError } from "./rejection-diagnostics.ts";
 import { Rejection } from "./rejection.ts";
 
 /** Throws the `CompileError` of a text that isn't a module of JavaScript. */

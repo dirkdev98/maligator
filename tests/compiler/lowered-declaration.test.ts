@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { PositionInitializer, PositionName } from "../../src/compiler/abi.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
-import { lowerCandidateModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
+import { lowerModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
 import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
 import { sha256 } from "./program.ts";
 

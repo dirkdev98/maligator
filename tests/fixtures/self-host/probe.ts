@@ -1,8 +1,8 @@
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { compileDynamicSource, emitImage } from "../../../src/compiler/dynamic-source.ts";
-import { LoadedFiles } from "../../../src/compiler/frontend/entries-loader.ts";
-import { lowerCandidateModule } from "../../../src/compiler/frontend/module.ts";
+import { LoadedFiles } from "../../../src/compiler/frontend/loaded-files.ts";
+import { lowerModule } from "../../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../../src/compiler/frontend/rejection.ts";
@@ -12,7 +12,7 @@ import { isTypeScript } from "../../../src/compiler/graph.ts";
  * Prints a digest of what the frontend makes of each file, so that two hosts of the same
  * compiler can be compared.
  *
- *   frontend-probe [--show hir|records] [--parse] [goal=<goal>] <file>...
+ *   probe [--show hir|records] [--parse] [goal=<goal>] <file>...
  *
  * A goal holds for the files after it: module, commonjs, sloppy or strict, or what the runtime
  * compiler takes a text for: eval, script, function or loaded. Of those the image is digested. `--parse` leaves the lowering out. `--show` prints what
@@ -103,12 +103,16 @@ function hirOf(file: string, text: string, goal: Goal): string {
 
 function recordsOf(file: string, text: string, goal: Goal): string {
 	try {
-		const { declarations, inputs, describesCalls, createdRequireSites } =
-			lowerCandidateModule(file, "dependency", text, {
+		const { declarations, inputs, describesCalls, createdRequireSites } = lowerModule(
+			file,
+			"dependency",
+			text,
+			{
 				digest: (bytes) => hash("sha256", bytes),
 				...(goal === "commonjs" ? { commonJS: [] } : {}),
 				...(goal === "sloppy" || goal === "strict" ? { script: goal } : {}),
-			});
+			},
+		);
 		return written({ declarations, inputs, describesCalls, createdRequireSites });
 	} catch (error) {
 		if (error instanceof Rejection) return rejected(error);

@@ -9,16 +9,16 @@ import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import {
 	evaluated,
-	loweredByCandidate,
+	loweredFunctions,
 	MODULE,
 	parsed,
 	SLOPPY,
-} from "./frontend-testing.ts";
-import type { Lowered, Surroundings } from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
+import type { Lowered, Surroundings } from "./lowering-testing.ts";
 
 test("a leaf function keeps generic addition", () => {
 	const source = "function inc(x) { return x + 1 }";
-	expect(loweredByCandidate(source)[0]?.ir.op).toContain(Op.Add);
+	expect(loweredFunctions(source)[0]?.ir.op).toContain(Op.Add);
 });
 
 describe.for([
@@ -343,11 +343,11 @@ describe.for([
 		],
 	] as const)("%s", ([, body]) => {
 		const source = `function f(o, n, record) { ${body} }`;
-		const [candidate] = loweredByCandidate(source, options);
+		const [fn] = loweredFunctions(source, options);
 		const inNode = runInThisContext(
 			options === MODULE ? `"use strict"; (${source})` : `(${source})`,
 		) as (...values: ReadonlyArray<unknown>) => unknown;
-		expect(outcome((values) => evaluated(candidate!, values))).toEqual(
+		expect(outcome((values) => evaluated(fn!, values))).toEqual(
 			outcome((values) => inNode(...values)),
 		);
 	});
@@ -428,13 +428,13 @@ describe.for([
 			}
 			return undefined;
 		};
-		const [candidate] = loweredByCandidate(source);
+		const [fn] = loweredFunctions(source);
 		const inNode = runInThisContext(`"use strict"; (${source})`) as (
 			...values: ReadonlyArray<unknown>
 		) => unknown;
 		const expected = message((values) => inNode(...values));
 		expect(expected).toMatch(/ is not a (function|constructor)$/);
-		expect(message((values) => evaluated(candidate!, values))).toBe(expected);
+		expect(message((values) => evaluated(fn!, values))).toBe(expected);
 	});
 });
 
@@ -450,7 +450,7 @@ test.for([
 	"o?.inner?.b(o?.a, n && 1)",
 ])("a failing call in the optional chain %s names its function as Node does", (chain) => {
 	const source = `function f(o, n) { ${chain} }`;
-	const [candidate] = loweredByCandidate(source);
+	const [fn] = loweredFunctions(source);
 	const inNode = runInThisContext(`"use strict"; (${source})`) as (
 		...values: ReadonlyArray<unknown>
 	) => unknown;
@@ -465,7 +465,7 @@ test.for([
 	};
 	const expected = message(() => inNode(...values()));
 	expect(expected).toMatch(/ is not a function$/);
-	expect(message(() => evaluated(candidate!, values()))).toBe(expected);
+	expect(message(() => evaluated(fn!, values()))).toBe(expected);
 });
 
 describe("a strict assignment to a global that nothing declares", () => {
@@ -474,7 +474,7 @@ describe("a strict assignment to a global that nothing declares", () => {
 	/** Whether it does for a value that could create the global, going by what the names in it are. */
 	const asksFirst = (value: string) => {
 		const source = `function f(p, q) { n = ${value} }`;
-		const [{ ir }] = loweredByCandidate(source, MODULE, { before: BEFORE }) as [Lowered];
+		const [{ ir }] = loweredFunctions(source, MODULE, { before: BEFORE }) as [Lowered];
 		return ir.op.some((op, at) => op === Op.Runtime && ir.a[at] === runtime("hasGlobal"));
 	};
 
@@ -548,7 +548,7 @@ describe("a strict assignment to a global that nothing declares", () => {
 			const context = createContext({});
 			const outside = (script: string): unknown => runInContext(script, context);
 			const create = outside("() => { globalThis.n = 1; return 2 }");
-			return evaluated(loweredByCandidate(source, options)[0]!, [create], outside);
+			return evaluated(loweredFunctions(source, options)[0]!, [create], outside);
 		};
 		expect(() => run(MODULE)).toThrow(new ReferenceError("n is not defined"));
 		expect(run(SLOPPY)).toBe(2);
@@ -646,9 +646,9 @@ describe.for([
 		] as const)("%s", ([, body]) => {
 			const source = `function f() { ${body} }`;
 			const around = { before: BEFORE };
-			const [candidate] = loweredByCandidate(source, options, around);
+			const [fn] = loweredFunctions(source, options, around);
 			const strict = options === MODULE ? '"use strict"; ' : "";
-			expect(outcome((outside) => evaluated(candidate!, [], outside))).toEqual(
+			expect(outcome((outside) => evaluated(fn!, [], outside))).toEqual(
 				outcome((outside) => (outside(`${strict}(${source})`) as () => unknown)()),
 			);
 		});
@@ -683,10 +683,8 @@ test.for([
 	([, statement]) => {
 		let picked = 0;
 		const pick = () => ++picked;
-		const [candidate] = loweredByCandidate(`function f(pick, from) { ${statement} }`);
-		expect(() => evaluated(candidate!, [pick, { crate: null }])).toThrow(
-			/^Cannot destructure /,
-		);
+		const [fn] = loweredFunctions(`function f(pick, from) { ${statement} }`);
+		expect(() => evaluated(fn!, [pick, { crate: null }])).toThrow(/^Cannot destructure /);
 		expect(picked).toBe(0);
 	},
 );
@@ -713,8 +711,8 @@ test("a default that a `with` has as `undefined` is read before the next element
 			return {};
 		},
 	};
-	const [candidate] = loweredByCandidate(source, SLOPPY);
-	expect(evaluated(candidate!, [shelf, crates])).toBe(7);
+	const [fn] = loweredFunctions(source, SLOPPY);
+	expect(evaluated(fn!, [shelf, crates])).toBe(7);
 	expect(notes).toEqual(["next", "default", "next", "close"]);
 });
 
@@ -734,9 +732,9 @@ test.for([
 ] as const)(
 	"%s keep their own code when a key reads like the place of another",
 	([, body]) => {
-		const [candidate] = loweredByCandidate(`function f() { ${body} }`);
+		const [fn] = loweredFunctions(`function f() { ${body} }`);
 		const expected = runInNewContext(`(() => { ${body} })()`) as Array<number>;
-		expect(evaluated(candidate!, [])).toEqual([...expected]);
+		expect(evaluated(fn!, [])).toEqual([...expected]);
 	},
 );
 
@@ -745,8 +743,8 @@ describe("a class in the field of another one, each with a `super()` in both arm
 		`function f(Shelf) { return ${"class extends Shelf { crate = ".repeat(depth)}${innermost}${"; constructor(isFull) { if (isFull) super(); else super(1) } }".repeat(depth)} }`;
 	/** The field of the innermost object. */
 	const opened = (source: string, depth: number) => {
-		const [candidate] = loweredByCandidate(source);
-		let crate = evaluated(candidate!, [class {}]);
+		const [fn] = loweredFunctions(source);
+		let crate = evaluated(fn!, [class {}]);
 		for (let at = 0; at < depth; at++)
 			crate = new (crate as new (isFull: boolean) => { crate: unknown })(at % 2 === 0)
 				.crate;
@@ -755,7 +753,7 @@ describe("a class in the field of another one, each with a `super()` in both arm
 
 	test("adds as many functions at each depth", () => {
 		const [four, six, eight] = [4, 6, 8].map(
-			(depth) => loweredByCandidate(nested(depth, "() => 1"))[0]!.families.size,
+			(depth) => loweredFunctions(nested(depth, "() => 1"))[0]!.families.size,
 		);
 		expect(eight! - six!).toBe(six! - four!);
 	});
@@ -779,7 +777,7 @@ describe("four times as much code takes about four times as many reads, for", ()
 		const spies = (
 			["next", "seek", "localName", "localScope", "bindingName"] as const
 		).map((name) => vi.spyOn(BodyReader.prototype, name));
-		loweredByCandidate(source, options);
+		loweredFunctions(source, options);
 		const reads = spies.reduce((sum, { mock }) => sum + mock.calls.length, 0);
 		for (const spy of spies) spy.mockRestore();
 		return reads;
@@ -850,8 +848,8 @@ describe("four times as much code takes about four times as many reads, for", ()
 
 test("keys that only differ in half of a surrogate pair give their functions other symbols", () => {
 	const source = String.raw`function f() { return { "\uD800": () => 1, "\uD801": () => 2 } }`;
-	const [candidate] = loweredByCandidate(source);
-	const symbols = Array.from(candidate!.families.keys(), (family) =>
+	const [fn] = loweredFunctions(source);
+	const symbols = Array.from(fn!.families.keys(), (family) =>
 		familySymbol("crate.js", "dependency", family),
 	);
 	expect(symbols).toHaveLength(3);
@@ -864,7 +862,7 @@ describe("a `require` that a function makes", () => {
 	/** How many calls get the file that their `require` looks from, once both frontends agree. */
 	const attached = (body: string, around: Surroundings) => {
 		const source = `function f(p) { ${body} }`;
-		const [{ families }] = loweredByCandidate(source, MODULE, around) as [Lowered];
+		const [{ families }] = loweredFunctions(source, MODULE, around) as [Lowered];
 		return [...families.values()].reduce(
 			(count, { ir }) =>
 				count +
@@ -916,7 +914,7 @@ describe("a `require` that a function makes", () => {
 
 	test("is left to the program in a module that is loaded while it runs", () => {
 		const body = 'return createRequire("/a/entry.js")';
-		expect(attached(body, { before: BEFORE, control: { loaded: true } })).toBe(0);
+		expect(attached(body, { before: BEFORE, analysis: { loaded: true } })).toBe(0);
 	});
 });
 
@@ -940,13 +938,13 @@ describe("generated code with 10,000 links in a chain of", () => {
 		const source = `function f(x) { ${chains[kind](LINKS)} }`;
 		const { names, functions } = parsed(source);
 		expect(printHir(functions[0]!.body, names).split("\n").length).toBeGreaterThan(LINKS);
-		const [candidate] = loweredByCandidate(source);
+		const [fn] = loweredFunctions(source);
 		const last = LINKS - 1;
 		if (kind === "calls of conditionals")
-			expect(() => evaluated(candidate!, [last])).toThrow(
+			expect(() => evaluated(fn!, [last])).toThrow(
 				"(intermediate value)(intermediate value)(intermediate value) is not a function",
 			);
-		else expect(evaluated(candidate!, [last])).toBe(LINKS);
+		else expect(evaluated(fn!, [last])).toBe(LINKS);
 	});
 });
 
@@ -954,10 +952,10 @@ test.for(["this.lid", "new.target.lid"])(
 	"`%s` in 10,000 arrows in each other is that of the function around them",
 	(operand) => {
 		const source = `function f(lid) { this.lid = lid; new.target.lid = lid; this.open = ${"() => ".repeat(10_000)}${operand} }`;
-		const [candidate] = loweredByCandidate(
+		const [fn] = loweredFunctions(
 			`function make(lid) { ${source} return new f(lid).open }`,
 		);
-		let opened = evaluated(candidate!, [4]);
+		let opened = evaluated(fn!, [4]);
 		while (typeof opened === "function") opened = (opened as () => unknown)();
 		expect(opened).toBe(4);
 	},
@@ -965,7 +963,7 @@ test.for(["this.lid", "new.target.lid"])(
 
 test.for([MODULE, SLOPPY])("an arguments label can exit its loop", (options) => {
 	const source = "function f(x) { arguments: while (x) { x(); break arguments } }";
-	const [lowered] = loweredByCandidate(source, options);
+	const [lowered] = loweredFunctions(source, options);
 	let calls = 0;
 	evaluated(lowered!, [() => calls++]);
 	expect(calls).toBe(1);
@@ -982,7 +980,7 @@ describe("functions nested deeper than their names say", () => {
 
 	test("have names that grow with their number", () => {
 		const [half, all] = [400, 800].map((depth) => {
-			const [{ families }] = loweredByCandidate(nested(depth)) as [Lowered];
+			const [{ families }] = loweredFunctions(nested(depth)) as [Lowered];
 			return [...families.keys()].join("").length;
 		});
 		expect(all! / half!).toBeLessThan(2.2);
@@ -990,8 +988,8 @@ describe("functions nested deeper than their names say", () => {
 
 	test("keep their own code", () => {
 		const depth = 400;
-		const [candidate] = loweredByCandidate(nested(depth));
-		let made = evaluated(candidate!, []);
+		const [fn] = loweredFunctions(nested(depth));
+		let made = evaluated(fn!, []);
 		const levels: Array<unknown> = [];
 		while (typeof made === "function") {
 			const [level, next] = (made as () => [unknown, unknown])();

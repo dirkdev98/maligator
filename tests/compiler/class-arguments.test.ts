@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { expect, test } from "vitest";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 
@@ -32,7 +32,7 @@ test.each([
 	],
 ])("shares the parameter with its arguments object for %s", (_, source, result) => {
 	expect(runInNewContext(source)).toBe(result);
-	const lowered = lowerCandidateModule("shelf.js", "dependency", source, {
+	const lowered = lowerModule("shelf.js", "dependency", source, {
 		script: "sloppy",
 		evalPolicy: true,
 	});

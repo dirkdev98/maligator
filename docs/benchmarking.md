@@ -56,7 +56,8 @@ Use `npm run bench:frontend -- <tiny|compiler|express|prettier|wide|dominant> --
 to inspect one cold instrumented build. Omit `--plan=json` to run it. The default
 uses one helper and a fresh store with persistence off. `--workers 0` runs compile
 jobs on the coordinator. Keep the worker policy fixed when comparing counts.
-Timings and peak resident source size are indicative and depend on job scheduling.
+Compare grammar entries, parsed and reused bodies, and peak resident source size.
+Timings and peak resident source size depend on job scheduling.
 
 For the compiler workload, pass `--compiler-input DIR` to hold the compiled checkout
 fixed across measurements. For Prettier, pass `--prettier-input DIR` with the

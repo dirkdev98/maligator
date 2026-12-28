@@ -13,7 +13,7 @@ import type {
 	DynamicName,
 	NameRecord,
 	NameUser,
-} from "./entries-eval.ts";
+} from "./eval-context.ts";
 import { planSpreadCalls } from "./expressions-spread.ts";
 import type { SpreadCall } from "./expressions-spread.ts";
 import type { BodyReader } from "./hir.ts";

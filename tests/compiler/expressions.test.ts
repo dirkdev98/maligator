@@ -1,15 +1,15 @@
 import { expect, test } from "vitest";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import {
 	evaluated,
-	loweredByCandidate,
+	loweredFunctions,
 	MODULE,
 	parsed,
 	SLOPPY,
-} from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
 
 test("an async arrow rejects a member access as a formal", () => {
 	const result = parseProgram("function f() { return async (item.value) => 0; }", MODULE);
@@ -20,7 +20,7 @@ test.each(["=", "+=", "**="])(
 	"a sloppy call target throws before evaluating %s's right operand",
 	(operator) => {
 		const source = `function assign(target, value) { return (target()) ${operator} value(() => target); }`;
-		const [fn] = loweredByCandidate(source, SLOPPY);
+		const [fn] = loweredFunctions(source, SLOPPY);
 		const calls: Array<string> = [];
 		expect(() =>
 			evaluated(fn!, [() => calls.push("target"), () => calls.push("value")]),
@@ -33,7 +33,7 @@ test.each(["++(target())", "(target())--"])(
 	"a sloppy %s update calls its target before throwing",
 	(update) => {
 		const source = `function change(target) { return ${update}; }`;
-		const [fn] = loweredByCandidate(source, SLOPPY);
+		const [fn] = loweredFunctions(source, SLOPPY);
 		let calls = 0;
 		expect(() => evaluated(fn!, [() => calls++])).toThrow(ReferenceError);
 		expect(calls).toBe(1);
@@ -64,7 +64,7 @@ test("the discarded right operand of a call assignment is still checked for synt
 });
 
 test("delete of an optional reference skips its computed key on the nullish arm", () => {
-	const [fn] = loweredByCandidate("function f(obj, key) { return delete obj?.[key()]; }");
+	const [fn] = loweredFunctions("function f(obj, key) { return delete obj?.[key()]; }");
 	let called = false;
 	expect(
 		evaluated(fn!, [
@@ -103,7 +103,7 @@ test.for(["!", " as string"])(
 	(suffix) => {
 		const source = `function inspect(value: string) { return ((item) => value${suffix})?.field; }`;
 		const options = { ...MODULE, dialect: "typescript" } as const;
-		const [lowered] = loweredByCandidate(source, options);
+		const [lowered] = loweredFunctions(source, options);
 		const { ir } = lowered!;
 		expect(ir.position[ir.op.indexOf(Op.IsNullish)]).toBe(57);
 	},
@@ -118,8 +118,8 @@ test("short fixed-built-in searches preserve NaN handling and literal spread ord
 		calls.push("b");
 		return NaN;
 	};
-	const [candidate] = loweredByCandidate(source);
-	expect(evaluated(candidate!, [a, b])).toEqual([true, -1]);
+	const [fn] = loweredFunctions(source);
+	expect(evaluated(fn!, [a, b])).toEqual([true, -1]);
 	expect(calls).toEqual(["a", "b", "b", "a", "b"]);
 });
 
@@ -135,15 +135,15 @@ test("short fixed-built-in joins evaluate entries before coercion and use the li
 			},
 		};
 	};
-	const [candidate] = loweredByCandidate(source);
-	expect(evaluated(candidate!, [part("crate"), part("lid")])).toBe("crate-lid-3");
+	const [fn] = loweredFunctions(source);
+	expect(evaluated(fn!, [part("crate"), part("lid")])).toBe("crate-lid-3");
 	expect(calls).toEqual(["crate", "lid", "text of crate", "text of lid"]);
 });
 
 test("a lifted module constant rebinds its defaulted arguments on a self tail call", () => {
 	const source =
 		"export const total = (n, sum = 0) => n === 0 ? sum : total(n - 1, sum + n);";
-	const module = lowerCandidateModule("main.js", "dependency", source, {});
+	const module = lowerModule("main.js", "dependency", source, {});
 	const total = module.declarations.find(({ name }) => name === "total")!;
 	const { ir } = total.families.get("total")!;
 	expect(evaluated({ ...total, ir }, [3])).toBe(6);

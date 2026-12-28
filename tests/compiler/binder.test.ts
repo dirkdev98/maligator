@@ -4,18 +4,18 @@ import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
 import { BodyFlag, BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
 import {
 	evaluated,
-	loweredByCandidate,
+	loweredFunctions,
 	MODULE,
 	parsed,
 	SLOPPY,
-} from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
 
 /** What the last function of `source` returns, in Node and as the records of the frontend say. */
 function returned(source: string): { node: unknown; records: unknown } {
 	const name = /function (\w+)\(\) \{/.exec(source)![1]!;
 	return {
 		node: runInNewContext(`${source}\n${name}()`),
-		records: evaluated(loweredByCandidate(source, SLOPPY).at(-1)!, []),
+		records: evaluated(loweredFunctions(source, SLOPPY).at(-1)!, []),
 	};
 }
 

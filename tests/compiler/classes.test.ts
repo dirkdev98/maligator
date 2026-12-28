@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import type { ParseOptions } from "../../src/compiler/frontend/parser.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
@@ -8,12 +8,12 @@ import { Op } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import {
 	analyzeOptions,
-	candidateModule,
+	loweredModule,
 	evaluated,
-	loweredByCandidate,
+	loweredFunctions,
 	SLOPPY,
-} from "./frontend-testing.ts";
-import type { Goal } from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
+import type { Goal } from "./lowering-testing.ts";
 
 function rejectionOf(source: string, options: ParseOptions): string {
 	const result = parseProgram(source, options);
@@ -27,7 +27,7 @@ test("an arguments object assigned to a parameter maps the last occurrence", () 
 		["f", 5, Op.Runtime],
 		["g", 6, Op.Undefined],
 	] as const) {
-		const ir = candidateCode(source, family, "sloppy");
+		const ir = familyCode(source, family, "sloppy");
 		const object = ir.op.findIndex(
 			(op, index) => op === Op.Runtime && ir.a[index] === runtime("argumentsObject"),
 		);
@@ -36,9 +36,9 @@ test("an arguments object assigned to a parameter maps the last occurrence", () 
 	}
 });
 
-/** A function of the candidate, by its name with those around it. */
-function candidateCode(source: string, family: string, goal: Goal) {
-	const { declarations } = lowerCandidateModule(
+/** A lowered function by its qualified family name. */
+function familyCode(source: string, family: string, goal: Goal) {
+	const { declarations } = lowerModule(
 		"shelf.js",
 		"dependency",
 		source,
@@ -51,13 +51,13 @@ function candidateCode(source: string, family: string, goal: Goal) {
 test("a same-name catch var can mutate the mapped parameter through arguments", () => {
 	const source =
 		"function f(a) { try { throw 0; } catch (a) { var a = arguments; a[0] = 7; } return a; }";
-	expect(evaluated(loweredByCandidate(source, SLOPPY)[0]!, [3])).toBe(7);
+	expect(evaluated(loweredFunctions(source, SLOPPY)[0]!, [3])).toBe(7);
 });
 
 test("a local Array binding does not affect a literal array's slice", () => {
 	const source =
 		"function f(value) { const Array = null; return [].slice.call(arguments); }";
-	expect(evaluated(loweredByCandidate(source, SLOPPY)[0]!, [7, 9])).toEqual([7, 9]);
+	expect(evaluated(loweredFunctions(source, SLOPPY)[0]!, [7, 9])).toEqual([7, 9]);
 });
 
 const EVAL_CODE = {
@@ -115,7 +115,7 @@ test.for([
 test("deleting a member of a parent has no name in the error of a call", () => {
 	const source =
 		"function make(Crate) { return class extends Crate { run() { (delete super.open)(); } }; }";
-	const made = candidateModule(source).declarations.find(({ name }) => name === "make")!;
+	const made = loweredModule(source).declarations.find(({ name }) => name === "make")!;
 	expect([...made.names[PositionName.called].values()]).toEqual([
 		"(delete (intermediate value))",
 	]);
@@ -130,7 +130,7 @@ test("the names of a constructor count before those in the fields that it runs",
 			};
 		}
 		make();`;
-	expect(candidateCode(source, "make/<class 1>", "module").bindings).toEqual([
+	expect(familyCode(source, "make/<class 1>", "module").bindings).toEqual([
 		"Tin#2",
 		"note",
 		"Tin#3",
@@ -206,6 +206,6 @@ test.for([
 	["a parameter property", "class Box { constructor(private a: number) {} }"],
 ] as const)("a TypeScript class can't have %s", ([, source]) => {
 	expect(() =>
-		lowerCandidateModule("shelf.ts", "dependency", source, analyzeOptions("module")),
+		lowerModule("shelf.ts", "dependency", source, analyzeOptions("module")),
 	).toThrow(expect.objectContaining({ kind: "unsupported" }));
 });

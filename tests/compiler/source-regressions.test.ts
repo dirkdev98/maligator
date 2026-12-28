@@ -5,7 +5,7 @@ import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
@@ -17,10 +17,10 @@ import { Type } from "../../src/compiler/value-types.ts";
 import {
 	analyzeOptions,
 	evaluated,
-	loweredByCandidate,
+	loweredFunctions,
 	SLOPPY,
-} from "./frontend-testing.ts";
-import type { Goal } from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
+import type { Goal } from "./lowering-testing.ts";
 
 const FILES = {
 	module: "crate.mjs",
@@ -29,15 +29,15 @@ const FILES = {
 	strict: "crate.js",
 };
 
-function candidate(goal: Goal, source: string, options: AnalyzeOptions = {}) {
-	return lowerCandidateModule(FILES[goal], "dependency", source, {
+function compileSource(goal: Goal, source: string, options: AnalyzeOptions = {}) {
+	return lowerModule(FILES[goal], "dependency", source, {
 		...analyzeOptions(goal),
 		...options,
 	});
 }
 
 function familiesOf(goal: Goal, source: string, options?: AnalyzeOptions) {
-	const { declarations } = candidate(goal, source, options);
+	const { declarations } = compileSource(goal, source, options);
 	return new Map(
 		declarations.flatMap(({ families }) =>
 			Array.from(families, ([name, { ir }]) => [name, ir] as const),
@@ -47,7 +47,7 @@ function familiesOf(goal: Goal, source: string, options?: AnalyzeOptions) {
 
 /** The files and host modules that a module asks for, without the places where it does. */
 function requests(goal: Goal, source: string, options?: AnalyzeOptions): Array<string> {
-	const { imports } = candidate(goal, source, options).inputs;
+	const { imports } = compileSource(goal, source, options).inputs;
 	return imports.map((record) => {
 		const { specifier = "" }: Partial<ImportRecord> = record;
 		return record.require ?? specifier;
@@ -55,7 +55,7 @@ function requests(goal: Goal, source: string, options?: AnalyzeOptions): Array<s
 }
 
 function outlineOf(goal: Goal, source: string) {
-	return analyzeLoweredModule(candidate(goal, source)).outline;
+	return analyzeLoweredModule(compileSource(goal, source)).outline;
 }
 
 /** The operands of each call of the runtime operation `name`. */
@@ -86,7 +86,7 @@ test.each<[string, string, ReadonlyArray<unknown>, unknown]>([
 		2,
 	],
 ])("%s gives what the source says", (_, source, values, expected) => {
-	expect(evaluated(loweredByCandidate(source, SLOPPY)[0]!, values)).toEqual(expected);
+	expect(evaluated(loweredFunctions(source, SLOPPY)[0]!, values)).toEqual(expected);
 });
 
 test.each<[string, string, string, string]>([
@@ -202,7 +202,7 @@ test.each([
 ])("`%s` has no type arguments", (expression) => {
 	const source = `export function f(size, least, isLarge) { return ${expression}; }`;
 	const opsIn = (file: string) => {
-		const { declarations } = lowerCandidateModule(file, "dependency", source, {});
+		const { declarations } = lowerModule(file, "dependency", source, {});
 		return [...declarations[0]!.families.get("f")!.ir.op];
 	};
 	expect(opsIn("crate.ts")).toEqual(opsIn("crate.js"));
@@ -438,7 +438,7 @@ describe("module requests and source semantics", () => {
 	test("a `var` in a CommonJS file called `URL` hides that of the host", () => {
 		const source = 'new URL("./x.js", __filename); var URL;';
 		expect(outlineOf("commonjs", source).workerRequests ?? []).toEqual([]);
-		expect(candidate("commonjs", source).inputs.initializesImports).toBe(false);
+		expect(compileSource("commonjs", source).inputs.initializesImports).toBe(false);
 	});
 
 	test("a block function in a CommonJS file called `Math` hides that of the host", () => {
@@ -518,7 +518,7 @@ describe("module requests and source semantics", () => {
 test("checks the source of a nested pattern before evaluating its key", () => {
 	const source =
 		"function f(pick, box) { const { lid: { [pick()]: value } } = box; return value; }";
-	const [fn] = loweredByCandidate(source);
+	const [fn] = loweredFunctions(source);
 	let called = false;
 	expect(() =>
 		evaluated(fn!, [
@@ -534,7 +534,7 @@ test("checks the source of a nested pattern before evaluating its key", () => {
 test("a slash in a property name preserves both function bodies", () => {
 	const source =
 		'function f() { const box = { lid: () => ({ top: () => 1 }), "lid/top": () => 2 }; return [box.lid().top(), box["lid/top"]()]; }';
-	expect(evaluated(loweredByCandidate(source)[0]!, [])).toEqual([1, 2]);
+	expect(evaluated(loweredFunctions(source)[0]!, [])).toEqual([1, 2]);
 });
 
 test.each([
@@ -553,7 +553,7 @@ test.each([
 test("resolving through a created require does not initialize its target", () => {
 	const source =
 		'import { createRequire } from "node:module"; const open = createRequire(import.meta.url); open.resolve("./tray.cjs");';
-	const { inputs } = candidate("module", source);
+	const { inputs } = compileSource("module", source);
 	expect(inputs.imports).toContainEqual(
 		expect.objectContaining({ require: "./tray.cjs", resolveOnly: true }),
 	);
@@ -571,7 +571,7 @@ test("eval outside a block cannot access a binding declared by its pattern", () 
 test("an optional arguments element and a spread leave the mapped value readable", () => {
 	const source =
 		"function f(size, use) { arguments[0] = 9; use(...[arguments?.[0]]); return size; }";
-	const [fn] = loweredByCandidate(source, SLOPPY);
+	const [fn] = loweredFunctions(source, SLOPPY);
 	const seen: Array<unknown> = [];
 	expect(evaluated(fn!, [7, (value: unknown) => seen.push(value)])).toBe(9);
 	expect(seen).toEqual([9]);
@@ -586,13 +586,13 @@ test("a private name alone is not a TypeScript expression", () => {
 test("a function named __proto__ retains its call target", () => {
 	const source =
 		"function f() { function __proto__() { return 7; } return __proto__(); }";
-	expect(evaluated(loweredByCandidate(source)[0]!, [])).toBe(7);
+	expect(evaluated(loweredFunctions(source)[0]!, [])).toBe(7);
 });
 
 test("a block function with a parameter's name does not replace the parameter", () => {
 	const source =
 		"const size = 1; function f(size) { { function size() {} } return size; }";
-	expect(evaluated(loweredByCandidate(source)[0]!, [9])).toBe(9);
+	expect(evaluated(loweredFunctions(source)[0]!, [9])).toBe(9);
 });
 
 test("a compound write keeps the written CommonJS request", () => {
@@ -615,7 +615,7 @@ test("a worker request points past the grouping around URL", () => {
 
 test("a grouped module.require tag records its name at the opening parenthesis", () => {
 	const source = "(module.require)`./tray.cjs`;";
-	const declaration = candidate("commonjs", source).declarations.find(
+	const declaration = compileSource("commonjs", source).declarations.find(
 		({ name }) => name === "<commonjs>",
 	)!;
 	expect([...declaration.names[PositionName.called]]).toEqual([[0, "require"]]);
@@ -638,7 +638,7 @@ test("a lexical undefined binding does not suppress a reachable locked write", (
 test("a same-name catch var writes the catch binding and leaves the outer var alone", () => {
 	const source =
 		"function f() { var size = 2; let caught; try { throw 0; } catch (size) { var size = 4; caught = size; } return [size, caught]; }";
-	expect(evaluated(loweredByCandidate(source, SLOPPY)[0]!, [])).toEqual([2, 4]);
+	expect(evaluated(loweredFunctions(source, SLOPPY)[0]!, [])).toEqual([2, 4]);
 });
 
 test("the words import and meta do not allocate import.meta", () => {
@@ -649,7 +649,7 @@ test("the words import and meta do not allocate import.meta", () => {
 test("a method in a grouped optional call sees its class binding", () => {
 	const source =
 		"function f() { return (class Box { static read() { return Box === this; } })?.read(); }";
-	expect(evaluated(loweredByCandidate(source)[0]!, [])).toBe(true);
+	expect(evaluated(loweredFunctions(source)[0]!, [])).toBe(true);
 });
 
 test("a resource in a block at the start of a module is disposed before the next statement", () => {
@@ -660,7 +660,7 @@ test("a resource in a block at the start of a module is disposed before the next
 test("an asset call does not turn a parameter into a reference to the outer name", () => {
 	const source =
 		'import { embedFile } from "maligator:assets"; const size = 1; export function open(size) { return embedFile("./x.txt"); }';
-	const { inputs, declarations } = candidate("module", source, {
+	const { inputs, declarations } = compileSource("module", source, {
 		digest: (bytes) => new TextDecoder().decode(bytes),
 	});
 	expect(inputs.imports).toContainEqual(
@@ -677,7 +677,7 @@ test.each([
 	["commonjs", 'const open = require; open("node:worker_threads");'],
 	["module", "import(`node:worker_threads`);"],
 ] as const)("initializes the worker host module in %s", (goal, source) => {
-	expect([...(candidate(goal, source).inputs.hostInitializers ?? [])]).toEqual([
+	expect([...(compileSource(goal, source).inputs.hostInitializers ?? [])]).toEqual([
 		"node:worker_threads",
 	]);
 });
@@ -703,7 +703,7 @@ test("a call before a lexical eval is initialized throws a reference error", () 
 
 test("a CommonJS body begins at its leading call when a function shadows a wrapper parameter", () => {
 	const source = "pack(); function module() {} function pack() { return module; }";
-	const wrapper = candidate("commonjs", source).declarations.find(
+	const wrapper = compileSource("commonjs", source).declarations.find(
 		({ name }) => name === "<commonjs>",
 	)!;
 	expect(wrapper.start).toBe(0);
@@ -711,7 +711,9 @@ test("a CommonJS body begins at its leading call when a function shadows a wrapp
 
 test("an overwritten strict-script function cannot start a host module", () => {
 	const source = 'function load() { process.getBuiltinModule("fs"); } function load() {}';
-	expect([...(candidate("strict", source).inputs.hostInitializers ?? [])]).toEqual([]);
+	expect([...(compileSource("strict", source).inputs.hostInitializers ?? [])]).toEqual(
+		[],
+	);
 });
 
 test("a top-level block var named NaN supplies undefined instead of the builtin constant", () => {
@@ -729,5 +731,5 @@ test.each([
 	'import { embedFile as pack } from "maligator:assets"; [pack] = crate;',
 	'import * as assets from "maligator:assets"; ({ size: assets = 1 } = crate);',
 ])("rejects assigning to an asset binding through a pattern in `%s`", (source) => {
-	expect(() => candidate("module", source)).toThrow(/can only be called directly/);
+	expect(() => compileSource("module", source)).toThrow(/can only be called directly/);
 });
