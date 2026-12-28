@@ -831,6 +831,10 @@ export function checkKeptAnswers(on: boolean): void {
 	checksAnswers = on;
 }
 
+export function checkingKeptAnswers(): boolean {
+	return checksAnswers;
+}
+
 function checkSame(
 	ir: FamilyIr,
 	question: Question,

@@ -1,7 +1,7 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
-import type { ContractOrigins } from "./contracts.ts";
+import type { ContractOrigins, ContractTargets } from "./contracts.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, definedNames, Demands } from "./demand.ts";
@@ -23,6 +23,7 @@ import {
 	hasFamilyFlag,
 	isBinary,
 	isComparison,
+	isSettledCell,
 	LAST_OP,
 	lacksFamilyFlag,
 	Op,
@@ -390,16 +391,13 @@ interface Description {
 	readonly sites: CallSites;
 }
 
-/** Complete symbolic dispatch targets for the declaration's final bodies. */
-export function contractOrigins(declaration: Declaration): ContractOrigins {
-	const reader = new CallOrigins(declaration, false);
-	return (ir, site, revisits) => reader.contractAt(ir, site, revisits);
-}
-
 /** Describes the calls of one declaration, by family. */
-export function describeCalls(
-	declaration: Declaration,
-): Map<string, { readonly calls: FamilyCalls; readonly sites: CallSites }> {
+export function describeCalls(declaration: Declaration): Map<
+	string,
+	{ readonly calls: FamilyCalls; readonly sites: CallSites }
+> & {
+	readonly contractOrigins: ContractOrigins;
+} {
 	const reader = new CallOrigins(declaration);
 	const described = new Map<string, Description>();
 	const requested: Array<CallRequest> = [];
@@ -456,7 +454,9 @@ export function describeCalls(
 		first.calls.definitions = definitions;
 	for (const [name, { calls }] of described)
 		if (Object.values(calls).every((part) => part === undefined)) described.delete(name);
-	return described;
+	const contractOrigins: ContractOrigins = (ir, site, revisits) =>
+		reader.contractAt(ir, site, revisits);
+	return Object.assign(described, { contractOrigins });
 }
 
 /** The runtime operations that move, store or create what a call may reach. */
@@ -527,7 +527,7 @@ class CallOrigins {
 	#exactContexts: ReadonlyMap<string, ReadonlyArray<CellStore>> | null | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
 
-	constructor(declaration: Declaration, collect = true) {
+	constructor(declaration: Declaration) {
 		for (const [name, { ir, owner }] of declaration)
 			this.#byName.set(name, {
 				name,
@@ -539,14 +539,14 @@ class CallOrigins {
 				evaluates: false,
 			});
 		this.bodies = [...this.#byName.values()];
-		if (collect) for (const body of this.bodies) this.#collect(body);
+		for (const body of this.bodies) this.#collect(body);
 	}
 
 	contractAt(
 		ir: FamilyIr,
 		site: number,
 		revisits: OptionalRevisits,
-	): ReadonlyArray<Origin> | undefined {
+	): ContractTargets | undefined {
 		const body = this.#byName.get(ir.name);
 		if (body?.ir !== ir || !revisits.spend()) return undefined;
 		const op = ir.op[site]!;
@@ -559,6 +559,10 @@ class CallOrigins {
 		const first = ir.operands[ir.b[site]!]!;
 		let value: number;
 		switch (op) {
+			case Op.GetNamed:
+				if (ir.names[ir.b[site]!] !== "prototype") return undefined;
+				value = ir.a[site]!;
+				break;
 			case Op.CallValue:
 			case Op.CallMethod:
 				value = ir.a[site]!;
@@ -575,55 +579,16 @@ class CallOrigins {
 				return undefined;
 		}
 
-		// The guarded resolver can discard an unknown alternative. A contract needs a
-		// proof for every leaf, including the values carried across immutable captures.
-		const pending = [{ body, value, depth: 0 }];
-		const inspected = new Set([body]);
-		let result: Found = NONE;
-		for (const { body, value, depth } of pending) {
-			if (depth >= SOURCE_PATH_LENGTH || !revisits.spend()) return undefined;
-			const sources = this.#sourcesOf(body).of(value, revisits);
-			if (
-				sources === undefined ||
-				sources.unknown ||
-				sources.overflow ||
-				sources.members.length === 0
-			)
-				return undefined;
-			for (const source of sources.members) {
-				if (source.kind === "capture") {
-					const owner = body.owner === null ? undefined : this.#byName.get(body.owner);
-					if (owner === undefined) return undefined;
-					if (!inspected.has(owner)) {
-						if (!revisits.spend(owner.ir.length + owner.ir.operands.length))
-							return undefined;
-						inspected.add(owner);
-					}
-					const stores = this.#captures.writes(body, source.binding);
-					if (stores.length !== 1 || !revisits.spend(stores.length)) return undefined;
-					const store = stores[0]!;
-					pending.push({ body: store.body, value: store.value, depth: depth + 1 });
-					continue;
-				}
-				if (
-					source.kind !== "function" &&
-					source.kind !== "import" &&
-					source.kind !== "callee"
-				)
-					return undefined;
-				const origin =
-					source.kind === "callee" &&
-					source.callee.kind === "import" &&
-					!isBuiltin(source.callee.specifier)
-						? imported(source.callee.specifier, source.callee.imported)
-						: this.#translate(body, source);
-				if (origin === SEVERAL || origin.length === 0) return undefined;
-				if (source.kind === "import" && source.namespace) return undefined;
-				result = join(result, origin);
-				if (result === SEVERAL) return undefined;
-			}
-		}
-		return result.length === 0 ? undefined : result;
+		const found = this.#exactOrigins(body, value, revisits);
+		if (found === SEVERAL || found.length === 0) return undefined;
+		const origin = onlyOrigin(found);
+		if (
+			(op === Op.Runtime || op === Op.GetNamed) &&
+			origin?.startsWith(Root.function) &&
+			this.#byName.get(origin.slice(1))?.ir.classConstructor !== undefined
+		)
+			return Object.assign([...found], { classPrototype: true as const });
+		return op === Op.GetNamed ? undefined : found;
 	}
 
 	/** Files every store of a family under what it stores to, and lists its calls. */
@@ -904,51 +869,119 @@ class CallOrigins {
 	 * is the initialization that reads and calls wait for.
 	 */
 	exactOf(from: Body, value: number): Origin | undefined {
-		let body = from;
-		// Bindings that are initialized with each other lead back here, and hold nothing.
+		return onlyOrigin(this.#exactOrigins(from, value));
+	}
+
+	/** Unlike a guarded guess, every branch of an exact origin must account for its value. */
+	#exactOrigins(from: Body, first: number, revisits?: OptionalRevisits): Found {
+		const pending = [{ body: from, value: first, depth: 0 }];
 		const followed = new Map<Body, Set<number>>();
-		for (;;) {
-			const { ir } = body;
-			let stores: ReadonlyArray<Store>;
-			switch (ir.op[value]) {
-				case Op.Closure:
-				case Op.FunctionValue:
-				case Op.ModuleRead:
-				case Op.ConstantRead:
-					return onlyOrigin(this.originOf(body, value));
-				case Op.Phi: {
-					const sources = this.#sourcesOf(body).of(value);
-					if (sources.unknown || sources.members.length !== 1) return undefined;
-					value = sources.members[0]!.site;
+		let inspected: Set<Body> | undefined;
+		let result: Found = NONE;
+		for (const source of pending) {
+			let { body, value, depth } = source;
+			for (;;) {
+				const { ir } = body;
+				if (revisits !== undefined && (depth >= SOURCE_PATH_LENGTH || !revisits.spend()))
+					return NONE;
+				const op = ir.op[value]!;
+				if (
+					op === Op.Phi ||
+					(op === Op.Runtime &&
+						ir.a[value] === Runtime.requireThis &&
+						revisits !== undefined)
+				) {
+					const leaves = this.#sourcesOf(body);
+					const sources =
+						revisits === undefined ? leaves.of(value) : leaves.of(value, revisits);
+					if (
+						sources === undefined ||
+						sources.unknown ||
+						sources.overflow ||
+						sources.members.length === 0 ||
+						(revisits === undefined && sources.members.length !== 1)
+					)
+						return NONE;
+					const [head, ...others] = sources.members;
+					for (const { site } of others) pending.push({ body, value: site, depth });
+					value = head!.site;
 					continue;
 				}
-				case Op.CaptureRead:
-					// Each closure of the owner took a value of its own.
-					stores = this.#captureStores(body, value);
-					break;
-				case Op.Runtime: {
-					if (ir.a[value] !== Runtime.readContext) return undefined;
-					const start = ir.b[value]!;
-					const object = this.#contextIdentity(body, ir.operands[start]!);
-					if (object === undefined) return undefined;
-					const slot = numberAt(ir, ir.operands[start + 1]!);
-					const cells = this.#contextsForProof()?.get(`${object}@${slot}`);
-					if (cells === undefined || cells.some(({ assigned }) => assigned))
-						return undefined;
-					stores = cells;
-					break;
+
+				let stores: ReadonlyArray<Store> | undefined;
+				switch (op) {
+					case Op.Closure:
+					case Op.FunctionValue:
+					case Op.ModuleRead:
+					case Op.ConstantRead: {
+						if (
+							revisits !== undefined &&
+							op === Op.ModuleRead &&
+							!isSettledCell(ir.c[value]!)
+						)
+							return NONE;
+						if (
+							revisits !== undefined &&
+							op === Op.ConstantRead &&
+							ir.constantRefs[ir.a[value]!]!.namespace
+						)
+							return NONE;
+						const callee = op === Op.FunctionValue ? ir.callees[ir.a[value]!] : undefined;
+						const origin =
+							revisits !== undefined &&
+							callee?.kind === "import" &&
+							!isBuiltin(callee.specifier)
+								? imported(callee.specifier, callee.imported)
+								: this.originOf(body, value);
+						if (origin === SEVERAL || origin.length !== 1) return NONE;
+						result = join(result, origin);
+						break;
+					}
+					case Op.CaptureRead: {
+						const owner = body.owner === null ? undefined : this.#byName.get(body.owner);
+						if (owner !== undefined && revisits !== undefined) {
+							inspected ??= new Set([from]);
+							if (!inspected.has(owner)) {
+								if (!revisits.spend(owner.ir.length + owner.ir.operands.length))
+									return NONE;
+								inspected.add(owner);
+							}
+						}
+						stores = this.#captureStores(body, value);
+						break;
+					}
+					case Op.Runtime: {
+						if (ir.a[value] !== Runtime.readContext) return NONE;
+						const start = ir.b[value]!;
+						const object = this.#contextIdentity(body, ir.operands[start]!);
+						if (object === undefined) return NONE;
+						if (
+							revisits !== undefined &&
+							!revisits.spend(this.bodies.length + this.#contextStoresCount)
+						)
+							return NONE;
+						const slot = numberAt(ir, ir.operands[start + 1]!);
+						const cells = this.#contextsForProof()?.get(`${object}@${slot}`);
+						if (cells === undefined || cells.some(({ assigned }) => assigned))
+							return NONE;
+						stores = cells;
+						break;
+					}
+					default:
+						return NONE;
 				}
-				default:
-					return undefined;
+				if (stores === undefined) break;
+				if (stores.length !== 1) return NONE;
+				let values = followed.get(body);
+				if (values === undefined) followed.set(body, (values = new Set()));
+				if (values.has(value)) return NONE;
+				values.add(value);
+				({ body, value } = stores[0]!);
+				depth++;
 			}
-			const [store] = stores;
-			if (store === undefined || stores.length > 1) return undefined;
-			let values = followed.get(body);
-			if (values === undefined) followed.set(body, (values = new Set()));
-			if (values.has(value)) return undefined;
-			values.add(value);
-			({ body, value } = store);
+			if (result === SEVERAL) return NONE;
 		}
+		return result;
 	}
 
 	/**

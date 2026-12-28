@@ -7,6 +7,7 @@ import type {
 	ModuleShape,
 } from "../analyzed-module.ts";
 import type { ConstantObject } from "../constant-objects.ts";
+import { publishesContracts } from "../contracts.ts";
 import { CompileError } from "../diagnostics.ts";
 import type { Diagnostic } from "../diagnostics.ts";
 import { EMBED_MODULE_PREFIX } from "../embed-requests.ts";
@@ -1395,6 +1396,7 @@ export function* lowerModuleSteps(
 		lineStarts: lines,
 		limits,
 		runtimeSource,
+		contracts: publishesContracts(),
 		loaded: options.loaded === true,
 		mutablePrimordials: options.mutablePrimordials === true,
 		digest: options.digest,
@@ -2161,6 +2163,7 @@ export function* lowerModuleSteps(
 				options.limits ?? "standard",
 				inputs.mutablePrimordials,
 				runtimeSource,
+				inputs.contracts,
 				inputs.loaded,
 				spans.map(({ start, end }) => identitySlice(start, end)),
 				spans.map(({ start: begin, end }) => [begin - start, end - begin]),

@@ -1,6 +1,6 @@
 import { POSITION_LIMIT, PositionName } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { checkingKeptAnswers, FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type {
 	FamilyReconstruction,
 	FamilySummary,
@@ -14,6 +14,8 @@ import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import { layOutVectors, shareVectors } from "./capture-vectors.ts";
 import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
+import type { FamilyContract } from "./contracts.ts";
 import { copyableBody } from "./copies.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
@@ -87,6 +89,8 @@ export interface OptimizeDeclarationInputs {
 	readonly lineStarts: Int32Array;
 	readonly limits: LimitsProfile;
 	readonly runtimeSource: boolean;
+	/** Whether each summary carries the contract of its function. */
+	readonly contracts: boolean;
 	readonly loaded: boolean;
 	readonly mutablePrimordials: boolean;
 	readonly digest: ((bytes: Uint8Array) => string) | undefined;
@@ -130,7 +134,6 @@ export function optimizeFamily(
 	return { ir: result, revisits: revisits.left, growth, callbackGrowth };
 }
 
-const NO_CALLS: ReturnType<typeof describeCalls> = new Map();
 const NO_FLOW: DescribedFlow = { flow: undefined, global: [], intl: [], methods: [] };
 const POSITION_KINDS = Object.values(PositionName);
 const NO_CALLBACK_POSITIONS: CallbackPositions = new Map();
@@ -220,7 +223,7 @@ export function optimizeDeclaration(
 		if (ir.kind === "closure" && !created.has(name)) continue;
 		kept.set(name, { ir, owner, revisits: optional.get(name)! });
 	}
-	const described = describesCalls ? describeCalls(kept) : NO_CALLS;
+	const described = describesCalls ? describeCalls(kept) : undefined;
 	lap?.("calls");
 	const place = (position: number) =>
 		relativePosition(lineStarts, unit.origin, sourceOffsetOf(position));
@@ -244,7 +247,7 @@ export function optimizeDeclaration(
 		const table = positionTable(ir, unit, family, inputs, callbacks.get(name));
 		positions.set(name, table);
 		lap?.("positions");
-		const calls = described.get(name);
+		const calls = described?.get(name);
 		if (calls !== undefined) callSites.set(name, calls.sites);
 		const copy = copyableBody(
 			ir,
@@ -262,6 +265,24 @@ export function optimizeDeclaration(
 		};
 		const sites = calls?.sites ?? [];
 		const left = { revisits: optional.get(name)!.left, growth: growth.get(name)! };
+		let contract: FamilyContract | undefined;
+		if (inputs.contracts && !runtimeSource) {
+			const analysis = FamilyAnalysis.begin(ir, "calls");
+			try {
+				const origins = described?.contractOrigins;
+				contract = deriveFamilyContract(analysis, origins);
+				if (checkingKeptAnswers()) {
+					const issues = checkFamilyContract(analysis, contract, origins);
+					if (issues.length !== 0)
+						throw new Error(
+							`Invalid contract for ${id}:${name}: ${JSON.stringify(issues)}`,
+						);
+				}
+			} finally {
+				analysis.handOver();
+			}
+			lap?.("contracts");
+		}
 		const summary: LoweredSummary & { reconstruction?: FamilyReconstruction } = summarize(
 			ir,
 			exported,
@@ -269,6 +290,7 @@ export function optimizeDeclaration(
 			unit.identity,
 			table,
 			copy === undefined ? calls?.calls : { ...calls?.calls, copy },
+			contract,
 			sites,
 			left,
 			uses,
@@ -415,6 +437,7 @@ export function reconstructFamily(
 		unit.identity,
 		positions,
 		calls,
+		expected.contract,
 		callSites,
 		left,
 		{
@@ -552,6 +575,7 @@ function summarize(
 	declaration: string,
 	positions: PositionTable,
 	calls: FamilyCalls | undefined,
+	contract: FamilyContract | undefined,
 	callSites: CallSites,
 	left: OptionalWork,
 	objects: ObjectUses,
@@ -569,7 +593,6 @@ function summarize(
 		moduleCells,
 	}: OptimizeDeclarationInputs,
 ): LoweredSummary {
-	const consumes: Array<{ specifier: string; imported: string }> = [];
 	const reads: Array<FamilySummary["reads"][number]> = [];
 	const closures: Array<string> = [];
 	let members:
@@ -628,20 +651,7 @@ function summarize(
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
-		if (op === Op.Call) {
-			const callee = ir.callees[a]!;
-			if (callee.kind === "import" && first(`call ${a}`))
-				consumes.push({ specifier: callee.specifier, imported: callee.imported });
-		} else if (op === Op.CallValue && ir.op[a] === Op.ConstantRead) {
-			const ref = ir.constantRefs[ir.a[a]!]!;
-			if (
-				ref.specifier !== null &&
-				!ref.namespace &&
-				!ref.dynamic &&
-				first(`call-read ${ir.a[a]}`)
-			)
-				consumes.push({ specifier: ref.specifier, imported: ref.name });
-		} else if (op === Op.ConstantRead && first(`read ${a}`)) {
+		if (op === Op.ConstantRead && first(`read ${a}`)) {
 			const { specifier, name, namespace, deferred, dynamic } = ir.constantRefs[a]!;
 			if (dynamic) useGlobal("import.meta", false);
 			if (first(JSON.stringify([specifier, name, namespace, deferred, dynamic])))
@@ -749,7 +759,7 @@ function summarize(
 				),
 			) ?? "",
 		declaration,
-		consumes,
+		...(contract === undefined ? {} : { contract }),
 		reads,
 		...(members === undefined
 			? {}

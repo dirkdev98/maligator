@@ -1,12 +1,17 @@
-import { expect, test } from "vitest";
-import { FamilyAnalysis, OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import {
+	FamilyAnalysis,
+	observeAnalyses,
+	OptionalRevisits,
+} from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
-import { contractOrigins } from "../../src/compiler/calls.ts";
+import { describeCalls } from "../../src/compiler/calls.ts";
 import {
 	checkFamilyContract,
 	deriveFamilyContract,
 	observeContracts,
+	publishContracts,
 } from "../../src/compiler/contracts.ts";
 import type { FamilyContract } from "../../src/compiler/contracts.ts";
 import { Op } from "../../src/compiler/ir.ts";
@@ -18,6 +23,9 @@ import {
 } from "../../src/compiler/runtime-operations.ts";
 import { sha256 } from "./program.ts";
 
+beforeAll(() => publishContracts(true));
+afterAll(() => publishContracts(false));
+
 function family(text: string, name = "f", options?: AnalyzeOptions) {
 	const module = analyzeModule("main.js", "dependency", text, {
 		digest: sha256,
@@ -25,11 +33,14 @@ function family(text: string, name = "f", options?: AnalyzeOptions) {
 	});
 	const ir = module.family(name);
 	const summaries = module.outline.families;
-	const declaration = summaries.find((summary) => summary.name === name)!.declaration;
-	const resolve = contractOrigins(
+	const published = summaries.find((summary) => summary.name === name)!;
+	const { contractOrigins: resolve } = describeCalls(
 		new Map(
 			summaries
-				.filter((summary) => summary.declaration === declaration)
+				.filter(
+					({ declaration, entry }) =>
+						declaration === published.declaration && entry === undefined,
+				)
 				.map(({ name, owner }) => [
 					name,
 					{ ir: module.family(name), owner, revisits: new OptionalRevisits(0) },
@@ -38,6 +49,7 @@ function family(text: string, name = "f", options?: AnalyzeOptions) {
 	);
 	const analysis = FamilyAnalysis.begin(ir, "calls");
 	const contract = deriveFamilyContract(analysis, resolve);
+	expect(published.contract).toEqual(contract);
 	const check = (given: FamilyContract) => checkFamilyContract(analysis, given, resolve);
 	expect(check(contract)).toEqual([]);
 	return { contract, check, analysis };
@@ -278,6 +290,7 @@ test("a known call forwards values by position and leaves their effects to the s
 	expect(fact.callees).toEqual([
 		{
 			origins: ["irun\t./job.js"],
+			outside: [],
 			hands: [
 				[1, 2],
 				[2, 1],
@@ -425,10 +438,11 @@ test("exhausted alias work gives the same conservative answer before and after t
 	});
 	const { contract: cold, analysis } = family(text);
 	try {
+		// The fixture first publishes the contract, then derives it on each test read.
 		expect(deriveFamilyContract(analysis)).toEqual(cold);
 		expect(cold.effects).toBe(UNKNOWN);
 		expect(cold.operands.every((mask) => mask === ANY_OPERAND)).toBe(true);
-		expect(outcomes).toEqual(["quota", "quota"]);
+		expect(outcomes).toEqual(["quota", "quota", "quota"]);
 	} finally {
 		analysis.finish();
 		observeContracts(undefined);
@@ -478,3 +492,242 @@ test("the checker follows the result of a retained call into its eventual use", 
 	expect(check(before)).toContainEqual(expect.objectContaining({ field: "callees" }));
 	analysis.finish();
 });
+
+test("a private reset can mutate a shared module value through its argument", () => {
+	const text = `
+		export class Counter {
+			#count = 0;
+			static #reset(counter) { counter.#count = 0; }
+			static clear() { Counter.#reset(shared); }
+		}
+		const shared = new Counter();
+	`;
+	const module = analyzeModule("main.js", "dependency", text, { digest: sha256 });
+	const body = (name: string) =>
+		module.outline.families.find(
+			(family) => module.family(family.name).functionName === name,
+		)!.contract!;
+	expect(body("clear").callees).toEqual([
+		expect.objectContaining({ outside: [0, 1], hands: [] }),
+	]);
+	expect(body("#reset").operands[1]! & Operand.changes).toBe(Operand.changes);
+	expect(body("#reset").effects & Effect.writes).toBe(0);
+});
+
+test.each([
+	[
+		"a capture",
+		`import { run } from "./job.js";
+		export function f(value) { return function invoke() { return run(value); }; }`,
+		"f/invoke",
+	],
+	[
+		"a call result",
+		`import { run } from "./job.js"; export const f = make => run(make());`,
+		"f",
+	],
+	[
+		"a field",
+		`import { run } from "./job.js"; export const f = record => run(record.child);`,
+		"f",
+	],
+])("a callee can change a value from %s", (_source, text, name) => {
+	expect(contract(text, name).callees).toEqual([
+		expect.objectContaining({ outside: [1], hands: [] }),
+	]);
+});
+
+test("a dispatch can receive a private allocation without making that position outside", () => {
+	const fact = contract(
+		`import { run } from "./job.js"; export const f = () => run({});`,
+	);
+	expect(fact.callees).toEqual([expect.objectContaining({ outside: [], hands: [] })]);
+});
+
+test("a position can receive either a caller input or an outside value", () => {
+	const fact = contract(`
+		import { run } from "./job.js";
+		export const f = (flag, input, holder) => run(flag ? input : holder.child);
+	`);
+	expect(fact.callees).toEqual([
+		expect.objectContaining({ outside: [1], hands: [[2, 1]] }),
+	]);
+});
+
+test("a known call may keep an object before the caller writes it", () => {
+	const fact = contract(`
+		import { retain } from "./job.js";
+		export function f() { const object = { value: 0 }; retain(object); object.value = 1; }
+	`);
+	expect(fact.effects & Effect.writes).toBe(Effect.writes);
+});
+
+test("the checker finds an outside position missing from an otherwise complete edge", () => {
+	const {
+		contract: fact,
+		check,
+		analysis,
+	} = family(`
+		import { run } from "./job.js";
+		export const f = make => run(make(), make());
+	`);
+	expect(fact.callees[0]!.outside).toEqual([1, 2]);
+	expect(
+		check({ ...fact, callees: [{ ...fact.callees[0]!, outside: [1] }] }),
+	).toContainEqual(expect.objectContaining({ field: "outside", operand: 2 }));
+	analysis.finish();
+});
+
+test.each([
+	["capture initialization", "export const f = value => () => value;"],
+	[
+		"taking an exception",
+		"export function f(value) { try { throw value; } catch (error) { return error; } }",
+	],
+])("%s has no externally visible write", (_label, text) => {
+	expect(contract(text).effects & Effect.writes).toBe(0);
+});
+
+test.each([
+	["a local class", "export function f() { class Box {} return new Box(); }", false, "f"],
+	[
+		"a captured class",
+		"export function f() { class Box {} return function make() { return new Box(); }; }",
+		false,
+		"f/make",
+	],
+	[
+		"an imported constructor",
+		"import { Box } from './box.js'; export const f = () => new Box();",
+		true,
+		"f",
+	],
+])("prototype lookup for %s counts only code it can run", (_label, text, open, name) => {
+	const fact = contract(text, name);
+	expect(fact.callees).toEqual([
+		expect.objectContaining({ constructs: true, outside: [] }),
+	]);
+	expect(fact.open === true).toBe(open);
+});
+
+test("an immutable module cell describes its possible call", () => {
+	const fact = contract(`const run = () => 7; export const f = value => run(value);`);
+	expect(fact.callees).toEqual([
+		expect.objectContaining({ hands: [[1, 1]], outside: [] }),
+	]);
+	expect(fact.open).toBeUndefined();
+});
+
+test.each([
+	["immutable", "", false],
+	["assigned", "invoke = before;", true],
+])(
+	"a context slot that is %s determines whether a call is open",
+	(_label, assignment, open) => {
+		const fact = contract(
+			`
+		export function f(before) {
+			const call = function dispatch() { return invoke(); };
+			before(call);
+			let invoke = () => 7;
+			${assignment}
+			return call;
+		}
+	`,
+			"f/dispatch",
+		);
+		expect(fact.open === true).toBe(open);
+		expect(fact.callees).toHaveLength(open ? 0 : 1);
+	},
+);
+
+test("the observer counts the first open site and separates private from outside handoffs", () => {
+	const outcomes: Array<unknown> = [];
+	observeContracts(({ family, contract }) => {
+		if (family === "f") outcomes.push(contract);
+	});
+	try {
+		analyzeModule(
+			"main.js",
+			"dependency",
+			`
+			const privateInput = value => value;
+			const outsideInput = value => value;
+			export function f(value, callback) {
+				privateInput({});
+				outsideInput(value.item);
+				callback();
+			}
+		`,
+			{ digest: sha256 },
+		);
+		expect(outcomes).toEqual([
+			expect.objectContaining({
+				cause: "incoming accessor",
+				firstOperation: Op.GetNamed,
+				writes: true,
+				edgesWithOutside: 1,
+				edgesWithoutOutside: 1,
+			}),
+		]);
+	} finally {
+		observeContracts(undefined);
+	}
+});
+
+test("an exact target still has to pass its call entry checks", () => {
+	const fact = contract("export function f() { class Box {} return Box(); }");
+	expect(fact.callees).toHaveLength(1);
+	expect(fact.effects & Effect.throws).toBe(Effect.throws);
+	expect(fact.open).toBeUndefined();
+});
+
+test("forwarding a captured value through another closure initializes only its own vector", () => {
+	const fact = contract(
+		`
+		export function f(value) {
+			return function middle() { return () => value; };
+		}
+	`,
+		"f/middle",
+	);
+	expect(fact.effects & Effect.writes).toBe(0);
+});
+
+test("a caught exception stored in a module cell still has a visible write", () => {
+	const fact = contract(`
+		let caught;
+		export function f(value) {
+			try { throw value; } catch (error) { caught = error; }
+		}
+	`);
+	expect(fact.effects & Effect.writes).toBe(Effect.writes);
+});
+
+test.each([
+	["a local scalar", "export const f = () => 1;", false],
+	[
+		"an allocation chosen by a phi",
+		"export const f = flag => flag ? { x: 1 } : { y: 1 };",
+		true,
+	],
+])(
+	"deriving a result from %s asks for kinds only when needed",
+	(_label, source, needsTypes) => {
+		const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+		const ir = module.family("f");
+		let types = 0;
+		observeAnalyses((report) => {
+			if (report.ir === ir) types += report.questions.types.requests;
+		});
+		try {
+			const analysis = FamilyAnalysis.begin(ir, "calls");
+			const fact = deriveFamilyContract(analysis);
+			analysis.finish();
+			expect(types > 0).toBe(needsTypes);
+			if (needsTypes) expect(fact.fresh).toBe(true);
+		} finally {
+			observeAnalyses(undefined);
+		}
+	},
+);

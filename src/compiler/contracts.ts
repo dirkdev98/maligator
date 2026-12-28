@@ -7,6 +7,7 @@ import { writesProperty } from "./fields.ts";
 import {
 	definesValue,
 	forEachValueOperand,
+	hasLoop,
 	indexPhis,
 	Op,
 	savedOperands,
@@ -20,9 +21,11 @@ import {
 	Operand,
 	operandUse,
 	resultIsFresh,
+	RUNTIME,
 	runtime,
 	UNKNOWN,
 } from "./runtime-operations.ts";
+import { kindsByOperation } from "./types.ts";
 import type { ValueFates } from "./value-answers.ts";
 import { ANY, NULLISH, PRIMITIVE, Type } from "./value-types.ts";
 
@@ -42,6 +45,8 @@ export interface ContractCallee {
 	readonly resultUsed?: true;
 	/** Both indices start with the receiver. The last incoming index can represent extra arguments. */
 	readonly hands: ReadonlyArray<readonly [parameter: number, position: number]>;
+	/** Positions that can get a value from a source this invocation cannot account for locally. */
+	readonly outside: ReadonlyArray<number>;
 }
 
 export interface FamilyContract extends ContractResult {
@@ -58,17 +63,46 @@ export interface FamilyContract extends ContractResult {
 	readonly constructed?: ContractResult;
 }
 
-/** Complete declaration-scope origins for the dispatch at this site. */
+/** Complete dispatch origins, or an exact class at a named prototype read. */
 export type ContractOrigins = (
 	ir: FamilyIr,
 	site: number,
 	revisits: OptionalRevisits,
-) => ReadonlyArray<Origin> | undefined;
+) => ContractTargets | undefined;
+
+export type ContractTargets = ReadonlyArray<Origin> & {
+	/** Construction uses a local class's fixed own prototype, so its lookup runs no code. */
+	readonly classPrototype?: true;
+};
 
 export interface ContractIssue {
-	readonly field: keyof FamilyContract | "quota";
+	readonly field: keyof FamilyContract | "outside" | "quota";
 	readonly site?: number;
 	readonly operand?: number;
+}
+
+export type ContractOpenCause =
+	| "incoming accessor"
+	| "property access"
+	| "call without complete origins"
+	| "construction"
+	| "iteration"
+	| "conversion"
+	| "direct eval"
+	| "suspension"
+	| "global access"
+	| "import access"
+	| "other reentry"
+	| "quota"
+	| "wide signature";
+
+interface ContractOutcome {
+	readonly cause?: ContractOpenCause;
+	readonly firstSite?: number;
+	readonly firstOperation?: number | string;
+	readonly writes: boolean;
+	readonly edgesWithOutside: number;
+	readonly edgesWithoutOutside: number;
 }
 
 export interface ContractWork {
@@ -76,6 +110,23 @@ export interface ContractWork {
 	readonly phase: "derive" | "check";
 	readonly visits: number;
 	readonly outcome: "complete" | "quota" | "rejected";
+	readonly contract?: ContractOutcome;
+}
+
+let published = false;
+
+/**
+ * Whether the summary of a function carries its contract. Nothing reads one yet, and deriving
+ * one per function costs compile time, so a build publishes them only when asked. The setting
+ * is one of the optimizer's inputs: a declaration made without contracts is never taken for
+ * one made with them.
+ */
+export function publishContracts(on: boolean): void {
+	published = on;
+}
+
+export function publishesContracts(): boolean {
+	return published;
 }
 
 let observer: ((work: ContractWork) => void) | undefined;
@@ -102,6 +153,7 @@ const LEAKS = 1;
 const RETURNED = 2;
 const INSPECTS = 4;
 const OUTSIDE = -1;
+const NO_HAND = -2;
 
 interface UseRow {
 	readonly mask: number;
@@ -213,6 +265,10 @@ function positionOf(ir: FamilyIr, site: number, slot: OperandSlot): number {
 	}
 }
 
+function classPrototypeRead(ir: FamilyIr, site: number): boolean {
+	return ir.op[site] === Op.GetNamed && ir.names[ir.b[site]!] === "prototype";
+}
+
 function literalContents(ir: FamilyIr, site: number): number | undefined {
 	if (ir.op[site] === Op.Rest) return ir.a[site]!;
 	if (ir.op[site] === Op.Runtime && ir.a[site] === ARGUMENTS_OBJECT) return 0;
@@ -230,7 +286,7 @@ function useRow(
 	slot: OperandSlot,
 	own: boolean,
 	known: boolean,
-	types: Uint8Array,
+	kinds: (value: number) => number,
 	operand?: number,
 ): UseRow {
 	const op = ir.op[site]!;
@@ -261,7 +317,7 @@ function useRow(
 		op === Op.ToString ||
 		(op === Op.PropertyKey && slot === "b") ||
 		((op === Op.Eq || op === Op.Ne) &&
-			(types[(slot === "a" ? ir.b : ir.a)[site]!]! & ~NULLISH) !== 0)
+			(kinds((slot === "a" ? ir.b : ir.a)[site]!) & ~NULLISH) !== 0)
 	)
 		return { mask: Operand.converts, reach: LEAKS | INSPECTS };
 	if (op === Op.Object || op === Op.Array || op === Op.Closure)
@@ -339,51 +395,50 @@ function localWrite(
 	roots: ReadonlySet<number>,
 	reach: (root: number) => number,
 ): boolean {
-	return (
-		roots.size > 0 &&
-		!roots.has(OUTSIDE) &&
-		[...roots].every(
-			(root) =>
-				incoming(ir, root) !== undefined ||
-				(localHolder(ir, root) && (reach(root) & (LEAKS | RETURNED)) === 0),
-		)
-	);
+	for (const root of roots) {
+		if (incoming(ir, root) !== undefined) continue;
+		if (!localHolder(ir, root) || (reach(root) & (LEAKS | RETURNED)) !== 0) return false;
+	}
+	return roots.size !== 0;
 }
 
 /** Control transfers use barriers in effectsOf so that dead-code elimination keeps them. */
 function effectRow(
 	ir: FamilyIr,
 	site: number,
-	types: Uint8Array,
-	own: boolean,
-	known: boolean,
+	kinds: (value: number) => number,
+	targets: ContractTargets | undefined,
+	facts: Parameters<typeof effectsOf>[2],
 ) {
 	const op = ir.op[site]!;
 	if (isTransfer(op) || op === Op.Return) return 0;
 	if (op === Op.Throw) return Effect.throws;
-	if (known) {
-		// Looking up the prototype for construction precedes entering the compiled callee.
-		return op === Op.Runtime
-			? Effect.reads | Effect.throws | Effect.collects | Effect.reenters
-			: 0;
+	if (targets !== undefined) {
+		// Target resolution does not discharge the dispatch's entry checks.
+		const entry = Effect.throws | Effect.collects;
+		if (op !== Op.Runtime) return entry;
+		return entry | Effect.reads | (targets.classPrototype ? 0 : Effect.reenters);
 	}
-	if (op === Op.PropertyKey && (types[ir.b[site]!]! & Type.object) === 0)
+	if (op === Op.PropertyKey && (kinds(ir.b[site]!) & Type.object) === 0)
 		return Effect.throws | Effect.collects;
 	if (
 		(op === Op.Eq || op === Op.Ne) &&
-		((types[ir.a[site]!]! & ~NULLISH) === 0 || (types[ir.b[site]!]! & ~NULLISH) === 0)
+		((kinds(ir.a[site]!) & ~NULLISH) === 0 || (kinds(ir.b[site]!) & ~NULLISH) === 0)
 	)
 		return 0;
-	const effects = effectsOf(ir, site, {
-		isPrimitive: (value) => ((types[value] || ANY) & ~PRIMITIVE) === 0,
-		mayBeString: (value) => ((types[value] || ANY) & Type.string) !== 0,
-		isOwnData: () => own,
-	});
+	let effects = effectsOf(ir, site, facts);
+	// A handler's exception slot and the initialization of a capture vector
+	// belong to this invocation. Writes to bindings use the context operations.
+	if (
+		op === Op.Exception ||
+		(op === Op.CaptureStore && ir.op[ir.c[site]!] === Op.Captures)
+	)
+		effects &= ~Effect.writes;
+	if ((effects & Effect.reenters) === 0) return effects;
 	const unary =
 		op === Op.Neg || op === Op.BitNot || op === Op.ToNumber || op === Op.ToString;
 	const binary = op >= Op.Add && op <= Op.Ne;
-	const cannotConvertObject = (value: number) =>
-		((types[value] || ANY) & Type.object) === 0;
+	const cannotConvertObject = (value: number) => (kinds(value) & Type.object) === 0;
 	return (unary || binary) &&
 		cannotConvertObject(ir.a[site]!) &&
 		(!binary || cannotConvertObject(ir.b[site]!))
@@ -436,9 +491,68 @@ class ContractBudget extends OptionalRevisits {
 }
 
 interface Edge {
-	callee: ContractCallee;
+	origins: ReadonlyArray<Origin>;
+	constructs: boolean;
 	resultUsed: boolean;
 	hands: Map<number, Set<number>>;
+	outside: Set<number>;
+}
+
+function kindReader(analysis: FamilyAnalysis) {
+	const { ir } = analysis;
+	let types: Uint8Array | undefined;
+	return (value: number): number =>
+		kindsByOperation(ir, value) || (types ??= analysis.types)[value] || ANY;
+}
+
+function effectFacts(kinds: (value: number) => number, own: ReadonlySet<number>) {
+	return {
+		isPrimitive: (value: number) => (kinds(value) & ~PRIMITIVE) === 0,
+		mayBeString: (value: number) => (kinds(value) & Type.string) !== 0,
+		isOwnData: (site: number) => own.has(site),
+	};
+}
+
+function openCause(
+	ir: FamilyIr,
+	site: number,
+	bases: (value: number) => ReadonlySet<number>,
+): ContractOpenCause {
+	const op = ir.op[site]!;
+	if (op === Op.Global || op === Op.SetGlobal) return "global access";
+	if (op === Op.ConstantRead) return "import access";
+	if (isNamed(op) || op === Op.GetElement || writesProperty(op))
+		return [...bases(ir.a[site]!)].some((source) => incoming(ir, source) !== undefined)
+			? "incoming accessor"
+			: "property access";
+	if (op === Op.Runtime) {
+		const name = RUNTIME[ir.a[site]!]!.name;
+		if (name === "directEval") return "direct eval";
+		if (
+			name === "importModule" ||
+			name === "requireCommonJS" ||
+			name === "evaluateModuleGraph" ||
+			name === "snapshotCommonJSExport"
+		)
+			return "import access";
+		if (/construct/i.test(name)) return "construction";
+		if (/iterate|iterator|arraySpread/i.test(name)) return "iteration";
+		if (/^call|Call$/.test(name)) return "call without complete origins";
+		if (name === "templatePart" || name === "key" || /^to|convert/i.test(name))
+			return "conversion";
+	}
+	if (dispatch(ir, site)) return "call without complete origins";
+	if (op === Op.Destructure) return "iteration";
+	if (
+		(op >= Op.Add && op <= Op.Ne) ||
+		op === Op.Neg ||
+		op === Op.BitNot ||
+		op === Op.ToNumber ||
+		op === Op.ToString ||
+		op === Op.PropertyKey
+	)
+		return "conversion";
+	return "other reentry";
 }
 
 function forwardNames(
@@ -464,28 +578,69 @@ export function deriveFamilyContract(
 ): FamilyContract {
 	const { ir } = analysis;
 	const budget = new ContractBudget(CONTRACT_WORK);
-	const report = (outcome: ContractWork["outcome"]) =>
-		observer?.({
+	let cause: ContractOpenCause | undefined;
+	let firstSite: number | undefined;
+	const noteOpen =
+		observer === undefined
+			? undefined
+			: (site: number) => {
+					firstSite = site;
+				};
+	const wide = ir.params >= 32;
+	const derived =
+		wide || !budget.spend(bodyCost(ir))
+			? undefined
+			: derive(analysis, budget, resolve, noteOpen);
+	const contract = derived ?? conservative(ir);
+	if (observer !== undefined) {
+		let edgesWithOutside = 0;
+		for (const edge of contract.callees)
+			edgesWithOutside += Number(edge.outside.length !== 0);
+		if (wide) cause = "wide signature";
+		else if (derived === undefined) cause = "quota";
+		else if (contract.open)
+			cause =
+				firstSite === undefined
+					? "suspension"
+					: openCause(
+							ir,
+							firstSite,
+							(value) =>
+								new Set(analysis.sources.of(value).members.map(({ site }) => site)),
+						);
+		const firstOperation =
+			firstSite === undefined
+				? undefined
+				: ir.op[firstSite] === Op.Runtime
+					? RUNTIME[ir.a[firstSite]!]!.name
+					: ir.op[firstSite]!;
+		observer({
 			family: ir.name,
 			phase: "derive",
 			visits: CONTRACT_WORK - budget.left,
-			outcome,
+			outcome: wide || derived === undefined ? "quota" : "complete",
+			contract: {
+				...(cause === undefined ? {} : { cause }),
+				...(firstSite === undefined || derived === undefined
+					? {}
+					: { firstSite, firstOperation }),
+				writes: (contract.effects & Effect.writes) !== 0,
+				edgesWithOutside,
+				edgesWithoutOutside: contract.callees.length - edgesWithOutside,
+			},
 		});
-	if (ir.params >= 32 || !budget.spend(bodyCost(ir))) {
-		report("quota");
-		return conservative(ir);
 	}
-	const contract = derive(analysis, budget, resolve);
-	report(contract === undefined ? "quota" : "complete");
-	return contract ?? conservative(ir);
+	return contract;
 }
 
 function derive(
 	analysis: FamilyAnalysis,
 	budget: ContractBudget,
 	resolve: ContractOrigins | undefined,
+	noteOpen: ((site: number) => void) | undefined,
 ): FamilyContract | undefined {
-	const { ir, types } = analysis;
+	const { ir } = analysis;
+	const kinds = kindReader(analysis);
 	const sourceRoots = new Map<number, ReadonlySet<number>>();
 	const bases = (value: number): ReadonlySet<number> => {
 		const previous = sourceRoots.get(value);
@@ -504,34 +659,68 @@ function derive(
 	let evaluates = false;
 	const calls = new Map<number, Edge>();
 	const edges = new Map<string, Edge>();
-	const roots = new Map<number, { mask: number; reach: number; holders: Set<number> }>();
+	const roots = new Map<
+		number,
+		{ mask: number; reach: number; hand: number; holders?: Set<number> }
+	>();
+	const namedEffects: Array<number> = [];
+	const writes: Array<number> = [];
+	const returns: Array<number> = [];
+	const facts = effectFacts(kinds, own);
+	const suspended = ir.async === true || ir.generator === true;
+	let effects = suspended ? UNKNOWN : 0;
+	let firstReentry = ir.length;
+	const addEffects = (site: number, row: number) => {
+		effects |= row;
+		if ((row & Effect.reenters) !== 0) firstReentry = Math.min(firstReentry, site);
+	};
 	for (let site = 0; site < ir.length; site++) {
 		const op = ir.op[site]!;
 		evaluates ||= dynamicBindings(ir, site);
 		if (incoming(ir, site) !== undefined || localHolder(ir, site))
-			roots.set(site, { mask: 0, reach: 0, holders: new Set() });
+			roots.set(site, { mask: 0, reach: 0, hand: NO_HAND });
+		let targets: ContractTargets | undefined;
 		if (dispatch(ir, site)) {
 			const origins = resolve?.(ir, site, budget);
-			if (origins === undefined || origins.length === 0) continue;
-			const names = [...new Set(origins)].sort();
-			const constructs = op === Op.Runtime;
-			const key = JSON.stringify([constructs, names]);
-			let edge = edges.get(key);
-			if (edge === undefined) {
-				edge = {
-					callee: {
+			if (origins !== undefined && origins.length !== 0) {
+				targets = origins;
+				const names = origins.length === 1 ? [origins[0]!] : [...new Set(origins)].sort();
+				const constructs = op === Op.Runtime;
+				const key =
+					names.length === 1
+						? `${constructs ? "n" : "c"}${names[0]}`
+						: JSON.stringify([constructs, names]);
+				let edge = edges.get(key);
+				if (edge === undefined) {
+					edge = {
 						origins: names,
-						...(constructs ? { constructs: true } : {}),
-						hands: [],
-					},
-					resultUsed: false,
-					hands: new Map(),
-				};
-				edges.set(key, edge);
+						constructs,
+						resultUsed: false,
+						hands: new Map(),
+						outside: new Set(),
+					};
+					edges.set(key, edge);
+				}
+				edge.resultUsed ||= analysis.fates.count(site) !== 0;
+				calls.set(site, edge);
 			}
-			edge.resultUsed ||= analysis.fates.count(site) !== 0;
-			calls.set(site, edge);
+		} else if (
+			classPrototypeRead(ir, site) &&
+			resolve?.(ir, site, budget)?.classPrototype
+		)
+			own.add(site);
+		if (op === Op.Return && !suspended) returns.push(ir.a[site]!);
+		if (effects === UNKNOWN) continue;
+		if (isNamed(op) && !own.has(site)) {
+			namedEffects.push(site);
+			continue;
 		}
+		const row = effectRow(ir, site, kinds, targets, facts);
+		const object = (row & Effect.writes) !== 0 && directMutation(ir, site);
+		if (typeof object === "number") {
+			writes.push(object);
+			addEffects(site, row & ~Effect.writes);
+		} else addEffects(site, row);
 	}
 	if (evaluates) operandMasks.fill(ANY_OPERAND);
 	const fates = roots.size === 0 ? undefined : analysis.fates;
@@ -586,19 +775,24 @@ function derive(
 					slot,
 					own.has(site),
 					edge !== undefined,
-					types,
+					kinds,
 					operand,
 				);
 				row.mask |= use.mask;
 				row.reach |= use.reach ?? 0;
+				if (((use.reach ?? 0) & (LEAKS | RETURNED)) !== 0) {
+					const hand = use === HAND ? site : OUTSIDE;
+					row.hand = row.hand === NO_HAND || row.hand === hand ? hand : OUTSIDE;
+				}
 				if (use.result) pending.add(site);
 				if (use.holder !== undefined) {
 					const holders = bases(use.holder);
 					if (!budget.spend(holders.size)) return undefined;
 					for (const holder of holders) {
-						if (roots.has(holder) && localHolder(ir, holder)) row.holders.add(holder);
+						if (localHolder(ir, holder)) (row.holders ??= new Set()).add(holder);
 						else {
 							row.reach |= LEAKS;
+							row.hand = OUTSIDE;
 							row.mask |= Operand.keeps;
 						}
 					}
@@ -617,20 +811,31 @@ function derive(
 	}
 
 	const reach = new Map<number, number>();
+	const privateAt = new Map<number, number>();
+	// A loop can hand on the same allocation at one dispatch more than once.
+	const singleDispatch = !evaluates && !hasLoop(ir);
 	for (const [root, row] of roots) {
 		let mask = row.mask;
 		let escapes = evaluates ? LEAKS | INSPECTS : row.reach;
-		const holders = new Set(row.holders);
-		for (const holder of holders) {
-			const next = roots.get(holder)!;
-			if (!budget.spend(1 + next.holders.size)) return undefined;
-			if (next.reach !== 0) {
-				escapes |= LEAKS;
-				mask |= (next.reach & INSPECTS) !== 0 ? ANY_OPERAND : Operand.keeps;
+		let hand = row.hand;
+		if (row.holders !== undefined) {
+			const holders = new Set(row.holders);
+			for (const holder of holders) {
+				const next = roots.get(holder)!;
+				if (!budget.spend(1 + (next.holders?.size ?? 0))) return undefined;
+				if (next.reach !== 0) {
+					escapes |= LEAKS;
+					hand = OUTSIDE;
+					mask |= (next.reach & INSPECTS) !== 0 ? ANY_OPERAND : Operand.keeps;
+				}
+				if (next.holders !== undefined)
+					for (const parent of next.holders) holders.add(parent);
 			}
-			for (const parent of next.holders) holders.add(parent);
 		}
 		reach.set(root, escapes);
+		// Treat any handoff as an escape for writes. For the edge itself, a sole
+		// handoff can still receive a private allocation.
+		if (singleDispatch && hand >= 0) privateAt.set(root, hand);
 		const parameter = incoming(ir, root);
 		if (parameter !== undefined) operandMasks[Math.min(parameter, extra)]! |= mask;
 		const from = literalContents(ir, root);
@@ -641,34 +846,57 @@ function derive(
 		}
 	}
 
-	const suspended = ir.async === true || ir.generator === true;
+	for (const [site, edge] of calls) {
+		forEachValueOperand(ir, site, (value, slot) => {
+			const position = positionOf(ir, site, slot);
+			if (position < 0 || edge.outside.has(position) || incoming(ir, value) !== undefined)
+				return;
+			if (freshObject(ir, value)) {
+				if (privateAt.get(value) !== site) edge.outside.add(position);
+				return;
+			}
+			for (const root of bases(value)) {
+				if (incoming(ir, root) !== undefined) continue;
+				if (!freshObject(ir, root) || privateAt.get(root) !== site) {
+					edge.outside.add(position);
+					break;
+				}
+			}
+		});
+	}
+
+	for (const site of namedEffects) {
+		if (effects === UNKNOWN && (noteOpen === undefined || site >= firstReentry)) break;
+		let row = effectRow(ir, site, kinds, undefined, facts);
+		const object = directMutation(ir, site);
+		if (object !== undefined) {
+			writes.push(object);
+			row &= ~Effect.writes;
+		}
+		addEffects(site, row);
+	}
+	if ((effects & Effect.writes) === 0)
+		for (const object of writes)
+			if (!localWrite(ir, bases(object), (root) => reach.get(root) ?? LEAKS)) {
+				effects |= Effect.writes;
+				break;
+			}
 	if (suspended) for (let at = 0; at <= extra; at++) operandMasks[at]! |= Operand.keeps;
-	let effects = suspended ? UNKNOWN : 0;
-	let open = suspended;
+	if (firstReentry !== ir.length) noteOpen?.(firstReentry);
 	const result: ResultState = { count: 0, returns: 0, unknown: false, fresh: true };
 	const constructed: ResultState = { ...result };
-	for (let site = 0; site < ir.length; site++) {
-		let row = effectRow(ir, site, types, own.has(site), calls.has(site));
-		const object = directMutation(ir, site);
-		if (
-			object !== undefined &&
-			localWrite(ir, bases(object), (root) => reach.get(root) ?? LEAKS)
-		)
-			row &= ~Effect.writes;
-		effects |= row;
-		open ||= (row & Effect.reenters) !== 0;
-		if (ir.op[site] !== Op.Return || suspended) continue;
-		const roots = bases(ir.a[site]!);
-		const kinds = types[ir.a[site]!] || ANY;
+	for (const value of returns) {
+		const roots = bases(value);
+		const resultKinds = kinds(value);
 		let aliases = 0;
 		let unknown = false;
-		let fresh = kinds === Type.object;
+		let fresh = resultKinds === Type.object;
 		for (const source of roots) {
 			const parameter = incoming(ir, source);
 			if (parameter !== undefined && parameter < 32) aliases |= 1 << parameter;
 			else if (
 				source === OUTSIDE ||
-				(!freshObject(ir, source) && ((types[source] || ANY) & Type.object) !== 0)
+				(!freshObject(ir, source) && (kinds(source) & Type.object) !== 0)
 			)
 				unknown = true;
 			fresh &&= freshObject(ir, source) && ((reach.get(source) ?? LEAKS) & LEAKS) === 0;
@@ -678,7 +906,7 @@ function derive(
 			state.returns |= aliases;
 			state.unknown ||= unknown;
 			state.fresh &&= fresh;
-			if (construct && (kinds & ~Type.object) !== 0) {
+			if (construct && (resultKinds & ~Type.object) !== 0) {
 				state.returns |= 1;
 				operandMasks[0]! |= Operand.returns;
 				if (ir.classConstructor === "derived") state.unknown = true;
@@ -690,24 +918,28 @@ function derive(
 	if (budget.exhausted) return undefined;
 	return {
 		effects,
-		...(open ? { open: true } : {}),
+		...((effects & Effect.reenters) !== 0 ? { open: true } : {}),
 		operands: operandMasks.slice(0, extra),
 		extra: operandMasks[extra]!,
 		...resultAnswer(result),
 		...(ir.constructible && ir.classConstructor === undefined
 			? { constructed: resultAnswer(constructed) }
 			: {}),
-		callees: [...edges.values()].map(({ callee, hands, resultUsed }) => ({
-			...callee,
-			...(resultUsed ? { resultUsed: true } : {}),
-			hands: [...hands]
-				.sort(([left], [right]) => left - right)
-				.flatMap(([parameter, positions]) =>
-					[...positions]
-						.sort((a, b) => a - b)
-						.map((position) => [parameter, position] as const),
-				),
-		})),
+		callees: [...edges.values()].map(
+			({ origins, constructs, hands, outside, resultUsed }) => ({
+				origins,
+				...(constructs ? { constructs: true } : {}),
+				outside: [...outside].sort((a, b) => a - b),
+				...(resultUsed ? { resultUsed: true } : {}),
+				hands: [...hands]
+					.sort(([left], [right]) => left - right)
+					.flatMap(([parameter, positions]) =>
+						[...positions]
+							.sort((a, b) => a - b)
+							.map((position) => [parameter, position] as const),
+					),
+			}),
+		),
 	};
 }
 
@@ -762,11 +994,13 @@ export function checkFamilyContract(
 }
 
 function audit(
-	{ ir, types }: FamilyAnalysis,
+	analysis: FamilyAnalysis,
 	contract: FamilyContract,
 	resolve: ContractOrigins | undefined,
 	charge: (steps?: number) => void,
 ): ReadonlyArray<ContractIssue> {
+	const { ir } = analysis;
+	const kinds = kindReader(analysis);
 	const issues: Array<ContractIssue> = [];
 	const refused = new Set<string>();
 	const fail = (field: ContractIssue["field"], site?: number, operand?: number) => {
@@ -791,6 +1025,8 @@ function audit(
 	const inputs = new Map<number, Array<{ site: number; slot: OperandSlot }>>();
 	const forwarded = new Map<number, Array<number>>();
 	const calls = new Map<number, ContractCallee>();
+	const targetsAt = new Map<number, ContractTargets>();
+	const classReads = new Set<number>();
 	const budget = new OptionalRevisits(CONTRACT_WORK);
 	budget.spend(bodyCost(ir));
 	let evaluates = false;
@@ -814,15 +1050,22 @@ function audit(
 					);
 				});
 				if (edge === undefined) fail("callees", site);
-				else calls.set(site, edge);
+				else {
+					calls.set(site, edge);
+					targetsAt.set(site, origins);
+				}
 			}
-		}
+		} else if (
+			classPrototypeRead(ir, site) &&
+			resolve?.(ir, site, budget)?.classPrototype
+		)
+			classReads.add(site);
 		forEachValueOperand(ir, site, (value, slot) => {
 			const locations = inputs.get(value);
 			const location = { site, slot };
 			if (locations === undefined) inputs.set(value, [location]);
 			else locations.push(location);
-			const row = useRow(ir, site, slot, false, calls.has(site), types);
+			const row = useRow(ir, site, slot, false, targetsAt.has(site), kinds);
 			if (row.result) {
 				const predecessors = forwarded.get(site);
 				if (predecessors === undefined) forwarded.set(site, [value]);
@@ -894,11 +1137,12 @@ function audit(
 			}
 		}
 	}
-	const own = new Set(
-		evaluates ? [] : named.filter(([, root]) => !dirty.has(root)).map(([site]) => site),
-	);
+	const own = classReads;
+	if (!evaluates) for (const [site, root] of named) if (!dirty.has(root)) own.add(site);
 
 	const holds = new Map<number, Set<number>>();
+	const sourcesExposedBy = new Map<number, Set<number>>();
+	const escapesOutsideCalls = new Set<number>();
 	const reaches = new Map<number, number>();
 	const sink = (value: number, extra: number) =>
 		reaches.set(value, (reaches.get(value) ?? 0) | extra);
@@ -906,13 +1150,22 @@ function audit(
 		for (const { site, slot } of locations) {
 			charge();
 			const edge = calls.get(site);
-			const row = useRow(ir, site, slot, own.has(site), edge !== undefined, types);
+			const row = useRow(ir, site, slot, own.has(site), edge !== undefined, kinds);
 			const holders = row.holder === undefined ? undefined : bases(row.holder);
 			for (const source of influences(value)) {
 				charge();
 				const parameter = incoming(ir, source);
 				if (parameter !== undefined) verifyUse(parameter, row.mask, site);
-				if (row.reach !== undefined && row.reach !== 0) sink(source, row.reach);
+				if (row.reach !== undefined && row.reach !== 0) {
+					sink(source, row.reach);
+					if ((row.reach & (LEAKS | RETURNED)) !== 0 && freshObject(ir, source)) {
+						if (edge !== undefined && positionOf(ir, site, slot) >= 0) {
+							let sites = sourcesExposedBy.get(source);
+							if (sites === undefined) sourcesExposedBy.set(source, (sites = new Set()));
+							sites.add(site);
+						} else escapesOutsideCalls.add(source);
+					}
+				}
 				if (holders !== undefined)
 					for (const holder of holders) {
 						charge();
@@ -922,6 +1175,7 @@ function audit(
 							contents.add(source);
 						} else {
 							sink(source, LEAKS);
+							escapesOutsideCalls.add(source);
 							if (parameter !== undefined) verifyUse(parameter, Operand.keeps, site);
 						}
 					}
@@ -951,6 +1205,7 @@ function audit(
 		for (const source of holds.get(holder) ?? []) {
 			charge();
 			sink(source, childReach);
+			escapesOutsideCalls.add(source);
 			pending.push(source);
 			const parameter = incoming(ir, source);
 			if (parameter !== undefined)
@@ -968,6 +1223,30 @@ function audit(
 			verifyUse(parameter, (reach & INSPECTS) === 0 ? Operand.keeps : ANY_OPERAND, site);
 	}
 
+	const repeated = evaluates || hasLoop(ir);
+	for (const [site, edge] of calls) {
+		charge(edge.outside.length);
+		const outside = new Set(edge.outside);
+		forEachValueOperand(ir, site, (value, slot) => {
+			const position = positionOf(ir, site, slot);
+			if (position < 0 || outside.has(position)) return;
+			for (const source of bases(value)) {
+				charge();
+				if (incoming(ir, source) !== undefined) continue;
+				const dispatches = sourcesExposedBy.get(source);
+				if (
+					repeated ||
+					!freshObject(ir, source) ||
+					escapesOutsideCalls.has(source) ||
+					dispatches?.size !== 1 ||
+					!dispatches.has(site)
+				)
+					fail("outside", site, position);
+			}
+		});
+	}
+
+	const facts = effectFacts(kinds, own);
 	const suspended = ir.async === true || ir.generator === true;
 	if (suspended) {
 		if (!contract.open) fail("open");
@@ -980,7 +1259,7 @@ function audit(
 		if (dynamicBindings(ir, site))
 			for (let parm = 0; parm <= ir.params + 1; parm++)
 				verifyUse(parm, ANY_OPERAND, site);
-		let effect = effectRow(ir, site, types, own.has(site), calls.has(site));
+		let effect = effectRow(ir, site, kinds, targetsAt.get(site), facts);
 		const object = directMutation(ir, site);
 		if (object !== undefined) {
 			let privateWrite = true;
@@ -998,7 +1277,7 @@ function audit(
 		if (ir.op[site] !== Op.Return || suspended) continue;
 		returned = true;
 		const value = ir.a[site]!;
-		const kinds = types[value] || ANY;
+		const resultKinds = kinds(value);
 		const checkResult = (
 			result: ContractResult | undefined,
 			constructing: boolean,
@@ -1010,13 +1289,13 @@ function audit(
 			}
 			const missing = (field: keyof ContractResult) =>
 				fail(main ? field : "constructed", site);
-			if (constructing && (kinds & ~Type.object) !== 0) {
+			if (constructing && (resultKinds & ~Type.object) !== 0) {
 				if (!result.returnsUnknown && (result.returns & 1) === 0) missing("returns");
 				if (ir.classConstructor === "derived" && !result.returnsUnknown)
 					missing("returnsUnknown");
 				verifyUse(0, Operand.returns, site);
 			}
-			if (result.fresh && kinds !== Type.object) missing("fresh");
+			if (result.fresh && resultKinds !== Type.object) missing("fresh");
 			for (const source of bases(value)) {
 				charge();
 				const input = incoming(ir, source);
@@ -1030,7 +1309,7 @@ function audit(
 				if (
 					input === undefined &&
 					!freshObject(ir, source) &&
-					((types[source] || ANY) & Type.object) !== 0 &&
+					(kinds(source) & Type.object) !== 0 &&
 					!result.returnsUnknown
 				)
 					missing("returnsUnknown");

@@ -3,6 +3,7 @@ import type { SourceOrigin } from "./abi.ts";
 import type { CallSites, FamilyCalls } from "./calls.ts";
 import type { Growth } from "./code-size.ts";
 import type { ConstantObject, MemberReads } from "./constant-objects.ts";
+import type { FamilyContract } from "./contracts.ts";
 import type { PrivateEntry } from "./entries.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import type { ConstantExpression } from "./facts.ts";
@@ -188,11 +189,8 @@ export interface FamilySummary {
 	readonly declaration: string;
 	/** Where the declaration starts in this revision of the file. */
 	readonly origin: SourceOrigin;
-	/** Import bindings this family calls. */
-	readonly consumes: ReadonlyArray<{
-		readonly specifier: string;
-		readonly imported: string;
-	}>;
+	/** The body's terms for the program solve. An absent contract makes no guarantees. */
+	readonly contract?: FamilyContract;
 	/** Module constants this family reads; `specifier` is null for its own module's. */
 	readonly reads: ReadonlyArray<{
 		readonly specifier: string | null;

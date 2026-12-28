@@ -767,11 +767,12 @@ export function optimizationKey(
 	inputs: OptimizeDeclarationInputs,
 	summaryInputs: ReadonlyArray<unknown>,
 ): string {
-	const { limits, runtimeSource, mutablePrimordials, id, role } = inputs;
+	const { limits, runtimeSource, contracts, mutablePrimordials, id, role } = inputs;
 	return familyKey(digest, [
 		"declaration-optimization-v2",
 		limits,
 		runtimeSource,
+		contracts,
 		mutablePrimordials,
 		id,
 		role,
