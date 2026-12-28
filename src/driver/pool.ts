@@ -396,7 +396,6 @@ export class Scheduler {
 		// Saving can cross build boundaries. A session must not retain traces that nobody reads.
 		if (trace.frontend !== undefined)
 			(this.#saveTraces ??= new Map()).set(this.#generation, new WeakRef(trace.frontend));
-		trace.frontend?.noteResidency(this.#residentSourceCodeUnits);
 		// `--workers auto` resolves its helper limit from the host and the machine.
 		const { helpers, coordinatorCompiles, spawn } = this.#options.policy;
 		trace.details.schedule = { helpers, coordinatorCompiles, spawn };

@@ -405,48 +405,46 @@ test("a failed build leaves none of its source with the scheduler", async () => 
 	}
 });
 
-test("releasing one module lowers residency for the next build and keeps the earlier peak", async () => {
+test("a released module no longer counts towards the residency peak of its build", async () => {
 	const root = project();
 	const scheduler = new Scheduler({
 		storeRoot: path.join(root, "store"),
 		policy: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 	});
-	const original = new Trace(true);
+	const trace = new Trace(true);
 	const first = 'console.log("café");';
 	const second = 'console.log("still here");';
+	const shorter = "console.log(1);";
+	async function compile(moduleId: string, text: string) {
+		const { reply } = await scheduler.run(
+			{
+				type: "compile",
+				job: scheduler.nextJob(),
+				moduleId,
+				role: "entry",
+				goal: "module",
+				digest: sha256(text),
+				source: Buffer.from(text),
+				frontendSource: moduleId,
+				previous: [],
+				want: [],
+				facts: {},
+				output: { kind: "portable" },
+				graphFacts: { reachedEarly: false },
+			},
+			{ costUs: 1 },
+		);
+		expect(reply.ok).toBe(true);
+	}
 	try {
-		scheduler.begin(original);
-		for (const [moduleId, text] of [
-			["first.mjs", first],
-			["second.mjs", second],
-		] as const) {
-			const { reply } = await scheduler.run(
-				{
-					type: "compile",
-					job: scheduler.nextJob(),
-					moduleId,
-					role: "entry",
-					goal: "module",
-					digest: sha256(text),
-					source: Buffer.from(text),
-					frontendSource: moduleId,
-					previous: [],
-					want: [],
-					facts: {},
-					output: { kind: "portable" },
-					graphFacts: { reachedEarly: false },
-				},
-				{ costUs: 1 },
-			);
-			expect(reply.ok).toBe(true);
-		}
+		scheduler.begin(trace);
+		await compile("first.mjs", first);
+		await compile("second.mjs", second);
 		scheduler.release(0, { moduleId: "first.mjs", digest: sha256(first) });
-		const next = new Trace(true);
-		scheduler.begin(next);
-		expect(original.frontend?.report().peakResidentSourceCodeUnits).toBe(
+		await compile("shorter.mjs", shorter);
+		expect(trace.frontend?.report().peakResidentSourceCodeUnits).toBe(
 			first.length + second.length,
 		);
-		expect(next.frontend?.report().peakResidentSourceCodeUnits).toBe(second.length);
 	} finally {
 		await scheduler.close();
 		clean(root);
@@ -583,8 +581,8 @@ test("a declaration lowered on several participants emits the same records as al
 	}
 }, 60_000);
 
-test("a small module offers no families to waiting workers", async () => {
-	const source = 'export function read() { return "fern"; }';
+test("a job too short to split offers no families to waiting helpers", async () => {
+	const source = splitDeclaration();
 	const root = project();
 	const scheduler = new Scheduler({
 		storeRoot: storeIn(root),
@@ -592,18 +590,20 @@ test("a small module offers no families to waiting workers", async () => {
 		familyBatchUs: FAMILY_BATCH_US,
 	});
 	try {
+		await warmFamilyHelpers(scheduler, 3);
 		const trace = new Trace();
 		scheduler.begin(trace);
 		const { reply } = await scheduler.run(familyRequest(scheduler, source), {
-			costUs: splitCost(source),
+			owner: 0,
+			costUs: FAMILY_BATCH_US,
 		});
-		expect(reply.outline?.families.some(({ name }) => name === "read")).toBe(true);
+		expect(reply.emitted.length).toBeGreaterThan(0);
 		expect(trace.counters.familyBatchesOffered).toBe(0);
 	} finally {
 		await scheduler.close();
 		clean(root);
 	}
-});
+}, 60_000);
 
 test("a job behind the queue of the helper that opened its module runs on one without work", async () => {
 	const root = project();
