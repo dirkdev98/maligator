@@ -1,195 +1,20 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
+import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import type { CompileError } from "../../src/compiler/diagnostics.ts";
 import { fileGoal, parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { COMMONJS_WRAPPER, MODULE_BODY } from "../../src/compiler/graph.ts";
-import type { ModuleRole } from "../../src/compiler/graph.ts";
+import { MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import {
-	analyzeLoweredModule,
-	lowerModuleDeclarations,
-} from "../../src/compiler/source.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { build, buildWithCandidate } from "../../src/driver/build.ts";
 import { Trace } from "../../src/driver/trace.ts";
-import { analyzeOptions, embeddedModuleComparison } from "./frontend-evidence.ts";
-import { repositoryRoot, sha256 } from "./program.ts";
-
-function compare(
-	source: string,
-	role: ModuleRole = "dependency",
-	options: AnalyzeOptions = {},
-	id = "fixture.js",
-) {
-	const input = { digest: sha256, ...options };
-	const names = new NameTable(0);
-	const candidate = lowerCandidateModule(id, role, source, input, { names });
-	const control = lowerModuleDeclarations(id, role, source, input);
-	for (let index = 0; index < names.size; index++) {
-		const name = names.text(index);
-		expect(candidate.moduleTarget(name), name).toEqual(control.moduleTarget(name));
-	}
-	const comparison = embeddedModuleComparison(source, candidate, control) ?? {
-		candidate,
-		control,
-	};
-	expect(comparison.candidate.inputs).toEqual(comparison.control.inputs);
-	expect(comparison.candidate.createdRequireSites).toEqual(
-		comparison.control.createdRequireSites,
-	);
-	expect(comparison.candidate.declarations).toEqual(comparison.control.declarations);
-	const actual = analyzeLoweredModule(comparison.candidate);
-	const expected = analyzeLoweredModule(comparison.control);
-	expect(actual.outline).toEqual(expected.outline);
-	return candidate;
-}
-
-test("binds imported names and re-exports in a complete module", () => {
-	const source = [
-		'import primary, { value as alternate, "some-name" as extra } from "./dep.js";',
-		'import * as more from "./more.js";',
-		'export * from "./extra.js";',
-		'export * as everything from "./all.js";',
-		'export { item as "alias-name" } from "./alias.js";',
-		"export { alternate as external };",
-		"function local() { return primary(alternate, extra, more); }",
-		"export default local;",
-	].join("\n");
-	const result = compare(source);
-	expect(result.moduleTarget("alternate")).toEqual({
-		kind: "linked",
-		ref: { specifier: "./dep.js", name: "value", local: "alternate" },
-	});
-});
-
-test("separates static constants from function declarations", () => {
-	compare("export const limit = 3;\nexport function reads() { return limit; }");
-});
-
-test("shares a module var declared inside a branch with top-level functions", () => {
-	compare("if (enabled) { var limit = 3; }\nexport function reads() { return limit; }");
-});
-
-test("lifts the static part of a mixed variable declaration before evaluation", () => {
-	compare("const limit = 3, initial = initialize(limit);\nexport { limit, initial };");
-});
-
-test("shares one module binding with a second immutable export name", () => {
-	compare("const original = initialize();\nconst alias = original;\nexport { alias };");
-});
-
-test("publishes named constant fields and the index fact of a module table", () => {
-	compare(
-		'export const lookup = { north: -3, "0": "zero", 1: "one", read() { return this.north; } };',
-	);
-});
-
-test("lowers a whole entry body and its launcher", () => {
-	compare("\nnotify(5);\nfunction increment(value) { return value + 1; }", "entry");
-});
-
-test("resolves phase and attributed requests independently", () => {
-	compare(
-		[
-			'import defer * as deferred from "./dep.js";',
-			'import source actual from "./resource.js";',
-			'import text from "./same.txt" with { type: "text" };',
-			"export { deferred, actual, text };",
-		].join("\n"),
-	);
-});
-
-test("loads the origin-specific metadata cell for import.meta", () => {
-	compare("export function location() { return import.meta.url; }");
-});
-
-test("allocates a tagged template site before metadata inside its callee", () => {
-	compare("export function render() { return import.meta.tag`payload`; }");
-});
-
-test("records a dynamic-only dependency in the whole module", () => {
-	compare('export function load() { return import("./lazy.js"); }');
-});
-
-test("records the selected data loader for a literal dynamic import attribute", () => {
-	compare(
-		'export function load() { return import("./payload.txt", { with: { type: "text" } }); }',
-	);
-});
-
-test("runs top-level await in the module evaluation family", () => {
-	compare("await ready();", "entry");
-});
-
-test.each([
-	["named", "export default class Parcel { read() { return 1; } } export { Parcel };"],
-	["anonymous", "export default class { read() { return 1; } }"],
-])("binds a %s default class declaration", (_form, source) => {
-	compare(source);
-});
-
-test("emits runtime operations for driver-generated data modules", () => {
-	compare(
-		'export default __maligator_bytes("AQID");',
-		"dependency",
-		{},
-		"maligator:data:bytes:payload",
-	);
-});
-
-test("reads a CommonJS JSON dependency through its generated wrapper", () => {
-	compare('{"value":6}', "dependency", { commonJS: [] }, "fixture.json");
-});
-
-test("lowers the generated factory call of an authorized FFI module", () => {
-	compare(
-		"export const call = __ffi_0();",
-		"dependency",
-		{ ffiModule: true },
-		"maligator:ffi/fixture",
-	);
-});
-
-test("follows a createRequire factory alias across declaration units", () => {
-	compare(
-		[
-			'import { createRequire } from "node:module";',
-			"const factory = createRequire;",
-			'const load = factory("/fixture/entry.js");',
-			'export function lookup() { return load("./dep.js"); }',
-		].join("\n"),
-	);
-});
-
-test("recognizes a createRequire factory read through a literal member key", () => {
-	compare(
-		'const factory = container["createRequire"]; const load = factory("/fixture/main.js"); notify(load("./dep.js"));',
-	);
-});
-
-test("keeps built-ins available when a factory escapes through a return", () => {
-	compare(
-		'import { createRequire } from "node:module"; export function factory() { return createRequire; }',
-	);
-});
-
-test("records a guessed created-require request forwarded through a parameter", () => {
-	compare(
-		[
-			'import { createRequire } from "node:module";',
-			'const load = createRequire("/fixture/main.js");',
-			"function forward(first, request) { return load(request); }",
-			'notify(forward(0, "./dep.js"));',
-		].join("\n"),
-	);
-});
+import { analyzeOptions } from "./frontend-testing.ts";
+import { sha256 } from "./program.ts";
 
 test("inherits a script directive after hashbang trivia", () => {
 	const parsed = parseProgram(
@@ -217,60 +42,20 @@ test("allows a return at the root of a CommonJS wrapper", () => {
 	).not.toBeInstanceOf(Rejection);
 });
 
-test("returns the CommonJS wrapper to the runtime loader", () => {
-	compare(
-		"module.exports = require('./dep.js');",
-		"entry",
-		{ commonJS: [], loaded: true },
-		"fixture.cjs",
-	);
-});
-
-test("snapshots the named exports of a CommonJS dependency", () => {
-	compare("exports.count = 2;", "dependency", { commonJS: ["count"] }, "fixture.cjs");
-});
-
-test("constructs arguments for the CommonJS wrapper parameters", () => {
-	compare(
-		"module.exports = arguments.length;",
-		"dependency",
-		{ commonJS: [] },
-		"fixture.cjs",
-	);
-});
-
 test("links direct reads of module.require to the wrapper require", () => {
 	const source = 'module.exports = module["require"]("./dep.cjs");';
 	const options = { digest: sha256, commonJS: [] };
 	const candidate = lowerCandidateModule("fixture.cjs", "dependency", source, options);
-	const control = lowerModuleDeclarations("fixture.cjs", "dependency", source, options);
-	const actual = analyzeLoweredModule(candidate);
-	const expected = analyzeLoweredModule(control);
-	expect(actual.outline.imports).toEqual(expected.outline.imports);
-	expect(actual.family(COMMONJS_WRAPPER)).toEqual(expected.family(COMMONJS_WRAPPER));
+	expect(candidate.inputs.imports.map(({ require }) => require)).toEqual(["./dep.cjs"]);
 });
 
 test("registers the literal file named by an optional module.require call", () => {
-	compare(
-		'module.exports = module?.require?.("./dep.cjs");',
-		"dependency",
-		{ commonJS: [] },
-		"fixture.cjs",
-	);
-});
-
-test("keeps guessed requests where the CommonJS wrapper passes its loader", () => {
-	const source =
-		'function factory(require) { return require("./dep.cjs"); } factory(require);';
-	compare(source, "dependency", { commonJS: [] }, "fixture.cjs");
-});
-
-test("resolves a relative worker URL from its module", () => {
-	compare('notify(new URL("./worker.js", import.meta.url));', "entry");
-});
-
-test("discovers a worker file formed from a module-directory template", () => {
-	compare("notify(`${import.meta.dirname}/worker.js`);", "entry");
+	const source = 'module.exports = module?.require?.("./dep.cjs");';
+	const module = lowerCandidateModule("fixture.cjs", "dependency", source, {
+		digest: sha256,
+		commonJS: [],
+	});
+	expect(module.inputs.imports.map(({ require }) => require)).toEqual(["./dep.cjs"]);
 });
 
 test("keeps the original source coordinates for an asset call before its static import", () => {
@@ -278,7 +63,7 @@ test("keeps the original source coordinates for an asset call before its static 
 		'notify(materialize("./payload.bin"));',
 		'import { embedFile as materialize } from "maligator:assets";',
 	].join("\n");
-	const candidate = compare(source, "entry");
+	const candidate = lowerCandidateModule("fixture.js", "entry", source, {});
 	expect(candidate.inputs.lineStarts).toEqual(Int32Array.of(0, source.indexOf("\n") + 1));
 	expect(candidate.declarations.find(({ name }) => name === MODULE_BODY)?.end).toBe(
 		source.indexOf("\n"),
@@ -411,86 +196,6 @@ test("rejects exports of absent bindings after reading the complete file", () =>
 });
 
 /** One test for all files takes longer than a test may on the slowest host. */
-const SOURCE_PARTS = [0, 1, 2, 3, 4, 5];
-
-test.each(SOURCE_PARTS)("matches complete compiler source files, part %i", (part) => {
-	const root = join(repositoryRoot, "src");
-	const differences: Array<string> = [];
-	let equal = 0;
-	const files = readdirSync(root, { recursive: true, encoding: "utf8" })
-		.filter((file) => /(?<!\.d)\.[cm]?[jt]s$/.test(file))
-		.sort();
-	for (const [index, file] of files.entries()) {
-		if (index % SOURCE_PARTS.length !== part) continue;
-		const source = readFileSync(join(root, file), "utf8");
-		const id = `src/${file}`;
-		const names = new NameTable(0);
-		let candidate: ReturnType<typeof lowerCandidateModule>;
-		try {
-			candidate = lowerCandidateModule(
-				id,
-				"dependency",
-				source,
-				{ digest: sha256 },
-				{ names },
-			);
-		} catch (error) {
-			differences.push(`${file} candidate: ${String(error)}`);
-			continue;
-		}
-		try {
-			const control = lowerModuleDeclarations(id, "dependency", source, {
-				digest: sha256,
-			});
-			const comparison = embeddedModuleComparison(source, candidate, control) ?? {
-				candidate,
-				control,
-			};
-			const actual = analyzeLoweredModule(comparison.candidate);
-			const expected = analyzeLoweredModule(comparison.control);
-			if (
-				!isDeepStrictEqual(
-					comparison.candidate.declarations,
-					comparison.control.declarations,
-				)
-			)
-				differences.push(`${file} declarations`);
-			else if (!isDeepStrictEqual(comparison.candidate.inputs, comparison.control.inputs))
-				differences.push(`${file} optimization inputs`);
-			else if (candidate.describesCalls !== control.describesCalls)
-				differences.push(`${file} call descriptions`);
-			else if (differentAnswer()) differences.push(`${file} module name answers`);
-			else if (
-				!isDeepStrictEqual(candidate.createdRequireSites, control.createdRequireSites)
-			)
-				differences.push(`${file} createRequire sites`);
-			else if (!isDeepStrictEqual(actual.outline, expected.outline))
-				differences.push(`${file} outline`);
-			else if (
-				expected.outline.families.some(
-					({ name }) => !isDeepStrictEqual(actual.family(name), expected.family(name)),
-				)
-			)
-				differences.push(`${file} optimized families`);
-			else equal++;
-
-			function differentAnswer(): boolean {
-				for (let index = 0; index < names.size; index++) {
-					const name = names.text(index);
-					if (
-						!isDeepStrictEqual(candidate.moduleTarget(name), control.moduleTarget(name))
-					)
-						return true;
-				}
-				return false;
-			}
-		} catch (error) {
-			differences.push(`${file} comparison: ${String(error)}`);
-		}
-	}
-	expect(equal).toBeGreaterThan(0);
-	expect(differences, `${equal} other files agree`).toEqual([]);
-});
 
 test("the key of an import attribute can be any string, and no loader takes this one", () => {
 	const source = 'import "./tray.mjs" with { "\\ud800": "on" };';
@@ -530,9 +235,9 @@ test("only an eval in the file keeps an enum the call that it is written as", ()
 	const source =
 		'var Size; (function (Size) { Size["Big"] = "big"; })(Size || (Size = {}));';
 	const functionsOf = (text: string) =>
-		compare(text, "dependency", { evalPolicy: true }).declarations.flatMap(
-			({ families }) => [...families.keys()],
-		);
+		lowerCandidateModule("fixture.js", "dependency", text, {
+			evalPolicy: true,
+		}).declarations.flatMap(({ families }) => [...families.keys()]);
 	expect(functionsOf(source)).toEqual([MODULE_BODY]);
 	expect(functionsOf(`${source} eval("Size");`)).toEqual([
 		`${MODULE_BODY}/<function 1>`,

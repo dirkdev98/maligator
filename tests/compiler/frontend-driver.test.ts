@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { expect, test } from "vitest";
 import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import {
 	parseProgram,
@@ -10,15 +9,13 @@ import {
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
-import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
 import { decodeResident, encodeResident } from "../../src/driver/resident-record.ts";
-import { firstDifference } from "./frontend-evidence.ts";
 import {
 	DEEP_TYPE_CASES,
 	mixedNesting,
 	nestedTypedDefaults,
 } from "./frontend-nesting.ts";
-import { compareFrontends, parsed } from "./frontend-testing.ts";
+import { parsed } from "./frontend-testing.ts";
 
 test("verifies HIR across 5,001 nested statement, function, class and expression wrappers", () => {
 	const { functions, names } = parsed(mixedNesting(5_001));
@@ -93,10 +90,6 @@ test("retains line starts through a multiline return type probed for an overload
 		names: new NameTable(0),
 	});
 	expect([...program.lineStarts]).toEqual([0, 21, 37, 41, 63]);
-});
-
-test("preserves the records of a mixed function, class and statement nest", () => {
-	expect(compareFrontends(mixedNesting(8)).different).toEqual([]);
 });
 
 test("lists empty and nested statements at their own lexical boundaries", () => {
@@ -183,18 +176,6 @@ test.each(["from memory", "after restart"] as const)(
 	},
 );
 
-test("keeps a top-level destructuring declaration with no bindings", () => {
-	const source = "const limit = 1, {} = null, next = 2; export { limit, next };";
-	const expected = lowerModuleDeclarations("entry.mjs", "dependency", source, {});
-	const actual = lowerCandidateModule("entry.mjs", "dependency", source, {});
-	expect(firstDifference(actual.declarations, expected.declarations)).toBeUndefined();
-});
-
-test("retains a parameter separated from the others by a class name", () => {
-	const source = "function entry(value = class Marker {}, read) { return () => read; }";
-	expect(compareFrontends(source).different).toEqual([]);
-});
-
 test("recognizes a TypeScript arrow default that reads the surrounding new.target", () => {
 	const source = "function measure() { return (value = new.target) => value; }";
 	const { functions, names } = parsed(source, {
@@ -218,24 +199,24 @@ test("a typed arrow with a block body can be the consequent of a conditional", (
 		names,
 	} = parsed(source, options);
 	expect(printHir(choose!.functions[0]!.body, names)).toContain("strict arrow (value)");
-	expect(compareFrontends(source, options, { id: "conditional.ts" }).different).toEqual(
-		[],
-	);
 });
 
 test.for(["() => key", "(key) => key", "lookup((key: number) => key)"])(
 	"reads the arrow in a computed method key written as %s",
 	(key) => {
 		const source = `export class Box { [${key}]() {} }`;
-		const options = { goal: "module", dialect: "typescript", names: new NameTable(0) } as const;
+		const options = {
+			goal: "module",
+			dialect: "typescript",
+			names: new NameTable(0),
+		} as const;
 		const { program, names } = parsed(source, options);
 		verifyFunction(program, names);
 		expect(
-			program.functions.filter(({ body }) => (body[Header.flags]! & BodyFlag.arrow) !== 0),
+			program.functions.filter(
+				({ body }) => (body[Header.flags]! & BodyFlag.arrow) !== 0,
+			),
 		).toHaveLength(1);
-		const candidate = lowerCandidateModule("computed.ts", "dependency", source, {});
-		const control = lowerModuleDeclarations("computed.ts", "dependency", source, {});
-		expect(firstDifference(candidate.declarations, control.declarations)).toBeUndefined();
 	},
 );
 
@@ -278,7 +259,6 @@ test.for([
 	const { functions, typeEdits } = parsed(source, options);
 	expect((functions[0]!.body[Header.flags]! & BodyFlag.strict) !== 0).toBe(true);
 	expect(typeEdits!.render(source).trimEnd()).toMatch(/\n"use strict"; return this; }$/);
-	expect(compareFrontends(source, options, { id: "directive.ts" }).different).toEqual([]);
 });
 
 test.for(["script", "module"] as const)(

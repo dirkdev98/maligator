@@ -1,3 +1,9 @@
+import type {
+	FamilySummary,
+	ImportRecord,
+	ModuleConstant,
+	ModuleOutline,
+} from "./analyzed-module.ts";
 import {
 	EXPORTS,
 	importOf,
@@ -52,12 +58,6 @@ import {
 } from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
-import type {
-	FamilySummary,
-	ImportRecord,
-	ModuleConstant,
-	ModuleOutline,
-} from "./analyzed-module.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**

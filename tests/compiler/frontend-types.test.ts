@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
 import { newIntegers, popFrom, pushTo } from "../../src/compiler/frontend/columns.ts";
 import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
@@ -1035,6 +1034,13 @@ test.each([
 });
 
 test.each([
+	"class Crate { size! }",
+	"class Crate { size! /* one */; lid = 1 }",
+	"class Crate { size! = 1 }",
+	"class Crate { size!: () => void = pack }",
+	"let size!;",
+	"let size!: number = 1;",
+	"for (let size! of sizes);",
 	"class Crate { size?!: number }",
 	"class Crate { size!: number = 1 }",
 	"class Crate { static size!: number }",
@@ -1044,6 +1050,21 @@ test.each([
 ])("rejects the definite assignment of `%s`", (source) => {
 	expect(rejected(source)?.kind).toBe("syntax");
 });
+
+test.each([
+	"class Crate { size!: number }",
+	"class Crate { size = crate! }",
+	"class Crate { static size = crate! }",
+	"class Crate { static lid\nsize!: number }",
+	"let size!: number;",
+	"let size = crate!;",
+	"for (crate! of sizes);",
+])(
+	"accepts a definite assignment annotation or non-null expression in `%s`",
+	(source) => {
+		expect(rejected(source)).toBeUndefined();
+	},
+);
 
 test("takes an assignment to a property of a call in the key of an erased member", () => {
 	const source = "interface Crate { [[pick().size] = sizes]: string; }";
@@ -1098,78 +1119,7 @@ test.each(["type Sizes = [number\n?];", "declare function pack(): void\n{ }"])(
 	},
 );
 
-test.each([
-	[
-		"what has an assertion is one operand of the operator after it",
-		"const weight = 2 ** 3 as number as number ** 2;",
-	],
-	[
-		"what has an assertion is one operand of the operator after it",
-		"const weight = 1 + 2 as number as number * 3;",
-	],
-	[
-		"what has an assertion is one operand of the operator after it",
-		"const weight = -2 as number as number ** 2;",
-	],
-	[
-		"a string after a type is no directive",
-		'function pack(size = 1) { type Kilos = number; "use strict"; return size }',
-	],
-	[
-		"a type that goes away from between statements or members leaves a semicolon if they need one",
-		"class Crate { size = 1\nreadonly [Symbol.toStringTag] = 'crate' }",
-	],
-])("%s: `%s` is a known difference, unless the candidate fails", (name, text) => {
-	const input = { file: "crate.ts", goal: "module", text } as const;
-	const found = differenceOf(input)!;
-	expect(exclusionOf(input, found)).toBe(name);
-	const failed = { ...found, candidate: "crashes: the types", control: "accepts" };
-	expect(exclusionOf(input, failed)).toBeUndefined();
-});
-
-describe("an `!` that a declaration can't have, which only the old eraser takes,", () => {
-	const KNOWN =
-		"an ! that a declaration can't have is no TypeScript, though it can be erased";
-	const inputOf = (text: string) => ({ file: "crate.ts", goal: "module", text }) as const;
-
-	test.each([
-		"class Crate { size! }",
-		"class Crate { size! /* one */; lid = 1 }",
-		"class Crate { size! = 1 }",
-		"class Crate { size!: () => void = pack }",
-		"class Crate { static size!: number }",
-		"let size!;",
-		"let size!: number = 1;",
-		"for (let size! of sizes);",
-	])("is a known difference in `%s`", (source) => {
-		const input = inputOf(source);
-		expect(exclusionOf(input, differenceOf(input)!)).toBe(KNOWN);
-	});
-
-	test.each([
-		"class Crate { size!: number }",
-		"class Crate { size = crate! }",
-		"class Crate { static size = crate! }",
-		"class Crate { static lid\nsize!: number }",
-		"let size!: number;",
-		"let size = crate!;",
-		"for (crate! of sizes);",
-	])("covers no rejection of `%s`", (source) => {
-		const failed = {
-			path: "$",
-			group: "candidate rejects as syntax, control accepts",
-			candidate: "rejects as syntax: Unexpected token '!'",
-			control: "accepts",
-		};
-		expect(exclusionOf(inputOf(source), failed)).not.toBe(KNOWN);
-	});
-});
-
-describe("a signature without its function, which only the old eraser takes,", () => {
-	const KNOWN =
-		"a signature without its function is no TypeScript, though it can be erased";
-	const inputOf = (text: string) => ({ file: "crate.ts", goal: "module", text }) as const;
-
+describe("TypeScript signatures", () => {
 	test.each([
 		"function pack(size: number): void;",
 		"function* pack(): void;",
@@ -1185,9 +1135,8 @@ describe("a signature without its function, which only the old eraser takes,", (
 		"class Crate { static pack(): void; pack }",
 		"class Crate { static pack(): void; pack() {} }",
 		"class Crate { pack(): void; get pack() { return 1 } }",
-	])("is a known difference in `%s`", (source) => {
-		const input = inputOf(source);
-		expect(exclusionOf(input, differenceOf(input)!)).toBe(KNOWN);
+	])("rejects a signature without an implementation in `%s`", (source) => {
+		expect(rejected(source)?.kind).toBe("syntax");
 	});
 
 	test.each([
@@ -1197,22 +1146,19 @@ describe("a signature without its function, which only the old eraser takes,", (
 		"class Crate { static pack<Size>(): { size: Size }; /* one */ public static pack() {} }",
 		'class Crate { pack(): void; ["pack"]() {} }',
 		"function pack(size: number): void {}; pack",
-		"function pack(): void; function pack(size: number): void; function pack(size?: any) {}",
+		"function pack(): void; function pack(size: number): void; function pack(size?: unknown) {}",
 		"pack(size);",
 		"declare function pack(size: number): void;",
 		"abstract class Crate { abstract pack(): void }",
-	])("covers no rejection of `%s`", (source) => {
-		const failed = {
-			path: "$",
-			group: "candidate rejects as syntax, control accepts",
-			candidate: "rejects as syntax: Unexpected token ';'",
-			control: "accepts",
-		};
-		expect(exclusionOf(inputOf(source), failed)).not.toBe(KNOWN);
-	});
+	])(
+		"accepts a signature with an implementation or an ambient declaration: `%s`",
+		(source) => {
+			expect(rejected(source)).toBeUndefined();
+		},
+	);
 });
 
-/** The units that a parse reads of a source, each time that it reads them. */
+/** The units that a parse reads of a program, each time that it reads them. */
 function unitsRead(source: string): number {
 	const work = noParseWork();
 	parseProgram(source, { ...MODULE, dialect: "typescript", work });

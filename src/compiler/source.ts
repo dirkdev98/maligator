@@ -140,12 +140,7 @@ import {
 	requireReceiver,
 } from "./invocation-emission.ts";
 import { BINARY_OPERATORS, GlobalRead, moduleCell, NO_SOURCE, Op } from "./ir.ts";
-import type {
-	FamilyHeader,
-	FamilyKind,
-	LiteralProperty,
-	OpCode,
-} from "./ir.ts";
+import type { FamilyHeader, FamilyKind, LiteralProperty, OpCode } from "./ir.ts";
 import {
 	beginArrayIteration,
 	beginForOf,

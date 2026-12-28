@@ -1,4 +1,5 @@
 import { DefinitionField, definitionSymbol } from "./abi.ts";
+import type { AnalyzedModule } from "./analyzed-module.ts";
 import { narrowArm64 } from "./arm64/narrow.ts";
 import { arm64Elf, arm64MachO } from "./arm64/target.ts";
 import { CompileError } from "./diagnostics.ts";
@@ -11,7 +12,6 @@ import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { sourceFile } from "./request-names.ts";
-import type { AnalyzedModule } from "./analyzed-module.ts";
 import type { FamilySymbols, RowTargets, Target } from "./target.ts";
 import { x64Elf } from "./x64/target.ts";
 

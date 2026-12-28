@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { availableParallelism, totalmem } from "node:os";
 import { helperHost } from "#driver/helper-host";
+import type { ModuleShape } from "../compiler/analyzed-module.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
-import type { ModuleShape } from "../compiler/analyzed-module.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { traceInEngine, traceOfRecords } from "../../scripts/fuzz/running.ts";
+import { reduceProgram, statementSpans } from "../../scripts/fuzz/syntax-mutation.ts";
 import { RUNNING_GOALS, writeRunning } from "../../scripts/fuzz/syntax-running.ts";
 import { Choices } from "../../scripts/fuzz/syntax.ts";
 
@@ -36,4 +37,22 @@ describe("the records of a program do what V8 does", () => {
 		expect(trace).toStrictEqual(["throws ReferenceError"]);
 		expect(traceInEngine("module", source)).toStrictEqual(trace);
 	});
+});
+
+test("the reducer removes an unrelated nested statement from a failing function", () => {
+	const source = "function f(t, c, k) { if (true) { t(4); } return 9; }";
+	const reduced = reduceProgram(
+		source,
+		(text) => statementSpans("function", text),
+		(text) => {
+			try {
+				const trace = traceInEngine("function", text);
+				return trace.at(-1) === "9";
+			} catch {
+				return false;
+			}
+		},
+	);
+	expect(traceInEngine("function", reduced)).toEqual(["9"]);
+	expect(reduced.length).toBeLessThan(source.length);
 });

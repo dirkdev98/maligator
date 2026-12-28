@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi.ts";
+import type { AnalyzedModule } from "../../src/compiler/analyzed-module.ts";
 import {
 	decodeBranch26,
 	decodeLocalBranch,
@@ -27,7 +28,6 @@ import {
 import { planFamily } from "../../src/compiler/plan.ts";
 import { exactRootCandidates } from "../../src/compiler/root-map.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
-import type { AnalyzedModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { verifyObject, verifySymbolClosure } from "../../src/compiler/verify.ts";
 import { analyzeProgram } from "./program.ts";

@@ -15,7 +15,6 @@ const NAMED_WORD =
 	/\bawait\b(?=\s*\(\s*\))|(?<=\b(?:function|class|let|const|var)\s+)(?:await|yield)\b|\b(?:await|yield)\b(?=\s*(?:[;,)\]}:?.=*%&|^<>/]|(?:\+\+|--|!)(?!\s*[\w$([{])|(?:of|in|instanceof|as|satisfies)\b|$))/g;
 const NAMED_LET =
 	/\blet\b(?=\s*[)\],;.=:?&|+*/%^<>!-]|\s+(?:(?:as|satisfies)\b(?!\s*(?:(?:of|in)\b|[=;,]))|in\b|instanceof\b))/g;
-const RESOURCES = /\b(?:await[ \t]+)?using(?=[ \t]+[\w$]+\s*=(?!=))/g;
 const KEY_PATTERN =
 	/(?<=\bfor\s*\((?:\s*(?:var|let|const)\b)?\s*)[[{][^;]*?[\]}](?=\s*in\b)/g;
 /** An `in` of a typed parameter's default, and the `=` that gives a call something in sloppy code. */
@@ -29,13 +28,12 @@ export function withoutTypes(
 	text: string,
 ): { readonly text?: string } | undefined {
 	// Node takes `async as const` for the head of an arrow, can miss the name in `let of of` and
-	// `var of in`, and has no pattern in the head of a `for-in` loop, nor an `in` in a `using`.
+	// `var of in`, and has no pattern in the head of a `for-in` loop.
 	const plainHeads = text.replaceAll(KEY_PATTERN, (pattern) =>
 		(erase(goal, `(${pattern} = 0)`)?.text ?? `(${pattern}`).slice(1, 1 + pattern.length),
 	);
 	const readable = plainHeads
 		.replaceAll(KEY_PATTERN, (pattern) => "_".repeat(pattern.length))
-		.replaceAll(RESOURCES, (words) => "const".padEnd(words.length))
 		.replaceAll(/\basync(?=\s+(?:as|satisfies)\b)/g, ORDINARY.async)
 		.replaceAll(/(?<=\b(?:let|const|var)\s+)of(?=\s+(?:of|in)\b)/g, "o_");
 	const erased = erase(goal, readable);
@@ -126,7 +124,7 @@ export function engineAccepts(
 }
 
 /** An `await` in the value of a static field, which V8 rejects as it does in a static block. */
-const STATIC_AWAIT = /(?<=\bstatic\s+(?![-*/%+&|^<>?])[^\s={}();]+\s*=[^;{}]*)\bawait\b/g;
+const STATIC_AWAIT = /(?<=\bstatic\s+[^\s={}();]+\s*=[^;{}]*)\bawait\b/g;
 
 function parses(goal: ProgramGoal, text: string): boolean | undefined {
 	const source = goal === "module" ? text : text.replaceAll(STATIC_AWAIT, ORDINARY.await);

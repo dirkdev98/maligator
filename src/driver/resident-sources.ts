@@ -118,9 +118,7 @@ export class ResidentSources {
 			isKept: keep === true,
 			bytes: 0,
 			names: size,
-			texts: isSameTable
-				? before.texts + Number(before.gaveNames)
-				: (version.texts ?? 0),
+			texts: isSameTable ? before.texts + Number(before.gaveNames) : (version.texts ?? 0),
 			units: isSameTable
 				? before.units + (before.gaveNames ? before.version.module.text.length : 0)
 				: 0,
