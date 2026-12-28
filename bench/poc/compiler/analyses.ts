@@ -16,6 +16,7 @@ import type {
 } from "../../../src/compiler/analysis.ts";
 import { observeForgottenMemory } from "../../../src/compiler/available.ts";
 import { observeCalls } from "../../../src/compiler/calls.ts";
+import { observeContracts, publishContracts } from "../../../src/compiler/contracts.ts";
 import { observeCopies } from "../../../src/compiler/copies.ts";
 import type { CopyDecision, CopyRejection } from "../../../src/compiler/copies.ts";
 import { Op } from "../../../src/compiler/ir.ts";
@@ -49,6 +50,10 @@ import { build } from "../../../src/driver/build.ts";
  * With `--check` every answer that a rewrite keeps is also computed from nothing and
  * compared, so the build fails at the rewrite that reported too little. The counts of
  * such a run include that work, so they compare with no other run.
+ *
+ * With `--contracts` the build derives the contract of every function, and the run counts
+ * how many close on their own and what opens each of the others first. An ordinary build
+ * derives none, so the other counts of such a run compare only with a run that asked too.
  */
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -56,13 +61,14 @@ const { values, positionals } = parseArgs({
 		pack: { type: "string" },
 		copies: { type: "boolean", default: false },
 		check: { type: "boolean", default: false },
+		contracts: { type: "boolean", default: false },
 		json: { type: "string" },
 	},
 });
 const [entry] = positionals;
 if (entry === undefined)
 	throw new Error(
-		"usage: analyses.ts <entry> [--pack <file>] [--copies] [--check] [--json <file>]",
+		"usage: analyses.ts <entry> [--pack <file>] [--copies] [--check] [--contracts] [--json <file>]",
 	);
 
 type Row = QuestionCounts & { revisions: number; repeated: number };
@@ -185,6 +191,45 @@ observeCalls((ir, call, found) => {
 	add(callees, `${found}: ${callee}`);
 });
 
+type ContractRow = {
+	families: number;
+	withWrites: number;
+	edgesWithOutside: number;
+	edgesWithoutOutside: number;
+	example?: string;
+};
+const contracts: Record<string, ContractRow> = {};
+observeContracts(({ family, contract }) => {
+	if (contract === undefined) return;
+	const {
+		cause,
+		firstSite,
+		firstOperation,
+		writes,
+		edgesWithOutside,
+		edgesWithoutOutside,
+	} = contract;
+	const status = cause === undefined ? "closed" : `open / ${cause}`;
+	const row = (contracts[status] ??= {
+		families: 0,
+		withWrites: 0,
+		edgesWithOutside: 0,
+		edgesWithoutOutside: 0,
+		...(cause === undefined
+			? {}
+			: {
+					example:
+						firstSite === undefined
+							? family
+							: `${family}, v${firstSite} ${typeof firstOperation === "number" ? operationName(firstOperation, 0) : firstOperation}`,
+				}),
+	});
+	row.families++;
+	row.withWrites += Number(writes);
+	row.edgesWithOutside += edgesWithOutside;
+	row.edgesWithoutOutside += edgesWithoutOutside;
+});
+
 const records: Tally = {};
 observeRecords((look, ir, maker, keeper) => {
 	const outcome =
@@ -213,6 +258,7 @@ observeCopies({
 });
 
 checkKeptAnswers(values.check);
+publishContracts(values.contracts);
 const directory = mkdtempSync(path.join(tmpdir(), "mal-analyses-"));
 try {
 	await build({
@@ -228,9 +274,11 @@ try {
 } finally {
 	rmSync(directory, { recursive: true, force: true });
 	checkKeptAnswers(false);
+	publishContracts(false);
 }
 // The counts below ask analyses of their own, which are no part of the build.
 observeAnalyses(undefined);
+observeContracts(undefined);
 observeAnalysisStorage(undefined);
 observeValueWork(undefined);
 observeStages(undefined);
@@ -285,6 +333,7 @@ const tables = {
 	peakLiveBytes,
 	copies: outcomes,
 	callees,
+	contracts,
 	records,
 	forgotten,
 	families: generated.size,
@@ -301,6 +350,10 @@ console.log("solves that went on from an earlier one");
 console.table(tables.restarts);
 console.log(`peak live bytes: ${peakLiveBytes}`);
 console.table(outcomes);
+if (values.contracts) {
+	console.log("contracts");
+	console.table(contracts);
+}
 for (const name of ["callees", "records", "forgotten"] as const) {
 	console.log(name);
 	console.table(largest(tables[name]));
