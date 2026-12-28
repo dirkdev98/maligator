@@ -888,6 +888,21 @@ server.listen(0, "127.0.0.1", () => {
 		expectControlBytes(target, pack);
 	});
 
+	test("a namespace that a module behind a star starts to export is found on a warm build", () => {
+		const target = sourceProject({
+			"extra.js": 'import * as nested from "./extra.js";\n',
+			"barrel.js": 'export const root = globalThis;\nexport * from "./extra.js";\n',
+			"main.js": `import * as ns from "./barrel.js";\n${print("typeof ns.extra, typeof ns.root.atob")}`,
+		});
+		expect(link(target, "the first build")).not.toContain(UNNAMED_ROW);
+		save(target, {
+			"extra.js": 'import * as nested from "./extra.js";\nexport { nested as extra };\n',
+		});
+		expect(link(target, "the build after the edit")).toContain(UNNAMED_ROW);
+		expect(run(target)).toBe("object function");
+		expectControlBytes(target, pack);
+	});
+
 	test("`this` of a sloppy function that is called without a receiver finds a global that the program names", () => {
 		const target = sourceProject({
 			"read.cjs":

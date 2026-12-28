@@ -643,7 +643,8 @@ class Reach {
 		if (offered === undefined) {
 			const byBinding = new Map<string, Array<string>>();
 			const unclear: Array<string> = [];
-			for (const name of exportedNames(this.#exports, module)) {
+			const names = exportedNames(this.#exports, module, (id) => this.#consulted.add(id));
+			for (const name of names) {
 				const found = this.#exported(module, name);
 				if (found === undefined) unclear.push(name);
 				else file(byBinding, bindingKey(found), name);

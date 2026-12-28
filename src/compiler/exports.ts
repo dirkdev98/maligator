@@ -53,7 +53,11 @@ export class ExportMemo {
 			}
 		>
 	>();
-	readonly names = new Map<string, ReadonlyArray<string>>();
+	/** With the modules whose export lists the names come from. */
+	readonly names = new Map<
+		string,
+		{ readonly names: ReadonlyArray<string>; readonly listed: ReadonlyArray<string> }
+	>();
 }
 
 /**
@@ -187,37 +191,50 @@ function starTarget(
 	);
 }
 
-/** The names a namespace of `module` could have, before ambiguous ones drop out. */
+/**
+ * The names a namespace of `module` could have, before ambiguous ones drop out.
+ *
+ * No question stands for a list of names, since a star passes on what any module behind it
+ * exports. Whoever keeps an answer that rests on the list takes the modules whose exports
+ * it lists through `listed`: a module that exports nothing yet is one of them.
+ */
 export function exportedNames(
 	scope: LinkScope & Pick<ExportScope, "memo">,
 	module: string,
+	listed?: (moduleId: string) => void,
 ): ReadonlyArray<string> {
-	const known = scope.memo?.names.get(module);
-	if (known !== undefined) return known;
-	const names = new Set<string>();
-	const visited = new Set<string>();
-	const collect = (id: string) => {
-		if (visited.has(id)) return;
-		visited.add(id);
-		if (hostImportSlot(id, "default") >= 0)
-			for (const host of HOST_IMPORTS)
-				if (
-					host.specifier === id &&
-					host.imported !== "default" &&
-					host.imported !== NODE_HOST_NAMESPACE
-				)
-					names.add(host.imported);
-		for (const { name, interface: entry } of scope.exportsOf(id) ?? []) {
-			if (entry.kind === "star") {
-				const target = starTarget(scope, id, entry.specifier);
-				if (target !== undefined) collect(target);
-			} else if (id === module || name !== "default") names.add(name);
-		}
-	};
-	collect(module);
-	const sorted = [...names].sort();
-	scope.memo?.names.set(module, sorted);
-	return sorted;
+	let known = scope.memo?.names.get(module);
+	if (known === undefined) {
+		const names = new Set<string>();
+		const visited = new Set<string>();
+		const modules: Array<string> = [];
+		const collect = (id: string) => {
+			if (visited.has(id)) return;
+			visited.add(id);
+			if (hostImportSlot(id, "default") >= 0)
+				for (const host of HOST_IMPORTS)
+					if (
+						host.specifier === id &&
+						host.imported !== "default" &&
+						host.imported !== NODE_HOST_NAMESPACE
+					)
+						names.add(host.imported);
+			const entries = scope.exportsOf(id);
+			if (entries === undefined) return;
+			modules.push(id);
+			for (const { name, interface: entry } of entries) {
+				if (entry.kind === "star") {
+					const target = starTarget(scope, id, entry.specifier);
+					if (target !== undefined) collect(target);
+				} else if (id === module || name !== "default") names.add(name);
+			}
+		};
+		collect(module);
+		known = { names: [...names].sort(), listed: modules };
+		scope.memo?.names.set(module, known);
+	}
+	if (listed !== undefined) for (const id of known.listed) listed(id);
+	return known.names;
 }
 
 type ResolvedLink = Exclude<LinkResolution, "ambiguous" | undefined>;
