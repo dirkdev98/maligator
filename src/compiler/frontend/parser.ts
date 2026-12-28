@@ -1257,7 +1257,8 @@ class Parser {
 		this.#shared = this.#module ? undefined : new SharedNames();
 		this.#enter(new OpenFunction(this.#names));
 		this.#open.push(this.#current);
-		this.#openTypeSyntax(patterns ?? new PatternProbe(true));
+		// Nobody asks this one whether it guessed, so it may not.
+		this.#openTypeSyntax(patterns ?? new PatternProbe(true, true));
 		return () => {
 			this.#continuations.length = frameBase;
 			this.#waiting.length = operatorBase;
@@ -1581,7 +1582,9 @@ class Parser {
 				item.request.specifier === EMBED_SOURCE_MODULE &&
 				this.#embedCalls === undefined
 			) {
-				if (this.#writer.length > 0) throw new LateEmbedImport();
+				// A function that the module declares has a body of its own.
+				if (this.#writer.length > 0 || this.#functions.length > 0)
+					throw new LateEmbedImport();
 				this.#embedCalls = new Map();
 				this.#current.context |= Context.embeds;
 			}

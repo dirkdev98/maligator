@@ -1035,6 +1035,11 @@ test.each([
 	expect(rejected(source)?.kind).toBe("syntax");
 });
 
+test("takes an assignment to a property of a call in the key of an erased member", () => {
+	const source = "interface Crate { [[pick().size] = sizes]: string; }";
+	expect(erased(source)?.trim()).toBe("");
+});
+
 test("takes an optional field with a value", () => {
 	expect(erased("class Crate { size?: number = 1 }")).toBe(
 		"class Crate { size          = 1 }",

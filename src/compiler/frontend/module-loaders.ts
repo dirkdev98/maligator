@@ -145,6 +145,8 @@ const DEPTH = 3;
 
 /** A request that is written as more than one text only has short ones. */
 const SUM_LENGTH = 16;
+/** No name or request is longer, while sums of sums double what they are made of. */
+const MOST_TEXT = 1 << 20;
 
 /** What a program has of the host without an import that leads to a loader. */
 const HOST_OBJECTS: ReadonlySet<string> = new Set(["process", "globalThis", "global"]);
@@ -655,7 +657,9 @@ export function moduleLoaders(
 			left === undefined
 				? undefined
 				: constantText(values.get(source, Value.args), parts - 1);
-		return right === undefined ? undefined : left! + right;
+		return right === undefined || left!.length + right.length > MOST_TEXT
+			? undefined
+			: left! + right;
 	}
 
 	function moduleSlot(name: number): number {
