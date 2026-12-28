@@ -32,8 +32,9 @@ import type { TargetOptions } from "../compiler/compile.ts";
 import {
 	changesImported,
 	EVERY_OBJECT,
-	ObjectChanges,
+	namesObject,
 } from "../compiler/constant-objects.ts";
+import type { ImportedChanges } from "../compiler/constant-objects.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import { elfSymbol } from "../compiler/elf.ts";
@@ -47,17 +48,15 @@ import {
 	changesKey,
 	constantKey,
 	ExportMemo,
+	exportShape,
 	resolveExport,
 } from "../compiler/exports.ts";
 import type { ReadKey } from "../compiler/exports.ts";
 import {
 	bindingModule,
-	changedAnswers,
 	constantReads,
-	exportShape,
 	familyDiagnostics,
 	familyInputs,
-	familyNamed,
 	importRejection,
 	moduleLinkDiagnostics,
 	namespaceRequests,
@@ -135,7 +134,7 @@ import {
 import type { ProgramPackage } from "../compiler/packages.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { directoryName } from "../compiler/posix-path.ts";
-import { ProgramIndex } from "../compiler/program-index.ts";
+import { changedAnswers, ProgramIndex, viewOf } from "../compiler/program-index.ts";
 import type { AllocationMode } from "../compiler/regalloc.ts";
 import { addonImport, moduleFile } from "../compiler/request-names.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
@@ -1970,7 +1969,7 @@ class BuildRun {
 	 */
 	#constants: Constants | undefined;
 	/** In a build on the head's graph: what the modules it reached may change of others. */
-	readonly #objectChanges = new Map<string, ObjectChanges>();
+	readonly #objectChanges = new Map<string, ImportedChanges>();
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
 	/** Why a module of the previous head's graph can't be resolved on it, which takes rediscovery. */
@@ -2516,7 +2515,7 @@ class BuildRun {
 		const compiled = new Set([...edited, ...added].map(({ id }) => id));
 		for (const outline of open.values()) {
 			const previous = this.#baseModule(outline.id)!;
-			const body = familyNamed(outline, MODULE_BODY, trace.programWork);
+			const body = viewOf(outline, trace.programWork).families.get(MODULE_BODY);
 			if (
 				!compiled.has(outline.id) &&
 				body?.optionalInitializer &&
@@ -2563,9 +2562,7 @@ class BuildRun {
 		};
 		for (const [id, outline] of reached) {
 			const changed = changesImported(this.#exportScope(), outline);
-			const changes = new ObjectChanges();
-			changes.set(id, changed);
-			this.#objectChanges.set(id, changes);
+			this.#objectChanges.set(id, changed);
 			const before = new Set<string>();
 			const asked = this.#askedBefore(this.#node(id), base.index);
 			for (const [module, questions] of Object.entries(asked))
@@ -2634,7 +2631,7 @@ class BuildRun {
 		const base = this.#base!;
 		if (base.traits.computedImports) return true;
 		for (const changes of this.#objectChanges.values())
-			if (changes.includes(module, name)) return true;
+			if (namesObject(changes, module, name)) return true;
 		return this.#headChanges(base, module, name, (id) => !this.#objectChanges.has(id));
 	}
 
@@ -4457,7 +4454,13 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				const read = (id: string, key: ReadKey) => {
 					if (id !== node.id) ask(id, key, LINKS);
 				};
-				for (const [id, names] of changesImported({ ...scope, read }, node.outline))
+				// The solved program has worked this out for every module, unless a failed import
+				// left it with other outlines than the build links.
+				const changes =
+					this.#program !== undefined && this.#importErrors.size === 0
+						? this.#program.index.changesOf(node.id, read)
+						: changesImported({ ...scope, read }, node.outline);
+				for (const [id, names] of changes)
 					for (const name of names) ask(id, changedByKey(name), LINKS);
 			}
 		}
@@ -4487,7 +4490,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						.filter((position) => position !== LINKS)
 						.sort((left, right) => left - right)
 						.map((position) =>
-							familyNamed(node.outline!, kept.states[position]!.name, trace.programWork)!,
+							viewOf(node.outline!, trace.programWork).families.get(
+								kept.states[position]!.name,
+							)!,
 						);
 		const positions = kept && new Map(kept.states.map(({ name }, at) => [name, at]));
 		for (const summary of again) {
@@ -4747,7 +4752,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	}
 
 	#hasFamily(outline: ModuleOutline, name: string): boolean {
-		const family = familyNamed(outline, name, this.#c.trace.programWork);
+		const family = viewOf(outline, this.#c.trace.programWork).families.get(name);
 		return family !== undefined && !this.#omitInitializer(outline, family);
 	}
 
@@ -4871,7 +4876,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				isChanged: (id, name) =>
 					this.#program === undefined
 						? this.#changesObject(id, name)
-						: this.#program.computedImports || this.#program.changes.includes(id, name),
+						: this.#program.computedImports || this.#program.index.isChanged(id, name),
 				hasFamily: (id, name) => {
 					const current = this.#nodes.get(id)?.outline;
 					return current
@@ -4940,7 +4945,6 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				resolve: this.#resolver,
 				work: this.#c.trace.programWork,
 			}),
-			changes: { includes: (id, name) => this.#changesObject(id, name) },
 			resolve: this.#resolver,
 			get constants() {
 				return solvedOnly();
@@ -7051,7 +7055,7 @@ function useText(
 	at: UseAt | undefined,
 	name: LanguageMember,
 ): string {
-	const origin = outline && familyNamed(outline, family)?.origin;
+	const origin = outline && viewOf(outline).families.get(family)?.origin;
 	const spelled = name === null ? "a computed name" : `\`${name}\``;
 	const [row, column, why] = at ?? [];
 	const place =

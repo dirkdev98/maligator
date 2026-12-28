@@ -183,20 +183,3 @@ export function namesObject(
 	const names = changes.get(module);
 	return names !== undefined && (names.has(name) || names.has(EVERY_OBJECT));
 }
-
-// TEMPORARY for `src/driver/build.ts`, until it keeps `ImportedChanges` and asks `namesObject`.
-export class ObjectChanges {
-	readonly #byModule = new Map<string, ImportedChanges>();
-
-	set(id: string, changes: ImportedChanges): void {
-		if (changes.size === 0) this.#byModule.delete(id);
-		else this.#byModule.set(id, changes);
-	}
-
-	includes(module: string, name: string): boolean {
-		for (const changes of this.#byModule.values())
-			if (namesObject(changes, module, name)) return true;
-		return false;
-	}
-}
-// END TEMPORARY

@@ -13,7 +13,6 @@ import type {
 	ResultFact,
 } from "./calls.ts";
 import { objectNamed, propertyNamed } from "./constant-objects.ts";
-import type { ObjectChanges } from "./constant-objects.ts";
 import { mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
@@ -58,24 +57,6 @@ import { LOCAL_SCOPE, ProgramIndex, Resolver, viewOf } from "./program-index.ts"
 import type { Callee, ModuleView } from "./program-index.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { ANY, Type } from "./value-types.ts";
-
-// TEMPORARY for `src/driver/build.ts`, until it imports these from the modules that have them.
-export { exportShape } from "./exports.ts";
-export { changedAnswers } from "./program-index.ts";
-export function familyNamed(
-	outline: ModuleOutline,
-	name: string,
-	work?: ProgramWork,
-): FamilySummary | undefined {
-	return viewOf(outline, work).families.get(name);
-}
-interface DriverFacts {
-	readonly changes: Pick<ObjectChanges, "includes">;
-}
-const driverFacts = (index: ProgramIndex): DriverFacts => ({
-	changes: { includes: (module, name) => index.isChanged(module, name) },
-});
-// END TEMPORARY
 
 /**
  * Facts are what one family may assume about others: the symbol an imported
@@ -319,7 +300,7 @@ export type ConstantFact =
 const UNKNOWN = { kind: "unknown" } as const;
 type ConstantLattice = typeof UNKNOWN | ConstantFact;
 
-export interface ProgramFacts extends DriverFacts {
+export interface ProgramFacts {
 	readonly entry: string;
 	readonly outlines: ReadonlyMap<string, ModuleOutline>;
 	/** Static dependencies precede importers, including subgraphs reached on demand. */
@@ -775,7 +756,6 @@ export function solveProgram(
 		reachedEarly:
 			graph?.reachedEarly ?? reachedEarly({ outlines, evaluation, dynamic, resolve }),
 		index,
-		...driverFacts(index),
 		resolve,
 		constants,
 		dependencies: problem.dependencies,
