@@ -533,7 +533,7 @@ function itemsVisited(run: () => void): number {
 			return Reflect.apply(originals[index]!, this, [
 				isAsked ? counted : question,
 				second,
-			]);
+			]) as unknown;
 		};
 	try {
 		run();
