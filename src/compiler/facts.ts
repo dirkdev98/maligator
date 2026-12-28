@@ -1919,7 +1919,7 @@ class Resolver {
 	#required(module: ModuleCalls, specifier: string): ModuleCalls | undefined {
 		const record = module.outline.imports.find(
 			(entry) =>
-				entry.require === specifier &&
+				(entry.written ?? entry.require) === specifier &&
 				!entry.resolveOnly &&
 				entry.createdRequireBase === undefined,
 		);
@@ -2392,6 +2392,8 @@ export interface FamilyInputs {
 			| { readonly kind: "esm"; readonly module: string }
 			| { readonly kind: "resolve"; readonly module: string }
 			| { readonly kind: "host"; readonly slot: number }
+			/** For a request that is an alias, as the runtime finds a built-in by its own name. */
+			| { readonly kind: "builtin"; readonly name: string }
 		)
 	>;
 	/** Dependency bodies, in evaluation order before the entry body. */
@@ -2901,17 +2903,29 @@ function commonJSInputs(
 ): Pick<FamilyInputs, "requires"> {
 	const requires: Array<NonNullable<FamilyInputs["requires"]>[number]> = [];
 	for (const record of outline.imports) {
+		const { written } = record;
+		const base =
+			record.createdRequireBase === undefined ? {} : { base: record.createdRequireBase };
 		if (record.resolveOnly) {
 			const { specifier } = record;
 			const module = resolve(outline.id, specifier, record.resolveOnly);
-			if (module !== undefined) requires.push({ specifier, kind: "resolve", module });
+			if (module !== undefined)
+				requires.push({
+					specifier: written ?? record.require ?? specifier,
+					...base,
+					kind: "resolve",
+					module,
+				});
 			continue;
 		}
-		const specifier = record.require;
-		if (specifier === undefined || sourceNodeModule(specifier) !== undefined) continue;
-		const slot = hostImportSlot(canonicalHostSpecifier(specifier), "default");
-		if (slot >= 0) {
-			if (record.createdRequireBase === undefined)
+		const request = record.require;
+		if (request === undefined) continue;
+		const specifier = written ?? request;
+		const slot = hostImportSlot(canonicalHostSpecifier(request), "default");
+		if (slot >= 0 || sourceNodeModule(request) !== undefined) {
+			if (written !== undefined)
+				requires.push({ specifier, ...base, kind: "builtin", name: request });
+			else if (slot >= 0 && record.createdRequireBase === undefined)
 				requires.push({ specifier, kind: "host", slot });
 			continue;
 		}
@@ -2920,9 +2934,7 @@ function commonJSInputs(
 		if (target !== undefined)
 			requires.push({
 				specifier,
-				...(record.createdRequireBase === undefined
-					? {}
-					: { base: record.createdRequireBase }),
+				...base,
 				...(target.commonJS
 					? ({
 							kind: "commonjs",

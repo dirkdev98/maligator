@@ -41,6 +41,7 @@ import {
 	sourcePaths,
 } from "../tests/compiler/frontend-evidence.ts";
 import { argumentsRecordComparison, staticBlockCellComparison } from "../tests/compiler/frontend-evidence-cells.ts";
+import { loaderRequestComparison } from "../tests/compiler/frontend-evidence-loaders.ts";
 import {
 	nestedPatternComparison,
 	overwrittenFamilyComparison,
@@ -384,8 +385,9 @@ function compareWhole(
 	const candidate = embedded?.candidate ?? pair.candidate.value;
 	const baseline = embedded?.control ?? pair.control.value;
 	const reordered = scriptVarOrderComparison(input, candidate, baseline);
-	const control = reordered ?? baseline;
-	const exclusions: Array<string> = [];
+	const loaders = loaderRequestComparison(input, candidate, reordered ?? baseline);
+	const control = loaders?.control ?? reordered ?? baseline;
+	const exclusions: Array<string> = [...(loaders?.exclusions ?? [])];
 	if (embedded !== undefined) exclusions.push(EMBED_SOURCE_COORDINATES);
 	if (reordered !== undefined) exclusions.push(FOR_IN_SCRIPT_VAR_ORDER);
 	const actual = new Map(

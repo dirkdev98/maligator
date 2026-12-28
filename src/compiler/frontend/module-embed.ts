@@ -48,8 +48,9 @@ export function bindModuleEmbeds(
 				`re-exporting ${EMBED_SOURCE_MODULE} hides its declarations from the build; import it where you call it`,
 			);
 		for (const { local, imported } of item.bindings) {
-			const name = imported === undefined ? "namespace" : names.text(imported);
-			if (name === "namespace" || name === "embedFile" || name === "embedDirectory")
+			const name = imported === undefined ? undefined : names.text(imported);
+			if (name === undefined) bindings.set(names.text(local.name), "namespace");
+			else if (name === "embedFile" || name === "embedDirectory")
 				bindings.set(names.text(local.name), name);
 		}
 	}

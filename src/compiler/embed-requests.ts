@@ -8,11 +8,11 @@ import type {
 	EmbedRequest,
 	EmbedWatchProducer,
 } from "../asset-producers.ts";
+import type { ImportRecord } from "./analyzed-module.ts";
 import { CompileError } from "./diagnostics.ts";
 import { locate } from "./lowered-declaration.ts";
 import type { ModuleBinding } from "./module-names.ts";
-import { lineStarts } from "./source-locations.ts";
-import type { ImportRecord } from "./analyzed-module.ts";
+import { lineStarts, spelledIn } from "./source-locations.ts";
 
 export const EMBED_REQUEST_PREFIX = "maligator:embed?";
 export const EMBED_MODULE_PREFIX = "maligator:embed:";
@@ -70,7 +70,7 @@ export function bindEmbedRequests(
 	const requests = calls.map((call) => ({ call, request: embedRequest(call, fail) }));
 	requests.sort((left, right) => left.call.start - right.call.start);
 	let prefix = "$_e";
-	while (source.includes(prefix)) prefix += "_";
+	while (spelledIn(source, [prefix], undefined, "asset-name").size > 0) prefix += "_";
 	// The control adds a line break and one semicolon before concatenating the imports.
 	// An LF completes a trailing CR instead of adding another line.
 	let line = (lines ?? lineStarts(source)).length + (source.endsWith("\r") ? 0 : 1);

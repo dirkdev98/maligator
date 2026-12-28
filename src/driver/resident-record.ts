@@ -205,11 +205,16 @@ function verifyPlaces(
 		!lines.every((start, line) => start === program.lineStarts[line])
 	)
 		throw new DamagedResident("the lines aren't those of the text");
-	const { ranges, replacements } = typeEdits ?? { ranges: [], replacements: [] };
+	const { ranges, before, replacements } = typeEdits ?? {
+		ranges: [],
+		before: [],
+		replacements: [],
+	};
 	if (
 		ranges.length !== 2 * replacements.length ||
+		before.length !== replacements.length ||
 		!replacements.every((_, edit) =>
-			isAscending(ranges[2 * edit]!, ranges[2 * edit + 1]!),
+			isAscending(before[edit]!, ranges[2 * edit]!, ranges[2 * edit + 1]!),
 		)
 	)
 		throw new DamagedResident("a type is outside of the text");

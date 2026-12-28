@@ -22,7 +22,12 @@ import {
 	sourceNodeModuleIds,
 } from "../node-host.ts";
 import { ALIAS_REQUEST_PREFIX, addonImport, requestKey } from "../request-names.ts";
-import type { ModuleLink, ModuleRequest, ProgramBody } from "./module-syntax.ts";
+import type {
+	DynamicImport,
+	ModuleLink,
+	ModuleRequest,
+	ProgramBody,
+} from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 
 export type RejectModule = (
@@ -39,6 +44,8 @@ export interface ModuleLinks {
 	readonly computedImports: boolean;
 	readonly computedDefer: boolean;
 	readonly recordBuiltins: (start: number) => void;
+	/** Links what the `import()` that starts at `start` asks for with a constant `request`. */
+	readonly recordImport: (start: number, request: string) => void;
 }
 
 const RESOLUTION_SYNTAX: EarlyError = { phase: "resolution", name: "SyntaxError" };
@@ -62,7 +69,9 @@ export function bindModuleLinks(
 	const exports: ModuleLinks["exports"] = [];
 	const hostInitializers = new Set<string>();
 	const requestCells = options.loaded ? new Map<string, number>() : undefined;
-	const records = new Map<string, number>();
+	const records = new Map<string, { index: number; names: Array<string> }>();
+	let hasBuiltins = false;
+	let dynamicAt: Map<number, DynamicImport> | undefined;
 	for (const item of program.links) {
 		if (item.request === undefined) continue;
 		const request = item.request;
@@ -87,7 +96,7 @@ export function bindModuleLinks(
 					for (const { local, imported, start } of item.bindings) {
 						const name =
 							imported === undefined ? NODE_HOST_NAMESPACE : names.text(imported);
-						if (validateHost(specifier, name, start))
+						if (validateHost(specifier, name, start, imported !== undefined))
 							scope.set(names.text(local.name), {
 								kind: "host",
 								slot: hostImportForPlatform(specifier, name, options.nodeSurfacePlatform),
@@ -132,7 +141,7 @@ export function bindModuleLinks(
 				);
 			for (const { local, exported } of item.bindings) {
 				const name = names.text(local.name);
-				if (host && !validateHost(specifier, name, item.start)) continue;
+				if (host && !validateHost(specifier, name, item.start, true)) continue;
 				exports.push({
 					name: names.text(exported.name),
 					interface: host
@@ -146,7 +155,7 @@ export function bindModuleLinks(
 			if (
 				host &&
 				item.exported &&
-				!validateHost(specifier, NODE_HOST_NAMESPACE, item.start)
+				!validateHost(specifier, NODE_HOST_NAMESPACE, item.start, false)
 			)
 				continue;
 			exports.push(
@@ -177,42 +186,18 @@ export function bindModuleLinks(
 	let computedImports = options.evalPolicy === true && isEntryRole(role);
 	let computedDefer = false;
 	if (!options.loaded && !options.evalCode && !options.runtimeScript)
-		for (const {
-			specifier: literal,
-			start,
-			sourceStart,
-			phase,
-			options: hasOptions,
-			dataType,
-		} of (program.dynamicImports ?? [])
+		for (const item of (program.dynamicImports ?? [])
 			.slice()
 			.sort((left, right) => left.start - right.start)) {
-			const linkPhase = phase === "defer" ? "defer" : undefined;
-			if (literal === undefined || hasOptions || phase || literal.endsWith(".json"))
+			const { specifier, start, phase, options: hasOptions } = item;
+			if (specifier === undefined || hasOptions || phase || specifier.endsWith(".json"))
 				computedImports = true;
-			if (literal === undefined) {
-				computedDefer ||= linkPhase !== undefined;
-				if (options.evalPolicy !== true) recordBuiltins(start);
+			if (specifier !== undefined) {
+				recordDynamic(item, specifier);
 				continue;
 			}
-			const specifier = canonicalHostSpecifier(literal);
-			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
-				if (specifier === "node:worker_threads" || specifier.startsWith("maligator:"))
-					hostInitializers.add(specifier);
-				continue;
-			}
-			const request = { specifier: literal, start: sourceStart };
-			record(request, specifier, [], true, true, linkPhase);
-			const type = DATA_TYPES.find((supported) => supported === dataType);
-			const types = hasOptions
-				? type === undefined
-					? DATA_TYPES
-					: [type]
-				: literal.endsWith(".json")
-					? ["json"]
-					: [];
-			for (const type of types)
-				record(request, `\0data:${type}:${specifier}`, [], true, true, linkPhase);
+			computedDefer ||= phase === "defer";
+			if (options.evalPolicy !== true) recordBuiltins(start);
 		}
 	return {
 		imports,
@@ -222,14 +207,24 @@ export function bindModuleLinks(
 		computedImports,
 		computedDefer,
 		recordBuiltins,
+		recordImport,
 	};
 
 	function provider(specifier: string, name: string): string {
 		return options.loaded ? specifier : platformExportRequest(specifier, name);
 	}
 
-	function validateHost(specifier: string, name: string, start: number): boolean {
-		if (hostImportForPlatform(specifier, name, options.nodeSurfacePlatform) >= 0)
+	function validateHost(
+		specifier: string,
+		name: string,
+		start: number,
+		isExport: boolean,
+	): boolean {
+		if (
+			// An export can have any name in quotes, but no built-in has that of a namespace here.
+			!(isExport && name === NODE_HOST_NAMESPACE) &&
+			hostImportForPlatform(specifier, name, options.nodeSurfacePlatform) >= 0
+		)
 			return true;
 		reject(
 			start,
@@ -338,9 +333,10 @@ export function bindModuleLinks(
 			phase === "source"
 				? `\0source:${specifier}`
 				: requestKey(specifier, phase === "defer");
-		const index = records.get(key);
-		if (index === undefined) {
-			records.set(key, imports.length);
+		const known = records.get(key);
+		if (known === undefined) {
+			const written = named.slice();
+			records.set(key, { index: imports.length, names: written });
 			if (requestCells)
 				requestCells.set(requestKey(specifier, phase === "defer"), imports.length);
 			const { line, column } = synthetic ?? locate(program.lineStarts, request.start);
@@ -348,26 +344,62 @@ export function bindModuleLinks(
 				specifier,
 				line,
 				column: synthetic ? column : column + 1,
-				names: named,
+				names: written,
 				...(namespace ? { namespace } : {}),
 				...(dynamic ? { dynamic, dynamicOnly: true } : {}),
 				...(phase === undefined ? {} : { phase }),
 			});
 		} else {
-			const { dynamicOnly, ...previous } = imports[index]!;
-			imports[index] = {
+			const { dynamicOnly, ...previous } = imports[known.index]!;
+			for (const name of named) known.names.push(name);
+			imports[known.index] = {
 				...previous,
 				...(namespace ? { namespace } : {}),
 				...(dynamic ? { dynamic, dynamicOnly } : {}),
-				names: [...previous.names, ...named],
 			};
 		}
 	}
 
+	function recordImport(start: number, request: string): void {
+		dynamicAt ??= new Map(program.dynamicImports?.map((item) => [item.start, item]));
+		const item = dynamicAt.get(start);
+		if (item !== undefined) recordDynamic(item, request);
+	}
+
+	function recordDynamic(
+		{ sourceStart, phase, options: hasOptions, dataType }: DynamicImport,
+		literal: string,
+	): void {
+		const linkPhase = phase === "defer" ? "defer" : undefined;
+		const specifier = canonicalHostSpecifier(literal);
+		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
+			if (specifier === "node:worker_threads" || specifier.startsWith("maligator:"))
+				hostInitializers.add(specifier);
+			return;
+		}
+		const request = { specifier: literal, start: sourceStart };
+		record(request, specifier, [], true, true, linkPhase);
+		const type = DATA_TYPES.find((supported) => supported === dataType);
+		const types = hasOptions
+			? type === undefined
+				? DATA_TYPES
+				: [type]
+			: literal.endsWith(".json")
+				? ["json"]
+				: [];
+		for (const type of types)
+			record(request, `\0data:${type}:${specifier}`, [], true, true, linkPhase);
+	}
+
 	function recordBuiltins(start: number): void {
+		if (hasBuiltins) return;
+		hasBuiltins = true;
+		const known = new Map<string, number>();
+		for (const [index, { specifier }] of imports.entries())
+			if (!known.has(specifier)) known.set(specifier, index);
 		for (const specifier of sourceNodeModuleIds) {
-			const index = imports.findIndex((entry) => entry.specifier === specifier);
-			if (index < 0) record({ specifier, start }, specifier, [], true, true);
+			const index = known.get(specifier);
+			if (index === undefined) record({ specifier, start }, specifier, [], true, true);
 			else imports[index] = { ...imports[index]!, namespace: true, dynamic: true };
 		}
 	}

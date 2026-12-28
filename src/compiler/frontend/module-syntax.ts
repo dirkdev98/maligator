@@ -145,8 +145,6 @@ export interface EmbedCallSpan {
 
 /** The parser's erasure hooks are also used inside the module's lists. */
 export interface ModuleTypeSyntax {
-	tryImportDeclaration(start: number): boolean;
-	tryExportDeclaration(start: number, isDefault: boolean): boolean;
 	tryTypeSpecifier(isImport: boolean): boolean;
 }
 
@@ -315,7 +313,7 @@ export class ModuleSyntax {
 		if (this.#takeKeyword(Token.With)) {
 			this.#expect(Token.OpenBrace);
 			while (!this.#at(Token.CloseBrace)) {
-				const key = this.#moduleName();
+				const key = this.#nameOrString();
 				this.#expect(Token.Colon);
 				if (scanner.token !== Token.StringLiteral) throw this.#unexpected();
 				const value = this.#string();
@@ -374,19 +372,22 @@ export class ModuleSyntax {
 	}
 
 	#moduleName(): ModuleName {
+		const found = this.#nameOrString();
+		if (!this.#names.text(found.name).isWellFormed())
+			throw new Rejection(
+				"syntax",
+				"Invalid module export name: contains unpaired surrogate",
+				found.start,
+				found.end,
+			);
+		return found;
+	}
+
+	#nameOrString(): ModuleName {
 		const scanner = this.#scanner;
 		const { token, tokenStart: start, tokenEnd: end } = scanner;
-		if (token === Token.StringLiteral) {
-			const value = this.#string();
-			if (!value.isWellFormed())
-				throw new Rejection(
-					"syntax",
-					"Invalid module export name: contains unpaired surrogate",
-					start,
-					end,
-				);
-			return { name: this.#names.intern(value), start, end };
-		}
+		if (token === Token.StringLiteral)
+			return { name: this.#names.intern(this.#string()), start, end };
 		if (!isIdentifierOrKeyword(token)) throw this.#unexpected();
 		const name = scanner.name;
 		scanner.scan();

@@ -7,6 +7,7 @@ import {
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
 import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
 import {
@@ -68,10 +69,9 @@ import type {
 	SplitResult,
 	SplitResults,
 } from "./records.ts";
+import { moduleFile, sourceFile } from "./request-names.ts";
 import { runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
-import { moduleFile, sourceFile } from "./request-names.ts";
-import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -750,6 +750,8 @@ function linkInputs(
 					);
 				} else if (target.kind === "resolve") {
 					value = operation(Op.Undefined, position, 0);
+				} else if (target.kind === "builtin") {
+					value = operation(Op.String, position, graph.names.push(target.name) - 1);
 				} else {
 					const slot = operation(
 						Op.Number,

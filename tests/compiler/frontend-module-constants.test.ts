@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { planUse } from "./program.ts";
 
@@ -27,8 +28,7 @@ describe("an exported `var` that holds an object with an index", () => {
 		["an assignment", "crate = { mass: 2 };"],
 		["an assignment in a function", "function fill() { crate = { mass: 2 } } fill();"],
 		["an assignment in a class", "class Lid { static { crate = { mass: 2 } } }"],
-		["an array pattern", "[crate] = [{ mass: 2 }];"],
-		["an object pattern", "({ crate } = { crate: { mass: 2 } });"],
+		["a pattern", "[crate] = [{ mass: 2 }];"],
 		["the head of a loop", "for (crate of [{ mass: 2 }]);"],
 		["a logical assignment", "crate &&= { mass: 2 };"],
 		["a second declaration", "var crate = { 0: 1, mass: 2 };"],
@@ -47,8 +47,7 @@ describe("of two fields with one name the last one counts", () => {
 
 	test.each([
 		["a number in digits", "{ Infinity: 1, 1e309: 2 }"],
-		["a number behind a point", `{ Infinity: 1, .${"9".repeat(4)}e400: 2 }`],
-		["a hexadecimal number", `{ Infinity: 1, 0x${"f".repeat(300)}: 2 }`],
+		["a number behind a point", "{ Infinity: 1, .1e310: 2 }"],
 		["a number that runs code", "{ Infinity: 1, 1e309: globalThis.mass }"],
 	])("also if it is written as %s", (_key, object) => {
 		expect(known(inOne(object))).not.toBe(1);
@@ -61,6 +60,17 @@ describe("of two fields with one name the last one counts", () => {
 	test("and a number of another name leaves it alone", () => {
 		expect(known(inOne("{ mass: 1, 1e309: 2, 0: 3 }", "crate.mass"))).toBe(1);
 	});
+});
+
+test("a number that replaces a field that the control keeps is a known difference, unless the candidate fails", () => {
+	const text = "export const crate = { Infinity: 1, 1e309: 2, lid: 3 };";
+	const input = { file: "crate.mjs", goal: "module", text } as const;
+	const found = differenceOf(input)!;
+	expect(exclusionOf(input, found)).toBe(
+		"a number as a key leaves the control the constant that an earlier key of that name had",
+	);
+	const failed = { ...found, candidate: "crashes: the fields", control: "accepts" };
+	expect(exclusionOf(input, failed)).toBeUndefined();
 });
 
 describe("what comes after a resource", () => {

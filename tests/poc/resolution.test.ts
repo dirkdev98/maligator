@@ -321,6 +321,24 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 		).toEqual(["broken.json:2:11", "duplicate.js:2:5", "keyed.js:2:1", "main.js:4:8"]);
 	});
 
+	test("an import of JSON only takes a file that is called that", () => {
+		const target = sourceProject({
+			"main.js":
+				'import sizes from "./sizes.js" with { type: "json" }\nconsole.log(sizes)\n',
+			"sizes.js": "[42]",
+		});
+		const { status, trace } = build(target, pack);
+		expect(status).toBe(1);
+		expect(trace!.diagnostics).toMatchObject([
+			{
+				file: "main.js",
+				line: 1,
+				column: 19,
+				message: expect.stringContaining('"./sizes.js" is not of type "json"') as string,
+			},
+		]);
+	});
+
 	test("a missing import names the file that other tools take it for", () => {
 		const target = sourceProject({
 			"main.js":

@@ -10,6 +10,8 @@ import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
 import { mayWriteLockedTyped } from "../src/compiler/frontend/module-locked-writes.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
 import { NameTable } from "../src/compiler/frontend/names.ts";
+import { parseProgram } from "../src/compiler/frontend/parser.ts";
+import { Rejection } from "../src/compiler/frontend/rejection.ts";
 import { CommonJSParameter } from "../src/compiler/graph.ts";
 import type { FamilyIr } from "../src/compiler/ir.ts";
 import { Op } from "../src/compiler/ir.ts";
@@ -28,6 +30,7 @@ import {
 } from "../src/compiler/source.ts";
 import type { AnalyzeOptions } from "../src/compiler/source.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
+import { loaderRequestComparison } from "../tests/compiler/frontend-evidence-loaders.ts";
 import {
 	analyzeOptions,
 	detectGoal,
@@ -315,13 +318,19 @@ interface Comparison {
 	readonly untyped?: string;
 	/** Takes out what the comparison leaves aside. */
 	readonly without?: (module: LoweredModule) => LoweredModule;
+	/** Gives the control what only the candidate has, if the source proves all of it. */
+	readonly proven?: (
+		input: SourceInput,
+		candidate: LoweredModule,
+		control: LoweredModule,
+	) => LoweredModule | undefined;
 }
 
 /** The first difference between what both frontends make of a program, before and after optimization. */
 export function differenceOf(
 	input: SourceInput,
 	policy: Policy = {},
-	{ untyped, without = (module) => module }: Comparison = {},
+	{ untyped, without = (module) => module, proven }: Comparison = {},
 ): Difference | undefined {
 	const options = { ...analyzeOptions(input.goal), ...policy };
 	const lower = (
@@ -340,7 +349,8 @@ export function differenceOf(
 			? lower(lowerModuleDeclarations, input.text)
 			: lower(lowerCandidateModule, untyped, untypedFile(input.goal));
 	if (candidate.status === "accepted" && control.status === "accepted") {
-		const found = moduleDifference(input, candidate.value, control.value);
+		const reference = proven?.(input, candidate.value, control.value) ?? control.value;
+		const found = moduleDifference(input, candidate.value, reference);
 		if (found !== undefined) return found;
 	} else {
 		const found = outcomeDifference(candidate, control, "$");
@@ -400,7 +410,9 @@ function withoutNumbers(module: LoweredModule): LoweredModule {
 /** With one entry for all declarations of a name that a function has among what it shares. */
 function withSharedNumbers(module: LoweredModule): LoweredModule {
 	return withFamilies(module, (ir) => {
-		const plain = ir.bindings.map((name) => name.replace(/#\d+$/, ""));
+		const withoutNumber = <Name>(name: Name) =>
+			typeof name === "string" ? name.replace(/#\d+$/, "") : name;
+		const plain = ir.bindings.map(withoutNumber);
 		const bindings = [...new Set(plain)];
 		const isShared = (index: number) =>
 			ir.op[index] === Op.CaptureRead || ir.op[index] === Op.CaptureStore;
@@ -408,6 +420,7 @@ function withSharedNumbers(module: LoweredModule): LoweredModule {
 			...ir,
 			bindings,
 			a: ir.a.map((a, index) => (isShared(index) ? bindings.indexOf(plain[a]!) : a)),
+			vectors: ir.vectors.map((vector) => vector.map(withoutNumber)),
 		};
 	});
 }
@@ -430,6 +443,22 @@ function withSortedNames(module: LoweredModule): LoweredModule {
 }
 
 const sourceNodeModules: ReadonlySet<string> = new Set(sourceNodeModuleIds);
+
+/** What each frontend knows of the loaders of a program, if both accept that. */
+function loadersOf(input: SourceInput, policy: Policy) {
+	const options = { ...analyzeOptions(input.goal), ...policy };
+	const [candidate, control] = [lowerCandidateModule, lowerModuleDeclarations].map(
+		(lower) => {
+			const lowered = observe(input, () =>
+				lower(input.file, "dependency", input.text, options),
+			);
+			if (lowered.status !== "accepted") return undefined;
+			const { createdRequireSites: sites, inputs } = lowered.value;
+			return { sites, hosts: inputs.hostInitializers, imports: inputs.imports };
+		},
+	);
+	return candidate && control && { candidate, control };
+}
 
 /** Without the places of the built-ins that a load of any module links. */
 function withoutLoadPlaces(module: LoweredModule): LoweredModule {
@@ -512,8 +541,12 @@ interface Exclusion {
 	readonly rewrite?: (input: SourceInput) => string | undefined;
 	/** The records in a form where the frontends agree. */
 	readonly without?: Comparison["without"];
+	readonly proven?: Comparison["proven"];
 }
 
+/** The sign of a power goes too, as JavaScript only takes one in parentheses. */
+const ASSERTED_OPERAND =
+	/([-+~!]\s*(?=[\w.]+\s[^*;]*\*\*))?([\w.)\]])((?:\s(?:as|satisfies)\s+[\w.]+)+)(?=\s*(?:\*\*|[-+*/%]|<<|>>>?)(?![=/*]))/g;
 const ENUM = /\b(?:export\s+)?(?:const\s+)?enum\s+([\w$]+)\s*\{[^{}]*\}/g;
 const isTyped = ({ file }: SourceInput) => file.endsWith(".ts");
 const isVerdict = ({ candidate, control }: Difference) =>
@@ -545,9 +578,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 						engineAccepts(input.goal, input.text, false) === false),
 	},
 	{
-		name: "a generator or accessor without a body is no TypeScript, though its types can be erased",
-		covers: (input, found) => isTyped(input) && found.candidate.startsWith("rejects"),
-		rewrite: withoutOverloads,
+		name: "a signature without its function is no TypeScript, though it can be erased",
+		covers: (input, found) =>
+			isTyped(input) && found.candidate.startsWith("rejects as syntax"),
+		rewrite: withoutSignatures,
 	},
 	{
 		name: "an assertion is no target of an assignment, though its type can be erased",
@@ -557,6 +591,26 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 				/\s(?:as|satisfies)\s+[\w.]+(?=\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])|\s*(?:\+\+|--))/g,
 				(type) => " ".repeat(type.length),
 			),
+	},
+	{
+		name: "what has an assertion is one operand of the operator after it",
+		covers: isTyped,
+		rewrite: ({ text }) =>
+			text.replace(
+				ASSERTED_OPERAND,
+				(_, sign: string | undefined, value: string, types: string) =>
+					`${sign?.replace(/\S/g, " ") ?? ""}${value}${" ".repeat(types.length)}`,
+			),
+	},
+	{
+		name: "a string after a type is no directive",
+		covers: (input, found) => isTyped(input) && found.control.startsWith("rejects"),
+		rewrite: ({ text }) => text.replace(/(["'])use strict\1/g, "0"),
+	},
+	{
+		name: "a type that goes away from between statements or members leaves a semicolon if they need one",
+		covers: isTyped,
+		rewrite: withSemicolons,
 	},
 	{
 		name: "an empty list of types is no TypeScript, though it can be erased",
@@ -612,6 +666,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		},
 	},
 	{
+		name: "a function in a block with the name of a parameter is no use of the module's variable",
+		rewrite: withoutParameterNames,
+	},
+	{
 		name: "a number as a key leaves the control the constant that an earlier key of that name had",
 		rewrite: withoutNumericKeys,
 	},
@@ -631,8 +689,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		without: withoutNumbers,
 	},
 	{
-		name: "a class in the class of its name can have the number of that among what a function shares",
-		covers: ({ text }) => /\bclass\s+([\w$]+)\b[^]*\bclass\s+\1\b/.test(text),
+		name: "a class can have the number of a class around it or a catch ahead with its name, among what a function shares",
+		covers: ({ text }) =>
+			/\bclass\s+([\w$]+)\b[^]*\bclass\s+\1\b|\bcatch\s*\([^)]*\b([\w$]+)\b[^)]*\)[^]*\bclass\s+\2\b/.test(
+				text,
+			),
 		without: withSharedNumbers,
 	},
 	{
@@ -703,6 +764,57 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutConstantLists,
 	},
 	{
+		name: "a call can name a file where the control doesn't follow the loader or the text",
+		covers: (_input, { path }) => /^\$\.(?:inputs|outline)\./.test(path),
+		proven: (input, candidate, control) =>
+			loaderRequestComparison(input, candidate, control)?.control,
+	},
+	{
+		name: "a call can make a loader where the control doesn't follow what makes them",
+		covers: (input, _found, policy) => {
+			const loaders = loadersOf(input, policy);
+			if (loaders === undefined) return false;
+			const { candidate, control } = loaders;
+			return (
+				[...candidate.sites.keys()].some((at) => !control.sites.has(at)) ||
+				[...candidate.hosts].some((host) => !control.hosts.has(host))
+			);
+		},
+		rewrite: ({ text }) => text.replace(/\b(createRequir|getBuiltinModul)e\b/g, "$1f"),
+	},
+	{
+		name: "a text that is no path has no files next to it",
+		covers: (input, _found, policy) => {
+			const loaders = loadersOf(input, policy);
+			return (
+				loaders !== undefined &&
+				[...loaders.control.sites].some(
+					([at, base]) =>
+						!loaders.candidate.sites.has(at) &&
+						base !== "" &&
+						!/^(?:\/|file:)/.test(base),
+				)
+			);
+		},
+		rewrite: ({ text }) =>
+			text.replace(/\(\s*(["'])(?!\/|file:)[^"'\n]*\1(?=\s*[,)])/g, "(0"),
+	},
+	{
+		name: "a call that can also be one of another function gets the text that it is written with",
+		covers: (input, _found, policy) =>
+			loadersOf(input, policy)?.candidate.imports.some(
+				(record) => "written" in record && record.written !== undefined,
+			) ?? false,
+		// No text has an alias then.
+		rewrite: ({ text }) =>
+			text.replace(/(["'])(?!use strict\1)([^"'\\\n]+)\1/g, "$1$2!$1"),
+	},
+	{
+		name: "a file that is only resolved can't run code early",
+		covers: (_input, { group }) => group === "operands of ModuleRead",
+		rewrite: ({ text }) => text.replace(/\.\s*resolve\b/g, ".resolvf"),
+	},
+	{
 		name: "a loader that the head of a for statement only reads goes nowhere",
 		rewrite: withoutLoopValues,
 	},
@@ -738,6 +850,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 						(name) => `${name.slice(0, -1)}_`,
 					)
 				: undefined,
+	},
+	{
+		name: "a variable called undefined still tells the control that a built-in is there",
+		covers: (_input, { path }) => path.startsWith("$.outline.lockedWrites"),
+		rewrite: ({ text }) => text.replaceAll(/\bundefined\b/g, "undefinez"),
 	},
 	{
 		name: "what is false is no reason for the control to skip what follows a ??",
@@ -799,6 +916,14 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutStaticVariables,
 	},
 	{
+		name: "the control takes a using at the top of a module for one that runs no code",
+		// It asks the resource for its method, and a getter for that can call what comes later.
+		rewrite: ({ goal, text }) =>
+			goal === "module"
+				? text.replaceAll(/\busing(?=\s+[\w$]+\s*=)/g, "const")
+				: undefined,
+	},
+	{
 		name: "a getter can call a function with its own name before a using has given it that",
 		rewrite: withoutNamedResources,
 	},
@@ -854,6 +979,12 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: withoutEmptyPatterns,
 	},
 	{
+		name: "a loader that a call returns is one that code uses if something is assigned to the call",
+		// That is an error once it runs, so what the candidate has more is never loaded.
+		covers: (_input, { path }) => path.startsWith("$.inputs.imports"),
+		rewrite: withoutAssignedCalls,
+	},
+	{
 		name: "a call for an asset has its own text and places, and no statement after the file imports it",
 		covers: ({ text }) => text.includes(EMBED_SOURCE_MODULE),
 		// The body of the module has the statement in the control, also if it is the only one.
@@ -882,8 +1013,10 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 	},
 	{
 		name: "the optimizer loses the flow of a function called __proto__",
-		covers: ({ text }, { group }) =>
-			group === "$..summaries[].flow.functions" && text.includes("__proto__"),
+		rewrite: ({ text }) =>
+			/\b(?:function|const|let|var)\s+__proto__\b/.test(text)
+				? text.replaceAll("__proto__", "__prot0__")
+				: undefined,
 	},
 ];
 
@@ -900,9 +1033,10 @@ export function exclusionOf(
 	if (found.candidate.startsWith("crashes")) return undefined;
 	const others: Array<Exclusion> = [];
 	for (const exclusion of EXCLUSIONS) {
-		const { name, covers, rewrite, without } = exclusion;
+		const { name, covers, rewrite, without, proven } = exclusion;
 		if (covers?.(input, found, policy) === false) continue;
-		if (rewrite === undefined && without === undefined) return name;
+		if (rewrite === undefined && without === undefined && proven === undefined)
+			return name;
 		if (isEqualIn(input, [exclusion], policy)) return name;
 		if (isVerdict(found) && rounds > 0) {
 			// What one form explains can hide a difference of the records, or another verdict.
@@ -938,16 +1072,20 @@ function isEqualIn(
 ): boolean {
 	let { text } = input;
 	let without = (module: LoweredModule) => module;
-	for (const { rewrite, without: next } of exclusions) {
+	let proven: Comparison["proven"];
+	for (const { rewrite, without: next, proven: proof } of exclusions) {
 		text = rewrite?.({ ...input, text }) ?? text;
+		proven ??= proof;
 		if (next === undefined) continue;
 		const last = without;
 		without = (module) => next(last(module));
 	}
 	const written = { ...input, text };
 	const isSame =
-		text === input.text && exclusions.every((each) => each.without === undefined);
-	if (isSame || differenceOf(written, policy, { without }) !== undefined) return false;
+		text === input.text &&
+		exclusions.every((each) => each.without === undefined && each.proven === undefined);
+	if (isSame || differenceOf(written, policy, { without, proven }) !== undefined)
+		return false;
 	const outcome = observe(written, () =>
 		lowerCandidateModule(input.file, "dependency", text, {
 			...analyzeOptions(input.goal),
@@ -974,9 +1112,24 @@ function withoutEmptyStatements(input: SourceInput, text: string): string {
 const isVariables = ({ text }: SourceInput, { kind, start }: SyntaxSpan) =>
 	kind === "VariableDeclaration" && /^var\b/.test(text.slice(start));
 
-/** What makes assignments of the variables of a `var`, in its place in a `parent`. */
-function assignmentIn(parent: string): string {
-	return /^For(?:In|Of)Statement$/.test(parent) ? "   " : "0, ";
+/** Makes assignments of the variables of a `var` in its place in a `parent`. */
+function insertAssignments(
+	input: SourceInput,
+	parent: SyntaxSpan,
+	variables: SyntaxSpan,
+	insert: Insert,
+): void {
+	// The head of a loop takes no `0, `, and what an assignment sets has no type.
+	const isHead =
+		/^For(?:In|Of)Statement$/.test(parent.kind) && variables.field === "left";
+	insert(variables.start, isHead ? "   " : "0, ", variables.start + 3);
+	const erased = erasedSource(input);
+	for (const {
+		children: [id],
+	} of variables.children) {
+		const [blank] = /^\s*/.exec(erased.slice(id!.end))!;
+		insert(id!.end, blank, id!.end + blank.length);
+	}
 }
 
 /** The names that a declaration or a pattern gives a value. */
@@ -999,7 +1152,6 @@ function boundIn({ text }: SourceInput, target: SyntaxSpan): Array<string> {
  */
 function withoutCatchVariables(input: SourceInput): string | undefined {
 	const root = readSyntaxFor(input.file, input.goal)(input.text);
-	let { text } = input;
 	let variables = "";
 	const functions = new Set(
 		(root?.children ?? [])
@@ -1018,18 +1170,18 @@ function withoutCatchVariables(input: SourceInput): string | undefined {
 					!new RegExp(`\\bimport\\b[^;"']*\\b${name}\\b`).test(input.text),
 			),
 	);
-	for (const clause of root === undefined ? [] : spansIn(root)) {
-		if (clause.kind !== "CatchClause") continue;
-		for (const { kind, children } of spansIn(clause))
-			for (const child of children)
+	const text = edited(input, (clause, insert) => {
+		if (clause.kind !== "CatchClause") return;
+		for (const parent of spansIn(clause))
+			for (const child of parent.children)
 				if (isVariables(input, child)) {
-					text = `${text.slice(0, child.start)}${assignmentIn(kind)}${text.slice(child.start + 3)}`;
+					insertAssignments(input, parent, child, insert);
 					for (const name of boundIn(input, child))
 						if (exported.has(name)) variables += `\nvar ${name};`;
 				}
-	}
+	});
 	// What a module exports still has to be there.
-	return text === input.text ? undefined : text + variables;
+	return text === undefined ? undefined : text + variables;
 }
 
 /**
@@ -1111,14 +1263,65 @@ const NESTED = Array.from({ length: 5 }).reduce<string>(
 	(inner) => String.raw`(?:[^(){}]|\(${inner}*\)|\{${inner}*\})`,
 	"[^(){}]",
 );
-const OVERLOAD = new RegExp(
-	String.raw`(\bfunction\s*|[{;}](?:\s|//.*|/\*[^]*?\*/)*(?:static\s+)?)((?:async\s*)?\*|[gs]et\b)(?=\s*(?:[\w$]+|"[^"]*"|'[^']*'|\[(?:[^[\]]|\[[^[\]]*\])*\])\s*\(${NESTED}*\)\s*(?::(?:[^{}=;]|=>)*)?(?:[;}\n]|$))`,
-	"g",
+const BRACKETED = Array.from({ length: 3 }).reduce<string>(
+	(inner) => String.raw`(?:[^[\]]|\[${inner}*\])`,
+	String.raw`[^[\]]`,
+);
+const SIGNATURE = new RegExp(
+	String.raw`(\bfunction\s*)?(\*\s*|\b[gs]et\s+)?(#?[\w$]+|"[^"]*"|'[^']*'|\[${BRACKETED}*\]|(?<=\bfunction\s*\*?\s*))\s*\(${NESTED}*\)\s*(?::(?:[^{}=;]|=>)*)?$`,
 );
 
-/** The program without the `*`, `async *`, `get` or `set` of each function that has no body. */
-function withoutOverloads({ text }: SourceInput): string {
-	return text.replace(OVERLOAD, "$1 ");
+/** The program with a semicolon ahead of each type that the candidate leaves one of. */
+function withSemicolons({ goal, text }: SourceInput): string | undefined {
+	const program = parseProgram(text, {
+		goal: goal === "module" ? "module" : "script",
+		commonJS: goal === "commonjs",
+		strict: goal === "strict",
+		dialect: "typescript",
+		names: new NameTable(0),
+	});
+	if (program instanceof Rejection || program.typeEdits === undefined) return undefined;
+	const { ranges, replacements } = program.typeEdits.columns;
+	const starts = ranges.filter(
+		(_, index) => index % 2 === 0 && replacements[index / 2] === ";",
+	);
+	return starts.length === 0
+		? undefined
+		: starts.reduceRight(
+				(written, start) => `${written.slice(0, start)};${written.slice(start)}`,
+				text,
+			);
+}
+
+/** Why the candidate rejects a program. */
+function rejectionOf({ file, goal, text }: SourceInput): Rejection | undefined {
+	try {
+		lowerCandidateModule(file, "dependency", text, analyzeOptions(goal));
+	} catch (error) {
+		if (error instanceof Rejection) return error;
+		throw error;
+	}
+	return undefined;
+}
+
+/** The program with a body for each signature, unless the function of one comes right after it. */
+function withoutSignatures(input: SourceInput): string | undefined {
+	let { text } = input;
+	for (;;) {
+		const rejection = rejectionOf({ ...input, text });
+		if (rejection === undefined) break;
+		const ahead = text.slice(0, rejection.start);
+		const behind = text.slice(rejection.start);
+		const [, isFunction, kind, name = ""] = SIGNATURE.exec(ahead) ?? [];
+		if (name === "" || behind.startsWith("{")) break;
+		const next = isFunction
+			? /^;?\s*(?:(?:export|default|async)\s+)*function\s*\*?\s*/.exec(behind)
+			: /^;?\s*(?:(?:async|static)\s+)*\*?\s*/.exec(behind);
+		if (kind === undefined && next && behind.startsWith(name, next[0].length))
+			return undefined;
+		text = `${ahead}{}${behind}`;
+	}
+	return text === input.text ? undefined : text;
 }
 
 /** The program with a `let` for each class declaration and for what each `catch` gets. */
@@ -1176,13 +1379,13 @@ function withoutStaticVariables(input: SourceInput): string | undefined {
 					: [],
 			),
 		);
-		for (const { kind, children } of spansIn(block))
-			for (const child of children)
+		for (const parent of spansIn(block))
+			for (const child of parent.children)
 				if (
 					isVariables(input, child) &&
 					boundIn(input, child).some((name) => functions.has(name))
 				)
-					insert(child.start, assignmentIn(kind), child.start + 3);
+					insertAssignments(input, parent, child, insert);
 	});
 }
 
@@ -1313,12 +1516,7 @@ function withoutRequireVariables(input: SourceInput): string | undefined {
 	return edited(input, (span, insert) => {
 		for (const child of span.children) {
 			if (!isVariables(input, child) || !child.children.some(isRequire)) continue;
-			insert(child.start, assignmentIn(span.kind), child.start + 3);
-			// What an assignment sets has no type.
-			for (const { field, start, end } of child.children.flatMap(({ children: [id] }) =>
-				id === undefined ? [] : id.children,
-			))
-				if (field === "typeAnnotation") insert(start, "", end);
+			insertAssignments(input, span, child, insert);
 		}
 	});
 }
@@ -1350,15 +1548,15 @@ function withoutArgumentsNames(input: SourceInput): string | undefined {
 function withoutParameterVariables(input: SourceInput): string | undefined {
 	if (!LOADER_NAME.test(input.text)) return undefined;
 	const parameters = new Set<string>();
-	return edited(input, ({ kind, children }, insert) => {
-		for (const child of children) {
+	return edited(input, (span, insert) => {
+		for (const child of span.children) {
 			if (child.field === "params")
 				for (const name of boundIn(input, child)) parameters.add(name);
 			else if (
 				isVariables(input, child) &&
 				boundIn(input, child).some((name) => parameters.has(name))
 			)
-				insert(child.start, assignmentIn(kind), child.start + 3);
+				insertAssignments(input, span, child, insert);
 		}
 	});
 }
@@ -1412,6 +1610,28 @@ function withoutAsyncCalls(input: SourceInput): string | undefined {
 	});
 }
 
+/** The strict program where no function in a block has the name of a parameter around it. */
+function withoutParameterNames(input: SourceInput): string | undefined {
+	if (input.goal !== "module") return undefined;
+	const named = new Set<number>();
+	return edited(input, (span, insert) => {
+		const parameters = new Set(
+			span.children.flatMap((child) =>
+				child.field === "params" ? boundIn(input, child) : [],
+			),
+		);
+		if (parameters.size === 0) return;
+		for (const { kind, children } of spansIn(span)) {
+			const id = children.find(({ field }) => field === "id");
+			if (kind !== "FunctionDeclaration" || id === undefined || named.has(id.end))
+				continue;
+			if (!parameters.has(input.text.slice(id.start, id.end))) continue;
+			named.add(id.end);
+			insert(id.end, "$0");
+		}
+	});
+}
+
 /** The program where each key of an object that is a number is the text of that number. */
 function withoutNumericKeys(input: SourceInput): string | undefined {
 	return edited(input, ({ kind, children: [key] }, insert) => {
@@ -1442,6 +1662,20 @@ function withoutComputedFirstKeys(input: SourceInput): string | undefined {
 	});
 }
 
+/** The program where each call that something is assigned to comes ahead of that instead. */
+function withoutAssignedCalls(input: SourceInput): string | undefined {
+	return edited(input, ({ kind, start, end, children }, insert) => {
+		const [left, right] = children;
+		if (kind !== "AssignmentExpression" || left?.kind !== "CallExpression") return;
+		insert(start, "(");
+		const between = input.text
+			.slice(left.end, right!.start)
+			.replace(/[^\s()]+(?=[\s(]*$)/, ",");
+		insert(left.end, between, right!.start);
+		insert(end, ")");
+	});
+}
+
 /** The program with something ahead of each tag that can start with a call. */
 function withoutCallsInTags(input: SourceInput): string | undefined {
 	return edited(input, ({ kind, children }, insert) => {
@@ -1466,8 +1700,11 @@ function edited(
 	for (const span of root === undefined ? [] : spansIn(root))
 		visit(span, (at, text, end = at) => edits.push({ at, text, end }));
 	let { text } = input;
-	for (const { at, text: by, end } of edits.sort((left, right) => right.at - left.at))
+	for (const { at, text: by, end } of edits.sort((left, right) => right.at - left.at)) {
+		// What replaces a node leaves no place for an edit in that node.
+		if (edits.some((around) => around.at < at && at < around.end)) continue;
 		text = text.slice(0, at) + by + text.slice(end);
+	}
 	return edits.length === 0 ? undefined : text;
 }
 
@@ -1705,7 +1942,10 @@ function main() {
 		},
 	});
 	if (values.help) {
-		console.log(`Usage: node scripts/frontend-differential.ts [options] [files...]
+		console.log(`Usage: node --experimental-vm-modules scripts/frontend-differential.ts [options] [files...]
+
+Without that flag the engine can't judge a module that only one of the frontends accepts.
+Each program also draws what a build can ask for: aliases, eval, or built-ins that can change.
 
   --seed N        the first seed; each program has the next one (default 1)
   --count N       how many programs (default 5000)

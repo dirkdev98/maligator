@@ -31,6 +31,8 @@ import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts"
 import { Store } from "../../src/store/store.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
 
+// The files of a worker share their modules, so one before this can have loaded what is mocked.
+vi.hoisted(() => vi.resetModules());
 // Only so that a test can take the stored versions away.
 vi.mock("../../src/driver/resident-record.ts", { spy: true });
 

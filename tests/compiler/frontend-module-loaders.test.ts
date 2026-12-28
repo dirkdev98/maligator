@@ -257,18 +257,19 @@ test.each([
 	},
 );
 
-test.each([
-	"var __filename = pick();",
-	"var __filename;",
-	"function __filename() {}",
-])("the base of a loader is not the file once that declares the name: %s", (declaration) => {
-	const source = `const load = require("node:module").createRequire(__filename);
+test.each(["var __filename = pick();", "function __filename() {}"])(
+	"the base of a loader is not the file once that declares the name: %s",
+	(declaration) => {
+		const source = `const load = require("node:module").createRequire(__filename);
 		load("./parcel.cjs");`;
-	const bases = (text: string) =>
-		load(text, true).map(({ createdRequireSites }) => [...createdRequireSites.values()]);
-	expect(bases(source)).toEqual([[""], [""]]);
-	expect(bases(`${source}\n${declaration}`)).toEqual([[], []]);
-});
+		const bases = (text: string) =>
+			load(text, true).map(({ createdRequireSites }) => [
+				...createdRequireSites.values(),
+			]);
+		expect(bases(source)).toEqual([[""], [""]]);
+		expect(bases(`${source}\n${declaration}`)).toEqual([[], []]);
+	},
+);
 
 test("a loader that the module exports leaves the calls of its functions alone", () => {
 	for (const { shape } of load(`
@@ -425,9 +426,304 @@ test.each([
 	["a constant", 'const key = "getBuiltinModule"; process[key]("node:test");'],
 	["a template", "const key = `getBuiltinModule`; process[key]('node:test');"],
 	["a list", 'const [key] = ["getBuiltinModule"]; process[key]("node:test");'],
-	["a pattern", 'const key = "getBuiltinModule", { [key]: load } = process; load("node:test");'],
+	[
+		"a pattern",
+		'const key = "getBuiltinModule", { [key]: load } = process; load("node:test");',
+	],
+	[
+		"a string with an escape",
+		'const key = "getBuiltin\\u004dodule"; process[key]("node:test");',
+	],
+	[
+		"a template with an escape",
+		"const key = `getBuiltin\\x4dodule`; process[key]('node:test');",
+	],
+	[
+		"a key with an escape",
+		'const { "\\x67etBuiltinModule": load } = process; pick(load);',
+	],
 ])("a lookup whose name is in %s links what it can load", (_place, source) => {
 	for (const commonJS of [false, true])
 		for (const { shape } of load(source, commonJS))
-			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
+			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
+				sourceNodeModuleIds,
+			);
+});
+
+test("a function that a later one of a script replaces asks for nothing", () => {
+	const source = `function open() { return process.getBuiltinModule("node:test"); }
+		function open() { return 42; }`;
+	const { inputs } = lowerCandidateModule("crate.js", "dependency", source, {
+		digest: sha256,
+		script: "sloppy",
+	});
+	expect(inputs.imports).toEqual([]);
+});
+
+/** What a module asks for beside the source builtins that a loader gone astray links. */
+function requestsOf(source: string, commonJS = false, aliases?: RequestAliases) {
+	const [candidate] = load(source, commonJS, aliases);
+	return candidate!.shape.imports.flatMap(
+		({ specifier, require, written, createdRequireBase, resolveOnly }) => {
+			if (sourceNodeModuleIds.includes(specifier)) return [];
+			const does = resolveOnly ? "resolves" : require === undefined ? "imports" : "loads";
+			const from =
+				createdRequireBase === undefined ? "" : ` from ${createdRequireBase || "."}`;
+			return [`${does} ${written ?? require ?? specifier}${from}`];
+		},
+	);
+}
+
+const made = 'import { createRequire as make } from "node:module"; ';
+const own = `${made}const open = make(import.meta.url); `;
+
+test.each([
+	["a template", "require(`./tray.cjs`);", "./tray.cjs"],
+	["a constant", 'const file = "./tray.cjs"; require(file);', "./tray.cjs"],
+	["a sum", 'require("./tray" + ".cjs");', "./tray.cjs"],
+	["a sum with a constant", 'const end = ".cjs"; require(`./tray` + end);', "./tray.cjs"],
+	[
+		"a constant of a constant",
+		'const a = "./tray.cjs"; const b = a; require(b);',
+		"./tray.cjs",
+	],
+])("a require finds the file that %s names", (_request, source, file) => {
+	expect(requestsOf(source, true)).toEqual([`loads ${file}`]);
+	expect(requestsOf(source.replace("require(", "require.resolve("), true)).toEqual([
+		`resolves ${file}`,
+	]);
+	expect(requestsOf(own + source.replace("require(", "open("))).toEqual([
+		`loads ${file} from .`,
+	]);
+});
+
+test.each([
+	["a template", "import(`./tray.mjs`);"],
+	["a sum", 'import("./tray" + ".mjs");'],
+	["a constant", 'const file = "./tray.mjs"; const open = () => import(file);'],
+])("an import of a module that %s names links it", (_request, source) => {
+	for (const commonJS of [false, true])
+		expect(requestsOf(source, commonJS)).toEqual(["imports ./tray.mjs"]);
+});
+
+test.each([
+	["a variable that changes", 'let file = "./tray.cjs"; file = pick(); require(file);'],
+	["a parameter", 'const file = "./tray.cjs"; ((file) => require(file))(pick());'],
+	["a template with a value", "require(`./${pick()}.cjs`);"],
+	["a sum with a value", 'require("./" + pick());'],
+])("%s is no request", (_request, source) => {
+	expect(requestsOf(source, true)).toEqual([]);
+	expect(requestsOf(source.replace("require(", "import("), true)).toEqual([]);
+});
+
+test.each([
+	["another variable", 'const open = require; open("./tray.cjs");'],
+	["a parameter", 'function use(open) { return open("./tray.cjs"); } use(require);'],
+	["a parameter of an arrow function", '((open) => open("./tray.cjs"))(require);'],
+	["a property", 'const kit = { open: require }; kit.open("./tray.cjs");'],
+	["what a function gives", 'const get = () => require; get()("./tray.cjs");'],
+])("the require of a file finds a file as %s", (_place, source) => {
+	expect(requestsOf(source, true)).toEqual(["loads ./tray.cjs"]);
+});
+
+test.each([
+	["a pattern", 'const { resolve } = require; resolve("./tray.cjs");'],
+	["a variable", 'const find = require.resolve; find("./tray.cjs");'],
+	["another name of require", 'const open = require; open.resolve("./tray.cjs");'],
+])("a resolve from %s only finds the file", (_place, source) => {
+	expect(requestsOf(source, true)).toEqual(["resolves ./tray.cjs"]);
+	expect(
+		requestsOf(
+			own +
+				source
+					.replace("require", "open")
+					.replace("open = open", "find = open")
+					.replace("open.resolve(", "find.resolve("),
+		),
+	).toEqual(["resolves ./tray.cjs from ."]);
+});
+
+test("a created resolve doesn't load the file", () => {
+	expect(requestsOf(`${own}open.resolve("./tray.cjs");`)).toEqual([
+		"resolves ./tray.cjs from .",
+	]);
+	expect(requestsOf(`${own}open.resolve("./tray.cjs"); open("./tray.cjs");`)).toEqual([
+		"loads ./tray.cjs from .",
+	]);
+});
+
+test.each([
+	["a property", 'const kit = { open }; kit.open("./tray.cjs");'],
+	["a pattern", 'const kit = { open }; const { open: load } = kit; load("./tray.cjs");'],
+	[
+		"a property of a property",
+		'const kit = { inner: { open } }; kit.inner.open("./tray.cjs");',
+	],
+	["a property that is set", 'const kit = {}; kit.open = open; kit.open("./tray.cjs");'],
+	["what a function gives", 'function get() { return open; } get()("./tray.cjs");'],
+	["an argument", 'function use(load) { return load("./tray.cjs"); } use(open);'],
+])("a created loader finds a file as %s", (_place, source) => {
+	expect(requestsOf(own + source)).toEqual(["loads ./tray.cjs from ."]);
+});
+
+test("a call of a class gets nothing that a field of it has", () => {
+	expect(requestsOf(`${own}class Kit { tool = open }; Kit("./tray.cjs");`)).toEqual([]);
+	expect(requestsOf(`${own}function kit() { return open; } kit("./tray.cjs");`)).toEqual([
+		"loads ./tray.cjs from .",
+	]);
+});
+
+test("a function and an object that refer to themselves end the search for loaders", () => {
+	const source =
+		"const kit = { open }; kit.kit = kit; function get() { return get; } get(kit);";
+	expect(requestsOf(own + source)).toEqual([]);
+});
+
+test.each([
+	["a constant", "const here = import.meta.url; const open = make(here);", "."],
+	["a pattern", "const { url: here } = import.meta; const open = make(here);", "."],
+	["a filename", "const { filename } = import.meta; const open = make(filename);", "."],
+	["a path of a URL", "const open = make(fileURLToPath(import.meta.url));", "."],
+	[
+		"a URL",
+		'const open = make(new URL("./kit/a.mjs", import.meta.url));',
+		"../kit/a.mjs",
+	],
+	[
+		"a URL above it",
+		'const open = make(new URL("../kit/a.mjs", import.meta.url));',
+		"../../kit/a.mjs",
+	],
+	[
+		"a constant path",
+		'const at = "/depot/a.cjs"; const open = make(at);',
+		"/depot/a.cjs",
+	],
+])("a loader made from %s finds files from there", (_base, source, base) => {
+	expect(requestsOf(`${made}${source} open("./tray.cjs");`)).toEqual([
+		`loads ./tray.cjs from ${base}`,
+	]);
+});
+
+test("a loader made from a path next to the file finds files from there", () => {
+	const factory = 'require("node:module").createRequire';
+	expect(
+		requestsOf(`${factory}(__dirname + "/kit/a.cjs")("./tray.cjs");`, true),
+	).toContain("loads ./tray.cjs from ../kit/a.cjs");
+	expect(
+		requestsOf(`${factory}(__filename)("./tray.cjs"); var __filename;`, true),
+	).toContain("loads ./tray.cjs from .");
+});
+
+test.each([
+	[
+		"a file name that changes",
+		'require("node:module").createRequire(__filename)("./tray.cjs"); __filename = pick();',
+		true,
+	],
+	[
+		"a file name that a function changes",
+		'() => { __filename = pick(); }; require("node:module").createRequire(__filename)("./tray.cjs");',
+		true,
+	],
+	["a URL that changes", `import.meta.url = pick(); ${own}open("./tray.cjs");`, false],
+	["no path", `${made}make("")("./tray.cjs");`, false],
+	["a relative path", `${made}make("./kit/a.cjs")("./tray.cjs");`, false],
+	[
+		"a directory",
+		`${made}make(new URL("./kit/", import.meta.url))("./tray.cjs");`,
+		false,
+	],
+	["another URL", `${made}make(new URL("./a.mjs", pick()))("./tray.cjs");`, false],
+])("a loader made from %s finds no file", (_base, source, commonJS) => {
+	expect(requestsOf(source, commonJS)).not.toContainEqual(
+		expect.stringContaining("./tray.cjs"),
+	);
+});
+
+test.each([
+	[
+		"a method called createRequire",
+		"const kit = { createRequire: () => (name) => name }; notify(kit.createRequire(import.meta.url)(REQUEST));",
+	],
+	[
+		"a function that also has a loader",
+		`${own}function pick(name) { return { open, name }.name; } notify(pick(REQUEST));`,
+	],
+	[
+		"a variable that has had a loader",
+		`${made}let open = make(import.meta.url); open = (name) => name; notify(open(REQUEST));`,
+	],
+	[
+		"a variable that gets one or the other",
+		`${made}const open = test ? make(import.meta.url) : (name) => name; notify(open(REQUEST));`,
+	],
+])("%s gets the text that the program has", (_callee, source) => {
+	const aliases = { "#path": "node:path", "#tray": "maligator:alias/tray" };
+	for (const [written, require] of Object.entries(aliases)) {
+		const [candidate] = load(
+			source.replace("REQUEST", JSON.stringify(written)),
+			false,
+			aliases,
+		);
+		const names = candidate!.declarations.flatMap(({ families }) =>
+			[...families.values()].flatMap(({ ir }) => ir.names),
+		);
+		expect(names).toContain(written);
+		expect(names).not.toContain(require);
+		// The loader itself still finds the module by it.
+		expect(candidate!.shape.imports).toContainEqual(
+			expect.objectContaining({ require, written, createdRequireBase: "" }),
+		);
+	}
+});
+
+test("a require that the file assigns gets the text that the program has", () => {
+	for (const change of ["require = (name) => name;", "() => { require = null; };"]) {
+		const [candidate] = load(`${change} notify(require("#path"));`, true, {
+			"#path": "node:path",
+		});
+		const names = candidate!.declarations.flatMap(({ families }) =>
+			[...families.values()].flatMap(({ ir }) => ir.names),
+		);
+		expect(names).toContain("#path");
+		expect(names).not.toContain("node:path");
+		expect(candidate!.shape.imports).toMatchObject([
+			{ require: "node:path", written: "#path" },
+		]);
+	}
+});
+
+test.each([
+	["a loader of the file", 'open("#path");'],
+	["another name of it", 'const load = open; load("#path");'],
+	[
+		"a loader of the lookup",
+		'process.getBuiltinModule("node:module").createRequire(import.meta.url)("#path");',
+	],
+])("%s gets what an alias stands for", (_loader, source) => {
+	const [candidate, control] = load(own + source, false, { "#path": "node:path" });
+	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+	const texts = [candidate!, control!].map(({ declarations }) =>
+		declarations.flatMap(({ families }) =>
+			[...families.values()].flatMap(({ ir }) => ir.names),
+		),
+	);
+	expect(texts[0]).toContain("node:path");
+	expect(texts[0]).toEqual(texts[1]);
+});
+
+test.each([
+	["a computed key", 'import.meta["resolve"]("sorter");'],
+	["a comma", '(0, import.meta.resolve)("sorter");'],
+	["a constant", 'const find = import.meta.resolve; find("sorter");'],
+	["a request in a constant", 'const name = "sorter"; import.meta.resolve(name);'],
+])("import.meta.resolve finds a package through %s", (_way, source) => {
+	const [candidate] = load(source);
+	expect(candidate!.shape.importMetaSpecifiers).toEqual(["sorter"]);
+});
+
+test("a worker finds its file with an escape in the name of its directory", () => {
+	const [candidate] = load('new Worker(__dirn\\u0061me + "/sorter.cjs");', true);
+	expect(candidate!.shape.workerRequests).toMatchObject([{ specifier: "../sorter.cjs" }]);
 });

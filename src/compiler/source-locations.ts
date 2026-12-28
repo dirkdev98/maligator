@@ -38,7 +38,17 @@ export function spelledIn(
 	frontend?.screen(cause, text);
 	if (!text.includes("\\")) return found;
 	frontend?.screen("escape-decode", text);
-	const decoded = text.replace(
+	const decoded = withoutEscapes(text);
+	for (const word of missing) {
+		frontend?.screen(cause, decoded);
+		if (decoded.includes(word)) found.add(word);
+	}
+	return found;
+}
+
+/** The `text` of a program with what each escape in its names and strings stands for. */
+export function withoutEscapes(text: string): string {
+	return text.replace(
 		ESCAPE,
 		(
 			_,
@@ -56,9 +66,4 @@ export function spelledIn(
 			return code <= 0x10ffff ? String.fromCodePoint(code) : "";
 		},
 	);
-	for (const word of missing) {
-		frontend?.screen(cause, decoded);
-		if (decoded.includes(word)) found.add(word);
-	}
-	return found;
 }

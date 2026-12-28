@@ -311,6 +311,8 @@ interface Draft {
 
 type Edit = (draft: Draft) => string | Revision | undefined;
 
+const LONGER_WITHOUT_TYPES = /"north" as const;|\[-2 as number \*\* 2\]|\n文 => 1/;
+
 const replaced = (
 	text: string,
 	{ start, end }: Pick<Token, "start" | "end">,
@@ -452,6 +454,38 @@ const EDITS: Readonly<Record<string, readonly [weight: number, Edit]>> = {
 				token,
 				(choices.chance(0.7) ? oneOf(choices, same) : undefined) ??
 					choices.of(["bigint", "Array<string>", "typeof a"]),
+			);
+		},
+	],
+	// What is left of a type can be longer than the type, which moves the text behind it. The first
+	// edit of a module puts such types in, and the next one changes what a function behind them ends
+	// with, as that is where a slice of the text would be cut short.
+	longer: [
+		5,
+		(draft) => {
+			const { revision, isTyped, choices } = draft;
+			if (!isTyped) return undefined;
+			const { text } = revision;
+			const before = text.search(LONGER_WITHOUT_TYPES);
+			if (before < 0)
+				return withStatement(
+					draft,
+					`${choices.of(['"north" as const;', "void [-2 as number ** 2];", "void ((): \n文 => 1);"])}\n`.repeat(
+						1 + choices.below(12),
+					),
+				);
+			const last = oneOf(
+				choices,
+				Array.from(
+					text.slice(before).matchAll(/(?<=\breturn )(?:[\w$]+|"[^"\n]*")(?=;?\s*\})/g),
+				),
+			);
+			if (last === undefined) return undefined;
+			const start = before + last.index;
+			return replaced(
+				text,
+				{ start, end: start + last[0].length },
+				String(choices.below(9) + 1).padEnd(last[0].length, "0"),
 			);
 		},
 	],

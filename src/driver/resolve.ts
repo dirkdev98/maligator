@@ -11,7 +11,7 @@ import { PackageResolutionError } from "../compiler/packages.ts";
 import type { PackageInputs, Packages } from "../compiler/packages.ts";
 import { ALIAS_REQUEST_PREFIX } from "../compiler/request-names.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
-import { spelledIn } from "../compiler/source-locations.ts";
+import { spelledIn, withoutEscapes } from "../compiler/source-locations.ts";
 
 /** A symbolic link a resolution followed, with the target text it held. */
 interface SymbolicLink {
@@ -88,7 +88,8 @@ export class ModuleAliases {
 		frontend?: FrontendProfile,
 	): RequestAliases | undefined {
 		if (this.#requests.size === 0) return imports;
-		const quoted = (specifier: string) => [`"${specifier}"`, `'${specifier}'`];
+		const quoted = (specifier: string) =>
+			['"', "'", "`"].map((quote) => quote + specifier + quote);
 		const spelled = spelledIn(
 			decoder.decode(source.bytes!),
 			[...this.#requests.keys()].flatMap(quoted),
@@ -149,8 +150,10 @@ export function importedBuiltins(
 	const found: Record<string, RequestAliases[string]> = {};
 	const text = decoder.decode(source.bytes!);
 	frontend?.screen("package-import-screen", text);
-	const spelled = text.matchAll(/(["'])(#[^"'\\\s]+)\1/gu);
-	for (const specifier of new Set(Array.from(spelled, ([, , text]) => text!))) {
+	const spelled = text.matchAll(/(["'`])((?:#|\\[^])(?:[^"'`\\\s]|\\[^])*)\1/gu);
+	const requests = Array.from(spelled, ([, , text]) => withoutEscapes(text!));
+	for (const specifier of new Set(requests)) {
+		if (!/^#[^\s]/u.test(specifier)) continue;
 		const imported = builtin(imports, specifier);
 		const required = builtin(requires, specifier);
 		if (imported !== undefined || required !== undefined)

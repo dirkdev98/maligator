@@ -346,6 +346,13 @@ test.each(["require", "module.require", 'module["require"]'])(
 	},
 );
 
+test("an arrow function that gives a chain of `in` starts where that does", () => {
+	const source = "class Crate { #size; hasSize = () => (#size in crate) in crates; }";
+	const entries = Array.from(familiesOf("module", source).values(), ({ entry }) => entry);
+	expect(entries).toContain(source.indexOf("(#size in"));
+	expect(entries).not.toContain(source.lastIndexOf("in crates"));
+});
+
 describe("where the frontends differ", () => {
 	const LOADER = 'require("module").createRequire(__filename)';
 
@@ -394,6 +401,19 @@ describe("where the frontends differ", () => {
 		],
 	])("%s asks for what it says", (_, goal, source, expected) => {
 		expect(requests(goal, source)).toEqual(expected);
+	});
+
+	test("a `using` can read what the module declares after it", () => {
+		const source =
+			"function read() { return later; } using lid = { run: read }; const later = 42;";
+		const body = familiesOf("module", source).get("<module>")!;
+		const early = familiesOf("module", source.replace("using", "const"));
+		expect(body.op.length).toBeGreaterThan(early.get("<module>")!.op.length);
+		const { objects } = outlineOf(
+			"module",
+			"using lid = null; export const crate = { 0: 1, size: 1 };",
+		);
+		expect(objects).toMatchObject([{ name: "crate", early: false }]);
 	});
 
 	test("a number as a key replaces what an earlier key of that name had", () => {

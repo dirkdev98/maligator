@@ -4613,6 +4613,9 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
             return mal_poc_require_module(vm, found.desc.value, path.present ? path.desc.value : MAL_VALUE_UNDEFINED,
                 mal_native_function_object_get_slot(require, 1), source_builtin);
         }
+        // An alias of a built-in is in the table by the text of the alias.
+        if (mal_value_is_string(found.desc.value))
+            return mal_node_module_get_linked(vm, mal_value_to_string(found.desc.value));
         if (!mal_value_is_function_object(found.desc.value)) return found.desc.value;
         // The dispatcher's callee root owns the edge table and the selected wrapper.
         mal_gc_native_rooted_begin(vm);
@@ -4725,7 +4728,9 @@ static MalValue mal_poc_created_require_load(MalVm *vm, MalValue receiver, const
 static MalValue mal_poc_attach_created_require(MalVm *vm, MalValue require, MalValue fields) {
     if (!mal_value_is_array_object(fields)) abort();
     MalArrayObject *array = mal_value_to_array_object(fields);
-    if (array->length == 0) return require;
+    MalValue attach = vm->intrinsics[MAL_INTRINSIC_ATTACH_REQUIRE_TABLE];
+    // Without `node:module`, the function called createRequire was one of the program.
+    if (array->length == 0 || mal_value_is_undefined(attach)) return require;
 
     MalValue records[] = {require, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
@@ -4743,7 +4748,14 @@ static MalValue mal_poc_attach_created_require(MalVm *vm, MalValue require, MalV
             mal_gc_unroot(&root);
             return MAL_VALUE_UNDEFINED;
         }
-        if (!mal_object_set(mal_value_to_object(records[2]), key, records[3])) goto allocation_error;
+        if (!mal_value_is_undefined(records[3]) &&
+            !mal_object_set(mal_value_to_object(records[2]), key, records[3])) goto allocation_error;
+        // A file that is only resolved has no target, and a built-in is there by its name.
+        if (mal_value_is_undefined(wrapper)) continue;
+        if (mal_value_is_string(wrapper)) {
+            if (!mal_object_set(mal_value_to_object(records[1]), key, wrapper)) goto allocation_error;
+            continue;
+        }
 
         // The native module API invokes a thunk for a lazy target, preserving the
         // wrapper's normal CommonJS identity, cycle handling and failure rollback, or
@@ -4758,8 +4770,7 @@ static MalValue mal_poc_attach_created_require(MalVm *vm, MalValue require, MalV
         if (!mal_object_set(mal_value_to_object(records[1]), key, records[3]))
             goto allocation_error;
     }
-    mal_vm_call_value(vm, vm->intrinsics[MAL_INTRINSIC_ATTACH_REQUIRE_TABLE],
-        MAL_VALUE_UNDEFINED, records, 3);
+    mal_vm_call_value(vm, attach, MAL_VALUE_UNDEFINED, records, 3);
     mal_gc_unroot(&root);
     return require;
 
