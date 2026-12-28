@@ -1,3 +1,4 @@
+import type { FrontendProfile } from "../frontend-profile.ts";
 import { CommonJSParameter } from "../graph.ts";
 import {
 	BodyReader,
@@ -14,6 +15,7 @@ import type { ChangedOperation, FunctionHir, SealedBody } from "./hir.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
 import { seekConsumer } from "./outer-uses.ts";
+import { spellsModuleRequire } from "./scanner.ts";
 
 export interface ModuleRequireSite {
 	readonly receiver: number;
@@ -26,7 +28,6 @@ export type ModuleRequires = ReadonlyMap<
 	ReadonlyMap<number, ModuleRequireSite>
 >;
 
-const MODULE_REQUIRE = /\bmodule\s*(?:\?\.\s*\[?|[.[])\s*["']?require\b/;
 const WRAPPER_MODULE = 1;
 const WRAPPER_REQUIRE = 2;
 
@@ -57,8 +58,13 @@ export function moduleRequires(
 	source: string,
 	wrapper: FunctionHir,
 	names: NameTable,
+	spelled: boolean,
+	frontend: FrontendProfile | undefined,
 ): ModuleRequires | undefined {
-	if (!MODULE_REQUIRE.test(source)) return undefined;
+	if (!spelled) {
+		frontend?.screen("module-require-screen", source);
+		if (!spellsModuleRequire(source)) return undefined;
+	}
 	const sites = new Map<SealedBody, Map<number, ModuleRequireSite>>();
 	const pending: Array<{
 		readonly written: FunctionHir;

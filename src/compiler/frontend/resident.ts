@@ -59,11 +59,20 @@ export const Context = {
 	privateNames: 1 << 12,
 	/** It or a function in it has a direct `eval` in sloppy code. */
 	evals: 1 << 13,
+	/** It can name the wrapper's `require` through a member of `module`. */
+	moduleRequire: 1 << 14,
+	/** Its raw source spells a member access that enables wrapper projection. */
+	spelledModuleRequire: 1 << 15,
 } as const;
 const SURROUNDINGS = Context.braces - 1;
 /** What goes for the code around a function if it does for the function. */
 export const WITHIN =
-	Context.importMeta | Context.loader | Context.privateNames | Context.evals;
+	Context.importMeta |
+	Context.loader |
+	Context.privateNames |
+	Context.evals |
+	Context.moduleRequire |
+	Context.spelledModuleRequire;
 
 /** The flags of a body that something in front of its first token decides. */
 const ROLE_FLAGS =

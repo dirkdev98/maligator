@@ -3,6 +3,7 @@ import { EMBED_SOURCE_MODULE } from "../node-host.ts";
 import { aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
 import { Binder, CONFLICT, ScopeKind, UNRESOLVED } from "./binder.ts";
+import type { BoundModuleWrite } from "./binder.ts";
 import { PrivateNames } from "./classes-private.ts";
 import {
 	BodyRoom,
@@ -165,7 +166,12 @@ export interface ParsedProgram {
 	readonly names: NameTable;
 	/** The function declarations, in source order. */
 	readonly functions: ReadonlyArray<ParsedFunction>;
-	readonly program: ProgramBody;
+	readonly program: ProgramBody & {
+		readonly bindingWrites: ReadonlyArray<BoundModuleWrite>;
+		/** Eval in the root's operations, apart from the separate function declarations. */
+		readonly inlineEval: boolean;
+		readonly moduleRequire?: "spelled" | "candidate";
+	};
 	readonly typeEdits?: TypeEdits;
 	readonly templateSites?: ReadonlyArray<TemplateSite>;
 }
@@ -562,6 +568,7 @@ class OpenFunction {
 	readonly resourceScopes = newIntegers();
 	readonly patternMarks = newIntegers();
 	hasResources = false;
+	inlineEval = false;
 
 	constructor(names: NameTable) {
 		this.writer = newWriter(names);
@@ -607,6 +614,7 @@ class OpenFunction {
 		this.duplicateParameter = undefined;
 		this.suspends = false;
 		this.hasResources = false;
+		this.inlineEval = false;
 		this.resourceScopes.length = 0;
 		this.patternMarks.length = 0;
 		this.strict = strict;
@@ -1460,6 +1468,7 @@ class Parser {
 					(this.#current.chainedMethod ? BodyFlag.chainedMethod : 0) |
 					(this.#current.arrayMethods ? BodyFlag.arrayMethods : 0) |
 					(this.#current.hasResources ? BodyFlag.resources : 0) |
+					(this.#module ? this.#current.kind & BodyFlag.containsDirectEval : 0) |
 					this.#current.classFlags,
 				parameters: 0,
 				entry,
@@ -1505,9 +1514,17 @@ class Parser {
 				templates: templateSites?.map(({ quasi }) => quasi),
 				topLevelAwait: suspends ? true : undefined,
 				loaderSyntax: (this.#current.context & Context.loader) !== 0 ? true : undefined,
+				moduleRequire:
+					(this.#current.context & Context.spelledModuleRequire) !== 0
+						? "spelled"
+						: (this.#current.context & Context.moduleRequire) !== 0
+							? "candidate"
+							: undefined,
 				evals: evals ? true : undefined,
 				embedCalls: this.#embedCalls && [...this.#embedCalls],
 				capturedSlots: this.#binder.capturedSlots,
+				bindingWrites: this.#binder.moduleWrites,
+				inlineEval: this.#current.inlineEval,
 				shared: this.#shared?.declarations,
 			},
 		};
@@ -2370,6 +2387,9 @@ class Parser {
 		for (let slot = 0; slot < outers; slot++)
 			this.#use(HirOp.Link, binder.outerName(slot), binder.outerPosition(slot));
 		binder.capture(open.writer, start);
+		if (this.#functionDepth === 1)
+			open.inlineEval ||=
+				(written.body[Header.flags]! & BodyFlag.containsDirectEval) !== 0;
 		const index = (open.functions ??= []).push(written) - 1;
 		limit(index + 1, "functions", start);
 		emit(open.writer, HirOp.Function, index, start);
@@ -6646,8 +6666,14 @@ class Parser {
 		const isMember =
 			token === Token.Dot || token === Token.QuestionDot || token === Token.OpenBracket;
 		if (!isMember || !this.#precedesRequire()) return;
+		this.#current.context |= Context.moduleRequire;
 		const writer = this.#writer;
 		const position = this.#lastPosition();
+		if (
+			(this.#current.context & Context.spelledModuleRequire) === 0 &&
+			this.#scanner.spellsModuleRequireAt(position)
+		)
+			this.#current.context |= Context.spelledModuleRequire;
 		const operand = takeBack(writer);
 		this.#binder.withdraw(this.#moduleName, writer.length, operand);
 		this.#use(HirOp.RequireName, this.#requireName, start);
@@ -6742,6 +6768,7 @@ class Parser {
 				flipLast(writer, HirOp.EvalCallee, position);
 				this.#binder.markEval();
 				this.#current.kind |= BodyFlag.containsDirectEval;
+				if (this.#functionDepth === 1) this.#current.inlineEval = true;
 				this.#usesOfCall(INVOCATION_FLAGS);
 				if (this.#current.initializer === Initializer.none)
 					this.#current.usesArguments = true;
@@ -7412,6 +7439,7 @@ class Parser {
 		emit(writer, HirOp.ClassBody, 0, this.#scanner.tokenStart);
 		this.#expect(Token.OpenBrace);
 		this.#privateNames!.startElements();
+		this.#binder.enterClassElements();
 		(this.#classes ??= []).push({
 			start,
 			index,
@@ -7461,6 +7489,7 @@ class Parser {
 			binder.closeScope(writer);
 		}
 		closeRegion(writer, HirOp.EndClass);
+		binder.leaveClassElements();
 		privateNames.close(writer);
 		this.#current.strict = strict;
 		this.#depth -= FUNCTION_LEVELS;

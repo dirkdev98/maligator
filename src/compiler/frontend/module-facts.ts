@@ -17,7 +17,7 @@ import type { FunctionHir } from "./hir.ts";
 import type { EmbedRead, ModuleEmbeds } from "./module-embed.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
-import { assignsOuter, eachLink } from "./outer-uses.ts";
+import { assignsOuter } from "./outer-uses.ts";
 
 /**
  * What some code uses from outside of it, itself or in a function in it. A name is its number in
@@ -39,6 +39,14 @@ export interface FunctionMentions extends Mentions {
 interface OperationRange {
 	readonly from: number;
 	readonly to: number;
+}
+
+export interface InertReads {
+	readonly taken: Array<number>;
+	readonly extended: Array<number>;
+	hasClass?: true;
+	/** The next operation to check, or -1 once evaluation can run code. */
+	next: number;
 }
 
 /** What a function of the module itself mentions, which its outer slots have. */
@@ -98,6 +106,7 @@ export function moduleMentions(
 	ranges: ReadonlyArray<OperationRange>,
 	embeds?: ModuleEmbeds["reads"],
 	skip?: ReadonlyMap<number, number>,
+	inert?: InertReads,
 ): Mentions {
 	const names = new Set<number>();
 	const added: Array<string> = [];
@@ -105,17 +114,28 @@ export function moduleMentions(
 	const reader = new BodyReader(program.body, table);
 	const assets = embeds?.get(program.body);
 	const hasAssets = embeds !== undefined && embeds.size > 0;
-	const readsAll = skip === undefined && assets === undefined;
+	const sparse = skip === undefined && assets === undefined;
 	for (const { from, to } of ranges) {
+		let resume = from;
 		reader.seek(from - 1);
 		while (
-			readsAll ? reader.nextOf(NAMES_BINDING, to) : reader.next() && reader.pc < to
+			sparse && (inert === undefined || inert.next < 0)
+				? reader.nextOf(NAMES_BINDING, to)
+				: reader.next() && reader.pc < to
 		) {
+			if (inert !== undefined && inert.next === reader.pc) {
+				const { pc } = reader;
+				if (reader.op === HirOp.Class) inert.hasClass = true;
+				inert.next = inertStep(reader, to, inert.taken, inert.extended, true);
+				if (reader.pc !== pc) reader.seek(pc);
+			}
+			if (reader.pc < resume) continue;
 			const asset = assets?.get(reader.pc);
 			if (asset !== undefined) added.push(asset.request.local);
 			const next = skip?.get(reader.pc) ?? asset?.end;
 			if (next !== undefined) {
-				reader.seek(next - 1);
+				if (inert === undefined || inert.next < 0) reader.seek(next - 1);
+				else resume = next;
 				continue;
 			}
 			const { op, operand } = reader;
@@ -131,96 +151,6 @@ export function moduleMentions(
 		}
 	}
 	return { names: [...names], added, directEval };
-}
-
-interface ModuleWrites {
-	/** The names that the code of the module assigns itself, outside of its classes. */
-	readonly writes: Set<string>;
-	/** Those that a class or function in that code assigns. */
-	readonly nestedWrites: Set<string>;
-	readonly directEval: boolean;
-}
-
-const MODULE_WRITES = operationSet([
-	HirOp.Function,
-	HirOp.Class,
-	HirOp.ClassBody,
-	HirOp.EndClass,
-	HirOp.WriteBinding,
-	HirOp.SetBinding,
-	HirOp.UpdateBinding,
-	HirOp.EvalCallee,
-]);
-
-/**
- * Which names of the module its code assigns, but for the operations that `skip` leaves out. The
- * outer slots of a function say what it assigns, and the `Link`s before it what those are here.
- */
-export function moduleWrites(
-	program: FunctionHir,
-	table: NameTable,
-	skip?: ReadonlyMap<number, number>,
-): ModuleWrites {
-	const writes = new Set<string>();
-	const nestedWrites = new Set<string>();
-	let directEval = false;
-	const elements = new ClassElements();
-	const reader = new BodyReader(program.body, table);
-	while (skip === undefined ? reader.nextOf(MODULE_WRITES) : reader.next()) {
-		const next = skip?.get(reader.pc);
-		if (next !== undefined) {
-			reader.seek(next - 1);
-			continue;
-		}
-		const { op, operand } = reader;
-		switch (op) {
-			case HirOp.Function: {
-				const written = program.functions[operand]!;
-				directEval ||= (written.body[Header.flags]! & BodyFlag.containsDirectEval) !== 0;
-				eachLink(reader, written, (outer, isAssigned) => {
-					if (isAssigned && isOfModule(reader, outer))
-						nestedWrites.add(reader.bindingName(outer));
-				});
-				break;
-			}
-			case HirOp.Class:
-			case HirOp.ClassBody:
-			case HirOp.EndClass:
-				elements.enter(op);
-				break;
-			case HirOp.WriteBinding:
-			case HirOp.SetBinding:
-			case HirOp.UpdateBinding:
-				if (reader.isAssigned(operand) && isOfModule(reader, operand))
-					(elements.isInside ? nestedWrites : writes).add(reader.bindingName(operand));
-				break;
-			case HirOp.EvalCallee:
-				directEval = true;
-				break;
-		}
-	}
-	return { writes, nestedWrites, directEval };
-}
-
-/** Where a walk over the operations of a module is among the elements of the classes in it. */
-class ClassElements {
-	/** Per open class, innermost last: whether its elements have started. */
-	#open: Array<boolean> | undefined;
-	#started = 0;
-
-	get isInside(): boolean {
-		return this.#started > 0;
-	}
-
-	enter(op: number): void {
-		const open = (this.#open ??= []);
-		if (op === HirOp.Class) open.push(false);
-		else if (op === HirOp.EndClass) this.#started -= Number(open.pop() === true);
-		else {
-			open[open.length - 1] = true;
-			this.#started++;
-		}
-	}
 }
 
 /** Constant-candidate recognition consumes the postfix interval of one initializer. */
@@ -562,69 +492,82 @@ export function inertInitializer(
 	extended?: Array<number>,
 	inertClasses = true,
 ): boolean {
-	for (let pc = from; pc < to; pc++) {
+	for (let pc = from; pc < to;) {
 		reader.seek(pc);
-		switch (reader.op) {
-			case HirOp.ReadBinding:
-				taken.push(reader.operand);
-				break;
-			case HirOp.ObjectField:
-				if (moduleOpAt(reader, pc + 1) !== HirOp.ObjectName) return false;
-				pc++;
-				break;
-			case HirOp.Class: {
-				if (!inertClasses) return false;
-				const after = pc + reader.operand;
-				if (moduleOpAt(reader, pc + 1) === HirOp.ReadBinding) {
-					const parent = reader.operand;
-					if (moduleOpAt(reader, pc + 2) !== HirOp.Extends) return false;
-					extended?.push(parent);
-					pc += 2;
-				}
-				if (moduleOpAt(reader, pc + 1) !== HirOp.ClassBody || after >= to) return false;
-				pc++;
-				break;
-			}
-			case HirOp.Static: {
-				const end = pc + reader.operand;
-				if (moduleOpAt(reader, end) !== HirOp.EndStaticField) return false;
-				break;
-			}
-			case HirOp.ClassName:
-			case HirOp.EndClass:
-			case HirOp.MemberName:
-			case HirOp.PrivateMember:
-			case HirOp.Member:
-			case HirOp.Field:
-			case HirOp.EndStaticField:
-			case HirOp.Undefined:
-			case HirOp.SmallInt:
-			case HirOp.Number:
-			case HirOp.String:
-			case HirOp.BigInt:
-			case HirOp.Boolean:
-			case HirOp.Null:
-			case HirOp.Link:
-			case HirOp.Function:
-			case HirOp.RegExpPattern:
-			case HirOp.RegExp:
-			case HirOp.SharedRegExp:
-			case HirOp.RuntimeRegExp:
-			case HirOp.TemplateString:
-			case HirOp.Array:
-			case HirOp.ArrayValue:
-			case HirOp.ArrayHoles:
-			case HirOp.EndArrayValue:
-			case HirOp.EndArray:
-			case HirOp.Object:
-			case HirOp.EndObjectField:
-			case HirOp.EndObject:
-				break;
-			default:
-				return false;
-		}
+		pc = inertStep(reader, to, taken, extended, inertClasses);
+		if (pc < 0) return false;
 	}
 	return true;
+}
+
+function inertStep(
+	reader: BodyReader,
+	to: number,
+	taken: Array<number>,
+	extended: Array<number> | undefined,
+	inertClasses: boolean,
+): number {
+	let { pc } = reader;
+	switch (reader.op) {
+		case HirOp.ReadBinding:
+			taken.push(reader.operand);
+			break;
+		case HirOp.ObjectField:
+			if (moduleOpAt(reader, pc + 1) !== HirOp.ObjectName) return -1;
+			pc++;
+			break;
+		case HirOp.Class: {
+			if (!inertClasses) return -1;
+			const after = pc + reader.operand;
+			if (moduleOpAt(reader, pc + 1) === HirOp.ReadBinding) {
+				const parent = reader.operand;
+				if (moduleOpAt(reader, pc + 2) !== HirOp.Extends) return -1;
+				extended?.push(parent);
+				pc += 2;
+			}
+			if (moduleOpAt(reader, pc + 1) !== HirOp.ClassBody || after >= to) return -1;
+			pc++;
+			break;
+		}
+		case HirOp.Static: {
+			const end = pc + reader.operand;
+			if (moduleOpAt(reader, end) !== HirOp.EndStaticField) return -1;
+			break;
+		}
+		case HirOp.ClassName:
+		case HirOp.EndClass:
+		case HirOp.MemberName:
+		case HirOp.PrivateMember:
+		case HirOp.Member:
+		case HirOp.Field:
+		case HirOp.EndStaticField:
+		case HirOp.Undefined:
+		case HirOp.SmallInt:
+		case HirOp.Number:
+		case HirOp.String:
+		case HirOp.BigInt:
+		case HirOp.Boolean:
+		case HirOp.Null:
+		case HirOp.Link:
+		case HirOp.Function:
+		case HirOp.RegExpPattern:
+		case HirOp.RegExp:
+		case HirOp.SharedRegExp:
+		case HirOp.RuntimeRegExp:
+		case HirOp.TemplateString:
+		case HirOp.Array:
+		case HirOp.ArrayValue:
+		case HirOp.ArrayHoles:
+		case HirOp.EndArrayValue:
+		case HirOp.EndArray:
+		case HirOp.Object:
+		case HirOp.EndObjectField:
+		case HirOp.EndObject:
+			break;
+		default:
+			return -1;
+	}
+	return pc + 1;
 }
 
 /** A step of a module that has names, by their numbers as in `Mentions`. */

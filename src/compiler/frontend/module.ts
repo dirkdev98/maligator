@@ -55,6 +55,7 @@ import type { LinkExport, ModuleGraphFacts, ModuleLinks } from "../module-graph.
 import {
 	emitModuleNameRead,
 	GLOBAL_MODULE_TARGET,
+	isImmutableGlobal,
 	projectModuleTarget,
 } from "../module-names.ts";
 import type { ModuleBinding, ModuleCell, ModuleTarget } from "../module-names.ts";
@@ -112,15 +113,13 @@ import type {
 import { enumFields, isEnumTable, moduleEnums } from "./module-enums.ts";
 import type { ModuleEnum } from "./module-enums.ts";
 import {
-	inertInitializer,
 	moduleConstant,
 	moduleFirstReads,
 	functionMentions,
 	moduleMentions,
-	moduleWrites,
 	valueKinds,
 } from "./module-facts.ts";
-import type { FirstReadsItem, Mentions } from "./module-facts.ts";
+import type { FirstReadsItem, InertReads, Mentions } from "./module-facts.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
@@ -181,6 +180,14 @@ interface Declarator {
 	readonly resource?: true;
 	readonly pattern?: ReadonlyArray<readonly [from: number, to: number]>;
 	readonly enum?: ModuleEnum;
+}
+
+interface Initializer {
+	readonly read?: string;
+	readonly closure?: { readonly written: FunctionHir; readonly origin: number };
+	readonly object?: ModuleObject;
+	effectiveKind?: number;
+	inertReads?: ReadonlyArray<number>;
 }
 
 export interface LowerModuleOptions {
@@ -394,44 +401,55 @@ export function* lowerModuleSteps(
 		};
 	});
 	let writtenDeclarators = commonJS === undefined ? declarators() : [];
+	const moduleEval =
+		(script
+			? program.inlineEval
+			: (reader.header(Header.flags) & BodyFlag.containsDirectEval) !== 0) ||
+		facts.some(({ mentions }) => mentions.directEval);
+	const nestedWrites = new Set<string>();
+	for (const { mentions } of facts)
+		for (const name of mentions.writes ?? []) nestedWrites.add(names.text(name));
 	const named = () =>
 		script ? [] : writtenDeclarators.filter(({ slot }) => slot !== NO_SLOT);
 	let declarations = named();
 	const repeatedSlots = new Set(program.repeatedVariables?.map(({ slot }) => slot));
 	const possibleEnums =
-		declarations.length > 0
+		!moduleEval && declarations.length > 0
 			? moduleEnums(program, names, options.mutablePrimordials !== true, parsed.functions)
 			: [];
+	// Candidate assignments are absent during the uniqueness check. Rejected candidates keep their writes.
+	const enumAssignments = new Map<number, string | undefined>();
+	for (const { assignment } of possibleEnums)
+		if (assignment !== undefined) enumAssignments.set(assignment, undefined);
+	const writes = new Set<string>();
+	for (const { name, pc, kind } of program.bindingWrites) {
+		const text = names.text(name);
+		if (kind !== "root") nestedWrites.add(text);
+		else if (enumAssignments.has(pc)) enumAssignments.set(pc, text);
+		else writes.add(text);
+	}
 	const enumLiterals = new Map<number, ModuleEnum>();
 	let enumSkips: ReadonlyMap<number, number> | undefined;
 	if (possibleEnums.length > 0) {
-		const skips = new Map(possibleEnums.map((literal) => [literal.from, literal.to]));
-		const provisional = moduleWrites(program, names, skips);
 		const bySlot = Map.groupBy(declarations, ({ slot }) => slot);
 		const byDeclaration = new Map<number, ModuleEnum>();
 		const byStatement = new Map<ModuleStatement, ModuleStatement>();
 		const consumed = new Set<ModuleStatement>();
 		const accepted = new Map<number, number>();
-		const hasEval =
-			provisional.directEval || facts.some(({ mentions }) => mentions.directEval);
-		const writtenByFunctions = new Set<string>();
-		for (const { mentions } of facts)
-			for (const name of mentions.writes ?? []) writtenByFunctions.add(names.text(name));
 		for (const literal of possibleEnums) {
 			const { slot } = literal.declaration;
 			const name = reader.bindingName(slot);
 			if (
-				hasEval ||
 				bySlot.get(slot)?.length !== 1 ||
 				repeatedSlots.has(slot) ||
-				provisional.writes.has(name) ||
-				provisional.nestedWrites.has(name) ||
-				writtenByFunctions.has(name)
+				writes.has(name) ||
+				nestedWrites.has(name)
 			)
 				continue;
 			enumLiterals.set(literal.from, literal);
 			byDeclaration.set(slot, literal);
 			accepted.set(literal.from, literal.to);
+			if (literal.assignment !== undefined) enumAssignments.delete(literal.assignment);
 			const following = literal.following;
 			if (following !== undefined) {
 				consumed.add(following);
@@ -459,11 +477,18 @@ export function* lowerModuleSteps(
 			declarations = named();
 		}
 	}
+	for (const name of enumAssignments.values()) if (name !== undefined) writes.add(name);
 	for (const { name } of declarations) scope.set(name, { kind: "module-lexical" });
 	const requireSites =
-		commonJS === undefined || runtimeSource || !program.loaderSyntax
+		commonJS === undefined || runtimeSource || program.moduleRequire === undefined
 			? undefined
-			: moduleRequires(input, program, names);
+			: moduleRequires(
+					input,
+					program,
+					names,
+					program.moduleRequire === "spelled",
+					context.frontend,
+				);
 	const exportPositions: Array<{
 		readonly exported: string;
 		readonly local: string;
@@ -518,12 +543,23 @@ export function* lowerModuleSteps(
 		else
 			reexport(specifier === "node:module" ? "createRequire" : "getBuiltinModule", start);
 	}
+	let escapedSpellings: ReadonlySet<string> | undefined;
+	let hasEscapes: boolean | undefined;
+	const needsWorkerHints =
+		options.aliases === undefined && program.importMeta === undefined;
 	/** Whether code of the module has `word`, which an escape can hide in a name or a string. */
 	const spells = (word: string) =>
-		(input.includes(word) && text().includes(word)) ||
+		(input.includes(word) && (typeEdits === undefined || text().includes(word))) ||
 		(names.has(word) &&
-			input.includes("\\") &&
-			spelledIn(text(), [word], context.frontend, "loader-name-screen").has(word));
+			(hasEscapes ??= input.includes("\\")) &&
+			(escapedSpellings ??= spelledIn(
+				text(),
+				["getBuiltinModule", ...(needsWorkerHints ? WORKER_BASES : [])].filter((name) =>
+					names.has(name),
+				),
+				context.frontend,
+				"loader-name-screen",
+			)).has(word));
 	let lookup: boolean | undefined;
 	const spellsLookup = () => (lookup ??= spells("getBuiltinModule"));
 	const loaders = moduleLoaders(program, writtenFunctions, names, scope, lines, {
@@ -578,15 +614,12 @@ export function* lowerModuleSteps(
 	))
 		localExports.set(exported, local);
 
-	const { writes, nestedWrites, directEval } = moduleWrites(program, names, enumSkips);
-	const moduleEval = directEval || facts.some(({ mentions }) => mentions.directEval);
 	const mentioned = new Set(localExports.values());
 	/** By number: whether a function uses the name. */
 	const inFunctions = new Uint8Array(names.size);
 	for (const slot of program.capturedSlots) inFunctions[reader.bindingNumber(slot)] = 1;
 	for (const { mentions } of facts) {
 		for (const name of mentions.names) inFunctions[name] = 1;
-		for (const name of mentions.writes ?? []) nestedWrites.add(names.text(name));
 	}
 	const single = new Set<string>();
 	if (!moduleEval) {
@@ -655,7 +688,41 @@ export function* lowerModuleSteps(
 	const isFilled = ({ slot, name }: Declarator) =>
 		slot === NO_SLOT ? isAlone : filled(name);
 	const filledGroups = new Map<ReadonlyArray<Declarator>, boolean>();
-	const effectiveKind = (item: Declarator) => {
+	const initializerFacts = new Map<Declarator, Initializer>();
+	const hasObjectBinding = scope.has("Object");
+	const initializerOf = (item: Declarator): Initializer => {
+		let found = initializerFacts.get(item);
+		if (found !== undefined) return found;
+		found = {};
+		if (
+			item.initialized &&
+			!item.resource &&
+			item.pattern === undefined &&
+			item.enum === undefined
+		) {
+			reader.seek(item.to - 1);
+			const { op, operand, position } = reader;
+			const written = op === HirOp.Function ? program.functions[operand] : undefined;
+			found = {
+				read:
+					item.to === item.from + 1 && op === HirOp.ReadBinding
+						? reader.bindingName(operand)
+						: undefined,
+				closure:
+					written !== undefined &&
+					item.to - item.from === written.body[Header.outers]! + 1
+						? { written, origin: position }
+						: undefined,
+				object:
+					!script && (op === HirOp.EndObject || op === HirOp.CallMethod)
+						? moduleObject(reader, item.from, item.to, input, hasObjectBinding)
+						: undefined,
+			};
+		}
+		initializerFacts.set(item, found);
+		return found;
+	};
+	const upgrade = (item: Declarator) => {
 		if (
 			item.kind === LocalKind.const ||
 			item.statement.classDeclaration ||
@@ -671,94 +738,77 @@ export function* lowerModuleSteps(
 		if (isWhole === undefined) filledGroups.set(group, (isWhole = group.every(isFilled)));
 		return isWhole ? LocalKind.const : item.kind;
 	};
-	const objectInitializers = new Map<Declarator, ModuleObject>();
+	const effectiveKind = (item: Declarator) =>
+		(initializerOf(item).effectiveKind ??= upgrade(item));
 	const tableOf = new Map<string, string>();
 	const lateTables = new Set<string>();
-	const hasObjectBinding = scope.has("Object");
-	for (const item of declarations) {
-		if (!item.initialized || item.pattern !== undefined || item.resource) continue;
-		const literal =
-			item.enum === undefined
-				? moduleObject(reader, item.from, item.to, input, hasObjectBinding)
-				: undefined;
-		if (literal !== undefined && item.name !== DEFAULT_LOCAL)
-			objectInitializers.set(item, literal);
-		const kind = effectiveKind(item);
-		if (!single.has(item.name)) continue;
-		let table = (
-			item.enum !== undefined ? isEnumTable(item.enum) : literal?.table && !literal.frozen
-		)
-			? item.name
-			: undefined;
-		if (table === undefined && item.to === item.from + 1) {
-			reader.seek(item.from);
-			if (reader.op === HirOp.ReadBinding)
-				table = tableOf.get(reader.bindingName(reader.operand));
-		}
-		if (table === undefined || (kind !== LocalKind.variable && !filled(item.name)))
-			continue;
-		tableOf.set(item.name, table);
-		if (item.name !== table) mentioned.add(table);
-		if (kind === LocalKind.variable) lateTables.add(table);
-	}
 	const constantNames = new Set<string>();
 	const lifted = new Map<
 		Declarator,
-		{
-			readonly written: FunctionHir;
-			readonly origin: number;
-			readonly mentions: Mentions;
-		}
+		NonNullable<Initializer["closure"]> & { readonly mentions: Mentions }
 	>();
-	for (const item of declarations) {
-		if (item.enum !== undefined || effectiveKind(item) !== LocalKind.const) continue;
-		const written = functionValue(item);
-		if (written === undefined) continue;
-		const mentions = functionMentions(written, names, embeds.reads);
-		lifted.set(item, { written, origin: reader.position, mentions });
-	}
 	const constantData = new Map<
 		Declarator,
 		NonNullable<ReturnType<typeof moduleConstant>>
 	>();
-	if (!options.loaded)
-		for (const item of declarations) {
-			if (
-				effectiveKind(item) !== LocalKind.const ||
-				!item.initialized ||
-				item.resource ||
-				item.enum !== undefined ||
-				item.pattern !== undefined ||
-				item.name === DEFAULT_LOCAL
+	let hasObjectInitializers = false;
+	for (const item of declarations) {
+		const { object, read, closure } = initializerOf(item);
+		hasObjectInitializers ||= object !== undefined && item.name !== DEFAULT_LOCAL;
+		const kind = effectiveKind(item);
+		if (
+			item.initialized &&
+			item.pattern === undefined &&
+			!item.resource &&
+			single.has(item.name)
+		) {
+			const table = (
+				item.enum !== undefined ? isEnumTable(item.enum) : object?.table && !object.frozen
 			)
-				continue;
-			const expression = moduleConstant(
-				reader,
-				item.from,
-				item.to,
-				scope,
-				constantNames,
-				bodyEmbeds,
-			);
-			if (expression === undefined) continue;
-			constantNames.add(item.name);
-			constantData.set(item, expression);
+				? item.name
+				: read === undefined
+					? undefined
+					: tableOf.get(read);
+			if (table !== undefined && (kind === LocalKind.variable || filled(item.name))) {
+				tableOf.set(item.name, table);
+				if (item.name !== table) mentioned.add(table);
+				if (kind === LocalKind.variable) lateTables.add(table);
+			}
 		}
+		if (kind !== LocalKind.const) continue;
+		if (closure !== undefined)
+			lifted.set(item, {
+				...closure,
+				mentions: functionMentions(closure.written, names, embeds.reads),
+			});
+		if (
+			options.loaded ||
+			!item.initialized ||
+			item.resource ||
+			item.enum !== undefined ||
+			item.pattern !== undefined ||
+			item.name === DEFAULT_LOCAL
+		)
+			continue;
+		const expression = moduleConstant(
+			reader,
+			item.from,
+			item.to,
+			scope,
+			constantNames,
+			bodyEmbeds,
+		);
+		if (expression === undefined) continue;
+		constantNames.add(item.name);
+		constantData.set(item, expression);
+	}
 	const sameAs = new Map<string, string>();
 	const secondNames = new Set<Declarator>();
 	const secondNameSkips = new Map<number, number>();
 	if (isAlone)
 		for (const item of declarations) {
-			if (
-				item.resource ||
-				item.pattern !== undefined ||
-				item.to !== item.from + 1 ||
-				effectiveKind(item) !== LocalKind.const
-			)
-				continue;
-			reader.seek(item.from);
-			if (reader.op !== HirOp.ReadBinding) continue;
-			const name = reader.bindingName(reader.operand);
+			const { read: name } = initializerOf(item);
+			if (name === undefined || effectiveKind(item) !== LocalKind.const) continue;
 			if (constantNames.has(name) || !filled(name) || !filled(item.name)) continue;
 			const original = sameAs.get(name) ?? name;
 			sameAs.set(item.name, original);
@@ -801,7 +851,7 @@ export function* lowerModuleSteps(
 		}
 	};
 	const isScriptFunction = (item: Declarator) =>
-		item.kind === LocalKind.const && functionValue(item) !== undefined;
+		item.kind === LocalKind.const && initializerOf(item).closure !== undefined;
 	for (const statement of statements) {
 		const items = declaratorsByStatement.get(statement);
 		if (items === undefined) parts.push(statement);
@@ -1086,7 +1136,7 @@ export function* lowerModuleSteps(
 		: "";
 	const objects: Array<ConstantObject> = [];
 	if (
-		(enumLiterals.size > 0 || objectInitializers.size > 0) &&
+		(enumLiterals.size > 0 || hasObjectInitializers) &&
 		!runtimeSource &&
 		!script &&
 		!moduleEval &&
@@ -1114,6 +1164,13 @@ export function* lowerModuleSteps(
 					if (!item.initialized || item.enum !== undefined) return false;
 					// Its declaration asks a resource for the method that disposes of it.
 					if (item.pattern !== undefined || item.resource) return true;
+					if (primitiveNames.has(item.name)) return false;
+					const { inertReads } = initializerOf(item);
+					if (inertReads !== undefined)
+						return inertReads.some((operand) => {
+							const name = reader.bindingName(operand);
+							return !scope.has(name) && !isImmutableGlobal(name);
+						});
 					return !initializerRunsNoCode(
 						reader,
 						item.from,
@@ -1128,7 +1185,8 @@ export function* lowerModuleSteps(
 			})?.start ?? Infinity;
 		const lateObjects: Array<ConstantObject> = [];
 		for (const item of declarations) {
-			const literal = objectInitializers.get(item);
+			const literal =
+				item.name === DEFAULT_LOCAL ? undefined : initializerOf(item).object;
 			if (item.enum === undefined && literal === undefined) continue;
 			const binding = scope.get(item.name);
 			if (binding?.kind !== "state") continue;
@@ -1466,15 +1524,17 @@ export function* lowerModuleSteps(
 		}
 	}
 	const refused =
-		runtimeSource ||
-		script ||
-		options.mutablePrimordials ||
-		!isProjectModule(id) ||
-		!mayWriteLocked(input) ||
-		// With its type, `let found: Found | undefined = first()` looks like it assigns `undefined`.
-		(typeEdits !== undefined && !mayWriteLocked(text()))
+		runtimeSource || script || options.mutablePrimordials || !isProjectModule(id)
 			? []
-			: moduleLockedWrites(input, program, parsed.functions, names, scope);
+			: moduleLockedWrites(input, program, parsed.functions, names, scope, () => {
+					context.frontend?.screen("locked-write-screen", input);
+					if (!mayWriteLocked(input)) return false;
+					if (typeEdits === undefined) return true;
+					// With its type, `let found: Found | undefined = first()` looks like it assigns `undefined`.
+					const erased = text();
+					context.frontend?.screen("locked-write-screen", erased);
+					return mayWriteLocked(erased);
+				});
 	const shape: ModuleShape = {
 		id,
 		role,
@@ -1855,15 +1915,6 @@ export function* lowerModuleSteps(
 		return [{ from, to }, ...pattern.map(([from, to]) => ({ from, to }))];
 	}
 
-	function functionValue(item: Declarator): FunctionHir | undefined {
-		if (!item.initialized || item.resource || item.pattern !== undefined)
-			return undefined;
-		reader.seek(item.to - 1);
-		if (reader.op !== HirOp.Function) return undefined;
-		const written = program.functions[reader.operand]!;
-		return item.to - item.from === written.body[Header.outers]! + 1 ? written : undefined;
-	}
-
 	function firstReads(): ReadonlySet<string> {
 		const numberOf = (operand: number) => reader.bindingNumber(operand);
 		const items: Array<FirstReadsItem> = facts.map(({ number, mentions }) => ({
@@ -1892,23 +1943,38 @@ export function* lowerModuleSteps(
 					group[0] !== binding
 				)
 					continue;
-				const mentions = mentionsOf(codeOf(binding));
+				const ranges = codeOf(binding);
 				if (binding.pattern !== undefined) {
-					items.push({ names: mentions, binds: group.map(({ slot }) => numberOf(slot)) });
+					items.push({
+						names: mentionsOf(ranges),
+						binds: group.map(({ slot }) => numberOf(slot)),
+					});
 					continue;
 				}
-				const taken: Array<number> = [];
-				const extended: Array<number> = [];
 				// A resource is asked for its method right away, and a getter can answer that.
-				const inert =
-					!binding.resource &&
-					inertInitializer(reader, binding.from, binding.to, taken, extended);
+				const reads: InertReads | undefined = binding.resource
+					? undefined
+					: {
+							next: binding.from,
+							taken: new Array<number>(),
+							extended: new Array<number>(),
+						};
+				const { names: mentions } = moduleMentions(
+					program,
+					names,
+					ranges,
+					embeds.reads,
+					enumSkips,
+					reads,
+				);
+				const inert = reads !== undefined && reads.next >= 0;
+				if (inert && !reads.hasClass) initializerOf(binding).inertReads = reads.taken;
 				items.push({
 					names: mentions,
 					binds: binding.slot === NO_SLOT ? [] : [numberOf(binding.slot)],
 					inert,
-					taken: taken.map(numberOf),
-					extended: extended.map(numberOf),
+					taken: reads?.taken.map(numberOf),
+					extended: reads?.extended.map(numberOf),
 				});
 			}
 		}

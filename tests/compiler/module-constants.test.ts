@@ -23,6 +23,12 @@ describe("an exported `var` that holds an object with an index", () => {
 		expect(known(importing(`export var crate = ${TABLE};`))).toBe(1);
 	});
 
+	test("is read each time if an inline class method can assign it", () => {
+		const source = `export const lid = class { fill() { crate = { mass: 2 }; } };
+			export var crate = ${TABLE};`;
+		expect(known(importing(source))).toBe("read");
+	});
+
 	test.each([
 		["an assignment", "crate = { mass: 2 };"],
 		["an assignment in a function", "function fill() { crate = { mass: 2 } } fill();"],

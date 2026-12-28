@@ -22,6 +22,7 @@ export interface ModuleEnum {
 	readonly declaration: WrittenDeclarator;
 	readonly statement: ModuleStatement;
 	readonly following?: ModuleStatement;
+	readonly assignment?: number;
 	readonly from: number;
 	readonly to: number;
 	readonly position: number;
@@ -204,6 +205,7 @@ export function moduleEnums(
 				declaration,
 				statement,
 				following,
+				assignment: following === undefined ? undefined : start + 5,
 				from: start,
 				to: end,
 				position: following?.start ?? declaration.enumCallStart ?? bodyStart,

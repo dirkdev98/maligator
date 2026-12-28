@@ -17,6 +17,14 @@ import { keywords, Token, TokenFlag, wordToken } from "./tokens.ts";
 /** Receives every scanner diagnostic. `start` and `end` are UTF-16 offsets into the source. */
 type ScanErrorHandler = (message: string, start: number, end: number) => void;
 
+// This spelling also counts in trivia, even when the access that needs it contains escapes.
+const MODULE_REQUIRE = /\bmodule\s*(?:\?\.\s*\[?|[.[])\s*["']?require\b/;
+const MODULE_REQUIRE_AT = new RegExp(MODULE_REQUIRE.source, "y");
+
+export function spellsModuleRequire(text: string): boolean {
+	return MODULE_REQUIRE.test(text);
+}
+
 /** True when `cp` lies in one of the sorted inclusive pairs of `ranges`. */
 function inRanges(ranges: ReadonlyArray<number>, cp: number): boolean {
 	let low = 0;
@@ -666,6 +674,11 @@ export class Scanner {
 
 	private codePointAt(pos: number): number {
 		return this.text.codePointAt(pos) ?? -1;
+	}
+
+	spellsModuleRequireAt(start: number): boolean {
+		MODULE_REQUIRE_AT.lastIndex = start;
+		return MODULE_REQUIRE_AT.test(this.text);
 	}
 
 	scan(): Token {

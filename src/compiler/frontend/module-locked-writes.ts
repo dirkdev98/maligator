@@ -128,16 +128,14 @@ interface LockedFrame {
 
 const lockedFrames = new WeakMap<SealedBody, LockedFrame>();
 
-/**
- * A write is reported only when its base resolves to a locked global. A module for which
- * `mayWriteLocked` is false has none, and needs no walk to know.
- */
+/** A write is reported only when its base resolves to a locked global. */
 export function moduleLockedWrites(
 	source: string,
 	program: ProgramBody,
 	functions: ReadonlyArray<ParsedFunction>,
 	names: NameTable,
 	scope: ReadonlyMap<string, ModuleBinding>,
+	screen?: () => boolean,
 ): ReadonlyArray<LockedWrite> {
 	const writes: Array<{ target: string; pc: number; start: number }> = [];
 	const frames: Array<{
@@ -158,6 +156,10 @@ export function moduleLockedWrites(
 			});
 		// Every path starts at one of these, also those of the functions in this one.
 		if (paths.every((path) => path === undefined)) continue;
+		if (screen !== undefined) {
+			if (!screen()) return [];
+			screen = undefined;
+		}
 		let facts = lockedFrames.get(written.body);
 		// A detached body can keep its code while one of its outer names changes meaning.
 		if (

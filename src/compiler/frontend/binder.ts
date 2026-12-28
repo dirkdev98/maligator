@@ -1,7 +1,16 @@
 import { AT_ENTRY, AT_PART, NEVER, sealPlan, VisibleKind } from "./closure-plan.ts";
 import type { DraftStep, VisibleScope } from "./closure-plan.ts";
 import { grown, lastOf, newIntegers, pushTo } from "./columns.ts";
-import { Header, HirOp, LocalKind, OperandKind, OPERATIONS, OuterFlag } from "./hir.ts";
+import {
+	Header,
+	HirOp,
+	Local,
+	LocalKind,
+	LOCAL_LENGTH,
+	OperandKind,
+	OPERATIONS,
+	OuterFlag,
+} from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import {
 	addLocal,
@@ -155,6 +164,13 @@ const NAME_LENGTH = 4;
 const NO_FUNCTION = 0;
 /** The number of the function that the program itself is. */
 const PROGRAM = 1;
+
+/** A write to a module name at an operation that can be removed by a later rewrite. */
+export interface BoundModuleWrite {
+	readonly name: number;
+	readonly pc: number;
+	readonly kind: "root" | "class" | "function";
+}
 
 /** What `#waiting` has for a name: that, and its use and function from before this one. */
 const WAITING_LENGTH = 3;
@@ -318,6 +334,11 @@ export class Binder {
 	readonly #visible: Array<Array<VisibleScope> | undefined> = [];
 	/** What the closures of the outermost function use of its own names, once that is closed. */
 	capturedSlots: Array<number> = [];
+	moduleWrites: Array<BoundModuleWrite> = [];
+	#classElements = 0;
+	/** Deferred uses still need the region they occurred in when they resolve. */
+	#classWrites: Set<number> | undefined;
+	#writingLinks: Map<number, number> | undefined;
 	/** The names that the function which closed last uses from outside it; see `OUTER_LENGTH`. */
 	readonly #outers = newIntegers();
 	/** How many of those have a slot. The rest only count as uses. */
@@ -343,6 +364,10 @@ export class Binder {
 	reset(count: number): void {
 		this.#names.fill(0, 0, count * NAME_LENGTH);
 		this.capturedSlots = [];
+		this.moduleWrites = [];
+		this.#classElements = 0;
+		this.#classWrites = undefined;
+		this.#writingLinks = undefined;
 		this.sharesVariables = false;
 		this.makesAllFirst = false;
 	}
@@ -410,6 +435,14 @@ export class Binder {
 	closeStaticBlock(writer: BodyWriter): void {
 		this.closeScope(writer);
 		this.#functionScopes[this.#level] = this.#variableScopes.pop()!;
+	}
+
+	enterClassElements(): void {
+		if (this.#level === PROGRAM) this.#classElements++;
+	}
+
+	leaveClassElements(): void {
+		if (this.#level === PROGRAM) this.#classElements--;
 	}
 
 	/** Where the innermost scope starts. */
@@ -492,8 +525,12 @@ export class Binder {
 				let use = names[name + Name.use]!;
 				const slot = rows[row + Row.slot]!;
 				while (use > index) {
-					if (ASSIGNS[opAt(writer, use - 1)] === 1) assignLocal(writer, slot);
-					use = earlier(use, settle(writer, use - 1, slot));
+					const pc = use - 1;
+					const op = opAt(writer, pc);
+					if (ASSIGNS[op] === 1) assignLocal(writer, slot);
+					if (this.#level === PROGRAM)
+						this.#moduleUse(writer, rows[row + Row.name]!, op, pc, slot);
+					use = earlier(use, settle(writer, pc, slot));
 				}
 				names[name + Name.use] = use;
 			}
@@ -585,11 +622,13 @@ export class Binder {
 			const operand = name === self ? selfSlot : addOuter(writer, name, first);
 			let flags = 0;
 			do {
-				first = Math.min(first, positionAt(writer, use - 1));
-				const op = opAt(writer, use - 1);
+				const pc = use - 1;
+				first = Math.min(first, positionAt(writer, pc));
+				const op = opAt(writer, pc);
 				if (ASSIGNS[op] === 1) flags |= OuterFlag.assigned | OuterFlag.shared;
 				if (op !== HirOp.Link && op !== HirOp.RequireName) flags |= OuterFlag.used;
-				use = earlier(use, settle(writer, use - 1, operand));
+				if (this.#level === PROGRAM) this.#moduleUse(writer, name, op, pc, operand);
+				use = earlier(use, settle(writer, pc, operand));
 			} while (use !== 0);
 			if (operand >= 0) {
 				if (flags & OuterFlag.assigned) assignLocal(writer, operand);
@@ -678,8 +717,20 @@ export class Binder {
 		for (let slot = 0; OUTER_LENGTH * slot < outers.length; slot++) {
 			const flags = outers.values[OUTER_LENGTH * slot + 2]!;
 			const isLinked = slot < this.#outerSlots;
+			const name = outers.values[OUTER_LENGTH * slot]!;
+			if (
+				this.#level === PROGRAM &&
+				isLinked &&
+				(flags & (OuterFlag.assigned | OuterFlag.shared)) !== 0
+			) {
+				const pc = links + slot;
+				if (this.#names[name * NAME_LENGTH + Name.use] === pc + 1)
+					(this.#writingLinks ??= new Map()).set(pc, index);
+				else if (isModuleBinding(writer, operandAt(writer, pc)))
+					this.moduleWrites.push({ name, pc: index, kind: "function" });
+			}
 			this.#addCapture(
-				outers.values[OUTER_LENGTH * slot]!,
+				name,
 				isLinked ? links + slot : index,
 				index,
 				4 * start,
@@ -1042,14 +1093,45 @@ export class Binder {
 	/** The operand of the next operation `op` of `writer`, which uses `name`. */
 	use(writer: BodyWriter, op: HirOp, name: number): number {
 		const row = this.#rowOf(name);
-		if (this.#rows[row + Row.certainIn] !== this.#scope)
+		const moduleWrite = this.#level === PROGRAM && writesBinding(op);
+		if (this.#rows[row + Row.certainIn] !== this.#scope) {
+			if (moduleWrite && this.#classElements > 0)
+				(this.#classWrites ??= new Set()).add(writer.length);
 			return this.wait(name, writer.length);
+		}
 		const slot = this.#rows[row + Row.slot]!;
 		if (ASSIGNS[op] === 1) {
 			this.#rows[row + Row.written] = writer.length + 1;
 			assignLocal(writer, slot);
 		}
+		if (moduleWrite && isModuleBinding(writer, slot))
+			this.moduleWrites.push({
+				name,
+				pc: writer.length,
+				kind: this.#classElements > 0 ? "class" : "root",
+			});
 		return slot;
+	}
+
+	#moduleUse(
+		writer: BodyWriter,
+		name: number,
+		op: number,
+		pc: number,
+		slot: number,
+	): void {
+		if (!isModuleBinding(writer, slot)) return;
+		if (writesBinding(op))
+			this.moduleWrites.push({
+				name,
+				pc,
+				kind: this.#classWrites?.has(pc) ? "class" : "root",
+			});
+		else if (op === HirOp.Link) {
+			const closure = this.#writingLinks?.get(pc);
+			if (closure !== undefined)
+				this.moduleWrites.push({ name, pc: closure, kind: "function" });
+		}
 	}
 
 	/** Says that the last operation is the declaration of `name` that gives it a value, at `end`. */
@@ -1876,6 +1958,16 @@ export class Binder {
 		// A block can have more of them than a call can have arguments.
 		for (const word of inner) hoists.push(word);
 	}
+}
+
+function writesBinding(op: number): boolean {
+	return (
+		op === HirOp.WriteBinding || op === HirOp.SetBinding || op === HirOp.UpdateBinding
+	);
+}
+
+function isModuleBinding(writer: BodyWriter, slot: number): boolean {
+	return slot < 0 || writer.locals[slot * LOCAL_LENGTH + Local.scope]! < 0;
 }
 
 const NO_FUNCTIONS: ReadonlyArray<number> = [];
