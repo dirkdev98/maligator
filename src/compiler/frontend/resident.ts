@@ -2,6 +2,7 @@ import type { PrivateNames } from "./classes-private.ts";
 import {
 	BodyFlag,
 	BodyReader,
+	FieldKind,
 	Header,
 	HirOp,
 	LocalKind,
@@ -26,7 +27,7 @@ export interface ResidentModule {
 /**
  * The bits of `FunctionHir.context`. The first are what a parse takes from the code around a
  * function, so that only the same code in the same surroundings gives the same HIR. After them
- * comes what it says of its own code for that around it. The rest is how deeply it was nested.
+ * comes what it says of its own code for that around it.
  */
 export const Context = {
 	strict: 1,
@@ -46,7 +47,7 @@ export const Context = {
 	derived: 128,
 	/** Its body is in braces, so nothing that follows can become a part of it. */
 	braces: 1 << 8,
-	/** An arrow function that has `this`, or a declaration of `arguments`. */
+	/** An arrow function that uses `this`, or an `eval` that can use `arguments`. */
 	receiver: 1 << 9,
 	arguments: 1 << 10,
 	/** It or a function in it has `import.meta`, or a call that may be of a loader. */
@@ -54,11 +55,13 @@ export const Context = {
 	loader: 1 << 12,
 	/** It or a function in it has a private name, which a class around it may have to declare. */
 	privateNames: 1 << 13,
+	/** It or a function in it has a direct `eval` in sloppy code. */
+	evals: 1 << 14,
 } as const;
 const SURROUNDINGS = Context.braces - 1;
 /** What goes for the code around a function if it does for the function. */
-export const WITHIN = Context.importMeta | Context.loader | Context.privateNames;
-export const DEPTH_SHIFT = 14;
+export const WITHIN =
+	Context.importMeta | Context.loader | Context.privateNames | Context.evals;
 
 /** The flags of a body that something in front of its first token decides. */
 const ROLE_FLAGS =
@@ -82,6 +85,9 @@ export const Role = {
 	/** Any other method of a class. */
 	member: 5,
 	field: 6,
+	/** Of an object or a class. TypeScript has rules for their parameters and types. */
+	getter: 7,
+	setter: 8,
 } as const;
 export type Role = (typeof Role)[keyof typeof Role];
 
@@ -185,6 +191,14 @@ export class ResidentBodies {
 				: undefined;
 	}
 
+	/** Forgets what a parse found and took over that has to start again. */
+	restart(): void {
+		if (this.root !== undefined) this.root.children = undefined;
+		this.counts.checked = 0;
+		this.counts.functions = 0;
+		this.counts.codeUnits = 0;
+	}
+
 	/** The function of before, in `parent`, that the one at `start` still is. */
 	find(
 		parent: ResidentFunction | undefined,
@@ -211,9 +225,14 @@ export class ResidentBodies {
 		return found;
 	}
 
+	/** Whether sloppy code of the version before has a direct `eval`. */
+	get evals(): boolean {
+		return this.root !== undefined && this.#before.parsed.program.evals === true;
+	}
+
 	/**
 	 * Whether the function at `start` has the HIR of `found`, which it is. `context` has its
-	 * surroundings and depth, and `kind` the `BodyFlag` bits for what is in front of it.
+	 * surroundings, and `kind` the `BodyFlag` bits for what is in front of it.
 	 */
 	isSame(found: ResidentFunction, start: number, context: number, kind: number): boolean {
 		const { body, context: before = 0 } = found.written;
@@ -222,8 +241,6 @@ export class ResidentBodies {
 		return (
 			(before & Context.braces) !== 0 &&
 			((before ^ context) & SURROUNDINGS) === 0 &&
-			// It may have as many levels in it as fitted at its depth of before.
-			before >> DEPTH_SHIFT >= context >> DEPTH_SHIFT &&
 			(body[Header.flags]! & ROLE_FLAGS) === kind &&
 			(end <= this.#changed ||
 				found.start >= this.#tail ||
@@ -360,8 +377,7 @@ export class ResidentBodies {
 	 */
 	settle({ written: before }: ResidentFunction, after: FunctionHir): FunctionHir {
 		const isSame =
-			((before.context! ^ after.context!) & ((1 << DEPTH_SHIFT) - 1)) === 0 &&
-			before.context! >= after.context! &&
+			before.context === after.context &&
 			before.body.length === after.body.length &&
 			before.functions.every((child, index) => child === after.functions[index]) &&
 			before.body.every((word, index) => word === after.body[index]);
@@ -375,7 +391,7 @@ export class ResidentBodies {
 		const byKey = new Map<number, ResidentFunction | undefined>();
 		const end =
 			written === parsed.program ? text.length : start + written.body[Header.length]!;
-		const add = (child: FunctionHir, at: number, madeAt: number, member?: Role) => {
+		const add = (child: FunctionHir, at: number, madeAt: number, role?: Role) => {
 			// Going on after one that ends too late would skip code that isn't in it.
 			if (at < start || at + child.body[Header.length]! > end)
 				throw new Error(
@@ -383,7 +399,7 @@ export class ResidentBodies {
 				);
 			const reader = new BodyReader(child.body, parsed.names);
 			const name = reader.tableName(reader.header(Header.name));
-			const key = keyOf(name, member ?? roleOf(reader));
+			const key = keyOf(name, role ?? roleOf(reader));
 			const place = {
 				written: child,
 				start: at,
@@ -401,12 +417,9 @@ export class ResidentBodies {
 			while (reader.next()) {
 				if (OPERATIONS[reader.op]!.operand !== OperandKind.function) continue;
 				const { operand, position, pc } = reader;
-				const member =
-					reader.next() && reader.op === HirOp.Member
-						? MEMBER_ROLES[reader.operand & 7]
-						: undefined;
+				const role = reader.next() ? roleFrom(reader.op, reader.operand) : undefined;
 				reader.seek(pc);
-				add(written.functions[operand]!, start + position, pc, member);
+				add(written.functions[operand]!, start + position, pc, role);
 			}
 		}
 		if (written === parsed.program)
@@ -450,20 +463,29 @@ class RowsByStart {
 }
 
 function keyOf(name: number, role: Role): number {
-	return 8 * name + role;
+	return 16 * name + role;
 }
 
-/** By `MemberKind`. */
-const MEMBER_ROLES: ReadonlyArray<Role> = Object.values(MemberKind).map((kind) =>
-	kind === MemberKind.constructor
-		? Role.constructor
-		: kind === MemberKind.field
-			? Role.field
-			: Role.member,
-);
+/** The role of a function that the operation after the one that makes it says to be a member. */
+function roleFrom(op: number, operand: number): Role | undefined {
+	if (op === HirOp.Member) return MEMBER_ROLES[operand & 7];
+	if (op !== HirOp.EndObjectField) return undefined;
+	return operand === FieldKind.getter
+		? Role.getter
+		: operand === FieldKind.setter
+			? Role.setter
+			: undefined;
+}
 
-/** Of a function that is no member of a class, which only the operation after it tells. */
+const MEMBER_ROLES = {
+	[MemberKind.constructor]: Role.constructor,
+	[MemberKind.method]: Role.member,
+	[MemberKind.getter]: Role.getter,
+	[MemberKind.setter]: Role.setter,
+	[MemberKind.field]: Role.field,
+} as Readonly<Record<number, Role>>;
 
+/** The role of any other function. */
 function roleOf(reader: BodyReader): Role {
 	const flags = reader.header(Header.flags);
 	if (flags & BodyFlag.arrow) return Role.arrow;
@@ -639,11 +661,8 @@ export function isSameFunction(before: FunctionHir, after: FunctionHir): boolean
  * whole.
  */
 export function residentBytes({ text, parsed }: ResidentModule): number {
-	const { names, typeEdits, statementBoundaries, lockedWriteSites } = parsed;
+	const { names, typeEdits } = parsed;
 	let bytes = 2 * text.length + names.bytes + 24 * (typeEdits?.length ?? 0);
-	for (const rowsOf of [statementBoundaries, lockedWriteSites])
-		for (const rows of rowsOf?.values() ?? [])
-			for (const row of rows) bytes += 8 * row.length;
 	const buffers = new Set<ArrayBufferLike>([parsed.program.lineStarts.buffer]);
 	const pending: Array<FunctionHir> = [parsed.program, ...parsed.functions];
 	for (const { body, functions } of pending) {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
 import {
+	functionMentions,
 	inertInitializer,
 	moduleFirstReads,
 	moduleMentions,
@@ -24,16 +25,14 @@ function parse(source: string, commonJS = false) {
 		goal: commonJS ? "script" : "module",
 		commonJS,
 		runtimeImports: commonJS,
-		lockedWriteSites: true,
 	});
 	if (parsed instanceof Rejection) throw parsed;
 	return parsed;
 }
 
 function lockedWrites(source: string) {
-	const parsed = parse(source);
-	const { program, functions, names } = parsed;
-	return moduleLockedWrites(source, program, functions, names, new Map(), parsed);
+	const { program, functions, names } = parse(source);
+	return moduleLockedWrites(source, program, functions, names, new Map());
 }
 
 test.each([
@@ -97,8 +96,6 @@ test("enum folding publishes the exported member before the module runs", () => 
 test.each([
 	["a call in the body", "x => { x.stamp(); x.Dark = 'dark'; return x; }"],
 	["a compound assignment", "x => { x.Dark += 'dark'; return x; }"],
-	["a nested block", "x => { { x.Dark = 'dark'; } return x; }"],
-	["an empty statement", "x => { x.Dark = 'dark'; ; return x; }"],
 	["an async initializer", "async x => { x.Dark = 'dark'; return x; }"],
 ])("keeps the enum initializer call with %s", (_, initializer) => {
 	const source = `export var Shade = (${initializer})(Shade || {});`;
@@ -106,6 +103,17 @@ test.each([
 	const body = module.declarations.find(({ name }) => name === "<module>")!;
 	const { ir } = body.families.get(body.name)!;
 	expect(ir.op.some((op) => op === Op.Call || op === Op.CallValue)).toBe(true);
+});
+
+test.each([
+	["a nested block", "x => { { x.Dark = 'dark'; } return x; }"],
+	["an empty statement", "x => { x.Dark = 'dark'; ; return x; }"],
+])("folds an enum initializer with %s, which does nothing else", (_, initializer) => {
+	const source = `export var Shade = (${initializer})(Shade || {});`;
+	const module = lowerModule("shade.mjs", "dependency", source, { digest: sha256 });
+	expect(analyzeLoweredModule(module).outline.objects).toMatchObject([
+		{ name: "Shade", fields: [["Dark", { value: { value: "dark" } }]] },
+	]);
 });
 
 test("an enum in a cycle publishes a late numeric table", () => {
@@ -208,55 +216,76 @@ test.each([
 	).toBe(expected);
 });
 
-function mentionedIn(
-	...[root, table, ...rest]: Parameters<typeof moduleMentions>
-): Set<string> {
-	const { names } = moduleMentions(root, table, ...rest);
-	return new Set(names.map((name) => table.text(name)));
-}
+describe("what code of a module uses from outside of it", () => {
+	const textOf = (names: ReadonlyArray<number>, table: NameTable) =>
+		names.map((name) => table.text(name)).sort();
 
-test("a statement keeps only identifiers that occur in that statement", () => {
-	const source = "use(tag); const box = { 'tag': 1, code: 2, message: 'code' };";
-	const { program, names } = parse(source);
-	const expected = new Set(["box", "code", "message"]);
-	expect(
-		mentionedIn(program, names, [program.statements[1]!], undefined, undefined, source),
-	).toEqual(expected);
-});
+	test.each([
+		["a member", "crate.status", ["crate"]],
+		["a key", "({ status: 1, 'crate': 2 })", []],
+		["a shorthand property", "({ status })", ["status"]],
+		["an assignment to a member", "crate.status = size", ["crate", "size"]],
+		["a label", "{ status: for (;;) break status }", []],
+		["a string", "'status'", []],
+		["a parameter", "((status) => status)", []],
+		["a variable of a function", "() => { let status; status = size }", ["size"]],
+		["a variable of a block", "{ let status = size; status++ }", ["size"]],
+		["a caught error", "try { size() } catch (status) { status }", ["size"]],
+		["a function in it", "() => () => status", ["status"]],
+		["a computed key", "crate[status]", ["crate", "status"]],
+		[
+			"a pattern",
+			"{ let { status: { size }, [crate]: kind = 1 } = box }",
+			["box", "crate"],
+		],
+		[
+			"a class",
+			"(class status { static size = crate; #size = 1; status() {} })",
+			["crate"],
+		],
+		["`typeof`", "typeof status", ["status"]],
+		["`import.meta`", "() => { import.meta }", []],
+	])("is the same in a function and beside one: %s", (_, code, expected) => {
+		const beside = parse(code);
+		const { statements } = beside.program;
+		const mentions = moduleMentions(beside.program, beside.names, statements);
+		expect(textOf(mentions.names, beside.names)).toEqual(expected);
 
-test("a statement identity includes labels and all recursively nested declaration names", () => {
-	const source =
-		"outer: inner: { function pick(item) { return item.code; } break outer; }";
-	const { program, names } = parse(source);
-	const expected = new Set(["outer", "inner", "pick", "item", "code"]);
-	expect(mentionedIn(program, names, [program.statements[0]!])).toEqual(expected);
-});
+		const inside = parse(`function read() { ${code} }`);
+		const [read] = inside.functions;
+		expect(textOf(functionMentions(read!, inside.names).names, inside.names)).toEqual(
+			expected,
+		);
+	});
 
-test("a destructuring initializer includes computed keys and defaults but excludes pattern names", () => {
-	const source = "const { fixed: pack = fallback, [which]: item } = shelf;";
-	const { program, names } = parse(source);
-	const [item, sibling] = program.declarators ?? [];
-	expect(sibling?.pattern).toEqual(item?.pattern);
-	const inPattern = (item?.pattern ?? []).map(([from, to]) => ({ from, to }));
-	expect(mentionedIn(program, names, [item!, ...inPattern])).toEqual(
-		new Set(["fallback", "shelf", "which"]),
-	);
-});
+	test("is only that of the statement asked for", () => {
+		const { program, names } = parse("use(tag); const box = { tag: code };");
+		const { names: found } = moduleMentions(program, names, [program.statements[1]!]);
+		expect(textOf(found, names)).toEqual(["box", "code"]);
+	});
 
-test("class mentions distinguish quoted and private keys from written identifier keys", () => {
-	const source =
-		"take(quoted); const Parcel = class { static flag = seed; 'quoted'() {} #inside; constructor() {} };";
-	const { program, names } = parse(source);
-	const actual = mentionedIn(
-		program,
-		names,
-		[program.statements[1]!],
-		undefined,
-		undefined,
-		source,
-	);
-	const expected = new Set(["Parcel", "flag", "seed", "constructor"]);
-	expect(actual).toEqual(expected);
+	test("has of a destructuring initializer the computed keys and defaults", () => {
+		const source = "const { fixed: pack = fallback, [which]: item } = shelf;";
+		const { program, names } = parse(source);
+		const [item, sibling] = program.declarators ?? [];
+		expect(sibling?.pattern).toEqual(item?.pattern);
+		const inPattern = (item?.pattern ?? []).map(([from, to]) => ({ from, to }));
+		const { names: found } = moduleMentions(program, names, [item!, ...inPattern]);
+		expect(textOf(found, names)).toEqual(["fallback", "shelf", "which"]);
+	});
+
+	test.each([
+		["an assignment", "status = 1", ["status"]],
+		["an update in a function in it", "() => status++", ["status"]],
+		["an assignment to a member", "status.size = 1", []],
+		["an assignment to a variable of its own", "{ let status; status = size }", []],
+		["an assignment to a variable of one in it", "(status) => { status = size }", []],
+	])("says which names a function assigns: %s", (_, code, expected) => {
+		const { functions, names } = parse(`function write() { ${code} }`);
+		expect(textOf(functionMentions(functions[0]!, names).writes ?? [], names)).toEqual(
+			expected,
+		);
+	});
 });
 
 describe("first reads of module values", () => {
@@ -324,7 +353,7 @@ describe("first reads of module values", () => {
 			const items: Array<FirstReadsItem> = functions.map((written) => {
 				const reader = new BodyReader(written.body, names);
 				return {
-					names: moduleMentions(written, names).names,
+					names: functionMentions(written, names).names,
 					binds: [reader.tableName(reader.header(Header.name))],
 					hoisted: true,
 				};

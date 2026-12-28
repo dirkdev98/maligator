@@ -2,12 +2,44 @@ import { builtinOf } from "../builtins.ts";
 import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleTarget } from "../module-names.ts";
 import type { CallerName, DynamicName } from "./eval-context.ts";
-import { FieldKind, HirOp, OPERATIONS, popsOf } from "./hir.ts";
-import type { BodyReader } from "./hir.ts";
+import {
+	BodyReader,
+	FieldKind,
+	Header,
+	HirOp,
+	OPERATIONS,
+	OuterFlag,
+	popsOf,
+} from "./hir.ts";
+import type { FunctionHir } from "./hir.ts";
 import type { OuterLocal } from "./locals.ts";
 
 /** What a name from outside a function stands for. */
 export type OuterAnswer = ModuleTarget | OuterLocal | CallerName | DynamicName;
+
+/** Whether the function of `reader` assigns an outer name, itself or in a function in it. */
+export function assignsOuter(reader: BodyReader, slot: number): boolean {
+	return (reader.outerFlags(slot) & (OuterFlag.assigned | OuterFlag.shared)) !== 0;
+}
+
+/**
+ * Calls `use` for each outer name of `written`, the function that the current operation makes,
+ * with what that name is here and whether the function assigns it.
+ */
+export function eachLink(
+	reader: BodyReader,
+	written: FunctionHir,
+	use: (operand: number, isAssigned: boolean) => void,
+): void {
+	const { pc } = reader;
+	const inner = new BodyReader(written.body, reader.table);
+	const outers = inner.header(Header.outers);
+	for (let slot = 0; slot < outers; slot++) {
+		reader.seek(pc - outers + slot);
+		use(reader.operand, assignsOuter(inner, slot));
+	}
+	reader.seek(pc);
+}
 
 /**
  * Goes on to the operation that takes the last value. Returns how many of the values that it
@@ -164,7 +196,6 @@ const READS_NAME: ReadonlySet<number> = new Set([
 	HirOp.PeekBinding,
 	HirOp.ProbeBinding,
 	HirOp.CalleeBinding,
-	HirOp.EscapedCalleeBinding,
 ]);
 
 function valueEffect(
@@ -291,7 +322,6 @@ function operationEffect(
 		case HirOp.ReadBinding:
 		case HirOp.PeekBinding:
 		case HirOp.CalleeBinding:
-		case HirOp.EscapedCalleeBinding:
 		case HirOp.EvalCallee:
 			return readEffect(reader, assigned, answers);
 		case HirOp.ProbeBinding:

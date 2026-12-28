@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
@@ -8,7 +7,6 @@ import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/pa
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import {
 	Context,
-	DEPTH_SHIFT,
 	isSameFunction,
 	ResidentBodies,
 } from "../../src/compiler/frontend/resident.ts";
@@ -20,6 +18,7 @@ type Options = Omit<ParseOptions, "names">;
 const MODULE: Options = { goal: "module" };
 const TYPESCRIPT: Options = { goal: "module", dialect: "typescript" };
 const SCRIPT: Options = { goal: "script" };
+const EVAL: Options = { ...SCRIPT, directEval: true };
 const COMMON_JS: Options = { goal: "script", commonJS: true };
 
 function accepted(text: string, options: ParseOptions): ResidentModule {
@@ -35,20 +34,10 @@ function reparsed(before: ResidentModule, after: string, options = before.option
 	return { resident, parsed, clean: parseProgram(after, options) };
 }
 
-/** All of a program but how deeply its functions are nested, which can be from before. */
+/** All of a program that says something of its text. */
 function comparable(parsed: ParsedProgram | Rejection) {
 	if (parsed instanceof Rejection) return parsed;
-	const withoutDepth = <Written extends FunctionHir>(written: Written): Written => ({
-		...written,
-		context: written.context! & ((1 << DEPTH_SHIFT) - 1),
-		functions: written.functions.map(withoutDepth),
-	});
-	return {
-		...parsed,
-		functions: parsed.functions.map(withoutDepth),
-		program: withoutDepth(parsed.program),
-		typeEdits: parsed.typeEdits?.columns,
-	};
+	return { ...parsed, typeEdits: parsed.typeEdits?.columns };
 }
 
 /** How many functions a parse of `after` takes from one of `before`, with the same result. */
@@ -206,14 +195,49 @@ describe("a function that didn't change is taken over", () => {
 	test("with a direct `eval`, for which names around it have cells", () => {
 		const text = (value: number) =>
 			`function f(a) { let b = ${value}; { let c; g(() => { return eval(a) }) } let d }`;
-		const options = { ...SCRIPT, directEval: true };
-		expect(takenOver(text(1), text(23), options)).toBe(1);
+		expect(takenOver(text(1), text(23), EVAL)).toBe(1);
 	});
 
 	test("with what its arrow functions use of the one around them", () => {
 		const text = (value: number) =>
 			`function f() { return [${value}, () => { return this }, () => { var arguments }] }`;
 		expect(takenOver(text(1), text(2), SCRIPT)).toBe(2);
+	});
+
+	test.for([
+		["a getter of a class", "class A { get x(): number { return 1 as number } }"],
+		["a setter of a class", "class A { set x(y: number) { this.y = y as number } }"],
+		["a static getter", "class A { static get x() { return 1 as number } }"],
+		["a getter of an object", "b = { get x(): number { return 1 as number } }"],
+		["a setter of an object", "b = { set x(y: number) { this.y = y as number } }"],
+		["a getter with a computed key", "class A { get [b as Key]() { return 1 as Row } }"],
+	] as const)("as an accessor with types: %s", ([, kept]) => {
+		expect(takenOver(`a; ${kept}`, `a.b; ${kept}`, TYPESCRIPT)).toBe(1);
+	});
+
+	test("however much deeper it moves", () => {
+		const blocks = (count: number, text: string) =>
+			"{".repeat(count) + text + "}".repeat(count);
+		const kept = `(function f() ${blocks(250, "")})`;
+		expect(takenOver(kept, blocks(2500, kept))).toBe(1);
+	});
+
+	test.for([
+		"// eval(1)",
+		"/* eval( */",
+		"'eval(1)'",
+		"a.eval(1)",
+		"'use strict'; eval",
+		"// ev\\u0061l(",
+	])("in sloppy code that gets `%s`, which is no direct `eval`", (added) => {
+		const kept = "function f(a) { return () => { return a } }";
+		expect(takenOver(`${kept} b;`, `${kept} b; ${added}`, EVAL)).toBe(1);
+	});
+
+	test("with a constant `eval`, whatever else has a function of that name", () => {
+		const kept = "function f(a) { const eval = (b) => b; { return eval(a) } }";
+		for (const added of ["// function eval() {}", "{ function eval() {} }"])
+			expect(takenOver(`${kept} b;`, `${kept} b; ${added}`, EVAL)).toBe(1);
 	});
 
 	test("without a look at its tokens", () => {
@@ -342,11 +366,29 @@ describe("a function is parsed again", () => {
 		expect(comparable(parsed)).toEqual(comparable(clean));
 	});
 
-	test("when less can nest in it than before", () => {
-		const blocks = (count: number, text: string) =>
-			"{".repeat(count) + text + "}".repeat(count);
-		const kept = `(function f() ${blocks(250, "")})`;
-		expect(takenOver(kept, blocks(250, kept))).toBe(0);
+	test.for([
+		["a getter", "class A { get x() { return 1 } }", "class A { set x() { return 1 } }"],
+		["a setter", "class A { set x(y) { y } }", "class A { get x(y) { y } }"],
+		["a getter", "a = { get x() { return 1 } }", "a = { set x() { return 1 } }"],
+		["a method", "a = { x() { return 1 } }", "a = { get x() { return 1 } }"],
+		["a getter", "a = { get x() { return 1 } }", "a = { x() { return 1 } }"],
+	] as const)("when it is %s no longer: `%s` to `%s`", ([, before, after]) => {
+		for (const options of [MODULE, TYPESCRIPT]) {
+			const { resident, parsed, clean } = reparsed(
+				accepted(before, { ...options, names: new NameTable(0) }),
+				after,
+			);
+			expect(resident.counts.functions).toBe(0);
+			expect(comparable(parsed)).toEqual(comparable(clean));
+		}
+	});
+
+	test.for([
+		["starts to have a direct `eval`", "g(1)", "eval(1)"],
+		["has none any longer", "eval(1)", "g(1)"],
+	] as const)("when sloppy code around it %s", ([, before, after]) => {
+		const kept = "function f(a) { return () => { return a } }";
+		expect(takenOver(`${kept} ${before}`, `${kept} ${after}`, EVAL)).toBe(0);
 	});
 });
 

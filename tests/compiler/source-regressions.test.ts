@@ -259,9 +259,9 @@ test.each([
 });
 
 test.each([
-	["(Math).max = size;", ["1:1 Math.max"]],
+	["(Math).max = size;", ["1:2 Math.max"]],
 	['size = ++Math["max"];', ["1:8 Math.max"]],
-	["(Object.is)++;", ["1:1 Object.is"]],
+	["(Object.is)++;", ["1:2 Object.is"]],
 	['if (!globalThis.hasOwnProperty("Math")) Math = {};', []],
 	["Object.is = Math.max = size;", ["1:1 Object.is", "1:13 Math.max"]],
 ])("names the write to a built-in in `%s`", (source, expected) => {

@@ -66,21 +66,13 @@ function hasItsMarks(goal: RunningGoal, source: string): boolean {
 function reduced(goal: RunningGoal, source: string, { records }: Answer): string {
 	const crashes = (trace: ReadonlyArray<string> | undefined) =>
 		trace?.[0]?.startsWith("crashes") === true;
-	return reduceProgram(
-		source,
-		(text) => statementSpans(goal, text),
-		(text) => {
-			if (!hasItsMarks(goal, text)) return false;
-			if (
-				!isFunction(goal) &&
-				/\barguments\b/.test(text) &&
-				!/\barguments\b/.test(source)
-			)
-				return false;
-			const next = answerOf(goal, text);
-			return next.kind === "different" && crashes(next.records) === crashes(records);
-		},
-	);
+	return reduceProgram(source, statementSpans, (text) => {
+		if (!hasItsMarks(goal, text)) return false;
+		if (!isFunction(goal) && /\barguments\b/.test(text) && !/\barguments\b/.test(source))
+			return false;
+		const next = answerOf(goal, text);
+		return next.kind === "different" && crashes(next.records) === crashes(records);
+	});
 }
 
 function main() {

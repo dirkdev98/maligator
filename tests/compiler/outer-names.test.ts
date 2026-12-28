@@ -23,24 +23,20 @@ function lowered(source: string, options: AnalyzeOptions = {}) {
 	};
 }
 
-test("a write to a shadowing spelling promotes a module function to a cell", () => {
+test("only a write to a module function itself promotes it to a cell", () => {
 	const reading = "function c(){ return a() }";
 	const module = (body: string) =>
 		lowered(`function a(){} function b(){ ${body} } ${reading}`);
 
-	const shadowWrite = module("let a; a = 1");
-	expect(shadowWrite.target("a")).toMatchObject({
+	const written = module("a = 1");
+	expect(written.target("a")).toMatchObject({
 		kind: "moduleCell",
 		readFlags: { hoisted: true },
 		mutable: true,
 	});
-	expect([...shadowWrite.family("c").op]).toEqual([
-		Op.ModuleRead,
-		Op.CallValue,
-		Op.Return,
-	]);
+	expect([...written.family("c").op]).toEqual([Op.ModuleRead, Op.CallValue, Op.Return]);
 
-	for (const body of ["let z; z = 1", "o.a = 1"]) {
+	for (const body of ["let a; a = 1", "return (a) => { a = 1 }", "o.a = 1"]) {
 		const direct = module(body);
 		expect(direct.target("a")).toEqual({
 			kind: "family",

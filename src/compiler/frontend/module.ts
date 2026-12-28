@@ -85,12 +85,12 @@ import {
 	inertInitializer,
 	moduleConstant,
 	moduleFirstReads,
+	functionMentions,
 	moduleMentions,
 	moduleWrites,
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem, Mentions } from "./module-facts.ts";
-import { needsModuleStatementBoundaries } from "./module-goal.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
@@ -211,8 +211,6 @@ export function lowerModule(
 		options.evalCode !== undefined;
 	const profile = options.profile ?? context.frontend;
 	const lap = profile && stageTimer(profile);
-	let mayWrite: boolean | undefined;
-	const writesLocked = () => (mayWrite ??= mayWriteLocked(input));
 	const parsed =
 		context.parsed ??
 		runGrammar(
@@ -234,22 +232,6 @@ export function lowerModule(
 				names,
 				eval: evalContext(options.evalCode),
 				directEval: options.evalPolicy === true || runtimeSource,
-				statementBoundaries:
-					!script &&
-					!runtimeSource &&
-					!options.mutablePrimordials &&
-					needsModuleStatementBoundaries(
-						id,
-						input,
-						!options.commonJS && !options.evalPolicy,
-						writesLocked,
-					),
-				lockedWriteSites:
-					!script &&
-					!runtimeSource &&
-					!options.mutablePrimordials &&
-					isProjectModule(id) &&
-					writesLocked(),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
 				work: context.frontend?.bodies(),
@@ -322,15 +304,7 @@ export function lowerModule(
 			written,
 			name,
 			number,
-			mentions: moduleMentions(
-				written,
-				names,
-				undefined,
-				embeds.reads,
-				undefined,
-				input,
-				written.start,
-			),
+			mentions: functionMentions(written, names, embeds.reads),
 		};
 	});
 	let writtenDeclarators = commonJS === undefined ? declarators() : [];
@@ -340,13 +314,7 @@ export function lowerModule(
 	const repeatedSlots = new Set(program.repeatedVariables?.map(({ slot }) => slot));
 	const possibleEnums =
 		declarations.length > 0
-			? moduleEnums(
-					program,
-					names,
-					options.mutablePrimordials !== true,
-					parsed.functions,
-					parsed.statementBoundaries,
-				)
+			? moduleEnums(program, names, options.mutablePrimordials !== true, parsed.functions)
 			: [];
 	const enumLiterals = new Map<number, ModuleEnum>();
 	let enumSkips: ReadonlyMap<number, number> | undefined;
@@ -362,7 +330,7 @@ export function lowerModule(
 			provisional.directEval || facts.some(({ mentions }) => mentions.directEval);
 		const writtenByFunctions = new Set<string>();
 		for (const { mentions } of facts)
-			for (const name of mentions.writes ?? []) writtenByFunctions.add(name);
+			for (const name of mentions.writes ?? []) writtenByFunctions.add(names.text(name));
 		for (const literal of possibleEnums) {
 			const { slot } = literal.declaration;
 			const name = reader.bindingName(slot);
@@ -527,12 +495,12 @@ export function lowerModule(
 	const { writes, nestedWrites, directEval } = moduleWrites(program, names, enumSkips);
 	const moduleEval = directEval || facts.some(({ mentions }) => mentions.directEval);
 	const mentioned = new Set(localExports.values());
-	/** By number: whether a function mentions the name. */
+	/** By number: whether a function uses the name. */
 	const inFunctions = new Uint8Array(names.size);
 	for (const slot of program.capturedSlots) inFunctions[reader.bindingNumber(slot)] = 1;
 	for (const { mentions } of facts) {
 		for (const name of mentions.names) inFunctions[name] = 1;
-		for (const name of mentions.writes ?? []) nestedWrites.add(name);
+		for (const name of mentions.writes ?? []) nestedWrites.add(names.text(name));
 	}
 	const single = new Set<string>();
 	if (!moduleEval) {
@@ -623,15 +591,7 @@ export function lowerModule(
 		if (item.enum !== undefined || effectiveKind(item) !== LocalKind.const) continue;
 		const written = functionValue(item);
 		if (written === undefined) continue;
-		const mentions = moduleMentions(
-			written,
-			names,
-			undefined,
-			embeds.reads,
-			undefined,
-			input,
-			reader.position,
-		);
+		const mentions = functionMentions(written, names, embeds.reads);
 		lifted.set(item, { written, origin: reader.position, mentions });
 	}
 	const constantData = new Map<
@@ -691,7 +651,6 @@ export function lowerModule(
 	const parts: Array<ModuleStatement> = [];
 	const partOf = new Map<Declarator, ModuleStatement>();
 	const isStatic = (item: Declarator) => constantData.has(item) || lifted.has(item);
-	const splitItems = new Map<ModuleStatement, ReadonlyArray<Declarator>>();
 	/** Takes a declaration apart where the next name is known in another way. */
 	const split = (
 		statement: ModuleStatement,
@@ -714,7 +673,6 @@ export function lowerModule(
 							to: items[next]?.first ?? items[next]?.from ?? statement.to,
 						};
 			parts.push(part);
-			if (part !== statement) splitItems.set(part, items.slice(first, next));
 			if (!script && isStatic(head)) staticStatements.add(part);
 			for (; first < next; first++) partOf.set(items[first]!, part);
 		}
@@ -1216,20 +1174,12 @@ export function lowerModule(
 						}
 					: undefined,
 		};
-		const secondSlots = new Set(Array.from(secondNames, ({ slot }) => slot));
 		const mentions = moduleMentions(
 			program,
 			names,
-			// The plain keys of a pattern only count in a declaration that is still whole.
-			bodyStatements.flatMap(
-				(statement) =>
-					splitItems.get(statement)?.flatMap(codeOf) ?? [
-						sameAs.size === 0 ? statement : { ...statement, secondSlots },
-					],
-			),
+			bodyStatements,
 			embeds.reads,
 			sameAs.size === 0 ? enumSkips : new Map([...(enumSkips ?? []), ...secondNameSkips]),
-			input,
 		);
 		const declared = writtenDeclarators
 			.filter(
@@ -1325,11 +1275,7 @@ export function lowerModule(
 				"module",
 				false,
 				hoisted.map(({ written }) => written),
-				{
-					names: hoisted.flatMap(({ mentions }) => mentions.names),
-					added: hoisted.flatMap(({ mentions }) => mentions.added ?? []),
-					directEval: hoisted.some(({ mentions }) => mentions.directEval),
-				},
+				{ names: hoisted.map(({ number }) => number), directEval: false },
 				() =>
 					synthetic(MODULE_INSTANTIATE, hoisted[0]!.written.start, (builder) => {
 						for (const { name, written } of hoisted) {
@@ -1368,7 +1314,7 @@ export function lowerModule(
 				"function",
 				exported,
 				[item],
-				{ ...mentions, names: [...mentions.names, reader.bindingNumber(item.slot)] },
+				mentions,
 				() => lower(written, item.name, origin, exported, undefined, functionName),
 				[],
 				hasMeta(written),
@@ -1408,11 +1354,11 @@ export function lowerModule(
 		script ||
 		options.mutablePrimordials ||
 		!isProjectModule(id) ||
-		!writesLocked() ||
+		!mayWriteLocked(input) ||
 		// With its type, `let found: Found | undefined = first()` looks like it assigns `undefined`.
 		(typeEdits !== undefined && !mayWriteLocked(text()))
 			? []
-			: moduleLockedWrites(input, program, parsed.functions, names, scope, parsed);
+			: moduleLockedWrites(input, program, parsed.functions, names, scope);
 	const shape: ModuleShape = {
 		id,
 		role,
@@ -1618,7 +1564,7 @@ export function lowerModule(
 			hoisted: true,
 		}));
 		const mentionsOf = (ranges: Parameters<typeof moduleMentions>[2]) =>
-			moduleMentions(program, names, ranges, embeds.reads, enumSkips, input).names;
+			moduleMentions(program, names, ranges, embeds.reads, enumSkips).names;
 		for (const statement of statements) {
 			const bindings = declaratorsByStatement.get(statement);
 			if (statement.kind === "statement" || !bindings) {

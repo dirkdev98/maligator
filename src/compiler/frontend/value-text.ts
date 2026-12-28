@@ -99,7 +99,6 @@ export class ValueTexts {
 			if (
 				op === HirOp.ReadBinding ||
 				op === HirOp.CalleeBinding ||
-				op === HirOp.EscapedCalleeBinding ||
 				op === HirOp.EvalCallee
 			)
 				return cut(reader.bindingName(operand) + links);
@@ -368,7 +367,6 @@ function textUpTo(
 			case HirOp.ProbeBinding:
 			case HirOp.CalleeBinding:
 			case HirOp.EvalCallee:
-			case HirOp.EscapedCalleeBinding:
 			case HirOp.BindingTarget:
 				push(binding());
 				break;

@@ -969,35 +969,24 @@ class FunctionLowering implements PrivateScope {
 			0
 		)
 			return undefined;
-		const spellings = [
-			hasOwnName ? reader.bindingName(last) : undefined,
-			constant === NONE ? undefined : around!.#reader.bindingName(constant),
-			moduleConstant,
-		];
-		const tails = tailCalls(this.#written, this.#declaration.names, {
-			isSpelled: (operand) => spellings.includes(reader.bindingName(operand)),
-			isSelf: (operand) => {
-				if (operand >= 0) return reader.localKind(operand) === LocalKind.self;
-				const answer = answers[~operand]!;
-				if (
-					moduleConstant !== undefined &&
-					reader.bindingName(operand) === moduleConstant
-				)
-					return (
-						(answer.kind === "family" &&
-							answer.immutable &&
-							answer.family === moduleConstant) ||
-						(answer.kind === "moduleCell" &&
-							!answer.mutable &&
-							answer.family === moduleConstant)
-					);
+		const tails = tailCalls(this.#written, this.#declaration.names, (operand) => {
+			if (operand >= 0) return reader.localKind(operand) === LocalKind.self;
+			const answer = answers[~operand]!;
+			if (moduleConstant !== undefined && reader.bindingName(operand) === moduleConstant)
 				return (
-					constant !== NONE &&
-					answer.kind === "local" &&
-					answer.locals === around!.#locals &&
-					answer.slot === constant
+					(answer.kind === "family" &&
+						answer.immutable &&
+						answer.family === moduleConstant) ||
+					(answer.kind === "moduleCell" &&
+						!answer.mutable &&
+						answer.family === moduleConstant)
 				);
-			},
+			return (
+				constant !== NONE &&
+				answer.kind === "local" &&
+				answer.locals === around!.#locals &&
+				answer.slot === constant
+			);
 		});
 		if (tails === undefined) return undefined;
 		const parameters: Array<number> = [];
@@ -1131,7 +1120,6 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.ReadBinding:
 				case HirOp.PeekBinding:
 				case HirOp.ProbeBinding:
-				case HirOp.EscapedCalleeBinding:
 				case HirOp.CalleeBinding:
 					stack[height++] = this.#readName(op, operand, position);
 					break;
@@ -1405,7 +1393,7 @@ class FunctionLowering implements PrivateScope {
 		const name = reader.bindingName(operand);
 		const isFixedGlobal = target.kind === "global" && fixedBuiltins;
 		let callee: number | GeneratedCall | null | undefined;
-		if (op === HirOp.CalleeBinding || op === HirOp.EscapedCalleeBinding) {
+		if (op === HirOp.CalleeBinding) {
 			const generated = target.kind === "global" ? module?.generated : undefined;
 			const count = this.#knownArgumentCount(isFixedGlobal || generated !== undefined);
 			if (count >= 0)
@@ -2968,10 +2956,7 @@ class FunctionLowering implements PrivateScope {
 			{
 				isUpdate: op === HirOp.PeekBinding,
 				isCalled:
-					op === HirOp.CalleeBinding ||
-					op === HirOp.EscapedCalleeBinding ||
-					op === HirOp.EvalCallee ||
-					isCalledNext(reader),
+					op === HirOp.CalleeBinding || op === HirOp.EvalCallee || isCalledNext(reader),
 			},
 			() => this.#readStatic(answer.target, operand, position),
 		);

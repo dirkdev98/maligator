@@ -287,14 +287,3 @@ function matches(open: number | undefined, close: Token): boolean {
 		(open === Token.OpenParen && close === Token.CloseParen)
 	);
 }
-
-/** `function`, what can come between that and its name, and `eval` or a name with an escape. */
-const EVAL_FUNCTION =
-	/\bfunction(?:[\s*]|\/\*(?:[^*]|\*(?!\/))*\*\/|(?:\/\/|<!--|-->).*)*(?:eval\b|[a-z]*\\)/g;
-
-/** Where the last function called `eval` can be in `text`, or -1. It also counts one in a string. */
-export function lastEvalFunction(text: string): number {
-	let last = -1;
-	for (const { index } of text.matchAll(EVAL_FUNCTION)) last = index;
-	return last;
-}

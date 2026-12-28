@@ -110,7 +110,6 @@ export function bindModuleEmbeds(
 			if (
 				op !== HirOp.ReadBinding &&
 				op !== HirOp.CalleeBinding &&
-				op !== HirOp.EscapedCalleeBinding &&
 				op !== HirOp.ProbeBinding &&
 				op !== HirOp.BindingTarget &&
 				op !== HirOp.SetBinding &&

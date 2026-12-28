@@ -11,7 +11,7 @@ import type { FunctionHir, SealedBody } from "./hir.ts";
 import { moduleOpAt } from "./module-operands.ts";
 import type { ProgramBody } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
-import type { ParsedFunction, ParsedProgram, StatementBoundary } from "./parser.ts";
+import type { ParsedFunction } from "./parser.ts";
 
 type Truth = boolean | undefined;
 
@@ -118,7 +118,6 @@ function equal(tested: Value, other: Value): Truth {
 
 interface LockedFrame {
 	readonly outer: ReadonlyArray<string | undefined>;
-	readonly boundaries?: ReadonlyArray<StatementBoundary>;
 	readonly writes: ReadonlyArray<{ target: string; pc: number }>;
 	readonly children: ReadonlyArray<{
 		index: number;
@@ -139,12 +138,8 @@ export function moduleLockedWrites(
 	functions: ReadonlyArray<ParsedFunction>,
 	names: NameTable,
 	scope: ReadonlyMap<string, ModuleBinding>,
-	{
-		statementBoundaries: boundaries,
-		lockedWriteSites: sites,
-	}: Pick<ParsedProgram, "statementBoundaries" | "lockedWriteSites">,
 ): ReadonlyArray<LockedWrite> {
-	const writes: Array<{ target: string; start: number; end: number }> = [];
+	const writes: Array<{ target: string; pc: number; start: number }> = [];
 	const frames: Array<{
 		readonly written: FunctionHir;
 		readonly origin: number;
@@ -163,27 +158,27 @@ export function moduleLockedWrites(
 			});
 		// Every path starts at one of these, also those of the functions in this one.
 		if (paths.every((path) => path === undefined)) continue;
-		const rows = boundaries?.get(written.body);
 		let facts = lockedFrames.get(written.body);
 		// A detached body can keep its code while one of its outer names changes meaning.
 		if (
 			facts === undefined ||
-			facts.boundaries !== rows ||
 			facts.outer.length !== paths.length ||
 			!facts.outer.every((path, slot) => path === paths[slot])
 		) {
-			const walk = new LockedWalk(reader, paths, rows, source, origin);
+			const walk = new LockedWalk(reader, paths);
 			walk.run();
 			const { writes, children } = walk;
-			facts = { outer: paths, boundaries: rows, writes, children };
+			facts = { outer: paths, writes, children };
 			lockedFrames.set(written.body, facts);
 		}
 		if (facts.writes.length > 0) {
-			const rows = new Map(sites!.get(written.body)!.map((row) => [row[0], row]));
-			for (const { target, pc } of facts.writes) {
-				const [, start, end] = rows.get(pc)!;
-				writes.push({ target, start: origin + start, end: origin + end });
-			}
+			const firsts = firstOperations(reader, facts.writes);
+			for (const [index, { target, pc }] of facts.writes.entries())
+				writes.push({
+					target,
+					pc,
+					start: startOfWrite(reader, pc, firsts[index]!, source, origin),
+				});
 		}
 		for (const child of facts.children)
 			frames.push({
@@ -193,11 +188,55 @@ export function moduleLockedWrites(
 			});
 	}
 	// In the order of the source, so a write comes before those in the value that it writes.
-	writes.sort((left, right) => left.start - right.start || right.end - left.end);
+	writes.sort((left, right) => left.start - right.start || right.pc - left.pc);
 	return writes.map(({ target, start }) => {
 		const { line, column } = locate(program.lineStarts, start);
 		return { line, column: column + 1, target };
 	});
+}
+
+/**
+ * Where the write at `pc` starts in the source: with an operator in front, or else with what it
+ * writes to, which is at `first`.
+ */
+function startOfWrite(
+	reader: BodyReader,
+	pc: number,
+	first: number,
+	source: string,
+	origin: number,
+): number {
+	switch (moduleOpAt(reader, pc)) {
+		case HirOp.WriteBinding:
+		case HirOp.SetBinding:
+		case HirOp.UpdateBinding:
+		case HirOp.DeleteBinding:
+		case HirOp.DeleteProperty:
+			return origin + reader.position;
+	}
+	reader.seek(first);
+	const target = origin + reader.position;
+	return moduleOpAt(reader, pc - 1) === HirOp.PrefixUpdate
+		? source.lastIndexOf(reader.operand === 1 ? "++" : "--", target)
+		: target;
+}
+
+/** For each write, which are in order, the first of the operations that give it what it takes. */
+function firstOperations(
+	reader: BodyReader,
+	writes: LockedFrame["writes"],
+): ReadonlyArray<number> {
+	const starts: Array<number> = [];
+	const found: Array<number> = [];
+	for (let pc = 0; found.length < writes.length; pc++) {
+		const operation = OPERATIONS[moduleOpAt(reader, pc)]!;
+		const height = Math.max(0, starts.length - popsOf(operation, reader.operand));
+		const first = starts[height] ?? pc;
+		if (pc === writes[found.length]!.pc) found.push(first);
+		starts.length = height;
+		for (let push = 0; push < operation.pushes; push++) starts.push(first);
+	}
+	return found;
 }
 
 /** Whether the operation at `end` is the `EndLogical` of `&&=`, `||=` or `??=`. */
@@ -227,32 +266,19 @@ class LockedWalk {
 	readonly children: Array<LockedFrame["children"][number]> = [];
 	readonly #reader: BodyReader;
 	readonly #outer: ReadonlyArray<string | undefined>;
-	readonly #boundaries: ReadonlyArray<StatementBoundary> | undefined;
-	readonly #source: string;
-	readonly #origin: number;
 	readonly #stack: Array<Value> = [];
 	readonly #links: Array<string | undefined> = [];
 	readonly #guards: Array<Guard> = [];
-	readonly #regions: Array<number> | undefined;
-	#siblingsByStart: Map<number, StatementBoundary> | undefined;
-	#listEnds: Map<number, number> | undefined;
-	#mutedList = -1;
+	/** Per region around the current operation: where it starts and ends. */
+	readonly #regions: Array<number> = [];
+	/** Until where nothing runs, and where the statement in the source is that has it so. */
 	#mutedUntil = -1;
+	#mutedFrom = 0;
 	#skipped = 0;
 
-	constructor(
-		reader: BodyReader,
-		outer: ReadonlyArray<string | undefined>,
-		boundaries: ReadonlyArray<StatementBoundary> | undefined,
-		source: string,
-		origin: number,
-	) {
+	constructor(reader: BodyReader, outer: ReadonlyArray<string | undefined>) {
 		this.#reader = reader;
 		this.#outer = outer;
-		this.#boundaries = boundaries;
-		this.#source = source;
-		this.#origin = origin;
-		this.#regions = boundaries?.length ? [] : undefined;
 	}
 
 	run(): void {
@@ -261,10 +287,8 @@ class LockedWalk {
 		const regions = this.#regions;
 		while (reader.next()) {
 			const { op, operand, pc } = reader;
-			if (regions !== undefined) {
-				while (regions.length > 0 && regions.at(-1)! <= pc) regions.length -= 2;
-				if (OPERATIONS[op]!.operand === OperandKind.span) regions.push(pc, pc + operand);
-			}
+			while (regions.length > 0 && regions.at(-1)! <= pc) regions.length -= 2;
+			if (OPERATIONS[op]!.operand === OperandKind.span) regions.push(pc, pc + operand);
 			switch (op) {
 				case HirOp.Link:
 					this.#links.push(this.#pathOf(operand));
@@ -272,8 +296,7 @@ class LockedWalk {
 				case HirOp.ReadBinding:
 				case HirOp.ProbeBinding:
 				case HirOp.BindingTarget:
-				case HirOp.CalleeBinding:
-				case HirOp.EscapedCalleeBinding: {
+				case HirOp.CalleeBinding: {
 					const path = this.#pathOf(operand);
 					stack.push(
 						path === undefined
@@ -437,10 +460,13 @@ class LockedWalk {
 		const reader = this.#reader;
 		const { position } = reader;
 		const outer = this.#links.splice(0);
-		// A direct sibling function declaration is visible before the guard runs.
 		let visible = pc >= this.#mutedUntil;
-		if (!visible && this.#siblingsByStart?.get(position)?.[0] === this.#mutedList) {
-			visible = moduleOpAt(reader, pc + 1) === HirOp.DeclareFunction;
+		if (!visible) {
+			// It is there from the start of its block on, which can be before the guard runs.
+			visible =
+				moduleOpAt(reader, pc + 1) === HirOp.DeclareFunction &&
+				(reader.isOwnLocal(reader.operand) ||
+					reader.localScope(reader.operand) < this.#mutedFrom);
 			reader.seek(pc);
 		}
 		if (this.#skipped === 0 && visible) this.children.push({ index, position, outer });
@@ -449,7 +475,7 @@ class LockedWalk {
 
 	#leave(): void {
 		const guard = this.#guards.at(-1);
-		if (guard?.test === true && !guard.skipped && this.#regions?.at(-2) === guard.start)
+		if (guard?.test === true && !guard.skipped && this.#regions.at(-2) === guard.start)
 			guard.leaves = true;
 		this.#pop();
 	}
@@ -525,32 +551,13 @@ class LockedWalk {
 			this.#muteRest(guard, pc);
 	}
 
-	/** What follows a branch that always leaves its list of statements doesn't run. */
+	/** What follows a branch that always leaves doesn't run, up to where the region around it ends. */
 	#muteRest(guard: Guard, pc: number): void {
 		const reader = this.#reader;
-		if (this.#siblingsByStart === undefined) {
-			this.#siblingsByStart = new Map();
-			this.#listEnds = new Map();
-			const boundaries = this.#boundaries!;
-			for (const row of boundaries) {
-				const [list, start, , , to] = row;
-				if (list < 0 || this.#source[this.#origin + list] !== "{") continue;
-				this.#siblingsByStart.set(start, row);
-				this.#listEnds.set(list, Math.max(to, this.#listEnds.get(list) ?? 0));
-			}
-		}
+		this.#mutedUntil = this.#regions.at(-1) ?? Infinity;
 		reader.seek(guard.start);
-		const row = this.#siblingsByStart.get(reader.position);
+		this.#mutedFrom = reader.position;
 		reader.seek(pc);
-		if (row?.[4] !== pc + 1) return;
-		const enclosing = this.#regions?.at(-2);
-		if (enclosing !== undefined && !this.#siblingsByStart.has(row[0])) {
-			const staticBody = moduleOpAt(reader, enclosing) === HirOp.Static;
-			reader.seek(pc);
-			if (staticBody) return;
-		}
-		this.#mutedList = row[0];
-		this.#mutedUntil = this.#listEnds!.get(this.#mutedList)!;
 	}
 
 	#endChoice(op: number, pc: number): void {

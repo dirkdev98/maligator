@@ -95,7 +95,6 @@ export function rejectDynamicCode(
 function isCalledByName(reader: BodyReader, callee: BodyReader, from: number): boolean {
 	switch (moduleOpAt(callee, from)) {
 		case HirOp.CalleeBinding:
-		case HirOp.EscapedCalleeBinding:
 		case HirOp.EvalCallee:
 			return true;
 		case HirOp.ReadBinding:

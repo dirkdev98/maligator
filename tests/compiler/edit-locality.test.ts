@@ -121,17 +121,6 @@ describe("the record of a version", () => {
 			expect(() => verifyFunction(written, names)).not.toThrow();
 	});
 
-	test("keeps what a parse says of a body with that body", () => {
-		const before = accepted(HARBOUR, { statementBoundaries: true });
-		const { parsed } = decodeResident(encodeResident(before), new NameTable(0));
-		const rowsOf = ({ functions, program, statementBoundaries }: ParsedProgram) =>
-			[program, ...functions, ...functions.flatMap(({ functions }) => functions)].map(
-				({ body }) => statementBoundaries!.get(body),
-			);
-		expect(rowsOf(before.parsed)).not.toContain(undefined);
-		expect(rowsOf(parsed)).toEqual(rowsOf(before.parsed));
-	});
-
 	test("doesn't tell which worker made it", () => {
 		const first = encodeResident(accepted(HARBOUR, { names: new NameTable(1) }));
 		const second = encodeResident(accepted(HARBOUR, { names: new NameTable(7) }));
@@ -581,6 +570,86 @@ export function count(x) {
 		});
 	});
 
+	describe.each(["memory", "the store"] as const)(
+		"with 130 functions that have a name in them, from %s",
+		(from) => {
+			const others = Array.from(
+				{ length: 128 },
+				(_, index) => `function read${index}(o) {\n\treturn o.status + ${index};\n}\n`,
+			).join("");
+			const own = "function own(status) {\n\treturn status;\n}\n";
+			const asks = "function asks() {\n\treturn typeof status;\n}\n";
+			const text = `${others}${own}${asks}export { read0, own, asks };\n`;
+
+			test.each([
+				["a constant", "const status = 1;\n"],
+				["a variable", "let status = 1;\n"],
+				["a function", "function status() {}\n"],
+				["an import", 'import { status } from "./dock.js";\n'],
+			])("lowers only what uses %s that is added with it", (_, added) => {
+				for (const [before, after] of [
+					[text, text + added],
+					[text + added, text],
+				] as const) {
+					const { outline, rebound, work } = edited(from, before, after);
+					expect(outline).toEqual(clean(after));
+					expect(rebound).toBe(1);
+					expect(work).toMatchObject({ parsed: Number(after.includes("status() {}")) });
+				}
+			});
+
+			test.each([
+				["a name of a function", "status"],
+				["a constant that nothing uses", "tide"],
+			])("lowers none for a write to a local variable with %s", (_, name) => {
+				const before = `${text}export function set() { let ${name}; ${name} = 1; }\n`;
+				const after = before.replace("= 1", "= 2");
+				const { outline, rebound, work } = edited(from, before, after);
+				expect(outline).toEqual(clean(after));
+				expect(rebound).toBe(0);
+				expect(work).toMatchObject({ parsed: 1, lowered: 1 });
+			});
+		},
+	);
+
+	describe.each(["memory", "the store"] as const)(
+		"parses no function again for text that only looks like code, from %s",
+		(from) => {
+			const others = Array.from(
+				{ length: 128 },
+				(_, index) => `function read${index}(o) {\n\treturn o.x + ${index};\n}\n`,
+			).join("");
+			const text = `${others}export { read0 };\n`;
+
+			test.each([
+				"// var ||",
+				"// if Map =",
+				"// eval(",
+				'// (function (x) { x[x["A"] = 0] = "A" })(x || (x = {}))',
+				"// Object.defineProperty(Math, 'x')",
+				"// \\u0061 \\x61",
+				"// this arguments new.target",
+				"'var ||';",
+				"/* import.meta require module.createRequire */",
+				"// <T>(x: T) => enum namespace",
+			])("%s", (added) => {
+				const after = `${text}${added}\n`;
+				const { outline, rebound, work } = edited(from, text, after);
+				expect(outline).toEqual(clean(after));
+				expect(work).toMatchObject({ parsed: 0, reused: 128 });
+				expect(rebound).toBe(0);
+			});
+
+			test("nor for code that has any of it", () => {
+				const after = `${text}var kind = o || {};\nif (kind) Map = kind;\n`;
+				const { outline, work } = edited(from, text, after);
+				expect(outline).toEqual(clean(after));
+				expect(outline.lockedWrites).toHaveLength(1);
+				expect(work).toMatchObject({ parsed: 0, reused: 128 });
+			});
+		},
+	);
+
 	// The check that sees to each edit, taken away.
 	const ignoreText = () =>
 		void vi.spyOn(ResidentBodies.prototype, "isSame").mockReturnValue(true);
@@ -1015,7 +1084,7 @@ export function moor(ship: Ship): boolean | Flag {
 		},
 	);
 
-	describe("in a module whose statements the analysis asks for", () => {
+	describe("in a module with an enum and writes to built-ins", () => {
 		const tides = `var Tide;
 (function (Tide) {
 	Tide[Tide["Low"] = 0] = "Low";
@@ -1047,19 +1116,6 @@ export { Tide, seal, open, count };
 				expect(work).toMatchObject({ parsed: 1, reused: 3, lowered: 1 });
 			},
 		);
-
-		test("finds another write if the stored version lost the statements of a function", () => {
-			const old = compile(participant(), tides, { store: true });
-			const store = new Store(root);
-			const module = decodeResident(store.readBlob(blobOf(old))!, new NameTable(0));
-			const [seal] = module.parsed.functions;
-			const lost = new Map(module.parsed.statementBoundaries).set(seal!.body, []);
-			const parsed = { ...module.parsed, statementBoundaries: lost };
-			const { digest } = store.putBlob(encodeResident({ ...module, parsed }));
-			store.putRecord("bodies", old.key, { blob: digest });
-			const { outline } = compile(participant(), after, { stored: old.key }, old);
-			expect(outline.lockedWrites).toHaveLength(2);
-		});
 	});
 
 	test("reads no operation of the functions that stay", () => {

@@ -1,36 +1,26 @@
-import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
-import { NameTable } from "../../src/compiler/frontend/names.ts";
-import { parseProgram } from "../../src/compiler/frontend/parser.ts";
-import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
-import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import type { RunningGoal } from "./syntax-running.ts";
-
 interface Span {
 	readonly start: number;
 	readonly end: number;
 }
 
-export function statementSpans(goal: RunningGoal, text: string): ReadonlyArray<Span> {
-	const parsed = parseProgram(text, {
-		goal: goal === "module" ? "module" : "script",
-		commonJS: goal === "commonjs",
-		names: new NameTable(0),
-		statementBoundaries: true,
-	});
-	if (parsed instanceof Rejection) return [];
+/**
+ * What can be a statement of `text`, by its brackets and semicolons only. Who takes one out sees
+ * whether a program is left, so a wrong one costs no more than a try.
+ */
+export function statementSpans(text: string): ReadonlyArray<Span> {
 	const spans: Array<Span> = [];
-	const bodies: Array<readonly [written: FunctionHir, origin: number]> = [
-		[parsed.program, 0],
-	];
-	for (const [{ body, functions }, origin] of bodies) {
-		for (const [, start, end] of parsed.statementBoundaries?.get(body) ?? [])
-			spans.push({ start: origin + start, end: origin + end });
-		for (const child of functions) {
-			// The parser records each nested function's origin in source coordinates.
-			const { start, end } = child as ParsedFunction;
-			spans.push({ start, end });
-			bodies.push([child, start]);
+	/** Per open bracket, and before those for the program: where the next statement in it starts. */
+	const starts = [0];
+	for (const { 0: token, index } of text.matchAll(TOKENS)) {
+		const end = index + token.length;
+		if ("([{".includes(token)) starts.push(end);
+		else if (")]}".includes(token)) {
+			const start = starts.length > 1 ? starts.pop()! : 0;
+			if (start < index) spans.push({ start, end: index });
 		}
+		if (token !== ";" && token !== "}") continue;
+		spans.push({ start: starts.at(-1)!, end });
+		starts[starts.length - 1] = end;
 	}
 	return spans;
 }

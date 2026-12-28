@@ -16,7 +16,6 @@ import type { FamilyInputs } from "../compiler/facts.ts";
 import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
-import { retainParserSourceFacts } from "../compiler/frontend/parser.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
@@ -403,7 +402,6 @@ export class JobHandler {
 			} = parseModuleGoal(id, source, request.goal, names, {
 				aliases: options.aliases,
 				directEval: options.evalPolicy === true,
-				mutablePrimordials: options.mutablePrimordials,
 				frontend,
 				before: before?.module,
 			});
@@ -476,7 +474,6 @@ export class JobHandler {
 			const bytes = this.#store.readBlob(stored.blob);
 			if (bytes === undefined) return undefined;
 			const module = decodeResident(bytes, new NameTable(0));
-			retainParserSourceFacts(module.parsed);
 			if (frontend) frontend.bodies().restoredBodies += module.parsed.functions.length;
 			return { module, isRestored: true, storedAs, texts: stored.texts };
 		} catch {

@@ -4,10 +4,7 @@ import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
-import type {
-	ParsedFunction,
-	ParsedProgram,
-} from "../../src/compiler/frontend/parser.ts";
+import type { ParsedProgram } from "../../src/compiler/frontend/parser.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
@@ -760,33 +757,6 @@ test.each([
 	],
 ])("exports a generic function without a name in `%s`", (source, left) => {
 	expect(erased(source)).toBe(left);
-});
-
-/** The statements right in the only function of a source. */
-function statementsOf(source: string): Array<string> {
-	const { functions, statementBoundaries } = parsed(source, {
-		...MODULE,
-		dialect: "typescript",
-		statementBoundaries: true,
-	});
-	const [{ body, start }] = functions as [ParsedFunction];
-	return statementBoundaries!
-		.get(body)!
-		.map(([, from, to]) => source.slice(start + from, start + to));
-}
-
-test("counts a type that leaves nothing as no statement", () => {
-	expect(
-		statementsOf(
-			"function pack(crate) { interface Crate {} crate.size = 1; type Kilos = number; ; return crate }",
-		),
-	).toEqual(["crate.size = 1;", ";", "return crate"]);
-});
-
-test("counts a type that leaves a semicolon as an empty statement", () => {
-	expect(
-		statementsOf("function pack(crate) { crate.size = 1; interface Crate {} (crate) }"),
-	).toEqual(["crate.size = 1;", "interface Crate {}", "(crate)"]);
 });
 
 test.each([

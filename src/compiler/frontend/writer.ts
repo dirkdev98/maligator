@@ -19,7 +19,6 @@ import {
 	writeConstant,
 } from "./hir.ts";
 import type { SealedBody } from "./hir.ts";
-import { fixedName } from "./names.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 
@@ -37,7 +36,6 @@ function stackChange(op: number, operand: number): number {
 }
 
 const NO_PLAN: ReadonlyArray<number> = [];
-const EMPTY = fixedName("");
 
 const PAGE_BITS = 8;
 const PAGE_MASK = (1 << PAGE_BITS) - 1;
@@ -85,7 +83,7 @@ export interface BodyWriter {
 	outersLength: number;
 	mentions: number;
 	plan: ReadonlyArray<number>;
-	/** Per name of the body: its number in the table, above whether an identifier spells it. */
+	/** Per name of the body: its number in the table. */
 	names: Int32Array<ArrayBuffer>;
 	namesLength: number;
 	/**
@@ -161,9 +159,7 @@ export function beginBody(writer: BodyWriter, name: number, start: number): void
 	// Clearing makes another table, also if there is nothing in this one.
 	if (writer.patternStarts !== undefined && writer.patternStarts.size > 0)
 		writer.patternStarts.clear();
-	// Nothing spells the name of a function that has none.
-	if (name === EMPTY) textIndex(writer, name, start);
-	else nameIndex(writer, name, start);
+	nameIndex(writer, name, start);
 }
 
 /** Starts a region with an operation at offset `position` of the module. */
@@ -269,27 +265,8 @@ export function changeOperation(writer: BodyWriter, at: number, op: HirOp): void
 	writer.words[at] = encode(op, operand);
 }
 
-/** The index in the body of the name of an identifier at `position`. */
+/** The index in the body of what the table calls `name`, for a use of it at `position`. */
 export function nameIndex(writer: BodyWriter, name: number, position: number): number {
-	const index = textIndex(writer, name, position);
-	writer.names[index]! |= 1;
-	return index;
-}
-
-/** Whether an identifier in the body spells `name`. */
-export function spellsIdentifier(writer: BodyWriter, name: number): boolean {
-	const index = indexOf(writer, name);
-	return index >= 0 && (writer.names[index]! & 1) !== 0;
-}
-
-/** Says that no identifier spells `name`, though something has a slot with it. */
-export function hideName(writer: BodyWriter, name: number): void {
-	const index = indexOf(writer, name);
-	if (index >= 0) writer.names[index]! &= ~1;
-}
-
-/** The index in the body of what the table calls `name`, for a text at `position`. */
-export function textIndex(writer: BodyWriter, name: number, position: number): number {
 	const known = indexOf(writer, name);
 	return known < 0 ? addName(writer, name, position) : known;
 }
@@ -297,14 +274,12 @@ export function textIndex(writer: BodyWriter, name: number, position: number): n
 function addName(writer: BodyWriter, name: number, position: number): number {
 	const index = writer.namesLength++;
 	if (index >= MAX_OPERAND) tooMany("names", position);
-	if (name > MAX_OPERAND >>> 1)
-		tooMany("module names", position, (MAX_OPERAND >>> 1) + 1);
 	const pages = writer.nameIndexes;
 	const at = name >>> PAGE_BITS;
 	while (pages.length <= at) pages.push(NO_PAGE);
 	if (pages[at] === NO_PAGE) pages[at] = new Int32Array(PAGE_MASK + 1);
 	if (index === writer.names.length) writer.names = grown(writer.names, index + 1);
-	writer.names[index] = name << 1;
+	writer.names[index] = name;
 	pages[at]![name & PAGE_MASK] = writer.firstIndex + index;
 	return index;
 }
@@ -315,7 +290,7 @@ export function nameText(writer: BodyWriter, index: number): string {
 
 /** What the table calls the name that is at `index` in the body. */
 export function tableName(writer: BodyWriter, index: number): number {
-	return writer.names[index]! >> 1;
+	return writer.names[index]!;
 }
 
 /**

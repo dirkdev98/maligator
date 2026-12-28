@@ -514,18 +514,6 @@ describe("a script that a running program compiles", () => {
 });
 
 describe("code of an indirect eval", () => {
-	test("a shared function in eval contributes only its written binding to the identity", () => {
-		const source = "function load() {} load()";
-		const { declarations } = lowerModule("snippet.js", "dependency", source, {
-			script: "sloppy",
-			evalCode: true,
-			evalPolicy: true,
-			digest: (bytes) => new TextDecoder().decode(bytes),
-		});
-		const body = declarations.find(({ name }) => name === MODULE_BODY)!;
-		expect(JSON.parse(body.identity)).toContainEqual([["load", null]]);
-	});
-
 	test("asks the program for the names that it shares", () => {
 		expect(
 			requiredGlobals(

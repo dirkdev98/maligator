@@ -132,6 +132,8 @@ export interface ProgramBody extends FunctionHir {
 	readonly templates?: ReadonlyArray<number>;
 	readonly topLevelAwait?: true;
 	readonly loaderSyntax?: true;
+	/** Whether sloppy code in it has a direct `eval`. */
+	readonly evals?: true;
 	readonly embedCalls?: ReadonlyArray<readonly [number, EmbedCallSpan]>;
 	/** The slots of what it declares and its closures use, also those that need no cell. */
 	readonly capturedSlots: ReadonlyArray<number>;

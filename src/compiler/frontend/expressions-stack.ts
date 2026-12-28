@@ -117,8 +117,6 @@ export const Grammar = {
 	superConstructor: 154,
 	superKey: 155,
 	superArgument: 156,
-	statementBoundary: 157,
-	endBoundaryList: 158,
 	erasedExpression: 159,
 	endErasedExpression: 160,
 	functionDirectiveTypes: 161,

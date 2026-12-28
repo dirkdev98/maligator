@@ -2,14 +2,9 @@ import { spawnSync } from "node:child_process";
 import { expect, test } from "vitest";
 import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
-import {
-	parseProgram,
-	retainParserSourceFacts,
-} from "../../src/compiler/frontend/parser.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
-import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
-import { decodeResident, encodeResident } from "../../src/driver/resident-record.ts";
 import { parsed } from "./lowering-testing.ts";
 import { DEEP_TYPE_CASES, mixedNesting, nestedTypedDefaults } from "./nesting.ts";
 
@@ -88,47 +83,6 @@ test("retains line starts through a multiline return type probed for an overload
 	expect([...program.lineStarts]).toEqual([0, 21, 37, 41, 63]);
 });
 
-test("lists empty and nested statements at their own lexical boundaries", () => {
-	const source = "function shade(value) { { value.dark = 2; } ; return value; }";
-	const { functions, statementBoundaries } = parsed(source, {
-		goal: "module",
-		names: new NameTable(0),
-		statementBoundaries: true,
-	});
-	const [written] = functions;
-	const rows = statementBoundaries!.get(written!.body)!;
-	const firstBrace = source.indexOf("{");
-	const siblings = rows.filter(([list]) => written!.start + list === firstBrace);
-	expect(
-		siblings.map(([, start, end]) =>
-			source.slice(written!.start + start, written!.start + end),
-		),
-	).toEqual(["{ value.dark = 2; }", ";", "return value;"]);
-	const [, , , from, to] = siblings[1]!;
-	expect(from).toBe(to);
-});
-
-test("keeps the complete source ranges for grouped invocations and prefix writes", () => {
-	const source =
-		'function lock() { (Object).defineProperty(Array.prototype, "next", {}); ++Array["prototype"].next; }';
-	const { functions, lockedWriteSites } = parsed(source, {
-		goal: "module",
-		names: new NameTable(0),
-		lockedWriteSites: true,
-	});
-	const [written] = functions;
-	expect(
-		lockedWriteSites!
-			.get(written!.body)!
-			.map(([, start, end]) =>
-				source.slice(written!.start + start, written!.start + end),
-			),
-	).toEqual([
-		'(Object).defineProperty(Array.prototype, "next", {})',
-		'++Array["prototype"].next',
-	]);
-});
-
 test("rejects a repeated exported var at its second written binding", () => {
 	const source = "export var parcel, parcel;";
 	const result = parseProgram(source, { goal: "module", names: new NameTable(0) });
@@ -138,39 +92,6 @@ test("rejects a repeated exported var at its second written binding", () => {
 		start: source.lastIndexOf("parcel"),
 	});
 });
-
-test.each(["from memory", "after restart"] as const)(
-	"reuses a function's source facts %s after an outside edit",
-	(storage) => {
-		const declaration =
-			'function shade(value) { (Object).defineProperty(value, "light", {}); }';
-		const source = `${declaration}\nlet marker = 0;`;
-		const edited = `${declaration}\nlet marker = 1;`;
-		const options = {
-			goal: "module",
-			names: new NameTable(0),
-			statementBoundaries: true,
-			lockedWriteSites: true,
-		} as const;
-		const prior = { text: source, options, parsed: parsed(source, options) };
-		const before =
-			storage === "after restart"
-				? decodeResident(encodeResident(prior), new NameTable(1))
-				: prior;
-		if (storage === "after restart") retainParserSourceFacts(before.parsed);
-		const resident = new ResidentBodies(before, edited, before.options);
-		const after = parsed(edited, { ...before.options, resident });
-		const body = before.parsed.functions[0]!.body;
-		expect(after.functions[0]!.body).toBe(body);
-		const originalBody = prior.parsed.functions[0]!.body;
-		expect(after.statementBoundaries!.get(body)).toEqual(
-			prior.parsed.statementBoundaries!.get(originalBody),
-		);
-		expect(after.lockedWriteSites!.get(body)).toEqual(
-			prior.parsed.lockedWriteSites!.get(originalBody),
-		);
-	},
-);
 
 test("recognizes a TypeScript arrow default that reads the surrounding new.target", () => {
 	const source = "function measure() { return (value = new.target) => value; }";
@@ -227,19 +148,6 @@ test("accepts a TypeScript optional destructuring parameter", () => {
 	);
 	verifyFunction(functions[0]!, names);
 });
-
-test.for([
-	["arguments", true],
-	['"arguments"', false],
-] as const)(
-	"a class key named %s has the written arguments binding flag",
-	([key, usesArguments]) => {
-		const {
-			functions: [written],
-		} = parsed(`function open() { return class { ${key}; }; }`);
-		expect((written!.body[Header.flags]! & BodyFlag.arguments) !== 0).toBe(usesArguments);
-	},
-);
 
 test.for([
 	"interface Parcel {}",

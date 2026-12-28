@@ -104,9 +104,10 @@ test.each([
 		"{ return eval('row'); function /* own */ ev\\u0061l() {} }",
 		true,
 	],
-	["no block", "{ return eval('row'); }", false],
+	["no block, for a call in one", "{ return eval('row'); }", true],
+	["no block, for a call beside it", "return eval('row');", false],
 ])(
-	"a call of a constant `eval` is direct if a function has the name in %s",
+	"whether a call of a constant `eval` is direct, with a function of that name in %s",
 	(_, body, isDirect) => {
 		const source = `function open(other) { const eval = () => 0; ${body} }`;
 		const { functions, names } = parsed(source, { ...SLOPPY, directEval: true });

@@ -284,7 +284,6 @@ export const HirOp = Object.freeze({
 	BeginParameters: 139,
 	ParameterInput: 140,
 	EndParameters: 141,
-	EscapedCalleeBinding: 142,
 	EndMethodChain: 143,
 	ArrayMethodText: 144,
 	RuntimeRegExp: 145,
@@ -702,10 +701,6 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	BeginParameters: effect(0, 0, OperandKind.integer),
 	ParameterInput: value(OperandKind.integer),
 	EndParameters: effect(0, 0),
-	EscapedCalleeBinding: {
-		...value(OperandKind.binding),
-		takenBy: [HirOp.Call, HirOp.SpreadCall],
-	},
 	EndMethodChain: end(2, 2, HirOp.Chain),
 	ArrayMethodText: effect(1, 1),
 	RuntimeRegExp: effect(1, 1, OperandKind.name),
@@ -873,10 +868,7 @@ export const BodyFlag = {
 	parameterPatterns: 2048,
 	chainedMethod: 4096,
 	arrayMethods: 8192,
-	/**
-	 * It has `this`, `new.target` or the name `arguments`, itself or in an arrow function.
-	 * The scan conservatively counts `arguments` when it occurs as a property name.
-	 */
+	/** It uses its `this`, `new.target` or `arguments`, itself or in an arrow function. */
 	readsInvocation: 16384,
 	/** This body or one nested inside it makes a call that can be direct eval. */
 	containsDirectEval: 32768,
@@ -1219,12 +1211,7 @@ export class BodyReader {
 
 	/** The number that the table of the body has for one of its names. */
 	tableName(index: number): number {
-		return this.body[this.names + index]! >> 1;
-	}
-
-	/** Whether an identifier in the function spells the name, and not only a text or a quoted key. */
-	isIdentifier(index: number): boolean {
-		return (this.body[this.names + index]! & 1) !== 0;
+		return this.body[this.names + index]!;
 	}
 
 	name(index: number): string {
@@ -1243,7 +1230,7 @@ const NOTHING: ReadonlyArray<string> = [];
 
 /** The name that a function has itself, which is empty without one. */
 export function functionName(body: SealedBody, table: NameTable): string {
-	return table.text(body[layoutOf(body).names + body[Header.name]!]! >> 1);
+	return table.text(body[layoutOf(body).names + body[Header.name]!]!);
 }
 
 /** The names from outside the function that `body` needs an answer for, by their slot. */
@@ -1279,7 +1266,7 @@ export function detach(body: SealedBody, table: NameTable): DetachedBody {
 	);
 	const detached = Int32Array.from(body);
 	detached[Header.table] = NO_TABLE;
-	for (let at = reader.names; at < reader.constants; at++) detached[at]! &= 1;
+	detached.fill(0, reader.names, reader.constants);
 	return { body: detached, names };
 }
 
@@ -1296,7 +1283,7 @@ export function attach({ body, names }: DetachedBody, table: NameTable): SealedB
 	attached[Header.table] = table.id;
 	const { names: first } = new BodyReader(attached, table);
 	for (const [index, text] of names.entries())
-		attached[first + index] = (table.intern(text) << 1) | (attached[first + index]! & 1);
+		attached[first + index] = table.intern(text);
 	return attached;
 }
 

@@ -10,27 +10,23 @@ import { Consumers } from "./outer-uses.ts";
  */
 export type TailCalls = ReadonlyMap<number, number>;
 
-/** Which bindings of a function are about the function itself, by the operand of a use. */
-export interface OwnNames {
-	/** Whether it is spelled as the function is. */
-	readonly isSpelled: (operand: number) => boolean;
-	/** Whether it always is the function. */
-	readonly isSelf: (operand: number) => boolean;
-}
-
 /**
- * The tail calls of a strict function that is an expression, or undefined if it has none. A call
- * of something else with the name of the function counts for whether it has any, though it stays
- * a call. Screening by spelling is conservative.
+ * The tail calls of a strict function that is an expression, or undefined if it has none. `isSelf`
+ * says whether the binding that a use has for its operand always is the function itself.
  */
 export function tailCalls(
 	written: FunctionHir,
 	names: NameTable,
-	{ isSpelled, isSelf }: OwnNames,
+	isSelf: (operand: number) => boolean,
 ): TailCalls | undefined {
 	const reader = new BodyReader(written.body, names);
-	if (!mayCallItself(reader, isSpelled)) return undefined;
-	/** By the index of a call with the name of the function: where it has that. */
+	// What it reads of its invocation has to stay that of the first call. An arrow function has
+	// none of its own.
+	const invocation =
+		reader.header(Header.flags) & (BodyFlag.readsInvocation | BodyFlag.arrow);
+	if (invocation === BodyFlag.readsInvocation || !mayCallItself(reader, isSelf))
+		return undefined;
+	/** By the index of a call of the function: where it has the name of that. */
 	const calls = new Map<number, number>();
 	/** By the operation that ends a region of a value: the one that starts it. */
 	const starts = new Map<number, number>();
@@ -40,7 +36,7 @@ export function tailCalls(
 		const { op, operand, pc } = reader;
 		switch (op) {
 			case HirOp.CalleeBinding:
-				if (!isSpelled(operand)) break;
+				if (!isSelf(operand)) break;
 				consumers.seek(reader);
 				if (reader.op === HirOp.Call) calls.set(reader.pc, pc);
 				reader.seek(pc);
@@ -58,7 +54,6 @@ export function tailCalls(
 	}
 	if (calls.size === 0) return undefined;
 
-	let isLoop = false;
 	const tails = new Map<number, number>();
 	for (const end of returns) {
 		reader.seek(end);
@@ -73,10 +68,7 @@ export function tailCalls(
 			else if (reader.op === HirOp.EndChoose) {
 				add(starts.get(pc)! - 1);
 				add(pc - 1);
-			} else if (calls.has(pc)) {
-				isLoop = true;
-				markAround(values, index);
-			}
+			} else if (calls.has(pc)) markAround(values, index);
 		}
 
 		function markAround(
@@ -84,35 +76,26 @@ export function tailCalls(
 			call: number,
 		): void {
 			let { pc, around } = values[call]!;
-			const callee = calls.get(pc)!;
-			reader.seek(callee);
-			let isTail = isSelf(reader.operand);
-			if (isTail) for (const at of [pc, callee]) tails.set(at, position);
+			for (const at of [pc, calls.get(pc)!]) tails.set(at, position);
 			while (around >= 0) {
 				({ pc, around } = values[around]!);
-				reader.seek(pc);
-				// Only a region returns the value itself that something else in it has.
-				if (reader.op === HirOp.Comma && !isTail) continue;
 				if (tails.has(pc)) break;
-				isTail = true;
 				for (let at: number | undefined = pc; at !== undefined; at = starts.get(at))
 					tails.set(at, position);
 			}
 		}
 	}
-	// What it reads of its invocation has to stay that of the first call. An arrow function has
-	// none of its own.
-	const invocation =
-		reader.header(Header.flags) & (BodyFlag.readsInvocation | BodyFlag.arrow);
-	return isLoop && invocation !== BodyFlag.readsInvocation ? tails : undefined;
+	return tails.size > 0 ? tails : undefined;
 }
 
-/** Whether anything in the function has its name, which saves the look at each operation. */
-function mayCallItself(reader: BodyReader, isSpelled: OwnNames["isSpelled"]): boolean {
+/** Whether the function has itself for one of its bindings, which saves the look at its code. */
+function mayCallItself(
+	reader: BodyReader,
+	isSelf: (operand: number) => boolean,
+): boolean {
 	const locals = reader.header(Header.locals);
 	if (locals > 0 && reader.localKind(locals - 1) === LocalKind.self) return true;
-	for (let slot = 0; slot < locals; slot++) if (isSpelled(slot)) return true;
 	for (let slot = 0; slot < reader.header(Header.outers); slot++)
-		if (isSpelled(~slot)) return true;
+		if (isSelf(~slot)) return true;
 	return false;
 }

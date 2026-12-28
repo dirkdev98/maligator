@@ -1025,7 +1025,6 @@ export function moduleLoaders(
 				case HirOp.ReadBinding:
 				case HirOp.PeekBinding:
 				case HirOp.CalleeBinding:
-				case HirOp.EscapedCalleeBinding:
 					give(read(binding(reader, frame, operand), at), at);
 					break;
 				case HirOp.Link:

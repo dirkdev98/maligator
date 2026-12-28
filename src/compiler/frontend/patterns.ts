@@ -609,7 +609,6 @@ export function patternText(reader: BodyReader, last: number): string | undefine
 		if (
 			op === HirOp.ReadBinding ||
 			op === HirOp.CalleeBinding ||
-			op === HirOp.EscapedCalleeBinding ||
 			op === HirOp.EvalCallee ||
 			op === HirOp.This ||
 			op === HirOp.DerivedThis

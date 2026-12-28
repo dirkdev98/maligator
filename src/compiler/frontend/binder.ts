@@ -1023,15 +1023,6 @@ export class Binder {
 		);
 	}
 
-	/** Whether the innermost function has a use of `name` that waited, even if that has a slot by now. */
-	hasUse(name: number): boolean {
-		const waiting = this.#waiting;
-		const from = this.#waitingBefore[this.#level]!;
-		for (let index = from; index < waiting.length; index += WAITING_LENGTH)
-			if (waiting.values[index] === name) return true;
-		return false;
-	}
-
 	/** The slot of `name` if the innermost function has declared it around the current token. */
 	ownSlot(name: number): number {
 		const row = this.#rowOf(name);

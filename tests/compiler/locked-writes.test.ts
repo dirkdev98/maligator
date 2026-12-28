@@ -94,6 +94,11 @@ test.each([
 	expect(reported(text)).toEqual([]);
 });
 
+test("reports each of very many writes in one body, without a search from its start", () => {
+	const writes = Array.from({ length: 20_000 }, (_, line) => `${line + 1}:1 Math.max`);
+	expect(reported("Math.max = null;\n".repeat(writes.length))).toEqual(writes);
+});
+
 test("reports nothing for a package or a program with mutable built-ins", () => {
 	const text = "Math.random = () => 4;";
 	expect(reported(text, { id: "node_modules/example/index.js" })).toEqual([]);

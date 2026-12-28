@@ -24,7 +24,7 @@ test("keeps the complete default export in a lifted arrow's identity", () => {
 test("a guarded block skips its unreachable write and reports writes in reachable siblings", () => {
 	const text = `
 export function pick() {
-	{
+	if (open) {
 		if (Math.random) { return; }
 		Math.random = replacement;
 		function install() { Array.isArray = replacement; }
@@ -45,7 +45,7 @@ export function pick() {
 
 test("resolves a reused function's locked write against the current module scope", () => {
 	const text = "export function install() { Math.random = replacement; }";
-	const options = { ...MODULE, lockedWriteSites: true, names: new NameTable(0) };
+	const options = { ...MODULE, names: new NameTable(0) };
 	const before = parsed(text, options);
 	const revised = `const Math = chooser();\n${text}`;
 	const resident = new ResidentBodies(

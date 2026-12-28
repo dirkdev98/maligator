@@ -41,7 +41,6 @@ import {
 	sealBody,
 	settle,
 	takeBack,
-	textIndex,
 	turnRegion,
 } from "../../src/compiler/frontend/writer.ts";
 import type { BodyWriter } from "../../src/compiler/frontend/writer.ts";
@@ -600,7 +599,6 @@ describe("the lowerer takes what the validator accepts:", () => {
 		HirOp.BeginParameters,
 		HirOp.ParameterInput,
 		HirOp.EndParameters,
-		HirOp.EscapedCalleeBinding,
 		HirOp.Pattern,
 		HirOp.PatternSource,
 		HirOp.EndPattern,
@@ -782,7 +780,7 @@ describe("the lowerer takes what the validator accepts:", () => {
 		[
 			"a template with a substitution",
 			(writer, names) => {
-				const text = textIndex(writer, names.intern(""), 1);
+				const text = nameIndex(writer, names.intern(""), 1);
 				openRegion(writer, HirOp.Template, 1);
 				emit(writer, HirOp.TemplateText, text, 1);
 				openRegion(writer, HirOp.TemplateExpression, 1);

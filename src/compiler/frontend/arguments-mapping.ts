@@ -3,7 +3,6 @@ import {
 	BodyReader,
 	Header,
 	HirOp,
-	isLexical,
 	LocalKind,
 	OperandKind,
 	OPERATIONS,
@@ -11,6 +10,7 @@ import {
 } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { NameTable } from "./names.ts";
+import { eachLink } from "./outer-uses.ts";
 
 /** What the code around a function says of the built-in functions that it uses. */
 export interface ArgumentBuiltins {
@@ -33,8 +33,8 @@ interface Reached {
  * an element of that in a parameter. If neither can, the parameters need no cells for the object
  * to point to, and it holds nothing but the incoming values.
  *
- * The spelling check is conservative when a local binding shadows a parameter, so it only makes the
- * answer more careful:
+ * What has the object is told by name, so another variable of that name only makes the answer more
+ * careful:
  * - The only thing read of `arguments`, or of a variable that starts out as it, is the length,
  *   which no write to a parameter changes.
  * - Otherwise no parameter is written, and it is only read by element or name. With built-ins
@@ -51,9 +51,7 @@ export function sharesParameters(
 	const own = new BodyReader(written.body, names);
 	const count = own.header(Header.parameters);
 	if (count === 0) return false;
-	const parameters = new Set<number>();
-	for (let slot = 0; slot < count; slot++)
-		parameters.add(own.tableName(own.localName(slot)));
+	const isParameter = (operand: number) => operand >= 0 && operand < count;
 	const object = names.intern("arguments");
 	const array = names.intern("Array");
 	const aliases = new Set([object]);
@@ -63,19 +61,8 @@ export function sharesParameters(
 	let bindsArray = !hasArray;
 	for (const { body, isNested, sharesArguments } of reached) {
 		const reader = new BodyReader(body, names);
-		const formals = reader.header(Header.parameters);
-		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
-			const name = reader.tableName(reader.localName(slot));
-			if (name === array) bindsArray = true;
-			if (!isNested || !parameters.has(name)) continue;
-			isCaptured = true;
-			const kind = reader.localKind(slot);
-			const isVariable = kind === LocalKind.variable && slot >= formals;
-			isWritten ||= isVariable || (kind !== LocalKind.self && FUNCTIONS.has(kind));
-		}
-		if (isNested)
-			for (let slot = 0; slot < reader.header(Header.outers); slot++)
-				isCaptured ||= parameters.has(reader.tableName(reader.outerName(slot)));
+		for (let slot = 0; slot < reader.header(Header.locals); slot++)
+			bindsArray ||= reader.tableName(reader.localName(slot)) === array;
 		let isObject = false;
 		let isOwnObject = false;
 		let inParameters = false;
@@ -83,9 +70,8 @@ export function sharesParameters(
 			const { op, operand } = reader;
 			const name = bindingOf(reader);
 			if (op === HirOp.InitializeBinding && isObject) {
-				// The initializer can target the parameter itself or an alias in an inner scope.
-				// In either case the initializer alone doesn't say how the object will be used.
-				if (parameters.has(name)) {
+				// The initializer alone doesn't say how the object will be used.
+				if (!isNested && isParameter(operand)) {
 					if (isOwnObject) return true;
 				} else aliases.add(name);
 			}
@@ -100,12 +86,16 @@ export function sharesParameters(
 			isObject = readsObject || (isObject && keepsValue);
 			if (op === HirOp.BeginParameters) inParameters = true;
 			else if (op === HirOp.EndParameters) inParameters = false;
-			if (!parameters.has(name)) continue;
-			const isDeclared =
-				(op === HirOp.InitializeBinding || op === HirOp.DeclareFunction) &&
-				!inParameters &&
-				!isLexical(reader.localKind(operand));
-			isWritten ||= isDeclared || WRITES.has(op);
+			if (isNested) continue;
+			if (op === HirOp.Function)
+				eachLink(reader, written.functions[operand]!, (outer, isAssigned) => {
+					if (!isParameter(outer)) return;
+					isCaptured = true;
+					isWritten ||= isAssigned;
+				});
+			if (name < 0 || !isParameter(operand)) continue;
+			const isDeclared = op === HirOp.InitializeBinding || op === HirOp.DeclareFunction;
+			isWritten ||= (isDeclared && !inParameters) || WRITES.has(op);
 		}
 	}
 	let lastRead = -1;
@@ -148,7 +138,7 @@ export function sharesParameters(
 			if (LOOPS.has(op)) loops++;
 			else if (LOOP_ENDS.has(op)) loops--;
 			const name = bindingOf(reader);
-			if (!isNested && name >= 0 && parameters.has(name)) {
+			if (!isNested && name >= 0 && isParameter(operand)) {
 				if (op !== HirOp.InitializeBinding) lastRead = pc;
 				else lastDeclared = Math.max(lastDeclared, reader.localPosition(operand));
 			}
