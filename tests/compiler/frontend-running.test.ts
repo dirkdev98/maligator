@@ -30,6 +30,18 @@ describe("the records of a program do what V8 does", () => {
 	});
 
 	test.each([
+		[
+			"a function declaration that reads it",
+			"let a = 1; function f() { return a; } t(f());",
+		],
+		["a method that assigns it", "let a; class C { m() { a = 1; } } new C().m(); t(a);"],
+	])("where a variable of an `eval` is shared with %s", (_, source) => {
+		const trace = ["1", "undefined"];
+		expect(traceOfRecords("eval", source)).toStrictEqual(trace);
+		expect(traceInEngine("eval", source)).toStrictEqual(trace);
+	});
+
+	test.each([
 		"{ (() => a); var b = a; const a = a }",
 		"{ (() => a); var [b = a] = []; let a = b }",
 	])("where captured bindings start from each other: %s", (source) => {

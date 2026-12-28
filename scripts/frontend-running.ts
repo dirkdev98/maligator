@@ -104,7 +104,7 @@ unoptimized records of the frontend do. Exits with 1 when one differs.
   --seed <n>       First seed (default 1).
   --count <n>      How many programs (default 20000).
   --seconds <n>    Stops after this time (default 45).
-  --goal <goal>    function, suspending, module, commonjs or script (default all).
+  --goal <goal>    function, suspending, module, commonjs, script or eval (default all).
   --most <n>       How many differences to reduce (default 8).
   --print          Shows the program and both traces of the first seed.`);
 		return;

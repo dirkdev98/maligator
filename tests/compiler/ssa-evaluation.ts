@@ -653,10 +653,13 @@ export function evaluateFile(
 	}
 }
 
-/** Declares what a script does on the global object, and tells it which functions in blocks do. */
+/**
+ * Declares what a script or an `eval` does on the global object, and tells it with `allow` which
+ * functions in blocks do.
+ */
 function declareInScript(
-	cells: Map<number, unknown>,
 	declared: ReadonlyArray<unknown>,
+	allow: (name: string, value: unknown) => void,
 ): void {
 	for (let at = 0; at < declared.length; at += 3) {
 		const [kind, name, value] = declared.slice(at) as [number, string, unknown];
@@ -669,7 +672,7 @@ function declareInScript(
 				enumerable: true,
 				configurable: true,
 			});
-		if (kind === ScriptDeclaration.blockFunction) cells.set(value as number, true);
+		if (kind === ScriptDeclaration.blockFunction) allow(name, value);
 	}
 }
 
@@ -946,7 +949,16 @@ class Evaluation {
 						const { name } = RUNTIME[a]!;
 						if (name === "scriptDeclarations") {
 							const [, ...declared] = list();
-							return declareInScript(this.#module!.cells, declared);
+							const { cells } = this.#module!;
+							return declareInScript(declared, (_, flag) => {
+								cells.set(flag as number, true);
+							});
+						}
+						if (name === "evalDeclarations") {
+							const [allowed, ...declared] = list();
+							return declareInScript(declared, (declaredName) => {
+								Reflect.set(allowed as object, declaredName, true);
+							});
 						}
 						if (name === "directEval") {
 							const [text, isSpread, layout, live] = list();

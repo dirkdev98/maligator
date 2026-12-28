@@ -211,6 +211,13 @@ export function traceInEngine(goal: RunningGoal, source: string): ReadonlyArray<
 			const context = createContext({});
 			return isolated(source, () => void script.runInContext(context), context);
 		}
+		case "eval": {
+			// Text that is no program has to throw here, and not while it runs.
+			void new Script(source);
+			const context = createContext({});
+			const run = runInContext("(text) => { (0, eval)(text); }", context) as Helper;
+			return isolated(source, () => run(source), context);
+		}
 	}
 }
 
@@ -220,6 +227,7 @@ const FILES = {
 	module: "written.mjs",
 	commonjs: "written.cjs",
 	script: "written.js",
+	eval: "written.js",
 };
 
 /** Evaluates a script while another one runs, whose end is what jobs wait for. */
@@ -230,10 +238,12 @@ const inWaiting = runInContext("(script) => (0, eval)(script)", waiting) as (
 /** The observable trace of a program evaluated from its lowered records. */
 export function traceOfRecords(goal: RunningGoal, source: string): ReadonlyArray<string> {
 	const isFunction = goal === "function" || goal === "suspending";
-	const isScript = isFunction || goal === "script";
+	const isEval = goal === "eval";
+	const isScript = isFunction || isEval || goal === "script";
 	const module = lowerModule(FILES[goal], "dependency", source, {
 		...analyzeOptions(isScript ? "sloppy" : goal),
-		...(isFunction && { evalPolicy: true }),
+		...((isFunction || isEval) && { evalPolicy: true }),
+		...(isEval && { evalCode: true }),
 	});
 	const { declarations } = module;
 	if (isFunction) {

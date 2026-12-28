@@ -37,6 +37,7 @@ export const RUNNING_GOALS = [
 	"module",
 	"commonjs",
 	"script",
+	"eval",
 ] as const;
 export type RunningGoal = (typeof RUNNING_GOALS)[number];
 

@@ -1146,7 +1146,8 @@ node --experimental-vm-modules scripts/frontend-running.ts --seed 42 --goal susp
 ```
 
 The goals are `function`, `suspending` for generators and `async` functions, `module`,
-`commonjs` and `script`; without `--goal` it takes turns. A finding is reduced using source ranges from the parser and saved with the seed and
+`commonjs`, `script` and `eval` for the text of an indirect `eval`; without `--goal` it takes
+turns. A finding is reduced using source ranges from the parser and saved with the seed and
 both traces under `.cache/frontend-running/`. The run exits with 1. [`frontend-running.test.ts`](../tests/compiler/frontend-running.test.ts)
 keeps a fixed sample of each goal in the unit tests. The records come from an evaluator in
 the tests, so the optimizer and native code are left to other suites.

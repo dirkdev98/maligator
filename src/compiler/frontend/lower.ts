@@ -523,7 +523,13 @@ class FunctionLowering implements PrivateScope {
 		this.#plan =
 			moduleBody === undefined
 				? plan
-				: planInModule(plan, reader, moduleBody.skip, moduleBody.lexicalVariables);
+				: planInModule(
+						plan,
+						reader,
+						moduleBody.skip,
+						moduleBody.lexicalVariables,
+						moduleBody.script?.isEval === true,
+					);
 		this.#steps = stepsByOperation(this.#plan);
 		this.#reader = reader;
 		this.#spreadCalls =

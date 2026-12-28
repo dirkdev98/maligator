@@ -167,13 +167,16 @@ export function sealPlan(
 /**
  * The plan of the body of a module, which leaves out the statements in `skip` and treats some
  * `var`s as `lexical`: they are there from the start of the body, like those of a `let`, and that
- * is ahead of the first statement that is left.
+ * is ahead of the first statement that is left. With `makesFunctions` the body itself makes the
+ * functions that it declares, as that of an `eval` does. The plan then has the exact cells, while
+ * the place of a function in the text says nothing about when it takes a variable.
  */
 export function planInModule(
 	plan: ClosurePlan,
 	reader: BodyReader,
 	skip: ReadonlyMap<number, number>,
-	lexical?: ReadonlySet<number>,
+	lexical: ReadonlySet<number> | undefined,
+	makesFunctions: boolean,
 ): ClosurePlan {
 	const isLexical = ({ slot }: Cell) => lexical?.has(slot) === true;
 	const start = plan.steps.find(
@@ -181,7 +184,10 @@ export function planInModule(
 	);
 	const planned = [...plan.variables.filter(isLexical), ...(start?.cells ?? [])];
 	if (planned.length === 0) return plan;
-	const cells = plan.visible.length > 0 ? planned : cellsLeft(planned, reader, skip);
+	const cells =
+		makesFunctions || plan.visible.length > 0
+			? planned
+			: cellsLeft(planned, reader, skip);
 	const { functions = [] } = start ?? {};
 	const steps = plan.steps.filter((step) => step !== start);
 	if (cells.length > 0 || functions.length > 0) {
