@@ -64,17 +64,11 @@ export function dominatorTree(
 	const { blocks, blockStart, op, a, b, c } = ir;
 	// Vertices are blocks numbered from 1 in DFS preorder, so that 0 means none.
 	const number = alloc.int32(blocks);
-	const vertex = alloc.int32(blocks + 1);
-	// A vertex's DFS parent, until the last step below replaces it.
-	const idom = alloc.int32(blocks + 1);
-	// Each vertex's predecessors as a list of edge IDs: edge k out of vertex v is 2v + k.
-	const firstPredecessor = alloc.int32(blocks + 1);
-	const nextPredecessor = alloc.int32(2 * blocks + 2);
+	const rows = alloc.int32((blocks + 1) << Vertex.shift);
 	// Entries are 2 * block + the next edge to take out of it. A block leaves the stack
 	// as it takes its last edge, since nothing remains to do once that subtree is done.
 	const stack = alloc.int32(blocks);
 	number[0] = 1;
-	vertex[1] = 0;
 	stack[0] = 0;
 	let count = 1;
 	for (let depth = 1; depth > 0;) {
@@ -91,56 +85,41 @@ export function dominatorTree(
 		} else continue;
 		if (number[target] === 0) {
 			number[target] = ++count;
-			vertex[count] = target;
-			idom[count] = number[block]!;
+			rows[(count << Vertex.shift) + Vertex.block] = target;
+			rows[(count << Vertex.shift) + Vertex.idom] = number[block]!;
 			stack[depth++] = target * 2;
 		}
-		const to = number[target]!;
-		const id = number[block]! * 2 + edge;
-		nextPredecessor[id] = firstPredecessor[to]!;
-		firstPredecessor[to] = id;
+		const to = (number[target]! << Vertex.shift) + Vertex.firstPredecessor;
+		const id = (number[block]! << Vertex.shift) + Vertex.edges + edge;
+		rows[id] = rows[to]!;
+		rows[to] = id;
 	}
 
-	// The forest of processed vertices: `ancestor` links each to an ancestor, or is 0
-	// at a root, and `label` holds the vertex of least semidominator on that path.
-	const semi = alloc.int32(count + 1);
-	const label = alloc.int32(count + 1);
-	const ancestor = alloc.int32(count + 1);
-	/**
-	 * Links each vertex on the path from `v` up to its root to that root directly,
-	 * keeping in its `label` the vertex of least semidominator it skips, itself included.
-	 */
-	const compress = (v: number) => {
-		let top = 0;
-		for (let at = v; ancestor[ancestor[at]!] !== 0; at = ancestor[at]!) stack[top++] = at;
-		// From the root down, so that each vertex reads its already compressed ancestor.
-		while (top > 0) {
-			const at = stack[--top]!;
-			const above = ancestor[at]!;
-			if (semi[label[above]!]! < semi[label[at]!]!) label[at] = label[above]!;
-			ancestor[at] = ancestor[above]!;
-		}
-	};
 	for (let w = count; w > 1; w--) {
-		let least = idom[w]!;
-		for (let id = firstPredecessor[w]!; id !== 0; id = nextPredecessor[id]!) {
-			const v = id >>> 1;
+		const row = w << Vertex.shift;
+		const parent = rows[row + Vertex.idom]!;
+		let least = parent;
+		for (let id = rows[row + Vertex.firstPredecessor]!; id !== 0; id = rows[id]!) {
+			const v = id >>> Vertex.shift;
 			// Only vertices after `w` are processed; any other is its own candidate.
 			let candidate = v;
-			if (ancestor[v] !== 0) {
-				compress(v);
-				candidate = semi[label[v]!]!;
+			if (rows[(v << Vertex.shift) + Vertex.ancestor] !== 0) {
+				compress(rows, stack, v);
+				const label = rows[(v << Vertex.shift) + Vertex.label]!;
+				candidate = rows[(label << Vertex.shift) + Vertex.semi]!;
 			}
 			if (candidate < least) least = candidate;
 		}
-		semi[w] = least;
-		label[w] = w;
-		ancestor[w] = idom[w]!;
+		rows[row + Vertex.semi] = least;
+		rows[row + Vertex.label] = w;
+		rows[row + Vertex.ancestor] = parent;
 	}
 	for (let w = 2; w <= count; w++) {
-		let dominator = idom[w]!;
-		while (dominator > semi[w]!) dominator = idom[dominator]!;
-		idom[w] = dominator;
+		const row = w << Vertex.shift;
+		const semi = rows[row + Vertex.semi]!;
+		let dominator = rows[row + Vertex.idom]!;
+		while (dominator > semi) dominator = rows[(dominator << Vertex.shift) + Vertex.idom]!;
+		rows[row + Vertex.idom] = dominator;
 	}
 
 	// An immediate dominator precedes the vertices it dominates in DFS preorder, so a
@@ -148,21 +127,63 @@ export function dominatorTree(
 	// its parent's next free position, kept in `label`.
 	const start = alloc.int32(blocks);
 	const end = alloc.int32(blocks);
+	const blockOf = (w: number) => rows[(w << Vertex.shift) + Vertex.block]!;
 	for (let w = count; w > 1; w--) {
-		const size = end[vertex[w]!]! + 1;
-		end[vertex[w]!] = size;
-		end[vertex[idom[w]!]!]! += size;
+		const size = end[blockOf(w)]! + 1;
+		end[blockOf(w)] = size;
+		end[blockOf(rows[(w << Vertex.shift) + Vertex.idom]!)]! += size;
 	}
 	start[0] = 1;
 	end[0] = count + 1;
-	label[1] = 2;
+	rows[(1 << Vertex.shift) + Vertex.label] = 2;
 	for (let w = 2; w <= count; w++) {
-		const block = vertex[w]!;
-		const at = label[idom[w]!]!;
-		label[idom[w]!] = at + end[block]!;
-		label[w] = at + 1;
+		const row = w << Vertex.shift;
+		const block = rows[row + Vertex.block]!;
+		const above = (rows[row + Vertex.idom]! << Vertex.shift) + Vertex.label;
+		const at = rows[above]!;
+		rows[above] = at + end[block]!;
+		rows[row + Vertex.label] = at + 1;
 		start[block] = at;
 		end[block] = at + end[block]!;
 	}
 	return { reachable: count, start, end };
+}
+
+/** Where the row of a vertex has what. All of them start as 0. */
+const Vertex = {
+	block: 0,
+	/** Its DFS parent, until its immediate dominator replaces that. */
+	idom: 1,
+	semi: 2,
+	/** The vertex of least semidominator on the path to `ancestor`. */
+	label: 3,
+	/** An ancestor in the forest of processed vertices, or 0 at a root. */
+	ancestor: 4,
+	/** The first edge into it, as where the row that the edge leaves has it. */
+	firstPredecessor: 5,
+	/** For each of its two edges, the next one into the same vertex. */
+	edges: 6,
+	shift: 3,
+} as const;
+
+/**
+ * Links each vertex on the path from `v` up to its root to that root directly, keeping in its
+ * `label` the vertex of least semidominator it skips, itself included.
+ */
+function compress(rows: Int32Array, stack: Int32Array, v: number): void {
+	const ancestorOf = (w: number) => rows[(w << Vertex.shift) + Vertex.ancestor]!;
+	const semiOf = (w: number) =>
+		rows[(rows[(w << Vertex.shift) + Vertex.label]! << Vertex.shift) + Vertex.semi]!;
+	let top = 0;
+	for (let at = v; ancestorOf(ancestorOf(at)) !== 0; at = ancestorOf(at))
+		stack[top++] = at;
+	// From the root down, so that each vertex reads its already compressed ancestor.
+	while (top > 0) {
+		const at = stack[--top]!;
+		const above = ancestorOf(at);
+		if (semiOf(above) < semiOf(at))
+			rows[(at << Vertex.shift) + Vertex.label] =
+				rows[(above << Vertex.shift) + Vertex.label]!;
+		rows[(at << Vertex.shift) + Vertex.ancestor] = ancestorOf(above);
+	}
 }

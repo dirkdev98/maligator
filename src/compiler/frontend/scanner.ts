@@ -9,7 +9,7 @@
 
 import type { Checkpoints } from "./columns.ts";
 import { idPartRanges, idStartRanges } from "./identifier-tables.ts";
-import { hashUnit } from "./names.ts";
+import { ASCII_ID_PART } from "./names.ts";
 import type { NameTable } from "./names.ts";
 import { keywords, Token, TokenFlag, wordToken } from "./tokens.ts";
 
@@ -46,9 +46,6 @@ function isIdPart(cp: number): boolean {
 		);
 	return inRanges(idPartRanges, cp);
 }
-
-/** By an ASCII code unit: 1 if `isIdPart` holds for it. */
-const ASCII_ID_PART = Uint8Array.from({ length: 128 }, (_, cp) => Number(isIdPart(cp)));
 
 function isLineTerminator(ch: number): boolean {
 	return ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029;
@@ -158,6 +155,28 @@ for (const [text, token] of PUNCTUATORS) {
 		const shorter = PUNCTUATORS.find(([other]) => other === text.slice(0, -1))![1];
 		LONGER[(shorter << 7) | last] = token;
 	}
+}
+
+/** What `scan` does at an ASCII code unit. The first is for all it can't tell from that alone. */
+const START_OTHER = 0;
+const START_WORD = 1;
+const START_SPACE = 2;
+const START_LINE = 3;
+/** A punctuator that is never a part of a longer one. */
+const START_SINGLE = 4;
+const START_JOINED = 5;
+const START = new Uint8Array(128);
+for (let unit = 0; unit < 128; unit++) {
+	const token = PUNCTUATOR[unit]!;
+	if (isIdStart(unit)) START[unit] = START_WORD;
+	else if (isWhitespace(unit)) START[unit] = START_SPACE;
+	else if (isLineTerminator(unit)) START[unit] = START_LINE;
+	else if (token !== 0 && !"./?<-".includes(String.fromCharCode(unit)))
+		START[unit] = LONGER.subarray(token << 7, (token + 1) << 7).some(
+			(longer) => longer !== 0,
+		)
+			? START_JOINED
+			: START_SINGLE;
 }
 
 /** The grammatical context a skim carries forward from its last token. */
@@ -405,6 +424,62 @@ function skimKeyword(
 	return undefined;
 }
 
+/** What a bracket opens, for `opens`. */
+export const Opens = {
+	/** Only what comes further on can tell. */
+	unknown: 0,
+	/** What a `=` after it assigns to. */
+	pattern: 1,
+	/** An array or object, as no `=` comes after it. */
+	literal: 2,
+	/** An array or object, as one of its parts is hardly ever assigned to. */
+	value: 3,
+	/** What something assigns to, as one of its names has a default. */
+	target: 4,
+} as const;
+
+/** How many brackets `opens` goes into, as each of those has it look again. */
+const MOST_OPEN = 8;
+/** By code unit, 1 for one that starts a value which isn't a name. */
+const VALUE_START = new Uint8Array(128);
+for (const ch of "0123456789\"'`(!~+-/") VALUE_START[ch.charCodeAt(0)] = 1;
+
+/** By code unit, 1 for one that starts a value at the start of a `(`, and no parameter. */
+const GROUP_START = new Uint8Array(128);
+for (const ch of "0123456789\"'`(!~+-") GROUP_START[ch.charCodeAt(0)] = 1;
+/** By code unit, 1 for one that no parameter has after its name, besides those of operators. */
+const GROUP_GOES_ON = new Uint8Array(128);
+for (const ch of ".([`!\"'") GROUP_GOES_ON[ch.charCodeAt(0)] = 1;
+/** What can come after the `?` of an optional parameter: `:`, `,`, `)` and `=`. */
+const OPTIONAL_END: ReadonlyArray<number> = [58, 44, 41, 61];
+/** By code unit, 1 for one that starts an operator between two values, and nothing else. */
+const OPERATOR_START = new Uint8Array(128);
+for (const ch of "+-*%&|^<>") OPERATOR_START[ch.charCodeAt(0)] = 1;
+
+function isWordAt(text: string, at: number): boolean {
+	const ch = text.charCodeAt(at);
+	return ch >= 128 || ch === 92 || ASCII_ID_PART[ch] === 1;
+}
+
+/** Whether an operator is at `at` that takes the value before it, or the arrow of a function. */
+function isOperatorAt(text: string, at: number): boolean {
+	const ch = text.charCodeAt(at);
+	if (ch !== 61) return OPERATOR_START[ch] === 1;
+	const next = text.charCodeAt(at + 1);
+	return next === 61 || next === 62;
+}
+
+/** Whether a word is one that stands for a value. */
+function isValueWord(text: string, start: number, end: number): boolean {
+	const word = skimKeyword(text, start, end, text.charCodeAt(start));
+	return (
+		word === Token.True ||
+		word === Token.False ||
+		word === Token.Null ||
+		word === Token.This
+	);
+}
+
 /** Where a comment that no line terminator ends stops, or the text. */
 function lineCommentEnd(text: string, start: number): number {
 	let at = start;
@@ -534,18 +609,21 @@ export class Scanner {
 
 	/** Saves the state for a `rewind` to come back to, on top of those saved before. */
 	mark(checkpoints: Checkpoints): void {
-		checkpoints.push(this.pos);
-		checkpoints.push(this.token);
-		checkpoints.push(this.tokenStart);
-		checkpoints.push(this.previousEnd);
-		checkpoints.push(this.flags);
-		checkpoints.push(this.name);
-		checkpoints.push(this.lineStarts.length);
+		const at = checkpoints.extend(7);
+		const { values } = checkpoints;
+		values[at] = this.pos;
+		values[at + 1] = this.token;
+		values[at + 2] = this.tokenStart;
+		values[at + 3] = this.previousEnd;
+		values[at + 4] = this.flags;
+		values[at + 5] = this.name;
+		values[at + 6] = this.lineStarts.length;
 	}
 
 	/** Goes back to the last state saved, and takes it off. */
 	rewind(checkpoints: Checkpoints): void {
-		this.lineStarts.length = checkpoints.pop();
+		const lines = checkpoints.pop();
+		if (this.lineStarts.length !== lines) this.lineStarts.length = lines;
 		this.name = checkpoints.pop();
 		this.flags = checkpoints.pop();
 		this.previousEnd = checkpoints.pop();
@@ -585,74 +663,127 @@ export class Scanner {
 	}
 
 	scan(): Token {
-		const text = this.text;
-		this.previousEnd = this.pos;
+		const { text } = this;
+		let at = this.pos;
+		this.previousEnd = at;
 		this.flags = 0;
 		for (;;) {
-			this.tokenStart = this.pos;
-			if (this.pos >= text.length) return (this.token = Token.EndOfFile);
-			const ch = text.charCodeAt(this.pos);
-			if (isLineTerminator(ch)) {
-				this.skipLineTerminator();
-				this.flags |= TokenFlag.PrecedingLineBreak;
+			if (at >= text.length) {
+				this.tokenStart = this.pos = at;
+				return (this.token = Token.EndOfFile);
+			}
+			const ch = text.charCodeAt(at);
+			const start = ch < 128 ? START[ch]! : START_OTHER;
+			if (start === START_SPACE) {
+				at++;
 				continue;
 			}
-			if (isWhitespace(ch)) {
-				this.pos++;
+			if (start === START_WORD) {
+				this.tokenStart = at;
+				const name = this.names.internWord(text, at);
+				if (name < 0) {
+					this.pos = at;
+					return this.scanIdentifierOrKeyword();
+				}
+				this.name = name;
+				this.pos = this.names.wordEnd;
+				return (this.token = wordToken(name));
+			}
+			if (start === START_SINGLE) {
+				this.tokenStart = at;
+				this.pos = at + 1;
+				return (this.token = PUNCTUATOR[ch] as Token);
+			}
+			if (start === START_LINE) {
+				at += ch === 13 && text.charCodeAt(at + 1) === 10 ? 2 : 1;
+				this.newLine(at);
+				this.flags = TokenFlag.PrecedingLineBreak;
+				while (text.charCodeAt(at) === 9) at++;
+				while (text.charCodeAt(at) === 32) at++;
 				continue;
 			}
-			const next = text.charCodeAt(this.pos + 1);
-			switch (ch) {
-				case 47: // /
-					if (next === 47) {
-						this.skipLineComment(this.pos + 2);
-						continue;
-					}
-					if (next === 42) {
-						this.skipBlockComment();
-						continue;
-					}
-					break;
-				case 60: // <
-					if (!this.module && text.startsWith("<!--", this.pos)) {
-						this.skipLineComment(this.pos + 4);
-						continue;
-					}
-					break;
-				case 45: // -
-					if (
-						!this.module &&
-						text.startsWith("-->", this.pos) &&
-						(this.previousEnd === 0 || this.hasPrecedingLineBreak())
-					) {
-						// Only whitespace and comments may come before `-->` on its line.
-						this.skipLineComment(this.pos + 3);
-						continue;
-					}
-					break;
-				case 46: // .
-					if (isDigit(next)) return this.scanNumber();
-					if (next === 46 && text.charCodeAt(this.pos + 2) === 46)
-						return this.fixed(3, Token.DotDotDot);
-					break;
-				case 63: // ?
-					// `a?.5:b` is a conditional, not optional chaining.
-					if (next === 46 && !isDigit(text.charCodeAt(this.pos + 2)))
-						return this.fixed(2, Token.QuestionDot);
-					break;
-				case 34:
-				case 39:
-					return this.scanString(ch);
-				case 96:
-					this.pos++;
-					return this.scanTemplatePiece(true);
-				case 35: // #
-					return this.scanPrivateName();
-			}
-			const punctuator = ch < 128 ? PUNCTUATOR[ch]! : 0;
-			if (punctuator !== 0) return this.scanPunctuator(punctuator, next);
-			return isDigit(ch) ? this.scanNumber() : this.scanIdentifierOrKeyword();
+			this.tokenStart = this.pos = at;
+			if (start === START_JOINED)
+				return this.scanPunctuator(PUNCTUATOR[ch]!, text.charCodeAt(at + 1));
+			if (this.scanOther(ch)) return this.token;
+			at = this.pos;
 		}
+	}
+
+	/** Takes a token at `pos`, or trivia. Returns whether it was a token. */
+	private scanOther(ch: number): boolean {
+		const { text } = this;
+		const next = text.charCodeAt(this.pos + 1);
+		switch (ch) {
+			case 47: // /
+				if (next === 47) {
+					this.pos = lineCommentEnd(text, this.pos + 2);
+					return false;
+				}
+				if (next === 42) {
+					this.skipBlockComment();
+					return false;
+				}
+				break;
+			case 60: // <
+				if (!this.module && text.startsWith("<!--", this.pos)) {
+					this.pos = lineCommentEnd(text, this.pos + 4);
+					return false;
+				}
+				break;
+			case 45: // -
+				if (
+					!this.module &&
+					text.startsWith("-->", this.pos) &&
+					(this.previousEnd === 0 || this.hasPrecedingLineBreak())
+				) {
+					// Only whitespace and comments may come before `-->` on its line.
+					this.pos = lineCommentEnd(text, this.pos + 3);
+					return false;
+				}
+				break;
+			case 46: // .
+				if (isDigit(next)) {
+					this.scanNumber();
+					return true;
+				}
+				if (next === 46 && text.charCodeAt(this.pos + 2) === 46) {
+					this.fixed(3, Token.DotDotDot);
+					return true;
+				}
+				break;
+			case 63: // ?
+				// `a?.5:b` is a conditional, not optional chaining.
+				if (next === 46 && !isDigit(text.charCodeAt(this.pos + 2))) {
+					this.fixed(2, Token.QuestionDot);
+					return true;
+				}
+				break;
+			case 34:
+			case 39:
+				this.scanString(ch);
+				return true;
+			case 96:
+				this.pos++;
+				this.scanTemplatePiece(true);
+				return true;
+			case 35: // #
+				this.scanPrivateName();
+				return true;
+			default:
+				if (isDigit(ch)) this.scanNumber();
+				else if (isLineTerminator(ch)) {
+					this.skipLineTerminator();
+					this.flags |= TokenFlag.PrecedingLineBreak;
+					return false;
+				} else if (isWhitespace(ch)) {
+					this.pos++;
+					return false;
+				} else this.scanIdentifierOrKeyword();
+				return true;
+		}
+		this.scanPunctuator(PUNCTUATOR[ch]!, next);
+		return true;
 	}
 
 	/** Takes the longest punctuator that starts with `token`, which `next` comes after. */
@@ -1163,6 +1294,119 @@ export class Scanner {
 		}
 	}
 
+	/**
+	 * Whether the first token in the current `(`, or the one after a name there, says that it groups
+	 * a value and has no parameters. If not, only what is after its `)` can tell. This leaves
+	 * `pos` where it stopped, which the caller has to put back.
+	 */
+	opensGroup(): boolean {
+		const { text, flags } = this;
+		let at = this.skipTrivia(this.pos);
+		let isGroup = GROUP_START[text.charCodeAt(at)] === 1;
+		if (!isGroup && isWordAt(text, at)) {
+			at = this.skipTrivia(wordEnd(text, at));
+			const ch = text.charCodeAt(at);
+			if (ch === 63) {
+				at = this.skipTrivia(at + 1);
+				isGroup = !OPTIONAL_END.includes(text.charCodeAt(at));
+			} else
+				isGroup = isWordAt(text, at) || isOperatorAt(text, at) || GROUP_GOES_ON[ch] === 1;
+		}
+		this.flags = flags;
+		this.pos = at;
+		return isGroup;
+	}
+
+	/**
+	 * What the current `[` or `{` opens, as far as its first parts can tell. Only `Opens.pattern`
+	 * and `Opens.literal` are certain. The others go by what sources have, so the parser has to
+	 * find out by itself if one was wrong, which is once a `=` does or doesn't come after it. This
+	 * leaves `pos` where it stopped, which the caller has to put back.
+	 */
+	opens(): number {
+		const { flags } = this;
+		const opens = this.opensAt(this.skipTrivia(this.pos), this.token === Token.OpenBrace);
+		this.flags = flags;
+		return opens;
+	}
+
+	private opensAt(at: number, isObject: boolean): number {
+		const { text } = this;
+		/** By bit, 1 for an object among the brackets around the current one, from the inside out. */
+		let objects = 0;
+		let depth = 0;
+		for (;;) {
+			let ch = text.charCodeAt(at);
+			if (ch === 44) {
+				at = this.skipTrivia(at + 1);
+				continue;
+			}
+			if (ch === (isObject ? 125 : 93)) {
+				at = this.skipTrivia(at + 1);
+				ch = text.charCodeAt(at);
+				if (depth-- === 0)
+					return this.stopAt(
+						at,
+						ch === 61 && !isOperatorAt(text, at) ? Opens.pattern : Opens.literal,
+					);
+				isObject = (objects & 1) === 1;
+				objects >>= 1;
+				if (ch === 44 || ch === 93 || ch === 125) continue;
+				return this.stopAt(at, isOperatorAt(text, at) ? Opens.value : Opens.unknown);
+			}
+			const isRest = ch === 46 && text.startsWith("...", at);
+			if (isRest) at = this.skipTrivia(at + 3);
+			else if (isObject) {
+				if (ch === 42) return this.stopAt(at, Opens.value);
+				if (ch === 34 || ch === 39) at = stringEnd(text, at + 1, ch);
+				else if (isWordAt(text, at)) at = wordEnd(text, at);
+				else return this.stopAt(at, Opens.unknown);
+				at = this.skipTrivia(at);
+				ch = text.charCodeAt(at);
+				if (ch === 44 || ch === 125) continue;
+				if (ch === 61) return this.stopAt(at, Opens.target);
+				// A method, or a word ahead of one.
+				if (ch !== 58) return this.stopAt(at, Opens.value);
+				at = this.skipTrivia(at + 1);
+			}
+			ch = text.charCodeAt(at);
+			if (ch === 91 || ch === 123) {
+				if (++depth > MOST_OPEN) return this.stopAt(at, Opens.unknown);
+				objects = (objects << 1) | Number(isObject);
+				isObject = ch === 123;
+				at = this.skipTrivia(at + 1);
+				continue;
+			}
+			if (VALUE_START[ch] === 1) return this.stopAt(at, Opens.value);
+			if (!isWordAt(text, at)) return this.stopAt(at, Opens.unknown);
+			const start = at;
+			let end = wordEnd(text, at);
+			at = this.skipTrivia(end);
+			let isTarget = !isValueWord(text, start, end);
+			while (text.charCodeAt(at) === 46) {
+				at = this.skipTrivia(at + 1);
+				end = wordEnd(text, at);
+				if (end === at) return this.stopAt(at, Opens.unknown);
+				at = this.skipTrivia(end);
+				isTarget = true;
+			}
+			ch = text.charCodeAt(at);
+			if (ch === 44 || ch === 93 || ch === 125) {
+				if (!isTarget || (isRest && ch === 44)) return this.stopAt(at, Opens.value);
+			} else if (ch === 91)
+				return this.stopAt(at, isObject ? Opens.value : Opens.unknown);
+			// A default, or in TypeScript a `!`.
+			else if ((ch === 61 || ch === 33) && !isOperatorAt(text, at))
+				return this.stopAt(at, Opens.unknown);
+			else return this.stopAt(at, Opens.value);
+		}
+	}
+
+	private stopAt(at: number, opens: number): number {
+		this.pos = at;
+		return opens;
+	}
+
 	/** Where the token from `at` on starts. The flags say whether it is on another line. */
 	private skipTrivia(at: number): number {
 		const { text } = this;
@@ -1195,15 +1439,6 @@ export class Scanner {
 		return (this.token = kind);
 	}
 
-	private skipLineComment(from: number): void {
-		this.pos = from;
-		while (
-			this.pos < this.text.length &&
-			!isLineTerminator(this.text.charCodeAt(this.pos))
-		)
-			this.pos++;
-	}
-
 	private skipBlockComment(): void {
 		const start = this.pos;
 		this.pos += 2;
@@ -1226,8 +1461,15 @@ export class Scanner {
 
 	private scanPrivateName(): Token {
 		this.pos++;
-		if (!isDigit(this.text.charCodeAt(this.pos)) && this.scanAsciiName(hashUnit(0, 35)))
-			return (this.token = Token.PrivateName);
+		const next = this.text.charCodeAt(this.pos);
+		if (next < 128 && START[next] === START_WORD) {
+			const name = this.names.internWord(this.text, this.tokenStart);
+			if (name >= 0) {
+				this.name = name;
+				this.pos = this.names.wordEnd;
+				return (this.token = Token.PrivateName);
+			}
+		}
 		const cp = this.peekIdentifierCodePoint();
 		if (cp < 0 || !isIdStart(cp)) {
 			this.error("Invalid character", this.tokenStart);
@@ -1235,10 +1477,7 @@ export class Scanner {
 		}
 		this.scanIdentifierRest();
 		this.token = Token.PrivateName;
-		this.name =
-			this.flags & TokenFlag.Escaped
-				? this.names.intern(`#${this.identifierName()}`)
-				: this.names.intern(this.text, this.tokenStart, this.pos);
+		this.name = this.names.intern(`#${this.identifierName()}`);
 		return this.token;
 	}
 
@@ -1251,29 +1490,8 @@ export class Scanner {
 		return cp;
 	}
 
-	/**
-	 * Takes the name from `pos` on if it is ASCII without escapes, as nearly all are. `hash` is
-	 * that of the part of the token before `pos`, and whoever calls it knows that no digit is
-	 * there.
-	 */
-	private scanAsciiName(hash: number): boolean {
-		const { text, pos } = this;
-		let at = pos;
-		let unit = 0;
-		while (at < text.length) {
-			unit = text.charCodeAt(at);
-			if (unit >= 128 || ASCII_ID_PART[unit] === 0) break;
-			hash = hashUnit(hash, unit);
-			at++;
-		}
-		if (at === pos || unit >= 128 || unit === 92) return false;
-		this.pos = at;
-		this.name = this.names.intern(text, this.tokenStart, at, hash);
-		return true;
-	}
-
+	/** Takes a word that `internWord` can't. */
 	private scanIdentifierOrKeyword(): Token {
-		if (this.scanAsciiName(0)) return (this.token = wordToken(this.name));
 		const cp = this.peekIdentifierCodePoint();
 		if (cp < 0 || !isIdStart(cp)) {
 			this.error("Invalid character", this.pos);
@@ -1283,10 +1501,7 @@ export class Scanner {
 		this.scanIdentifierRest();
 		// `identifierName` reads the kind, which is still that of the token before.
 		this.token = Token.Identifier;
-		this.name =
-			this.flags & TokenFlag.Escaped
-				? this.names.intern(this.identifierName())
-				: this.names.intern(this.text, this.tokenStart, this.pos);
+		this.name = this.names.intern(this.identifierName());
 		return (this.token = wordToken(this.name));
 	}
 
@@ -1480,6 +1695,16 @@ export class Scanner {
 
 	/** The value of the current numeric literal; for a BigInt, its digits in `bigIntValue`. */
 	numberValue(): number {
+		if (this.pos - this.tokenStart < 10 && (this.flags & TokenFlag.LegacyOctal) === 0) {
+			let value = 0;
+			let at = this.tokenStart;
+			for (; at < this.pos; at++) {
+				const ch = this.text.charCodeAt(at);
+				if (!isDigit(ch)) break;
+				value = value * 10 + ch - 48;
+			}
+			if (at === this.pos) return value;
+		}
 		const raw = this.text.slice(this.tokenStart, this.pos).replaceAll("_", "");
 		if (this.flags & TokenFlag.LegacyOctal) {
 			return /[89]/.test(raw) ? Number(raw) : Number.parseInt(raw, 8);
@@ -1626,30 +1851,41 @@ export class Scanner {
 		return this.cook(this.tokenStart + 1, this.contentEnd(), false) ?? "";
 	}
 
+	/** What `names` calls the value of the current string literal. */
+	stringName(): number {
+		return this.flags & TokenFlag.Escaped
+			? this.names.intern(this.stringValue())
+			: this.names.intern(this.text, this.tokenStart + 1, this.pos - 1);
+	}
+
 	private contentEnd(): number {
 		return this.flags & TokenFlag.Unterminated ? this.pos : this.pos - 1;
 	}
 
 	/** Decodes `[from, to)`, part of the current token, again. */
 	private cook(from: number, to: number, template: boolean): string | undefined {
-		const { pos, flags } = this;
+		const { pos, flags, text } = this;
 		let out = "";
+		/** Where what stands for itself starts, up to the current position. */
+		let plain = from;
 		this.pos = from;
 		let ok = true;
 		while (this.pos < to) {
-			const ch = this.text.charCodeAt(this.pos);
+			const ch = text.charCodeAt(this.pos);
 			if (ch === 92) {
+				out += text.slice(plain, this.pos);
 				const part = this.scanEscapeSilently(template);
 				if (part === undefined) ok = false;
 				else out += part;
+				plain = this.pos;
 			} else if (template && ch === 13) {
 				// Templates normalize CR and CR LF to LF in both cooked and raw values.
-				this.pos += this.text.charCodeAt(this.pos + 1) === 10 ? 2 : 1;
-				out += "\n";
-			} else {
-				out += this.text[this.pos++];
-			}
+				out += `${text.slice(plain, this.pos)}\n`;
+				this.pos += text.charCodeAt(this.pos + 1) === 10 ? 2 : 1;
+				plain = this.pos;
+			} else this.pos++;
 		}
+		out += text.slice(plain, to);
 		this.pos = pos;
 		this.flags = flags;
 		return ok ? out : undefined;
@@ -1689,6 +1925,7 @@ export class Scanner {
 				continue;
 			}
 			if (isLineTerminator(ch)) {
+				if (ch === 13) this.flags |= TokenFlag.CarriageReturn;
 				this.skipLineTerminator();
 				continue;
 			}
@@ -1710,6 +1947,15 @@ export class Scanner {
 	templateCooked(): string | undefined {
 		const [from, to] = this.templateContent();
 		return this.cook(from, to, true);
+	}
+
+	/** What `names` calls the cooked value of the current template piece, or -1 without one. */
+	templateName(): number {
+		const [from, to] = this.templateContent();
+		if ((this.flags & (TokenFlag.Escaped | TokenFlag.CarriageReturn)) === 0)
+			return this.names.intern(this.text, from, to);
+		const cooked = this.cook(from, to, true);
+		return cooked === undefined ? -1 : this.names.intern(cooked);
 	}
 
 	/** The raw value of the current template piece, with CR and CR LF normalized to LF. */

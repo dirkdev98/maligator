@@ -4,7 +4,6 @@ import { isProjectModule, isTypeScript } from "../graph.ts";
 import { mayWriteLocked } from "../locked-write-policy.ts";
 import { loadsCommonJS } from "../packages.ts";
 import type { RequestAliases } from "../request-names.ts";
-import { mayWriteLockedTyped } from "./module-locked-writes.ts";
 import type { NameTable } from "./names.ts";
 import { parseProgram } from "./parser.ts";
 import type { ParsedProgram, ParseOptions } from "./parser.ts";
@@ -29,11 +28,6 @@ export function fileGoal(file: string, packageType: unknown): FileGoal {
 		return false;
 	});
 	return detect ? "detect" : commonJS ? "commonjs" : "module";
-}
-
-/** Whether a file can write to a locked name, with its types if it has any. */
-export function mayWriteLockedIn(file: string, text: string): boolean {
-	return isTypeScript(file) ? mayWriteLockedTyped(text) : mayWriteLocked(text);
 }
 
 export function needsModuleStatementBoundaries(
@@ -67,7 +61,7 @@ export function parseModuleGoal(
 ): SelectedModule {
 	const dialect = isTypeScript(file) ? "typescript" : "javascript";
 	let mayWrite: boolean | undefined;
-	const writesLocked = () => (mayWrite ??= mayWriteLockedIn(file, text));
+	const writesLocked = () => (mayWrite ??= mayWriteLocked(text));
 	if (goal === "module") return { format: "module", ...read("module") };
 	const commonJS = read("commonjs");
 	if (

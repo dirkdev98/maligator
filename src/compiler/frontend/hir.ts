@@ -1017,6 +1017,13 @@ export class NameTableError extends Error {
 	}
 }
 
+/** What `BodyReader.nextOf` stops at. Most walks look for few of the operations. */
+export function operationSet(operations: ReadonlyArray<number>): Uint8Array {
+	const set = new Uint8Array(256);
+	for (const op of operations) set[op] = 1;
+	return set;
+}
+
 /** Decodes a sealed body, one operation at a time. */
 export class BodyReader {
 	readonly #body: SealedBody;
@@ -1060,6 +1067,16 @@ export class BodyReader {
 	/** Goes on to the next operation, if there is one. */
 	next(): boolean {
 		return ++this.#at < this.positions;
+	}
+
+	/** Goes on to the next operation of `operations`, a set from `operationSet`, if there is one. */
+	nextOf(operations: Uint8Array): boolean {
+		const body = this.#body;
+		const end = this.positions;
+		let at = this.#at + 1;
+		while (at < end && operations[body[at]! & 0xff] === 0) at++;
+		this.#at = at;
+		return at < end;
 	}
 
 	/** Makes the operation at index `pc` the current one. */

@@ -516,14 +516,11 @@ function nestedArrayWork(depth: number): { tokens: number; scannedUnits: number 
 }
 
 test("a look ahead over a literal takes in the literals inside it and makes no tokens", () => {
-	const [one, two, twenty] = [
-		nestedArrayWork(1),
-		nestedArrayWork(2),
-		nestedArrayWork(20),
-	];
-	expect(two.tokens - one.tokens).toBe(2);
-	// Each bracket is read twice: by the look ahead and by the scan.
-	expect(twenty.scannedUnits - one.scannedUnits).toBe(19 * 2 * 2);
+	const [twenty, forty] = [nestedArrayWork(20), nestedArrayWork(40)];
+	expect(forty.tokens - twenty.tokens).toBe(20 * 2);
+	// Each bracket is read twice: by the look ahead and by the scan. What tells most literals
+	// apart from a pattern reads the first few once more, however many there are.
+	expect(forty.scannedUnits - twenty.scannedUnits).toBe(20 * 2 * 2);
 });
 
 test.for([

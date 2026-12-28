@@ -233,6 +233,8 @@ describe("prints supported source forms", () => {
 		["function f(x) { for (x of x); }", "WriteBinding 0=x @21"],
 		["function f(x) { for (x.y in x); }", 'SetNamed "y" @21'],
 		["function f(x) { for (let [y] = x; ; ); }", "InitializeBinding 1=y @26"],
+		["function f(x) { ({ y: x().z } = x) }", 'NamedTarget "z" @26'],
+		["function f(x) { return { y: { z = 1 } = x } }", "ObjectField to 16 @25"],
 	] as const)("%s", ([source, expected]) => {
 		expect(printedProgram(source)).toContain(expected);
 	});
@@ -275,6 +277,7 @@ describe("an error in the source is a syntax error where it is", () => {
 		"function f(x) { return ¦super }",
 		"function f(x) { return -x ¦** 2 }",
 		"function f(x) { return typeof x ¦** 2 }",
+		"function f(x) { ({ x ¦= 1 }) }",
 		"function f(x) { x + 1 ¦= 2 }",
 		"function f(x) { -x ¦= 2 }",
 		"function f(x) { x++ ¦= 2 }",

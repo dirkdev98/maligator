@@ -385,6 +385,24 @@ test("reads only the functions that a loader can get to", () => {
 	expect(loaderWork).toEqual({ flows: 1, bodies: 2 });
 });
 
+test("reads a function in another one only if a loader can get to it", () => {
+	const loaderWork = { flows: 0, bodies: 0 };
+	lowerCandidateModule(
+		"parcel.cjs",
+		"dependency",
+		`(() => {
+			const crate = require("./crate.cjs");
+			const open = (name) => require(name);
+			function weigh(parcel) { return () => parcel.weight + limit; }
+			function count(parcels) { return parcels.map((parcel) => weigh(parcel)); }
+			const limit = 20;
+		})();`,
+		{ digest: sha256, commonJS: [] },
+		{ loaderWork },
+	);
+	expect(loaderWork).toEqual({ flows: 1, bodies: 3 });
+});
+
 test("registers the worker file that a resolved request has an alias for", () => {
 	for (const { shape } of load('new Worker(require.resolve("#sorter"));', true, {
 		"#sorter": { require: "./sorter.cjs" },
@@ -473,6 +491,46 @@ function requestsOf(source: string, commonJS = false, aliases?: RequestAliases) 
 		},
 	);
 }
+
+test.each([
+	[
+		"gives a variable the function that gets a loader",
+		'import { createRequire } from "node:module";',
+		`let use;
+		function fill() { use = (load) => load("./tray.cjs"); }
+		fill();
+		use(createRequire(import.meta.url));`,
+		["loads ./tray.cjs from ."],
+	],
+	[
+		"has the name of a loader from a constant",
+		'import * as all from "node:module";',
+		`const key = "createRequire", base = "/depot/first.cjs";
+		function open(any) { return any[key](base)("./tray.cjs"); }
+		open(all);`,
+		["loads ./tray.cjs from /depot/first.cjs"],
+	],
+	[
+		"changes the URL of the module through a variable",
+		'import { createRequire } from "node:module";',
+		`const meta = import.meta;
+		function move() { meta.url = "file:///depot/first.mjs"; }
+		move();
+		createRequire(import.meta.url)("./tray.cjs");`,
+		[],
+	],
+])("follows a function that %s", (_does, imports, code, requests) => {
+	expect(requestsOf(`${imports} ${code}`)).toEqual(requests);
+	expect(requestsOf(`${imports} (() => { ${code} })();`)).toEqual(requests);
+});
+
+test.each([
+	["a member", "const find = import.meta.resolve;"],
+	["a pattern", "const { resolve: find } = import.meta;"],
+])("finds what a function resolves by a name from %s", (_source, declaration) => {
+	const [candidate] = load(`${declaration} function open() { return find("crate"); }`);
+	expect(candidate!.shape.importMetaSpecifiers).toEqual(["crate"]);
+});
 
 const made = 'import { createRequire as make } from "node:module"; ';
 const own = `${made}const open = make(import.meta.url); `;

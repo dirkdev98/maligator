@@ -1,6 +1,7 @@
 import { POSITION_LIMIT, PositionName } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
+import type { FamilySummary, ImportRecord, UseAt } from "./analyzed-module.ts";
 import { inlineCallbacks } from "./callback-loops.ts";
 import type { CallbackPositions } from "./callback-loops.ts";
 import { describeCalls } from "./calls.ts";
@@ -34,7 +35,6 @@ import {
 } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import { RUNTIME } from "./runtime-operations.ts";
-import type { FamilySummary, ImportRecord, UseAt } from "./analyzed-module.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
 import { verifySsa } from "./verify-ssa.ts";
@@ -243,13 +243,16 @@ function positionTable(
 	callbacks: CallbackPositions | undefined,
 ): PositionTable {
 	const offsets: Array<number> = [];
+	let isSorted = true;
 	const named: Array<Set<number> | undefined> = [];
 	if (ir.entry >= unit.start && ir.entry < unit.end) offsets.push(ir.entry);
 	for (let index = 0; index < ir.length; index++) {
 		const offset = ir.position[index]!;
 		const source = sourceOffsetOf(offset);
-		if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end)
+		if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end) {
+			if (offsets.length > 0 && offset < offsets[offsets.length - 1]!) isSorted = false;
 			offsets.push(offset);
+		}
 		const kind = namedKind(ir, index);
 		if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
 	}
@@ -258,7 +261,8 @@ function positionTable(
 	const names: Array<PositionTable["names"][number]> = [];
 	const copied: Array<{ symbol: string; call: number }> = [];
 	let previous = -1;
-	for (const position of Int32Array.from(offsets).sort()) {
+	if (!isSorted) offsets.sort((one, other) => one - other);
+	for (const position of offsets) {
 		if (position === previous) continue;
 		previous = position;
 		const offset = sourceOffsetOf(position);
@@ -284,7 +288,7 @@ function positionTable(
 		kept.push(position);
 		rows.push(line, column | (initializer?.kind ?? 0));
 	}
-	const table = { offsets: Int32Array.from(kept), rows: Int32Array.from(rows), names };
+	const table = { offsets: new Int32Array(kept), rows: new Int32Array(rows), names };
 	if (copied.length === 0) return table;
 	return {
 		...table,

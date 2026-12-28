@@ -1,6 +1,6 @@
 import { AT_ENTRY, AT_PART, NEVER, sealPlan, VisibleKind } from "./closure-plan.ts";
 import type { DraftStep, VisibleScope } from "./closure-plan.ts";
-import { grown } from "./columns.ts";
+import { grown, Integers } from "./columns.ts";
 import { Header, HirOp, LocalKind, OperandKind, OPERATIONS, OuterFlag } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { BodyWriter } from "./writer.ts";
@@ -224,8 +224,8 @@ interface Declared {
 	capturesEnd: number;
 	/** The operations before which it has to be there, if any. */
 	needed: number;
-	/** Those of the same list that it uses, in order. */
-	readonly uses: Array<{ readonly at: number; readonly used: Declared }>;
+	/** Those of the same list that it uses, each once per use and in no order. */
+	readonly uses: Array<Declared>;
 	isMade: boolean;
 }
 
@@ -287,14 +287,14 @@ export class Binder {
 	readonly #waitingBefore = [0];
 	readonly #capturesBefore = [FIRST_CAPTURE];
 	/** The names that uses wait for, and some that they no longer do; see `WAITING_LENGTH`. */
-	readonly #waiting: Array<number> = [];
+	readonly #waiting = new Integers();
 	#captures = new Int32Array(32 * CAPTURE_LENGTH);
 	#capturesEnd = FIRST_CAPTURE;
 	/** Per statement of the open lists: its first operation and where it starts. */
-	readonly #statements: Array<number> = [];
-	readonly #loops: Array<number> = [];
+	readonly #statements = new Integers();
+	readonly #loops = new Integers();
 	/** The names of open patterns. */
-	readonly #held: Array<number> = [];
+	readonly #held = new Integers();
 	readonly #declared: Array<number> = [];
 	/** The functions in blocks that sloppy code may also give to a `var`. */
 	readonly #hoists: Array<number> = [];
@@ -303,9 +303,9 @@ export class Binder {
 	readonly #hoisted: Array<Array<number> | undefined> = [];
 	readonly #visible: Array<Array<VisibleScope> | undefined> = [];
 	/** What the closures of the outermost function use of its own names, once that is closed. */
-	readonly capturedSlots: Array<number> = [];
+	capturedSlots: Array<number> = [];
 	/** The names that the function which closed last uses from outside it; see `OUTER_LENGTH`. */
-	readonly #outers: Array<number> = [];
+	readonly #outers = new Integers();
 	/** How many of those have a slot. The rest only count as uses. */
 	#outerSlots = 0;
 	/**
@@ -320,6 +320,22 @@ export class Binder {
 		this.#rows[Row.scope] = NO_SCOPE;
 		this.#rows[Row.certainIn] = UNRESOLVED;
 		this.#rows[Row.variableAt] = LEXICAL;
+	}
+
+	/**
+	 * Forgets the last program, whose names are the first `count` of their table. All of its scopes
+	 * are closed.
+	 */
+	reset(count: number): void {
+		this.#names.fill(0, 0, count * NAME_LENGTH);
+		this.capturedSlots = [];
+		this.sharesVariables = false;
+		this.makesAllFirst = false;
+	}
+
+	/** How many names it has room for. */
+	get size(): number {
+		return this.#names.length / NAME_LENGTH;
 	}
 
 	/** Opens a scope that starts at `start`, before the next operation of `writer`. */
@@ -411,13 +427,15 @@ export class Binder {
 
 	/** Starts the next statement of a list, at `start` and with the next operation. */
 	startStatement(writer: BodyWriter, start: number): void {
-		this.#statements.push(writer.length, start);
+		this.#statements.push(writer.length);
+		this.#statements.push(start);
 	}
 
 	/** Starts the next clause of the `switch` whose scope is the innermost one, with its test. */
 	startClause(writer: BodyWriter): void {
 		// It starts a statement too, so the last one before an operation tells its clause.
-		this.#statements.push(writer.length, CLAUSE);
+		this.#statements.push(writer.length);
+		this.#statements.push(CLAUSE);
 	}
 
 	/**
@@ -536,11 +554,11 @@ export class Binder {
 		const hasCaptures = this.#capturesEnd > captures;
 		outers.length = 0;
 		for (let index = before; index < waiting.length; index += WAITING_LENGTH) {
-			const name = waiting[index]!;
+			const name = waiting.values[index]!;
 			const at = name * NAME_LENGTH;
 			let use = names[at + Name.use]!;
-			names[at + Name.use] = waiting[index + 1]!;
-			names[at + Name.function] = waiting[index + 2]!;
+			names[at + Name.use] = waiting.values[index + 1]!;
+			names[at + Name.function] = waiting.values[index + 2]!;
 			// A scope declared the name, or it was a label.
 			if (use === 0) continue;
 			let first = writer.position(use - 1);
@@ -559,7 +577,7 @@ export class Binder {
 			}
 			if (hasCaptures) flags |= this.#captureFlags(name, captures);
 			writer.describeOuter(operand, first, flags);
-			outers.push(name, first, flags);
+			this.#addOuter(name, first, flags);
 		}
 		waiting.length = before;
 		this.#outerSlots = outers.length / OUTER_LENGTH;
@@ -595,16 +613,22 @@ export class Binder {
 
 	/** Has the function of `reader`, which is at `start`, count as the one that closed last. */
 	recall(reader: BodyReader, start: number): void {
-		const outers = this.#outers;
-		outers.length = 0;
+		this.#outers.length = 0;
 		this.#outerSlots = reader.header(Header.outers);
 		const count = this.#outerSlots + reader.header(Header.mentions);
 		for (let slot = 0; slot < count; slot++)
-			outers.push(
+			this.#addOuter(
 				reader.tableName(reader.outerName(slot)),
 				start + reader.outerPosition(slot),
 				reader.outerFlags(slot),
 			);
+	}
+
+	#addOuter(name: number, position: number, flags: number): void {
+		const outers = this.#outers;
+		outers.push(name);
+		outers.push(position);
+		outers.push(flags);
 	}
 
 	/** How many outer slots the function has that closed last. */
@@ -614,12 +638,12 @@ export class Binder {
 
 	/** The name of an outer slot of that function. */
 	outerName(slot: number): number {
-		return this.#outers[OUTER_LENGTH * slot]!;
+		return this.#outers.values[OUTER_LENGTH * slot]!;
 	}
 
 	/** Where it uses that name first. */
 	outerPosition(slot: number): number {
-		return this.#outers[OUTER_LENGTH * slot + 1]!;
+		return this.#outers.values[OUTER_LENGTH * slot + 1]!;
 	}
 
 	/**
@@ -631,10 +655,10 @@ export class Binder {
 		const index = writer.length;
 		const links = index - this.#outerSlots;
 		for (let slot = 0; OUTER_LENGTH * slot < outers.length; slot++) {
-			const flags = outers[OUTER_LENGTH * slot + 2]!;
+			const flags = outers.values[OUTER_LENGTH * slot + 2]!;
 			const isLinked = slot < this.#outerSlots;
 			this.#addCapture(
-				outers[OUTER_LENGTH * slot]!,
+				outers.values[OUTER_LENGTH * slot]!,
 				isLinked ? links + slot : index,
 				index,
 				4 * start,
@@ -741,7 +765,7 @@ export class Binder {
 	release(mark: number, held: number): void {
 		if (this.#capturesEnd > mark)
 			for (let index = held; index < this.#held.length; index++) {
-				const name = this.#held[index]!;
+				const name = this.#held.values[index]!;
 				if (!this.#isOwnClassName(name)) this.#share(name, mark, NEVER, NEVER);
 			}
 		this.#held.length = held;
@@ -749,12 +773,16 @@ export class Binder {
 
 	/** Starts code that runs again, in a loop that is at `start`. */
 	openLoop(writer: BodyWriter, start: number): void {
-		this.#loops.push(writer.length, 4 * start, this.#capturesEnd, 0);
+		const loops = this.#loops;
+		loops.push(writer.length);
+		loops.push(4 * start);
+		loops.push(this.#capturesEnd);
+		loops.push(0);
 	}
 
 	/** Goes from the test of a `for` to its update. */
 	startUpdate(writer: BodyWriter): void {
-		this.#loops[this.#loops.length - 1] = writer.length;
+		this.#loops.values[this.#loops.length - 1] = writer.length;
 	}
 
 	/**
@@ -763,9 +791,9 @@ export class Binder {
 	 */
 	endUpdate(writer: BodyWriter): void {
 		const loops = this.#loops;
-		const tested = loops.at(-LOOP_LENGTH)!;
-		const updated = loops.at(-1)!;
-		if (this.#capturesEnd === loops.at(-2)) return;
+		const tested = loops.last(LOOP_LENGTH);
+		const updated = loops.last();
+		if (this.#capturesEnd === loops.last(2)) return;
 		if (!this.#hasNames(loops.length - LOOP_LENGTH)) return;
 		const written = this.#writtenIn(writer, tested, updated);
 		const rows = this.#rows;
@@ -810,8 +838,8 @@ export class Binder {
 		return (
 			this.#scopes[scope + Scope.kind] === ScopeKind.loop &&
 			// The scope is of a `for` from its start on, or else of what the loop goes over.
-			(this.#loops[loop + 1] === 4 * this.#scopes[scope + Scope.start]! ||
-				this.#loops[loop] === this.#scopes[scope + Scope.index])
+			(this.#loops.values[loop + 1] === 4 * this.#scopes[scope + Scope.start]! ||
+				this.#loops.values[loop] === this.#scopes[scope + Scope.index])
 		);
 	}
 
@@ -819,9 +847,9 @@ export class Binder {
 	closeLoop(writer: BodyWriter): void {
 		const loops = this.#loops;
 		const at = loops.length - LOOP_LENGTH;
-		const from = loops[at]!;
-		const time = loops[at + 1]!;
-		const mark = loops[at + 2]!;
+		const from = loops.values[at]!;
+		const time = loops.values[at + 1]!;
+		const mark = loops.values[at + 2]!;
 		const isHead = this.#hasNames(at);
 		loops.length = at;
 		if (this.#capturesEnd === mark) return;
@@ -846,7 +874,11 @@ export class Binder {
 			if (isFresh || !this.#isWritten(writer, name, from, head, body, isTarget)) continue;
 			if (this.#isOwnClassName(name)) {
 				let last = entry;
-				while (last >= mark && captures[last + Capture.op]! > head && captures[last + Capture.op]! <= body)
+				while (
+					last >= mark &&
+					captures[last + Capture.op]! > head &&
+					captures[last + Capture.op]! <= body
+				)
 					last = captures[last + Capture.previous]!;
 				if (last < mark) continue;
 			}
@@ -975,7 +1007,7 @@ export class Binder {
 		const waiting = this.#waiting;
 		const from = this.#waitingBefore[this.#level]!;
 		for (let index = from; index < waiting.length; index += WAITING_LENGTH)
-			if (waiting[index] === name) return true;
+			if (waiting.values[index] === name) return true;
 		return false;
 	}
 
@@ -1038,7 +1070,10 @@ export class Binder {
 		const isFirst = names[at + Name.function] !== this.#level;
 		const before = isFirst ? 0 : names[at + Name.use]!;
 		if (isFirst) {
-			this.#waiting.push(name, names[at + Name.use]!, names[at + Name.function]!);
+			const waiting = this.#waiting;
+			waiting.push(name);
+			waiting.push(names[at + Name.use]!);
+			waiting.push(names[at + Name.function]!);
 			names[at + Name.function] = this.#level;
 		}
 		names[at + Name.use] = use + 1;
@@ -1223,15 +1258,10 @@ export class Binder {
 		const captures = this.#captures;
 		const names = this.#names;
 		const outers = this.#outers;
-		const forget = (name: number) => {
-			const at = name * NAME_LENGTH + Name.capture;
-			let before = names[at] ?? 0;
-			while (before >= mark) before = captures[before + Capture.previous]!;
-			names[at] = before;
-		};
 		// Those with a slot, which leaves only the others to find below.
-		for (let outer = 0; outer < outers.length; outer += OUTER_LENGTH) forget(outers[outer]!);
-		if (self >= 0) forget(self);
+		for (let outer = 0; outer < outers.length; outer += OUTER_LENGTH)
+			this.#dropCapturesOf(outers.values[outer]!, mark);
+		if (self >= 0) this.#dropCapturesOf(self, mark);
 		for (
 			let entry = this.#capturesEnd - CAPTURE_LENGTH;
 			entry >= mark;
@@ -1241,12 +1271,19 @@ export class Binder {
 			if (names[name * NAME_LENGTH + Name.capture] !== entry) continue;
 			const flags = this.#captureFlags(name, mark);
 			if (flags !== 0) {
-				outers.push(name, writer.start, flags);
+				this.#addOuter(name, writer.start, flags);
 				writer.mentionOuter(name, flags);
 			}
-			forget(name);
+			this.#dropCapturesOf(name, mark);
 		}
 		this.#capturesEnd = mark;
+	}
+
+	#dropCapturesOf(name: number, mark: number): void {
+		const at = name * NAME_LENGTH + Name.capture;
+		let before = this.#names[at] ?? 0;
+		while (before >= mark) before = this.#captures[before + Capture.previous]!;
+		this.#names[at] = before;
 	}
 
 	/** Takes the uses of the innermost scope apart, before those get their slots. */
@@ -1298,7 +1335,11 @@ export class Binder {
 				written = Math.max(written, captures[entry + Capture.written]!);
 			}
 			names[at + Name.capture] = entry;
-			if (captured !== NEVER && kind === ScopeKind.function && this.#level === NO_FUNCTION + 1)
+			if (
+				captured !== NEVER &&
+				kind === ScopeKind.function &&
+				this.#level === NO_FUNCTION + 1
+			)
 				this.capturedSlots.push(rows[row + Row.slot]!);
 			const flags = rows[row + Row.flags]!;
 			// What nothing makes isn't used further out either.
@@ -1491,7 +1532,7 @@ export class Binder {
 		const starts: Array<number> = [];
 		const from = this.#scopes[this.#scope * SCOPE_LENGTH + Scope.statements]!;
 		for (let at = from; at < statements.length; at += 2)
-			if (statements[at + 1] === CLAUSE) starts.push(statements[at]!);
+			if (statements.values[at + 1] === CLAUSE) starts.push(statements.values[at]!);
 		return starts;
 	}
 
@@ -1502,7 +1543,7 @@ export class Binder {
 		let high = statements.length / 2 - 1;
 		while (low < high) {
 			const middle = (low + high + 1) >> 1;
-			if (statements[2 * middle]! <= op) low = middle;
+			if (statements.values[2 * middle]! <= op) low = middle;
 			else high = middle - 1;
 		}
 		return 2 * low;
@@ -1592,8 +1633,8 @@ export class Binder {
 				if (!each.isMade) batch.push(each);
 			}
 			if (batch.length === 0) continue;
-			const index = this.#statements[statement]!;
-			const position = this.#statements[statement + 1]!;
+			const index = this.#statements.values[statement]!;
+			const position = this.#statements.values[statement + 1]!;
 			this.#makeBatch(batch, index, position);
 			batches.push({ batch, position });
 			this.#addStep({
@@ -1623,7 +1664,7 @@ export class Binder {
 	#makeBatch(batch: Array<Declared>, index: number, position: number): void {
 		for (const each of batch) each.isMade = true;
 		for (const { uses } of batch)
-			for (const { used } of uses)
+			for (const used of uses)
 				if (!used.isMade) {
 					used.isMade = true;
 					batch.push(used);
@@ -1671,9 +1712,12 @@ export class Binder {
 			}
 			const user = functions.get(this.#declared[by]!)!;
 			// One that another declaration replaces uses nothing.
-			if (user.op === this.#declared[by + 2]) user.uses.push({ at, used });
+			if (user.op === this.#declared[by + 2]) user.uses.push(used);
 		};
-		const early = new Map<number, { each: Declared; dead: ReadonlySet<number> | undefined }>();
+		const early = new Map<
+			number,
+			{ each: Declared; dead: ReadonlySet<number> | undefined }
+		>();
 		let earlyEnd = 0;
 		for (const each of functions.values()) {
 			const at = each.name * NAME_LENGTH;
@@ -1715,8 +1759,6 @@ export class Binder {
 				if (!used.dead?.has(op)) add(used.each, op);
 			}
 		}
-		for (const { uses } of functions.values())
-			uses.sort((left, right) => left.at - right.at);
 	}
 
 	/** The operations from `index` on whose operand isn't a slot yet. */
@@ -1725,14 +1767,18 @@ export class Binder {
 		const waiting = this.#waiting;
 		const from = this.#waitingBefore[this.#level]!;
 		for (let at = from; at < waiting.length; at += WAITING_LENGTH) {
-			let use = this.#names[waiting[at]! * NAME_LENGTH + Name.use]!;
+			let use = this.#names[waiting.values[at]! * NAME_LENGTH + Name.use]!;
 			for (; use > index; use = writer.operand(use - 1)) operations.add(use - 1);
 		}
 		return operations;
 	}
 
 	/** The operations that link `name` for functions that nothing makes, if there are any. */
-	#deadLinks(writer: BodyWriter, name: number, mark: number): ReadonlySet<number> | undefined {
+	#deadLinks(
+		writer: BodyWriter,
+		name: number,
+		mark: number,
+	): ReadonlySet<number> | undefined {
 		const captures = this.#captures;
 		let dead: Set<number> | undefined;
 		let entry = this.#names[name * NAME_LENGTH + Name.capture]!;
@@ -1754,7 +1800,7 @@ export class Binder {
 		if (!hasVariables(this.#scopes[scope + Scope.kind]!))
 			for (let at = from; at < this.#declared.length; at += DECLARED_LENGTH)
 				this.#mention(this.#declared[at]!, writer.length - 1, CaptureFlag.block);
-		this.#declared.length = from;
+		if (this.#declared.length > from) this.#declared.length = from;
 	}
 
 	/**
@@ -1810,7 +1856,7 @@ export class Binder {
 			)
 				inner.push(name, op, position, PASSED);
 		}
-		hoists.length = end;
+		if (hoists.length > end) hoists.length = end;
 		// A block can have more of them than a call can have arguments.
 		for (const word of inner) hoists.push(word);
 	}

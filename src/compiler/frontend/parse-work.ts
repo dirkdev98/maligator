@@ -103,6 +103,14 @@ export class CountingScanner extends Scanner {
 		return this.#counted(() => super.skimTemplate());
 	}
 
+	override opens(): number {
+		return this.#counted(() => super.opens());
+	}
+
+	override opensGroup(): boolean {
+		return this.#counted(() => super.opensGroup());
+	}
+
 	#counted<T>(read: () => T): T {
 		const from = this.pos;
 		const result = read();

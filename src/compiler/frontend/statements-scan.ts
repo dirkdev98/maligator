@@ -1,5 +1,6 @@
+import { Integers } from "./columns.ts";
 import type { Checkpoints } from "./columns.ts";
-import { Before, SkimMode } from "./scanner.ts";
+import { Before, Opens, SkimMode } from "./scanner.ts";
 import type { Scanner } from "./scanner.ts";
 import { Token } from "./tokens.ts";
 
@@ -16,18 +17,44 @@ export class PatternProbe {
 	#from = -1;
 	#through = -1;
 	/** Saves the enclosing lexical context while scanning each open bracket or template. */
-	readonly #delimiters: Array<number> = [];
+	readonly #delimiters = new Integers();
 	#ends: Map<number, number> | undefined;
 	#endsFrom = -1;
 	#endsThrough = -1;
 
-	readonly #typeFollowers: boolean;
+	#typeFollowers: boolean;
+	#isExact = false;
+	/** Whether something in a bracket was enough to say that it opens a value. */
+	hasGuessed = false;
 
 	constructor(typeFollowers = false) {
 		this.#typeFollowers = typeFollowers;
 	}
 
+	/**
+	 * Goes on to another source, in which types can or can't be. If `isExact`, only a whole look
+	 * says that a bracket opens a value, so that the parser finds the first error in it.
+	 */
+	reset(typeFollowers: boolean, isExact: boolean): void {
+		this.#typeFollowers = typeFollowers;
+		this.#isExact = isExact;
+		this.hasGuessed = false;
+		// Clearing makes another table, also if there is nothing in this one.
+		if (this.#followers.size > 0) this.#followers.clear();
+		this.#from = this.#through = this.#endsFrom = this.#endsThrough = -1;
+		this.#ends = undefined;
+	}
+
 	afterParen(scanner: Scanner, checkpoints: Checkpoints, mode = 0): Token | undefined {
+		if (!this.#isExact && !this.#took(scanner.tokenStart)) {
+			const { pos } = scanner;
+			const isGroup = scanner.opensGroup();
+			scanner.pos = pos;
+			if (isGroup) {
+				this.hasGuessed = true;
+				return undefined;
+			}
+		}
 		return this.#follower(scanner, checkpoints, mode);
 	}
 
@@ -51,6 +78,16 @@ export class PatternProbe {
 	}
 
 	assignment(scanner: Scanner, checkpoints: Checkpoints, mode = 0): boolean {
+		if (!this.#took(scanner.tokenStart)) {
+			const { pos } = scanner;
+			const opens = scanner.opens();
+			scanner.pos = pos;
+			if (opens === Opens.pattern || opens === Opens.literal) return opens === Opens.pattern;
+			if (opens !== Opens.unknown && !this.#isExact) {
+				this.hasGuessed = true;
+				return opens === Opens.target;
+			}
+		}
 		return this.#follower(scanner, checkpoints, mode) === Token.Equals;
 	}
 
@@ -70,6 +107,11 @@ export class PatternProbe {
 		const iteration = this.#iteration(scanner, this.#mode(mode));
 		scanner.rewind(checkpoints);
 		return iteration;
+	}
+
+	/** Whether the last look took in the bracket at `start`. */
+	#took(start: number): boolean {
+		return start >= this.#from && start < this.#through;
 	}
 
 	#mode(mode: number): number {
@@ -111,7 +153,7 @@ export class PatternProbe {
 
 	#follower(scanner: Scanner, checkpoints: Checkpoints, mode: number): Token | undefined {
 		const followers = this.#followers;
-		if (scanner.tokenStart < this.#from || scanner.tokenStart >= this.#through) {
+		if (!this.#took(scanner.tokenStart)) {
 			// Clearing makes another table, also if there is nothing in this one.
 			if (followers.size > 0) followers.clear();
 			scanner.mark(checkpoints);
@@ -138,23 +180,30 @@ export class PatternProbe {
 				token === Token.OpenParen ||
 				token === Token.TemplateHead
 			) {
-				delimiters.push(scanner.tokenStart, token, before, after, angles, questions);
+				const at = delimiters.extend(6);
+				const { values } = delimiters;
+				values[at] = scanner.tokenStart;
+				values[at + 1] = token;
+				values[at + 2] = before;
+				values[at + 3] = after;
+				values[at + 4] = angles;
+				values[at + 5] = questions;
 				angles = 0;
 				questions = 0;
 			} else {
-				const open = delimiters.at(-5);
-				before = delimiters.at(-3)!;
-				angles = delimiters.at(-2)!;
-				questions = delimiters.at(-1)!;
+				const open = delimiters.last(5);
+				before = delimiters.last(3);
+				angles = delimiters.last(2);
+				questions = delimiters.last();
 				if (open === Token.TemplateHead && token === Token.CloseBrace) {
 					if (scanner.skimTemplate()) {
-						before = delimiters.at(-4)!;
+						before = delimiters.last(4);
 						angles = 0;
 						questions = 0;
 					} else delimiters.length -= 6;
 				} else {
 					if (!matches(open, token)) return false;
-					const start = delimiters.at(-6)!;
+					const start = delimiters.last(6);
 					delimiters.length -= 6;
 					ends?.set(start, scanner.pos);
 					if (notes) this.#note(start, token, scanner.follower(this.#typeFollowers));

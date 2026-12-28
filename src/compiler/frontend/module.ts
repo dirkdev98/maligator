@@ -90,7 +90,7 @@ import {
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem } from "./module-facts.ts";
-import { mayWriteLockedIn, needsModuleStatementBoundaries } from "./module-goal.ts";
+import { needsModuleStatementBoundaries } from "./module-goal.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
 import { moduleLoaders } from "./module-loaders.ts";
@@ -210,7 +210,7 @@ export function lowerCandidateModule(
 	const profile = options.profile ?? candidate.frontend;
 	const lap = profile && stageTimer(profile);
 	let mayWrite: boolean | undefined;
-	const writesLocked = () => (mayWrite ??= mayWriteLockedIn(id, input));
+	const writesLocked = () => (mayWrite ??= mayWriteLocked(input));
 	const parsed =
 		candidate.parsed ??
 		runGrammar(
