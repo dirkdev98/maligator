@@ -1005,8 +1005,16 @@ export function* lowerModuleSteps(
 					(left, right) =>
 						reader.localPosition(left.slot) - reader.localPosition(right.slot),
 				);
+	const bindingCells = new Map<
+		number,
+		{ name: string; cell: Omit<ModuleCell, "slot"> }
+	>();
 	for (const item of cellItems) {
-		if (secondNames.has(item) || !bodySet.has(statementOf(item)) || cells.has(item.slot))
+		if (
+			secondNames.has(item) ||
+			!bodySet.has(statementOf(item)) ||
+			bindingCells.has(item.slot)
+		)
 			continue;
 		const { name, slot } = item;
 		const kind = effectiveKind(item);
@@ -1027,9 +1035,8 @@ export function* lowerModuleSteps(
 		)
 			continue;
 		const known = kinds.get(name) ?? ANY;
-		const cell: ModuleCell = {
+		const cell: Omit<ModuleCell, "slot"> = {
 			kind: "state",
-			slot: moduleCells++,
 			hoisted: kind === LocalKind.variable,
 			mutable: kind !== LocalKind.const,
 			settled:
@@ -1042,8 +1049,25 @@ export function* lowerModuleSteps(
 			...(tableOf.has(name) ? { name: tableOf.get(name) } : {}),
 			...(binding.kind === "function" ? { family: binding.family } : {}),
 		};
-		scope.set(name, cell);
-		cells.set(slot, cell);
+		bindingCells.set(slot, { name, cell });
+	}
+	// Importers embed the exported slot. Keep private cells from shifting those addresses.
+	const publishedNames = new Set(localExports.values());
+	const published: Array<{ name: string; start: number }> = [];
+	for (const [slot, { name }] of bindingCells)
+		if (publishedNames.has(name))
+			published.push({ name, start: reader.localPosition(slot) });
+	for (const { name, written } of hoisted)
+		if (publishedNames.has(name)) published.push({ name, start: written.start });
+	const publishedSlots = new Map(
+		published
+			.sort((left, right) => left.start - right.start)
+			.map(({ name }) => [name, moduleCells++] as const),
+	);
+	for (const [slot, { name, cell }] of bindingCells) {
+		const placed = { ...cell, slot: publishedSlots.get(name) ?? moduleCells++ };
+		scope.set(name, placed);
+		cells.set(slot, placed);
 	}
 	const scriptDeclarations = written?.declare(
 		(slot, name, cell) => {
@@ -1077,7 +1101,12 @@ export function* lowerModuleSteps(
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	}
 	for (const { name } of hoisted)
-		scope.set(name, { kind: "state", slot: moduleCells++, hoisted: true, mutable: true });
+		scope.set(name, {
+			kind: "state",
+			slot: publishedSlots.get(name) ?? moduleCells++,
+			hoisted: true,
+			mutable: true,
+		});
 	for (const [name, original] of sameAs) {
 		const binding = scope.get(original)!;
 		scope.set(name, binding.kind === "state" ? { ...binding, name: original } : binding);

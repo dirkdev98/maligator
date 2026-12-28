@@ -12,7 +12,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { analyzeModule, openModule } from "../../src/compiler/analyzed-module.ts";
-import type { FamilySummary } from "../../src/compiler/analyzed-module.ts";
+import type { FamilySummary, ModuleOutline } from "../../src/compiler/analyzed-module.ts";
 import { Binder } from "../../src/compiler/frontend/binder.ts";
 import { FamilyStore } from "../../src/compiler/frontend/family-store.ts";
 import {
@@ -222,6 +222,62 @@ test("records the required host module again when a CommonJS alias changes", () 
 		edited.outline.families.find(({ name }) => name === COMMONJS_WRAPPER)?.globals,
 	).toEqual([{ name: hostImportKey("node:process", "default"), optional: false }]);
 	expect(edited.family(COMMONJS_WRAPPER)).toEqual(clean.family(COMMONJS_WRAPPER));
+});
+
+function exportedSlot(outline: ModuleOutline, name: string): number {
+	const entry = outline.exports.find((item) => item.name === name)?.interface;
+	if (entry?.kind !== "state") throw new Error(`Missing state export ${name}`);
+	return cellSlot(entry.slot);
+}
+
+const exportedTide = `let tide = 1;
+tide++;
+export { tide as current };
+export function report() { return tide; }`;
+
+test("keeps an aliased export's slot when a private cell is inserted above it", () => {
+	const { old, edited, clean } = residentEdit(
+		exportedTide,
+		`let marker = 2; take(() => marker++);\n${exportedTide}`,
+	);
+	expect(edited.outline.moduleCells).toBe((old.outline.moduleCells ?? 0) + 1);
+	expect(exportedSlot(edited.outline, "current")).toBe(
+		exportedSlot(old.outline, "current"),
+	);
+	const lowered = edited.work.declarations;
+	expect(edited.family("report")).toEqual(clean.family("report"));
+	expect(edited.work.declarations).toBe(lowered);
+});
+
+test("lowers a reader whose exported cell moves after inserting an earlier export", () => {
+	const { old, edited, clean } = residentEdit(
+		exportedTide,
+		`export let marker = 2; marker++;\n${exportedTide}`,
+	);
+	expect(exportedSlot(edited.outline, "current")).toBe(
+		exportedSlot(old.outline, "current") + 1,
+	);
+	const slot = (module: typeof edited) => {
+		const { op, c } = module.family("report");
+		return cellSlot(c[op.indexOf(Op.ModuleRead)]!);
+	};
+	expect(slot(edited)).toBe(exportedSlot(edited.outline, "current"));
+	expect(edited.family("report")).toEqual(clean.family("report"));
+});
+
+test("numbers exported function cells and exported lexical cells in declaration order", () => {
+	const { outline } = analyzeModule(
+		"parcel.mjs",
+		"dependency",
+		`
+		export function arrive() {}
+		arrive = replace;
+		export let tide = 1;
+		tide++;
+	`,
+		{ digest: sha256 },
+	);
+	expect(exportedSlot(outline, "arrive")).toBeLessThan(exportedSlot(outline, "tide"));
 });
 
 // The files of a worker share their modules, so one before this can have loaded what is mocked.
