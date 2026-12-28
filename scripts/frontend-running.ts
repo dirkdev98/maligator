@@ -44,6 +44,14 @@ function answerOf(goal: RunningGoal, source: string): Answer {
 	}
 }
 
+/** A program that ends can still meet its time limit on a busy machine, but hardly twice. */
+function steadyAnswerOf(goal: RunningGoal, source: string): Answer {
+	const answer = answerOf(goal, source);
+	return answer.records?.[0]?.includes("timed out") === true
+		? answerOf(goal, source)
+		: answer;
+}
+
 const readFor = (goal: RunningGoal) =>
 	goal === "module"
 		? readSyntaxFor("written.mjs", "module")
@@ -140,13 +148,16 @@ unoptimized records of the frontend do. Exits with 1 when one differs.
 	let seed = first;
 	for (; seed < first + Number(values.count) && performance.now() < until; seed++) {
 		const { goal, source } = write(seed);
-		const answer = answerOf(goal, source);
+		const answer = steadyAnswerOf(goal, source);
 		totals.get(goal)![answer.kind]++;
 		if (answer.kind === "unsupported")
 			unsupported.set(answer.reason!, (unsupported.get(answer.reason!) ?? 0) + 1);
 		if (answer.kind !== "different" || findings.size >= Number(values.most)) continue;
-		const text = reduced(goal, source, answer);
-		const least = answerOf(goal, text);
+		const smaller = reduced(goal, source, answer);
+		const again = answerOf(goal, smaller);
+		// What differs only once is reported as it was seen, not as the reduction left it.
+		const [text, least] =
+			again.kind === "different" ? [smaller, again] : [source, answer];
 		// One finding for programs that only differ in names and numbers.
 		findings.set(text.replaceAll(/\b(?:[abde]|c1|\d+)\b/g, "a"), {
 			goal,
