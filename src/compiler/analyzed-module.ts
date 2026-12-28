@@ -7,9 +7,9 @@ import type { PrivateEntry } from "./entries.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import type { ConstantExpression } from "./facts.ts";
 import type { FrontendProfile } from "./frontend-profile.ts";
-import { rejectionError } from "./frontend/entries-diagnostics.ts";
-import { lowerCandidateModule } from "./frontend/module.ts";
-import type { CandidateOptions } from "./frontend/module.ts";
+import { lowerModule } from "./frontend/module.ts";
+import type { LowerModuleOptions } from "./frontend/module.ts";
+import { rejectionError } from "./frontend/rejection-diagnostics.ts";
 import { Rejection } from "./frontend/rejection.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
 import type { FamilyIr, PositionTable } from "./ir.ts";
@@ -305,11 +305,11 @@ export function analyzeModule(
 	text: string,
 	options: AnalyzeOptions,
 	frontend?: FrontendProfile,
-	context?: Omit<CandidateOptions, "frontend"> & { readonly commonJSGoal?: boolean },
+	context?: Omit<LowerModuleOptions, "frontend"> & { readonly commonJSGoal?: boolean },
 ): AnalyzedModule {
 	try {
 		return analyzeLoweredModule(
-			lowerCandidateModule(id, role, text, options, { ...context, frontend }),
+			lowerModule(id, role, text, options, { ...context, frontend }),
 		);
 	} catch (error) {
 		if (error instanceof Rejection)

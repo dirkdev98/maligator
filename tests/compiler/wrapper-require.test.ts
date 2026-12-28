@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { sha256 } from "./program.ts";
 
 test.for([
@@ -15,21 +15,16 @@ test.for([
 	const options = { digest: sha256, commonJS: [] };
 	{
 		const { outline } = analyzeLoweredModule(
-			lowerCandidateModule("crate.cjs", "dependency", source, options),
+			lowerModule("crate.cjs", "dependency", source, options),
 		);
 		expect(outline.imports.map(({ require }) => require)).toEqual([]);
 	}
 });
 
 test("an optional module.require of the wrapper links its literal request", () => {
-	const module = lowerCandidateModule(
-		"crate.cjs",
-		"dependency",
-		"module?.require('parcel');",
-		{
-			digest: sha256,
-			commonJS: [],
-		},
-	);
+	const module = lowerModule("crate.cjs", "dependency", "module?.require('parcel');", {
+		digest: sha256,
+		commonJS: [],
+	});
 	expect(module.inputs.imports.map(({ require }) => require)).toEqual(["parcel"]);
 });

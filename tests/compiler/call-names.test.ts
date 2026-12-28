@@ -9,12 +9,12 @@ import type { ModuleTarget } from "../../src/compiler/module-names.ts";
 import { lineStarts } from "../../src/compiler/source-locations.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import {
-	candidateModule,
+	loweredModule,
 	evaluated,
-	loweredByCandidate,
+	loweredFunctions,
 	MODULE,
 	parsed,
-} from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
 
 function namedSites(
 	source: string,
@@ -105,7 +105,7 @@ test.each([
 ] as const)("names calls at their diagnostic positions for %s", (_, body, expected) => {
 	const source = `function f(a, b) { ${body} }`;
 	{
-		const [fn] = loweredByCandidate(source);
+		const [fn] = loweredFunctions(source);
 		expect(namedSites(source, fn!.names[PositionName.called])).toEqual(expected);
 	}
 });
@@ -116,9 +116,7 @@ test.each([
 	["a property of what a call returns", "a().b`x`", ["1:20 a", "1:25 a(...).b"]],
 ] as const)("names a tag at its template behind %s", (_, body, expected) => {
 	const source = `function f(a, b) { ${body} }`;
-	const { names } = candidateModule(source).declarations.find(
-		({ name }) => name === "f",
-	)!;
+	const { names } = loweredModule(source).declarations.find(({ name }) => name === "f")!;
 	expect(namedSites(source, names[PositionName.called])).toEqual(expected);
 });
 
@@ -126,7 +124,7 @@ test("names calls through this and new.target", () => {
 	const source = "function f() { this.run(); this(); new.target(); }";
 	const expected = ["1:21 this.run", "1:32 this", "1:46 .new.target"];
 	expect(
-		namedSites(source, loweredByCandidate(source)[0]!.names[PositionName.called]),
+		namedSites(source, loweredFunctions(source)[0]!.names[PositionName.called]),
 	).toEqual(expected);
 });
 
@@ -135,7 +133,7 @@ test("keeps the call names inside nested blocks, class code and closures", () =>
 		"function f(ready, show) { if (ready) { show(() => { class Parcel { static { show({ [ready]: () => show(ready) }); } } }); } }";
 	const expected = ["1:40 show", "1:77 show", "1:99 show"];
 	expect(
-		namedSites(source, loweredByCandidate(source)[0]!.names[PositionName.called]),
+		namedSites(source, loweredFunctions(source)[0]!.names[PositionName.called]),
 	).toEqual(expected);
 });
 
@@ -163,13 +161,11 @@ test.each(longCases)(
 		const operand = Array.from({ length: 100 }).reduce<unknown>((tail) => wrap(tail), 1);
 		{
 			const call = `function f(o) { return ${callee}() }`;
-			const [calling] = loweredByCandidate(call);
+			const [calling] = loweredFunctions(call);
 			const site =
 				link === ".property" ? call.lastIndexOf("property") : call.lastIndexOf("()");
 			expect(calling!.names[PositionName.called].get(site)).toBe(short);
-			const [constructing] = loweredByCandidate(
-				`function f(o) { return new ${callee}; }`,
-			);
+			const [constructing] = loweredFunctions(`function f(o) { return new ${callee}; }`);
 			expect(() => evaluated(constructing!, [operand])).toThrow(
 				`${short} is not a constructor`,
 			);
@@ -183,7 +179,7 @@ test("cuts the array callee name before the closing bracket", () => {
 	const expected = [`1:277 ["${"item".repeat(59)}",`];
 	{
 		expect(
-			namedSites(source, loweredByCandidate(source)[0]!.names[PositionName.called]),
+			namedSites(source, loweredFunctions(source)[0]!.names[PositionName.called]),
 		).toEqual(expected);
 	}
 });
@@ -198,7 +194,7 @@ test.each([
 		expect(
 			namedSites(
 				source,
-				loweredByCandidate(source)[0]!.names[PositionName.called],
+				loweredFunctions(source)[0]!.names[PositionName.called],
 				"recorded",
 			),
 		).toEqual(["1:42 /parcel/.test", inner]);
@@ -215,9 +211,7 @@ test.each([
 ])("renders the diagnostic callee for %s", (value, expected) => {
 	const source = `export async function collect(request, done) { return ${value}; }`;
 	{
-		const fn = candidateModule(source).declarations.find(
-			({ name }) => name === "collect",
-		);
+		const fn = loweredModule(source).declarations.find(({ name }) => name === "collect");
 		expect(namedSites(source, fn!.names[PositionName.called])).toEqual([expected]);
 	}
 });
@@ -238,7 +232,7 @@ test.each([
 	],
 ])("locates a grouped iterable before its erased assertion in %s", (source, expected) => {
 	{
-		const fn = candidateModule(source, typescript, typescriptFile).declarations.find(
+		const fn = loweredModule(source, typescript, typescriptFile).declarations.find(
 			({ name }) => name === "collect",
 		);
 		expect(namedSites(source, fn!.names[PositionName.iterated])).toEqual([expected]);
@@ -246,7 +240,7 @@ test.each([
 });
 
 function locationsOf(source: string, operation: number) {
-	const { declarations, inputs } = candidateModule(source, typescript, typescriptFile);
+	const { declarations, inputs } = loweredModule(source, typescript, typescriptFile);
 	const fn = declarations.find(({ name }) => name === "read" || name === "make")!;
 	const { ir } = fn.families.get(fn.name)!;
 	return [...ir.op].flatMap((op, index) => {

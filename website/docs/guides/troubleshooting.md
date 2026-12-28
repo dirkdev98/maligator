@@ -21,7 +21,7 @@ If the editor cannot resolve `maligator:workers`, load [the package types](/guid
 Syntax errors, invalid JSON modules, and unresolved imports show `file:line:column` when the compiler has a source location. The code frame shows the source line with a caret marking where to look. Here the caret points to a semicolon where the parser expected an initializer.
 
 ```text
-/projects/example/src/index.ts:1:16: syntax error: Unexpected token: ';'
+/projects/example/src/index.ts:1:16: syntax error: Unexpected token ';'
   const answer = ;
                  ^
 ```

@@ -67,9 +67,8 @@ import { moduleFile, requestKey, sourceFile } from "../request-names.ts";
 import { lineStarts, spelledIn } from "../source-locations.ts";
 import { SsaBuilder } from "../ssa.ts";
 import { ANY, Type } from "../value-types.ts";
-import { rejectDynamicCode } from "./entries-audit.ts";
-import { callerAnswer, lexicalConflicts } from "./entries-eval.ts";
-import { evalContext, scriptBody } from "./entries-script.ts";
+import { rejectDynamicCode } from "./dynamic-code-audit.ts";
+import { callerAnswer, lexicalConflicts } from "./eval-context.ts";
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind, outerNames } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import { lowerFunction } from "./lower.ts";
@@ -114,6 +113,7 @@ import type { ParsedFunction, ParsedProgram } from "./parser.ts";
 import { Rejection } from "./rejection.ts";
 import { Context } from "./resident.ts";
 import type { ResidentModule } from "./resident.ts";
+import { evalContext, scriptBody } from "./script.ts";
 import { ErasedText } from "./type-syntax-edits.ts";
 import { verifyFunction } from "./verify-hir.ts";
 
@@ -144,7 +144,7 @@ interface Declarator {
 	readonly enum?: ModuleEnum;
 }
 
-export interface CandidateOptions {
+export interface LowerModuleOptions {
 	readonly names?: NameTable;
 	readonly parsed?: ParsedProgram | Rejection;
 	readonly frontend?: FrontendProfile;
@@ -192,31 +192,31 @@ function withoutReplaced(
 	};
 }
 
-/** Lowers a complete candidate module without borrowing the control frontend's binding answers. */
-export function lowerCandidateModule(
+/** Lowers declarations with the imports and binding facts of the complete module. */
+export function lowerModule(
 	id: string,
 	role: ModuleRole,
 	input: string,
 	options: AnalyzeOptions,
-	candidate: CandidateOptions = {},
+	context: LowerModuleOptions = {},
 ): LoweredModule {
-	if (candidate.parsed instanceof Rejection) throw candidate.parsed;
+	if (context.parsed instanceof Rejection) throw context.parsed;
 	let erased: ErasedText | undefined;
-	const names = candidate.parsed?.names ?? candidate.names ?? new NameTable(0);
+	const names = context.parsed?.names ?? context.names ?? new NameTable(0);
 	const script = options.script !== undefined;
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const runtimeSource =
 		options.loaded === true ||
 		options.runtimeScript === true ||
 		options.evalCode !== undefined;
-	const profile = options.profile ?? candidate.frontend;
+	const profile = options.profile ?? context.frontend;
 	const lap = profile && stageTimer(profile);
 	let mayWrite: boolean | undefined;
 	const writesLocked = () => (mayWrite ??= mayWriteLocked(input));
 	const parsed =
-		candidate.parsed ??
+		context.parsed ??
 		runGrammar(
-			candidate.frontend,
+			context.frontend,
 			"module",
 			script ? "script" : options.commonJS ? "commonjs" : "module",
 			json ? "" : input,
@@ -252,10 +252,10 @@ export function lowerCandidateModule(
 					writesLocked(),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
-				work: candidate.frontend?.bodies(),
+				work: context.frontend?.bodies(),
 			},
 		);
-	if (candidate.parsed === undefined) lap?.("parse");
+	if (context.parsed === undefined) lap?.("parse");
 	if (parsed instanceof Rejection) throw parsed;
 	const { typeEdits } = parsed;
 	const commonJS =
@@ -469,7 +469,7 @@ export function lowerCandidateModule(
 		(input.includes(word) && text().includes(word)) ||
 		(names.has(word) &&
 			input.includes("\\") &&
-			spelledIn(text(), [word], candidate.frontend, "loader-name-screen").has(word));
+			spelledIn(text(), [word], context.frontend, "loader-name-screen").has(word));
 	let lookup: boolean | undefined;
 	const spellsLookup = () => (lookup ??= spells("getBuiltinModule"));
 	const loaders = moduleLoaders(program, writtenFunctions, names, scope, lines, {
@@ -503,7 +503,7 @@ export function lowerCandidateModule(
 		onImport: links.recordImport,
 		onHost: (specifier) => hostInitializers.add(specifier),
 		linkedImports,
-		work: candidate.loaderWork,
+		work: context.loaderWork,
 	});
 	const imports =
 		loaders.imports.length === 0 ? linkedImports : [...loaders.imports, ...linkedImports];
@@ -921,7 +921,7 @@ export function lowerCandidateModule(
 		validateJson:
 			generated?.kind === "data"
 				? (text) => {
-						const error = jsonErrorOffset(text, candidate.frontend);
+						const error = jsonErrorOffset(text, context.frontend);
 						if (error === undefined) return;
 						const { line, column } = locate(lineStarts(text), error);
 						diagnostics.push({
@@ -1351,7 +1351,7 @@ export function lowerCandidateModule(
 				() =>
 					json
 						? synthetic(name, NO_SOURCE, (builder) =>
-								emitCommonJSJson(builder, input, 0, candidate.frontend),
+								emitCommonJSJson(builder, input, 0, context.frontend),
 							)
 						: lower(written, name, written.start, exported),
 				name === COMMONJS_WRAPPER ? aliasedRequires() : [],
@@ -1452,7 +1452,7 @@ export function lowerCandidateModule(
 		moduleCells,
 	};
 	const pending = selectPendingDeclarations(units, options.previous);
-	if (candidate.before !== undefined) {
+	if (context.before !== undefined) {
 		const lowered = new Set(pending.map(({ name }) => name));
 		const written = [
 			...facts.filter(({ name }) => lowered.has(name)).map(({ written }) => written),
@@ -1464,11 +1464,8 @@ export function lowerCandidateModule(
 		if (!json) for (const stored of written) verifyRestored(stored);
 		if (lowered.has(MODULE_BODY) && commonJS === undefined)
 			for (const stored of program.functions) verifyRestored(stored);
-		if (candidate.frontend !== undefined)
-			candidate.frontend.bodies().reboundBodies += reboundAmong(
-				candidate.before,
-				written,
-			);
+		if (context.frontend !== undefined)
+			context.frontend.bodies().reboundBodies += reboundAmong(context.before, written);
 	}
 	options.onShape?.(shape);
 	lap?.("identify");
@@ -1483,7 +1480,7 @@ export function lowerCandidateModule(
 		describesCalls: describesCallsIn(runtimeSource, lowered),
 		lap,
 		outline(optimized) {
-			candidate.frontend?.retainSource(input, erased?.text ?? input);
+			context.frontend?.retainSource(input, erased?.text ?? input);
 			return finalizeModuleOutline(
 				{
 					shape,
@@ -1694,7 +1691,7 @@ export function lowerCandidateModule(
 		for (const name of texts) {
 			if (name === last) continue;
 			last = name;
-			result.push([name, candidate.ignoresBindings ? null : (scope.get(name) ?? null)]);
+			result.push([name, context.ignoresBindings ? null : (scope.get(name) ?? null)]);
 		}
 		return result;
 	}
@@ -1720,7 +1717,7 @@ export function lowerCandidateModule(
 			strict,
 			spans.map(({ start, end }) => identitySlice(start, end)),
 			spans.slice(1).map(({ start }) => relativePosition(lines, origin, start)),
-			mentions.directEval && !candidate.ignoresBindings && evalScope !== undefined
+			mentions.directEval && !context.ignoresBindings && evalScope !== undefined
 				? [...evalScope]
 				: mentionedBindings(mentions),
 			...sitesIn(spans, readsMeta),
@@ -1743,7 +1740,7 @@ export function lowerCandidateModule(
 
 	/** Checks a function that can have come from storage, once before anything lowers it. */
 	function verifyRestored(written: FunctionHir): void {
-		if (!candidate.isRestored || verified.has(written.body)) return;
+		if (!context.isRestored || verified.has(written.body)) return;
 		verifyFunction(written, names);
 		verified.add(written.body);
 	}

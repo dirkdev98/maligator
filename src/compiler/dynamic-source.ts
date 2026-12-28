@@ -5,11 +5,14 @@ import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
-import { rejectionDiagnostic, rejectionMessage } from "./frontend/entries-diagnostics.ts";
 import { BodyReader, Header, HirOp } from "./frontend/hir.ts";
 import { NameTable } from "./frontend/names.ts";
 import { parseProgram } from "./frontend/parser.ts";
 import type { ParsedProgram } from "./frontend/parser.ts";
+import {
+	rejectionDiagnostic,
+	rejectionMessage,
+} from "./frontend/rejection-diagnostics.ts";
 import { Rejection } from "./frontend/rejection.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 

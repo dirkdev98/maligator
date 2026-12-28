@@ -18,7 +18,7 @@ import type { Invocation } from "./classes-invocation.ts";
 import { VisibleKind } from "./closure-plan.ts";
 import type { VisibleScope } from "./closure-plan.ts";
 import type { ActiveNameRecord } from "./dynamic-scope-names.ts";
-import type { CallerEnvironment, NameUser } from "./entries-eval.ts";
+import type { CallerEnvironment, NameUser } from "./eval-context.ts";
 import { LocalKind } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { Locals } from "./locals.ts";

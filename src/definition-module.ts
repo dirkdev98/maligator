@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { BuildConfigError } from "./build-config-error.ts";
-import { readCandidateDefinition } from "./compiler/frontend/entries-definition.ts";
+import { readLiteralDefinition } from "./compiler/frontend/definition.ts";
 import type { DefinitionHost } from "./definition-program.ts";
 
 /**
@@ -121,7 +121,7 @@ export async function loadDefinition(
 	host: DefinitionHost,
 ): Promise<unknown> {
 	const bytes = readFileSync(file);
-	const literal = readCandidateDefinition(bytes.toString("utf8"), kind.helper);
+	const literal = readLiteralDefinition(bytes.toString("utf8"), kind.helper);
 	if (literal !== undefined) {
 		host.observe?.([{ path: file, digest: hash("sha256", bytes, "hex") }]);
 		return literal.value;

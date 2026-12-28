@@ -1,13 +1,13 @@
 import { aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
 import { newIntegers } from "./columns.ts";
-import type { SharedDeclarations } from "./entries-script.ts";
 import { FieldKind, HirOp } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 import { isAfterLineBreak } from "./scanner.ts";
 import type { Scanner } from "./scanner.ts";
+import type { SharedDeclarations } from "./script.ts";
 import {
 	isContextualKeyword,
 	isIdentifierOrKeyword,

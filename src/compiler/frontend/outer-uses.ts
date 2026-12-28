@@ -1,7 +1,7 @@
 import { builtinOf } from "../builtins.ts";
 import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleTarget } from "../module-names.ts";
-import type { CallerName, DynamicName } from "./entries-eval.ts";
+import type { CallerName, DynamicName } from "./eval-context.ts";
 import { FieldKind, HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { OuterLocal } from "./locals.ts";

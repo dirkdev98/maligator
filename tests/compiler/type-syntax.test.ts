@@ -20,7 +20,7 @@ import {
 	TypeSyntax,
 } from "../../src/compiler/frontend/type-syntax.ts";
 import type { TypeResult } from "../../src/compiler/frontend/type-syntax.ts";
-import { MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
+import { MODULE, parsed, SLOPPY } from "./lowering-testing.ts";
 
 function complete<T extends boolean | void>(answer: TypeResult<T>): T {
 	if (typeof answer !== "object") return answer;

@@ -9,7 +9,7 @@ import {
 } from "../../src/compiler/frontend/module-facts.ts";
 import type { FirstReadsItem } from "../../src/compiler/frontend/module-facts.ts";
 import { moduleLockedWrites } from "../../src/compiler/frontend/module-locked-writes.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
@@ -30,7 +30,7 @@ function parse(source: string, commonJS = false) {
 	return parsed;
 }
 
-function candidateWrites(source: string) {
+function lockedWrites(source: string) {
 	const parsed = parse(source);
 	const { program, functions, names } = parsed;
 	return moduleLockedWrites(source, program, functions, names, new Map(), parsed);
@@ -42,7 +42,7 @@ test.each([
 	"(!Math.random && crate) ?? (Math.random = replacement);",
 	"(typeof Math == 0 && crate) ?? (Math.random = replacement);",
 ])("a non-nullish left side skips a locked write in `%s`", (source) => {
-	expect(candidateWrites(source)).toEqual([]);
+	expect(lockedWrites(source)).toEqual([]);
 });
 
 test.each([
@@ -51,13 +51,13 @@ test.each([
 	"(!Array || (crate && !Math.random)) ?? (Math.random = patch);",
 	"if ((crate && !Math.random) ?? size) Math.random = patch;",
 ])("finds a write that runs if the crate is null: `%s`", (source) => {
-	expect(candidateWrites(source).map(({ target }) => target)).toEqual(["Math.random"]);
+	expect(lockedWrites(source).map(({ target }) => target)).toEqual(["Math.random"]);
 });
 
 test("a parameter called undefined does not prove a locked write is unreachable", () => {
 	const source =
 		"function check(undefined) { if (Math.random === undefined) Math.random = patch; }";
-	expect(candidateWrites(source).map(({ target }) => target)).toEqual(["Math.random"]);
+	expect(lockedWrites(source).map(({ target }) => target)).toEqual(["Math.random"]);
 });
 
 test.each([
@@ -70,14 +70,14 @@ test.each([
 	const options = { digest: sha256 };
 	{
 		const { outline } = analyzeLoweredModule(
-			lowerCandidateModule("parcel.ts", "dependency", source, options),
+			lowerModule("parcel.ts", "dependency", source, options),
 		);
 		expect(outline.lockedWrites?.map((write) => write.target)).toEqual([target]);
 	}
 });
 
 test("a logical assignment counts the write in its own value", () => {
-	expect(candidateWrites("Object ||= Object--;")).toEqual([
+	expect(lockedWrites("Object ||= Object--;")).toEqual([
 		{ line: 1, column: 12, target: "Object" },
 	]);
 });
@@ -85,7 +85,7 @@ test("a logical assignment counts the write in its own value", () => {
 test("enum folding fills the exported cell before unrelated code can read it", () => {
 	const source = "export var Shade = (x => { x.Dark = 'dark'; return x; })(Shade || {});";
 	const options = { digest: sha256 };
-	const actual = lowerCandidateModule("shade.mjs", "dependency", source, options);
+	const actual = lowerModule("shade.mjs", "dependency", source, options);
 	expect(actual.moduleTarget("Shade")).toMatchObject({ kind: "moduleCell" });
 });
 
@@ -93,14 +93,14 @@ test("an enum in a cycle publishes a late numeric table", () => {
 	const source =
 		"export var Shade = (x => { x[x.Dark = 0] = 'Dark'; return x; })(Shade || {});";
 	const options = { digest: sha256, reachedEarly: true };
-	const actual = lowerCandidateModule("shade.mjs", "dependency", source, options);
+	const actual = lowerModule("shade.mjs", "dependency", source, options);
 	expect(actual.inputs.lateTables).toContain("Shade");
 });
 
 test("makes a no-substitution template available as a module constant", () => {
 	const source = "export const tag = `parcel`;";
 	const options = { digest: sha256 };
-	const actual = lowerCandidateModule("tag.mjs", "dependency", source, options);
+	const actual = lowerModule("tag.mjs", "dependency", source, options);
 	expect(analyzeLoweredModule(actual).outline.constants).toContainEqual(
 		expect.objectContaining({ name: "tag" }),
 	);
@@ -109,7 +109,7 @@ test("makes a no-substitution template available as a module constant", () => {
 test("a closure created inside the module body reads the shared module binding", () => {
 	const source = "const parcel = prepare(); take(() => parcel);";
 	const options = { digest: sha256 };
-	const actual = lowerCandidateModule("parcel.mjs", "dependency", source, options);
+	const actual = lowerModule("parcel.mjs", "dependency", source, options);
 	expect(actual.moduleTarget("parcel")).toMatchObject({ kind: "moduleCell" });
 });
 
@@ -117,7 +117,7 @@ test("a var initialized inside a branch is shared with an exported function", ()
 	const source =
 		"if (enabled) { var limit = 3; }\nexport function read() { return limit; }";
 	{
-		const module = lowerCandidateModule("parcel.mjs", "dependency", source, {
+		const module = lowerModule("parcel.mjs", "dependency", source, {
 			digest: sha256,
 		});
 		expect(module.moduleTarget("limit")).toMatchObject({

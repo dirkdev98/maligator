@@ -15,8 +15,8 @@ import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { NESTED_EXPRESSIONS } from "./frontend-nesting.ts";
-import { MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
+import { MODULE, parsed, SLOPPY } from "./lowering-testing.ts";
+import { NESTED_EXPRESSIONS } from "./nesting.ts";
 
 function printed(source: string, options = MODULE): Array<string> {
 	const { names, functions } = parsed(source, options);

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { BuildConfigError } from "../build-config-error.ts";
-import { isFunctionExportName } from "../compiler/frontend/entries-syntax.ts";
+import { isFunctionExportName } from "../compiler/frontend/syntax-checks.ts";
 import type { Leaf, ObjectSchema } from "../definition-module.ts";
 import {
 	SchemaViolation,

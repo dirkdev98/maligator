@@ -15,8 +15,6 @@ import {
 	pushTo,
 } from "./columns.ts";
 import type { Checkpoints, Integers } from "./columns.ts";
-import { SharedNames } from "./entries-script.ts";
-import type { EvalContext } from "./entries-script.ts";
 import {
 	MethodKind,
 	methodKind,
@@ -64,6 +62,8 @@ import { Rejection } from "./rejection.ts";
 import { Context, DEPTH_SHIFT, Role, WITHIN } from "./resident.ts";
 import type { ResidentBodies, ResidentFunction } from "./resident.ts";
 import { isAfterLineBreak, isAt, Scanner, SkimMode } from "./scanner.ts";
+import { SharedNames } from "./script.ts";
+import type { EvalContext } from "./script.ts";
 import { lastEvalFunction, PatternProbe } from "./statements-scan.ts";
 import {
 	isContextualKeyword,
@@ -2543,7 +2543,7 @@ class Parser {
 			this.#scanner.text,
 		));
 		const edits = this.#typeEdits;
-		// Boxing follows the control's raw source screen, even for an unused receiver.
+		// The source screen conservatively counts receiver spellings anywhere in the function.
 		return spelling.includes(
 			start,
 			end,
@@ -2555,7 +2555,7 @@ class Parser {
 
 	/**
 	 * Declares the object of the arguments for a function that has a use for it, once all of its
-	 * blocks are closed. As in the production frontend, a declaration of that name counts as one.
+	 * blocks are closed. A declaration named arguments conservatively counts as a use.
 	 * Returns whether there is an object.
 	 */
 	#declareArguments(seesEval = false): boolean {
@@ -4208,7 +4208,7 @@ class Parser {
 				this.#scanner.previousEnd,
 			);
 		}
-		// The control diagnoses an invalid covered element when the containing pattern is used.
+		// Defer this error until the surrounding cover grammar commits to a pattern.
 		const marks = this.#current.patternMarks;
 		marks.values[marks.length - 1] = 1;
 		emit(this.#writer, HirOp.Drop, 0, position);

@@ -45,8 +45,8 @@ interface Finding {
 const root = path.resolve(import.meta.dirname, "..");
 const usage = `Usage: node scripts/parser-conformance.ts <test262|differential> [options]
 
-  --control PATH       reference adapter module, required in differential mode
-  --candidate PATH     adapter under test (default scripts/parser-conformance-frontend.ts)
+  --reference PATH       reference adapter module, required in differential mode
+  --adapter PATH     adapter under test (default scripts/parser-conformance-frontend.ts)
   --expectations PATH  JSON {"<key>": "<reason>"} of known findings that do not fail the run
   --filter TEXT        test262: only paths containing TEXT
   --corpus PATH        test262: corpus checkout (default: the pinned revision in the cache)
@@ -58,8 +58,8 @@ const usage = `Usage: node scripts/parser-conformance.ts <test262|differential> 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
-		control: { type: "string" },
-		candidate: { type: "string" },
+		reference: { type: "string" },
+		adapter: { type: "string" },
 		expectations: { type: "string" },
 		filter: { type: "string" },
 		corpus: { type: "string" },
@@ -77,12 +77,12 @@ if (values.help || (mode !== "test262" && mode !== "differential")) {
 if (values.plan !== undefined && values.plan !== "json")
 	throw new Error("Use --plan=json");
 
-const controlPath =
-	values.control === undefined ? undefined : path.resolve(values.control);
-if (mode === "differential" && controlPath === undefined)
-	throw new Error("Differential mode requires --control PATH");
-const candidatePath = path.resolve(
-	values.candidate ?? path.join(root, "scripts/parser-conformance-frontend.ts"),
+const referencePath =
+	values.reference === undefined ? undefined : path.resolve(values.reference);
+if (mode === "differential" && referencePath === undefined)
+	throw new Error("Differential mode requires --reference PATH");
+const adapterPath = path.resolve(
+	values.adapter ?? path.join(root, "scripts/parser-conformance-frontend.ts"),
 );
 const limit = Number(values.limit ?? 20);
 const output = path.resolve(
@@ -167,7 +167,7 @@ const expectations: Record<string, string> =
 		? {}
 		: (JSON.parse(readFileSync(values.expectations, "utf8")) as Record<string, string>);
 const findings: Array<Finding> = [];
-/** Per goal: how often the candidate had each outcome. */
+/** Per goal: how often the adapter had each outcome. */
 const outcomes: Partial<Record<ParserGoal, Record<Outcome["kind"], number>>> = {};
 
 function count(goal: ParserGoal, { kind }: Outcome): void {
@@ -185,7 +185,7 @@ if (mode === "test262") {
 					mode,
 					corpus,
 					filter: values.filter ?? null,
-					candidate: candidatePath,
+					adapter: adapterPath,
 					output,
 					exists: existsSync(testRoot),
 				},
@@ -199,7 +199,7 @@ if (mode === "test262") {
 		throw new Error(
 			`No Test262 corpus at ${corpus}; prepare it with the test262 runner first`,
 		);
-	const candidate = await loadAdapter(candidatePath);
+	const adapter = await loadAdapter(adapterPath);
 	const files = walk(testRoot, [])
 		.filter(
 			(file) =>
@@ -222,7 +222,7 @@ if (mode === "test262") {
 				: variant === "strict" && !flags.includes("raw")
 					? "strict"
 					: "sloppy";
-			const outcome = run(candidate, source, goal);
+			const outcome = run(adapter, source, goal);
 			count(goal, outcome);
 			if (
 				outcome.kind === "unsupported" ||
@@ -252,8 +252,8 @@ if (mode === "test262") {
 				{
 					mode,
 					directories: roots,
-					control: controlPath,
-					candidate: candidatePath,
+					reference: referencePath,
+					adapter: adapterPath,
 					output,
 				},
 				null,
@@ -262,16 +262,16 @@ if (mode === "test262") {
 		);
 		process.exit(0);
 	}
-	const control = await loadAdapter(controlPath!);
-	const candidate = await loadAdapter(candidatePath);
+	const reference = await loadAdapter(referencePath!);
+	const adapter = await loadAdapter(adapterPath);
 	for (const directory of roots) {
 		if (!statSync(directory).isDirectory())
 			throw new Error(`${directory} is not a directory`);
 		for (const file of walk(directory, []).sort()) {
 			const text = readFileSync(file, "utf8");
 			const goal = goalFor(file, text);
-			const expected = run(control, text, goal);
-			const actual = run(candidate, text, goal);
+			const expected = run(reference, text, goal);
+			const actual = run(adapter, text, goal);
 			count(goal, actual);
 			const kind = differenceBetween(expected, actual);
 			if (kind !== undefined)
@@ -285,13 +285,13 @@ if (mode === "test262") {
 	}
 }
 
-/** What is wrong with the candidate's outcome next to the control's, if anything. */
+/** What is wrong with the adapter's outcome next to the reference's, if anything. */
 function differenceBetween(expected: Outcome, actual: Outcome): string | undefined {
 	if (actual.kind === "crashed") return "crash";
-	if (expected.kind === "crashed") return "control-crash";
+	if (expected.kind === "crashed") return "reference-crash";
 	if (actual.kind === "unsupported" || expected.kind === "unsupported") return undefined;
 	if (actual.kind !== expected.kind)
-		return actual.kind === "accepted" ? "candidate-accepts" : "candidate-rejects";
+		return actual.kind === "accepted" ? "adapter-accepts" : "adapter-rejects";
 	return actual.kind === "rejected" &&
 		expected.kind === "rejected" &&
 		actual.offset !== expected.offset
@@ -311,7 +311,7 @@ mkdirSync(output, { recursive: true });
 const report = path.join(output, "report.json");
 writeFileSync(
 	report,
-	`${JSON.stringify({ mode, control: controlPath, candidate: candidatePath, checked, totals, outcomes, counts, unexpected: unexpected.length, findings }, null, "\t")}\n`,
+	`${JSON.stringify({ mode, reference: referencePath, adapter: adapterPath, checked, totals, outcomes, counts, unexpected: unexpected.length, findings }, null, "\t")}\n`,
 );
 console.log(
 	`${mode}: ${checked} parses, ${findings.length} findings, ${unexpected.length} unexpected`,
@@ -325,7 +325,7 @@ for (const [scope, byKind] of [["all", totals], ...Object.entries(outcomes)] as 
 for (const [kind, total] of Object.entries(counts)) console.log(`  ${kind}: ${total}`);
 for (const finding of unexpected.slice(0, limit))
 	console.log(
-		`  ${finding.kind} ${finding.key}: ${finding.detail}${finding.expected ? ` (control: ${finding.expected})` : ""}`,
+		`  ${finding.kind} ${finding.key}: ${finding.detail}${finding.expected ? ` (reference: ${finding.expected})` : ""}`,
 	);
 console.log(`Report: ${report}`);
 process.exitCode = unexpected.length === 0 ? 0 : 1;

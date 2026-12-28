@@ -1,7 +1,4 @@
-import { createContext, runInContext } from "node:vm";
-import { afterEach, describe, expect, test, vi } from "vitest";
-import { Binder } from "../../src/compiler/frontend/binder.ts";
-import { BodyReader, Header, outerNames } from "../../src/compiler/frontend/hir.ts";
+import { describe, expect, test } from "vitest";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
@@ -12,13 +9,9 @@ import {
 	Context,
 	DEPTH_SHIFT,
 	isSameFunction,
-	rebind,
 	ResidentBodies,
 } from "../../src/compiler/frontend/resident.ts";
 import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
-import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
-import { evaluated, lowered } from "./frontend-testing.ts";
-import type { Lowered } from "./frontend-testing.ts";
 
 type Options = Omit<ParseOptions, "names">;
 
@@ -26,8 +19,6 @@ const MODULE: Options = { goal: "module" };
 const TYPESCRIPT: Options = { goal: "module", dialect: "typescript" };
 const SCRIPT: Options = { goal: "script" };
 const COMMON_JS: Options = { goal: "script", commonJS: true };
-
-afterEach(() => vi.restoreAllMocks());
 
 function accepted(text: string, options: ParseOptions): ResidentModule {
 	const parsed = parseProgram(text, options);
@@ -383,157 +374,9 @@ describe("a private name in a method that didn't change", () => {
 	});
 });
 
-/** A module through its versions, whose functions are lowered again only if they have to be. */
-class Session {
-	readonly #options: ParseOptions = { ...MODULE, names: new NameTable(0) };
-	readonly #records = new Map<
-		string,
-		{ readonly unit: Parameters<typeof rebind>[1]; readonly record: Lowered }
-	>();
-	#before: ResidentModule | undefined;
-	#outside = createContext();
-	/** What the last version lowered, and the names that stand for something else there. */
-	relowered: Array<string> = [];
-	changedAnswers: Array<string> = [];
-
-	edit(text: string): void {
-		const { names } = this.#options;
-		const resident =
-			this.#before && new ResidentBodies(this.#before, text, this.#options);
-		const next = accepted(text, { ...this.#options, resident });
-		const { program, functions } = next.parsed;
-		this.#before = { ...next, options: this.#options };
-		this.#outside = createContext();
-		runInContext(text, this.#outside);
-		const reader = new BodyReader(program.body, names);
-		const declared = new Set(
-			Array.from({ length: reader.header(Header.locals) }, (_, slot) =>
-				reader.bindingName(slot),
-			),
-		);
-		const moduleTarget = (name: string) =>
-			declared.has(name)
-				? ({ kind: "constant", early: true } as const)
-				: GLOBAL_MODULE_TARGET;
-		this.relowered = [];
-		this.changedAnswers = [];
-		for (const written of functions) {
-			const own = new BodyReader(written.body, names);
-			const name = own.name(own.header(Header.name));
-			const unit = {
-				written,
-				answers: outerNames(written.body, names).map(moduleTarget),
-			};
-			const before = this.#records.get(name);
-			const rebinding = rebind(before?.unit, unit);
-			if (rebinding === undefined) continue;
-			this.relowered.push(name);
-			for (const slot of rebinding.slots)
-				this.changedAnswers.push(own.bindingName(~slot));
-			const module = {
-				inputs: { id: "main.js", mutablePrimordials: false, runtimeSource: false },
-				moduleTarget,
-				createdRequireSites: new Map(),
-				options: {},
-			};
-			this.#records.set(name, {
-				unit,
-				record: lowered(written, names, written.start, module),
-			});
-		}
-	}
-
-	call(name: string): unknown {
-		return evaluated(this.#records.get(name)!.record, [], (script) =>
-			runInContext(script, this.#outside),
-		);
-	}
-}
-
-describe("a name that stands for something else", () => {
-	const VERSIONS = [
-		["const x = 1", ""],
-		["const x = 1", "const x = 1; "],
-		["const x = 2", "const x = 1; "],
-		["const x = 2", "const x = 3; "],
-	].map(
-		([outside, inside]) =>
-			`${outside}\nfunction outer() { ${inside}return function read() { return x } }`,
-	);
-
-	function results(session: Session) {
-		return VERSIONS.map((text) => {
-			session.edit(text);
-			return {
-				value: (session.call("outer") as () => unknown)(),
-				relowered: session.relowered,
-			};
-		});
-	}
-
-	test("has another answer in the functions that were taken over", () => {
-		expect(results(new Session())).toEqual([
-			{ value: 1, relowered: ["outer"] },
-			{ value: 1, relowered: ["outer"] },
-			{ value: 1, relowered: [] },
-			{ value: 3, relowered: ["outer"] },
-		]);
-	});
-
-	test("can't go without that answer", () => {
-		vi.spyOn(Binder.prototype, "recall").mockReturnValue(undefined);
-		expect(() => results(new Session())).toThrow("the HIR of outer");
-	});
-
-	test("asks once per function and name, and not once per use", () => {
-		const count = 128;
-		const uses = 64;
-		const functions = Array.from({ length: count }, (_, index) => {
-			const read = `typeof missing${index}`;
-			return `function read${index}() { return ${Array(uses).fill(read).join(" + ")} }`;
-		}).join("\n");
-		const session = new Session();
-		session.edit(functions);
-		for (const [text, value] of [
-			[`const missing7 = 1\n${functions}`, "number"],
-			[functions, "undefined"],
-		] as const) {
-			session.edit(text);
-			expect(session.changedAnswers).toEqual(["missing7"]);
-			expect(session.relowered).toEqual(["read7"]);
-			expect(session.call("read7")).toBe(value.repeat(uses));
-			expect(session.call("read8")).toBe("undefined".repeat(uses));
-		}
-	});
-
-	test.for([
-		["", 1],
-		[", x", undefined],
-		[", x = 3", 3],
-	] as const)(
-		"can be a new parameter: `read = () => { return x }%s`",
-		([parameter, value]) => {
-			const text = (added: string) =>
-				`let x = 1; function f(read = () => { return x }${added}) { var x = 2; return read() }`;
-			const session = new Session();
-			session.edit(text(""));
-			session.edit(text(parameter));
-			expect(session.call("f")).toBe(value);
-		},
-	);
-});
-
 describe("an arrow function without braces", () => {
 	const BEFORE = "function make() { const f = x => x\n; +1\nreturn f(2) }";
 	const AFTER = "function make() { const f = x => x\n +1\nreturn f(2) }";
-
-	test("goes on when the token behind it is gone", () => {
-		const session = new Session();
-		session.edit(BEFORE);
-		expect(session.call("make")).toBe(2);
-		session.edit(AFTER);
-		expect(session.call("make")).toBe(3);
-	});
 
 	test("would be another one with the source of before alone", () => {
 		const before = accepted(BEFORE, { ...MODULE, names: new NameTable(0) });

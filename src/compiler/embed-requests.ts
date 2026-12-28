@@ -52,8 +52,8 @@ export interface BoundEmbedRequest {
 type Fail = (offset: number, message: string) => never;
 
 /**
- * Binds asset imports in call source order. The record's location reproduces the
- * control's outline. The origin belongs to the actual call for lowering and diagnostics.
+ * Binds asset imports in call source order. Import records use generated locations after the
+ * module text, and lowering and diagnostics use the original call sites.
  * Validate calls in reference visitation order so the first rejected call is stable.
  */
 export function bindEmbedRequests(
@@ -71,7 +71,7 @@ export function bindEmbedRequests(
 	requests.sort((left, right) => left.call.start - right.call.start);
 	let prefix = "$_e";
 	while (spelledIn(source, [prefix], undefined, "asset-name").size > 0) prefix += "_";
-	// The control adds a line break and one semicolon before concatenating the imports.
+	// Generated imports follow a line break and a statement terminator.
 	// An LF completes a trailing CR instead of adding another line.
 	let line = (lines ?? lineStarts(source)).length + (source.endsWith("\r") ? 0 : 1);
 	let column = 2;
@@ -127,7 +127,7 @@ function plainProperties(
 	fail: Fail,
 ): ReadonlyArray<PlainProperty> {
 	if (literal.kind !== "object") fail(literal.start, `${what} must be an object literal`);
-	// The control validates all property shapes before it interprets any option value.
+	// Check the object shape first so malformed properties take precedence over invalid values.
 	const malformed = literal.properties.find((property) => property.name === undefined);
 	if (malformed) fail(malformed.start, `${what} must have plain literal properties`);
 	return literal.properties as ReadonlyArray<PlainProperty>;

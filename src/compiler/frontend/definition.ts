@@ -14,7 +14,7 @@ import { Rejection } from "./rejection.ts";
  * compute its value, and for one with an error, which the compiler reports once the module
  * runs as a program.
  */
-export function readCandidateDefinition(
+export function readLiteralDefinition(
 	source: string,
 	helper: string,
 	frontend?: FrontendProfile,

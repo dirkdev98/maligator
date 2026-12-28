@@ -1,16 +1,16 @@
 import { expect, test } from "vitest";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { DEFAULT_LOCAL } from "../../src/compiler/frontend/module-syntax.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
 import { MODULE_BODY } from "../../src/compiler/graph.ts";
-import { analyzeOptions, MODULE, parsed } from "./frontend-testing.ts";
+import { analyzeOptions, MODULE, parsed } from "./lowering-testing.ts";
 
 test("keeps the complete default export in a lifted arrow's identity", () => {
 	const text = 'notify("before"); export default (value) => value;';
 	{
-		const module = lowerCandidateModule(
+		const module = lowerModule(
 			"fixture.mjs",
 			"dependency",
 			text,
@@ -34,7 +34,7 @@ export function pick() {
 `;
 	{
 		const { outline } = analyzeLoweredModule(
-			lowerCandidateModule("parcel.mjs", "dependency", text, analyzeOptions("module")),
+			lowerModule("parcel.mjs", "dependency", text, analyzeOptions("module")),
 		);
 		expect(outline.lockedWrites?.map(({ target }) => target).sort()).toEqual([
 			"Array.isArray",
@@ -57,7 +57,7 @@ test("resolves a reused function's locked write against the current module scope
 	expect(after.functions[0]?.body).toBe(before.functions[0]?.body);
 	const outline = (source: string, version: typeof before) =>
 		analyzeLoweredModule(
-			lowerCandidateModule("fixture.mjs", "dependency", source, {}, { parsed: version }),
+			lowerModule("fixture.mjs", "dependency", source, {}, { parsed: version }),
 		).outline;
 	expect(outline(text, before).lockedWrites?.map(({ target }) => target)).toEqual([
 		"Math.random",
@@ -67,7 +67,7 @@ test("resolves a reused function's locked write against the current module scope
 
 test("the implicit derived constructor leaves the module identity on the class text", () => {
 	const text = "export class Parcel extends Base {}";
-	const module = lowerCandidateModule("fixture.mjs", "dependency", text, {});
+	const module = lowerModule("fixture.mjs", "dependency", text, {});
 	const body = module.declarations.find(({ name }) => name === MODULE_BODY)!;
 	expect(text.slice(body.start, body.end)).toBe("class Parcel extends Base {}");
 });

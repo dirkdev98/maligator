@@ -6,11 +6,11 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { driverPath } from "../../bench/poc/scaling/harness.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
-import { NESTED_EXPRESSIONS, nestedExpression } from "./frontend-nesting.ts";
+import { NESTED_EXPRESSIONS, nestedExpression } from "./nesting.ts";
 import { repositoryRoot } from "./program.ts";
 
 const FIXTURES = path.join("tests", "fixtures", "self-host");
-const PROBE = path.join(FIXTURES, "frontend-probe.ts");
+const PROBE = path.join(FIXTURES, "probe.ts");
 const DRIVER = path.join("src", "driver", "cli.ts");
 
 /**

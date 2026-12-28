@@ -20,7 +20,7 @@ import {
 	HirOp,
 } from "../../src/compiler/frontend/hir.ts";
 import { DEFAULT_LOCAL } from "../../src/compiler/frontend/module-syntax.ts";
-import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import type { ParsedProgram, ParseOptions } from "../../src/compiler/frontend/parser.ts";
@@ -47,7 +47,7 @@ import { sha256, Store } from "../../src/store/store.ts";
 
 test("reuses a lifted default export when an edit changes only the preceding statement", () => {
 	const declaration = "export default (value) => value;";
-	const before = lowerCandidateModule(
+	const before = lowerModule(
 		"parcel.mjs",
 		"dependency",
 		`notify("old");\n${declaration}`,
@@ -55,7 +55,7 @@ test("reuses a lifted default export when an edit changes only the preceding sta
 	);
 	expect(before.declarations.some(({ name }) => name === DEFAULT_LOCAL)).toBe(true);
 	const { outline } = analyzeLoweredModule(before);
-	const after = lowerCandidateModule(
+	const after = lowerModule(
 		"parcel.mjs",
 		"dependency",
 		`notify("different");\n${declaration}`,
@@ -390,6 +390,7 @@ interface Compiled {
 	readonly key: string;
 	/** How often it parsed the module: once more if it had to give up on the earlier version. */
 	readonly parses: number;
+	readonly rebound: number;
 	readonly work: {
 		readonly parsed: number;
 		readonly reused: number;
@@ -498,6 +499,7 @@ describe("a job for a module that was compiled before", () => {
 			outline: lowered.outline!,
 			key: keyOf(text),
 			parses: parsing.frontend!.grammar.length,
+			rebound: bodies.reboundBodies,
 			work: {
 				parsed: bodies.parsedBodies,
 				reused: bodies.reusedBodies,
@@ -521,6 +523,26 @@ describe("a job for a module that was compiled before", () => {
 		const second = from === "memory" ? first : participant(fault);
 		return compile(second, after, { stored: old.key, keep: true }, old);
 	}
+
+	test.each(["memory", "the store"] as const)(
+		"lowers only the reader whose module binding changed using bodies from %s",
+		(from) => {
+			const readers = Array.from({ length: 16 }, (_, index) => {
+				const reads = Array(8).fill(`typeof missing${index}`).join(" + ");
+				return `export function read${index}() { return ${reads}; }`;
+			}).join("\n");
+			const updated = `${readers}\nconst missing7 = 1;`;
+			for (const [before, after] of [
+				[readers, updated],
+				[updated, readers],
+			] as const) {
+				const { outline, rebound, work } = edited(from, before, after);
+				expect(outline).toEqual(clean(after));
+				expect(work).toMatchObject({ parsed: 0, reused: 16 });
+				expect(rebound).toBe(1);
+			}
+		},
+	);
 
 	const LEAVES = `let total = 0;
 function port(x) {
@@ -827,7 +849,7 @@ export { crane };
 		test("with the summaries of the version before only", () => {
 			const analyze = (text: string, previous?: Compiled["outline"]["families"]) =>
 				analyzeLoweredModule(
-					lowerCandidateModule("harbour.ts", "dependency", text, {
+					lowerModule("harbour.ts", "dependency", text, {
 						digest: sha256,
 						previous,
 					}),

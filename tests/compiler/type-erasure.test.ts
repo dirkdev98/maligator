@@ -924,7 +924,7 @@ export namespace Types {
 
 	test("allows an object method named constructor to use typed parameters", () => {
 		// `public` is only a modifier in a class constructor; here it is a sloppy-mode
-		// parameter name the stripper must keep.
+		// parameter name that remains in JavaScript.
 		const source = `const factory = {
 	constructor(public: string) {
 		return public;

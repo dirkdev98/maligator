@@ -9,12 +9,12 @@ import {
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
-import type { ScriptPlacement } from "./entries-script.ts";
 import { HirOp } from "./hir.ts";
 import type { ModuleEmbeds } from "./module-embed.ts";
 import type { ModuleEnum } from "./module-enums.ts";
 import type { ModuleRequires } from "./module-require.ts";
 import type { ProgramBody } from "./module-syntax.ts";
+import type { ScriptPlacement } from "./script.ts";
 
 export interface ModulePlacement {
 	readonly source: string;

@@ -21,7 +21,7 @@ export interface OwnNames {
 /**
  * The tail calls of a strict function that is an expression, or undefined if it has none. A call
  * of something else with the name of the function counts for whether it has any, though it stays
- * a call. Nothing gains by that: it has the records equal those of the production frontend.
+ * a call. Screening by spelling is conservative.
  */
 export function tailCalls(
 	written: FunctionHir,

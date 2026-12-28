@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
-import { lowerCandidateModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
+import { lowerModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
 import { COMMONJS_WRAPPER } from "../../src/compiler/graph.ts";
 import { GlobalRead, GlobalWrite, Op, cellSlot } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";

@@ -6,13 +6,13 @@ import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import type { NameTable } from "../../src/compiler/frontend/names.ts";
 import {
 	evaluated,
-	foundPlans,
-	loweredByCandidate,
+	closurePlans,
+	loweredFunctions,
 	MODULE,
 	parsed,
 	SLOPPY,
-} from "./frontend-testing.ts";
-import type { PlanTree } from "./frontend-testing.ts";
+} from "./lowering-testing.ts";
+import type { PlanTree } from "./lowering-testing.ts";
 
 function cellNames(
 	written: FunctionHir,
@@ -43,7 +43,7 @@ function expectCells(
 		names,
 	} = parsed(source, options);
 
-	expect(cellNames(written!, names, foundPlans(written!, names))).toEqual(expected);
+	expect(cellNames(written!, names, closurePlans(written!, names))).toEqual(expected);
 }
 
 test.each([
@@ -368,7 +368,7 @@ test("shares the mutated inner binding when a closure also reads its outer names
 		names,
 	} = parsed(source);
 	const reader = new BodyReader(written!.body, names);
-	const declarations = foundPlans(written!, names).steps.flatMap(({ cells }) =>
+	const declarations = closurePlans(written!, names).steps.flatMap(({ cells }) =>
 		cells.map(({ slot }) => reader.localPosition(slot)),
 	);
 	expect(declarations).toEqual([source.indexOf("item = 2")]);
@@ -382,11 +382,11 @@ test("a switch binding captured in another clause has a cell", () => {
 		functions: [written],
 		names,
 	} = parsed(SWITCH_CAPTURE);
-	expect(cellNames(written!, names, foundPlans(written!, names))).toEqual(["item"]);
+	expect(cellNames(written!, names, closurePlans(written!, names))).toEqual(["item"]);
 });
 
 test("a closure reads an uninitialized switch binding when its declaring clause was skipped", () => {
-	const [fn] = loweredByCandidate(SWITCH_CAPTURE);
+	const [fn] = loweredFunctions(SWITCH_CAPTURE);
 	const read = evaluated(fn!, [0]) as () => unknown;
 	expect(read).toThrow(ReferenceError);
 });
@@ -413,7 +413,7 @@ test("creates a function replacing a mapped parameter before arguments can read 
 		functions: [written],
 		names,
 	} = parsed(source, SLOPPY);
-	const sites = hoistedSites(written!, names, foundPlans(written!, names));
+	const sites = hoistedSites(written!, names, closurePlans(written!, names));
 	expect(sites).toEqual([["load", expect.any(Number)]]);
 	expect(sites[0]![1]).toBeLessThanOrEqual(source.indexOf("report(arguments"));
 });
@@ -424,7 +424,7 @@ test("creates the outer function before a sloppy block replaces it", () => {
 		functions: [written],
 		names,
 	} = parsed(source, SLOPPY);
-	const sites = hoistedSites(written!, names, foundPlans(written!, names));
+	const sites = hoistedSites(written!, names, closurePlans(written!, names));
 	expect(sites.map(([name]) => name)).toEqual(["load", "load"]);
 	expect(sites.every(([, at]) => at < source.indexOf("} load();"))).toBe(true);
 });
@@ -478,7 +478,9 @@ test.each([
 		const position = marked.indexOf("§");
 		const expected = made.map((name) => [name, position]);
 
-		expect(hoistedSites(written!, names, foundPlans(written!, names))).toEqual(expected);
+		expect(hoistedSites(written!, names, closurePlans(written!, names))).toEqual(
+			expected,
+		);
 	},
 );
 
@@ -610,10 +612,10 @@ describe("a function in a block of sloppy code", () => {
 		],
 	])("%s", (_, body, expected) => {
 		const source = `function g(a, b) { ${body} }`;
-		const [candidate] = loweredByCandidate(source, SLOPPY).slice(-1);
+		const [fn] = loweredFunctions(source, SLOPPY).slice(-1);
 		expect({
 			node: outcomeOf(runInNewContext(`(${source})`) as Parameters<typeof outcomeOf>[0]),
-			records: outcomeOf((a, take) => evaluated(candidate!, [a, take])),
+			records: outcomeOf((a, take) => evaluated(fn!, [a, take])),
 		}).toEqual({ node: expected, records: expected });
 	});
 });
@@ -621,7 +623,7 @@ describe("a function in a block of sloppy code", () => {
 test("a function and a `var` of one name in a static block share a cell", () => {
 	const source =
 		"function g(b) { class A { static { function c() {} const read = () => c; b(read()); { var c = 4; } b(read()); } } }";
-	const lowered = loweredByCandidate(source, SLOPPY).at(-1)!;
+	const lowered = loweredFunctions(source, SLOPPY).at(-1)!;
 	const seen: Array<unknown> = [];
 	evaluated(lowered, [(value: unknown) => seen.push(value)]);
 	expect(seen).toEqual([expect.any(Function), 4]);
@@ -635,13 +637,13 @@ test.each([
 		2,
 	],
 ])("%s", (_, source, expected) => {
-	expect(evaluated(loweredByCandidate(source, SLOPPY).at(-1)!, [3])).toBe(expected);
+	expect(evaluated(loweredFunctions(source, SLOPPY).at(-1)!, [3])).toBe(expected);
 });
 
 test("classes of one name in a pattern and its value are numbered as written", () => {
 	const source =
 		"function g() { const [a = class C { m() { return C; } }] = [class C { m() { return C; } }]; return a; }";
-	const { ir } = loweredByCandidate(source, SLOPPY)[0]!.families.get("g")!;
+	const { ir } = loweredFunctions(source, SLOPPY)[0]!.families.get("g")!;
 	// The class from the value runs before the default.
 	expect(ir.bindings).toEqual(["C#2", "C"]);
 });
