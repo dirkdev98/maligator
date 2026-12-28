@@ -379,6 +379,15 @@ test("a sloppy arguments read can expose any mapped formal and any extra argumen
 	expect(fact.returnsUnknown).toBe(true);
 });
 
+test("a write to sloppy arguments stays visible to a closure over the parameter", () => {
+	const fact = contract(
+		"function f(a, b) { const read = () => a; arguments[0] = b; return read; } f(1, 2);",
+		"f",
+		{ script: "sloppy" },
+	);
+	expect(fact.effects & Effect.writes).toBe(Effect.writes);
+});
+
 test.each([
 	"export async function f(p) { return p; }",
 	"export function* f(p) { yield p; return p; }",

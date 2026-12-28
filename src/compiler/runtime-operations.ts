@@ -293,21 +293,22 @@ function spreadRest(behavior: OperationRow): OperationPath {
 	};
 }
 
-function defined(literal: boolean): Paths {
-	return [
-		{
-			...row(Type.undefined, MUTATION, uses([EXPOSED, 0, EXPOSED]), { polls: true }),
-			by: "define",
-			when: "plain data under a constant key",
-			engine: "native",
-		},
-		...dispatched(
-			Type.undefined,
-			literal ? RAISES | READS | WRITES : MUTATION,
-			literal ? uses([R | M, 0, M | K, 0]) : uses([EXPOSED, 0, EXPOSED]),
-		),
-	];
-}
+/**
+ * Both `defineField` and `literalDefine` can define on what `super()` returned, which can be
+ * any object. The trap of a Proxy gets the value, and an element of a typed array and the
+ * length of an array convert it.
+ */
+const DEFINITION = row(Type.undefined, MUTATION, uses([EXPOSED, 0, COERCED]));
+const DEFINED: Paths = [
+	{
+		...DEFINITION,
+		polls: true,
+		by: "define",
+		when: "plain data under a constant key",
+		engine: "native",
+	},
+	dispatch(DEFINITION),
+];
 
 const KNOWN_SLOT = "the index of the slot is a constant";
 const CAPTURE_STORE = row(Type.undefined, WRITES, uses([M, 0, K]));
@@ -533,7 +534,7 @@ const OPERATIONS = [
 		operands: exactly(3),
 		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0, M | K])),
 	},
-	{ name: "defineField", operands: exactly(3), paths: defined(false) },
+	{ name: "defineField", operands: exactly(3), paths: DEFINED },
 	{
 		name: "superConstruct",
 		operands: atLeast(3),
@@ -551,7 +552,8 @@ const OPERATIONS = [
 	{
 		name: "superGet",
 		operands: exactly(3),
-		paths: dispatched(ANY, LOOKUP, uses([EXPOSED | A, COERCED, EXPOSED | A])),
+		// A getter can return the key, which its own conversion gave to program code.
+		paths: dispatched(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A, EXPOSED | A])),
 	},
 	{
 		name: "superSet",
@@ -727,8 +729,12 @@ const OPERATIONS = [
 		operands: exactly(1),
 		paths: dispatched(Type.bigint, ALLOCATES, uses([0])),
 	},
-	/** Defines a property of an object literal: the object, a key, a value and the kind, 0 for plain data. */
-	{ name: "literalDefine", operands: exactly(4), paths: defined(true) },
+	/**
+	 * Defines a property of an object literal, or a class field with a computed key whose
+	 * function or class takes its name from that key: the object, the key, the value and the
+	 * kind, 0 for plain data.
+	 */
+	{ name: "literalDefine", operands: exactly(4), paths: DEFINED },
 	{
 		name: "literalProto",
 		operands: exactly(2),
@@ -1055,7 +1061,7 @@ const OPERATIONS = [
 	{
 		name: "withSetBinding",
 		operands: exactly(4),
-		paths: dispatched(Type.undefined, MUTATION, uses([EXPOSED, 0, EXPOSED, 0])),
+		paths: dispatched(Type.undefined, MUTATION, uses([EXPOSED, 0, COERCED, 0])),
 	},
 	{
 		name: "publishSourceBuiltin",
@@ -1156,7 +1162,9 @@ const OPERATIONS = [
 		operands: atLeast(1, { group: DECLARATION }),
 		paths: [
 			{
-				...row(Type.undefined, UNKNOWN, uses([R | M], [0, 0, K])),
+				// In a `node:vm` context a function is assigned to the sandbox, which can have a
+				// setter or be a Proxy.
+				...row(Type.undefined, UNKNOWN, uses([R | M], [0, 0, U])),
 				by: "evalDeclarations",
 				engine: "portable",
 			},
@@ -1545,7 +1553,8 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 			...RETURNS_TO_CALLER,
 			polls: true,
 		}),
-		generatorComplete: row(Type.undefined, MUTATION, uses([R | M, U]), {
+		// Completing an async generator takes up its next request, whose job keeps it.
+		generatorComplete: row(Type.undefined, MUTATION, uses([R | M | K, U]), {
 			...RETURNS_TO_CALLER,
 			polls: true,
 		}),

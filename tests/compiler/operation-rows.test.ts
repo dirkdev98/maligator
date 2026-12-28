@@ -11,6 +11,7 @@ import { exitOf } from "../../src/compiler/exits.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import {
 	ANY_OPERAND,
+	Effect,
 	HELPER_ROWS,
 	Operand,
 	operandUse,
@@ -19,6 +20,7 @@ import {
 	runtimeMayThrow,
 	RUNTIME_DISPATCHERS,
 	resultIsFresh,
+	useOf,
 } from "../../src/compiler/runtime-operations.ts";
 
 test("each ABI entry supplies the claims read by its debug runtime scope", () => {
@@ -77,6 +79,35 @@ test("copying properties yields a fresh holder even when a getter can throw", ()
 	expect(runtimeMayThrow(clone)).toBe(true);
 	expect(resultIsFresh(runtime("requireThis"))).toBe(false);
 	expect(operandUse(runtime("requireThis"), 0)).toBe(Operand.returns);
+});
+
+// The union over the paths, which `operandUse` gives, hides a path that claims too little.
+test.each(["defineField", "literalDefine"] as const)(
+	"%s may enter program code with its object and its value on every path",
+	(name) => {
+		const given = Operand.reads | Operand.changes | Operand.keeps | Operand.calls;
+		for (const { by, effects, use } of RUNTIME[runtime(name)]!.paths) {
+			expect(effects & Effect.reenters, by).toBe(Effect.reenters);
+			expect(useOf(use, 0, 0) & given, by).toBe(given);
+			expect(useOf(use, 2, 0), by).toBe(given | Operand.converts);
+		}
+	},
+);
+
+test("a getter found through `super` can return the key it was found by", () => {
+	expect(operandUse(runtime("superGet"), 1) & Operand.returns).toBe(Operand.returns);
+});
+
+test("assigning to a name inside `with` can convert the value", () => {
+	expect(operandUse(runtime("withSetBinding"), 2) & Operand.converts).toBe(
+		Operand.converts,
+	);
+});
+
+test("declaring functions in a `node:vm` context hands each of them to program code", () => {
+	const declarations = runtime("evalDeclarations");
+	expect(operandUse(declarations, 3)).toBe(ANY_OPERAND);
+	expect(operandUse(declarations, 6)).toBe(ANY_OPERAND);
 });
 
 test("a context load needs neither roots nor a trace for its dispatcher", () => {
