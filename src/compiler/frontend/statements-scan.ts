@@ -23,12 +23,13 @@ export class PatternProbe {
 	#endsThrough = -1;
 
 	#typeFollowers: boolean;
-	#isExact = false;
+	#isExact: boolean;
 	/** Whether something in a bracket was enough to say that it opens a value. */
 	hasGuessed = false;
 
-	constructor(typeFollowers = false) {
+	constructor(typeFollowers = false, isExact = false) {
 		this.#typeFollowers = typeFollowers;
+		this.#isExact = isExact;
 	}
 
 	/**

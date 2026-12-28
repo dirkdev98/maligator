@@ -1686,8 +1686,7 @@ export function lowerCandidateModule(
 
 	/** Each name once with what it stands for, in the order of their texts. */
 	function mentionedBindings({ names: numbers, added }: Mentions): Array<unknown> {
-		const texts = numbers.map((name) => names.text(name));
-		if (added !== undefined) texts.push(...added);
+		const texts = [...numbers.map((name) => names.text(name)), ...(added ?? [])];
 		texts.sort();
 		const result: Array<unknown> = [];
 		let last: string | undefined;

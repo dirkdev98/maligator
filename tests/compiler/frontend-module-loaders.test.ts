@@ -385,6 +385,19 @@ test("reads only the functions that a loader can get to", () => {
 	expect(loaderWork).toEqual({ flows: 1, bodies: 2 });
 });
 
+test("a constant whose text doubles again and again names no loader", () => {
+	const sums = Array.from(
+		{ length: 16 },
+		(_, at) => `const a${at + 1} = a${at} + a${at};`,
+	);
+	const source = `export function pack() {
+			void import.meta;
+			const a0 = "${"a".repeat(8192)}"; ${sums.join(" ")}
+			return () => a16;
+		}`;
+	expect(requestsOf(source)).toEqual([]);
+});
+
 test("reads a function in another one only if a loader can get to it", () => {
 	const loaderWork = { flows: 0, bodies: 0 };
 	lowerCandidateModule(

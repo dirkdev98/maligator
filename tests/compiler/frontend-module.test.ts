@@ -285,6 +285,16 @@ test("keeps the original source coordinates for an asset call before its static 
 	);
 });
 
+test("finds an asset in a function ahead of the import that names it", () => {
+	const source = `export function load() { return embedFile("./payload.bin"); }
+		import { embedFile } from "maligator:assets";`;
+	const { inputs } = lowerCandidateModule("fixture.js", "entry", source, {});
+	expect(inputs.imports).toMatchObject([
+		{ specifier: "maligator:assets" },
+		{ specifier: 'maligator:embed?{"kind":"file","specifier":"./payload.bin"}' },
+	]);
+});
+
 test("keeps an asset apart from a variable that has its name with an escape", () => {
 	const source = String.raw`import { embedFile } from "maligator:assets";
 		const $\u005fe0 = 1;
