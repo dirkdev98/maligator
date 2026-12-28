@@ -1,10 +1,15 @@
 import { expect, test } from "vitest";
-import { Checkpoints } from "../../src/compiler/frontend/columns.ts";
+import { copyOf, newIntegers } from "../../src/compiler/frontend/columns.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { Before, Scanner, SkimMode } from "../../src/compiler/frontend/scanner.ts";
+import {
+	Before,
+	isAfterLineBreak,
+	Scanner,
+	SkimMode,
+} from "../../src/compiler/frontend/scanner.ts";
 import { PatternProbe } from "../../src/compiler/frontend/statements-scan.ts";
 import { Token, TokenFlag } from "../../src/compiler/frontend/tokens.ts";
 
@@ -31,7 +36,7 @@ function scanner(
 function tokens(text: string, module = true): Array<[Token, number, number]> {
 	const { scanner: s } = scanner(text, module);
 	const out: Array<[Token, number, number]> = [];
-	while (s.scan() !== Token.EndOfFile) out.push([s.token, s.tokenStart, s.tokenEnd]);
+	while (s.scan() !== Token.EndOfFile) out.push([s.token, s.tokenStart, s.pos]);
 	return out;
 }
 
@@ -98,7 +103,7 @@ test("greater-than rescans into the longest shift or comparison", () => {
 		["> =", Token.GreaterThan],
 	] as const) {
 		const s = first(text);
-		expect([s.rescanGreaterThan(), s.tokenEnd]).toEqual([
+		expect([s.rescanGreaterThan(), s.pos]).toEqual([
 			kind,
 			text === "> =" ? 1 : text.length,
 		]);
@@ -107,7 +112,7 @@ test("greater-than rescans into the longest shift or comparison", () => {
 
 test("double less-than rescans to a single less-than", () => {
 	const s = first("<<T>");
-	expect([s.rescanLessThan(), s.tokenEnd, s.scan()]).toEqual([
+	expect([s.rescanLessThan(), s.pos, s.scan()]).toEqual([
 		Token.LessThan,
 		1,
 		Token.LessThan,
@@ -116,14 +121,14 @@ test("double less-than rescans to a single less-than", () => {
 
 test("slash rescans to a RegExp literal with an unnested class and flags", () => {
 	const s = first("/[/]\\//gu.x");
-	expect([s.rescanSlash(), s.tokenEnd]).toEqual([Token.RegExpLiteral, 9]);
+	expect([s.rescanSlash(), s.pos]).toEqual([Token.RegExpLiteral, 9]);
 	expect(s.regExpParts()).toEqual({ body: "[/]\\/", flags: "gu" });
 	expect(s.scan()).toBe(Token.Dot);
 });
 
 test("slash-equals rescans to a RegExp literal", () => {
 	const s = first("/=a/");
-	expect([s.token, s.rescanSlash(), s.tokenEnd]).toEqual([
+	expect([s.token, s.rescanSlash(), s.pos]).toEqual([
 		Token.SlashEquals,
 		Token.RegExpLiteral,
 		4,
@@ -157,7 +162,7 @@ test("closing brace rescans to a template middle and tail", () => {
 	]);
 	s.scan();
 	s.scan();
-	expect([s.rescanTemplateContinuation(), s.templateCooked(), s.tokenEnd]).toEqual([
+	expect([s.rescanTemplateContinuation(), s.templateCooked(), s.pos]).toEqual([
 		Token.TemplateTail,
 		"c",
 		13,
@@ -208,7 +213,7 @@ test("neither a token nor an error ends past a text that stops anywhere", () => 
 		});
 		do {
 			s.scan();
-			ends.push(s.tokenEnd);
+			ends.push(s.pos);
 		} while (s.token !== Token.EndOfFile);
 		expect([length, Math.max(...ends)]).toEqual([length, length]);
 	}
@@ -217,7 +222,7 @@ test("neither a token nor an error ends past a text that stops anywhere", () => 
 test("a line continuation in a string adds nothing and starts a line", () => {
 	const s = first("'a\\\r\nb'");
 	expect(s.stringValue()).toBe("ab");
-	expect([...s.lineStarts.copy()]).toEqual([0, 5]);
+	expect([...copyOf(s.lineStarts)]).toEqual([0, 5]);
 });
 
 test("legacy octal string escapes are flagged and decoded", () => {
@@ -229,7 +234,7 @@ test("legacy octal string escapes are flagged and decoded", () => {
 test("a string cut by a line break is unterminated", () => {
 	const { scanner: s, errors } = scanner("'ab\nc'");
 	s.scan();
-	expect([s.tokenEnd, s.flags & TokenFlag.Unterminated ? 1 : 0, errors.length]).toEqual([
+	expect([s.pos, s.flags & TokenFlag.Unterminated ? 1 : 0, errors.length]).toEqual([
 		3, 1, 1,
 	]);
 });
@@ -254,7 +259,7 @@ test("legacy octal and non-octal decimal literals are flagged", () => {
 
 test("BigInt literals scan as one token", () => {
 	const s = first("0x1_Fn");
-	expect([s.token, s.tokenEnd, s.bigIntValue()]).toEqual([Token.BigIntLiteral, 6, 31n]);
+	expect([s.token, s.pos, s.bigIntValue()]).toEqual([Token.BigIntLiteral, 6, 31n]);
 });
 
 test("numeric literal early errors are reported at their offset", () => {
@@ -347,7 +352,7 @@ test("the number of a private name is that of its text with the hash sign", () =
 
 test("private names scan with their name", () => {
 	const s = first("#x\\u0031");
-	expect([s.token, s.tokenEnd, s.identifierName()]).toEqual([Token.PrivateName, 8, "x1"]);
+	expect([s.token, s.pos, s.identifierName()]).toEqual([Token.PrivateName, 8, "x1"]);
 });
 
 test("contextual TypeScript keywords have their own kinds", () => {
@@ -362,18 +367,18 @@ test("contextual TypeScript keywords have their own kinds", () => {
 test("each line terminator starts a line and CR LF counts once", () => {
 	const { scanner: s } = scanner("a\r\nb\rc\nd\u2028e\u2029f");
 	while (s.scan() !== Token.EndOfFile);
-	expect([...s.lineStarts.copy()]).toEqual([0, 3, 5, 7, 9, 11]);
+	expect([...copyOf(s.lineStarts)]).toEqual([0, 3, 5, 7, 9, 11]);
 });
 
 test("a line separator inside a string starts a line", () => {
-	expect([...first("'a\u2028b'").lineStarts.copy()]).toEqual([0, 3]);
+	expect([...copyOf(first("'a\u2028b'").lineStarts)]).toEqual([0, 3]);
 });
 
 test("a line break inside a block comment marks the next token", () => {
 	const s = scanner("a /*\n*/ b").scanner;
 	s.scan();
 	s.scan();
-	expect([s.token, s.hasPrecedingLineBreak()]).toEqual([Token.Identifier, true]);
+	expect([s.token, isAfterLineBreak(s)]).toEqual([Token.Identifier, true]);
 });
 
 test("a hashbang at the start is skipped", () => {
@@ -407,30 +412,30 @@ test("an HTML close comment may follow whitespace and comments at the start of a
 
 test("going back to a checkpoint restores the token and the line table", () => {
 	const { scanner: s } = scanner("a\nb\nc");
-	const checkpoints = new Checkpoints();
+	const checkpoints = newIntegers();
 	s.scan();
 	s.mark(checkpoints);
 	s.scan();
 	s.scan();
-	expect([...s.lineStarts.copy()]).toEqual([0, 2, 4]);
+	expect([...copyOf(s.lineStarts)]).toEqual([0, 2, 4]);
 	s.rewind(checkpoints);
-	expect([s.token, s.tokenStart, [...s.lineStarts.copy()]]).toEqual([
+	expect([s.token, s.tokenStart, [...copyOf(s.lineStarts)]]).toEqual([
 		Token.Identifier,
 		0,
 		[0],
 	]);
-	expect([s.scan(), s.tokenStart, s.hasPrecedingLineBreak()]).toEqual([
+	expect([s.scan(), s.tokenStart, isAfterLineBreak(s)]).toEqual([
 		Token.Identifier,
 		2,
 		true,
 	]);
-	expect([...s.lineStarts.copy()]).toEqual([0, 2]);
+	expect([...copyOf(s.lineStarts)]).toEqual([0, 2]);
 });
 
 test("checkpoints nest to any depth, whether an inner one is used or dropped", () => {
 	const text = Array.from({ length: 100 }, (_, index) => `x${index}`).join("\n");
 	const { scanner: s } = scanner(text);
-	const checkpoints = new Checkpoints();
+	const checkpoints = newIntegers();
 	/** Marks at every token, goes back to every other mark, and returns where each one was. */
 	const visit = (depth: number): Array<number> => {
 		if (s.scan() === Token.EndOfFile) return [];
@@ -446,7 +451,7 @@ test("checkpoints nest to any depth, whether an inner one is used or dropped", (
 	};
 	expect(visit(0)).toHaveLength(100);
 	expect(checkpoints.length).toBe(0);
-	expect([...s.lineStarts.copy()]).toEqual([0]);
+	expect([...copyOf(s.lineStarts)]).toEqual([0]);
 });
 
 /** The brackets of `text` that a skim stops at. */
@@ -508,7 +513,7 @@ test("a skim leaves the names and the lines to the scan that follows it", () => 
 	const { size } = names;
 	const { scanner: s } = scanner("mast\n+ sail )", true, names);
 	expect(s.skim(Before.operator, false)).toBe(Token.CloseParen);
-	expect([names.size, [...s.lineStarts.copy()]]).toEqual([size, [0]]);
+	expect([names.size, [...copyOf(s.lineStarts)]]).toEqual([size, [0]]);
 });
 
 /** What the parser made the scanner do for `depth` arrays in each other. */
@@ -548,7 +553,7 @@ test.for([
 	s.scan();
 	s.scan();
 	s.scan();
-	const checkpoints = new Checkpoints();
+	const checkpoints = newIntegers();
 	expect(new PatternProbe().iteration(s, checkpoints, false)).toBe(iteration);
 	expect([s.tokenStart, checkpoints.length]).toEqual([5, 0]);
 });
@@ -669,6 +674,6 @@ test("one bracket lookahead reads nested divisions in linear work", () => {
 	}) as unknown as string;
 	const { scanner: s } = scanner(text, false);
 	s.scan();
-	expect(new PatternProbe().assignment(s, new Checkpoints())).toBe(false);
+	expect(new PatternProbe().assignment(s, newIntegers())).toBe(false);
 	expect(reads).toBeLessThan(source.length * 12);
 });

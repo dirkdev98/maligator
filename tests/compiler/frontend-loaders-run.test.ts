@@ -151,6 +151,21 @@ console.log(...all());
 		},
 	);
 
+	test("resolves the file that an alias stands for, also once require can be another function", async () => {
+		const source = `const find = require;
+console.log(require.resolve("crate").endsWith("/tray.cjs"), require.resolve("names"));
+console.log(find.resolve("lid").endsWith("/lid.cjs"));
+require = { resolve: (text) => text };
+console.log(require.resolve("crate"));
+`;
+		expect(
+			await printed(
+				{ "main.cjs": source, "lid.cjs": "!@", ...CRATES },
+				{ aliases: { names: "node:path", crate: "./tray.cjs", lid: "./lid.cjs" } },
+			),
+		).toEqual(["true node:path", "true", "crate"]);
+	});
+
 	const NAMED = {
 		"names.json": '"node:path"',
 		"names.cjs": 'module.exports = "node:path";',

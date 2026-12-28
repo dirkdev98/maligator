@@ -1,4 +1,4 @@
-import { Integers } from "./columns.ts";
+import { extend, lastOf, newIntegers } from "./columns.ts";
 import type { Checkpoints } from "./columns.ts";
 import { Before, Opens, SkimMode } from "./scanner.ts";
 import type { Scanner } from "./scanner.ts";
@@ -17,7 +17,7 @@ export class PatternProbe {
 	#from = -1;
 	#through = -1;
 	/** Saves the enclosing lexical context while scanning each open bracket or template. */
-	readonly #delimiters = new Integers();
+	readonly #delimiters = newIntegers();
 	#ends: Map<number, number> | undefined;
 	#endsFrom = -1;
 	#endsThrough = -1;
@@ -197,7 +197,7 @@ export class PatternProbe {
 				token === Token.OpenParen ||
 				token === Token.TemplateHead
 			) {
-				const at = delimiters.extend(6);
+				const at = extend(delimiters, 6);
 				const { values } = delimiters;
 				values[at] = scanner.tokenStart;
 				values[at + 1] = token;
@@ -208,19 +208,19 @@ export class PatternProbe {
 				angles = 0;
 				questions = 0;
 			} else {
-				const open = delimiters.last(5);
-				before = delimiters.last(3);
-				angles = delimiters.last(2);
-				questions = delimiters.last();
+				const open = lastOf(delimiters, 5);
+				before = lastOf(delimiters, 3);
+				angles = lastOf(delimiters, 2);
+				questions = lastOf(delimiters);
 				if (open === Token.TemplateHead && token === Token.CloseBrace) {
 					if (scanner.skimTemplate()) {
-						before = delimiters.last(4);
+						before = lastOf(delimiters, 4);
 						angles = 0;
 						questions = 0;
 					} else delimiters.length -= 6;
 				} else {
 					if (!matches(open, token)) return false;
-					const start = delimiters.last(6);
+					const start = lastOf(delimiters, 6);
 					delimiters.length -= 6;
 					ends?.set(start, scanner.pos);
 					if (notes) this.#note(start, token, scanner.follower(this.#typeFollowers));

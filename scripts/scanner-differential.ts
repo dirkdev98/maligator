@@ -228,7 +228,7 @@ function compare(file: string, text: string, goal: ParserGoal): void {
 		if (kind === Token.EndOfFile && expected === undefined) return;
 		counts.tokens++;
 		const start = scanner.tokenStart;
-		const end = scanner.tokenEnd;
+		const end = scanner.pos;
 		const actualClass = scannerClass(kind);
 		const expectedClass = expected === undefined ? undefined : oracleClass(expected.kind);
 		const boundaryMismatch =

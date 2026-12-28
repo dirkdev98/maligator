@@ -1,8 +1,22 @@
 import { AT_ENTRY, AT_PART, NEVER, sealPlan, VisibleKind } from "./closure-plan.ts";
 import type { DraftStep, VisibleScope } from "./closure-plan.ts";
-import { grown, Integers } from "./columns.ts";
+import { grown, lastOf, newIntegers, pushTo } from "./columns.ts";
 import { Header, HirOp, LocalKind, OperandKind, OPERATIONS, OuterFlag } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
+import {
+	addLocal,
+	addOuter,
+	assignLocal,
+	describeOuter,
+	kindOfLocal,
+	mentionOuter,
+	opAt,
+	operandAt,
+	planBody,
+	positionAt,
+	positionOfLocal,
+	settle,
+} from "./writer.ts";
 import type { BodyWriter } from "./writer.ts";
 
 /** What the binder answers for a name without a slot, or without one yet. */
@@ -287,14 +301,14 @@ export class Binder {
 	readonly #waitingBefore = [0];
 	readonly #capturesBefore = [FIRST_CAPTURE];
 	/** The names that uses wait for, and some that they no longer do; see `WAITING_LENGTH`. */
-	readonly #waiting = new Integers();
+	readonly #waiting = newIntegers();
 	#captures = new Int32Array(32 * CAPTURE_LENGTH);
 	#capturesEnd = FIRST_CAPTURE;
 	/** Per statement of the open lists: its first operation and where it starts. */
-	readonly #statements = new Integers();
-	readonly #loops = new Integers();
+	readonly #statements = newIntegers();
+	readonly #loops = newIntegers();
 	/** The names of open patterns. */
-	readonly #held = new Integers();
+	readonly #held = newIntegers();
 	readonly #declared: Array<number> = [];
 	/** The functions in blocks that sloppy code may also give to a `var`. */
 	readonly #hoists: Array<number> = [];
@@ -305,7 +319,7 @@ export class Binder {
 	/** What the closures of the outermost function use of its own names, once that is closed. */
 	capturedSlots: Array<number> = [];
 	/** The names that the function which closed last uses from outside it; see `OUTER_LENGTH`. */
-	readonly #outers = new Integers();
+	readonly #outers = newIntegers();
 	/** How many of those have a slot. The rest only count as uses. */
 	#outerSlots = 0;
 	/**
@@ -403,12 +417,12 @@ export class Binder {
 		return this.#scopes[this.#scope * SCOPE_LENGTH + Scope.start]!;
 	}
 
-	/** What `BodyWriter.local` takes for a local of the innermost scope. */
+	/** What `addLocal` takes for a local of the innermost scope. */
 	get localScope(): number | undefined {
 		return this.#blockAt(this.#scope);
 	}
 
-	/** What `BodyWriter.local` takes for a `var` of the innermost function. */
+	/** What `addLocal` takes for a `var` of the innermost function. */
 	get variableScope(): number | undefined {
 		return this.#blockAt(this.#functionScopes[this.#level]!);
 	}
@@ -427,15 +441,15 @@ export class Binder {
 
 	/** Starts the next statement of a list, at `start` and with the next operation. */
 	startStatement(writer: BodyWriter, start: number): void {
-		this.#statements.push(writer.length);
-		this.#statements.push(start);
+		pushTo(this.#statements, writer.length);
+		pushTo(this.#statements, start);
 	}
 
 	/** Starts the next clause of the `switch` whose scope is the innermost one, with its test. */
 	startClause(writer: BodyWriter): void {
 		// It starts a statement too, so the last one before an operation tells its clause.
-		this.#statements.push(writer.length);
-		this.#statements.push(CLAUSE);
+		pushTo(this.#statements, writer.length);
+		pushTo(this.#statements, CLAUSE);
 	}
 
 	/**
@@ -478,8 +492,8 @@ export class Binder {
 				let use = names[name + Name.use]!;
 				const slot = rows[row + Row.slot]!;
 				while (use > index) {
-					if (ASSIGNS[writer.op(use - 1)] === 1) writer.assign(slot);
-					use = earlier(use, writer.settle(use - 1, slot));
+					if (ASSIGNS[opAt(writer, use - 1)] === 1) assignLocal(writer, slot);
+					use = earlier(use, settle(writer, use - 1, slot));
 				}
 				names[name + Name.use] = use;
 			}
@@ -521,7 +535,13 @@ export class Binder {
 			}
 			if (this.#rows[row + Row.scope]! < parameters) {
 				const position = hoists[hoist + 2]!;
-				slot = writer.local(name, LocalKind.blockFunction, position, this.variableScope);
+				slot = addLocal(
+					writer,
+					name,
+					LocalKind.blockFunction,
+					position,
+					this.variableScope,
+				);
 				if (shared === undefined) this.#declareIn(scope, name, slot, position, 0);
 				else shared.set(name, slot);
 			} else if (this.#rows[row + Row.variableAt] === LEXICAL) continue;
@@ -561,22 +581,22 @@ export class Binder {
 			names[at + Name.function] = waiting.values[index + 2]!;
 			// A scope declared the name, or it was a label.
 			if (use === 0) continue;
-			let first = writer.position(use - 1);
-			const operand = name === self ? selfSlot : writer.outer(name, first);
+			let first = positionAt(writer, use - 1);
+			const operand = name === self ? selfSlot : addOuter(writer, name, first);
 			let flags = 0;
 			do {
-				first = Math.min(first, writer.position(use - 1));
-				const op = writer.op(use - 1);
+				first = Math.min(first, positionAt(writer, use - 1));
+				const op = opAt(writer, use - 1);
 				if (ASSIGNS[op] === 1) flags |= OuterFlag.assigned | OuterFlag.shared;
 				if (op !== HirOp.Link && op !== HirOp.RequireName) flags |= OuterFlag.used;
-				use = earlier(use, writer.settle(use - 1, operand));
+				use = earlier(use, settle(writer, use - 1, operand));
 			} while (use !== 0);
 			if (operand >= 0) {
-				if (flags & OuterFlag.assigned) writer.assign(operand);
+				if (flags & OuterFlag.assigned) assignLocal(writer, operand);
 				continue;
 			}
 			if (hasCaptures) flags |= this.#captureFlags(name, captures);
-			writer.describeOuter(operand, first, flags);
+			describeOuter(writer, operand, first, flags);
 			this.#addOuter(name, first, flags);
 		}
 		waiting.length = before;
@@ -594,7 +614,8 @@ export class Binder {
 				slots: [selfSlot],
 			});
 		if (steps !== undefined || hoisted !== undefined || visible !== undefined)
-			writer.plan(
+			planBody(
+				writer,
 				sealPlan(steps ?? [], hoisted ?? NO_FUNCTIONS, visible ?? [], 4 * writer.start),
 			);
 		this.#level--;
@@ -626,9 +647,9 @@ export class Binder {
 
 	#addOuter(name: number, position: number, flags: number): void {
 		const outers = this.#outers;
-		outers.push(name);
-		outers.push(position);
-		outers.push(flags);
+		pushTo(outers, name);
+		pushTo(outers, position);
+		pushTo(outers, flags);
 	}
 
 	/** How many outer slots the function has that closed last. */
@@ -758,7 +779,7 @@ export class Binder {
 
 	/** Says that a pattern gives `name` a value, which counts as done with the whole pattern. */
 	hold(name: number): void {
-		this.#held.push(name);
+		pushTo(this.#held, name);
 	}
 
 	/** Ends a pattern, with the `captures` and `held` from before it. */
@@ -774,10 +795,10 @@ export class Binder {
 	/** Starts code that runs again, in a loop that is at `start`. */
 	openLoop(writer: BodyWriter, start: number): void {
 		const loops = this.#loops;
-		loops.push(writer.length);
-		loops.push(4 * start);
-		loops.push(this.#capturesEnd);
-		loops.push(0);
+		pushTo(loops, writer.length);
+		pushTo(loops, 4 * start);
+		pushTo(loops, this.#capturesEnd);
+		pushTo(loops, 0);
 	}
 
 	/** Goes from the test of a `for` to its update. */
@@ -791,9 +812,9 @@ export class Binder {
 	 */
 	endUpdate(writer: BodyWriter): void {
 		const loops = this.#loops;
-		const tested = loops.last(LOOP_LENGTH);
-		const updated = loops.last();
-		if (this.#capturesEnd === loops.last(2)) return;
+		const tested = lastOf(loops, LOOP_LENGTH);
+		const updated = lastOf(loops);
+		if (this.#capturesEnd === lastOf(loops, 2)) return;
 		if (!this.#hasNames(loops.length - LOOP_LENGTH)) return;
 		const written = this.#writtenIn(writer, tested, updated);
 		const rows = this.#rows;
@@ -814,10 +835,10 @@ export class Binder {
 		const slots = new Set<number>();
 		let waiting: ReadonlySet<number> | undefined;
 		for (let op = index; op < end; op++) {
-			const code = writer.op(op);
+			const code = opAt(writer, op);
 			if (ASSIGNS[code] === 0 && code !== HirOp.InitializeBinding) continue;
 			waiting ??= this.#waitingFrom(writer, index);
-			if (!waiting.has(op)) slots.add(writer.operand(op));
+			if (!waiting.has(op)) slots.add(operandAt(writer, op));
 		}
 		return slots;
 	}
@@ -827,8 +848,8 @@ export class Binder {
 		const at = name * NAME_LENGTH;
 		if (this.#names[at + Name.function] !== this.#level) return false;
 		let use = this.#names[at + Name.use]!;
-		for (; use > index; use = writer.operand(use - 1))
-			if (use <= end && ASSIGNS[writer.op(use - 1)] === 1) return true;
+		for (; use > index; use = operandAt(writer, use - 1))
+			if (use <= end && ASSIGNS[opAt(writer, use - 1)] === 1) return true;
 		return false;
 	}
 
@@ -855,9 +876,9 @@ export class Binder {
 		if (this.#capturesEnd === mark) return;
 		const captures = this.#captures;
 		// What a loop goes over runs once, before all rounds, though it is among their operations.
-		const iterates = ITERATES[writer.op(from - 1)] === 1;
-		const head = iterates ? from - 1 + writer.operand(from - 1) : NEVER;
-		const body = iterates ? head + writer.operand(head) : NEVER;
+		const iterates = ITERATES[opAt(writer, from - 1)] === 1;
+		const head = iterates ? from - 1 + operandAt(writer, from - 1) : NEVER;
+		const body = iterates ? head + operandAt(writer, head) : NEVER;
 		// What a loop assigns to comes before its head.
 		let target: ReadonlySet<number> | undefined;
 		const isTarget = (slot: number) =>
@@ -1035,7 +1056,7 @@ export class Binder {
 		const slot = this.#rows[row + Row.slot]!;
 		if (ASSIGNS[op] === 1) {
 			this.#rows[row + Row.written] = writer.length + 1;
-			writer.assign(slot);
+			assignLocal(writer, slot);
 		}
 		return slot;
 	}
@@ -1056,9 +1077,9 @@ export class Binder {
 	assigned(writer: BodyWriter, name: number, end: number): void {
 		// A resource is registered first, which reads its method, and a getter for that can call it.
 		const made = writer.length - 2;
-		if (made < 0 || writer.op(made) !== HirOp.Function) return;
+		if (made < 0 || opAt(writer, made) !== HirOp.Function) return;
 		// An object of a `with` can get the value instead, and then nothing gives it to the name.
-		if (writer.op(writer.length - 1) === HirOp.SetBinding) return;
+		if (opAt(writer, writer.length - 1) === HirOp.SetBinding) return;
 		const captures = this.#outers.length / OUTER_LENGTH;
 		this.tie(writer, this.#capturesEnd - captures * CAPTURE_LENGTH, name, end);
 	}
@@ -1071,9 +1092,9 @@ export class Binder {
 		const before = isFirst ? 0 : names[at + Name.use]!;
 		if (isFirst) {
 			const waiting = this.#waiting;
-			waiting.push(name);
-			waiting.push(names[at + Name.use]!);
-			waiting.push(names[at + Name.function]!);
+			pushTo(waiting, name);
+			pushTo(waiting, names[at + Name.use]!);
+			pushTo(waiting, names[at + Name.function]!);
 			names[at + Name.function] = this.#level;
 		}
 		names[at + Name.use] = use + 1;
@@ -1216,8 +1237,8 @@ export class Binder {
 		let use = this.#names[at + Name.use]!;
 		while (use > from) {
 			const isInHead = use > head && use <= body;
-			if (!isInHead && ASSIGNS[writer.op(use - 1)] === 1) return true;
-			use = writer.operand(use - 1);
+			if (!isInHead && ASSIGNS[opAt(writer, use - 1)] === 1) return true;
+			use = operandAt(writer, use - 1);
 		}
 		return false;
 	}
@@ -1272,7 +1293,7 @@ export class Binder {
 			const flags = this.#captureFlags(name, mark);
 			if (flags !== 0) {
 				this.#addOuter(name, writer.start, flags);
-				writer.mentionOuter(name, flags);
+				mentionOuter(writer, name, flags);
 			}
 			this.#dropCapturesOf(name, mark);
 		}
@@ -1352,13 +1373,13 @@ export class Binder {
 			const isTaken =
 				mention?.isCaught &&
 				!isUsed &&
-				writer.localKind(rows[row + Row.slot]!) === LocalKind.blockFunction;
+				kindOfLocal(writer, rows[row + Row.slot]!) === LocalKind.blockFunction;
 			const isGiven = isTaken ? undefined : mention?.isGiven;
 			const matters = isGiven !== undefined || (!isCell && captured !== NEVER);
 			if (matters && names[at + Name.function] === this.#level) {
 				let use = names[at + Name.use]!;
-				while (use > index && ASSIGNS[writer.op(use - 1)] !== 1)
-					use = writer.operand(use - 1);
+				while (use > index && ASSIGNS[opAt(writer, use - 1)] !== 1)
+					use = operandAt(writer, use - 1);
 				if (use > index) written = Math.max(written, use);
 			}
 			if (isGiven !== undefined) {
@@ -1378,7 +1399,7 @@ export class Binder {
 				isOfFunction &&
 				rows[row + Row.variableAt] !== LEXICAL &&
 				(kind !== ScopeKind.staticBlock ||
-					writer.localKind(rows[row + Row.slot]!) === LocalKind.variable);
+					kindOfLocal(writer, rows[row + Row.slot]!) === LocalKind.variable);
 			(isVariable ? variables : cells).push(row, time);
 		}
 		const step = this.#scopes[scope + Scope.entry]!;
@@ -1464,7 +1485,7 @@ export class Binder {
 		const found = Array.from({ length: cells.length / 2 }, (_, index) => {
 			const row = cells[2 * index]!;
 			const slot = this.#slotOf(row);
-			const kind = writer.localKind(slot);
+			const kind = kindOfLocal(writer, slot);
 			const isParameter = (rows[row + Row.flags]! & RowFlag.parameter) !== 0;
 			return {
 				slot,
@@ -1473,7 +1494,7 @@ export class Binder {
 				// A function that turned out to be a `var` too has a slot from before that one.
 				order:
 					kind === LocalKind.variable && !isParameter
-						? writer.localPosition(slot)
+						? positionOfLocal(writer, slot)
 						: rows[row + Row.order]!,
 			};
 		});
@@ -1507,11 +1528,11 @@ export class Binder {
 		const dead = this.#deadLinks(writer, name, mark);
 		if (this.#names[at + Name.function] === this.#level) {
 			let use = this.#names[at + Name.use]!;
-			for (; use > index; use = writer.operand(use - 1))
+			for (; use > index; use = operandAt(writer, use - 1))
 				if (
 					isElsewhere(use - 1) &&
 					// It reads the member of `module`, not the variable.
-					writer.op(use - 1) !== HirOp.RequireName &&
+					opAt(writer, use - 1) !== HirOp.RequireName &&
 					!dead?.has(use - 1)
 				)
 					return true;
@@ -1723,7 +1744,11 @@ export class Binder {
 			const at = each.name * NAME_LENGTH;
 			const dead = this.#deadLinks(writer, each.name, mark);
 			if (names[at + Name.function] === this.#level)
-				for (let use = names[at + Name.use]!; use > index; use = writer.operand(use - 1))
+				for (
+					let use = names[at + Name.use]!;
+					use > index;
+					use = operandAt(writer, use - 1)
+				)
 					if (!dead?.has(use - 1)) add(each, use - 1);
 			let entry = names[at + Name.capture]!;
 			for (; entry >= mark; entry = captures[entry + Capture.previous]!)
@@ -1751,11 +1776,11 @@ export class Binder {
 		if (early.size > 0) {
 			const waiting = this.#waitingFrom(writer, index);
 			for (let op = index; op < earlyEnd; op++) {
-				const { operand } = OPERATIONS[writer.op(op)]!;
+				const { operand } = OPERATIONS[opAt(writer, op)]!;
 				if (operand !== OperandKind.binding && operand !== OperandKind.local) continue;
 				if (waiting.has(op)) continue;
-				const used = early.get(writer.operand(op));
-				if (used === undefined || writer.op(op) === HirOp.DeclareFunction) continue;
+				const used = early.get(operandAt(writer, op));
+				if (used === undefined || opAt(writer, op) === HirOp.DeclareFunction) continue;
 				if (!used.dead?.has(op)) add(used.each, op);
 			}
 		}
@@ -1768,7 +1793,7 @@ export class Binder {
 		const from = this.#waitingBefore[this.#level]!;
 		for (let at = from; at < waiting.length; at += WAITING_LENGTH) {
 			let use = this.#names[waiting.values[at]! * NAME_LENGTH + Name.use]!;
-			for (; use > index; use = writer.operand(use - 1)) operations.add(use - 1);
+			for (; use > index; use = operandAt(writer, use - 1)) operations.add(use - 1);
 		}
 		return operations;
 	}
@@ -1785,7 +1810,7 @@ export class Binder {
 		for (; entry >= mark; entry = captures[entry + Capture.previous]!) {
 			if ((captures[entry + Capture.flags]! & CaptureFlag.dead) === 0) continue;
 			const op = captures[entry + Capture.op]!;
-			if (writer.op(op) === HirOp.Link) (dead ??= new Set()).add(op);
+			if (opAt(writer, op) === HirOp.Link) (dead ??= new Set()).add(op);
 		}
 		return dead;
 	}

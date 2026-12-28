@@ -1,11 +1,12 @@
 import { aliasedRequest } from "../request-names.ts";
 import type { RequestAliases } from "../request-names.ts";
-import { Checkpoints } from "./columns.ts";
+import { newIntegers } from "./columns.ts";
 import type { SharedDeclarations } from "./entries-script.ts";
 import { FieldKind, HirOp } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
+import { isAfterLineBreak } from "./scanner.ts";
 import type { Scanner } from "./scanner.ts";
 import {
 	isContextualKeyword,
@@ -13,6 +14,7 @@ import {
 	Token,
 	TokenFlag,
 } from "./tokens.ts";
+import { nameText, opAt, operandAt } from "./writer.ts";
 import type { BodyWriter } from "./writer.ts";
 
 export const DEFAULT_LOCAL = "<default>";
@@ -152,7 +154,7 @@ export class ModuleSyntax {
 	readonly #scanner: Scanner;
 	readonly #names: NameTable;
 	readonly #aliases: RequestAliases | undefined;
-	readonly #checkpoints = new Checkpoints();
+	readonly #checkpoints = newIntegers();
 	readonly #exports = new Set<number>();
 	#localExports: Array<ModuleName> | undefined;
 	readonly links: Array<ModuleLink> = [];
@@ -173,7 +175,7 @@ export class ModuleSyntax {
 		const scanner = this.#scanner;
 		if (scanner.flags & TokenFlag.Escaped) return false;
 		scanner.mark(this.#checkpoints);
-		const result = scanner.scan() === Token.Function && !scanner.hasPrecedingLineBreak();
+		const result = scanner.scan() === Token.Function && !isAfterLineBreak(scanner);
 		scanner.rewind(this.#checkpoints);
 		return result;
 	}
@@ -385,7 +387,7 @@ export class ModuleSyntax {
 
 	#nameOrString(): ModuleName {
 		const scanner = this.#scanner;
-		const { token, tokenStart: start, tokenEnd: end } = scanner;
+		const { token, tokenStart: start, pos: end } = scanner;
 		if (token === Token.StringLiteral)
 			return { name: this.#names.intern(this.#string()), start, end };
 		if (!isIdentifierOrKeyword(token)) throw this.#unexpected();
@@ -401,7 +403,7 @@ export class ModuleSyntax {
 				"syntax",
 				"Octal escape sequence in module specifier",
 				scanner.tokenStart,
-				scanner.tokenEnd,
+				scanner.pos,
 			);
 		const value = scanner.stringValue();
 		scanner.scan();
@@ -435,7 +437,7 @@ export class ModuleSyntax {
 	}
 
 	#unexpected(): Rejection {
-		const { text, tokenStart, tokenEnd } = this.#scanner;
+		const { text, tokenStart, pos: tokenEnd } = this.#scanner;
 		return new Rejection(
 			"syntax",
 			`Unexpected token '${text.slice(tokenStart, tokenEnd)}'`,
@@ -446,29 +448,26 @@ export class ModuleSyntax {
 }
 
 /** A dynamic request can narrow data loaders only for the two single-field object literals. */
-export function importDataType(
-	writer: Pick<BodyWriter, "length" | "op" | "operand" | "nameText">,
-	start: number,
-): string | undefined {
+export function importDataType(writer: BodyWriter, start: number): string | undefined {
 	if (
 		writer.length !== start + 11 ||
-		writer.op(start) !== HirOp.Object ||
-		writer.op(start + 1) !== HirOp.ObjectField ||
-		writer.op(start + 2) !== HirOp.ObjectName ||
-		writer.op(start + 3) !== HirOp.Object ||
-		writer.op(start + 4) !== HirOp.ObjectField ||
-		writer.op(start + 5) !== HirOp.ObjectName ||
-		writer.op(start + 6) !== HirOp.String ||
-		writer.op(start + 7) !== HirOp.EndObjectField ||
-		writer.operand(start + 7) !== FieldKind.data ||
-		writer.op(start + 8) !== HirOp.EndObject ||
-		writer.op(start + 9) !== HirOp.EndObjectField ||
-		writer.operand(start + 9) !== FieldKind.data ||
-		writer.op(start + 10) !== HirOp.EndObject
+		opAt(writer, start) !== HirOp.Object ||
+		opAt(writer, start + 1) !== HirOp.ObjectField ||
+		opAt(writer, start + 2) !== HirOp.ObjectName ||
+		opAt(writer, start + 3) !== HirOp.Object ||
+		opAt(writer, start + 4) !== HirOp.ObjectField ||
+		opAt(writer, start + 5) !== HirOp.ObjectName ||
+		opAt(writer, start + 6) !== HirOp.String ||
+		opAt(writer, start + 7) !== HirOp.EndObjectField ||
+		operandAt(writer, start + 7) !== FieldKind.data ||
+		opAt(writer, start + 8) !== HirOp.EndObject ||
+		opAt(writer, start + 9) !== HirOp.EndObjectField ||
+		operandAt(writer, start + 9) !== FieldKind.data ||
+		opAt(writer, start + 10) !== HirOp.EndObject
 	)
 		return undefined;
-	return writer.nameText(writer.operand(start + 2)) === "with" &&
-		writer.nameText(writer.operand(start + 5)) === "type"
-		? writer.nameText(writer.operand(start + 6))
+	return nameText(writer, operandAt(writer, start + 2)) === "with" &&
+		nameText(writer, operandAt(writer, start + 5)) === "type"
+		? nameText(writer, operandAt(writer, start + 6))
 		: undefined;
 }

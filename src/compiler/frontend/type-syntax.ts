@@ -13,33 +13,6 @@ export type {
 	TypeTask,
 } from "./type-syntax-grammar.ts";
 
-function expressionAfterArguments(token: Token): boolean {
-	return (
-		isTypeName(token) ||
-		(token >= Token.NumericLiteral && token <= Token.StringLiteral) ||
-		token === Token.PrivateName ||
-		token === Token.True ||
-		token === Token.False ||
-		token === Token.Null ||
-		token === Token.This ||
-		token === Token.Super ||
-		token === Token.OpenBracket ||
-		token === Token.OpenBrace ||
-		token === Token.Function ||
-		token === Token.Class ||
-		token === Token.New ||
-		token === Token.Import ||
-		token === Token.At ||
-		token === Token.Typeof ||
-		token === Token.Void ||
-		token === Token.Delete ||
-		token === Token.Exclamation ||
-		token === Token.Tilde ||
-		token === Token.PlusPlus ||
-		token === Token.MinusMinus
-	);
-}
-
 type AnnotationKind = "type" | "return" | "field";
 type ArrowBody = Extract<ErasedExpression, "arrow-body" | "async-arrow-body">;
 
@@ -104,7 +77,7 @@ export class TypeSyntax extends TypeDeclarations {
 	}
 
 	tryExpressionTypeArguments(): TypeResult<boolean> {
-		if (!this.angle()) return false;
+		if (!this.angle() || this.host.comparisons.has(this.start)) return false;
 		const { start, end: before } = this;
 		const found = this.#guessTypeArguments();
 		return typeof found === "boolean"
@@ -138,37 +111,14 @@ export class TypeSyntax extends TypeDeclarations {
 		return this.guessTask(() => {
 			const rest = this.typeArgumentsRaw();
 			return rest === undefined
-				? this.#endsExpression()
+				? this.endsExpression()
 				: this.#restOfGuessedArguments(rest);
 		});
 	}
 
 	*#restOfGuessedArguments(rest: TypeTask): TypeTask<boolean> {
 		yield* rest;
-		return this.#endsExpression();
-	}
-
-	/** Whether what comes after `>` says that it ended type arguments and compared nothing. */
-	#endsExpression(): boolean {
-		// In `a < b >= c` the last one is a part of the operator `>=`.
-		if (this.scanner.text[this.end] === "=") return false;
-		switch (this.token) {
-			case Token.OpenParen:
-			case Token.NoSubstitutionTemplate:
-			case Token.TemplateHead:
-			case Token.As:
-			case Token.Satisfies:
-				return true;
-			case Token.LessThan:
-			case Token.GreaterThan:
-			case Token.Plus:
-			case Token.Minus:
-				return false;
-			case Token.OpenBracket:
-				return this.lineBreak;
-			default:
-				return this.lineBreak || !expressionAfterArguments(this.token);
-		}
+		return this.endsExpression();
 	}
 
 	atAssertion(): boolean {
@@ -355,7 +305,7 @@ export class TypeSyntax extends TypeDeclarations {
 				this.scanner.text.slice(Math.max(0, before - 6), before),
 			);
 		this.erase(start, this.end, isMoved ? "(" : undefined);
-		if (isMoved) this.erase(this.start, this.scanner.tokenEnd);
+		if (isMoved) this.erase(this.start, this.scanner.pos);
 		return isMoved;
 	}
 

@@ -7,6 +7,7 @@ import { beforeAll, expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
 import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
 import { traverseEstree } from "../../src/compiler/estree-traversal.ts";
+import { copyOf } from "../../src/compiler/frontend/columns.ts";
 import {
 	BodyReader,
 	Header,
@@ -99,7 +100,7 @@ function lineStartsOf(text: string, program: ESTree.Program): Int32Array {
 	while (scanner.scan() !== Token.EndOfFile)
 		if (expressions.has(scanner.tokenStart)) scanner.rescanSlash();
 		else if (continuations.has(scanner.tokenStart)) scanner.rescanTemplateContinuation();
-	return scanner.lineStarts.copy();
+	return copyOf(scanner.lineStarts);
 }
 
 function declarationOf(statement: ESTree.Node): ESTree.Node | null | undefined {

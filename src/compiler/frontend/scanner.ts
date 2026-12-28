@@ -7,8 +7,8 @@
 // scanner that decodes values on request, with checkpoints as integers on a shared stack, and
 // extended with Annex B HTML-like comments.
 
-import { Integers } from "./columns.ts";
-import type { Checkpoints } from "./columns.ts";
+import { dropFrom, extend, lastOf, newIntegers, pushTo } from "./columns.ts";
+import type { Checkpoints, Integers } from "./columns.ts";
 import { idPartRanges, idStartRanges } from "./identifier-tables.ts";
 import { ASCII_ID_PART } from "./names.ts";
 import type { NameTable } from "./names.ts";
@@ -577,6 +577,7 @@ export class Scanner {
 	private readonly names: NameTable;
 	private onError: ScanErrorHandler;
 
+	/** Where the current token ends, and the next one starts to be looked for. */
 	pos = 0;
 	token: Token = Token.EndOfFile;
 	tokenStart = 0;
@@ -598,9 +599,9 @@ export class Scanner {
 
 	constructor(text: string, options: ScannerOptions) {
 		this.text = text;
-		this.lineStarts = options.lineStarts ?? new Integers();
+		this.lineStarts = options.lineStarts ?? newIntegers();
 		this.lineStarts.length = 0;
-		this.lineStarts.push(0);
+		pushTo(this.lineStarts, 0);
 		this.module = options.module;
 		this.names = options.names;
 		this.onError = options.onError;
@@ -611,17 +612,9 @@ export class Scanner {
 		}
 	}
 
-	get tokenEnd(): number {
-		return this.pos;
-	}
-
-	hasPrecedingLineBreak(): boolean {
-		return (this.flags & TokenFlag.PrecedingLineBreak) !== 0;
-	}
-
 	/** Saves the state for a `rewind` to come back to, on top of those saved before. */
 	mark(checkpoints: Checkpoints): void {
-		const at = checkpoints.extend(7);
+		const at = extend(checkpoints, 7);
 		const { values } = checkpoints;
 		values[at] = this.pos;
 		values[at + 1] = this.token;
@@ -634,7 +627,7 @@ export class Scanner {
 
 	/** Goes back to the last state saved, and takes it off. */
 	rewind(checkpoints: Checkpoints): void {
-		const at = checkpoints.drop(7);
+		const at = dropFrom(checkpoints, 7);
 		const { values } = checkpoints;
 		this.pos = values[at]!;
 		this.token = values[at + 1] as Token;
@@ -661,7 +654,7 @@ export class Scanner {
 
 	/** Records a line start at `next`, the offset just past a line terminator. */
 	private newLine(next: number): void {
-		if (next > this.lineStarts.last()) this.lineStarts.push(next);
+		if (next > lastOf(this.lineStarts)) pushTo(this.lineStarts, next);
 	}
 
 	/** Consumes the line terminator at `pos`, counting CR LF as one line as V8 does. */
@@ -746,7 +739,7 @@ export class Scanner {
 				if (
 					!this.module &&
 					text.startsWith("-->", this.pos) &&
-					(this.previousEnd === 0 || this.hasPrecedingLineBreak())
+					(this.previousEnd === 0 || isAfterLineBreak(this))
 				) {
 					// Only whitespace and comments may come before `-->` on its line.
 					this.pos = lineCommentEnd(text, this.pos + 3);
@@ -827,7 +820,7 @@ export class Scanner {
 			at = this.skipTrivia(at);
 			if (at >= text.length) return this.skimmed(at, 0, Token.EndOfFile);
 			const ch = text.charCodeAt(at);
-			const lineBreak = this.hasPrecedingLineBreak();
+			const lineBreak = isAfterLineBreak(this);
 			if (lineBreak && (before === Before.jump || before === Before.jumpLabel))
 				before = STATEMENT;
 			if (
@@ -992,7 +985,7 @@ export class Scanner {
 			case 33: // !
 				if (
 					!(mode & SkimMode.types) ||
-					this.hasPrecedingLineBreak() ||
+					isAfterLineBreak(this) ||
 					text.charCodeAt(at) === 61
 				)
 					before = Before.operator;
@@ -1260,7 +1253,7 @@ export class Scanner {
 	followsWord(word: string, sameLine: boolean): boolean {
 		const flags = this.flags;
 		const at = this.skipTrivia(this.pos);
-		const lineBreak = this.hasPrecedingLineBreak();
+		const lineBreak = isAfterLineBreak(this);
 		this.flags = flags;
 		return (
 			(!sameLine || !lineBreak) &&
@@ -1284,7 +1277,7 @@ export class Scanner {
 				return types && this.token === Token.CloseParen ? Token.OpenBrace : undefined;
 			case 61: // =
 				if (next === 62)
-					return this.hasPrecedingLineBreak() ? undefined : Token.EqualsGreaterThan;
+					return isAfterLineBreak(this) ? undefined : Token.EqualsGreaterThan;
 				return next === 61 ? undefined : Token.Equals;
 			case 46: // .
 				return next === 46 || isDigit(next) ? undefined : Token.Dot;
@@ -1437,7 +1430,7 @@ export class Scanner {
 			} else if (
 				(ch === 47 && text.charCodeAt(at + 1) === 47) ||
 				(ch === 60 && text.startsWith("<!--", at)) ||
-				(ch === 45 && this.hasPrecedingLineBreak() && text.startsWith("-->", at))
+				(ch === 45 && isAfterLineBreak(this) && text.startsWith("-->", at))
 			)
 				at = lineCommentEnd(text, at) - 1;
 			else return at;
@@ -2077,4 +2070,14 @@ export class Scanner {
 		this.pos = pos;
 		this.flags = flags;
 	}
+}
+
+/** Whether `token` is the current token. */
+export function isAt(scanner: Scanner, token: Token): boolean {
+	return scanner.token === token;
+}
+
+/** Whether the current token is the first one on its line. */
+export function isAfterLineBreak(scanner: Scanner): boolean {
+	return (scanner.flags & TokenFlag.PrecedingLineBreak) !== 0;
 }

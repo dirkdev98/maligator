@@ -256,6 +256,34 @@ const BESIDE_TABLES = operationSet([
 	HirOp.NewTarget,
 ]);
 
+/** The operations that tell more than their effect on the stack, for a walk over a part. */
+const TELLING = operationSet(
+	OPERATIONS.flatMap((operation, op) =>
+		op !== HirOp.Link &&
+		(operation?.operand === OperandKind.binding ||
+			operation?.operand === OperandKind.local)
+			? [op]
+			: [],
+	).concat(
+		HirOp.Function,
+		HirOp.Member,
+		HirOp.EvalCallee,
+		HirOp.ImportMeta,
+		HirOp.NewTarget,
+		HirOp.String,
+		HirOp.ObjectName,
+		HirOp.MemberName,
+		HirOp.GetNamed,
+		HirOp.PeekNamed,
+		HirOp.NamedTarget,
+		HirOp.SetNamed,
+		HirOp.UpdateNamed,
+		HirOp.AssignNamed,
+		HirOp.PatternName,
+		HirOp.LabelName,
+	),
+);
+
 /** Collects the mentions of a function or a part of one, and of the functions in it. */
 class FoundMentions {
 	/** How many names there are in `collectedNames`. */
@@ -335,8 +363,14 @@ class FoundMentions {
 			}
 		}
 		if (range !== undefined) reader.seek(range.from - 1);
+		const to = range?.to;
+		const readsAll = skipped === undefined && rewritten === undefined;
 		let hasImplicit = false;
-		while (reader.next() && (range === undefined || reader.pc < range.to)) {
+		while (
+			readsAll
+				? reader.nextOf(TELLING, to)
+				: reader.next() && (to === undefined || reader.pc < to)
+		) {
 			const next = skipped?.get(reader.pc);
 			if (next !== undefined) {
 				reader.seek(next - 1);

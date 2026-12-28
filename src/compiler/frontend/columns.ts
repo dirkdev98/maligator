@@ -7,45 +7,83 @@ export function grown(column: Int32Array, length: number): Int32Array<ArrayBuffe
 
 /**
  * A list of integers that keeps its room when it gets shorter. An array gives that back, by a call
- * that costs more than all the rest of what the short lists of a parse are for.
+ * that costs more than all the rest of what the short lists of a parse are for. It is a plain
+ * object with functions, as a native build calls those directly and has its fields in it.
  */
-export class Integers {
+export interface Integers {
 	/** What is there from `length` on is left over. */
-	values: Int32Array<ArrayBuffer> = new Int32Array(16);
-	length = 0;
+	values: Int32Array<ArrayBuffer>;
+	length: number;
+	/** How many entries `values` can have. */
+	room: number;
+}
 
-	push(value: number): void {
-		const at = this.length++;
-		if (at === this.values.length) this.values = grown(this.values, at + 1);
-		this.values[at] = value;
-	}
+/** How many entries `pushTo` adds at most. */
+const PUSHED = 4;
+const FIRST_ROOM = 16;
 
-	/** Makes room for `count` more and returns where the first one goes. */
-	extend(count: number): number {
-		const at = this.length;
-		this.length = at + count;
-		if (this.length > this.values.length) this.values = grown(this.values, this.length);
-		return at;
-	}
+export function newIntegers(): Integers {
+	return { values: new Int32Array(FIRST_ROOM), length: 0, room: FIRST_ROOM };
+}
 
-	pop(): number {
-		return this.values[--this.length]!;
-	}
+export function pushTo(
+	list: Integers,
+	first: number,
+	second?: number,
+	third?: number,
+	fourth?: number,
+): void {
+	const at = list.length;
+	if (at + PUSHED > list.room) makeRoom(list, at + PUSHED);
+	const { values } = list;
+	values[at] = first;
+	list.length = at + 1;
+	if (second === undefined) return;
+	values[at + 1] = second;
+	list.length = at + 2;
+	if (third === undefined) return;
+	values[at + 2] = third;
+	list.length = at + 3;
+	if (fourth === undefined) return;
+	values[at + 3] = fourth;
+	list.length = at + 4;
+}
 
-	/** Takes the last `count` off and returns where they are, which holds until the next `push`. */
-	drop(count: number): number {
-		return (this.length -= count);
-	}
+function makeRoom(list: Integers, length: number): void {
+	list.values = grown(list.values, length);
+	list.room = list.values.length;
+}
 
-	/** A copy of what is in it. */
-	copy(): Int32Array<ArrayBuffer> {
-		return this.values.slice(0, this.length);
-	}
+/** Makes room for `count` more and returns where the first one goes. */
+export function extend(list: Integers, count: number): number {
+	const at = list.length;
+	const length = at + count;
+	if (length > list.room) makeRoom(list, length);
+	list.length = length;
+	return at;
+}
 
-	/** The entry that is `offset` before the end, which there has to be. */
-	last(offset = 1): number {
-		return this.values[this.length - offset]!;
-	}
+export function popFrom(list: Integers): number {
+	const at = list.length - 1;
+	list.length = at;
+	return list.values[at]!;
+}
+
+/** Takes the last `count` off and returns where they are, which holds until the next `pushTo`. */
+export function dropFrom(list: Integers, count: number): number {
+	const at = list.length - count;
+	list.length = at;
+	return at;
+}
+
+/** A copy of what is in it. */
+export function copyOf(list: Integers): Int32Array<ArrayBuffer> {
+	return list.values.slice(0, list.length);
+}
+
+/** The entry that is `offset` before the end, which there has to be. */
+export function lastOf(list: Integers, offset = 1): number {
+	return list.values[list.length - offset]!;
 }
 
 /**
@@ -53,7 +91,7 @@ export class Integers {
  * pushes it as integers when a guess starts and pops it in reverse when the guess fails, so
  * guesses nest. One that holds sets `length` back to what it was before.
  */
-export class Checkpoints extends Integers {}
+export type Checkpoints = Integers;
 
 /** How many words the first room of a parse has at least, and any room at most, but for one body. */
 const SMALL_ROOM = 256;

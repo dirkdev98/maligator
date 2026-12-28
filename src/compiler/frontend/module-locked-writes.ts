@@ -23,6 +23,8 @@ interface Value {
 	readonly nullish: boolean;
 	readonly nullLiteral: boolean;
 	readonly truth: Truth;
+	/** Whether what is known to be false can also be null or undefined, as in `a && false`. */
+	readonly maybeNullish: boolean;
 	readonly fields: number;
 	readonly pattern: boolean;
 }
@@ -39,6 +41,7 @@ const UNKNOWN: Value = {
 	nullish: false,
 	nullLiteral: false,
 	truth: undefined,
+	maybeNullish: false,
 	fields: 0,
 	pattern: false,
 };
@@ -101,6 +104,10 @@ function isKnown(found: Truth, wanted: boolean): boolean {
 
 function truth(value: Value): Truth {
 	return value.truth ?? (kind(value.path) === undefined ? undefined : true);
+}
+
+function isNeverNullish(value: Value): boolean {
+	return truth(value) !== undefined && !value.maybeNullish;
 }
 
 function equal(tested: Value, other: Value): Truth {
@@ -486,7 +493,7 @@ class LockedWalk {
 		const value = this.#pop();
 		const test = truth(value);
 		const decides =
-			op === HirOp.Coalesce ? test !== undefined : isKnown(test, op === HirOp.Or);
+			op === HirOp.Coalesce ? isNeverNullish(value) : isKnown(test, op === HirOp.Or);
 		// `Math ||= value` tests for no built-in, whatever its value then writes.
 		const hides = decides && !isLogicalAssignment(this.#reader, pc + operand);
 		this.#guards.push({
@@ -554,18 +561,23 @@ class LockedWalk {
 		const rightTruth = truth(right);
 		const leftTruth = truth(left);
 		let value: Truth;
+		let maybeNullish = false;
 		if (op === HirOp.EndLogical) {
 			const logical = moduleOpAt(this.#reader, guard.start);
 			this.#reader.seek(pc);
 			const decides = logical === HirOp.Or;
-			value =
-				logical === HirOp.Coalesce || isKnown(leftTruth, decides)
-					? leftTruth
-					: leftTruth !== undefined || isKnown(rightTruth, decides)
-						? rightTruth
-						: undefined;
+			if (logical === HirOp.Coalesce) {
+				if (isNeverNullish(left)) value = leftTruth;
+			} else if (leftTruth !== undefined) {
+				const last = isKnown(leftTruth, decides) ? left : right;
+				value = truth(last);
+				maybeNullish = last.maybeNullish;
+			} else if (isKnown(rightTruth, decides)) {
+				value = rightTruth;
+				maybeNullish = !decides;
+			}
 		}
-		this.#stack.push({ ...UNKNOWN, truth: value });
+		this.#stack.push({ ...UNKNOWN, truth: value, maybeNullish });
 	}
 
 	#writeBinding(op: number, operand: number, pc: number): void {

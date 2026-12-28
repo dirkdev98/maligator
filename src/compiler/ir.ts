@@ -573,9 +573,9 @@ export function namedKind(
 }
 
 /** What the passes ask about nearly every operation, as bits per operation. */
-const Trait = { terminator: 1, throws: 2, value: 4 } as const;
+export const Trait = { terminator: 1, throws: 2, value: 4 } as const;
 
-const TRAITS = (() => {
+export const TRAITS = (() => {
 	const traits = new Uint8Array(LAST_OP + 1).fill(Trait.throws | Trait.value);
 	for (const op of [Op.Return, Op.Jump, Op.Branch, Op.Check, Op.Throw, Op.Suspend])
 		traits[op] = Trait.terminator;
@@ -1272,6 +1272,8 @@ export class Draft {
 
 	rows = new Int32Array(256 << Row.shift);
 	length = 0;
+	/** How many operations fit in `rows`. */
+	room = 256;
 	blockRows = new Int32Array(32 * BlockRow.size);
 	blocks = 0;
 	edgeRows = new Int32Array(64 * EdgeRow.size);
@@ -1321,12 +1323,19 @@ export class Draft {
 			Draft.#idle.push(this);
 	}
 
-	/** Adds an operation without its place in a block. */
-	add(op: number, a: number, b: number, c: number, position: number): number {
+	/** Adds an operation, at the end of `block` if there is one. */
+	add(
+		op: number,
+		a: number,
+		b: number,
+		c: number,
+		position: number,
+		block: number,
+	): number {
 		const index = this.length++;
-		const row = index << Row.shift;
-		if (row === this.rows.length) this.rows = grown(this.rows, row + 1);
+		if (index === this.room) this.#enlarge();
 		const { rows } = this;
+		const row = index << Row.shift;
 		rows[row] = op;
 		rows[row + Row.a] = a;
 		rows[row + Row.b] = b;
@@ -1335,7 +1344,19 @@ export class Draft {
 		rows[row + Row.next] = 0;
 		rows[row + Row.forward] = 0;
 		rows[row + Row.index] = NONE;
+		if (block === NONE) return index;
+		const { blockRows } = this;
+		const into = block * BlockRow.size;
+		const last = blockRows[into + BlockRow.last]!;
+		if (last === NONE) blockRows[into + BlockRow.first] = index;
+		else rows[(last << Row.shift) + Row.next] = index;
+		blockRows[into + BlockRow.last] = index;
 		return index;
+	}
+
+	#enlarge(): void {
+		this.rows = grown(this.rows, this.rows.length + 1);
+		this.room = this.rows.length >> Row.shift;
 	}
 
 	/** Adds a block without operations or edges. */
@@ -1781,7 +1802,7 @@ export function compact(graph: Graph, replace?: (value: number) => number): Fami
 	const { op, a, b, c, position, operands, constants, blocks, phiInputs } = graph;
 	const draft = Draft.take();
 	for (let index = 0; index < op.length; index++)
-		draft.add(op[index]!, a[index]!, b[index]!, c[index]!, position[index]!);
+		draft.add(op[index]!, a[index]!, b[index]!, c[index]!, position[index]!, NONE);
 	for (let index = 0; index < operands.length; index++)
 		draft.addOperand(operands[index]!);
 	for (let index = 0; index < constants.length; index++)

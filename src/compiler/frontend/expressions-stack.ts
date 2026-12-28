@@ -1,5 +1,3 @@
-import { Integers } from "./columns.ts";
-
 export const ExpressionMode = {
 	assignment: 0,
 	comma: 1,
@@ -149,26 +147,3 @@ export const ExpressionResume = {
 	assertionEnd: 17,
 	patternValue: 18,
 } as const;
-
-/** Reused across nested expressions and across functions in the same parser. */
-export class ExpressionStack extends Integers {
-	/** How many entries it has room for. */
-	get size(): number {
-		return this.values.length;
-	}
-
-	at(offset: number): number {
-		return this.values[this.length + offset]!;
-	}
-
-	override push(first: number, second?: number, third?: number, fourth?: number): void {
-		const at = this.extend(
-			fourth !== undefined ? 4 : third !== undefined ? 3 : second !== undefined ? 2 : 1,
-		);
-		const { values } = this;
-		values[at] = first;
-		if (second !== undefined) values[at + 1] = second;
-		if (third !== undefined) values[at + 2] = third;
-		if (fourth !== undefined) values[at + 3] = fourth;
-	}
-}

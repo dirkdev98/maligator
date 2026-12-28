@@ -1,4 +1,4 @@
-import { ExpressionStack } from "./expressions-stack.ts";
+import { lastOf, newIntegers, pushTo } from "./columns.ts";
 import { Token, TokenFlag } from "./tokens.ts";
 import {
 	isPropertyName,
@@ -86,7 +86,7 @@ const MODIFIER_RULES: ReadonlyMap<Token, ModifierRule> = new Map([
 ]);
 
 export class TypeDeclarations extends TypeGrammar {
-	readonly #namespaces = new ExpressionStack();
+	readonly #namespaces = newIntegers();
 
 	tryDeclaration(prologue = false): TypeResult<boolean> {
 		return this.#mayDeclare() && this.#declarationStatement(prologue);
@@ -326,13 +326,29 @@ export class TypeDeclarations extends TypeGrammar {
 
 	/** The name of a member, as far as its text says which one that is. */
 	#memberKey(): string | undefined {
-		if (this.at(Token.OpenBracket)) return "[";
+		if (this.at(Token.OpenBracket)) return this.lookAhead(() => this.#computedKey());
 		const key = this.#text();
-		return key.includes("\\") ? undefined : key.replace(/^["']|["']$/g, "");
+		if (key.includes("\\")) return undefined;
+		if (this.at(Token.NumericLiteral)) return String(Number(key.replaceAll("_", "")));
+		return key.replace(/^["'`]|["'`]$/g, "");
+	}
+
+	/** The name in brackets, which is that of a plain member if it's a literal. */
+	#computedKey(): string | undefined {
+		this.scan();
+		const isNegative = this.take(Token.Minus);
+		const isLiteral =
+			this.at(Token.NumericLiteral) ||
+			(!isNegative &&
+				(this.at(Token.StringLiteral) || this.at(Token.NoSubstitutionTemplate)));
+		if (!isLiteral) return "[";
+		const key = this.#memberKey();
+		if (this.scan() !== Token.CloseBracket) return "[";
+		return isNegative ? String(-Number(key)) : key;
 	}
 
 	#text(): string {
-		return this.scanner.text.slice(this.start, this.scanner.tokenEnd);
+		return this.scanner.text.slice(this.start, this.scanner.pos);
 	}
 
 	/** Whether the method of a signature comes next, or one more signature of it. */
@@ -661,7 +677,7 @@ export class TypeDeclarations extends TypeGrammar {
 
 	private namespaceBody(ambient: boolean, namespaceStart?: number): void {
 		this.expect(Token.OpenBrace, "Expected '{' for namespace body");
-		this.#namespaces.push(namespaceStart ?? -1, Number(ambient));
+		pushTo(this.#namespaces, namespaceStart ?? -1, Number(ambient));
 	}
 
 	*#namespaceMembers(base: number): TypeTask<void> {
@@ -672,9 +688,9 @@ export class TypeDeclarations extends TypeGrammar {
 					namespaces.length -= 2;
 					continue;
 				}
-				const ambient = namespaces.at(-1) !== 0;
+				const ambient = lastOf(namespaces, 1) !== 0;
 				this.isAmbient = ambient;
-				const start = namespaces.at(-2);
+				const start = lastOf(namespaces, 2);
 				const namespaceStart = start < 0 ? undefined : start;
 				if (this.at(Token.EndOfFile)) this.fail("Expected '}' after namespace body");
 				if (this.at(Token.Semicolon)) {

@@ -125,7 +125,7 @@ import { Resources } from "./statements.ts";
 import { tailCalls } from "./tail-calls.ts";
 import type { TailCalls } from "./tail-calls.ts";
 import { ValueTexts } from "./value-text.ts";
-import { BodyWriter } from "./writer.ts";
+import { beginBody, newWriter, sealBody } from "./writer.ts";
 
 /** What a function doesn't say of what it becomes, as it depends on the code around it. */
 export interface Placement {
@@ -2891,9 +2891,9 @@ class FunctionLowering implements PrivateScope {
 		position: number,
 	): FunctionLowering {
 		const { names } = this.#declaration;
-		const writer = new BodyWriter(names);
-		writer.begin(names.intern(""), position);
-		const body = writer.seal({
+		const writer = newWriter(names);
+		beginBody(writer, names.intern(""), position);
+		const body = sealBody(writer, {
 			flags: BodyFlag.arrow | BodyFlag.strict,
 			parameters,
 			entry: position,
