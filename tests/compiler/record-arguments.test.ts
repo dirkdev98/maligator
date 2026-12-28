@@ -31,8 +31,11 @@ const recordOperations = ({ op }: FamilyIr) =>
 const objects = ({ op }: FamilyIr) => [...op].filter((code) => code === Op.Object).length;
 
 /** The plans of `use` and of every function that calls lead to from there. */
-function reached(source: string): Array<FamilyPlan> {
-	const use = planUse({ "main.js": source }, { keepCalls: true });
+function reached(
+	source: string,
+	imported: Readonly<Record<string, string>> = {},
+): Array<FamilyPlan> {
+	const use = planUse({ "main.js": source, ...imported }, { keepCalls: true });
 	const plans = new Map<string, FamilyPlan>([[use.symbol, use]]);
 	for (const plan of plans.values()) {
 		verifySsa(plan.ir);
@@ -177,6 +180,43 @@ export const use = (a, list) => scaled({ at: a }, 2) + scaled({ at: 1 }, a) + sc
 		const [use, ...callees] = reached(source);
 		expect(callees.map(nameOf).toSorted()).toEqual(["scaled", "scaled:fields"]);
 		expect(recordOperations(use!.ir)).toBe(0);
+	});
+});
+
+describe("a function that gets fields alone still calls what it did", () => {
+	const imported = {
+		"other.js": `export function clean(text) { return text.trim() }
+export function turned(text) { return text.at(-1) + text }`,
+	};
+	test.each<Case>([
+		[
+			"when a branch skips the loop with the call",
+			`import { clean, turned } from "./other.js"
+function berths(ships, how) {
+	let named = ships.named || {}
+	if (how.clean) {
+		named = { ...named }
+		for (const key in named) named[key] = turned(clean(named[key]))
+	}
+	return named
+}
+export const use = (ships, a) => berths(ships, { clean: a })`,
+		],
+		[
+			"when it gets the elements of an array",
+			`import { clean, turned } from "./other.js"
+function joined([first, second], ships) {
+	let text = (second || "none") + first
+	for (const key in ships) text += clean(ships[key]) + turned(text)
+	return text
+}
+export const use = (ships, a) => joined([a, "bow"], ships)`,
+		],
+	])("%s", (_, source) => {
+		const [use, entry, ...callees] = reached(source, imported);
+		expect(use!.ir.op).not.toContain(Op.Array);
+		expect(nameOf(entry!)).toMatch(/:fields$/u);
+		expect(callees.map(nameOf).toSorted()).toEqual(["clean", "turned"]);
 	});
 });
 

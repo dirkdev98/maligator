@@ -138,14 +138,10 @@ export function planFamily(
 	const lap = stageTimer(profile);
 	const symbol = familySymbol(id, role, name);
 	const entry = module.entry(name);
-	const { ir: body, moved } =
+	const { body, sites } =
 		entry?.takes === undefined
-			? { ir: module.family(name), moved: 0 }
-			: withTakenRecords(module.family(name), entry.takes);
-	const sites =
-		moved === 0
-			? module.callSites(name)
-			: module.callSites(name).map((calls) => calls.map((at) => at + moved));
+			? { body: module.family(name), sites: module.callSites(name) }
+			: withTakenRecords(module.family(name), entry.takes, module.callSites(name));
 	const symbolOf = (callee: FamilyIr["callees"][number]): string => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
 		if (callee.kind === "symbol") return callee.symbol;
@@ -205,7 +201,7 @@ export function planFamily(
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
 	const shortens =
-		moved > 0 ||
+		entry?.takes !== undefined ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
 	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
 		if (shortens) {

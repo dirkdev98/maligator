@@ -1945,9 +1945,15 @@ function passInputs(
  * phis, folded operations) to their replacement. A phi's inputs come from
  * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
  * back from compact SSA, from the predecessors' existing jump arguments.
- * Layout can change every operation and block ID, so no derived index survives.
+ * Layout can change every operation and block ID, also if the graph is that of compact SSA
+ * and nothing in it changed, so no derived index survives. `places` gets the new ID of each
+ * operation, or -1 for one that is gone.
  */
-export function compact(graph: Graph, replace?: (value: number) => number): FamilyIr {
+export function compact(
+	graph: Graph,
+	replace?: (value: number) => number,
+	places?: Int32Array,
+): FamilyIr {
 	const { op, a, b, c, position, operands, constants, blocks, phiInputs } = graph;
 	const draft = Draft.take();
 	for (let index = 0; index < op.length; index++)
@@ -1965,6 +1971,9 @@ export function compact(graph: Graph, replace?: (value: number) => number): Fami
 	if (phiInputs.size > 0)
 		for (let block = 0; block < blocks.length; block++) addJoin(graph, draft, block);
 	const ir = layOut(graph, graph.sloppy === true, draft, graph, blocks, replace);
+	if (places !== undefined)
+		for (let index = 0; index < places.length; index++)
+			places[index] = draft.rows[(index << Row.shift) + Row.index]!;
 	draft.release();
 	return ir;
 }

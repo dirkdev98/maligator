@@ -1,5 +1,6 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { Taken } from "./available.ts";
+import type { CallSites } from "./calls.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { definedNames, onlyRefusesNullish } from "./demand.ts";
 import type { FieldUse, RecordUse } from "./demand.ts";
@@ -263,12 +264,13 @@ export function takeApart(
 /**
  * The body of an entry that gets the fields of some parameters. A literal makes the object of
  * each from them, so whatever the body does with it holds as long as the caller has no other
- * use for its own. Returns how far the operations of the body moved, too.
+ * use for its own. The calls that `sites` has of the body are given for the new one.
  */
 export function withTakenRecords(
 	ir: FamilyIr,
 	takes: ReadonlyArray<TakenRecord>,
-): { readonly ir: FamilyIr; readonly moved: number } {
+	sites: CallSites,
+): { readonly body: FamilyIr; readonly sites: CallSites } {
 	const given = passedTo(ir.params, takes);
 	// No closure has the code of an entry, so no program reads its `length`.
 	const graph = toGraph({ ...ir, params: given.length, functionLength: 0 });
@@ -293,7 +295,9 @@ export function withTakenRecords(
 		makeRecord(graph, index, taken, values);
 	}
 	graph.blocks[0]!.unshift(...received);
-	return { ir: compact(graph), moved: received.length };
+	const places = new Int32Array(ir.length);
+	const body = compact(graph, undefined, places);
+	return { body, sites: sites.map((calls) => calls.map((at) => places[at]!)) };
 }
 
 /**
