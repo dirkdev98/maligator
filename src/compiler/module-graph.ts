@@ -1,11 +1,6 @@
 import type { ModuleOutline } from "./analyzed-module.ts";
-import {
-	byName,
-	evaluationOrder,
-	exportedNames,
-	reachedEarly,
-	walkExport,
-} from "./facts.ts";
+import { byName, exportedNames, walkExport } from "./exports.ts";
+import { evaluationOrder, reachedEarly } from "./facts.ts";
 import { startsThread } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 

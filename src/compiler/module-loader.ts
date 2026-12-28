@@ -7,8 +7,9 @@ import {
 import { CompileError } from "./diagnostics.ts";
 import { emitImage } from "./dynamic-source.ts";
 import type { DynamicSourcePolicy, SourceFiles } from "./dynamic-source.ts";
-import { exportedNames, moduleLinkDiagnostics, resolveExport } from "./facts.ts";
-import type { ExportScope } from "./facts.ts";
+import { exportedNames, resolveExport } from "./exports.ts";
+import type { ExportScope } from "./exports.ts";
+import { moduleLinkDiagnostics } from "./facts.ts";
 import { importsSource } from "./graph.ts";
 import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {

@@ -22,13 +22,8 @@ import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
-import {
-	byName,
-	calleesWithin,
-	decodeConstant,
-	entryWith,
-	familyNamed,
-} from "./facts.ts";
+import { byName } from "./exports.ts";
+import { calleesWithin, decodeConstant, entryWith, familyNamed } from "./facts.ts";
 import type { FamilyInputs, ObjectInput, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
 import {

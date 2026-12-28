@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
+import type { ReadKey } from "../../src/compiler/exports.ts";
 import { changedAnswers, resolveCalls } from "../../src/compiler/facts.ts";
-import type { ReadKey } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { sha256 } from "./program.ts";
 

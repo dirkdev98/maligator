@@ -1,13 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
-import {
-	ExportMemo,
-	exportedNames,
-	moduleLinkDiagnostics,
-	resolveExport,
-	solveProgram,
-} from "../../src/compiler/facts.ts";
-import type { ExportScope } from "../../src/compiler/facts.ts";
+import { ExportMemo, exportedNames, resolveExport } from "../../src/compiler/exports.ts";
+import type { ExportScope } from "../../src/compiler/exports.ts";
+import { moduleLinkDiagnostics, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ImportResolver } from "../../src/compiler/graph.ts";
 import { sealGraph } from "../../src/compiler/module-graph.ts";

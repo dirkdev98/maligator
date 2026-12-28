@@ -9,11 +9,11 @@ import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import type { DeclaredFamily } from "../../src/compiler/calls.ts";
 import { privateEntries } from "../../src/compiler/entries.ts";
+import { resolveExport } from "../../src/compiler/exports.ts";
 import {
 	calleesWithin,
 	familyInputs,
 	programScope,
-	resolveExport,
 	solveProgram,
 } from "../../src/compiler/facts.ts";
 import { isLiteral } from "../../src/compiler/fields.ts";

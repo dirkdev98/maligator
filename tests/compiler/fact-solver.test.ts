@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
+import { bindingKey } from "../../src/compiler/exports.ts";
 import {
-	bindingKey,
 	refreshConstants,
 	refreshFacts,
 	resolveCalls,

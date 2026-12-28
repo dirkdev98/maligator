@@ -2,11 +2,10 @@ import { globSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import { bindingKey, constantKey } from "../../src/compiler/exports.ts";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import {
-	bindingKey,
 	changedAnswers,
-	constantKey,
 	encodeConstant,
 	familyInputs,
 	programScope,

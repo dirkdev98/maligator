@@ -1,8 +1,9 @@
 import type { ModuleOutline } from "./analyzed-module.ts";
 import { EXPORTS, importOf, Root, rootOf } from "./calls.ts";
 import type { Origin } from "./calls.ts";
-import { decodeConstant, resolveExport } from "./facts.ts";
-import type { ExportScope } from "./facts.ts";
+import { resolveExport } from "./exports.ts";
+import type { ExportScope } from "./exports.ts";
+import { decodeConstant } from "./facts.ts";
 import { localeMethods } from "./locale-methods.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import { isOriginal, Known, UNKNOWN } from "./origins.ts";

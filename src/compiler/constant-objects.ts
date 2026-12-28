@@ -1,7 +1,8 @@
 import type { ModuleOutline } from "./analyzed-module.ts";
 import { importOf, Root } from "./calls.ts";
-import { resolveExport } from "./facts.ts";
-import type { ConstantExpression, ExportScope } from "./facts.ts";
+import { resolveExport } from "./exports.ts";
+import type { ExportScope } from "./exports.ts";
+import type { ConstantExpression } from "./facts.ts";
 import { slotPlace } from "./value-flow.ts";
 import type { Use, Uses } from "./value-flow.ts";
 

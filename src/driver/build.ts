@@ -41,14 +41,18 @@ import { elfSymbol } from "../compiler/elf.ts";
 import { EMBED_REQUEST_PREFIX } from "../compiler/embed-requests.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import {
-	bindingKey,
-	bindingModule,
 	asksExport,
-	changedAnswers,
+	bindingKey,
 	changedByKey,
 	changedName,
 	changesKey,
 	constantKey,
+	resolveExport,
+} from "../compiler/exports.ts";
+import type { ReadKey } from "../compiler/exports.ts";
+import {
+	bindingModule,
+	changedAnswers,
 	constantReads,
 	exportShape,
 	familyDiagnostics,
@@ -59,7 +63,6 @@ import {
 	namespaceRequests,
 	needsModuleRecords,
 	omitInitializer,
-	resolveExport,
 	refreshConstants,
 	sameDefinition,
 	modulesReachedEarly,
@@ -73,7 +76,6 @@ import type {
 	LaunchScope,
 	ProgramFacts,
 	ProgramScope,
-	ReadKey,
 	SolvedConstant,
 } from "../compiler/facts.ts";
 import { fileGoal } from "../compiler/frontend/module-goal.ts";
