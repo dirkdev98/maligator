@@ -188,6 +188,15 @@ export class Observer {
 		this.#usedResolutions.clear();
 	}
 
+	/**
+	 * Takes a file that nothing the product rests on reads out of its inputs. With `isFound`,
+	 * something still rests on where its path leads.
+	 */
+	forgetFile(file: string, isFound: boolean): void {
+		this.#used.delete(file);
+		if (!isFound && this.#usedResolutions.delete(file)) this.resolutionRevision++;
+	}
+
 	observeDirectory(file: string, entries: ReadonlyArray<Dirent>): void {
 		const previous = this.resolve(file);
 		const members = directoryMembership(entries);
@@ -245,6 +254,8 @@ export class Observer {
 	}
 
 	readManifest(file: string): string | null {
+		// A manifest that the driver holds may have no file on this machine.
+		if (embeddedLibrarySource(file) !== undefined) return this.readText(file);
 		const { real } = this.resolve(file);
 		return real === null ? null : this.readText(real);
 	}

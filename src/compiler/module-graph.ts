@@ -267,7 +267,21 @@ function exportWalk(
 	modules: ReadonlyMap<string, Pick<ModuleLinks, "exports">>,
 	resolve: ImportResolver,
 ): ExportWalk {
-	const scope = { exportsOf: (id: string) => modules.get(id)?.exports, resolve };
+	// A build has some modules placed already and others not. Which of them are must not show in
+	// what stars lead to, so a placed export counts as one that isn't.
+	const linked = new Map<string, ModuleLinks["exports"]>();
+	const exportsOf = (id: string) => {
+		let exports = linked.get(id);
+		if (exports === undefined) {
+			exports = modules.get(id)?.exports.map(({ name, interface: entry }) => ({
+				name,
+				interface: entry.kind === "local" ? entry : linkExport(entry),
+			}));
+			if (exports !== undefined) linked.set(id, exports);
+		}
+		return exports;
+	};
+	const scope = { exportsOf, resolve };
 	const resolutions = new Map<string, Map<string, LinkResolution>>();
 	return {
 		resolveExport(module, name) {

@@ -74,6 +74,7 @@ import * as exposed from "./hub.js";
 console.log(Object.keys(exposed).sort().join(","));
 `;
 const mainWithTree = `import "./tree.js";\n${main}`;
+const mainCallingAlpha = `import { alpha } from "./alpha.js";\n${mainWithTree}console.log(alpha());\n`;
 const names = 'export const original = "original";\n';
 const namesWithExtra = `${names}export const extra = "extra";\n`;
 const reordered = main.replace(
@@ -145,7 +146,7 @@ describe.skipIf(!buildsNative)("graph edits", () => {
 			["damaged", flipByte],
 			["evicted", rmSync],
 		] as const)(
-			"publishes the clean executable with a %s module record",
+			"publishes the clean executable with a %s module record, also once an edit needs it",
 			async (_name, damage) => {
 				const target = graphProject();
 				await withRebuilds(mode, target, pack, async (rebuild) => {
@@ -158,13 +159,10 @@ describe.skipIf(!buildsNative)("graph edits", () => {
 						return save(target, { "main.js": mainWithTree });
 					});
 					await expectCleanControlBytes(target, pack);
-					if (mode === "watch") {
+					if (mode === "watch")
 						expect(trace.counters.moduleRecordMemoryHits).toBeGreaterThan(0);
-					} else {
-						expect(recordValue<{ outline: { id: string } }>(record.file).outline.id).toBe(
-							"alpha.js",
-						);
-					}
+					await rebuild(() => save(target, { "main.js": mainCallingAlpha }));
+					await expectCleanControlBytes(target, pack);
 				});
 			},
 		);

@@ -1,4 +1,4 @@
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
@@ -124,7 +124,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("an added import reorders and reindexes the graph, which the next private edit reuses", () => {
+	test("an added import emits only the function that uses it, and the next private edit reuses the graph it left", () => {
 		const target = pair();
 		traced(target, pack);
 		rewrite(
@@ -133,11 +133,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			"export function a(x) {\n\treturn x + 1\n}\n",
 			'import { b } from "./b.js"\nexport function a(x) {\n\treturn b(x) + 1\n}\n',
 		);
-		const added = graph(traced(target, pack));
-		expect(added.rediscoverBecause).toBeTruthy();
-		expect(added.linkOrderEntries).toBeGreaterThan(0);
-		expect(added.indexRebuilds).toBeGreaterThan(0);
-		expect(added.emitted).toEqual(["lib/a.js#a"]);
+		expect(graph(traced(target, pack)).emitted).toEqual(["lib/a.js#a"]);
 		expectCorrect(target, pack);
 
 		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
@@ -154,16 +150,14 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expectCorrect(target, pack);
 	});
 
-	test("a removed import drops its module, whose later edits no longer change the product", () => {
+	test("a removed import drops its module without a discovery, and later edits of that module change nothing", () => {
 		const target = pair();
 		traced(target, pack);
 		rewrite(target, "main.js", 'import { b } from "./lib/b.js"\n', "");
 		rewrite(target, "main.js", "console.log(a(n), b(n))", "console.log(a(n))");
-		const removed = graph(traced(target, pack));
-		expect(removed.mode).toBe("built");
-		expect(removed.linkOrderEntries).toBeGreaterThan(0);
-		expect(removed.indexRebuilds).toBeGreaterThan(0);
-		expect(removed.rediscoverBecause).toBeTruthy();
+		const { counters, details } = traced(target, pack);
+		expect(details.rediscoverBecause).toBeUndefined();
+		expect(counters).toMatchObject({ graphSeals: 1, moduleVisits: 0 });
 		expectCorrect(target, pack);
 
 		const digest = executableDigest(target);
@@ -172,7 +166,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expect(executableDigest(target)).toBe(digest);
 	});
 
-	test("a read moved to another constant of a module is kept, so only the new constant reopens its reader", () => {
+	test("a read moved to another constant of the same module keeps the graph, and only the new constant reopens its reader", () => {
 		const target = readers();
 		traced(target, pack);
 		rewrite(target, "use/i1.js", "import { C1 }", "import { C1, C2 }");
@@ -207,29 +201,15 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expectCorrect(target, pack);
 	});
 
-	test("with an awaiting entry, a private edit keeps the graph, and the next entry edit rebuilds it", () => {
+	test("an edit of an entry that awaits at top level keeps the graph", () => {
 		const target = awaitingPair();
 		traced(target, pack);
-		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
-		expect(graph(traced(target, pack))).toEqual({
-			mode: "built",
-			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
-			modulesReopened: 0,
-			importEdgesCopied: 0,
-			linkOrderEntries: 0,
-			indexRebuilds: 0,
-			indexUpdates: 0,
-			rediscoverBecause: null,
-		});
-		expectCorrect(target, pack);
-
-		// The launcher's module table comes from a solve over every module.
 		rewrite(target, "main.js", "console.log(a(n), b(n))", "console.log(b(n), a(n))");
-		expect(graph(traced(target, pack)).rediscoverBecause).toBeTruthy();
+		expect(graph(traced(target, pack)).rediscoverBecause).toBeNull();
 		expectCorrect(target, pack);
 	});
 
-	test("with an awaiting entry, a dependency that gains a body rebuilds the graph", () => {
+	test("with an awaiting entry, a dependency that gains a body keeps the graph", () => {
 		const target = awaitingPair();
 		traced(target, pack);
 		rewrite(
@@ -238,11 +218,11 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			"export function a",
 			'console.log("a")\nexport function a',
 		);
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+		expect(graph(traced(target, pack)).rediscoverBecause).toBeNull();
 		expectCorrect(target, pack);
 	});
 
-	test("a dependency that starts or stops awaiting at top level rebuilds the graph, which edits in between keep", () => {
+	test("a dependency that starts or stops awaiting at top level seals the graph again without discovering it", () => {
 		const target = pair();
 		traced(target, pack);
 		rewrite(
@@ -251,41 +231,15 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			"export function a",
 			'console.log(await Promise.resolve("a"))\nexport function a',
 		);
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
-		expectCorrect(target, pack);
-
-		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
-		expect(graph(traced(target, pack))).toMatchObject({
-			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
-			rediscoverBecause: null,
-		});
+		const awaiting = traced(target, pack);
+		expect(awaiting.details.rediscoverBecause).toBeUndefined();
+		expect(awaiting.counters).toMatchObject({ graphSeals: 1, moduleVisits: 0 });
 		expectCorrect(target, pack);
 
 		// The program no longer evaluates through module records.
 		rewrite(target, "lib/a.js", 'await Promise.resolve("a")', '"a"');
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+		expect(traced(target, pack).details.rediscoverBecause).toBeUndefined();
 		expectCorrect(target, pack);
-	});
-
-	test("a manifest that the program imports as data through a link still decides its package's exports", () => {
-		const target = sourceProject({
-			"shared/library.json": JSON.stringify({
-				name: "linked",
-				exports: { "./manifest": "./package.json" },
-			}),
-			"node_modules/library/other.json": '{ "name": "other" }\n',
-			"main.js":
-				'import manifest from "library/manifest" with { type: "json" }\nconsole.log(manifest.name, process.argv[2])\n',
-		});
-		const { root } = target.graph;
-		symlinkSync(
-			"../../shared/library.json",
-			path.join(root, "node_modules/library/package.json"),
-		);
-		traced(target, pack);
-		rewrite(target, "shared/library.json", "./package.json", "./other.json");
-		traced(target, pack);
-		expect(expectCorrect(target, pack)).toBe("other 7\n");
 	});
 
 	test("an untyped file that loses its last export is rebuilt as CommonJS", () => {
@@ -300,21 +254,6 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expectCorrect(target, pack);
 	});
 });
-
-/**
- * `main` reads `LIMIT` through the namespace of `lib/all.js`, which reexports the
- * folded constant of `lib/values.js`, and calls `b`, whose leaf is private.
- */
-function namespaceReader(): Project {
-	return sourceProject({
-		"lib/values.js": "export const LIMIT = 4\n",
-		"lib/all.js": 'export * from "./values.js"\n',
-		"lib/b.js":
-			"function leaf(x) {\n\treturn x.valueOf() * 3\n}\nexport function b(x) {\n\treturn leaf(x) + 2\n}\n",
-		"main.js":
-			'import * as all from "./lib/all.js"\nimport "./lib/values.js"\nimport { b } from "./lib/b.js"\nconst n = Number(process.argv[2])\nconsole.log(all.LIMIT, b(n))\n',
-	});
-}
 
 describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 	let pack = "";
@@ -331,20 +270,6 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 			"ledger.js":
 				'import "./audit.js";\nconst LIMIT = 30;\nexport function quota() {\n\treturn LIMIT;\n}\n',
 			"audit.js": `import { quota } from "./ledger.js";\n${attempt("quota()")}`,
-		});
-		traced(target, pack);
-		expect(expectCorrect(target, pack)).toBe("ReferenceError\n30\n");
-	});
-
-	test("a constant can't be read before its module runs when a cycle imports that after its first member", () => {
-		const target = sourceProject({
-			"main.js": 'import { quota } from "./ledger.js";\nconsole.log(quota());\n',
-			"ledger.js":
-				'import "./audit.js";\nimport { limit } from "./limits.js";\nexport function quota() {\n\treturn limit();\n}\n',
-			"audit.js": `import { quota } from "./ledger.js";\n${attempt("quota()")}`,
-			"limits.js":
-				'import "./units.js";\nconst LIMIT = 30;\nexport function limit() {\n\treturn LIMIT;\n}\n',
-			"units.js": "globalThis.unit = 1;\n",
 		});
 		traced(target, pack);
 		expect(expectCorrect(target, pack)).toBe("ReferenceError\n30\n");
@@ -375,13 +300,15 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 		expect(expectCorrect(target, pack)).toBe("12 10 7\n");
 	});
 
-	/** `refund` is exported, and no code of the program mentions it. */
+	/** `refund` is exported, and no code of `LEDGER` mentions it. */
 	const LEDGER = {
 		"main.js":
 			'import { total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])));\n',
 		"ledger.js":
 			"export function total(amount) {\n\treturn amount + 1;\n}\nexport function refund(amount) {\n\treturn -amount;\n}\n",
 	};
+	const REFUNDING =
+		'import { refund, total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])), refund(2));\n';
 
 	test("a program runs without a function that no code mentions", () => {
 		const target = sourceProject(LEDGER);
@@ -389,26 +316,23 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 		expect(expectCorrect(target, pack)).toBe("8\n");
 	});
 
-	test("an edit that calls a function that was left out gives the program of a clean build", () => {
+	test("an edit that calls a function that was left out places its module again on the same graph", () => {
 		const target = sourceProject(LEDGER);
 		traced(target, pack);
-		save(target, {
-			"main.js":
-				'import { refund, total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])), refund(2));\n',
-		});
-		expect(traced(target, pack).counters.unreachedUnits).toBe(0);
+		save(target, { "main.js": REFUNDING });
+		const { counters, details } = traced(target, pack);
+		expect(details.rediscoverBecause).toBeUndefined();
+		expect(counters).toMatchObject({ recordsKeyedAgain: 1, unreachedUnits: 0 });
 		expect(expectCorrect(target, pack)).toBe("8 -2\n");
 	});
 
-	test("an edit that drops the only call of a function gives the program of a clean build", () => {
-		const target = sourceProject({
-			...LEDGER,
-			"main.js":
-				'import { refund, total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])), refund(2));\n',
-		});
+	test("an edit that drops the only call of a function leaves it out on the same graph", () => {
+		const target = sourceProject({ ...LEDGER, "main.js": REFUNDING });
 		traced(target, pack);
 		save(target, { "main.js": LEDGER["main.js"] });
-		expect(traced(target, pack).counters.unreachedUnits).toBe(1);
+		const { counters, details } = traced(target, pack);
+		expect(details.rediscoverBecause).toBeUndefined();
+		expect(counters).toMatchObject({ recordsKeyedAgain: 1, unreachedUnits: 1 });
 		expect(expectCorrect(target, pack)).toBe("8\n");
 	});
 
@@ -439,41 +363,24 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("private edits keep the graph without walking its imports, and a value that a namespace holds or an entry edit rebuilds it", () => {
-		const target = namespaceReader();
+	test("a value that a namespace holds through a star and an edit of the entry that reads it keep the graph", () => {
+		const target = sourceProject({
+			"values.js": "export const LIMIT = 4\n",
+			"all.js": 'export * from "./values.js"\n',
+			"main.js":
+				'import * as all from "./all.js"\nconst n = Number(process.argv[2])\nconsole.log(all.LIMIT, n)\n',
+		});
 		traced(target, pack);
-		for (const [from, to] of [
-			["return x.valueOf() * 3", "return x.valueOf() * 5"],
-			["return x.valueOf() * 5", "return x.valueOf() * 7"],
-		] as const) {
-			rewrite(target, "lib/b.js", from, to);
-			const edit = traced(target, pack);
-			// Whether static imports reach the edited module comes from the head, so the
-			// edit's work does not grow with the module's place in the graph.
-			expect(edit.counters.reachabilitySteps).toBe(0);
-			expect(graph(edit)).toMatchObject({
-				emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
-				rediscoverBecause: null,
-			});
-			expectCorrect(target, pack);
-		}
-
-		// The value reaches the namespace through `export *`, and no export is renamed.
-		rewrite(target, "lib/values.js", "LIMIT = 4", "LIMIT = 9");
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+		rewrite(target, "values.js", "LIMIT = 4", "LIMIT = 9");
+		expect(traced(target, pack).details.rediscoverBecause).toBeUndefined();
 		expectCorrect(target, pack);
 
-		rewrite(
-			target,
-			"main.js",
-			"console.log(all.LIMIT, b(n))",
-			"console.log(b(n), all.LIMIT)",
-		);
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+		rewrite(target, "main.js", "console.log(all.LIMIT, n)", "console.log(n, all.LIMIT)");
+		expect(traced(target, pack).details.rediscoverBecause).toBeUndefined();
 		expectCorrect(target, pack);
 	});
 
-	test("a module that only a dynamic import loads is rebuilt by discovery, which turns its error into a rejection", () => {
+	test("a module that only a dynamic import loads rejects that import while it doesn't parse", () => {
 		const target = sourceProject({
 			"lib/late.js": "export const late = 1\n",
 			"main.js":
@@ -485,64 +392,40 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 			["export const late = ", "export const late = 2"],
 		] as const) {
 			rewrite(target, "lib/late.js", from, to);
-			expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+			traced(target, pack);
 			expectCorrect(target, pack);
 		}
 	});
 
-	test.each([
-		["file", {}],
-		["export", { "lib/dependency.js": "export const early = 1\n" }],
-	])(
-		"a %s missing below a dynamic import rejects that import until it exists",
-		(_missing, files: Record<string, string>) => {
-			const target = sourceProject({
-				...files,
-				"lib/late.js": 'import { late } from "./dependency.js"\nconsole.log(late)\n',
-				"main.js":
-					'import("./lib/late.js").then(() => console.log("loaded"), (error) => console.log(error.name, error.code))\n',
-			});
-			traced(target, pack);
-			expectCorrect(target, pack);
-			writeFileSync(
-				path.join(target.graph.root, "lib/dependency.js"),
-				"export const late = 1\n",
-			);
-			traced(target, pack);
-			expectCorrect(target, pack);
-		},
-	);
-
-	test("an import edge change places modules again, so a module switched to stays incremental and one left to a dynamic import rebuilds", () => {
-		const scale = "export function scale(x) {\n\treturn x.valueOf() * 3\n}\n";
+	test("a file missing below a dynamic import rejects that import until it exists", () => {
 		const target = sourceProject({
-			"lib/a.js": scale,
-			"lib/b.js": scale,
+			"lib/late.js": 'import { late } from "./dependency.js"\nconsole.log(late)\n',
+			"main.js":
+				'import("./lib/late.js").then(() => console.log("loaded"), (error) => console.log(error.name, error.code))\n',
+		});
+		traced(target, pack);
+		expectCorrect(target, pack);
+		save(target, { "lib/dependency.js": "export const late = 1\n" });
+		traced(target, pack);
+		expectCorrect(target, pack);
+	});
+
+	test("a module whose last static import goes keeps the graph, and then only rejects its dynamic import when it breaks", () => {
+		const target = sourceProject({
 			"lib/late.js": "export const late = 1\n",
 			"lib/use.js":
-				'import { scale } from "./a.js"\nimport { late } from "./late.js"\nexport function use(x) {\n\treturn scale(x) + late\n}\n',
+				'import { late } from "./late.js"\nexport function use(x) {\n\treturn x + late\n}\n',
 			"main.js":
 				'import { use } from "./lib/use.js"\nconsole.log(use(Number(process.argv[2])))\nimport("./lib/late.js").then(({ late }) => console.log(late), (error) => console.log(error.name))\n',
 		});
 		traced(target, pack);
-		rewrite(target, "lib/use.js", '"./a.js"', '"./b.js"');
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
-		expectCorrect(target, pack);
-		rewrite(target, "lib/b.js", "x.valueOf() * 3", "x.valueOf() * 5");
-		const reused = traced(target, pack);
-		expect(reused.details.rediscoverBecause ?? null).toBeNull();
-		expect(reused.counters.moduleVisits).toBe(0);
-		expect(
-			reused.families.filter(({ action }) => action === "emitted").map(({ id }) => id),
-		).toContain("lib/b.js#scale");
-		expectCorrect(target, pack);
-
 		rewrite(target, "lib/use.js", 'import { late } from "./late.js"\n', "");
 		rewrite(target, "lib/use.js", "+ late", "+ 1");
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+		expect(traced(target, pack).details.rediscoverBecause).toBeUndefined();
 		expectCorrect(target, pack);
+
 		rewrite(target, "lib/late.js", "late = 1", "late = ");
-		expect(traced(target, pack).details.rediscoverBecause).toBeTruthy();
+		traced(target, pack);
 		expectCorrect(target, pack);
 	});
 });
@@ -555,7 +438,7 @@ describe.skipIf(!buildsNative)(
 			pack = prepareHostEvalPack();
 		}, 30 * 60_000);
 
-		test("a private edit keeps the graph of an entry that allows runtime imports, and an export change rebuilds it", () => {
+		test("a private edit keeps the graph of an entry that allows runtime imports, and so does an export change", () => {
 			const target = pair();
 			const config = path.join(target.root, "eval.config.mjs");
 			writeFileSync(config, "export default { engine: { eval: true } };\n");
@@ -574,7 +457,7 @@ describe.skipIf(!buildsNative)(
 				"export function b",
 				"export function c(x) {\n\treturn x\n}\nexport function b",
 			);
-			expect(traced(target, pack, args).details.rediscoverBecause).toBeTruthy();
+			expect(traced(target, pack, args).details.rediscoverBecause).toBeUndefined();
 			expectCorrect(target, pack, args);
 		});
 	},

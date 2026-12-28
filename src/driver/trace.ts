@@ -149,7 +149,8 @@ interface ParticipantFamilies {
  * digest and were recomputed, `staleLocalRecords` identities recorded in another boot
  * session and so not trusted; `moduleRecordReads` counts the module records among
  * `recordReads`, `headBytesWritten` the product's record among the record bytes and
- * `graphBytesWritten` a stored graph among the blob bytes. Dependency traversal (`moduleVisits`, `modulesReopened`,
+ * `graphBytesWritten` a stored graph and `mentionBytesWritten` its mentions among the blob
+ * bytes. Dependency traversal (`moduleVisits`, `modulesReopened`,
  * `familyVisits` for families whose inputs are resolved, `importChecks` for imported names
  * looked up to link a module, `constantChecks` for constants compared with their previous
  * definition or reads, `nameChecks` for names of an edited module whose declarations are
@@ -186,7 +187,10 @@ interface ParticipantFamilies {
  * `moduleCompiles` modules opened from their source and `modulesCompiledAgain` those among
  * them that the same build had opened before, such as for another role, `graphSeals` graphs
  * settled from the links of their modules, `recordsKeyedAgain` modules whose record was
- * made for another placement than the graph asks for, and `unreachedUnits` declarations that
+ * made for another placement than the graph asks for, `mentionReads` reads of what the
+ * modules of the previous head mention, `resolutionRequests` specifiers that
+ * modules asked a file for and `resolutionLookups` those that no module of the same
+ * directory had asked for before, and `unreachedUnits` declarations that
  * placements left out because no code of the program mentions them. `importLookups` counts
  * import edges looked up by specifier and `exportLookups` export lists read by whatever
  * derives a fact from the graph, so repeated walks of it show.
@@ -223,6 +227,9 @@ export const COUNTERS = [
 	"modulesCompiledAgain",
 	"graphSeals",
 	"recordsKeyedAgain",
+	"mentionReads",
+	"resolutionRequests",
+	"resolutionLookups",
 	"unreachedUnits",
 	"importLookups",
 	"exportLookups",
@@ -255,6 +262,7 @@ export const COUNTERS = [
 	"recordWrites",
 	"headBytesWritten",
 	"graphBytesWritten",
+	"mentionBytesWritten",
 	"segmentReads",
 	"segmentBytesRead",
 	"segmentWrites",
