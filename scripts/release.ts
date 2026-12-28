@@ -124,18 +124,18 @@ const SIZE_CEILINGS: Readonly<Record<string, { packed: number; installed: number
 	[LAUNCHER_PACKAGE]: { packed: 0.04 * MEGABYTE, installed: 0.13 * MEGABYTE },
 	"@maligator/cli-darwin-arm64": { packed: 21.7 * MEGABYTE, installed: 61.5 * MEGABYTE },
 	"@maligator/runtime-darwin-arm64": {
-		packed: 37.6 * MEGABYTE,
-		installed: 147.5 * MEGABYTE,
+		packed: 49.1 * MEGABYTE,
+		installed: 154.6 * MEGABYTE,
 	},
 	"@maligator/cli-linux-arm64": { packed: 21.8 * MEGABYTE, installed: 62 * MEGABYTE },
 	"@maligator/runtime-linux-arm64": {
-		packed: 41.5 * MEGABYTE,
-		installed: 194.5 * MEGABYTE,
+		packed: 53.7 * MEGABYTE,
+		installed: 211.7 * MEGABYTE,
 	},
 	"@maligator/cli-linux-x64": { packed: 24.3 * MEGABYTE, installed: 77 * MEGABYTE },
 	"@maligator/runtime-linux-x64": {
-		packed: 42.1 * MEGABYTE,
-		installed: 196 * MEGABYTE,
+		packed: 57.2 * MEGABYTE,
+		installed: 235.2 * MEGABYTE,
 	},
 };
 

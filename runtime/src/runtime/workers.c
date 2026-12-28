@@ -4301,7 +4301,7 @@ static MalWorkerDomain *domain_with_file(MalVm *vm, char *href) {
         free(href);
         return nullptr;
     }
-    *entry = (MalWorkerEntry) {.href = href, .image = vm->runtime_image};
+    *entry = (MalWorkerEntry) {.href = href, .image = vm->program_image};
     MalWorkerDomain *domain = mal_worker_domain_adopt(entry, 1, nullptr);
     if (domain == nullptr) return nullptr;
     if (parent != nullptr && parent->pool_entry != nullptr) domain->pool_entry = strdup(parent->pool_entry);

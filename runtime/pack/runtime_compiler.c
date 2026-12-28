@@ -1,7 +1,9 @@
 #include "pack_installers.h"
+#include "pack_state.h"
 #include "portable_executor.h"
 #include "portable_ops.h"
 #include "runtime_compiler.h"
+#include "runtime_compiler_component.h"
 
 #include "array_object.h"
 #include "ascii.h"
@@ -13,41 +15,43 @@
 #include "typed_array_object.h"
 #include "vm_ops.h"
 
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
 /*
  * The runtime compiler component of an eval-enabled executable: the compiler's own
- * frontend as a portable image, which each isolate registers on its first
- * eval in a private realm of its own. Compiling there keeps the application's
- * replaced globals and primordials out of the compiler; the code it emits is
- * registered in the caller's realm, so it resolves the application's globals when it
- * runs. Nothing else of the executable references this unit, so a link without the
- * `eval` installer row carries none of it.
+ * frontend as native code, which each isolate adds on its first eval and runs in a
+ * private realm of its own. Compiling there keeps the application's replaced globals and
+ * primordials out of the compiler; the code it emits is registered in the caller's realm,
+ * so it resolves the application's globals when it runs. Nothing else of the executable
+ * references this unit, so a link without the `eval` installer row carries none of it.
  */
 
-#ifndef MAL_RUNTIME_COMPILER_IMAGE
-#error "MAL_RUNTIME_COMPILER_IMAGE must name the runtime compiler's portable image"
+/*
+ * The component's names; the driver's component.ts gives its objects these instead of a
+ * program's. The launcher's row reaches every other family.
+ */
+#if defined(__APPLE__)
+extern byte component_rows_start[] __asm("section$start$__DATA$__mal_evl_defs");
+extern byte component_rows_end[] __asm("section$end$__DATA$__mal_evl_defs");
+extern const MalPocDefinition component_launcher __asm("_mal_evl_main$def");
+#else
+extern byte component_rows_start[] __asm("__start_mal_evl_defs");
+extern byte component_rows_end[] __asm("__stop_mal_evl_defs");
+extern const MalPocDefinition component_launcher __asm("mal_evl_main$def");
 #endif
 
-static const uint8_t component_image[] = {
-#embed MAL_RUNTIME_COMPILER_IMAGE
+const MalPocComponent mal_poc_component = {
+    .definitions_start = component_rows_start,
+    .definitions_end = component_rows_end,
+    .function_capacity = MAL_RUNTIME_COMPILER_FUNCTIONS,
 };
 
-static const char *const installer_names[] = MAL_RUNNER_INSTALLER_NAMES;
+/* The rows the component was compiled against, in table order, up to a null. */
+static const char *const component_installers[] = MAL_RUNTIME_COMPILER_INSTALLERS;
 
 /* The global binding through which the component's entry hands back its compile function. */
 static const char compiler_binding[] = "__malRuntimeCompiler";
-
-/* The image is immutable and its plan holds no VM state, so every isolate binds the same one. */
-static MalPortablePlan *component_plan;
-static const char *component_error;
-static pthread_once_t component_loaded = PTHREAD_ONCE_INIT;
-
-static void load_component(void) {
-    component_error = mal_portable_plan_load(component_image, sizeof component_image, nullptr, &component_plan);
-}
 
 /*
  * Installs only the rows the component was compiled against, from the application's
@@ -57,7 +61,7 @@ static void load_component(void) {
  * application's realm, so this realm publishes its own without disturbing that.
  */
 static void install_compiler_realm(MalVm *vm, void *data) {
-    const MalPortablePlan *plan = data;
+    (void) data;
     usize capacity = 0;
     for (i32 row = 0; row < mal_poc_installer_count; row++)
         capacity += (usize) mal_poc_installer_rows[row]->installer_count;
@@ -66,11 +70,10 @@ static void install_compiler_realm(MalVm *vm, void *data) {
     usize count = 0;
     u16 published = vm->web_groups_published;
     vm->web_groups_published = 0;
-    for (uint32_t index = 0; installer_names[index] != nullptr; index++) {
-        if (!mal_portable_plan_installer(plan, index)) continue;
+    for (const char *const *name = component_installers; *name != nullptr; name++) {
         for (i32 row = 0; row < mal_poc_installer_count; row++) {
             const MalPocInstaller *installer = mal_poc_installer_rows[row];
-            if (strcmp(installer->name, installer_names[index]) != 0) continue;
+            if (strcmp(installer->name, *name) != 0) continue;
             for (i32 at = 0; at < installer->installer_count; at++) {
                 MalHostInstaller install = installer->installers[at];
                 usize seen = 0;
@@ -126,33 +129,41 @@ static MalValue component_function(MalVm *vm, const char *binding) {
 }
 
 /*
- * Registers and runs the component in the isolate's private realm, whose global then
- * holds the compile function. A realm lives as long as its VM, so the next attempt
- * reuses the one a failed start left behind.
+ * Calls a function of the component in its realm. Root maps would nearly double its code,
+ * so it has none, and a collection scans the stack for its roots while it runs, also in a
+ * program that publishes its own.
+ */
+static MalCompletion call_component(MalVm *vm, MalValue function, const MalValue *args, i32 count) {
+    MalRealm *caller = vm->current_realm;
+    bool conservative = vm->live_runtime_image.conservative_stack_roots;
+    vm->live_runtime_image.conservative_stack_roots = true;
+    mal_realm_switch(vm, vm->runtime_compiler_realm);
+    MalCompletion completion = mal_vm_call_value(vm, function, MAL_VALUE_UNDEFINED, args, count);
+    mal_realm_switch(vm, caller);
+    vm->live_runtime_image.conservative_stack_roots = conservative;
+    return completion;
+}
+
+/*
+ * Adds and runs the component in the isolate's private realm, whose global then holds
+ * the compile function. A realm lives as long as its VM, so the next attempt reuses the
+ * one a failed start left behind.
  */
 static bool start_compiler(MalVm *vm) {
-    if (pthread_once(&component_loaded, load_component) != 0) abort();
-    if (component_error != nullptr) return fail(vm, component_error);
-    MalRealm *caller = vm->current_realm;
+    mal_poc_add_component(vm);
     if (vm->runtime_compiler_realm == nullptr) {
-        MalRealm *created = mal_realm_create(vm, install_compiler_realm, component_plan);
+        MalRealm *created = mal_realm_create(vm, install_compiler_realm, nullptr);
         if (vm->completion.kind == MAL_COMPLETION_THROW)
             return compiler_failed(vm, "the runtime compiler's realm could not be created");
         vm->runtime_compiler_realm = created;
     }
+    // A closure belongs to the realm that creates it.
+    MalRealm *caller = vm->current_realm;
     mal_realm_switch(vm, vm->runtime_compiler_realm);
-    MalPortableBinding *binding;
-    MalValue registration;
-    const char *error = mal_portable_register(vm, component_plan, &binding, &registration);
-    if (error == nullptr) {
-        MalRootSpan span;
-        mal_gc_root(&span, &registration, 1);
-        (void) mal_portable_run(vm, binding);
-        mal_gc_unroot(&span);
-    }
+    MalValue launcher = mal_poc_function_value(vm, &component_launcher);
     mal_realm_switch(vm, caller);
-    if (error != nullptr) return fail(vm, error);
-    if (vm->completion.kind == MAL_COMPLETION_THROW)
+    MalCompletion completion = call_component(vm, launcher, nullptr, 0);
+    if (completion.kind == MAL_COMPLETION_THROW)
         return compiler_failed(vm, "the runtime compiler failed to start");
     return true;
 }
@@ -176,13 +187,7 @@ bool mal_poc_call_compiler(
     bool started = (vm->runtime_compiler_realm != nullptr &&
         !mal_value_is_undefined(component_function(vm, compiler_binding))) || start_compiler(vm);
     MalCompletion completion = vm->completion;
-    if (started) {
-        MalRealm *caller = vm->current_realm;
-        mal_realm_switch(vm, vm->runtime_compiler_realm);
-        completion = mal_vm_call_value(
-            vm, component_function(vm, binding), MAL_VALUE_UNDEFINED, args, count);
-        mal_realm_switch(vm, caller);
-    }
+    if (started) completion = call_component(vm, component_function(vm, binding), args, count);
     if (previous != 0) mal_gc_swap_stress_interval(previous);
     if (!started) return false;
     if (mal_gc_poll_termination(vm)) return false;

@@ -113,7 +113,7 @@ export interface PackManifest extends PackRecipe {
 	readonly intlData: PackFile;
 	/**
 	 * The runtime compiler component, which only eval-enabled links add: its archive,
-	 * one of the pack's files, the compiler revision whose frontend it embeds, and the
+	 * one of the pack's files, the compiler revision whose frontend it has, and the
 	 * installers its private realm needs from the program's table.
 	 */
 	readonly runtimeCompiler?: RuntimeCompilerComponent;

@@ -39,6 +39,7 @@ import {
 	sourceBuiltinNames,
 } from "../compiler/node-host.ts";
 import { portableImageHeader } from "../compiler/portable.ts";
+import type { ComponentSummary } from "../driver/component.ts";
 import { compilerIdentity, RELEASED_SOURCE_ROOT } from "../driver/identity.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
 import { verifyIntlData } from "../driver/intl-data.ts";
@@ -100,7 +101,7 @@ import {
 	runtimeTarget,
 	ZIG_CC_FLAGS,
 } from "../runtime-target.ts";
-import { Store } from "../store/store.ts";
+import { encodeSegment, segmentMembers, Store } from "../store/store.ts";
 import { PINNED_ZIG_VERSION } from "../toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../toolchain.ts";
 import type { ToolExecutable, Toolchain } from "../toolchain.ts";
@@ -1005,13 +1006,19 @@ function runtimeCompilerDigests() {
 	};
 }
 
+/** What a pack manifest says before its files are complete. */
+type PackDescription = Omit<
+	PreparedDarwinManifest | PreparedLinuxManifest,
+	"linkInputs" | "linkArgs" | "files" | "objectCount" | "inputDigests" | "runtimeCompiler"
+>;
+
 /**
  * Builds the runtime compiler component into `lib/libmal_runtime_compiler.a`: the
- * frontend as a portable image, which the Node-hosted driver compiles from the same
- * sources every build uses, embedded beside the executor that runs it and the code
- * it emits, and the source built-ins as portable images that code may import. The
- * images are policy-specific, like the pack: their primordials policy and realms
- * flag must equal the VM's, and precise root maps let any program's VM register them.
+ * compiler's frontend as native code for the pack's target, which the Node-hosted driver
+ * compiles from the same sources every build uses, the C that starts it and runs what it
+ * emits, and the source built-ins as portable images that code may import. All are
+ * policy-specific, like the pack: their primordials policy and realms flag must equal
+ * the VM's. The images have precise root maps, so that any program's VM can register them.
  */
 function prepareRuntimeCompiler(
 	context: NativeBuildContext,
@@ -1019,20 +1026,29 @@ function prepareRuntimeCompiler(
 	staging: string,
 	environment: NodeJS.ProcessEnv,
 	options: PreparePackOptions,
+	description: PackDescription,
 ): RuntimeCompilerComponent {
 	const mutablePrimordials = packPrimordials(options) === "mutable";
-	const driver = path.join(repositoryRoot, "src", "driver", "cli.ts");
 	const scratch = path.join(staging, ".runtime-compiler");
 	mkdirSync(scratch);
-	const buildImage = (entry: string, image: string) => {
+	const build = (entry: string, output: string, args: ReadonlyArray<string>) => {
 		execFileSync(
 			process.execPath,
 			[
-				driver,
+				path.join(repositoryRoot, "src", "driver", "cli.ts"),
 				"build",
 				entry,
 				"-o",
-				image,
+				output,
+				...args,
+			],
+			{ cwd: repositoryRoot, env: environment, stdio: ["ignore", "pipe", "pipe"] },
+		);
+		return readFileSync(output);
+	};
+	const buildImage = (entry: string, image: string) =>
+		portableImageHeader(
+			build(entry, image, [
 				"--product",
 				"portable",
 				"--realms",
@@ -1042,13 +1058,30 @@ function prepareRuntimeCompiler(
 				...(mutablePrimordials ? ["--primordials", "mutable"] : []),
 				"--workers",
 				"0",
-			],
-			{ cwd: repositoryRoot, env: environment, stdio: ["ignore", "pipe", "pipe"] },
-		);
-		return portableImageHeader(readFileSync(image)).installers;
-	};
-	const image = path.join(scratch, "runtime-compiler.image");
-	const installers = buildImage(runtimeCompilerEntry, image);
+			]),
+		).installers;
+	// The target and policies of this pack, which is all that a build reads of it that links
+	// nothing.
+	const pack = path.join(scratch, "pack.json");
+	writeFileSync(
+		pack,
+		JSON.stringify({ ...description, linkInputs: [], linkArgs: [], files: [] }),
+	);
+	const trace = path.join(scratch, "runtime-compiler.json");
+	const frontend = build(runtimeCompilerEntry, path.join(scratch, "runtime-compiler.a"), [
+		"--product",
+		"component",
+		"--pack",
+		pack,
+		"--trace",
+		trace,
+		"--trace-brief",
+	]);
+	const { component } = (
+		JSON.parse(readFileSync(trace, "utf8")) as {
+			readonly details: { readonly component: ComponentSummary };
+		}
+	).details;
 	const builtinImages = preparedBuiltins.map((_, index) =>
 		path.join(scratch, `builtin-${index}.image`),
 	);
@@ -1057,13 +1090,13 @@ function prepareRuntimeCompiler(
 		sha256: sha256(readFileSync(file)),
 		installers: [...buildImage(file, builtinImages[index]!)],
 	}));
-	const names = (id: string) =>
-		[...sourceBuiltinNames(id).map((name) => JSON.stringify(name)), "nullptr"].join(", ");
+	const strings = (names: Iterable<string>) =>
+		`{${[...Array.from(names, (name) => JSON.stringify(name)), "nullptr"].join(", ")}}`;
 	writeFileSync(
 		path.join(scratch, "prepared_builtins.h"),
 		[
 			...preparedBuiltins.flatMap(({ id }, index) => [
-				`static const char *const builtin_${index}_names[] = {${names(id)}};`,
+				`static const char *const builtin_${index}_names[] = ${strings(sourceBuiltinNames(id))};`,
 				`static const uint8_t builtin_${index}_image[] = {`,
 				`#embed ${JSON.stringify(builtinImages[index])}`,
 				"};",
@@ -1085,23 +1118,32 @@ function prepareRuntimeCompiler(
 			{ mutablePrimordials, realms: true },
 		),
 	);
+	writeFileSync(
+		path.join(scratch, "runtime_compiler_component.h"),
+		[
+			`#define MAL_RUNTIME_COMPILER_FUNCTIONS ${component.functions}`,
+			`#define MAL_RUNTIME_COMPILER_INSTALLERS ${strings(component.installers)}`,
+			"",
+		].join("\n"),
+	);
 	const objects = runtimeCompilerSources.map((source) => {
 		const object = path.join(scratch, source.replace(/\.c$/, ".o"));
-		compile(source, object, ["-I", scratch, `-DMAL_RUNTIME_COMPILER_IMAGE="${image}"`]);
-		chmodSync(object, 0o644);
-		return object;
+		compile(source, object, ["-I", scratch]);
+		return readFileSync(object);
 	});
 	const archive = path.join("lib", "libmal_runtime_compiler.a");
-	const { ar } = context.toolchain.tools;
-	run(ar.path, toolArguments(ar, ["rcs", path.join(staging, archive), ...objects]), {
-		...environment,
-		ZERO_AR_DATE: "1",
-	});
+	writeFileSync(
+		path.join(staging, archive),
+		encodeSegment([
+			...objects,
+			...segmentMembers(frontend)!.map(({ payload }) => payload),
+		]).bytes,
+	);
 	rmSync(scratch, { recursive: true });
 	return {
 		archive,
 		compiler: compilerIdentity(),
-		installers: [...installers],
+		installers: component.installers,
 		sourceBuiltins,
 	};
 }
@@ -1340,8 +1382,27 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		phase("compileShim");
 		const intlData = prepareIntlData(context, staging);
 		phase("intlData");
+		const description = {
+			schema: PACK_MANIFEST_SCHEMA,
+			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
+			target: "aarch64-apple-darwin",
+			identity,
+			...packVariant(options, environment),
+			minimumOs,
+			sdk,
+			installers: INSTALLERS.map(({ name }) => name),
+			intlData,
+		} as const;
 		const runtimeCompiler = options.runtimeCompiler
-			? prepareRuntimeCompiler(context, compile, staging, environment, options)
+			? prepareRuntimeCompiler(
+					context,
+					compile,
+					staging,
+					environment,
+					options,
+					description,
+				)
 			: undefined;
 		if (runtimeCompiler) phase("runtimeCompiler");
 
@@ -1400,12 +1461,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 		const linkInputs = [...objects, ...stubs.map(({ name }) => path.join("lib", name))];
 		const pack: PreparedDarwinManifest = {
-			schema: PACK_MANIFEST_SCHEMA,
-			abiVersion: PACK_ABI_VERSION,
-			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
-			target: "aarch64-apple-darwin",
-			identity,
-			...packVariant(options, environment),
+			...description,
 			linkInputs,
 			linkArgs: [
 				"-arch",
@@ -1418,10 +1474,6 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				...DARWIN_PACK_LINK_FLAGS,
 				...(sanitizer === "none" ? [] : ["-rpath", { directory: "lib" }]),
 			],
-			minimumOs,
-			sdk,
-			installers: INSTALLERS.map(({ name }) => name),
-			intlData,
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
 			files: [
@@ -1695,8 +1747,27 @@ export function prepareLinuxPack(
 		phase("compileShim");
 		const intlData = prepareIntlData(context, staging);
 		phase("intlData");
+		const description = {
+			schema: PACK_MANIFEST_SCHEMA,
+			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
+			target,
+			identity,
+			...packVariant(options, environment),
+			glibc,
+			cpu,
+			installers: INSTALLERS.map(({ name }) => name),
+			intlData,
+		} as const;
 		const runtimeCompiler = options.runtimeCompiler
-			? prepareRuntimeCompiler(context, compile, staging, context.environment, options)
+			? prepareRuntimeCompiler(
+					context,
+					compile,
+					staging,
+					context.environment,
+					options,
+					description,
+				)
 			: undefined;
 		if (runtimeCompiler) phase("runtimeCompiler");
 		// Runs before a sanitizer's runtime or the profile's counters exist.
@@ -1776,12 +1847,7 @@ export function prepareLinuxPack(
 			objectCount += verifyElfObjects(file, target);
 		}
 		const pack: PreparedLinuxManifest = {
-			schema: PACK_MANIFEST_SCHEMA,
-			abiVersion: PACK_ABI_VERSION,
-			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
-			target,
-			identity,
-			...packVariant(options, environment),
+			...description,
 			linkInputs,
 			linkArgs: [
 				...packFlags,
@@ -1802,10 +1868,6 @@ export function prepareLinuxPack(
 				"--as-needed",
 				...libraryFiles.map((file) => ({ file })),
 			],
-			glibc,
-			cpu,
-			installers: INSTALLERS.map(({ name }) => name),
-			intlData,
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
 			files: [

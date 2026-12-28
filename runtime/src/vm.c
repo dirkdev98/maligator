@@ -409,13 +409,15 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
         program->initialize_generated_data();
     }
 
+    vm->program_image = program;
     vm->live_runtime_image = *program;
     // Realm initialization reads the policy, so it is fixed before any intrinsic exists.
     vm->engine_policy = program->engine_policy;
     vm->runtime_image = &vm->live_runtime_image;
 
     i32 function_count = program->function_count;
-    vm->function_capacity = function_count > 0 ? function_count : 1;
+    vm->function_capacity = program->function_capacity > function_count ? program->function_capacity
+        : function_count > 0 ? function_count : 1;
     vm->shares_functions = true;
 
     i32 string_count = program->string_constant_count;

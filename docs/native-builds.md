@@ -117,19 +117,32 @@ node src/runtime-pack/prepare.ts --sanitizer ubsan                  # Darwin UBS
 node src/runtime-pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asan
 ```
 
-`--realms --runtime-compiler` adds the runtime compiler component to a pack. It is
-the compiler frontend built as a portable image, with the executor that runs it, in
-`lib/libmal_runtime_compiler.a`. A build with `engine.eval: true` selects a pack with
-the component and links it; every other build selects a pack without one. The
-component also carries the built-ins implemented in TypeScript as portable images,
+`--realms --runtime-compiler` adds the runtime compiler component to a pack, in
+`lib/libmal_runtime_compiler.a`. It is the compiler frontend as native code for the
+pack's target, and the executor that runs the portable images it compiles `eval` code
+to. A build with `engine.eval: true` selects a pack with the component and links it;
+every other build selects a pack without one. The build rejects a component that another
+compiler revision prepared, or whose built-ins came from other sources than the ones
+the build compiles.
+
+The driver compiles the frontend with `--product component`, which writes an archive of
+the program's family objects instead of linking them. Its symbols and its section of
+definition rows have names of their own (`src/driver/component.ts`), so a program may
+contain the same modules as the compiler, or be the compiler. The process numbers the
+component's functions after the program's on the first `eval`, and each isolate that
+calls `eval` then creates the state they need. Until then a program pays for the
+component only with the size of its executable. The component has no root maps, which
+would nearly double its code, so while it runs a collection scans the stack
+conservatively, also in a program built with `--precise-roots`.
+
+The component also carries the built-ins implemented in TypeScript as portable images,
 so an eval-enabled program compiles only those it imports by name. At runtime, the first
 request for an available embedded built-in evaluates its image, once per isolate.
-Native dependencies still have to be linked. The build rejects a component that another
-compiler revision prepared, or whose built-ins came from other sources than the ones
-the build compiles. The component compiles
-eval code in a private realm of the running process, so it needs a realms-enabled
-pack. A program that leaves `engine.realms` off still runs on that pack, and its
-image adds the `shadow_realm_disabled` installer row so no realm creates
+Native dependencies still have to be linked.
+
+The component compiles eval code in a private realm of the running process, so it needs
+a realms-enabled pack. A program that leaves `engine.realms` off still runs on that pack,
+and its image adds the `shadow_realm_disabled` installer row so no realm creates
 `%ShadowRealm%`. An installed CLI reads that pack from its
 [runtime package](#packaged-runtime).
 

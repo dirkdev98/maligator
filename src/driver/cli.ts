@@ -23,7 +23,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            executes as \`<runner> <image> [arguments...]\`
                            (\`node src/runtime-pack/runner.ts\` prints one), and
                            reads the pack only for the runtime compiler that an
-                           eval-enabled image runs with; build only
+                           eval-enabled image runs with; component writes the machine
+                           code as an archive that another program links, which is how a
+                           pack gets its runtime compiler; both build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_DRIVER_PACK);
                            \`node src/runtime-pack/prepare.ts\` prints one
   --primordials <policy>   locked or mutable; defaults to the native pack policy or
@@ -124,7 +126,7 @@ const FAULTS = [
 	"contradict-arguments",
 	"forget-callees",
 ] as const;
-const PRODUCTS = ["native", "portable"] as const;
+const PRODUCTS = ["native", "portable", "component"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
 const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
@@ -210,6 +212,8 @@ async function main(): Promise<number> {
 				values.placement !== undefined ||
 				values.allocation !== undefined ||
 				values.target !== undefined)) ||
+		(product === "component" &&
+			(command === "watch" || values.placement !== undefined)) ||
 		(values.allocation !== undefined && allocation === undefined) ||
 		(values.limits !== undefined && limits === undefined) ||
 		(values.target !== undefined && target === undefined) ||
@@ -221,7 +225,7 @@ async function main(): Promise<number> {
 		return 2;
 	}
 	if (
-		product === "native" &&
+		product !== "portable" &&
 		!pack &&
 		values.config === undefined &&
 		target !== "aarch64-unknown-linux-gnu"

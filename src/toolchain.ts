@@ -523,7 +523,7 @@ function probeCapabilities(
 ): ToolchainProbes {
 	// A compiler can advertise C23 mode with partial support. The runtime needs
 	// bool, true and false as keywords without <stdbool.h>, and nullptr. The
-	// runtime compiler pack uses #embed for its portable compiler image.
+	// runtime compiler component uses #embed for the built-ins it carries.
 	writeFileSync(path.join(probeDir, "c2x-embed.bin"), "mal");
 	writeFileSync(
 		path.join(probeDir, "main.c"),

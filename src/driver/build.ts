@@ -157,6 +157,7 @@ import {
 	identityOf,
 	recordKey,
 	sameIdentity,
+	segmentMembers,
 	segmentPayload,
 	sha256,
 	StagedSegments,
@@ -172,6 +173,8 @@ import {
 	observeLiveAsset,
 	resolveAsset,
 } from "./assets.ts";
+import { componentArchive } from "./component.ts";
+import type { ComponentSummary } from "./component.ts";
 import { destinationOf, StaleInput } from "./destination.ts";
 import type { Destination, ProgramOutput } from "./destination.ts";
 import { compilerCheckout, compilerIdentity, hashCompilerSources } from "./identity.ts";
@@ -318,9 +321,10 @@ export interface BuildOptions {
 	readonly scriptGoals?: Readonly<Record<string, "sloppy" | "strict">>;
 	/**
 	 * `native` (the default) links an executable against the runtime pack; `portable`
-	 * writes an image for a prebuilt runner and encodes no machine code.
+	 * writes an image for a prebuilt runner and encodes no machine code; `component`
+	 * writes the machine code of a program for another one to link, see `component.ts`.
 	 */
-	readonly product?: ProductKind;
+	readonly product?: ProductKind | "component";
 	/**
 	 * The runtime pack manifest. A portable build reads it only when eval is enabled,
 	 * for the runtime compiler component its runner must provide.
@@ -1215,6 +1219,7 @@ export async function build(
 						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
 						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
 						...(product.trapsLeftOut ? [LEFT_OUT] : []),
+						...(product.component ? ["component"] : []),
 					]
 				: [
 						product.kind,
@@ -1359,6 +1364,8 @@ type Product = (
 			readonly changedPackFile: () => string | undefined;
 			readonly request: OutputRequest & { readonly kind: "native" };
 			readonly placement: Placement;
+			/** The build writes its code as an archive for another program instead of linking. */
+			readonly component?: true;
 	  }
 	| {
 			readonly kind: "portable";
@@ -1396,7 +1403,8 @@ function productOf(
 	trace: Trace,
 	store: Store | undefined,
 ): Product {
-	const kind = options.product ?? "native";
+	const component = options.product === "component";
+	const kind = options.product === "portable" ? "portable" : "native";
 	const evalPolicy = options.engine?.eval ?? false;
 	if (options.engine?.eval !== undefined) trace.details.evalPolicy = evalPolicy;
 	assertEvalRegexp(evalPolicy, options.engine?.regexp ?? true);
@@ -1414,8 +1422,15 @@ function productOf(
 		(kind !== "native" || placement !== "production")
 	)
 		throw new Error("a fixture entry object requires a native production link");
+	if (
+		component &&
+		(options.ffi !== undefined ||
+			options.fixtureEntry !== undefined ||
+			placement !== "production")
+	)
+		throw new Error("a component links nothing");
 	if (kind === "portable") {
-		let component: RuntimeCompilerComponent | undefined;
+		let runtimeCompiler: RuntimeCompilerComponent | undefined;
 		if (evalPolicy === true) {
 			const file = options.pack;
 			if (file === undefined)
@@ -1429,7 +1444,7 @@ function productOf(
 				throw new BuildConfigError(
 					"engine.eval: true requires the portable image and runner pack to use matching primordial policies",
 				);
-			component = runtimeCompilerOf(file, pack);
+			runtimeCompiler = runtimeCompilerOf(file, pack);
 		}
 		if (placement === "development")
 			throw new Error("development placement applies to native executables only");
@@ -1437,10 +1452,10 @@ function productOf(
 			throw new Error("register allocation applies to native executables only");
 		// The runner of an eval-enabled image is a realms runtime, whatever the program's
 		// own realms policy.
-		const realms = options.realms === true || component !== undefined;
+		const realms = options.realms === true || runtimeCompiler !== undefined;
 		return {
 			kind,
-			...(component === undefined ? {} : { runtimeCompiler: component }),
+			...(runtimeCompiler === undefined ? {} : { runtimeCompiler }),
 			...(realms && options.realms !== true ? { hidesShadowRealm: true } : {}),
 			request: {
 				kind,
@@ -1489,7 +1504,7 @@ function productOf(
 	const trapsLeftOut = process.env[TRAP_LEFT_OUT] === "1";
 	if (trapsLeftOut && !pack.installers.includes(LEFT_OUT))
 		throw new Error(`${file} has no ${LEFT_OUT} installer, which ${TRAP_LEFT_OUT} needs`);
-	const component = {
+	const additions = {
 		...(runtimeCompiler === undefined ? {} : { runtimeCompiler }),
 		...(hidesShadowRealm ? { hidesShadowRealm: true as const } : {}),
 		...(trapsLeftOut ? { trapsLeftOut } : {}),
@@ -1528,7 +1543,8 @@ function productOf(
 		kind,
 		pack,
 		changedPackFile,
-		...component,
+		...additions,
+		...(component ? { component } : {}),
 		request: { kind, ...policy, target },
 		placement:
 			pack.target !== "aarch64-apple-darwin"
@@ -4158,16 +4174,20 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	/** Whether the product is a Mach-O executable, whose digest is its signature's. */
 	get #signed(): boolean {
 		const { product } = this.#c;
-		return product.kind === "native" && product.pack.target === "aarch64-apple-darwin";
+		return (
+			product.kind === "native" &&
+			product.component === undefined &&
+			product.pack.target === "aarch64-apple-darwin"
+		);
 	}
 
 	#checkProduct(): VerifiedProduct | undefined {
-		const { trace, destination } = this.#c;
-		const native = this.#c.product.kind === "native";
+		const { trace, destination, product } = this.#c;
+		const linked = product.kind === "native" && product.component === undefined;
 		const stored = this.#c.previous!;
 		const { digest, size } = stored.head.product;
 		const output = destination.claim(digest);
-		if (native ? !isExecutableFile(output) : !isRegularFile(output)) return undefined;
+		if (linked ? !isExecutableFile(output) : !isRegularFile(output)) return undefined;
 		const recorded = stored.identities;
 		if (
 			recorded?.value.product.digest === digest &&
@@ -5016,6 +5036,36 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return await writeAndPublish(trace, publication, image);
 	}
 
+	/** Writes the archive of a component: the object of every family, in link order. */
+	async #writeComponent(
+		publication: Publication,
+		because: string,
+	): Promise<PublishedProduct> {
+		const { trace } = this.#c;
+		if (this.#assetTable !== undefined)
+			throw new Error("a component can't embed assets, which belong to the program");
+		const archive = trace.stage("assemble-component", () => {
+			const objects: Array<Uint8Array> = [];
+			for (const node of this.#modules()) {
+				const bucket = this.#segment(node.bucket!.archive);
+				const members = bucket && segmentMembers(bucket.bytes);
+				if (members?.length !== this.#symbols(node).length)
+					throw new Error(
+						`the bucket of ${node.id} failed verification while the component was assembled; build again`,
+					);
+				for (const { payload } of members) objects.push(payload);
+			}
+			const summary: ComponentSummary = {
+				functions: objects.length,
+				installers: this.#installers(this.#installerUses()),
+			};
+			trace.details.component = summary;
+			return componentArchive(objects);
+		});
+		trace.details.publication = { path: "component", because };
+		return await writeAndPublish(trace, publication, archive);
+	}
+
 	/** Named imports follow reexports. An escaping namespace can observe any export it reaches. */
 	#ffiExports(
 		ffi: NativeFfi,
@@ -5063,6 +5113,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	async #link(publication: Publication, because: string): Promise<PublishedProduct> {
 		const { trace, store, options, product: native } = this.#c;
 		if (native.kind !== "native") throw new Error("a portable build links nothing");
+		if (native.component) return await this.#writeComponent(publication, because);
 		enterOutput(options, "native", "linker");
 		const modules = [...this.#modules()];
 		const inputs = trace.stage("link-archives", () =>
@@ -5152,8 +5203,13 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	#reserveBytes(): number {
 		let text = this.#c.session.unreservedTextBytes;
 		if (text === undefined) {
+			const { product } = this.#c;
 			// Archives hold more than their text, so this errs toward less reserve.
-			text = PACK_TEXT_ALLOWANCE;
+			text =
+				PACK_TEXT_ALLOWANCE +
+				(product.runtimeCompiler === undefined
+					? 0
+					: statSync(product.runtimeCompiler.archive).size);
 			for (const module of this.#modules()) {
 				if (isNode(module) && module.families)
 					for (const { state } of module.families)

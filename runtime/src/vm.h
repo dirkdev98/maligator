@@ -393,6 +393,12 @@ typedef enum MalEnginePolicy {
 
 typedef struct MalRuntimeImage {
     i32 function_count;
+    /**
+     * How many functions a VM of the image makes room for, when it can gain some after it
+     * started, or 0. `functions` then has that many entries, and those past
+     * `function_count` hold nothing yet.
+     */
+    i32 function_capacity;
     const MalFunction *functions;
 
     /** MalEnginePolicy bits. Only the image an isolate starts from sets its policy. */
@@ -1358,6 +1364,12 @@ typedef struct MalVm {
     bool gc_stress_enabled;
     // The outermost async body running after a suspension, which its driver keeps alive.
     MalHeapHeader *resumed_async;
+
+    /**
+     * The image this VM started from, which every isolate of the program shares. A VM adds
+     * functions to its own copy, `runtime_image`, so another one can't start from that.
+     */
+    const MalRuntimeImage *program_image;
 
     /** Resolves source-built modules linked into the active image. */
     MalValue (*linked_source_builtin)(struct MalVm *vm, MalString *name);

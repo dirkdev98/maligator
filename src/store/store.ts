@@ -778,6 +778,7 @@ const MEMBER_HEADER = 60;
 // A BSD long name `#1/68` holds the 64-digit digest plus padding that puts the member
 // data on an 8-byte boundary, which the linker requires of 64-bit Mach-O members.
 const MEMBER_NAME = 68;
+const DIGEST_LENGTH = 64;
 
 /**
  * Encodes payloads as a BSD `ar` archive without a symbol table; the system linker
@@ -821,6 +822,38 @@ export function encodeSegment(payloads: ReadonlyArray<Uint8Array>): {
 		at += MEMBER_HEADER + memberSize;
 	}
 	return { bytes, entries };
+}
+
+/**
+ * The members of an archive that `encodeSegment` wrote, in order: the digest that names
+ * each, and its payload with the padding, whose length only the payload itself tells.
+ * Undefined when `segment` is no such archive.
+ */
+export function segmentMembers(
+	segment: Uint8Array,
+): Array<{ readonly digest: string; readonly payload: Uint8Array }> | undefined {
+	const text = (at: number, length: number) =>
+		String.fromCharCode(...segment.subarray(at, at + length));
+	if (text(0, ARCHIVE_MAGIC.length) !== ARCHIVE_MAGIC) return undefined;
+	const members: Array<{ digest: string; payload: Uint8Array }> = [];
+	for (let at = ARCHIVE_MAGIC.length; at < segment.length;) {
+		const size = Number(text(at + 48, 10).trimEnd());
+		const end = at + MEMBER_HEADER + size;
+		if (
+			text(at, 16).trimEnd() !== `#1/${MEMBER_NAME}` ||
+			text(at + 58, 2) !== "`\n" ||
+			!Number.isInteger(size) ||
+			size < MEMBER_NAME ||
+			end > segment.length
+		)
+			return undefined;
+		members.push({
+			digest: text(at + MEMBER_HEADER, DIGEST_LENGTH),
+			payload: segment.subarray(at + MEMBER_HEADER + MEMBER_NAME, end),
+		});
+		at = end;
+	}
+	return members;
 }
 
 /**

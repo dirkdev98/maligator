@@ -5,7 +5,12 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { driverPath } from "../../bench/poc/scaling/harness.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
-import { buildsNative, preparedPack } from "../poc/support.ts";
+import {
+	buildsNative,
+	evaluatesSource,
+	prepareHostEvalPack,
+	preparedPack,
+} from "../poc/support.ts";
 import { NESTED_EXPRESSIONS, nestedExpression } from "./nesting.ts";
 import { repositoryRoot } from "./program.ts";
 
@@ -111,6 +116,29 @@ describe.skipIf(!buildsNative)("the frontend on Maligator's own runtime", () => 
 			buildOnNode(PROBE, image, "--product", "portable");
 			const runner = runnerForImage(prepareRunner(pack), readFileSync(image));
 			expect(run(runner, [image, ...sources])).toBe(onNode);
+		},
+		10 * 60_000,
+	);
+
+	test.runIf(evaluatesSource)(
+		"keeps the compiler in a program apart from the one that its eval runs",
+		() => {
+			const entry = path.join(FIXTURES, "evaluate.ts");
+			const program = path.join(scratch, "evaluate");
+			const config = path.join(scratch, "eval.config.mjs");
+			writeFileSync(config, "export default { engine: { eval: true } };\n");
+			run(process.execPath, [
+				DRIVER,
+				"build",
+				entry,
+				"-o",
+				program,
+				"--pack",
+				prepareHostEvalPack(),
+				"--config",
+				config,
+			]);
+			expect(run(program, [])).toBe(run(process.execPath, [entry]));
 		},
 		10 * 60_000,
 	);

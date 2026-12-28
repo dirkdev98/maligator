@@ -30,7 +30,7 @@ static void mal_poc_mark_portable(MalDynamicCode *code) {
     MalPocIsolateState *state = code->state;
     mal_gc_mark_values(state->function_values, code->image.function_count);
     mal_gc_mark_values(state->evaluations, 2 * code->image.function_count);
-    mal_gc_mark_values(state->cells, state->cell_count);
+    mal_gc_mark_values(state->own.cells, state->own.cell_count);
     MalPocFunctionSource *source = state->owner;
     mal_gc_mark_values(&source->text, 1);
     mal_gc_mark_values(&source->importer, 1);
@@ -133,9 +133,9 @@ static void mal_poc_release_portable(MalDynamicCode *code) {
     }
     free(state->evaluations);
     free(state->module_cells);
-    free(state->cells);
+    free(state->own.cells);
     free(state->function_values);
-    free(state->storage);
+    free(state->own.blocks);
     state->release_owner(state->owner);
     free(state);
     free(code->metadata);
@@ -246,7 +246,7 @@ bool mal_poc_register_portable(
     MalFunction *functions = calloc((usize) count, sizeof *functions);
     const char **files = calloc((usize) count, sizeof *files);
     MalClosureMetadata *metadata = calloc((usize) count, sizeof *metadata);
-    MalPocIsolateState *state = mal_poc_allocate_state(rows, 0, count);
+    MalPocIsolateState *state = mal_poc_allocate_state(rows, 0, count, count);
     state->evaluations = calloc(2 * (usize) count, sizeof(MalValue));
     if (functions == nullptr || files == nullptr || metadata == nullptr || state->evaluations == nullptr) abort();
     MalPocFunctionSource *function_source = malloc(sizeof *function_source);

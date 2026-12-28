@@ -10,11 +10,11 @@
 
 /*
  * The source built-ins of the runtime compiler component: each one's module compiled
- * into a portable image when the pack is prepared, with the policy of the component's
- * compiler image. Code compiled at run time may name any of them, so without these an
- * eval-enabled program would have to compile and link every one in case it does. A
- * program that links a built-in itself keeps using its own; this provides only the
- * rest, registered in the program's realm on first use.
+ * into a portable image when the pack is prepared, with the component's policies. Code
+ * compiled at run time may name any of them, so without these an eval-enabled program
+ * would have to compile and link every one in case it does. A program that links a
+ * built-in itself keeps using its own; this provides only the rest, registered in the
+ * program's realm on first use.
  */
 
 typedef struct PreparedBuiltin {

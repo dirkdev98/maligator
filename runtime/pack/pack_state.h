@@ -3,6 +3,15 @@
 #include "mal_poc.h"
 #include "vm.h"
 
+/* What a range of definitions owns in one isolate. */
+typedef struct MalPocDefinitionState {
+    /* Every definition's state block, in one allocation. */
+    byte *blocks;
+    /* The module cells of every definition that has some. */
+    MalValue *cells;
+    i32 cell_count;
+} MalPocDefinitionState;
+
 typedef struct MalPocIsolateState {
     void *owner;
     void (*release_owner)(void *);
@@ -12,22 +21,49 @@ typedef struct MalPocIsolateState {
     /* Each prepared built-in's namespace, error and registration once it was loaded; a root. */
     MalValue prepared_instances;
 #endif
+    /*
+     * Two values for each function that came after the program started: the state and the
+     * error of a module body, or the module of a CommonJS wrapper. Null without any.
+     */
     MalValue *evaluations;
     /* What mal_poc_function_value created, by function index. */
     MalValue *function_values;
-    /* Module cells, addressed through the owner's definition index. */
+#if MAL_REALMS
+    /* What the component's definitions own, once this isolate added it. */
+    MalPocDefinitionState component;
+#endif
+    /*
+     * Module cells, addressed through the owner's definition index. Generated code reads
+     * this at MAL_POC_STATE_MODULE_CELLS_OFFSET from `blocks`.
+     */
     MalValue **module_cells;
-    MalValue *cells;
-    i32 cell_count;
-    /* Every definition's state block, in one allocation. */
-    byte *storage;
+    MalPocDefinitionState own;
     /* What this struct and the arrays it owns allocated. */
     usize bytes;
     void *blocks[];
 } MalPocIsolateState;
 
-MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end);
+/* The state of the definitions `first` to `end`, with room for those up to `capacity`. */
+MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end, i32 capacity);
 #if MAL_REALMS
+/*
+ * A second program in the executable, whose definition rows lie in a section of their own.
+ * Its functions have the indexes after the program's, which every VM reserves, and get
+ * their definitions and state when an isolate first adds the component. A program that
+ * never does pays for the reserved room alone.
+ */
+typedef struct MalPocComponent {
+    byte *definitions_start;
+    byte *definitions_end;
+    /* The functions it was compiled to. The linker leaves out those nothing refers to. */
+    i32 function_capacity;
+} MalPocComponent;
+
+/* Empty unless the link has a component, whose own definition replaces it. */
+extern __attribute__((visibility("hidden"))) const MalPocComponent mal_poc_component;
+
+/* Makes the component's functions callable in the isolate of `vm`, once. */
+void mal_poc_add_component(MalVm *vm);
 /** The global variable `key` in a node:vm context, or undefined with a ReferenceError unless `typeof` reads it. */
 MalValue mal_poc_load_context_global(
     MalVm *vm, MalValue global, MalKey key, const MalPocName *name, bool typeof_read);
