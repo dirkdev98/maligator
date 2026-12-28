@@ -11,7 +11,8 @@ import * as path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
-import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import { analyzeModule, openModule } from "../../src/compiler/analyzed-module.ts";
+import type { FamilySummary } from "../../src/compiler/analyzed-module.ts";
 import { Binder } from "../../src/compiler/frontend/binder.ts";
 import {
 	BodyReader,
@@ -29,6 +30,7 @@ import { residentBytes, ResidentBodies } from "../../src/compiler/frontend/resid
 import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
 import { TypeEdits } from "../../src/compiler/frontend/type-syntax-edits.ts";
 import * as verification from "../../src/compiler/frontend/verify-hir.ts";
+import { cellSlot, Op } from "../../src/compiler/ir.ts";
 import type { RequestAliases } from "../../src/compiler/request-names.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import type {
@@ -64,6 +66,46 @@ test("reuses a lifted default export when an edit changes only the preceding sta
 	expect(after.declarations.some(({ name }) => name === DEFAULT_LOCAL)).toBe(false);
 	const rebuilt = analyzeLoweredModule(after);
 	expect(rebuilt.family(DEFAULT_LOCAL).functionName).toBe("default");
+});
+
+function reachArrive(source: string) {
+	const placement = { reachedEarly: false };
+	const open = (previous?: ReadonlyArray<FamilySummary>) =>
+		openModule("parcel.mjs", "dependency", source, { digest: sha256, previous });
+	const module = open();
+	const arrive = module.links.reach!.units.findIndex(({ name }) => name === "arrive");
+	expect(arrive).toBeGreaterThanOrEqual(0);
+	const before = module.place({ ...placement, unreached: [arrive] });
+	const after = open(before.outline.families).place(placement);
+	const clean = open().place(placement);
+	expect(after.outline).toEqual(clean.outline);
+	return { before, after, clean };
+}
+
+test("lowers only the newly reached declaration when it changes no bindings", () => {
+	const { after, clean } = reachArrive(`
+		export function arrive() { return 1; }
+		export function report() { return 2; }
+	`);
+	expect(after.work.declarations).toBe(1);
+	expect(after.family("arrive")).toEqual(clean.family("arrive"));
+	expect(after.family("report")).toEqual(clean.family("report"));
+});
+
+test("lowers a reader whose private cell moves when a newly reached function needs a cell", () => {
+	const { before, after, clean } = reachArrive(`
+		let tide = 1;
+		export function arrive() { tide++; }
+		let code = 2;
+		code++;
+		export function report() { return code; }
+		export function keep() { return 3; }
+	`);
+	const readSlot = ({ op, c }: ReturnType<typeof after.family>) =>
+		cellSlot(c[op.indexOf(Op.ModuleRead)]!);
+	expect(after.work.declarations).toBe(3);
+	expect(readSlot(after.family("report"))).toBe(readSlot(before.family("report")) + 1);
+	expect(after.family("report")).toEqual(clean.family("report"));
 });
 
 // The files of a worker share their modules, so one before this can have loaded what is mocked.

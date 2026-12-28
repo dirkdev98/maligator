@@ -1454,6 +1454,12 @@ export function* lowerModuleSteps(
 				[
 					[...hostInitializers].sort(),
 					optionalInitializer,
+					// A top-level var that becomes lexical can stay local to the body.
+					lexicalVariables === undefined
+						? undefined
+						: [...lexicalVariables]
+								.filter((slot) => bodySlots.has(slot))
+								.map((slot) => reader.bindingName(slot)),
 					...(options.sourceBuiltin === undefined
 						? []
 						: [
@@ -2100,6 +2106,7 @@ export function* lowerModuleSteps(
 		const start = spans[0]?.start ?? 0;
 		const origin = locate(lines, start);
 		const identity = digest(() => [
+			"module-unit-v2",
 			id,
 			role,
 			kind,
@@ -2116,7 +2123,6 @@ export function* lowerModuleSteps(
 			...(kind === "module"
 				? [moduleCells, ...(commonJS === undefined ? [] : [commonJS])]
 				: []),
-			...(unreached === undefined ? [] : [unreached]),
 			...extra,
 		]);
 		return {
