@@ -1,6 +1,7 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
+import type { ContractOrigins } from "./contracts.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, definedNames, Demands } from "./demand.ts";
@@ -389,6 +390,12 @@ interface Description {
 	readonly sites: CallSites;
 }
 
+/** Complete symbolic dispatch targets for the declaration's final bodies. */
+export function contractOrigins(declaration: Declaration): ContractOrigins {
+	const reader = new CallOrigins(declaration, false);
+	return (ir, site, revisits) => reader.contractAt(ir, site, revisits);
+}
+
 /** Describes the calls of one declaration, by family. */
 export function describeCalls(
 	declaration: Declaration,
@@ -520,7 +527,7 @@ class CallOrigins {
 	#exactContexts: ReadonlyMap<string, ReadonlyArray<CellStore>> | null | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
 
-	constructor(declaration: Declaration) {
+	constructor(declaration: Declaration, collect = true) {
 		for (const [name, { ir, owner }] of declaration)
 			this.#byName.set(name, {
 				name,
@@ -532,7 +539,91 @@ class CallOrigins {
 				evaluates: false,
 			});
 		this.bodies = [...this.#byName.values()];
-		for (const body of this.bodies) this.#collect(body);
+		if (collect) for (const body of this.bodies) this.#collect(body);
+	}
+
+	contractAt(
+		ir: FamilyIr,
+		site: number,
+		revisits: OptionalRevisits,
+	): ReadonlyArray<Origin> | undefined {
+		const body = this.#byName.get(ir.name);
+		if (body?.ir !== ir || !revisits.spend()) return undefined;
+		const op = ir.op[site]!;
+		if (op === Op.Call) {
+			const ref = ir.callees[ir.a[site]!]!;
+			if (ref.kind === "import" && isBuiltin(ref.specifier)) return undefined;
+			const named = calledFamily(ir, site);
+			return named === undefined ? undefined : [named];
+		}
+		const first = ir.operands[ir.b[site]!]!;
+		let value: number;
+		switch (op) {
+			case Op.CallValue:
+			case Op.CallMethod:
+				value = ir.a[site]!;
+				break;
+			case Op.GuardedCallValue:
+			case Op.GuardedCallMethod:
+				value = first;
+				break;
+			case Op.Runtime:
+				if (!isConstruct(ir, site)) return undefined;
+				value = first;
+				break;
+			default:
+				return undefined;
+		}
+
+		// The guarded resolver can discard an unknown alternative. A contract needs a
+		// proof for every leaf, including the values carried across immutable captures.
+		const pending = [{ body, value, depth: 0 }];
+		const inspected = new Set([body]);
+		let result: Found = NONE;
+		for (const { body, value, depth } of pending) {
+			if (depth >= SOURCE_PATH_LENGTH || !revisits.spend()) return undefined;
+			const sources = this.#sourcesOf(body).of(value, revisits);
+			if (
+				sources === undefined ||
+				sources.unknown ||
+				sources.overflow ||
+				sources.members.length === 0
+			)
+				return undefined;
+			for (const source of sources.members) {
+				if (source.kind === "capture") {
+					const owner = body.owner === null ? undefined : this.#byName.get(body.owner);
+					if (owner === undefined) return undefined;
+					if (!inspected.has(owner)) {
+						if (!revisits.spend(owner.ir.length + owner.ir.operands.length))
+							return undefined;
+						inspected.add(owner);
+					}
+					const stores = this.#captures.writes(body, source.binding);
+					if (stores.length !== 1 || !revisits.spend(stores.length)) return undefined;
+					const store = stores[0]!;
+					pending.push({ body: store.body, value: store.value, depth: depth + 1 });
+					continue;
+				}
+				if (
+					source.kind !== "function" &&
+					source.kind !== "import" &&
+					source.kind !== "callee"
+				)
+					return undefined;
+				const origin =
+					source.kind === "callee" &&
+					source.callee.kind === "import" &&
+					!isBuiltin(source.callee.specifier)
+						? imported(source.callee.specifier, source.callee.imported)
+						: this.#translate(body, source);
+				if (origin === SEVERAL || origin.length === 0) return undefined;
+				if (source.kind === "import" && source.namespace) return undefined;
+				result = join(result, origin);
+				if (result === SEVERAL) return undefined;
+			}
+		}
+		return result.length === 0 ? undefined : result;
 	}
 
 	/** Files every store of a family under what it stores to, and lists its calls. */

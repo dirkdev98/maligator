@@ -60,3 +60,8 @@ export function shareOf(
 ): number {
 	return Math.max(hasLoop ? looping : least, Math.floor((size * percent) / 100));
 }
+
+/** Operations, operand occurrences and revisits a family contract may examine. */
+export const CONTRACT_WORK = 32_768;
+/** A checked contract can examine the same edges in the opposite direction. */
+export const CONTRACT_CHECK_WORK = CONTRACT_WORK * 8;
