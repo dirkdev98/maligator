@@ -774,38 +774,44 @@ class OriginReader {
 	 * The function a value holds for certain: a closure, or a binding whose only store
 	 * is the initialization that reads and calls wait for.
 	 */
-	exactOf(body: Body, value: number): Origin | undefined {
-		const { ir } = body;
-		switch (ir.op[value]) {
-			case Op.Closure:
-			case Op.FunctionValue:
-			case Op.ModuleRead:
-			case Op.ConstantRead:
-				return onlyOrigin(this.originOf(body, value));
-			case Op.CaptureRead: {
-				// Each closure of the owner took a value of its own.
-				const stores = this.#captureStores(body, value);
-				const [store] = stores;
-				return store !== undefined && stores.length === 1
-					? this.exactOf(store.body, store.value)
-					: undefined;
-			}
-			case Op.Runtime: {
-				if (ir.a[value] !== Runtime.readContext || !this.#seesContexts())
+	exactOf(from: Body, value: number): Origin | undefined {
+		let body = from;
+		// Bindings that are initialized with each other lead back here, and hold nothing.
+		const followed = new Set<Store>();
+		for (;;) {
+			const { ir } = body;
+			let stores: ReadonlyArray<Store>;
+			switch (ir.op[value]) {
+				case Op.Closure:
+				case Op.FunctionValue:
+				case Op.ModuleRead:
+				case Op.ConstantRead:
+					return onlyOrigin(this.originOf(body, value));
+				case Op.CaptureRead:
+					// Each closure of the owner took a value of its own.
+					stores = this.#captureStores(body, value);
+					break;
+				case Op.Runtime: {
+					if (ir.a[value] !== Runtime.readContext || !this.#seesContexts())
+						return undefined;
+					const start = ir.b[value]!;
+					const cells = this.#contextStores(
+						body,
+						ir.operands[start]!,
+						ir.operands[start + 1]!,
+					);
+					if (cells[0]?.assigned) return undefined;
+					stores = cells;
+					break;
+				}
+				default:
 					return undefined;
-				const start = ir.b[value]!;
-				const stores = this.#contextStores(
-					body,
-					ir.operands[start]!,
-					ir.operands[start + 1]!,
-				);
-				const [store] = stores;
-				return store !== undefined && stores.length === 1 && !store.assigned
-					? this.exactOf(store.body, store.value)
-					: undefined;
 			}
-			default:
+			const [store] = stores;
+			if (store === undefined || stores.length > 1 || followed.has(store))
 				return undefined;
+			followed.add(store);
+			({ body, value } = store);
 		}
 	}
 
