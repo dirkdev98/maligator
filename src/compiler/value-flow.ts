@@ -398,8 +398,16 @@ class FlowReader {
 	#shared: SharedAccesses | undefined;
 	readonly #accessed = new Map<ReadonlyArray<Value>, ContextIndex>();
 	readonly #contexts = new Map<Value, ReadonlySet<Value> | undefined>();
+	/** What a value can be, for one that read everything below it that it asked for. */
 	readonly #found = new Map<Value, Found>();
-	readonly #reading = new Set<Value>();
+	/** How many values below itself each of those read. */
+	readonly #reaches = new Map<Value, number>();
+	/** The same for a value that was refused one, by the value and the depth it was at. */
+	readonly #refused = new Map<number, Found>();
+	/** How many values the one being followed is below the one that was asked for. */
+	#depth = 0;
+	/** How many values below itself the one being followed has read so far. */
+	#reach = 0;
 	/** Per object literal that something followed a value into: what it exports, if it does. */
 	readonly #exported = new Map<Value, Members | undefined>();
 	#travelDepth = 0;
@@ -791,7 +799,7 @@ class FlowReader {
 		while (parameters.length > 0 && isUnread(parameters.at(-1)!)) parameters.pop();
 		const receiver = this.#fateOf(receivers, 0, false);
 		const self = this.#usesOf(this.#travelOf(name).uses, 0, true);
-		const gives = this.#resultOf(body, 0);
+		const gives = this.#resultOf(body);
 		return {
 			...(parameters.length > 0 ? { parameters } : {}),
 			...(rest === undefined ? {} : { rest }),
@@ -1535,29 +1543,29 @@ class FlowReader {
 			if (name === "value") values.push(found);
 			if ((name !== "get" && name !== "set") || !found.some(mayCall)) continue;
 			this.#received(found, undefined, at, uses, reach);
-			if (name === "get") values.push(this.#gives(found, 0));
+			if (name === "get") values.push(this.#gives(found));
 		}
 		return values.length === 0 ? [Known.primitive] : joined(values);
 	}
 
 	/** What calling one of `functions` gives. */
-	#gives(functions: Found, depth: number): Found {
+	#gives(functions: Found): Found {
 		return joined(
 			functions.map((origin) => {
 				const target = this.#localFunction(origin);
 				return target === undefined
 					? [Known.result + origin.slice(1)]
-					: this.#resultOf(target, depth);
+					: this.#resultOf(target);
 			}),
 		);
 	}
 
-	#resultOf(body: Body, depth: number): Found {
+	#resultOf(body: Body): Found {
 		if (body.ir.async || body.ir.generator) return UNKNOWN;
 		const returned = this.#returnedBy(body);
 		return returned.length === 0
 			? [Known.primitive]
-			: joined(returned.map((value) => this.#originOf(value, depth + 1)));
+			: joined(returned.map((value) => this.#originOf(value)));
 	}
 
 	#returnedBy({ name, ir, base }: Body): ReadonlyArray<Value> {
@@ -1753,27 +1761,54 @@ class FlowReader {
 		return undefined;
 	}
 
-	/** Everything a value can be. */
-	#originOf(value: Value, depth = 0): Found {
-		if (this.#reading.has(value) || this.#reading.size > SOURCE_PATH_LENGTH)
+	/**
+	 * Everything a value can be, as far as `SOURCE_PATH_LENGTH` values below it tell.
+	 *
+	 * An answer depends on the value and on how far below it the search may still go, and
+	 * on nothing else, so every reader gets the same one and each is worked out once.
+	 * Following a value again for each path that leads to it takes time that grows with the
+	 * number of paths, which doubles with every sum of two earlier sums. A value that reads
+	 * itself is followed down to the limit like any other, where it is unknown.
+	 */
+	#originOf(value: Value): Found {
+		if (this.#depth > SOURCE_PATH_LENGTH) {
+			this.#reach = Infinity;
 			return UNKNOWN;
-		const root = this.#reading.size === 0;
-		const known = root ? this.#found.get(value) : undefined;
-		if (known !== undefined) return known;
-		this.#reading.add(value);
-		const found = this.#read(value, depth);
-		this.#reading.delete(value);
-		if (root) this.#found.set(value, found);
+		}
+		const left = SOURCE_PATH_LENGTH - this.#depth;
+		const reach = this.#reaches.get(value);
+		if (reach !== undefined && reach <= left) {
+			this.#reach = Math.max(this.#reach, reach + 1);
+			return this.#found.get(value)!;
+		}
+		const place = value * (SOURCE_PATH_LENGTH + 1) + left;
+		const refused = this.#refused.get(place);
+		if (refused !== undefined) {
+			this.#reach = Infinity;
+			return refused;
+		}
+		const outer = this.#reach;
+		this.#reach = 0;
+		this.#depth++;
+		const found = this.#read(value);
+		this.#depth--;
+		const own = this.#reach;
+		if (own === Infinity) this.#refused.set(place, found);
+		else {
+			this.#found.set(value, found);
+			this.#reaches.set(value, own);
+		}
+		this.#reach = Math.max(outer, own + 1);
 		return found;
 	}
 
-	#read(value: Value, depth: number): Found {
-		const first = this.#originsAt(value, depth);
+	#read(value: Value): Found {
+		const first = this.#originsAt(value);
 		if (first.length === 1 && typeof first[0] === "string") return [first[0]];
 		const origins = new Set<Origin>();
 		const seen = new Set([value]);
 		for (const next of seen) {
-			const found = next === value ? first : this.#originsAt(next, depth);
+			const found = next === value ? first : this.#originsAt(next);
 			for (const entry of found)
 				if (typeof entry === "number") seen.add(entry);
 				else origins.add(entry);
@@ -1784,23 +1819,19 @@ class FlowReader {
 		return origins.size === 0 ? UNKNOWN : [...origins].sort();
 	}
 
-	#originsAt(value: Value, depth: number): ReadonlyArray<Origin | Value> {
+	#originsAt(value: Value): ReadonlyArray<Origin | Value> {
 		const body = this.#bodyOf(value);
 		const index = value - body.base;
 		const local = this.#sourcesIn(body).of(index);
 		if (local.unknown) return UNKNOWN;
 		return local.members.flatMap((source) => {
-			const origins = this.#resolveSource(body, source, depth);
+			const origins = this.#resolveSource(body, source);
 			return origins.length === 0 ? UNKNOWN : origins;
 		});
 	}
 
 	/** Interprets a local source under the declaration's own call and import paths. */
-	#resolveSource(
-		body: Body,
-		source: ValueSource,
-		depth: number,
-	): ReadonlyArray<Origin | Value> {
+	#resolveSource(body: Body, source: ValueSource): ReadonlyArray<Origin | Value> {
 		const { ir, base } = body;
 		const index = source.site;
 		const a = ir.a[index]!;
@@ -1845,7 +1876,7 @@ class FlowReader {
 						!ir.literals[ir.a[object]!]!.some((entry) => entry.name === name)
 						? [`#Object.prototype.${name}`]
 						: UNKNOWN;
-				return this.#originOf(base + object, depth + 1).map((origin) =>
+				return this.#originOf(base + object).map((origin) =>
 					origin === Known.global ? this.#globalNamed(name) : member(origin, name),
 				);
 			}
@@ -1873,33 +1904,30 @@ class FlowReader {
 					? [Known.record]
 					: UNKNOWN;
 			case Op.Add:
-				return concatenated(
-					this.#originOf(base + a, depth + 1),
-					this.#originOf(base + b, depth + 1),
-				);
+				return concatenated(this.#originOf(base + a), this.#originOf(base + b));
 			case Op.Invocation:
 				return a === 1 ? spelled(Root.function + body.name) : UNKNOWN;
 			case Op.Call: {
 				const callee = ir.callees[a]!;
 				return callee.kind === "local"
-					? this.#gives([Root.function + callee.family], depth)
+					? this.#gives([Root.function + callee.family])
 					: UNKNOWN;
 			}
 			case Op.CallValue: {
-				const callee = this.#originOf(base + a, depth + 1);
+				const callee = this.#originOf(base + a);
 				if (isOnly(callee, `${Known.builtin}Symbol`)) return [Known.symbol];
 				// Calling anything but a function throws.
 				const called = callee.filter(isFunction);
 				if (called.every((origin) => origin.startsWith(Root.function)))
-					return this.#gives(called, depth);
+					return this.#gives(called);
 				if (!isOnly(callee, REQUIRE) || ir.c[index] !== 1) return UNKNOWN;
-				const [specifier] = this.#originOf(base + ir.operands[b]!, depth + 1);
+				const [specifier] = this.#originOf(base + ir.operands[b]!);
 				return specifier!.startsWith(Known.text)
 					? [Root.require + specifier!.slice(1)]
 					: UNKNOWN;
 			}
 			case Op.CallMethod: {
-				const callee = this.#originOf(base + a, depth + 1);
+				const callee = this.#originOf(base + a);
 				if (isOnly(callee, `${Known.builtin}Symbol.for`)) return [Known.symbol];
 				// A static built-in ignores `this`, so binding one gives the same function.
 				const bound =
@@ -1911,7 +1939,7 @@ class FlowReader {
 					: UNKNOWN;
 			}
 			case Op.Runtime:
-				return this.#readRuntime(body, index, depth);
+				return this.#readRuntime(body, index);
 			default:
 				// What is left without kinds of its own is arithmetic.
 				return ofKinds(kindsByOperation(ir, index) ?? Type.number | Type.bigint);
@@ -1932,7 +1960,7 @@ class FlowReader {
 	}
 
 	/** Composes helper results that depend on the declaration. */
-	#readRuntime(body: Body, index: number, depth: number): ReadonlyArray<Origin | Value> {
+	#readRuntime(body: Body, index: number): ReadonlyArray<Origin | Value> {
 		const { ir, base } = body;
 		const start = ir.b[index]!;
 		switch (ir.a[index]) {
@@ -1956,8 +1984,8 @@ class FlowReader {
 			}
 			case Runtime.templateConcat:
 				return concatenated(
-					this.#originOf(base + ir.operands[start]!, depth + 1),
-					this.#originOf(base + ir.operands[start + 1]!, depth + 1),
+					this.#originOf(base + ir.operands[start]!),
+					this.#originOf(base + ir.operands[start + 1]!),
 				);
 			case Runtime.requireCommonJS:
 				return [EXPORTS];

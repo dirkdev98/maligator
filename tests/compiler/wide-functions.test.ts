@@ -375,6 +375,30 @@ test("a callee that many paths of bindings lead to is followed once through each
 	);
 });
 
+test("a key that many paths of sums lead to is followed once through each sum", () => {
+	// Each name is one of three sums of the level before, so the paths grow sixfold per level.
+	const level = (at: number) =>
+		`const a${at + 1} = c ? a${at} + b${at} : c > 1 ? b${at} + d${at} : d${at} + a${at}; const b${at + 1} = c ? b${at} + d${at} : c > 1 ? d${at} + a${at} : a${at} + b${at}; const d${at + 1} = c ? d${at} + a${at} : c > 1 ? a${at} + b${at} : b${at} + d${at};`;
+	const source: Source = (count) =>
+		`export function use(c, o, a0, b0, d0) { ${many(count, level)} return o[a${count}]() }`;
+	expectProportional(
+		(count) => {
+			const ir = lowered(source(count));
+			const looks = countLooks((watch) =>
+				describeFlow(
+					new Map<string, DeclaredFamily>([
+						["use", { ir: watchedIr(ir, watch), owner: null, revisits: ample() }],
+					]),
+					() => [1, 1],
+					false,
+				),
+			);
+			return looks / sizeOf(ir);
+		},
+		[3, 6],
+	);
+});
+
 describe("names that a module imports are looked up without going through the others", () => {
 	const exportedFunctions = (count: number) =>
 		many(count, (at) => `export function e${at}(a) { return a + ${at} }`);
