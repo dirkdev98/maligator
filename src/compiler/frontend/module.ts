@@ -50,6 +50,8 @@ import {
 	emitModuleLauncher,
 	moduleExportSlot,
 } from "../module-body-emission.ts";
+import { linkExport } from "../module-graph.ts";
+import type { LinkExport, ModuleGraphFacts, ModuleLinks } from "../module-graph.ts";
 import {
 	emitModuleNameRead,
 	GLOBAL_MODULE_TARGET,
@@ -257,9 +259,33 @@ export function lowerModule(
 	role: ModuleRole,
 	input: string,
 	options: AnalyzeOptions,
-	context: LowerModuleOptions = {},
+	context?: LowerModuleOptions,
 	batches?: FamilyBatches,
 ): LoweredModule | Promise<LoweredModule> {
+	const steps = lowerModuleSteps(id, role, input, options, context, batches);
+	let step = steps.next();
+	while (!step.done) step = steps.next(undefined);
+	return step.value;
+}
+
+/**
+ * `lowerModule` in two steps. It stops once where the module is parsed and bound, with what
+ * the module tells of the graph, and goes on with what the graph says of the module: where
+ * its bindings live follows from that. Without an answer it assumes what any graph could
+ * make of the module.
+ */
+export function* lowerModuleSteps(
+	id: string,
+	role: ModuleRole,
+	input: string,
+	options: AnalyzeOptions,
+	context: LowerModuleOptions = {},
+	batches?: FamilyBatches,
+): Generator<
+	ModuleLinks,
+	LoweredModule | Promise<LoweredModule>,
+	ModuleGraphFacts | undefined
+> {
 	if (context.parsed instanceof Rejection) throw context.parsed;
 	let erased: ErasedText | undefined;
 	const names = context.parsed?.names ?? context.names ?? new NameTable(0);
@@ -573,9 +599,46 @@ export function lowerModule(
 			if (repeated.has(name) || writes.has(name) || nestedWrites.has(name))
 				single.delete(name);
 	}
+	const graphFacts = yield {
+		imports,
+		exports: [
+			...exports.map(({ name, interface: entry }) => ({
+				name,
+				interface: linkExport(entry),
+			})),
+			...[...localExports].map(([exported, name]) => {
+				const binding = scope.get(name);
+				const entry: LinkExport =
+					binding?.kind === "import"
+						? { kind: "reexport", specifier: binding.specifier, name: binding.imported }
+						: binding?.kind === "host" || binding?.kind === "namespace"
+							? binding
+							: { kind: "local" };
+				return { name: exported, interface: entry };
+			}),
+		],
+		...(commonJS !== undefined ? { commonJS: true as const } : {}),
+		...(program.topLevelAwait ? { topLevelAwait: true as const } : {}),
+		...(links.computedImports ? { computedImports: true as const } : {}),
+		...(links.computedDefer ? { computedDefer: true as const } : {}),
+		...(loaders.workerRequests.length === 0
+			? {}
+			: { workerRequests: loaders.workerRequests }),
+		...(hostInitializers.has("node:worker_threads") ||
+		[...localExports.values()].some((name) => {
+			const binding = scope.get(name);
+			return (
+				binding?.kind === "host" &&
+				HOST_IMPORTS[binding.slot]!.specifier === "node:worker_threads"
+			);
+		})
+			? { nodeWorkers: true as const }
+			: {}),
+	};
 	const maybeEarly =
-		options.reachedEarly === true ||
-		imports.some((record) => !record.dynamicOnly && !record.resolveOnly);
+		graphFacts?.reachedEarly ??
+		(options.reachedEarly === true ||
+			imports.some((record) => !record.dynamicOnly && !record.resolveOnly));
 	const isAlone = !options.loaded && !maybeEarly;
 	const declaratorsByStatement = Map.groupBy(
 		writtenDeclarators,

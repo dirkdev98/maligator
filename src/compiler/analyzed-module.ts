@@ -8,7 +8,7 @@ import type { EvalScopeLayout } from "./eval-scope.ts";
 import type { ConstantExpression } from "./facts.ts";
 import type { FrontendProfile } from "./frontend-profile.ts";
 import type { FamilyBatches } from "./frontend/family-store.ts";
-import { lowerModule } from "./frontend/module.ts";
+import { lowerModuleSteps } from "./frontend/module.ts";
 import type { LowerModuleOptions } from "./frontend/module.ts";
 import { rejectionError } from "./frontend/rejection-diagnostics.ts";
 import { Rejection } from "./frontend/rejection.ts";
@@ -22,6 +22,7 @@ import type {
 	OptimizeDeclarationInputs,
 } from "./lowered-declaration.ts";
 import type { LanguageMember } from "./member-installers.ts";
+import type { ModuleLinks, ModuleGraphFacts, ModuleReach } from "./module-graph.ts";
 import type { ModuleTarget } from "./module-names.ts";
 import type { OptimizedDeclaration } from "./module-outline.ts";
 import type { NodeSurfacePlatform } from "./node-host.ts";
@@ -266,6 +267,7 @@ export interface ModuleOutline {
 	readonly topLevelAwait?: true;
 	readonly computedImports?: true;
 	readonly computedDefer?: true;
+	readonly reach?: ModuleReach;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
@@ -321,6 +323,85 @@ type AnalyzeContext = Omit<LowerModuleOptions, "frontend"> & {
 	readonly commonJSGoal?: boolean;
 };
 
+/**
+ * A module that is parsed and bound, and waits for what the graph says of it. `place` goes
+ * on once, with that; without it the module assumes what any graph could make of it.
+ */
+export interface OpenedModule<Analyzed = AnalyzedModule | Promise<AnalyzedModule>> {
+	readonly links: ModuleLinks;
+	place(facts?: ModuleGraphFacts): Analyzed;
+}
+
+/**
+ * Parses and binds a module up to its placement. A host that builds a graph reads the links
+ * of every module first, and places each one with what the whole graph says of it.
+ */
+export function openModule(
+	id: string,
+	role: ModuleRole,
+	text: string,
+	options: AnalyzeOptions,
+	frontend?: FrontendProfile,
+	context?: AnalyzeContext,
+): OpenedModule<AnalyzedModule>;
+export function openModule(
+	id: string,
+	role: ModuleRole,
+	text: string,
+	options: AnalyzeOptions,
+	frontend: FrontendProfile | undefined,
+	context: AnalyzeContext,
+	batches: FamilyBatches,
+): OpenedModule<Promise<AnalyzedModule>>;
+export function openModule(
+	id: string,
+	role: ModuleRole,
+	text: string,
+	options: AnalyzeOptions,
+	frontend?: FrontendProfile,
+	context?: AnalyzeContext,
+	batches?: FamilyBatches,
+): OpenedModule {
+	function failed(error: unknown): never {
+		if (error instanceof Rejection)
+			throw rejectionError(error, {
+				file: id,
+				text,
+				commonJS: context?.commonJSGoal ?? options.commonJS !== undefined,
+			});
+		throw error;
+	}
+	try {
+		const steps = lowerModuleSteps(
+			id,
+			role,
+			text,
+			options,
+			{ ...context, frontend },
+			batches,
+		);
+		const opened = steps.next();
+		if (opened.done) throw new Error(`${id} was lowered before it was placed`);
+		return {
+			links: opened.value,
+			place(facts) {
+				try {
+					const placed = steps.next(facts);
+					if (!placed.done) throw new Error(`${id} waits for a second placement`);
+					const lowered = placed.value;
+					return lowered instanceof Promise
+						? lowered.then((module) => analyzeInSlices(module, batches!)).catch(failed)
+						: analyzeLoweredModule(lowered);
+				} catch (error) {
+					return failed(error);
+				}
+			},
+		};
+	} catch (error) {
+		return failed(error);
+	}
+}
+
 /** Analyzes a module, reusing summaries of unchanged declarations when supplied. */
 export function analyzeModule(
 	id: string,
@@ -348,25 +429,9 @@ export function analyzeModule(
 	context?: AnalyzeContext,
 	batches?: FamilyBatches,
 ): AnalyzedModule | Promise<AnalyzedModule> {
-	function failed(error: unknown): never {
-		if (error instanceof Rejection)
-			throw rejectionError(error, {
-				file: id,
-				text,
-				commonJS: context?.commonJSGoal ?? options.commonJS !== undefined,
-			});
-		throw error;
-	}
-	try {
-		const lowerOptions = { ...context, frontend };
-		return batches === undefined
-			? analyzeLoweredModule(lowerModule(id, role, text, options, lowerOptions))
-			: lowerModule(id, role, text, options, lowerOptions, batches)
-					.then((module) => analyzeInSlices(module, batches))
-					.catch(failed);
-	} catch (error) {
-		return failed(error);
-	}
+	return batches === undefined
+		? openModule(id, role, text, options, frontend, context).place()
+		: openModule(id, role, text, options, frontend, context!, batches).place();
 }
 
 /** The module outline expects one record per pending lowering unit, in lowering order. */
