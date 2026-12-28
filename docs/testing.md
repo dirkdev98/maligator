@@ -110,8 +110,9 @@ snapshots and reporter APIs are outside this runner's supported surface.
 
 Pure tests belong under `tests/`, not beside `src/`; unit and native discovery are
 recursive and non-overlapping. Compiler tests live in `tests/compiler`, and those of the
-driver and its store in `tests/poc`, which run one at a time with `npm run
-test:unit:full-only -- tests/poc/<file>`. A package under `packages/` keeps its tests in
+driver and its store in `tests/poc`. The ones in `tests/test-suite-unit-full-only.txt` run
+one at a time with `npm run test:unit:full-only -- tests/poc/<file>`, the others with
+`npm run test:unit -- tests/poc/<file>`. A package under `packages/` keeps its tests in
 `packages/<name>/tests/` and its native tests in `packages/<name>/tests/native/`, so the
 package can be published on its own. A new native test enters the full tier by default.
 Add it to a smoke or check manifest only when its signal and runtime fit that tier's
