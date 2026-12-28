@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
+import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
@@ -12,6 +13,7 @@ import {
 	ResidentBodies,
 } from "../../src/compiler/frontend/resident.ts";
 import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
+import { sha256 } from "./program.ts";
 
 type Options = Omit<ParseOptions, "names">;
 
@@ -147,6 +149,27 @@ describe("a function that didn't change is taken over", () => {
 		const kept = "function f() { return () => { return module.require('parcel') } }";
 		expect(takenOver(`a; ${kept}`, `a.b; ${kept}`, COMMON_JS)).toBe(1);
 		expect(takenOver(`a; ${kept}`, `var require; ${kept}`, COMMON_JS)).toBe(1);
+	});
+
+	test("reused CommonJS code stops linking a request after a write to module.require", () => {
+		const kept = "exports.load = () => { return module.require('parcel'); };";
+		const before = accepted(`a; ${kept}`, { ...COMMON_JS, names: new NameTable(0) });
+		const lower = (text: string, parsed: ParsedProgram | Rejection) =>
+			lowerModule(
+				"crate.cjs",
+				"dependency",
+				text,
+				{ commonJS: [], digest: sha256 },
+				{ parsed },
+			);
+		expect(
+			lower(before.text, before.parsed).inputs.imports.map(({ require }) => require),
+		).toEqual(["parcel"]);
+
+		const after = `module.require = handler; ${kept}`;
+		const { resident, parsed } = reparsed(before, after);
+		expect(resident.counts.functions).toBe(1);
+		expect(lower(after, parsed).inputs.imports).toEqual([]);
 	});
 
 	test.for([

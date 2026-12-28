@@ -107,6 +107,10 @@ for (var index = 0; index < 3; index++) varReads.push(eval("() => index"));
 const named = function self() {
 	return eval("self = 9; typeof self");
 };
+const shadowed = function self() {
+	eval("var self = 1");
+	return self;
+};
 console.log(
 	JSON.stringify([
 		sharedState.before,
@@ -115,6 +119,7 @@ console.log(
 		reads.map((read) => read()),
 		varReads.map((read) => read()),
 		named(),
+		shadowed(),
 		argumentBinding(7),
 		nestedDeclarativeBindings(),
 		dynamicCalls(),

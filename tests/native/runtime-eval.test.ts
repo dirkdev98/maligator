@@ -415,7 +415,7 @@ export default function receiver() {
 const IMPORT_BARREL = `export { counter as current, setCounter } from "./source.mjs";
 export { default } from "./source.mjs";
 `;
-const LIVE_IMPORTS = `import receiver, { current as counter, setCounter } from "./barrel.mjs";
+const LIVE_IMPORTS = `import receiver, { setCounter } from "./barrel.mjs";
 import { pending as unfinished } from "./main.js";
 import * as source from "./source.mjs";
 
@@ -435,6 +435,8 @@ export let pending = 7;
 results.push(observe(() => eval("unfinished")));
 results.push(observe(() => eval("[counter, setCounter(3), counter]")));
 const reader = observe(() => eval("() => counter"));
+import { current as counter } from "./barrel.mjs";
+results.push(observe(() => reader()));
 setCounter(9);
 results.push(observe(() => reader()));
 results.push(observe(() => eval("receiver() === undefined")));

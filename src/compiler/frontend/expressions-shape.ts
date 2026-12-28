@@ -112,7 +112,8 @@ export function validateRegExp(pattern: string, flags: string): boolean {
 		return true;
 	} catch (error) {
 		if (!(error instanceof SyntaxError)) throw error;
-		// The production parser screens these known scripts against the host grammar with Latin.
+		// Substituting Latin lets the host check the remaining grammar when its Unicode
+		// tables lag the runtime.
 		const known = pattern.replace(NEWER_SCRIPTS, "$1Latin}");
 		if (known === pattern) throw error;
 		try {

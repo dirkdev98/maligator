@@ -72,7 +72,8 @@ test("records a created loader's literal file before a later computed builtin fa
 test("visits named factory seeds before the uses of imported factories", () => {
 	const { createdRequireSites, inputs } = load(`
 		import holder, { createRequire as make } from "node:module";
-		const first = make("/depot/first.cjs");
+		const filename = "/depot/first.cjs";
+		const first = make(filename);
 		const second = holder.createRequire("/depot/second.cjs");
 	`);
 
@@ -80,7 +81,7 @@ test("visits named factory seeds before the uses of imported factories", () => {
 		const { line, column } = locate(inputs.lineStarts, offset);
 		return `${line}:${column + 1} ${base}`;
 	});
-	expect(bases).toEqual(["4:25 /depot/second.cjs", "3:17 /depot/first.cjs"]);
+	expect(bases).toEqual(["5:25 /depot/second.cjs", "4:17 /depot/first.cjs"]);
 });
 
 test("links a guessed file through a bundler loader returned by an immediately called function", () => {
@@ -97,11 +98,14 @@ test("links a guessed file through a bundler loader returned by an immediately c
 	expect(requests).toEqual(["5:11 ./parcel.cjs"]);
 });
 
-test("locates a computed builtin lookup at the start of its call", () => {
-	const { shape } = load("consume(globalThis.process.getBuiltinModule(request));");
+test.each([
+	["consume(globalThis.process.getBuiltinModule(request));", 9],
+	["(process.getBuiltinModule)(name);", 2],
+] as const)("locates the computed builtin lookup in %s", (source, start) => {
+	const { shape } = load(source);
 	expect(
 		shape.imports.map(({ specifier, line, column }) => `${line}:${column} ${specifier}`),
-	).toEqual(sourceNodeModuleIds.map((name) => `1:9 ${name}`));
+	).toEqual(sourceNodeModuleIds.map((name) => `1:${start} ${name}`));
 });
 
 test.each([

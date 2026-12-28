@@ -36,7 +36,7 @@ export function forwardsNames(file: string): boolean {
 	return !/\.(?:m[jt]s|node)$/u.test(file);
 }
 
-/** The lexer and the parser reject source with a plain `Error` or a `SyntaxError`. */
+/** The CommonJS lexer reports unsupported syntax with a plain `Error` or `SyntaxError`. */
 function isSyntaxRejection(error: unknown): boolean {
 	return (
 		error instanceof SyntaxError ||

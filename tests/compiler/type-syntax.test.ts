@@ -1122,6 +1122,7 @@ test.each(["type Sizes = [number\n?];", "declare function pack(): void\n{ }"])(
 describe("TypeScript signatures", () => {
 	test.each([
 		"function pack(size: number): void;",
+		"export function untyped(value: string);",
 		"function* pack(): void;",
 		"const pack = 1; function pack(): void;",
 		'import { embedFile } from "maligator:assets"; embedFile(); function pack(): void;',
