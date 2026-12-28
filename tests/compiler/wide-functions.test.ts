@@ -512,6 +512,85 @@ test("a key reads the same whether a longer sum of it was followed before it or 
 	).toEqual([whole, cut]);
 });
 
+describe("a captured variable that many operations store and read", () => {
+	const unwatched = <Column extends object>(column: Column) => column;
+	/** The flow of `use`, whose closures make none of their own. */
+	const flowIn = (irs: ReadonlyArray<FamilyIr>, watch = unwatched) =>
+		describeFlow(
+			new Map<string, DeclaredFamily>(
+				irs.map((ir) => [
+					ir.name,
+					{
+						ir: watchedIr(ir, watch),
+						owner: ir.name === "use" ? null : "use",
+						revisits: ample(),
+					},
+				]),
+			),
+			() => [1, 1],
+			false,
+		);
+	const functionsIn = (source: string) =>
+		loweredAll(source).filter(({ kind }) => kind !== "module");
+
+	test.each<readonly [name: string, source: Source]>([
+		[
+			"when two of them take the value of each other",
+			(count) =>
+				`export function use(q) { let cur = null, prev = null; const get = () => cur; ${many(count, (at) => `prev = cur; cur = q(${at}, prev); if (!cur) cur = prev;`)} return [get, () => prev] }`,
+		],
+		[
+			"when each of many takes the value of the one before",
+			(count) =>
+				`export function use() { let v0 = "a"; ${many(count, (at) => `let v${at + 1};`)} return [${many(count, (at) => `() => { v${at + 1} = v${at}; globalThis[v${at + 1}] },`)}] }`,
+		],
+		[
+			"when a closure lets go of the results that it holds",
+			(count) =>
+				`export function use(q) { let cur; ${many(count, (at) => `cur = q(${at}); q(); cur.x;`)} return [() => cur, (next) => { cur = next }] }`,
+		],
+	])("is followed once %s", (_, source) => {
+		expectProportional((count) => {
+			const irs = functionsIn(source(count));
+			const looks = countLooks((watch) => void flowIn(irs, watch));
+			return looks / irs.reduce((sum, ir) => sum + sizeOf(ir), 0);
+		});
+	});
+
+	/** The keys that `use` reads of the global object, for those it knows something of. */
+	const keysOf = (body: string) =>
+		(flowIn(functionsIn(`export function use(q) { ${body} }`)).flow?.global ?? []).map(
+			([, key]) => key,
+		);
+
+	test("holds what the other one does, whichever of the two is read first", () => {
+		const stores = `let a = globalThis.one, b = globalThis.two; q(() => [a, b]); if (q()) a = b; if (q()) b = a;`;
+		const either = ["#one", "#two"];
+		expect(keysOf(`${stores} globalThis[a]; globalThis[b];`)).toEqual([either, either]);
+		expect(keysOf(`${stores} globalThis[b]; globalThis[a];`)).toEqual([either, either]);
+	});
+
+	test("holds the same after a search that ended before it knew the variable", () => {
+		const name = many(SOURCE_PATH_LENGTH - 1, (at) => `m${at}`, ".");
+		const stores = `let a = globalThis.${name}, b = a; q(() => [a, b]); if (q()) a = b; if (q()) b = a;`;
+		// Three more names are too far from the first, which leaves that key unknown.
+		expect(keysOf(`${stores} globalThis[b.x.y.z];`)).toEqual([]);
+		for (const reads of ["globalThis[b.x.y.z]; globalThis[a];", "globalThis[a];"])
+			expect(keysOf(`${stores} ${reads}`)).toEqual([[`#${name}`]]);
+	});
+
+	test("isn't lost because a value that is lost was stored in it too", () => {
+		const { flow } = flowIn(
+			functionsIn(
+				`export function use(lose, keep, q) { let read, lost; q(() => read.x); const both = lose(); read = both; lost = both; read = keep(); return () => [lost] }`,
+			),
+		);
+		const [losing, keeping] = flow!.functions!.use!.parameters!;
+		expect(losing).toBe(0);
+		expect(keeping).toEqual([["call", [], [[".", "x", 0]]]]);
+	});
+});
+
 describe("names that a module imports are looked up without going through the others", () => {
 	const exportedFunctions = (count: number) =>
 		many(count, (at) => `export function e${at}(a) { return a + ${at} }`);

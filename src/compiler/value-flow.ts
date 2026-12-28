@@ -308,8 +308,29 @@ interface Body {
 	fates?: ValueFates;
 }
 
-/** A value of one family: its number in the declaration. */
+/**
+ * A value of one family: its number in the declaration. The numbers after the last one
+ * stand for groups: all stores of a captured variable, or all reads of it. Every read
+ * leads to each store and every store to each read, so a search that lists them at each
+ * step takes time that grows with their product. It goes through a group once instead.
+ */
 type Value = number;
+
+/** What a value can be. */
+interface Answer {
+	/** Empty when nothing is stored in a variable but what was read from it. */
+	readonly found: Found;
+	/** How many values below itself it read, without end when it was refused one. */
+	readonly reach: number;
+}
+
+/** Values that all lead to each other, as far as a search knows, and so have one answer. */
+interface Ring {
+	/** Where its values start among those without an answer. */
+	readonly start: number;
+	readonly origins: Set<Origin>;
+	reach: number;
+}
 
 type Members = ReadonlyArray<readonly [name: string, value: Value]>;
 
@@ -344,6 +365,18 @@ type RawUse = UseSite &
 		| { readonly kind: ">"; readonly place: Place }
 		| { readonly kind: "!"; readonly why: string }
 	);
+
+/**
+ * A kind of use that ends a search, with what the searches before found out about it. That
+ * holds for every later one, because none of them starts while another is unfinished.
+ */
+interface Sought {
+	readonly accepts: (use: RawUse) => boolean;
+	/** The values that lead to such a use, so that reaching one ends a search as well. */
+	readonly leading: Set<Value>;
+	/** Those that lead to none, unless a search needs their other uses. */
+	readonly settled?: Set<Value>;
+}
 
 /** What the declaration does with one of its functions. */
 interface Travel {
@@ -399,11 +432,19 @@ class FlowReader {
 	readonly #accessed = new Map<ReadonlyArray<Value>, ContextIndex>();
 	readonly #contexts = new Map<Value, ReadonlySet<Value> | undefined>();
 	/** What a value can be, for one that read everything below it that it asked for. */
-	readonly #found = new Map<Value, Found>();
-	/** How many values below itself each of those read. */
-	readonly #reaches = new Map<Value, number>();
+	readonly #answers = new Map<Value, Answer>();
 	/** The same for a value that was refused one, by the value and the depth it was at. */
-	readonly #refused = new Map<number, Found>();
+	readonly #refused = new Map<number, Answer>();
+	/** The values of each group, whose numbers start at `#firstGroup`. */
+	readonly #members: Array<ReadonlyArray<Value>> = [];
+	readonly #groups = new Map<ReadonlyArray<unknown>, Value>();
+	readonly #firstGroup: Value;
+	readonly #lost: Sought = { accepts: isLost, leading: new Set() };
+	readonly #called: Sought = {
+		accepts: isCall,
+		leading: new Set(),
+		settled: new Set(),
+	};
 	/** How many values the one being followed is below the one that was asked for. */
 	#depth = 0;
 	/** How many values below itself the one being followed has read so far. */
@@ -443,6 +484,7 @@ class FlowReader {
 			this.#byName.set(name, body);
 			base += ir.length;
 		}
+		this.#firstGroup = base;
 		for (const body of this.#bodies) this.#scan(body);
 	}
 
@@ -554,9 +596,6 @@ class FlowReader {
 		return { reached, open };
 	}
 
-	/** The values that no call was found for. */
-	readonly #uncalled = new Set<Value>();
-
 	/** Whether it is called on something. Every locale method throws without a receiver. */
 	#isCalled(method: Value): boolean {
 		// Most elements are only read, which a look at their users tells without following them.
@@ -564,7 +603,7 @@ class FlowReader {
 		const own = method - body.base;
 		for (const { site } of this.#fatesIn(body).of(own))
 			if (!isPlainRead(body.ir, site, own))
-				return this.#follow([method], isCall, this.#uncalled).some(isCall);
+				return this.#follow([method], this.#called) === undefined;
 		return false;
 	}
 
@@ -814,7 +853,8 @@ class FlowReader {
 
 	/** What happens to the value that `seeds` hold, in the form of `#usesOf`. */
 	#fateOf(seeds: ReadonlyArray<Value>, depth: number, nested: boolean): Uses {
-		return this.#usesOf(this.#follow(seeds, isLost), depth, nested);
+		const uses = this.#follow(seeds, this.#lost);
+		return uses === undefined ? 0 : this.#usesOf(uses, depth, nested);
 	}
 
 	/** The form other modules see: without positions, and zero once anything is lost. */
@@ -1036,27 +1076,38 @@ class FlowReader {
 	}
 
 	/**
-	 * Every use of the value that `seeds` hold, wherever the declaration moves it. The first
-	 * one that `settles` accepts stands for all. `settled` has the values that led to none of
-	 * those before, which nothing has to follow again, and gets the ones that do so now.
+	 * Every use of the value that `seeds` hold, wherever the declaration moves it, or
+	 * undefined as soon as one of them is what is `sought`.
 	 */
+	#follow(seeds: ReadonlyArray<Value>): ReadonlyArray<RawUse>;
+	#follow(seeds: ReadonlyArray<Value>, sought: Sought): ReadonlyArray<RawUse> | undefined;
 	#follow(
 		seeds: ReadonlyArray<Value>,
-		settles?: (use: RawUse) => boolean,
-		settled?: Set<Value>,
-	): ReadonlyArray<RawUse> {
+		sought?: Sought,
+	): ReadonlyArray<RawUse> | undefined {
 		const uses: Array<RawUse> = [];
-		const seen = new Set(seeds);
-		const reach = (value: Value) => {
-			if (settled?.has(value) !== true) seen.add(value);
+		/** The values it reached, each with the one that led there. */
+		const seen = new Map<Value, Value | undefined>();
+		/** The value that leads to what is sought. */
+		let leading: Value | undefined;
+		const reachFrom = (from: Value | undefined, value: Value) => {
+			if (sought?.leading.has(value) === true) leading ??= from ?? value;
+			if (leading !== undefined) return;
+			if (seen.has(value) || sought?.settled?.has(value) === true) return;
+			seen.set(value, from);
+			// At once and not in its turn, which keeps the uses in the order of the operations.
+			for (const member of this.#membersOf(value) ?? []) reachFrom(value, member);
 		};
+		for (const seed of seeds) reachFrom(undefined, seed);
 		let described = 0;
-		for (const value of seen) {
+		for (const value of seen.keys()) {
+			if (leading !== undefined) break;
+			if (this.#membersOf(value) !== undefined) continue;
 			const body = this.#bodyOf(value);
 			const own = value - body.base;
 			const { ir } = body;
 			const fates = this.#fatesIn(body);
-			const captured = new Set<string>();
+			const reach = (next: Value) => reachFrom(value, next);
 			let isPassed = false;
 			for (const { site, slot, flags, name, operand } of fates.of(own)) {
 				const op = ir.op[site]!;
@@ -1065,18 +1116,12 @@ class FlowReader {
 				if ((flags & Fate.transfer) !== 0) {
 					if (!isPassed) for (const taker of fates.takers(own)) reach(body.base + taker);
 					isPassed = true;
-					continue;
-				}
-				if (op === Op.CaptureStore) {
+				} else if (op === Op.CaptureStore) {
 					if (slot !== "b") continue;
-					const binding = ir.bindings[ir.a[site]!]!;
-					if (captured.has(binding)) continue;
-					captured.add(binding);
-					for (const [reader, read] of this.#captures.reads(body, binding))
-						reach(reader.base + read);
-					continue;
-				}
-				if (op === Op.GetNamed)
+					const reads = this.#captures.reads(body, ir.bindings[ir.a[site]!]!);
+					if (reads.length > 0)
+						reach(this.#groupOf(reads, ([reader, read]) => reader.base + read));
+				} else if (op === Op.GetNamed)
 					uses.push({
 						body,
 						index: site,
@@ -1085,11 +1130,19 @@ class FlowReader {
 						result: body.base + site,
 					});
 				else this.#use(body, site, slot, flags, operand, uses, reach);
-				for (; settles !== undefined && described < uses.length; described++)
-					if (settles(uses[described]!)) return [uses[described]!];
+				if (sought === undefined) continue;
+				for (; described < uses.length; described++)
+					if (sought.accepts(uses[described]!)) leading ??= value;
+				if (leading !== undefined) break;
 			}
 		}
-		if (settled !== undefined) for (const value of seen) settled.add(value);
+		if (sought !== undefined && leading !== undefined) {
+			for (let at: Value | undefined = leading; at !== undefined; at = seen.get(at))
+				sought.leading.add(at);
+			return undefined;
+		}
+		const settled = sought?.settled;
+		if (settled !== undefined) for (const value of seen.keys()) settled.add(value);
 		return uses;
 	}
 
@@ -1698,8 +1751,11 @@ class FlowReader {
 		const reads = this.#sharedAccesses().contextReads.get(slot);
 		if (reads === undefined) return;
 		const { byContext, anywhere } = this.#accessesOf(reads);
-		for (const read of anywhere) reach(read);
-		for (const root of roots) for (const read of byContext.get(root) ?? []) reach(read);
+		if (anywhere.length > 0) reach(this.#groupOf(anywhere, itself));
+		for (const root of roots) {
+			const read = byContext.get(root);
+			if (read !== undefined) reach(this.#groupOf(read, itself));
+		}
 	}
 
 	/** Whether `arguments` reads and writes what one of these contexts holds. */
@@ -1751,6 +1807,26 @@ class FlowReader {
 		return found;
 	}
 
+	/** The number that stands for all of `accesses`, a list that is the same one each time. */
+	#groupOf<Access>(
+		accesses: ReadonlyArray<Access>,
+		valueOf: (access: Access) => Value,
+	): Value {
+		if (accesses.length === 1) return valueOf(accesses[0]!);
+		let group = this.#groups.get(accesses);
+		if (group === undefined) {
+			group = this.#firstGroup + this.#members.length;
+			this.#members.push(accesses.map(valueOf));
+			this.#groups.set(accesses, group);
+		}
+		return group;
+	}
+
+	/** Nothing for the number of a single value. */
+	#membersOf(value: Value): ReadonlyArray<Value> | undefined {
+		return value < this.#firstGroup ? undefined : this.#members[value - this.#firstGroup];
+	}
+
 	/** The values a copy or a captured binding passes on. */
 	#inputsOf(body: Body, index: number): ReadonlyArray<Value> | undefined {
 		const { ir, base } = body;
@@ -1758,10 +1834,11 @@ class FlowReader {
 			const found = this.#sourcesIn(body).of(index);
 			return found.unknown ? undefined : found.members.map(({ site }) => base + site);
 		}
-		if (ir.op[index] === Op.CaptureRead)
-			return this.#captures
-				.writes(body, ir.bindings[ir.a[index]!]!)
-				.map(({ body, value }) => body.base + value);
+		if (ir.op[index] === Op.CaptureRead) {
+			const writes = this.#captures.writes(body, ir.bindings[ir.a[index]!]!);
+			if (writes.length === 0) return [];
+			return [this.#groupOf(writes, ({ body, value }) => body.base + value)];
+		}
 		return undefined;
 	}
 
@@ -1780,50 +1857,102 @@ class FlowReader {
 			return UNKNOWN;
 		}
 		const left = SOURCE_PATH_LENGTH - this.#depth;
-		const reach = this.#reaches.get(value);
-		if (reach !== undefined && reach <= left) {
-			this.#reach = Math.max(this.#reach, reach + 1);
-			return this.#found.get(value)!;
+		let answer = this.#answerOf(value, left);
+		if (answer === undefined) {
+			const outer = this.#reach;
+			this.#depth++;
+			answer = this.#read(value, left);
+			this.#depth--;
+			this.#reach = outer;
 		}
-		const place = value * (SOURCE_PATH_LENGTH + 1) + left;
-		const refused = this.#refused.get(place);
-		if (refused !== undefined) {
-			this.#reach = Infinity;
-			return refused;
-		}
-		const outer = this.#reach;
-		this.#reach = 0;
-		this.#depth++;
-		const found = this.#read(value);
-		this.#depth--;
-		const own = this.#reach;
-		if (own === Infinity) this.#refused.set(place, found);
-		else {
-			this.#found.set(value, found);
-			this.#reaches.set(value, own);
-		}
-		this.#reach = Math.max(outer, own + 1);
-		return found;
+		this.#reach = Math.max(this.#reach, answer.reach + 1);
+		// Nothing stores to a binding that only unseen code sets.
+		return answer.found.length === 0 ? UNKNOWN : answer.found;
 	}
 
-	#read(value: Value): Found {
+	/** What is known of a value for a search that may go `left` values further. */
+	#answerOf(value: Value, left: number): Answer | undefined {
+		const answer = this.#answers.get(value);
+		return answer !== undefined && answer.reach <= left
+			? answer
+			: this.#refused.get(placeOf(value, left));
+	}
+
+	/** Files the answer that `values` share for the searches it holds for. */
+	#keep(values: ReadonlyArray<Value>, left: number, answer: Answer): Answer {
+		for (const value of values)
+			if (answer.reach === Infinity) this.#refused.set(placeOf(value, left), answer);
+			else this.#answers.set(value, answer);
+		return answer;
+	}
+
+	/**
+	 * Answers a value and every value that passes something on to it, all of which the
+	 * search may follow equally far. Those that lead to each other hold the same, so they
+	 * share an answer: one search per value would go through all of them each time.
+	 *
+	 * The search is depth first and closes a ring once nothing in it leads further back
+	 * (Gabow's algorithm). It keeps its own stack, since copies make chains of any length.
+	 */
+	#read(value: Value, left: number): Answer {
+		this.#reach = 0;
 		const first = this.#originsAt(value);
-		if (first.length === 1 && typeof first[0] === "string") return [first[0]];
-		const origins = new Set<Origin>();
-		const seen = new Set([value]);
-		for (const next of seen) {
-			const found = next === value ? first : this.#originsAt(next);
-			for (const entry of found)
-				if (typeof entry === "number") seen.add(entry);
-				else origins.add(entry);
-			if (origins.size > SOURCE_ALTERNATIVES || origins.has(Known.unknown))
-				return UNKNOWN;
+		if (first.length === 1 && typeof first[0] === "string")
+			return this.#keep([value], left, { found: [first[0]], reach: this.#reach });
+		/** The values without an answer, each of which leads to the one that is followed. */
+		const open: Array<Value> = [];
+		const places = new Map<Value, number>();
+		const path: Array<{ entries: Iterator<Origin | Value>; readonly place: number }> = [];
+		const rings: Array<Ring> = [];
+		const enter = (entered: Value, entries: ReadonlyArray<Origin | Value>) => {
+			const place = open.length;
+			places.set(entered, place);
+			open.push(entered);
+			path.push({ entries: entries.values(), place });
+			rings.push({ start: place, origins: new Set(), reach: this.#reach });
+		};
+		enter(value, first);
+		for (;;) {
+			const { entries, place } = path.at(-1)!;
+			let ring = rings.at(-1)!;
+			const entry = entries.next();
+			if (entry.done === true) {
+				path.pop();
+				if (ring.start !== place) continue;
+				rings.pop();
+				const answer = this.#keep(open.splice(place), left, {
+					found: [...ring.origins].sort(),
+					reach: ring.reach,
+				});
+				if (rings.length === 0) return answer;
+				ring = rings.at(-1)!;
+				join(ring, answer.found, answer.reach);
+			} else if (typeof entry.value === "string") ring.origins.add(entry.value);
+			else {
+				const known = this.#answerOf(entry.value, left);
+				const back = places.get(entry.value);
+				if (known !== undefined) join(ring, known.found, known.reach);
+				else if (back === undefined) {
+					this.#reach = 0;
+					enter(entry.value, this.#originsAt(entry.value));
+				} else
+					while (ring.start > back) {
+						const { origins, reach } = rings.pop()!;
+						ring = rings.at(-1)!;
+						join(ring, origins, reach);
+					}
+			}
+			if (ring.origins.size > SOURCE_ALTERNATIVES || ring.origins.has(Known.unknown))
+				return this.#keep(open, left, {
+					found: UNKNOWN,
+					reach: rings.reduce((most, { reach }) => Math.max(most, reach), 0),
+				});
 		}
-		// Nothing stores to a binding that only unseen code sets.
-		return origins.size === 0 ? UNKNOWN : [...origins].sort();
 	}
 
 	#originsAt(value: Value): ReadonlyArray<Origin | Value> {
+		const members = this.#membersOf(value);
+		if (members !== undefined) return members;
 		const body = this.#bodyOf(value);
 		const index = value - body.base;
 		const local = this.#sourcesIn(body).of(index);
@@ -2010,7 +2139,10 @@ class FlowReader {
 		const { byContext, anywhere } = this.#accessesOf(stores);
 		if (anywhere.length > 0) return UNKNOWN;
 		const values: Array<Value> = [];
-		for (const root of roots) values.push(...(byContext.get(root) ?? []));
+		for (const root of roots) {
+			const stored = byContext.get(root);
+			if (stored !== undefined) values.push(this.#groupOf(stored, itself));
+		}
 		return values.length > 0 ? values : UNKNOWN;
 	}
 
@@ -2023,6 +2155,11 @@ class FlowReader {
 		const seen = new Set([array]);
 		const literals: Array<Value> = [];
 		for (const value of seen) {
+			const members = this.#membersOf(value);
+			if (members !== undefined) {
+				for (const member of members) seen.add(member);
+				continue;
+			}
 			const body = this.#bodyOf(value);
 			const index = value - body.base;
 			const inputs =
@@ -2283,6 +2420,20 @@ function isLost(use: RawUse): boolean {
 		default:
 			return false;
 	}
+}
+
+/** The number of a value for a search that may go `left` values below it. */
+function placeOf(value: Value, left: number): number {
+	return value * (SOURCE_PATH_LENGTH + 1) + left;
+}
+
+function itself(value: Value): Value {
+	return value;
+}
+
+function join(ring: Ring, origins: Iterable<Origin>, reach: number): void {
+	for (const origin of origins) ring.origins.add(origin);
+	ring.reach = Math.max(ring.reach, reach);
 }
 
 function isUnread(uses: Uses): boolean {
