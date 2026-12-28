@@ -1327,7 +1327,7 @@ describe("functions nested deeper than their names say", () => {
 		let made = evaluated(candidate!, []);
 		const levels: Array<unknown> = [];
 		while (typeof made === "function") {
-			const [level, next] = made() as [unknown, unknown];
+			const [level, next] = (made as () => [unknown, unknown])();
 			levels.push(level);
 			made = next;
 		}
