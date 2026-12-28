@@ -227,7 +227,7 @@ const inWaiting = runInContext("(script) => (0, eval)(script)", waiting) as (
 	script: string,
 ) => unknown;
 
-/** What the records of a program do, straight from the frontend `lower`. */
+/** The observable trace of a program evaluated from its lowered records. */
 export function traceOfRecords(goal: RunningGoal, source: string): ReadonlyArray<string> {
 	const isFunction = goal === "function" || goal === "suspending";
 	const isScript = isFunction || goal === "script";

@@ -859,7 +859,7 @@ test("keys that only differ in half of a surrogate pair give their functions oth
 describe("a `require` that a function makes", () => {
 	const BEFORE =
 		'import { createRequire } from "node:module";\nimport * as m from "node:module";\n';
-	/** How many calls get the file that their `require` looks from, once both frontends agree. */
+	/** How many calls get the file that their `require` looks from. */
 	const attached = (body: string, around: Surroundings) => {
 		const source = `function f(p) { ${body} }`;
 		const [{ families }] = loweredFunctions(source, MODULE, around) as [Lowered];

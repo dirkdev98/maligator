@@ -22,6 +22,7 @@ import {
 } from "../../src/compiler/frontend/syntax-checks.ts";
 import { isTypeScript, MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
+import { ModuleLoader } from "../../src/compiler/module-loader.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 
 type Goal = "module" | "commonjs" | "sloppy" | "strict";
@@ -884,6 +885,44 @@ describe("a file that a running program loads", () => {
 		expect(() => files.analyze("app/panel.js", path, text, POLICY, true)).toThrow(
 			/^app\/panel\.js:1:\d+: unsupported CommonJS module syntax: /,
 		);
+	});
+
+	test("links a CommonJS re-export from TypeScript that fails to parse", () => {
+		const files = new Map([
+			[
+				"/app/panel.cjs",
+				'if (false) module.exports = require("./bad.cts"); exports.real = 1;',
+			],
+			["/app/bad.cts", "const bad: = 3; exports.ghost = 1;"],
+			["/app/main.mjs", 'import { ghost } from "./panel.cjs"; console.log(ghost);'],
+		]);
+		const loader = new ModuleLoader(
+			{
+				program: () => ({
+					...POLICY,
+					conditions: [],
+					files: [],
+					packages: ["/app/launcher.mjs", "", undefined],
+					entry: "/app/launcher.mjs",
+					executable: "/app/launcher",
+				}),
+				directory: () => "/app/",
+				probe: (file) =>
+					files.has(file)
+						? ["file", file]
+						: file === "/app"
+							? ["directory", file]
+							: ["missing"],
+				read: (file) => files.get(file),
+				readManifest: () => [undefined],
+				embedded: () => undefined,
+				builtin: () => undefined,
+				exports: () => [],
+				globalPaths: () => [],
+			},
+			new LoadedFiles(),
+		);
+		expect(loader.load("./main.mjs", "file:///app/launcher.mjs", "", 0)[0]).toBe(0);
 	});
 
 	test("gives the JavaScript in it for the search for the names that it exports", () => {

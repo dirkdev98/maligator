@@ -82,11 +82,30 @@ test("a logical assignment counts the write in its own value", () => {
 	]);
 });
 
-test("enum folding fills the exported cell before unrelated code can read it", () => {
+test("enum folding publishes the exported member before the module runs", () => {
 	const source = "export var Shade = (x => { x.Dark = 'dark'; return x; })(Shade || {});";
-	const options = { digest: sha256 };
-	const actual = lowerModule("shade.mjs", "dependency", source, options);
-	expect(actual.moduleTarget("Shade")).toMatchObject({ kind: "moduleCell" });
+	const module = lowerModule("shade.mjs", "dependency", source, { digest: sha256 });
+	expect(analyzeLoweredModule(module).outline.objects).toMatchObject([
+		{
+			name: "Shade",
+			early: true,
+			fields: [["Dark", { kind: "literal", value: { kind: "string", value: "dark" } }]],
+		},
+	]);
+});
+
+test.each([
+	["a call in the body", "x => { x.stamp(); x.Dark = 'dark'; return x; }"],
+	["a compound assignment", "x => { x.Dark += 'dark'; return x; }"],
+	["a nested block", "x => { { x.Dark = 'dark'; } return x; }"],
+	["an empty statement", "x => { x.Dark = 'dark'; ; return x; }"],
+	["an async initializer", "async x => { x.Dark = 'dark'; return x; }"],
+])("keeps the enum initializer call with %s", (_, initializer) => {
+	const source = `export var Shade = (${initializer})(Shade || {});`;
+	const module = lowerModule("shade.mjs", "dependency", source, { digest: sha256 });
+	const body = module.declarations.find(({ name }) => name === "<module>")!;
+	const { ir } = body.families.get(body.name)!;
+	expect(ir.op.some((op) => op === Op.Call || op === Op.CallValue)).toBe(true);
 });
 
 test("an enum in a cycle publishes a late numeric table", () => {

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import { traceOfRecords } from "../../scripts/fuzz/running.ts";
-import { PositionName } from "../../src/compiler/abi.ts";
 import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
@@ -595,15 +594,16 @@ test("a block function with a parameter's name does not replace the parameter", 
 	expect(evaluated(loweredFunctions(source)[0]!, [9])).toBe(9);
 });
 
-test("a compound write keeps the written CommonJS request", () => {
-	const source = 'require += extra; require("./tray.cjs");';
-	expect(requests("commonjs", source)).toEqual(["./tray.cjs"]);
+test("guesses a CommonJS request from a parameter after a compound write to require", () => {
+	const source = 'require += extra; function pack(require) {require("./tray.cjs");}';
+	expect(outlineOf("commonjs", source).imports).toMatchObject([
+		{ require: "./tray.cjs", guessed: true },
+	]);
 });
 
-test("a loader called as an assignment target contributes its written request", () => {
-	const source =
-		'const open = require("node:module").createRequire(__filename); open("./tray.cjs") = 1;';
-	expect(requests("commonjs", source)).toEqual(["node:module", "./tray.cjs"]);
+test("links source builtins for a loader created in an assignment target", () => {
+	const source = 'require("module").createRequire(__filename) = 1;';
+	expect(requests("commonjs", source)).toEqual(["module", ...sourceNodeModuleIds]);
 });
 
 test("a worker request points past the grouping around URL", () => {
@@ -613,12 +613,22 @@ test("a worker request points past the grouping around URL", () => {
 	]);
 });
 
-test("a grouped module.require tag records its name at the opening parenthesis", () => {
+test("locates a worker request at the start of a grouped require", () => {
+	const source = 'pack((require).resolve("./tray.cjs"), import.meta);';
+	expect(outlineOf("module", source).workerRequests).toEqual([
+		{ line: 1, column: 7, specifier: "../tray.cjs", from: "module" },
+	]);
+});
+
+test("locates a grouped module.require tag's template object at the start of module", () => {
 	const source = "(module.require)`./tray.cjs`;";
-	const declaration = compileSource("commonjs", source).declarations.find(
-		({ name }) => name === "<commonjs>",
-	)!;
-	expect([...declaration.names[PositionName.called]]).toEqual([[0, "require"]]);
+	const wrapper = familiesOf("commonjs", source).get("<commonjs>")!;
+	const sites = Array.from(wrapper.op).flatMap((op, index) =>
+		op === Op.Runtime && RUNTIME[wrapper.a[index]!]?.name === "templateObject"
+			? [wrapper.position[index]]
+			: [],
+	);
+	expect(sites).toEqual([1]);
 });
 
 test("a dynamic module request points at the beginning of its argument", () => {
@@ -629,9 +639,10 @@ test("a dynamic module request points at the beginning of its argument", () => {
 });
 
 test("a lexical undefined binding does not suppress a reachable locked write", () => {
-	const source = "let undefined = 0; if (Math.random !== undefined) Math.random = patch;";
+	const source =
+		"let undefined = Math.random; if (Math.random === undefined) Math.random = patch;";
 	expect(outlineOf("module", source).lockedWrites).toEqual([
-		{ line: 1, column: 51, target: "Math.random" },
+		{ line: 1, column: 61, target: "Math.random" },
 	]);
 });
 
@@ -641,9 +652,10 @@ test("a same-name catch var writes the catch binding and leaves the outer var al
 	expect(evaluated(loweredFunctions(source, SLOPPY)[0]!, [])).toEqual([2, 4]);
 });
 
-test("the words import and meta do not allocate import.meta", () => {
-	const source = 'import "./tray.mjs"; export const meta = 1;';
-	expect(outlineOf("module", source).importMetaSpecifiers).toBeUndefined();
+test("separate import and meta tokens do not introduce a worker request", () => {
+	const source =
+		'import "./tray.mjs"; export const meta = 1; require.resolve("./tray.cjs");';
+	expect(outlineOf("module", source).workerRequests).toBeUndefined();
 });
 
 test("a method in a grouped optional call sees its class binding", () => {
@@ -701,12 +713,11 @@ test("a call before a lexical eval is initialized throws a reference error", () 
 	]);
 });
 
-test("a CommonJS body begins at its leading call when a function shadows a wrapper parameter", () => {
+test("a closure captures a hoisted function that shadows the wrapper's module by value", () => {
 	const source = "pack(); function module() {} function pack() { return module; }";
-	const wrapper = compileSource("commonjs", source).declarations.find(
-		({ name }) => name === "<commonjs>",
-	)!;
-	expect(wrapper.start).toBe(0);
+	const pack = familiesOf("commonjs", source).get("<commonjs>/pack")!;
+	expect(pack.bindings).toEqual(["module"]);
+	expect(cellsRead(pack)).toEqual([]);
 });
 
 test("an overwritten strict-script function cannot start a host module", () => {
