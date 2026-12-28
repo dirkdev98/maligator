@@ -16,8 +16,8 @@ let identity: string | undefined;
 export const RELEASED_SOURCE_ROOT = "/maligator";
 
 /**
- * The producer identity in every record key: the bytes of every first-party module
- * the compiler, driver and store load, and the parsers' bytes. Keys change when any
+ * The producer identity in every record key covers the source and dependencies of the
+ * compiler, driver and store. Keys change when any
  * of those inputs change, so the build discards older producer records.
  * A compiled driver returns the identity its build embedded, that of the sources it
  * was compiled from, since an installed copy has none to hash. On Node it is computed
@@ -90,7 +90,7 @@ const LINKER_PINS = path.join("src", "linker-release.ts");
  * directories and everything they import, so a shared contract they load outside
  * those directories cannot fall out of the key. Compiler code names its modules with
  * literal specifiers; a computed one would escape this walk.
- * Package imports and the parsers resolve from the checkout with Node's conditions, never
+ * Package imports resolve from the checkout with Node's conditions, never
  * from the running compiler, so any compiler hashes a checkout alike.
  */
 export function hashCompilerSources(checkout = repositoryRoot): string {
@@ -125,9 +125,6 @@ export function hashCompilerSources(checkout = repositoryRoot): string {
 		}
 	}
 	const parts = [...digests.keys()].sort().flatMap((file) => [file, digests.get(file)!]);
-	const meriyah = imports.resolve(path.join(root, "package.json"), "meriyah", inputs);
-	if (meriyah === undefined) throw new Error(`cannot find meriyah from ${root}`);
-	parts.push("meriyah", sha256(readFileSync(meriyah)));
 	return sha256(parts.join("\n"));
 }
 

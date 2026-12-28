@@ -14,7 +14,7 @@ export interface JumpTarget {
  * through exceptional edges, and it takes the pending exception. An explicit throw
  * jumps to `entry` with its value directly.
  */
-export type Protection = CatchProtection | FinallyProtection;
+type Protection = CatchProtection | FinallyProtection;
 
 /** Innermost handler last. Allocate the stack when the first handler opens. */
 export type ProtectionStack = Array<Protection>;

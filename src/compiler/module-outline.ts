@@ -24,7 +24,7 @@ export interface ModuleOutlineUnit {
 	optimized: OptimizedDeclaration | undefined;
 }
 
-export interface ModuleOutlineFinalization<Unit extends ModuleOutlineUnit> {
+interface ModuleOutlineFinalization<Unit extends ModuleOutlineUnit> {
 	readonly shape: ModuleShape;
 	readonly text: string;
 	readonly units: ReadonlyArray<Unit>;

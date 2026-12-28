@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compilerIdentity, hashCompilerSources } from "../src/driver/identity.ts";
+import { hashCompilerSources } from "../src/driver/identity.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 
@@ -33,7 +33,6 @@ describe("compiler identity", () => {
 			{ encoding: "utf8" },
 		).trim();
 
-	/** A copy of the checkout whose meriyah parser is its own, the other packages linked. */
 	beforeAll(() => {
 		checkout = mkdtempSync(path.join(tmpdir(), "mal-compiler-identity-"));
 		for (const directory of ["src", "contracts"])
@@ -48,8 +47,7 @@ describe("compiler identity", () => {
 		for (const entry of readdirSync(path.join(repositoryRoot, "node_modules"))) {
 			const from = path.join(repositoryRoot, "node_modules", entry);
 			const to = path.join(checkout, "node_modules", entry);
-			if (entry === "meriyah") cpSync(from, to, { recursive: true });
-			else symlinkSync(from, to);
+			symlinkSync(from, to);
 		}
 	});
 	afterAll(() => rmSync(checkout, { recursive: true, force: true }));
@@ -63,14 +61,14 @@ describe("compiler identity", () => {
 		expect(identity()).not.toBe(before);
 	});
 
-	it("is what another checkout computes for itself when this compiler hashes it, parsers included", () => {
-		for (const file of [
-			"src/compiler/compact-type-strip.ts",
-			"node_modules/meriyah/dist/meriyah.mjs",
-		])
-			appendFileSync(path.join(checkout, file), "\n// edited\n");
+	it("hashes another checkout's parser sources the same way as that checkout", () => {
+		const before = identity();
+		appendFileSync(
+			path.join(checkout, "src/compiler/frontend/scanner.ts"),
+			"\n// edited\n",
+		);
 		const hashed = hashCompilerSources(checkout);
-		expect(hashed).not.toBe(compilerIdentity());
+		expect(hashed).not.toBe(before);
 		expect(hashed).toBe(identity());
 	});
 

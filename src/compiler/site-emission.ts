@@ -5,7 +5,7 @@ import type { ModuleCell } from "./module-names.ts";
 import { emitRuntime } from "./ssa.ts";
 import type { SsaBuilder } from "./ssa.ts";
 
-export interface CachedSite {
+interface CachedSite {
 	readonly cell: ModuleCell;
 	readonly position: number;
 	readonly result: number;

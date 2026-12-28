@@ -30,7 +30,7 @@ export function jsonErrorOffset(
 }
 
 /** Locates the first invalid token after JSON.parse has rejected the input. */
-export function invalidJsonOffset(text: string): number {
+function invalidJsonOffset(text: string): number {
 	const closers: Array<string> = [];
 	let expected: "value" | "element" | "key" | "member" | "colon" | "separator" = "value";
 	for (let offset = 0; ;) {

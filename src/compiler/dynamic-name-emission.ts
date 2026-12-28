@@ -8,7 +8,7 @@ export interface EnvironmentReference {
 	readonly receiver: number | undefined;
 }
 
-export interface EnvironmentRecord<Location> {
+interface EnvironmentRecord<Location> {
 	readonly at: Location;
 	readonly isObject: boolean;
 }
@@ -66,21 +66,21 @@ export function resolveEnvironmentReference<Location>(
 	};
 }
 
-export function branchEnvironment(
+function branchEnvironment(
 	builder: SsaBuilder,
 	reference: EnvironmentReference | undefined,
 	position: number,
 	hit: (binding: EnvironmentReference) => number,
 	miss: () => number,
 ): number;
-export function branchEnvironment(
+function branchEnvironment(
 	builder: SsaBuilder,
 	reference: EnvironmentReference | undefined,
 	position: number,
 	hit: (binding: EnvironmentReference) => void,
 	miss: () => void,
 ): void;
-export function branchEnvironment(
+function branchEnvironment(
 	builder: SsaBuilder,
 	reference: EnvironmentReference | undefined,
 	position: number,

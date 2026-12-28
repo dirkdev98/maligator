@@ -1234,7 +1234,6 @@ test.each([
 	"node_modules/send/index.js",
 	"tests/fixtures/express-5/app.js",
 	"node_modules/marked/lib/marked.esm.js",
-	"node_modules/meriyah/dist/meriyah.mjs",
 ])("every family of %s gets the answers of a fresh computation", (file) => {
 	const module = analyzeModule(
 		file,

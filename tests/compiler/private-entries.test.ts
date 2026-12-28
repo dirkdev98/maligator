@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { parseModule } from "meriyah";
 import { describe, expect, test } from "vitest";
+import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { EntryContradiction, privateEntries } from "../../src/compiler/entries.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { LimitsName } from "../../src/compiler/limits.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { checkEntries } from "../../src/compiler/plan.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { Type } from "../../src/compiler/value-types.ts";
+import { parsed } from "./frontend-testing.ts";
 import { analyzeProgram, planUse, repositoryRoot } from "./program.ts";
 
 /**
@@ -122,12 +122,10 @@ describe("functions that call each other start with every entry", () => {
 			"tests/local/recursive-fast-entry-cycle.mjs",
 		);
 		const source = readFileSync(fixture, "utf8");
-		const declarations = parseModule(source, { ranges: true }).body.filter(
-			({ type }) => type === "FunctionDeclaration",
-		);
-		expect(declarations).toHaveLength(2);
-		const [firstStart, firstEnd] = declarations[0]!.range!;
-		const [secondStart, secondEnd] = declarations[1]!.range!;
+		const { functions } = parsed(source);
+		expect(functions).toHaveLength(2);
+		const [{ start: firstStart, end: firstEnd }, { start: secondStart, end: secondEnd }] =
+			[functions[0]!, functions[1]!];
 		const reordered =
 			source.slice(0, firstStart) +
 			source.slice(secondStart, secondEnd) +

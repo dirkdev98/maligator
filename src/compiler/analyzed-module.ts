@@ -12,7 +12,7 @@ import { lowerCandidateModule } from "./frontend/module.ts";
 import type { CandidateOptions } from "./frontend/module.ts";
 import { Rejection } from "./frontend/rejection.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
-import type { FamilyIr, FamilyKind, PositionTable } from "./ir.ts";
+import type { FamilyIr, PositionTable } from "./ir.ts";
 import type { LimitsName } from "./limits.ts";
 import type { LockedWrite } from "./locked-write-policy.ts";
 import { optimizeDeclaration } from "./lowered-declaration.ts";
@@ -156,7 +156,7 @@ export type UseAt = readonly [line: number, column: number, why?: string];
 export interface FamilySummary {
 	readonly name: string;
 	readonly symbol: string;
-	readonly kind: FamilyKind;
+	readonly kind: FamilyIr["kind"];
 	/** The family that creates this closure, or null. */
 	readonly owner: string | null;
 	readonly exported: boolean;
