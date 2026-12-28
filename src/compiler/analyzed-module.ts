@@ -48,8 +48,6 @@ export interface AnalyzeOptions {
 	readonly evalPolicy?: Exclude<EvalPolicy, false>;
 	readonly commonJS?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
-	/** An import cycle can call its functions before it runs, although it imports nothing. */
-	readonly reachedEarly?: boolean;
 	/**
 	 * Compiles Script text supplied at runtime, with a launcher that returns its
 	 * completion value. A direct eval carries the caller's static layout.
@@ -77,12 +75,6 @@ export interface AnalyzeOptions {
 	readonly limits?: LimitsName;
 	/** The symbols of private entries to do without, which an `EntryContradiction` named. */
 	readonly contradicted?: ReadonlyArray<string>;
-	/**
-	 * Called once the module is parsed and its imports, exports and constants are
-	 * known, before any declaration is lowered, so a host can act on them while the
-	 * bulk of the work runs.
-	 */
-	readonly onShape?: (shape: ModuleShape) => void;
 }
 
 export interface ImportRecord {

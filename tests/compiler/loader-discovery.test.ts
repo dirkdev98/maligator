@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { ModuleShape } from "../../src/compiler/analyzed-module.ts";
+import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { lowerModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
@@ -12,17 +12,12 @@ import { sha256 } from "./program.ts";
 
 function load(source: string, commonJS = false, aliases?: RequestAliases) {
 	const id = commonJS ? "parcel.cjs" : "parcel.mjs";
-	let shape: ModuleShape | undefined;
 	const result = lowerModule(id, "dependency", source, {
 		digest: sha256,
 		commonJS: commonJS ? [] : undefined,
 		aliases,
-		onShape: (value) => {
-			shape = value;
-		},
 	});
-	if (shape === undefined) throw new Error("Missing module shape");
-	return { ...result, shape };
+	return { ...result, shape: analyzeLoweredModule(result).outline };
 }
 
 test("ordinary CommonJS never allocates a loader flow", () => {

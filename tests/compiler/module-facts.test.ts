@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
+import { analyzeLoweredModule, openModule } from "../../src/compiler/analyzed-module.ts";
 import { BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
 import {
 	functionMentions,
@@ -119,9 +119,12 @@ test.each([
 test("an enum in a cycle publishes a late numeric table", () => {
 	const source =
 		"export var Shade = (x => { x[x.Dark = 0] = 'Dark'; return x; })(Shade || {});";
-	const options = { digest: sha256, reachedEarly: true };
-	const actual = lowerModule("shade.mjs", "dependency", source, options);
-	expect(actual.inputs.lateTables).toContain("Shade");
+	const actual = openModule("shade.mjs", "dependency", source, { digest: sha256 }).place({
+		reachedEarly: true,
+	});
+	expect(actual.outline.objects).toContainEqual(
+		expect.objectContaining({ name: "Shade", late: true }),
+	);
 });
 
 test("makes a no-substitution template available as a module constant", () => {

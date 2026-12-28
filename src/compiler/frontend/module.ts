@@ -722,10 +722,10 @@ export function* lowerModuleSteps(
 	for (const slot of program.capturedSlots) inFunctions[reader.bindingNumber(slot)] = 1;
 	for (const { mentions } of placedFacts)
 		for (const name of mentions.names) inFunctions[name] = 1;
+	// Without a sealed graph, a load from this module may lead back to it before evaluation.
 	const maybeEarly =
 		graphFacts?.reachedEarly ??
-		(options.reachedEarly === true ||
-			imports.some((record) => !record.dynamicOnly && !record.resolveOnly));
+		imports.some((record) => !record.dynamicOnly && !record.resolveOnly);
 	const isAlone = !options.loaded && !maybeEarly;
 	const declaratorsByStatement = Map.groupBy(
 		writtenDeclarators,
@@ -1676,7 +1676,6 @@ export function* lowerModuleSteps(
 		if (context.frontend !== undefined)
 			context.frontend.bodies().reboundBodies += reboundAmong(context.before, written);
 	}
-	options.onShape?.(shape);
 	lap?.("identify");
 	const work = { declarations: 0, families: 0 };
 	const verification: Array<{
