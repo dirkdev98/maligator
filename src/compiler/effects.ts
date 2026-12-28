@@ -246,6 +246,15 @@ export function mayReenter(ir: Pick<FamilyIr, "op" | "a">, index: number): boole
 }
 
 /**
+ * Whether the code of operation `index` may give a handler an exception before it runs any
+ * code of the program. Lack of memory doesn't count, unlike for `mayThrow`: that ends the
+ * program with a completion no handler takes.
+ */
+export function mayRaise(ir: Pick<FamilyIr, "op" | "a">, index: number): boolean {
+	return (codeEffects(ir, index) & Effect.throws) !== 0;
+}
+
+/**
  * Whether an activation polls for a waiting collection when it returns. Entries and
  * loop headers poll already, but a deep recursion that unwinds reaches neither, so the
  * garbage its frames make on the way up would grow with its depth and its data. An

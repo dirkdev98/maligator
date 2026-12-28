@@ -16,7 +16,7 @@ import {
 	READ_CONTEXT,
 	toGraph,
 } from "../../src/compiler/ir.ts";
-import type { FamilyIr } from "../../src/compiler/ir.ts";
+import type { FamilyIr, Graph } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
@@ -362,43 +362,113 @@ export class Derived extends Base {
 
 // The key of the static field runs while the class has no value yet, so the name of the
 // class lives in a context, and the class is written there before its method is stored.
-const NAMED_EARLY = `export class Early {
+const NAMED_EARLY = `class Early {
 	#m() { return 7; }
 	f = this.#m();
+	static size = limit;
 	static [(() => { try { return Early.name; } catch { return "early"; } })()] = 1;
 }`;
+// A binding that is assigned is read from its cell, which throws while it has no value.
+const LIMIT = "let limit = 3; export function grow() { limit++; }";
+const UNPROTECTED = `${LIMIT} export ${NAMED_EARLY}`;
+const PROTECTED = `${LIMIT}
+export function make() { try { ${NAMED_EARLY} return Early; } catch (error) { return error; } }`;
 
-test("checked compilation accepts a class that the context of its name holds before its private method is stored", () => {
+function checked(source: string) {
 	checkAnswers(true);
 	try {
-		expect(() => analyze(NAMED_EARLY)).not.toThrow();
+		return analyze(source);
 	} finally {
 		checkAnswers(false);
 	}
+}
+
+test("checked compilation accepts a class that the context of its name holds before its private method is stored", () => {
+	expect(() => checked(UNPROTECTED)).not.toThrow();
 });
 
-test("checked compilation rejects a call that can read a class from its context before its private method is stored", () => {
-	const module = analyze(NAMED_EARLY);
+test("checked compilation accepts such a class where only a failed allocation could reach a handler before the store", () => {
+	expect(() => checked(PROTECTED)).not.toThrow();
+});
+
+test.each([
+	[
+		"try",
+		"export function make() { try { CLASS return C; } catch (error) { return error; } }",
+	],
+	["an async function", "export async function make() { CLASS return C; }"],
+	["a module that awaits", "await 0; CLASS export { C };"],
+])("checked compilation accepts a class with a private method in %s", (_, around) => {
+	const source = around.replace("CLASS", "class C { #m() { return 7; } f = this.#m(); }");
+	expect(() => checked(source)).not.toThrow();
+});
+
+/** Checks the family `maker` of `source` after `change` reordered what it does. */
+function checkReordered(source: string, maker: string, change: (graph: Graph) => void) {
+	const module = analyze(source);
 	const names = module.outline.families.map(({ name }) => name);
-	const graph = toGraph(module.family(MODULE_BODY));
-	const first = (name: RuntimeName) =>
-		graph.op.findIndex(
-			(op, site) => op === Op.Runtime && graph.a[site] === runtime(name),
-		);
-	const call = graph.op.indexOf(Op.CallValue);
-	const key = first("key");
-	const held = first("initializeContext");
-	const block = graph.blocks.find((block) => block.includes(held))!;
-	for (const moved of [call, key]) block.splice(block.indexOf(moved), 1);
-	block.splice(block.indexOf(held) + 1, 0, call, key);
-	const maker = compact(graph);
-	FamilyAnalysis.verify(maker);
+	const graph = toGraph(module.family(maker));
+	change(graph);
+	const reordered = compact(graph);
+	FamilyAnalysis.verify(reordered);
 	const families = new Map(
-		names.map((name) => [name, name === maker.name ? maker : module.family(name)]),
+		names.map((name) => [name, name === maker ? reordered : module.family(name)]),
 	);
+	const parents = new Map(
+		module.outline.families.map(({ name, owner }) => [name, owner]),
+	);
+	checkCaptureKinds(families, names, (name) => parents.get(name) ?? null);
+}
+
+function firstRuntime(graph: Graph, name: RuntimeName): number {
+	return graph.op.findIndex(
+		(op, site) => op === Op.Runtime && graph.a[site] === runtime(name),
+	);
+}
+
+function blockOf(graph: Graph, site: number): Array<number> {
+	return graph.blocks.find((block) => block.includes(site))!;
+}
+
+/** The store of the private method, which follows the write of the class to its context. */
+function methodStore(graph: Graph): number {
+	const held = firstRuntime(graph, "initializeContext");
+	return graph.op.findIndex((op, site) => op === Op.CaptureStore && site > held);
+}
+
+test("checked compilation rejects a call that can read a class from its context before its private method is stored", () => {
 	expect(() =>
-		checkCaptureKinds(families, names, (name) =>
-			name === maker.name ? null : maker.name,
-		),
+		checkReordered(UNPROTECTED, MODULE_BODY, (graph) => {
+			const call = graph.op.indexOf(Op.CallValue);
+			const key = firstRuntime(graph, "key");
+			const held = firstRuntime(graph, "initializeContext");
+			const block = blockOf(graph, held);
+			for (const moved of [call, key]) block.splice(block.indexOf(moved), 1);
+			block.splice(block.indexOf(held) + 1, 0, call, key);
+		}),
+	).toThrow("before its capture store");
+});
+
+test("checked compilation rejects a read that can throw out of the maker before the private method of a class in its context is stored", () => {
+	expect(() =>
+		checkReordered(UNPROTECTED, MODULE_BODY, (graph) => {
+			const store = methodStore(graph);
+			const read = graph.op.indexOf(Op.ModuleRead);
+			const block = blockOf(graph, read);
+			block.splice(block.indexOf(store), 1);
+			block.splice(block.indexOf(read) + 1, 0, store);
+		}),
+	).toThrow("before its capture store");
+});
+
+test("checked compilation rejects a read that can throw into a handler before the private method of a class in its context is stored", () => {
+	expect(() =>
+		checkReordered(PROTECTED, "make", (graph) => {
+			const store = methodStore(graph);
+			const from = blockOf(graph, store);
+			from.splice(from.indexOf(store), 1);
+			const check = blockOf(graph, graph.op.indexOf(Op.ModuleRead)).at(-1)!;
+			graph.blocks[graph.b[check]!]!.unshift(store);
+		}),
 	).toThrow("before its capture store");
 });

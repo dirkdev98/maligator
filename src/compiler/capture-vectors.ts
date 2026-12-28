@@ -1,7 +1,7 @@
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { homeOf } from "./available.ts";
 import { dominates } from "./dominators.ts";
-import { mayReenter } from "./effects.ts";
+import { mayRaise, mayReenter } from "./effects.ts";
 import {
 	captureKindMask,
 	countOf,
@@ -681,9 +681,10 @@ function checkCaptureOrder(
 					checkPublication(analysis, user, closure, filled);
 					break;
 				case Op.GetNamed:
+					// A function that can construct has `prototype` as data of its own, so
+					// reading it runs no code and shows the closure to none.
 					if (
 						ir.op[value] === Op.Closure &&
-						user === value + 1 &&
 						ir.names[ir.b[user]!] === "prototype" &&
 						families.get(ir.closures[ir.a[value]!]!)!.constructible
 					)
@@ -734,7 +735,9 @@ function usesOf(ir: FamilyIr, user: number, value: number): number {
 
 /**
  * What holds a closure after `user`, a module cell or whatever kept it, becomes observable
- * when the maker leaves or runs more JavaScript.
+ * when the maker leaves or runs more JavaScript. An exception leaves the maker too, unless a
+ * handler takes it, and what the handler does then counts like any other path. Where `user`
+ * itself fails, it is taken to have kept nothing.
  */
 function checkPublication(
 	{ ir, blockOf }: FamilyAnalysis,
@@ -746,21 +749,30 @@ function checkPublication(
 	for (const first of pending) {
 		const block = blockOf[first]!;
 		const end = ir.blockStart[block + 1]!;
+		const handler = ir.op[end - 1] === Op.Check ? ir.c[end - 1]! : undefined;
+		let raised = -1;
 		let site = first;
 		for (; site < end && !filled(site); site++) {
 			const op = ir.op[site]!;
-			if (
-				op === Op.Return ||
-				op === Op.Throw ||
-				op === Op.Await ||
-				op === Op.Suspend ||
-				(!isTerminator(op) && mayReenter(ir, site))
-			)
-				throw new Error(
-					`${ir.name}: closure v${closure} can be read at v${site} before its capture store`,
-				);
+			if (isTerminator(op)) {
+				if (op === Op.Return || op === Op.Throw || op === Op.Suspend)
+					throw readable(ir, closure, site);
+			} else if (op === Op.Await || mayReenter(ir, site))
+				throw readable(ir, closure, site);
+			else if (raised === -1 && mayRaise(ir, site)) raised = site;
+		}
+		if (raised !== -1) {
+			if (handler === undefined) throw readable(ir, closure, raised);
+			pending.add(ir.blockStart[handler]!);
 		}
 		if (site === end)
-			for (const next of successors(ir, block)) pending.add(ir.blockStart[next]!);
+			for (const next of successors(ir, block))
+				if (next !== handler) pending.add(ir.blockStart[next]!);
 	}
+}
+
+function readable(ir: FamilyIr, closure: number, site: number): Error {
+	return new Error(
+		`${ir.name}: closure v${closure} can be read at v${site} before its capture store`,
+	);
 }
