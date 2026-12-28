@@ -376,6 +376,92 @@ test("a callee that many paths of bindings lead to is followed once through each
 	);
 });
 
+describe("the origins of a binding are found once for all that read it", () => {
+	const describedCalls = (irs: ReadonlyArray<FamilyIr>) =>
+		describeCalls(
+			new Map<string, DeclaredFamily>(
+				irs.map((ir) => [
+					ir.name,
+					{ ir, owner: ir.name === "use" ? null : "use", revisits: ample() },
+				]),
+			),
+		);
+	const familiesOf = (source: string) =>
+		loweredAll(source).filter(({ kind }) => kind !== "module");
+
+	test.each<readonly [name: string, source: Source, sizes: readonly [number, number]]>([
+		[
+			"when each function saves it, calls it and restores it",
+			(count) =>
+				`export function use(q) { let at = q(); return [${many(count, () => "() => { const saved = at; saved(); at = saved; saved.m(); },")}] }`,
+			[40, 160],
+		],
+		[
+			"when the functions pass values around a few bindings",
+			(count) =>
+				`export function use(q) { let a = q(), b = q(), c = q(); return [${many(count, (at) => `() => { ${["a = b; b = c", "b = a; c = b", "c = a; a = c"][at % 3]}; a(); b(); c(); },`)}] }`,
+			[40, 160],
+		],
+		[
+			"when each function takes a step from it and stores that",
+			(count) =>
+				`export function use(q) { let node = q(); return [${many(count, () => "() => { const from = node; from.go(); node = from.next; },")}] }`,
+			[40, 160],
+		],
+		[
+			"when one store leads further than a search goes",
+			(count) =>
+				`export function use(q) { let at = q(); ${many(40, (at) => `let v${at} = q();`)} return [() => { at = v0 }, ${many(39, (at) => `() => { v${at} = v${at + 1} },`)} ${many(count, () => "() => { const saved = at; saved(); at = saved; },")}] }`,
+			[80, 320],
+		],
+		[
+			"when each of a chain of bindings gets the next one twice, up to a receiver",
+			// The receivers are being filled while the first of the chain is followed.
+			(count) =>
+				`export function use(q) { ${many(count + 1, (at) => `let v${at} = q();`)} function Made() { v${count} = this; v0.go = function () { return this }; } return [Made, ${many(count, (at) => `() => { v${at} = v${at + 1} }, () => { v${at} = v${at + 1} },`)}] }`,
+			[6, 18],
+		],
+	])("%s", (_, source, sizes) => {
+		expectProportional((count) => {
+			const irs = familiesOf(source(count));
+			const looks = countLooks((watch) =>
+				describedCalls(irs.map((ir) => watchedIr(ir, watch))),
+			);
+			return looks / irs.reduce((sum, ir) => sum + sizeOf(ir), 0);
+		}, sizes);
+	});
+
+	const calleesOf = (functions: ReadonlyArray<string>) => {
+		const irs = familiesOf(
+			`export function use(q) { const f = () => 0, g = () => 1; const first = { f, g }; let one = first, two = f, three = g; return [${functions.join(", ")}] }`,
+		);
+		return [...describedCalls(irs).values()].flatMap(({ calls }) =>
+			(calls.requests ?? []).map(({ callee }) => callee),
+		);
+	};
+
+	test("a binding that is stored what it held has all of the others for each reader", () => {
+		const functions = ["() => { two = three }", "() => { three = two }"];
+		const callees = calleesOf([...functions, "() => { two() }", "() => { three() }"]);
+		expect(callees).toHaveLength(2);
+		expect(callees[0]).toHaveLength(2);
+		expect(callees[1]).toEqual(callees[0]);
+	});
+
+	test("a binding that is stored a step from itself has that for each reader, whoever asks first", () => {
+		const step = "() => { const from = one; from(); one = from.next }";
+		const back = "() => { const held = two; held(); one = held }";
+		const keep = "() => { two = one }";
+		const read = "() => { one() }";
+		const inOrder = calleesOf([step, read, back, keep]);
+		expect(inOrder).toHaveLength(3);
+		const [stepping, reading] = inOrder;
+		expect(stepping).toContainEqual(expect.stringMatching(/\.next$/));
+		expect(stepping).toEqual(reading);
+		expect(new Set(calleesOf([keep, back, read, step]))).toEqual(new Set(inOrder));
+	});
+});
+
 test("a key that many paths of sums lead to is followed once through each sum", () => {
 	// Each name is one of three sums of the level before, so the paths grow sixfold per level.
 	const level = (at: number) =>

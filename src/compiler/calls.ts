@@ -536,34 +536,100 @@ for (const op of [
 ])
 	FILED[op] = 1;
 
-/** A value whose origins a search has begun on and can't yet give to every reader. */
+/** A value, or a cell by its stores, that a search can't yet give to every reader. */
 interface Begun {
-	readonly body: Body;
-	readonly value: number;
-	/** What it found when it was done, without what the begun values it read still add. */
+	/** Where the search finds it again, and as what. */
+	readonly among: Map<unknown, Begun>;
+	readonly key: unknown;
+	/** Only a cell has them. */
+	readonly stores: ReadonlyArray<Store> | undefined;
+	/** How many the search had begun before it, and how many values it was in the middle of. */
+	readonly place: number;
+	readonly depth: number;
+	/** What it found, without what the begun ones it read still add. */
 	found: Found;
+	/** The begun ones whose origins are all its own too. */
+	readonly reads: Array<Begun>;
+	/** The place of the earliest begun one that it depends on. */
+	lowest: number;
+	/** Whether it depends on a cell that isn't finished. */
+	waits: boolean;
+	/** Whether the end of the search cut it short. */
+	cut: boolean;
+	/** Whether it read an index that is being filled, which leaves no reader an answer to keep. */
+	open: boolean;
+	/** Whether what it found is all that the search can find, so that it waits for nothing. */
+	finished: boolean;
 }
 
 /**
  * One search for origins, from the value that was asked for down to what it reads. A value
  * that waits for itself adds nothing to its own origins, so what a value finds can depend
- * on the values the search has begun: only a value that read none of them has an answer
- * that holds for every reader.
+ * on what the search has begun: only one that read nothing of that has an answer that holds
+ * for every reader.
+ *
+ * The cells that values are stored in take part as well. Every read of a cell leads to all
+ * of its stores, so a cycle has to close at the cell, and not at each of its reads.
  */
 interface Search {
+	/** How many values it is in the middle of. */
 	depth: number;
-	/** The values it has begun, in that order, and the place of each. */
 	readonly begun: Array<Begun>;
-	readonly places: Map<Body, Map<number, number>>;
-	/** The place of the earliest begun value that the value being followed has read. */
-	lowest: number;
+	readonly cells: Map<unknown, Begun>;
+	/**
+	 * The values it began for the cell it follows. Those of an outer cell are left out: what
+	 * a cell has would depend on the value that led to it.
+	 */
+	values: Map<Body, Map<unknown, Begun>>;
+	/** The one it is following. */
+	reader: Begun | undefined;
+	/** Whether a step was left out, since what it is taken from isn't finished. */
+	skipped: boolean;
+	/** Whether what the unfinished cells have is enough to take a step from. */
+	stepping: boolean;
 }
 
-/** Below every place: nothing that read it has an answer for another reader. */
-const UNSETTLED = -1;
+/** Above every place: it depends on nothing that was begun. */
+const SETTLED = Infinity;
 
 function newSearch(): Search {
-	return { depth: 0, begun: [], places: new Map(), lowest: 0 };
+	return {
+		depth: 0,
+		begun: [],
+		cells: new Map(),
+		values: new Map(),
+		reader: undefined,
+		skipped: false,
+		stepping: false,
+	};
+}
+
+/** Gives each of `begun` what the ones it read have, which can lead back to itself. */
+function shareFound(begun: ReadonlyArray<Begun>): void {
+	const readers = new Map<Begun, Array<Begun>>();
+	for (const entry of begun)
+		for (const read of entry.reads) {
+			const known = readers.get(read);
+			if (known === undefined) readers.set(read, [entry]);
+			else known.push(entry);
+		}
+	const pending = new Set(begun);
+	for (const entry of pending) {
+		pending.delete(entry);
+		for (const reader of readers.get(entry) ?? []) {
+			const found = join(reader.found, entry.found);
+			if (found.length === reader.found.length) continue;
+			reader.found = found;
+			pending.add(reader);
+		}
+	}
+}
+
+/** What is kept of a cell for the declaration. */
+interface KnownCell {
+	readonly found?: Found;
+	/** What the end of a search cut short, by the depth at which that search read the cell. */
+	readonly cut?: Array<Found | undefined>;
 }
 
 /** Reads the origins of values across the families of one declaration. */
@@ -574,6 +640,7 @@ class CallOrigins {
 		this.#sourcesOf(body),
 	);
 	#search = newSearch();
+	readonly #cells = new Map<ReadonlyArray<Store>, KnownCell>();
 	/** The declaration indexes that are being filled, which a reader gets incomplete. */
 	readonly #filling = new Set<object>();
 	#budget: OptionalRevisits | undefined;
@@ -750,8 +817,8 @@ class CallOrigins {
 	/**
 	 * Guarded call guesses use the known members of a partially known set.
 	 *
-	 * Every value is followed once: an answer that read no value the search had begun is
-	 * kept for the declaration, and the others are kept until the value they waited for is
+	 * Every value is followed once: an answer that read nothing the search had begun is
+	 * kept for the declaration, and the others are kept until what they waited for is
 	 * done. Following a value again for each path that leads to it takes time that grows
 	 * with the number of paths, which doubles with every binding that holds one of two
 	 * others. A search within a quota keeps nothing, so that what it finds depends on its
@@ -764,25 +831,23 @@ class CallOrigins {
 			if (known !== undefined) return known;
 		}
 		const search = this.#search;
+		const { reader } = search;
 		if (this.#exhausted) return NONE;
 		if (search.depth === SEARCH_DEPTH) {
 			// Only the value that was asked for sees no further than this. A value between the
 			// two would, asked for itself, so what those find holds for this search alone.
-			search.lowest = Math.min(search.lowest, 0);
+			reader!.cut = true;
 			return NONE;
 		}
 		if (budget?.left === 0) {
 			this.#exhausted = true;
 			return NONE;
 		}
-		let places = search.places.get(body);
-		if (places === undefined)
-			search.places.set(body, (places = new Map<number, number>()));
-		const begun = places.get(value);
-		if (begun !== undefined) {
-			search.lowest = Math.min(search.lowest, begun);
-			return search.begun[begun]!.found;
-		}
+		let values = search.values.get(body);
+		if (values === undefined)
+			search.values.set(body, (values = new Map<unknown, Begun>()));
+		const begun = values.get(value);
+		if (begun !== undefined) return this.#readBegun(begun);
 		const local = this.#sourcesOf(body);
 		if (budget !== undefined && !this.#joinsRead.has(body) && local.isJoin(value)) {
 			if (!this.#pay(body.ir.blocks)) return NONE;
@@ -793,11 +858,7 @@ class CallOrigins {
 			this.#exhausted = true;
 			return NONE;
 		}
-		const entry: Begun = { body, value, found: NONE };
-		const place = search.begun.push(entry) - 1;
-		places.set(value, place);
-		const outer = search.lowest;
-		search.lowest = place;
+		const entry = this.#begin(values, value);
 		search.depth++;
 		let found: Found = sources.overflow ? SEVERAL : NONE;
 		for (const member of sources.members) {
@@ -805,14 +866,74 @@ class CallOrigins {
 			found = join(found, this.#translate(body, member));
 		}
 		search.depth--;
-		const settled = search.lowest === place;
-		search.lowest = Math.min(outer, search.lowest);
-		if (settled || budget !== undefined || search.depth === 0) {
-			for (const done of search.begun.splice(place))
-				search.places.get(done.body)!.delete(done.value);
-			if (settled && budget === undefined) body.origins.set(value, found);
-		} else entry.found = found;
+		search.reader = reader;
+		entry.found = found;
+		const whole = entry.lowest >= entry.place && !entry.open;
+		if (whole && budget === undefined && (!entry.cut || reader === undefined))
+			body.origins.set(value, found);
+		else if (reader !== undefined) this.#readBegun(entry);
+		if (budget !== undefined || reader === undefined || (whole && !entry.cut))
+			this.#forget(entry.place);
 		return found;
+	}
+
+	/** Makes `key` what the search follows. */
+	#begin(among: Map<unknown, Begun>, key: unknown, stores?: ReadonlyArray<Store>): Begun {
+		const search = this.#search;
+		const entry: Begun = {
+			among,
+			key,
+			stores,
+			place: search.begun.length,
+			depth: search.depth,
+			found: NONE,
+			reads: [],
+			lowest: SETTLED,
+			waits: false,
+			cut: false,
+			open: false,
+			finished: false,
+		};
+		search.begun.push(entry);
+		among.set(key, entry);
+		search.reader = entry;
+		return entry;
+	}
+
+	#forget(place: number): void {
+		for (const { among, key } of this.#search.begun.splice(place)) among.delete(key);
+	}
+
+	/** What `entry` found so far, for a reader that then depends on what it depends on. */
+	#readBegun(entry: Begun): Found {
+		const { reader } = this.#search;
+		reader!.cut ||= entry.cut;
+		reader!.open ||= entry.open;
+		if (entry.finished) return entry.found;
+		reader!.reads.push(entry);
+		reader!.lowest = Math.min(reader!.lowest, entry.lowest, entry.place);
+		reader!.waits ||= entry.waits || entry.stores !== undefined;
+		return entry.found;
+	}
+
+	/**
+	 * `originOf` for a value whose origins are not those of the reader, which takes a step
+	 * from them or finds a cell by them. While a cell among them isn't finished they count
+	 * as more than are worth following.
+	 */
+	#steppedFrom(body: Body, value: number): Found {
+		const search = this.#search;
+		const reader = search.reader!;
+		const { waits } = reader;
+		const reads = reader.reads.length;
+		reader.waits = false;
+		const found = this.originOf(body, value);
+		reader.reads.length = reads;
+		const early = reader.waits && !search.stepping;
+		reader.waits ||= waits;
+		if (!early) return found;
+		search.skipped = true;
+		return SEVERAL;
 	}
 
 	originWithin(body: Body, value: number, revisits: OptionalRevisits): Found | undefined {
@@ -863,7 +984,7 @@ class CallOrigins {
 
 	/** An index for a reader, whose answer holds for no other reader while it is being filled. */
 	#read<Index extends object>(index: Index): Index {
-		if (this.#filling.has(index)) this.#search.lowest = UNSETTLED;
+		if (this.#filling.has(index)) this.#search.reader!.open = true;
 		return index;
 	}
 
@@ -893,7 +1014,7 @@ class CallOrigins {
 				return this.#storedAt(this.#contextStores(body, source.context, source.key));
 			case "member": {
 				if (source.computed) return NONE;
-				const object = this.originOf(body, source.object);
+				const object = this.#steppedFrom(body, source.object);
 				return object.length === 0
 					? this.#memberOfUnknown(source.name)
 					: step(object, `.${source.name}`);
@@ -919,14 +1040,104 @@ class CallOrigins {
 	}
 
 	/** Every origin the values of `stores` have. */
-	#storedAt(stores: ReadonlyArray<Store>): Found {
-		if (!this.#pay(stores.length)) return NONE;
+	#joined(stores: ReadonlyArray<Store>): Found {
 		let found: Found = NONE;
 		for (const { body, value } of stores) {
 			if (found === SEVERAL) break;
 			found = join(found, this.originOf(body, value));
 		}
 		return found;
+	}
+
+	/** Every origin the values stored in a cell have, found once for all of its reads. */
+	#storedAt(stores: ReadonlyArray<Store>): Found {
+		if (!this.#pay(stores.length)) return NONE;
+		// A search within a quota keeps nothing that the reads of a cell could share, and the
+		// cell of one store is the value it stores.
+		if (this.#budget !== undefined || stores.length < 2) return this.#joined(stores);
+		const search = this.#search;
+		const { depth, values, skipped, stepping } = search;
+		const reader = search.reader!;
+		const known = this.#cells.get(stores);
+		if (known?.found !== undefined) return known.found;
+		const short = known?.cut?.[depth];
+		if (short !== undefined) {
+			reader.cut = true;
+			return short;
+		}
+		const begun = search.cells.get(stores);
+		if (begun !== undefined) return this.#readBegun(begun);
+		const entry = this.#begin(search.cells, stores, stores);
+		const { place } = entry;
+		// An index that is being filled may still get other stores of the cell.
+		entry.open = reader.open;
+		search.values = new Map();
+		search.skipped = false;
+		search.stepping = false;
+		entry.found = this.#joined(stores);
+		if (entry.lowest >= place) this.#finishCells(entry);
+		search.reader = reader;
+		search.values = values;
+		search.stepping = stepping;
+		if (entry.lowest < place) search.skipped ||= skipped;
+		else {
+			search.skipped = skipped;
+			// Nothing else keeps an open answer, so the search has to.
+			if (!entry.open) this.#forget(place);
+		}
+		return this.#readBegun(entry);
+	}
+
+	/**
+	 * Finishes the cells that lead to each other, once the search has followed all that the
+	 * first of them leads to. Each has what the cells it reads have. A step that one of them
+	 * takes from another, as `node = node.next` does from itself, is taken from what they
+	 * have without such steps. Taken from its own result it would go on until the longest
+	 * path, and end elsewhere for each cell that a search begins with.
+	 */
+	#finishCells(first: Begun): void {
+		const search = this.#search;
+		const { place, depth } = first;
+		shareFound(search.begun.slice(place));
+		const cells = search.begun
+			.slice(place)
+			.filter(({ stores, finished }) => stores !== undefined && !finished);
+		if (search.skipped) {
+			search.values = new Map();
+			search.stepping = true;
+			const found = cells.map((cell) => {
+				cell.reads.length = 0;
+				search.depth = cell.depth;
+				search.reader = cell;
+				return this.#joined(cell.stores!);
+			});
+			search.depth = depth;
+			for (const [at, cell] of cells.entries()) {
+				cell.found = found[at]!;
+				first.lowest = Math.min(first.lowest, cell.lowest);
+				first.cut ||= cell.cut;
+				first.open ||= cell.open;
+			}
+			shareFound(search.begun.slice(place));
+		}
+		if (first.lowest < place) return;
+		for (const cell of cells) {
+			cell.finished = true;
+			cell.cut = first.cut;
+			cell.open = first.open;
+		}
+		if (first.open) return;
+		// The search met them in an order that depends on the cell it began with.
+		if (cells.length > 1)
+			for (const cell of cells)
+				if (cell.found !== SEVERAL) cell.found = cell.found.toSorted();
+		if (!first.cut)
+			for (const cell of cells) this.#cells.set(cell.stores!, { found: cell.found });
+		else {
+			const cut = this.#cells.get(first.stores!)?.cut ?? [];
+			cut[depth] = first.found;
+			this.#cells.set(first.stores!, { cut });
+		}
 	}
 
 	#readRuntime(body: Body, value: number): Found {
@@ -937,7 +1148,7 @@ class CallOrigins {
 			case Runtime.construct:
 			case Runtime.constructIterable:
 			case Runtime.constructSpread:
-				return step(this.originOf(body, operand(0)), "new");
+				return step(this.#steppedFrom(body, operand(0)), "new");
 			case Runtime.newContext:
 			case Runtime.privateName:
 				return rooted(Root.object, `${body.name}#${value}`);
@@ -953,13 +1164,13 @@ class CallOrigins {
 				return this.#receiverOf(body);
 			case Runtime.superGet: {
 				const member = stringAt(ir, operand(1));
-				const receiver = onlyOrigin(this.originOf(body, operand(2)));
+				const receiver = onlyOrigin(this.#steppedFrom(body, operand(2)));
 				if (member === undefined || receiver?.startsWith(Root.function) !== true)
 					return NONE;
 				const root = rootOf(receiver);
 				const link = this.#linkOf(root);
 				if (link === undefined) return NONE;
-				const parent = this.originOf(link.body, link.value);
+				const parent = this.#steppedFrom(link.body, link.value);
 				return step(receiver === root ? parent : step(parent, "new"), `.${member}`);
 			}
 			default:
@@ -1104,8 +1315,7 @@ class CallOrigins {
 							return NONE;
 						const slot = numberAt(ir, ir.operands[start + 1]!);
 						const cells = this.#contextsForProof()?.get(`${object}@${slot}`);
-						if (cells === undefined || cells.some(({ assigned }) => assigned))
-							return NONE;
+						if (cells?.length !== 1 || cells[0]!.assigned) return NONE;
 						stores = cells;
 						break;
 					}
@@ -1162,7 +1372,7 @@ class CallOrigins {
 				parents.push([rootOf(child).slice(1), parent]);
 		}
 		const instances = [...this.#instanceStores()].map(
-			([name, stores]) => [name, this.#storedAt(stores)] as const,
+			([name, stores]) => [name, this.#joined(stores)] as const,
 		);
 
 		const literals = new Map<Origin, Array<Found>>();
@@ -1330,7 +1540,7 @@ class CallOrigins {
 	#contextStores(body: Body, context: number, slot: number): ReadonlyArray<CellStore> {
 		const cells = this.#index(this.#contextStoresCount, () => this.#indexContexts());
 		if (cells === undefined) return [];
-		const found = onlyOrigin(this.originOf(body, context));
+		const found = onlyOrigin(this.#steppedFrom(body, context));
 		if (found === undefined) return [];
 		return cells.get(`${rootOf(found)}@${numberAt(body.ir, slot)}`) ?? [];
 	}
@@ -1357,7 +1567,7 @@ class CallOrigins {
 	#privateStores(body: Body, key: number): ReadonlyArray<Store> {
 		const cells = this.#index(this.#privates.length, () => this.#indexPrivates());
 		if (cells === undefined) return [];
-		const found = onlyOrigin(this.originOf(body, key));
+		const found = onlyOrigin(this.#steppedFrom(body, key));
 		return (found === undefined ? undefined : cells.get(rootOf(found))) ?? [];
 	}
 
