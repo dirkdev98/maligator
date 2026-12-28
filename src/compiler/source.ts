@@ -679,10 +679,9 @@ function lowerModule(
 				if (!evalBindings!.has(binding.name)) evalBindings!.set(binding.name, binding);
 	const { aliases } = options;
 	let text =
-		options.erasedSource ??
-		(!runtimeScript && !evalCode && isTypeScript(id)
+		!runtimeScript && !evalCode && isTypeScript(id)
 			? stripTypes(id, input, frontend)
-			: input);
+			: input;
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (node: ESTree._Node, message: string, earlyError?: EarlyError): void => {

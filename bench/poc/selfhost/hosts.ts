@@ -1042,59 +1042,6 @@ function writeCase(name: string, data: unknown) {
 	process.stdout.write(`result: ${path.relative(repositoryRoot, file)}\n`);
 }
 
-function stripDiagnostic(graph: ReturnType<typeof readInputs>) {
-	const files = graph.inputs.flatMap(({ path: file, digest }) =>
-		digest !== null && file.endsWith(".ts") ? [file] : [],
-	);
-	const list = path.join(scratch, "strip-inputs.json");
-	writeFileSync(list, JSON.stringify(files));
-	const script = `
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
-import { stripCompactTypes } from "./src/compiler/compact-type-strip.ts";
-const inputs = JSON.parse(readFileSync(process.argv[2], "utf8")).map(file => [file, readFileSync(file, "utf8")]);
-const original = process.argv[1] === "original";
-const start = performance.now();
-const cpu = process.cpuUsage();
-let outputBytes = 0;
-for (const [file, text] of inputs) {
-	const js = original ? stripTypeScriptTypes(text, { mode: "strip" }) : stripCompactTypes(text, file);
-	outputBytes += js.length;
-}
-const ms = performance.now() - start;
-console.log(JSON.stringify({ ms, cpu: process.cpuUsage(cpu), outputCodeUnits: outputBytes, files: inputs.length }));
-`;
-	const pairs = Array.from({ length: minPairs }, (_, index) =>
-		(index % 2 === 0 ? ["original", "shared"] : ["shared", "original"]).map(
-			(stripper) => {
-				const sample = timed(`strip ${stripper}`, [
-					node,
-					"--input-type=module",
-					"-e",
-					script,
-					stripper,
-					list,
-				]);
-				return {
-					stripper,
-					...sample,
-					erasure: JSON.parse(sample.command.stdout) as { ms: number },
-				};
-			},
-		),
-	);
-	return {
-		pairs,
-		originalToShared: interval(
-			pairs.map(
-				(pair) =>
-					pair.find((item) => item.stripper === "original")!.erasure.ms /
-					pair.find((item) => item.stripper === "shared")!.erasure.ms,
-			),
-		),
-	};
-}
-
 async function compare(
 	workload: Workload,
 	base: Build,
@@ -1229,14 +1176,6 @@ async function compare(
 		samples,
 		comparisons,
 		transportDiagnostic: transport,
-		...(workload === "compiler" &&
-		fixedPairs === undefined &&
-		selectedCases.find(
-			(item) =>
-				item === "off" || item === "full" || item === "unchanged" || item === "recovery",
-		) === kind
-			? { stripperDiagnostic: stripDiagnostic(graph.graph) }
-			: {}),
 	});
 }
 
@@ -1661,8 +1600,6 @@ try {
 					"Queue and transport/reply span estimates overlap with other participants. Codec sizes and times require a separate Node diagnostic. Exact native clone bytes and codec timing are unavailable.",
 				cache:
 					"Restart/recovery traces omit family listing. Edit traces list families after publication, charging additional record reads.",
-				erasure:
-					"Driver does not mark its shared eraser separately. The isolated Node diagnostic reads inputs before the clock.",
 			},
 		},
 		{ pack },

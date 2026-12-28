@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { buildWithCandidate } from "../../src/driver/build.ts";
+import { build } from "../../src/driver/build.ts";
 import { STRESS_ENV } from "../../src/test-harness.ts";
 import {
 	buildsNative,
@@ -41,12 +41,13 @@ describe.skipIf(!buildsNative)("a program that finds files in another way", () =
 		readonly aliases?: Files;
 		/** Lets the program load what isn't in it from the disk, with this pack. */
 		readonly evalPack?: string;
+		readonly helper?: true;
 	}
 
 	/** What a program prints, whose first file starts it. It has to do so with a collection at each step too. */
 	async function printed(
 		files: Files,
-		{ aliases, evalPack }: Settings = {},
+		{ aliases, evalPack, helper }: Settings = {},
 	): Promise<Array<string>> {
 		const root = realpathSync(scratchRoot());
 		for (const [file, text] of Object.entries(files)) {
@@ -55,14 +56,14 @@ describe.skipIf(!buildsNative)("a program that finds files in another way", () =
 			writeFileSync(target, text);
 		}
 		const output = path.join(root, "program");
-		await buildWithCandidate({
+		await build({
 			entry: path.join(root, Object.keys(files)[0]!),
 			output,
 			pack: evalPack ?? pack,
 			...(evalPack === undefined ? {} : { engine: DISK_ENGINE, realms: true }),
 			persistence: "off",
 			store: `${output}.store`,
-			schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+			schedule: { helpers: helper ? 1 : 0, coordinatorCompiles: !helper, spawn: "eager" },
 			...(aliases && {
 				aliases: Object.fromEntries(
 					Object.entries(aliases).map(([request, target]) => [
@@ -78,6 +79,26 @@ describe.skipIf(!buildsNative)("a program that finds files in another way", () =
 		expect(run(STRESS_ENV)).toBe(text);
 		return text.trim().split("\n");
 	}
+
+	test("links CommonJS re-exports found by a compiler helper", async () => {
+		const files = {
+			"main.mjs": 'import { count } from "./forward.cjs"; console.log(count);',
+			"forward.cjs": 'module.exports = require("./leaf.cts");',
+			"leaf.cts": "const count: number = 9; exports.count = count;",
+		};
+		expect(await printed(files, { helper: true })).toEqual(["9"]);
+	});
+
+	test("preserves live state shared across an ESM cycle", async () => {
+		const files = {
+			"main.mjs": 'import { set } from "./counter.mjs"; console.log(set(7));',
+			"counter.mjs":
+				'import { read } from "./reader.mjs"; export let count = 0; export function set(value) { count = value; return read(); }',
+			"reader.mjs":
+				'import { count } from "./counter.mjs"; export function read() { return count; }',
+		};
+		expect(await printed(files, { helper: true })).toEqual(["7"]);
+	});
 
 	test("loads the files that constant requests name", async () => {
 		const source = `const file = "./tray.cjs";

@@ -6,10 +6,10 @@ import { CompileError } from "../../src/compiler/diagnostics.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
 import { emitImage } from "../../src/compiler/dynamic-source.ts";
 import type { DynamicFunctionPrefix } from "../../src/compiler/dynamic-source.ts";
+import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
 import { readCandidateDefinition } from "../../src/compiler/frontend/entries-definition.ts";
 import { rejectionDiagnostic } from "../../src/compiler/frontend/entries-diagnostics.ts";
-import { compileCandidateDynamicSource } from "../../src/compiler/frontend/entries-dynamic.ts";
 import { LoadedFiles } from "../../src/compiler/frontend/entries-loader.ts";
 import {
 	isFunctionExportName,
@@ -425,7 +425,7 @@ test("a reduced program that isn't a module any more is an error with its place"
 	);
 });
 
-type DynamicSource = Parameters<typeof compileCandidateDynamicSource>[0];
+type DynamicSource = Parameters<typeof compileDynamicSource>[0];
 
 const POLICY = { mutablePrimordials: false, realms: true, preciseRoots: false };
 const EVAL = { goal: "script", origin: "eval", policy: POLICY } as const;
@@ -460,7 +460,7 @@ const functionOf = (
 });
 
 function requiredGlobals(request: DynamicSource): ReadonlyArray<string> {
-	const result = compileCandidateDynamicSource(request);
+	const result = compileDynamicSource(request);
 	if (result.kind !== "image") throw new Error(result.diagnostics[0]!.message);
 	return result.globals;
 }
@@ -471,7 +471,7 @@ function rejected(
 	column: number,
 	earlyError = true,
 ): string {
-	const result = compileCandidateDynamicSource(request);
+	const result = compileDynamicSource(request);
 	if (result.kind !== "rejected") throw new Error("compiled");
 	expect(result.diagnostics).toHaveLength(1);
 	const [diagnostic] = result.diagnostics;

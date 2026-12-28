@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/graph.ts";
 import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
-import { BuildSession, buildWithCandidate } from "../../src/driver/build.ts";
+import { BuildSession, build as buildImage } from "../../src/driver/build.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import {
 	build,
@@ -159,15 +159,15 @@ function changedObjects(before: TraceDocument, after: TraceDocument): Array<stri
 		.map((family) => family.id);
 }
 
-/** Builds with the direct frontend, in this process as no command selects it. */
-async function candidateBuild(
+/** Builds in this process so watch edits can share a session. */
+async function buildInProcess(
 	{ graph, output, store }: Project,
 	pack: string,
 	session?: BuildSession,
 ): Promise<Trace> {
 	const trace = new Trace(true);
 	const schedule = { helpers: 0, coordinatorCompiles: true, spawn: "eager" } as const;
-	await buildWithCandidate(
+	await buildImage(
 		{ entry: graph.entry, output, store, pack, schedule, persistence: "full" },
 		trace,
 		session,
@@ -177,7 +177,7 @@ async function candidateBuild(
 	return trace;
 }
 
-describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () => {
+describe.skipIf(!buildsNative)("R10 edit locality across watch and restart", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -197,14 +197,14 @@ describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () =>
 			const target = wideProgram(perModule);
 			const session = mode === "watch" ? new BuildSession() : undefined;
 			try {
-				await candidateBuild(target, pack, session);
+				await buildInProcess(target, pack, session);
 				const before = checksum(target.output);
 				expect(before).toBe(nodeChecksum(target));
 
 				rewrite(target, EDITED, (text) =>
 					text.replace("x.valueOf() + 1;", "x.valueOf() + 9;"),
 				);
-				const { counters, frontend } = await candidateBuild(target, pack, session);
+				const { counters, frontend } = await buildInProcess(target, pack, session);
 				expect(checksum(target.output)).toBe(before + 8);
 				const { scannedUnits, tokens, skippedUnits, savedBytes, ...bodies } =
 					frontend!.report().bodies!;
@@ -238,7 +238,7 @@ describe.skipIf(!buildsNative)("R10 edit locality of the direct frontend", () =>
 				expect(savedBytes).toBeGreaterThan(0);
 
 				const clean = cleanCopy(target);
-				await candidateBuild(clean, pack);
+				await buildInProcess(clean, pack);
 				expect(readFileSync(target.output).equals(readFileSync(clean.output))).toBe(true);
 			} finally {
 				await session?.close();

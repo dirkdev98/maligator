@@ -1,12 +1,7 @@
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { parseModule } from "meriyah";
-import type { ESTree } from "meriyah";
 import { BuildConfigError } from "./build-config-error.ts";
-import { HELPER_MODULE } from "./build-config-values.ts";
-import { stripCompactTypes } from "./compiler/compact-type-strip.ts";
-import { runGrammar } from "./compiler/frontend-grammar.ts";
-import type { FrontendProfile } from "./compiler/frontend-profile.ts";
+import { readCandidateDefinition } from "./compiler/frontend/entries-definition.ts";
 import type { DefinitionHost } from "./definition-program.ts";
 
 /**
@@ -107,151 +102,11 @@ export function validateDefinition(
 	}
 }
 
-/** Parse a definition module with the early errors a module body must satisfy. */
-export function parseDefinitionModule(
-	source: string,
-	frontend?: FrontendProfile,
-): ESTree.Program {
-	return runGrammar(frontend, "definition-module", "module", source, parseModule, {
-		next: true,
-		loc: true,
-		lexical: true,
-		validateRegex: true,
-	});
-}
-
 /** The kind of definition module, which fixes the helper it may wrap its value in. */
 export interface DefinitionKind {
 	/** Diagnostic prefix, such as `maligator.build.ts`. */
 	readonly label: string;
 	readonly helper: "defineBuild" | "defineLibrary";
-}
-
-/**
- * The value of a definition expression built only from literals and a call of the
- * imported `helper`, or undefined when evaluating it could run code or depend on
- * other bindings.
- */
-function definitionData(
-	node: ESTree.Node,
-	helper: string | undefined,
-): { value: unknown } | undefined {
-	switch (node.type) {
-		case "Literal":
-			return node.value === null ||
-				typeof node.value === "string" ||
-				typeof node.value === "number" ||
-				typeof node.value === "boolean"
-				? { value: node.value }
-				: undefined;
-		case "TemplateLiteral":
-			return node.expressions.length === 0 && node.quasis[0]?.value.cooked !== undefined
-				? { value: node.quasis[0].value.cooked }
-				: undefined;
-		case "UnaryExpression":
-			return node.operator === "-" &&
-				node.argument.type === "Literal" &&
-				typeof node.argument.value === "number"
-				? { value: -node.argument.value }
-				: undefined;
-		case "ArrayExpression": {
-			const value: Array<unknown> = [];
-			for (const element of node.elements) {
-				const item = element === null ? undefined : definitionData(element, helper);
-				if (item === undefined) return undefined;
-				value.push(item.value);
-			}
-			return { value };
-		}
-		case "ObjectExpression": {
-			const value: Record<string, unknown> = {};
-			for (const property of node.properties) {
-				if (
-					property.type !== "Property" ||
-					property.kind !== "init" ||
-					property.computed ||
-					property.method ||
-					property.shorthand
-				)
-					return undefined;
-				const key =
-					property.key.type === "Identifier"
-						? property.key.name
-						: property.key.type === "Literal" &&
-							  (typeof property.key.value === "string" ||
-									typeof property.key.value === "number")
-							? String(property.key.value)
-							: undefined;
-				// `__proto__: value` sets the prototype rather than defining a property.
-				if (key === undefined || key === "__proto__") return undefined;
-				const item = definitionData(property.value, helper);
-				if (item === undefined) return undefined;
-				value[key] = item.value;
-			}
-			return { value };
-		}
-		case "CallExpression": {
-			// meriyah types CallExpression.callee as `any`.
-			const callee = node.callee as ESTree.Node;
-			return helper !== undefined &&
-				callee.type === "Identifier" &&
-				callee.name === helper &&
-				node.arguments.length === 1 &&
-				node.arguments[0]!.type !== "SpreadElement"
-				? definitionData(node.arguments[0]!, helper)
-				: undefined;
-		}
-		default:
-			return undefined;
-	}
-}
-
-function isHelperImport(statement: ESTree.ImportDeclaration, helper: string): boolean {
-	const [specifier, ...others] = statement.specifiers;
-	return (
-		statement.source.value === HELPER_MODULE &&
-		others.length === 0 &&
-		specifier?.type === "ImportSpecifier" &&
-		specifier.imported.type === "Identifier" &&
-		specifier.imported.name === helper &&
-		specifier.local.name === helper
-	);
-}
-
-/**
- * The default export of a module that holds only the helper import and a literal
- * default export, read from its syntax tree; undefined for any other module, which
- * may run code to compute its value.
- */
-export function readLiteralDefinition(
-	source: string,
-	file: string,
-	helper: string,
-	frontend?: FrontendProfile,
-): { value: unknown } | undefined {
-	let ast: ESTree.Program;
-	try {
-		ast = parseDefinitionModule(stripCompactTypes(source, file, frontend), frontend);
-	} catch {
-		// The compiler reports the error with its place once the module runs as a program.
-		return undefined;
-	}
-	let imported = false;
-	let declaration: ESTree.Node | undefined;
-	for (const statement of ast.body) {
-		if (
-			statement.type === "ImportDeclaration" &&
-			!imported &&
-			isHelperImport(statement, helper)
-		)
-			imported = true;
-		else if (statement.type === "ExportDefaultDeclaration" && declaration === undefined)
-			declaration = statement.declaration;
-		else return undefined;
-	}
-	return declaration === undefined
-		? undefined
-		: definitionData(declaration, imported ? helper : undefined);
 }
 
 /**
@@ -266,7 +121,7 @@ export async function loadDefinition(
 	host: DefinitionHost,
 ): Promise<unknown> {
 	const bytes = readFileSync(file);
-	const literal = readLiteralDefinition(bytes.toString("utf8"), file, kind.helper);
+	const literal = readCandidateDefinition(bytes.toString("utf8"), kind.helper);
 	if (literal !== undefined) {
 		host.observe?.([{ path: file, digest: hash("sha256", bytes, "hex") }]);
 		return literal.value;

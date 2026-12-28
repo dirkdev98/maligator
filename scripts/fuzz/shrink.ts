@@ -1,4 +1,4 @@
-import { parseModule } from "meriyah";
+import { requireModuleSyntax } from "../../src/compiler/frontend/entries-syntax.ts";
 import { generate, sides } from "./generator.ts";
 import type { Program } from "./generator.ts";
 import { confirmation, screens } from "./perf.ts";
@@ -71,7 +71,7 @@ export async function shrink(
 			}
 		}
 	}
-	parseModule(best.source);
+	requireModuleSyntax(best.source, "case.js");
 	return { program: best, result: bestResult };
 }
 

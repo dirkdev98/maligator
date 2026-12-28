@@ -101,7 +101,7 @@ function compile(
 		job: ++jobs,
 		moduleId: file,
 		role: "entry",
-		candidateGoal: isScript ? "detect" : goal,
+		goal: isScript ? "detect" : goal,
 		...(isScript ? { script: goal } : {}),
 		digest: sha256(source),
 		source,

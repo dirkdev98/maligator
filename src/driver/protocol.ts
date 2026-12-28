@@ -95,7 +95,7 @@ export interface CompileRequest {
 	readonly job: number;
 	readonly moduleId: string;
 	readonly role: ModuleRole;
-	readonly candidateGoal?: FileGoal;
+	readonly goal: FileGoal;
 	readonly commonJS?: ReadonlyArray<string>;
 	readonly ffiModule?: true;
 	readonly sourceBuiltin?: string;
@@ -103,7 +103,6 @@ export interface CompileRequest {
 	readonly reachedEarly?: true;
 	readonly digest: string;
 	readonly source: Uint8Array;
-	readonly erasedSource?: string;
 	frontendSource?: string;
 	readonly aliases?: RequestAliases;
 	/**
@@ -123,7 +122,7 @@ export interface CompileRequest {
 	/** Inputs per family, when the coordinator already resolved them. */
 	readonly facts: Readonly<Record<string, FamilyInputs>>;
 	readonly output: OutputRequest;
-	/** What to do with the bodies of the module's other versions, for the direct frontend. */
+	/** How to restore bodies from an earlier version and save this version for later builds. */
 	readonly resident?: ResidentRequest;
 	/**
 	 * Post the module's shape as soon as it is parsed, before lowering, so the

@@ -1,7 +1,6 @@
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { emitImage } from "../../../src/compiler/dynamic-source.ts";
-import { compileCandidateDynamicSource } from "../../../src/compiler/frontend/entries-dynamic.ts";
+import { compileDynamicSource, emitImage } from "../../../src/compiler/dynamic-source.ts";
 import { LoadedFiles } from "../../../src/compiler/frontend/entries-loader.ts";
 import { lowerCandidateModule } from "../../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../../src/compiler/frontend/names.ts";
@@ -131,7 +130,7 @@ function imageOf(file: string, text: string, goal: RuntimeGoal): string {
 			);
 		}
 		return written(
-			compileCandidateDynamicSource(
+			compileDynamicSource(
 				goal === "function"
 					? {
 							goal,

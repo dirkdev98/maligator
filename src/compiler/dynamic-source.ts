@@ -1,15 +1,17 @@
-import { isParseError, parseScript } from "meriyah";
-import type { AnalyzedModule } from "./analyzed-module.ts";
-import { stripCompactTypes } from "./compact-type-strip.ts";
+import { analyzeModule } from "./analyzed-module.ts";
+import type { AnalyzeOptions, AnalyzedModule } from "./analyzed-module.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
-import { isTypeScript } from "./graph.ts";
-import { loadsCommonJS } from "./packages.ts";
+import { rejectionDiagnostic, rejectionMessage } from "./frontend/entries-diagnostics.ts";
+import { BodyReader, Header, HirOp } from "./frontend/hir.ts";
+import { NameTable } from "./frontend/names.ts";
+import { parseProgram } from "./frontend/parser.ts";
+import type { ParsedProgram } from "./frontend/parser.ts";
+import { Rejection } from "./frontend/rejection.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
-import { analyzeModule, detectsModuleSyntax, nodeSyntaxMessage } from "./source.ts";
 
 /** How the requesting VM runs code, which the emitted records must match exactly. */
 export interface DynamicSourcePolicy {
@@ -80,36 +82,12 @@ const OWN_PROGRAM: InputScope = {
 	},
 };
 
-/**
- * Compiles dynamic source in memory with the frontend every build uses. Each call
- * owns its analysis and records, so reentrant calls share nothing mutable.
- */
 export function compileDynamicSource(request: DynamicSourceRequest): DynamicSourceResult {
-	const { policy } = request;
+	const { origin, policy } = request;
 	let module;
 	try {
-		let text;
-		if (request.goal === "function") {
-			const { prefix, parameters, body } = request;
-			const head = `${prefix} anonymous(`;
-			checkFunctionFragment(request.origin, head, parameters, "");
-			checkFunctionFragment(request.origin, head, "", body);
-			text = `(${head}${parameters}\n) {\n${body}\n})`;
-		} else text = request.text;
-		const layout =
-			request.goal === "script" && request.context === "direct-eval"
-				? request.layout
-				: undefined;
-		module = analyzeModule(request.origin, "entry", text, {
-			script: layout?.strict ? "strict" : "sloppy",
-			...(request.goal === "script" && request.context === "global-script"
-				? { runtimeScript: true }
-				: { evalCode: layout ?? true }),
-			...(request.goal === "function" ? { dynamicFunction: true } : {}),
-			...(policy.mutablePrimordials || request.shadowedPrimordials
-				? { mutablePrimordials: true }
-				: {}),
-		});
+		const text = request.goal === "function" ? functionText(request) : request.text;
+		module = analyzeModule(origin, "entry", text, analyzeOptions(request));
 	} catch (error) {
 		if (error instanceof CompileError)
 			return { kind: "rejected", diagnostics: error.diagnostics };
@@ -123,6 +101,80 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 		image: emitImage(module, policy, ""),
 		globals: [...globals].sort(),
 	};
+}
+
+/** What the text of `request` is compiled as. */
+function analyzeOptions(request: DynamicSourceRequest): AnalyzeOptions {
+	const isScript = request.goal === "script";
+	const layout =
+		isScript && request.context === "direct-eval" ? request.layout : undefined;
+	return {
+		script: layout?.strict ? "strict" : "sloppy",
+		...(isScript && request.context === "global-script"
+			? { runtimeScript: true }
+			: { evalCode: layout ?? true }),
+		...(isScript ? {} : { dynamicFunction: true }),
+		...(request.policy.mutablePrimordials || request.shadowedPrimordials
+			? { mutablePrimordials: true }
+			: {}),
+	};
+}
+
+/**
+ * The text of the function that `Function` makes. Its parameters and its body each have to be
+ * complete by themselves, which the text with both of them can't tell: a comment can start in
+ * one and end in the other.
+ */
+function functionText({
+	origin,
+	prefix,
+	parameters,
+	body,
+}: Extract<DynamicSourceRequest, { goal: "function" }>): string {
+	const written = (parameters: string, body: string) =>
+		`(${prefix} anonymous(${parameters}\n) {\n${body}\n})`;
+	checkFragment(origin, written(parameters, ""));
+	checkFragment(origin, written("", body));
+	return written(parameters, body);
+}
+
+function checkFragment(origin: string, text: string): void {
+	const parsed = parseProgram(text, {
+		goal: "script",
+		names: new NameTable(0),
+		eval: {},
+		isDynamicFunction: true,
+	});
+	if (parsed instanceof Rejection) {
+		const diagnostic = rejectionDiagnostic(parsed, { file: origin, text });
+		throw new CompileError([
+			parsed.kind === "syntax"
+				? { ...diagnostic, message: rejectionMessage(parsed, text) }
+				: diagnostic,
+		]);
+	}
+	if (!isOneFunction(parsed, text))
+		throw new CompileError([
+			{
+				file: origin,
+				line: 1,
+				column: 1,
+				earlyError: { phase: "parse", name: "SyntaxError" },
+				message: "a dynamic function fragment crossed its grammar boundary",
+			},
+		]);
+}
+
+/** Whether `text` is only the function that starts after its first parenthesis. */
+function isOneFunction({ program, names }: ParsedProgram, text: string): boolean {
+	const [statement, another] = program.statements;
+	if (statement === undefined || another !== undefined) return false;
+	const reader = new BodyReader(program.body, names);
+	// The last operation drops the value.
+	reader.seek(statement.to - 2);
+	if (reader.op !== HirOp.Function || reader.position !== 1) return false;
+	const { body } = program.functions[reader.operand]!;
+	return 1 + body[Header.length]! === text.length - 1;
 }
 
 /**
@@ -150,20 +202,6 @@ export function emitImage(
 	return assembleImage(records, sourceRoot, [], policy.mutablePrimordials, policy.realms);
 }
 
-/** Analyzes a module read while the program runs. `id` names it after the source root of its image. */
-export function analyzeLoaded(
-	id: string,
-	text: string,
-	policy: DynamicSourcePolicy,
-	commonJS: boolean,
-): AnalyzedModule {
-	return analyzeModule(id, "entry", text, {
-		loaded: true,
-		...(commonJS ? { commonJS: [] } : {}),
-		...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
-	});
-}
-
 /** What the run-time loader needs a parser for. */
 export interface SourceFiles {
 	/** Whether Node loads the file at `path`, whose package has this `type`, as CommonJS. */
@@ -178,65 +216,4 @@ export interface SourceFiles {
 		policy: DynamicSourcePolicy,
 		commonJS: boolean,
 	): AnalyzedModule;
-}
-
-export const sourceFiles: SourceFiles = {
-	loadsCommonJS: (path, type, read) =>
-		loadsCommonJS(path, type, () => {
-			const text = read();
-			return detectsModuleSyntax(
-				text,
-				isTypeScript(path) ? () => stripCompactTypes(text, path) : undefined,
-			);
-		}),
-	javaScript: (path, text) => (isTypeScript(path) ? stripCompactTypes(text, path) : text),
-	analyze: (id, _path, text, policy, commonJS) =>
-		analyzeLoaded(id, text, policy, commonJS),
-};
-
-function checkFunctionFragment(
-	origin: string,
-	head: string,
-	parameters: string,
-	body: string,
-) {
-	const beforeBody = `(${head}${parameters}\n) `;
-	const text = `${beforeBody}{\n${body}\n})`;
-	let line = 1;
-	let column = 1;
-	let message = "a dynamic function fragment crossed its grammar boundary";
-	try {
-		const { body: statements } = parseScript(text, {
-			ranges: true,
-			webcompat: true,
-			lexical: true,
-		});
-		const [statement] = statements;
-		const expression = statement?.type === "ExpressionStatement" && statement.expression;
-		// Completing the other fragment with empty grammar is sufficient only if
-		// the parser uses the generated delimiters.
-		if (
-			statements.length === 1 &&
-			expression &&
-			expression.type === "FunctionExpression" &&
-			expression.start === 1 &&
-			expression.body?.start === beforeBody.length &&
-			expression.body.end === text.length - 1
-		)
-			return;
-	} catch (error) {
-		if (!isParseError(error)) throw error;
-		line = error.loc.start.line;
-		column = error.loc.start.column + 1;
-		message = nodeSyntaxMessage(error, text);
-	}
-	throw new CompileError([
-		{
-			file: origin,
-			line,
-			column,
-			earlyError: { phase: "parse", name: "SyntaxError" },
-			message,
-		},
-	]);
 }

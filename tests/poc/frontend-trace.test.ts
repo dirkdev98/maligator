@@ -456,6 +456,7 @@ test("releasing one module lowers residency for the next build and keeps the ear
 					job: scheduler.nextJob(),
 					moduleId,
 					role: "entry",
+					goal: "module",
 					digest: sha256(text),
 					source: Buffer.from(text),
 					frontendSource: moduleId,
