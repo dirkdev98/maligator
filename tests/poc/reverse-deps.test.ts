@@ -152,7 +152,7 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 		expectCorrect(target, pack);
 	});
 
-	test("an export that no importer names reopens none of them", () => {
+	test("an export that no importer names reopens none of them and emits nothing", () => {
 		const target = fanOut();
 		traced(target, pack);
 		rewrite(
@@ -162,10 +162,10 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 			"export function extra(x) {\n\treturn x\n}\nexport const C0 = 0\n",
 		);
 		expect(work(traced(target, pack))).toEqual({
-			emitted: ["lib.js#extra"],
+			emitted: [],
 			modulesReopened: 0,
 			moduleVisits: 0,
-			familyVisits: 1,
+			familyVisits: 0,
 			solverVisits: 0,
 			nodesCreated: 1,
 			indexRebuilds: 0,

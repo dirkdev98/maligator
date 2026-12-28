@@ -297,27 +297,28 @@ describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 		},
 	);
 
-	test("a declaration inserted before unrelated functions emits only itself and reuses every other record", () => {
+	test("a declaration inserted before unrelated functions emits only itself and its caller, and reuses every other record", () => {
 		const target = wideProgram(8);
 		const cold = traced(target, pack);
 		const before = checksum(target.output);
 		rewrite(
 			target,
 			EDITED,
-			(text) => `function inserted(x) {\n\treturn x * 3;\n}\n\n${text}`,
+			(text) =>
+				`function inserted(x) {\n\treturn x.valueOf() + 3;\n}\n\n${text.replace("return leaf0(x)", "return inserted(x) + leaf0(x)")}`,
 		);
 		const edit = traced(target, pack);
-		expect(checksum(target.output)).toBe(before);
+		expect(checksum(target.output)).toBe(before + Number(INPUT) + 3);
 		expect({
 			changed: changedObjects(cold, edit),
 			bodyLoads: edit.counters.bodyLoads,
 			lowerings: edit.counters.lowerings,
 			emissions: edit.counters.emissions,
 		}).toEqual({
-			changed: [`${EDITED}#inserted`],
-			bodyLoads: 1,
-			lowerings: 1,
-			emissions: 1,
+			changed: [`${EDITED}#inserted`, `${EDITED}#sum`],
+			bodyLoads: 2,
+			lowerings: 2,
+			emissions: 2,
 		});
 		const reused = edit.families.filter((family) => family.action !== "emitted").length;
 		expect(reused / edit.families.length).toBeGreaterThanOrEqual(0.99);
