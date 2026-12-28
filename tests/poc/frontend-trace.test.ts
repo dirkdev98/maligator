@@ -379,7 +379,7 @@ test("includes store work already done when an unchanged build reaches records",
 	}
 });
 
-test("carries scheduler-owned source across failed rebuilds", async () => {
+test("a failed build leaves none of its source with the scheduler", async () => {
 	const root = project();
 	const entry = path.join(root, "main.mjs");
 	const session = new BuildSession();
@@ -392,14 +392,12 @@ test("carries scheduler-owned source across failed rebuilds", async () => {
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 	};
 	try {
-		let total = 0;
-		for (const name of ["first", "second", "third"]) {
+		for (const name of ["first", "second"]) {
 			const source = `import "./${name}-missing.mjs";\nconsole.log("café");\n`;
 			writeFileSync(entry, source);
-			total += source.length;
 			const trace = new Trace(true);
 			await expect(buildImage(options, trace, session)).rejects.toThrow();
-			expect(trace.frontend?.report().peakResidentSourceCodeUnits).toBe(total);
+			expect(trace.frontend?.report().peakResidentSourceCodeUnits).toBe(source.length);
 		}
 	} finally {
 		await session.close();
