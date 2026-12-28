@@ -116,6 +116,38 @@ test("a build that discovers an unchanged graph again reads one record per modul
 	});
 });
 
+/** `refund` is exported, and no code of the program mentions it. */
+const LEDGER = {
+	"main.js": 'import { total } from "./ledger.js";\nconsole.log(total(1));\n',
+	"ledger.js":
+		"export function total(amount) {\n\treturn amount + 1;\n}\nexport function refund(amount) {\n\treturn -amount;\n}\n",
+};
+const REFUNDING =
+	'import { refund, total } from "./ledger.js";\nconsole.log(total(1), refund(2));\n';
+
+test("a cold build leaves out a function that no code mentions", async () => {
+	const { counters } = await built(sourceProject(LEDGER));
+	expect(counters.unreachedUnits).toBe(1);
+});
+
+test("an edit that calls a function that was left out places its module again on the same graph", async () => {
+	const target = sourceProject(LEDGER);
+	await built(target);
+	save(target, "main.js", REFUNDING);
+	const { counters, details } = await built(target);
+	expect(details.rediscoverBecause).toBeUndefined();
+	expect(counters).toMatchObject({ recordsKeyedAgain: 1, unreachedUnits: 0 });
+});
+
+test("an edit that drops the only mention of a function leaves it out on the same graph", async () => {
+	const target = sourceProject({ ...LEDGER, "main.js": REFUNDING });
+	await built(target);
+	save(target, "main.js", LEDGER["main.js"]);
+	const { counters, details } = await built(target);
+	expect(details.rediscoverBecause).toBeUndefined();
+	expect(counters).toMatchObject({ recordsKeyedAgain: 1, unreachedUnits: 1 });
+});
+
 test("an edit that closes a cycle places only the modules again that it reaches early", async () => {
 	const target = sourceProject(CHAIN);
 	await built(target);
@@ -125,7 +157,7 @@ test("an edit that closes a cycle places only the modules again that it reaches 
 		'import { berths } from "./harbour.js";\nexport const tide = () => berths - 2;\n',
 	);
 	const { counters } = await built(target);
-	// The edited module is compiled on the previous graph first, before its new import shows.
+	// The edited module is bound on the previous graph first, where its new import shows.
 	expect(counters.moduleCompiles - counters.modulesCompiledAgain).toBe(2);
 	expect(counters.recordsKeyedAgain).toBe(1);
 	expect(exportKinds(target, "harbour.js")).toEqual({ berths: "state", depth: "state" });

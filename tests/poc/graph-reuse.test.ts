@@ -11,6 +11,7 @@ import {
 	prepareHostEvalPack,
 	preparedPack,
 	removeProjects,
+	save,
 	sourceProject,
 } from "./support.ts";
 import type { Project } from "./support.ts";
@@ -372,6 +373,63 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 		});
 		traced(target, pack);
 		expect(expectCorrect(target, pack)).toBe("12 10 7\n");
+	});
+
+	/** `refund` is exported, and no code of the program mentions it. */
+	const LEDGER = {
+		"main.js":
+			'import { total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])));\n',
+		"ledger.js":
+			"export function total(amount) {\n\treturn amount + 1;\n}\nexport function refund(amount) {\n\treturn -amount;\n}\n",
+	};
+
+	test("a program runs without a function that no code mentions", () => {
+		const target = sourceProject(LEDGER);
+		expect(traced(target, pack).counters.unreachedUnits).toBe(1);
+		expect(expectCorrect(target, pack)).toBe("8\n");
+	});
+
+	test("an edit that calls a function that was left out gives the program of a clean build", () => {
+		const target = sourceProject(LEDGER);
+		traced(target, pack);
+		save(target, {
+			"main.js":
+				'import { refund, total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])), refund(2));\n',
+		});
+		expect(traced(target, pack).counters.unreachedUnits).toBe(0);
+		expect(expectCorrect(target, pack)).toBe("8 -2\n");
+	});
+
+	test("an edit that drops the only call of a function gives the program of a clean build", () => {
+		const target = sourceProject({
+			...LEDGER,
+			"main.js":
+				'import { refund, total } from "./ledger.js";\nconsole.log(total(Number(process.argv[2])), refund(2));\n',
+		});
+		traced(target, pack);
+		save(target, { "main.js": LEDGER["main.js"] });
+		expect(traced(target, pack).counters.unreachedUnits).toBe(1);
+		expect(expectCorrect(target, pack)).toBe("8\n");
+	});
+
+	test("an edit that mentions nothing new keeps the graph and what it left out", () => {
+		const target = sourceProject(LEDGER);
+		traced(target, pack);
+		save(target, {
+			"ledger.js": LEDGER["ledger.js"].replace("amount + 1", "amount + 2"),
+		});
+		expect(traced(target, pack).details.rediscoverBecause).toBeUndefined();
+		expect(expectCorrect(target, pack)).toBe("9\n");
+	});
+
+	test("an edit that declares a function above one that was left out leaves the same one out", () => {
+		const target = sourceProject(LEDGER);
+		traced(target, pack);
+		save(target, {
+			"ledger.js": `function fee() {\n\treturn 3;\n}\n${LEDGER["ledger.js"].replace("amount + 1", "amount + fee()")}`,
+		});
+		expect(traced(target, pack).counters.unreachedUnits).toBe(1);
+		expect(expectCorrect(target, pack)).toBe("10\n");
 	});
 });
 

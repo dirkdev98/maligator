@@ -118,6 +118,7 @@ import {
 	moduleFirstReads,
 	functionMentions,
 	moduleMentions,
+	moduleReach,
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem, InertReads, Mentions } from "./module-facts.ts";
@@ -617,13 +618,37 @@ export function* lowerModuleSteps(
 	))
 		localExports.set(exported, local);
 
-	const mentioned = new Set(localExports.values());
-	/** By number: whether a function uses the name. */
-	const inFunctions = new Uint8Array(names.size);
-	for (const slot of program.capturedSlots) inFunctions[reader.bindingNumber(slot)] = 1;
-	for (const { mentions } of facts) {
-		for (const name of mentions.names) inFunctions[name] = 1;
+	const hoisted = script
+		? []
+		: facts.filter(
+				({ name }) => moduleEval || writes.has(name) || nestedWrites.has(name),
+			);
+	let reach: ModuleShape["reach"];
+	if (
+		!script &&
+		commonJS === undefined &&
+		!runtimeSource &&
+		!options.dynamicFunction &&
+		options.sourceBuiltin === undefined &&
+		!options.ffiModule &&
+		!moduleEval
+	) {
+		const inCells = new Set(hoisted);
+		// A function initializer can still create a closure in the evaluation body,
+		// including when evaluation can reach the module early.
+		reach = moduleReach(
+			names,
+			scope,
+			imports,
+			localExports,
+			facts.filter((fact) => !inCells.has(fact)),
+			[
+				moduleMentions(program, names, statements, embeds.reads),
+				...hoisted.map(({ mentions }) => mentions),
+			],
+		);
 	}
+	const mentioned = new Set(localExports.values());
 	const single = new Set<string>();
 	if (!moduleEval) {
 		const repeated = new Set<string>();
@@ -636,6 +661,7 @@ export function* lowerModuleSteps(
 				single.delete(name);
 	}
 	const { facts: graphFacts, batches }: GraphPlacement = yield {
+		role,
 		imports,
 		exports: [
 			...exports.map(({ name, interface: entry }) => ({
@@ -654,6 +680,10 @@ export function* lowerModuleSteps(
 			}),
 		],
 		...(commonJS !== undefined ? { commonJS: true as const } : {}),
+		...(options.sourceBuiltin === undefined
+			? {}
+			: { sourceBuiltin: options.sourceBuiltin }),
+		...(reach === undefined ? {} : { reach }),
 		...(program.topLevelAwait ? { topLevelAwait: true as const } : {}),
 		...(links.computedImports ? { computedImports: true as const } : {}),
 		...(links.computedDefer ? { computedDefer: true as const } : {}),
@@ -671,6 +701,27 @@ export function* lowerModuleSteps(
 			? { nodeWorkers: true as const }
 			: {}),
 	};
+	const unreached =
+		reach !== undefined && graphFacts?.unreached?.length
+			? graphFacts.unreached
+			: undefined;
+	const droppedNames =
+		unreached === undefined
+			? undefined
+			: new Set(unreached.map((index) => reach!.units[index]!.name));
+	const placedFacts =
+		droppedNames === undefined
+			? facts
+			: facts.filter(({ name }) => !droppedNames.has(name));
+	const placedFunctions =
+		droppedNames === undefined
+			? parsed.functions
+			: placedFacts.map(({ written }) => written);
+	/** By number: whether a function uses the name. */
+	const inFunctions = new Uint8Array(names.size);
+	for (const slot of program.capturedSlots) inFunctions[reader.bindingNumber(slot)] = 1;
+	for (const { mentions } of placedFacts)
+		for (const name of mentions.names) inFunctions[name] = 1;
 	const maybeEarly =
 		graphFacts?.reachedEarly ??
 		(options.reachedEarly === true ||
@@ -1017,18 +1068,13 @@ export function* lowerModuleSteps(
 		// A script runs only the last function of a name, but none may make code.
 		rejectDynamicCode(
 			program,
-			parsed.functions,
+			placedFunctions,
 			names,
 			(name) => scope.has(name) || shared.has(name),
 			reject,
 		);
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	}
-	const hoisted = script
-		? []
-		: facts.filter(
-				({ name }) => moduleEval || writes.has(name) || nestedWrites.has(name),
-			);
 	for (const { name } of hoisted)
 		scope.set(name, { kind: "state", slot: moduleCells++, hoisted: true, mutable: true });
 	for (const [name, original] of sameAs) {
@@ -1301,7 +1347,7 @@ export function* lowerModuleSteps(
 		constants.every(({ cell }) => cell === true) &&
 		lifted.size === 0 &&
 		bodyStatements.every((statement) => staticStatements.has(statement)) &&
-		facts.every(({ mentions }) =>
+		placedFacts.every(({ mentions }) =>
 			mentions.names.every((name) => !placedNames.has(names.text(name))),
 		);
 	const initializesImports =
@@ -1476,7 +1522,7 @@ export function* lowerModuleSteps(
 					}),
 			),
 		);
-	for (const { written, name, mentions } of facts) {
+	for (const { written, name, mentions } of placedFacts) {
 		const exported = written.exportedAs !== undefined;
 		units.push(
 			unit(
@@ -1544,7 +1590,7 @@ export function* lowerModuleSteps(
 	const refused =
 		runtimeSource || script || options.mutablePrimordials || !isProjectModule(id)
 			? []
-			: moduleLockedWrites(input, program, parsed.functions, names, scope, () => {
+			: moduleLockedWrites(input, program, placedFunctions, names, scope, () => {
 					context.frontend?.screen("locked-write-screen", input);
 					if (!mayWriteLocked(input)) return false;
 					if (typeEdits === undefined) return true;
@@ -1574,6 +1620,8 @@ export function* lowerModuleSteps(
 		...(links.computedImports ? { computedImports: true } : {}),
 		...(links.computedDefer ? { computedDefer: true } : {}),
 		...(program.topLevelAwait ? { topLevelAwait: true } : {}),
+		...(reach === undefined ? {} : { reach }),
+		...(unreached === undefined ? {} : { unreached }),
 	};
 	const inputs: OptimizeDeclarationInputs = {
 		id,
@@ -1614,7 +1662,9 @@ export function* lowerModuleSteps(
 	if (context.before !== undefined) {
 		const lowered = new Set(pending.map(({ name }) => name));
 		const written = [
-			...facts.filter(({ name }) => lowered.has(name)).map(({ written }) => written),
+			...placedFacts
+				.filter(({ name }) => lowered.has(name))
+				.map(({ written }) => written),
 			...[...lifted]
 				.filter(([{ name }]) => lowered.has(name))
 				.map(([, { written }]) => written),
@@ -1935,7 +1985,7 @@ export function* lowerModuleSteps(
 
 	function firstReads(): ReadonlySet<string> {
 		const numberOf = (operand: number) => reader.bindingNumber(operand);
-		const items: Array<FirstReadsItem> = facts.map(({ number, mentions }) => ({
+		const items: Array<FirstReadsItem> = placedFacts.map(({ number, mentions }) => ({
 			names: mentions.names,
 			binds: [number],
 			hoisted: true,
@@ -2067,6 +2117,7 @@ export function* lowerModuleSteps(
 			...(kind === "module"
 				? [moduleCells, ...(commonJS === undefined ? [] : [commonJS])]
 				: []),
+			...(unreached === undefined ? [] : [unreached]),
 			...extra,
 		]);
 		return {

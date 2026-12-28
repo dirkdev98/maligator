@@ -268,6 +268,8 @@ export interface ModuleOutline {
 	readonly computedImports?: true;
 	readonly computedDefer?: true;
 	readonly reach?: ModuleReach;
+	/** Which units of `reach` were left out when placing the module. */
+	readonly unreached?: ModuleGraphFacts["unreached"];
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 

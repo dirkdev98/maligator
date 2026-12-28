@@ -1,4 +1,4 @@
-import type { ModuleOutline } from "./analyzed-module.ts";
+import type { ImportRecord, ModuleOutline } from "./analyzed-module.ts";
 import { byName, exportedNames, walkExport } from "./exports.ts";
 import { evaluationOrder, reachedEarly } from "./facts.ts";
 import { startsThread } from "./graph.ts";
@@ -77,12 +77,61 @@ export interface ModuleLinks extends Pick<
 	}>;
 }
 
+/**
+ * What of a module decides which declarations of a program no code mentions. Where its
+ * requests were written doesn't count.
+ */
+export interface ReachLinks extends Pick<
+	ModuleLinks,
+	"role" | "sourceBuiltin" | "reach" | "computedImports" | "computedDefer" | "exports"
+> {
+	readonly imports: ReadonlyArray<Omit<ImportRecord, "line" | "column">>;
+}
+
 /** What the sealed graph says of one module, which its placement follows from. */
 export interface ModuleGraphFacts {
 	/** Whether other code can reach the module before its body has run. */
 	readonly reachedEarly: boolean;
 	/** The units that nothing mentions, as sorted indexes into `ModuleReach.units`. */
 	readonly unreached?: ReadonlyArray<number>;
+}
+
+/**
+ * Whether the graph reads the same of a module as of the revision before it, as far as that
+ * decides which declarations of any module no code mentions. While it does, what the graph
+ * said of each module with `before` still holds with `after` in its place. How the module
+ * places what it exports doesn't count.
+ */
+export function mentionsAlike(before: ReachLinks, after: ReachLinks): boolean {
+	const told = ({
+		imports,
+		exports,
+		reach,
+		computedImports,
+		computedDefer,
+	}: ReachLinks) =>
+		JSON.stringify([
+			imports.map((record) => [
+				record.specifier,
+				// A module with a `reach` says there which of these names its code mentions.
+				reach === undefined ? record.names : [],
+				record.namespace,
+				record.require !== undefined,
+				record.resolveOnly,
+				record.dynamic,
+				record.phase,
+			]),
+			exports
+				.map(({ name, interface: entry }) => [
+					name,
+					entry.kind === "local" ? entry : linkExport(entry),
+				])
+				.sort(([left], [right]) => (left! < right! ? -1 : left! > right! ? 1 : 0)),
+			reach,
+			computedImports,
+			computedDefer,
+		]);
+	return told(before) === told(after);
 }
 
 /** The binding an export leads to; `"ambiguous"` when stars lead to several. */
@@ -157,23 +206,7 @@ export function sealGraph(
 		resolve: resolveOnce,
 	});
 
-	const scope = {
-		exportsOf: (id: string) => modules.get(id)?.exports,
-		resolve: resolveOnce,
-	};
-	const resolutions = new Map<string, Map<string, LinkResolution>>();
-	const resolveExport = (module: string, name: string): LinkResolution => {
-		let known = resolutions.get(module);
-		if (known === undefined) {
-			known = new Map();
-			resolutions.set(module, known);
-		}
-		if (known.has(name)) return known.get(name);
-		const resolution = walkExport(scope, module, name);
-		known.set(name, resolution);
-		return resolution;
-	};
-
+	const exported = exportWalk(modules, resolveOnce);
 	// Such code can name any module of the program, and gets its whole namespace.
 	const keepsAll = keepAll || computedImports || computedDefer;
 	let unreached: ReadonlyMap<string, ReadonlyArray<number>> | undefined;
@@ -188,19 +221,60 @@ export function sealGraph(
 		// Every module of a cycle is reached early, and nothing is without one.
 		cyclic: early.size > 0,
 		resolve: resolveOnce,
-		resolveExport,
+		resolveExport: exported.resolveExport,
 		facts(id) {
-			unreached ??= keepsAll
-				? new Map()
-				: unreachedUnits(modules, resolveOnce, resolveExport, (module) =>
-						exportedNames(scope, module),
-					);
+			unreached ??= keepsAll ? new Map() : unmentioned(modules, resolveOnce, exported);
 			const units = unreached.get(id);
 			return {
 				reachedEarly: early.has(id),
 				...(units === undefined ? {} : { unreached: units }),
 			};
 		},
+	};
+}
+
+/**
+ * Per module the units that no code of the program mentions, of modules that have any. For
+ * a graph that is sealed already, of which some modules mention other names than they did:
+ * `facts` of a sealed graph says the same of the graph it was sealed with.
+ */
+export function unreachedUnits(
+	modules: ReadonlyMap<string, ReachLinks>,
+	resolve: ImportResolver,
+	{ keepAll = false }: { readonly keepAll?: boolean } = {},
+): ReadonlyMap<string, ReadonlyArray<number>> {
+	if (keepAll) return new Map();
+	for (const { computedImports, computedDefer } of modules.values())
+		if (computedImports || computedDefer) return new Map();
+	return unmentioned(modules, resolve, exportWalk(modules, resolve));
+}
+
+interface ExportWalk {
+	/** Each (module, name) is walked once. */
+	readonly resolveExport: SealedGraph["resolveExport"];
+	/** Every name that a module exports, those that stars pass on included. */
+	readonly namesOf: (module: string) => ReadonlyArray<string>;
+}
+
+function exportWalk(
+	modules: ReadonlyMap<string, Pick<ModuleLinks, "exports">>,
+	resolve: ImportResolver,
+): ExportWalk {
+	const scope = { exportsOf: (id: string) => modules.get(id)?.exports, resolve };
+	const resolutions = new Map<string, Map<string, LinkResolution>>();
+	return {
+		resolveExport(module, name) {
+			let known = resolutions.get(module);
+			if (known === undefined) {
+				known = new Map();
+				resolutions.set(module, known);
+			}
+			if (known.has(name)) return known.get(name);
+			const resolution = walkExport(scope, module, name);
+			known.set(name, resolution);
+			return resolution;
+		},
+		namesOf: (module) => exportedNames(scope, module),
 	};
 }
 
@@ -228,7 +302,7 @@ const exportedUnit = byName(
 
 /** The modules whose exports code can get at without naming them. */
 function wholeModules(
-	modules: ReadonlyMap<string, ModuleLinks>,
+	modules: ReadonlyMap<string, ReachLinks>,
 	resolve: ImportResolver,
 ): Set<string> {
 	const whole = new Set<string>();
@@ -255,12 +329,10 @@ function wholeModules(
 	return whole;
 }
 
-/** Per module the units that no code of the program mentions, of modules that have any. */
-function unreachedUnits(
-	modules: ReadonlyMap<string, ModuleLinks>,
+function unmentioned(
+	modules: ReadonlyMap<string, ReachLinks>,
 	resolve: ImportResolver,
-	resolveExport: SealedGraph["resolveExport"],
-	namesOf: (module: string) => ReadonlyArray<string>,
+	{ resolveExport, namesOf }: ExportWalk,
 ): ReadonlyMap<string, ReadonlyArray<number>> {
 	const reached = new Map<string, Set<number>>();
 	const uses: Array<readonly [module: string, use: ReachUse]> = [];

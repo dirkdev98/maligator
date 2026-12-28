@@ -162,7 +162,7 @@ export function pass(record, key) { return pick(record, key) }
 							"return record.alt",
 						),
 					},
-					emitted: ["pick.js#first", "pick.js#pick", "use.js#to"],
+					emitted: ["pick.js#pick", "use.js#to"],
 				},
 				{
 					change: "the body into one that every call copies",
@@ -174,7 +174,6 @@ export function noise() { return 1 }
 					},
 					emitted: [
 						"pass.js#pass",
-						"pick.js#first",
 						"pick.js#pick",
 						...["to", ...passing].map((name) => `use.js#${name}`).toSorted(),
 					],
@@ -230,9 +229,9 @@ export function read(key) { return box.get(key) }
 			},
 			edits: [
 				{
-					change: "another function",
+					change: "a function that no code calls",
 					files: { "scale.js": copying("a * b", 2) },
-					emitted: ["scale.js#noise"],
+					emitted: [],
 				},
 				{
 					change: "the body",
@@ -316,9 +315,9 @@ export function other(s) { return s + 1 }
 			},
 			edits: [
 				{
-					change: "the call onto an equal function",
+					change: "the call onto an equal function that no code called",
 					files: { "parse.js": forwarding("B") },
-					emitted: ["parse.js#read"],
+					emitted: ["numbers.js#B", "parse.js#read"],
 				},
 				{
 					change: "the function the call reaches",
@@ -328,7 +327,7 @@ export function other(s) { return s + 1 }
 				{
 					change: "the function the call left",
 					files: { "numbers.js": numbers("`a${s}`", "`b${s}`") },
-					emitted: ["numbers.js#A"],
+					emitted: [],
 				},
 			],
 		},
@@ -346,9 +345,9 @@ export function other(i) { return scale(i, 3) }
 			},
 			edits: [
 				{
-					change: "another function",
+					change: "a function that no code calls",
 					files: { "scale.js": scaling("a * b - 1", undefined, 2) },
-					emitted: ["scale.js#noise"],
+					emitted: [],
 				},
 				{
 					change: "the body with a result of the same kind",

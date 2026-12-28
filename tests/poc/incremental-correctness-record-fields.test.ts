@@ -95,9 +95,9 @@ console.log(use(7), other(7))
 			},
 			edits: [
 				{
-					change: "another function",
+					change: "a function that no code calls",
 					files: { "place.js": placing("{ line: i | 0, column: i * 2 }", undefined, 2) },
-					emitted: ["place.js#noise"],
+					emitted: [],
 				},
 				{
 					change: "the value of a field",

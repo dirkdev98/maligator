@@ -1,6 +1,8 @@
+import type { ImportRecord } from "../analyzed-module.ts";
 import { encodeConstant } from "../facts.ts";
 import type { ConstantExpression } from "../facts.ts";
 import { BINARY_OPERATORS } from "../ir.ts";
+import type { ModuleReach, ReachUse } from "../module-graph.ts";
 import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { ANY, Type } from "../value-types.ts";
@@ -34,6 +36,70 @@ export interface Mentions {
 export interface FunctionMentions extends Mentions {
 	/** Those of `names` that it assigns. */
 	readonly writes?: ReadonlyArray<number>;
+}
+
+export function moduleReach(
+	table: NameTable,
+	scope: ReadonlyMap<string, ModuleBinding>,
+	imports: ReadonlyArray<ImportRecord>,
+	exports: ReadonlyMap<string, string>,
+	units: ReadonlyArray<{ readonly name: string; readonly mentions: Mentions }>,
+	root: ReadonlyArray<Mentions>,
+): ModuleReach | undefined {
+	const requests = new Map<string, number>();
+	for (const [index, record] of imports.entries())
+		if (
+			!record.resolveOnly &&
+			!record.dynamicOnly &&
+			record.require === undefined &&
+			!record.phase
+		)
+			requests.set(record.specifier, index);
+	const bindings = new Map<string, readonly [number, string]>();
+	for (const [local, binding] of scope) {
+		if (binding.kind !== "import") continue;
+		const request = requests.get(binding.specifier);
+		// If a binding has no named request we can index, count all of the module's imports.
+		if (request === undefined) return undefined;
+		bindings.set(local, [request, binding.imported]);
+	}
+	const indexes = new Map(units.map(({ name }, index) => [name, index]));
+	const use = (mentions: ReadonlyArray<Mentions>): ReachUse => {
+		const local = new Set<number>();
+		const imported = new Map<number, Set<string>>();
+		const add = (name: string) => {
+			const index = indexes.get(name);
+			if (index !== undefined) local.add(index);
+			const binding = bindings.get(name);
+			if (binding === undefined) return;
+			const [request, member] = binding;
+			let members = imported.get(request);
+			if (members === undefined) imported.set(request, (members = new Set()));
+			members.add(member);
+		};
+		for (const { names, added } of mentions) {
+			for (const name of names) add(table.text(name));
+			for (const name of added ?? []) add(name);
+		}
+		return {
+			...(local.size > 0 ? { units: [...local] } : {}),
+			...(imported.size > 0
+				? {
+						imports: Array.from(imported).flatMap(([request, names]) =>
+							Array.from(names, (name) => [request, name] as const),
+						),
+					}
+				: {}),
+		};
+	};
+	return {
+		root: use(root),
+		units: units.map(({ name, mentions }) => ({ name, ...use([mentions]) })),
+		exports: Array.from(exports).flatMap(([name, local]) => {
+			const index = indexes.get(local);
+			return index === undefined ? [] : [[name, index] as const];
+		}),
+	};
 }
 
 interface OperationRange {

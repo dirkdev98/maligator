@@ -104,10 +104,12 @@ import { literalLocaleOf } from "../compiler/literal-locales.ts";
 import type { LockedWrite } from "../compiler/locked-write-policy.ts";
 import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
-import { sealGraph } from "../compiler/module-graph.ts";
+import { mentionsAlike, sealGraph, unreachedUnits } from "../compiler/module-graph.ts";
 import type {
 	ModuleGraphFacts,
 	ModuleLinks,
+	ModuleReach,
+	ReachLinks,
 	SealedGraph,
 } from "../compiler/module-graph.ts";
 import {
@@ -516,6 +518,13 @@ interface HeadModule {
 	readonly script?: "sloppy" | "strict";
 	/** Other code can reach it before its body has run, which its placement follows from. */
 	readonly reachedEarly?: true;
+	/** The declarations that its placement left out, since no code of the program mentions them. */
+	readonly unreached?: ReadonlyArray<number>;
+	/**
+	 * What its code mentions. With that of every module, an edit that mentions other names
+	 * tells which declarations the program does without, and no module has to be opened for it.
+	 */
+	readonly reach?: ModuleReach;
 	readonly commonJS?: true;
 	readonly traits: ModuleTraits;
 	/** What its code asks `import.meta.resolve` for, when it uses `import.meta` at all. */
@@ -623,7 +632,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 25;
+const HEAD_SCHEMA = 26;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1677,6 +1686,8 @@ interface Node {
 	 * says, which decides the record to look for.
 	 */
 	reachedEarly: boolean;
+	/** See `HeadModule.unreached`. Like `reachedEarly`, what the previous head says at first. */
+	unreached: ReadonlyArray<number> | undefined;
 	/** What the module is placed with, once the graph is known. */
 	graphFacts: ModuleGraphFacts | undefined;
 	/** See `HeadModule.requestAliases`. */
@@ -2082,8 +2093,9 @@ class BuildRun {
 	/**
 	 * Only module sources changed: start from the previous graph, analyze just the
 	 * changed modules, and reopen an unchanged module only when it imports a name
-	 * whose interface changed or reads a constant whose fact changed. Every other
-	 * module stays the previous head's entry, found through the head's index, so the
+	 * whose interface changed or reads a constant whose fact changed. One whose
+	 * declarations the program mentions otherwise than before is compiled again. Every
+	 * other module stays the previous head's entry, found through the head's index, so the
 	 * build neither copies the graph nor walks it. A changed import list falls back
 	 * to rediscovery, which rebuilds the edges, and so does an edit that a worker, the
 	 * names of another CommonJS module, the entry's launcher or a dynamic import
@@ -2121,27 +2133,27 @@ class BuildRun {
 		this.#constants = new Constants(previous);
 		const edited: Array<Node> = [];
 		for (const prior of dirty) {
-			const observed = this.#moduleSource(prior.id, () =>
-				this.#observer.read(prior.path),
-			);
-			if (observed.bytes === null || observed.digest === null)
-				return await this.#rediscover();
-			const goal = this.#goal(prior, observed, prior.commonJS === true);
-			const node = this.#createNode(
-				prior.id,
-				prior.path,
-				prior.role,
-				observed,
-				prior,
-				goal,
-			);
+			const node = this.#compiledAgain(prior);
+			if (node === undefined) return await this.#rediscover();
 			edited.push(node);
 		}
 		trace.details.dirtyModules = edited.map((node) => node.id);
-		await trace.stageAsync("discover", async () => {
+		const mentioned = await trace.stageAsync("discover", async () => {
 			for (const node of edited) this.#compile(node, { want: [] });
 			await this.#settle();
+			const changed = this.#placeEdited(edited);
+			if (changed === undefined) await this.#settle();
+			return changed;
 		});
+		if (mentioned !== undefined) {
+			trace.details.rediscoverBecause = mentioned;
+			// A clean build tells again what doesn't compile, of the modules it still reaches.
+			const others = this.#failures.filter(
+				(failure) => !(failure instanceof CompileError),
+			);
+			this.#failures.splice(0, Infinity, ...others);
+			return await this.#rediscover();
+		}
 		// Another module of the edit can have dropped the last static import of one that
 		// doesn't parse, and then a clean build doesn't fail on it.
 		if (
@@ -2258,6 +2270,20 @@ class BuildRun {
 			return await this.#rediscover();
 		}
 		return await this.#publish();
+	}
+
+	/** The node of a module of the previous head that this build compiles from its source. */
+	#compiledAgain(prior: HeadModule): Node | undefined {
+		const observed = this.#moduleSource(prior.id, () => this.#observer.read(prior.path));
+		if (observed.bytes === null || observed.digest === null) return undefined;
+		return this.#createNode(
+			prior.id,
+			prior.path,
+			prior.role,
+			observed,
+			prior,
+			this.#goal(prior, observed, prior.commonJS === true),
+		);
 	}
 
 	/**
@@ -2619,12 +2645,19 @@ class BuildRun {
 				);
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const reachedEarly = previous?.reachedEarly === true;
+		const unreached = previous?.unreached;
 		const node: Node = {
 			loadErrors: [],
 			id,
 			...(script === undefined ? {} : { script }),
 			reachedEarly,
-			graphFacts: this.#base === undefined ? undefined : { reachedEarly },
+			unreached,
+			// What the head says of a module only holds for the source that it was placed from.
+			// An edited one is bound first, and `#placeEdited` decides.
+			graphFacts:
+				this.#base === undefined || prior?.digest !== observed.digest
+					? undefined
+					: headFacts({ reachedEarly, unreached }),
 			...(requestAliases === undefined ? {} : { requestAliases }),
 			path: file,
 			role,
@@ -3187,16 +3220,12 @@ class BuildRun {
 	#sealGraph(entry: string): SealedGraph {
 		this.#c.trace.count("graphSeals");
 		const modules = new Map<string, ModuleLinks>();
-		for (const node of this.#nodes.values()) {
-			// A module that can't load is never evaluated, and some of its requests lead nowhere.
-			const links = node.loadErrors.length > 0 ? emptyOutline(node) : node.links!;
-			const sourceBuiltin = sourceBuiltins.get(node.path);
-			modules.set(node.id, {
-				...links,
-				role: node.role,
-				...(sourceBuiltin === undefined ? {} : { sourceBuiltin }),
-			});
-		}
+		for (const node of this.#nodes.values())
+			modules.set(
+				node.id,
+				// A module that can't load is never evaluated, and some of its requests lead nowhere.
+				nodeLinks(node, node.loadErrors.length > 0 ? emptyOutline(node) : node.links!),
+			);
 		// Code that a program evaluates at run time can reach any declaration.
 		const keepAll = this.#c.product.request.evalPolicy === true;
 		return sealGraph(entry, modules, this.#resolver, { keepAll });
@@ -3213,9 +3242,14 @@ class BuildRun {
 			if (node.outline !== undefined) continue;
 			const facts = graph.facts(node.id);
 			node.graphFacts = facts;
-			if (node.reachedEarly !== facts.reachedEarly) {
+			trace.count("unreachedUnits", facts.unreached?.length ?? 0);
+			if (
+				node.reachedEarly !== facts.reachedEarly ||
+				!sameList(node.unreached ?? [], facts.unreached ?? [])
+			) {
 				if (node.record !== undefined) trace.count("recordsKeyedAgain");
 				node.reachedEarly = facts.reachedEarly;
+				node.unreached = facts.unreached;
 				this.#forgetRecord(node);
 			}
 			const record = this.#moduleRecord(node);
@@ -3225,6 +3259,71 @@ class BuildRun {
 			} else
 				this.#compile(node, { want: this.#wanted(node) }, node.compileJob, node.owner);
 		}
+	}
+
+	/**
+	 * Places the edited modules of a build on the previous head's graph, once they are bound.
+	 * What the head says of every module holds while each of them mentions what it did.
+	 * Otherwise the mentions of the whole graph tell again which declarations the program does
+	 * without, and the modules of which that changed join `edited` to be placed again: their
+	 * text is the same, and what the build makes of them is not. Returns why only discovery
+	 * can place them, when the modules or the order of the graph changed.
+	 */
+	#placeEdited(edited: Array<Node>): string | undefined {
+		const { trace, product } = this.#c;
+		const head = this.#base!;
+		// One that didn't bind failed, and has nothing to place.
+		const bound = edited.filter(
+			(node): node is Node & { links: ModuleLinks } =>
+				node.links !== undefined && node.outline === undefined,
+		);
+		const place = (node: Node) => {
+			node.graphFacts = headFacts(node);
+			trace.count("unreachedUnits", node.unreached?.length ?? 0);
+			this.#compile(node, { want: [] }, node.compileJob, node.owner);
+		};
+		if (bound.every((node) => mentionsAlike(headLinks(node.prior!), node.links))) {
+			bound.forEach(place);
+			return undefined;
+		}
+		const release = () => bound.forEach((node) => this.#release(node));
+		for (const node of bound) {
+			const reason = requestChange(node.prior!, {
+				topLevelAwait: node.links.topLevelAwait,
+				imports: this.#usesOf(node.id, node.links.imports),
+			});
+			if (reason === undefined) continue;
+			release();
+			return reason;
+		}
+		const links = new Map(head.modules.map((module) => [module.id, headLinks(module)]));
+		for (const node of bound) links.set(node.id, nodeLinks(node, node.links));
+		const unreached = unreachedUnits(links, this.#resolver, {
+			keepAll: product.request.evalPolicy === true,
+		});
+		const again: Array<Node> = [];
+		for (const prior of head.modules) {
+			const units = unreached.get(prior.id);
+			if (this.#nodes.has(prior.id) || sameList(prior.unreached ?? [], units ?? []))
+				continue;
+			const node = this.#compiledAgain(prior);
+			if (node === undefined) {
+				release();
+				return `${prior.id} can't be read`;
+			}
+			node.unreached = units;
+			again.push(node);
+		}
+		for (const node of bound) {
+			node.unreached = unreached.get(node.id);
+			place(node);
+		}
+		for (const node of again) {
+			trace.count("recordsKeyedAgain");
+			edited.push(node);
+			place(node);
+		}
+		return undefined;
 	}
 
 	/**
@@ -4347,7 +4446,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 
 	/** The record of the module's previous revision, whose unchanged families still match by key. */
 	#priorRecord(node: Node): ModuleRecord | undefined {
-		if (!node.prior || node.prior.digest === node.digest) return undefined;
+		if (!node.prior || placedAlike(node)) return undefined;
 		if (!node.priorRecordLoaded) {
 			node.priorRecordLoaded = true;
 			node.priorRecord = this.#readHeadRecord(node.prior);
@@ -5197,8 +5296,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			if (prior === undefined) return `${node.id} is new`;
 			if (!sameList(this.#symbols(node), prior.symbols))
 				return `the families of ${node.id} changed`;
-			const record =
-				prior.digest === node.digest ? this.#moduleRecord(node) : this.#priorRecord(node);
+			const record = placedAlike(node)
+				? this.#moduleRecord(node)
+				: this.#priorRecord(node);
 			const published = new Map(
 				((record && linkedFamilies(record, prior)) ?? []).map((family) => [
 					family.output.symbol,
@@ -5524,10 +5624,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const linked = new Map<string, string>();
 			const prior = node.prior;
 			if (prior) {
-				const record =
-					prior.digest === node.digest
-						? this.#moduleRecord(node)
-						: this.#priorRecord(node);
+				const record = placedAlike(node)
+					? this.#moduleRecord(node)
+					: this.#priorRecord(node);
 				for (const family of (record && linkedFamilies(record, prior)) ?? [])
 					linked.set(family.output.symbol, family.output.object);
 			}
@@ -5934,9 +6033,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	#importUses(module: Linked): ReadonlyArray<ImportUse> {
 		if (!isNode(module)) return module.imports;
 		if (module.outline === undefined) return module.prior!.imports;
-		return module.outline.imports.map(({ line: _line, column: _column, ...record }) => {
+		return this.#usesOf(module.id, module.outline.imports);
+	}
+
+	/** The requests of a module with the modules that this build found for them. */
+	#usesOf(id: string, imports: ModuleLinks["imports"]): ReadonlyArray<ImportUse> {
+		return imports.map(({ line: _line, column: _column, ...record }) => {
 			const { specifier, resolveOnly } = record;
-			const target = this.#importTarget(module.id, specifier, resolveOnly);
+			const target = this.#importTarget(id, specifier, resolveOnly);
 			return target === undefined ? record : { ...record, module: target };
 		});
 	}
@@ -5946,10 +6050,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	 * another program resolved the module since.
 	 */
 	#askedBefore(node: Node, index: HeadIndex): Askers {
-		const { digest, prior } = node;
+		const { prior } = node;
 		if (prior?.asked === undefined) return {};
-		const record =
-			prior.digest === digest ? this.#moduleRecord(node) : this.#priorRecord(node);
+		const record = placedAlike(node) ? this.#moduleRecord(node) : this.#priorRecord(node);
 		return record?.asked?.digest === prior.asked
 			? record.asked.by
 			: askedAt(index, index.positions[node.id]!, this.#c.trace);
@@ -5972,6 +6075,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			role: node.role,
 			...(node.script ? { script: node.script } : {}),
 			...(node.reachedEarly ? { reachedEarly: true } : {}),
+			...(node.unreached?.length ? { unreached: node.unreached } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
 			...factsOf(outline),
 			...(aliases.length === 0 ? {} : { aliases }),
@@ -6193,6 +6297,53 @@ function linkedFamilies(
 	return members === prior.bucket.members ? current : undefined;
 }
 
+/**
+ * Whether the previous head has the module as this build places it, from the same text. Its
+ * record is then the one that head linked.
+ */
+function placedAlike({ prior, digest, reachedEarly, unreached }: Node): boolean {
+	return (
+		prior !== undefined &&
+		prior.digest === digest &&
+		(prior.reachedEarly === true) === reachedEarly &&
+		sameList(prior.unreached ?? [], unreached ?? [])
+	);
+}
+
+/** The links of a module with what the build itself knows of it. */
+function nodeLinks({ role, path: file }: Node, links: ModuleLinks): ModuleLinks {
+	const sourceBuiltin = sourceBuiltins.get(file);
+	return { ...links, role, ...(sourceBuiltin === undefined ? {} : { sourceBuiltin }) };
+}
+
+/** A module of a head as the graph reads it. */
+function headLinks({
+	traits,
+	role,
+	path: file,
+	imports,
+	exports,
+	reach,
+}: HeadModule): ReachLinks {
+	const sourceBuiltin = sourceBuiltins.get(file);
+	return {
+		...traits,
+		role,
+		imports,
+		exports,
+		...(reach === undefined ? {} : { reach }),
+		...(sourceBuiltin === undefined ? {} : { sourceBuiltin }),
+	};
+}
+
+/** What a module is placed with according to the head that has it. */
+function headFacts({
+	reachedEarly,
+	unreached,
+}: Pick<Node, "reachedEarly" | "unreached">): ModuleGraphFacts {
+	return { reachedEarly, ...(unreached === undefined ? {} : { unreached }) };
+}
+
 function moduleKey(
 	compiler: string,
 	node: {
@@ -6204,19 +6355,21 @@ function moduleKey(
 		requestAliases?: RequestAliases;
 		script?: string;
 		reachedEarly?: boolean;
+		unreached?: ReadonlyArray<number> | undefined;
 	},
 ): string {
 	const sourceBuiltin = sourceBuiltins.get(node.path);
 	return recordKey(
 		compiler,
 		"module",
-		3,
+		4,
 		node.id,
 		node.role,
 		node.digest,
 		...(node.commonJSExports ? ["commonjs", JSON.stringify(node.commonJSExports)] : []),
 		...(node.script ? [node.script] : []),
 		...(node.reachedEarly ? ["reached early"] : []),
+		...(node.unreached?.length ? [{ unreached: node.unreached }] : []),
 		...(node.requestAliases ? [{ aliases: node.requestAliases }] : []),
 		...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 	);
@@ -6336,6 +6489,8 @@ function traitsOf({
 	importMetaSpecifiers: _queries,
 	lockedWrites: _writes,
 	moduleCells: _cells,
+	reach: _reach,
+	unreached: _unreached,
 	workerRequests,
 	...traits
 }: ModuleOutline) {
@@ -6354,10 +6509,11 @@ function traitsOf({
 
 function factsOf(
 	outline: ModuleOutline,
-): Pick<HeadModule, "traits" | "queries" | "lockedWrites"> {
-	const { families, importMetaSpecifiers, lockedWrites } = outline;
+): Pick<HeadModule, "traits" | "queries" | "lockedWrites" | "reach"> {
+	const { families, importMetaSpecifiers, lockedWrites, reach } = outline;
 	return {
 		traits: traitsOf(outline),
+		...(reach === undefined ? {} : { reach }),
 		...(importMetaSpecifiers && families.some((family) => family.importMeta)
 			? { queries: importMetaSpecifiers }
 			: {}),
@@ -6403,6 +6559,23 @@ function programTraits(modules: ReadonlyArray<HeadModule>): ProgramTraits {
 }
 
 /**
+ * What an edit changed of the modules that a graph is made of and the order they evaluate
+ * in, which the links of the edited module tell before it is placed.
+ */
+function requestChange(
+	before: HeadModule,
+	after: Pick<ModuleLinks, "topLevelAwait"> & Pick<HeadModule, "imports">,
+): string | undefined {
+	const requests = ({ imports }: Pick<HeadModule, "imports">) =>
+		JSON.stringify(imports.map(({ names: _names, ...request }) => request));
+	if (before.traits.topLevelAwait !== after.topLevelAwait)
+		return `${before.id} ${after.topLevelAwait ? "awaits" : "no longer awaits"} at top level`;
+	return requests(before) === requests(after)
+		? undefined
+		: `imports of ${before.id} changed`;
+}
+
+/**
  * What an edit changed of a module that more than the readers of its answers rest on: the
  * order and roles of modules, the entry's launcher, or the inputs of the product. Only
  * discovery follows those up. Undefined when the graph of the head still holds.
@@ -6413,14 +6586,13 @@ function graphChange(
 	after: Pick<HeadModule, "traits" | "queries" | "imports" | "exports">,
 ): string | undefined {
 	const { id } = before;
-	const changed = (left: unknown, right: unknown) =>
-		JSON.stringify(left) !== JSON.stringify(right);
-	const requests = ({ imports }: Pick<HeadModule, "imports">) =>
-		imports.map(({ names: _names, ...request }) => request);
-	if (before.traits.topLevelAwait !== after.traits.topLevelAwait)
-		return `${id} ${after.traits.topLevelAwait ? "awaits" : "no longer awaits"} at top level`;
-	if (changed(requests(before), requests(after))) return `imports of ${id} changed`;
-	if (changed(before.traits, after.traits)) return `what ${id} can load or start changed`;
+	const requested = requestChange(before, {
+		topLevelAwait: after.traits.topLevelAwait,
+		imports: after.imports,
+	});
+	if (requested !== undefined) return requested;
+	if (JSON.stringify(before.traits) !== JSON.stringify(after.traits))
+		return `what ${id} can load or start changed`;
 	// The previous inputs stay those of the product, also the ones only this query read.
 	if (
 		before.queries !== undefined &&

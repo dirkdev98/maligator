@@ -185,8 +185,9 @@ interface ParticipantFamilies {
  * Discovery is judged by `discoveryPasses` walks of the graph from the entry,
  * `moduleCompiles` modules opened from their source and `modulesCompiledAgain` those among
  * them that the same build had opened before, such as for another role, `graphSeals` graphs
- * settled from the links of their modules, and `recordsKeyedAgain` modules whose record was
- * made for another placement than the graph asks for. `importLookups` counts
+ * settled from the links of their modules, `recordsKeyedAgain` modules whose record was
+ * made for another placement than the graph asks for, and `unreachedUnits` declarations that
+ * placements left out because no code of the program mentions them. `importLookups` counts
  * import edges looked up by specifier and `exportLookups` export lists read by whatever
  * derives a fact from the graph, so repeated walks of it show.
  */
@@ -222,6 +223,7 @@ export const COUNTERS = [
 	"modulesCompiledAgain",
 	"graphSeals",
 	"recordsKeyedAgain",
+	"unreachedUnits",
 	"importLookups",
 	"exportLookups",
 	"moduleVisits",
