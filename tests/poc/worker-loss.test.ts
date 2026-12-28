@@ -69,7 +69,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			expect(matchesNode(copy)).toBe(true);
 		});
 
-		test.each(["kill-worker", "duplicate-late-reply"])(
+		test.skipIf(host === "node").each(["kill-worker", "duplicate-late-reply"])(
 			"preserves records and executable through a family batch fault (%s)",
 			(fault) => {
 				const children = Array.from({ length: 48 }, (_, family) => {

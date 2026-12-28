@@ -87,7 +87,6 @@ import {
 } from "./family-store.ts";
 import type {
 	FamilyBatches,
-	FamilyReuseWork,
 	FamilyWalk,
 	FamilyStore,
 	FamilyWalkOptions,
@@ -95,6 +94,7 @@ import type {
 	StoredDeclaration,
 	StoredFamily,
 } from "./family-store.ts";
+import type { FamilyReuseWork } from "./family-work.ts";
 import type { ModuleContext } from "./family.ts";
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind, outerNames } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";

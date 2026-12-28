@@ -8,7 +8,8 @@ import type { RejectName } from "../module-names.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { ClassNames } from "./classes-hidden.ts";
 import { CallerEnvironment } from "./eval-context.ts";
-import { CALLER_ENVIRONMENT, newWork } from "./family.ts";
+import { newWork } from "./family-work.ts";
+import { CALLER_ENVIRONMENT } from "./family.ts";
 import type {
 	Constructed,
 	FamilyInput,
@@ -144,12 +145,17 @@ export class FamilyState {
 				: family;
 		const first = `${this.#path}/${label.replace(/[\\/]/g, "\\$&")}`;
 		const numbers = (this.#numbers ??= new Map<string, number>());
-		let found = first;
-		let number = numbers.get(first) ?? 1;
-		while (numbers.has(found)) found = `${first}#${++number}`;
+		let number = numbers.get(first);
+		if (number === undefined) {
+			numbers.set(first, 1);
+			return first;
+		}
+		let found: string;
+		do found = `${first}#${++number}`;
+		while (numbers.has(found));
 		numbers.set(found, 1);
 		// A table of functions can have thousands with one name, and every number before is taken.
-		if (found !== first) numbers.set(first, number);
+		numbers.set(first, number);
 		return found;
 	}
 

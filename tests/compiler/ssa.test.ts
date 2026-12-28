@@ -277,6 +277,4 @@ test("captured literals survive cloning and keep their original payloads", () =>
 	expect(Object.is(ir.constants[ir.a[0]!], -0)).toBe(true);
 	expect(ir.names[ir.a[1]!]).toBe("sample");
 	expect(ir.a[2]).toBe(1);
-	owner.emit(Op.Return, 0, values[0]);
-	owner.finish(true);
 });

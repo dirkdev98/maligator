@@ -135,6 +135,16 @@ function storedVersions({ store }: Program): ReadonlyArray<string> {
 		: [];
 }
 
+/** The directories stay, which a store expects of the ones that it made. */
+function evictBlobs({ store }: Program): void {
+	const blobs = readdirSync(path.join(store, "blobs"), {
+		recursive: true,
+		withFileTypes: true,
+	});
+	for (const entry of blobs)
+		if (entry.isFile()) rmSync(path.join(entry.parentPath, entry.name));
+}
+
 const LEAVES = 8;
 const leaf = (name: string, add: number) =>
 	`function ${name}(x) {\n\treturn x.valueOf() + ${add};\n}\n`;
@@ -232,7 +242,7 @@ describe("an edit of one private function", () => {
 			}),
 	);
 
-	test("reads no bodies from the store in a session", () =>
+	test("reads the store for a module once in a session", () =>
 		inMode("watch", async (session) => {
 			const program = new Program(FILES);
 			await program.build(session);
@@ -241,7 +251,7 @@ describe("an edit of one private function", () => {
 				program.save({ "harbour.js": harbour(add) });
 				restored.push((await program.build(session)).work.restored);
 			}
-			expect(restored).toEqual([0, 0, 0]);
+			expect(restored).toEqual([LEAVES + 1, 0, 0]);
 		}));
 
 	test("goes on from the last version without an error", () =>
@@ -650,7 +660,10 @@ describe("with helpers", () => {
 	const HELPERS = { helpers: 2, coordinatorCompiles: false, spawn: "eager" } as const;
 
 	/** Three edits in a session whose jobs go to whichever helper `options` give them to. */
-	async function edits(options: Partial<BuildOptions>): Promise<ReadonlyArray<Work>> {
+	async function edits(
+		options: Partial<BuildOptions>,
+		afterwards: (program: Program) => void = () => {},
+	): Promise<ReadonlyArray<Work>> {
 		const program = new Program(FILES);
 		const session = new BuildSession();
 		/** Helpers store what they have after the build, and the next edit can be on another one. */
@@ -661,6 +674,7 @@ describe("with helpers", () => {
 		};
 		try {
 			const built = [await build(3)];
+			afterwards(program);
 			for (const [index, [first, last]] of [
 				[10, 8],
 				[10, 80],
@@ -684,6 +698,16 @@ describe("with helpers", () => {
 	test.each(SCHEDULES)("an edit parses one function %s", async (_, options) => {
 		const [, ...built] = await edits(options);
 		for (const work of built) expect(work).toMatchObject(ONE_LEAF);
+	});
+
+	test("an edit parses all of them where none has a version and nothing is stored", async () => {
+		const [, first] = await edits({ perturb: 1 }, evictBlobs);
+		expect(first).toMatchObject({
+			mode: "built",
+			parsed: LEAVES + 1,
+			reused: 0,
+			emitted: 1,
+		});
 	});
 });
 
@@ -743,7 +767,7 @@ describe("the loop that the watch command runs", () => {
 		const changed = built.filter(({ mode }) => mode !== "unchanged");
 		expect(changed).toMatchObject([
 			{ mode: "built", parsed: LEAVES + 2, restored: 0 },
-			{ ...ONE_LEAF, restored: 0 },
+			{ ...ONE_LEAF, restored: LEAVES + 1 },
 			{ ...ONE_LEAF, restored: 0 },
 		]);
 		expect(readFileSync(program.image)).toEqual(await program.cleanImage());

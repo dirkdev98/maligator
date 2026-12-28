@@ -5,6 +5,7 @@ import type { FamilyIr } from "../ir.ts";
 import type { LoweredFamily } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import type { CapturedLiteral } from "../ssa.ts";
+import type { FamilyWork } from "./family-work.ts";
 import { BodyFlag } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { ModuleBodyPlacement, ModulePlacement } from "./module-emission.ts";
@@ -259,19 +260,6 @@ export interface RejectedUse {
 	readonly message: string;
 }
 
-/** What lowering did, to see how much of the work the facts of the HIR save. */
-export interface FamilyWork {
-	families: number;
-	/** Reads of a binding that found its only value, without a search through the blocks. */
-	directReads: number;
-	/** Reads of a variable, which the builder looks up. */
-	builderReads: number;
-	/** Functions whose locals were searched for those that have a value from the start. */
-	hoistSearches: number;
-	/** Functions whose locals can't have any of those. */
-	skippedHoistSearches: number;
-}
-
 /** What one family is lowered to. */
 export interface FamilyProduct {
 	readonly ir: FamilyIr;
@@ -486,22 +474,4 @@ export function rebaseInstance(
 				: { value: { ...field.value, start: field.value.start + shift } }),
 		})),
 	};
-}
-
-export function newWork(): FamilyWork {
-	return {
-		families: 0,
-		directReads: 0,
-		builderReads: 0,
-		hoistSearches: 0,
-		skippedHoistSearches: 0,
-	};
-}
-
-export function addWork(to: FamilyWork, work: Readonly<FamilyWork>): void {
-	to.families += work.families;
-	to.directReads += work.directReads;
-	to.builderReads += work.builderReads;
-	to.hoistSearches += work.hoistSearches;
-	to.skippedHoistSearches += work.skippedHoistSearches;
 }

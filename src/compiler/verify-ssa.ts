@@ -40,6 +40,13 @@ export class VerificationError extends Error {
 
 const scratch = new Scratch();
 
+const SHAPE_BITS = 4;
+/** Per operation: its `OPERAND_SHAPE`, with its `FamilyFlag` in the bits above that. */
+const TRAITS = Uint16Array.from(
+	OPERAND_SHAPE,
+	(shape, op) => shape | (FAMILY_OPCODE_FLAGS[op]! << SHAPE_BITS),
+);
+
 /**
  * Checks the SSA contract `ir.ts` describes: blocks own contiguous operations with
  * phis first and one terminator last, every operand names an earlier definition
@@ -65,7 +72,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 
 	scratch.reset();
 	const phiCount = scratch.int32(blocks);
-	const facts: VerifiedFacts = { flags: 0, phiArguments: 0, closureSites: 0 };
+	const facts: VerifiedFacts = { flags: 0, phiArguments: 0 };
 	verifyBlocks(ir, phiCount, facts);
 	// One block can't jump, so it dominates all there is.
 	const tree = blocks === 1 ? undefined : dominatorTree(ir, scratch);
@@ -79,7 +86,6 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 interface VerifiedFacts {
 	flags: number;
 	phiArguments: number;
-	closureSites: number;
 }
 
 function verifyFacts(ir: FamilyIr, found: VerifiedFacts): void {
@@ -92,7 +98,10 @@ function verifyFacts(ir: FamilyIr, found: VerifiedFacts): void {
 	}
 	if (ir.phiArguments !== found.phiArguments)
 		failure(ir, "structural phi argument count disagrees with the jumps");
-	if (ir.closureSites !== found.closureSites)
+	let closureSites = 0;
+	if ((found.flags & FamilyFlag.closures) !== 0)
+		for (const code of ir.op) if (code === Op.Closure) closureSites++;
+	if (ir.closureSites !== closureSites)
 		failure(ir, "structural closure site count disagrees with the operations");
 }
 
@@ -287,7 +296,7 @@ function verifyBlock(
 	const { op, a, b, c, operands, blockStart } = ir;
 	const start = blockStart[block]!;
 	const last = blockStart[block + 1]! - 1;
-	let flags = 0;
+	let traits = 0;
 	for (let index = first; index <= last; index++) {
 		homes[index] = block;
 		const code = op[index]!;
@@ -305,7 +314,8 @@ function verifyBlock(
 		const tableB = TABLE_OF_B[code]!;
 		if (tableB !== 0 && !inRange(inB, tableSizes[tableB]!))
 			failure(ir, `v${index}: ${TABLES[tableB]} ${inB} out of range`);
-		const shape = OPERAND_SHAPE[code]!;
+		const shape = TRAITS[code]!;
+		traits |= shape;
 		if ((shape & OperandColumn.a) !== 0 && !isNear(op, inA, start, index))
 			verifyOperand(ir, homes, tree, inA, index, block);
 		if ((shape & OperandColumn.b) !== 0 && !isNear(op, inB, start, index))
@@ -323,10 +333,8 @@ function verifyBlock(
 			}
 		}
 		verifyRule(ir, index, code, inA, inB, inC, resumption);
-		flags |= FAMILY_OPCODE_FLAGS[code]!;
-		if (code === Op.Closure) facts.closureSites++;
 	}
-	facts.flags |= flags;
+	facts.flags |= traits >> SHAPE_BITS;
 }
 
 /** Whether an operation before `index` in the block that starts at `start` gives the value. */

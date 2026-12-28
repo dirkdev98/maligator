@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { familyInput, newWork } from "../../src/compiler/frontend/family.ts";
+import { newWork } from "../../src/compiler/frontend/family-work.ts";
+import { familyInput } from "../../src/compiler/frontend/family.ts";
 import type {
 	FamilyInput,
 	FamilyProduct,

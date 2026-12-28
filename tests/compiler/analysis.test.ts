@@ -347,8 +347,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			for (const name of order) emit(module, name, target);
 		});
 		const ir = module.family("f");
-		const shared = sharedComputations(reports, ir);
-		expect(shared.every((builds) => builds <= 1)).toBe(true);
+		expect(Math.max(...sharedComputations(reports, ir))).toBe(1);
 		expect(usesOf(reports, ir, "optimize")).toEqual({ asked: true, computations: 1 });
 		expect(usesOf(reports, ir, consumer)).toEqual({ asked: true, computations: 0 });
 	});

@@ -11,7 +11,8 @@ import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import type { Cell } from "./closure-plan.ts";
-import type { CapturedCell, FamilyWork, OuterLocal, OuterPlace } from "./family.ts";
+import type { FamilyWork } from "./family-work.ts";
+import type { CapturedCell, OuterLocal, OuterPlace } from "./family.ts";
 import { BodyFlag, Header, HirOp, isLexical, LocalKind, operationSet } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 

@@ -455,6 +455,9 @@ test("releasing one module lowers residency for the next build and keeps the ear
 	}
 });
 
+/** These tests run on Node, whose helpers get no families in a build. */
+const FAMILY_BATCH_US = 8_000;
+
 /** The build makes the directory of its store before any participant writes to it. */
 function storeIn(root: string, name = "store"): string {
 	const directory = path.join(root, name);
@@ -531,6 +534,7 @@ test("a declaration lowered on several participants emits the same records as al
 			const scheduler = new Scheduler({
 				storeRoot: storeIn(root, `store-${helpers}`),
 				policy: { helpers, coordinatorCompiles: true, spawn: "eager" },
+				familyBatchUs: FAMILY_BATCH_US,
 				perturb,
 			});
 			const trace = new Trace(true);
@@ -587,6 +591,7 @@ test("a small module offers no families to waiting workers", async () => {
 	const scheduler = new Scheduler({
 		storeRoot: storeIn(root),
 		policy: { helpers: 3, coordinatorCompiles: true, spawn: "eager" },
+		familyBatchUs: FAMILY_BATCH_US,
 	});
 	try {
 		const trace = new Trace();
@@ -608,6 +613,7 @@ test("cancelling while a batch returns leaves no partial family snapshot for the
 	const scheduler = new Scheduler({
 		storeRoot: storeIn(root),
 		policy: { helpers: 3, coordinatorCompiles: true, spawn: "eager" },
+		familyBatchUs: FAMILY_BATCH_US,
 	});
 	try {
 		const trace = new Trace(true);

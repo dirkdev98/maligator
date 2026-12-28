@@ -221,8 +221,7 @@ describe.skipIf(!buildsNative)("R10 edit locality across watch and restart", () 
 					// The other leaves and their sum.
 					reusedBodies: perModule,
 					reboundBodies: 0,
-					// A session still has them in memory.
-					restoredBodies: mode === "watch" ? 0 : perModule + 1,
+					restoredBodies: perModule + 1,
 					// Of the edited module, for the next edit.
 					savedVersions: 1,
 					unsavedVersions: 0,

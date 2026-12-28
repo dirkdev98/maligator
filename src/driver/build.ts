@@ -3506,12 +3506,16 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	/**
 	 * Every version of a file of the application is stored, since the next build can be of
 	 * another process or on another participant. Once it is, a participant holds on to one in
-	 * memory in a session, where the first edit can use its SSA. What this command brings or
-	 * makes itself has no editable source, and has an id with its name.
+	 * memory only from its first edit, and to the SSA of its functions with it: a cold build
+	 * would fill each of them with modules that nobody edits, and spend time on what tells their
+	 * functions apart. Nobody edits what this command brings or makes itself either, all of which
+	 * has an id with its name.
 	 */
 	#residentRequest(node: Node): ResidentRequest | undefined {
-		const { compiler, durable, keepModuleRecords, scheduler, session, trace } = this.#c;
+		const { compiler, durable, keepModuleRecords, previous, scheduler, session, trace } =
+			this.#c;
 		if (durable === undefined || node.id.startsWith("maligator:")) return undefined;
+		const isKept = keepModuleRecords && previous !== undefined;
 		const compiled =
 			this.#moduleRecord(node) !== undefined
 				? node
@@ -3521,14 +3525,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return {
 			// A cold build doesn't have each job look for what nothing can have stored.
 			...(compiled === undefined ? {} : { stored: bodiesKey(compiler, compiled) }),
-			...(keepModuleRecords
-				? {
-						keep: true as const,
-						acceptedFamilies: session.acceptedFamilies,
-					}
+			...(isKept
+				? { keep: true as const, acceptedFamilies: session.acceptedFamilies }
 				: {}),
 			store: bodiesKey(compiler, node),
-			...(keepModuleRecords || trace.frontend !== undefined
+			...(isKept || trace.frontend !== undefined
 				? { traceGeneration: scheduler.generation }
 				: {}),
 		};

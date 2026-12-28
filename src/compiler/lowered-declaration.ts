@@ -123,13 +123,10 @@ export function optimizeFamily(
 		lap?.("verify");
 	}
 	const growth = growthLimit(ir, limits);
-	return {
-		ir: result,
-		revisits: revisits.left,
-		growth,
-		callbackGrowth:
-			ir.closures.length === 0 || hasLoop(ir) ? growth : growthLimit(ir, limits, true),
-	};
+	const callbackGrowth =
+		ir.closures.length === 0 || hasLoop(ir) ? growth : growthLimit(ir, limits, true);
+	lap?.("optimize");
+	return { ir: result, revisits: revisits.left, growth, callbackGrowth };
 }
 
 const NO_CALLS: ReturnType<typeof describeCalls> = new Map();

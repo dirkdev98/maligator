@@ -96,7 +96,10 @@ export interface HelperHost {
 	 * idle helper could start, since its warm isolate finishes sooner.
 	 */
 	readonly warmupUs: number;
-	/** Minimum estimated lowering work to cover a relayed family batch. */
+	/**
+	 * Estimated lowering work in a batch of families that a job lends to an idle helper, enough to
+	 * cover the messages. A host where no batch does lends none, which `Infinity` says.
+	 */
 	readonly familyBatchUs: number;
 	/**
 	 * Helpers `--workers auto` starts at most. Each Node helper warms up its own copy

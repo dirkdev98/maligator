@@ -6,10 +6,13 @@ import type {
 	GrammarGoal,
 	ScreenWork,
 } from "../compiler/frontend-profile.ts";
-import { FAMILY_MISSES, newReuseWork } from "../compiler/frontend/family-store.ts";
-import type { FamilyReuseWork } from "../compiler/frontend/family-store.ts";
-import { addWork, newWork } from "../compiler/frontend/family.ts";
-import type { FamilyWork } from "../compiler/frontend/family.ts";
+import {
+	addReuseWork,
+	addWork,
+	newReuseWork,
+	newWork,
+} from "../compiler/frontend/family-work.ts";
+import type { FamilyReuseWork, FamilyWork } from "../compiler/frontend/family-work.ts";
 import { addParseWork, noParseWork } from "../compiler/frontend/parse-work.ts";
 import type { ParseWork } from "../compiler/frontend/parse-work.ts";
 import type { SavedVersion } from "./protocol.ts";
@@ -181,10 +184,7 @@ function reuseWork(profiles: ReadonlyArray<SourceStats>): FamilyReuseWork | unde
 	for (const { familyReuse } of profiles) {
 		if (familyReuse === undefined) continue;
 		present = true;
-		const { misses, ...counts } = familyReuse;
-		for (const key of Object.keys(counts) as Array<keyof typeof counts>)
-			total[key] += counts[key];
-		for (const reason of FAMILY_MISSES) total.misses[reason] += misses[reason];
+		addReuseWork(total, familyReuse);
 	}
 	return present ? total : undefined;
 }

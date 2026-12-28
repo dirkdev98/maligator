@@ -4,7 +4,8 @@ import type {
 	AnalyzedModule,
 	AnalyzeOptions,
 } from "../../src/compiler/analyzed-module.ts";
-import { FamilyStore, newReuseWork } from "../../src/compiler/frontend/family-store.ts";
+import { FamilyStore } from "../../src/compiler/frontend/family-store.ts";
+import { newReuseWork } from "../../src/compiler/frontend/family-work.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";

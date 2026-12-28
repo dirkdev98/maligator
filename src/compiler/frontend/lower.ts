@@ -76,13 +76,9 @@ import { planSpreadCalls, SpreadArguments } from "./expressions-spread.ts";
 import type { SpreadCalls } from "./expressions-spread.ts";
 import { emitTemplateSite, TemplateLiteral } from "./expressions-template.ts";
 import { FamilyState } from "./family-state.ts";
-import {
-	addWork,
-	capturesOf,
-	familyInput,
-	isSameHidden,
-	rebaseInstance,
-} from "./family.ts";
+import { addWork } from "./family-work.ts";
+import type { FamilyWork } from "./family-work.ts";
+import { capturesOf, familyInput, isSameHidden, rebaseInstance } from "./family.ts";
 import type {
 	CodeSurroundings,
 	Constructed,
@@ -92,7 +88,6 @@ import type {
 	FamilyMember,
 	FamilyPart,
 	FamilyProduct,
-	FamilyWork,
 	FieldCode,
 	InheritedInvocation,
 	InstanceElements,

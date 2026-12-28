@@ -1,4 +1,4 @@
-import type { FamilyReuseWork } from "../compiler/frontend/family-store.ts";
+import type { FamilyReuseWork } from "../compiler/frontend/family-work.ts";
 import { residentBytes } from "../compiler/frontend/resident.ts";
 import type { ResidentModule } from "../compiler/frontend/resident.ts";
 

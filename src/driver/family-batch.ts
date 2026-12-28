@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { tryCompileFamily } from "../compiler/frontend/family-store.ts";
 import type {
+	CompiledFamily,
 	FamilyBatches,
 	FamilyOutcome,
 	FamilyTask,
@@ -10,6 +11,7 @@ import { attach, detach, Header } from "../compiler/frontend/hir.ts";
 import type { FunctionHir } from "../compiler/frontend/hir.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
+import { familyIr } from "../compiler/ir.ts";
 import type { LimitsProfile } from "../compiler/limits.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import {
@@ -299,6 +301,21 @@ function* assignmentSteps(
 	};
 }
 
+/** A copy of an object has another shape than the original, which makes every pass that reads it slower. */
+function received({ product, optimized }: CompiledFamily): CompiledFamily {
+	const ir = familyIr(product.ir, product.ir, product.ir);
+	return {
+		product: { ...product, ir },
+		optimized: optimized && {
+			...optimized,
+			ir:
+				optimized.ir === product.ir
+					? ir
+					: familyIr(optimized.ir, optimized.ir, optimized.ir),
+		},
+	};
+}
+
 interface OfferedBatch {
 	readonly claim: Int32Array;
 	readonly slot: number;
@@ -442,7 +459,7 @@ export class FamilyBatchClient implements FamilyBatches {
 					const { subject, rule } = result.verification;
 					return new VerificationError(subject, rule);
 				}
-				return result;
+				return received(result);
 			}),
 		);
 	}

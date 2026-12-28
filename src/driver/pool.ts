@@ -110,6 +110,8 @@ interface SchedulerOptions {
 	 * timed runs. Only a host with `HelperHost.measure` can.
 	 */
 	readonly measureTransport?: boolean;
+	/** Instead of the host's, so that a test can lend families on one that doesn't by itself. */
+	readonly familyBatchUs?: number;
 }
 
 /**
@@ -326,10 +328,12 @@ export class Scheduler {
 	#random: () => number;
 
 	readonly #heapLimitMb: number;
+	readonly #familyBatchUs: number;
 
 	constructor(options: SchedulerOptions) {
 		this.#options = options;
 		this.#heapLimitMb = helperHeapLimitMb(options.policy);
+		this.#familyBatchUs = options.familyBatchUs ?? helperHost.familyBatchUs;
 		const unsupported = unsupportedOnHost(options);
 		if (unsupported !== undefined) throw new Error(unsupported);
 		let state = (options.perturb ?? 0) >>> 0 || 0x9e3779b9;
@@ -932,7 +936,7 @@ export class Scheduler {
 				storeRoot: this.#options.storeRoot,
 				claims: helper.claims,
 				familySlots: this.#familySlots,
-				familyBatchUs: helperHost.familyBatchUs,
+				familyBatchUs: this.#familyBatchUs,
 				familySliceMs: INLINE_LIMIT_US / 1000,
 				...(fault === "duplicate-late-reply" ||
 				((fault === "kill-worker" || fault === "exhaust-worker-memory") &&
@@ -1100,7 +1104,7 @@ export class Scheduler {
 		return (
 			this.#options.policy.helpers > 0 &&
 			job.request.type === "compile" &&
-			job.placement.costUs >= 2 * helperHost.familyBatchUs
+			job.placement.costUs >= 2 * this.#familyBatchUs
 		);
 	}
 
@@ -1461,7 +1465,7 @@ export class Scheduler {
 				const owner = new FamilyBatchClient(
 					job.identity,
 					this.#familySlots,
-					helperHost.familyBatchUs,
+					this.#familyBatchUs,
 					INLINE_LIMIT_US / 1000,
 					(offer) => {
 						this.#offerFamily(0, offer);

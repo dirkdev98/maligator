@@ -17,37 +17,15 @@ import {
 	placeInterface,
 } from "./family-identity.ts";
 import type { Digest, FamilyIdentity } from "./family-identity.ts";
-import { familyInput, newWork } from "./family.ts";
+import { newWork } from "./family-work.ts";
+import type { FamilyReuseWork } from "./family-work.ts";
+import { familyInput } from "./family.ts";
 import type { FamilyInput, FamilyProduct, MadeFamily, ModuleContext } from "./family.ts";
 import { BodyReader, Header, HirOp, operationSet } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import { lowerFamily } from "./lower.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
-
-export const FAMILY_MISSES = [
-	"missing",
-	"body",
-	"dependencies",
-	"optimization",
-	"placement",
-] as const;
-
-export function newReuseWork() {
-	return {
-		summaryHits: 0,
-		ssaReused: 0,
-		positionRebases: 0,
-		ssaBuilds: 0,
-		reconstructed: 0,
-		declarationsReused: 0,
-		evictions: 0,
-		retainedBytes: 0,
-		misses: { missing: 0, body: 0, dependencies: 0, optimization: 0, placement: 0 },
-	};
-}
-
-export type FamilyReuseWork = ReturnType<typeof newReuseWork>;
 
 const POSITION_NAMES = Object.values(PositionName);
 

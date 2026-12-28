@@ -1,4 +1,4 @@
-import type { FamilyWork } from "./frontend/family.ts";
+import type { FamilyWork } from "./frontend/family-work.ts";
 import type { ParseWork } from "./frontend/parse-work.ts";
 import type { StageProfile } from "./profile.ts";
 

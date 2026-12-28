@@ -16,9 +16,10 @@ export const helperHost: HelperHost = {
 	startupUs: 30_000,
 	// 450 to 550 ms CPU per helper building Express, from about 2.5 to 3 G instructions.
 	warmupUs: 500_000,
-	// Estimate for two posts in each direction and the codecs. Check family
-	// batch CPU and codec time on this host before changing the cutoff.
-	familyBatchUs: 8_000,
+	// The compiler's code isn't hot yet in a helper that has only lowered a few families, and the
+	// copies that come back have other shapes than its own objects, so that V8 compiles the code
+	// that reads them again. Builds of one large module and of many got slower with it.
+	familyBatchUs: Infinity,
 	automaticHelpers: 3,
 	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker;
