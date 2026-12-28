@@ -151,6 +151,39 @@ const cases = {
 		const { calls, ...rest } = source;
 		console.log(rest.result, rest !== source, calls.join());
 	},
+	elementResumedBySpread() {
+		function* numbers() {
+			yield 1;
+			yield 2;
+		}
+		const made = [numbers, ...numbers()];
+		console.log(made.length, made[0] === numbers, made[2]);
+	},
+	elementCalledBySpread() {
+		function open() {
+			return ["a", "b"][Symbol.iterator]();
+		}
+		const made = [open, ...{ [Symbol.iterator]: open }];
+		console.log(made.length, made[0] === open, made[2]);
+	},
+	elementConvertedByHelper() {
+		const inner = ["a", "b"];
+		const made = [inner, ...[inner].values().flatMap((each) => each)];
+		console.log(made.length, made[0] === inner, made[2]);
+	},
+	receiverConvertedByParent() {
+		class Twice extends Set {
+			constructor() {
+				super([1, 2]);
+				try {
+					super([this].values().flatMap((each) => each));
+				} catch (error) {
+					console.log(error.name, this.size);
+				}
+			}
+		}
+		new Twice();
+	},
 	declaredThroughSetter() {
 		const box = vm.createContext({
 			set f(value) {

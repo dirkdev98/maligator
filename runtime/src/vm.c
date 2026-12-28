@@ -1747,12 +1747,21 @@ static void mal_operation_check_operand(
     const MalOperationScope *scope, MalValue value, MalOperationUseBit action, const char *reason
 ) {
     int32_t offending = -1;
+    bool elsewhere = false;
     for (int32_t index = 0; index < scope->count; index++) {
-        if (mal_operation_operand(scope, index) != value) continue;
+        unsigned use = mal_operation_operand_use(scope->use, index);
+        if (mal_operation_operand(scope, index) != value) {
+            elsewhere |= (use & action) != 0;
+            continue;
+        }
         // An identity alone cannot tell which argument supplied a multiply passed object.
-        if (mal_operation_operand_use(scope->use, index) & action) return;
+        if (use & action) return;
         if (offending < 0) offending = index;
     }
+    // Nor can it tell a called operand from a function found through another one: an
+    // iterator method, a getter or a hook of an operand the operation may call into can
+    // be the very object a second operand passes.
+    if (action == MAL_OPERATION_CALLS && elsewhere) return;
     if (offending >= 0 && mal_heap_cell_allocation_epoch(mal_value_to_heap(value)) <= scope->allocation_epoch)
         mal_operation_claim_failed(scope, reason, offending);
 }
@@ -3286,7 +3295,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
         mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), effective_new_target,
                                   resolution.callee, resolution.args, resolution.arg_count);
         vm->gc_native_frames++;
-        MalValue value = callback(vm, mal_value_new_undefined(), resolution.args, resolution.arg_count, effective_new_target, resolution.callee);
+        MalValue value = MAL_OPERATION_NATIVE_CALL(vm, resolution.callee,
+            callback(vm, mal_value_new_undefined(), resolution.args, resolution.arg_count, effective_new_target, resolution.callee));
         vm->gc_native_frames--;
         mal_gc_callee_roots_end(vm, &ncr);
         MalValue native_roots[] = {value, effective_new_target, resolution.callee};
@@ -3442,7 +3452,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     MalCalleeRoots ncr;
     mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), new_target, callee, args, arg_count);
     vm->gc_native_frames++;
-    MalValue value = callback(vm, mal_value_new_undefined(), args, arg_count, new_target, callee);
+    MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
+        callback(vm, mal_value_new_undefined(), args, arg_count, new_target, callee));
     vm->gc_native_frames--;
     mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS

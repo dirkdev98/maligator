@@ -52,9 +52,13 @@ export const UNKNOWN =
  * got that result, including from code it entered.
  *
  * A missing bit is a promise that passes build on. An assertion build of the runtime holds
- * an operation to `converts`, `calls` and `returns`, and to `fresh` for its result. Reads
- * and stores happen all over the runtime and not at one boundary, so `reads`, `changes`
- * and `keeps` rest on reading the C code of the operation.
+ * an operation to `converts` and `returns` by the identity of its operands, and to `fresh`
+ * for the value it returns. It holds one to `calls` only where no operand may be called:
+ * through an operand that may be, the operation finds and calls any function, also one
+ * that a second operand passes, and an identity can't tell the two apart. What a builtin
+ * does that the operation calls or steps is that builtin's. Reads and stores happen all
+ * over the runtime and not at one boundary, so `reads`, `changes` and `keeps` rest on
+ * reading the C code of the operation.
  */
 export const Operand = {
 	/** Reads properties, elements or internal slots. */

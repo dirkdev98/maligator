@@ -49,6 +49,22 @@ describe.skipIf(!buildsEvalFixtures())("program code that an operation enters", 
 				"the environment in `with` converts the value of a variable",
 			],
 			["getterConvertsRestSource", "a getter converts the object being copied into rest"],
+			[
+				"elementResumedBySpread",
+				"a spread resumes a generator whose function is an element of the same array",
+			],
+			[
+				"elementCalledBySpread",
+				"a spread calls an iterator method that is an element of the same array",
+			],
+			[
+				"elementConvertedByHelper",
+				"an iterator helper that a spread steps converts an element of the same array",
+			],
+			[
+				"receiverConvertedByParent",
+				"a builtin parent converts the instance that a second `super` call passes",
+			],
 			["declaredThroughSetter", "a sandbox setter gets a function that eval declares"],
 			["declaredThroughTrap", "a sandbox trap gets a function that eval declares"],
 			[

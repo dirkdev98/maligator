@@ -1485,6 +1485,8 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
 static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
     MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out, bool skip
 ) {
+    // The step stands for a call of the next method, so what it does is that builtin's.
+    MAL_OPERATION_NATIVE_ENTRY(vm, record->next_method);
     MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(record);
     if (cursor != nullptr) {
         if (mal_vm_iterator_try_step_in_place(cursor, value_out, done_out)) return 1;

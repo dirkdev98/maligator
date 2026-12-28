@@ -86,6 +86,7 @@ void mal_operation_program_leave(MalOperationScope **boundary);
     __attribute__((cleanup(mal_operation_program_leave), unused)) \
     MalOperationScope *mal_operation_entry = mal_operation_program_enter(vm, callee, script)
 #define MAL_OPERATION_PROGRAM_ENTRY(vm, callee) MAL_OPERATION_ENTRY(vm, callee, true)
+#define MAL_OPERATION_NATIVE_ENTRY(vm, callee) MAL_OPERATION_ENTRY(vm, callee, false)
 #define MAL_OPERATION_PROGRAM_CALL(vm, callee, call) \
     ({ MAL_OPERATION_ENTRY(vm, callee, true); (call); })
 #define MAL_OPERATION_NATIVE_CALL(vm, callee, call) \
@@ -102,6 +103,7 @@ void mal_operation_program_leave(MalOperationScope **boundary);
 #define MAL_OPERATION_CHECK_RESULT(value) ((void) 0)
 #define MAL_OPERATION_CONVERT(vm, value) ((void) 0)
 #define MAL_OPERATION_PROGRAM_ENTRY(vm, callee) ((void) 0)
+#define MAL_OPERATION_NATIVE_ENTRY(vm, callee) ((void) 0)
 #define MAL_OPERATION_PROGRAM_CALL(vm, callee, call) (call)
 #define MAL_OPERATION_NATIVE_CALL(vm, callee, call) (call)
 #define MAL_OPERATION_COLLECTION(vm) ((void) 0)
