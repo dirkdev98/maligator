@@ -2263,7 +2263,14 @@ class FlowReader {
 		if (this.#travelDepth === TRAVEL_DEPTH) return NOWHERE;
 		this.#travels.set(name, undefined);
 		this.#travelDepth++;
+		// Every reader gets this answer, so the search for it goes as far as one from the top
+		// and not as far as the reader that asks first has left.
+		const depth = this.#depth;
+		const reach = this.#reach;
+		this.#depth = 0;
 		const uses = this.#follow(this.#functions.get(name) ?? []);
+		this.#depth = depth;
+		this.#reach = reach;
 		this.#travelDepth--;
 		const sites = [...(this.#directCalls.get(name) ?? [])];
 		let closed = this.#byName.get(name)!.ir.kind === "closure";

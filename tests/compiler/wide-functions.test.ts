@@ -512,27 +512,43 @@ test("a key reads the same whether a longer sum of it was followed before it or 
 	).toEqual([whole, cut]);
 });
 
-describe("a captured variable that many operations store and read", () => {
-	const unwatched = <Column extends object>(column: Column) => column;
-	/** The flow of `use`, whose closures make none of their own. */
-	const flowIn = (irs: ReadonlyArray<FamilyIr>, watch = unwatched) =>
-		describeFlow(
-			new Map<string, DeclaredFamily>(
-				irs.map((ir) => [
-					ir.name,
-					{
-						ir: watchedIr(ir, watch),
-						owner: ir.name === "use" ? null : "use",
-						revisits: ample(),
-					},
-				]),
-			),
-			() => [1, 1],
-			false,
-		);
-	const functionsIn = (source: string) =>
-		loweredAll(source).filter(({ kind }) => kind !== "module");
+const unwatched = <Column extends object>(column: Column) => column;
+/** The flow of `use`, whose closures make none of their own. */
+const flowIn = (irs: ReadonlyArray<FamilyIr>, watch = unwatched) =>
+	describeFlow(
+		new Map<string, DeclaredFamily>(
+			irs.map((ir) => [
+				ir.name,
+				{
+					ir: watchedIr(ir, watch),
+					owner: ir.name === "use" ? null : "use",
+					revisits: ample(),
+				},
+			]),
+		),
+		() => [1, 1],
+		false,
+	);
+const functionsIn = (source: string) =>
+	loweredAll(source).filter(({ kind }) => kind !== "module");
 
+test("a callback gets the same names whether a longer sum of its parameter was followed before it or after", () => {
+	// Who calls a function is found once for all that ask. The sum is as long as a search
+	// goes, so its reader asks for the callers with nothing left to follow them.
+	const sum = many(SOURCE_PATH_LENGTH, (at) => `q.a${at}`, " + ");
+	const namesOf = (reads: string) =>
+		flowIn(
+			functionsIn(
+				`export function use(q) { let run = (cb) => cb("fetch"); if (q()) run = (cb) => cb("URL"); const set = (name) => { ${reads} }; run(set); }`,
+			),
+		).global.map(({ name }) => name);
+	const alone = namesOf("globalThis[name];");
+	expect(alone).toEqual(["URL", "fetch"]);
+	expect(namesOf(`globalThis[name]; globalThis[name + ${sum}];`)).toEqual(alone);
+	expect(namesOf(`globalThis[name + ${sum}]; globalThis[name];`)).toEqual(alone);
+});
+
+describe("a captured variable that many operations store and read", () => {
 	test.each<readonly [name: string, source: Source]>([
 		[
 			"when two of them take the value of each other",
