@@ -1,6 +1,6 @@
 import type { FrontendProfile } from "./frontend-profile.ts";
 
-export function isLineTerminator(code: number): boolean {
+function isLineTerminator(code: number): boolean {
 	return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
 }
 

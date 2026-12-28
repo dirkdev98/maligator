@@ -4,10 +4,10 @@ import { stripTypeScriptTypes } from "node:module";
 import * as path from "node:path";
 import { runInNewContext, Script } from "node:vm";
 import { describe, expect, test, vi } from "vitest";
-import { detectCommonJSExports } from "../src/compiler/commonjs-exports.ts";
-import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
-import { NameTable } from "../src/compiler/frontend/names.ts";
-import { Rejection } from "../src/compiler/frontend/rejection.ts";
+import { detectCommonJSExports } from "../../src/compiler/commonjs-exports.ts";
+import { parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
+import { NameTable } from "../../src/compiler/frontend/names.ts";
+import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 
 function erase(text: string, file = "fixture.ts"): string {
 	const { parsed } = parseModuleGoal(file, text, "detect", new NameTable(0));
@@ -37,7 +37,7 @@ function code(line: string): string {
 }
 
 /**
- * Tokens the stripper may write into an erased span instead of a space: a
+ * Tokens erasure may write into an erased span instead of a space: a
  * relocated parameter-list bracket, or a terminator that keeps the statement
  * before an erased declaration closed. Everything else must survive untouched at
  * its original index, because debug info and stack traces report original `.ts`
@@ -722,8 +722,8 @@ interface Container<ValueType> extends Iterable<ValueType> {
 			"generic function boundaries containing callback arrows",
 			`function recurseAst<
 	Args extends Array<unknown>,
-	Callback extends (node: ESTree.Node, ...args: Args) => void,
->(node: ESTree.Node, callback: Callback, ...args: Args): void {
+	Callback extends (node: Syntax.Node, ...args: Args) => void,
+>(node: Syntax.Node, callback: Callback, ...args: Args): void {
 	callback(node, ...args);
 }`,
 		],
@@ -762,7 +762,7 @@ function immediateValue(
 		[
 			"chained assertions whose union starts on the next line",
 			`const assignmentPattern = element as unknown as
-	| ESTree.AssignmentPattern
+	| Syntax.AssignmentPattern
 	| null
 	| undefined;`,
 		],
@@ -1010,6 +1010,13 @@ globalThis.stripResult = \`\${ordered({ function: 1 }, { function: 2 })} \${befo
 
 		checkModule(stripped);
 		expect(runInNewContext(stripped)).toBe("true false");
+	});
+
+	test("keeps a generator method after erasing its access modifier", () => {
+		const source =
+			"class Shelf { protected *sizes() { yield 7 } read() { return this.sizes().next().value } } new Shelf().read();";
+		const node = stripTypeScriptTypes(source, { mode: "strip" });
+		expect(runInNewContext(strip(source))).toBe(runInNewContext(node));
 	});
 
 	test("erases compiler sources to the same JavaScript as Node", () => {

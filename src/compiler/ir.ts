@@ -392,7 +392,7 @@ export function constantRefKind(ref: ConstantRef): number {
 	return ref.specifier === null ? 0 : 1;
 }
 
-export type FamilyKind = "module" | "function" | "closure";
+type FamilyKind = "module" | "function" | "closure";
 
 /**
  * One property definition of an object literal, applied in order: a data property,

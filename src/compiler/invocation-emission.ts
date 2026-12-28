@@ -76,29 +76,6 @@ export function emitParameterInput(
 		: builder.atEntry(Op.Param, position, index);
 }
 
-/** Save a formal before entering the loop that rebinds it each round. */
-export function emitTailParameter(
-	builder: SsaBuilder,
-	index: number,
-	position: number,
-): number {
-	const variable = builder.newVariable();
-	builder.write(variable, builder.emit(Op.Param, position, index));
-	return variable;
-}
-
-export function emitTailLoopJump(
-	builder: SsaBuilder,
-	header: number,
-	formals: ReadonlyArray<number>,
-	values: ReadonlyArray<number>,
-	position: number,
-): void {
-	for (const [index, variable] of formals.entries())
-		builder.write(variable, values[index] ?? builder.emit(Op.Undefined, position));
-	builder.jump(header, position);
-}
-
 /** Map entries are read after the prefix, so the carry list doubles as the emitted operand list. */
 export function beginArguments(
 	builder: SsaBuilder,

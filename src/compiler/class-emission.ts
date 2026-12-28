@@ -4,7 +4,7 @@ import type { LoweredFamily } from "./lowered-declaration.ts";
 import { emitRuntime } from "./ssa.ts";
 import type { SsaBuilder } from "./ssa.ts";
 
-export interface ClassDefinition {
+interface ClassDefinition {
 	readonly constructorKind: "base" | "derived";
 	readonly parent: number | undefined;
 	readonly heritage: number | undefined;
@@ -158,7 +158,7 @@ export function emitClassBrand(
 	);
 }
 
-export function emitPrivateCheck(
+function emitPrivateCheck(
 	builder: SsaBuilder,
 	object: number,
 	brand: number,
@@ -172,7 +172,7 @@ export function emitPrivateCheck(
 	]);
 }
 
-export function emitPrivateRefusal(
+function emitPrivateRefusal(
 	builder: SsaBuilder,
 	name: string,
 	refusal: number,
@@ -193,7 +193,7 @@ export function emitPrivateHas(
 	return emitRuntime(builder, "hasPrivate", position, [object, key]);
 }
 
-export function emitPrivateRead(
+function emitPrivateRead(
 	builder: SsaBuilder,
 	object: number,
 	key: number,
@@ -202,7 +202,7 @@ export function emitPrivateRead(
 	return emitRuntime(builder, "loadPrivate", position, [object, key]);
 }
 
-export function emitPrivateWrite(
+function emitPrivateWrite(
 	builder: SsaBuilder,
 	object: number,
 	key: number,
@@ -213,7 +213,7 @@ export function emitPrivateWrite(
 }
 
 /** Read the accessor only after the brand check, then call it with the original receiver. */
-export function emitPrivateAccessor(
+function emitPrivateAccessor(
 	builder: SsaBuilder,
 	accessor: number,
 	receiver: number,

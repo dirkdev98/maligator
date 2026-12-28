@@ -19,7 +19,7 @@ import type {
 import { emitRuntime } from "./ssa.ts";
 import type { SsaBuilder } from "./ssa.ts";
 
-export type ForOfMode = "sync" | "async" | "entries";
+type ForOfMode = "sync" | "async" | "entries";
 
 export interface ForOfLoop {
 	readonly value: number;
@@ -297,7 +297,7 @@ export function iteratorClose(
  * A pending throw wins over a close error. For a return or jump the close error wins.
  * No completion continues after this cleanup.
  */
-export function closeOnExit(
+function closeOnExit(
 	builder: SsaBuilder,
 	stack: ProtectionStack,
 	cleanup: FinallyProtection,

@@ -313,7 +313,7 @@ export function moduleExportSlot(cell: ModuleCell): number {
 	);
 }
 
-export interface LoadedExport {
+interface LoadedExport {
 	readonly family: string;
 	readonly slot?: number;
 }

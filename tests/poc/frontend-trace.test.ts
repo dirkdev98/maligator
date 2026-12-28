@@ -2,13 +2,13 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
-import { analyzeModule as analyzeControlModule } from "../../src/compiler/source.ts";
 import { BuildSession, build as buildImage } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { SourceProfile } from "../../src/driver/frontend-trace.ts";
 import type { FrontendTrace } from "../../src/driver/frontend-trace.ts";
+import { JobHandler } from "../../src/driver/job.ts";
 import { Scheduler } from "../../src/driver/pool.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import { sha256 } from "../../src/store/store.ts";
@@ -25,9 +25,8 @@ const MAIN = [
 const DEP =
 	'const answer: number = require("./answer.json").value; module.exports = answer;\n';
 const JSON_SOURCE = '{"value":42}';
-const INNER = " type Message = string; ";
-const OUTER = ` namespace Inner {${INNER}} `;
-const MODULE = `namespace Outer {${OUTER}}\nconsole.log("hello");\n`;
+const MODULE =
+	'function read(message: string) { return message.length; }\nconsole.log(read("hello"));\n';
 const CONFIG = 'export default { entry: "./main.ts" };\n';
 
 type Report = ReturnType<FrontendTrace["report"]>;
@@ -117,103 +116,54 @@ describe("frontend work through verified records", () => {
 	});
 	afterAll(() => clean(root));
 
-	test("merges the discovery and helper grammar work for one source", () => {
+	test("counts both grammars in the helper when module format needs detection", () => {
 		const source = path.join(root, "main.ts");
 		const discovery = report.discovery.find((stats) => stats.source === source)!;
 		const compile = report.jobs.find(({ stats }) => stats.source === source)!;
 		const bytes = Buffer.byteLength(MAIN);
-		expect(discovery.grammar.map(({ goal, bytes }) => [goal, bytes])).toEqual([
-			["type-erasure", bytes],
-			["commonjs", bytes],
-			["module", bytes],
-		]);
-		const transformedBytes = 317;
+		expect(discovery.grammar).toEqual([]);
+		expect(compile.participant).toBeGreaterThan(0);
 		expect(
 			compile.stats.grammar.map(({ cause, goal, bytes }) => [cause, goal, bytes]),
 		).toEqual([
-			["parse", "module", bytes],
-			["embed-reparse", "module", transformedBytes],
+			["candidate-module", "commonjs", bytes],
+			["candidate-module", "module", bytes],
 		]);
 		expect(report.sources[source]).toEqual({
-			entries: 5,
-			bytes: 4 * bytes + transformedBytes,
-			rescannedBytes: 3 * bytes + transformedBytes,
+			entries: 2,
+			bytes: 2 * bytes,
+			rescannedBytes: bytes,
 		});
 	});
 
-	test("counts separate CommonJS discovery and JSON grammar entries", () => {
-		const commonjs = report.discovery.find(
-			({ source }) => path.basename(source) === "dep.cts",
-		);
-		expect(commonjs?.grammar.map(({ goal, bytes }) => [goal, bytes])).toEqual([
-			["type-erasure", Buffer.byteLength(DEP)],
-			["commonjs-discovery", Buffer.byteLength(DEP)],
+	test("counts CommonJS parsing and export discovery in its compile job", () => {
+		const compile = report.jobs.find(({ module }) => module === "dep.cts")!;
+		expect(compile.stats.grammar.map(({ goal }) => goal)).toEqual([
+			"commonjs",
+			"commonjs-discovery",
 		]);
+	});
+
+	test("counts a separate JSON parse", () => {
 		expect(report.grammarEntries.json).toEqual({
 			entries: 1,
-			bytes: 12,
-			rescannedBytes: 0,
+			bytes: Buffer.byteLength(JSON_SOURCE),
+			rescannedBytes: Buffer.byteLength(JSON_SOURCE),
 		});
 	});
 
-	test("counts each nested namespace body offered to type erasure", () => {
-		const worker = report.jobs.find(
-			({ stats }) => path.basename(stats.source) === "worker.mts",
-		)!;
-		expect(
-			worker.stats.grammar
-				.filter(({ goal }) => goal === "type-erasure")
-				.map(({ bytes }) => bytes),
-		).toEqual([
-			Buffer.byteLength(MODULE),
-			Buffer.byteLength(OUTER),
-			Buffer.byteLength(INNER),
-			Buffer.byteLength(INNER),
-		]);
-		const total =
-			Buffer.byteLength(MODULE) + Buffer.byteLength(OUTER) + 2 * Buffer.byteLength(INNER);
-		expect(worker.stats.erasureRecognition).toMatchObject({
-			entries: 4,
-			inputBytes: total,
-		});
-		expect(worker.stats.erasureRendering).toMatchObject({
-			entries: 4,
-			inputBytes: total,
-			outputBytes: total,
-		});
+	test("counts parsed function bodies", () => {
+		const worker = report.jobs.find(({ module }) => module === "worker.mts");
+		expect(worker?.stats.bodies?.parsedBodies).toBe(1);
 	});
 
-	test("keeps discovery erasure apart from helper jobs", () => {
-		const { discovery, inline, helper } = report.erasure;
-		expect(discovery.recognition.inputBytes).toBe(
-			Buffer.byteLength(MAIN) + Buffer.byteLength(DEP) + Buffer.byteLength(CONFIG),
-		);
-		expect(
-			[discovery, inline, helper].map(({ recognition }) => recognition.entries),
-		).toEqual([3, 0, 5]);
-		expect({
-			discovery: inlineReport.erasure.discovery.recognition.entries,
-			inline: inlineReport.erasure.inline.recognition.entries,
-			helper: inlineReport.erasure.helper.recognition.entries,
-		}).toEqual({ discovery: 3, inline: 5, helper: 0 });
-	});
-
-	test("counts ESTree visits for an embedded declaration", () => {
-		const compile = report.jobs.find(({ module }) => module === "main.ts");
-		expect(compile?.stats.syntaxWalks["parent-aware-inspection"]).toEqual({
-			walks: 1,
-			nodes: 33,
-		});
-	});
-
-	test("reports builder, finish and verifier time separately from the other analysis stages", () => {
-		const stages = report.analyzeStageMs.helper;
-		expect(Object.keys(stages).sort()).toEqual(
-			["parse", "identify", "ssa", "finish", "verify", "optimize", "summarize"].sort(),
-		);
-		for (const stage of ["ssa", "finish", "verify"])
-			expect(stages[stage]).toBeGreaterThan(0);
+	test("attributes analysis time to the participant that compiled the source", () => {
+		for (const stage of ["parse", "ssa", "verify"]) {
+			expect(report.analyzeStageMs.helper[stage]).toBeGreaterThan(0);
+			expect(inlineReport.analyzeStageMs.inline[stage]).toBeGreaterThan(0);
+		}
 		expect(report.analyzeStageMs.inline).toEqual({});
+		expect(inlineReport.analyzeStageMs.helper).toEqual({});
 	});
 
 	test("times the config parse on the coordinator even when compilation runs on a helper", () => {
@@ -270,15 +220,6 @@ describe("a single grammar entry with text screens", () => {
 		expect(profiled.frontend?.screens).toEqual({
 			"package-import-screen": { entries: 1, offeredBytes: bytes },
 			"schedule-estimate": { entries: 1, offeredBytes: bytes },
-			"embed-screen": { entries: 1, offeredBytes: bytes },
-			"locked-writes-screen": { entries: 1, offeredBytes: bytes },
-			"line-starts": { entries: 1, offeredBytes: bytes },
-			"dynamic-import-screen": { entries: 1, offeredBytes: bytes },
-			"worker-screen": { entries: 4, offeredBytes: 4 * bytes },
-			"loader-name-screen": { entries: 3, offeredBytes: 3 * bytes },
-			"template-screen": { entries: 1, offeredBytes: bytes },
-			"import-meta-screen": { entries: 1, offeredBytes: bytes },
-			"top-level-await-screen": { entries: 1, offeredBytes: bytes },
 		});
 	});
 
@@ -292,12 +233,12 @@ describe("a single grammar entry with text screens", () => {
 	});
 });
 
-function deferredLowering(analyze: typeof analyzeModule): SourceProfile {
+function deferredLowering(): SourceProfile {
 	const file = "read.mjs";
 	const text = "export function read() { var letter = 'café'; return letter; }";
-	const original = analyze(file, "entry", text, { digest: sha256 });
+	const original = analyzeModule(file, "entry", text, { digest: sha256 });
 	const profile = new SourceProfile(file);
-	const resident = analyze(
+	const resident = analyzeModule(
 		file,
 		"entry",
 		text,
@@ -310,30 +251,68 @@ function deferredLowering(analyze: typeof analyzeModule): SourceProfile {
 	return profile;
 }
 
-describe("a reused control declaration lowered for emission", () => {
-	let profile: SourceProfile;
-	beforeAll(() => {
-		profile = deferredLowering(analyzeControlModule);
+test("includes goal detection in the module compile job's parse time", async () => {
+	const root = project({
+		"main.mjs": "function read(x) { return x; } console.log(read(4));",
 	});
+	const clock = vi.spyOn(SourceProfile.prototype, "now");
+	let tick = 0;
+	clock.mockImplementation(() => ++tick);
+	try {
+		const trace = new Trace(true);
+		await buildImage(
+			{
+				entry: path.join(root, "main.mjs"),
+				output: path.join(root, "program.img"),
+				store: path.join(root, "store"),
+				product: "portable",
+				persistence: "off",
+				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+			},
+			trace,
+		);
+		const job = trace
+			.frontend!.report()
+			.jobs.find(({ module }) => module === "main.mjs")!;
+		expect(job.stats.grammar[0]?.ms).toBe(1);
+		expect(job.stats.analyzeStageMs.parse).toBeGreaterThan(job.stats.grammar[0]!.ms);
+	} finally {
+		clock.mockRestore();
+		clean(root);
+	}
+});
 
-	test("counts the lowering walk and its visited nodes", () => {
-		expect(profile.data.syntaxWalks).toEqual({
-			"syntax-analysis": { walks: 1, nodes: 6 },
+test("counts function bodies parsed in a script compile job", () => {
+	const root = project();
+	const text = "function read(x) { return x; } console.log(read(4));";
+	const moduleId = "main.js";
+	try {
+		const reply = new JobHandler(path.join(root, "store"), 0).handle({
+			type: "compile",
+			job: 1,
+			moduleId,
+			role: "entry",
+			goal: "module",
+			script: "sloppy",
+			digest: sha256(text),
+			source: Buffer.from(text),
+			frontendSource: moduleId,
+			previous: [],
+			want: [],
+			facts: {},
+			output: { kind: "portable" },
+			reportShape: false,
 		});
-	});
-
-	test("counts both hoisting searches during deferred lowering", () => {
-		const bytes = Buffer.byteLength("var letter = 'café'; return letter;");
-		expect(profile.data.screens["function-hoisting-screen"]).toEqual({
-			entries: 2,
-			offeredBytes: 2 * bytes,
-		});
-	});
+		expect(reply.ok).toBe(true);
+		expect(reply.frontend?.grammar[0]?.goal).toBe("script");
+		expect(reply.frontend?.bodies?.parsedBodies).toBe(1);
+	} finally {
+		clean(root);
+	}
 });
 
 test("reports deferred lowering separately from initial analysis", () => {
-	const { analyzeStageMs, deferredLoweringStageMs } =
-		deferredLowering(analyzeModule).data;
+	const { analyzeStageMs, deferredLoweringStageMs } = deferredLowering().data;
 	expect(analyzeStageMs).toEqual({});
 	expect(deferredLoweringStageMs.optimize).toBeGreaterThan(0);
 });
@@ -355,34 +334,12 @@ test("records an attempted grammar entry when analysis rejects it", () => {
 		expect(trace.frontend?.grammarEntries.commonjs).toEqual({
 			entries: 1,
 			bytes: Buffer.byteLength(text),
-			rescannedBytes: Buffer.byteLength(text),
+			rescannedBytes: 0,
 		});
 		expect(trace.recordsWork).toBeUndefined();
 	} finally {
 		clean(root);
 	}
-});
-
-test("counts the overlapping slices searched for a receiver and arguments", () => {
-	const inner = "function inner() { return this.value + arguments[0]; }";
-	const outer = `function outer() { ${inner} return inner(1); }`;
-	const profile = new SourceProfile("nested.js");
-	analyzeControlModule(
-		"nested.js",
-		"entry",
-		`${outer}\nouter();`,
-		{ script: "sloppy" },
-		profile,
-	);
-	const bytes = Buffer.byteLength(outer) + Buffer.byteLength(inner);
-	expect(profile.data.screens["sloppy-receiver-screen"]).toEqual({
-		entries: 2,
-		offeredBytes: bytes,
-	});
-	expect(profile.data.screens["arguments-screen"]).toEqual({
-		entries: 2,
-		offeredBytes: bytes,
-	});
 });
 
 test("includes store work already done when an unchanged build reaches records", () => {

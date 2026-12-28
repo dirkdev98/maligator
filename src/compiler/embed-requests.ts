@@ -133,7 +133,7 @@ function plainProperties(
 	return literal.properties as ReadonlyArray<PlainProperty>;
 }
 
-export function embedPatternError(pattern: string): string | undefined {
+function embedPatternError(pattern: string): string | undefined {
 	if (
 		pattern.length === 0 ||
 		pattern.includes("\\") ||
