@@ -66,6 +66,18 @@ for (const name of [
 ] as const)
 	GIVES_PRIVATE[runtime(name)] = 1;
 
+type MemoryObserver = (op: number, a: number) => void;
+
+let observer: MemoryObserver | undefined;
+
+/**
+ * Diagnostic mode: tells, from now on, the operation code and first field of every operation
+ * after which the walk no longer trusts what it read of objects and bindings.
+ */
+export function observeForgottenMemory(observe: MemoryObserver | undefined): void {
+	observer = observe;
+}
+
 // What a `truth` fact holds instead of a value.
 const TRUTHY = -1;
 const FALSY = -2;
@@ -539,8 +551,10 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			}
 			const found = rewriting.effectsOf(index, own);
 			effects[index] = found;
-			if ((found & Effect.reenters) !== 0) memory = ++tick;
-			else if (isPure(op)) compute(index, block);
+			if ((found & Effect.reenters) !== 0) {
+				memory = ++tick;
+				observer?.(op, graph.a[index]!);
+			} else if (isPure(op)) compute(index, block);
 			else if (op === Op.Object) learnLiteral(index, block);
 		}
 		if (ir.op[last] === Op.Branch) {

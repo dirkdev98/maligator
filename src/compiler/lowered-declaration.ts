@@ -220,11 +220,13 @@ export function optimizeDeclaration(
 		kept.set(name, { ir, owner, revisits: optional.get(name)! });
 	}
 	const described = describesCalls ? describeCalls(kept) : NO_CALLS;
+	lap?.("calls");
 	const place = (position: number) =>
 		relativePosition(lineStarts, unit.origin, sourceOffsetOf(position));
 	// What a program does with the global object and `Intl` selects its installers. A
 	// running program has them already.
 	const objects = runtimeSource ? NO_FLOW : describeFlow(kept, place, mutablePrimordials);
+	lap?.("flow");
 	const [standing] = kept.keys();
 
 	const summaries: Array<LoweredSummary> = [];
@@ -240,6 +242,7 @@ export function optimizeDeclaration(
 		}
 		const table = positionTable(ir, unit, family, inputs, callbacks.get(name));
 		positions.set(name, table);
+		lap?.("positions");
 		const calls = described.get(name);
 		if (calls !== undefined) callSites.set(name, calls.sites);
 		const copy = copyableBody(
@@ -248,6 +251,7 @@ export function optimizeDeclaration(
 			(family) => familySymbol(id, role, family),
 			limits.copy,
 		);
+		lap?.("copies");
 		const uses = {
 			global: objects.global.filter(({ family }) => family === name),
 			intl: objects.intl.filter(({ family }) => family === name),
@@ -279,6 +283,7 @@ export function optimizeDeclaration(
 				uses,
 			);
 		summaries.push(summary);
+		lap?.("summarize");
 	}
 	return {
 		summaries,

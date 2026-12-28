@@ -1,16 +1,23 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { observeAnalyses } from "../../../src/compiler/analysis.ts";
+import { FamilyAnalysis, observeAnalyses } from "../../../src/compiler/analysis.ts";
 import type {
 	AnalysisConsumer,
 	Question,
 	QuestionCounts,
 } from "../../../src/compiler/analysis.ts";
+import { observeForgottenMemory } from "../../../src/compiler/available.ts";
+import { observeCalls } from "../../../src/compiler/calls.ts";
 import { observeCopies } from "../../../src/compiler/copies.ts";
 import type { CopyDecision, CopyRejection } from "../../../src/compiler/copies.ts";
+import { Op } from "../../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../../src/compiler/ir.ts";
+import { observeStages } from "../../../src/compiler/profile.ts";
+import { observeRecords } from "../../../src/compiler/records.ts";
+import { pathsOf, RUNTIME, UNKNOWN } from "../../../src/compiler/runtime-operations.ts";
+import { ANY } from "../../../src/compiler/value-types.ts";
 import { build } from "../../../src/driver/build.ts";
 
 /**
@@ -24,14 +31,27 @@ import { build } from "../../../src/driver/build.ts";
  *
  * With `--copies` it also lists every resolved call with what became of it: a copy of its
  * callee's body, or the one reason that it stays a call. Only a native build copies.
+ *
+ * It also counts where the compiler stops knowing: what the callee of each described call
+ * comes to, what keeps the object of each record, which operations make the walk over
+ * available values distrust memory, and, in the SSA that code generation gets, the values
+ * of any kind by the operation that makes them and the runtime operations that a row leaves
+ * undescribed. The times per backend stage are indicative. `--json <file>` writes every
+ * table to that file.
  */
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
-	options: { pack: { type: "string" }, copies: { type: "boolean", default: false } },
+	options: {
+		pack: { type: "string" },
+		copies: { type: "boolean", default: false },
+		json: { type: "string" },
+	},
 });
 const [entry] = positionals;
 if (entry === undefined)
-	throw new Error("usage: analyses.ts <entry> [--pack <file>] [--copies]");
+	throw new Error(
+		"usage: analyses.ts <entry> [--pack <file>] [--copies] [--json <file>]",
+	);
 
 type Row = QuestionCounts & { revisions: number; repeated: number };
 const rows = new Map<`${AnalysisConsumer}.${Question}`, Row>();
@@ -40,6 +60,7 @@ const computed = new WeakMap<FamilyIr, Set<Question>>();
 let peakLiveBytes = 0;
 observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
 	peakLiveBytes = Math.max(peakLiveBytes, liveBytes);
+	if (BACKENDS.has(consumer)) generated.set(ir, consumer);
 	const known = computed.get(ir) ?? new Set();
 	computed.set(ir, known);
 	if (rebuilt !== undefined) {
@@ -74,6 +95,66 @@ observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
 	}
 });
 
+const OP_NAMES = new Map<number, string>(
+	Object.entries(Op).map(([name, code]) => [code, name]),
+);
+
+function operationName(op: number, a: number): string {
+	return op === Op.Runtime
+		? `Runtime ${RUNTIME[a]!.name}`
+		: (OP_NAMES.get(op) ?? `op ${op}`);
+}
+
+function nameOf(ir: FamilyIr, index: number): string {
+	const op = ir.op[index]!;
+	return op === Op.Call
+		? `Call ${ir.callees[ir.a[index]!]!.kind}`
+		: operationName(op, ir.a[index]!);
+}
+
+/** A value by the operation that makes it, a member read by what it reads from. */
+function sourceOf(ir: FamilyIr, value: number): string {
+	return ir.op[value] === Op.GetNamed
+		? `member of ${nameOf(ir, ir.a[value]!)}`
+		: nameOf(ir, value);
+}
+
+type Tally = Record<string, number>;
+
+function add(tally: Tally, key: string, amount = 1): void {
+	tally[key] = (tally[key] ?? 0) + amount;
+}
+
+const callees: Tally = {};
+observeCalls((ir, call, found) => {
+	const op = ir.op[call]!;
+	const callee =
+		op === Op.Call
+			? nameOf(ir, call)
+			: `${OP_NAMES.get(op)} of ${sourceOf(ir, op === Op.Runtime ? ir.operands[ir.b[call]!]! : ir.a[call]!)}`;
+	add(callees, `${found}: ${callee}`);
+});
+
+const records: Tally = {};
+observeRecords((look, ir, maker, keeper) => {
+	const outcome =
+		keeper === undefined ? "apart" : `${keeper.because} at ${nameOf(ir, keeper.at)}`;
+	add(records, `${look} ${nameOf(ir, maker)}: ${outcome}`);
+});
+
+const forgotten: Tally = {};
+observeForgottenMemory((op, a) => add(forgotten, operationName(op, a)));
+
+const stageMs: Tally = {};
+observeStages({
+	now: () => performance.now(),
+	add: (stage, elapsedMs) => add(stageMs, stage, elapsedMs),
+});
+
+const BACKENDS: ReadonlySet<AnalysisConsumer> = new Set(["arm64", "x64", "portable"]);
+/** The SSA that code generation got, each family once. */
+const generated = new Map<FamilyIr, AnalysisConsumer>();
+
 const decisions: Array<CopyDecision> = [];
 const bodies = new Map<string, CopyRejection | undefined>();
 observeCopies({
@@ -96,14 +177,79 @@ try {
 } finally {
 	rmSync(directory, { recursive: true, force: true });
 }
-console.table(Object.fromEntries(rows));
-console.table(rebuilds);
-console.log(`peak live bytes: ${peakLiveBytes}`);
-const outcomes: Record<string, number> = {};
+// The counts below ask analyses of their own, which are no part of the build.
+observeAnalyses(undefined);
+observeStages(undefined);
+
+const operations: Tally = {};
+const anything: Tally = {};
+const undescribed: Tally = {};
+for (const [ir, consumer] of generated) {
+	const analysis = FamilyAnalysis.begin(ir, consumer);
+	const types = analysis.speculativeTypes;
+	const { userStart } = analysis.uses;
+	const engine = consumer === "portable" ? "portable" : "native";
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		add(operations, nameOf(ir, index));
+		if (types[index] === ANY && userStart[index + 1]! > userStart[index]!)
+			add(anything, sourceOf(ir, index));
+		if (
+			op === Op.Runtime &&
+			pathsOf(RUNTIME[ir.a[index]!]!, engine).some(({ effects }) => effects === UNKNOWN)
+		)
+			add(undescribed, RUNTIME[ir.a[index]!]!.name);
+	}
+	analysis.finish();
+}
+
+const outcomes: Tally = {};
 for (const { caller, callee, position, outcome } of decisions) {
 	const reason =
 		outcome ?? (bodies.has(callee) ? (bodies.get(callee) ?? "no gain") : "not analyzed");
-	outcomes[reason] = (outcomes[reason] ?? 0) + 1;
+	add(outcomes, reason);
 	if (values.copies) console.log(`${caller} @${position} ${callee}: ${reason}`);
 }
+
+/** The largest counts first, and only as many as a screen shows. */
+function largest(tally: Tally, shown = 40): Tally {
+	const sorted = Object.entries(tally).sort(([, left], [, right]) => right - left);
+	const rest = sorted.slice(shown).reduce((sum, [, count]) => sum + count, 0);
+	return Object.fromEntries(
+		rest === 0 ? sorted : [...sorted.slice(0, shown), ["(others)", rest]],
+	);
+}
+
+const tables = {
+	questions: Object.fromEntries(rows),
+	rebuilds,
+	peakLiveBytes,
+	copies: outcomes,
+	callees,
+	records,
+	forgotten,
+	families: generated.size,
+	operations,
+	anything,
+	undescribed,
+	stageMs,
+};
+console.table(tables.questions);
+console.table(rebuilds);
+console.log(`peak live bytes: ${peakLiveBytes}`);
 console.table(outcomes);
+for (const name of ["callees", "records", "forgotten"] as const) {
+	console.log(name);
+	console.table(largest(tables[name]));
+}
+console.log(`code generation got ${generated.size} families`);
+for (const name of ["operations", "anything", "undescribed", "stageMs"] as const) {
+	console.log(name);
+	console.table(largest(tables[name]));
+}
+if (values.json !== undefined) {
+	const report = path.resolve(values.json);
+	mkdirSync(path.dirname(report), { recursive: true });
+	writeFileSync(report, `${JSON.stringify(tables, null, "\t")}\n`);
+	console.log(`report: ${report}`);
+}
