@@ -689,7 +689,8 @@ test("remote diagnostic results are reported in source order", async () => {
 		{ session: "test", generation: 1, job: 1, attempt: 1 },
 		slots,
 		1,
-		8,
+		// A slice that ends while the owner lowers would leave it nothing to lend.
+		Infinity,
 		(offer) => {
 			const request = structuredClone(
 				{
