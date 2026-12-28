@@ -99,7 +99,7 @@ describe.skipIf(!buildsNative)("the native and the Node-hosted driver", () => {
 			writeFileSync(path.join(target.graph.root, "app.ts"), MALFORMED);
 			const rejected = build(target, pack, [], driver);
 			expect(rejected.status, rejected.stderr).toBe(1);
-			expect(rejected.stderr).toContain("malformed type annotations");
+			expect(rejected.stderr).toMatch(/^app\.ts:1:30: syntax error/mu);
 			expect(executableDigest(target)).toBe(published);
 		});
 
@@ -137,9 +137,9 @@ describe.skipIf(!buildsNative)("the native and the Node-hosted driver", () => {
 
 				const rejected = await edit(MALFORMED);
 				expect(rejected?.ok).toBe(false);
-				expect(JSON.stringify(rejected?.diagnostics ?? rejected?.error)).toContain(
-					"malformed type annotations",
-				);
+				expect(rejected?.diagnostics).toMatchObject([
+					{ file: "app.ts", line: 1, column: 30, earlyError: { name: "SyntaxError" } },
+				]);
 				expect(executableDigest(target)).toBe(digest);
 				expect(outputs(target).product).toBe(node);
 			} finally {
