@@ -83,6 +83,7 @@ import { rejectDynamicCode } from "./dynamic-code-audit.ts";
 import { callerAnswer, lexicalConflicts } from "./eval-context.ts";
 import { familyKey } from "./family-identity.ts";
 import {
+	declarationSummaryInputs,
 	optimizationKey,
 	openFinalFamily,
 	pendingFamilies,
@@ -1359,6 +1360,26 @@ export function* lowerModuleSteps(
 		program.topLevelAwait === true ||
 		loaders.workerRequests.length > 0 ||
 		hostInitializers.has("node:worker_threads");
+	const inputs: OptimizeDeclarationInputs = {
+		id,
+		role,
+		lineStarts: lines,
+		limits,
+		runtimeSource,
+		loaded: options.loaded === true,
+		mutablePrimordials: options.mutablePrimordials === true,
+		digest: options.digest,
+		hostInitializers,
+		imports,
+		lateTables,
+		optionalInitializer,
+		initializesImports,
+		moduleCells,
+	};
+	const prior = context.before?.families;
+	const capture = context.familyStore;
+	const tracksFamilies = prior !== undefined || capture !== undefined;
+	const optimizationKeys = new Map<string, string>();
 	const units: Array<Unit> = [];
 	const verified = new Set<SealedBody>();
 	const evalScope = moduleEval ? (script ? scope : orderedEvalScope()) : undefined;
@@ -1452,8 +1473,6 @@ export function* lowerModuleSteps(
 									);
 							}),
 				[
-					[...hostInitializers].sort(),
-					optionalInitializer,
 					// A top-level var that becomes lexical can stay local to the body.
 					lexicalVariables === undefined
 						? undefined
@@ -1502,8 +1521,10 @@ export function* lowerModuleSteps(
 						moduleEntry,
 					),
 				[
-					initializesImports,
 					moduleEntry,
+					...(options.loaded && commonJS === undefined
+						? [hoisted.length > 0, loadedExports]
+						: []),
 					...(runtimeSource
 						? [options.evalCode !== undefined, layout ?? null, options.loaded === true]
 						: []),
@@ -1588,7 +1609,7 @@ export function* lowerModuleSteps(
 					[],
 					NO_MENTIONS,
 					() => synthetic(name, NO_SOURCE, read, false, "function"),
-					[binding],
+					[moduleTarget(local)],
 				),
 			);
 		}
@@ -1629,24 +1650,6 @@ export function* lowerModuleSteps(
 		...(reach === undefined ? {} : { reach }),
 		...(unreached === undefined ? {} : { unreached }),
 	};
-	const inputs: OptimizeDeclarationInputs = {
-		id,
-		role,
-		lineStarts: lines,
-		limits,
-		runtimeSource,
-		loaded: options.loaded === true,
-		mutablePrimordials: options.mutablePrimordials === true,
-		digest: options.digest,
-		hostInitializers,
-		imports,
-		lateTables,
-		optionalInitializer,
-		initializesImports,
-		moduleCells,
-	};
-	const prior = context.before?.families;
-	const capture = context.familyStore;
 	const familyWork = context.familyWork?.();
 	const records = new Map<string, ReadonlyMap<string, StoredFamily>>();
 	const reopened = new Map<string, Map<string, PreparedFamily>>();
@@ -1656,8 +1659,6 @@ export function* lowerModuleSteps(
 		ReadonlyMap<string, OptimizedDeclaration["summaries"][number]>
 	>();
 	let acceptingFamilies = capture !== undefined;
-	const tracksFamilies = prior !== undefined || capture !== undefined;
-	const optimizeKey = tracksFamilies ? optimizationKey(options.digest, inputs) : "";
 	const localKey =
 		tracksFamilies && options.digest !== undefined
 			? familyKey(options.digest, [limits, options.mutablePrimordials === true])
@@ -1742,7 +1743,7 @@ export function* lowerModuleSteps(
 				const previous = prior?.declarations.get(declaration.name);
 				if (
 					previous?.result === undefined ||
-					previous.optimization !== optimizeKey ||
+					previous.optimization !== optimizationKeys.get(declaration.name) ||
 					previous.start !== declaration.start ||
 					previous.end !== declaration.end ||
 					previous.lines !== declarationLines(declaration) ||
@@ -1850,7 +1851,7 @@ export function* lowerModuleSteps(
 								end: unit.end,
 								lines: declarationLines(unit),
 								identity: unit.identity,
-								optimization: optimizeKey,
+								optimization: optimizationKeys.get(unit.name) ?? "",
 								families: records.get(unit.name) ?? new Map(),
 								result: unit.optimized,
 							});
@@ -1884,7 +1885,7 @@ export function* lowerModuleSteps(
 		const previous = prior?.declarations.get(unit.name);
 		const result =
 			previous?.identity === unit.identity &&
-			previous.optimization === optimizeKey &&
+			previous.optimization === optimizationKeys.get(unit.name) &&
 			(unit.name !== MODULE_BODY || previous.start === unit.start) &&
 			previous.lines === declarationLines(unit)
 				? previous
@@ -2076,21 +2077,18 @@ export function* lowerModuleSteps(
 	}
 
 	/** Each name once with what it stands for, in the order of their texts. */
-	function mentionedBindings({ names: numbers, added }: Mentions): Array<unknown> {
-		const texts = [...numbers.map((name) => names.text(name)), ...(added ?? [])];
-		texts.sort();
-		const result: Array<unknown> = [];
-		let last: string | undefined;
-		for (const name of texts) {
-			if (name === last) continue;
-			last = name;
-			result.push([
-				name,
-				context.ignoresBindings ? null : (scope.get(name) ?? null),
-				lateTables.has(name),
-			]);
-		}
-		return result;
+	function mentionedNames({ names: numbers, added }: Mentions): Array<string> {
+		return [
+			...new Set([...numbers.map((name) => names.text(name)), ...(added ?? [])]),
+		].sort();
+	}
+
+	function bindingIdentity(name: string) {
+		const binding = scope.get(name);
+		// A dynamically loaded module reads the namespace cell for this particular request.
+		return options.loaded && (binding?.kind === "import" || binding?.kind === "namespace")
+			? moduleTarget(name)
+			: (binding ?? null);
 	}
 
 	function unit(
@@ -2105,26 +2103,51 @@ export function* lowerModuleSteps(
 	): Unit {
 		const start = spans[0]?.start ?? 0;
 		const origin = locate(lines, start);
-		const identity = digest(() => [
-			"module-unit-v2",
-			id,
-			role,
-			kind,
-			name,
-			exported,
-			strict,
-			spans.map(({ start, end }) => identitySlice(start, end)),
-			spans.map(({ start: begin, end }) => [begin - start, end - begin]),
-			spans.slice(1).map(({ start }) => relativePosition(lines, origin, start)),
-			mentions.directEval && !context.ignoresBindings && evalScope !== undefined
-				? [...evalScope]
-				: mentionedBindings(mentions),
-			...sitesIn(spans, readsMeta),
-			...(kind === "module"
-				? [moduleCells, ...(commonJS === undefined ? [] : [commonJS])]
-				: []),
-			...extra,
-		]);
+		let identity = "";
+		// Without a digest nothing is compared, and what a declaration reads isn't gathered.
+		if (options.digest !== undefined) {
+			const read = mentionedNames(mentions);
+			const lateTableReads = new Set<string>();
+			for (const name of read) {
+				const binding = scope.get(name);
+				const table = binding?.kind === "state" ? (binding.name ?? name) : name;
+				if (lateTables.has(table)) lateTableReads.add(table);
+			}
+			const summary = declarationSummaryInputs(
+				inputs,
+				name,
+				kind,
+				[...lateTableReads].sort(),
+			);
+			if (tracksFamilies)
+				optimizationKeys.set(name, optimizationKey(options.digest, inputs, summary));
+			identity = digest(() => [
+				"module-unit-v3",
+				id,
+				role,
+				kind,
+				name,
+				exported,
+				strict,
+				options.limits ?? "standard",
+				inputs.mutablePrimordials,
+				runtimeSource,
+				inputs.loaded,
+				spans.map(({ start, end }) => identitySlice(start, end)),
+				spans.map(({ start: begin, end }) => [begin - start, end - begin]),
+				spans.slice(1).map(({ start }) => relativePosition(lines, origin, start)),
+				mentions.directEval && !context.ignoresBindings && evalScope !== undefined
+					? [...evalScope.keys()].map((name) => [name, bindingIdentity(name)])
+					: read.map((name) => [
+							name,
+							context.ignoresBindings ? null : bindingIdentity(name),
+						]),
+				...sitesIn(spans, readsMeta),
+				summary,
+				...(kind === "module" && commonJS !== undefined ? [commonJS] : []),
+				...extra,
+			]);
+		}
 		return {
 			name,
 			identity,

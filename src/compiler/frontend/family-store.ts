@@ -1,5 +1,6 @@
 import { PositionName } from "../abi.ts";
 import { rebasePositions } from "../analysis.ts";
+import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, MODULE_BODY } from "../graph.ts";
 import { COPIED_POSITIONS, NO_SOURCE, sourceOffsetOf } from "../ir.ts";
 import type { FamilyIr, PositionTable } from "../ir.ts";
 import type { LimitsProfile } from "../limits.ts";
@@ -9,6 +10,7 @@ import type {
 	OptimizedFamily,
 } from "../lowered-declaration.ts";
 import type { OptimizedDeclaration } from "../module-outline.ts";
+import { canonicalHostSpecifier, hostImportSlot } from "../node-host.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import {
 	copiedBindings,
@@ -731,38 +733,49 @@ function reuseFamily(
 	return rebased;
 }
 
-export function optimizationKey(
-	digest: Digest | undefined,
-	inputs: OptimizeDeclarationInputs,
-): string {
-	if (digest === undefined) return "";
-	const {
-		limits,
-		runtimeSource,
-		loaded,
-		mutablePrimordials,
-		id,
-		role,
+export function declarationSummaryInputs(
+	{
 		hostInitializers,
 		imports,
-		lateTables,
 		optionalInitializer,
 		initializesImports,
 		moduleCells,
-	} = inputs;
+		loaded,
+	}: OptimizeDeclarationInputs,
+	name: string,
+	kind: "module" | "function",
+	lateTableReads: ReadonlyArray<string>,
+): ReadonlyArray<unknown> {
+	const members = [kind === "module" ? moduleCells : undefined, lateTableReads];
+	if (name === MODULE_BODY)
+		return [...members, [...hostInitializers], optionalInitializer];
+	if (name === ENTRY_LAUNCHER) return [...members, initializesImports];
+	if (name === COMMONJS_WRAPPER) {
+		const required = new Set<string>();
+		for (const { require } of imports) {
+			if (require === undefined) continue;
+			const specifier = canonicalHostSpecifier(require);
+			if (hostImportSlot(specifier, "default") >= 0) required.add(specifier);
+		}
+		return [...members, [...required], loaded];
+	}
+	return members;
+}
+
+export function optimizationKey(
+	digest: Digest,
+	inputs: OptimizeDeclarationInputs,
+	summaryInputs: ReadonlyArray<unknown>,
+): string {
+	const { limits, runtimeSource, mutablePrimordials, id, role } = inputs;
 	return familyKey(digest, [
+		"declaration-optimization-v2",
 		limits,
 		runtimeSource,
-		loaded,
 		mutablePrimordials,
 		id,
 		role,
-		hostInitializers,
-		imports.map(({ require }) => require),
-		lateTables,
-		optionalInitializer,
-		initializesImports,
-		moduleCells,
+		summaryInputs,
 	]);
 }
 

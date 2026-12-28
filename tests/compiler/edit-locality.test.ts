@@ -14,6 +14,7 @@ import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { analyzeModule, openModule } from "../../src/compiler/analyzed-module.ts";
 import type { FamilySummary } from "../../src/compiler/analyzed-module.ts";
 import { Binder } from "../../src/compiler/frontend/binder.ts";
+import { FamilyStore } from "../../src/compiler/frontend/family-store.ts";
 import {
 	BodyReader,
 	Header,
@@ -30,7 +31,13 @@ import { residentBytes, ResidentBodies } from "../../src/compiler/frontend/resid
 import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
 import { TypeEdits } from "../../src/compiler/frontend/type-syntax-edits.ts";
 import * as verification from "../../src/compiler/frontend/verify-hir.ts";
+import {
+	COMMONJS_WRAPPER,
+	ENTRY_LAUNCHER,
+	MODULE_BODY,
+} from "../../src/compiler/graph.ts";
 import { cellSlot, Op } from "../../src/compiler/ir.ts";
+import { hostImportKey } from "../../src/compiler/node-host.ts";
 import type { RequestAliases } from "../../src/compiler/request-names.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import type {
@@ -106,6 +113,115 @@ test("lowers a reader whose private cell moves when a newly reached function nee
 	expect(after.work.declarations).toBe(3);
 	expect(readSlot(after.family("report"))).toBe(readSlot(before.family("report")) + 1);
 	expect(after.family("report")).toEqual(clean.family("report"));
+});
+
+test("keeps an initializer when a newly reached function reads its cell", () => {
+	const summary = ({ outline }: ReturnType<typeof reachArrive>["before"]) =>
+		outline.families.find(({ name }) => name === MODULE_BODY);
+	const { before, after } = reachArrive(`
+		import { size } from "./rack.mjs";
+		export const total = size;
+		export function arrive() { return total; }
+	`);
+	expect(summary(before)?.optionalInitializer).toBe(true);
+	expect(summary(after)?.optionalInitializer).toBeUndefined();
+});
+
+function residentEdit(before: string, after: string, reachedEarly = false) {
+	const placement = { reachedEarly };
+	const settings = { digest: sha256 };
+	const retained = { ...accepted(before), families: new FamilyStore() };
+	const id = "parcel.mjs";
+	const old = openModule(id, "entry", before, settings, undefined, {
+		familyStore: retained.families,
+	}).place(placement);
+	const edited = openModule(
+		id,
+		"entry",
+		after,
+		{ ...settings, previous: old.outline.families },
+		undefined,
+		{ before: retained, familyStore: new FamilyStore() },
+	).place(placement);
+	const clean = openModule(id, "entry", after, settings).place(placement);
+	expect(edited.outline).toEqual(clean.outline);
+	return { old, edited, clean };
+}
+
+test.each([
+	["an unrelated import", 'import "./ledger.mjs";'],
+	["an unrelated module cell", "let tide = 1; take(() => tide++);"],
+	[
+		"an unrelated late table",
+		'var Shade = (x => { x[x.Dark = 0] = "Dark"; return x; })(Shade || {});',
+	],
+	["an unrelated host initializer", 'import "node:path";'],
+])("opens a retained optimized function after adding %s", (_, inserted) => {
+	const before = "export function report() { return 7; }";
+	const { edited, clean } = residentEdit(before, `${before}\n${inserted}`, true);
+	const lowered = edited.work.declarations;
+	expect(edited.family("report")).toEqual(clean.family("report"));
+	expect(edited.work.declarations).toBe(lowered);
+});
+
+test("lowers a function again when its imported name comes from a different module", () => {
+	const reader = "export function report() { return total; }";
+	const { edited, clean } = residentEdit(
+		`${reader}\nimport { total } from "./north.mjs";`,
+		`${reader}\nimport { total } from "./south.mjs";`,
+	);
+	expect(edited.outline.families.find(({ name }) => name === "report")?.reads).toEqual([
+		{ name: "total", specifier: "./south.mjs" },
+	]);
+	expect(edited.family("report")).toEqual(clean.family("report"));
+});
+
+test("records member reads when the table the reader uses becomes late", () => {
+	const reader = "export function report() { return Shade.Dark; }";
+	const { edited, clean } = residentEdit(
+		`${reader}\nexport var Shade = receive();`,
+		`${reader}\nexport var Shade = (x => { x[x.Dark = 0] = "Dark"; return x; })(Shade || {});`,
+		true,
+	);
+	expect(edited.outline.families.find(({ name }) => name === "report")?.members).toEqual([
+		{ name: "Shade", specifier: null, fields: ["Dark"] },
+	]);
+	expect(edited.family("report")).toEqual(clean.family("report"));
+});
+
+test("marks the launcher when a new static request needs initialization", () => {
+	const before = "export function report() { return 7; }";
+	const { edited } = residentEdit(before, `${before}\nimport "./ledger.mjs";`);
+	expect(
+		edited.outline.families.find(({ name }) => name === ENTRY_LAUNCHER)
+			?.initializesImports,
+	).toBe(true);
+});
+
+test("records a host initializer when the module starts importing it", () => {
+	const before = "export function report() { return 7; }";
+	const { edited } = residentEdit(before, `${before}\nimport "node:path";`);
+	expect(
+		edited.outline.families.find(({ name }) => name === MODULE_BODY)?.globals,
+	).toContainEqual({ name: hostImportKey("node:path", "default"), optional: false });
+});
+
+test("records the required host module again when a CommonJS alias changes", () => {
+	const open = (request: string, previous?: ReadonlyArray<FamilySummary>) =>
+		openModule("parcel.cjs", "entry", 'module.exports = require("#ledger");', {
+			digest: sha256,
+			commonJS: [],
+			aliases: { "#ledger": { require: request } },
+			previous,
+		}).place({ reachedEarly: false });
+	const old = open("node:path");
+	const edited = open("node:process", old.outline.families);
+	const clean = open("node:process");
+	expect(edited.outline).toEqual(clean.outline);
+	expect(
+		edited.outline.families.find(({ name }) => name === COMMONJS_WRAPPER)?.globals,
+	).toEqual([{ name: hostImportKey("node:process", "default"), optional: false }]);
+	expect(edited.family(COMMONJS_WRAPPER)).toEqual(clean.family(COMMONJS_WRAPPER));
 });
 
 // The files of a worker share their modules, so one before this can have loaded what is mocked.
