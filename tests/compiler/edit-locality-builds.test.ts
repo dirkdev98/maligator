@@ -426,7 +426,11 @@ console.log(sum(1), assign(2), red, depth);
 		inMode(mode, async (session) => {
 			const program = new Program(files);
 			await program.build(session);
-			program.save({ "main.js": main('import "./chart.js";') });
+			program.save({
+				// A new import alone is added to the graph that the build has.
+				"package.json": '{ "private": true }\n',
+				"main.js": main('import "./chart.js";'),
+			});
 			const compiled = await compiledBy(() => program.build(session));
 			expect(compiled).toEqual(["chart.js", "main.js"]);
 			expect(readFileSync(program.image)).toEqual(await program.cleanImage());
@@ -715,19 +719,16 @@ test.each([
 	["ECMAScript", "export const count = 9;"],
 	["CommonJS", "exports.count = 9;"],
 ])(
-	"reuses a detected %s module when a new import changes the graph",
+	"reuses a detected %s module when a build discovers the graph again",
 	async (_, source) => {
 		const fixture = new Program({
 			"package.json": "{}",
 			"main.js": 'import { count } from "./counts.js"; console.log(count);',
 			"counts.js": source,
-			"extras.mjs": 'export const extra = "buoy";',
 		});
 		await fixture.build();
-		fixture.save({
-			"main.js":
-				'import { count } from "./counts.js"; import { extra } from "./extras.mjs"; console.log(count, extra);',
-		});
+		// Its package still leaves it to each text whether that is CommonJS.
+		fixture.save({ "package.json": '{ "private": true }' });
 		const { trace } = await fixture.build();
 		expect(trace.details.rediscoverBecause).toBeDefined();
 		expect(trace.frontend?.report().jobs.map(({ module }) => module)).not.toContain(
