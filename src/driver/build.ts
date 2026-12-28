@@ -2373,7 +2373,7 @@ class BuildRun {
 		for (const binding of refreshed.changed) changed.add(binding);
 		for (const outline of open.values()) {
 			const previous = this.#baseModule(outline.id)!;
-			const body = familyNamed(outline, MODULE_BODY);
+			const body = familyNamed(outline, MODULE_BODY, trace.programWork);
 			if (
 				body?.optionalInitializer &&
 				this.#hasPriorFamily(previous, MODULE_BODY) !==
@@ -3877,7 +3877,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				: [...kept.again]
 						.filter((position) => position !== LINKS)
 						.sort((left, right) => left - right)
-						.map((position) => familyNamed(node.outline!, kept.states[position]!.name)!);
+						.map((position) =>
+							familyNamed(node.outline!, kept.states[position]!.name, trace.programWork)!,
+						);
 		const positions = kept && new Map(kept.states.map(({ name }, at) => [name, at]));
 		for (const summary of again) {
 			if (
@@ -4091,6 +4093,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			exportsOf: (id: string) => this.#exportsOf(id),
 			resolve: this.#resolver,
 			...(this.#exportMemo === undefined ? {} : { memo: this.#exportMemo }),
+			work: this.#c.trace.programWork,
 		};
 	}
 
@@ -4134,7 +4137,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	}
 
 	#hasFamily(outline: ModuleOutline, name: string): boolean {
-		const family = familyNamed(outline, name);
+		const family = familyNamed(outline, name, this.#c.trace.programWork);
 		return family !== undefined && !this.#omitInitializer(outline, family);
 	}
 
@@ -4305,6 +4308,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				this.#importErrors,
 				failed ? undefined : this.#graph,
 				failed ? undefined : this.#exportMemo,
+				trace.programWork,
 			),
 		);
 		// A later build takes from the head what the modules were placed with, so nothing here
@@ -7105,7 +7109,12 @@ class ChangedAnswers {
 	answered(id: string, before: ModuleOutline, after: ModuleOutline) {
 		const asked = this.#askedOf(id);
 		if (asked.size === 0) return [];
-		const { changed, checked, names } = changedAnswers(before, after, asked);
+		const { changed, checked, names } = changedAnswers(
+			before,
+			after,
+			asked,
+			this.#trace.programWork,
+		);
 		this.#trace.count("nameChecks", names);
 		this.#trace.count("answerChecks", checked);
 		return changed.flatMap((key) =>

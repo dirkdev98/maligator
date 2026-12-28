@@ -34,7 +34,7 @@ import type { At, FunctionFlow, Place, Use, Uses, ValueFlow } from "./value-flow
  * between builds, so an edit cannot leave one behind that rested on the earlier code.
  */
 
-export interface ReachScope extends Pick<ExportScope, "exportsOf" | "resolve"> {
+export interface ReachScope extends Pick<ExportScope, "exportsOf" | "resolve" | "work"> {
 	outlineOf(id: string): ModuleOutline | undefined;
 	/** The modules whose imports or `require` calls load a module. */
 	importersOf(id: string): Iterable<string>;
@@ -546,7 +546,13 @@ class Reach {
 		const functions = new Map<string, FunctionFlow>();
 		const reads = new Map<Place, Array<Seen>>();
 		const stores = new Map<Place, Array<Origin>>();
-		for (const { flow } of this.#outline(module)?.families ?? []) {
+		const counts = this.#scope.work?.counts;
+		for (const { flow, entry } of this.#outline(module)?.families ?? []) {
+			if (counts !== undefined) {
+				counts.reachFamilies++;
+				if (flow !== undefined) counts.reachFlows++;
+				if (flow !== undefined && entry !== undefined) counts.reachEntryFlows++;
+			}
 			if (flow === undefined) continue;
 			flows.push(flow);
 			for (const [name, described] of Object.entries(flow.functions ?? {}))

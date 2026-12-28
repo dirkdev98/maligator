@@ -1,3 +1,4 @@
+import { ProgramWork } from "../compiler/program-work.ts";
 import type { Store } from "../store/store.ts";
 import { FrontendTrace } from "./frontend-trace.ts";
 import type { BatchIdentity, FamilyReply, JobReply } from "./protocol.ts";
@@ -313,6 +314,8 @@ export class Trace {
 	) as Record<Counter, number>;
 	readonly details: Record<string, unknown> = {};
 	declare readonly frontend?: FrontendTrace;
+	/** What the program level does of work that an index could share, in a frontend trace. */
+	declare readonly programWork?: ProgramWork;
 	declare recordsWork?: {
 		readonly counters: Record<Counter, number>;
 		readonly jobs: number;
@@ -323,7 +326,11 @@ export class Trace {
 	};
 
 	constructor(frontend = false) {
-		if (frontend) this.frontend = new FrontendTrace();
+		if (frontend) {
+			this.frontend = new FrontendTrace();
+			this.programWork = new ProgramWork();
+			this.details.programWork = this.programWork.counts;
+		}
 	}
 
 	now(): number {

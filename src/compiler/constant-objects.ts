@@ -3,6 +3,7 @@ import { importOf, Root } from "./calls.ts";
 import { resolveExport } from "./exports.ts";
 import type { ExportScope } from "./exports.ts";
 import type { ConstantExpression } from "./facts.ts";
+import type { ProgramWork } from "./program-work.ts";
 import { slotPlace } from "./value-flow.ts";
 import type { Use, Uses } from "./value-flow.ts";
 
@@ -84,13 +85,17 @@ function leavesAlone(uses: Uses, own?: string): boolean {
 const ownChanges = new WeakMap<ModuleOutline, ReadonlySet<string>>();
 
 /** The constant objects of a module that its own code may change, or lets out. */
-export function changesOwn(outline: ModuleOutline): ReadonlySet<string> {
+export function changesOwn(
+	outline: ModuleOutline,
+	work?: ProgramWork,
+): ReadonlySet<string> {
 	let changed = ownChanges.get(outline);
 	if (changed === undefined) {
 		const found = new Set<string>();
 		const bySlot = new Map(
 			outline.objects?.map(({ slot, name }) => [slotPlace(slot), name]) ?? [],
 		);
+		work?.indexed(bySlot.size > 0 ? outline.families.length : 0);
 		if (bySlot.size > 0)
 			for (const { flow } of outline.families)
 				for (const [place, uses] of Object.entries(flow?.reads ?? {})) {
@@ -107,7 +112,7 @@ export function changesOwn(outline: ModuleOutline): ReadonlySet<string> {
  * their names, or `EVERY_OBJECT` where it gets hold of a whole module.
  */
 export function changesImported(
-	scope: Pick<ExportScope, "exportsOf" | "resolve" | "read">,
+	scope: Pick<ExportScope, "exportsOf" | "resolve" | "read" | "work">,
 	outline: ModuleOutline,
 ): ReadonlyMap<string, ReadonlySet<string>> {
 	const changed = new Map<string, Set<string>>();

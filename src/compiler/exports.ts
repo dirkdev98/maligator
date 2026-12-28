@@ -2,6 +2,7 @@ import type { ModuleOutline } from "./analyzed-module.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import type { LinkResolution, ModuleLinks } from "./module-graph.ts";
 import { HOST_IMPORTS, hostImportSlot, NODE_HOST_NAMESPACE } from "./node-host.ts";
+import type { ProgramWork } from "./program-work.ts";
 
 export function bindingKey(moduleId: string, name: string): string {
 	return `${moduleId}#${name}`;
@@ -23,6 +24,8 @@ export type ExportScope = {
 	read?(moduleId: string, key: ReadKey): void;
 	/** Answers found before; see `ExportMemo` for which scopes may share one. */
 	readonly memo?: ExportMemo;
+	/** Counts what is done for whoever asks through this scope. */
+	readonly work?: ProgramWork;
 };
 
 /** What a walk along exports looks at, whether the modules are placed or not. */
@@ -127,18 +130,21 @@ export function changedName(key: ReadKey): string | undefined {
 
 /**
  * Looks things of a list up by name, of several the first. The first question about a list
- * goes through it once for all that follow, so the list can't change from then on.
+ * goes through it once for all that follow, so the list can't change from then on. A lookup
+ * that does so tells `work`.
  */
 export function byName<List extends object, Entry>(
 	entriesOf: (list: List) => ReadonlyArray<Entry>,
 	nameOf: (entry: Entry) => string | undefined,
-): (list: List, name: string) => Entry | undefined {
+): (list: List, name: string, work?: ProgramWork) => Entry | undefined {
 	const indexes = new WeakMap<List, ReadonlyMap<string, Entry>>();
-	return (list, name) => {
+	return (list, name, work) => {
 		let index = indexes.get(list);
 		if (index === undefined) {
 			const first = new Map<string, Entry>();
-			for (const entry of entriesOf(list)) {
+			const entries = entriesOf(list);
+			work?.indexed(entries.length);
+			for (const entry of entries) {
 				const key = nameOf(entry);
 				if (key !== undefined && !first.has(key)) first.set(key, entry);
 			}
@@ -284,6 +290,7 @@ export function resolveExport(
 	const { memo } = scope;
 	let resolutions = memo?.resolutions.get(module);
 	const known = resolutions?.get(name);
+	scope.work?.exportAsked(module, name, known !== undefined);
 	if (known !== undefined) {
 		if (scope.read !== undefined)
 			for (const [id, key] of known.asked) scope.read(id, key);

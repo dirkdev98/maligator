@@ -70,6 +70,7 @@ import {
 } from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
+import type { ProgramWork } from "./program-work.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**
@@ -711,7 +712,8 @@ export function moduleLinkDiagnostics(
  * Solves the facts of a whole program from its outlines. With a previous solution
  * only the constants whose definition or evaluation position changed are
  * recomputed, together with whatever reads them. `graph` is the sealed graph of the same
- * modules, and `memo` one for their exports, when the caller has them.
+ * modules, and `memo` one for their exports, when the caller has them. `work` counts what
+ * the solve does.
  */
 export function solveProgram(
 	entry: string,
@@ -721,6 +723,7 @@ export function solveProgram(
 	importErrors: ReadonlyMap<string, string> = new Map(),
 	graph?: SealedGraph,
 	memo: ExportMemo = new ExportMemo(),
+	work?: ProgramWork,
 ): ProgramFacts {
 	const evaluation =
 		graph?.evaluation ?? evaluationOrder(entry, outlines, resolve, true, true);
@@ -737,6 +740,7 @@ export function solveProgram(
 		exportsOf: (id) => outlines.get(id)?.exports,
 		resolve,
 		memo,
+		work,
 	};
 	const problem = constantProblem(scope, outlines.values(), () => undefined);
 	const { graph: constantGraph, definitions } = problem;
@@ -797,7 +801,7 @@ export function solveProgram(
 }
 
 function objectChanges(
-	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
+	scope: Pick<ExportScope, "exportsOf" | "resolve" | "work">,
 	outlines: ReadonlyMap<string, ModuleOutline>,
 ): ObjectChanges {
 	const changes = new ObjectChanges();
@@ -1021,7 +1025,7 @@ export function refreshConstants(
  * Finds reads a function could make before the entry body initializes the constant.
  */
 export function familyDiagnostics(
-	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
+	scope: Pick<ExportScope, "exportsOf" | "resolve" | "work">,
 	module: ModuleOutline,
 	family: FamilySummary,
 ): Array<Diagnostic> {
@@ -1037,7 +1041,12 @@ export function familyDiagnostics(
 	const found: Array<Diagnostic> = [];
 	// A private entry reads what the family it belongs to reads.
 	if (family.entry !== undefined) return found;
+	const counts = scope.work?.counts;
 	for (const read of family.reads) {
+		if (counts !== undefined) {
+			counts.checkedReads++;
+			if (read.specifier === null) counts.checkedOwnReads++;
+		}
 		const resolved = readTarget(scope, module, read.specifier, read.name);
 		if (
 			resolved.kind === "constant" &&
@@ -1182,9 +1191,11 @@ const indexedFamilies = new WeakMap<ModuleOutline, ReadonlyMap<string, FamilySum
 export function familyNamed(
 	outline: ModuleOutline,
 	name: string,
+	work?: ProgramWork,
 ): FamilySummary | undefined {
 	let families = indexedFamilies.get(outline);
 	if (families === undefined) {
+		work?.indexed(outline.families.length);
 		families = new Map(outline.families.map((family) => [family.name, family]));
 		indexedFamilies.set(outline, families);
 	}
@@ -1215,9 +1226,10 @@ const PROTOTYPE = stepOf("", ".prototype");
 
 const indexedCalls = new WeakMap<ModuleOutline, ModuleCalls>();
 
-function moduleCalls(outline: ModuleOutline): ModuleCalls {
+function moduleCalls(outline: ModuleOutline, work?: ProgramWork): ModuleCalls {
 	const known = indexedCalls.get(outline);
 	if (known !== undefined) return known;
+	work?.indexed(outline.families.length);
 	const slots = new Map<number, { value: Found; exact: boolean }>();
 	const members = new Map<Origin, Found>();
 	const parents = new Map<string, Origin>();
@@ -1374,14 +1386,15 @@ export interface AnswerChanges {
  * Finds which of the `asked` questions a module answers another way after an edit. They
  * are looked up by the names whose declaration changed, so what others asked about the
  * rest of the module takes no work. The fact of a constant isn't told from here, since an
- * edit of another module can change it as well.
+ * edit of another module can change it as well. `work` counts the indexes this makes.
  */
 export function changedAnswers(
 	before: ModuleOutline,
 	after: ModuleOutline,
 	asked: ReadonlyMap<ReadKey, unknown>,
+	work?: ProgramWork,
 ): AnswerChanges {
-	const [old, current] = [moduleCalls(before), moduleCalls(after)];
+	const [old, current] = [moduleCalls(before, work), moduleCalls(after, work)];
 	const edited = new Set<ReadKey>();
 	let names = 0;
 	/** Calls `ask` for each name that `find` tells something else about after the edit. */
@@ -1415,10 +1428,11 @@ export function changedAnswers(
 					about(...questions)(`${name}\n${field}`);
 		};
 
-	compare(explicitExports, about(Question.export), ({ entry, called }) => [
-		exportShape(entry),
-		called,
-	]);
+	compare(
+		(module) => explicitExports(module, work),
+		about(Question.export),
+		({ entry, called }) => [exportShape(entry), called],
+	);
 	compare(
 		({ families }) => families,
 		(name, had, has) => {
@@ -1450,7 +1464,7 @@ export function changedAnswers(
 		},
 	);
 	compare(
-		({ outline }) => new Map([...changesOwn(outline)].map((name) => [name, true])),
+		({ outline }) => new Map([...changesOwn(outline, work)].map((name) => [name, true])),
 		about(Question.changes),
 	);
 
@@ -1472,14 +1486,14 @@ export function changedAnswers(
 }
 
 /** The exports of a module that name what they export, with whether that is a function it has. */
-function explicitExports({ outline }: ModuleCalls) {
+function explicitExports({ outline }: ModuleCalls, work: ProgramWork | undefined) {
 	return new Map(
 		outline.exports.flatMap((entry) => {
 			const { name, interface: exported } = entry;
 			if (exported.kind === "star") return [];
 			const called =
 				exported.kind === "function" &&
-				familyWith(outline, exported.symbol) !== undefined;
+				familyWith(outline, exported.symbol, work) !== undefined;
 			return [[name, { entry, called }] as const];
 		}),
 	);
@@ -1738,13 +1752,13 @@ class Resolver {
 		const target = this.#module(found.module);
 		if (target === undefined) return undefined;
 		if (entry.kind === "state") return { module: target, slot: cellSlot(entry.slot) };
-		const family = familyWith(target.outline, entry.symbol);
+		const family = familyWith(target.outline, entry.symbol, this.#scope.work);
 		return family && { module: target, family: family.name };
 	}
 
 	#module(id: string): ModuleCalls | undefined {
 		const outline = this.#scope.outlineOf?.(id);
-		return outline && moduleCalls(outline);
+		return outline && moduleCalls(outline, this.#scope.work);
 	}
 }
 
@@ -1799,13 +1813,21 @@ export function resolveCalls(
 ): Array<ResolvedCall> {
 	const resolved: Array<ResolvedCall> = [];
 	if (calls?.requests === undefined) return resolved;
-	const module = moduleCalls(outline);
+	const { work } = scope;
+	const module = moduleCalls(outline, work);
 	let resolver: Resolver | undefined;
 	for (const [index, request] of calls.requests.entries()) {
-		const local = localAnswer(module, request, calls.requests);
+		const local = localAnswer(module, request, calls.requests, work);
 		if (local.leaves) {
 			resolver ??= new Resolver(scope);
-			const target = resolveRequest(resolver, module, request, calls.requests, keepCalls);
+			const target = resolveRequest(
+				resolver,
+				module,
+				request,
+				calls.requests,
+				keepCalls,
+				work,
+			);
 			if (target !== undefined) resolved.push({ request: index, ...target });
 			continue;
 		}
@@ -1823,11 +1845,15 @@ export function resolveCalls(
 }
 
 /** Whether resolving a family's calls asks for another module. */
-function leavesModule(outline: ModuleOutline, calls: FamilyCalls | undefined): boolean {
+function leavesModule(
+	outline: ModuleOutline,
+	calls: FamilyCalls | undefined,
+	work: ProgramWork | undefined,
+): boolean {
 	if (calls?.requests === undefined) return false;
-	const module = moduleCalls(outline);
+	const module = moduleCalls(outline, work);
 	const { requests } = calls;
-	return requests.some((request) => localAnswer(module, request, requests).leaves);
+	return requests.some((request) => localAnswer(module, request, requests, work).leaves);
 }
 
 /** Holds for every product, so a copy that some of them don't take is part of it. */
@@ -1835,12 +1861,13 @@ function localAnswer(
 	module: ModuleCalls,
 	request: CallRequest,
 	others: ReadonlyArray<CallRequest>,
+	work: ProgramWork | undefined,
 ): LocalAnswer {
 	let answer = module.answers.get(request);
 	if (answer === undefined) {
 		const resolver = module.local;
 		resolver.leaves = false;
-		const target = resolveRequest(resolver, module, request, others, false);
+		const target = resolveRequest(resolver, module, request, others, false, work);
 		answer = { leaves: resolver.leaves, target };
 		module.answers.set(request, answer);
 	}
@@ -1854,6 +1881,7 @@ function resolveRequest(
 	/** Those of its family, whose results it may pass. */
 	others: ReadonlyArray<CallRequest>,
 	keepCalls: boolean,
+	work: ProgramWork | undefined,
 ): ResolvedTarget | undefined {
 	const { callee, exact, constructs, consumes, kept, varying = 0 } = request;
 	const target = exact
@@ -1881,7 +1909,7 @@ function resolveRequest(
 			? undefined
 			: consumes.kinds && givesNumber(entry)
 				? { kinds: Type.number }
-				: consumedPart(resultFacts(resolver, target, consumes), consumes);
+				: consumedPart(resultFacts(resolver, target, consumes, work), consumes);
 	if (exact && result === undefined && entry === undefined && copy === undefined)
 		return undefined;
 	return {
@@ -1998,7 +2026,9 @@ function resultFacts(
 	resolver: Resolver,
 	{ module, family }: Callee,
 	consumes: ConsumedResult,
+	work: ProgramWork | undefined,
 ): ResultFact {
+	work?.resultFollowed(module.outline.id, family, consumes);
 	interface Node {
 		readonly own: ResultFact;
 		readonly calls: ReadonlyArray<string>;
@@ -2214,7 +2244,7 @@ export interface FamilyInputs {
 export type ProgramPackages = ReadonlyArray<string | undefined>;
 
 /** What a program tells about the families of its modules, as far as a build knows it. */
-export interface InputScope extends Pick<ExportScope, "exportsOf" | "resolve"> {
+export interface InputScope extends Pick<ExportScope, "exportsOf" | "resolve" | "work"> {
 	/** Undefined while only the interfaces of the modules a family imports are known. */
 	readonly solved?: SolvedProgram;
 	/** What `import.meta` of a module finds. */
@@ -2250,7 +2280,7 @@ export interface SolvedProgram {
 }
 
 /** The scope of a program that was solved as a whole. */
-export function programScope(program: ProgramFacts): InputScope {
+export function programScope(program: ProgramFacts, work?: ProgramWork): InputScope {
 	const { reachedEarly, resolve } = program;
 	const outlineOf = (id: string) => program.outlines.get(id);
 	const factOf = (binding: string) => {
@@ -2260,6 +2290,7 @@ export function programScope(program: ProgramFacts): InputScope {
 	return {
 		exportsOf: (id) => outlineOf(id)?.exports,
 		resolve,
+		work,
 		solved: {
 			reachedEarly,
 			outlineOf,
@@ -2270,7 +2301,7 @@ export function programScope(program: ProgramFacts): InputScope {
 				program.computedImports || program.changes.includes(id, name),
 			hasFamily: (id, name) => {
 				const module = outlineOf(id);
-				const family = module && familyNamed(module, name);
+				const family = module && familyNamed(module, name, work);
 				return (
 					family !== undefined &&
 					!omitInitializer(module!, family, reachedEarly.has(id), factOf)
@@ -2305,6 +2336,7 @@ export function familyInputs(
 	scope?: InputScope,
 ): Answer | undefined {
 	const solved = scope?.solved;
+	const work = scope?.work;
 	const reads = new Map<string, Set<ReadKey>>();
 	const read = (moduleId: string, key: ReadKey) => {
 		// An edit of the module itself asks everything again, but others can change its facts.
@@ -2330,7 +2362,7 @@ export function familyInputs(
 			// It starts whatever the program loads, which is just the entry without imports.
 			summary.initializesImports ||
 			(isLauncher && (outline.computedImports || outline.imports.length > 0)) ||
-			leavesModule(outline, summary.calls))
+			leavesModule(outline, summary.calls, work))
 	)
 		return undefined;
 	if (summary.importMeta && scope === undefined) return undefined;
@@ -2342,13 +2374,17 @@ export function familyInputs(
 
 	const calls = resolveCalls(
 		scope === undefined || solved === undefined
-			? LOCAL_SCOPE
+			? work === undefined
+				? LOCAL_SCOPE
+				: { ...LOCAL_SCOPE, work }
 			: { ...scope, outlineOf: solved.outlineOf, read },
 		outline,
 		summary.calls,
 		keepCalls,
 	);
-	const second = keepCalls ? undefined : moduleCalls(outline).entries.get(summary.name);
+	const second = keepCalls
+		? undefined
+		: moduleCalls(outline, work).entries.get(summary.name);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const inputs: FamilyInputs = {
@@ -2363,7 +2399,7 @@ export function familyInputs(
 			? commonJSInputs(outline, scope!.resolve, solved.moduleOf)
 			: {}),
 		...(aliases.length === 0 ? {} : { workerAliases: aliases }),
-		...(solved === undefined ? {} : launcherInputs(outline, summary, solved)),
+		...(solved === undefined ? {} : launcherInputs(outline, summary, solved, work)),
 	};
 	return { inputs, reads };
 }
@@ -2373,6 +2409,7 @@ function launcherInputs(
 	outline: ModuleOutline,
 	summary: FamilySummary,
 	{ factOf, hasFamily, importConditions, programPackages, startup }: SolvedProgram,
+	work: ProgramWork | undefined,
 ): Partial<FamilyInputs> {
 	const { program } = startup;
 	if (program === undefined)
@@ -2381,7 +2418,7 @@ function launcherInputs(
 			: {};
 	if (!initializesImports(program, summary)) return {};
 	return {
-		...namespaceInputs(program, factOf),
+		...namespaceInputs(program, factOf, work),
 		...(program.computedImports && importConditions ? { importConditions } : {}),
 		...(program.computedImports && programPackages
 			? { programPackages: programPackages() }
@@ -2777,10 +2814,12 @@ function dynamicImport(
 function namespaceInputs(
 	program: ProgramFacts,
 	factOf: (binding: string) => ConstantFact | undefined,
+	work: ProgramWork | undefined,
 ): Pick<FamilyInputs, "namespaces"> {
 	const scope: ExportScope = {
 		exportsOf: (id) => program.outlines.get(id)?.exports,
 		resolve: program.resolve,
+		work,
 	};
 	const requested = new Map<string, { module: string; deferred: boolean }>();
 	const request = (module: string, deferred: boolean) => {
@@ -2819,7 +2858,7 @@ function namespaceInputs(
 				binding = entry;
 			} else {
 				const source = program.outlines.get(found.module)!;
-				const body = familyNamed(source, MODULE_BODY);
+				const body = familyNamed(source, MODULE_BODY, work);
 				const omitted =
 					body !== undefined &&
 					omitInitializer(source, body, program.reachedEarly.has(source.id), factOf);
@@ -2933,7 +2972,7 @@ function objectInputs(
 		let guarded = object.late === true;
 		if (!object.frozen && !guarded) {
 			scope!.read(id, changesKey(name));
-			guarded = changesOwn(owner).has(name) || solved.isChanged(id, name);
+			guarded = changesOwn(owner, scope!.work).has(name) || solved.isChanged(id, name);
 		}
 		if (guarded && !object.table) continue;
 		const made =
