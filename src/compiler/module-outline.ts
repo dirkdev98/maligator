@@ -205,7 +205,8 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 	const entryFamilies: Array<FamilySummary> = [];
 	for (const entry of added) {
 		const base = viewOf(written).families.get(entry.family)!;
-		const { calls, reconstruction: _reconstruction, ...shared } = base;
+		// Its function tells what the values do that they share.
+		const { calls, flow: _flow, reconstruction: _reconstruction, ...shared } = base;
 		const name = entryName(entry);
 		entryFamilies.push({
 			...shared,

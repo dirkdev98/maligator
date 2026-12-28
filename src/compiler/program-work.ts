@@ -23,8 +23,6 @@ export interface ProgramCounts {
 	reachFamilies: number;
 	/** Those that recorded a flow. */
 	reachFlows: number;
-	/** Private entries among those with a flow, which repeats that of their function. */
-	reachEntryFlows: number;
 	/** Reads resolved to find those that come before their constant. */
 	checkedReads: number;
 	/** Those of a constant of the same module, which no other read can come before. */
@@ -46,7 +44,6 @@ export class ProgramWork {
 		indexedFamilies: 0,
 		reachFamilies: 0,
 		reachFlows: 0,
-		reachEntryFlows: 0,
 		checkedReads: 0,
 		checkedOwnReads: 0,
 	};

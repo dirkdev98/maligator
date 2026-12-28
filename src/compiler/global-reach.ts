@@ -546,12 +546,10 @@ class Reach {
 		const flow = view?.flow ?? NO_FLOW;
 		this.#flows.set(module, flow);
 		const counts = this.#scope.work?.counts;
-		if (counts !== undefined)
-			for (const { flow, entry } of view?.outline.families ?? []) {
-				counts.reachFamilies++;
-				if (flow !== undefined) counts.reachFlows++;
-				if (flow !== undefined && entry !== undefined) counts.reachEntryFlows++;
-			}
+		if (counts !== undefined) {
+			counts.reachFamilies += view?.outline.families.length ?? 0;
+			counts.reachFlows += flow.flows.length;
+		}
 		return flow;
 	}
 

@@ -122,13 +122,12 @@ test("a search for the global object tells families with a flow from those witho
 	});
 });
 
-test("a search for the global object counts the private entries that repeat a flow", () => {
-	const { counts, families } = searchEntry(
-		"function add(a, b) { return a + b }\nconsole.log(add(1, 2))\n",
-	);
-	const entries = families.filter(({ entry }) => entry !== undefined);
-	expect(entries.length).toBeGreaterThan(0);
-	expect(counts.reachEntryFlows).toBe(entries.length);
+test("a search for the global object reads the flow of a function with a private entry once", () => {
+	const text = "function add(a, b) { return a + b }\n";
+	const without = searchEntry(`${text}console.log(add)\n`);
+	const { counts, families } = searchEntry(`${text}console.log(add(1, 2))\n`);
+	expect(families.length).toBeGreaterThan(without.families.length);
+	expect(counts.reachFlows).toBe(without.counts.reachFlows);
 });
 
 test("only a read of a constant of the same module counts as one that can come too early", () => {
