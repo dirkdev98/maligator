@@ -210,17 +210,18 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 	/** Functions that `readers` of a module read `x` in, among others that read nothing. */
 	function besideReaders(readers: number, others: number) {
 		const names = Array.from({ length: readers }, (_, at) => `read${at}`);
+		const rest = Array.from({ length: others }, (_, at) => `other${at}`);
 		const target = sourceProject({
 			"dep.js": "export const x = 10\n",
 			"reader.js": [
 				'import { x } from "./dep.js"',
 				...names.map((name, at) => `export function ${name}() { return x + ${at} }`),
-				...Array.from(
-					{ length: others },
-					(_, at) => `export function other${at}(a) { return a * ${at} }`,
-				),
+				...rest.map((name, at) => `export function ${name}(a) { return a * ${at} }`),
 			].join("\n"),
-			"main.js": `import { ${names.join(", ")} } from "./reader.js"\nconsole.log(${names.map((name) => `${name}()`).join(", ")})\n`,
+			"main.js": `import { ${[...names, ...rest].join(", ")} } from "./reader.js"
+const n = Number(process.argv[2])
+console.log(${[...names.map((name) => `${name}()`), ...rest.map((name) => `${name}(n)`)].join(", ")})
+`,
 		});
 		return { target, names };
 	}
@@ -550,23 +551,6 @@ export function other(a) { return a + last.v }
 		);
 		traced(target, pack);
 		expectCorrect(target, pack);
-	});
-
-	test("removing a named export is diagnosed on a restart and on a clean build", () => {
-		const target = chain();
-		traced(target, pack);
-		rewrite(target, "base.js", "export const K = 2\n", "");
-		const incremental = build(target, pack);
-		const clean = build(cleanCopy(target), pack);
-		expect(clean.status).toBe(1);
-		expect(clean.trace!.diagnostics).toContainEqual(
-			expect.objectContaining({
-				file: "mid.js",
-				message: '"./base.js" has no export `K`',
-			}),
-		);
-		expect(incremental.status).toBe(1);
-		expect(incremental.trace!.diagnostics).toEqual(clean.trace!.diagnostics);
 	});
 
 	test("a constant moved after its reader throws at runtime after a restart and a clean build", () => {

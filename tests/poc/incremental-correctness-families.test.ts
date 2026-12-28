@@ -215,9 +215,9 @@ export function same(value) { if (value) return 1; return value }
 		},
 		"a body that its callers copied": {
 			files: {
-				"main.js": `import { use } from "./scale.js"
+				"main.js": `import { noise, use } from "./scale.js"
 import { area, other, read } from "./use.js"
-console.log(use(7), area(7), other(7), read("a"))
+console.log(use(7), area(7), other(7), read("a"), noise())
 `,
 				"scale.js": copying("a * b"),
 				"use.js": `import { Box, scale } from "./scale.js"
@@ -229,9 +229,9 @@ export function read(key) { return box.get(key) }
 			},
 			edits: [
 				{
-					change: "a function that no code calls",
+					change: "another function",
 					files: { "scale.js": copying("a * b", 2) },
-					emitted: [],
+					emitted: ["scale.js#noise"],
 				},
 				{
 					change: "the body",
@@ -303,8 +303,9 @@ exports.other = function other(s) { return s + 1 }
 		},
 		"a result behind an unchanged function": {
 			files: {
-				"main.js": `import { use } from "./use.js"
-console.log(use(7))
+				"main.js": `import { A } from "./numbers.js"
+import { other, use } from "./use.js"
+console.log(use(7), other(7), typeof A)
 `,
 				"numbers.js": numbers("s | 0", "s | 0"),
 				"parse.js": forwarding("A"),
@@ -327,14 +328,15 @@ export function other(s) { return s + 1 }
 				{
 					change: "the function the call left",
 					files: { "numbers.js": numbers("`a${s}`", "`b${s}`") },
-					emitted: [],
+					emitted: ["numbers.js#A"],
 				},
 			],
 		},
 		"a function that is passed Numbers": {
 			files: {
-				"main.js": `import { label, use } from "./scale.js"
+				"main.js": `import { label, noise, use } from "./scale.js"
 import { area, other } from "./use.js"
+console.log(noise())
 for (const i of [7, 12]) console.log(use(i), label(i), area(i), other(i))
 `,
 				"scale.js": scaling("a * b - 1"),
@@ -345,9 +347,9 @@ export function other(i) { return scale(i, 3) }
 			},
 			edits: [
 				{
-					change: "a function that no code calls",
+					change: "another function",
 					files: { "scale.js": scaling("a * b - 1", undefined, 2) },
-					emitted: [],
+					emitted: ["scale.js#noise"],
 				},
 				{
 					change: "the body with a result of the same kind",
@@ -423,8 +425,8 @@ console.log(use([10, 9, 1, 30]), use(["b", "a"]), noise())
 		},
 		"a method of an imported class": {
 			files: {
-				"main.js": `import { use } from "./use.js"
-console.log(use(7))
+				"main.js": `import { other, use } from "./use.js"
+console.log(use(7), other(7))
 `,
 				"store.js": store("this.base + i | 0"),
 				"use.js": `import { Store } from "./store.js"

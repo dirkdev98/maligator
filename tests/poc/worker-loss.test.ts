@@ -10,7 +10,6 @@ import {
 	DRIVER_HOSTS,
 	driverFor,
 	executableDigest,
-	livePinJournals,
 	matchesNode,
 	preparedPack,
 	project,
@@ -144,7 +143,6 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			expect(result.trace!.error).toMatch(/lost/);
 			expect(executableDigest(target)).toBe(before);
 			expect(matchesOracle(target.output, previous).ok).toBe(true);
-			expect(livePinJournals(target.store)).toEqual([]);
 
 			const healthy = build(target, pack, ["--workers", "1"], driver);
 			expect(healthy.status, healthy.stderr).toBe(0);

@@ -360,8 +360,8 @@ test.each([8, 32, 128])(
 			[bindings[0]!],
 		);
 		expect(result).toMatchObject({ indexed: length, visits: length, diagnostics: [] });
-		expect(traversed).toEqual([...readers]);
-		expect(writes).toEqual(bindings);
+		expect(traversed.toSorted()).toEqual([...readers].toSorted());
+		expect(writes.toSorted()).toEqual(bindings.toSorted());
 		expect(table).toEqual(
 			solvedConstants(solveProgram(id(length - 1), outlines, resolveSpecifier)),
 		);

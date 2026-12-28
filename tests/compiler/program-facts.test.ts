@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
-import { bindingKey, constantKey } from "../../src/compiler/exports.ts";
+import { bindingKey, constantKey, Question } from "../../src/compiler/exports.ts";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import {
 	encodeConstant,
@@ -226,11 +226,14 @@ describe("program facts", () => {
 		const ask = () => {
 			const heard: Array<string> = [];
 			const changes = index.changesOf("main.js", (id, key) => heard.push(id + key));
-			return { changes, heard };
+			return { changes, heard: heard.toSorted() };
 		};
 		const first = ask();
 		expect(first.changes).toEqual(new Map([["kinds.js", new Set(["Kind"])]]));
-		expect(first.heard).toEqual(["all.jsxKind", "kinds.jsxKind"]);
+		expect(first.heard).toEqual([
+			`all.js${Question.export}Kind`,
+			`kinds.js${Question.export}Kind`,
+		]);
 		expect(ask()).toEqual(first);
 	});
 

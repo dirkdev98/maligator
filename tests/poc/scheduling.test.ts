@@ -114,17 +114,19 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 	test("a job that waits behind a slow one runs once, on a participant without work", () => {
 		const target = project({ variant: "wide" });
 		const reference = outcome(target, pack, ["--workers", "0"], driver);
+		expect(reference.status).toBe(0);
 		// Which participant runs dry first also depends on the host's speed. Each of these seeds
 		// holds jobs up for the longest delay, and one of them has to leave a job waiting.
 		let takenBack = 0;
 		for (let seed = 24; takenBack === 0 && seed < 24 + 12 * 32; seed += 32) {
 			const copy = inNewStore(target, `taken-back-${seed}`);
-			const { trace } = build(
+			const { status, stderr, trace } = build(
 				copy,
 				pack,
 				["--perturb", String(seed), "--workers", "1", "--coordinator-compiles"],
 				driver,
 			);
+			expect(status, stderr).toBe(0);
 			takenBack = trace!.counters.jobsTakenBack!;
 			expect(new Set(trace!.jobs.map(({ job }) => job)).size).toBe(trace!.jobs.length);
 			expect(trace!.counters.modulesCompiledAgain).toBe(0);
@@ -136,6 +138,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 	test("duplicated late replies are rejected and do not change the executable", () => {
 		const target = project();
 		const reference = outcome(target, pack, ["--workers", "0"], driver);
+		expect(reference.status).toBe(0);
 		const copy = inNewStore(target, "faulted");
 		const faulted = outcome(
 			copy,
@@ -143,7 +146,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 			["--workers", "3", "--fault", "duplicate-late-reply"],
 			driver,
 		);
-		expect(faulted.rejected.length).toBeGreaterThan(0);
+		expect(faulted.status).toBe(0);
 		expect(new Set(faulted.rejected)).toEqual(new Set(["no outstanding job"]));
 		expect(faulted.executable).toBe(reference.executable);
 		expect(faulted.records).toBe(reference.records);

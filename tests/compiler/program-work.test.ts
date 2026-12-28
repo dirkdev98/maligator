@@ -62,7 +62,7 @@ test("an export that two modules ask for counts as one distinct export", () => {
 	const one = countInputs(program, ["one.js#one"]).counts;
 	const both = countInputs(program, ["one.js#one", "two.js#two"]).counts;
 	expect(both.exportQuestions).toBeGreaterThan(one.exportQuestions);
-	expect(both.distinctExports).toBe(one.distinctExports);
+	expect(both.distinctExports).toBe(1);
 });
 
 test("the solve and the inputs after it walk each export once, however many modules import it", () => {
