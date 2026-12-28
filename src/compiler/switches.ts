@@ -1,6 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { compact, isBitwise, Op, toGraph } from "./ir.ts";
+import { countOf, FamilyFlag, isBitwise, Op, toGraph } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { NO_INT32 } from "./value-types.ts";
 
@@ -25,6 +25,7 @@ interface Case {
  * program can tell from asking in order, since a comparison runs no code.
  */
 export function narrowSwitches(ir: FamilyIr): FamilyIr {
+	if (countOf(ir, FamilyFlag.strictEquality) < NARROWED) return ir;
 	const cases = new Map<number, Array<Case>>();
 	let isWorthwhile = false;
 	for (let test = 0; test < ir.length; test++) {
@@ -77,8 +78,10 @@ export function narrowSwitches(ir: FamilyIr): FamilyIr {
 		analysis.handOver();
 		return ir;
 	}
-	analysis.finish("control flow");
-	return compact(graph);
+	const tests = several.flatMap(([, all]) => all.map(({ test }) => test));
+	const narrowed = analysis.layOut(graph, undefined, tests);
+	analysis.replace(narrowed).handOver();
+	return narrowed;
 }
 
 /** Whether the only Number an operation gives is an int32. */

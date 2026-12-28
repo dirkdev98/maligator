@@ -2,9 +2,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { FamilyAnalysis, observeAnalyses } from "../../../src/compiler/analysis.ts";
+import {
+	checkKeptAnswers,
+	FamilyAnalysis,
+	observeAnalyses,
+} from "../../../src/compiler/analysis.ts";
 import type {
 	AnalysisConsumer,
+	AnalysisCounters,
 	Question,
 	QuestionCounts,
 } from "../../../src/compiler/analysis.ts";
@@ -38,19 +43,24 @@ import { build } from "../../../src/driver/build.ts";
  * of any kind by the operation that makes them and the runtime operations that a row leaves
  * undescribed. The times per backend stage are indicative. `--json <file>` writes every
  * table to that file.
+ *
+ * With `--check` every answer that a rewrite keeps is also computed from nothing and
+ * compared, so the build fails at the rewrite that reported too little. The counts of
+ * such a run include that work, so they compare with no other run.
  */
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		pack: { type: "string" },
 		copies: { type: "boolean", default: false },
+		check: { type: "boolean", default: false },
 		json: { type: "string" },
 	},
 });
 const [entry] = positionals;
 if (entry === undefined)
 	throw new Error(
-		"usage: analyses.ts <entry> [--pack <file>] [--copies] [--json <file>]",
+		"usage: analyses.ts <entry> [--pack <file>] [--copies] [--check] [--json <file>]",
 	);
 
 type Row = QuestionCounts & { revisions: number; repeated: number };
@@ -58,7 +68,10 @@ const rows = new Map<`${AnalysisConsumer}.${Question}`, Row>();
 const rebuilds: Record<string, number> = {};
 const computed = new WeakMap<FamilyIr, Set<Question>>();
 let peakLiveBytes = 0;
-observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
+/** Counted since the observer began, so the last report holds the totals of the build. */
+let counters: AnalysisCounters | undefined;
+observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes, counters: counted }) => {
+	counters = counted;
 	peakLiveBytes = Math.max(peakLiveBytes, liveBytes);
 	if (BACKENDS.has(consumer)) generated.set(ir, consumer);
 	const known = computed.get(ir) ?? new Set();
@@ -162,6 +175,7 @@ observeCopies({
 	body: (symbol, reason) => bodies.set(symbol, reason),
 });
 
+checkKeptAnswers(values.check);
 const directory = mkdtempSync(path.join(tmpdir(), "mal-analyses-"));
 try {
 	await build({
@@ -176,6 +190,7 @@ try {
 	});
 } finally {
 	rmSync(directory, { recursive: true, force: true });
+	checkKeptAnswers(false);
 }
 // The counts below ask analyses of their own, which are no part of the build.
 observeAnalyses(undefined);
@@ -223,6 +238,8 @@ function largest(tally: Tally, shown = 40): Tally {
 const tables = {
 	questions: Object.fromEntries(rows),
 	rebuilds,
+	lost: counters?.lost ?? {},
+	restarts: counters?.restarts ?? {},
 	peakLiveBytes,
 	copies: outcomes,
 	callees,
@@ -236,6 +253,10 @@ const tables = {
 };
 console.table(tables.questions);
 console.table(rebuilds);
+console.log("answers lost, by what the rewrite reported");
+console.table(tables.lost);
+console.log("solves that went on from an earlier one");
+console.table(tables.restarts);
 console.log(`peak live bytes: ${peakLiveBytes}`);
 console.table(outcomes);
 for (const name of ["callees", "records", "forgotten"] as const) {

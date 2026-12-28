@@ -1,20 +1,22 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
+import { opcodeResultKinds } from "./effects.ts";
 import {
 	cellKinds,
+	FamilyFlag,
+	hasLoop,
 	isBinary,
 	isBitwise,
 	isComparison,
 	isGuardedCall,
-	LAST_OP,
+	lacksFamilyFlag,
 	Op,
 	savedOperands,
 	savedValue,
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, SavedOperands } from "./ir.ts";
-import { RUNTIME, runtime } from "./runtime-operations.ts";
-import type { ResultRule } from "./runtime-operations.ts";
+import { runtime, runtimeResultRule } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { ANY, PRIMITIVE, Type } from "./value-types.ts";
@@ -27,16 +29,26 @@ const NUMBER_LIKE = Type.number | Type.boolean | Type.undefined | Type.null;
 /** Operands whose ToNumeric cannot produce a BigInt. */
 const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
 
-/** What each runtime operation produces, whichever path it takes. */
-const runtimeResults: ReadonlyArray<ResultRule> = RUNTIME.map(({ paths }) => {
-	let kinds = 0;
-	const rules = new Set<Exclude<ResultRule, number>>();
-	for (const { returns } of paths)
-		if (typeof returns === "number") kinds |= returns;
-		else rules.add(returns);
-	if (rules.size === 0) return kinds;
-	return (input) => [...rules].reduce((all, rule) => all | rule(input), kinds);
-});
+/** The kinds of every value, with what it takes to go on after a rewrite. */
+export interface SolvedTypes {
+	/**
+	 * What one pass in order makes of them while it knows nothing of the values that a loop
+	 * or a suspension brings back. That follows from each operation and those before it alone.
+	 */
+	readonly first: Uint8Array;
+	/**
+	 * The kinds that hold, which are `first` if nothing that is brought back widens those.
+	 * Undefined when that has still to be found out.
+	 */
+	readonly kinds: Uint8Array | undefined;
+	/** The operations evaluated again to get from one to the other. */
+	readonly revisits: number;
+	/**
+	 * The operations that a rewrite changed since `first` was right. It may be wrong for those,
+	 * for phis and restored slots, and for what reads any of them. Undefined when it is right.
+	 */
+	readonly changed: Int32Array | undefined;
+}
 
 /**
  * Forward type inference over SSA to a fixed point. Phis start empty and only
@@ -50,6 +62,11 @@ const runtimeResults: ReadonlyArray<ResultRule> = RUNTIME.map(({ paths }) => {
  * its uses. Only a phi can receive a value from further on, and a restored slot one that
  * its suspension saves further on. From those `widen` follows the values that change.
  *
+ * `left` is what a rewrite left of an earlier solve. The pass then evaluates what changed and
+ * what that reaches. The result is that of a solve from nothing, so nobody can tell from the
+ * types or from what they took from a quota which of the two it was. Widening starts over for
+ * that reason: which types an addition goes through depends on what widens around it.
+ *
  * Whoever needs the types gets the narrowest ones, however long that takes. A caller that
  * could do without them passes the `revisits` that pay for what `widen` evaluates. When
  * those run out, `assumeAny` gives types that hold all the same, but say less.
@@ -57,30 +74,107 @@ const runtimeResults: ReadonlyArray<ResultRule> = RUNTIME.map(({ paths }) => {
  * Passes read types from their `FamilyAnalysis`, which keeps the two answers apart
  * and solves each at most once per revision.
  */
-export function inferTypes(
+export function solveTypes(
 	ir: FamilyIr,
 	indices: Indices,
 	speculate: boolean,
 	alloc: Allocator,
 	work: SolverWork,
 	revisits?: OptionalRevisits,
-): Uint8Array {
-	const types = alloc.uint8(ir.length);
-	work.bytes += types.byteLength;
-	const { phis } = indices;
+	left?: SolvedTypes,
+): SolvedTypes {
+	const first = alloc.uint8(ir.length);
+	work.bytes += first.byteLength;
 	const saved = savedOperands(ir);
-	for (let index = 0; index < ir.length; index++)
-		types[index] = kindsOf(ir, index, phis, saved, types, speculate);
-	work.visits += phis.phiValues.length;
-	work.visits += saved === undefined ? ir.length : 2 * ir.length;
-	const unsettled = widen(ir, indices, saved, types, speculate, alloc, work, revisits);
+	if (left === undefined) {
+		const { phis } = indices;
+		for (let index = 0; index < ir.length; index++)
+			first[index] = kindsOf(ir, index, phis, saved, first, speculate);
+		work.visits += phis.phiValues.length;
+		work.visits += saved === undefined ? ir.length : 2 * ir.length;
+	} else {
+		first.set(left.first);
+		work.visits += words(first);
+		if (left.changed !== undefined)
+			follow(ir, indices, saved, first, left.changed, speculate, alloc, work);
+	}
+	// Without a jump back or a suspension, every value comes before what takes it.
+	if (saved === undefined && !hasLoop(ir))
+		return { first, kinds: first, revisits: 0, changed: undefined };
+	const { types, unsettled } = widen(
+		ir,
+		indices,
+		saved,
+		first,
+		speculate,
+		alloc,
+		work,
+		revisits,
+	);
 	if (unsettled.length > 0) {
 		work.finished = false;
 		const before = work.visits;
 		assumeAny(ir, indices, saved, types, speculate, alloc, work, unsettled);
 		work.safety = work.visits - before;
 	}
-	return types;
+	return { first, kinds: types, revisits: work.revisits, changed: undefined };
+}
+
+/**
+ * Evaluates again what the operations `changed` may have changed in `types`, which one pass in
+ * order gave before that. Phis and restored slots are always among those: which of their
+ * inputs come from further on can differ after any rewrite, and there are few.
+ */
+function follow(
+	ir: FamilyIr,
+	indices: Indices,
+	saved: SavedOperands | undefined,
+	types: Uint8Array,
+	changed: Int32Array,
+	speculate: boolean,
+	alloc: Allocator,
+	work: SolverWork,
+): void {
+	const list = new OperationList(ir.length, alloc);
+	work.bytes += list.bytes;
+	if (!lacksFamilyFlag(ir, FamilyFlag.phis)) {
+		work.visits += ir.blocks;
+		for (let block = 0; block < ir.blocks; block++)
+			for (let phi = ir.blockStart[block]!; ir.op[phi] === Op.Phi; phi++) list.add(phi);
+	}
+	if (saved !== undefined) {
+		work.visits += ir.length;
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Restore) list.add(index);
+	}
+	for (const index of changed) {
+		const { userStart, users } = indices.uses;
+		list.add(index);
+		// A guess goes by which operation makes an operand, and by what a constructor is read
+		// from, so another operation changes it without changing any kinds.
+		for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++) {
+			const user = users[entry]!;
+			list.add(user);
+			if (ir.op[user] !== Op.Runtime) continue;
+			for (let next = userStart[user]!; next < userStart[user + 1]!; next++)
+				list.add(users[next]!);
+		}
+	}
+	const { phis } = indices;
+	// Whatever reads a value or takes it here comes after it, so one round gets to all of it.
+	for (let index = list.next(0); index >= 0; index = list.next(index + 1)) {
+		work.visits++;
+		if (ir.op[index] === Op.Phi)
+			work.visits += phis.phiStart[index + 1]! - phis.phiStart[index]!;
+		const kinds = kindsOf(ir, index, phis, saved, types, speculate);
+		if (kinds === types[index]) continue;
+		types[index] = kinds;
+		const { userStart, users } = indices.uses;
+		work.visits += userStart[index + 1]! - userStart[index]!;
+		for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
+			if (readsKinds(ir, users[entry]!)) list.add(users[entry]!);
+	}
+	work.visits += list.visits;
 }
 
 /**
@@ -93,19 +187,24 @@ export interface SolverWork {
 	safety: number;
 	/** The operations evaluated again, which is what a quota pays for. */
 	revisits: number;
+	/** What it would have taken from a quota that has as much, when it went on without. */
+	needed: number;
 	bytes: number;
-	/** Whether the types are the narrowest, or its revisits ran out before that. */
+	/** Whether the answer is the narrowest, or its revisits ran out before that. */
 	finished: boolean;
 }
 
 export function noWork(): SolverWork {
-	return { visits: 0, safety: 0, revisits: 0, bytes: 0, finished: true };
+	return { visits: 0, safety: 0, revisits: 0, needed: 0, bytes: 0, finished: true };
 }
 
 /** What type inference asks of a family's analysis, the last two only when a type widens. */
 type Indices = Pick<FamilyAnalysis, "phis" | "uses" | "takers">;
 
-/** The kinds of the value of operation `index`, given the `types` of what it reads. */
+/**
+ * The kinds of the value of operation `index`, given the `types` of what it reads. A phi and a
+ * restored slot leave out what they take from further on, which `forEachLate` gives.
+ */
 function kindsOf(
 	ir: FamilyIr,
 	index: number,
@@ -118,10 +217,13 @@ function kindsOf(
 	if (op === Op.Phi) {
 		let kinds = 0;
 		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-			kinds |= types[phiValues[entry]!]!;
+			if (phiValues[entry]! < index) kinds |= types[phiValues[entry]!]!;
 		return kinds;
 	}
-	if (op === Op.Restore) return types[savedValue(ir, saved!, index)]!;
+	if (op === Op.Restore) {
+		const value = savedValue(ir, saved!, index);
+		return value < index ? types[value]! : 0;
+	}
 	return typeOf(ir, index, types, speculate);
 }
 
@@ -290,26 +392,28 @@ class OperationList {
 
 /**
  * Evaluates again what reads a value whose type widened, until nothing does or `revisits`
- * can't pay for the next one. Returns the operations that it didn't get to. They are taken
- * in order and from the start again for a loop, so each value goes through the very types
- * that evaluating every operation in turn would give it. That matters for `+`, whose result
- * can depend on the order in which its operands become known.
+ * can't pay for the next one. Leaves `first` as it is and returns the types, with the
+ * operations that it didn't get to. They are taken in order and from the start again for a
+ * loop, so each value goes through the very types that evaluating every operation in turn
+ * would give it. That matters for `+`, whose result can depend on the order in which its
+ * operands become known.
  */
 function widen(
 	ir: FamilyIr,
 	indices: Indices,
 	saved: SavedOperands | undefined,
-	types: Uint8Array,
+	first: Uint8Array,
 	speculate: boolean,
 	alloc: Allocator,
 	work: SolverWork,
 	revisits: OptionalRevisits | undefined,
-): Array<number> {
+): { readonly types: Uint8Array; readonly unsettled: Array<number> } {
 	const list = new OperationList(ir.length, alloc);
 	/** What a phi or restored slot takes when its turn comes, without reading its other inputs. */
 	const arriving = alloc.uint8(ir.length);
 	work.bytes += list.bytes + arriving.byteLength;
 	work.visits += words(arriving);
+	let types = first;
 	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
 	const take = (value: number, taker: number) => {
 		if ((types[value]! & ~types[taker]!) === 0) return;
@@ -319,7 +423,14 @@ function widen(
 
 	const unsettled: Array<number> = [];
 	forEachLate(ir, saved, work, take);
-	for (let index = list.next(0); index >= 0; index = list.after(index)) {
+	const start = list.next(0);
+	if (start >= 0) {
+		types = alloc.uint8(ir.length);
+		types.set(first);
+		work.bytes += types.byteLength;
+		work.visits += words(types);
+	}
+	for (let index = start; index >= 0; index = list.after(index)) {
 		if (revisits?.spend() === false) {
 			unsettled.push(index);
 			for (let left = list.next(0); left >= 0; left = list.next(left + 1))
@@ -343,7 +454,7 @@ function widen(
 		}
 	}
 	work.visits += list.visits;
-	return unsettled;
+	return { types, unsettled };
 }
 
 function lowestBit(bits: number): number {
@@ -369,11 +480,11 @@ function lowestBit(bits: number): number {
  */
 export function inferInt32(
 	ir: FamilyIr,
-	analysis: Indices & Pick<FamilyAnalysis, "record">,
+	analysis: Indices,
 	revisits: OptionalRevisits,
 	alloc: Allocator = fresh,
+	work: SolverWork = noWork(),
 ): Uint8Array {
-	const work = noWork();
 	const int32 = alloc.uint8(ir.length);
 	work.bytes = int32.byteLength;
 	for (let index = 0; index < ir.length; index++) {
@@ -411,6 +522,7 @@ export function inferInt32(
 	let paidFor: number | undefined;
 	const remove = (value: number) => {
 		if (int32[value] === 0) return;
+		work.needed++;
 		if (revisits.spend()) work.revisits++;
 		else paidFor ??= work.visits;
 		int32[value] = 0;
@@ -434,7 +546,6 @@ export function inferInt32(
 		}
 	}
 	if (paidFor !== undefined) work.safety = work.visits - paidFor;
-	analysis.record("int32", work);
 	return int32;
 }
 
@@ -561,6 +672,7 @@ export function analyzeInt32(
 	int32: Uint8Array,
 	revisits: OptionalRevisits,
 	alloc: Allocator = fresh,
+	work: SolverWork = noWork(),
 ): Int32Facts {
 	const count = ir.length;
 	const hazards = alloc.uint8(count);
@@ -576,14 +688,10 @@ export function analyzeInt32(
 			if (ir.constants[ir.a[index]!]! >= 0) nonNegative[index] = 1;
 		}
 	}
-	const work = noWork();
 	work.visits = count;
 	work.bytes = 3 * count;
 	// Constants keep their own bounds; anything else needs the analysis.
-	if (tracked.length === 0) {
-		analysis.record("ranges", work);
-		return { hazards, nonNegative, wrapped };
-	}
+	if (tracked.length === 0) return { hazards, nonNegative, wrapped };
 	const low = alloc.float64(count).fill(Infinity);
 	const high = alloc.float64(count).fill(-Infinity);
 	for (const index of constants) low[index] = high[index] = ir.constants[ir.a[index]!]!;
@@ -592,7 +700,10 @@ export function analyzeInt32(
 	// the values that aren't constants.
 	work.visits += 2 * count + constants.length + 2 * ir.blocks + tracked.length;
 	const pay = (visits = 1) => {
-		if (!revisits.spend(visits)) return false;
+		if (!revisits.spend(visits)) {
+			work.finished = false;
+			return false;
+		}
 		work.revisits += visits;
 		return true;
 	};
@@ -803,7 +914,10 @@ export function analyzeInt32(
 	const guess = (phi: number) => {
 		low[phi] = INT32_MIN;
 		high[phi] = INT32_MAX;
-		if (revisits.left === 0) return;
+		if (revisits.left === 0) {
+			work.finished = false;
+			return;
+		}
 		let min = Infinity;
 		let max = -Infinity;
 		const include = (value: number, jump: number, up = true, down = true) => {
@@ -1030,7 +1144,6 @@ export function analyzeInt32(
 	for (const index of tracked) if (low[index]! >= 0) nonNegative[index] = 1;
 	work.visits += list.visits;
 	work.bytes += list.bytes;
-	analysis.record("ranges", work);
 	return { hazards, nonNegative, wrapped };
 }
 
@@ -1273,94 +1386,20 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 
 /** Whether any result of a family is a guess, so that its two kinds of types can differ. */
 export function guessesResults(ir: FamilyIr): boolean {
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.mathCalls) &&
+		lacksFamilyFlag(ir, FamilyFlag.guards) &&
+		lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
+		lacksFamilyFlag(ir, FamilyFlag.namedReads) &&
+		lacksFamilyFlag(ir, FamilyFlag.methodCalls)
+	)
+		return false;
 	for (let index = 0; index < ir.length; index++)
 		if (speculatesResult(ir, index)) return true;
 	return false;
 }
 
 const NO_TYPES = new Uint8Array();
-
-/**
- * Per operation: the kinds it always gives, which settles most values with one read, or 0
- * when `typeOf` has to look at what it reads or names.
- */
-const RESULT_KINDS = (() => {
-	const kinds = new Uint8Array(LAST_OP + 1).fill(ANY);
-	for (const [given, ops] of [
-		[
-			0,
-			[
-				Op.Phi,
-				Op.Runtime,
-				Op.Neg,
-				Op.BitNot,
-				Op.Add,
-				Op.Sub,
-				Op.Mul,
-				Op.Div,
-				Op.Mod,
-				Op.Pow,
-				Op.BitAnd,
-				Op.BitOr,
-				Op.BitXor,
-				Op.ShiftLeft,
-				Op.ShiftRight,
-				Op.ConstantRead,
-				Op.MathCall,
-				Op.BuiltinCall,
-				Op.Call,
-				Op.Param,
-				Op.Element,
-				Op.GuardedCallValue,
-				Op.GuardedCallMethod,
-				Op.GetNamed,
-				Op.GetElement,
-				Op.CallMethod,
-				Op.ModuleRead,
-			],
-		],
-		[
-			NUMBER,
-			[
-				Op.Number,
-				Op.ToNumber,
-				Op.Resume,
-				Op.ResumeMode,
-				Op.CodeUnit,
-				Op.Int32Of,
-				Op.ShiftRightUnsigned,
-			],
-		],
-		[
-			Type.boolean,
-			[
-				Op.Boolean,
-				Op.Not,
-				Op.Resuming,
-				Op.IsEmpty,
-				Op.IsNullish,
-				Op.Lt,
-				Op.Le,
-				Op.Gt,
-				Op.Ge,
-				Op.Eq,
-				Op.Ne,
-				Op.StrictEq,
-				Op.StrictNe,
-				Op.UnitEq,
-				Op.UnitNe,
-				Op.IsCallee,
-				Op.TypeofIs,
-			],
-		],
-		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],
-		[Type.null, [Op.Null]],
-		[Type.object, [Op.Array, Op.Object, Op.Closure, Op.Rest, Op.FunctionValue]],
-		[Type.string, [Op.String, Op.ToString, Op.TypeOf]],
-	] as const)
-		for (const op of ops) kinds[op] = given;
-	return kinds;
-})();
 
 /** Whether the kinds of a value depend on those of the values its operation reads. */
 function readsKinds(ir: FamilyIr, index: number): boolean {
@@ -1371,7 +1410,7 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 		case Op.BitNot:
 			return true;
 		case Op.Runtime: {
-			return typeof runtimeResults[ir.a[index]!] === "function";
+			return typeof runtimeResultRule(ir.a[index]!) === "function";
 		}
 		default:
 			return isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned;
@@ -1380,7 +1419,7 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 
 /** The kinds of a value when its operation decides them whatever it reads. */
 export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
-	const kinds = RESULT_KINDS[ir.op[index]!]!;
+	const kinds = opcodeResultKinds(ir.op[index]!);
 	if (kinds !== 0) return kinds;
 	return readsKinds(ir, index) ? undefined : typeOf(ir, index, NO_TYPES, false);
 }
@@ -1393,13 +1432,13 @@ export function typeOf(
 	speculate: boolean,
 ): number {
 	const op = ir.op[index]!;
-	const kinds = RESULT_KINDS[op]!;
+	const kinds = opcodeResultKinds(op);
 	if (kinds !== 0) return kinds;
 	const left = types[ir.a[index]!]!;
 	const right = types[ir.b[index]!]!;
 	switch (op) {
 		case Op.Runtime: {
-			const result = runtimeResults[ir.a[index]!]!;
+			const result = runtimeResultRule(ir.a[index]!);
 			return typeof result === "number"
 				? result
 				: result(types[ir.operands[ir.b[index]!]!]!);

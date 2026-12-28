@@ -1,6 +1,14 @@
+import { FamilyAnalysis } from "./analysis.ts";
 import { effectsOf } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
-import { compact, forEachValueOperand, isConstant, Op, toGraph } from "./ir.ts";
+import {
+	FamilyFlag,
+	forEachValueOperand,
+	isConstant,
+	lacksFamilyFlag,
+	Op,
+	toGraph,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { Effect, runtime } from "./runtime-operations.ts";
 import { definesConstantName } from "./sites.ts";
@@ -73,6 +81,7 @@ export function firstStoresOf(
  * something nobody has seen yet was allocated, not even from a setter.
  */
 export function gatherFirstStores(ir: FamilyIr): FamilyIr {
+	if (lacksFamilyFlag(ir, FamilyFlag.receivers)) return ir;
 	const facts: EffectFacts = {
 		isPrimitive: (value) => isConstant(ir.op[value]!) || ir.op[value] === Op.String,
 		mayBeString: () => true,
@@ -97,6 +106,7 @@ export function gatherFirstStores(ir: FamilyIr): FamilyIr {
 			moved.set(receiver, ahead.slice(0, gathered));
 	}
 	if (moved.size === 0) return ir;
+	const analysis = FamilyAnalysis.begin(ir, "optimize");
 	const graph = toGraph(ir);
 	const leaving = new Set([...moved.values()].flat());
 	for (const [at, block] of graph.blocks.entries())
@@ -104,5 +114,7 @@ export function gatherFirstStores(ir: FamilyIr): FamilyIr {
 			graph.blocks[at] = block
 				.filter((index) => !leaving.has(index))
 				.flatMap((index) => [...(moved.get(index) ?? []), index]);
-	return compact(graph);
+	const gathered = analysis.layOut(graph, undefined, []);
+	analysis.replace(gathered).handOver();
+	return gathered;
 }

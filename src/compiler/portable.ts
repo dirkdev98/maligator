@@ -7,7 +7,7 @@ import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
 import { definesValue, mayThrow, Op, positionRow, runtimeCell } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { liveness, RegClass } from "./liveness.ts";
+import { RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { definitionRow, planFamily } from "./plan.ts";
 import { encodePositions } from "./positions.ts";
@@ -202,8 +202,7 @@ export function emitPortableFamily(
 		definesValue(code) && !isConstant(code) ? RegClass.general : RegClass.none,
 	);
 	const analysis = FamilyAnalysis.begin(ir, "portable");
-	const live = liveness(ir, analysis, located, undefined);
-	analysis.finish();
+	const live = analysis.liveness;
 	const frame = frameSlots(ir, located, live);
 
 	const out = new Writer();
@@ -281,6 +280,8 @@ export function emitPortableFamily(
 		}
 	}
 	if (preciseRoots) writePortableRoots(out, ir, located, live, frame);
+	// The live ranges are in the buffer of the analysis until here.
+	analysis.finish();
 	const record = out.finish();
 	new DataView(record.buffer).setUint32(0, record.length, true);
 	lap("encode");

@@ -1,5 +1,5 @@
 import { doubleBits, PositionName } from "./abi.ts";
-import { RUNTIME } from "./runtime-operations.ts";
+import { Operand, operandUse, resultIsFresh, RUNTIME } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -445,25 +445,68 @@ export interface FamilyHeader {
 	readonly signature?: Signature | undefined;
 }
 
+/**
+ * What a family is counted by, as places in its `census`: classes of operations, of which one
+ * can be in several, and two counts of its edges. A pass that looks for a class asks whether
+ * there is any before it walks, so a class holds every operation that such a pass acts on.
+ */
 export const FamilyFlag = {
+	/** The values that jumps pass to phis. */
+	phiArguments: 0,
+	/** Edges to the block that they leave or to an earlier one. */
 	loop: 1,
 	phis: 2,
-	handlers: 4,
-	await: 8,
-	suspend: 16,
-	invocation: 32,
-	closures: 64,
-	rest: 128,
+	/** `Check` and `Exception`. */
+	handlers: 3,
+	await: 4,
+	suspend: 5,
+	invocation: 6,
+	closures: 7,
+	rest: 8,
+	calls: 9,
+	valueCalls: 10,
+	methodCalls: 11,
+	/** What compares a function with the one that is expected: guarded calls and `IsCallee`. */
+	guards: 12,
+	constructions: 13,
+	mathCalls: 14,
+	builtinCalls: 15,
+	/** Every `Runtime` operation, those with a class of their own included. */
+	runtime: 16,
+	objects: 17,
+	arrays: 18,
+	captures: 19,
+	/** The object that a constructor makes for its caller. */
+	receivers: 20,
+	classes: 21,
+	/** The other runtime operations whose result is an object that nobody has yet. */
+	allocations: 22,
+	namedReads: 23,
+	namedWrites: 24,
+	/** Reads by a computed key, those of a single code unit included. */
+	elementReads: 25,
+	elementWrites: 26,
+	moduleReads: 27,
+	moduleWrites: 28,
+	globals: 29,
+	captureReads: 30,
+	captureStores: 31,
+	constantReads: 32,
+	functionValues: 33,
+	strictEquality: 34,
+	/** What may convert an operand with code of the program. */
+	conversions: 35,
+	/** What `mayThrow` holds for. */
+	throws: 36,
 } as const;
 
 export type FamilyFlag = (typeof FamilyFlag)[keyof typeof FamilyFlag];
 
+const CENSUS_SIZE = FamilyFlag.throws + 1;
+
 interface FamilyFacts {
-	readonly flags: number;
-	/** How many values jumps pass to phis. */
-	readonly phiArguments: number;
-	/** How many operations make a closure, including repeated uses of one table entry. */
-	readonly closureSites: number;
+	/** Per `FamilyFlag`: how many there are. One column, as most families are small and stay. */
+	readonly census: Int32Array;
 }
 
 export interface FamilyIr extends FamilyHeader, FamilyFacts {
@@ -493,40 +536,34 @@ export interface FamilyIr extends FamilyHeader, FamilyFacts {
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
 }
 
-/** An absent flag can rule out work only when the layout's answer is present. */
+/** How many of a class there are. */
+export function countOf(ir: FamilyIr, flag: FamilyFlag): number {
+	return ir.census[flag]!;
+}
+
+/** Whether there are none of a class, so that no walk can find one. */
 export function lacksFamilyFlag(ir: FamilyIr, flag: FamilyFlag): boolean {
-	if (ir.flags === undefined || (ir.flags & flag) !== 0) return false;
+	if (ir.census[flag]! > 0) return false;
 	skippedScan?.(flag);
 	return true;
 }
 
-let skippedScan: ((flag: FamilyFlag) => void) | undefined;
-
-/** Counts structural scan skips within an analysis observer's lifetime. */
-export function observeStructuralSkips(observe: typeof skippedScan): void {
-	skippedScan = observe;
+export function hasFamilyFlag(ir: FamilyIr, flag: FamilyFlag): boolean {
+	return !lacksFamilyFlag(ir, flag);
 }
 
-/** Reads an opcode-presence answer, scanning only when there is no header. */
-export function hasFamilyFlag(
-	ir: FamilyIr,
-	flag: Exclude<FamilyFlag, typeof FamilyFlag.loop>,
-): boolean {
-	if (ir.flags === undefined) {
-		for (const op of ir.op) if ((FAMILY_OPCODE_FLAGS[op]! & flag) !== 0) return true;
-		return false;
-	}
-	skippedScan?.(flag);
-	return (ir.flags & flag) !== 0;
+let skippedScan: ((flag: FamilyFlag) => void) | undefined;
+
+/** Counts the answers that a class is absent, within an analysis observer's lifetime. */
+export function observeStructuralSkips(observe: typeof skippedScan): void {
+	skippedScan = observe;
 }
 
 /** Visits creation sites in laid-out order, including repeated uses of a table entry. */
 export function visitClosures(ir: FamilyIr, visit: (site: number) => void): void {
 	if (lacksFamilyFlag(ir, FamilyFlag.closures)) return;
-	const sites = ir.flags === undefined ? Infinity : (ir.closureSites ?? Infinity);
-	for (let from = 0, left = sites; left > 0; left--) {
+	for (let from = 0, left = countOf(ir, FamilyFlag.closures); left > 0; left--) {
 		const site = ir.op.indexOf(Op.Closure, from);
-		if (site < 0) break;
 		visit(site);
 		from = site + 1;
 	}
@@ -985,50 +1022,6 @@ export function forEachValueOperand(
 /** A list of operands up to this long is quicker to go through again than to index. */
 export const SHORT_LIST = 16;
 
-/**
- * Finds the places where the operations of a family read a value. Whoever follows many
- * values into one operation asks it about each of them, so a long list of operands is
- * gone through once for all.
- */
-export class ReadPlaces {
-	readonly #ir: FamilyIr;
-	/** Per operation with a long list: the entries that hold each value. */
-	readonly #entries = new Map<number, ReadonlyMap<number, ReadonlyArray<number>>>();
-
-	constructor(ir: FamilyIr) {
-		this.#ir = ir;
-	}
-
-	/** Calls `visit` with each place where an operation reads `value`. */
-	forEach(index: number, value: number, visit: (slot: OperandSlot) => void): void {
-		const { op, a, b, c, operands } = this.#ir;
-		const shape = OPERAND_SHAPE[op[index]!] ?? 0;
-		if ((shape & A) !== 0 && a[index] === value) visit("a");
-		if ((shape & B) !== 0 && b[index] === value) visit("b");
-		if ((shape & C) !== 0 && c[index] === value) visit("c");
-		if ((shape & LIST) === 0) return;
-		if (c[index]! > SHORT_LIST)
-			for (const entry of this.#entriesOf(index).get(value) ?? []) visit({ list: entry });
-		else
-			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
-				if (operands[entry] === value) visit({ list: entry });
-	}
-
-	#entriesOf(index: number): ReadonlyMap<number, ReadonlyArray<number>> {
-		const known = this.#entries.get(index);
-		if (known !== undefined) return known;
-		const { b, c, operands } = this.#ir;
-		const entries = new Map<number, Array<number>>();
-		for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++) {
-			const same = entries.get(operands[entry]!);
-			if (same === undefined) entries.set(operands[entry]!, [entry]);
-			else same.push(entry);
-		}
-		this.#entries.set(index, entries);
-		return entries;
-	}
-}
-
 // Lookups derived from a family, which passes ask of its `FamilyAnalysis`. Each list
 // is a column with a start index per owner: owner `k`'s entries run from `start[k]`
 // up to, not including, `start[k + 1]`.
@@ -1088,10 +1081,10 @@ export function indexPhis(
 	if (lacksFamilyFlag(ir, FamilyFlag.phis)) return NO_PHIS;
 	const count = ir.length;
 	const phiStart = alloc.int32(count + 2);
-	const known = ir.flags === undefined ? undefined : ir.phiArguments;
+	const inputs = countOf(ir, FamilyFlag.phiArguments);
 	// Once every argument is accounted for, the rest of the blocks cannot feed a phi.
 	let visited = 0;
-	for (let left = known ?? Infinity; visited < ir.blocks && left > 0; visited++) {
+	for (let left = inputs; visited < ir.blocks && left > 0; visited++) {
 		const last = ir.blockStart[visited + 1]! - 1;
 		if (ir.op[last] !== Op.Jump || ir.c[last] === 0) continue;
 		const target = ir.blockStart[ir.a[last]!]!;
@@ -1101,7 +1094,6 @@ export function indexPhis(
 	}
 	for (let index = 2; index <= count + 1; index++)
 		phiStart[index] = phiStart[index]! + phiStart[index - 1]!;
-	const inputs = known ?? phiStart[count + 1]!;
 	const phiValues = alloc.int32(inputs);
 	const phiJumps = alloc.int32(inputs);
 	for (let block = 0; block < visited; block++) {
@@ -1186,9 +1178,12 @@ export function savedOperands(ir: FamilyIr): SavedOperands | undefined {
 	if (ir.op[0] !== Op.Resuming || lacksFamilyFlag(ir, FamilyFlag.suspend))
 		return undefined;
 	const start: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Suspend)
-			start[ir.a[index]! >>> Suspension.kindBits] = ir.b[index]! + 2;
+	// A suspension leaves the function, so it ends its block.
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] === Op.Suspend)
+			start[ir.a[last]! >>> Suspension.kindBits] = ir.b[last]! + 2;
+	}
 	return start;
 }
 
@@ -1236,21 +1231,14 @@ export function hasOperandList(op: number): boolean {
 
 /** Whether a function in reverse postorder has an edge back to its own or an earlier block. */
 export function hasLoop(ir: FamilyIr): boolean {
-	if (ir.flags !== undefined) {
-		skippedScan?.(FamilyFlag.loop);
-		return (ir.flags & FamilyFlag.loop) !== 0;
-	}
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (isBackEdge(ir.op[last]!, ir.a[last]!, ir.b[last]!, ir.c[last]!, block))
-			return true;
-	}
-	return false;
+	return hasFamilyFlag(ir, FamilyFlag.loop);
 }
 
-function isBackEdge(op: number, a: number, b: number, c: number, block: number): boolean {
-	if (op === Op.Jump) return a <= block;
-	return (op === Op.Branch || op === Op.Check) && (b <= block || c <= block);
+/** How many of the edges that leave a block by its last operation lead back to it or before it. */
+function backEdges(op: number, a: number, b: number, c: number, block: number): number {
+	if (op === Op.Jump) return a <= block ? 1 : 0;
+	if (op !== Op.Branch && op !== Op.Check) return 0;
+	return (b <= block ? 1 : 0) + (c <= block ? 1 : 0);
 }
 
 export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
@@ -1264,6 +1252,26 @@ export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
 		default:
 			return [];
 	}
+}
+
+/** Whether two families have the same blocks with the same edges between them. */
+export function sameEdges(one: FamilyIr, other: FamilyIr): boolean {
+	if (one.blocks !== other.blocks) return false;
+	for (let block = 0; block < one.blocks; block++) {
+		const last = one.blockStart[block + 1]! - 1;
+		const end = other.blockStart[block + 1]! - 1;
+		const ways = waysOut(one.op[last]!);
+		if (ways !== waysOut(other.op[end]!)) return false;
+		if (ways === 1 && one.a[last] !== other.a[end]) return false;
+		if (ways === 2 && (one.b[last] !== other.b[end] || one.c[last] !== other.c[end]))
+			return false;
+	}
+	return true;
+}
+
+/** Whether a family makes the object of any literal. */
+export function hasLiterals(ir: FamilyIr): boolean {
+	return hasFamilyFlag(ir, FamilyFlag.objects) || hasFamilyFlag(ir, FamilyFlag.arrays);
 }
 
 /** The block of each operation. */
@@ -1644,15 +1652,103 @@ function routeEdges(draft: Draft, start: number): number {
 	return routes;
 }
 
-/** Per opcode: the `FamilyFlag` that says a family has one. */
-export const FAMILY_OPCODE_FLAGS = new Uint8Array(LAST_OP + 1);
-FAMILY_OPCODE_FLAGS[Op.Phi] = FamilyFlag.phis;
-FAMILY_OPCODE_FLAGS[Op.Check] = FAMILY_OPCODE_FLAGS[Op.Exception] = FamilyFlag.handlers;
-FAMILY_OPCODE_FLAGS[Op.Await] = FamilyFlag.await;
-FAMILY_OPCODE_FLAGS[Op.Suspend] = FamilyFlag.suspend;
-FAMILY_OPCODE_FLAGS[Op.Invocation] = FamilyFlag.invocation;
-FAMILY_OPCODE_FLAGS[Op.Closure] = FamilyFlag.closures;
-FAMILY_OPCODE_FLAGS[Op.Rest] = FamilyFlag.rest;
+const CLASSES_SHIFT = 3;
+
+/**
+ * Rows of the classes that an operation counts for, each up to a zero: a row per opcode, then
+ * one per `Runtime` operation. No operation counts for `phiArguments`, whose place is zero.
+ */
+export const CENSUS_CLASSES = (() => {
+	const rows = new Uint8Array((LAST_OP + 1 + RUNTIME.length) << CLASSES_SHIFT);
+	const join = (row: number, flag: FamilyFlag) => {
+		let at = row << CLASSES_SHIFT;
+		while (rows[at] !== 0) at++;
+		rows[at] = flag;
+	};
+	const ops: ReadonlyArray<readonly [FamilyFlag, ReadonlyArray<OpCode>]> = [
+		[FamilyFlag.phis, [Op.Phi]],
+		[FamilyFlag.handlers, [Op.Check, Op.Exception]],
+		[FamilyFlag.await, [Op.Await]],
+		[FamilyFlag.suspend, [Op.Suspend]],
+		[FamilyFlag.invocation, [Op.Invocation]],
+		[FamilyFlag.closures, [Op.Closure]],
+		[FamilyFlag.rest, [Op.Rest]],
+		[FamilyFlag.calls, [Op.Call]],
+		[FamilyFlag.valueCalls, [Op.CallValue]],
+		[FamilyFlag.methodCalls, [Op.CallMethod]],
+		[FamilyFlag.guards, [Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee]],
+		[FamilyFlag.mathCalls, [Op.MathCall]],
+		[FamilyFlag.builtinCalls, [Op.BuiltinCall]],
+		[FamilyFlag.objects, [Op.Object]],
+		[FamilyFlag.arrays, [Op.Array]],
+		[FamilyFlag.captures, [Op.Captures]],
+		[FamilyFlag.namedReads, [Op.GetNamed]],
+		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy]],
+		[
+			FamilyFlag.elementReads,
+			[Op.GetElement, Op.UnitElement, Op.PresentElement, Op.CodeUnit],
+		],
+		[FamilyFlag.elementWrites, [Op.SetElement, Op.SetElementSloppy]],
+		[FamilyFlag.moduleReads, [Op.ModuleRead]],
+		[FamilyFlag.moduleWrites, [Op.ModuleInitialize, Op.ModuleAssign]],
+		[FamilyFlag.globals, [Op.Global, Op.SetGlobal]],
+		[FamilyFlag.captureReads, [Op.CaptureRead]],
+		[FamilyFlag.captureStores, [Op.CaptureStore]],
+		[FamilyFlag.constantReads, [Op.ConstantRead]],
+		[FamilyFlag.functionValues, [Op.FunctionValue]],
+		[FamilyFlag.strictEquality, [Op.StrictEq, Op.StrictNe]],
+	];
+	for (const [flag, members] of ops) for (const op of members) join(op, flag);
+	for (let op: number = Op.Param; op <= LAST_OP; op++) {
+		if (op === Op.Runtime) continue;
+		const isStrict = op === Op.StrictEq || op === Op.StrictNe;
+		if (
+			(isBinary(op) && !isStrict) ||
+			op === Op.Neg ||
+			op === Op.BitNot ||
+			op === Op.ToNumber ||
+			op === Op.ToString ||
+			op === Op.PropertyKey
+		)
+			join(op, FamilyFlag.conversions);
+		if (mayThrow(op)) join(op, FamilyFlag.throws);
+	}
+	for (const [operation, { name, operands, paths }] of RUNTIME.entries()) {
+		const row = LAST_OP + 1 + operation;
+		join(row, FamilyFlag.runtime);
+		if (name.startsWith("construct") || name.startsWith("superConstruct"))
+			join(row, FamilyFlag.constructions);
+		else if (name === "classLink") join(row, FamilyFlag.classes);
+		else if (name === "newReceiver") join(row, FamilyFlag.receivers);
+		else if (
+			resultIsFresh(operation) &&
+			paths.some(
+				({ returns }) => typeof returns !== "number" || (returns & Type.object) !== 0,
+			)
+		)
+			join(row, FamilyFlag.allocations);
+		// Past its least operands, one more group stands for every other.
+		const described = Math.min(operands.most, operands.least + operands.group);
+		for (let operand = 0; operand < described; operand++)
+			if ((operandUse(operation, operand) & Operand.converts) !== 0) {
+				join(row, FamilyFlag.conversions);
+				break;
+			}
+		if (mayThrow(Op.Runtime)) join(row, FamilyFlag.throws);
+	}
+	return rows;
+})();
+
+/** Where the row of `CENSUS_CLASSES` starts for an operation with `a` as its first column. */
+export function classesOf(op: number, a: number): number {
+	return (op === Op.Runtime ? LAST_OP + 1 + a : op) << CLASSES_SHIFT;
+}
+
+/** Counts an operation in `census`, or takes it out with -1 for `by`. */
+function tally(census: Int32Array, op: number, a: number, by = 1): void {
+	for (let at = classesOf(op, a); CENSUS_CLASSES[at]! > 0; at++)
+		census[CENSUS_CLASSES[at]!]! += by;
+}
 
 /**
  * Lays a draft out as compact SSA. `tables` has what isn't an integer, `bodies` the operations
@@ -1743,7 +1839,7 @@ export function layOut(
 	}
 	const { constantCount } = draft;
 	const constantBytes = constantCount * 8;
-	const integers = 4 * length + blocks + 1 + operandCount;
+	const integers = 4 * length + blocks + 1 + operandCount + CENSUS_SIZE;
 	const buffer = new ArrayBuffer(constantBytes + integers * 4 + length);
 	const constants = new Float64Array(buffer, 0, constantCount);
 	const outA = new Int32Array(buffer, constantBytes, length);
@@ -1756,6 +1852,11 @@ export function layOut(
 		constantBytes + 16 * length + 4 * (blocks + 1),
 		operandCount,
 	);
+	const census = new Int32Array(
+		buffer,
+		constantBytes + (integers - CENSUS_SIZE) * 4,
+		CENSUS_SIZE,
+	);
 	const outOp = new Uint8Array(buffer, constantBytes + integers * 4, length);
 	for (let index = 0; index < constantCount; index++)
 		constants[index] = draft.constants[index]!;
@@ -1764,9 +1865,6 @@ export function layOut(
 
 	const { name } = header;
 	let operand = 0;
-	let flags = 0;
-	let phiArguments = 0;
-	let closureSites = 0;
 	// Only the callees and constants the laid-out operations still name stay in their
 	// tables: emission resolves every entry through facts, and a summary lists only
 	// the reads and calls of operations, so an entry left behind by code that turned
@@ -1789,8 +1887,8 @@ export function layOut(
 			const edge = routes[route + RouteRow.edge]!;
 			operand = passInputs(name, draft, target, edge, replace, outOperands, operand);
 			outC[at] = operand - outB[at]!;
-			phiArguments += outC[at]!;
-			if (blockStart[outA[at]!]! <= at) flags |= FamilyFlag.loop;
+			census[FamilyFlag.phiArguments]! += outC[at]!;
+			if (blockStart[outA[at]!]! <= at) census[FamilyFlag.loop]!++;
 			outPosition[at] =
 				rows[(routes[route + RouteRow.branch]! << Row.shift) + Row.position]!;
 			continue;
@@ -1798,7 +1896,7 @@ export function layOut(
 		const row = index << Row.shift;
 		const code = rows[row]!;
 		outOp[at] = code;
-		flags |= FAMILY_OPCODE_FLAGS[code]!;
+		tally(census, code, rows[row + Row.a]!);
 		outPosition[at] = rows[row + Row.position]!;
 		// Its fields hold what the draft needs to know of it.
 		if (code === Op.Phi) continue;
@@ -1823,9 +1921,9 @@ export function layOut(
 		}
 		if (code === Op.Jump) {
 			a = blockRows[a * BlockRow.size + BlockRow.index]!;
-			phiArguments += c;
+			census[FamilyFlag.phiArguments]! += c;
 			// A block that starts up to here is this one or comes before it.
-			if (blockStart[a]! <= at) flags |= FamilyFlag.loop;
+			if (blockStart[a]! <= at) census[FamilyFlag.loop]!++;
 		} else if (code === Op.Branch || code === Op.Check) {
 			const truthy = rows[row + Row.next]!;
 			const falsy = rows[row + Row.forward]!;
@@ -1837,9 +1935,9 @@ export function layOut(
 				falsy === 0
 					? blockRows[c * BlockRow.size + BlockRow.index]!
 					: routes[(falsy - 1) * RouteRow.size + RouteRow.index]!;
-			if (blockStart[b]! <= at || blockStart[c]! <= at) flags |= FamilyFlag.loop;
-		} else if (code === Op.Closure) closureSites++;
-		else if (namesCallee(code)) {
+			if (blockStart[b]! <= at) census[FamilyFlag.loop]!++;
+			if (blockStart[c]! <= at) census[FamilyFlag.loop]!++;
+		} else if (namesCallee(code)) {
 			if (named[a] === NONE) named[a] = callees.push(tables.callees[a]!) - 1;
 			a = named[a]!;
 		} else if (code === Op.ConstantRead) {
@@ -1871,7 +1969,7 @@ export function layOut(
 		names: tables.names,
 		literals: tables.literals,
 	};
-	return familyIr(header, body, { flags, phiArguments, closureSites }, isSloppy);
+	return familyIr(header, body, { census }, isSloppy);
 }
 
 /** The number that `value` gets, or what `replace` has for it. */
@@ -2000,22 +2098,43 @@ function addJoin(graph: Graph, draft: Draft, block: number): void {
 
 type FamilyColumns = Omit<FamilyIr, keyof FamilyHeader | keyof FamilyFacts>;
 
-/** Reconstructs derived facts when opening body columns from a copy record. */
-function measureFamily({ op, a, b, c, blocks, blockStart }: FamilyColumns): FamilyFacts {
-	let flags = 0;
-	let phiArguments = 0;
-	let closureSites = 0;
-	for (const code of op) {
-		flags |= FAMILY_OPCODE_FLAGS[code]!;
-		if (code === Op.Closure) closureSites++;
-	}
+/** Counts the operations and edges of columns that come without facts, as from a copy record. */
+function measureFamily({
+	length,
+	op,
+	a,
+	b,
+	c,
+	blocks,
+	blockStart,
+}: FamilyColumns): FamilyFacts {
+	const census = new Int32Array(CENSUS_SIZE);
+	for (let index = 0; index < length; index++) tally(census, op[index]!, a[index]!);
 	for (let block = 0; block < blocks; block++) {
 		const last = blockStart[block + 1]! - 1;
 		const code = op[last]!;
-		if (code === Op.Jump) phiArguments += c[last]!;
-		if (isBackEdge(code, a[last]!, b[last]!, c[last]!, block)) flags |= FamilyFlag.loop;
+		if (code === Op.Jump) census[FamilyFlag.phiArguments]! += c[last]!;
+		census[FamilyFlag.loop]! += backEdges(code, a[last]!, b[last]!, c[last]!, block);
 	}
-	return { flags, phiArguments, closureSites };
+	return { census };
+}
+
+/**
+ * The facts of `ir` once the operations `changed` are what `op` and `a` have for them. No edge
+ * and nothing that a jump passes may differ.
+ */
+export function recounted(
+	ir: FamilyIr,
+	op: Uint8Array,
+	a: Int32Array,
+	changed: Iterable<number>,
+): FamilyFacts {
+	const census = ir.census.slice();
+	for (const index of changed) {
+		tally(census, ir.op[index]!, ir.a[index]!, -1);
+		tally(census, op[index]!, a[index]!);
+	}
+	return { census };
 }
 
 /**
@@ -2040,9 +2159,7 @@ class Family implements FamilyIr {
 	declare readonly moduleEntry: FamilyIr["moduleEntry"];
 	declare readonly entry: FamilyIr["entry"];
 	declare readonly signature: FamilyIr["signature"];
-	declare readonly flags: FamilyIr["flags"];
-	declare readonly phiArguments: FamilyIr["phiArguments"];
-	declare readonly closureSites: FamilyIr["closureSites"];
+	declare readonly census: FamilyIr["census"];
 	declare readonly length: FamilyIr["length"];
 	declare readonly op: FamilyIr["op"];
 	declare readonly a: FamilyIr["a"];
@@ -2081,9 +2198,7 @@ class Family implements FamilyIr {
 		this.moduleEntry = header.moduleEntry === true;
 		this.entry = header.entry;
 		this.signature = header.signature;
-		this.flags = facts.flags;
-		this.phiArguments = facts.phiArguments;
-		this.closureSites = facts.closureSites;
+		this.census = facts.census;
 		this.length = body.length;
 		this.op = body.op;
 		this.a = body.a;
@@ -2105,8 +2220,8 @@ class Family implements FamilyIr {
 }
 
 /**
- * Makes every `FamilyIr`. A rewrite can supply the previous facts if its changes preserve
- * opcode presence, control edges and phi arguments.
+ * Makes every `FamilyIr`. A rewrite supplies the previous facts if it keeps the operations,
+ * the edges and what jumps pass, or what `recounted` makes of them.
  */
 export function familyIr(
 	header: FamilyHeader,
@@ -2209,6 +2324,32 @@ export function toGraph(ir: FamilyIr): Graph {
 		edges,
 		phiInputs: new Map(),
 	};
+}
+
+/**
+ * The operations of `ir` that its `graph` turned into others, or that read another value there.
+ * Leaves out what the inputs of phis became, and values that a layout replaces.
+ */
+export function rewrittenOperations(ir: FamilyIr, graph: Graph): Array<number> {
+	const found: Array<number> = [];
+	const readsTheSame = (index: number) => {
+		if ((OPERAND_SHAPE[ir.op[index]!]! & LIST) === 0)
+			return graph.b[index] === ir.b[index];
+		const from = ir.b[index]!;
+		const to = graph.b[index]!;
+		for (let entry = 0; entry < ir.c[index]!; entry++)
+			if (graph.operands[to + entry] !== ir.operands[from + entry]) return false;
+		return true;
+	};
+	for (let index = 0; index < ir.length; index++)
+		if (
+			graph.op[index] !== ir.op[index] ||
+			graph.a[index] !== ir.a[index] ||
+			graph.c[index] !== ir.c[index] ||
+			!readsTheSame(index)
+		)
+			found.push(index);
+	return found;
 }
 
 const TEXT_ENCODER = new TextEncoder();

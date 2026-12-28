@@ -1,7 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import {
 	isConstant,
-	compact,
 	definesValue,
 	FamilyFlag,
 	forEachValueOperand,
@@ -11,6 +10,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
+import { forEachLiveIn, liveness } from "./liveness.ts";
 import { runtime } from "./runtime-operations.ts";
 import { UNTRACED } from "./value-types.ts";
 
@@ -48,19 +48,16 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	if (!hasFamilyFlag(ir, FamilyFlag.await)) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "suspend");
 	const { blockOf } = analysis;
-	const { userStart, users } = analysis.uses;
-	const { predecessorStart, predecessors } = analysis.predecessors;
 	const isScalar = (value: number) => (analysis.types[value]! & ~UNTRACED) === 0;
 	const fail = (message: string): never => {
 		throw new Error(`${ir.name}: ${message}`);
 	};
 
 	const points: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Await) points.push(index);
 	let promise = -1;
 	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Runtime && ir.a[index] === ASYNC_START) {
+		if (ir.op[index] === Op.Await) points.push(index);
+		else if (ir.op[index] === Op.Runtime && ir.a[index] === ASYNC_START) {
 			if (promise >= 0) fail("two result promises");
 			promise = index;
 		}
@@ -83,32 +80,12 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		if (checked) liveIn.set(handler, []);
 		return { block, last, next, handler };
 	});
-	// Per value, walks back from each use to the definition, as register allocation
-	// does, and records the value at every interesting block it is live into.
-	const liveFor = new Int32Array(ir.blocks).fill(-1);
-	const stack = new Int32Array(ir.blocks);
-	for (let value = 0; value < ir.length; value++) {
-		if (!definesValue(ir.op[value]!)) continue;
-		const home = blockOf[value]!;
-		for (let use = userStart[value]!; use < userStart[value + 1]!; use++) {
-			const block = blockOf[users[use]!]!;
-			if (block === home || liveFor[block] === value) continue;
-			liveFor[block] = value;
-			liveIn.get(block)?.push(value);
-			let top = 0;
-			stack[top++] = block;
-			while (top > 0) {
-				const next = stack[--top]!;
-				for (let at = predecessorStart[next]!; at < predecessorStart[next + 1]!; at++) {
-					const predecessor = predecessors[at]!;
-					if (predecessor === home || liveFor[predecessor] === value) continue;
-					liveFor[predecessor] = value;
-					liveIn.get(predecessor)?.push(value);
-					stack[top++] = predecessor;
-				}
-			}
-		}
-	}
+	// Constants have no place of their own, and a resume block makes them again as well.
+	const live = liveness(analysis, analysis.scratch, definesValue);
+	for (let value = 0; value < ir.length; value++)
+		forEachLiveIn(ir, live, value, blockOf[value]!, (block) =>
+			liveIn.get(block)?.push(value),
+		);
 
 	const plans = points.map((at, point) => {
 		const exit = exits[point]!;
@@ -131,7 +108,6 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		return { at, exit, saved, recomputed };
 	});
 	const capacity = Math.max(...plans.map((plan) => plan.saved.length));
-	analysis.finish("control flow");
 
 	const graph = toGraph(ir);
 	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {
@@ -232,7 +208,9 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	if (plans.length === 1)
 		graph.blocks[dispatch]!.push(operation(Op.Jump, entryPosition, resumeBlocks[0]));
 
-	return compact(graph, repair(graph, definitions, fail));
+	const lowered = analysis.layOut(graph, repair(graph, definitions, fail));
+	analysis.replace(lowered).handOver();
+	return lowered;
 }
 
 /**

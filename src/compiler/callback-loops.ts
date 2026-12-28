@@ -20,8 +20,6 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
-import { findLoops } from "./loops.ts";
-import type { Loops } from "./loops.ts";
 import { optimize } from "./optimize.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
@@ -215,13 +213,14 @@ function findSites(
 	limit: Growth,
 ): ReadonlyMap<number, Site> {
 	const sites: Array<Site> = [];
-	if (lacksFamilyFlag(ir, FamilyFlag.closures) || ir.closures.length === 0)
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.methodCalls) ||
+		lacksFamilyFlag(ir, FamilyFlag.closures)
+	)
 		return new Map();
 	let analysis: FamilyAnalysis | undefined;
 	// A callback that has two calls would need two callers for one position.
 	const taken = new Set<string>();
-	let loops: Loops | "none" | undefined;
-	let stores: CaptureStores | undefined;
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
 	for (let call = 0; call < ir.length; call++) {
 		if (ir.op[call] !== Op.CallMethod) continue;
@@ -239,25 +238,26 @@ function findSites(
 		if (method === undefined) continue;
 		// Without a first total, it is the first element that is there, or an error.
 		if (method.gives === "total" && operands.length < 3) continue;
-		const family = ir.closures[ir.a[closure]!]!;
+		analysis ??= FamilyAnalysis.begin(ir, "optimize");
+		const found = analysis.sources.of(closure);
+		const source = found?.members[0];
+		// Moving a closure from a loop-carried phi would have to select the vector
+		// of the earlier iteration as well.
+		if (
+			found?.unknown !== false ||
+			found.members.length !== 1 ||
+			source?.kind !== "function" ||
+			source.site !== closure
+		)
+			continue;
+		const family = source.family;
 		const callback = bodyOf(family);
 		if (callback === undefined || taken.has(family)) continue;
-		analysis ??= FamilyAnalysis.begin(ir, "optimize");
 		const block = analysis.blockOf[call]!;
-		if (runsOnce) {
-			loops ??= findLoops(analysis) ?? "none";
-			if (loops === "none" || loops.innermost[block] === 0) continue;
-		}
+		if (runsOnce && (analysis.loops?.innermost[block] ?? 0) === 0) continue;
 		const bytes = familyBytes(callback.ir) - FRAME_BYTES;
 		if (bytes > largest * MEAN_BYTES || !canRunInLoop(callback.ir)) continue;
-		stores ??= captureStores(ir);
-		const captured = capturedBy(
-			callback.ir,
-			ir,
-			stores.get(ir.b[closure]!),
-			call,
-			analysis,
-		);
+		const captured = capturedBy(callback.ir, ir.b[closure]!, call, analysis);
 		if (captured === undefined) continue;
 		taken.add(family);
 		const isChecked = ir.op[ir.blockStart[block + 1]! - 1] === Op.Check;
@@ -327,42 +327,28 @@ function canRunInLoop(ir: FamilyIr): boolean {
 	return true;
 }
 
-/** By capture vector and binding: the only operation that stores it, or none if more do. */
-type CaptureStores = ReadonlyMap<number, ReadonlyMap<string, number | undefined>>;
-
-function captureStores({ op, a, c, bindings, length }: FamilyIr): CaptureStores {
-	const vectors = new Map<number, Map<string, number | undefined>>();
-	for (let index = 0; index < length; index++) {
-		if (op[index] !== Op.CaptureStore) continue;
-		const binding = bindings[a[index]!]!;
-		const stores = vectors.get(c[index]!) ?? new Map<string, number | undefined>();
-		stores.set(binding, stores.has(binding) ? undefined : index);
-		vectors.set(c[index]!, stores);
-	}
-	return vectors;
-}
-
 /** The values that a closure captured by a call, unless one of them can still change. */
 function capturedBy(
 	callback: FamilyIr,
-	ir: FamilyIr,
-	stores: ReadonlyMap<string, number | undefined> | undefined,
+	vector: number,
 	call: number,
-	{ blockOf, dominators }: FamilyAnalysis,
+	{ sources, blockOf, dominators }: FamilyAnalysis,
 ): ReadonlyMap<string, number> | undefined {
 	const captured = new Map<string, number>();
-	for (let index = 0; index < callback.length; index++) {
-		if (callback.op[index] !== Op.CaptureRead) continue;
+	if (lacksFamilyFlag(callback, FamilyFlag.captureReads)) return captured;
+	const reads = FamilyAnalysis.answer(callback, "optimize", "sources").captureReads;
+	for (const index of reads) {
 		const binding = callback.bindings[callback.a[index]!]!;
 		if (captured.has(binding)) continue;
-		const store = stores?.get(binding);
-		if (store === undefined) return undefined;
+		const write = sources.captureAt(vector, binding);
+		if (write === undefined) return undefined;
+		const { site } = write;
 		const isBefore =
-			blockOf[store] === blockOf[call]
-				? store < call
-				: dominates(dominators, blockOf[store]!, blockOf[call]!);
+			blockOf[site] === blockOf[call]
+				? site < call
+				: dominates(dominators, blockOf[site]!, blockOf[call]!);
 		if (!isBefore) return undefined;
-		captured.set(binding, ir.b[store]!);
+		captured.set(binding, write.value);
 	}
 	return captured;
 }

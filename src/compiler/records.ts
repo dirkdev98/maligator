@@ -2,7 +2,7 @@ import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { Taken } from "./available.ts";
 import type { CallSites } from "./calls.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
-import { definedNames, onlyRefusesNullish } from "./demand.ts";
+import { definedNames } from "./demand.ts";
 import type { FieldUse, RecordUse } from "./demand.ts";
 import { dominates, dominatorTree, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
@@ -10,14 +10,12 @@ import { effectsOf, OBSERVABLE } from "./effects.ts";
 import { EntryContradiction, passedTo } from "./entries.ts";
 import type { TakenRecord } from "./entries.ts";
 import {
-	accessedField,
 	isIndex,
 	isLiteral,
 	ITERATED,
 	iteratedFields,
 	literalNames,
 	madeOf,
-	writesProperty,
 } from "./fields.ts";
 import {
 	compact,
@@ -25,14 +23,15 @@ import {
 	Forwarding,
 	forEachValueOperand,
 	hasFamilyFlag,
+	lacksFamilyFlag,
 	isTerminator,
 	Op,
-	ReadPlaces,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
 import { kindsByOperation } from "./types.ts";
+import { Fate } from "./value-answers.ts";
 import { ANY, PRIMITIVE } from "./value-types.ts";
 
 /** A call that an entry answers with the values of some fields in place of their object. */
@@ -107,6 +106,8 @@ export function takeLiteralsApart(
 	{ revisits }: { readonly revisits: OptionalRevisits },
 ): FamilyIr {
 	const { ir } = analysis;
+	if (lacksFamilyFlag(ir, FamilyFlag.objects) && lacksFamilyFlag(ir, FamilyFlag.arrays))
+		return ir;
 	const literals: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
 		if (isLiteral(ir.op[index]!)) literals.push(index);
@@ -158,7 +159,10 @@ export function takeFoldedApart(
 	folded: Folded,
 	revisits: OptionalRevisits,
 ): FoldedRecords | undefined {
-	const { ir, blockOf } = analysis;
+	const { ir } = analysis;
+	if (lacksFamilyFlag(ir, FamilyFlag.objects) && lacksFamilyFlag(ir, FamilyFlag.arrays))
+		return undefined;
+	const { blockOf } = analysis;
 	const fields = new RecordFields(analysis, revisits, { folded });
 	for (let literal = ir.length - 1; literal >= 0; literal--)
 		if (isLiteral(ir.op[literal]!) && folded.executable[blockOf[literal]!] === 1)
@@ -567,7 +571,6 @@ class RecordFields {
 	readonly #constants = new Map<number | undefined, number>();
 	/** Per block: the inputs its end decides. */
 	readonly #leaving = new Map<number, Array<Input>>();
-	#places: ReadPlaces | undefined;
 	/** Every definition after a record's own, in the order of the walk. */
 	readonly #definitions: Array<{ readonly field: Field; readonly block: number }> = [];
 	/** Per copied call: the fields it leaves, with the group of the record each belongs to. */
@@ -856,10 +859,8 @@ class RecordFields {
 
 	/** The same for the uses of one `name` of a record. Adds the names that follow from it. */
 	#collectNamed(record: PrivateRecord, name: number, names: Set<number>): boolean {
-		const { ir, blockOf, uses } = this.#analysis;
+		const { ir, blockOf, fates } = this.#analysis;
 		const { group } = record;
-		const first = uses.userStart[name]!;
-		const end = uses.userStart[name + 1]!;
 		const access = (index: number, field: string, stored?: number, parameter?: number) =>
 			group.accesses.push({ index, record, name: field, stored, parameter, found: -1 });
 		const read = (index: number, field: string, gives: number) => {
@@ -871,16 +872,17 @@ class RecordFields {
 		let isPassed = false;
 		let lastTaken = -1;
 		let doubled = false;
-		for (let at = first; at < end && group.keeper === undefined; at++) {
-			const user = uses.users[at]!;
+		let previous = -1;
+		for (const { site: user, name: field, flags } of fates.of(name)) {
+			if (group.keeper !== undefined) break;
+			const isRepeated = user === previous;
+			previous = user;
 			if (this.#folded !== undefined && !this.#spend()) {
 				keep(group, "work", user);
 				break;
 			}
 			const block = blockOf[user]!;
 			if (!this.#runs(block)) continue;
-			// The users of a value are in order, once per read.
-			const isRepeated = at > first && uses.users[at - 1] === user;
 			if (block !== record.home) record.usedIn.add(block);
 			group.last = Math.max(group.last, block);
 			switch (ir.op[user]) {
@@ -890,8 +892,7 @@ class RecordFields {
 				case Op.SetElementSloppy:
 				case Op.GetNamed:
 				case Op.GetElement: {
-					const field = accessedField(ir, user);
-					const isWrite = writesProperty(ir.op[user]);
+					const isWrite = (flags & Fate.write) !== 0;
 					// The object that gets the record can be anything, also the record itself.
 					const isGiven =
 						isWrite &&
@@ -910,14 +911,13 @@ class RecordFields {
 					}
 					group.iteratedAt ??= user;
 					group.checks.push(user);
-					for (let use = uses.userStart[user]!; use < uses.userStart[user + 1]!; use++) {
-						const element = uses.users[use]!;
+					for (const { site: element } of fates.of(user)) {
 						if (this.#runs(blockOf[element]!))
 							read(user, String(ir.b[element]!), element);
 					}
 					break;
 				case Op.Runtime:
-					if (onlyRefusesNullish(ir, user)) group.checks.push(user);
+					if ((flags & Fate.nullish) !== 0) group.checks.push(user);
 					else keep(group, "use", user);
 					break;
 				case Op.Return:
@@ -957,9 +957,7 @@ class RecordFields {
 			}
 		}
 		if (group.keeper !== undefined || lastTaken < 0) return isPassed;
-		const { takerStart, takers } = this.#analysis.takers;
-		for (let at = takerStart[name]!; at < takerStart[name + 1]!; at++) {
-			const phi = takers[at]!;
+		for (const phi of fates.takers(name)) {
 			if (!this.#runs(blockOf[phi]!)) continue;
 			// One that takes itself, in a round of a loop that keeps the record, is a taker still.
 			if (phi !== record.value && this.#resolve(phi) === record.value) {
@@ -1517,22 +1515,18 @@ class RecordFields {
 
 	/** Has a family make the object of a record itself that a call gives the fields of. */
 	#makeObject(graph: Graph, { value: maker, home, fields }: PrivateRecord): void {
-		const { ir, uses } = this.#analysis;
+		const { ir, fates } = this.#analysis;
 		if (isLiteral(ir.op[maker]!)) return;
 		const made = this.#madeOf(maker)!;
-		const places = (this.#places ??= new ReadPlaces(ir));
 		graph.a.push(0);
 		graph.b.push(0);
 		graph.c.push(0);
 		graph.position.push(ir.position[maker]!);
 		const object = graph.op.push(Op.Object) - 1;
-		for (let at = uses.userStart[maker]!; at < uses.userStart[maker + 1]!; at++) {
-			const user = uses.users[at]!;
-			// The lists of calls that get fields have moved, and nothing reads the old ones.
-			places.forEach(user, maker, (slot) => {
-				if (typeof slot === "object") graph.operands[slot.list] = object;
-				else graph[slot][user] = object;
-			});
+		// The lists of calls that get fields have moved, and nothing reads the old ones.
+		for (const { site, slot } of fates.of(maker)) {
+			if (typeof slot === "object") graph.operands[slot.list] = object;
+			else graph[slot][site] = object;
 		}
 		makeRecord(
 			graph,
@@ -1624,7 +1618,7 @@ class RecordFields {
 	 * gave a field that is written before it is read, for one.
 	 */
 	#sweep(removed: Set<number>): void {
-		const { ir, uses } = this.#analysis;
+		const { ir, fates } = this.#analysis;
 		const fields = new Set<number>();
 		for (const { keeper, accesses } of this.#groups)
 			if (keeper === undefined) for (const { found } of accesses) fields.add(found);
@@ -1632,8 +1626,8 @@ class RecordFields {
 		const isPrimitive = (value: number) =>
 			value < ir.length && ((kindsByOperation(ir, value) ?? ANY) & ~PRIMITIVE) === 0;
 		const isRead = (value: number) => {
-			for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++)
-				if (!this.#spend() || !removed.has(uses.users[at]!)) return true;
+			for (const { site } of fates.of(value))
+				if (!this.#spend() || !removed.has(site)) return true;
 			return false;
 		};
 		for (const reader of removed)

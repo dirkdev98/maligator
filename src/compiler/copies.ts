@@ -10,7 +10,6 @@ import type { ResolvedCall } from "./facts.ts";
 import { isLiteral, ITERATED } from "./fields.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
-	argumentVectors,
 	compact,
 	COPIED_POSITIONS,
 	FamilyFlag,
@@ -19,7 +18,6 @@ import {
 	forEachValueOperand,
 	Forwarding,
 	hasOperandList,
-	indexUses,
 	isBinary,
 	isComparison,
 	isConstant,
@@ -43,6 +41,7 @@ import type { CopiedFields, RecordEdit } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
+import { Fate } from "./value-answers.ts";
 import { Type } from "./value-types.ts";
 
 /**
@@ -225,6 +224,7 @@ const PLAIN_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 ]);
 
 const NEW_RECEIVER = runtime("newReceiver");
+const ARGUMENTS_OBJECT = runtime("argumentsObject");
 
 const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"callIterable",
@@ -241,24 +241,31 @@ const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 
 /** The reads of an `arguments` object that a body makes for nothing else. */
 function argumentReads(ir: FamilyIr): ArgumentReads | undefined {
-	if (lacksFamilyFlag(ir, FamilyFlag.rest)) return undefined;
+	if (ir.async || ir.generator || lacksFamilyFlag(ir, FamilyFlag.rest)) return undefined;
 	const rest = ir.op.indexOf(Op.Rest);
-	if (rest < 0) return undefined;
-	const uses = indexUses(ir);
-	// A copy knows how many arguments its call passes, so no test of the length has to prove
-	// a read.
-	const { of, calls } = argumentVectors(ir, uses, () => false);
-	const vector = of.get(rest);
-	if (vector?.object === undefined || vector.built || calls.size > 0) return undefined;
-	const object = uses.users[uses.userStart[rest]!]!;
-	const reads = Array.from(
-		uses.users.subarray(uses.userStart[object], uses.userStart[object + 1]),
-		(read): ArgumentReads["reads"][number] =>
-			ir.op[read] === Op.GetNamed
-				? [read, null]
-				: [read, fixedCount(ir, ir.b[read]!, 0)! - 1],
-	);
-	return { made: [rest, object], reads };
+	if (rest < 0 || ir.a[rest] !== 0) return undefined;
+	const fates = FamilyAnalysis.answer(ir, "calls", "fates");
+	const object = fates.onlySite(rest);
+	if (
+		object === undefined ||
+		ir.op[object] !== Op.Runtime ||
+		ir.a[object] !== ARGUMENTS_OBJECT ||
+		ir.c[object] !== 3 ||
+		ir.operands[ir.b[object]!] !== rest ||
+		ir.op[ir.operands[ir.b[object]! + 1]!] !== Op.Boolean
+	)
+		return undefined;
+	const reads: Array<ArgumentReads["reads"][number]> = [];
+	for (const { site, name, flags } of fates.of(object)) {
+		if ((flags & Fate.read) === 0 || name === undefined) return undefined;
+		if (ir.op[site] === Op.GetNamed && name === "length") reads.push([site, null]);
+		else if (ir.op[site] === Op.GetElement) {
+			const count = fixedCount(ir, ir.b[site]!, 0);
+			if (count === undefined) return undefined;
+			reads.push([site, count - 1]);
+		} else return undefined;
+	}
+	return reads.length === 0 ? undefined : { made: [rest, object], reads };
 }
 
 /** What keeps a function from offering its body, whatever its size. */
@@ -325,6 +332,9 @@ function returnsNothing(ir: FamilyIr): boolean {
  * is the better call. No entry hands over the elements of what is not always an array.
  */
 function returnsJoinedRecord(ir: FamilyIr): boolean {
+	if (lacksFamilyFlag(ir, FamilyFlag.phis)) return false;
+	if (lacksFamilyFlag(ir, FamilyFlag.objects) && lacksFamilyFlag(ir, FamilyFlag.arrays))
+		return false;
 	for (let index = 0; index < ir.length; index++) {
 		if (ir.op[index] !== Op.Return || ir.op[ir.a[index]!] !== Op.Phi) continue;
 		let objects = false;

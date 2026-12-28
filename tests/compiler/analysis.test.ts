@@ -27,32 +27,22 @@ import {
 	COPIED_POSITIONS,
 	FamilyFlag,
 	forEachValueOperand,
+	isConstant,
 	NO_SOURCE,
 	Op,
 	OP_NAMES,
+	successors,
 	toGraph,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { forEachLiveIn, markedLiveIn } from "../../src/compiler/liveness.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { analyzeInt32, inferInt32 } from "../../src/compiler/types.ts";
 import { Type } from "../../src/compiler/value-types.ts";
-import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 
-const QUESTIONS: ReadonlyArray<Question> = [
-	"phis",
-	"uses",
-	"blocks",
-	"predecessors",
-	"dominators",
-	"repeats",
-	"loopChecks",
-	"types",
-	"speculativeTypes",
-];
 const ARM64 = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 
 afterEach(() => observeAnalyses(undefined));
@@ -293,10 +283,13 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 	/** How often each question that two consumers of `ir` asked was computed. */
 	const sharedComputations = (reports: ReadonlyArray<AnalysisReport>, ir: FamilyIr) => {
 		const consumers = reports.filter((report) => report.ir === ir);
-		return QUESTIONS.filter(
-			(question) =>
-				consumers.filter((report) => report.questions[question].requests > 0).length > 1,
-		).map((question) => computations(consumers, question));
+		return (Object.keys(consumers[0]!.questions) as Array<Question>)
+			.filter(
+				(question) =>
+					consumers.filter((report) => report.questions[question].requests > 0).length >
+					1,
+			)
+			.map((question) => computations(consumers, question));
 	};
 	/** Whether a consumer asked who reads the values of `ir`, and how often it worked that out. */
 	const usesOf = (
@@ -466,10 +459,10 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		});
 		const readers = reports.filter(
 			({ ir, questions }) =>
-				ir === module.family("<module>") && questions.repeats.requests > 0,
+				ir === module.family("<module>") && questions.loops.requests > 0,
 		);
 		expect(readers.length).toBeGreaterThan(1);
-		expect(computations(readers, "repeats")).toBe(1);
+		expect(computations(readers, "loops")).toBe(1);
 	});
 
 	test("a backend asks again about SSA that a suspension rewrote", () => {
@@ -908,7 +901,8 @@ describe("answers belong to one revision and one assumption", () => {
 	test("the first consumer can reuse the verifier's dominator tree", () => {
 		const ir = unanswered(family("function f(c, x, y) { return c ? x : y; }"));
 		const [report] = observed(() => {
-			const analysis = FamilyAnalysis.begin(ir, "optimize", undefined, verifySsa(ir));
+			FamilyAnalysis.verify(ir);
+			const analysis = FamilyAnalysis.begin(ir, "optimize");
 			expect(analysis.dominators.reachable).toBe(ir.blocks);
 			analysis.finish();
 		});
@@ -916,7 +910,7 @@ describe("answers belong to one revision and one assumption", () => {
 	});
 });
 
-describe("ordered uses and phi inputs", () => {
+describe("answers that follow from the operands and edges alone", () => {
 	const SHAPES = {
 		"a repeated operand": "function f(x) { return x + x }",
 		"an unused definition": "function f(x, y) { x(); return y }",
@@ -939,6 +933,80 @@ describe("ordered uses and phi inputs", () => {
 		"%s matches a walk over the operands",
 		(_, source) => {
 			expectWalked(family(source));
+		},
+	);
+
+	/** The blocks of `start` and those that a way leads to from there. */
+	const reachedFrom = (ir: FamilyIr, start: Iterable<number>) => {
+		const reached = new Set(start);
+		for (const block of reached)
+			for (const next of successors(ir, block)) reached.add(next);
+		return reached;
+	};
+
+	test.each(Object.entries(SHAPES))(
+		"%s has every block that can reach itself among those that repeat",
+		(_, source) => {
+			const ir = family(source);
+			const analysis = FamilyAnalysis.begin(ir, "optimize");
+			const repeats = [...analysis.repeats.subarray(0, ir.blocks)];
+			analysis.finish();
+			const again = [...repeats.keys()].filter((block) =>
+				reachedFrom(ir, successors(ir, block)).has(block),
+			);
+			expect(again.filter((block) => repeats[block] === 0)).toEqual([]);
+			expect(repeats.includes(1)).toBe(again.length > 0);
+		},
+	);
+
+	test.each(Object.entries(SHAPES))(
+		"%s has values live from what makes them to what reads them",
+		(_, source) => {
+			const ir = family(source);
+			const analysis = FamilyAnalysis.begin(ir, "optimize");
+			const { blockOf, liveness } = analysis;
+			const liveInto = [...ir.op.keys()].map((value) => {
+				const found: Array<number> = [];
+				forEachLiveIn(ir, liveness, value, blockOf[value]!, (block) => found.push(block));
+				return found;
+			});
+			const isOdd = Uint8Array.from(ir.op, (_op, value) => value % 2);
+			const marked = [...markedLiveIn(ir, liveness, blockOf, isOdd)];
+			const blocks = [...blockOf];
+			analysis.finish();
+
+			const before = Array.from({ length: ir.blocks }, (): Array<number> => []);
+			for (const from of before.keys())
+				for (const to of successors(ir, from)) before[to]!.push(from);
+			const uses = walkedUses(ir);
+			const walked = uses.map((users, value) => {
+				// Code generation makes a constant where something reads it.
+				if (isConstant(ir.op[value]!)) return [];
+				const into = new Set<number>();
+				const goBack = (block: number) => {
+					if (block === blocks[value] || into.has(block)) return;
+					into.add(block);
+					before[block]!.forEach(goBack);
+				};
+				for (const user of users) goBack(blocks[user]!);
+				return [...into].toSorted((one, other) => one - other);
+			});
+			expect(liveInto).toEqual(walked);
+			expect(marked).toEqual(
+				marked.map((_mark, block) =>
+					walked.some(
+						(into, value) =>
+							value % 2 === 1 &&
+							(into.includes(block) ||
+								// The jumps into its block carry the value of a phi there.
+								(ir.op[value] === Op.Phi &&
+									blocks[value] === block &&
+									uses[value]!.length > 0)),
+					)
+						? 1
+						: 0,
+				),
+			);
 		},
 	);
 
@@ -1330,8 +1398,8 @@ test.each([
 	const expectFresh = (analysis: FamilyAnalysis) => {
 		const { ir } = analysis;
 		const revisits = OptionalRevisits.of(ir);
-		const int32 = inferInt32(ir, analysis, revisits);
-		const ranges = analyzeInt32(ir, analysis, int32, revisits);
+		const int32 = analysis.int32(revisits);
+		const ranges = analysis.ranges(revisits);
 		const solved = solvedRanges(ir, int32);
 		const agree =
 			JSON.stringify(columnUses(analysis)) === JSON.stringify(walkedUses(ir)) &&

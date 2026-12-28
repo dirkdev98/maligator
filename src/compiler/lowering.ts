@@ -206,6 +206,7 @@ import {
 	GlobalWrite,
 	guardedPrefix,
 	hasFamilyFlag,
+	lacksFamilyFlag,
 	isBinary,
 	isComparison,
 	isGuardedCall,
@@ -227,7 +228,7 @@ import type {
 	Signature,
 	UseIndex,
 } from "./ir.ts";
-import { liveAfter, liveness, RegClass } from "./liveness.ts";
+import { liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { operationsRunOnce } from "./loops.ts";
 import { BranchRange } from "./machine.ts";
@@ -255,9 +256,7 @@ import type { Allocator } from "./scratch.ts";
 import { definesConstantName, layoutSites } from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
-	analyzeInt32,
 	Hazard,
-	inferInt32,
 	guessesResults,
 	isInt32Operator,
 	leastCounts,
@@ -583,7 +582,7 @@ function isBuiltinTest(ir: FamilyIr, index: number): boolean {
  */
 function stringMethods(ir: FamilyIr, { users, userStart }: UseIndex) {
 	const methods = new Map<number, number>();
-	if (!ir.fixedBuiltins) return methods;
+	if (!ir.fixedBuiltins || lacksFamilyFlag(ir, FamilyFlag.namedReads)) return methods;
 	for (let read = 0; read < ir.length; read++) {
 		if (ir.op[read] !== Op.GetNamed) continue;
 		const builtin = STRING_BUILTINS.get(ir.names[ir.b[read]!]!);
@@ -839,6 +838,8 @@ interface Versions {
 	readonly doubles: Plan | undefined;
 	readonly generic: Plan | undefined;
 	readonly live: Liveness;
+	/** Per block: 1 when a value that the first version speculates on is live into it. */
+	readonly speculatedInto: Uint8Array | undefined;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
 }
@@ -855,14 +856,11 @@ function planVersions(
 	const count = ir.length;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
-	const int32 = inferInt32(ir, analysis, optional, alloc);
-	const { hazards, nonNegative, wrapped } = analyzeInt32(
-		ir,
-		analysis,
-		int32,
-		optional,
-		alloc,
-	);
+	const int32 = analysis.int32(optional);
+	const { hazards: exits, nonNegative, wrapped } = analysis.ranges(optional);
+	// The answer is shared with the other consumers, and the loop below adds to it.
+	const hazards = alloc.uint8(count);
+	hazards.set(exits);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
 	const mayBeBigInt = (value: number) =>
@@ -902,7 +900,7 @@ function planVersions(
 			if (doublesRep[value] === DOUBLE) shadowClass[value] = RegClass.double;
 		}
 	}
-	const live = liveness(ir, analysis, body.located, marked, alloc);
+	const live = analysis.liveness;
 	// Values live across an operation that calls in either version keep a
 	// callee-saved register in both; only the doubles version's `%` adds calls.
 	const allocation = allocate(
@@ -977,6 +975,7 @@ function planVersions(
 		doubles,
 		generic,
 		live,
+		speculatedInto: marked && markedLiveIn(ir, live, analysis.blockOf, marked, alloc),
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
 	};
@@ -1181,9 +1180,9 @@ function planFunction(
 		optional,
 		scratch,
 	);
-	const { first, doubles, generic, live } = versions;
+	const { first, doubles, generic, live, speculatedInto } = versions;
 
-	const once = ir.kind === "module" ? operationsRunOnce(ir, scratch) : undefined;
+	const once = ir.kind === "module" ? operationsRunOnce(analysis, scratch) : undefined;
 	const sites = layoutSites(ir, body.cellNames, once);
 	const stateful = sites.siteCount + sites.keyCount > 0;
 
@@ -1375,6 +1374,7 @@ function planFunction(
 		doubles,
 		generic,
 		live,
+		speculatedInto,
 		sites,
 		once,
 		stateful,
@@ -1479,6 +1479,7 @@ function encode<Relocation>(
 		doubles,
 		generic,
 		live,
+		speculatedInto,
 		sites,
 		once,
 		stateful,
@@ -4414,7 +4415,7 @@ function encode<Relocation>(
 		}
 		while (stack.length > 0) {
 			for (const next of successors(ir, stack.pop()!)) {
-				if (region[next] === 1 || live.markedLiveIn[next] === 0) continue;
+				if (region[next] === 1 || speculatedInto![next] === 0) continue;
 				region[next] = 1;
 				stack.push(next);
 			}
@@ -7713,7 +7714,7 @@ function encode<Relocation>(
 		}
 		if (
 			options.preciseRoots ||
-			ir.op.includes(Op.CaptureRead) ||
+			hasFamilyFlag(ir, FamilyFlag.captureReads) ||
 			hasFamilyFlag(ir, FamilyFlag.suspend)
 		)
 			asm.storeIncomingArgument(5, envSlot);

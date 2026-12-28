@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
-import { FamilyFlag, indexPhis, Op } from "../../src/compiler/ir.ts";
-import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { countOf, FamilyFlag, Op } from "../../src/compiler/ir.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
@@ -41,31 +40,29 @@ test.each([
 	const lowered = familyOf(source);
 	const ir = fact === "suspend" ? lowerSuspensions(lowered) : lowered;
 	verifySsa(ir);
-	expect(() => verifySsa({ ...ir, flags: ir.flags & ~FamilyFlag[fact] })).toThrow(
-		`structural flag ${fact} disagrees with the operations`,
+	const found = countOf(ir, FamilyFlag[fact]);
+	const census = ir.census.with(FamilyFlag[fact], 0);
+	expect(() => verifySsa({ ...ir, census })).toThrow(
+		`the census has 0 ${fact} where there are ${found}`,
 	);
 });
 
-test("checks phi argument and closure site counts independently of their flags", () => {
-	const ir = familyOf("export function f(c, x, y) { return c ? () => x : () => y; }");
-	verifySsa(ir);
-	expect(() => verifySsa({ ...ir, phiArguments: 0 })).toThrow(
-		"structural phi argument count",
-	);
-	expect(() => verifySsa({ ...ir, closureSites: 0 })).toThrow(
-		"structural closure site count",
-	);
-});
+test.each(Object.entries(FamilyFlag))(
+	"rejects a census that has one of %s too many",
+	(fact, flag) => {
+		const ir = familyOf("export function f(c, x, y) { return c ? () => x : () => y; }");
+		verifySsa(ir);
+		const found = countOf(ir, flag);
+		const census = ir.census.with(flag, found + 1);
+		expect(() => verifySsa({ ...ir, census })).toThrow(
+			`the census has ${found + 1} ${fact} where there are ${found}`,
+		);
+	},
+);
 
-test("unknown facts do not justify skipping a phi index", () => {
+test("rejects a family that nothing counted", () => {
 	const ir = familyOf("export function f(c, x, y) { return c ? x : y; }");
-	const unknown = {
-		...ir,
-		flags: undefined,
-		phiArguments: undefined,
-	} as unknown as FamilyIr;
-	const { phiValues } = indexPhis(ir);
-	expect(phiValues.length).toBeGreaterThan(0);
-	expect(indexPhis(unknown).phiValues).toEqual(phiValues);
-	expect(() => verifySsa(unknown)).toThrow("structural flags are unknown");
+	expect(() => verifySsa({ ...ir, census: new Int32Array(0) })).toThrow(
+		"the census is missing",
+	);
 });

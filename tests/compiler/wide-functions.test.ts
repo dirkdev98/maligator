@@ -186,10 +186,12 @@ describe("propagating constants looks at each input of a phi a few times", () =>
 				const analysis = FamilyAnalysis.begin(watchedIr(ir, watch), "optimize");
 				const { phis } = analysis;
 				const seen = new Proxy(analysis, {
-					get: (target, key): unknown =>
-						key === "phis"
-							? { ...phis, phiValues: watch(phis.phiValues) }
-							: Reflect.get(target, key, target),
+					get: (target, key): unknown => {
+						if (key === "phis") return { ...phis, phiValues: watch(phis.phiValues) };
+						// A method of the analysis reads private state, which a proxy has none of.
+						const member: unknown = Reflect.get(target, key, target);
+						return typeof member === "function" ? member.bind(target) : member;
+					},
 				});
 				propagateConstants(seen, { revisits: ample() });
 				analysis.finish();

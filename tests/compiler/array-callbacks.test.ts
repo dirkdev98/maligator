@@ -224,25 +224,28 @@ describe("a search for one callback reads no more than is left", () => {
 		).get("main.js")!;
 		const search = (revisits: number) => {
 			let reads = 0;
+			const quotas: Array<OptionalRevisits> = [];
 			const described = describeCalls(
 				new Map(
 					module.outline.families.map(({ name, owner }) => {
 						const ir = module.family(name);
 						const op = watched(ir.op, () => reads++);
-						return [
-							name,
-							{ ir: { ...ir, op }, owner, revisits: new OptionalRevisits(revisits) },
-						];
+						const quota = new OptionalRevisits(revisits);
+						quotas.push(quota);
+						return [name, { ir: { ...ir, op }, owner, revisits: quota }];
 					}),
 				),
 			);
 			const found = [...described.values()].some(({ calls }) => calls.callbacks);
-			return { found, reads };
+			const paid = quotas.reduce((sum, { left }) => sum + revisits - left, 0);
+			return { found, reads, paid };
 		};
 		const none = search(0).reads;
 		const ample = search(1000);
 		expect(ample.found).toBe(true);
-		expect(ample.reads - none).toBeGreaterThan(60);
+		// What a value can be is an answer of its family, which a search finds made. So the
+		// search reads next to nothing itself, and pays for what it looks through all the same.
+		expect(ample.paid).toBeGreaterThan(60);
 		for (const left of [1, 8, 40]) {
 			expect(search(left).found).toBe(false);
 			expect(search(left).reads - none, `with ${left} left`).toBeLessThanOrEqual(left);

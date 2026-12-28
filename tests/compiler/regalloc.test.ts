@@ -70,7 +70,6 @@ function randomFunction(seed: number) {
 		rangeIndex,
 		ranges: Int32Array.from(ranges),
 		weight: Float64Array.from({ length: VALUES }, () => 1 + next(100)),
-		markedLiveIn: new Uint8Array(blockStart.length),
 	};
 	const ir = {
 		length: VALUES,

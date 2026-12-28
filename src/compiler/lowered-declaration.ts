@@ -1,6 +1,6 @@
 import { POSITION_LIMIT, PositionName } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { OptionalRevisits } from "./analysis.ts";
+import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type {
 	FamilyReconstruction,
 	FamilySummary,
@@ -20,7 +20,9 @@ import type { ModuleRole } from "./graph.ts";
 import {
 	canonicalBytes,
 	familyIr,
+	FamilyFlag,
 	GlobalRead,
+	hasFamilyFlag,
 	hasLoop,
 	isDeclaredCell,
 	mayThrow,
@@ -46,7 +48,6 @@ import { optimize } from "./optimize.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
-import { verifySsa } from "./verify-ssa.ts";
 
 export interface LoweredFamily {
 	readonly ir: FamilyIr;
@@ -113,13 +114,13 @@ export function optimizeFamily(
 	limits: LimitsProfile,
 	lap?: (stage: string) => void,
 ): OptimizedFamily {
-	const dominators = verifySsa(ir);
+	FamilyAnalysis.verify(ir);
 	lap?.("verify");
 	const revisits = OptionalRevisits.of(ir, limits);
-	const result = shareVectors(optimize(ir, { revisits, dominators }));
+	const result = shareVectors(optimize(ir, { revisits }));
 	lap?.("optimize");
 	if (result !== ir) {
-		verifySsa(result);
+		FamilyAnalysis.verify(result);
 		lap?.("verify");
 	}
 	const growth = growthLimit(ir, limits);
@@ -205,7 +206,7 @@ export function optimizeDeclaration(
 		if (read !== undefined) callbackInputs.set(name, [...read]);
 		growth.set(name, inlined.growth);
 		lap?.("optimize");
-		verifySsa(inlined.ir);
+		FamilyAnalysis.verify(inlined.ir);
 		lap?.("verify");
 		optimized.set(name, inlined.ir);
 	}
@@ -305,7 +306,7 @@ function reconstructionOf(
 	uses: ObjectUses,
 ): FamilyReconstruction {
 	const captures: Array<number> = [];
-	if (ir.b !== before.b)
+	if (ir.b !== before.b && hasFamilyFlag(ir, FamilyFlag.captureReads))
 		for (let index = 0; index < ir.length; index++)
 			if (ir.op[index] === Op.CaptureRead && ir.b[index] !== before.b[index])
 				captures.push(index, ir.b[index]!);

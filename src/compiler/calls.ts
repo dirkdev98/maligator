@@ -3,17 +3,17 @@ import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { argumentUse, definedNames, Demands, onlyRefusesNullish } from "./demand.ts";
+import { argumentUse, definedNames, Demands } from "./demand.ts";
 import type { ArgumentUse, CarriedDemand, Demand, Hand } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import {
 	accessedField,
 	carriedFields,
+	definedFieldName,
 	isLiteral,
 	ITERATED,
 	iteratedFields,
 	literalNames,
-	writesProperty,
 } from "./fields.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import {
@@ -22,14 +22,21 @@ import {
 	hasFamilyFlag,
 	isBinary,
 	isComparison,
-	lacksFamilyFlag,
 	LAST_OP,
+	lacksFamilyFlag,
 	Op,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
 import { runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
+import {
+	DeclarationCaptures,
+	Fate,
+	SOURCE_ALTERNATIVES,
+	SOURCE_PATH_LENGTH,
+} from "./value-answers.ts";
+import type { ValueSource, ValueSources } from "./value-answers.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**
@@ -91,9 +98,6 @@ export function importOf(root: Origin): readonly [imported: string, specifier: s
 	const tab = root.indexOf("\t");
 	return [root.slice(1, tab), root.slice(tab + 1)];
 }
-
-/** A longer path is a chain no program resolves in practice, or one that grows in a loop. */
-const PATH_LIMIT = 6;
 
 /**
  * The kinds a result can have, as `Type` bits, and those of the fields of an object
@@ -287,7 +291,7 @@ export const SEVERAL = "several";
 export type Found = ReadonlyArray<Origin> | typeof SEVERAL;
 
 const NONE: ReadonlyArray<Origin> = [];
-const ALTERNATIVES = 4;
+const GUARDED_ALTERNATIVES = 4;
 
 /**
  * What describing a family finds for the callee of one call: the one function the language
@@ -307,11 +311,12 @@ export function observeCalls(observe: CallObserver | undefined): void {
 
 export function join(left: Found, right: Found): Found {
 	if (left === SEVERAL || right === SEVERAL) return SEVERAL;
-	if (left.length === 0 || left === right) return right;
-	if (right.length === 0) return left;
+	if (left.length === 0 || left === right)
+		return right.length > GUARDED_ALTERNATIVES ? SEVERAL : right;
+	if (right.length === 0) return left.length > GUARDED_ALTERNATIVES ? SEVERAL : left;
 	const joined = [...left];
 	for (const origin of right) if (!joined.includes(origin)) joined.push(origin);
-	return joined.length > ALTERNATIVES ? SEVERAL : joined;
+	return joined.length > GUARDED_ALTERNATIVES ? SEVERAL : joined;
 }
 
 /** The root for `name`, or nothing for a name that holds what separates the parts of an origin. */
@@ -335,7 +340,7 @@ function step(found: Found, next: Step): Found {
 function isLongest(origin: Origin): boolean {
 	let steps = 0;
 	for (let at = origin.indexOf("\n"); at >= 0; at = origin.indexOf("\n", at + 1)) steps++;
-	return steps >= PATH_LIMIT;
+	return steps >= SOURCE_PATH_LENGTH;
 }
 
 /** The origin of a value that can have no other. */
@@ -361,13 +366,10 @@ interface Body {
 	readonly origins: Map<number, Found>;
 	/** A literal's place among those of its family, which edits elsewhere in it leave alone. */
 	readonly literals: Map<number, number>;
-	/** The stores to its capture vector, by binding. */
-	readonly captures: Map<string, Array<Store>>;
+	sources?: ValueSources;
 	/** Its call operations. */
 	readonly calls: Array<number>;
 	evaluates: boolean;
-	/** Whether its phis count as looked at, which the first search that meets one pays for. */
-	joinsRead: boolean;
 }
 
 interface Store {
@@ -391,7 +393,7 @@ interface Description {
 export function describeCalls(
 	declaration: Declaration,
 ): Map<string, { readonly calls: FamilyCalls; readonly sites: CallSites }> {
-	const reader = new OriginReader(declaration);
+	const reader = new CallOrigins(declaration);
 	const described = new Map<string, Description>();
 	const requested: Array<CallRequest> = [];
 	for (const body of reader.bodies) {
@@ -466,7 +468,6 @@ const Runtime = {
 	loadPrivate: runtime("loadPrivate"),
 	newContext: runtime("newContext"),
 	privateName: runtime("privateName"),
-	rawContext: runtime("rawContext"),
 	readContext: runtime("readContext"),
 	requireThis: runtime("requireThis"),
 	sloppyThis: runtime("sloppyThis"),
@@ -486,7 +487,6 @@ for (const op of [
 	Op.SetNamed,
 	Op.SetNamedSloppy,
 	Op.Object,
-	Op.CaptureStore,
 	Op.ModuleInitialize,
 	Op.ModuleAssign,
 	Op.Runtime,
@@ -494,11 +494,22 @@ for (const op of [
 	FILED[op] = 1;
 
 /** Reads the origins of values across the families of one declaration. */
-class OriginReader {
+class CallOrigins {
 	readonly bodies: ReadonlyArray<Body>;
 	readonly #byName = new Map<string, Body>();
+	readonly #captures = new DeclarationCaptures(this.#byName, (body) =>
+		this.#sourcesOf(body),
+	);
+	#depth = 0;
+	#budget: OptionalRevisits | undefined;
+	readonly #joinsRead = new Set<Body>();
+	#exhausted = false;
+	readonly #active = new Map<Body, Set<number>>();
+	#namedStores = 0;
 	readonly #stores = new Map<string, Array<Store>>();
-	readonly #contexts: Array<CellStore> = [];
+	#contexts: ReadonlyArray<CellStore> | undefined;
+	readonly #contextWriters = new Set<Body>();
+	#contextStoresCount = 0;
 	readonly #slots: Array<CellStore> = [];
 	readonly #privates: Array<Store & { key: number }> = [];
 	readonly #parents: Array<Store> = [];
@@ -506,12 +517,8 @@ class OriginReader {
 	#privateCells: Map<Origin, Array<Store>> | undefined;
 	#links: Map<Origin, Store> | undefined;
 	#receivers: Map<Body, Found> | undefined;
-	#contextsSeen: boolean | undefined;
+	#exactContexts: ReadonlyMap<string, ReadonlyArray<CellStore>> | null | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
-	/** What the search that runs may still look at, when its answer can be left out. */
-	#revisits: OptionalRevisits | undefined;
-	/** Whether that search ran out, so that what it was working on may be incomplete. */
-	#stopped = false;
 
 	constructor(declaration: Declaration) {
 		for (const [name, { ir, owner }] of declaration)
@@ -521,10 +528,8 @@ class OriginReader {
 				owner,
 				origins: new Map(),
 				literals: new Map(),
-				captures: new Map(),
 				calls: [],
 				evaluates: false,
-				joinsRead: false,
 			});
 		this.bodies = [...this.#byName.values()];
 		for (const body of this.bodies) this.#collect(body);
@@ -538,6 +543,7 @@ class OriginReader {
 	}
 
 	#store(name: string, body: Body, object: number, value: number): void {
+		this.#namedStores++;
 		const known = this.#stores.get(name);
 		const entry = { body, object, value };
 		if (known === undefined) this.#stores.set(name, [entry]);
@@ -566,15 +572,6 @@ class OriginReader {
 				});
 				break;
 			}
-			case Op.CaptureStore: {
-				const binding = ir.bindings[ir.a[index]!]!;
-				const known = body.captures.get(binding);
-				const entry = { body, object: ir.c[index]!, value: ir.b[index]! };
-				if (known === undefined) body.captures.set(binding, [entry]);
-				// Each closure gets a vector of its own, nearly always of the same values.
-				else if (known.at(-1)!.value !== entry.value) known.push(entry);
-				break;
-			}
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign: {
 				const start = ir.b[index]!;
@@ -600,19 +597,14 @@ class OriginReader {
 						if (name !== undefined) this.#store(name, body, first, third);
 						break;
 					}
-					case Runtime.initializeContext:
-					case Runtime.assignContext:
-						this.#contexts.push({
-							body,
-							object: first,
-							slot: numberAt(ir, second),
-							value: third,
-							assigned: ir.a[index] === Runtime.assignContext,
-						});
-						break;
 					case Runtime.definePrivate:
 					case Runtime.storePrivate:
 						this.#privates.push({ body, object: first, key: second, value: third });
+						break;
+					case Runtime.initializeContext:
+					case Runtime.assignContext:
+						this.#contextWriters.add(body);
+						this.#contextStoresCount++;
 						break;
 					case Runtime.construct:
 						body.calls.push(index);
@@ -628,113 +620,134 @@ class OriginReader {
 		}
 	}
 
-	/** Where a value comes from. */
+	#sourcesOf(body: Body): ValueSources {
+		return (body.sources ??= FamilyAnalysis.answer(body.ir, "calls", "sources"));
+	}
+
+	/** Guarded call guesses use the known members of a partially known set. */
 	originOf(body: Body, value: number): Found {
-		if (!this.#mayLook()) return NONE;
-		const known = body.origins.get(value);
+		if (this.#exhausted || this.#depth === SOURCE_ALTERNATIVES) return NONE;
+		const budget = this.#budget;
+		if (budget?.left === 0) {
+			this.#exhausted = true;
+			return NONE;
+		}
+		const known = budget === undefined ? body.origins.get(value) : undefined;
 		if (known !== undefined) return known;
-		// A value that depends on itself adds nothing to what its other sources say.
-		body.origins.set(value, NONE);
-		const found = this.#read(body, value);
-		if (this.#stopped) body.origins.delete(value);
-		else if (found !== NONE) body.origins.set(value, found);
+		let active = this.#active.get(body);
+		if (active === undefined) this.#active.set(body, (active = new Set()));
+		if (active.has(value)) return NONE;
+		const local = this.#sourcesOf(body);
+		if (budget !== undefined && local.isJoin(value) && !this.#joinsRead.has(body)) {
+			if (!this.#pay(body.ir.blocks)) return NONE;
+			this.#joinsRead.add(body);
+		}
+		const sources = budget === undefined ? local.of(value) : local.of(value, budget);
+		if (sources === undefined) {
+			this.#exhausted = true;
+			return NONE;
+		}
+		active.add(value);
+		this.#depth++;
+		let found: Found = sources.overflow ? SEVERAL : NONE;
+		for (const member of sources.members) {
+			if (found === SEVERAL || this.#exhausted) break;
+			found = join(found, this.#translate(body, member));
+		}
+		this.#depth--;
+		active.delete(value);
+		if (budget === undefined && this.#depth === 0 && found !== NONE)
+			body.origins.set(value, found);
 		return found;
 	}
 
-	/**
-	 * `originOf` for an answer that can be left out. It takes each look from `revisits`
-	 * before it is made, and answers nothing when they end first. Only what the search had
-	 * finished by then is kept.
-	 */
 	originWithin(body: Body, value: number, revisits: OptionalRevisits): Found | undefined {
-		this.#revisits = revisits;
-		const found = this.originOf(body, value);
-		const stopped = this.#stopped;
-		this.#revisits = undefined;
-		this.#stopped = false;
-		return stopped ? undefined : found;
-	}
-
-	/** Pays for looking at that many operations or stores. */
-	#mayLook(visits = 1): boolean {
-		if (!this.#stopped && this.#revisits?.spend(visits) === false) this.#stopped = true;
-		return !this.#stopped;
-	}
-
-	#read(body: Body, value: number): Found {
-		const { ir } = body;
-		const a = ir.a[value]!;
-		const b = ir.b[value]!;
-		switch (ir.op[value]) {
-			case Op.Param:
-				if (body.name !== COMMONJS_WRAPPER) return NONE;
-				if (a === CommonJSParameter.exports) return [EXPORTS];
-				return a === CommonJSParameter.module ? [Root.module] : NONE;
-			case Op.Phi: {
-				if (!body.joinsRead && !this.#mayLook(ir.blocks)) return NONE;
-				body.joinsRead = true;
-				// Followed after the visit, so that a chain of phis takes no more stack.
-				const inputs: Array<number> = [];
-				FamilyAnalysis.visitPhi(ir, "calls", value, (input) => inputs.push(input) > 0);
-				let found: Found = NONE;
-				for (const input of inputs) {
-					if (found === SEVERAL || this.#stopped) break;
-					found = join(found, this.originOf(body, input));
-				}
-				return found;
-			}
-			case Op.This:
-				return this.#receiverOf(body);
-			case Op.Closure:
-				return rooted(Root.function, ir.closures[a]!);
-			case Op.FunctionValue: {
-				const callee = ir.callees[a]!;
-				return callee.kind === "local" ? rooted(Root.function, callee.family) : NONE;
-			}
-			case Op.Object:
-				return rooted(Root.object, `${body.name}@${body.literals.get(value)!}`);
-			case Op.ConstantRead: {
-				const { specifier, name, namespace, dynamic } = ir.constantRefs[a]!;
-				if (specifier === null || dynamic || isBuiltin(specifier)) return NONE;
-				return namespace ? rooted(Root.namespace, specifier) : imported(specifier, name);
-			}
-			case Op.ModuleRead:
-				return [`${Root.slot}${cellSlot(ir.c[value]!)}`];
-			case Op.CaptureRead:
-				return this.#storedAt(this.#captureStores(body, value));
-			case Op.GetNamed: {
-				const name = ir.names[b]!;
-				const object = this.originOf(body, a);
-				return object.length === 0
-					? this.#memberOfUnknown(name)
-					: step(object, `.${name}`);
-			}
-			case Op.CallValue: {
-				const specifier = ir.c[value] === 1 ? stringAt(ir, ir.operands[b]!) : undefined;
-				return specifier !== undefined &&
-					!isBuiltin(specifier) &&
-					this.#isRequire(body, a)
-					? rooted(Root.require, specifier)
-					: NONE;
-			}
-			case Op.Runtime:
-				return this.#readRuntime(body, value);
-			default:
-				return NONE;
+		if (revisits.left === 0) return undefined;
+		this.#budget = revisits;
+		try {
+			const found = this.originOf(body, value);
+			return this.#exhausted ? undefined : found;
+		} finally {
+			this.#budget = undefined;
+			this.#exhausted = false;
+			this.#joinsRead.clear();
 		}
 	}
 
-	/** The stores to the owner's binding that a `CaptureRead` reads. */
-	#captureStores({ ir, owner }: Body, read: number): ReadonlyArray<Store> {
-		const captures = owner === null ? undefined : this.#byName.get(owner)?.captures;
-		return captures?.get(ir.bindings[ir.a[read]!]!) ?? [];
+	#pay(cost: number): boolean {
+		if (this.#budget?.spend(cost) === false) this.#exhausted = true;
+		return !this.#exhausted;
+	}
+
+	/** A declaration index costs its logical scan even when a previous reader built it. */
+	#index<Index>(cost: number, build: () => Index): Index | undefined {
+		if (!this.#pay(cost)) return undefined;
+		const budget = this.#budget;
+		this.#budget = undefined;
+		try {
+			return build();
+		} finally {
+			this.#budget = budget;
+		}
+	}
+
+	#translate(body: Body, source: ValueSource): Found {
+		const { ir } = body;
+		switch (source.kind) {
+			case "parameter":
+				if (body.name !== COMMONJS_WRAPPER) return NONE;
+				if (source.parameter === CommonJSParameter.exports) return [EXPORTS];
+				return source.parameter === CommonJSParameter.module ? [Root.module] : NONE;
+			case "receiver":
+				return this.#receiverOf(body);
+			case "function":
+				return rooted(Root.function, source.family);
+			case "object":
+				return rooted(Root.object, `${body.name}@${body.literals.get(source.site)!}`);
+			case "import": {
+				const { specifier, name, namespace, dynamic } = source;
+				if (specifier === null || dynamic || isBuiltin(specifier)) return NONE;
+				return namespace ? rooted(Root.namespace, specifier) : imported(specifier, name);
+			}
+			case "module":
+				return [`${Root.slot}${cellSlot(source.cell)}`];
+			case "capture":
+				return this.#storedAt(this.#captures.writes(body, source.binding));
+			case "context":
+				return this.#storedAt(this.#contextStores(body, source.context, source.key));
+			case "member": {
+				if (source.computed) return NONE;
+				const object = this.originOf(body, source.object);
+				return object.length === 0
+					? this.#memberOfUnknown(source.name)
+					: step(object, `.${source.name}`);
+			}
+			default: {
+				const value = source.site;
+				const b = ir.b[value]!;
+				if (ir.op[value] === Op.CallValue) {
+					const specifier = ir.c[value] === 1 ? stringAt(ir, ir.operands[b]!) : undefined;
+					return specifier !== undefined &&
+						!isBuiltin(specifier) &&
+						this.#isRequire(body, ir.a[value]!)
+						? rooted(Root.require, specifier)
+						: NONE;
+				}
+				return ir.op[value] === Op.Runtime ? this.#readRuntime(body, value) : NONE;
+			}
+		}
+	}
+
+	#captureStores(body: Body, read: number): ReadonlyArray<Store> {
+		return this.#captures.writes(body, body.ir.bindings[body.ir.a[read]!]!);
 	}
 
 	/** Every origin the values of `stores` have. */
 	#storedAt(stores: ReadonlyArray<Store>): Found {
+		if (!this.#pay(stores.length)) return NONE;
 		let found: Found = NONE;
 		for (const { body, value } of stores) {
-			if (found === SEVERAL || this.#stopped) break;
+			if (found === SEVERAL) break;
 			found = join(found, this.originOf(body, value));
 		}
 		return found;
@@ -756,9 +769,6 @@ class OriginReader {
 			case Runtime.requireThis:
 			case Runtime.sloppyThis:
 				return this.originOf(body, operand(0));
-			case Runtime.readContext:
-			case Runtime.rawContext:
-				return this.#storedAt(this.#contextStores(body, operand(0), operand(1)));
 			case Runtime.loadPrivate:
 				return this.#storedAt(this.#privateStores(body, operand(1)));
 			case Runtime.superConstruct:
@@ -783,16 +793,19 @@ class OriginReader {
 
 	/** The first store that gives the class with this root a parent. */
 	#linkOf(root: Origin): Store | undefined {
+		return this.#index(this.#parents.length, () => this.#classLinks().get(root));
+	}
+
+	#classLinks(): ReadonlyMap<Origin, Store> {
 		if (this.#links === undefined) {
 			this.#links = new Map();
 			for (const link of this.#parents) {
 				const child = onlyOrigin(this.originOf(link.body, link.object));
-				if (this.#stopped) return (this.#links = undefined);
 				if (child !== undefined && !this.#links.has(rootOf(child)))
 					this.#links.set(rootOf(child), link);
 			}
 		}
-		return this.#links.get(root);
+		return this.#links;
 	}
 
 	/**
@@ -802,7 +815,7 @@ class OriginReader {
 	exactOf(from: Body, value: number): Origin | undefined {
 		let body = from;
 		// Bindings that are initialized with each other lead back here, and hold nothing.
-		const followed = new Set<Store>();
+		const followed = new Map<Body, Set<number>>();
 		for (;;) {
 			const { ir } = body;
 			let stores: ReadonlyArray<Store>;
@@ -812,20 +825,25 @@ class OriginReader {
 				case Op.ModuleRead:
 				case Op.ConstantRead:
 					return onlyOrigin(this.originOf(body, value));
+				case Op.Phi: {
+					const sources = this.#sourcesOf(body).of(value);
+					if (sources.unknown || sources.members.length !== 1) return undefined;
+					value = sources.members[0]!.site;
+					continue;
+				}
 				case Op.CaptureRead:
 					// Each closure of the owner took a value of its own.
 					stores = this.#captureStores(body, value);
 					break;
 				case Op.Runtime: {
-					if (ir.a[value] !== Runtime.readContext || !this.#seesContexts())
-						return undefined;
+					if (ir.a[value] !== Runtime.readContext) return undefined;
 					const start = ir.b[value]!;
-					const cells = this.#contextStores(
-						body,
-						ir.operands[start]!,
-						ir.operands[start + 1]!,
-					);
-					if (cells[0]?.assigned) return undefined;
+					const object = this.#contextIdentity(body, ir.operands[start]!);
+					if (object === undefined) return undefined;
+					const slot = numberAt(ir, ir.operands[start + 1]!);
+					const cells = this.#contextsForProof()?.get(`${object}@${slot}`);
+					if (cells === undefined || cells.some(({ assigned }) => assigned))
+						return undefined;
 					stores = cells;
 					break;
 				}
@@ -833,9 +851,11 @@ class OriginReader {
 					return undefined;
 			}
 			const [store] = stores;
-			if (store === undefined || stores.length > 1 || followed.has(store))
-				return undefined;
-			followed.add(store);
+			if (store === undefined || stores.length > 1) return undefined;
+			let values = followed.get(body);
+			if (values === undefined) followed.set(body, (values = new Set()));
+			if (values.has(value)) return undefined;
+			values.add(value);
 			({ body, value } = store);
 		}
 	}
@@ -914,20 +934,37 @@ class OriginReader {
 
 	/** `require` itself, which only the wrapper of a CommonJS module receives. */
 	#isRequire(body: Body, value: number): boolean {
-		if (!this.#mayLook()) return false;
-		const { ir } = body;
-		if (ir.op[value] === Op.Param)
-			return body.name === COMMONJS_WRAPPER && ir.a[value] === CommonJSParameter.require;
-		if (ir.op[value] !== Op.CaptureRead) return false;
-		const stores = this.#captureStores(body, value);
-		return (
-			stores.length > 0 &&
-			stores.every((store) => this.#isRequire(store.body, store.value))
-		);
+		const pending = [{ body, value }];
+		for (const { body, value } of pending) {
+			if (!this.#pay(1)) return false;
+			const sources = this.#sourcesOf(body).of(value);
+			if (sources.unknown || pending.length > SOURCE_ALTERNATIVES) return false;
+			for (const source of sources.members) {
+				if (source.kind === "parameter") {
+					if (
+						body.name !== COMMONJS_WRAPPER ||
+						source.parameter !== CommonJSParameter.require
+					)
+						return false;
+				} else if (source.kind === "capture") {
+					const stores = this.#captures.writes(body, source.binding);
+					if (
+						stores.length === 0 ||
+						pending.length + stores.length > SOURCE_ALTERNATIVES ||
+						!this.#pay(stores.length)
+					)
+						return false;
+					pending.push(...stores);
+				} else return false;
+			}
+		}
+		return true;
 	}
 
 	#memberOfUnknown(name: string): Found {
-		return this.#instanceStores().has(name) ? rooted(Root.member, name) : NONE;
+		return this.#index(this.#namedStores, () => this.#instanceStores().has(name))
+			? rooted(Root.member, name)
+			: NONE;
 	}
 
 	/** The stores of a new instance, by member name. */
@@ -935,7 +972,11 @@ class OriginReader {
 		if (this.#instances !== undefined) return this.#instances;
 		const instances = new Map<string, ReadonlyArray<Store>>();
 		for (const [name, stores] of this.#stores) {
-			const found = stores.filter(({ body, value }) => isConstructed(body, value, 0));
+			const found = stores.filter(({ body, value }) =>
+				this.#sourcesOf(body)
+					.of(value)
+					.members.some(({ site }) => isConstruct(body.ir, site)),
+			);
 			if (found.length > 0) instances.set(name, found);
 		}
 		return (this.#instances = instances);
@@ -947,7 +988,11 @@ class OriginReader {
 	 */
 	#receiverOf(body: Body): Found {
 		const isClass = body.ir.classConstructor !== undefined;
-		const found = isClass ? undefined : this.#allReceivers()?.get(body);
+		const found = isClass
+			? undefined
+			: this.#index(this.#namedStores + this.#privates.length, () =>
+					this.#allReceivers().get(body),
+				);
 		if (found !== undefined) return found;
 		return isClass || body.ir.constructible
 			? step(rooted(Root.function, body.name), "new")
@@ -955,19 +1000,17 @@ class OriginReader {
 	}
 
 	/** The objects that methods were stored on, unless the search ends before all are known. */
-	#allReceivers(): ReadonlyMap<Body, Found> | undefined {
+	#allReceivers(): ReadonlyMap<Body, Found> {
 		if (this.#receivers !== undefined) return this.#receivers;
 		this.#receivers = new Map();
 		for (const stores of [...this.#stores.values(), this.#privates])
 			for (const store of stores) {
 				this.#receive(store);
-				if (this.#stopped) return (this.#receivers = undefined);
 			}
 		return this.#receivers;
 	}
 
 	#receive({ body, object, value }: Store): void {
-		if (!this.#mayLook()) return;
 		const { ir } = body;
 		if (ir.op[value] !== Op.Closure) return;
 		const method = this.#byName.get(ir.closures[ir.a[value]!]!);
@@ -984,22 +1027,69 @@ class OriginReader {
 		this.#receivers!.set(method, join(this.#receivers!.get(method) ?? NONE, owners));
 	}
 
-	/** Whether every store to a context is filed under it, so that none can be missing. */
-	#seesContexts(): boolean {
-		return (this.#contextsSeen ??= this.#contexts.every(
-			({ body, object }) => onlyOrigin(this.originOf(body, object)) !== undefined,
+	#contextWrites(): ReadonlyArray<CellStore> {
+		return (this.#contexts ??= [...this.#contextWriters].flatMap((body) =>
+			this.#sourcesOf(body).contextWrites.map((write) => ({ body, ...write })),
 		));
 	}
 
+	/** The defining site of a binding context across immutable capture vectors. */
+	#contextIdentity(body: Body, value: number): Origin | undefined {
+		for (let depth = 0; depth < SOURCE_ALTERNATIVES; depth++) {
+			const answer = this.#sourcesOf(body).of(value);
+			const [source] = answer.members;
+			if (answer.unknown || source === undefined || answer.members.length !== 1)
+				return undefined;
+			if (source.kind !== "capture")
+				return body.ir.op[source.site] === Op.Runtime &&
+					body.ir.a[source.site] === Runtime.newContext
+					? rooted(Root.object, `${body.name}#${source.site}`)[0]
+					: undefined;
+			const stores = this.#captures.writes(body, source.binding);
+			if (stores.length !== 1) return undefined;
+			({ body, value } = stores[0]!);
+		}
+		return undefined;
+	}
+
+	/** Every possible store must be filed under its actual context before a read proves identity. */
+	#contextsForProof(): ReadonlyMap<string, ReadonlyArray<CellStore>> | undefined {
+		if (this.#exactContexts !== undefined) return this.#exactContexts ?? undefined;
+		this.#exactContexts = null;
+		for (const body of this.bodies)
+			if (
+				body.evaluates ||
+				(hasFamilyFlag(body.ir, FamilyFlag.rest) &&
+					this.#sourcesOf(body).mappedArguments.length !== 0)
+			)
+				return undefined;
+		const contexts = new Map<string, Array<CellStore>>();
+		for (const store of this.#contextWrites()) {
+			const root = this.#contextIdentity(store.body, store.object);
+			if (root === undefined) return undefined;
+			const key = `${root}@${store.slot}`;
+			const known = contexts.get(key);
+			if (known === undefined) contexts.set(key, [store]);
+			else known.push(store);
+		}
+		return (this.#exactContexts = contexts);
+	}
+
 	#contextStores(body: Body, context: number, slot: number): ReadonlyArray<CellStore> {
+		const cells = this.#index(this.#contextStoresCount, () => this.#indexContexts());
+		if (cells === undefined) return [];
+		const found = onlyOrigin(this.originOf(body, context));
+		if (found === undefined) return [];
+		return cells.get(`${rootOf(found)}@${numberAt(body.ir, slot)}`) ?? [];
+	}
+
+	#indexContexts(): ReadonlyMap<string, ReadonlyArray<CellStore>> {
+		const exact = this.#contextsForProof();
+		if (exact !== undefined) return exact;
 		if (this.#contextCells === undefined) {
 			this.#contextCells = new Map();
-			for (const store of this.#contexts) {
+			for (const store of this.#contextWrites()) {
 				const found = onlyOrigin(this.originOf(store.body, store.object));
-				if (this.#stopped) {
-					this.#contextCells = undefined;
-					return [];
-				}
 				if (found === undefined) continue;
 				const key = `${rootOf(found)}@${store.slot}`;
 				const known = this.#contextCells.get(key);
@@ -1007,47 +1097,29 @@ class OriginReader {
 				else known.push(store);
 			}
 		}
-		const found = onlyOrigin(this.originOf(body, context));
-		if (found === undefined) return [];
-		return this.#contextCells.get(`${rootOf(found)}@${numberAt(body.ir, slot)}`) ?? [];
+		return this.#contextCells;
 	}
 
 	#privateStores(body: Body, key: number): ReadonlyArray<Store> {
+		const cells = this.#index(this.#privates.length, () => this.#indexPrivates());
+		if (cells === undefined) return [];
+		const found = onlyOrigin(this.originOf(body, key));
+		return (found === undefined ? undefined : cells.get(rootOf(found))) ?? [];
+	}
+
+	#indexPrivates(): ReadonlyMap<Origin, ReadonlyArray<Store>> {
 		if (this.#privateCells === undefined) {
 			this.#privateCells = new Map();
 			for (const store of this.#privates) {
 				const found = onlyOrigin(this.originOf(store.body, store.key));
-				if (this.#stopped) {
-					this.#privateCells = undefined;
-					return [];
-				}
 				if (found === undefined) continue;
 				const known = this.#privateCells.get(rootOf(found));
 				if (known === undefined) this.#privateCells.set(rootOf(found), [store]);
 				else known.push(store);
 			}
 		}
-		const found = onlyOrigin(this.originOf(body, key));
-		return (
-			(found === undefined ? undefined : this.#privateCells.get(rootOf(found))) ?? []
-		);
+		return this.#privateCells;
 	}
-}
-
-/** Whether `value` is, or may be through a phi, the result of a `new`. */
-function isConstructed(body: Body, value: number, depth: number): boolean {
-	const { ir } = body;
-	if (ir.op[value] === Op.Phi) {
-		if (depth === 3) return false;
-		body.joinsRead = true;
-		let found = false;
-		FamilyAnalysis.visitPhi(ir, "calls", value, (input) => {
-			found = isConstructed(body, input, depth + 1);
-			return !found;
-		});
-		return found;
-	}
-	return isConstruct(ir, value);
 }
 
 /** Whether a specifier names a runtime module, which has no compiled family to call. */
@@ -1077,7 +1149,7 @@ function calledFamily(ir: FamilyIr, call: number): Origin | undefined {
  * it can reach, when that may save it an object that it makes to pass.
  */
 function methodOfUnknown(
-	reader: OriginReader,
+	reader: CallOrigins,
 	body: Body,
 	call: number,
 	refuses: ReturnType<typeof refusedCopies>,
@@ -1095,7 +1167,7 @@ function methodOfUnknown(
 }
 
 function requestsOf(
-	reader: OriginReader,
+	reader: CallOrigins,
 	body: Body,
 	analysis: FamilyAnalysis,
 	uses: ArgumentUses | undefined,
@@ -1263,7 +1335,7 @@ const NUMBER_CALLBACKS: ReadonlyMap<string, number> = new Map([
  * from the family's revisits, and a call that needs more than are left asks for nothing.
  */
 function callbacksOf(
-	reader: OriginReader,
+	reader: CallOrigins,
 	body: Body,
 	revisits: OptionalRevisits,
 ): Array<{ readonly at: number; readonly request: CallRequest }> {
@@ -1366,9 +1438,10 @@ class NumberNeeds {
 				needs |= field;
 			} else if (op === Op.Phi) {
 				const { phiStart, phiValues } = this.#analysis.phis;
+				const start = phiStart[item]!;
 				const end = phiStart[item + 1]!;
-				if (end - phiStart[item]! > NUMBER_TRACE) return NEVER;
-				for (let entry = phiStart[item]!; entry < end; entry++) follow(phiValues[entry]!);
+				if (end - start > NUMBER_TRACE) return NEVER;
+				for (let entry = start; entry < end; entry++) follow(phiValues[entry]!);
 			} else if (op === Op.Neg || op === Op.BitNot) follow(a);
 			else if (op === Op.Runtime && (a === TO_NUMERIC || a === NUMERIC_UPDATE))
 				follow(ir.operands[b]!);
@@ -1497,20 +1570,20 @@ class PrivateRecords {
 		const { ir } = this.#analysis;
 		const found = new Set([value]);
 		const made: Array<number> = [];
-		for (const item of found)
-			if (ir.op[item] === Op.Phi) {
+		for (const site of found)
+			if (ir.op[site] === Op.Phi) {
 				if (!this.#revisits.spend()) return undefined;
-				this.#analysis.visitPhi(item, (input) => {
+				this.#analysis.visitPhi(site, (input) => {
 					found.add(input);
 					return true;
 				});
 			} else if (
-				callsLocal(ir, item) &&
-				(this.#demands.carried(item) ?? (item === value && this.#late.of(item)))
+				callsLocal(ir, site) &&
+				(this.#demands.carried(site) ?? (site === value && this.#late.of(site)))
 			)
-				made.push(item);
+				made.push(site);
 			else return undefined;
-		return { made };
+		return made.length === 0 ? undefined : { made };
 	}
 
 	/** What a literal holds that gets its object late: its own fields, since nothing stores to it. */
@@ -1599,24 +1672,22 @@ class PrivateRecords {
 		fields: LiteralFields,
 		counts: ReadonlySet<string>,
 	): HeldFields | undefined {
-		const { ir, uses } = this.#analysis;
+		const { ir, fates } = this.#analysis;
 		let isJoined = false;
-		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
-			const user = uses.users[at]!;
-			const op = ir.op[user]!;
-			const isWrite = writesProperty(op);
-			const name = accessedField(ir, user);
-			const elements = iteratedFields(ir, user);
+		for (const { site, flags, name } of fates.of(value)) {
+			const isWrite = (flags & Fate.write) !== 0;
+			const elements =
+				(flags & Fate.iterates) !== 0 ? iteratedFields(ir, site) : undefined;
 			if (elements !== undefined) {
 				if (![...elements, ITERATED].every((element) => fields.has(element)))
 					return undefined;
-			} else if (name !== undefined && !(isWrite && ir.c[user] === value)) {
+			} else if (name !== undefined && (flags & Fate.helper) === 0) {
 				const stored = fields.get(name);
 				// A count can't be passed on once a write changed it.
 				if (stored === undefined || (isWrite && counts.has(name))) return undefined;
-				if (isWrite) stored.push(ir.c[user]!);
-			} else if (op === Op.Jump) isJoined = true;
-			else if (op !== Op.Call && !onlyRefusesNullish(ir, user)) return undefined;
+				if (isWrite) stored.push(ir.c[site]!);
+			} else if ((flags & Fate.transfer) !== 0) isJoined = true;
+			else if (ir.op[site] !== Op.Call && (flags & Fate.nullish) === 0) return undefined;
 		}
 		return heldFields(fields, counts, isJoined);
 	}
@@ -1645,18 +1716,32 @@ class LateUses {
 	}
 
 	#find(value: number): CarriedDemand | undefined {
-		const { ir } = this.#analysis;
+		const { ir, fates } = this.#analysis;
 		if (ir.op[value] === Op.Phi) return undefined;
-		const hands: Array<Hand> = [];
-		const use = lateUse(this.#analysis, value, this.#revisits, (call) => {
-			for (let at = 0; at < ir.c[call]!; at++) {
-				if (ir.operands[ir.b[call]! + at] !== value) continue;
-				if (!this.#mayTake(call, at)) return false;
-				hands.push([call, at]);
+		const passed = new Map<number, Array<Hand>>();
+		const refused = new Set<number>();
+		for (const { site, argument } of fates.of(value)) {
+			if (ir.op[site] !== Op.Call) continue;
+			if (!this.#mayTake(site, argument)) {
+				refused.add(site);
+				continue;
 			}
-			return true;
-		});
-		return use && { names: use.names.toSorted(), hands };
+			const hands = passed.get(site);
+			if (hands === undefined) passed.set(site, [[site, argument]]);
+			else hands.push([site, argument]);
+		}
+		const use = lateUse(
+			this.#analysis,
+			value,
+			this.#revisits,
+			(call) => !refused.has(call),
+		);
+		return (
+			use && {
+				names: use.names.toSorted(),
+				hands: [...use.calls].flatMap((call) => passed.get(call) ?? []),
+			}
+		);
 	}
 }
 
@@ -1941,23 +2026,22 @@ function consumedResult(
 	demands: Demands,
 	late: LateUses,
 ): ConsumedResult | undefined {
-	const { ir, uses } = analysis;
+	const { ir, fates } = analysis;
 	let kinds = false;
 	let onlyFields = true;
 	const converted = new Set<string>();
 	const names = new Set<string>();
-	for (let at = uses.userStart[call]!; at < uses.userStart[call + 1]!; at++) {
-		const user = uses.users[at]!;
+	for (const { site: user, flags } of fates.of(call)) {
 		if (convertsOperands(ir.op[user]!)) kinds = true;
-		if (onlyRefusesNullish(ir, user)) continue;
+		if ((flags & Fate.nullish) !== 0) continue;
 		if (ir.op[user] !== Op.GetNamed) {
 			onlyFields = false;
 			continue;
 		}
 		const name = ir.names[ir.b[user]!]!;
 		names.add(name);
-		for (let read = uses.userStart[user]!; read < uses.userStart[user + 1]!; read++)
-			if (convertsOperands(ir.op[uses.users[read]!]!)) converted.add(name);
+		for (const { site } of fates.of(user))
+			if (convertsOperands(ir.op[site]!)) converted.add(name);
 	}
 	const reads = onlyFields && converted.size > 0;
 	const carried = callsLocal(ir, call) ? demands.carried(call) : undefined;
@@ -2010,8 +2094,8 @@ const RETURNED: ConsumedResult = { returned: true };
 /** Of a result that nothing uses, which an entry for fields can give as well. */
 const NO_FIELDS: ConsumedResult = { demand: [] };
 
-function isUnused({ uses }: FamilyAnalysis, value: number): boolean {
-	return uses.userStart[value] === uses.userStart[value + 1];
+function isUnused({ fates }: FamilyAnalysis, value: number): boolean {
+	return fates.count(value) === 0;
 }
 
 /**
@@ -2020,6 +2104,7 @@ function isUnused({ uses }: FamilyAnalysis, value: number): boolean {
  */
 function callsPassedOn(analysis: FamilyAnalysis, returns: Returns): ReadonlySet<number> {
 	const { ir } = analysis;
+	if (lacksFamilyFlag(ir, FamilyFlag.calls)) return NO_CALLS;
 	const returned = new Set<number>();
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
@@ -2040,7 +2125,7 @@ function callsPassedOn(analysis: FamilyAnalysis, returns: Returns): ReadonlySet<
 
 /** What a family returns, or undefined when that says nothing. */
 function resultOf(
-	reader: OriginReader,
+	reader: CallOrigins,
 	body: Body,
 	analysis: FamilyAnalysis,
 	returns: Returns,
@@ -2159,18 +2244,15 @@ function numbersMade(
 }
 
 /** Whether a literal keeps the fields it was made with, given that `literalFields` holds. */
-function isUnwritten({ ir, uses }: FamilyAnalysis, literal: number): boolean {
-	for (let at = uses.userStart[literal]!; at < uses.userStart[literal + 1]!; at++) {
-		const op = ir.op[uses.users[at]!]!;
+function isUnwritten({ ir, fates }: FamilyAnalysis, literal: number): boolean {
+	for (const { site, flags } of fates.of(literal))
 		if (
-			op !== Op.Return &&
-			op !== Op.GetNamed &&
-			op !== Op.GetElement &&
-			op !== Op.Destructure &&
-			op !== Op.Jump
+			!(
+				(flags & (Fate.read | Fate.iterates | Fate.transfer)) !== 0 ||
+				ir.op[site] === Op.Return
+			)
 		)
 			return false;
-	}
 	return true;
 }
 
@@ -2190,44 +2272,33 @@ class Returns {
 
 	/** Whether nothing reads `value` before the family returns it. */
 	only(value: number): boolean {
-		const { ir, uses } = this.#analysis;
-		let isTaken = false;
-		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
-			const op = ir.op[uses.users[at]!];
-			if (op === Op.Jump) isTaken = true;
-			else if (op !== Op.Return) return false;
-		}
-		return !isTaken || this.behind(value);
+		const { ir, fates } = this.#analysis;
+		for (const { site, flags } of fates.of(value))
+			if ((flags & Fate.transfer) === 0 && ir.op[site] !== Op.Return) return false;
+		return this.behind(value);
 	}
 
 	/** The same for what the phis that take `value` do with it. */
 	behind(value: number): boolean {
-		const { takerStart, takers } = this.#analysis.takers;
-		this.#read ??= this.#findRead();
-		for (let at = takerStart[value]!; at < takerStart[value + 1]!; at++)
-			if (this.#read.has(takers[at]!)) return false;
-		return true;
-	}
-
-	#findRead(): ReadonlySet<number> {
-		const { ir } = this.#analysis;
-		const read = new Set<number>();
-		if (lacksFamilyFlag(ir, FamilyFlag.phis)) return read;
-		const { uses } = this.#analysis;
-		for (let block = 0; block < ir.blocks; block++)
-			for (let phi = ir.blockStart[block]!; ir.op[phi] === Op.Phi; phi++)
-				for (let at = uses.userStart[phi]!; at < uses.userStart[phi + 1]!; at++) {
-					const op = ir.op[uses.users[at]!];
-					if (op === Op.Jump || op === Op.Return) continue;
+		const { ir, fates, phis } = this.#analysis;
+		const takers = fates.takers(value);
+		if (takers.length === 0) return true;
+		if (this.#read === undefined) {
+			const read = new Set<number>();
+			for (let phi = 0; phi < ir.length; phi++) {
+				if (ir.op[phi] !== Op.Phi) continue;
+				for (const { site, flags } of fates.of(phi)) {
+					if ((flags & Fate.transfer) !== 0 || ir.op[site] === Op.Return) continue;
 					read.add(phi);
 					break;
 				}
-		if (read.size === 0) return read;
-		const { phis } = this.#analysis;
-		for (const phi of read)
-			for (let entry = phis.phiStart[phi]!; entry < phis.phiStart[phi + 1]!; entry++)
-				if (ir.op[phis.phiValues[entry]!] === Op.Phi) read.add(phis.phiValues[entry]!);
-		return read;
+			}
+			for (const phi of read)
+				for (let at = phis.phiStart[phi]!; at < phis.phiStart[phi + 1]!; at++)
+					if (ir.op[phis.phiValues[at]!] === Op.Phi) read.add(phis.phiValues[at]!);
+			this.#read = read;
+		}
+		return takers.every((taker) => ir.op[taker] === Op.Phi && !this.#read!.has(taker));
 	}
 }
 
@@ -2265,52 +2336,24 @@ function fieldsAfterStores(
 	objects: Iterable<number>,
 	fields: Record<string, number>,
 ): Record<string, number> | undefined {
-	const { ir, uses } = analysis;
-	const seen = new Set(objects);
-	for (const object of seen) {
+	const { ir, fates } = analysis;
+	for (const object of objects) {
 		let isTaken = false;
-		for (let at = uses.userStart[object]!; at < uses.userStart[object + 1]!; at++) {
-			const user = uses.users[at]!;
-			switch (ir.op[user]) {
-				case Op.Return:
-					break;
-				case Op.GetNamed:
-				case Op.GetElement: {
-					const name = accessedField(ir, user);
-					if (name === undefined || !Object.hasOwn(fields, name)) return undefined;
-					break;
+		for (const { site, name, flags } of fates.of(object)) {
+			if (ir.op[site] === Op.Return) continue;
+			if (name !== undefined) {
+				if (!Object.hasOwn(fields, name)) return undefined;
+				if ((flags & Fate.write) !== 0) {
+					if (name === "length" && Object.hasOwn(fields, ITERATED)) return undefined;
+					const written =
+						(flags & Fate.helper) === 0 ? ir.c[site]! : ir.operands[ir.b[site]! + 2]!;
+					fields[name]! |= analysis.types[written]!;
 				}
-				case Op.Destructure:
-					if (iteratedFields(ir, user) === undefined) return undefined;
-					break;
-				case Op.SetNamed:
-				case Op.SetNamedSloppy:
-				case Op.SetElement:
-				case Op.SetElementSloppy: {
-					const name = accessedField(ir, user);
-					if (
-						name === undefined ||
-						ir.c[user] === object ||
-						!Object.hasOwn(fields, name) ||
-						(name === "length" && Object.hasOwn(fields, ITERATED))
-					)
-						return undefined;
-					fields[name]! |= analysis.types[ir.c[user]!]!;
-					break;
-				}
-				case Op.Runtime:
-					if (
-						ir.a[user] !== Runtime.defineField ||
-						ir.operands[ir.b[user]! + 2] === object
-					)
-						return undefined;
-					break;
-				case Op.Jump:
-					isTaken = true;
-					break;
-				default:
+			} else if ((flags & Fate.iterates) !== 0) {
+				if (iteratedFields(ir, site) === undefined || !Object.hasOwn(fields, ITERATED))
 					return undefined;
-			}
+			} else if ((flags & Fate.transfer) !== 0) isTaken = true;
+			else return undefined;
 		}
 		if (isTaken && !returns.behind(object)) return undefined;
 	}
@@ -2338,7 +2381,7 @@ function instanceOf(analysis: FamilyAnalysis): Record<string, number> | undefine
 			const name = ir.a[index];
 			if (CONSTRUCTS_PARENT.has(name!)) return undefined;
 			if (name !== Runtime.defineField) continue;
-			const field = stringAt(ir, ir.operands[ir.b[index]! + 1]!);
+			const field = definedFieldName(ir, index);
 			if (field === undefined) return undefined;
 			fields[field] =
 				(fields[field] ?? 0) | analysis.types[ir.operands[ir.b[index]! + 2]!]!;

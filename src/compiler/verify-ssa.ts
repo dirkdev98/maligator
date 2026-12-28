@@ -2,9 +2,10 @@ import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
+	CENSUS_CLASSES,
+	classesOf,
 	isConstant,
 	definesValue,
-	FAMILY_OPCODE_FLAGS,
 	FamilyFlag,
 	GlobalRead,
 	guardedPrefix,
@@ -40,21 +41,14 @@ export class VerificationError extends Error {
 
 const scratch = new Scratch();
 
-const SHAPE_BITS = 4;
-/** Per operation: its `OPERAND_SHAPE`, with its `FamilyFlag` in the bits above that. */
-const TRAITS = Uint16Array.from(
-	OPERAND_SHAPE,
-	(shape, op) => shape | (FAMILY_OPCODE_FLAGS[op]! << SHAPE_BITS),
-);
-
 /**
  * Checks the SSA contract `ir.ts` describes: blocks own contiguous operations with
  * phis first and one terminator last, every operand names an earlier definition
  * that dominates its use, jumps pass one argument per phi of their target, branches
  * and checks never target a block with phis, a checked block throws only at its
  * last operation that is not a constant, an exception is taken only where
- * exceptional edges alone lead, and side-table indices are in range. Returns the dominator
- * tree if it needed one, whose columns last until the next call.
+ * exceptional edges alone lead, side-table indices are in range, and the census counts what is
+ * there. Returns the dominator tree if it needed one, whose columns last until the next call.
  */
 export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	const { length, blocks, blockStart } = ir;
@@ -72,37 +66,29 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 
 	scratch.reset();
 	const phiCount = scratch.int32(blocks);
-	const facts: VerifiedFacts = { flags: 0, phiArguments: 0 };
-	verifyBlocks(ir, phiCount, facts);
+	const census = scratch.int32(FAMILY_FLAGS.length);
+	verifyBlocks(ir, phiCount, census);
 	// One block can't jump, so it dominates all there is.
 	const tree = blocks === 1 ? undefined : dominatorTree(ir, scratch);
 	if (tree !== undefined && tree.reachable !== blocks) failure(ir, "unreachable blocks");
-	verifyOperations(ir, phiCount, tree, facts);
-	if ((facts.flags & FamilyFlag.handlers) !== 0) verifyExceptions(ir, phiCount);
-	verifyFacts(ir, facts);
+	verifyOperations(ir, phiCount, tree, census);
+	if (census[FamilyFlag.handlers] !== 0) verifyExceptions(ir, phiCount);
+	verifyCensus(ir, census);
 	return tree;
 }
 
-interface VerifiedFacts {
-	flags: number;
-	phiArguments: number;
-}
+const FAMILY_FLAGS = Object.entries(FamilyFlag);
 
-function verifyFacts(ir: FamilyIr, found: VerifiedFacts): void {
-	if (ir.flags !== found.flags) {
-		if (!Number.isInteger(ir.flags)) failure(ir, "structural flags are unknown");
-		for (const [name, flag] of Object.entries(FamilyFlag))
-			if ((ir.flags & flag) !== (found.flags & flag))
-				failure(ir, `structural flag ${name} disagrees with the operations`);
-		failure(ir, "structural flags contain unknown bits");
-	}
-	if (ir.phiArguments !== found.phiArguments)
-		failure(ir, "structural phi argument count disagrees with the jumps");
-	let closureSites = 0;
-	if ((found.flags & FamilyFlag.closures) !== 0)
-		for (const code of ir.op) if (code === Op.Closure) closureSites++;
-	if (ir.closureSites !== closureSites)
-		failure(ir, "structural closure site count disagrees with the operations");
+/** Comes last, so that a broken operation is reported as what it is and not as a wrong count. */
+function verifyCensus({ name, census }: FamilyIr, found: Int32Array): void {
+	if (census.length !== FAMILY_FLAGS.length)
+		throw new VerificationError(name, "the census is missing");
+	for (const [counted, flag] of FAMILY_FLAGS)
+		if (census[flag] !== found[flag])
+			throw new VerificationError(
+				name,
+				`the census has ${census[flag]} ${counted} where there are ${found[flag]}`,
+			);
 }
 
 function failure(ir: FamilyIr, message: string): never {
@@ -115,7 +101,7 @@ function inRange(value: number, size: number): boolean {
 }
 
 /** Counts the phis at the start of each block and checks where its last operation leads. */
-function verifyBlocks(ir: FamilyIr, phiCount: Int32Array, facts: VerifiedFacts): void {
+function verifyBlocks(ir: FamilyIr, phiCount: Int32Array, census: Int32Array): void {
 	const { op, a, b, c, blocks, blockStart } = ir;
 	for (let block = 0; block < blocks; block++) {
 		const start = blockStart[block]!;
@@ -124,7 +110,7 @@ function verifyBlocks(ir: FamilyIr, phiCount: Int32Array, facts: VerifiedFacts):
 		let index = start;
 		while (index < end && op[index] === Op.Phi) index++;
 		phiCount[block] = index - start;
-		if (index > start) facts.flags |= FamilyFlag.phis;
+		census[FamilyFlag.phis]! += index - start;
 	}
 	if (phiCount[0] !== 0) failure(ir, "the entry block has a phi");
 	for (let block = 0; block < blocks; block++) {
@@ -139,8 +125,8 @@ function verifyBlocks(ir: FamilyIr, phiCount: Int32Array, facts: VerifiedFacts):
 					ir,
 					`v${last}: ${c[last]} arguments for ${phiCount[target]} phis of block ${target}`,
 				);
-			facts.phiArguments += c[last]!;
-			if (target <= block) facts.flags |= FamilyFlag.loop;
+			census[FamilyFlag.phiArguments]! += c[last]!;
+			if (target <= block) census[FamilyFlag.loop]!++;
 		} else if (code === Op.Branch || code === Op.Check) {
 			const one = b[last]!;
 			const other = c[last]!;
@@ -148,7 +134,8 @@ function verifyBlocks(ir: FamilyIr, phiCount: Int32Array, facts: VerifiedFacts):
 				failure(ir, `v${last}: branch targets ${one}, ${other}`);
 			if (phiCount[one]! > 0 || phiCount[other]! > 0)
 				failure(ir, `v${last}: branch into a block with phis`);
-			if (one <= block || other <= block) facts.flags |= FamilyFlag.loop;
+			if (one <= block) census[FamilyFlag.loop]!++;
+			if (other <= block) census[FamilyFlag.loop]!++;
 		} else if (!isTerminator(code))
 			failure(ir, `block ${block} must end in exactly one terminator (v${last})`);
 	}
@@ -267,7 +254,7 @@ function verifyOperations(
 	ir: FamilyIr,
 	phiCount: Int32Array,
 	tree: DominatorTree | undefined,
-	facts: VerifiedFacts,
+	census: Int32Array,
 ): void {
 	const resumption = resumptionOf(ir);
 	const homes = scratch.int32(ir.length);
@@ -276,13 +263,13 @@ function verifyOperations(
 		const start = ir.blockStart[block]!;
 		const first = start + phiCount[block]!;
 		for (let index = start; index < first; index++) homes[index] = block;
-		verifyBlock(ir, block, first, homes, tree, resumption, facts);
+		verifyBlock(ir, block, first, homes, tree, resumption, census);
 	}
 }
 
 /**
  * Checks the operations of a block from `first`, which follows its phis, and gives them their
- * place in `homes`: the block of each operation so far.
+ * place in `homes`: the block of each operation so far. Counts them in `census`.
  */
 function verifyBlock(
 	ir: FamilyIr,
@@ -291,12 +278,11 @@ function verifyBlock(
 	homes: Int32Array,
 	tree: DominatorTree | undefined,
 	resumption: Resumption,
-	facts: VerifiedFacts,
+	census: Int32Array,
 ): void {
 	const { op, a, b, c, operands, blockStart } = ir;
 	const start = blockStart[block]!;
 	const last = blockStart[block + 1]! - 1;
-	let traits = 0;
 	for (let index = first; index <= last; index++) {
 		homes[index] = block;
 		const code = op[index]!;
@@ -314,8 +300,7 @@ function verifyBlock(
 		const tableB = TABLE_OF_B[code]!;
 		if (tableB !== 0 && !inRange(inB, tableSizes[tableB]!))
 			failure(ir, `v${index}: ${TABLES[tableB]} ${inB} out of range`);
-		const shape = TRAITS[code]!;
-		traits |= shape;
+		const shape = OPERAND_SHAPE[code]!;
 		if ((shape & OperandColumn.a) !== 0 && !isNear(op, inA, start, index))
 			verifyOperand(ir, homes, tree, inA, index, block);
 		if ((shape & OperandColumn.b) !== 0 && !isNear(op, inB, start, index))
@@ -333,8 +318,9 @@ function verifyBlock(
 			}
 		}
 		verifyRule(ir, index, code, inA, inB, inC, resumption);
+		for (let at = classesOf(code, inA); CENSUS_CLASSES[at]! > 0; at++)
+			census[CENSUS_CLASSES[at]!]!++;
 	}
-	facts.flags |= traits >> SHAPE_BITS;
 }
 
 /** Whether an operation before `index` in the block that starts at `start` gives the value. */

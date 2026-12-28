@@ -2,12 +2,12 @@ import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
-import { onlyRefusesNullish } from "./demand.ts";
 import { dominates } from "./dominators.ts";
 import { accessedField, isLiteral, literalNames, writesProperty } from "./fields.ts";
 import {
-	compact,
-	ReadPlaces,
+	FamilyFlag,
+	hasFamilyFlag,
+	hasLiterals,
 	isConstant,
 	mayThrow,
 	Op,
@@ -17,6 +17,7 @@ import {
 import type { FamilyIr, Graph, LiteralProperty, OperandSlot } from "./ir.ts";
 import { propagateConstants } from "./optimize.ts";
 import { makeRecord, takeLiteralsApart } from "./records.ts";
+import { Fate } from "./value-answers.ts";
 
 /**
  * Has a family make the object of a literal where something first needs it to be one, so
@@ -33,7 +34,7 @@ export function makeObjectsLate(
 	{ revisits, growth }: { readonly revisits: OptionalRevisits; readonly growth: Growth },
 ): FamilyIr {
 	// The object has to be left out on one path and made on another.
-	if (ir.blocks === 1 || !ir.op.some(isLiteral)) return ir;
+	if (ir.blocks === 1 || !hasLiterals(ir)) return ir;
 	let analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
 	const late = findLateRecords(analysis, revisits);
 	if (late.length === 0) {
@@ -41,17 +42,16 @@ export function makeObjectsLate(
 		return ir;
 	}
 	const records = new Set<ReadonlyArray<LiteralProperty>>();
-	analysis = analysis.replace(
-		new LateObjects(analysis, late, records).edit(),
-		"control flow",
-	);
-	analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }), "control flow");
-	analysis = analysis.replace(propagateConstants(analysis, { revisits }), "control flow");
+	analysis = analysis.replace(new LateObjects(analysis, late, records).edit());
+	analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }));
+	analysis = analysis.replace(propagateConstants(analysis, { revisits }));
 	const result = analysis.ir;
 	// A record that keeps its own object after all would be one more, not one less.
-	const isKept = result.op.some(
-		(op, at) => op === Op.Object && records.has(result.literals[result.a[at]!]!),
-	);
+	const isKept =
+		hasFamilyFlag(result, FamilyFlag.objects) &&
+		result.op.some(
+			(op, at) => op === Op.Object && records.has(result.literals[result.a[at]!]!),
+		);
 	if (
 		isKept ||
 		result.length - ir.length > growth.operations ||
@@ -94,7 +94,6 @@ function findLateRecords(
 	const found: Array<LateRecord> = [];
 	const first = ir.op.findIndex(isLiteral);
 	if (first < 0) return found;
-	const places = new ReadPlaces(ir);
 	// Each question looks at a block once. More records may have it look again.
 	const payer = () => {
 		const seen = new Set<number>();
@@ -121,7 +120,7 @@ function findLateRecords(
 		const properties = literalNames(ir, literal);
 		if (properties === undefined) continue;
 		const names = [...new Set(properties)];
-		const uses = usesOf(analysis, literal, new Set(names), places);
+		const uses = usesOf(analysis, literal, new Set(names));
 		if (uses === undefined || !isWorthwhile(analysis, literal, uses.needing, asked))
 			continue;
 		const made = followObject(analysis, literal, uses.needing, followed);
@@ -138,27 +137,29 @@ function usesOf(
 	analysis: FamilyAnalysis,
 	literal: number,
 	names: ReadonlySet<string>,
-	places: ReadPlaces,
 ): Pick<LateRecord, "accesses" | "needs" | "needing"> | undefined {
-	const { ir, uses, blockOf } = analysis;
+	const { fates, blockOf } = analysis;
 	const accesses = new Set<number>();
 	const needs = new Map<number, ReadonlyArray<OperandSlot>>();
 	const needing = new Set<number>();
-	for (let at = uses.userStart[literal]!; at < uses.userStart[literal + 1]!; at++) {
-		const user = uses.users[at]!;
-		// The users of a value are in order, once per read.
-		if (needs.has(user)) continue;
-		if (onlyRefusesNullish(ir, user)) continue;
-		if (accessesField(ir, user, literal, names)) {
-			accesses.add(user);
+	const sites = new Map<number, { slots: Array<OperandSlot>; onlyFields: boolean }>();
+	for (const { site, name, flags, slot } of fates.of(literal)) {
+		if ((flags & Fate.nullish) !== 0) continue;
+		let use = sites.get(site);
+		if (use === undefined) sites.set(site, (use = { slots: [], onlyFields: true }));
+		use.slots.push(slot);
+		use.onlyFields &&=
+			name !== undefined && (flags & Fate.helper) === 0 && names.has(name);
+	}
+	for (const [site, { slots, onlyFields }] of sites) {
+		if (onlyFields) {
+			accesses.add(site);
 			continue;
 		}
-		const block = blockOf[user]!;
-		if (block === blockOf[literal] || !canMakeBefore(analysis, user, block))
+		const block = blockOf[site]!;
+		if (block === blockOf[literal] || !canMakeBefore(analysis, site, block))
 			return undefined;
-		const slots: Array<OperandSlot> = [];
-		places.forEach(user, literal, (slot) => slots.push(slot));
-		needs.set(user, slots);
+		needs.set(site, slots);
 		needing.add(block);
 	}
 	return needs.size === 0 ? undefined : { accesses, needs, needing };
@@ -184,25 +185,22 @@ export function lateUse(
 	revisits: OptionalRevisits | undefined,
 	takes: (call: number) => boolean,
 ): LateUse | undefined {
-	const { ir, uses, blockOf } = analysis;
+	const { ir, fates, blockOf } = analysis;
 	const names = new Set<string>();
 	const calls = new Set<number>();
 	const needing = new Set<number>();
-	for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
-		const user = uses.users[at]!;
-		const op = ir.op[user]!;
-		if (op === Op.Jump) return undefined;
-		const name = accessedField(ir, user);
-		if (name !== undefined && !writesProperty(op)) names.add(name);
-		else if (onlyRefusesNullish(ir, user)) continue;
-		else if (op === Op.Call && (calls.has(user) || takes(user))) calls.add(user);
+	for (const { site, flags, name } of fates.of(value)) {
+		if ((flags & Fate.transfer) !== 0) return undefined;
+		if (name !== undefined && (flags & (Fate.write | Fate.helper)) === 0) names.add(name);
+		else if ((flags & Fate.nullish) !== 0) continue;
+		else if (ir.op[site] === Op.Call && (calls.has(site) || takes(site))) calls.add(site);
 		else if (
-			writesProperty(op) ||
-			blockOf[user] === blockOf[value] ||
-			!canMakeBefore(analysis, user, blockOf[user]!)
+			writesProperty(ir.op[site]!) ||
+			blockOf[site] === blockOf[value] ||
+			!canMakeBefore(analysis, site, blockOf[site]!)
 		)
 			return undefined;
-		else needing.add(blockOf[user]!);
+		else needing.add(blockOf[site]!);
 	}
 	if (needing.size === 0 || calls.size + names.size === 0) return undefined;
 	// Its own block is where most of the uses above are.
@@ -215,16 +213,6 @@ export function lateUse(
 		if (made?.get(block) !== Made.no || needing.has(block)) return undefined;
 	}
 	return { names: [...names], calls };
-}
-
-function accessesField(
-	ir: FamilyIr,
-	user: number,
-	literal: number,
-	names: ReadonlySet<string>,
-): boolean {
-	const name = accessedField(ir, user);
-	return name !== undefined && ir.a[user] === literal && names.has(name);
 }
 
 /**
@@ -389,7 +377,7 @@ class LateObjects {
 			c[jump] = passed.length;
 			for (const value of passed) operands.push(value);
 		}
-		return compact(this.#graph);
+		return this.#analysis.layOut(this.#graph);
 	}
 
 	#operation(op: number, position: number, a = 0, b = 0, c = 0): number {

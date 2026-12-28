@@ -2,23 +2,24 @@ import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
 import { BUILTINS, builtinOf } from "./builtins.ts";
 import { Demands, onlyRefusesNullish } from "./demand.ts";
-import type { DominatorTree } from "./dominators.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import { isLiteral } from "./fields.ts";
 import {
-	compact,
 	definesValue,
 	FamilyFlag,
 	familyIr,
 	forEachValueOperand,
 	GlobalRead,
 	hasFamilyFlag,
+	hasLiterals,
 	isBinary,
 	isComparison,
 	isTerminator,
+	lacksFamilyFlag,
 	literalCodeUnit,
 	mayThrow,
 	Op,
+	recounted,
 	SHORT_LIST,
 	toGraph,
 } from "./ir.ts";
@@ -37,8 +38,6 @@ export interface OptimizeOptions {
 	readonly constants?: ReadonlyArray<ConstantValue>;
 	/** What earlier passes left of the family's; all of it when this is its first. */
 	readonly revisits?: OptionalRevisits;
-	/** What the verifier just made for the family, if it did. */
-	readonly dominators?: DominatorTree | undefined;
 }
 
 const TOP = 0;
@@ -58,21 +57,15 @@ const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
  */
 export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
-	let analysis = FamilyAnalysis.begin(
-		ir,
-		"optimize",
-		options.revisits,
-		options.dominators,
-	);
+	let analysis = FamilyAnalysis.begin(ir, "optimize", options.revisits);
 	for (const pass of [
 		takeLiteralsApart,
 		propagateConstants,
 		fuseMathCalls,
 		fuseCodeUnits,
 	])
-		analysis = analysis.replace(pass(analysis, options), "control flow");
-	// Enumeration rewrites pass the same reads in the same order, in one list.
-	analysis = analysis.replace(countEnumerations(analysis, options), "values");
+		analysis = analysis.replace(pass(analysis, options));
+	analysis = countEnumerations(analysis, options);
 	analysis.handOver();
 	return analysis.ir;
 }
@@ -345,7 +338,8 @@ function rewrite(
 
 	// A numeric substitution needs no prefix check if all preceding parts are bounded.
 	const templateLengthBounds = new Map<number, number>();
-	for (let index = 0; index < ir.length; index++) {
+	const searched = hasFamilyFlag(ir, FamilyFlag.runtime) ? ir.length : 0;
+	for (let index = 0; index < searched; index++) {
 		if (ir.op[index] !== Op.Runtime || RUNTIME[ir.a[index]!]!.name !== "templateLength")
 			continue;
 		const start = ir.b[index]!;
@@ -493,7 +487,7 @@ function rewrite(
 	// What kept the object of a record may be in a block that no longer runs.
 	const folds = executable.includes(0) || taken.some((edge) => edge !== Taken.either);
 	const records =
-		folds && ir.op.some(isLiteral)
+		folds && hasLiterals(ir)
 			? takeFoldedApart(
 					analysis,
 					graph,
@@ -600,7 +594,7 @@ function rewrite(
 	// Small functions often have nothing to fold, and laying one out costs more than a look.
 	return records === undefined && !live.includes(0) && isUntouched(ir, graph, forward)
 		? ir
-		: compact(graph, find);
+		: analysis.layOut(graph, find);
 }
 
 /**
@@ -681,7 +675,7 @@ function convertsSilently(analysis: FamilyAnalysis, value: number): boolean {
 function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 	const { ir } = analysis;
 	const mathName = ir.names.indexOf("Math");
-	if (mathName < 0 || !ir.op.includes(Op.CallMethod)) return ir;
+	if (mathName < 0 || lacksFamilyFlag(ir, FamilyFlag.methodCalls)) return ir;
 	const block = analysis.blockOf;
 	const readCount = (value: number) => {
 		const { userStart } = analysis.uses;
@@ -734,7 +728,11 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 	}
 	for (let index = 0; index < graph.blocks.length; index++)
 		graph.blocks[index] = graph.blocks[index]!.filter((op) => !removed.has(op));
-	return compact(graph);
+	return analysis.layOut(
+		graph,
+		undefined,
+		fused.map(({ call }) => call),
+	);
 }
 
 /**
@@ -749,7 +747,11 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
  */
 function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
 	const { ir } = analysis;
-	if (!ir.op.includes(Op.GetElement)) return ir;
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.elementReads) ||
+		lacksFamilyFlag(ir, FamilyFlag.strictEquality)
+	)
+		return ir;
 	const awaits = hasFamilyFlag(ir, FamilyFlag.await);
 	let suspends: ReturnType<typeof suspensionBetween> | undefined;
 	const comparisons = new Map<number, Array<{ index: number; unit: number }>>();
@@ -799,7 +801,11 @@ function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
 			graph.c[index] = unit;
 		}
 	}
-	return compact(graph);
+	return analysis.layOut(
+		graph,
+		undefined,
+		[...comparisons].flatMap(([read, uses]) => [read, ...uses.map(({ index }) => index)]),
+	);
 }
 
 const COUNTED_CALL = runtime("countedCall");
@@ -815,11 +821,16 @@ const GET_ITERATOR = runtime("getIterator");
 function countEnumerations(
 	analysis: FamilyAnalysis,
 	{ revisits }: { readonly revisits: OptionalRevisits },
-): FamilyIr {
+): FamilyAnalysis {
 	const { ir } = analysis;
 	const { names } = ir;
 	const object = names.indexOf("Object");
-	if (object < 0 || !(names.includes("keys") || names.includes("values"))) return ir;
+	if (
+		object < 0 ||
+		!(names.includes("keys") || names.includes("values")) ||
+		lacksFamilyFlag(ir, FamilyFlag.methodCalls)
+	)
+		return analysis;
 	// Code that runs between the call and the iterator could change what iterating does.
 	const iteratedAtOnce = (call: number) =>
 		ir.op[call + 1] === Op.Runtime &&
@@ -850,7 +861,7 @@ function countEnumerations(
 		if (demanded?.length === 1 && demanded[0] === "length")
 			changed.push([call, COUNTED_CALL]);
 	}
-	if (changed.length === 0) return ir;
+	if (changed.length === 0) return analysis;
 	const op = ir.op.slice();
 	const a = ir.a.slice();
 	const b = ir.b.slice();
@@ -864,7 +875,14 @@ function countEnumerations(
 		c[call] = 3;
 		operands.push(ir.a[call]!, ir.operands[start]!, ir.operands[start + 1]!);
 	}
-	return familyIr(ir, { ...ir, op, a, b, c, operands: Int32Array.from(operands) }, ir);
+	const calls = changed.map(([call]) => call);
+	const counted = familyIr(
+		ir,
+		{ ...ir, op, a, b, c, operands: Int32Array.from(operands) },
+		recounted(ir, op, a, calls),
+	);
+	// Each call passes the same reads in the same order, now in one list.
+	return analysis.replace(counted, "values", calls);
 }
 
 /** Whether a path from `value` to its use at `user` passes a suspension. */

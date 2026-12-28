@@ -8,7 +8,7 @@ import type { AnalysisReport } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import { familyInputs } from "../../src/compiler/facts.ts";
-import { Op } from "../../src/compiler/ir.ts";
+import { hasLoop, Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import type { AllocationMode } from "../../src/compiler/regalloc.ts";
@@ -53,6 +53,22 @@ function passedOnce(ir: FamilyIr): number {
 	return passed;
 }
 
+/** What solving `types` looks at before it evaluates any operation a second time. */
+function visitsOnce(ir: FamilyIr, widens: boolean): number {
+	const isResumable = ir.op[0] === Op.Resuming;
+	const inOrder = ir.length + passedOnce(ir);
+	// Every value comes before what takes it, so there is nothing to look for.
+	if (!isResumable && !hasLoop(ir)) return inOrder;
+	// A resumable body is also searched for what it saves and for what it restores.
+	const saved = isResumable ? 2 * ir.length : 0;
+	// The list is cleared, a bit per operation and one per word of those, and found empty.
+	const words = Math.ceil(ir.length / 32);
+	const emptyList = words + 2 * Math.ceil(words / 32) + 1;
+	const column = Math.ceil(ir.length / 4);
+	// Types that widen do so in a copy of what the pass in order found.
+	return inOrder + saved + ir.blocks + emptyList + (widens ? 2 : 1) * column;
+}
+
 function solve(ir: FamilyIr): Solved {
 	const reports: Array<AnalysisReport> = [];
 	observeAnalyses((report) => reports.push(report));
@@ -61,18 +77,8 @@ function solve(ir: FamilyIr): Solved {
 		const types = analysis.types.slice();
 		const speculativeTypes = analysis.speculativeTypes.slice();
 		analysis.finish();
-		// A resumable body is also searched for what it saves and for what it restores.
-		const walks = ir.op[0] === Op.Resuming ? 3 : 1;
-		// The list is cleared, a bit per operation and one per word of those, and found empty.
-		const words = Math.ceil(ir.length / 32);
-		const emptyList = words + 2 * Math.ceil(words / 32) + 1;
-		const arriving = Math.ceil(ir.length / 4);
-		const once = walks * ir.length + ir.blocks + passedOnce(ir) + emptyList + arriving;
-		return {
-			types,
-			speculativeTypes,
-			revisits: reports[0]!.questions.types.visits - once,
-		};
+		const { visits, revisits } = reports[0]!.questions.types;
+		return { types, speculativeTypes, revisits: visits - visitsOnce(ir, revisits > 0) };
 	} finally {
 		observeAnalyses(undefined);
 	}
@@ -496,7 +502,6 @@ describe("the bounds of int32 values", () => {
 					if (key === "blockOf") return watched(target.blockOf, look);
 					if (key === "phis")
 						return { phiStart, phiJumps, phiValues: watched(phiValues, look) };
-					if (key === "record") return target.record.bind(target);
 					return Reflect.get(target, key, target);
 				},
 			});

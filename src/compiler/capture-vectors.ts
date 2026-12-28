@@ -1,16 +1,17 @@
 import { FamilyAnalysis, homeOf } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
 import {
-	compact,
+	countOf,
 	FamilyFlag,
 	familyIr,
 	hasFamilyFlag,
+	lacksFamilyFlag,
 	Op,
 	toGraph,
 	visitClosures,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { findLoops, isInLoopOf } from "./loops.ts";
+import { isInLoopOf } from "./loops.ts";
 
 /** How many vectors that were there before are tried for a closure. */
 const MAX_TRIED = 8;
@@ -31,7 +32,7 @@ interface Vector {
  * the functions of a coroutine only share one where none can come between them.
  */
 export function shareVectors(ir: FamilyIr): FamilyIr {
-	if (ir.vectors.length < 2) return ir;
+	if (ir.vectors.length < 2 || countOf(ir, FamilyFlag.captureStores) < 2) return ir;
 	const vectors = new Map<number, Vector>();
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.CaptureStore) {
@@ -42,8 +43,7 @@ export function shareVectors(ir: FamilyIr): FamilyIr {
 		}
 	if (vectors.size < 2) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
-	const { blockOf, dominators } = analysis;
-	const loops = findLoops(analysis);
+	const { blockOf, dominators, loops } = analysis;
 	const stretches = hasFamilyFlag(ir, FamilyFlag.await)
 		? stretchesOf(analysis)
 		: undefined;
@@ -110,11 +110,17 @@ export function shareVectors(ir: FamilyIr): FamilyIr {
 		});
 		body.splice(0, body.length, ...left);
 	}
-	for (const { made, values } of new Set(homes.values()))
+	const grown = new Set(homes.values());
+	for (const { made, values } of grown)
 		graph.a[made] =
 			graph.vectors.push([...values.keys()].map((binding) => ir.bindings[binding]!)) - 1;
-	analysis.finish("control flow");
-	return compact(graph, (value) => homes.get(value)?.made ?? value);
+	const shared = analysis.layOut(
+		graph,
+		(value) => homes.get(value)?.made ?? value,
+		[...grown].map(({ made }) => made),
+	);
+	analysis.replace(shared).handOver();
+	return shared;
 }
 
 /**
@@ -157,6 +163,7 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 			throw new Error(`${name} is made over different vectors`);
 		vectorOf.set(name, vector);
 		const closure = families.get(name)!;
+		if (lacksFamilyFlag(closure, FamilyFlag.captureReads)) return;
 		for (let at = 0; at < closure.length; at++)
 			if (closure.op[at] === Op.CaptureRead)
 				read[vector]!.add(closure.bindings[closure.a[at]!]!);
@@ -167,6 +174,7 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 	replace(families, ir, familyIr(ir, { ...ir, vectors }, ir));
 	for (const [name, vector] of vectorOf) {
 		const closure = families.get(name)!;
+		if (lacksFamilyFlag(closure, FamilyFlag.captureReads)) continue;
 		const b = closure.b.slice();
 		for (let index = 0; index < closure.length; index++) {
 			if (closure.op[index] !== Op.CaptureRead) continue;
@@ -179,7 +187,7 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 }
 
 function replace(families: Map<string, FamilyIr>, from: FamilyIr, to: FamilyIr): void {
-	// Slot numbers and vector metadata can affect values but take no SSA operands.
-	FamilyAnalysis.revise(from, to, "values");
+	// A slot only says where the value of a binding is, so no operation gives another one.
+	FamilyAnalysis.revise(from, to, "values", []);
 	families.set(to.name, to);
 }

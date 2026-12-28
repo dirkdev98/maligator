@@ -1,7 +1,6 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { hasLoop, isComparison, Op } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import { FamilyFlag, hasLoop, isComparison, lacksFamilyFlag, Op } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { mirrored, Relation, relations } from "./types.ts";
@@ -91,64 +90,44 @@ function isNoView(op: number): boolean {
 	}
 }
 
-/**
- * Per block: 1 when it lies between the header of a loop and the last block that jumps back
- * to it. Blocks are in reverse postorder, so every block of a loop does, however it is entered.
- */
-export function repeatedBlocks(
-	analysis: FamilyAnalysis,
+/** Per operation of code that runs once: 1 unless the operation is in a loop. */
+export function operationsRunOnce(
+	{ ir, repeats }: Pick<FamilyAnalysis, "ir" | "repeats">,
 	alloc: Allocator = fresh,
 ): Uint8Array {
-	const { ir } = analysis;
-	const repeats = alloc.uint8(ir.blocks);
-	if (!hasLoop(ir)) return repeats;
-	const { predecessorStart, predecessors } = analysis.predecessors;
-	for (let block = 0, last = -1; block < ir.blocks; block++) {
-		const end = predecessorStart[block + 1]!;
-		// Predecessors are in order, so the last one is the furthest that jumps back.
-		if (end > predecessorStart[block]!) last = Math.max(last, predecessors[end - 1]!);
-		if (block <= last) repeats[block] = 1;
-	}
-	return repeats;
-}
-
-/** Per operation of code that runs once: 1 unless the operation is in a loop. */
-export function operationsRunOnce(ir: FamilyIr, alloc: Allocator): Uint8Array {
 	const once = alloc.uint8(ir.length);
-	if (!hasLoop(ir)) return once.fill(1);
-	// In reverse postorder a loop is between its header and the last block that jumps back.
-	let header = ir.blocks;
-	for (let block = ir.blocks - 1; block >= 0; block--) {
-		const end = ir.blockStart[block + 1]!;
-		const last = end - 1;
-		const op = ir.op[last];
-		if (op === Op.Jump)
-			header = Math.min(header, ir.a[last]! <= block ? ir.a[last]! : header);
-		else if (op === Op.Branch || op === Op.Check)
-			for (const to of [ir.b[last]!, ir.c[last]!])
-				if (to <= block) header = Math.min(header, to);
-		if (block < header) once.fill(1, ir.blockStart[block], end);
-	}
+	for (let block = 0; block < ir.blocks; block++)
+		if (repeats[block] === 0)
+			once.fill(1, ir.blockStart[block], ir.blockStart[block + 1]);
 	return once;
 }
 
 /**
- * The natural loops of a family. `innermost` and `parent` hold one more than a header's
- * block, or 0: per block, for the smallest loop it is in, a header's own included, and
- * per header, for the loop around that. The loops are numbered so that a loop and those
- * inside it are the numbers from its header's `start` up to its `end`.
+ * What a family runs again. Its natural loops are a forest: `innermost` and `parent` hold one
+ * more than a header's block, or 0: per block, for the smallest loop it is in, a header's own
+ * included, and per header, for the loop around that. The loops are numbered so that a loop
+ * and those inside it are the numbers from its header's `start` up to its `end`.
+ *
+ * A cycle that can be entered in more than one place, as a resumption does, is no loop of the
+ * forest. `repeats` has those as well, so whoever has to know that code runs once asks that.
  */
 export interface Loops {
 	readonly innermost: Int32Array;
 	readonly parent: Int32Array;
 	readonly start: Int32Array;
 	readonly end: Int32Array;
+	/**
+	 * Per block: 1 when it lies between a block that something jumps back to and the last
+	 * block that does. Blocks are in reverse postorder, so every block of a cycle does.
+	 */
+	readonly repeats: Uint8Array;
 }
 
 /**
- * Finds each block's loops from the innermost header out. A header dominates its loop,
- * so whatever runs in it has passed the header, and before that an edge that entered.
- * A cycle that can be entered elsewhere, as a resumption does, is no loop here.
+ * Finds what a family runs again, or nothing when no edge leads back. Whoever needs that asks
+ * its `FamilyAnalysis`. Finds each block's loops from the innermost header out. A header
+ * dominates its loop, so whatever runs in it has passed the header, and before that an edge
+ * that entered.
  */
 export function findLoops(
 	analysis: FamilyAnalysis,
@@ -157,23 +136,29 @@ export function findLoops(
 	const { ir } = analysis;
 	if (!hasLoop(ir)) return undefined;
 	const { predecessorStart, predecessors } = analysis.predecessors;
-	let found: Loops | undefined;
+	const { dominators } = analysis;
+	const found: Loops = {
+		innermost: alloc.int32(ir.blocks),
+		parent: alloc.int32(ir.blocks),
+		start: alloc.int32(ir.blocks),
+		end: alloc.int32(ir.blocks),
+		repeats: alloc.uint8(ir.blocks),
+	};
+	const { innermost, parent, start: outer, repeats } = found;
+	for (let block = 0, last = -1; block < ir.blocks; block++) {
+		const end = predecessorStart[block + 1]!;
+		// Predecessors are in order, so the last one is the furthest that jumps back.
+		if (end > predecessorStart[block]!) last = Math.max(last, predecessors[end - 1]!);
+		if (block <= last) repeats[block] = 1;
+	}
 	const pending: Array<number> = [];
 	for (let header = ir.blocks - 1; header >= 0; header--) {
 		for (let at = predecessorStart[header]!; at < predecessorStart[header + 1]!; at++) {
 			const from = predecessors[at]!;
 			// Blocks are in reverse postorder, so only a back edge comes from a later one.
-			if (from >= header && dominates(analysis.dominators, header, from))
-				pending.push(from);
+			if (from >= header && dominates(dominators, header, from)) pending.push(from);
 		}
 		if (pending.length === 0) continue;
-		found ??= {
-			innermost: alloc.int32(ir.blocks),
-			parent: alloc.int32(ir.blocks),
-			start: alloc.int32(ir.blocks),
-			end: alloc.int32(ir.blocks),
-		};
-		const { innermost, parent, start: outer } = found;
 		innermost[header] = header + 1;
 		while (pending.length > 0) {
 			const block = pending.pop()!;
@@ -194,8 +179,50 @@ export function findLoops(
 				pending.push(predecessors[at]!);
 		}
 	}
-	if (found !== undefined) numberLoops(found);
+	numberLoops(found);
 	return found;
+}
+
+/**
+ * How deep each block is nested, counted by the edges that lead back: a block is one deeper
+ * for each of them that it lies on a way to. That counts a cycle with several entries, which
+ * the forest leaves out, and a loop that goes on from two places twice.
+ */
+export function loopDepths(
+	analysis: Pick<FamilyAnalysis, "ir" | "predecessors">,
+	alloc: Allocator = fresh,
+): Int32Array {
+	const { ir } = analysis;
+	const depth = alloc.int32(ir.blocks);
+	if (!hasLoop(ir)) return depth;
+	const { predecessorStart, predecessors } = analysis.predecessors;
+	const mark = alloc.int32(ir.blocks).fill(-1);
+	const stack: Array<number> = [];
+	let loop = 0;
+	for (let latch = 0; latch < ir.blocks; latch++) {
+		const last = ir.blockStart[latch + 1]! - 1;
+		const op = ir.op[last]!;
+		const targets = op === Op.Jump ? 1 : op === Op.Branch || op === Op.Check ? 2 : 0;
+		for (let target = 0; target < targets; target++) {
+			const header =
+				target === 0 ? (op === Op.Jump ? ir.a[last]! : ir.b[last]!) : ir.c[last]!;
+			// Blocks are in reverse postorder, so only a back edge targets an earlier block.
+			if (header > latch) continue;
+			mark[header] = loop;
+			depth[header]!++;
+			stack.push(latch);
+			while (stack.length > 0) {
+				const block = stack.pop()!;
+				if (mark[block] === loop) continue;
+				mark[block] = loop;
+				depth[block]!++;
+				for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++)
+					stack.push(predecessors[at]!);
+			}
+			loop++;
+		}
+	}
+	return depth;
 }
 
 /** Whether `block` is in the innermost loop around `other`, which any block is without one. */
@@ -257,10 +284,17 @@ export function analyzeLoopChecks(
 	const checks = () => ({ count, proofOf, header, receiver, limit, extra, steps });
 	const isAccess = (index: number) =>
 		isElementAccess(op[index]!) || readsViewLength(ir, index);
-	// Most families have no access or no loop, and ask nothing further.
+	// Most families have no loop or no access, and ask nothing further.
+	if (
+		!hasLoop(ir) ||
+		(lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
+			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
+			lacksFamilyFlag(ir, FamilyFlag.namedReads))
+	)
+		return checks();
 	let first = 0;
 	while (first < length && !isAccess(first)) first++;
-	const loops = first < length ? findLoops(analysis, alloc) : undefined;
+	const loops = first < length ? analysis.loops : undefined;
 	if (loops === undefined) return checks();
 	const { innermost, parent, start, end } = loops;
 	const { blockOf, dominators } = analysis;

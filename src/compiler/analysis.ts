@@ -3,7 +3,9 @@ import type { DominatorTree } from "./dominators.ts";
 import {
 	blockOf,
 	CALLBACK_POSITIONS,
+	compact,
 	COPIED_POSITIONS,
+	definesValue,
 	FamilyFlag,
 	familyIr,
 	hasFamilyFlag,
@@ -18,38 +20,84 @@ import {
 	NO_SOURCE,
 	observeStructuralSkips,
 	Op,
+	rewrittenOperations,
+	sameEdges,
 } from "./ir.ts";
-import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
+import type {
+	FamilyIr,
+	Graph,
+	PhiIndex,
+	PredecessorIndex,
+	TakerIndex,
+	UseIndex,
+} from "./ir.ts";
 import { LIMITS, shareOf } from "./limits.ts";
 import type { LimitsProfile } from "./limits.ts";
-import { analyzeLoopChecks, repeatedBlocks } from "./loops.ts";
-import type { LoopChecks } from "./loops.ts";
-import { Scratch } from "./scratch.ts";
+import { liveness } from "./liveness.ts";
+import type { Liveness } from "./liveness.ts";
+import { analyzeLoopChecks, findLoops } from "./loops.ts";
+import type { LoopChecks, Loops } from "./loops.ts";
+import { fresh, Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
-import { inferTypes, guessesResults, noWork } from "./types.ts";
-import type { SolverWork } from "./types.ts";
+import { analyzeInt32, guessesResults, inferInt32, noWork, solveTypes } from "./types.ts";
+import type { Int32Facts, SolvedTypes, SolverWork } from "./types.ts";
+import { buildValueFates, buildValueSources } from "./value-answers.ts";
+import type { ValueFates, ValueSources } from "./value-answers.ts";
+import { ANY } from "./value-types.ts";
+import { verifySsa } from "./verify-ssa.ts";
 
-/** What a pass can ask about a family. */
-export type Question =
-	| "phis"
-	| "uses"
-	| "takers"
-	| "blocks"
-	| "predecessors"
-	| "dominators"
-	/** Which blocks a loop may run again. */
-	| "repeats"
-	| "loopChecks"
+/** What a pass can ask about a family, with what each answer is. */
+interface AnswerTypes {
+	phis: PhiIndex;
+	uses: UseIndex;
+	takers: TakerIndex;
+	/** The block of each operation. */
+	blocks: Int32Array;
+	predecessors: PredecessorIndex;
+	dominators: DominatorTree;
+	loops: Loops;
+	loopChecks: LoopChecks;
+	/** Where each value that isn't a constant is live, whatever register it may get. */
+	liveness: Liveness;
+	/** Where each value comes from. */
+	sources: ValueSources;
+	/** What happens to each value. */
+	fates: ValueFates;
 	/** The types that hold whatever `Math` calls return. */
-	| "types"
+	types: SolvedTypes;
 	/** The types that hold while every `MathCall` and guarded callee is the one expected. */
-	| "speculativeTypes"
-	/** Which Numbers to keep as int32, and their bounds. Code generation solves both itself. */
-	| OwnQuestion;
+	speculativeTypes: SolvedTypes;
+	/** Which Numbers to keep as int32. */
+	int32: SolvedInt32;
+	/** Their bounds, as the exits that each needs. */
+	ranges: SolvedRanges;
+}
 
-type OwnQuestion = "int32" | "ranges";
+export type Question = keyof AnswerTypes;
 
 type TypeQuestion = "types" | "speculativeTypes";
+
+/** The questions whose answer a quota pays for, which `FamilyAnalysis` has a method for each. */
+type SolvedQuestion = TypeQuestion | "int32" | "ranges";
+
+function isTypeQuestion(question: Question): question is TypeQuestion {
+	return question === "types" || question === "speculativeTypes";
+}
+
+interface SolvedInt32 {
+	readonly values: Uint8Array;
+	/** What solving it takes from a quota that has as much. */
+	readonly revisits: number;
+}
+
+interface SolvedRanges {
+	readonly facts: Int32Facts;
+	readonly revisits: number;
+	/** What the quota had left when the solve began. */
+	readonly quota: number;
+	/** Whether that was enough, so that any larger one gives the same. */
+	readonly finished: boolean;
+}
 
 /** Which part of the compiler works on a revision. */
 export type AnalysisConsumer =
@@ -70,21 +118,37 @@ export type AnalysisConsumer =
 export type AnswerLoss = "replaced" | "cancelled" | "finished" | "evicted" | "too wide";
 
 /**
- * What a rewrite changed. Operand edits with fixed jump arguments and saved
- * values keep the phi and taker indexes. Edits to those transfers keep the CFG.
+ * What a rewrite changed, each reason including those before it. Up to `transfers` every
+ * operation keeps its ID and every edge stays.
  */
 export type RewriteReason =
+	/** Source positions, and what no question looks at. */
 	| "positions"
+	/** What some operations do with the operands they had, or the kinds they give. */
 	| "values"
+	/** Which values some operations read, but not what a jump passes or a suspension saves. */
 	| "operands"
+	/** Those as well. */
 	| "transfers"
+	/** A graph of the revision was laid out, so that every operation may have another ID. */
+	| "layout"
+	/** Anything. */
 	| "control flow";
+
+/** What a pass can say of a family that it made by itself. */
+export type InPlaceReason = Exclude<RewriteReason, "layout">;
 
 export interface AnalysisCounters {
 	readonly scansSkipped: Readonly<Partial<Record<FamilyFlag, number>>>;
 	readonly indexBuilds: Readonly<Partial<Record<Question, number>>>;
 	readonly reused: Readonly<Partial<Record<Question, number>>>;
 	readonly invalidations: Readonly<Partial<Record<RewriteReason, number>>>;
+	/** The answers that rewrites dropped, per question and reason. */
+	readonly lost: Readonly<
+		Partial<Record<Question, Readonly<Partial<Record<RewriteReason, number>>>>>
+	>;
+	/** The solves that went on from what was left of an earlier one. */
+	readonly restarts: Readonly<Partial<Record<Question, number>>>;
 }
 
 export interface QuestionCounts {
@@ -125,6 +189,8 @@ let counters:
 			indexBuilds: Partial<Record<Question, number>>;
 			reused: Partial<Record<Question, number>>;
 			invalidations: Partial<Record<RewriteReason, number>>;
+			lost: Partial<Record<Question, Partial<Record<RewriteReason, number>>>>;
+			restarts: Partial<Record<Question, number>>;
 	  }
 	| undefined;
 
@@ -148,7 +214,14 @@ export function observeAnalyses(
 	counters =
 		observe === undefined
 			? undefined
-			: { scansSkipped: {}, indexBuilds: {}, reused: {}, invalidations: {} };
+			: {
+					scansSkipped: {},
+					indexBuilds: {},
+					reused: {},
+					invalidations: {},
+					lost: {},
+					restarts: {},
+				};
 	observeStructuralSkips(
 		observe === undefined ? undefined : (flag) => count(counters?.scansSkipped, flag),
 	);
@@ -180,20 +253,9 @@ function openDiary(
 	});
 	return {
 		observe,
-		questions: {
-			phis: none(),
-			uses: none(),
-			takers: none(),
-			blocks: none(),
-			predecessors: none(),
-			dominators: none(),
-			repeats: none(),
-			loopChecks: none(),
-			types: none(),
-			speculativeTypes: none(),
-			int32: none(),
-			ranges: none(),
-		},
+		questions: Object.fromEntries(
+			QUESTION_NAMES.map((question) => [question, none()]),
+		) as Record<Question, QuestionCounts>,
 		lost: new Map(lost),
 		rebuilt: undefined,
 	};
@@ -206,18 +268,315 @@ function openDiary(
 const buffer = new Scratch();
 let live: FamilyAnalysis | undefined;
 
+/** What computing an answer took, as `QuestionCounts` has it. */
+interface Cost {
+	visits: number;
+	bytes: number;
+}
+
+/** What a rewrite did to a revision, for the rule that says what is left of an answer. */
+interface Change {
+	readonly reason: RewriteReason;
+	readonly from: FamilyIr;
+	readonly to: FamilyIr;
+	/** Whether both have the same blocks with the same edges between them. */
+	readonly keepsEdges: boolean;
+	/** For a new layout: the new ID of each operation, or -1 for one that is gone. */
+	readonly places: Int32Array | undefined;
+	/**
+	 * The operations, as the new revision numbers them, that may give something else for the
+	 * same kinds of operands or that read another value. Undefined when nobody can tell.
+	 */
+	readonly changed: () => ReadonlyArray<number> | undefined;
+	/** For columns that don't have to last longer than the analysis that ends. */
+	readonly alloc: Allocator;
+}
+
+type Column = <View extends Int32Array | Uint8Array | Float64Array>(view: View) => View;
+
+/** All there is to one question. */
+interface Rule<Answer> {
+	/** Computes the answer from the revision and what it asks about that itself. */
+	build(analysis: FamilyAnalysis, alloc: Allocator, cost: Cost): Answer;
+	/** The answer with `column` applied to each typed array in it, always in the same order. */
+	copy(answer: Answer, column: Column): Answer;
+	/** What still holds after a rewrite: the answer, a part to go on from, or undefined. */
+	keep(answer: Answer, change: Change): Answer | undefined;
+	/** For an answer that has storage of its own, which `copy` then leaves as it is. */
+	readonly owns?: {
+		bytes(answer: Answer): number;
+		/** All that it says of one value, for the checked configuration to compare. */
+		about(answer: Answer, value: number): unknown;
+	};
+}
+
+const keepIndex = <Answer>(answer: Answer, { reason }: Change): Answer | undefined =>
+	reason === "positions" || reason === "values" ? answer : undefined;
+
+const keepTransfers = <Answer>(answer: Answer, change: Change): Answer | undefined =>
+	change.reason === "operands" ? answer : keepIndex(answer, change);
+
+const keepEdges = <Answer>(answer: Answer, { keepsEdges }: Change): Answer | undefined =>
+	keepsEdges ? answer : undefined;
+
+const keepAll = <Answer>(answer: Answer, { reason }: Change): Answer | undefined =>
+	reason === "positions" ? answer : undefined;
+
+/** A question that is solved with a quota has its own way to an answer. */
+function hasQuota(): never {
+	throw new Error("this question is asked with a quota");
+}
+
+/**
+ * Every question about a family. The entry of one has all that the compiler knows about it:
+ * how to compute an answer, which columns to copy when that has to outlast the worker's
+ * buffer, and what a rewrite leaves of it.
+ */
+const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
+	phis: {
+		build({ ir }, alloc, cost) {
+			const phis = indexPhis(ir, alloc, cost);
+			cost.bytes += phiBytes(phis);
+			return phis;
+		},
+		copy: ({ phiStart, phiValues, phiJumps }, column) => ({
+			phiStart: column(phiStart),
+			phiValues: column(phiValues),
+			phiJumps: column(phiJumps),
+		}),
+		keep: keepTransfers,
+	},
+	uses: {
+		build({ ir }, alloc, cost) {
+			const uses = indexUses(ir, alloc);
+			cost.visits += 3 * ir.length;
+			cost.bytes += uses.userStart.byteLength + uses.users.byteLength;
+			return uses;
+		},
+		copy: ({ userStart, users }, column) => ({
+			userStart: column(userStart),
+			users: column(users),
+		}),
+		keep: keepIndex,
+	},
+	takers: {
+		build(analysis, alloc, cost) {
+			const { ir, phis } = analysis;
+			const found = indexTakers(ir, phis, alloc);
+			cost.visits += 2 * (ir.length + phis.phiValues.length);
+			cost.bytes +=
+				found.takerStart.byteLength +
+				found.takers.byteLength +
+				found.takerJumps.byteLength;
+			return found;
+		},
+		copy: ({ takerStart, takers, takerJumps }, column) => ({
+			takerStart: column(takerStart),
+			takers: column(takers),
+			takerJumps: column(takerJumps),
+		}),
+		keep: keepTransfers,
+	},
+	blocks: {
+		build({ ir }, alloc, cost) {
+			const blocks = blockOf(ir, alloc);
+			cost.visits += ir.length;
+			cost.bytes += blocks.byteLength;
+			return blocks;
+		},
+		copy: (blocks, column) => column(blocks),
+		// A layout that moves nothing out of its block is too rare to look for.
+		keep: (blocks, { reason }) =>
+			reason === "layout" || reason === "control flow" ? undefined : blocks,
+	},
+	predecessors: {
+		build({ ir }, alloc, cost) {
+			const found = indexPredecessors(ir, alloc);
+			cost.visits += 3 * ir.blocks;
+			cost.bytes += found.predecessorStart.byteLength + found.predecessors.byteLength;
+			return found;
+		},
+		copy: ({ predecessorStart, predecessors }, column) => ({
+			predecessorStart: column(predecessorStart),
+			predecessors: column(predecessors),
+		}),
+		keep: keepEdges,
+	},
+	dominators: {
+		build({ ir }, alloc, cost) {
+			const tree = dominatorTree(ir, alloc);
+			// Its linking, evaluation and numbering passes, and their temporary columns.
+			cost.visits += 6 * ir.blocks;
+			cost.bytes += 4 * (9 * ir.blocks + 3 * tree.reachable);
+			return tree;
+		},
+		copy: ({ reachable, start, end }, column) => ({
+			reachable,
+			start: column(start),
+			end: column(end),
+		}),
+		keep: keepEdges,
+	},
+	loops: {
+		build(analysis, alloc, cost) {
+			const found = findLoops(analysis, alloc);
+			if (found === undefined) throw new Error(`${analysis.ir.name} has no loop`);
+			cost.visits += 2 * analysis.ir.blocks;
+			cost.bytes += 17 * analysis.ir.blocks;
+			return found;
+		},
+		copy: ({ innermost, parent, start, end, repeats }, column) => ({
+			innermost: column(innermost),
+			parent: column(parent),
+			start: column(start),
+			end: column(end),
+			repeats: column(repeats),
+		}),
+		keep: keepEdges,
+	},
+	loopChecks: {
+		build(analysis, alloc, cost) {
+			const checks = analyzeLoopChecks(analysis, alloc);
+			cost.visits += analysis.ir.length + analysis.ir.blocks + checks.steps;
+			QUESTIONS.loopChecks.copy(checks, (view) => {
+				cost.bytes += view.byteLength;
+				return view;
+			});
+			return checks;
+		},
+		copy: ({ count, proofOf, header, receiver, limit, extra, steps }, column) => ({
+			count,
+			proofOf: column(proofOf),
+			header: column(header),
+			receiver: column(receiver),
+			limit: column(limit),
+			extra: column(extra),
+			steps,
+		}),
+		keep: keepAll,
+	},
+	liveness: {
+		build(analysis, alloc, cost) {
+			const live = liveness(analysis, alloc);
+			cost.visits += analysis.ir.length + live.ranges.length;
+			QUESTIONS.liveness.copy(live, (view) => {
+				cost.bytes += view.byteLength;
+				return view;
+			});
+			return live;
+		},
+		copy: ({ end, rangeIndex, ranges, weight }, column) => ({
+			end: column(end),
+			rangeIndex: column(rangeIndex),
+			ranges: column(ranges),
+			weight: column(weight),
+		}),
+		keep: keepAll,
+	},
+	sources: {
+		build(analysis, _alloc, cost) {
+			const sources = buildValueSources(analysis.ir, analysis.phis);
+			cost.visits += sources.visits;
+			cost.bytes += sources.bytes;
+			return sources;
+		},
+		copy: (sources) => sources,
+		keep: keepAll,
+		owns: {
+			bytes: ({ bytes }) => bytes,
+			about: (sources, value) => sources.of(value),
+		},
+	},
+	fates: {
+		build(analysis, _alloc, cost) {
+			const fates = buildValueFates(analysis);
+			cost.bytes += fates.bytes;
+			return fates;
+		},
+		copy: (fates) => fates,
+		keep: keepAll,
+		owns: {
+			bytes: ({ bytes }) => bytes,
+			about: (fates, value) => [...fates.of(value)],
+		},
+	},
+	types: { build: hasQuota, copy: copyTypes, keep: keepTypes },
+	speculativeTypes: { build: hasQuota, copy: copyTypes, keep: keepTypes },
+	int32: {
+		build: hasQuota,
+		copy: ({ values, revisits }, column) => ({ values: column(values), revisits }),
+		keep: keepAll,
+	},
+	ranges: {
+		build: hasQuota,
+		copy: ({ facts, ...rest }, column) => ({
+			...rest,
+			facts: {
+				hazards: column(facts.hazards),
+				nonNegative: column(facts.nonNegative),
+				wrapped: column(facts.wrapped),
+			},
+		}),
+		keep: keepAll,
+	},
+};
+
+const QUESTION_NAMES = Object.keys(QUESTIONS) as ReadonlyArray<Question>;
+
+const OWNERS = QUESTION_NAMES.filter((question) => ruleOf(question).owns !== undefined);
+
+/** The rule of a question that the code asking for it doesn't know. */
+function ruleOf(question: Question): Rule<unknown> {
+	return QUESTIONS[question];
+}
+
+function copyTypes(solved: SolvedTypes, column: Column): SolvedTypes {
+	const { first, kinds, changed } = solved;
+	const kept = column(first);
+	return {
+		...solved,
+		first: kept,
+		kinds: kinds === first ? kept : kinds && column(kinds),
+		changed: changed && column(changed),
+	};
+}
+
+/**
+ * Has the types follow a rewrite. What `first` says of an operation follows from that one and
+ * those before it, so it holds until one of them changes, and `solveTypes` evaluates only
+ * what the changed ones reach. What a loop widens depends on the order in which that goes
+ * around, so the finished types only hold while nothing changes at all.
+ */
+function keepTypes(solved: SolvedTypes, change: Change): SolvedTypes | undefined {
+	const { reason, from, to, places, alloc } = change;
+	if (reason === "positions") return solved;
+	const changed = change.changed();
+	if (changed === undefined) return undefined;
+	if (places === undefined && changed.length === 0) return solved;
+	const pending = [...changed];
+	for (const index of solved.changed ?? []) {
+		const place = places === undefined ? index : places[index]!;
+		if (place >= 0) pending.push(place);
+	}
+	let { first } = solved;
+	if (places !== undefined) {
+		// A jump that the layout added gives nothing, as any other that this leaves out.
+		first = alloc.uint8(to.length).fill(ANY);
+		for (let index = 0; index < from.length; index++)
+			if (places[index]! >= 0) first[places[index]!] = solved.first[index]!;
+	}
+	return { first, kinds: undefined, revisits: 0, changed: Int32Array.from(pending) };
+}
+
 /** Every field is always there, so the getters below read one hidden class. */
-interface Answers {
-	phis: PhiIndex | undefined;
-	uses: UseIndex | undefined;
-	takers: TakerIndex | undefined;
-	blocks: Int32Array | undefined;
-	predecessors: PredecessorIndex | undefined;
-	dominators: DominatorTree | undefined;
-	repeats: Uint8Array | undefined;
-	loopChecks: LoopChecks | undefined;
-	types: SolvedTypes | undefined;
-	speculativeTypes: SolvedTypes | undefined;
+type Answers = { [Asked in Question]: AnswerTypes[Asked] | undefined };
+
+const NO_ANSWERS = Object.fromEntries(
+	QUESTION_NAMES.map((question) => [question, undefined]),
+) as Answers;
+
+function noAnswers(): Answers {
+	return { ...NO_ANSWERS };
 }
 
 /**
@@ -227,27 +586,6 @@ interface Answers {
 type VisitInput = (value: number, jump: number, edge: number) => boolean;
 
 const NO_REVISITS = { revisits: 0, safety: 0 };
-
-interface SolvedTypes {
-	readonly kinds: Uint8Array;
-	/** The operations that the solve evaluated again. */
-	readonly revisits: number;
-}
-
-function noAnswers(): Answers {
-	return {
-		phis: undefined,
-		uses: undefined,
-		takers: undefined,
-		blocks: undefined,
-		predecessors: undefined,
-		dominators: undefined,
-		repeats: undefined,
-		loopChecks: undefined,
-		types: undefined,
-		speculativeTypes: undefined,
-	};
-}
 
 interface Waiting {
 	readonly answers: Answers;
@@ -267,112 +605,24 @@ let waiting = new WeakMap<FamilyIr, Waiting>();
 let waitingBytes = 0;
 
 /**
- * `answers` with what `int32` and `uint8` make of each column, the bytes after the words.
- * Those that are in `taken` as well stay as they are.
+ * `answers` with what `column` makes of their columns. Those that are in `taken` as well stay
+ * as they are.
  */
-function mapColumns(
-	answers: Answers,
-	taken: Answers,
-	int32: (view: Int32Array) => Int32Array,
-	uint8: (view: Uint8Array) => Uint8Array,
-): Answers {
-	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
-	const { types, speculativeTypes, repeats } = answers;
-	return {
-		phis:
-			phis === taken.phis
-				? phis
-				: phis && {
-						phiStart: int32(phis.phiStart),
-						phiValues: int32(phis.phiValues),
-						phiJumps: int32(phis.phiJumps),
-					},
-		uses:
-			uses === taken.uses
-				? uses
-				: uses && { userStart: int32(uses.userStart), users: int32(uses.users) },
-		takers:
-			takers === taken.takers
-				? takers
-				: takers && {
-						takerStart: int32(takers.takerStart),
-						takers: int32(takers.takers),
-						takerJumps: int32(takers.takerJumps),
-					},
-		blocks: blocks === taken.blocks ? blocks : blocks && int32(blocks),
-		predecessors:
-			predecessors === taken.predecessors
-				? predecessors
-				: predecessors && {
-						predecessorStart: int32(predecessors.predecessorStart),
-						predecessors: int32(predecessors.predecessors),
-					},
-		dominators:
-			dominators === taken.dominators
-				? dominators
-				: dominators && {
-						reachable: dominators.reachable,
-						start: int32(dominators.start),
-						end: int32(dominators.end),
-					},
-		loopChecks:
-			loopChecks === taken.loopChecks
-				? loopChecks
-				: loopChecks && {
-						count: loopChecks.count,
-						proofOf: int32(loopChecks.proofOf),
-						header: int32(loopChecks.header),
-						receiver: int32(loopChecks.receiver),
-						limit: int32(loopChecks.limit),
-						extra: int32(loopChecks.extra),
-						steps: loopChecks.steps,
-					},
-		types:
-			types === taken.types
-				? types
-				: types && { kinds: uint8(types.kinds), revisits: types.revisits },
-		speculativeTypes:
-			speculativeTypes === taken.speculativeTypes
-				? speculativeTypes
-				: speculativeTypes && {
-						kinds: uint8(speculativeTypes.kinds),
-						revisits: speculativeTypes.revisits,
-					},
-		repeats: repeats === taken.repeats ? repeats : repeats && uint8(repeats),
-	};
+function mapColumns(answers: Answers, taken: Answers, column: Column): Answers {
+	const mapped: Record<Question, unknown> = noAnswers();
+	for (const question of QUESTION_NAMES) {
+		const answer = answers[question];
+		mapped[question] =
+			answer === undefined || answer === taken[question]
+				? answer
+				: ruleOf(question).copy(answer, column);
+	}
+	return mapped as Answers;
 }
 
-/** The size of the columns that `mapColumns` maps. */
-function bytesToCopy(answers: Answers, taken: Answers): number {
-	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
-	const { types, speculativeTypes, repeats } = answers;
-	let bytes = 0;
-	if (phis !== undefined && phis !== taken.phis) bytes += phiBytes(phis);
-	if (uses !== undefined && uses !== taken.uses)
-		bytes += uses.userStart.byteLength + uses.users.byteLength;
-	if (takers !== undefined && takers !== taken.takers)
-		bytes +=
-			takers.takerStart.byteLength +
-			takers.takers.byteLength +
-			takers.takerJumps.byteLength;
-	if (blocks !== undefined && blocks !== taken.blocks) bytes += blocks.byteLength;
-	if (predecessors !== undefined && predecessors !== taken.predecessors)
-		bytes +=
-			predecessors.predecessorStart.byteLength + predecessors.predecessors.byteLength;
-	if (dominators !== undefined && dominators !== taken.dominators)
-		bytes += dominators.start.byteLength + dominators.end.byteLength;
-	if (loopChecks !== undefined && loopChecks !== taken.loopChecks)
-		bytes +=
-			loopChecks.proofOf.byteLength +
-			loopChecks.header.byteLength +
-			loopChecks.receiver.byteLength +
-			loopChecks.limit.byteLength +
-			loopChecks.extra.byteLength;
-	if (types !== undefined && types !== taken.types) bytes += types.kinds.byteLength;
-	if (speculativeTypes !== undefined && speculativeTypes !== taken.speculativeTypes)
-		bytes += speculativeTypes.kinds.byteLength;
-	if (repeats !== undefined && repeats !== taken.repeats) bytes += repeats.byteLength;
-	return bytes;
+/** Where a column of this type can start in a buffer of which `used` bytes are taken. */
+function alignedTo(view: { readonly BYTES_PER_ELEMENT: number }, used: number): number {
+	return Math.ceil(used / view.BYTES_PER_ELEMENT) * view.BYTES_PER_ELEMENT;
 }
 
 /**
@@ -383,13 +633,24 @@ function bytesToCopy(answers: Answers, taken: Answers): number {
  * buffer, so taking the answers of one gives back all that they were charged for.
  */
 function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
-	const copied = bytesToCopy(answers, taken.answers);
+	let copied = 0;
+	mapColumns(answers, taken.answers, (view) => {
+		copied = alignedTo(view, copied) + view.byteLength;
+		return view;
+	});
+	let owned = 0;
+	for (const question of OWNERS) {
+		const answer = answers[question];
+		if (answer !== undefined && answer !== taken.answers[question])
+			owned += ruleOf(question).owns!.bytes(answer);
+	}
 	const retainsTaken =
 		taken.bytes > 0 &&
-		ANSWER_KEYS.some(
-			(key) => answers[key] !== undefined && answers[key] === taken.answers[key],
+		QUESTION_NAMES.some(
+			(question) =>
+				answers[question] !== undefined && answers[question] === taken.answers[question],
 		);
-	const bytes = copied + (retainsTaken ? taken.bytes : 0);
+	const bytes = copied + owned + (retainsTaken ? taken.bytes : 0);
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		waiting = new WeakMap();
@@ -402,27 +663,29 @@ function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
 	}
 	const copies = new ArrayBuffer(copied);
 	let used = 0;
-	const kept = mapColumns(
-		answers,
-		taken.answers,
-		(view) => {
-			const copy = new Int32Array(copies, used, view.length);
-			copy.set(view);
-			used += view.byteLength;
-			return copy;
-		},
-		(view) => {
-			const copy = new Uint8Array(copies, used, view.length);
-			copy.set(view);
-			used += view.byteLength;
-			return copy;
-		},
-	);
+	const kept = mapColumns(answers, taken.answers, (view) => {
+		const at = alignedTo(view, used);
+		used = at + view.byteLength;
+		return copyInto(copies, at, view);
+	});
 	waiting.set(ir, { answers: kept, bytes });
 	waitingBytes += bytes;
 }
 
-const ANSWER_KEYS = Object.keys(noAnswers()) as Array<keyof Answers>;
+function copyInto<View extends Int32Array | Uint8Array | Float64Array>(
+	buffer: ArrayBuffer,
+	at: number,
+	view: View,
+): View {
+	const Copy = view.constructor as new (
+		buffer: ArrayBuffer,
+		at: number,
+		length: number,
+	) => View;
+	const copy = new Copy(buffer, at, view.length);
+	copy.set(view);
+	return copy;
+}
 
 function nothingWaited(): Waiting {
 	return { answers: noAnswers(), bytes: 0 };
@@ -452,18 +715,14 @@ function visitInputs(
 		if (!visit(phiValues[at]!, phiJumps[at]!, at - first)) return;
 }
 
-function retained(answers: Answers, reason: RewriteReason): Answers {
-	if (reason === "positions") return answers;
-	if (reason === "control flow") return noAnswers();
-	return {
-		...answers,
-		phis: reason === "transfers" ? undefined : answers.phis,
-		takers: reason === "transfers" ? undefined : answers.takers,
-		uses: reason === "values" ? answers.uses : undefined,
-		loopChecks: undefined,
-		types: undefined,
-		speculativeTypes: undefined,
-	};
+function retained(answers: Answers, change: Change): Answers {
+	if (change.reason === "positions") return answers;
+	if (change.reason === "control flow") return noAnswers();
+	const kept: Record<Question, unknown> = noAnswers();
+	for (const question of QUESTION_NAMES)
+		if (answers[question] !== undefined)
+			kept[question] = ruleOf(question).keep(answers[question], change);
+	return kept as Answers;
 }
 
 function recordInvalidation(
@@ -473,9 +732,81 @@ function recordInvalidation(
 ): void {
 	if (counters === undefined) return;
 	let lost = 0;
-	for (const key of ANSWER_KEYS)
-		if (answers[key] !== undefined && kept[key] === undefined) lost++;
+	for (const question of QUESTION_NAMES)
+		if (answers[question] !== undefined && kept[question] === undefined) {
+			lost++;
+			count((counters.lost[question] ??= {}), reason);
+		}
 	count(counters.invalidations, reason, lost);
+}
+
+/** What an in-place rewrite did, of which the reason says that it kept the IDs and edges. */
+function changeInPlace(
+	from: FamilyIr,
+	to: FamilyIr,
+	reason: InPlaceReason,
+	changed: ReadonlyArray<number> | undefined,
+	alloc: Allocator,
+): Change {
+	return {
+		reason,
+		from,
+		to,
+		keepsEdges: reason !== "control flow",
+		places: undefined,
+		changed: () => changed,
+		alloc,
+	};
+}
+
+let checksAnswers = false;
+
+/**
+ * The checked configuration: computes every answer that outlives a rewrite again from nothing,
+ * and compares. A rewrite that left out something it changed fails there, instead of in the
+ * program that a later pass gets wrong because of it. Per worker, and off unless a tool or
+ * test asks for it.
+ */
+export function checkKeptAnswers(on: boolean): void {
+	checksAnswers = on;
+}
+
+function checkSame(
+	ir: FamilyIr,
+	question: Question,
+	kept: unknown,
+	computed: unknown,
+): void {
+	const columnsOf = (answer: unknown) => {
+		const columns: Array<Int32Array | Uint8Array | Float64Array> = [];
+		if (answer !== undefined)
+			ruleOf(question).copy(answer, (view) => {
+				columns.push(view);
+				return view;
+			});
+		return columns;
+	};
+	const expected = columnsOf(computed);
+	const found = columnsOf(kept);
+	const isSame = (column: ArrayLike<number>, other: ArrayLike<number>) => {
+		if (column.length !== other.length) return false;
+		for (let index = 0; index < column.length; index++)
+			if (!Object.is(column[index], other[index])) return false;
+		return true;
+	};
+	const { owns } = ruleOf(question);
+	const textOf = (answer: unknown) =>
+		JSON.stringify(
+			Array.from(ir.op, (op, value) =>
+				definesValue(op) ? owns?.about(answer, value) : 0,
+			),
+		);
+	if (
+		found.length !== expected.length ||
+		!found.every((column, at) => isSame(column, expected[at]!)) ||
+		(owns !== undefined && textOf(kept) !== textOf(computed))
+	)
+		throw new Error(`${ir.name}: what a rewrite kept of ${question} no longer holds`);
 }
 
 /**
@@ -520,13 +851,15 @@ export class OptionalRevisits {
  * An analysis ends when a pass replaces its revision, when its consumer finishes or
  * hands over, and when the worker begins another one first. The optimizer hands over:
  * a backend starts with what was computed about the SSA it returned, also when other
- * families were compiled in between. Rewrites that keep operation IDs name what changed
- * so a later consumer can still use the answers that do not depend on it.
+ * families were compiled in between. A rewrite names what it changed, and `QUESTIONS` says
+ * per answer what that leaves of it. Saying too much costs a computation, and saying too
+ * little a wrong program, which `checkKeptAnswers` finds.
  *
  * A consumer that could do without the types passes the quota that they may take from. It
- * pays the same for types that an earlier consumer left, since whether those are still there
- * depends on what else the worker did. Types that ran out of the quota hold, but another
- * consumer may need narrower ones, so they end with the analysis.
+ * pays the same for types that an earlier consumer left, or that were only brought up to
+ * date after a rewrite, since whether those are still there depends on what else the worker
+ * did. Types that ran out of the quota hold, but another consumer may need narrower ones, so
+ * only what the quota had no say in outlives the analysis.
  *
  * Scratch views expire when an analysis ends. Answers that survive are kept off that
  * buffer, within the worker's budget. A consumer never keeps views beyond its own work
@@ -534,27 +867,45 @@ export class OptionalRevisits {
  */
 export class FamilyAnalysis {
 	readonly ir: FamilyIr;
-	readonly #consumer: AnalysisConsumer;
+	/** Nobody, for what the checked configuration computes again. */
+	readonly #consumer: AnalysisConsumer | undefined;
 	readonly #diary: Diary | undefined;
 	readonly #revisits: OptionalRevisits | undefined;
-	/** What an earlier consumer left, whose types this one pays for when it asks for them. */
+	/** The worker's buffer, or `fresh` for an analysis next to the live one. */
+	readonly #alloc: Allocator;
+	/** What an earlier consumer left. This one pays for what a quota solved when it asks. */
 	#taken: Waiting;
 	#answers: Answers;
-	readonly #tooWide: Array<TypeQuestion> = [];
+	readonly #tooWide = new Set<TypeQuestion>();
+	#guesses: boolean | undefined;
+	#laidOut:
+		| (Pick<Change, "changed"> & {
+				readonly ir: FamilyIr;
+				readonly places: Int32Array;
+		  })
+		| undefined;
 
 	private constructor(
 		ir: FamilyIr,
-		consumer: AnalysisConsumer,
+		consumer: AnalysisConsumer | undefined,
 		revisits: OptionalRevisits | undefined,
 		taken: Waiting,
 		previous: Diary | undefined,
+		alloc: Allocator = buffer,
 	) {
 		this.ir = ir;
 		this.#consumer = consumer;
 		this.#revisits = revisits;
+		this.#alloc = alloc;
 		this.#taken = taken;
-		this.#answers = { ...taken.answers, types: undefined, speculativeTypes: undefined };
-		if (observer !== undefined)
+		this.#answers = {
+			...taken.answers,
+			types: undefined,
+			speculativeTypes: undefined,
+			int32: undefined,
+			ranges: undefined,
+		};
+		if (observer !== undefined && consumer !== undefined)
 			this.#diary = openDiary(
 				observer,
 				previous?.observe === observer ? previous.lost : losses.get(ir),
@@ -576,29 +927,52 @@ export class FamilyAnalysis {
 		ir: FamilyIr,
 		consumer: AnalysisConsumer,
 		revisits?: OptionalRevisits,
-		dominators?: DominatorTree,
 	): FamilyAnalysis {
 		if (live !== undefined) live.#end("cancelled");
 		live = new FamilyAnalysis(ir, consumer, revisits, takeWaiting(ir), undefined);
-		live.#answers.dominators ??= dominators;
 		return live;
 	}
 
-	/** Leaves the answers that a rewrite kept for the new revision's next consumer. */
-	static revise(from: FamilyIr, to: FamilyIr, reason: RewriteReason): void {
+	/**
+	 * Checks `ir` between two stages, and leaves the dominator tree that takes for its next
+	 * consumer.
+	 */
+	static verify(ir: FamilyIr): void {
+		const dominators = verifySsa(ir);
+		if (
+			dominators === undefined ||
+			live?.ir === ir ||
+			waiting.get(ir)?.answers.dominators !== undefined
+		)
+			return;
+		const taken = takeWaiting(ir);
+		wait(ir, { ...taken.answers, dominators }, taken);
+	}
+
+	/**
+	 * Leaves the answers that a rewrite kept for the new revision's next consumer. `reason` and
+	 * `changed` are as for `replace`.
+	 */
+	static revise(
+		from: FamilyIr,
+		to: FamilyIr,
+		reason: InPlaceReason,
+		changed?: ReadonlyArray<number>,
+	): void {
 		if (from === to) return;
 		if (live?.ir === from) live.handOver();
 		if (!waiting.has(from)) return;
 		const taken = takeWaiting(from);
-		const kept = retained(taken.answers, reason);
+		const change = changeInPlace(from, to, reason, changed, fresh);
+		const kept = retained(taken.answers, change);
 		recordInvalidation(taken.answers, kept, reason);
 		wait(to, kept, taken);
+		if (checksAnswers) FamilyAnalysis.#check(to);
 	}
 
 	/**
 	 * Visits the inputs of a phi in any revision, for a consumer that follows a value out of
-	 * the family it works on. The analysis that is live stays so: phis that nobody left are
-	 * computed off its buffer and wait for the next consumer of `ir`. Only those are reported.
+	 * the family it works on.
 	 */
 	static visitPhi(
 		ir: FamilyIr,
@@ -607,62 +981,98 @@ export class FamilyAnalysis {
 		visit: VisitInput,
 	): void {
 		if (lacksFamilyFlag(ir, FamilyFlag.phis) || ir.op[phi] !== Op.Phi) return;
-		const left = live?.ir !== ir ? waiting.get(ir)?.answers.phis : undefined;
-		if (left !== undefined) count(counters?.reused, "phis");
-		const phis =
-			live?.ir === ir ? live.phis : (left ?? FamilyAnalysis.#leavePhis(ir, consumer));
-		visitInputs(phis, phi, visit);
+		visitInputs(FamilyAnalysis.answer(ir, consumer, "phis"), phi, visit);
+	}
+
+	/**
+	 * An answer about any revision. The analysis that is live stays so: what nobody left is
+	 * computed off its buffer and waits for the next consumer of `ir`. Only that is reported.
+	 */
+	static answer<Asked extends Exclude<Question, SolvedQuestion | "loops">>(
+		ir: FamilyIr,
+		consumer: AnalysisConsumer,
+		question: Asked,
+	): AnswerTypes[Asked] {
+		if (live?.ir === ir) return live.ask(question);
+		const left = waiting.get(ir)?.answers[question];
+		if (left !== undefined) {
+			count(counters?.reused, question);
+			return left;
+		}
+		const taken = takeWaiting(ir);
+		const aside = new FamilyAnalysis(ir, consumer, undefined, taken, undefined, fresh);
+		const answer = aside.ask(question);
+		wait(ir, aside.#handoffAnswers(), taken);
+		const others = live === undefined ? 0 : live.#taken.bytes;
+		aside.#report("handed over", buffer.bytes + others + waitingBytes);
+		return answer;
 	}
 
 	/** The answer to `question` that waits for the next consumer of `ir`, and stays there. */
-	static left<Asked extends "phis" | "uses" | "takers">(
-		ir: FamilyIr,
-		question: Asked,
-	): Answers[Asked] {
+	static left<Asked extends Question>(ir: FamilyIr, question: Asked): Answers[Asked] {
 		return waiting.get(ir)?.answers[question];
 	}
 
-	static #leavePhis(ir: FamilyIr, consumer: AnalysisConsumer): PhiIndex {
-		const taken = takeWaiting(ir);
-		const work = observer === undefined ? undefined : { visits: 0 };
-		const phis = indexPhis(ir, undefined, work);
-		wait(ir, { ...taken.answers, phis }, taken);
-		if (observer === undefined || work === undefined) return phis;
-		count(counters?.indexBuilds, "phis");
-		const diary = openDiary(observer, losses.get(ir));
-		const because = diary.lost.get("phis");
-		Object.assign(diary.questions.phis, {
-			requests: 1,
-			computations: 1,
-			visits: work.visits,
-			bytes: phiBytes(phis),
-		});
-		diary.lost.set("phis", "evicted");
-		losses.set(ir, diary.lost);
-		observer({
-			ir,
-			consumer,
-			questions: diary.questions,
-			ended: "handed over",
-			liveBytes:
-				buffer.bytes + (live === undefined ? 0 : live.#taken.bytes) + waitingBytes,
-			counters: counters!,
-			...(because === undefined ? {} : { rebuilt: { question: "phis", because } }),
-		});
-		return phis;
+	/** Computes what waits for `ir` after a rewrite again and compares. */
+	static #check(ir: FamilyIr): void {
+		const kept = waiting.get(ir)?.answers;
+		if (kept === undefined) return;
+		const again = FamilyAnalysis.#afresh(ir);
+		for (const question of QUESTION_NAMES) {
+			if (kept[question] === undefined) continue;
+			// The rest of a solve that has to go on is compared once it did.
+			if (isTypeQuestion(question) && kept[question]?.kinds === undefined) continue;
+			checkSame(ir, question, kept[question], again.#answerLike(question, kept));
+		}
 	}
 
-	/** Continues with what a pass returned: the same analysis when it changed nothing. */
-	replace(ir: FamilyIr, reason: RewriteReason): FamilyAnalysis {
+	#answerLike(question: Question, { ranges }: Answers): unknown {
+		if (isTypeQuestion(question)) return this.#solve(question);
+		if (question !== "int32" && question !== "ranges") return this.ask(question);
+		this.int32(new OptionalRevisits(Infinity));
+		if (question === "ranges") this.ranges(new OptionalRevisits(ranges!.quota));
+		return this.#answers[question];
+	}
+
+	/** An analysis that starts from nothing and that no observer hears of. */
+	static #afresh(ir: FamilyIr, revisits?: OptionalRevisits): FamilyAnalysis {
+		return new FamilyAnalysis(ir, undefined, revisits, nothingWaited(), undefined, fresh);
+	}
+
+	/**
+	 * Continues with what a pass returned: the same analysis when it changed nothing. For
+	 * what `layOut` made there is nothing to add. Any other family needs the reason that says
+	 * what the pass left as it was, or no answer survives. `changed` are the operations that
+	 * may give something else for the same kinds of operands or that read another value.
+	 * Without those the types end as well.
+	 */
+	replace(
+		ir: FamilyIr,
+		reason?: InPlaceReason,
+		changed?: ReadonlyArray<number>,
+	): FamilyAnalysis {
 		if (ir === this.ir) return this;
 		this.#assertLive();
-		if (reason !== "control flow" || counters !== undefined) {
+		const laidOut = this.#laidOut;
+		const change: Change =
+			reason === undefined && laidOut?.ir === ir
+				? {
+						...laidOut,
+						reason: "layout",
+						from: this.ir,
+						to: ir,
+						keepsEdges: sameEdges(this.ir, ir),
+						alloc: this.#alloc,
+					}
+				: changeInPlace(this.ir, ir, reason ?? "control flow", changed, this.#alloc);
+		if (change.reason !== "control flow" || counters !== undefined) {
 			const answers = this.#handoffAnswers();
-			const kept = retained(answers, reason);
-			recordInvalidation(answers, kept, reason);
-			if (reason !== "control flow") {
+			const kept = retained(answers, change);
+			recordInvalidation(answers, kept, change.reason);
+			if (change.reason !== "control flow") {
 				wait(ir, kept, this.#taken);
 				this.#taken = nothingWaited();
+				if (checksAnswers) FamilyAnalysis.#check(ir);
 			}
 		}
 		this.#end("replaced");
@@ -676,11 +1086,49 @@ export class FamilyAnalysis {
 		return live;
 	}
 
-	/** Ends this consumer. A following layout may replace every index of its revision. */
-	finish(rewrite?: "control flow"): void {
-		if (rewrite !== undefined && counters !== undefined)
-			recordInvalidation(this.#handoffAnswers(), noAnswers(), rewrite);
-		this.#end(rewrite === undefined ? "finished" : "replaced");
+	/**
+	 * `compact` for a graph of this revision, which `replace` then knows how to go on from.
+	 * The graph may have more operations, blocks and entries in its tables, but what was in a
+	 * table stays the same. A pass that knows which operations it made into others, or gave
+	 * other values to read, lists them as `changed`, and otherwise they are looked for. It
+	 * doesn't have to list new operations, phis, or what reads a value that `replace` stands
+	 * in for.
+	 */
+	layOut(
+		graph: Graph,
+		replace?: (value: number) => number,
+		changed?: Iterable<number>,
+	): FamilyIr {
+		this.#assertLive();
+		const before = this.ir;
+		const places = this.#alloc.int32(graph.op.length);
+		const ir = compact(graph, replace, places);
+		this.#laidOut = {
+			ir,
+			places,
+			changed: () => {
+				// The kinds of a parameter are in the signature and not in its operation.
+				if (ir.signature !== before.signature) return undefined;
+				const found: Array<number> = [];
+				const add = (index: number) => {
+					if (places[index]! >= 0) found.push(places[index]!);
+				};
+				for (const index of changed ?? rewrittenOperations(before, graph)) add(index);
+				for (let index = before.length; index < places.length; index++) add(index);
+				if (replace !== undefined)
+					for (let value = 0; value < before.length; value++) {
+						const by = replace(value);
+						if (by !== value) add(by);
+					}
+				return found;
+			},
+		};
+		return ir;
+	}
+
+	/** Ends the analysis without a next consumer. */
+	finish(): void {
+		this.#end("finished");
 	}
 
 	/** Ends the analysis and leaves its answers to the revision's next consumer. */
@@ -693,36 +1141,47 @@ export class FamilyAnalysis {
 	}
 
 	#handoffAnswers(): Answers {
+		const answers = this.#answers;
+		const left = this.#taken.answers;
 		for (const question of this.#tooWide) {
-			this.#answers[question] = undefined;
-			if (this.#taken.answers[question] === undefined)
-				this.#diary?.lost.set(question, "too wide");
+			const solved = answers[question];
+			if (left[question]?.kinds !== undefined) {
+				answers[question] = left[question];
+				this.#tooWide.delete(question);
+			}
+			// The next one may have a larger quota to widen them with.
+			else if (solved !== undefined)
+				answers[question] = { ...solved, kinds: undefined, revisits: 0 };
 		}
-		this.#answers.types ??= this.#taken.answers.types;
-		this.#answers.speculativeTypes ??= this.#taken.answers.speculativeTypes;
-		return this.#answers;
+		answers.types ??= left.types;
+		answers.speculativeTypes ??= left.speculativeTypes;
+		answers.int32 ??= left.int32;
+		answers.ranges ??= left.ranges;
+		return answers;
 	}
 
 	/** Zeroed arrays for the consumer's own columns, which end with this analysis. */
 	get scratch(): Allocator {
 		this.#assertLive();
-		return buffer;
+		return this.#alloc;
+	}
+
+	/** The answer to a question that takes no quota, for those without a getter. */
+	ask<Asked extends Exclude<Question, SolvedQuestion>>(
+		question: Asked,
+	): AnswerTypes[Asked] {
+		if (question === "phis") return this.phis as AnswerTypes[Asked];
+		if (this.#diary !== undefined) this.#requested(question);
+		return this.#answers[question] ?? this.#compute(question);
 	}
 
 	get phis(): PhiIndex {
-		if (this.#diary !== undefined) this.#requested("phis", this.#answers.phis);
+		if (this.#diary !== undefined) this.#requested("phis");
 		if (lacksFamilyFlag(this.ir, FamilyFlag.phis)) {
 			this.#assertLive();
 			return NO_PHIS;
 		}
-		if (this.#answers.phis === undefined) {
-			this.#begin("phis");
-			const work = this.#diary === undefined ? undefined : { visits: 0 };
-			const phis = indexPhis(this.ir, buffer, work);
-			this.#answers.phis = phis;
-			if (work !== undefined) this.#computed("phis", work.visits, phiBytes(phis));
-		}
-		return this.#answers.phis;
+		return this.#answers.phis ?? this.#compute("phis");
 	}
 
 	/** Visits the inputs of a phi in this revision. */
@@ -731,151 +1190,181 @@ export class FamilyAnalysis {
 	}
 
 	get uses(): UseIndex {
-		if (this.#diary !== undefined) this.#requested("uses", this.#answers.uses);
-		if (this.#answers.uses === undefined) {
-			this.#begin("uses");
-			const uses = indexUses(this.ir, buffer);
-			this.#answers.uses = uses;
-			this.#computed(
-				"uses",
-				3 * this.ir.length,
-				uses.userStart.byteLength + uses.users.byteLength,
-			);
-		}
-		return this.#answers.uses;
+		if (this.#diary !== undefined) this.#requested("uses");
+		return this.#answers.uses ?? this.#compute("uses");
 	}
 
 	get takers(): TakerIndex {
-		if (this.#diary !== undefined) this.#requested("takers", this.#answers.takers);
-		if (this.#answers.takers === undefined) {
-			this.#begin("takers");
-			const { phis } = this;
-			const takers = indexTakers(this.ir, phis, buffer);
-			this.#answers.takers = takers;
-			this.#computed(
-				"takers",
-				2 * (this.ir.length + phis.phiValues.length),
-				takers.takerStart.byteLength +
-					takers.takers.byteLength +
-					takers.takerJumps.byteLength,
-			);
-		}
-		return this.#answers.takers;
+		if (this.#diary !== undefined) this.#requested("takers");
+		return this.#answers.takers ?? this.#compute("takers");
 	}
 
 	/** The block of each operation. */
 	get blockOf(): Int32Array {
-		if (this.#diary !== undefined) this.#requested("blocks", this.#answers.blocks);
-		if (this.#answers.blocks === undefined) {
-			this.#begin("blocks");
-			this.#answers.blocks = blockOf(this.ir, buffer);
-			this.#computed("blocks", this.ir.length, this.#answers.blocks.byteLength);
-		}
-		return this.#answers.blocks;
+		if (this.#diary !== undefined) this.#requested("blocks");
+		return this.#answers.blocks ?? this.#compute("blocks");
 	}
 
 	get predecessors(): PredecessorIndex {
-		if (this.#diary !== undefined)
-			this.#requested("predecessors", this.#answers.predecessors);
-		if (this.#answers.predecessors === undefined) {
-			this.#begin("predecessors");
-			const found = indexPredecessors(this.ir, buffer);
-			this.#answers.predecessors = found;
-			this.#computed(
-				"predecessors",
-				3 * this.ir.blocks,
-				found.predecessorStart.byteLength + found.predecessors.byteLength,
-			);
-		}
-		return this.#answers.predecessors;
+		if (this.#diary !== undefined) this.#requested("predecessors");
+		return this.#answers.predecessors ?? this.#compute("predecessors");
 	}
 
 	get dominators(): DominatorTree {
-		if (this.#diary !== undefined)
-			this.#requested("dominators", this.#answers.dominators);
-		if (this.#answers.dominators === undefined) {
-			this.#begin("dominators");
-			const tree = dominatorTree(this.ir, buffer);
-			this.#answers.dominators = tree;
-			// Its linking, evaluation and numbering passes, and their temporary columns.
-			const { blocks } = this.ir;
-			this.#computed("dominators", 6 * blocks, 4 * (9 * blocks + 3 * tree.reachable));
-		}
-		return this.#answers.dominators;
+		if (this.#diary !== undefined) this.#requested("dominators");
+		return this.#answers.dominators ?? this.#compute("dominators");
 	}
 
-	/** Per block: 1 when a loop may run it again. */
+	/** What the family runs again, or undefined when no edge leads back. */
+	get loops(): Loops | undefined {
+		if (this.#diary !== undefined) this.#requested("loops");
+		if (hasLoop(this.ir)) return this.#answers.loops ?? this.#compute("loops");
+		this.#assertLive();
+		return undefined;
+	}
+
+	/** Per block: 1 when a loop may run it again. What `loops` says of that, for any family. */
 	get repeats(): Uint8Array {
-		if (this.#diary !== undefined) this.#requested("repeats", this.#answers.repeats);
-		if (this.#answers.repeats === undefined) {
-			this.#begin("repeats");
-			const repeats = repeatedBlocks(this, buffer);
-			this.#answers.repeats = repeats;
-			this.#computed("repeats", this.ir.blocks, repeats.byteLength);
-		}
-		return this.#answers.repeats;
+		return this.loops?.repeats ?? zeroes(this.ir.blocks);
 	}
 
 	/** Which checks of element accesses a guard before their loop can answer. */
 	get loopChecks(): LoopChecks {
-		if (this.#diary !== undefined)
-			this.#requested("loopChecks", this.#answers.loopChecks);
-		if (this.#answers.loopChecks === undefined) {
-			this.#begin("loopChecks");
-			const before = buffer.bytes;
-			const checks = analyzeLoopChecks(this, buffer);
-			this.#answers.loopChecks = checks;
-			this.#computed(
-				"loopChecks",
-				this.ir.length + this.ir.blocks + checks.steps,
-				buffer.bytes - before,
-			);
-		}
-		return this.#answers.loopChecks;
+		if (this.#diary !== undefined) this.#requested("loopChecks");
+		return this.#answers.loopChecks ?? this.#compute("loopChecks");
 	}
 
-	/** `inferTypes` without assumptions. */
+	get liveness(): Liveness {
+		if (this.#diary !== undefined) this.#requested("liveness");
+		return this.#answers.liveness ?? this.#compute("liveness");
+	}
+
+	/** Where each value comes from. */
+	get sources(): ValueSources {
+		if (this.#diary !== undefined) this.#requested("sources");
+		return this.#answers.sources ?? this.#compute("sources");
+	}
+
+	/** What happens to each value. */
+	get fates(): ValueFates {
+		if (this.#diary !== undefined) this.#requested("fates");
+		return this.#answers.fates ?? this.#compute("fates");
+	}
+
+	/** The narrowest types that hold without assumptions. */
 	get types(): Uint8Array {
-		if (this.#diary !== undefined) this.#requested("types", this.#answers.types);
-		return (this.#answers.types ??= this.#solve("types", false)).kinds;
+		if (this.#diary !== undefined) this.#requested("types");
+		return (this.#answers.types ?? this.#solve("types")).kinds!;
 	}
 
-	/** `inferTypes` for code that leaves when a guess about a call fails. */
+	/** Those for code that leaves when a guess about a call fails. */
 	get speculativeTypes(): Uint8Array {
 		// Without a guess to assume, both questions have one answer.
-		if (!guessesResults(this.ir)) return this.types;
-		if (this.#diary !== undefined)
-			this.#requested("speculativeTypes", this.#answers.speculativeTypes);
-		return (this.#answers.speculativeTypes ??= this.#solve("speculativeTypes", true))
-			.kinds;
+		if (!(this.#guesses ??= guessesResults(this.ir))) return this.types;
+		if (this.#diary !== undefined) this.#requested("speculativeTypes");
+		return (this.#answers.speculativeTypes ?? this.#solve("speculativeTypes")).kinds!;
 	}
 
-	/** Adds what its consumer did to answer a question itself. */
-	record(question: OwnQuestion, work: SolverWork): void {
-		if (this.#diary === undefined) return;
-		this.#diary.questions[question].requests++;
-		this.#computed(question, work.visits, work.bytes, work);
-	}
-
-	#solve(question: TypeQuestion, speculate: boolean): SolvedTypes {
+	#solve(question: TypeQuestion): SolvedTypes {
 		this.#assertLive();
 		const left = this.#taken.answers[question];
-		if (left !== undefined && this.#revisits?.spend(left.revisits) !== false) {
+		if (left?.kinds !== undefined && this.#revisits?.spend(left.revisits) !== false) {
 			count(counters?.reused, question);
-			return left;
+			return (this.#answers[question] = left);
 		}
-		this.#begin(question);
+		// Going on after a rewrite makes up for nothing that was lost.
+		const goesOn = left !== undefined && left.kinds === undefined;
+		if (!goesOn || this.#diary?.lost.get(question) === "too wide") this.#begin(question);
+		if (left !== undefined) count(counters?.restarts, question);
 		const work = noWork();
-		const kinds = inferTypes(this.ir, this, speculate, buffer, work, this.#revisits);
-		if (!work.finished) this.#tooWide.push(question);
+		const speculate = question === "speculativeTypes";
+		const quota = this.#revisits?.left;
+		const solved = solveTypes(
+			this.ir,
+			this,
+			speculate,
+			this.#alloc,
+			work,
+			this.#revisits,
+			left,
+		);
+		if (!work.finished) this.#tooWide.add(question);
+		if (checksAnswers && left !== undefined)
+			checkSame(
+				this.ir,
+				question,
+				solved,
+				FamilyAnalysis.#afresh(
+					this.ir,
+					quota === undefined ? undefined : new OptionalRevisits(quota),
+				).#solve(question),
+			);
 		this.#computed(question, work.visits, work.bytes, work);
-		return { kinds, revisits: work.revisits };
+		return (this.#answers[question] = solved);
+	}
+
+	/**
+	 * Which Numbers to keep as int32, as `inferInt32` has it. `revisits` pays the same for an
+	 * answer that was there. Whoever asks can't write into it, and that goes for `ranges` too.
+	 */
+	int32(revisits: OptionalRevisits): Uint8Array {
+		if (this.#diary !== undefined) this.#requested("int32");
+		if (this.#answers.int32 !== undefined) return this.#answers.int32.values;
+		const left = this.#taken.answers.int32;
+		if (left !== undefined) {
+			this.#assertLive();
+			revisits.spend(Math.min(left.revisits, revisits.left));
+			count(counters?.reused, "int32");
+			return (this.#answers.int32 = left).values;
+		}
+		this.#begin("int32");
+		const work = noWork();
+		const values = inferInt32(this.ir, this, revisits, this.#alloc, work);
+		this.#computed("int32", work.visits, work.bytes, work);
+		this.#answers.int32 = { values, revisits: work.needed };
+		return values;
+	}
+
+	/** The exits that those Numbers need, as `analyzeInt32` has them. */
+	ranges(revisits: OptionalRevisits): Int32Facts {
+		const int32 = this.int32(revisits);
+		if (this.#diary !== undefined) this.#requested("ranges");
+		if (this.#answers.ranges !== undefined) return this.#answers.ranges.facts;
+		const left = this.#taken.answers.ranges;
+		const quota = revisits.left;
+		// A quota that runs out shapes the answer, so only the same one gives it again.
+		if (
+			left !== undefined &&
+			(quota === left.quota || (left.finished && quota > left.revisits))
+		) {
+			revisits.spend(left.revisits);
+			count(counters?.reused, "ranges");
+			return (this.#answers.ranges = left).facts;
+		}
+		this.#begin("ranges");
+		const work = noWork();
+		const facts = analyzeInt32(this.ir, this, int32, revisits, this.#alloc, work);
+		this.#computed("ranges", work.visits, work.bytes, work);
+		const spent = work.revisits;
+		this.#answers.ranges = { facts, revisits: spent, quota, finished: work.finished };
+		return facts;
+	}
+
+	#compute<Asked extends Exclude<Question, SolvedQuestion>>(
+		question: Asked,
+	): AnswerTypes[Asked] {
+		this.#begin(question);
+		const cost = { visits: 0, bytes: 0 };
+		const answer = ruleOf(question).build(this, this.#alloc, cost);
+		(this.#answers as Record<Question, unknown>)[question] = answer;
+		this.#computed(question, cost.visits, cost.bytes);
+		return answer as AnswerTypes[Asked];
 	}
 
 	/** Counts a request. For a diary only, as the passes ask in their hottest loops. */
-	#requested(question: Question, found: unknown): void {
+	#requested(question: Question): void {
 		this.#diary!.questions[question].requests++;
-		if (found !== undefined) count(counters?.reused, question);
+		if (this.#answers[question] !== undefined) count(counters?.reused, question);
 	}
 
 	/** Runs before a computation asks for what it needs itself, so a rebuild names its cause. */
@@ -895,12 +1384,7 @@ export class FamilyAnalysis {
 		if (diary === undefined) return;
 		const counts = diary.questions[question];
 		counts.computations++;
-		if (
-			question !== "types" &&
-			question !== "speculativeTypes" &&
-			Object.hasOwn(this.#answers, question)
-		)
-			count(counters?.indexBuilds, question);
+		if (ruleOf(question).build !== hasQuota) count(counters?.indexBuilds, question);
 		counts.visits += visits;
 		counts.revisits += revisits;
 		counts.safety += safety;
@@ -908,29 +1392,34 @@ export class FamilyAnalysis {
 	}
 
 	#assertLive(): void {
-		if (live !== this)
+		if (live !== this && this.#alloc === buffer)
 			throw new Error(`the analysis of ${this.ir.name} was used after it ended`);
 	}
 
 	#end(ended: AnalysisReport["ended"]): void {
 		this.#assertLive();
 		live = undefined;
-		const answers = this.#answers;
-		const left = this.#taken.answers;
-		this.#answers = noAnswers();
 		const liveBytes = buffer.bytes + this.#taken.bytes + waitingBytes;
 		buffer.reset();
+		this.#report(ended, liveBytes);
+		this.#answers = noAnswers();
+	}
+
+	#report(ended: AnalysisReport["ended"], liveBytes: number): void {
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;
+		const left = this.#taken.answers;
 		// Handed over answers are only missed when they were evicted.
-		for (const question of ANSWER_KEYS)
-			if (answers[question] !== undefined || left[question] !== undefined)
+		for (const question of QUESTION_NAMES)
+			if (this.#answers[question] !== undefined || left[question] !== undefined)
 				diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
+		if (ended === "handed over" || ended === "replaced")
+			for (const question of this.#tooWide) diary.lost.set(question, "too wide");
 		losses.set(this.ir, diary.lost);
 		const { questions, rebuilt } = diary;
 		observer({
 			ir: this.ir,
-			consumer: this.#consumer,
+			consumer: this.#consumer!,
 			questions,
 			ended,
 			liveBytes,
@@ -938,6 +1427,14 @@ export class FamilyAnalysis {
 			...(rebuilt === undefined ? {} : { rebuilt }),
 		});
 	}
+}
+
+/** What no loop runs again, for the families without one. Grows to the most blocks asked for. */
+let noRepeats = new Uint8Array(256);
+
+function zeroes(blocks: number): Uint8Array {
+	if (blocks > noRepeats.length) noRepeats = new Uint8Array(2 * blocks);
+	return noRepeats;
 }
 
 /** Repositions source offsets in an otherwise identical lowered family. */

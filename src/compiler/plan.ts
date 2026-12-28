@@ -7,7 +7,7 @@ import {
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
-import type { RewriteReason } from "./analysis.ts";
+import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
 import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
@@ -38,15 +38,18 @@ import type { ModuleRole } from "./graph.ts";
 import {
 	calledSignature,
 	compact,
+	FamilyFlag,
 	familyIr,
 	Forwarding,
 	guardedPrefix,
 	isGuardedCall,
+	lacksFamilyFlag,
 	mayThrow,
 	namedKind,
 	Op,
 	positionRow,
 	readsRegistersAlone,
+	recounted,
 	symbolCallee,
 	toGraph,
 } from "./ir.ts";
@@ -71,7 +74,6 @@ import type { RuntimeName } from "./runtime-operations.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
-import { verifySsa } from "./verify-ssa.ts";
 
 /**
  * A family's verified plan, which every output lowers: its SSA with the program's
@@ -178,7 +180,7 @@ export function planFamily(
 		entry?.signature === undefined
 			? body
 			: familyIr({ ...body, signature: entry.signature }, body, body);
-	const { linked, reason } = linkTargets(
+	const { linked, reason, changed } = linkTargets(
 		module,
 		analyzed,
 		sites,
@@ -187,7 +189,13 @@ export function planFamily(
 		copies,
 	);
 	// The edit of the records still reads the analysis of `body`, and renumbers what it answers.
-	if (records === undefined) FamilyAnalysis.revise(body, linked, reason);
+	if (records === undefined) {
+		// What its callers pass is in the signature, where its parameters get their kinds.
+		if (analyzed !== body)
+			for (let index = 0; index < body.length; index++)
+				if (body.op[index] === Op.Param) changed.push(index);
+		FamilyAnalysis.revise(body, linked, reason, changed);
+	}
 	const { ir: called, positions: copied } =
 		copies.size > 0
 			? copyBodies(linked, copies, records?.edit, revisits)
@@ -203,7 +211,7 @@ export function planFamily(
 			ir = optimize(ir, { revisits });
 			lap("optimize");
 		}
-		verifySsa(ir);
+		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
 	if (ir.constantRefs.length > 0) {
@@ -214,7 +222,7 @@ export function planFamily(
 		});
 		ir = optimize(ir, { constants, revisits });
 		lap("optimize");
-		verifySsa(ir);
+		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
 	const together = ir;
@@ -226,7 +234,7 @@ export function planFamily(
 	ir = gatherFirstStores(makeBirthsLate(ir));
 	if (ir !== together) {
 		lap("optimize");
-		verifySsa(ir);
+		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
 	const resumable = lowerSuspensions(ir);
@@ -234,7 +242,7 @@ export function planFamily(
 	if (narrowed !== ir) {
 		ir = narrowed;
 		lap("suspend");
-		verifySsa(ir);
+		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
 	return {
@@ -302,7 +310,10 @@ function checkTargets(outline: ModuleOutline, { targets = [] }: FamilyInputs): v
 export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 	const promises = returns.some((kinds) => kinds !== ANY);
 	const calls: Array<readonly [call: number, signature: Signature]> = [];
-	if (ir.callees.some((callee) => callee.kind === "symbol" && callee.entry !== undefined))
+	if (
+		!(lacksFamilyFlag(ir, FamilyFlag.calls) && lacksFamilyFlag(ir, FamilyFlag.guards)) &&
+		ir.callees.some((callee) => callee.kind === "symbol" && callee.entry !== undefined)
+	)
 		for (let index = 0; index < ir.length; index++) {
 			const op = ir.op[index]!;
 			if (op !== Op.Call && !isGuardedCall(op)) continue;
@@ -316,7 +327,8 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 		kinds === Type.number
 			? value !== undefined && analysis.types[value] === kinds
 			: ((value === undefined ? Type.undefined : analysis.types[value]!) & ~kinds) === 0;
-	for (let index = 0; promises && index < ir.length; index++) {
+	for (let block = 0; promises && block < ir.blocks; block++) {
+		const index = ir.blockStart[block + 1]! - 1;
 		if (ir.op[index] !== Op.Return) continue;
 		const others = ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!);
 		const wrong = [ir.a[index]!, ...others].findIndex(
@@ -541,8 +553,8 @@ const hostReadNamed = byName(
  * Makes each resolved call of a family direct, and writes down what it returns where the
  * types of the family are read from. A guard compares the function the call already
  * loaded, so the read before it, and everything that read can run, stays. No value moves,
- * so only the columns that change are copied, and `reason` says which answers about the
- * family that leaves. A call in `copies` keeps its form, which is what it does when its
+ * so only the columns that change are copied, and `reason` and `changed` say which answers
+ * about the family that leaves. A call in `copies` keeps its form, which is what it does when its
  * guard fails.
  */
 function linkTargets(
@@ -552,7 +564,11 @@ function linkTargets(
 	inputs: FamilyInputs,
 	entered: ReadonlySet<number>,
 	copies: ReadonlyMap<number, unknown>,
-): { readonly linked: FamilyIr; readonly reason: RewriteReason } {
+): {
+	readonly linked: FamilyIr;
+	readonly reason: InPlaceReason;
+	readonly changed: Array<number>;
+} {
 	const { targets } = inputs;
 	// An exact call already names its callee, so a body it may copy links nothing.
 	if (
@@ -562,13 +578,15 @@ function linkTargets(
 				!guarded && entry === undefined && result === undefined,
 		)
 	)
-		return { linked: ir, reason: "values" };
+		return { linked: ir, reason: "values", changed: [] };
 	const op = ir.op.slice();
 	const a = ir.a.slice();
 	const b = ir.b.slice();
 	const c = ir.c.slice();
 	const callees = [...ir.callees];
 	const added: Array<number> = [];
+	/** The calls that name another callee now, and then the reads that learned of a field. */
+	const changed: Array<number> = [];
 	const fields = new Map<number, Readonly<Record<string, number>>>();
 	let changedOperands = false;
 	for (const target of targets) {
@@ -606,6 +624,7 @@ function linkTargets(
 					}) - 1;
 				changedOperands ||= readsCallee && a[at] !== separated;
 				a[at] = separated;
+				changed.push(at);
 				if (kinds.length === 0 && result?.fields !== undefined)
 					fields.set(at, result.fields);
 				continue;
@@ -628,6 +647,7 @@ function linkTargets(
 				entries.set(known, callee);
 			}
 			a[at] = callee;
+			changed.push(at);
 			if (known && returned.fields !== undefined) fields.set(at, returned.fields);
 			if (!guarded) {
 				changedOperands ||= readsCallee;
@@ -645,19 +665,25 @@ function linkTargets(
 			c[at]!++;
 		}
 	}
-	if (fields.size > 0)
+	if (changed.length === 0) return { linked: ir, reason: "values", changed };
+	// Two targets can be about one call.
+	const facts = recounted(ir, op, a, new Set(changed));
+	if (fields.size > 0 && !lacksFamilyFlag(ir, FamilyFlag.namedReads))
 		for (let index = 0; index < ir.length; index++) {
 			if (op[index] !== Op.GetNamed) continue;
 			const known = fields.get(a[index]!);
 			const member = ir.names[b[index]!]!;
-			if (known !== undefined && Object.hasOwn(known, member)) c[index] = known[member]!;
+			if (known === undefined || !Object.hasOwn(known, member)) continue;
+			c[index] = known[member]!;
+			changed.push(index);
 		}
 	const operands = new Int32Array(ir.operands.length + added.length);
 	operands.set(ir.operands);
 	operands.set(added, ir.operands.length);
 	return {
-		linked: familyIr(ir, { ...ir, op, a, b, c, operands, callees }, ir),
+		linked: familyIr(ir, { ...ir, op, a, b, c, operands, callees }, facts),
 		reason: changedOperands ? "operands" : "values",
+		changed,
 	};
 }
 
@@ -1195,7 +1221,10 @@ function linkInputs(
 		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
 		endAtThrows(0);
 	}
-	return optimize(compact(graph), { revisits });
+	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
+	const linked = analysis.layOut(graph);
+	analysis.replace(linked).handOver();
+	return optimize(linked, { revisits });
 }
 
 /** What a definition row says about the family's source besides its function. */

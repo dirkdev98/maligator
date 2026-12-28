@@ -1,6 +1,7 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import { hasLoop, Op } from "./ir.ts";
+import { definesValue, isConstant, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { loopDepths } from "./loops.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 
@@ -9,7 +10,9 @@ export const RegClass = { none: 0, general: 1, double: 2 } as const;
 
 /**
  * Where values are live and how costly a slot would be. None of it depends on
- * register classes, so the versions of one body share it.
+ * register classes, so the versions of one body share it. A class only adds which of
+ * the values compete for the same registers, and that one of class `none` needs no place at
+ * all, so whoever hands out places skips it.
  *
  * Positions: operation `i` reads its operands at `2i` and defines its value at
  * `2i + 1`; a call it makes happens between the two. A range [from, to] holds the
@@ -30,8 +33,6 @@ export interface Liveness {
 	readonly rangeIndex: Int32Array;
 	readonly ranges: Int32Array;
 	readonly weight: Float64Array;
-	/** Per block: whether a `marked` value is live into it, as one of its phis or otherwise. */
-	readonly markedLiveIn: Uint8Array;
 }
 
 /** Whether `value` is live just after `position`, as `ranges` define it. */
@@ -43,32 +44,77 @@ export function liveAfter(live: Liveness, value: number, position: number): bool
 }
 
 /**
- * Live ranges of every value whose `regClass` is not `none`. They come from walking back
+ * Per block: 1 when a `marked` value is live into it, as one of its phis or otherwise.
+ */
+export function markedLiveIn(
+	ir: FamilyIr,
+	live: Liveness,
+	blockOf: Int32Array,
+	marked: Uint8Array,
+	alloc: Allocator = fresh,
+): Uint8Array {
+	const { rangeIndex } = live;
+	const found = alloc.uint8(ir.blocks);
+	for (let value = 0; value < ir.length; value++) {
+		if (marked[value] !== 1 || rangeIndex[value] === rangeIndex[value + 1]) continue;
+		const home = blockOf[value]!;
+		if (ir.op[value] === Op.Phi) found[home] = 1;
+		forEachLiveIn(ir, live, value, home, (block) => (found[block] = 1));
+	}
+	return found;
+}
+
+/**
+ * Calls `visit` with each block that `value` is live into, in order. A phi isn't live into its
+ * own block. `home` is the block of the value.
+ */
+export function forEachLiveIn(
+	ir: FamilyIr,
+	{ rangeIndex, ranges }: Liveness,
+	value: number,
+	home: number,
+	visit: (block: number) => void,
+): void {
+	let block = home + 1;
+	for (let at = rangeIndex[value]!; at < rangeIndex[value + 1]!; at += 2) {
+		const from = ranges[at]!;
+		const to = ranges[at + 1]!;
+		// A block in the middle of a range starts inside it, so only gaps are stepped over.
+		while (block < ir.blocks && 2 * ir.blockStart[block]! < from) block++;
+		for (; block < ir.blocks && 2 * ir.blockStart[block]! <= to; block++) visit(block);
+	}
+}
+
+/**
+ * Live ranges of every value that `isLive` picks by its operation: all but constants, which
+ * code generation makes where it needs them. They come from walking back
  * from every use to the definition, so a value read inside a loop stays live around the
  * whole loop. They are kept per block, so a value has holes where no path to a use passes:
  * a loop phi read in the body and after the loop is dead through the rest of the body.
  */
 export function liveness(
-	ir: FamilyIr,
-	analysis: FamilyAnalysis,
-	regClass: Uint8Array,
-	marked: Uint8Array | undefined,
+	analysis: Pick<FamilyAnalysis, "ir" | "blockOf" | "uses" | "predecessors">,
 	alloc: Allocator = fresh,
+	isLive: (op: number) => boolean = isPlaced,
 ): Liveness {
+	const { ir } = analysis;
 	const count = ir.length;
 	const blocks = ir.blocks;
 	const blockStart = ir.blockStart;
 	const { blockOf } = analysis;
 	const { userStart, users } = analysis.uses;
 	const { predecessorStart, predecessors } = analysis.predecessors;
-	const blockWeight = loopWeights(ir, predecessorStart, predecessors, alloc);
+	// One use weighs 4 to the power of how deep its block is nested, up to 6.
+	const depth = loopDepths(analysis, alloc);
+	const blockWeight = alloc.float64(blocks);
+	for (let block = 0; block < blocks; block++)
+		blockWeight[block] = 4 ** Math.min(depth[block]!, 6);
 
 	const end = alloc.int32(count).fill(-1);
 	const weight = alloc.float64(count);
 	const rangeIndex = alloc.int32(count + 1);
 	let ranges = alloc.int32(Math.max(16, 2 * count));
 	let used = 0;
-	const markedLiveIn = alloc.uint8(blocks);
 	// Per block, the value it was last marked for: touched at all, live in, live out.
 	const touchedFor = alloc.int32(blocks).fill(-1);
 	const liveInFor = alloc.int32(blocks).fill(-1);
@@ -80,10 +126,8 @@ export function liveness(
 		rangeIndex[value] = used;
 		const firstUse = userStart[value]!;
 		const lastUse = userStart[value + 1]!;
-		if (firstUse === lastUse || regClass[value] === RegClass.none) continue;
+		if (firstUse === lastUse || !isLive(ir.op[value]!)) continue;
 		const home = blockOf[value]!;
-		const isMarked = marked !== undefined && marked[value] === 1;
-		if (isMarked && ir.op[value] === Op.Phi) markedLiveIn[home] = 1;
 		if (used + 2 * blocks + 2 > ranges.length) {
 			const grown = alloc.int32(Math.max(2 * ranges.length, used + 2 * blocks + 2));
 			grown.set(ranges.subarray(0, used));
@@ -124,7 +168,6 @@ export function liveness(
 			if (block === home || liveInFor[block] === value) continue;
 			// Live into `block` and out of every predecessor on the way back to the definition.
 			liveInFor[block] = value;
-			if (isMarked) markedLiveIn[block] = 1;
 			let top = 0;
 			stack[top++] = block;
 			while (top > 0) {
@@ -139,7 +182,6 @@ export function liveness(
 					liveOutFor[predecessor] = value;
 					if (predecessor === home || liveInFor[predecessor] === value) continue;
 					liveInFor[predecessor] = value;
-					if (isMarked) markedLiveIn[predecessor] = 1;
 					stack[top++] = predecessor;
 				}
 			}
@@ -164,49 +206,9 @@ export function liveness(
 		end[value] = ranges[used - 1]!;
 	}
 	rangeIndex[count] = used;
-	return { end, rangeIndex, ranges, weight, markedLiveIn };
+	return { end, rangeIndex, ranges, weight };
 }
 
-/**
- * The weight of one use in each block: 4 to the power of its loop nesting depth,
- * up to 6, from natural loops of its back edges.
- */
-function loopWeights(
-	ir: FamilyIr,
-	predecessorStart: Int32Array,
-	predecessors: Int32Array,
-	alloc: Allocator,
-): Float64Array {
-	const weights = alloc.float64(ir.blocks);
-	if (!hasLoop(ir)) return weights.fill(1);
-	const depth = alloc.int32(ir.blocks);
-	const mark = alloc.int32(ir.blocks).fill(-1);
-	const stack: Array<number> = [];
-	let loop = 0;
-	for (let latch = 0; latch < ir.blocks; latch++) {
-		const last = ir.blockStart[latch + 1]! - 1;
-		const op = ir.op[last]!;
-		const targets = op === Op.Jump ? 1 : op === Op.Branch || op === Op.Check ? 2 : 0;
-		for (let target = 0; target < targets; target++) {
-			const header =
-				target === 0 ? (op === Op.Jump ? ir.a[last]! : ir.b[last]!) : ir.c[last]!;
-			// Blocks are in reverse postorder, so only a back edge targets an earlier block.
-			if (header > latch) continue;
-			mark[header] = loop;
-			depth[header]!++;
-			stack.push(latch);
-			while (stack.length > 0) {
-				const block = stack.pop()!;
-				if (mark[block] === loop) continue;
-				mark[block] = loop;
-				depth[block]!++;
-				for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++)
-					stack.push(predecessors[at]!);
-			}
-			loop++;
-		}
-	}
-	for (let block = 0; block < ir.blocks; block++)
-		weights[block] = 4 ** Math.min(depth[block]!, 6);
-	return weights;
+function isPlaced(op: number): boolean {
+	return definesValue(op) && !isConstant(op);
 }

@@ -23,7 +23,7 @@ import { expectedRange, expectedStore, storesBits } from "../../src/compiler/vie
 
 /**
  * The types of `ir` by evaluating every operation in turn until a whole round changes
- * nothing. `inferTypes` promises the same answer for every value while it evaluates only
+ * nothing. `solveTypes` promises the same answer for every value while it evaluates only
  * what a change reaches.
  */
 export function solvedTypes(ir: FamilyIr, speculate = false): Uint8Array {

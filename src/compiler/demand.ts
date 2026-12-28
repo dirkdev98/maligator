@@ -1,19 +1,16 @@
-import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { FamilyAnalysis } from "./analysis.ts";
+import type { OptionalRevisits } from "./analysis.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import {
-	accessedField,
 	carriedFields,
 	isLiteral,
 	ITERATED,
 	iteratedFields,
 	literalNames,
-	writesProperty,
 } from "./fields.ts";
-import { forEachValueOperand, Op } from "./ir.ts";
+import { FamilyFlag, lacksFamilyFlag, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { runtime } from "./runtime-operations.ts";
-import { kindsByOperation } from "./types.ts";
-import { ANY, NULLISH, Type } from "./value-types.ts";
+import { Fate } from "./value-answers.ts";
 
 /**
  * What a family asks of a value: the names of the properties that are all it reads of
@@ -44,15 +41,7 @@ export interface FieldUse {
 	readonly written: ReadonlyArray<string>;
 }
 
-const REQUIRE_DESTRUCTURABLE = runtime("requireDestructurable");
-
-/** Whether an operation only refuses null and undefined, as before a destructuring pattern. */
-export function onlyRefusesNullish(
-	ir: Pick<FamilyIr, "op" | "a">,
-	index: number,
-): boolean {
-	return ir.op[index] === Op.Runtime && ir.a[index] === REQUIRE_DESTRUCTURABLE;
-}
+export { onlyRefusesNullish } from "./value-answers.ts";
 
 /** A value as one argument of a call. */
 export type Hand = readonly [call: number, argument: number];
@@ -169,10 +158,11 @@ export class Demands {
 		return group;
 	}
 
-	/** Adds the phis that are connected to those of `phis` and joins what is asked of them. */
 	#join(phis: Set<number>): PhiGroup | undefined {
-		const { ir } = this.#analysis;
-		const { phiStart, phiValues } = this.#analysis.phis;
+		const {
+			ir,
+			phis: { phiStart, phiValues },
+		} = this.#analysis;
 		const group: PhiGroup = {
 			names: new Set(),
 			reads: 0,
@@ -181,19 +171,17 @@ export class Demands {
 			carried: undefined,
 		};
 		for (const phi of phis) {
-			// A search that stopped halfway left the phis it saw without a group.
-			if (this.#groups.has(phi)) return undefined;
-			if (!this.#revisits.spend()) return undefined;
+			// Earlier reads may have run out of work partway through this component.
+			if (this.#groups.has(phi) || !this.#revisits.spend()) return undefined;
+			const inputs = phiStart[phi + 1]! - phiStart[phi]!;
 			const reads = this.#readsOf(phi, group.names, group.hands);
 			if (reads === undefined || group.names.size > MAX_FIELDS + 1) return undefined;
-			// Most searches end at the first use, so the other inputs are paid for after it.
-			const inputs = phiStart[phi + 1]! - phiStart[phi]!;
 			if (!this.#revisits.spend(inputs - 1)) return undefined;
 			group.inputs += inputs;
 			group.reads += reads.count;
 			if (reads.isTaken) for (const taker of this.#takersOf(phi)) phis.add(taker);
-			for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++)
-				if (ir.op[phiValues[entry]!] === Op.Phi) phis.add(phiValues[entry]!);
+			for (let at = phiStart[phi]!; at < phiStart[phi + 1]!; at++)
+				if (ir.op[phiValues[at]!] === Op.Phi) phis.add(phiValues[at]!);
 		}
 		return group;
 	}
@@ -207,55 +195,30 @@ export class Demands {
 		names: Set<string>,
 		hands: Array<Hand>,
 	): { count: number; isTaken: boolean } | undefined {
-		const { ir, uses } = this.#analysis;
+		const { ir, fates } = this.#analysis;
 		let count = 0;
 		let isTaken = false;
-		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
-			const user = uses.users[at]!;
-			switch (ir.op[user]) {
-				case Op.GetNamed:
-				case Op.GetElement: {
-					const name = accessedField(ir, user);
-					if (name === undefined) return undefined;
-					names.add(name);
-					count++;
-					break;
-				}
-				case Op.Destructure: {
-					const elements = iteratedFields(ir, user);
-					if (elements === undefined) return undefined;
-					names.add(ITERATED);
-					for (const name of elements) names.add(name);
-					count += elements.length;
-					break;
-				}
-				// A destructuring pattern first requires a value that is neither null nor
-				// undefined, which every object satisfies.
-				case Op.Runtime:
-					if (!onlyRefusesNullish(ir, user)) return undefined;
-					break;
-				case Op.Jump:
-					isTaken = true;
-					break;
-				case Op.Call:
-					// A user is listed once for each time it reads the value.
-					if (at > uses.userStart[value]! && uses.users[at - 1] === user) break;
-					for (let argument = 0; argument < ir.c[user]!; argument++) {
-						if (ir.operands[ir.b[user]! + argument] !== value) continue;
-						if (this.#mayTake?.(user, argument) !== true) return undefined;
-						hands.push([user, argument]);
-					}
-					break;
-				default:
-					return undefined;
-			}
+		for (const { site, name, flags, argument } of fates.of(value)) {
+			if ((flags & Fate.read) !== 0 && name !== undefined) {
+				names.add(name);
+				count++;
+			} else if ((flags & Fate.iterates) !== 0) {
+				const elements = iteratedFields(ir, site);
+				if (elements === undefined) return undefined;
+				names.add(ITERATED);
+				for (const element of elements) names.add(element);
+				count += elements.length;
+			} else if ((flags & Fate.nullish) !== 0) continue;
+			else if ((flags & Fate.transfer) !== 0) isTaken = true;
+			else if (ir.op[site] === Op.Call && this.#mayTake?.(site, argument) === true)
+				hands.push([site, argument]);
+			else return undefined;
 		}
 		return { count, isTaken };
 	}
 
 	#takersOf(value: number): Int32Array {
-		const { takerStart, takers } = this.#analysis.takers;
-		return takers.subarray(takerStart[value], takerStart[value + 1]);
+		return this.#analysis.fates.takers(value);
 	}
 }
 
@@ -289,14 +252,6 @@ function iteratedNames(ir: FamilyIr, index: number): ReadonlyArray<string> | und
 	return elements && [...elements, ITERATED];
 }
 
-/** Whether a record has all of these fields. One that nobody follows any more passes. */
-function defines(
-	record: ReadonlySet<string> | undefined,
-	names: ReadonlyArray<string>,
-): boolean {
-	return record === undefined || names.every((name) => record.has(name));
-}
-
 /** How a function uses records, as its callers need to know to do without them. */
 export interface RecordUse {
 	/** Per parameter: the fields that are all it uses, or null when it needs the object. */
@@ -321,39 +276,60 @@ export function recordUse(ir: FamilyIr): RecordUse {
 		names: new Set(),
 		written: new Set(),
 	}));
-	/** Per literal: the names it defines, while only its own fields are used before a return. */
-	const literals = new Map<number, ReadonlySet<string>>();
+	if (
+		ir.params === 0 &&
+		lacksFamilyFlag(ir, FamilyFlag.objects) &&
+		lacksFamilyFlag(ir, FamilyFlag.arrays)
+	)
+		return { parameters: [], returns: undefined };
+	const fates = FamilyAnalysis.answer(ir, "calls", "fates");
 	const returned = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (isLiteral(op)) {
-			const names = definedNames(ir, index);
-			if (names !== undefined) literals.set(index, new Set(names));
-		} else if (op === Op.Return) returned.add(ir.a[index]!);
-		const isWrite = writesProperty(op);
-		const name = accessedField(ir, index);
-		const names = name === undefined ? iteratedNames(ir, index) : [name];
-		const shortens = isWrite && name === "length" && ir.op[ir.a[index]!] === Op.Array;
-		forEachValueOperand(ir, index, (value, slot) => {
-			const isField = names !== undefined && slot === "a";
-			const isPrivate = isField || onlyRefusesNullish(ir, index);
-			if (ir.op[value] === Op.Param) {
-				const parameter = ir.a[value]!;
-				const use = parameters[parameter];
-				if (!isPrivate) parameters[parameter] = null;
-				else if (use && isField)
-					for (const field of names) {
-						use.names.add(field);
-						if (isWrite) use.written.add(field);
-					}
-			} else if (isField ? shortens || !defines(literals.get(value), names) : !isPrivate)
-				if (op !== Op.Return) literals.delete(value);
-		});
+		if (op === Op.Return) returned.add(ir.a[index]!);
+		if (op !== Op.Param) continue;
+		const parameter = ir.a[index]!;
+		const fields = parameters[parameter];
+		if (!fields) continue;
+		for (const { site, name, flags } of fates.of(index)) {
+			if ((flags & Fate.nullish) !== 0) continue;
+			const names =
+				name === undefined || (flags & Fate.helper) !== 0
+					? iteratedNames(ir, site)
+					: [name];
+			if (names === undefined) {
+				parameters[parameter] = null;
+				break;
+			}
+			for (const field of names) {
+				fields.names.add(field);
+				if ((flags & Fate.write) !== 0) fields.written.add(field);
+			}
+		}
 	}
-	const made = [...returned].map((value) => literals.get(value));
+	const made = [...returned].map((value) => {
+		if (!isLiteral(ir.op[value]!)) return undefined;
+		const names = definedNames(ir, value);
+		if (names === undefined) return undefined;
+		const defined = new Set(names);
+		for (const { site, name, flags } of fates.of(value)) {
+			if ((flags & Fate.nullish) !== 0 || ir.op[site] === Op.Return) continue;
+			const fields =
+				name === undefined || (flags & Fate.helper) !== 0
+					? iteratedNames(ir, site)
+					: [name];
+			if (
+				fields === undefined ||
+				!fields.every((field) => defined.has(field)) ||
+				((flags & Fate.write) !== 0 && name === "length" && ir.op[value] === Op.Array)
+			)
+				return undefined;
+		}
+		return defined;
+	});
 	const [first, ...others] = made;
 	const isAlike = (other: ReadonlySet<string> | undefined) =>
-		JSON.stringify([...(other ?? [])]) === JSON.stringify([...first!]);
+		other !== undefined && JSON.stringify([...other]) === JSON.stringify([...first!]);
 	const isShared = (name: string) =>
 		others.every((other) => other!.has(name)) &&
 		(name !== "length" ||
@@ -392,6 +368,18 @@ export interface ArgumentUse {
 	readonly calls: ReadonlyArray<readonly [call: number, argument: number]>;
 }
 
+const ARGUMENT_TESTS: ReadonlySet<number> = new Set([
+	Op.IsNullish,
+	Op.Not,
+	Op.Branch,
+	Op.TypeOf,
+	Op.TypeofIs,
+	Op.Eq,
+	Op.Ne,
+	Op.StrictEq,
+	Op.StrictNe,
+]);
+
 /**
  * Follows a parameter through the uses of its value, and through the phis where another
  * value replaces a missing one. Undefined when an operation may keep the object, or give it
@@ -402,88 +390,47 @@ export function argumentUse(
 	parameter: number,
 	revisits: OptionalRevisits,
 ): ArgumentUse | undefined {
-	const { ir, uses } = analysis;
+	const { ir, fates } = analysis;
 	const reads = new Set<string>();
 	const writes = new Set<string>();
-	const calls: Array<readonly [number, number]> = [];
+	const calls: Array<Hand> = [];
 	let returns = false;
 	let compares = false;
 	let joins = false;
-	/** Whether it asks if the argument is there, without which no phi stands in for it. */
 	let isTested = false;
 	const names = new Set([parameter]);
 	for (const value of names) {
 		if (value !== parameter && !(isTested && revisits.spend())) return undefined;
 		let isTaken = false;
-		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
-			const user = uses.users[at]!;
-			const a = ir.a[user]!;
-			const b = ir.b[user]!;
-			const c = ir.c[user]!;
-			switch (ir.op[user]) {
-				case Op.GetNamed:
-				case Op.GetElement:
-				case Op.SetNamed:
-				case Op.SetNamedSloppy:
-				case Op.SetElement:
-				case Op.SetElementSloppy: {
-					const name = accessedField(ir, user);
-					const isWrite = writesProperty(ir.op[user]);
-					if (name === undefined || (isWrite && c === value)) return undefined;
-					(isWrite ? writes : reads).add(name);
-					break;
-				}
-				case Op.Destructure: {
-					const names = iteratedNames(ir, user);
-					if (names === undefined) return undefined;
-					for (const name of names) reads.add(name);
-					break;
-				}
-				case Op.Runtime:
-					if (!onlyRefusesNullish(ir, user)) return undefined;
-					break;
-				case Op.IsNullish:
-				case Op.Not:
-				case Op.Branch:
-				case Op.TypeOf:
-				case Op.TypeofIs:
-					isTested = true;
-					break;
-				case Op.StrictEq:
-				case Op.StrictNe: {
-					const other = kindsByOperation(ir, a === value ? b : a) ?? ANY;
-					if ((other & Type.object) !== 0) compares = true;
-					else isTested = true;
-					break;
-				}
-				case Op.Eq:
-				case Op.Ne:
-					// Any other comparison may convert the object, which runs its methods.
-					if (((kindsByOperation(ir, a === value ? b : a) ?? ANY) & ~NULLISH) !== 0)
-						return undefined;
-					isTested = true;
-					break;
-				case Op.Return:
-					if (a !== value) return undefined;
-					returns = true;
-					break;
-				case Op.Jump:
-					isTaken = true;
-					break;
-				case Op.Call:
-					// A user is listed once for each time it reads the value.
-					if (at > uses.userStart[value]! && uses.users[at - 1] === user) break;
-					for (let entry = 0; entry < c; entry++)
-						if (ir.operands[b + entry] === value) calls.push([user, entry]);
-					break;
-				default:
-					return undefined;
-			}
+		for (const { site, name, flags, argument, slot } of fates.of(value)) {
+			if (name !== undefined && (flags & Fate.helper) === 0)
+				((flags & Fate.write) !== 0 ? writes : reads).add(name);
+			else if ((flags & Fate.iterates) !== 0) {
+				const elements = iteratedNames(ir, site);
+				if (elements === undefined) return undefined;
+				for (const element of elements) reads.add(element);
+			} else if ((flags & Fate.nullish) !== 0) continue;
+			else if ((flags & Fate.converts) !== 0) return undefined;
+			else if ((flags & Fate.compares) !== 0) compares = true;
+			else if (flags === Fate.identity) {
+				isTested = true;
+				// Identity tests survive when fields stand for the parameter only if their
+				// result is fixed by receiving an object.
+				if (!ARGUMENT_TESTS.has(ir.op[site]!)) return undefined;
+			} else if (
+				(flags & (Fate.helper | Fate.builtin)) !== 0 &&
+				(flags & ~(Fate.helper | Fate.builtin | Fate.identity)) === 0
+			) {
+				// The operation can need the object itself even though it cannot retain it.
+				compares = true;
+			} else if (flags === Fate.returns && slot === "a") returns = true;
+			else if (flags === Fate.transfer) isTaken = true;
+			else if (ir.op[site] === Op.Call) calls.push([site, argument]);
+			else return undefined;
 		}
 		if (!isTaken) continue;
-		const { takerStart, takers } = analysis.takers;
-		for (let at = takerStart[value]!; at < takerStart[value + 1]!; at++) {
-			const phi = takers[at]!;
+		for (const phi of fates.takers(value)) {
+			if (ir.op[phi] !== Op.Phi) return undefined;
 			names.add(phi);
 			analysis.visitPhi(phi, (input) => {
 				joins ||= !names.has(input) && !isLiteral(ir.op[input]!);

@@ -1,20 +1,17 @@
 import { FamilyAnalysis } from "./analysis.ts";
-import { BUILTINS } from "./builtins.ts";
 import { EXPORTS, importOf, Root, rootOf, stepOf } from "./calls.ts";
 import type { Declaration, Origin } from "./calls.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	cellSlot,
-	ReadPlaces,
 	forEachValueOperand,
+	FamilyFlag,
+	lacksFamilyFlag,
 	GlobalRead,
-	indexPhis,
-	indexTakers,
-	indexUses,
 	isBinary,
 	Op,
 } from "./ir.ts";
-import type { FamilyIr, OperandSlot, PhiIndex, TakerIndex, UseIndex } from "./ir.ts";
+import type { FamilyIr, OperandSlot } from "./ir.ts";
 import { isBinding, localeMethods, mayNameLocaleMethod } from "./locale-methods.ts";
 import { LOCKED_MEMBERS } from "./locked-members.generated.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
@@ -26,8 +23,15 @@ import {
 } from "./node-host.ts";
 import { isOriginal, Known, UNKNOWN } from "./origins.ts";
 import type { Found } from "./origins.ts";
-import { runtime } from "./runtime-operations.ts";
+import { Operand, runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
+import {
+	DeclarationCaptures,
+	Fate,
+	SOURCE_ALTERNATIVES,
+	SOURCE_PATH_LENGTH,
+} from "./value-answers.ts";
+import type { ValueFates, ValueSource, ValueSources } from "./value-answers.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**
@@ -262,7 +266,7 @@ export function readsReceiver(name: string): boolean {
 }
 
 /** What `FlowReader` does with an operation when it scans a function. */
-const Scan = { skip: 0, collect: 1, share: 2, input: 3, runtime: 4 } as const;
+const Scan = { skip: 0, collect: 1, input: 2, runtime: 3 } as const;
 const SCANNED = new Uint8Array(256);
 for (const op of [
 	Op.Global,
@@ -279,7 +283,6 @@ for (const op of [
 	Op.ModuleAssign,
 ])
 	SCANNED[op] = Scan.collect;
-for (const op of [Op.CaptureStore, Op.CaptureRead]) SCANNED[op] = Scan.share;
 for (const op of [Op.Param, Op.Rest, Op.This]) SCANNED[op] = Scan.input;
 SCANNED[Op.Runtime] = Scan.runtime;
 const SCANNED_RUNTIME = new Uint8Array(256);
@@ -290,36 +293,6 @@ for (const code of [
 	Runtime.scriptDeclarations,
 ])
 	SCANNED_RUNTIME[code] = Scan.collect;
-for (const code of [
-	Runtime.initializeContext,
-	Runtime.assignContext,
-	Runtime.readContext,
-	Runtime.rawContext,
-	Runtime.argumentsObject,
-])
-	SCANNED_RUNTIME[code] = Scan.share;
-
-/** Operations that read a value without telling anything about it or passing it on. */
-const INERT = new Uint8Array(256);
-for (const op of [
-	Op.Not,
-	Op.TypeOf,
-	Op.TypeofIs,
-	Op.IsNullish,
-	Op.IsEmpty,
-	Op.Branch,
-	Op.Eq,
-	Op.Ne,
-	Op.StrictEq,
-	Op.StrictNe,
-	Op.IsCallee,
-	Op.CodeUnit,
-	Op.PropertyKey,
-])
-	INERT[op] = 1;
-
-const ALTERNATIVES = 24;
-const DEPTH = 5;
 /** How many functions a search may be in the middle of, which bounds the stack it needs. */
 const TRAVEL_DEPTH = 100;
 /** How far the results of calls are followed into further calls. */
@@ -333,12 +306,8 @@ interface Body {
 	readonly base: number;
 	/** The operations that read what a call passes: its parameters, their rest and `this`. */
 	readonly inputs: Array<number>;
-	/** The operations on captured bindings and contexts. */
-	readonly shared: Array<number>;
-	places?: ReadPlaces;
-	uses?: UseIndex;
-	takers?: TakerIndex;
-	phis?: PhiIndex;
+	sources?: ValueSources;
+	fates?: ValueFates;
 }
 
 /** A value of one family: its number in the declaration. */
@@ -390,8 +359,6 @@ interface Travel {
 /** How functions pass values through what they share, which few declarations need to know. */
 interface SharedAccesses {
 	/** Per captured binding, which is the owner, a tab, and the name. */
-	readonly captureStores: Map<string, Array<Value>>;
-	readonly captureReads: Map<string, Array<Value>>;
 	/** Per slot number: the operations on it. */
 	readonly contextStores: Map<number, Array<Value>>;
 	readonly contextReads: Map<number, Array<Value>>;
@@ -421,6 +388,9 @@ export function describeFlow(
 class FlowReader {
 	readonly #bodies: Array<Body> = [];
 	readonly #byName = new Map<string, Body>();
+	readonly #captures = new DeclarationCaptures(this.#byName, (body) =>
+		this.#sourcesIn(body),
+	);
 	/** Where the last value was, since the next one is mostly there too. */
 	#lastBody: Body | undefined;
 	readonly #place: (offset: number) => readonly [line: number, column: number];
@@ -431,6 +401,7 @@ class FlowReader {
 	readonly #accessed = new Map<ReadonlyArray<Value>, ContextIndex>();
 	readonly #contexts = new Map<Value, ReadonlySet<Value> | undefined>();
 	readonly #found = new Map<Value, Found>();
+	readonly #reading = new Set<Value>();
 	/** Per object literal that something followed a value into: what it exports, if it does. */
 	readonly #exported = new Map<Value, Members | undefined>();
 	#travelDepth = 0;
@@ -461,7 +432,7 @@ class FlowReader {
 		this.#mutable = mutablePrimordials;
 		let base = 0;
 		for (const [name, { ir, owner }] of declaration) {
-			const body: Body = { name, ir, owner, base, inputs: [], shared: [] };
+			const body: Body = { name, ir, owner, base, inputs: [] };
 			this.#bodies.push(body);
 			this.#byName.set(name, body);
 			base += ir.length;
@@ -585,9 +556,8 @@ class FlowReader {
 		// Most elements are only read, which a look at their users tells without following them.
 		const body = this.#bodyOf(method);
 		const own = method - body.base;
-		const { userStart, users } = this.#usesIn(body);
-		for (let at = userStart[own]!; at < userStart[own + 1]!; at++)
-			if (!isPlainRead(body.ir, users[at]!, own))
+		for (const { site } of this.#fatesIn(body).of(own))
+			if (!isPlainRead(body.ir, site, own))
 				return this.#follow([method], isCall, this.#uncalled).some(isCall);
 		return false;
 	}
@@ -707,8 +677,7 @@ class FlowReader {
 		const own = value - body.base;
 		if (body.ir.op[own] !== Op.Object)
 			return !this.#originOf(value).includes(Known.record);
-		const { userStart } = this.#usesIn(body);
-		return userStart[own + 1]! - userStart[own]! === 1;
+		return this.#fatesIn(body).count(own) === 1;
 	}
 
 	/** Marks the functions of the declaration that a description names. */
@@ -791,9 +760,8 @@ class FlowReader {
 	#findOwnExports(body: Body, literal: number): Members | undefined {
 		const { ir, base } = body;
 		if (ir.op[literal] !== Op.Object) return undefined;
-		const { userStart, users } = this.#usesIn(body);
-		if (userStart[literal + 1]! - userStart[literal]! !== 1) return undefined;
-		const user = users[userStart[literal]!]!;
+		const user = this.#fatesIn(body).onlySite(literal);
+		if (user === undefined) return undefined;
 		if (!isNamedStore(ir.op[user]!) || ir.names[ir.b[user]!] !== "exports")
 			return undefined;
 		if (!isOnly(this.#originOf(base + ir.a[user]!), Root.module)) return undefined;
@@ -922,7 +890,6 @@ class FlowReader {
 			let scanned = SCANNED[op[index]!];
 			if (scanned === Scan.runtime) scanned = SCANNED_RUNTIME[a[index]!];
 			if (scanned === Scan.collect) this.#collect(body, index);
-			else if (scanned === Scan.share) body.shared.push(index);
 			else if (scanned === Scan.input) body.inputs.push(index);
 		}
 	}
@@ -1022,35 +989,19 @@ class FlowReader {
 	#sharedAccesses(): SharedAccesses {
 		if (this.#shared !== undefined) return this.#shared;
 		const shared: SharedAccesses = {
-			captureStores: new Map(),
-			captureReads: new Map(),
 			contextStores: new Map(),
 			contextReads: new Map(),
 			mapped: [],
 		};
 		for (const body of this.#bodies) {
 			const { ir, base } = body;
-			for (const index of body.shared) {
-				const a = ir.a[index]!;
-				const b = ir.b[index]!;
-				if (ir.op[index] === Op.CaptureStore) {
-					const binding = `${body.name}\t${ir.bindings[a]!}`;
-					// Every closure that captures a binding stores to it, mostly the same value.
-					if (shared.captureStores.get(binding)?.at(-1) !== base + b)
-						file(shared.captureStores, binding, base + b);
-				} else if (ir.op[index] === Op.CaptureRead)
-					file(shared.captureReads, `${body.owner}\t${ir.bindings[a]!}`, base + index);
-				else if (a === Runtime.argumentsObject) {
-					// After the values, whether the code is sloppy, and the callee.
-					for (const context of listOf(ir, index, base).slice(3))
-						if (ir.op[context - base] !== Op.Undefined) shared.mapped.push(context);
-				} else
-					file(
-						isContextRead(a) ? shared.contextReads : shared.contextStores,
-						numberAt(ir, ir.operands[b + 1]!),
-						base + index,
-					);
-			}
+			if (lacksFamilyFlag(ir, FamilyFlag.runtime)) continue;
+			const sources = this.#sourcesIn(body);
+			for (const { slot, site } of sources.contextWrites)
+				file(shared.contextStores, slot, base + site);
+			for (const [slot, site] of sources.contextReads)
+				file(shared.contextReads, slot, base + site);
+			for (const context of sources.mappedArguments) shared.mapped.push(base + context);
 		}
 		this.#shared = shared;
 		return shared;
@@ -1070,21 +1021,12 @@ class FlowReader {
 		return (this.#lastBody = this.#bodies[low]!);
 	}
 
-	#usesIn(body: Body): UseIndex {
-		return (body.uses ??= FamilyAnalysis.left(body.ir, "uses") ?? indexUses(body.ir));
+	#sourcesIn(body: Body): ValueSources {
+		return (body.sources ??= FamilyAnalysis.answer(body.ir, "calls", "sources"));
 	}
 
-	#placesIn(body: Body): ReadPlaces {
-		return (body.places ??= new ReadPlaces(body.ir));
-	}
-
-	#phisIn(body: Body): PhiIndex {
-		return (body.phis ??= FamilyAnalysis.left(body.ir, "phis") ?? indexPhis(body.ir));
-	}
-
-	#takersIn(body: Body): TakerIndex {
-		return (body.takers ??=
-			FamilyAnalysis.left(body.ir, "takers") ?? indexTakers(body.ir, this.#phisIn(body)));
+	#fatesIn(body: Body): ValueFates {
+		return (body.fates ??= FamilyAnalysis.answer(body.ir, "calls", "fates"));
 	}
 
 	/**
@@ -1103,49 +1045,40 @@ class FlowReader {
 			if (settled?.has(value) !== true) seen.add(value);
 		};
 		let described = 0;
-		let body!: Body;
-		let own = 0;
-		let user = 0;
-		/** The reads that the last store to a captured binding led to. */
-		let captured: ReadonlyArray<Value> | undefined;
-		const visit = (slot: OperandSlot) => this.#use(body, user, slot, uses, reach);
 		for (const value of seen) {
-			body = this.#bodyOf(value);
-			own = value - body.base;
-			const { userStart, users } = this.#usesIn(body);
-			let last = -1;
+			const body = this.#bodyOf(value);
+			const own = value - body.base;
+			const { ir } = body;
+			const fates = this.#fatesIn(body);
+			const captured = new Set<string>();
 			let isPassed = false;
-			for (let at = userStart[own]!; at < userStart[own + 1]!; at++) {
-				user = users[at]!;
-				// An operation that reads the value twice is listed twice.
-				if (user === last) continue;
-				last = user;
-				const { ir } = body;
-				const op = ir.op[user]!;
-				if (INERT[op] === 1) continue;
-				if (op === Op.Jump) {
-					// Every jump that passes the value asks for the same phis.
-					if (isPassed) continue;
+			for (const { site, slot, flags, name, operand } of fates.of(own)) {
+				const op = ir.op[site]!;
+				if ((flags & ~(Fate.identity | Fate.compares)) === 0 || op === Op.CodeUnit)
+					continue;
+				if ((flags & Fate.transfer) !== 0) {
+					if (!isPassed) for (const taker of fates.takers(own)) reach(body.base + taker);
 					isPassed = true;
-					const { takerStart, takers } = this.#takersIn(body);
-					for (let taker = takerStart[own]!; taker < takerStart[own + 1]!; taker++)
-						reach(body.base + takers[taker]!);
 					continue;
 				}
 				if (op === Op.CaptureStore) {
-					if (ir.b[user] !== own) continue;
-					// Each closure that captures the binding has a store of its own.
-					const reads = this.#sharedAccesses().captureReads.get(
-						`${body.name}\t${ir.bindings[ir.a[user]!]!}`,
-					);
-					if (reads !== captured) reads?.forEach(reach);
-					captured = reads;
+					if (slot !== "b") continue;
+					const binding = ir.bindings[ir.a[site]!]!;
+					if (captured.has(binding)) continue;
+					captured.add(binding);
+					for (const [reader, read] of this.#captures.reads(body, binding))
+						reach(reader.base + read);
 					continue;
 				}
-				if (op === Op.GetNamed) {
-					const name = ir.names[ir.b[user]!]!;
-					uses.push({ body, index: user, kind: ".", name, result: body.base + user });
-				} else this.#placesIn(body).forEach(user, own, visit);
+				if (op === Op.GetNamed)
+					uses.push({
+						body,
+						index: site,
+						kind: ".",
+						name: name!,
+						result: body.base + site,
+					});
+				else this.#use(body, site, slot, flags, operand, uses, reach);
 				for (; settles !== undefined && described < uses.length; described++)
 					if (settles(uses[described]!)) return [uses[described]!];
 			}
@@ -1159,6 +1092,8 @@ class FlowReader {
 		body: Body,
 		index: number,
 		slot: OperandSlot,
+		flags: number,
+		operand: number,
 		uses: Array<RawUse>,
 		reach: (value: Value) => void,
 	): void {
@@ -1255,10 +1190,10 @@ class FlowReader {
 				this.#methodCall(body, index, slot, uses, reach);
 				return;
 			case Op.Runtime:
-				this.#runtimeUse(body, index, slot, uses, reach);
+				this.#runtimeUse(body, index, slot, flags, operand, uses, reach);
 				return;
 			case Op.BuiltinCall:
-				if (BUILTINS[ir.a[index]!]!.converts) lose("converted or copied");
+				if ((operand & ~Operand.reads) !== 0) lose("converted or copied");
 				return;
 			case Op.Await:
 				return void lose("awaited");
@@ -1594,8 +1529,7 @@ class FlowReader {
 		const literal = descriptor - base;
 		if (ir.op[literal] !== Op.Object) return opaque();
 		// Another use can add an accessor, or replace one.
-		const { userStart } = this.#usesIn(body);
-		if (userStart[literal + 1]! - userStart[literal]! !== 1) return opaque();
+		if (this.#fatesIn(body).count(literal) !== 1) return opaque();
 		const values: Array<Found> = [];
 		for (const [entry, { kind, name }] of ir.literals[ir.a[literal]!]!.entries()) {
 			if (kind !== "data") return opaque();
@@ -1643,6 +1577,8 @@ class FlowReader {
 		body: Body,
 		index: number,
 		slot: OperandSlot,
+		flags: number,
+		behavior: number,
 		uses: Array<RawUse>,
 		reach: (value: Value) => void,
 	): void {
@@ -1653,7 +1589,6 @@ class FlowReader {
 		const operand = (entry: number) => base + ir.operands[start + entry]!;
 		switch (ir.a[index]) {
 			case Runtime.requireDestructurable:
-			case Runtime.key:
 			case Runtime.arrayLoop:
 			case Runtime.getPrototype:
 			case Runtime.requireCommonJS:
@@ -1731,7 +1666,8 @@ class FlowReader {
 				} else uses.push({ ...at, kind: "!", why: "spread into arguments" });
 				return;
 			default:
-				uses.push({ ...at, kind: "!", why: "converted or copied" });
+				if ((behavior & ~Operand.reads) !== 0)
+					uses.push({ ...at, kind: "!", why: "converted or copied" });
 		}
 	}
 
@@ -1815,31 +1751,31 @@ class FlowReader {
 		return found;
 	}
 
-	/** The values a phi or a captured binding passes on. */
+	/** The values a copy or a captured binding passes on. */
 	#inputsOf(body: Body, index: number): ReadonlyArray<Value> | undefined {
 		const { ir, base } = body;
 		if (ir.op[index] === Op.Phi) {
-			const { phiStart, phiValues } = this.#phisIn(body);
-			const inputs: Array<Value> = [];
-			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-				inputs.push(base + phiValues[entry]!);
-			return inputs;
+			const found = this.#sourcesIn(body).of(index);
+			return found.unknown ? undefined : found.members.map(({ site }) => base + site);
 		}
 		if (ir.op[index] === Op.CaptureRead)
-			return this.#sharedAccesses().captureStores.get(
-				`${body.owner}\t${ir.bindings[ir.a[index]!]!}`,
-			);
+			return this.#captures
+				.writes(body, ir.bindings[ir.a[index]!]!)
+				.map(({ body, value }) => body.base + value);
 		return undefined;
 	}
 
 	/** Everything a value can be. */
 	#originOf(value: Value, depth = 0): Found {
-		const known = this.#found.get(value);
+		if (this.#reading.has(value) || this.#reading.size > SOURCE_PATH_LENGTH)
+			return UNKNOWN;
+		const root = this.#reading.size === 0;
+		const known = root ? this.#found.get(value) : undefined;
 		if (known !== undefined) return known;
-		// A value asked for while it is being answered counts as unknown.
-		this.#found.set(value, UNKNOWN);
-		const found = depth > DEPTH ? UNKNOWN : this.#read(value, depth);
-		this.#found.set(value, found);
+		this.#reading.add(value);
+		const found = this.#read(value, depth);
+		this.#reading.delete(value);
+		if (root) this.#found.set(value, found);
 		return found;
 	}
 
@@ -1853,7 +1789,8 @@ class FlowReader {
 			for (const entry of found)
 				if (typeof entry === "number") seen.add(entry);
 				else origins.add(entry);
-			if (origins.size > ALTERNATIVES || origins.has(Known.unknown)) return UNKNOWN;
+			if (origins.size > SOURCE_ALTERNATIVES || origins.has(Known.unknown))
+				return UNKNOWN;
 		}
 		// Nothing stores to a binding that only unseen code sets.
 		return origins.size === 0 ? UNKNOWN : [...origins].sort();
@@ -1862,17 +1799,73 @@ class FlowReader {
 	#originsAt(value: Value, depth: number): ReadonlyArray<Origin | Value> {
 		const body = this.#bodyOf(value);
 		const index = value - body.base;
-		return this.#inputsOf(body, index) ?? this.#readOne(body, index, depth);
+		const local = this.#sourcesIn(body).of(index);
+		if (local.unknown) return UNKNOWN;
+		return local.members.flatMap((source) => {
+			const origins = this.#resolveSource(body, source, depth);
+			return origins.length === 0 ? UNKNOWN : origins;
+		});
 	}
 
-	/** The origins of a value, or the values that have the same ones. */
-	#readOne(body: Body, index: number, depth: number): ReadonlyArray<Origin | Value> {
+	/** Interprets a local source under the declaration's own call and import paths. */
+	#resolveSource(
+		body: Body,
+		source: ValueSource,
+		depth: number,
+	): ReadonlyArray<Origin | Value> {
 		const { ir, base } = body;
+		const index = source.site;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
+		switch (source.kind) {
+			case "capture":
+				return this.#inputsOf(body, index) ?? UNKNOWN;
+			case "context":
+				return source.raw
+					? UNKNOWN
+					: this.#contextInputs(body, source.context, source.key);
+			case "function":
+				return spelled(Root.function + source.family);
+			case "import": {
+				const { specifier, name, namespace, dynamic } = source;
+				if (dynamic) return UNKNOWN;
+				if (specifier === null) return spelled(Known.constant + name);
+				return spelled(
+					namespace ? Root.namespace + specifier : importRoot(name, specifier),
+				);
+			}
+			case "module":
+				return [slotPlace(source.cell)];
+			case "global":
+				return [this.#globalNamed(source.name)];
+			case "text":
+				return spelled(Known.text + source.name);
+			case "parameter":
+				return (
+					this.#elementOf(body, source.parameter) ??
+					this.#argumentsOf(body, source.parameter)
+				);
+			case "receiver":
+				return body.name === COMMONJS_WRAPPER ? [EXPORTS] : UNKNOWN;
+			case "member": {
+				const { object, name } = source;
+				if (ir.op[index] !== Op.GetNamed) return UNKNOWN;
+				if (ir.op[object] === Op.Object || ir.op[object] === Op.Array)
+					return ir.op[object] === Op.Object &&
+						INHERITED.has(name) &&
+						!this.#mutable &&
+						!ir.literals[ir.a[object]!]!.some((entry) => entry.name === name)
+						? [`#Object.prototype.${name}`]
+						: UNKNOWN;
+				return this.#originOf(base + object, depth + 1).map((origin) =>
+					origin === Known.global ? this.#globalNamed(name) : member(origin, name),
+				);
+			}
+			case "opaque":
+			case "callee":
+				return UNKNOWN;
+		}
 		switch (ir.op[index]) {
-			case Op.String:
-				return spelled(Known.text + ir.names[a]!);
 			case Op.Number:
 			case Op.Undefined:
 			case Op.Null:
@@ -1896,44 +1889,8 @@ class FlowReader {
 					this.#originOf(base + a, depth + 1),
 					this.#originOf(base + b, depth + 1),
 				);
-			case Op.Closure:
-				return spelled(Root.function + ir.closures[a]!);
-			case Op.FunctionValue: {
-				const callee = ir.callees[a]!;
-				return callee.kind === "local" ? spelled(Root.function + callee.family) : UNKNOWN;
-			}
 			case Op.Invocation:
 				return a === 1 ? spelled(Root.function + body.name) : UNKNOWN;
-			case Op.ConstantRead: {
-				const { specifier, name, namespace, dynamic } = ir.constantRefs[a]!;
-				if (dynamic) return UNKNOWN;
-				if (specifier === null) return spelled(Known.constant + name);
-				return spelled(
-					namespace ? Root.namespace + specifier : importRoot(name, specifier),
-				);
-			}
-			case Op.ModuleRead:
-				return [slotPlace(ir.c[index]!)];
-			case Op.Global: {
-				return [this.#globalNamed(ir.names[a]!)];
-			}
-			case Op.Param:
-				return this.#elementOf(body, a) ?? this.#argumentsOf(body, a);
-			case Op.This:
-				return body.name === COMMONJS_WRAPPER ? [EXPORTS] : UNKNOWN;
-			case Op.GetNamed: {
-				const name = ir.names[b]!;
-				if (ir.op[a] === Op.Object || ir.op[a] === Op.Array)
-					return ir.op[a] === Op.Object &&
-						INHERITED.has(name) &&
-						!this.#mutable &&
-						!ir.literals[ir.a[a]!]!.some((entry) => entry.name === name)
-						? [`#Object.prototype.${name}`]
-						: UNKNOWN;
-				return this.#originOf(base + a, depth + 1).map((origin) =>
-					origin === Known.global ? this.#globalNamed(name) : member(origin, name),
-				);
-			}
 			case Op.Call: {
 				const callee = ir.callees[a]!;
 				return callee.kind === "local"
@@ -1986,7 +1943,7 @@ class FlowReader {
 			: Known.builtin + name;
 	}
 
-	/** `#readOne` for what a runtime operation gives. */
+	/** Composes helper results that depend on the declaration. */
 	#readRuntime(body: Body, index: number, depth: number): ReadonlyArray<Origin | Value> {
 		const { ir, base } = body;
 		const start = ir.b[index]!;
@@ -2020,20 +1977,21 @@ class FlowReader {
 				return spelled(ir.names[ir.a[ir.operands[start + 1]!]!]!)[0] === Known.unknown
 					? UNKNOWN
 					: [stepOf(EXPORTS, `.${ir.names[ir.a[ir.operands[start + 1]!]!]!}`)];
-			case Runtime.readContext: {
-				const slot = numberAt(ir, ir.operands[start + 1]!);
-				const roots = this.#contextsOf(base + ir.operands[start]!);
-				if (roots === undefined || this.#isMapped(roots)) return UNKNOWN;
-				const stores = this.#sharedAccesses().contextStores.get(slot);
-				if (stores === undefined) return [];
-				const { byContext, anywhere } = this.#accessesOf(stores);
-				if (anywhere.length > 0) return UNKNOWN;
-				const values: Array<Value> = [];
-				for (const root of roots) values.push(...(byContext.get(root) ?? []));
-				return values;
-			}
 		}
 		return ofKinds(kindsByOperation(ir, index) ?? ANY);
+	}
+
+	#contextInputs(body: Body, context: number, key: number): ReadonlyArray<Value> | Found {
+		const slot = numberAt(body.ir, key);
+		const roots = this.#contextsOf(body.base + context);
+		if (roots === undefined || this.#isMapped(roots)) return UNKNOWN;
+		const stores = this.#sharedAccesses().contextStores.get(slot);
+		if (stores === undefined) return UNKNOWN;
+		const { byContext, anywhere } = this.#accessesOf(stores);
+		if (anywhere.length > 0) return UNKNOWN;
+		const values: Array<Value> = [];
+		for (const root of roots) values.push(...(byContext.get(root) ?? []));
+		return values.length > 0 ? values : UNKNOWN;
 	}
 
 	/** The values an array literal holds, when nothing but `reads` gets hold of the array. */
@@ -2050,7 +2008,11 @@ class FlowReader {
 			const inputs =
 				this.#inputsOf(body, index) ??
 				(body.ir.op[index] === Op.Runtime && body.ir.a[index] === Runtime.readContext
-					? this.#readOne(body, index, 0)
+					? this.#contextInputs(
+							body,
+							body.ir.operands[body.ir.b[index]!]!,
+							body.ir.operands[body.ir.b[index]! + 1]!,
+						)
 					: undefined);
 			if (body.ir.op[index] === Op.Array) literals.push(value);
 			else if (inputs === undefined) return undefined;
@@ -2097,9 +2059,8 @@ class FlowReader {
 		if (parameter !== 0 || created.length !== 1) return undefined;
 		const maker = this.#bodyOf(created[0]!);
 		const own = created[0]! - maker.base;
-		const { userStart, users } = this.#usesIn(maker);
-		if (userStart[own + 1]! - userStart[own]! !== 1) return undefined;
-		const call = users[userStart[own]!]!;
+		const call = this.#fatesIn(maker).onlySite(own);
+		if (call === undefined) return undefined;
 		const { ir, base } = maker;
 		if (ir.op[call] !== Op.CallMethod || ir.op[ir.a[call]!] !== Op.GetNamed)
 			return undefined;
@@ -2314,7 +2275,7 @@ export function both(left: Uses | undefined, right: Uses): Uses {
 
 function joined(lists: ReadonlyArray<Found>): Found {
 	const origins = new Set(lists.flat());
-	return origins.size > ALTERNATIVES || origins.has(Known.unknown)
+	return origins.size > SOURCE_ALTERNATIVES || origins.has(Known.unknown)
 		? UNKNOWN
 		: [...origins].sort();
 }

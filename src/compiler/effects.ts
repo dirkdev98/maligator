@@ -1,5 +1,5 @@
 import { BUILTINS, builtinMayThrow, builtinOperandUse } from "./builtins.ts";
-import { isBinary, isGuardedCall, LAST_OP, mayThrow, Op } from "./ir.ts";
+import { definesValue, isBinary, isGuardedCall, LAST_OP, mayThrow, Op } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import {
 	Effect,
@@ -90,7 +90,9 @@ const OPERATIONS = (() => {
 		if ((row.exception !== "never") !== mayThrow(op))
 			throw new Error(`the row of ${role} and its operation disagree about exceptions`);
 		effects[op] = row.effects;
-		if (typeof row.returns === "number") kinds[op] = row.returns;
+		// A vector of captures is no value of the language.
+		if (typeof row.returns === "number" && definesValue(op) && op !== Op.Captures)
+			kinds[op] = row.returns;
 	}
 	// Assigning an uninitialized binding throws a new ReferenceError.
 	effects[Op.ModuleAssign] =
@@ -197,6 +199,10 @@ const OPERATIONS = (() => {
 	return { effects, kinds };
 })();
 
+/**
+ * The kinds an operation always gives, which settles most values with one read, or 0
+ * when the answer depends on what it reads or names.
+ */
 export function opcodeResultKinds(op: number): number {
 	return OPERATIONS.kinds[op] ?? ANY;
 }

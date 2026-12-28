@@ -51,8 +51,12 @@ export function literalNames(
  * The one field of the object in `a` that an operation reads or writes, or undefined for an
  * operation that does something else or whose key isn't known.
  */
-export function accessedField(ir: Operations, index: number): string | undefined {
-	switch (ir.op[index]) {
+export function accessedField(
+	ir: Operations,
+	index: number,
+	op = ir.op[index],
+): string | undefined {
+	switch (op) {
 		case Op.GetNamed:
 		case Op.SetNamed:
 		case Op.SetNamedSloppy:
@@ -68,6 +72,12 @@ export function accessedField(ir: Operations, index: number): string | undefined
 		default:
 			return undefined;
 	}
+}
+
+/** Static key of a runtime field definition, whose key has already been evaluated. */
+export function definedFieldName(ir: FamilyIr, index: number): string | undefined {
+	const key = ir.operands[ir.b[index]! + 1]!;
+	return ir.op[key] === Op.String ? ir.names[ir.a[key]!] : undefined;
 }
 
 /** Whether an operation writes the value in `c` to a property of the object in `a`. */

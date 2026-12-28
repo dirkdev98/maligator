@@ -2,7 +2,6 @@ import { FamilyAnalysis } from "./analysis.ts";
 import { stretchesOf } from "./capture-vectors.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import {
-	compact,
 	FamilyFlag,
 	forEachValueOperand,
 	hasFamilyFlag,
@@ -11,8 +10,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { findLoops, isInLoopOf } from "./loops.ts";
-import type { Loops } from "./loops.ts";
+import { isInLoopOf } from "./loops.ts";
 import { runtime } from "./runtime-operations.ts";
 
 const NEW_CONTEXT = runtime("newContext");
@@ -28,7 +26,7 @@ const INITIALIZE_CONTEXT = runtime("initializeContext");
  * are left out if nothing else uses them.
  */
 export function makeBirthsLate(ir: FamilyIr): FamilyIr {
-	if (ir.blocks < 2) return ir;
+	if (ir.blocks < 2 || !BIRTHS.some((flag) => hasFamilyFlag(ir, flag))) return ir;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const births: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
@@ -61,12 +59,24 @@ export function makeBirthsLate(ir: FamilyIr): FamilyIr {
 		);
 		body.splice(start, 0, ...indexes);
 	}
-	analysis.finish("control flow");
-	return compact(graph, (value) => value);
+	// Each still reads what it did, from another place.
+	const moved = analysis.layOut(graph, undefined, []);
+	analysis.replace(moved).handOver();
+	return moved;
 }
 
 /** Where what nothing uses goes. */
 const NOWHERE = -1;
+
+/** What a family without any of has no births, as `isBirth` tells them. */
+const BIRTHS = [
+	FamilyFlag.captures,
+	FamilyFlag.closures,
+	FamilyFlag.rest,
+	FamilyFlag.arrays,
+	FamilyFlag.objects,
+	FamilyFlag.allocations,
+] as const;
 
 /** Whether an operation only allocates something that nobody has seen yet. */
 function isBirth(ir: FamilyIr, index: number): boolean {
@@ -86,7 +96,6 @@ function isBirth(ir: FamilyIr, index: number): boolean {
 
 class Births {
 	readonly #analysis: FamilyAnalysis;
-	readonly #loops: Loops | undefined;
 	readonly #parents: Int32Array;
 	/** Per birth that may move: the block that it is needed in, once something needs it. */
 	readonly #blocks = new Map<number, number | undefined>();
@@ -109,7 +118,6 @@ class Births {
 	) {
 		this.#analysis = analysis;
 		const { ir } = analysis;
-		this.#loops = findLoops(analysis);
 		this.#parents = immediateDominators(analysis.dominators);
 		this.#handles = hasFamilyFlag(ir, FamilyFlag.handlers);
 		this.#stretches = suspends ? stretchesOf(analysis) : undefined;
@@ -170,12 +178,12 @@ class Births {
 
 	/** The nearest block that comes before two others, and in which something can be made. */
 	#above(home: number, block: number, other: number): number {
-		const { dominators } = this.#analysis;
+		const { dominators, loops } = this.#analysis;
 		let above = block;
 		while (
 			above !== home &&
 			(!dominates(dominators, above, other) ||
-				!isInLoopOf(this.#loops, home, above) ||
+				!isInLoopOf(loops, home, above) ||
 				!this.#canMakeIn(above))
 		) {
 			if (this.#steps-- <= 0) return home;
