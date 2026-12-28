@@ -121,4 +121,29 @@ for (const url of [api.declare("./first.js", import.meta.url), local()]) {
 		expect(status, stderr).toBe(0);
 		expect(stdout).toBe("first\nsecond\n");
 	}, 120_000);
+
+	test("is found for both when one module starts a thread through each API", () => {
+		const target = sourceProject({
+			"main.js": `import { once } from "node:events";
+import { Worker as NodeWorker } from "node:worker_threads";
+import { createWorkerUrl, Worker } from "maligator:workers";
+const node = new NodeWorker(new URL("./node-worker.js", import.meta.url));
+const [fromNode] = await once(node, "message");
+const web = new Worker(createWorkerUrl("./web-worker.js", import.meta.url));
+const fromWeb = await new Promise((resolve) => {
+	web.port.onmessage = (event) => resolve(event.data);
+});
+await Promise.all([node.terminate(), web.terminate()]);
+console.log(fromNode, fromWeb);
+`,
+			"node-worker.js":
+				'import { parentPort } from "node:worker_threads";\nparentPort.postMessage("node");\n',
+			"web-worker.js":
+				'import { parentPort } from "maligator:workers";\nparentPort.postMessage("web");\n',
+		});
+		build(target, pack);
+		const { status, stdout, stderr } = spawnSync(target.output, { encoding: "utf8" });
+		expect(status, stderr).toBe(0);
+		expect(stdout).toBe("node web\n");
+	}, 120_000);
 });

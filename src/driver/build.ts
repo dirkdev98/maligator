@@ -3084,21 +3084,32 @@ class BuildRun {
 				links!.imports.some((record) => record.specifier === WORKERS_MODULE),
 		);
 		const workerFactory = hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl");
-		for (const node of asking) {
-			for (const request of node.links!.workerRequests!) {
-				let explicit = request.explicit === true;
-				if (request.factory !== undefined) {
-					const imported = this.#importTarget(node.id, request.factory.specifier);
+		// Sealing reads the links of every module, and an edge below adds a module that has none
+		// yet. So each factory is looked up before the first edge.
+		const fromFactory = new Set(
+			asking.flatMap((node) =>
+				node.links!.workerRequests!.filter(({ factory }) => {
+					if (factory === undefined) return false;
+					const imported = this.#importTarget(node.id, factory.specifier);
 					const found =
 						imported === undefined
 							? undefined
-							: graph().resolveExport(imported, request.factory.name);
-					explicit =
+							: graph().resolveExport(imported, factory.name);
+					return (
 						found !== undefined &&
 						found !== "ambiguous" &&
 						found.interface.kind === "host" &&
-						found.interface.slot === workerFactory;
-				}
+						found.interface.slot === workerFactory
+					);
+				}),
+			),
+		);
+		for (const node of asking) {
+			for (const request of node.links!.workerRequests!) {
+				const explicit =
+					request.factory === undefined
+						? request.explicit === true
+						: fromFactory.has(request);
 				if (!explicit && !startsWorkers) continue;
 				const specifier = `\0worker:${request.from ?? "url"}:${request.specifier}`;
 				if (node.imports!.some((edge) => edge.specifier === specifier)) continue;
