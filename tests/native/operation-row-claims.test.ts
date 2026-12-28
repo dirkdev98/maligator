@@ -14,7 +14,9 @@ const FIXTURE = "tests/local/operation-row-claims.cjs";
 const directory = mkdtempSync(join(tmpdir(), "mal-operation-row-claims-"));
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
-// A sanitizer build also checks these operations against the claims of their rows.
+// A sanitizer build also holds each operation to the effects of its row: it collects, throws
+// and enters program code only where the row says it can. What a row says of an operand is
+// held by the unit tests of the rows.
 describe.skipIf(!buildsEvalFixtures())("program code that an operation enters", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {

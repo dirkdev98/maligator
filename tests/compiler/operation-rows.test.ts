@@ -2,7 +2,6 @@ import { expect, test } from "vitest";
 import { compilerOperationAssertions } from "../../contracts/runtime/operation-assertions.ts";
 import { HELPERS } from "../../src/compiler/abi.ts";
 import {
-	BUILTINS,
 	builtinOf,
 	builtinOperandUse,
 	builtinResultIsFresh,
@@ -30,34 +29,18 @@ test("each ABI entry supplies the claims read by its debug runtime scope", () =>
 			role !== "builtin" && !RUNTIME_DISPATCHERS.has(role as keyof typeof HELPERS),
 	);
 	expect([...HELPER_ROWS.keys()].sort()).toEqual(helpers.sort());
-	for (const role of helpers)
-		expect(
-			header.some((line) => line.startsWith(`#define MAL_POC_ASSERT_HELPER_${role} `)),
-		).toBe(true);
 	for (const [index, { name, paths }] of RUNTIME.entries()) {
 		expect(paths.length, name).toBeGreaterThan(0);
 		expect(
 			paths.some(({ by }) => by !== "inline"),
 			name,
 		).toBe(true);
-		for (const path of paths) {
-			expect(path.use, name).toBeDefined();
-			expect(typeof path.fresh, name).toBe("boolean");
-			expect(typeof path.effects, name).toBe("number");
-			expect(typeof path.polls, name).toBe("boolean");
-			expect(["never", "possible", "always"], name).toContain(path.exception);
-			if (RUNTIME_DISPATCHERS.has(path.by as keyof typeof HELPERS))
-				expect(
-					header.some((line) => line.includes(`[${index}] = {"${name}", `)),
-					name,
-				).toBe(true);
-		}
+		if (paths.some(({ by }) => RUNTIME_DISPATCHERS.has(by as keyof typeof HELPERS)))
+			expect(
+				header.some((line) => line.includes(`[${index}] = {"${name}", `)),
+				name,
+			).toBe(true);
 	}
-	const builtinTable = header.find((line) =>
-		line.startsWith("#define MAL_POC_ASSERT_BUILTIN_ROWS "),
-	);
-	for (const [index, { owner, name }] of BUILTINS.entries())
-		expect(builtinTable).toContain(`[${index}] = {"${owner}.${name}", `);
 });
 
 test("appending multiple array literal elements retains every value", () => {

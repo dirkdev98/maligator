@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { expect, test } from "vitest";
 import { checkKeptAnswers, FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
@@ -17,7 +19,7 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { kindsByOperation } from "../../src/compiler/types.ts";
 import { ANY, Type } from "../../src/compiler/value-types.ts";
-import { sha256 } from "./program.ts";
+import { repositoryRoot, sha256 } from "./program.ts";
 
 function analyze(source: string, options: AnalyzeOptions = {}) {
 	return analyzeModule("main.js", "dependency", source, { digest: sha256, ...options });
@@ -104,6 +106,17 @@ test("a cell whose closure increments it stays Number", () => {
 		return function next() { return value++; };
 	}`);
 	expect(cells(module.family("make/next"))).toEqual([Type.number]);
+});
+
+// One direct `eval` or mapped `arguments` object anywhere in the file would leave every cell
+// of it unknown, and the native test would compare programs that never use a cell's kinds.
+test("the fixture of the native test has cells whose kinds are known", () => {
+	const fixture = path.join(repositoryRoot, "tests/local/capture-kinds.cjs");
+	const module = analyze(readFileSync(fixture, "utf8"), { commonJS: [] });
+	const known = module.outline.families
+		.flatMap(({ name }) => cells(module.family(name)))
+		.filter((kinds) => kinds !== ANY);
+	expect(known.length).toBeGreaterThan(0);
 });
 
 test("a loop's copied context includes both its initial and subsequent values", () => {

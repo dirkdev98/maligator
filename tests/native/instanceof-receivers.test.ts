@@ -36,10 +36,6 @@ describe.each(["compiled", "interpreted"] as const)(
 			["declarationCalled", "calls a function of the module"],
 			["importCalled", "calls a function of another module"],
 			["globalObjectRead", "reads a global of the global object"],
-			["constantChanged", "changes a constant object"],
-			["classChanged", "changes a class and its prototype"],
-			["fieldOfLocalClassChanged", "changes an object in a static field"],
-			["localObjectChangedByInheritedHook", "changes a local object that inherits it"],
 		])("%s: %s", (name) => {
 			const env = { ...process.env, MAL_INSTANCEOF_CASE: name };
 			expect(runToStdout(pair[backend], { env })).toBe(

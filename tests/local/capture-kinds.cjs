@@ -123,15 +123,6 @@ run("parameter cell", () => {
 	return [probe(), probe("s"), probe(2.5)].join(" ");
 });
 
-run("parameter written through arguments", () => {
-	function probe(value) {
-		const read = () => value + 1;
-		arguments[0] = "mapped";
-		return read();
-	}
-	return probe(7);
-});
-
 run("default parameter scope", () => {
 	function probe(a, read = () => a + 1) {
 		var a;

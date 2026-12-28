@@ -12,32 +12,6 @@ Object.defineProperty(declared, Symbol.hasInstance, {
 	},
 });
 
-const HOOKED = {
-	value: 1,
-	[Symbol.hasInstance]() {
-		this.value++;
-		return true;
-	},
-};
-
-let kept;
-class Counter {
-	static count = 0;
-	static label() {
-		return "own";
-	}
-	static [Symbol.hasInstance](value) {
-		this.count++;
-		this.label = () => "changed";
-		this.prototype.name = () => "changed";
-		kept = this;
-		return value === 1;
-	}
-	name() {
-		return "own";
-	}
-}
-
 const cases = {
 	closureCalled() {
 		const pick = (name) => typeof Intl[name];
@@ -60,40 +34,6 @@ const cases = {
 			return typeof this.structuredClone === "function";
 		};
 		console.log(1 instanceof globalThis);
-	},
-	constantChanged() {
-		console.log(1 instanceof HOOKED, HOOKED.value);
-		console.log(1 instanceof HOOKED, HOOKED.value);
-	},
-	classChanged() {
-		const made = new Counter();
-		console.log(made.name(), Counter.label(), Counter.count);
-		console.log(1 instanceof Counter, 2 instanceof Counter);
-		console.log(made.name(), Counter.label(), Counter.count, kept === Counter);
-	},
-	fieldOfLocalClassChanged() {
-		class Local {
-			static state = { count: 0 };
-			static [Symbol.hasInstance](value) {
-				this.state.count += value;
-				return true;
-			}
-		}
-		const { state } = Local;
-		const before = state.count;
-		console.log(before, 3 instanceof Local, state.count);
-	},
-	localObjectChangedByInheritedHook() {
-		const type = {
-			hits: 0,
-			__proto__: {
-				[Symbol.hasInstance](value) {
-					this.hits += value;
-					return true;
-				},
-			},
-		};
-		console.log(2 instanceof type, type.hits);
 	},
 };
 

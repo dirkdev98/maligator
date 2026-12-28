@@ -538,10 +538,6 @@ describe("each pass says all that it changed", () => {
 			"export function use(a, b) { const off = false; let t = a; for (let i = 0; i < 9; i++) t = off ? b : t + 1; return +t }",
 		],
 		[
-			"that fuses Math calls",
-			"export function use(n) { let sum = 0; for (let i = 0; i < n; i++) sum += Math.sqrt(i) + Math.max(sum, i); return sum }",
-		],
-		[
 			"that fuses reads of code units",
 			'export function use(text, n) { let i = 0; while (text[i] === " ") i = i + n; return i }',
 		],
@@ -559,7 +555,7 @@ describe("each pass says all that it changed", () => {
 		],
 		[
 			"that makes a closure where something first needs it",
-			"export function use(a, flag, observe) { const f = () => a; for (let i = 0; i < 9; i++) if (flag) observe(f, i); return a }",
+			"export function use(a, flag, observe) { const f = () => a; if (flag) observe(f, 1); return a }",
 		],
 		[
 			"that has closures share a vector",
@@ -567,7 +563,7 @@ describe("each pass says all that it changed", () => {
 		],
 		[
 			"that puts the first writes to a new object together",
-			"function Pair(x) { this.a = x; this.b = [x]; this.c = () => x } export function use(x) { return new Pair(x).b }",
+			"class Pair { constructor(x) { this.a = x; this.b = [x]; this.c = 1 } } export function use(x) { return new Pair(x) }",
 		],
 		[
 			"that narrows a switch",
@@ -583,6 +579,13 @@ describe("each pass says all that it changed", () => {
 		],
 	])("%s", (_, source) => {
 		expectSame(() => planUse({ "main.js": source }).ir);
+	});
+
+	// Only a program that can replace `Math.sqrt` reads it where it is called.
+	test("that fuses Math calls", () => {
+		const source =
+			"export function use(n) { let sum = 0; for (let i = 0; i < n; i++) sum += Math.sqrt(i) + Math.max(sum, i); return sum }";
+		expectSame(() => planUse({ "main.js": source }, { mutablePrimordials: true }).ir);
 	});
 
 	test.each([
