@@ -242,6 +242,10 @@ too, whether the program passes, stores, exports or re-exports it. The compiler
 recognizes a `createRequire` from a static or dynamic import of `node:module`, from
 `process.getBuiltinModule` and from the `require` of a CommonJS module.
 
+A loader from `createRequire` links a file of the program only where the module that
+makes the loader also calls it, with a constant path. Export a function that loads the
+file rather than the loader itself.
+
 Without runtime eval, a computed name in a CommonJS module's own `require` links
 nothing, since packages often probe for optional dependencies that way. The call
 reaches only what the program links already. Call `createRequire(__filename)` for a
