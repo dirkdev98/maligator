@@ -1,6 +1,6 @@
 import { POSITION_LIMIT, PositionName } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { checkingKeptAnswers, FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { checksAnswers, FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type {
 	FamilyReconstruction,
 	FamilySummary,
@@ -224,9 +224,11 @@ export function optimizeDeclaration(
 	const beforeVectors = recordsReconstruction ? new Map(optimized) : undefined;
 	const ownerOf = (name: string) => unit.families.get(name)!.owner;
 	for (const name of reachable) layOutVectors(name, optimized);
+	// A maker can store what it read from a cell, so the vectors take their kinds again once
+	// the cells have theirs.
 	if (layOutContextKinds(optimized, reachable, ownerOf))
 		for (const name of reachable) layOutVectors(name, optimized);
-	if (checkingKeptAnswers()) checkCaptureKinds(optimized, reachable, ownerOf);
+	if (checksAnswers()) checkCaptureKinds(optimized, reachable, ownerOf);
 	observeCopyKinds(optimized, reachable);
 	lap?.("optimize");
 
@@ -284,7 +286,7 @@ export function optimizeDeclaration(
 			try {
 				const origins = described?.contractOrigins;
 				contract = deriveFamilyContract(analysis, origins);
-				if (checkingKeptAnswers()) {
+				if (checksAnswers()) {
 					const issues = checkFamilyContract(analysis, contract, origins);
 					if (issues.length !== 0)
 						throw new Error(

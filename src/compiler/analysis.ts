@@ -940,21 +940,22 @@ function changeInPlace(
 	};
 }
 
-let checksAnswers = false;
+let checked = false;
 
 /**
- * The checked configuration: computes every answer that outlives a rewrite again from nothing,
- * and compares. A rewrite that left out something it changed fails there, instead of in the
- * program that a later pass gets wrong because of it. Per worker, and off unless a tool or
- * test asks for it.
+ * The checked configuration: what the compiler otherwise trusts is proven again by another
+ * route. An answer that outlives a rewrite is computed again from nothing and compared, and
+ * what a pass publishes about a function is checked against its final body. A pass that was
+ * wrong fails there, instead of in the program that a later pass gets wrong because of it.
+ * Per worker, and off unless a tool or test asks for it.
  */
-export function checkKeptAnswers(on: boolean): void {
-	checksAnswers = on;
+export function checkAnswers(on: boolean): void {
+	checked = on;
 }
 
-/** Whether independent checks are enabled for computed compiler answers. */
-export function checkingKeptAnswers(): boolean {
-	return checksAnswers;
+/** Whether this worker compiles in the checked configuration. */
+export function checksAnswers(): boolean {
+	return checked;
 }
 
 function checkSame(
@@ -1039,7 +1040,7 @@ export class OptionalRevisits {
  * a backend starts with what was computed about the SSA it returned, also when other
  * families were compiled in between. A rewrite names what it changed, and `QUESTIONS` says
  * per answer what that leaves of it. Saying too much costs a computation, and saying too
- * little a wrong program, which `checkKeptAnswers` finds.
+ * little a wrong program, which `checkAnswers` finds.
  *
  * A consumer that could do without the types passes the quota that they may take from. It
  * pays the same for types that an earlier consumer left, or that were only brought up to
@@ -1152,7 +1153,7 @@ export class FamilyAnalysis {
 		const kept = retained(taken.answers, change);
 		recordInvalidation(taken.answers, kept, reason);
 		wait(to, kept, taken);
-		if (checksAnswers) FamilyAnalysis.#check(to);
+		if (checked) FamilyAnalysis.#check(to);
 	}
 
 	/**
@@ -1258,7 +1259,7 @@ export class FamilyAnalysis {
 			if (change.reason !== "control flow") {
 				wait(ir, kept, this.#taken, undefined, false, this.#consumer);
 				this.#taken = NO_WAITING;
-				if (checksAnswers) FamilyAnalysis.#check(ir);
+				if (checked) FamilyAnalysis.#check(ir);
 			}
 		}
 		this.#end("replaced");
@@ -1423,7 +1424,10 @@ export class FamilyAnalysis {
 		return undefined;
 	}
 
-	/** Per block: 1 when a loop may run it again. What `loops` says of that, for any family. */
+	/**
+	 * Per block: 1 when a loop may run it again. What `loops` says of that, for any family.
+	 * Only to read: the families without a loop share one array.
+	 */
 	get repeats(): Uint8Array {
 		return this.loops?.repeats ?? zeroes(this.ir.blocks);
 	}
@@ -1472,7 +1476,7 @@ export class FamilyAnalysis {
 		answer: AnswerTypes[Asked],
 	): void {
 		this.#assertLive();
-		if (checksAnswers)
+		if (checked)
 			checkSame(this.ir, question, answer, FamilyAnalysis.#afresh(this.ir).ask(question));
 		(this.#answers as Record<Question, unknown>)[question] = answer;
 	}
@@ -1527,7 +1531,7 @@ export class FamilyAnalysis {
 			left,
 		);
 		if (!work.finished) this.#tooWide.add(question);
-		if (checksAnswers && left !== undefined)
+		if (checked && left !== undefined)
 			checkSame(
 				this.ir,
 				question,

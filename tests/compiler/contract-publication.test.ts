@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { checkKeptAnswers } from "../../src/compiler/analysis.ts";
+import { checkAnswers } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { publishContracts } from "../../src/compiler/contracts.ts";
 import { FamilyStore } from "../../src/compiler/frontend/family-store.ts";
@@ -113,7 +113,7 @@ test("a sibling edit reuses a stored contract without lowering its declaration",
 		export const change = sink => sink(1);
 	`;
 	const options = { digest: sha256 };
-	checkKeptAnswers(true);
+	checkAnswers(true);
 	try {
 		const before = analyzeModule("main.js", "dependency", source, options);
 		const after = analyzeModule(
@@ -131,7 +131,7 @@ test("a sibling edit reuses a stored contract without lowering its declaration",
 		expect(contractOf(after)).toEqual(contractOf(before));
 		expect(after.work.declarations).toBe(1);
 	} finally {
-		checkKeptAnswers(false);
+		checkAnswers(false);
 	}
 });
 

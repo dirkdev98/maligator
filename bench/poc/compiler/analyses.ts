@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import {
-	checkKeptAnswers,
+	checkAnswers,
 	FamilyAnalysis,
 	observeAnalyses,
 	observeAnalysisStorage,
@@ -41,16 +41,15 @@ import { build } from "../../../src/driver/build.ts";
  * With `--copies` it also lists every resolved call with what became of it: a copy of its
  * callee's body, or the one reason that it stays a call. Only a native build copies.
  *
- * It also counts where the compiler stops knowing: what the callee of each described call
- * comes to, what keeps the object of each record, which operations make the walk over
- * available values distrust memory, and, in the SSA that code generation gets, the values
- * of any kind by the operation that makes them and the runtime operations that a row leaves
- * undescribed. The times per backend stage are indicative. `--json <file>` writes every
- * table to that file.
+ * It also counts where the compiler stops knowing, such as a callee, the kinds of a value,
+ * what an operation may do or what keeps an object, and what its answers cost in work and
+ * storage. It prints the tables a reader compares first, the largest rows only. `--json
+ * <file>` writes every table whole to that file, including the ones it doesn't print. The
+ * times per backend stage are indicative.
  *
- * With `--check` every answer that a rewrite keeps is also computed from nothing and
- * compared, so the build fails at the rewrite that reported too little. The counts of
- * such a run include that work, so they compare with no other run.
+ * With `--check` the build runs in the checked configuration (`checkAnswers`), so it fails
+ * at the pass that was wrong. The counts of such a run include that work, so they compare
+ * with no other run.
  *
  * With `--contracts` the build derives the contract of every function, and the run counts
  * how many close on their own and what opens each of the others first. An ordinary build
@@ -298,7 +297,7 @@ observeCopies({
 	body: (symbol, reason) => bodies.set(symbol, reason),
 });
 
-checkKeptAnswers(values.check);
+checkAnswers(values.check);
 publishContracts(values.contracts);
 const directory = mkdtempSync(path.join(tmpdir(), "mal-analyses-"));
 try {
@@ -314,7 +313,7 @@ try {
 	});
 } finally {
 	rmSync(directory, { recursive: true, force: true });
-	checkKeptAnswers(false);
+	checkAnswers(false);
 	publishContracts(false);
 }
 // The counts below ask analyses of their own, which are no part of the build.

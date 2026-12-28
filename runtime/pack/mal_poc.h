@@ -20,9 +20,11 @@
  * every target.
  *
  * The compiler's operation rows describe collection, program entry and completion
- * for each helper and indexed dispatcher path. A family that advertises precise roots
- * publishes live values before a collecting call. Conservative images scan
- * callee-saved registers and native stacks.
+ * for each helper and indexed dispatcher path. A helper that throws leaves the
+ * exception pending and returns undefined; the caller tests
+ * `mal_poc_exception_pending`, or the completion byte below, before it uses the
+ * result. A family that advertises precise roots publishes live values before a
+ * collecting call. Conservative images scan callee-saved registers and native stacks.
  *
  * An application's static data is immutable once linked and shared by every isolate
  * of the process: the pack writes only each definition row's function index, once,

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
-	checkKeptAnswers,
+	checkAnswers,
 	FamilyAnalysis,
 	observeAnalyses,
 	OptionalRevisits,
@@ -22,9 +22,9 @@ import { planUse, repositoryRoot, sha256 } from "./program.ts";
  * configuration, which is on in all of these, compares the two.
  */
 
-beforeEach(() => checkKeptAnswers(true));
+beforeEach(() => checkAnswers(true));
 afterEach(() => {
-	checkKeptAnswers(false);
+	checkAnswers(false);
 	observeAnalyses(undefined);
 });
 
@@ -527,9 +527,9 @@ describe("each pass says all that it changed", () => {
 	/** Runs `plan` with every kept answer compared, and once more without. */
 	const expectSame = (plan: () => FamilyIr) => {
 		const checked = canonicalBytes(plan());
-		checkKeptAnswers(false);
+		checkAnswers(false);
 		expect(canonicalBytes(plan())).toEqual(checked);
-		checkKeptAnswers(true);
+		checkAnswers(true);
 	};
 
 	test.each([
@@ -607,7 +607,7 @@ describe("each pass says all that it changed", () => {
 		};
 		const checked = planned();
 		expect(checked.length).toBeGreaterThan(0);
-		checkKeptAnswers(false);
+		checkAnswers(false);
 		expect(planned()).toEqual(checked);
 	});
 });

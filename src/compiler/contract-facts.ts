@@ -88,8 +88,8 @@ const OPAQUE: SolvedContract = {
 };
 
 /**
- * Stack entry can throw and collect even when the body cannot. Exits, root maps
- * and polls never read a contract.
+ * Stack entry can throw and collect even when the body cannot. What a caller does around
+ * the call, its exit, its roots and its poll, follows from the call and never from a contract.
  */
 export function callSiteEffects(answer?: SolvedContract["effects"]): number {
 	return (

@@ -32,8 +32,9 @@ import {
 import { kindsByOperation } from "./types.ts";
 import { ANY, NULLISH, Type } from "./value-types.ts";
 
-// Bound the fan-out of a single source before declaration readers join it with other families.
+/** Bounds the fan-out of a single source before declaration readers join it with other families. */
 export const SOURCE_ALTERNATIVES = 24;
+/** A longer path is a chain no program resolves in practice, or one that grows in a loop. */
 export const SOURCE_PATH_LENGTH = 6;
 
 type ValueWork =
@@ -553,6 +554,8 @@ export const Fate = {
 // Each filed use puts its fate flags in the low bits and its helper operand contract above them.
 const FATE_BITS = 24;
 const FATE_MASK = (1 << FATE_BITS) - 1;
+if (Object.values(Fate).some((fate) => (fate & ~FATE_MASK) !== 0))
+	throw new Error("a fate does not fit below the operand contract of a filed use");
 
 export interface ValueUse {
 	readonly site: number;
@@ -600,7 +603,7 @@ function callArgument(ir: FamilyIr, site: number, op: number, slot: number): num
 		case Op.GuardedCallValue:
 			return slot - ir.b[site]! - 1;
 		case Op.GuardedCallMethod:
-			return slot - ir.b[site]! - 2;
+			return Math.max(-1, slot - ir.b[site]! - 2);
 		default:
 			return -1;
 	}

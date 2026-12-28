@@ -1407,11 +1407,8 @@ export const NO_RELATION = 0xff;
 /**
  * What the branches of a family prove. A branch proves its condition in the block it leads to
  * if that has no other way in, and so in every block which that one dominates. Neither guesses
- * nor kinds decide any of it, so it holds in each version of the body.
- *
- * The solve of the types, `analyzeInt32`, `leastCounts`, the checks of loops and the walk that
- * reuses values all read this one. An edge, a test, a literal in one or the condition of a
- * branch that changes ends it.
+ * nor kinds decide any of it, so it holds in each version of the body. An edge, a test, a
+ * literal in one or the condition of a branch that changes ends it.
  */
 export interface Proofs {
 	/**
@@ -1493,7 +1490,8 @@ export function findProofs(
 	};
 	const onlyWayIn = (block: number) =>
 		predecessorStart[block + 1]! - predecessorStart[block]! === 1;
-	// A suspension can save the condition past the point where it constrains its input.
+	// A suspension between a test and its branch saves the answer and not what it was about, so
+	// `lowerSuspensions` would take back these kinds after a caller was told of them.
 	const mayForget = hasFamilyFlag(ir, FamilyFlag.await);
 	let block = 0;
 	for (; branches > 0 && block < ir.blocks; block++) {

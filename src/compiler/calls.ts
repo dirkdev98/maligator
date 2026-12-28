@@ -299,18 +299,22 @@ export type Found = ReadonlyArray<Origin> | typeof SEVERAL;
 
 const NONE: ReadonlyArray<Origin> = [];
 const GUARDED_ALTERNATIVES = 4;
+/** How many values one search for an origin is in the middle of before it looks no further. */
+const SEARCH_DEPTH = 24;
 
-/**
- * What describing a family finds for the callee of one call: the one function the language
- * fixes, origins to resolve, more origins than it follows, none at all, or a construction
- * that no copy can take.
- */
+/** What describing a family finds for the callee of one call. */
 export type CalleeFound =
+	/** The one function the language fixes. */
 	| "exact"
+	/** The one function the value holds on every path: a closure, or a binding stored once. */
 	| "certain"
+	/** Origins to resolve. */
 	| "origins"
+	/** More origins than it follows. */
 	| "several"
+	/** None at all. */
 	| "none"
+	/** A construction that no copy can take. */
 	| "refused";
 
 type CallObserver = (ir: FamilyIr, call: number, found: CalleeFound) => void;
@@ -761,7 +765,7 @@ class CallOrigins {
 		}
 		const search = this.#search;
 		if (this.#exhausted) return NONE;
-		if (search.depth === SOURCE_ALTERNATIVES) {
+		if (search.depth === SEARCH_DEPTH) {
 			// Only the value that was asked for sees no further than this. A value between the
 			// two would, asked for itself, so what those find holds for this search alone.
 			search.lowest = Math.min(search.lowest, 0);

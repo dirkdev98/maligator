@@ -116,10 +116,10 @@ export interface ContractWork {
 let published = false;
 
 /**
- * Whether the summary of a function carries its contract. Nothing reads one yet, and deriving
- * one per function costs compile time, so a build publishes them only when asked. The setting
- * is one of the optimizer's inputs: a declaration made without contracts is never taken for
- * one made with them.
+ * Whether the summary of a function carries its contract. Deriving one per function costs
+ * compile time, so a build publishes them only when asked. The setting is one of the
+ * optimizer's inputs: a declaration made without contracts is never taken for one made with
+ * them.
  */
 export function publishContracts(on: boolean): void {
 	published = on;
