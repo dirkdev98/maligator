@@ -399,7 +399,13 @@ export const ClassFlag = {
 	containsDirectEval: 2,
 } as const;
 
-export const MemberKind = { constructor: 0, method: 1, getter: 2, setter: 3, field: 4 } as const;
+export const MemberKind = {
+	constructor: 0,
+	method: 1,
+	getter: 2,
+	setter: 3,
+	field: 4,
+} as const;
 
 /** What the operand of `Member` has besides its `MemberKind`, which is in the low 3 bits. */
 export const MemberFlag = {
@@ -535,7 +541,10 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	Undefined: value(OperandKind.none),
 	ReadBinding: value(OperandKind.binding),
 	ProbeBinding: value(OperandKind.binding),
-	CalleeBinding: { ...value(OperandKind.binding), takenBy: [HirOp.Call, HirOp.SpreadCall] },
+	CalleeBinding: {
+		...value(OperandKind.binding),
+		takenBy: [HirOp.Call, HirOp.SpreadCall],
+	},
 	BindingTarget: {
 		...value(OperandKind.binding),
 		takenBy: [HirOp.SetBinding, HirOp.DeleteBinding],
@@ -650,7 +659,10 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	ArrayValue: { ...start(1, 1), within: HirOp.Array },
 	ArraySpread: { ...start(1, 1), within: HirOp.Array },
 	ArrayHoles: { ...effect(1, 1, OperandKind.integer), within: HirOp.Array },
-	EndArrayValue: { ...end(2, 1, HirOp.ArrayValue, HirOp.ArraySpread), operand: OperandKind.boolean },
+	EndArrayValue: {
+		...end(2, 1, HirOp.ArrayValue, HirOp.ArraySpread),
+		operand: OperandKind.boolean,
+	},
 	EndArray: { ...end(1, 1, HirOp.Array), operand: OperandKind.boolean },
 	Object: start(0, 1),
 	ObjectField: { ...start(1, 1), within: HirOp.Object },
@@ -672,7 +684,12 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	EndTaggedMethod: end(3, 1, HirOp.TaggedMethod),
 	RegExpPattern: {
 		...value(OperandKind.name),
-		takenBy: [HirOp.RegExp, HirOp.SharedRegExp, HirOp.ReceiverRegExp, HirOp.RuntimeRegExp],
+		takenBy: [
+			HirOp.RegExp,
+			HirOp.SharedRegExp,
+			HirOp.ReceiverRegExp,
+			HirOp.RuntimeRegExp,
+		],
 	},
 	RegExp: effect(1, 1, OperandKind.name),
 	SharedRegExp: effect(1, 1, OperandKind.name),
@@ -685,7 +702,10 @@ const effects: Readonly<Record<keyof typeof HirOp, Effect>> = {
 	BeginParameters: effect(0, 0, OperandKind.integer),
 	ParameterInput: value(OperandKind.integer),
 	EndParameters: effect(0, 0),
-	EscapedCalleeBinding: { ...value(OperandKind.binding), takenBy: [HirOp.Call, HirOp.SpreadCall] },
+	EscapedCalleeBinding: {
+		...value(OperandKind.binding),
+		takenBy: [HirOp.Call, HirOp.SpreadCall],
+	},
 	EndMethodChain: end(2, 2, HirOp.Chain),
 	ArrayMethodText: effect(1, 1),
 	RuntimeRegExp: effect(1, 1, OperandKind.name),
@@ -754,20 +774,38 @@ export const OPERATIONS: ReadonlyArray<Operation | undefined> = (() => {
 		const { pops, pushes, operand, ssa, symbol, takenBy, ends, within, isLoop } =
 			effects[name as keyof typeof HirOp];
 		// All rows have all properties, in one order, so that reading one is the same for each row.
-		table[code] = { name, pops, pushes, operand, ssa, symbol, takenBy, ends, within, isLoop };
+		table[code] = {
+			name,
+			pops,
+			pushes,
+			operand,
+			ssa,
+			symbol,
+			takenBy,
+			ends,
+			within,
+			isLoop,
+		};
 	}
 	return table;
 })();
 
 /** Whether an operation makes blocks, so that not all code around it always runs in order. */
 export function isControlFlow(op: number): boolean {
-	return (op >= HirOp.And && op <= HirOp.Continue) || (op >= HirOp.Try && op <= HirOp.EndTry) ||
+	return (
+		(op >= HirOp.And && op <= HirOp.Continue) ||
+		(op >= HirOp.Try && op <= HirOp.EndTry) ||
 		(op >= HirOp.Await && op <= HirOp.StartGenerator) ||
 		(op >= HirOp.ForIn && op <= HirOp.EndSwitch) ||
-		op === HirOp.ImportMeta || op === HirOp.DefaultValue || op === HirOp.EndDefault ||
+		op === HirOp.ImportMeta ||
+		op === HirOp.DefaultValue ||
+		op === HirOp.EndDefault ||
 		op === HirOp.EndDisposal ||
-		op === HirOp.TaggedTemplate || op === HirOp.TaggedMethod || op === HirOp.EndMethodChain ||
-		(op >= HirOp.EvalCallee && op <= HirOp.EvalSpreadCall);
+		op === HirOp.TaggedTemplate ||
+		op === HirOp.TaggedMethod ||
+		op === HirOp.EndMethodChain ||
+		(op >= HirOp.EvalCallee && op <= HirOp.EvalSpreadCall)
+	);
 }
 
 /** How many values an operation takes, which for a call depends on its operand. */
@@ -1164,7 +1202,14 @@ export class BodyReader {
 
 	/** The name of the local or the outer slot that `operand` is. */
 	bindingName(operand: number): string {
-		return this.name(operand < 0 ? this.outerName(~operand) : this.localName(operand));
+		return this.#table.text(this.bindingNumber(operand));
+	}
+
+	/** The number of that name in the table of the body. */
+	bindingNumber(operand: number): number {
+		return this.tableName(
+			operand < 0 ? this.outerName(~operand) : this.localName(operand),
+		);
 	}
 
 	/** The number that the table of the body has for one of its names. */
@@ -1190,6 +1235,11 @@ export class BodyReader {
 }
 
 const NOTHING: ReadonlyArray<string> = [];
+
+/** The name that a function has itself, which is empty without one. */
+export function functionName(body: SealedBody, table: NameTable): string {
+	return table.text(body[layoutOf(body).names + body[Header.name]!]! >> 1);
+}
 
 /** The names from outside the function that `body` needs an answer for, by their slot. */
 export function outerNames(body: SealedBody, table: NameTable): ReadonlyArray<string> {
@@ -1243,6 +1293,42 @@ export function attach({ body, names }: DetachedBody, table: NameTable): SealedB
 	for (const [index, text] of names.entries())
 		attached[first + index] = (table.intern(text) << 1) | (attached[first + index]! & 1);
 	return attached;
+}
+
+/** What a copy of a body has at one operation. */
+export interface ChangedOperation {
+	readonly op: number;
+	readonly operand: number;
+	readonly position: number;
+}
+
+/**
+ * A copy of `body` that starts at `entry` and has `changes` at the indices of those operations. No
+ * index moves, so facts that name one stay true.
+ *
+ * It is a body, and not a reader that answers differently, as V8 specializes the code of all users
+ * of `BodyReader` for its one class. A second class would slow them down for every other body.
+ */
+export function withOperations(
+	body: SealedBody,
+	entry: number,
+	changes: ReadonlyMap<number, ChangedOperation>,
+): SealedBody {
+	const { positions, length } = layoutOf(body);
+	const wide = new Map<number, number>();
+	for (let at = length; at < body.length; at += 2) wide.set(body[at]!, body[at + 1]!);
+	const changed = Array.from(body.subarray(0, length));
+	changed[Header.entry] = entry;
+	for (const [pc, { op, operand, position }] of changes) {
+		const word = encode(op as HirOp, operand);
+		changed[HEADER_LENGTH + pc] = word;
+		changed[positions + pc] = position;
+		if (word >> 8 === operand) wide.delete(pc);
+		else wide.set(pc, operand);
+	}
+	for (const [pc, operand] of [...wide].sort(([left], [right]) => left - right))
+		changed.push(pc, operand);
+	return Int32Array.from(changed);
 }
 
 function isNameArray(names: unknown): boolean {

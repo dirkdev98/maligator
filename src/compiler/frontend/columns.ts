@@ -11,7 +11,7 @@ export function grown(column: Int32Array, length: number): Int32Array<ArrayBuffe
  */
 export class Integers {
 	/** What is there from `length` on is left over. */
-	values = new Int32Array(16);
+	values: Int32Array<ArrayBuffer> = new Int32Array(16);
 	length = 0;
 
 	push(value: number): void {
@@ -30,6 +30,16 @@ export class Integers {
 
 	pop(): number {
 		return this.values[--this.length]!;
+	}
+
+	/** Takes the last `count` off and returns where they are, which holds until the next `push`. */
+	drop(count: number): number {
+		return (this.length -= count);
+	}
+
+	/** A copy of what is in it. */
+	copy(): Int32Array<ArrayBuffer> {
+		return this.values.slice(0, this.length);
 	}
 
 	/** The entry that is `offset` before the end, which there has to be. */

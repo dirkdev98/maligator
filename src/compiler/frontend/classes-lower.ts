@@ -15,6 +15,7 @@ import type { SuperArguments as SuperMode } from "../class-emission.ts";
 import { NO_SOURCE, Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
+import { emitString } from "../string-emission.ts";
 import { HiddenBinding } from "./classes-hidden.ts";
 import type {
 	ClassField,
@@ -26,7 +27,6 @@ import type {
 	PrivateScope,
 } from "./classes-hidden.ts";
 import type { Invocation } from "./classes-invocation.ts";
-import { emitString } from "../string-emission.ts";
 import { ArrayEmission, arrayEntries } from "./expressions-array.ts";
 import { ClassFlag, Header, HirOp, MemberFlag, MemberKind } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";

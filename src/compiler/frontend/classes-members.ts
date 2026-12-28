@@ -65,8 +65,10 @@ export class HeldKeys {
 			key: value,
 			name,
 			position,
-			methods: mapPrivateFunctions(functions, (hidden) => () =>
-				hidden.read(builder, locals, position)),
+			methods: mapPrivateFunctions(
+				functions,
+				(hidden) => () => hidden.read(builder, locals, position),
+			),
 			branded: brand === key,
 		});
 	}

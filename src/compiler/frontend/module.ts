@@ -1,4 +1,5 @@
 import { ffiModuleName } from "../../ffi/module-contract.ts";
+import { PositionName } from "../abi.ts";
 import type {
 	AnalyzeOptions,
 	LoweredModule,
@@ -89,7 +90,7 @@ import {
 	moduleWrites,
 	valueKinds,
 } from "./module-facts.ts";
-import type { FirstReadsItem } from "./module-facts.ts";
+import type { FirstReadsItem, Mentions } from "./module-facts.ts";
 import { needsModuleStatementBoundaries } from "./module-goal.ts";
 import { bindModuleLinks } from "./module-links.ts";
 import type { RejectModule } from "./module-links.ts";
@@ -160,6 +161,7 @@ const encoder = new TextEncoder();
 /** What a module has that gives a worker a file without `import.meta`. */
 const WORKER_BASES = ["worker_threads", "__dirname", "__filename"];
 const NO_NAMES: ReadonlyMap<number, string> = new Map();
+const NO_MENTIONS: Mentions = { names: [], directEval: false };
 
 /**
  * The program without the sites in functions that a script has no use for: of those with one name
@@ -311,13 +313,15 @@ export function lowerCandidateModule(
 	const limits = LIMITS[options.limits ?? "standard"];
 	const facts = functions.map((written) => {
 		const child = new BodyReader(written.body, names);
-		const name = child.name(child.header(Header.name));
+		const number = child.tableName(child.header(Header.name));
+		const name = names.text(number);
 		if (!script)
 			scope.set(name, { kind: "function", family: name, early: true, immutable: false });
 		return {
 			written,
 			name,
-			...moduleMentions(
+			number,
+			mentions: moduleMentions(
 				written,
 				names,
 				undefined,
@@ -353,10 +357,11 @@ export function lowerCandidateModule(
 		const byStatement = new Map<ModuleStatement, ModuleStatement>();
 		const consumed = new Set<ModuleStatement>();
 		const accepted = new Map<number, number>();
-		const hasEval = provisional.directEval || facts.some(({ directEval }) => directEval);
+		const hasEval =
+			provisional.directEval || facts.some(({ mentions }) => mentions.directEval);
 		const writtenByFunctions = new Set<string>();
-		for (const { writes } of facts)
-			for (const name of writes ?? []) writtenByFunctions.add(name);
+		for (const { mentions } of facts)
+			for (const name of mentions.writes ?? []) writtenByFunctions.add(name);
 		for (const literal of possibleEnums) {
 			const { slot } = literal.declaration;
 			const name = reader.bindingName(slot);
@@ -519,12 +524,14 @@ export function lowerCandidateModule(
 		localExports.set(exported, local);
 
 	const { writes, nestedWrites, directEval } = moduleWrites(program, names, enumSkips);
-	const moduleEval = directEval || facts.some(({ directEval }) => directEval);
+	const moduleEval = directEval || facts.some(({ mentions }) => mentions.directEval);
 	const mentioned = new Set(localExports.values());
-	for (const slot of program.capturedSlots) mentioned.add(reader.bindingName(slot));
-	for (const fact of facts) {
-		for (const name of fact.names) mentioned.add(name);
-		for (const name of fact.writes ?? []) nestedWrites.add(name);
+	/** By number: whether a function mentions the name. */
+	const inFunctions = new Uint8Array(names.size);
+	for (const slot of program.capturedSlots) inFunctions[reader.bindingNumber(slot)] = 1;
+	for (const { mentions } of facts) {
+		for (const name of mentions.names) inFunctions[name] = 1;
+		for (const name of mentions.writes ?? []) nestedWrites.add(name);
 	}
 	const single = new Set<string>();
 	if (!moduleEval) {
@@ -549,13 +556,20 @@ export function lowerCandidateModule(
 		declarations.filter(({ pattern }) => pattern !== undefined),
 		({ start }) => start,
 	);
-	const readLater = isAlone && single.size > 0 ? firstReads() : new Set<string>();
-	const filled = (name: string) => isAlone && single.has(name) && readLater.has(name);
+	let readLater: ReadonlySet<string> | undefined;
+	/** Whether a name has its one value before anything reads it. Few modules have to know. */
+	const filled = (name: string) =>
+		isAlone && single.has(name) && (readLater ??= firstReads()).has(name);
 	const isFilled = ({ slot, name }: Declarator) =>
 		slot === NO_SLOT ? isAlone : filled(name);
 	const filledGroups = new Map<ReadonlyArray<Declarator>, boolean>();
 	const effectiveKind = (item: Declarator) => {
-		if (item.statement.classDeclaration || !isFilled(item)) return item.kind;
+		if (
+			item.kind === LocalKind.const ||
+			item.statement.classDeclaration ||
+			!isFilled(item)
+		)
+			return item.kind;
 		// What an `export` holds stays one declaration, so its names change together.
 		const group = item.statement.exported
 			? declaratorsByStatement.get(item.statement)
@@ -578,8 +592,7 @@ export function lowerCandidateModule(
 		if (literal !== undefined && item.name !== DEFAULT_LOCAL)
 			objectInitializers.set(item, literal);
 		const kind = effectiveKind(item);
-		if (!single.has(item.name) || (kind !== LocalKind.variable && !filled(item.name)))
-			continue;
+		if (!single.has(item.name)) continue;
 		let table = (
 			item.enum !== undefined ? isEnumTable(item.enum) : literal?.table && !literal.frozen
 		)
@@ -590,7 +603,8 @@ export function lowerCandidateModule(
 			if (reader.op === HirOp.ReadBinding)
 				table = tableOf.get(reader.bindingName(reader.operand));
 		}
-		if (table === undefined) continue;
+		if (table === undefined || (kind !== LocalKind.variable && !filled(item.name)))
+			continue;
 		tableOf.set(item.name, table);
 		if (item.name !== table) mentioned.add(table);
 		if (kind === LocalKind.variable) lateTables.add(table);
@@ -601,15 +615,14 @@ export function lowerCandidateModule(
 		{
 			readonly written: FunctionHir;
 			readonly origin: number;
-			readonly mentions: Set<string>;
-			readonly directEval: boolean;
+			readonly mentions: Mentions;
 		}
 	>();
 	for (const item of declarations) {
 		if (item.enum !== undefined || effectiveKind(item) !== LocalKind.const) continue;
 		const written = functionValue(item);
 		if (written === undefined) continue;
-		const { names: mentions, directEval } = moduleMentions(
+		const mentions = moduleMentions(
 			written,
 			names,
 			undefined,
@@ -618,12 +631,7 @@ export function lowerCandidateModule(
 			input,
 			reader.position,
 		);
-		lifted.set(item, {
-			written,
-			origin: reader.position,
-			mentions: new Set(mentions),
-			directEval,
-		});
+		lifted.set(item, { written, origin: reader.position, mentions });
 	}
 	const constantData = new Map<
 		Declarator,
@@ -660,15 +668,14 @@ export function lowerCandidateModule(
 			if (
 				item.resource ||
 				item.pattern !== undefined ||
-				effectiveKind(item) !== LocalKind.const ||
-				!filled(item.name) ||
-				item.to !== item.from + 1
+				item.to !== item.from + 1 ||
+				effectiveKind(item) !== LocalKind.const
 			)
 				continue;
 			reader.seek(item.from);
 			if (reader.op !== HirOp.ReadBinding) continue;
 			const name = reader.bindingName(reader.operand);
-			if (!filled(name) || constantNames.has(name)) continue;
+			if (constantNames.has(name) || !filled(name) || !filled(item.name)) continue;
 			const original = sameAs.get(name) ?? name;
 			sameAs.set(item.name, original);
 			secondNames.add(item);
@@ -726,10 +733,8 @@ export function lowerCandidateModule(
 			parts.push(statement);
 		}
 	}
-	for (const [item, { mentions }] of lifted) {
-		for (const name of mentions) mentioned.add(name);
-		mentions.add(item.name);
-	}
+	for (const { mentions } of lifted.values())
+		for (const name of mentions.names) inFunctions[name] = 1;
 	const statementOf = (item: Declarator) => partOf.get(item) ?? item.statement;
 	let remaining = parts;
 	if (sameAs.size > 0) {
@@ -811,7 +816,12 @@ export function lowerCandidateModule(
 		if (
 			kind !== LocalKind.variable &&
 			!(maybeEarly && (constantNames.has(name) || lifted.has(item))) &&
-			!(late && (moduleEval || mentioned.has(name)))
+			!(
+				late &&
+				(moduleEval ||
+					inFunctions[reader.bindingNumber(slot)] === 1 ||
+					mentioned.has(name))
+			)
 		)
 			continue;
 		const known = kinds.get(name) ?? ANY;
@@ -1141,7 +1151,9 @@ export function lowerCandidateModule(
 		constants.every(({ cell }) => cell === true) &&
 		lifted.size === 0 &&
 		bodyStatements.every((statement) => staticStatements.has(statement)) &&
-		facts.every(({ names }) => placedNames.isDisjointFrom(names));
+		facts.every(({ mentions }) =>
+			mentions.names.every((name) => !placedNames.has(names.text(name))),
+		);
 	const initializesImports =
 		options.sourceBuiltin !== undefined ||
 		imports.some(
@@ -1203,44 +1215,41 @@ export function lowerCandidateModule(
 						}
 					: undefined,
 		};
-		const mentions = new Set<string>();
-		let directEval = false;
 		const secondSlots = new Set(Array.from(secondNames, ({ slot }) => slot));
-		const mentionSkips =
-			sameAs.size === 0 ? enumSkips : new Map([...(enumSkips ?? []), ...secondNameSkips]);
-		for (const statement of bodyStatements)
+		const mentions = moduleMentions(
+			program,
+			names,
 			// The plain keys of a pattern only count in a declaration that is still whole.
-			for (const range of splitItems.get(statement)?.flatMap(codeOf) ?? [
-				sameAs.size === 0 ? statement : { ...statement, secondSlots },
-			]) {
-				const facts = moduleMentions(
-					program,
-					names,
-					range,
-					embeds.reads,
-					mentionSkips,
-					input,
-				);
-				directEval ||= facts.directEval;
-				for (const name of facts.names) mentions.add(name);
-			}
-		for (const item of writtenDeclarators)
-			if (
-				item.slot !== NO_SLOT &&
-				!secondNames.has(item) &&
-				bodySet.has(statementOf(item))
+			bodyStatements.flatMap(
+				(statement) =>
+					splitItems.get(statement)?.flatMap(codeOf) ?? [
+						sameAs.size === 0 ? statement : { ...statement, secondSlots },
+					],
+			),
+			embeds.reads,
+			sameAs.size === 0 ? enumSkips : new Map([...(enumSkips ?? []), ...secondNameSkips]),
+			input,
+		);
+		const declared = writtenDeclarators
+			.filter(
+				(item) =>
+					item.slot !== NO_SLOT &&
+					!secondNames.has(item) &&
+					bodySet.has(statementOf(item)),
 			)
-				mentions.add(item.name);
-		// No operation names a `var` of a script that nothing gives a value.
-		for (const name of scriptDeclarations?.vars ?? []) mentions.add(name);
-		for (const name of program.shared?.repeated ?? []) mentions.add(names.text(name));
+			.map(({ slot }) => reader.bindingNumber(slot));
 		units.push(
 			unit(
 				MODULE_BODY,
 				"module",
 				false,
 				bodyStatements,
-				mentions,
+				{
+					names: [...mentions.names, ...declared, ...(program.shared?.repeated ?? [])],
+					// No operation names a `var` of a script that nothing gives a value.
+					added: [...(mentions.added ?? []), ...(scriptDeclarations?.vars ?? [])],
+					directEval: mentions.directEval,
+				},
 				() =>
 					commonJS === undefined
 						? lower(program, MODULE_BODY, 0, false, plan)
@@ -1265,7 +1274,6 @@ export function lowerCandidateModule(
 							]),
 					...(scriptDeclarations === undefined ? [] : [scriptDeclarations.functions]),
 				],
-				directEval,
 			),
 		);
 	}
@@ -1277,7 +1285,7 @@ export function lowerCandidateModule(
 				"module",
 				false,
 				[],
-				new Set(),
+				NO_MENTIONS,
 				() =>
 					synthetic(
 						ENTRY_LAUNCHER,
@@ -1316,7 +1324,11 @@ export function lowerCandidateModule(
 				"module",
 				false,
 				hoisted.map(({ written }) => written),
-				new Set(hoisted.flatMap(({ names }) => [...names])),
+				{
+					names: hoisted.flatMap(({ mentions }) => mentions.names),
+					added: hoisted.flatMap(({ mentions }) => mentions.added ?? []),
+					directEval: hoisted.some(({ mentions }) => mentions.directEval),
+				},
 				() =>
 					synthetic(MODULE_INSTANTIATE, hoisted[0]!.written.start, (builder) => {
 						for (const { name, written } of hoisted) {
@@ -1324,11 +1336,9 @@ export function lowerCandidateModule(
 							emitHoistedModuleFunction(builder, name, binding, written.start);
 						}
 					}),
-				[],
-				hoisted.some(({ directEval }) => directEval),
 			),
 		);
-	for (const { written, name, names: mentioned, directEval } of facts) {
+	for (const { written, name, mentions } of facts) {
 		const exported = written.exportedAs !== undefined;
 		units.push(
 			unit(
@@ -1336,7 +1346,7 @@ export function lowerCandidateModule(
 				"function",
 				exported,
 				[written],
-				mentioned,
+				mentions,
 				() =>
 					json
 						? synthetic(name, NO_SOURCE, (builder) =>
@@ -1344,12 +1354,11 @@ export function lowerCandidateModule(
 							)
 						: lower(written, name, written.start, exported),
 				[],
-				directEval,
 				hasMeta(written),
 			),
 		);
 	}
-	for (const [item, { written, origin, mentions, directEval }] of lifted) {
+	for (const [item, { written, origin, mentions }] of lifted) {
 		const exported = item.statement.exported;
 		const functionName = item.name === DEFAULT_LOCAL ? "default" : item.name;
 		units.push(
@@ -1358,10 +1367,9 @@ export function lowerCandidateModule(
 				"function",
 				exported,
 				[item],
-				mentions,
+				{ ...mentions, names: [...mentions.names, reader.bindingNumber(item.slot)] },
 				() => lower(written, item.name, origin, exported, undefined, functionName),
 				[],
-				directEval,
 				hasMeta(written),
 			),
 		);
@@ -1387,7 +1395,7 @@ export function lowerCandidateModule(
 					"function",
 					false,
 					[],
-					new Set(),
+					NO_MENTIONS,
 					() => synthetic(name, NO_SOURCE, read, false, "function"),
 					[binding],
 				),
@@ -1604,26 +1612,25 @@ export function lowerCandidateModule(
 		return item.to - item.from === written.body[Header.outers]! + 1 ? written : undefined;
 	}
 
-	function firstReads(): Set<string> {
-		const items: Array<FirstReadsItem> = facts.map(({ name, names }) => ({
-			names,
-			binds: [name],
+	function firstReads(): ReadonlySet<string> {
+		const numberOf = (operand: number) => reader.bindingNumber(operand);
+		const items: Array<FirstReadsItem> = facts.map(({ number, mentions }) => ({
+			names: mentions.names,
+			binds: [number],
 			hoisted: true,
 		}));
+		const mentionsOf = (ranges: Parameters<typeof moduleMentions>[2]) =>
+			moduleMentions(program, names, ranges, embeds.reads, enumSkips, input).names;
 		for (const statement of statements) {
 			const bindings = declaratorsByStatement.get(statement);
 			if (statement.kind === "statement" || !bindings) {
-				items.push({
-					names: moduleMentions(program, names, statement, embeds.reads, enumSkips, input)
-						.names,
-					binds: [],
-				});
+				items.push({ names: mentionsOf([statement]), binds: [] });
 				continue;
 			}
 			for (const binding of bindings) {
 				if (!binding.initialized) continue;
 				if (binding.enum !== undefined) {
-					items.push({ names: new Set(), binds: [binding.name], inert: true });
+					items.push({ names: [], binds: [numberOf(binding.slot)], inert: true });
 					continue;
 				}
 				const group = patternBindings.get(binding.start) ?? [];
@@ -1633,32 +1640,29 @@ export function lowerCandidateModule(
 					group[0] !== binding
 				)
 					continue;
-				const mentions = new Set(
-					codeOf(binding).flatMap((range) => [
-						...moduleMentions(program, names, range, embeds.reads, enumSkips, input)
-							.names,
-					]),
-				);
+				const mentions = mentionsOf(codeOf(binding));
 				if (binding.pattern !== undefined) {
-					items.push({ names: mentions, binds: group.map(({ name }) => name) });
+					items.push({ names: mentions, binds: group.map(({ slot }) => numberOf(slot)) });
 					continue;
 				}
-				const taken = new Set<string>();
-				const extended = new Set<string>();
+				const taken: Array<number> = [];
+				const extended: Array<number> = [];
 				// A resource is asked for its method right away, and a getter can answer that.
 				const inert =
 					!binding.resource &&
 					inertInitializer(reader, binding.from, binding.to, taken, extended);
 				items.push({
 					names: mentions,
-					binds: [binding.name],
+					binds: binding.slot === NO_SLOT ? [] : [numberOf(binding.slot)],
 					inert,
-					taken,
-					extended,
+					taken: taken.map(numberOf),
+					extended: extended.map(numberOf),
 				});
 			}
 		}
-		return moduleFirstReads(items);
+		return new Set(
+			Array.from(moduleFirstReads(items, names.size), (name) => names.text(name)),
+		);
 	}
 
 	function orderedEvalScope(): ReadonlyMap<string, ModuleBinding> {
@@ -1680,15 +1684,29 @@ export function lowerCandidateModule(
 		);
 	}
 
+	/** Each name once with what it stands for, in the order of their texts. */
+	function mentionedBindings({ names: numbers, added }: Mentions): Array<unknown> {
+		const texts = numbers.map((name) => names.text(name));
+		if (added !== undefined) texts.push(...added);
+		texts.sort();
+		const result: Array<unknown> = [];
+		let last: string | undefined;
+		for (const name of texts) {
+			if (name === last) continue;
+			last = name;
+			result.push([name, candidate.ignoresBindings ? null : (scope.get(name) ?? null)]);
+		}
+		return result;
+	}
+
 	function unit(
 		name: string,
 		kind: "module" | "function",
 		exported: boolean,
 		spans: ReadonlyArray<SourceSpan>,
-		mentions: ReadonlySet<string>,
+		mentions: Mentions,
 		run: Unit["run"],
 		extra: ReadonlyArray<unknown> = [],
-		seesModule = false,
 		readsMeta = kind === "module",
 	): Unit {
 		const start = spans[0]?.start ?? 0;
@@ -1702,14 +1720,9 @@ export function lowerCandidateModule(
 			strict,
 			spans.map(({ start, end }) => identitySlice(start, end)),
 			spans.slice(1).map(({ start }) => relativePosition(lines, origin, start)),
-			seesModule && !candidate.ignoresBindings && evalScope !== undefined
+			mentions.directEval && !candidate.ignoresBindings && evalScope !== undefined
 				? [...evalScope]
-				: [...mentions]
-						.sort()
-						.map((name) => [
-							name,
-							candidate.ignoresBindings ? null : (scope.get(name) ?? null),
-						]),
+				: mentionedBindings(mentions),
 			...sitesIn(spans, readsMeta),
 			...(kind === "module"
 				? [moduleCells, ...(commonJS === undefined ? [] : [commonJS])]
@@ -1814,7 +1827,11 @@ export function lowerCandidateModule(
 			start,
 			end,
 			families: record.families,
-			names: { ...record.names },
+			names: {
+				[PositionName.called]: record.names[PositionName.called],
+				[PositionName.iterated]: record.names[PositionName.iterated],
+				[PositionName.private]: record.names[PositionName.private],
+			},
 		};
 	}
 

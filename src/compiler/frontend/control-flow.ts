@@ -1,20 +1,38 @@
 import { Op } from "../ir.ts";
 import { beginForOf, finishForOf } from "../iteration-emission.ts";
 import type { ForOfLoop } from "../iteration-emission.ts";
-import { beginCatch, beginFinally, beginTry, emitJump, finishTry, routeReturn } from "../protected-regions.ts";
-import type { EmitReturn, FinallyProtection, ProtectionStack } from "../protected-regions.ts";
+import {
+	beginCatch,
+	beginFinally,
+	beginTry,
+	emitJump,
+	finishTry,
+	routeReturn,
+} from "../protected-regions.ts";
+import type {
+	EmitReturn,
+	FinallyProtection,
+	ProtectionStack,
+} from "../protected-regions.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import { beginSwitch, beginSwitchCase, emitSwitchTest, finishSwitch, finishSwitchCase, finishSwitchTests } from "../switch-emission.ts";
+import { emitGeneratorReturn } from "../suspension-emission.ts";
+import {
+	beginSwitch,
+	beginSwitchCase,
+	emitSwitchTest,
+	finishSwitch,
+	finishSwitchCase,
+	finishSwitchTests,
+} from "../switch-emission.ts";
 import type { SwitchDispatch } from "../switch-emission.ts";
+import { emitSuspension } from "./async-suspension.ts";
+import type { GeneratorKind } from "./async-suspension.ts";
 import { HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { Locals } from "./locals.ts";
-import { emitSuspension } from "./async-suspension.ts";
-import type { GeneratorKind } from "./async-suspension.ts";
-import { emitGeneratorReturn } from "../suspension-emission.ts";
-import type { TailCalls } from "./tail-calls.ts";
 import { beginKeyLoop, entriesInput, finishKeyLoop } from "./statements.ts";
 import type { EntriesInput, KeyLoop } from "./statements.ts";
+import type { TailCalls } from "./tail-calls.ts";
 
 /** Stands for a block or variable that there is no need for. */
 const NONE = -1;
@@ -332,7 +350,12 @@ export class ControlFlow {
 				const hasFinally = reader.op === HirOp.Finally;
 				reader.seek(pc);
 				const after = beginTry(
-					builder, this.protections ??= [], hasCatch, hasFinally, this.completion, position,
+					builder,
+					(this.protections ??= []),
+					hasCatch,
+					hasFinally,
+					this.completion,
+					position,
 				);
 				(this.#tries ??= []).push(after, position, NONE);
 				break;
@@ -340,7 +363,11 @@ export class ControlFlow {
 			case HirOp.Catch: {
 				const tries = this.#tries!;
 				tries[tries.length - 1] = beginCatch(
-					builder, this.protections!, tries.at(-3)!, this.completion, position,
+					builder,
+					this.protections!,
+					tries.at(-3)!,
+					this.completion,
+					position,
 				);
 				break;
 			}
@@ -348,9 +375,15 @@ export class ControlFlow {
 				stack[height++] = builder.read(this.#tries!.at(-1)!, this.#tries!.at(-2)!);
 				break;
 			case HirOp.Finally:
-				(this.#finalizers ??= []).push(beginFinally(
-					builder, this.protections!, this.#tries!.at(-3)!, this.completion, position,
-				));
+				(this.#finalizers ??= []).push(
+					beginFinally(
+						builder,
+						this.protections!,
+						this.#tries!.at(-3)!,
+						this.completion,
+						position,
+					),
+				);
 				break;
 			case HirOp.EndTry: {
 				const tries = this.#tries!;
@@ -358,9 +391,13 @@ export class ControlFlow {
 				tries.length -= 3;
 				const finalizer = this.#finalizers?.at(-1);
 				finishTry(
-					builder, this.protections!, after, position,
+					builder,
+					this.protections!,
+					after,
+					position,
 					finalizer?.after === after ? this.#finalizers!.pop() : undefined,
-					this.completion, this.terminalReturn,
+					this.completion,
+					this.terminalReturn,
 				);
 				break;
 			}
@@ -376,7 +413,8 @@ export class ControlFlow {
 				const iteration = this.#iterations!.pop()!;
 				const loop = iteration.loop!;
 				targets.length -= 4;
-				if ("cleanup" in loop) finishForOf(builder, this.protections!, loop, this.terminalReturn);
+				if ("cleanup" in loop)
+					finishForOf(builder, this.protections!, loop, this.terminalReturn);
 				else finishKeyLoop(builder, loop, iteration.position);
 				break;
 			}
@@ -436,8 +474,18 @@ export class ControlFlow {
 		const source = head + operand;
 		reader.seek(source);
 		const body = source + reader.operand;
-		const entries = op === HirOp.ForOf && fixed ? entriesInput(reader, source, body, isGlobal) : undefined;
-		const mode = op === HirOp.ForIn ? "keys" : op === HirOp.ForAwaitOf ? "async" : entries ? "entries" : "sync";
+		const entries =
+			op === HirOp.ForOf && fixed
+				? entriesInput(reader, source, body, isGlobal)
+				: undefined;
+		const mode =
+			op === HirOp.ForIn
+				? "keys"
+				: op === HirOp.ForAwaitOf
+					? "async"
+					: entries
+						? "entries"
+						: "sync";
 		(this.#iterations ??= []).push({ head, body, position, mode, entries });
 		reader.seek(entries === undefined ? source : entries.receiver + 1);
 	}
@@ -456,9 +504,18 @@ export class ControlFlow {
 		const iteration = this.#iterations!.at(-1)!;
 		const { entries, mode, position } = iteration;
 		const at = this.#position;
-		const loop = mode === "keys" ? beginKeyLoop(builder, value, position)
-			: beginForOf(builder, this.protections ??= [], value, mode, position, at,
-				entries === undefined ? at : this.#origin + entries.at);
+		const loop =
+			mode === "keys"
+				? beginKeyLoop(builder, value, position)
+				: beginForOf(
+						builder,
+						(this.protections ??= []),
+						value,
+						mode,
+						position,
+						at,
+						entries === undefined ? at : this.#origin + entries.at,
+					);
 		iteration.loop = loop;
 		this.#pushTargets(loop.breakTarget, loop.continueTarget);
 		this.#reader.seek(iteration.head);
@@ -607,7 +664,8 @@ export class ControlFlow {
 	/** Goes on with the right operand of `op`, or to its end with `left` as the value. */
 	#startValue(op: number, left: number, position: number): void {
 		const builder = this.#builder;
-		const isTail = !this.protections?.length && this.#tails?.has(this.#reader.pc) === true;
+		const isTail =
+			!this.protections?.length && this.#tails?.has(this.#reader.pc) === true;
 		const result = isTail ? NONE : builder.newVariable();
 		const right = builder.newBlock();
 		const join = builder.newBlock();

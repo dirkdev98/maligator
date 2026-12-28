@@ -127,7 +127,10 @@ export class Locals {
 		const reader = this.#reader;
 		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
 			const name = reader.bindingName(slot);
-			before.set(name, (parts.get(name) ?? 0) + (isAhead ? 0 : (locals.#counts!.get(name) ?? 0)));
+			before.set(
+				name,
+				(parts.get(name) ?? 0) + (isAhead ? 0 : (locals.#counts!.get(name) ?? 0)),
+			);
 		}
 		this.#countNames(parts);
 	}
@@ -148,7 +151,11 @@ export class Locals {
 		const capturedAt = (this.#capturedAt ??= new Float64Array(count));
 		const [{ slot: first }] = cells as readonly [Cell];
 		const isBlock = !this.#reader.isOwnLocal(first);
-		if (isBlock && contexts[first] === 0 && this.#reader.localKind(first) === LocalKind.let)
+		if (
+			isBlock &&
+			contexts[first] === 0 &&
+			this.#reader.localKind(first) === LocalKind.let
+		)
 			this.#keptOf(first).contexts.push(first);
 		for (const [place, { slot, captured }] of cells.entries()) {
 			// Code that is written once can be lowered twice, and enters its scope again then.

@@ -154,7 +154,6 @@ export class ModuleSyntax {
 	readonly #aliases: RequestAliases | undefined;
 	readonly #checkpoints = new Checkpoints();
 	readonly #exports = new Set<number>();
-	readonly #locals = new Set<number>();
 	#localExports: Array<ModuleName> | undefined;
 	readonly links: Array<ModuleLink> = [];
 
@@ -179,8 +178,9 @@ export class ModuleSyntax {
 		return result;
 	}
 
-	declare(name: number): void {
-		this.#locals.add(name);
+	/** Whether there is an export so far of what the module has to declare. */
+	get exportsLocals(): boolean {
+		return this.#localExports !== undefined;
 	}
 
 	exportName(exported: ModuleName, local: ModuleName | undefined): void {
@@ -196,9 +196,9 @@ export class ModuleSyntax {
 		if (local !== undefined) (this.#localExports ??= []).push(local);
 	}
 
-	finish(): void {
+	finish(locals: ReadonlySet<number>): void {
 		for (const { name, start, end } of this.#localExports ?? [])
-			if (!this.#locals.has(name))
+			if (!locals.has(name))
 				throw new Rejection(
 					"syntax",
 					`Export '${this.#names.text(name)}' is not defined in module`,

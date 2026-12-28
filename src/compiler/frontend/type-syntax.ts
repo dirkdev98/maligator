@@ -1,3 +1,4 @@
+import type { Integers } from "./columns.ts";
 import { isIdentifierOrKeyword, Token } from "./tokens.ts";
 import { MemberModifier, TypeDeclarations } from "./type-syntax-declarations.ts";
 import { isTypeModifier, isTypeName, NOTHING } from "./type-syntax-grammar.ts";
@@ -380,13 +381,14 @@ export class TypeSyntax extends TypeDeclarations {
 	}
 }
 
-function hasLineBreak(lines: ReadonlyArray<number>, start: number, end: number): boolean {
+function hasLineBreak(lines: Integers, start: number, end: number): boolean {
+	const { values, length } = lines;
 	let low = 0;
-	let high = lines.length;
+	let high = length;
 	while (low < high) {
 		const middle = (low + high) >>> 1;
-		if (lines[middle]! <= start) low = middle + 1;
+		if (values[middle]! <= start) low = middle + 1;
 		else high = middle;
 	}
-	return low < lines.length && lines[low]! <= end;
+	return low < length && values[low]! <= end;
 }

@@ -193,6 +193,11 @@ export const keywords: ReadonlyMap<string, Token> = new Map<string, Token>(
 
 const keywordCount = keywords.size;
 
+/** The number that `NameTable` gives to the word of a keyword token. */
+export function keywordName(kind: Token): number {
+	return kind - firstKeyword;
+}
+
 /** The kind of the word that `NameTable` gives the number `name`. */
 export function wordToken(name: number): Token {
 	return name < keywordCount ? ((firstKeyword + name) as Token) : Token.Identifier;

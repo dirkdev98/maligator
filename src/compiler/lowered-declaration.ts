@@ -230,6 +230,14 @@ export function optimizeDeclaration(
 	};
 }
 
+let positionBuffer = new Int32Array(1024);
+
+/** Room for `length` positions, until the next call. */
+function positionsOf(length: number): Int32Array {
+	if (length > positionBuffer.length) positionBuffer = new Int32Array(length * 2);
+	return positionBuffer;
+}
+
 /**
  * The positions a family's code can report: where each operation that may throw
  * sits in its declaration. A position beyond what a table row holds is left out,
@@ -242,16 +250,17 @@ function positionTable(
 	{ id, role, lineStarts }: OptimizeDeclarationInputs,
 	callbacks: CallbackPositions | undefined,
 ): PositionTable {
-	const offsets: Array<number> = [];
+	const offsets = positionsOf(ir.length + 1);
+	let count = 0;
 	let isSorted = true;
 	const named: Array<Set<number> | undefined> = [];
-	if (ir.entry >= unit.start && ir.entry < unit.end) offsets.push(ir.entry);
+	if (ir.entry >= unit.start && ir.entry < unit.end) offsets[count++] = ir.entry;
 	for (let index = 0; index < ir.length; index++) {
 		const offset = ir.position[index]!;
 		const source = sourceOffsetOf(offset);
 		if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end) {
-			if (offsets.length > 0 && offset < offsets[offsets.length - 1]!) isSorted = false;
-			offsets.push(offset);
+			if (count > 0 && offset < offsets[count - 1]!) isSorted = false;
+			offsets[count++] = offset;
 		}
 		const kind = namedKind(ir, index);
 		if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
@@ -260,13 +269,25 @@ function positionTable(
 	const rows: Array<number> = [];
 	const names: Array<PositionTable["names"][number]> = [];
 	const copied: Array<{ symbol: string; call: number }> = [];
+	if (!isSorted) offsets.subarray(0, count).sort();
 	let previous = -1;
-	if (!isSorted) offsets.sort((one, other) => one - other);
-	for (const position of offsets) {
+	// The next position is mostly on the line of the one before.
+	let at = 0;
+	let lineStart = 0;
+	let lineEnd = 0;
+	for (let entry = 0; entry < count; entry++) {
+		const position = offsets[entry]!;
 		if (position === previous) continue;
 		previous = position;
 		const offset = sourceOffsetOf(position);
-		const [line, column] = relativePosition(lineStarts, unit.origin, offset);
+		if (offset < lineStart || offset >= lineEnd) {
+			const located = locate(lineStarts, offset);
+			at = located.line;
+			lineStart = offset - located.column;
+			lineEnd = lineStarts[at] ?? Infinity;
+		}
+		const line = at - unit.origin.line;
+		const column = relativeColumn(unit.origin, line, offset - lineStart);
 		if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
 		const initializer = initializers.findLast(
 			({ start, end }) => offset >= start && offset < end,
@@ -605,7 +626,12 @@ export function relativePosition(
 ): [number, number] {
 	const { line, column } = locate(lines, offset);
 	const delta = line - origin.line;
-	return [delta, (delta === 0 ? column - origin.column : column) + 1];
+	return [delta, relativeColumn(origin, delta, column)];
+}
+
+/** The column of `relativePosition`, for a 0-based one that is `delta` lines after the origin. */
+function relativeColumn(origin: SourceOrigin, delta: number, column: number): number {
+	return (delta === 0 ? column - origin.column : column) + 1;
 }
 
 /** The 1-based line and 0-based UTF-16 column of a source offset. */

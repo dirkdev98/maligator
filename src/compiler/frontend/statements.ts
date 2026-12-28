@@ -169,8 +169,7 @@ export function entriesInput(
 		isGlobal(reader.operand);
 	reader.next();
 	isEntries &&=
-		reader.op === HirOp.PeekNamed &&
-		reader.name(reader.operand) === "entries";
+		reader.op === HirOp.PeekNamed && reader.name(reader.operand) === "entries";
 	// The call is what takes the method, and has to be all there is.
 	for (let height = 0; isEntries && height >= 0;) {
 		reader.next();
@@ -179,9 +178,7 @@ export function entriesInput(
 		if (height >= 0) height += operation.pushes;
 	}
 	isEntries &&=
-		reader.pc === end - 1 &&
-		reader.op === HirOp.CallMethod &&
-		reader.operand === 1;
+		reader.pc === end - 1 && reader.op === HirOp.CallMethod && reader.operand === 1;
 	const at = reader.position;
 	reader.seek(pc);
 	return isEntries ? { receiver, call: end - 1, at } : undefined;

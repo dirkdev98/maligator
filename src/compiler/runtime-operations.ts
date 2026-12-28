@@ -885,6 +885,11 @@ const SINGLE_ARGUMENT_METHODS: ReadonlyMap<string, RuntimeName> = new Map<
 	["charCodeAt", "stringCharCodeAtCall"],
 ]);
 
+/** The names that `singleArgumentMethodCall` has an operation for. */
+export const singleArgumentMethods: ReadonlyArray<string> = [
+	...SINGLE_ARGUMENT_METHODS.keys(),
+];
+
 /**
  * The operation that stands in for the call of a method named `name` with exactly one
  * argument and no spread, if there is one. It takes the method that was read, the receiver

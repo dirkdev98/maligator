@@ -19,6 +19,7 @@ import {
 	writeConstant,
 } from "./hir.ts";
 import type { SealedBody } from "./hir.ts";
+import { fixedName } from "./names.ts";
 import type { NameTable } from "./names.ts";
 import { Rejection } from "./rejection.ts";
 
@@ -36,6 +37,12 @@ function stackChange(op: number, operand: number): number {
 }
 
 const NO_PLAN: ReadonlyArray<number> = [];
+const EMPTY = fixedName("");
+
+const PAGE_BITS = 8;
+const PAGE_MASK = (1 << PAGE_BITS) - 1;
+/** Stands for each page of a table that a writer had no name of yet. */
+const NO_PAGE = new Int32Array(PAGE_MASK + 1);
 
 /** What only the parser knows of a body it finishes. Positions are offsets in the module. */
 interface BodyFacts {
@@ -68,10 +75,13 @@ export class BodyWriter {
 	/** Per name of the body: its number in the table, above whether an identifier spells it. */
 	#names = new Int32Array(32);
 	#namesLength = 0;
-	/** By hash of the table name: one more than its index in the body, or 0. */
-	#nameIndexes = new Int32Array(64);
-	/** Per name of the body: where that index is. */
-	#nameSlots = new Int32Array(32);
+	/**
+	 * By the number of a name in the table: its index in the body, from `#firstIndex` on. What is
+	 * below that is of an earlier body, so that a next one has nothing to clear. It is in pages,
+	 * as each function around another has a writer of its own, and few use most of a large table.
+	 */
+	readonly #nameIndexes: Array<Int32Array> = [];
+	#firstIndex = 1;
 	readonly #constants: Array<number> = [];
 	/** The operations that started the open regions, innermost last. */
 	readonly #regions = new Integers();
@@ -80,10 +90,6 @@ export class BodyWriter {
 	/** The start of a pattern, indexed by its source marker or its closing operation. */
 	#patternStarts: Map<number, number> | undefined;
 	#start = 0;
-	#height = 0;
-	#highest = 0;
-	/** Operation and previous height for each increase of the maximum. */
-	readonly #peaks = new Integers();
 
 	constructor(table: NameTable) {
 		this.#table = table;
@@ -102,10 +108,11 @@ export class BodyWriter {
 
 	/** Starts the body of the function `name` at offset `start` of the module. */
 	begin(name: number, start: number): void {
-		if (this.#nameIndexes.length > 256) this.#nameIndexes = new Int32Array(64);
-		else
-			for (let index = 0; index < this.#namesLength; index++)
-				this.#nameIndexes[this.#nameSlots[index]!] = 0;
+		this.#firstIndex += this.#namesLength;
+		if (this.#firstIndex > 2 ** 30) {
+			this.#nameIndexes.length = 0;
+			this.#firstIndex = 1;
+		}
 		this.#namesLength = 0;
 		this.#start = start;
 		this.#length = 0;
@@ -119,11 +126,8 @@ export class BodyWriter {
 		// Clearing makes another table, also if there is nothing in this one.
 		if (this.#patternStarts !== undefined && this.#patternStarts.size > 0)
 			this.#patternStarts.clear();
-		this.#height = 0;
-		this.#highest = 0;
-		this.#peaks.length = 0;
 		// Nothing spells the name of a function that has none.
-		if (this.#table.text(name) === "") this.text(name, start);
+		if (name === EMPTY) this.text(name, start);
 		else this.name(name, start);
 	}
 
@@ -146,12 +150,6 @@ export class BodyWriter {
 		}
 		this.#writeWord(at, op, operand);
 		this.#positions[at] = position - this.#start;
-		this.#height += stackChange(op, operand);
-		if (this.#height > this.#highest) {
-			this.#peaks.push(this.#highest);
-			this.#peaks.push(at);
-			this.#highest = this.#height;
-		}
 	}
 
 	/** Starts a region with an operation at offset `position` of the module. */
@@ -206,11 +204,6 @@ export class BodyWriter {
 		const at = --this.#length;
 		const operand = this.operand(at);
 		this.#wide?.delete(at);
-		if (this.#peaks.length > 0 && this.#peaks.last() === at) {
-			this.#peaks.pop();
-			this.#highest = this.#peaks.pop();
-		}
-		this.#height -= stackChange(this.op(at), operand);
 		return operand;
 	}
 
@@ -289,54 +282,42 @@ export class BodyWriter {
 
 	/** Whether an identifier in the body spells `name`. */
 	isIdentifier(name: number): boolean {
-		const index = this.#nameIndexes[this.#nameSlot(name)]! - 1;
+		const index = this.#indexOf(name);
 		return index >= 0 && (this.#names[index]! & 1) !== 0;
 	}
 
 	/** Says that no identifier spells `name`, though something has a slot with it. */
 	hideName(name: number): void {
-		const index = this.#nameIndexes[this.#nameSlot(name)]! - 1;
+		const index = this.#indexOf(name);
 		if (index >= 0) this.#names[index]! &= ~1;
 	}
 
 	/** The index in the body of what the table calls `name`, for a text at `position`. */
 	text(name: number, position: number): number {
-		let slot = this.#nameSlot(name);
-		const known = this.#nameIndexes[slot]!;
-		if (known !== 0) return known - 1;
-		const index = this.#namesLength;
-		limit(index + 1, "names", position);
-		limit(name + 1, "module names", position, (MAX_OPERAND >>> 1) + 1);
-		if (index * 2 === this.#nameIndexes.length) {
-			this.#nameIndexes = new Int32Array(index * 4);
-			for (let previous = 0; previous < index; previous++) {
-				slot = this.#nameSlot(this.#names[previous]! >> 1);
-				this.#nameIndexes[slot] = previous + 1;
-				this.#nameSlots[previous] = slot;
-			}
-			slot = this.#nameSlot(name);
-		}
-		this.#namesLength++;
-		if (index === this.#names.length) {
-			this.#names = grown(this.#names, index + 1);
-			this.#nameSlots = grown(this.#nameSlots, index + 1);
-		}
-		this.#names[index] = name << 1;
-		this.#nameSlots[index] = slot;
-		this.#nameIndexes[slot] = index + 1;
-		return index;
+		const known = this.#indexOf(name);
+		return known < 0 ? this.#addName(name, position) : known;
 	}
 
-	#nameSlot(name: number): number {
-		const indexes = this.#nameIndexes;
-		const mask = indexes.length - 1;
-		const hash = Math.imul(name ^ (name >>> 16), 0x45d9f3b);
-		let slot = (hash ^ (hash >>> 16)) & mask;
-		for (;;) {
-			const index = indexes[slot]!;
-			if (index === 0 || this.#names[index - 1]! >> 1 === name) return slot;
-			slot = (slot + 1) & mask;
-		}
+	/** The index in the body of what the table calls `name`, or a negative number without one. */
+	#indexOf(name: number): number {
+		const page = name >>> PAGE_BITS;
+		return page < this.#nameIndexes.length
+			? this.#nameIndexes[page]![name & PAGE_MASK]! - this.#firstIndex
+			: -1;
+	}
+
+	#addName(name: number, position: number): number {
+		const index = this.#namesLength++;
+		limit(index + 1, "names", position);
+		limit(name + 1, "module names", position, (MAX_OPERAND >>> 1) + 1);
+		const pages = this.#nameIndexes;
+		const at = name >>> PAGE_BITS;
+		while (pages.length <= at) pages.push(NO_PAGE);
+		if (pages[at] === NO_PAGE) pages[at] = new Int32Array(PAGE_MASK + 1);
+		if (index === this.#names.length) this.#names = grown(this.#names, index + 1);
+		this.#names[index] = name << 1;
+		pages[at]![name & PAGE_MASK] = this.#firstIndex + index;
+		return index;
 	}
 
 	nameText(index: number): string {
@@ -437,6 +418,25 @@ export class BodyWriter {
 		return this.#constants.push(value) - 1;
 	}
 
+	/** Copies the operations to `body` and returns how many values they have on the stack at most. */
+	#copyOperations(body: Int32Array): number {
+		const words = this.#words;
+		const positions = this.#positions;
+		const operations = this.#length;
+		let height = 0;
+		let highest = 0;
+		for (let at = 0; at < operations; at++) {
+			const word = words[at]!;
+			body[HEADER_LENGTH + at] = word;
+			body[HEADER_LENGTH + operations + at] = positions[at]!;
+			const op = word & 0xff;
+			height += fixedChange[op]!;
+			if (ARGUMENTS[op] !== 0) height -= this.operand(at);
+			if (height > highest) highest = height;
+		}
+		return highest;
+	}
+
 	seal({ flags, parameters, entry, end, functions }: BodyFacts): SealedBody {
 		const operations = this.#length;
 		const constants = this.#constants.length;
@@ -458,7 +458,7 @@ export class BodyWriter {
 		body[Header.parameters] = parameters;
 		body[Header.entry] = entry - this.#start;
 		body[Header.length] = end - this.#start;
-		body[Header.stack] = this.#highest;
+		body[Header.stack] = this.#copyOperations(body);
 		body[Header.operations] = operations;
 		body[Header.locals] = this.#localsLength / LOCAL_LENGTH;
 		body[Header.outers] = this.#outersLength / OUTER_LENGTH - this.#mentions;
@@ -467,9 +467,7 @@ export class BodyWriter {
 		body[Header.names] = this.#namesLength;
 		body[Header.constants] = constants;
 		body[Header.functions] = functions;
-		let at = HEADER_LENGTH;
-		at = append(body, at, this.#words, operations);
-		at = append(body, at, this.#positions, operations);
+		let at = HEADER_LENGTH + 2 * operations;
 		at = append(body, at, this.#locals, this.#localsLength);
 		at = append(body, at, this.#outers, this.#outersLength);
 		at = append(body, at, this.#names, this.#namesLength);

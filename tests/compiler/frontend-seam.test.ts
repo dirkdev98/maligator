@@ -99,7 +99,7 @@ function lineStartsOf(text: string, program: ESTree.Program): Int32Array {
 	while (scanner.scan() !== Token.EndOfFile)
 		if (expressions.has(scanner.tokenStart)) scanner.rescanSlash();
 		else if (continuations.has(scanner.tokenStart)) scanner.rescanTemplateContinuation();
-	return Int32Array.from(scanner.lineStarts);
+	return scanner.lineStarts.copy();
 }
 
 function declarationOf(statement: ESTree.Node): ESTree.Node | null | undefined {

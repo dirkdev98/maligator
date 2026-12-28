@@ -15,6 +15,8 @@ import {
 	OperandKind,
 	OPERATIONS,
 	popsOf,
+	verifyLayout,
+	withOperations,
 } from "../../src/compiler/frontend/hir.ts";
 import type { FunctionHir, Operation } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
@@ -42,27 +44,44 @@ test.for([
 	["x=>a&&b&&([c]=d)", false],
 	['x=>a+b+module.require("x")', true],
 ] as const)("the arrow entry in %s starts at the left operand", ([source, commonJS]) => {
-	const { program: { functions } } = parsed(source, { ...MODULE, goal: commonJS ? "script" : "module", commonJS });
+	const {
+		program: { functions },
+	} = parsed(source, { ...MODULE, goal: commonJS ? "script" : "module", commonJS });
 	expect(functions[0]!.body[Header.entry]).toBe(3);
 });
 
-test.for([
-	'foo(module.require("x"))',
-	'function f(){ return 1 + module.require("x") }',
-])("a restored CommonJS require can open above an existing value in %s", (source) => {
-	expect(() => lowerCandidateModule("f.cjs", "dependency", source, { commonJS: [] }, { isRestored: true }))
-		.not.toThrow();
-});
+test.for(['foo(module.require("x"))', 'function f(){ return 1 + module.require("x") }'])(
+	"a restored CommonJS require can open above an existing value in %s",
+	(source) => {
+		expect(() =>
+			lowerCandidateModule(
+				"f.cjs",
+				"dependency",
+				source,
+				{ commonJS: [] },
+				{ isRestored: true },
+			),
+		).not.toThrow();
+	},
+);
 
 test("a restored empty CommonJS wrapper has a zero-width entry and parameters", () => {
-	expect(() => lowerCandidateModule("f.cjs", "dependency", "", { commonJS: [] }, { isRestored: true }))
-		.not.toThrow();
+	expect(() =>
+		lowerCandidateModule(
+			"f.cjs",
+			"dependency",
+			"",
+			{ commonJS: [] },
+			{ isRestored: true },
+		),
+	).not.toThrow();
 });
 
 test("a restored dynamic import literal can contain an unpaired surrogate", () => {
 	const source = String.raw`function f(){ return import("\ud800") }`;
-	expect(() => lowerCandidateModule("f.mjs", "dependency", source, {}, { isRestored: true }))
-		.not.toThrow();
+	expect(() =>
+		lowerCandidateModule("f.mjs", "dependency", source, {}, { isRestored: true }),
+	).not.toThrow();
 });
 
 test("a field span can cross the inline operand boundary", () => {
@@ -70,7 +89,11 @@ test("a field span can cross the inline operand boundary", () => {
 	const { program, names } = parsed(source);
 	const reader = new BodyReader(program.body, names);
 	while (reader.next() && reader.op !== HirOp.Field);
-	expect([reader.op, reader.position, reader.operand]).toEqual([HirOp.Field, 10, 8_388_608]);
+	expect([reader.op, reader.position, reader.operand]).toEqual([
+		HirOp.Field,
+		10,
+		8_388_608,
+	]);
 	expect(() => verifyFunction(program, names)).not.toThrow();
 });
 
@@ -88,15 +111,102 @@ test("verifying sibling functions is independent of the host argument count", ()
 });
 
 test.for([
-	["dynamic import with excess arguments", 0, [[HirOp.SmallInt, 9], [HirOp.SmallInt, 8], [HirOp.SmallInt, 7], [HirOp.SmallInt, 6], [HirOp.DynamicImport, 2], [HirOp.Add], [HirOp.Return]]],
-	["an array hole in an object pattern", 0, [[HirOp.Pattern, 3], [HirOp.ObjectPattern], [HirOp.PatternHole], [HirOp.PatternSource, 2], [HirOp.Null], [HirOp.EndPattern], [HirOp.Drop]]],
-	["an object key in an array pattern", 0, [[HirOp.Pattern, 3], [HirOp.ArrayPattern], [HirOp.PatternKey], [HirOp.PatternSource, 2], [HirOp.Null], [HirOp.EndPattern], [HirOp.Drop]]],
-	["a class without a constructor", 0, [[HirOp.Class, 2], [HirOp.ClassBody], [HirOp.EndClass], [HirOp.Return]]],
-	["a regular array passed as super arguments", 0, [[HirOp.Null], [HirOp.Null], [HirOp.Array, 1], [HirOp.EndArray], [HirOp.InheritedSuperCall], [HirOp.Return]]],
-	["resource registration without a binding", BodyFlag.resources, [[HirOp.Null], [HirOp.Using, 3], [HirOp.Drop], [HirOp.EndDisposal]]],
-	["async iteration inside a synchronous function", 0, [[HirOp.ForAwaitOf, 1], [HirOp.LoopObject, 2], [HirOp.Null], [HirOp.LoopBody, 1], [HirOp.EndIteration]]],
-	["an empty logical right branch", 0, [[HirOp.SmallInt, 1], [HirOp.SmallInt, 2], [HirOp.And, 1], [HirOp.EndLogical], [HirOp.Return]]],
-	["an empty conditional first arm", 0, [[HirOp.Null], [HirOp.Null], [HirOp.Choose, 1], [HirOp.Otherwise, 2], [HirOp.Null], [HirOp.EndChoose], [HirOp.Return]]],
+	[
+		"dynamic import with excess arguments",
+		0,
+		[
+			[HirOp.SmallInt, 9],
+			[HirOp.SmallInt, 8],
+			[HirOp.SmallInt, 7],
+			[HirOp.SmallInt, 6],
+			[HirOp.DynamicImport, 2],
+			[HirOp.Add],
+			[HirOp.Return],
+		],
+	],
+	[
+		"an array hole in an object pattern",
+		0,
+		[
+			[HirOp.Pattern, 3],
+			[HirOp.ObjectPattern],
+			[HirOp.PatternHole],
+			[HirOp.PatternSource, 2],
+			[HirOp.Null],
+			[HirOp.EndPattern],
+			[HirOp.Drop],
+		],
+	],
+	[
+		"an object key in an array pattern",
+		0,
+		[
+			[HirOp.Pattern, 3],
+			[HirOp.ArrayPattern],
+			[HirOp.PatternKey],
+			[HirOp.PatternSource, 2],
+			[HirOp.Null],
+			[HirOp.EndPattern],
+			[HirOp.Drop],
+		],
+	],
+	[
+		"a class without a constructor",
+		0,
+		[[HirOp.Class, 2], [HirOp.ClassBody], [HirOp.EndClass], [HirOp.Return]],
+	],
+	[
+		"a regular array passed as super arguments",
+		0,
+		[
+			[HirOp.Null],
+			[HirOp.Null],
+			[HirOp.Array, 1],
+			[HirOp.EndArray],
+			[HirOp.InheritedSuperCall],
+			[HirOp.Return],
+		],
+	],
+	[
+		"resource registration without a binding",
+		BodyFlag.resources,
+		[[HirOp.Null], [HirOp.Using, 3], [HirOp.Drop], [HirOp.EndDisposal]],
+	],
+	[
+		"async iteration inside a synchronous function",
+		0,
+		[
+			[HirOp.ForAwaitOf, 1],
+			[HirOp.LoopObject, 2],
+			[HirOp.Null],
+			[HirOp.LoopBody, 1],
+			[HirOp.EndIteration],
+		],
+	],
+	[
+		"an empty logical right branch",
+		0,
+		[
+			[HirOp.SmallInt, 1],
+			[HirOp.SmallInt, 2],
+			[HirOp.And, 1],
+			[HirOp.EndLogical],
+			[HirOp.Return],
+		],
+	],
+	[
+		"an empty conditional first arm",
+		0,
+		[
+			[HirOp.Null],
+			[HirOp.Null],
+			[HirOp.Choose, 1],
+			[HirOp.Otherwise, 2],
+			[HirOp.Null],
+			[HirOp.EndChoose],
+			[HirOp.Return],
+		],
+	],
 	["an empty body requiring a formal parameter prologue", BodyFlag.parameterDefaults, []],
 ] as const)("verification rejects %s", ([, flags, operations]) => {
 	const { names, writer } = writerOfF();
@@ -139,18 +249,22 @@ test.for([
 test("attaching a detached body rejects a missing name even in a sparse array", () => {
 	const { names, writer } = writerOfF();
 	const detached = detach(writer.seal(FACTS), names);
-	expect(() => attach({ ...detached, names: Array<string>(1) }, new NameTable(0)))
-		.toThrow(VerificationError);
+	expect(() =>
+		attach({ ...detached, names: Array<string>(1) }, new NameTable(0)),
+	).toThrow(VerificationError);
 });
 
 test("narrow and wide operands decode at the same logical program counters", () => {
 	const { names, writer } = writerOfF();
-	const operands = [-2_147_483_648, -8_388_608, -1, 0, 8_388_607, 8_388_608, 2_147_483_647];
+	const operands = [
+		-2_147_483_648, -8_388_608, -1, 0, 8_388_607, 8_388_608, 2_147_483_647,
+	];
 	for (const operand of operands) writer.emit(HirOp.SmallInt, operand, 1);
 	const other = new NameTable(0);
 	const reader = new BodyReader(attach(detach(writer.seal(FACTS), names), other), other);
-	expect(operands.map(() => reader.next() && [reader.op, reader.operand, reader.position]))
-		.toEqual(operands.map((operand) => [HirOp.SmallInt, operand, 1]));
+	expect(
+		operands.map(() => reader.next() && [reader.op, reader.operand, reader.position]),
+	).toEqual(operands.map((operand) => [HirOp.SmallInt, operand, 1]));
 	reader.seek(5);
 	expect([reader.pc, reader.operand]).toEqual([5, 8_388_608]);
 });
@@ -165,6 +279,28 @@ test("backpatching an operand to its inline form removes its wide entry", () => 
 	const reader = new BodyReader(body, names);
 	expect([reader.next(), reader.operand]).toEqual([true, 23]);
 	expect(body.length).toBe(reader.plan);
+});
+
+test("a copy with changed operations keeps every wide operand at its own program counter", () => {
+	const { names, writer } = writerOfF();
+	for (const operand of [8_388_608, 1, 8_388_609])
+		writer.emit(HirOp.SmallInt, operand, 1);
+	const copy = withOperations(
+		writer.seal(FACTS),
+		0,
+		new Map([
+			[1, { op: HirOp.SmallInt, operand: -8_388_609, position: 3 }],
+			[0, { op: HirOp.SmallInt, operand: 5, position: 2 }],
+		]),
+	);
+	expect(() => verifyLayout(copy)).not.toThrow();
+	const reader = new BodyReader(copy, names);
+	const read = () => reader.next() && [reader.operand, reader.position];
+	expect([read(), read(), read()]).toEqual([
+		[5, 2],
+		[-8_388_609, 3],
+		[8_388_609, 1],
+	]);
 });
 
 test("a restored wide operand cannot have two entries at one program counter", () => {
@@ -232,7 +368,9 @@ test("small function bodies with high name ids allocate space for their own name
 		return writer;
 	});
 	expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(1024 * 1024);
-	expect(writers.map((writer) => writer.nameText(0))).toEqual(Array<string>(64).fill("quay"));
+	expect(writers.map((writer) => writer.nameText(0))).toEqual(
+		Array<string>(64).fill("quay"),
+	);
 });
 
 describe("the names of a body", () => {
@@ -359,7 +497,11 @@ describe("the lowerer takes what the validator accepts:", () => {
 			[OperandKind.name]: writer.name(names.intern("1"), 1),
 			[OperandKind.boolean]: 1,
 			[OperandKind.arguments]:
-				code === HirOp.DynamicImport || code === HirOp.SourceImport || code === HirOp.DeferImport ? 1 : 2,
+				code === HirOp.DynamicImport ||
+				code === HirOp.SourceImport ||
+				code === HirOp.DeferImport
+					? 1
+					: 2,
 			[OperandKind.depth]: 1,
 			// Only what makes blocks has these.
 			[OperandKind.span]: 0,
@@ -757,11 +899,15 @@ describe("the lowerer takes what the validator accepts:", () => {
 	});
 
 	test.for(VALUES)("a construction of one %s", ([, write, flags]) => {
-		const { body, names } = bodyOf((writer, names) => {
-			write(writer, names);
-			writer.emit(HirOp.ConstructorText, 0, 1);
-			writer.emit(HirOp.Construct, 0, 1);
-		}, 1, flags);
+		const { body, names } = bodyOf(
+			(writer, names) => {
+				write(writer, names);
+				writer.emit(HirOp.ConstructorText, 0, 1);
+				writer.emit(HirOp.Construct, 0, 1);
+			},
+			1,
+			flags,
+		);
 		expect(() => lowered({ body, functions: [] }, names, 0)).not.toThrow();
 	});
 
