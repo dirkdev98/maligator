@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { Binder } from "../../src/compiler/frontend/binder.ts";
 import {
 	BodyReader,
@@ -29,7 +30,6 @@ import type { ResidentModule } from "../../src/compiler/frontend/resident.ts";
 import { TypeEdits } from "../../src/compiler/frontend/type-syntax-edits.ts";
 import * as verification from "../../src/compiler/frontend/verify-hir.ts";
 import type { RequestAliases } from "../../src/compiler/request-names.ts";
-import { analyzeModule } from "../../src/compiler/source.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import type {
 	CompileRequest,

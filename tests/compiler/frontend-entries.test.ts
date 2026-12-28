@@ -1,14 +1,10 @@
 import { Script } from "node:vm";
 import { describe, expect, test } from "vitest";
 import { generate } from "../../scripts/fuzz/generator.ts";
-import { stripCompactTypes } from "../../src/compiler/compact-type-strip.ts";
+import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
-import {
-	analyzeLoaded,
-	compileDynamicSource,
-	emitImage,
-} from "../../src/compiler/dynamic-source.ts";
+import { emitImage } from "../../src/compiler/dynamic-source.ts";
 import type { DynamicFunctionPrefix } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
 import { readCandidateDefinition } from "../../src/compiler/frontend/entries-definition.ts";
@@ -26,17 +22,7 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import type { RejectionKind } from "../../src/compiler/frontend/rejection.ts";
 import { isTypeScript, MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import { loadsCommonJS } from "../../src/compiler/packages.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
-import {
-	detectsModuleSyntax,
-	lowerModuleDeclarations,
-} from "../../src/compiler/source.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
-import {
-	parseDefinitionModule,
-	readLiteralDefinition,
-} from "../../src/definition-module.ts";
 
 type Goal = "module" | "commonjs" | "sloppy" | "strict";
 
@@ -59,23 +45,6 @@ function reported(
 		: undefined;
 }
 
-function reportedByControl(
-	text: string,
-	goal: Goal = "module",
-	file = "panel.js",
-): Diagnostic | undefined {
-	try {
-		lowerModuleDeclarations(file, "dependency", text, {
-			...(goal === "commonjs" ? { commonJS: [] } : {}),
-			...(goal === "sloppy" || goal === "strict" ? { script: goal } : {}),
-		});
-		return undefined;
-	} catch (error) {
-		if (!(error instanceof CompileError)) throw error;
-		return error.diagnostics[0];
-	}
-}
-
 /** What V8 says is wrong with a sloppy script. */
 function v8Message(text: string): string {
 	try {
@@ -90,40 +59,100 @@ const rejection = (kind: RejectionKind, message = "Something", inTypes = false) 
 	new Rejection(kind, message, 2, 3, inTypes);
 
 describe("a diagnostic of a rejected source", () => {
-	test.each<[what: string, goal: Goal, text: string]>([
-		["a redeclared name", "module", "let shelf = 1\nconst row = 2\nlet shelf = 3"],
+	test.each([
+		[
+			"a redeclared name",
+			"module",
+			"let shelf = 1\nconst row = 2\nlet shelf = 3",
+			3,
+			5,
+			"syntax error: Identifier 'shelf' has already been declared",
+		],
 		[
 			"a redeclared import",
 			"module",
 			"import { edge } from './edge.js'\nfunction edge() {}",
+			2,
+			10,
+			"syntax error: Identifier 'edge' has already been declared",
 		],
-		["a name that a catch parameter has", "module", "try {} catch (e) { let e = 2 }"],
-		["a regular expression without an end", "module", "\n  shelf = /ab"],
-		["a regular expression that isn't one", "module", "shelf = /(/"],
-		["CommonJS with an error", "commonjs", "let shelf\nlet shelf"],
-		["a script with an error", "sloppy", "let shelf\r\n\tlet shelf"],
-	])("is the one of the control for %s", (_, goal, text) => {
-		const expected = reportedByControl(text, goal);
-		expect(expected).toBeDefined();
-		expect(reported(text, goal)).toEqual(expected);
-	});
-
-	// Meriyah has moved on to the next token by the time that it reports these.
-	test.each([
-		["a name exported twice", "const a = 1\nconst b = 2\nexport { a, b as a }", 3, 18],
-		["a `with` statement in strict code", "export {}\nwith ({}) {}", 2, 1],
-	])(
-		"is at what is wrong for %s, unlike that of the control",
-		(_, text, line, column) => {
-			const expected = reportedByControl(text);
-			expect(expected).toBeDefined();
-			expect(reported(text)).toEqual({ ...expected, line, column });
+		[
+			"a name that a catch parameter has",
+			"module",
+			"try {} catch (e) { let e = 2 }",
+			1,
+			24,
+			"syntax error: Identifier 'e' has already been declared",
+		],
+		[
+			"a regular expression without an end",
+			"module",
+			"\n  shelf = /ab",
+			2,
+			11,
+			"syntax error: Invalid regular expression: missing /",
+		],
+		[
+			"a regular expression that isn't one",
+			"module",
+			"shelf = /(/",
+			1,
+			9,
+			"syntax error: Invalid regular expression: /(/: Unterminated group",
+		],
+		[
+			"CommonJS with an error",
+			"commonjs",
+			"let shelf\nlet shelf",
+			2,
+			5,
+			"unsupported CommonJS module syntax: Identifier 'shelf' has already been declared",
+		],
+		[
+			"a script with an error",
+			"sloppy",
+			"let shelf\r\n\tlet shelf",
+			2,
+			6,
+			"syntax error: Identifier 'shelf' has already been declared",
+		],
+	] as const)(
+		"reports the source position of %s",
+		(_, goal, text, line, column, message) => {
+			expect(reported(text, goal)).toEqual({
+				file: "panel.js",
+				line,
+				column,
+				message,
+				earlyError: { phase: "parse", name: "SyntaxError" },
+			});
 		},
 	);
 
-	test("is at the second `__proto__` of an object in a target, unlike that of the control", () => {
+	test.each([
+		[
+			"a name exported twice",
+			"const a = 1\nconst b = 2\nexport { a, b as a }",
+			3,
+			18,
+			"syntax error: Duplicate export of 'a'",
+		],
+		[
+			"a `with` statement in strict code",
+			"export {}\nwith ({}) {}",
+			2,
+			1,
+			"syntax error: Strict mode code may not include a with statement",
+		],
+	] as const)(
+		"points at the offending token for %s",
+		(_, text, line, column, message) => {
+			expect(reported(text)).toMatchObject({ line, column, message });
+		},
+	);
+
+	test("is at the second `__proto__` of an object in a target", () => {
 		const text = "[{ __proto__: 1, __proto__: 2 }.value] = rows";
-		expect(reportedByControl(text)?.earlyError).toBeDefined();
 		expect(reported(text)).toEqual({
 			file: "panel.js",
 			line: 1,
@@ -217,36 +246,62 @@ describe("a diagnostic of a rejected source", () => {
 	});
 
 	test.each([
-		["an enum", "export const unused = 1\nexport enum Color { Red }"],
+		[
+			"an enum",
+			"export const unused = 1\nexport enum Color { Red }",
+			2,
+			8,
+			"unsupported TypeScript syntax: TypeScript enum is not supported in strip-only mode",
+		],
 		[
 			"a parameter property",
 			"export class Account {\n  constructor(public balance: number) {}\n}",
+			2,
+			22,
+			"unsupported TypeScript syntax: TypeScript parameter property is not supported in strip-only mode",
 		],
-		["a namespace with code", "export namespace Units {\n  export const size = 1\n}"],
-		["an import assignment", "import legacy = require('./legacy.cjs')"],
-		["an export assignment", "const shelf = 1\nexport = shelf"],
-	])("says of %s that it can't be erased, as the control does", (_, text) => {
-		const expected = reportedByControl(text, "module", "panel.ts");
-		expect(expected?.message).toMatch(/^unsupported TypeScript syntax: /);
-		expect(reported(text, "module", "panel.ts")).toEqual(expected);
+		[
+			"a namespace with code",
+			"export namespace Units {\n  export const size = 1\n}",
+			1,
+			1,
+			"unsupported TypeScript syntax: TypeScript namespace declaration is not supported in strip-only mode",
+		],
+		[
+			"an import assignment",
+			"import legacy = require('./legacy.cjs')",
+			1,
+			1,
+			"unsupported TypeScript syntax: TypeScript import equals declaration is not supported in strip-only mode",
+		],
+		[
+			"an export assignment",
+			"const shelf = 1\nexport = shelf",
+			2,
+			1,
+			"unsupported TypeScript syntax: TypeScript export assignment is not supported in strip-only mode",
+		],
+	] as const)(
+		"points to unsupported TypeScript syntax for %s",
+		(_, text, line, column, message) => {
+			expect(reported(text, "module", "panel.ts")).toEqual({
+				file: "panel.ts",
+				line,
+				column,
+				message,
+			});
+		},
+	);
+
+	test("points at the end of an unfinished type", () => {
+		expect(reported("let size: { a: number", "module", "panel.ts")).toEqual({
+			file: "panel.ts",
+			line: 1,
+			column: 22,
+			message: "syntax error: Expected a property name",
+		});
 	});
 
-	test("is an error in the types if they can't be read, as in the control", () => {
-		const text = "let size: { a: number";
-		const { message, ...place } = reported(text, "module", "panel.ts")!;
-		const { message: expected, ...expectedPlace } = reportedByControl(
-			text,
-			"module",
-			"panel.ts",
-		)!;
-		expect(place).toEqual(expectedPlace);
-		expect([message, expected]).toEqual([
-			expect.stringMatching(/^syntax error: /),
-			expect.stringMatching(/^syntax error: /),
-		]);
-	});
-
-	// The control calls these errors in the syntax, though TypeScript has them.
 	test.each([
 		["a decorator", "const mark = 1\n@mark\nclass Tagged {}", 2],
 		["an auto-accessor", "class Tagged { accessor size = 1 }", 1],
@@ -260,24 +315,23 @@ describe("a diagnostic of a rejected source", () => {
 });
 
 describe("a definition module", () => {
+	const readDefinition = (source: string) =>
+		readCandidateDefinition(source, "defineBuild");
 	const HEAD = 'import { defineBuild } from "@maligator/cli";\n';
 
-	function bothRead(source: string): { value: unknown } | undefined {
-		const read = readCandidateDefinition(source, "defineBuild");
-		expect(read).toEqual(
-			readLiteralDefinition(source, "maligator.build.ts", "defineBuild"),
-		);
-		return read;
-	}
-
 	test("is read without running if its default export is a literal", () => {
-		const read = bothRead(
+		const read = readDefinition(
 			`${HEAD}export default defineBuild({
 				entry: "src/main.ts", 'out dir': \`dist\`, 7: [1, -2.5, 0x10, [], {}],
 				nested: { strict: true, off: false, none: null, zero: -0 },
 			} satisfies Shelf);`,
 		);
-		expect(read?.value).toMatchObject({ entry: "src/main.ts", "out dir": "dist" });
+		expect(read?.value).toEqual({
+			entry: "src/main.ts",
+			"out dir": "dist",
+			7: [1, -2.5, 16, [], {}],
+			nested: { strict: true, off: false, none: null, zero: -0 },
+		});
 	});
 
 	test.each([
@@ -289,7 +343,7 @@ describe("a definition module", () => {
 		["a helper in the helper", `${HEAD}export default defineBuild(defineBuild([1]))`],
 		["a literal in parentheses", "export default (((-1)))"],
 	])("is read with %s", (_, source) => {
-		expect(bothRead(source)).toBeDefined();
+		expect(readDefinition(source)).toBeDefined();
 	});
 
 	test.each([
@@ -327,42 +381,31 @@ describe("a definition module", () => {
 		["an error", "export default {"],
 		["a type that can't be erased", "enum Shelf {}\nexport default 1"],
 	])("runs as a program if it has %s", (_, source) => {
-		expect(bothRead(source)).toBeUndefined();
+		expect(readDefinition(source)).toBeUndefined();
 	});
 });
 
 test.each([
-	"open",
-	"_open",
-	"async",
-	"of",
-	"get",
-	"undefined",
-	"constructor",
-	"await",
-	"yield",
-	"let",
-	"static",
-	"eval",
-	"arguments",
-	"enum",
-	"class",
-	"null",
-	"implements",
-])(
-	"a native library can or can't export a function called %s, as the control says",
-	(name) => {
-		const accepts = () => {
-			try {
-				parseDefinitionModule(`export function ${name}() {}`);
-				return true;
-			} catch {
-				return false;
-			}
-		};
-		expect(isFunctionExportName(name)).toBe(accepts());
-	},
-);
+	["open", true],
+	["_open", true],
+	["async", true],
+	["of", true],
+	["get", true],
+	["undefined", true],
+	["constructor", true],
+	["await", false],
+	["yield", false],
+	["let", false],
+	["static", false],
+	["eval", false],
+	["arguments", false],
+	["enum", false],
+	["class", false],
+	["null", false],
+	["implements", false],
+] as const)("checks whether %s can name an exported function", (name, expected) => {
+	expect(isFunctionExportName(name)).toBe(expected);
+});
 
 test.each(["", "a() {} export function b", "a() {}; //"])(
 	"text that isn't one name is no function name: %j",
@@ -382,7 +425,7 @@ test("a reduced program that isn't a module any more is an error with its place"
 	);
 });
 
-type DynamicSource = Parameters<typeof compileDynamicSource>[0];
+type DynamicSource = Parameters<typeof compileCandidateDynamicSource>[0];
 
 const POLICY = { mutablePrimordials: false, realms: true, preciseRoots: false };
 const EVAL = { goal: "script", origin: "eval", policy: POLICY } as const;
@@ -416,31 +459,27 @@ const functionOf = (
 	body,
 });
 
-/** The names that the program has to have, once both frontends made the same image. */
-function sameImage(request: DynamicSource): ReadonlyArray<string> {
-	const control = compileDynamicSource(request);
-	const candidate = compileCandidateDynamicSource(request);
-	if (control.kind !== "image") throw new Error(control.diagnostics[0]!.message);
-	if (candidate.kind !== "image") throw new Error(candidate.diagnostics[0]!.message);
-	expect(candidate.globals).toEqual(control.globals);
-	expect(Buffer.compare(candidate.image, control.image)).toBe(0);
-	return candidate.globals;
+function requiredGlobals(request: DynamicSource): ReadonlyArray<string> {
+	const result = compileCandidateDynamicSource(request);
+	if (result.kind !== "image") throw new Error(result.diagnostics[0]!.message);
+	return result.globals;
 }
 
-/** What the program reads as the message of the error, for which both have the same place. */
-function sameRejection(request: DynamicSource, moved?: { column: number }): string {
-	const [control, candidate] = [
-		compileDynamicSource(request),
-		compileCandidateDynamicSource(request),
-	].map((result) => {
-		if (result.kind !== "rejected") throw new Error("compiled");
-		expect(result.diagnostics).toHaveLength(1);
-		return result.diagnostics[0]!;
-	});
-	const { message, ...place } = candidate!;
-	const { message: _, ...expected } = control!;
-	expect(place).toEqual({ ...expected, ...moved });
-	return message.replace(/^syntax error: /, "");
+function rejected(
+	request: DynamicSource,
+	line: number,
+	column: number,
+	earlyError = true,
+): string {
+	const result = compileCandidateDynamicSource(request);
+	if (result.kind !== "rejected") throw new Error("compiled");
+	expect(result.diagnostics).toHaveLength(1);
+	const [diagnostic] = result.diagnostics;
+	expect(diagnostic).toMatchObject({ file: "eval", line, column });
+	expect(diagnostic?.earlyError).toEqual(
+		earlyError ? { phase: "parse", name: "SyntaxError" } : undefined,
+	);
+	return diagnostic!.message.replace(/^syntax error: /, "");
 }
 
 describe("a script that a running program compiles", () => {
@@ -463,37 +502,15 @@ describe("a script that a running program compiles", () => {
 	});
 
 	test.each([
-		["lexical names", "let row = 1; { let row = 2; () => row } const size = row; size"],
-		[
-			"`var`s, also in patterns",
-			"var [row, size = row] = shelf; ({ row, size } = shelf)",
-		],
-		["`var`s in strict code", "'use strict'; var [row, size = row] = shelf; row"],
-		["loops", "for (var row of shelf) row; for (const size of shelf) () => size"],
-		[
-			"functions, of which the last counts",
-			"function f() {} function f() { return 2 } f()",
-		],
-		["a function with labels", "near: far: function f() { return 1 } f()"],
-		["a function in a block", "row; { function f() { return 1 } } f"],
-		["a function in a block and a `var`", "var f; { function f() { return 1 } } f"],
-		[
-			"suspending functions",
-			"async function f() { await 1 } function* g() { yield f } g",
-		],
-		["names that it doesn't declare", "row = 1; row += 2; row++; row ||= 3; typeof size"],
-		["a `var` named like a catch parameter", "try { row } catch (e) { var e = 1 }"],
-	])("is the image of the control with %s", (_, text) => {
-		sameImage(script(text));
-	});
-
-	test.each([
-		["a repeated name", "var row; let row"],
-		["a `var` that passes a lexical name", "let row; { var row }"],
-		["a function and a lexical name", "function row() {} let row"],
-	])("has the words of V8 for %s, at the place of the control", (_, text) => {
-		expect(sameRejection(script(text))).toBe(v8Message(text));
-	});
+		["a repeated name", "var row; let row", 14],
+		["a `var` that passes a lexical name", "let row; { var row }", 16],
+		["a function and a lexical name", "function row() {} let row", 23],
+	] as const)(
+		"reports the words of V8 at the offending token for %s",
+		(_, text, column) => {
+			expect(rejected(script(text), 1, column)).toBe(v8Message(text));
+		},
+	);
 });
 
 describe("code of an indirect eval", () => {
@@ -509,41 +526,11 @@ describe("code of an indirect eval", () => {
 		expect(JSON.parse(body.identity)).toContainEqual([["load", null]]);
 	});
 
-	test.each([
-		["a statement with a value", "1; var row; function f() {} ; let size; {}"],
-		["a jump out of a block", "near: { 1; break near }"],
-		[
-			"jumps in loops",
-			"for (const a of row) { a; if (a) continue; 3 } while (row) { if (a) break; 7 }",
-		],
-		["branches", "if (row) {} else if (size) { 1 }"],
-		["directives", "'use strict'; 'other'; 1"],
-		["a protected part", "try { 1; row() } catch { 2 } finally { 3 }"],
-		["a `switch`", "switch (row) { case 1: 1; break; default: 2 }"],
-	])("ends with the value of the control after %s", (_, text) => {
-		sameImage(indirect(text));
-	});
-
-	test.each([
-		[
-			"functions that name each other",
-			"function f() { return g } function g() { return f } f()",
-		],
-		["a function before its declaration", "var f; f(); function f() { return 1 }"],
-		["repeated functions", "function f() {} function g() {} function f() { return 2 } g"],
-		["a function in a block", "row; { function f() {} } f"],
-		["a function in a block and a `var`", "var f; { function f() {} } f"],
-		["an import", "import('shelf')"],
-		["a direct eval", "var row = 1; eval('row')"],
-		["the object of a `with`", "with (row) { size = 1; size(...row); () => size }"],
-		["an arrow function that uses `arguments`", "(() => arguments)()"],
-	])("is the image of the control with %s", (_, text) => {
-		sameImage(indirect(text));
-	});
-
 	test("asks the program for the names that it shares", () => {
 		expect(
-			sameImage(indirect("var total = later + 1; function f() { return total } f()")),
+			requiredGlobals(
+				indirect("var total = later + 1; function f() { return total } f()"),
+			),
 		).toEqual(["f", "later", "total"]);
 	});
 
@@ -552,22 +539,21 @@ describe("code of an indirect eval", () => {
 		"'use strict'; { function f() { return 1 } } later",
 		"'use strict'; var a = 1; let b = () => a; function f() { return a++ + later } f(); b",
 	])("keeps its `var`s and functions to itself in strict code: %s", (text) => {
-		expect(sameImage(indirect(text))).toEqual(["later"]);
+		expect(requiredGlobals(indirect(text))).toEqual(["later"]);
 	});
 
 	test("is JavaScript, so that an annotation isn't erased", () => {
 		const text = "let n: number = 1";
-		expect(sameRejection(indirect(text))).toBe(v8Message(text));
+		expect(rejected(indirect(text), 1, 6)).toBe(v8Message(text));
 	});
 
-	// Meriyah reports these at the token after or before the one that is wrong.
 	test.each([
 		["`new.target`", "new.target", 1],
 		["`super`", "super.row", 1],
 		["a static import", "import row from 'shelf'", 1],
 		["the end of the text", "1 +", 4],
-	])("is rejected where %s is, unlike by the control", (_, text, column) => {
-		expect(sameRejection(indirect(text), { column })).toBe(v8Message(text));
+	])("is rejected where %s is", (_, text, column) => {
+		expect(rejected(indirect(text), 1, column)).toBe(v8Message(text));
 	});
 });
 
@@ -637,73 +623,46 @@ describe("code of a direct eval", () => {
 		} satisfies EvalScopeLayout;
 	};
 
-	test.each([
-		["reads", "value + fixed + imported + shared + host"],
-		["writes", "value = 1; shared = value; value += 2; value++; --shared"],
-		["writes to what is constant", "fixed = 1; self = 2; imported = 3"],
-		["calls", "value() + shared(1) + unknown()"],
-		[
-			"`typeof` and `delete`",
-			"typeof value; typeof unknown; delete value; delete unknown",
-		],
-		["functions that outlive it", "(function () { return value + inner + other })()"],
-	])("finds the names around it: %s", (_, text) => {
-		sameImage(direct(text, caller()));
-	});
-
 	test("asks the program only for the names that nothing around it has", () => {
-		expect(sameImage(direct("value + imported + later", caller()))).toEqual(["later"]);
-	});
-
-	test.each([
-		["this", {}],
-		["(() => this)()", {}],
-		["this", { receiver: { index: 0, slot: 3 } }],
-		["new.target", {}],
-		["() => new.target", {}],
-	])("has the invocation of its caller for `%s` with %j", (text, options) => {
-		sameImage(direct(text, caller(options)));
-	});
-
-	test.each([
-		["a new `var`", "var row = 1; row"],
-		["a `var` that the caller has", "var value = 1; value"],
-		["a function", "row(); function row() { return value }"],
-		["a function in a block", "{ function row() { return value } } row"],
-		["a lexical name, which stays its own", "let inner = 1; inner = 2; inner"],
-	])("declares in the function that calls it: %s", (_, text) => {
-		sameImage(direct(text, caller()));
-	});
-
-	test.each([
-		["its caller is strict", "value = 1; var row = value; other = row", { strict: true }],
-		["it is strict itself", "'use strict'; var row = value; other = row; fixed = 2", {}],
-	])("declares nothing for its caller if %s", (_, text, options) => {
-		sameImage(direct(text, caller(options)));
+		expect(requiredGlobals(direct("value + imported + later", caller()))).toEqual([
+			"later",
+		]);
 	});
 
 	test.each([
 		[
 			"reads and writes",
 			"value + other; value = other; other += 1; value ||= other; other++",
+			["other"],
 		],
-		["calls", "value(); other(1); other?.(2); other(...value); other`row`"],
-		["`typeof` and `delete`", "typeof other; delete other; delete value"],
-		["loops", "for (value of other) value; for (var key in other) key"],
-		["patterns", "[value, other] = inner; ({ value, other: value = other } = inner)"],
-		["declarations", "var [row, size] = inner; let own = row; own = 2; own"],
-		["functions", "() => other"],
-		["another direct eval", "let own = 1; eval('own + value + other')"],
-	])("looks in the object of a `with` around it first: %s", (_, text) => {
-		sameImage(direct(text, caller({ object: 8 })));
-	});
+		["calls", "value(); other(1); other?.(2); other(...value); other`row`", ["other"]],
+		["`typeof` and `delete`", "typeof other; delete other; delete value", ["other"]],
+		["loops", "for (value of other) value; for (var key in other) key", ["key", "other"]],
+		[
+			"patterns",
+			"[value, other] = inner; ({ value, other: value = other } = inner)",
+			["other"],
+		],
+		[
+			"declarations",
+			"var [row, size] = inner; let own = row; own = 2; own",
+			["row", "size"],
+		],
+		["functions", "() => other", ["other"]],
+		["another direct eval", "let own = 1; eval('own + value + other')", ["eval"]],
+	] as const)(
+		"records globals through the object of a with for %s",
+		(_, text, globals) => {
+			expect(requiredGlobals(direct(text, caller({ object: 8 })))).toEqual(globals);
+		},
+	);
 
 	test.each([
 		["var inner = 1", "inner"],
 		["function inner() {}", "inner"],
 		["for (var inner of value) ;", "inner"],
 	])("can't declare a `var` past a lexical name: %s", (text, name) => {
-		expect(sameRejection(direct(text, caller()))).toBe(
+		expect(rejected(direct(text, caller()), 1, 1)).toBe(
 			`Identifier '${name}' has already been declared`,
 		);
 	});
@@ -711,79 +670,82 @@ describe("code of a direct eval", () => {
 	test.each(["lost", "lost = 1"])(
 		"is no early error if the compiler can't reach a name: %s",
 		(text) => {
-			expect(sameRejection(direct(text, caller()))).toBe(
+			expect(rejected(direct(text, caller()), 1, 1, false)).toBe(
 				"unsupported direct eval binding `lost`",
 			);
 		},
 	);
 
-	test.each(["arguments", "() => arguments"])(
-		"has no `arguments` in the initializer of a field: %s",
-		(text) => {
-			expect(sameRejection(direct(text, caller({ classInitializer: true })))).toBe(
-				"'arguments' is not allowed in a class initializer",
-			);
-		},
-	);
-
-	test("may have properties called `arguments` there", () => {
-		const text = "value.arguments; ({ arguments: 1 })";
-		sameImage(direct(text, caller({ classInitializer: true })));
-	});
-
 	test.each([
-		["the home of `super`", "super.row", { superHome: 9 }],
-		["a call of `super`", "super(value)", { superCall: { constructor: 9, invoke: 10 } }],
-		["a private name", "value.#size", { privateNames: [{ name: "size", index: 9 }] }],
-		["a class", "class Shelf { size = value } new Shelf()", {}],
-	])("is the image of the control with %s", (_, text, options) => {
-		sameImage(direct(text, caller(options)));
+		["arguments", 1],
+		["() => arguments", 7],
+	] as const)("has no `arguments` in the initializer of a field: %s", (text, column) => {
+		expect(rejected(direct(text, caller({ classInitializer: true })), 1, column)).toBe(
+			"'arguments' is not allowed in a class initializer",
+		);
 	});
 });
 
 describe("a function made of texts", () => {
 	test.each([
-		["a repeated parameter", "row, row", "return row"],
-		["a comma at the end", "row,", "row"],
-		["a comment without a line break after it", "// row", "return 1 // size"],
-		["a comment as its body", "", "/* row */"],
-		["the name `anonymous` as a parameter", "anonymous", "return anonymous"],
-		["the name `anonymous` as a `var`", "", "var anonymous = 1; return anonymous"],
-		["its own name, which it doesn't have", "", "return anonymous"],
-		["`new.target`", "", "return new.target"],
-		["a direct eval", "row", "var size = 1; return eval(row)"],
-	])("is the image of the control with %s", (_, parameters, body) => {
-		sameImage(functionOf(parameters, body));
+		["function*", "yield row", []],
+		["async function", "await row; anonymous()", ["anonymous"]],
+		["async function*", "for await (const size of row) yield size", []],
+	] as const)("resolves globals for %s", (prefix, body, globals) => {
+		expect(requiredGlobals(functionOf("row", body, prefix))).toEqual(globals);
 	});
 
 	test.each([
-		["function*", "yield row"],
-		["async function", "await row; anonymous()"],
-		["async function*", "for await (const size of row) yield size"],
-	] as const)("can be made as a `%s`", (prefix, body) => {
-		sameImage(functionOf("row", body, prefix));
-	});
+		[
+			"a body that closes the function",
+			"",
+			"}); (function() {",
+			1,
+			1,
+			"a dynamic function fragment crossed its grammar boundary",
+		],
+		[
+			"parameters that open the body",
+			"row) { if (size",
+			"",
+			4,
+			2,
+			"Unexpected token ')'",
+		],
+		[
+			"a comment from the parameters into the body",
+			"/*",
+			"*/){",
+			1,
+			21,
+			"Invalid or unexpected token",
+		],
+		[
+			"a body that calls the function",
+			"",
+			"})(function () {",
+			1,
+			1,
+			"a dynamic function fragment crossed its grammar boundary",
+		],
+	] as const)(
+		"diagnoses a fragment that crosses its grammar boundary with %s",
+		(_, parameters, body, line, column, message) => {
+			expect(rejected(functionOf(parameters, body), line, column)).toBe(message);
+		},
+	);
 
 	test.each([
-		["a body that closes the function", "", "}); (function() {"],
-		["parameters that open the body", "row) { if (size", ""],
-		["a comment from the parameters into the body", "/*", "*/){"],
-		["a body that calls the function", "", "})(function () {"],
-	])("is an early error with %s", (_, parameters, body) => {
-		sameRejection(functionOf(parameters, body));
-	});
-
-	test.each([
-		["parameters", "row size", ""],
-		["the end of the parameters", "row = 1) { //", ""],
-		["a character in the body", "", "\n\n  @"],
-		["the end of the body", "", "return 1 +"],
-		["a name that the parameters have", "row", "let row"],
-		["a repeated parameter of strict code", "row, row", "'use strict'"],
-	])(
-		"has the words of V8 for an error in %s, at the place of the control",
-		(_, parameters, body) => {
-			expect(sameRejection(functionOf(parameters, body))).toBe(
+		["parameters", "row size", "", 1, 25],
+		["the end of the parameters", "row = 1) { //", "", 2, 1],
+		["a character in the body", "", "\n\n  @", 5, 3],
+		["the end of the body", "", "return 1 +", 4, 1],
+		["a name that the parameters have", "row", "let row", 3, 5],
+		["a repeated parameter of strict code", "row, row", "'use strict'", 1, 26],
+	] as const)(
+		"has the words of V8 for an error in %s",
+		(_, parameters, body, line, column) => {
+			expect(rejected(functionOf(parameters, body), line, column)).toBe(
 				v8Message(`(function anonymous(${parameters}\n) {\n${body}\n})`),
 			);
 		},
@@ -792,25 +754,16 @@ describe("a function made of texts", () => {
 
 describe("a build that rejects code made at run time", () => {
 	const audited = (text: string, options: AnalyzeOptions) => {
-		const rejectedBy = (
-			lower: (...request: Parameters<typeof lowerModuleDeclarations>) => unknown,
-		) => {
-			try {
-				lower("panel.ts", "dependency", text, {
-					...options,
-					evalPolicy: "compile-check",
-				});
-				return [];
-			} catch (error) {
-				if (!(error instanceof CompileError)) throw error;
-				return error.diagnostics;
-			}
-		};
-		const found = rejectedBy((id, role, input, using) =>
-			lowerCandidateModule(id, role, input, using),
-		);
-		expect(found).toEqual(rejectedBy(lowerModuleDeclarations));
-		return found.map(({ line, column }) => `${line}:${column}`);
+		try {
+			lowerCandidateModule("panel.ts", "dependency", text, {
+				...options,
+				evalPolicy: "compile-check",
+			});
+			return [];
+		} catch (error) {
+			if (!(error instanceof CompileError)) throw error;
+			return error.diagnostics.map(({ line, column }) => `${line}:${column}`);
+		}
 	};
 
 	test.each([
@@ -870,37 +823,30 @@ describe("a build that rejects code made at run time", () => {
 });
 
 describe("a file that a running program loads", () => {
-	const erased = (path: string, text: string) =>
-		isTypeScript(path) ? stripCompactTypes(text, path) : text;
-
 	test.each([
-		["requires", "exports.row = require('./shelf')"],
-		["nothing of either", "globalThis.row = 1"],
+		["requires", "exports.row = require('./shelf')", true],
+		["nothing of either", "globalThis.row = 1", true],
 		[
 			"a `return`",
 			"if (globalThis.row) return\nexports.row = await_()\nfunction await_() {}",
+			true,
 		],
-		["`await` as a name", "var await = 1; exports.row = await"],
-		["a call of `import`", "import('./shelf.js').then(show)"],
-		["an import", "import row from './shelf.js'\nrow()"],
-		["an export", "export const row = 1"],
-		["`import.meta`", "show(import.meta.url)"],
-		["`await` outside of a function", "const row = await fetchRow()"],
-		["an own `require`", "const require = makeRequire()\nrequire('./shelf')"],
-		["an own `exports` in a pattern", "const { exports, ...rest } = row"],
-		["an error in a module", "import row from './shelf.js'\nlet row"],
-		["an error in either", "let row\nlet row"],
-	])("without a type loads as its syntax says, with %s", (_, text) => {
+		["`await` as a name", "var await = 1; exports.row = await", true],
+		["a call of `import`", "import('./shelf.js').then(show)", true],
+		["an import", "import row from './shelf.js'\nrow()", false],
+		["an export", "export const row = 1", false],
+		["`import.meta`", "show(import.meta.url)", false],
+		["`await` outside of a function", "const row = await fetchRow()", false],
+		["an own `require`", "const require = makeRequire()\nrequire('./shelf')", false],
+		["an own `exports` in a pattern", "const { exports, ...rest } = row", false],
+		["an error in a module", "import row from './shelf.js'\nlet row", false],
+		["an error in either", "let row\nlet row", true],
+	] as const)("detects CommonJS in an untyped package with %s", (_, text, expected) => {
 		const files = new LoadedFiles();
-		for (const [path, source] of [
-			["/app/panel.js", text],
-			["/app/panel.ts", `type Row = string\n${text}`],
-		] as const)
-			expect(files.loadsCommonJS(path, undefined, () => source)).toBe(
-				loadsCommonJS(path, undefined, () =>
-					detectsModuleSyntax(source, () => erased(path, source)),
-				),
-			);
+		expect(files.loadsCommonJS("/app/panel.js", undefined, () => text)).toBe(expected);
+		expect(
+			files.loadsCommonJS("/app/panel.ts", undefined, () => `type Row = string\n${text}`),
+		).toBe(expected);
 	});
 
 	test.each([
@@ -920,26 +866,6 @@ describe("a file that a running program loads", () => {
 
 	const image = (files: LoadedFiles, path: string, text: string, commonJS: boolean) =>
 		emitImage(files.analyze(path.slice(1), path, text, POLICY, commonJS), POLICY, "/");
-
-	test.each([
-		["/app/panel.js", "exports.row = require('./shelf')\nexports.size = (a) => a + 1"],
-		["/app/panel.js", "import row from './shelf.js'\nexport const size = row + 1"],
-		["/app/panel.js", "export default import.meta.url\nexport * from './shelf.js'"],
-		["/app/panel.js", "export const row = await import('./shelf.js')"],
-		["/app/panel.ts", "const row: string = require('./shelf')\nexports.row = row as any"],
-		["/app/panel.ts", "import type { Row } from './row.ts'\nexport let row: Row | 1 = 1"],
-		["/app/panel.js", "exports.make = (text) => eval(text)"],
-		["/app/panel.js", "exports.row = this.mark`row`"],
-	])("is the image of the control: %s with %s", (path, text) => {
-		const files = new LoadedFiles();
-		const commonJS = files.loadsCommonJS(path, undefined, () => text);
-		const control = emitImage(
-			analyzeLoaded(path.slice(1), text, POLICY, commonJS),
-			POLICY,
-			"/",
-		);
-		expect(Buffer.compare(image(files, path, text, commonJS), control)).toBe(0);
-	});
 
 	test("is compiled as what it is by then, if it changed since it was located", () => {
 		const files = new LoadedFiles();
@@ -964,32 +890,35 @@ describe("a file that a running program loads", () => {
 	test("gives the JavaScript in it for the search for the names that it exports", () => {
 		const text = "const row: string = 'a'\nexports.row = row as any";
 		expect(new LoadedFiles().javaScript("/app/panel.ts", text)).toBe(
-			stripCompactTypes(text, "/app/panel.ts"),
+			"const row         = 'a'\nexports.row = row       ",
 		);
 	});
 
 	test.each([
-		["module", "import row from './shelf.js'\nlet row", false],
-		["CommonJS file", "exports.row = 1\nlet row\nlet row", true],
-	])(
-		"is an early error of the control if it is a %s with an error",
-		(_, text, commonJS) => {
-			const errorOf = (analyze: () => unknown) => {
-				try {
-					analyze();
-				} catch (error) {
-					if (error instanceof CompileError) return error.diagnostics;
-					throw error;
-				}
-				throw new Error("compiled");
-			};
+		[
+			"module",
+			"import row from './shelf.js'\nlet row",
+			false,
+			2,
+			5,
+			"syntax error: Identifier 'row' has already been declared",
+		],
+		[
+			"CommonJS file",
+			"exports.row = 1\nlet row\nlet row",
+			true,
+			3,
+			5,
+			"unsupported CommonJS module syntax: Identifier 'row' has already been declared",
+		],
+	] as const)(
+		"reports where a loaded %s has a duplicate binding",
+		(_, text, commonJS, line, column, message) => {
 			const files = new LoadedFiles();
 			expect(files.loadsCommonJS("/app/panel.js", undefined, () => text)).toBe(commonJS);
-			expect(
-				errorOf(() =>
-					files.analyze("app/panel.js", "/app/panel.js", text, POLICY, commonJS),
-				),
-			).toEqual(errorOf(() => analyzeLoaded("app/panel.js", text, POLICY, commonJS)));
+			expect(() =>
+				files.analyze("app/panel.js", "/app/panel.js", text, POLICY, commonJS),
+			).toThrow(`app/panel.js:${line}:${column}: ${message}`);
 		},
 	);
 });

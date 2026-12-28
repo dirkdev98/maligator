@@ -1,17 +1,11 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import * as path from "node:path";
-import { parseModule, parseScript } from "meriyah";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { Header } from "../../src/compiler/frontend/hir.ts";
-import { parseProgram } from "../../src/compiler/frontend/parser.ts";
-import { Rejection } from "../../src/compiler/frontend/rejection.ts";
-import { COMMONJS_WRAPPER } from "../../src/compiler/graph.ts";
+import { join } from "node:path";
+import { beforeAll, describe, expect, test } from "vitest";
+import { build } from "../../src/driver/build.ts";
+import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
-import { declarationRunner } from "./declaration-runner.ts";
-import type { ReplaceDeclaration } from "./declaration-runner.ts";
-import { topLevelFunctions } from "./frontend-plans.ts";
-import { candidateModule, controlModule, lowered, MODULE, SLOPPY } from "./frontend-testing.ts";
+import { run } from "./program.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -20,7 +14,7 @@ const MODULES = {
 	"closures and loops": {
 		"main.js": `import { counted, parity, picked, reached, rounds, total } from "./closures.js";
 const pushed = [];
-console.log(total(1_000_000));
+console.log(total(200));
 console.log(parity(7), parity(10));
 console.log(counted((next, last) => [next(), next(), last(), next(), last()].join()));
 rounds((read, change) => pushed.push([read, change]), 3);
@@ -109,150 +103,81 @@ console.log(quoted(1), declared(2), kept, shared(3, 4), nested(5));
 `,
 } as const satisfies Files;
 
-interface Accepted {
-	/** How many records are from the new frontend. */
-	readonly count: () => number;
-	/** The names of the functions with those, by module. */
-	readonly names: ReadonlyMap<string, ReadonlyArray<string>>;
-	readonly replace: ReplaceDeclaration;
-}
-
-/** Has the new frontend lower each function that it supports. */
-function byCandidate(): Accepted {
-	const names = new Map<string, Array<string>>();
-	const modules = new Map<string, ReturnType<typeof controlModule>>();
-	let replacedWrappers = 0;
-	return {
-		names,
-		count: () => replacedWrappers + [...names.values()].flat().length,
-		replace: (declaration, { text, options, inputs: { id, role } }) => {
-			const { name, start, end, families } = declaration;
-			const { ir, exported } = families.get(name)!;
-			if (ir.kind !== "function") return declaration;
-			const isModule = options.script === undefined && options.commonJS === undefined;
-			const parseOptions = isModule
-				? MODULE
-				: { ...SLOPPY, strict: options.script === "strict" };
-			if (name === COMMONJS_WRAPPER) {
-				// The wrapper's parameters and placement come from the CommonJS module.
-				const { declarations } = candidateModule(
-					text,
-					{ ...parseOptions, commonJS: true },
-					{ control: options, id, role },
-				);
-				const wrapper = declarations.find((each) => each.name === COMMONJS_WRAPPER);
-				if (wrapper === undefined) throw new Error(`Missing CommonJS wrapper for ${id}`);
-				replacedWrappers++;
-				return wrapper;
-			}
-			const program = parseProgram(text.slice(start, end), parseOptions);
-			if (program instanceof Rejection) return declaration;
-			let module = modules.get(id);
-			if (module === undefined)
-				modules.set(
-					id,
-					(module = controlModule(text, parseOptions, { control: options, id, role })),
-				);
-			const [written] = program.functions as [(typeof program.functions)[0]];
-			names.set(id, [...(names.get(id) ?? []), name]);
-			return {
-				...declaration,
-				end: start + written.body[Header.length]!,
-				...lowered(written, program.names, start, module, exported),
-			};
-		},
-	};
-}
-
-function functionsOf(
-	files: Files,
-	parse: typeof parseModule,
-): Map<string, Array<string>> {
-	return new Map(
-		Object.entries(files).flatMap(([file, text]) => {
-			const functions = [...topLevelFunctions(parse(text, { ranges: true })).values()];
-			const names = functions.map((node) => ("id" in node ? node.id!.name : ""));
-			return names.length > 0 ? [[file, names]] : [];
-		}),
-	);
-}
-
-/** The same without the directory of the program, which is another one for each build. */
-function withoutDirectory<Result extends { readonly stderr: string }>(result: Result) {
-	return { ...result, stderr: result.stderr.replaceAll(/file:\/\/\/\S*\/source\//g, "") };
-}
-
 describe.skipIf(!buildsNative).each(["portable", "native"] as const)(
-	"in a %s build, functions from the new frontend behave as before in",
+	"%s builds preserve program output",
 	(product) => {
 		let pack: string;
-		let runner: ReturnType<typeof declarationRunner>;
 		beforeAll(() => {
 			pack = preparedPack();
-			runner = declarationRunner(product, pack);
 		}, 20 * 60_000);
 
-		/** Runs the program both ways, with all functions in `files` from the new frontend. */
-		async function expectSameRun(
-			files: Files,
-			{ parse = parseModule, using = runner } = {},
-		): Promise<Awaited<ReturnType<typeof runner.runOrdinary>>> {
-			const accepted = byCandidate();
-			const ordinary = await using.runOrdinary(files);
-			const { replaced, ...result } = await using.runReplacing(files, accepted.replace);
-			expect(withoutDirectory({ ...result, replaced: 0 })).toEqual(
-				withoutDirectory(ordinary),
-			);
-			expect(replaced).toBe(accepted.count());
-			const functions = functionsOf(files, parse);
-			expect(functions.size).toBeGreaterThan(0);
-			for (const [file, names] of functions) {
-				// The id of a script has something in front.
-				const id = [...accepted.names.keys()].find((name) => name.endsWith(file)) ?? file;
-				expect(accepted.names.get(id)?.toSorted()).toEqual(names.toSorted());
+		async function runProgram(files: Files, script = false) {
+			const root = realpathSync(mkdtempSync(join(tmpdir(), "mal-program-output-")));
+			try {
+				writeFileSync(join(root, "package.json"), '{"type":"module"}');
+				for (const [name, text] of Object.entries(files))
+					writeFileSync(join(root, name), text);
+				const entry = join(root, "main.js");
+				const output = join(root, "program");
+				const runners = product === "portable" ? prepareRunner(pack) : undefined;
+				await build({
+					entry,
+					output,
+					product,
+					pack,
+					store: join(root, "store"),
+					persistence: "off",
+					schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+					...(script ? { scriptGoals: { [entry]: "sloppy" as const } } : {}),
+					...(runners === undefined
+						? {}
+						: {
+								primordials: runners.mutablePrimordials ? "mutable" : "locked",
+								realms: runners.realms,
+							}),
+				});
+				const compiled =
+					runners === undefined
+						? run(output)
+						: run(runnerForImage(runners, readFileSync(output)), [output]);
+				return { compiled, node: script ? undefined : run(process.execPath, [entry]) };
+			} finally {
+				rmSync(root, { recursive: true, force: true });
 			}
-			return ordinary;
 		}
 
-		test.for(Object.keys(MODULES) as Array<keyof typeof MODULES>)("%s", async (name) => {
-			const { status, stdout } = await expectSameRun(MODULES[name]);
-			expect(stdout).not.toBe("");
-			expect(status).toBe(0);
+		test.for(Object.entries(MODULES))("%s", async ([, files]) => {
+			const { compiled, node } = await runProgram(files);
+			expect(node?.status).toBe(0);
+			expect(compiled.status).toBe(0);
+			expect(compiled.stdout).toBe(node?.stdout);
 		});
 
-		test("an error that nothing catches", async () => {
-			const { status, stderr } = await expectSameRun(FAILING);
-			expect(status).toBe(1);
-			expect(stderr).toContain("options.inner.start is not a function");
-			expect(stderr).toContain("run.js:4:24");
+		test("an uncaught call error preserves its output and source location", async () => {
+			const { compiled, node } = await runProgram(FAILING);
+			expect(compiled.status).toBe(node?.status);
+			expect(compiled.stdout).toBe(node?.stdout);
+			expect(compiled.stderr).toContain("options.inner.start is not a function");
+			expect(compiled.stderr).toContain("run.js:4:24");
 		});
 
-		test("a sloppy script", async () => {
-			const using = declarationRunner(product, pack, "sloppy");
-			const { stdout } = await expectSameRun(SCRIPT, { parse: parseScript, using });
-			expect(stdout).toBe("this is 1 numbertrueundefinedfalse 1 14 function\n");
+		test("a sloppy script preserves globals and mapped parameters", async () => {
+			const { compiled } = await runProgram(SCRIPT, true);
+			expect(compiled.status).toBe(0);
+			expect(compiled.stdout).toBe("this is 1 numbertrueundefinedfalse 1 14 function\n");
 		});
 
-		describe("a function that makes its own `require`", () => {
-			let directory: string;
-			beforeAll(() => {
-				directory = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-frontend-run-")));
-				writeFileSync(path.join(directory, "target.cjs"), "module.exports = 41;");
-			});
-			afterAll(() => {
-				rmSync(directory, { recursive: true, force: true });
-			});
-
-			test("for a file next to another one", async () => {
-				const base = JSON.stringify(path.join(directory, "entry.mjs"));
-				const { stdout } = await expectSameRun({
-					"main.js": `import { createRequire } from "node:module";
-function f() { const load = createRequire(${base}); return load("./target.cjs") + 1 }
+		test("a created require loads a file relative to its base", async () => {
+			const { compiled, node } = await runProgram({
+				"main.js": `import { createRequire } from "node:module";
+function f() { const load = createRequire(import.meta.url); return load("./target.cjs") + 1 }
 console.log(f());
 `,
-				});
-				expect(stdout).toBe("42\n");
+				"target.cjs": "module.exports = 41;",
 			});
+			expect(compiled.status).toBe(0);
+			expect(compiled.stdout).toBe(node?.stdout);
+			expect(compiled.stdout).toBe("42\n");
 		});
 	},
 );

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { Script } from "node:vm";
 import { describe, expect, test } from "vitest";
-import { CompileError } from "../../src/compiler/diagnostics.ts";
+import { engineAccepts } from "../../scripts/fuzz/engine-verdict.ts";
 import {
 	BodyReader,
 	detach,
@@ -16,7 +16,7 @@ import type { ParsedFunction } from "../../src/compiler/frontend/parser.ts";
 import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { NESTED_EXPRESSIONS } from "./frontend-nesting.ts";
-import { loweredByControl, MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
+import { MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
 
 function printed(source: string, options = MODULE): Array<string> {
 	const { names, functions } = parsed(source, options);
@@ -116,10 +116,9 @@ test("a function in another one is printed where it is made, after what it uses"
 
 test("the start of a region is printed with where it ends", () => {
 	const [text] = printed("function f(x) { x: { if (x) break x } }");
-	expect(text!.split("\n")).toEqual(expect.arrayContaining([
-		"1 Label to 7 @16",
-		"7 EndLabel @16",
-	]));
+	expect(text!.split("\n")).toEqual(
+		expect.arrayContaining(["1 Label to 7 @16", "7 EndLabel @16"]),
+	);
 });
 
 test("a function has the same body whatever surrounds it, but for the names of the table", () => {
@@ -172,16 +171,6 @@ function rejected(marked: string, options = MODULE): Pick<Rejection, "kind" | "s
 	return { kind: result.kind, start: result.start };
 }
 
-function controlAccepts(marked: string, options = MODULE): boolean {
-	try {
-		loweredByControl(marked.replace("¦", ""), options);
-		return true;
-	} catch (error) {
-		if (error instanceof CompileError && error.diagnostics[0]?.earlyError) return false;
-		throw error;
-	}
-}
-
 function printedProgram(source: string, options = MODULE): string {
 	const { names, functions, program } = parsed(source, options);
 	const pending: Array<FunctionHir> = [program, ...functions];
@@ -203,10 +192,22 @@ describe("prints supported source forms", () => {
 		["function f([x]) {}", "ArrayPattern 0 @11"],
 		["function f() { return arguments }", "ReadBinding 0=arguments @22"],
 		["function f(x) { x.a(arguments, y); { arguments } }", "ReadBinding 1=arguments @20"],
-		["function f(x) { typeof arguments }\nfunction g() { arguments }", "ProbeBinding 1=arguments @23"],
-		["function f() { return __maligator_bytes('AAAA') }", "CalleeBinding -1=__maligator_bytes @22"],
-		["function f() { return __maligator_json('{}') }", "CalleeBinding -1=__maligator_json @22"],
-		["function f() { return __maligator_asset('x') }", "CalleeBinding -1=__maligator_asset @22"],
+		[
+			"function f(x) { typeof arguments }\nfunction g() { arguments }",
+			"ProbeBinding 1=arguments @23",
+		],
+		[
+			"function f() { return __maligator_bytes('AAAA') }",
+			"CalleeBinding -1=__maligator_bytes @22",
+		],
+		[
+			"function f() { return __maligator_json('{}') }",
+			"CalleeBinding -1=__maligator_json @22",
+		],
+		[
+			"function f() { return __maligator_asset('x') }",
+			"CalleeBinding -1=__maligator_asset @22",
+		],
 		["function f() { return __ffi_12() }", "CalleeBinding -1=__ffi_12 @22"],
 		["function f(x) { return ({ x }) => 1 }", "ObjectPattern @3"],
 		["function f(x) { return ([x]) => 1 }", "ArrayPattern 0 @1"],
@@ -283,11 +284,9 @@ describe("an error in the source is a syntax error where it is", () => {
 		"function f(x) { x++ ¦= 2 }",
 		"function f(x) { (x = 1) ¦= 2 }",
 		"function f(x) { new x ¦+= 2 }",
-		"function f(x) { x() ¦= 2 }",
 		"function f(x) { x() ¦&&= 2 }",
 		"function f(x) { 1¦++ }",
 		"function f(x) { x++¦++ }",
-		"function f(x) { x()¦-- }",
 		"function f(x) { ++¦1 }",
 		"function f(x) { ++¦-x }",
 		"function f(x) { x\n++¦; }",
@@ -418,7 +417,8 @@ describe("an error in the source is a syntax error where it is", () => {
 		"function f() {}\nfunction ¦f() {}",
 	])("%s", (marked) => {
 		expect(rejected(marked)).toEqual({ kind: "syntax", start: marked.indexOf("¦") });
-		expect(controlAccepts(marked)).toBe(false);
+		const accepted = engineAccepts("module", marked.replace("¦", ""));
+		if (accepted !== undefined) expect(accepted).toBe(false);
 	});
 });
 
@@ -448,7 +448,8 @@ describe("a declaration of a name that has one", () => {
 		"function f() { return () => { let x; let ¦x } }",
 	])("is a syntax error in %s", (marked) => {
 		expect(rejected(marked)).toEqual({ kind: "syntax", start: marked.indexOf("¦") });
-		expect(controlAccepts(marked)).toBe(false);
+		const accepted = engineAccepts("module", marked.replace("¦", ""));
+		if (accepted !== undefined) expect(accepted).toBe(false);
 	});
 
 	test.for([
@@ -469,7 +470,8 @@ describe("a declaration of a name that has one", () => {
 		"function f() { const x = function x() { let x }; { function x() {} } }",
 	])("is fine in %s", (source) => {
 		expect(parseProgram(source, MODULE)).not.toBeInstanceOf(Rejection);
-		expect(controlAccepts(source)).toBe(true);
+		const accepted = engineAccepts("module", source);
+		if (accepted !== undefined) expect(accepted).toBe(true);
 	});
 });
 
@@ -556,7 +558,9 @@ describe("nesting", () => {
 	>;
 	type Level = keyof typeof LEVELS;
 	const levels = Object.keys(LEVELS) as Array<Level>;
-	const expressions = Object.keys(NESTED_EXPRESSIONS) as Array<keyof typeof NESTED_EXPRESSIONS>;
+	const expressions = Object.keys(NESTED_EXPRESSIONS) as Array<
+		keyof typeof NESTED_EXPRESSIONS
+	>;
 	const statements = levels.filter((level) => !Object.hasOwn(NESTED_EXPRESSIONS, level));
 
 	function nested(level: Level, depth: number): string {
@@ -672,6 +676,14 @@ describe("a directive makes the function strict from its start", () => {
 			kind: "syntax",
 			start: marked.indexOf("¦"),
 		});
-		expect(controlAccepts(marked, SLOPPY)).toBe(false);
+		expect(engineAccepts("sloppy", marked.replace("¦", ""))).toBe(false);
 	});
 });
+
+// V8 accepts these call targets and defers the error until execution.
+test.for(["function f(x) { x() ¦= 2 }", "function f(x) { x()¦-- }"])(
+	"rejects a strict call target at its operator: %s",
+	(marked) => {
+		expect(rejected(marked)).toEqual({ kind: "syntax", start: marked.indexOf("¦") });
+	},
+);

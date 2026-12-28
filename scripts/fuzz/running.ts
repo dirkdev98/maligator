@@ -1,9 +1,7 @@
 import { createContext, runInContext, runInThisContext, Script } from "node:vm";
 import type { Context } from "node:vm";
+import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
-import type { ModuleRole } from "../../src/compiler/graph.ts";
-import { analyzeLoweredModule } from "../../src/compiler/source.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { analyzeOptions } from "../../tests/compiler/frontend-testing.ts";
 import {
 	BrokenClaim,
@@ -16,9 +14,6 @@ import {
 import { markIn, withoutExports } from "./syntax-running.ts";
 import type { RunningGoal } from "./syntax-running.ts";
 
-type LowerModule = (
-	...module: [id: string, role: ModuleRole, source: string, options: AnalyzeOptions]
-) => ReturnType<typeof lowerCandidateModule>;
 type Helper = (value: unknown) => unknown;
 type Run = (t: Helper, c: Helper, k: Helper) => unknown;
 
@@ -233,14 +228,10 @@ const inWaiting = runInContext("(script) => (0, eval)(script)", waiting) as (
 ) => unknown;
 
 /** What the records of a program do, straight from the frontend `lower`. */
-export function traceOfRecords(
-	goal: RunningGoal,
-	source: string,
-	lower: LowerModule = lowerCandidateModule,
-): ReadonlyArray<string> {
+export function traceOfRecords(goal: RunningGoal, source: string): ReadonlyArray<string> {
 	const isFunction = goal === "function" || goal === "suspending";
 	const isScript = isFunction || goal === "script";
-	const module = lower(FILES[goal], "dependency", source, {
+	const module = lowerCandidateModule(FILES[goal], "dependency", source, {
 		...analyzeOptions(isScript ? "sloppy" : goal),
 		...(isFunction && { evalPolicy: true }),
 	});

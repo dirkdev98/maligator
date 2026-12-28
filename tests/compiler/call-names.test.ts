@@ -1,6 +1,5 @@
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { PositionName } from "../../src/compiler/abi.ts";
-import { isCompileError } from "../../src/compiler/diagnostics.ts";
 import { outerNames } from "../../src/compiler/frontend/hir.ts";
 import { lowerFunction } from "../../src/compiler/frontend/lower.ts";
 import { Op } from "../../src/compiler/ir.ts";
@@ -11,10 +10,8 @@ import { lineStarts } from "../../src/compiler/source-locations.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import {
 	candidateModule,
-	controlModule,
 	evaluated,
 	loweredByCandidate,
-	loweredByControl,
 	MODULE,
 	parsed,
 } from "./frontend-testing.ts";
@@ -107,8 +104,8 @@ test.each([
 	],
 ] as const)("names calls at their diagnostic positions for %s", (_, body, expected) => {
 	const source = `function f(a, b) { ${body} }`;
-	for (const lower of [loweredByCandidate, loweredByControl]) {
-		const [fn] = lower(source);
+	{
+		const [fn] = loweredByCandidate(source);
 		expect(namedSites(source, fn!.names[PositionName.called])).toEqual(expected);
 	}
 });
@@ -119,27 +116,27 @@ test.each([
 	["a property of what a call returns", "a().b`x`", ["1:20 a", "1:25 a(...).b"]],
 ] as const)("names a tag at its template behind %s", (_, body, expected) => {
 	const source = `function f(a, b) { ${body} }`;
-	const { names } = candidateModule(source).declarations.find(({ name }) => name === "f")!;
+	const { names } = candidateModule(source).declarations.find(
+		({ name }) => name === "f",
+	)!;
 	expect(namedSites(source, names[PositionName.called])).toEqual(expected);
 });
 
 test("names calls through this and new.target", () => {
 	const source = "function f() { this.run(); this(); new.target(); }";
 	const expected = ["1:21 this.run", "1:32 this", "1:46 .new.target"];
-	for (const lower of [loweredByCandidate, loweredByControl])
-		expect(namedSites(source, lower(source)[0]!.names[PositionName.called])).toEqual(
-			expected,
-		);
+	expect(
+		namedSites(source, loweredByCandidate(source)[0]!.names[PositionName.called]),
+	).toEqual(expected);
 });
 
 test("keeps the call names inside nested blocks, class code and closures", () => {
 	const source =
 		"function f(ready, show) { if (ready) { show(() => { class Parcel { static { show({ [ready]: () => show(ready) }); } } }); } }";
 	const expected = ["1:40 show", "1:77 show", "1:99 show"];
-	for (const lower of [loweredByCandidate, loweredByControl])
-		expect(namedSites(source, lower(source)[0]!.names[PositionName.called])).toEqual(
-			expected,
-		);
+	expect(
+		namedSites(source, loweredByCandidate(source)[0]!.names[PositionName.called]),
+	).toEqual(expected);
 });
 
 const longCases = [
@@ -164,13 +161,15 @@ test.each(longCases)(
 	(link, short, wrap) => {
 		const callee = `(o${link.repeat(100)})`;
 		const operand = Array.from({ length: 100 }).reduce<unknown>((tail) => wrap(tail), 1);
-		for (const lower of [loweredByCandidate, loweredByControl]) {
+		{
 			const call = `function f(o) { return ${callee}() }`;
-			const [calling] = lower(call);
+			const [calling] = loweredByCandidate(call);
 			const site =
 				link === ".property" ? call.lastIndexOf("property") : call.lastIndexOf("()");
 			expect(calling!.names[PositionName.called].get(site)).toBe(short);
-			const [constructing] = lower(`function f(o) { return new ${callee}; }`);
+			const [constructing] = loweredByCandidate(
+				`function f(o) { return new ${callee}; }`,
+			);
 			expect(() => evaluated(constructing!, [operand])).toThrow(
 				`${short} is not a constructor`,
 			);
@@ -182,10 +181,10 @@ test("cuts the array callee name before the closing bracket", () => {
 	const first = JSON.stringify("item".repeat(59));
 	const source = `function collect() { return [${first},"tail"].serve(); }`;
 	const expected = [`1:277 ["${"item".repeat(59)}",`];
-	for (const lower of [loweredByCandidate, loweredByControl]) {
-		expect(namedSites(source, lower(source)[0]!.names[PositionName.called])).toEqual(
-			expected,
-		);
+	{
+		expect(
+			namedSites(source, loweredByCandidate(source)[0]!.names[PositionName.called]),
+		).toEqual(expected);
 	}
 });
 
@@ -196,10 +195,13 @@ test.each([
 	"records a guarded method's diagnostic name ahead of the name in %s",
 	(argument, inner) => {
 		const source = `function matches(text) { return /parcel/.test(${argument}); }`;
-		for (const lower of [loweredByCandidate, loweredByControl])
-			expect(
-				namedSites(source, lower(source)[0]!.names[PositionName.called], "recorded"),
-			).toEqual(["1:42 /parcel/.test", inner]);
+		expect(
+			namedSites(
+				source,
+				loweredByCandidate(source)[0]!.names[PositionName.called],
+				"recorded",
+			),
+		).toEqual(["1:42 /parcel/.test", inner]);
 	},
 );
 
@@ -212,8 +214,10 @@ test.each([
 	["import.meta.url.trim()", "1:71 (intermediate value).url.trim"],
 ])("renders the diagnostic callee for %s", (value, expected) => {
 	const source = `export async function collect(request, done) { return ${value}; }`;
-	for (const lower of [candidateModule, controlModule]) {
-		const fn = lower(source).declarations.find(({ name }) => name === "collect");
+	{
+		const fn = candidateModule(source).declarations.find(
+			({ name }) => name === "collect",
+		);
 		expect(namedSites(source, fn!.names[PositionName.called])).toEqual([expected]);
 	}
 });
@@ -233,8 +237,8 @@ test.each([
 		"2:23 (rows ?? [])",
 	],
 ])("locates a grouped iterable before its erased assertion in %s", (source, expected) => {
-	for (const lower of [candidateModule, controlModule]) {
-		const fn = lower(source, typescript, typescriptFile).declarations.find(
+	{
+		const fn = candidateModule(source, typescript, typescriptFile).declarations.find(
 			({ name }) => name === "collect",
 		);
 		expect(namedSites(source, fn!.names[PositionName.iterated])).toEqual([expected]);
@@ -242,21 +246,19 @@ test.each([
 });
 
 function locationsOf(source: string, operation: number) {
-	return [candidateModule, controlModule].map((lower) => {
-		const { declarations, inputs } = lower(source, typescript, typescriptFile);
-		const fn = declarations.find(({ name }) => name === "read" || name === "make")!;
-		const { ir } = fn.families.get(fn.name)!;
-		return [...ir.op].flatMap((op, index) => {
-			if (op !== operation) return [];
-			const { line, column } = locate(inputs.lineStarts, ir.position[index]!);
-			return [`${line}:${column + 1}`];
-		});
+	const { declarations, inputs } = candidateModule(source, typescript, typescriptFile);
+	const fn = declarations.find(({ name }) => name === "read" || name === "make")!;
+	const { ir } = fn.families.get(fn.name)!;
+	return [...ir.op].flatMap((op, index) => {
+		if (op !== operation) return [];
+		const { line, column } = locate(inputs.lineStarts, ir.position[index]!);
+		return [`${line}:${column + 1}`];
 	});
 }
 
 test("locates a generic arrow closure at its surviving opening parenthesis", () => {
 	const source = "function make(value: number) { return <T>(item: T) => [item, value]; }";
-	for (const sites of locationsOf(source, Op.Closure)) expect(sites).toEqual(["1:42"]);
+	expect(locationsOf(source, Op.Closure)).toEqual(["1:42"]);
 });
 
 test.each([
@@ -266,8 +268,7 @@ test.each([
 	"locates an optional access just after the surviving value of %s",
 	(target, expected) => {
 		const source = `function read(item: unknown) { return ${target}?.field === "ready"; }`;
-		for (const sites of locationsOf(source, Op.IsNullish))
-			expect(sites).toEqual([expected]);
+		expect(locationsOf(source, Op.IsNullish)).toEqual([expected]);
 	},
 );
 
@@ -285,21 +286,6 @@ const targetOf = (name: string) => targets[name] ?? moduleNames.GLOBAL_MODULE_TA
 function rejectionAt(column: number, message: string): string {
 	const name = /`([^`]+)`/u.exec(message)?.[1];
 	return `1:${column} ${name}`;
-}
-
-function controlRejections(source: string): Array<string> {
-	const project = vi
-		.spyOn(moduleNames, "projectModuleTarget")
-		.mockImplementation(targetOf);
-	try {
-		controlModule(source, MODULE, { before });
-		return [];
-	} catch (error) {
-		if (!isCompileError(error)) throw error;
-		return error.diagnostics.map(({ column, message }) => rejectionAt(column, message));
-	} finally {
-		project.mockRestore();
-	}
 }
 
 function candidateRejections(source: string): Array<string> {
@@ -368,5 +354,4 @@ test.each([
 ] as const)("locates rejected module references in %s", (_, body, expected) => {
 	const source = `function f(p) { ${body} }`;
 	expect(candidateRejections(source).toSorted()).toEqual(expected.toSorted());
-	expect(controlRejections(source).toSorted()).toEqual(expected.toSorted());
 });

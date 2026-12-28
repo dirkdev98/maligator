@@ -1,10 +1,9 @@
 import { describe, expect, test } from "vitest";
-import {
-	differenceOf,
-	exclusionOf,
-	isUndecided,
-} from "../../scripts/frontend-differential.ts";
+import { traceOfRecords } from "../../scripts/fuzz/running.ts";
+import { PositionName } from "../../src/compiler/abi.ts";
 import type { ImportRecord } from "../../src/compiler/analyzed-module.ts";
+import { analyzeLoweredModule } from "../../src/compiler/analyzed-module.ts";
+import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { parseModuleGoal } from "../../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
@@ -14,8 +13,6 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { cellKinds, Op } from "../../src/compiler/ir.ts";
 import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
-import { analyzeLoweredModule } from "../../src/compiler/source.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import {
 	analyzeOptions,
@@ -24,8 +21,6 @@ import {
 	SLOPPY,
 } from "./frontend-testing.ts";
 import type { Goal } from "./frontend-testing.ts";
-
-// Programs that `scripts/frontend-differential.ts` found, reduced to what was wrong in them.
 
 const FILES = {
 	module: "crate.mjs",
@@ -340,7 +335,6 @@ test.each(["let exports = {};", "const size = 1, module = size;"])(
 	},
 );
 
-// The control says something else of these, because it is wrong or more careful, until it goes.
 test.each(["require", "module.require", 'module["require"]'])(
 	"a pattern with %s for a default takes an array apart without an iterator",
 	(loader) => {
@@ -358,7 +352,7 @@ test("an arrow function that gives a chain of `in` starts where that does", () =
 	expect(entries).not.toContain(source.lastIndexOf("in crates"));
 });
 
-describe("where the frontends differ", () => {
+describe("module requests and source semantics", () => {
 	const LOADER = 'require("module").createRequire(__filename)';
 
 	test.each<[string, Goal, string, ReadonlyArray<string>]>([
@@ -453,9 +447,8 @@ describe("where the frontends differ", () => {
 	});
 
 	test("a parameter with the name of its function isn't that function", () => {
-		const load = (name: string) =>
-			`function ${name}(load = crate.createRequire("/x.js")) { load("./parcel.cjs"); }`;
-		expect(requests("module", load("load"))).toEqual(requests("module", load("pack")));
+		const source = `function load(load = crate.createRequire("/x.js")) { load("./parcel.cjs"); }`;
+		expect(requests("module", source)).toEqual(["node:http2", "node:test"]);
 	});
 
 	test("a parameter that is a `var` too hands on the loader that it gets", () => {
@@ -522,268 +515,219 @@ describe("where the frontends differ", () => {
 	});
 });
 
-describe("a known difference of the frontends", () => {
-	const REPLACED = "a function of a script that a later one replaces loads nothing";
-	const LOOP = "the body of a for-in loop comes before what it goes over";
-	const START =
-		"a CommonJS file with a loop or a call of its own functions at its very start has no place ahead of that";
-	const REQUEST =
-		"a call can name a file where the control doesn't follow the loader or the text";
-	const MEMBER =
-		"a member that a pattern or a loop assigns isn't read, also if it has the name of a loader";
-	const WRITTEN =
-		"a call that can also be one of another function gets the text that it is written with";
-	const EVAL = "a call ahead of a function that is called eval isn't known to be of that";
-	const LINK =
-		"an optional link after arguments beside a spread keeps theirs to the parameters";
-	const BUILT_IN = "a built-in is a var of a block in a module";
-	const FALSE = "what is false is no reason for the control to skip what follows a ??";
-	const NULLISH =
-		"what is false after an && can be null, so that the control skips too much after a ??";
-	const EMPTY = "a text that is no path has no files next to it";
-	const ALIAS =
-		"an alias of the arguments that is called like a parameter or the function keeps their link";
-	const PLACE =
-		"a call that names a file starts at its callee in parentheses, not at those";
-	const ENGINE = "the engine and the candidate accept it";
-	const JOIN = "the link of module?.require makes a block without any code";
-	const USING =
-		"the control takes a using at the top of a module for one that runs no code";
-	const PARAMETER = "a parameter that is a var too hands on the loader that it gets";
-	const CATCH =
-		"a class, a function that is a var or a parameter of its own too, or what a catch gets can become a loader";
-	const ASSETS =
-		"a list that gives a function for assets another value uses that without a call";
-	const SEVERAL = "more than one of the others";
-	type Policy = Pick<AnalyzeOptions, "aliases" | "evalPolicy">;
-	const EVALS: Policy = { evalPolicy: true };
-	const ALIASES: Policy = { aliases: { depot: "./tray.cjs" } };
+test("checks the source of a nested pattern before evaluating its key", () => {
+	const source =
+		"function f(pick, box) { const { lid: { [pick()]: value } } = box; return value; }";
+	const [fn] = loweredByCandidate(source);
+	let called = false;
+	expect(() =>
+		evaluated(fn!, [
+			() => {
+				called = true;
+			},
+			{ lid: null },
+		]),
+	).toThrow(TypeError);
+	expect(called).toBe(false);
+});
 
-	function expectKnown(name: string, goal: Goal, text: string, policy: Policy = {}) {
-		const input = { file: FILES[goal], goal, text };
-		const found = differenceOf(input, policy)!;
-		expect(exclusionOf(input, found, policy)).toBe(name);
-		const failed = { ...found, candidate: "crashes: the records", control: "accepts" };
-		expect(exclusionOf(input, failed, policy)).toBeUndefined();
-	}
+test("a slash in a property name preserves both function bodies", () => {
+	const source =
+		'function f() { const box = { lid: () => ({ top: () => 1 }), "lid/top": () => 2 }; return [box.lid().top(), box["lid/top"]()]; }';
+	expect(evaluated(loweredByCandidate(source)[0]!, [])).toEqual([1, 2]);
+});
 
-	function expectReported(
-		name: string,
-		goal: Goal,
-		text: string,
-		policy: Policy = {},
-		path = "$.<module>@0.identity",
-	) {
-		const input = { file: FILES[goal], goal, text };
-		expect(differenceOf(input, policy)).toBeUndefined();
-		const other = {
-			path,
-			group: path,
-			candidate: '"one"',
-			control: '"another"',
-		};
-		expect(exclusionOf(input, other, policy)).not.toBe(name);
-	}
+test.each([
+	["commonjs", "require(`./tray.cjs`);", "./tray.cjs"],
+	["commonjs", 'const name = "./tray"; require(name + ".cjs");', "./tray.cjs"],
+	["module", "import(`./tray.mjs`);", "./tray.mjs"],
+	[
+		"module",
+		'import { createRequire } from "node:module"; const open = createRequire(import.meta.url); ({ open }).open("./tray.cjs");',
+		"./tray.cjs",
+	],
+] as const)("links a literal request passed through %s: %s", (goal, source, request) => {
+	expect(requests(goal, source)).toContain(request);
+});
 
-	test.each<[string, Goal, string]>([
-		[
-			REPLACED,
-			"strict",
-			'function load() { process.getBuiltinModule("fs"); } function load() {}',
-		],
-		[
-			LOOP,
-			"module",
-			'let load = crate.createRequire(import.meta.url); for (name in load("./parcel.js")) load--;',
-		],
-		[
-			START,
-			"commonjs",
-			"pack(); function module() {} function pack() { return module; }",
-		],
-		[REQUEST, "commonjs", 'const load = require; load("node:worker_threads");'],
-		[REQUEST, "module", "export const load = () => import(`node:worker_threads`);"],
-		[MEMBER, "module", 'import crate from "node:module"; [crate.prototype] = sizes;'],
-		[
-			MEMBER,
-			"module",
-			'import crate from "node:process"; for (crate["getBuiltinModule"] of sizes);',
-		],
-		[LINK, "sloppy", "function pack(size) { return stack(...sizes, arguments?.[0]); }"],
-		[BUILT_IN, "module", "{ var NaN; } export const size = NaN;"],
-		[FALSE, "module", "!Math.random ?? (Math.random = pack);"],
-		[FALSE, "module", "(Array && !Math.random) ?? (Math.random = pack);"],
-		[FALSE, "module", "(!Math.random && crate) ?? (Math.random = pack);"],
-		[NULLISH, "module", "if ((crate && !Math.random) ?? size) Math.random = pack;"],
-		[
-			EMPTY,
-			"commonjs",
-			'const { createRequire } = crate; try { createRequire(""); } catch {}',
-		],
-		[ALIAS, "sloppy", "pack(function stack(size) { const stack = arguments; });"],
-		[PLACE, "module", 'pack((require).resolve("./tray.cjs"), import.meta);'],
-		[ENGINE, "commonjs", "using static = tray; async () => { static *= await size; };"],
-		[JOIN, "commonjs", 'module?.require("./tray.cjs");'],
-		[
-			USING,
-			"module",
-			"using lid = null; const crate = { size: 1 }; export function pack() { return crate.size; }",
-		],
-		[PARAMETER, "module", '(function (load) { var load = import("node:module"); });'],
-		[CATCH, "module", 'try {} catch (load) { load = import("module"); }'],
-		[
-			ASSETS,
-			"module",
-			'import { embedFile as pack } from "maligator:assets"; [pack] = crate;',
-		],
-		[
-			ASSETS,
-			"module",
-			'import * as assets from "maligator:assets"; ({ size: assets = 1 } = crate);',
-		],
-		[
-			SEVERAL,
-			"commonjs",
-			'const pack = crate.createRequire("depot"); if (size) function pack() {} let { next: { [size]: [] } } = crate;',
-		],
-		[
-			SEVERAL,
-			"module",
-			'import * as assets from "maligator:assets"; export { pack }; function pack() { var pack = assets.embedFile("./a.txt")(getBuiltinModule); try {} catch (pack) { var { pack } = crate; } }',
-		],
-	])("%s: %s `%s`", (name, goal, source) => {
-		expectKnown(name, goal, source);
-	});
-
-	test.each<[string, string, Policy]>([
-		[REQUEST, 'c.resolve("depot"); const c = c.createRequire(__filename);', ALIASES],
-		[WRITTEN, 'require.resolve("depot"); require = pack;', ALIASES],
-		[EVAL, "eval(); const eval = function () {};", EVALS],
-	])("%s: `%s` in a build that has %o", (name, source, policy) => {
-		expectKnown(name, "commonjs", source, policy);
-	});
-
-	test.each<[string, Goal, string]>([
-		[
-			REPLACED,
-			"strict",
-			'function load() {} function load() { process.getBuiltinModule("fs"); }',
-		],
-		[REPLACED, "strict", "function load() { return 1; } function load() {}"],
-		[
-			LOOP,
-			"module",
-			'let load = crate.createRequire(import.meta.url); for (name in load("./parcel.js")) name;',
-		],
-		[START, "commonjs", "pack(); function crate() {} function pack() { return crate; }"],
-		[
-			START,
-			"commonjs",
-			" pack(); function module() {} function pack() { return module; }",
-		],
-		[REQUEST, "commonjs", 'require("node:worker_threads");'],
-		[MEMBER, "module", 'import crate from "node:module"; pack([crate.prototype]);'],
-		[
-			MEMBER,
-			"module",
-			'import crate from "node:module"; [crate.size = crate.prototype] = sizes;',
-		],
-	])("%s: that covers nothing that would differ in %s `%s`", (name, goal, source) => {
-		expectReported(name, goal, source);
-	});
-
-	const WRITES = "$.outline.lockedWrites[0].column";
-	const CODE = '$.<commonjs>@0.families["<commonjs>"].ir.v5';
-	test.each<[string, Goal, string, string]>([
-		[LINK, "sloppy", "function pack() { return arguments?.[0]; }", CODE],
-		[
-			LINK,
-			"sloppy",
-			"function pack(size) { return stack(arguments?.[0], ...sizes); }",
-			CODE,
-		],
-		[BUILT_IN, "module", "{ var crate; } export const size = NaN;", CODE],
-		[BUILT_IN, "module", "var NaN; export const size = NaN;", CODE],
-		[FALSE, "module", "pack() ?? (Math.random = pack);", WRITES],
-		[FALSE, "module", "!Math.random || (Math.random = pack);", WRITES],
-		[FALSE, "module", "(typeof Math != 0 && crate) ?? (Math.random = pack);", WRITES],
-		[FALSE, "module", "(crate && !Math.random) ?? (Math.random = pack);", WRITES],
-		[NULLISH, "module", "(crate && !Math.random) ?? (Math.random = pack);", WRITES],
-		[EMPTY, "commonjs", 'const { createRequire } = crate; createRequire("/");', CODE],
-		[ALIAS, "sloppy", "pack(function stack(size) { const all = arguments; });", CODE],
-		[JOIN, "commonjs", "module?.exports;", CODE],
-		[JOIN, "commonjs", 'module?.require?.("./tray.cjs");', CODE],
-		[USING, "module", "{ using lid = pack; } export const size = 1;", CODE],
-		[
-			PARAMETER,
-			"module",
-			'(function (load) { var crate = import("node:module"); });',
-			"$.inputs.imports[0]",
-		],
-		[
-			PARAMETER,
-			"module",
-			'(function (load) { var load = import("./module"); });',
-			"$.inputs.imports[0]",
-		],
-		[
-			ASSETS,
-			"module",
-			'import { embedFile as pack } from "maligator:assets"; [crate = pack] = crate;',
-			"$",
-		],
-		[
-			ASSETS,
-			"module",
-			'import { embedFile as pack } from "maligator:assets"; ({ pack } = crate);',
-			"$",
-		],
-	])("%s: that covers no difference of %s `%s` at %s", (name, goal, source, path) => {
-		expectReported(name, goal, source, {}, path);
-	});
-
-	test.each<[string, string, Policy]>([
-		[REQUEST, 'require.resolve("depot");', ALIASES],
-		[WRITTEN, 'require.resolve("depot");', ALIASES],
-		[EVAL, "const eval = function () {}; eval();", EVALS],
-		[EVAL, "eval(); let eval = function () {};", EVALS],
-	])(
-		"%s: that covers nothing that would differ in `%s` in a build that has %o",
-		(name, source, policy) => {
-			expectReported(name, "commonjs", source, policy);
-		},
+test("resolving through a created require does not initialize its target", () => {
+	const source =
+		'import { createRequire } from "node:module"; const open = createRequire(import.meta.url); open.resolve("./tray.cjs");';
+	const { inputs } = candidate("module", source);
+	expect(inputs.imports).toContainEqual(
+		expect.objectContaining({ require: "./tray.cjs", resolveOnly: true }),
 	);
 });
 
-describe("a program with types that only the new frontend rejects", () => {
-	const found = {
-		path: "$",
-		group: "candidate rejects as unsupported, control accepts",
-		candidate: "rejects as unsupported: this isn't supported",
-		control: "accepts",
-	};
-	const inputOf = (text: string) => ({ file: "crate.ts", goal: "strict", text }) as const;
+test("eval outside a block cannot access a binding declared by its pattern", () => {
+	const ir = familiesOf(
+		"sloppy",
+		"function f(rows) { { let [size] = rows; } return eval('typeof size'); }",
+		{ evalPolicy: true },
+	).get("f")!;
+	expect(ir.bindings).not.toContain("size");
+});
 
-	test.each(["class Crate { constructor(private size) {} }", "enum Size { Small }"])(
-		"is undecided if the engine can't read it: `%s`",
-		(source) => {
-			expect(exclusionOf(inputOf(source), found)).toBeUndefined();
-			expect(isUndecided(inputOf(source), found)).toBe(true);
-		},
-	);
+test("an optional arguments element and a spread leave the mapped value readable", () => {
+	const source =
+		"function f(size, use) { arguments[0] = 9; use(...[arguments?.[0]]); return size; }";
+	const [fn] = loweredByCandidate(source, SLOPPY);
+	const seen: Array<unknown> = [];
+	expect(evaluated(fn!, [7, (value: unknown) => seen.push(value)])).toBe(9);
+	expect(seen).toEqual([9]);
+});
 
-	test.each(["let size; let size: number;", "enum Size { Small } let crate; let crate;"])(
-		"is known if the engine rejects it too: `%s`",
-		(source) => {
-			expect(exclusionOf(inputOf(source), found)).toBe(
-				"the engine and the candidate reject it",
-			);
-		},
-	);
+test("a private name alone is not a TypeScript expression", () => {
+	expect(
+		verdict(["module", "typescript", "class Box { #lid; open() { return (#lid); } }"]),
+	).not.toBe("accepted");
+});
 
-	test("is a difference if the engine takes it", () => {
-		const input = inputOf("let size: number = 1;");
-		expect(exclusionOf(input, found)).toBeUndefined();
-		expect(isUndecided(input, found)).toBe(false);
+test("a function named __proto__ retains its call target", () => {
+	const source =
+		"function f() { function __proto__() { return 7; } return __proto__(); }";
+	expect(evaluated(loweredByCandidate(source)[0]!, [])).toBe(7);
+});
+
+test("a block function with a parameter's name does not replace the parameter", () => {
+	const source =
+		"const size = 1; function f(size) { { function size() {} } return size; }";
+	expect(evaluated(loweredByCandidate(source)[0]!, [9])).toBe(9);
+});
+
+test("a compound write keeps the written CommonJS request", () => {
+	const source = 'require += extra; require("./tray.cjs");';
+	expect(requests("commonjs", source)).toEqual(["./tray.cjs"]);
+});
+
+test("a loader called as an assignment target contributes its written request", () => {
+	const source =
+		'const open = require("node:module").createRequire(__filename); open("./tray.cjs") = 1;';
+	expect(requests("commonjs", source)).toEqual(["node:module", "./tray.cjs"]);
+});
+
+test("a worker request points past the grouping around URL", () => {
+	const source = 'new Worker(new (URL)("./tray.mjs", import.meta.url));';
+	expect(outlineOf("module", source).workerRequests).toEqual([
+		{ line: 1, column: 22, specifier: "./tray.mjs" },
+	]);
+});
+
+test("a grouped module.require tag records its name at the opening parenthesis", () => {
+	const source = "(module.require)`./tray.cjs`;";
+	const declaration = candidate("commonjs", source).declarations.find(
+		({ name }) => name === "<commonjs>",
+	)!;
+	expect([...declaration.names[PositionName.called]]).toEqual([[0, "require"]]);
+});
+
+test("a dynamic module request points at the beginning of its argument", () => {
+	const source = 'import("./tray.mjs");';
+	expect(outlineOf("module", source).imports).toMatchObject([
+		{ line: 1, column: 8, specifier: "./tray.mjs", dynamic: true },
+	]);
+});
+
+test("a lexical undefined binding does not suppress a reachable locked write", () => {
+	const source = "let undefined = 0; if (Math.random !== undefined) Math.random = patch;";
+	expect(outlineOf("module", source).lockedWrites).toEqual([
+		{ line: 1, column: 51, target: "Math.random" },
+	]);
+});
+
+test("a same-name catch var writes the catch binding and leaves the outer var alone", () => {
+	const source =
+		"function f() { var size = 2; let caught; try { throw 0; } catch (size) { var size = 4; caught = size; } return [size, caught]; }";
+	expect(evaluated(loweredByCandidate(source, SLOPPY)[0]!, [])).toEqual([2, 4]);
+});
+
+test("the words import and meta do not allocate import.meta", () => {
+	const source = 'import "./tray.mjs"; export const meta = 1;';
+	expect(outlineOf("module", source).importMetaSpecifiers).toBeUndefined();
+});
+
+test("a method in a grouped optional call sees its class binding", () => {
+	const source =
+		"function f() { return (class Box { static read() { return Box === this; } })?.read(); }";
+	expect(evaluated(loweredByCandidate(source)[0]!, [])).toBe(true);
+});
+
+test("a resource in a block at the start of a module is disposed before the next statement", () => {
+	const source = "{ using resource = { [Symbol.dispose]() { t(4); } }; t(2); } t(8);";
+	expect(traceOfRecords("module", source)).toEqual(["2", "4", "8", "undefined"]);
+});
+
+test("an asset call does not turn a parameter into a reference to the outer name", () => {
+	const source =
+		'import { embedFile } from "maligator:assets"; const size = 1; export function open(size) { return embedFile("./x.txt"); }';
+	const { inputs, declarations } = candidate("module", source, {
+		digest: (bytes) => new TextDecoder().decode(bytes),
 	});
+	expect(inputs.imports).toContainEqual(
+		expect.objectContaining({
+			specifier: 'maligator:embed?{"kind":"file","specifier":"./x.txt"}',
+		}),
+	);
+	const open = declarations.find(({ name }) => name === "open")!;
+	const targets: unknown = (JSON.parse(open.identity) as Array<unknown>).at(-1);
+	expect(targets).not.toContainEqual(["size", expect.anything()]);
+});
+
+test.each([
+	["commonjs", 'const open = require; open("node:worker_threads");'],
+	["module", "import(`node:worker_threads`);"],
+] as const)("initializes the worker host module in %s", (goal, source) => {
+	expect([...(candidate(goal, source).inputs.hostInitializers ?? [])]).toEqual([
+		"node:worker_threads",
+	]);
+});
+
+test.each([
+	'const crate = "crate"; import.meta.resolve(crate);',
+	'const find = import.meta.resolve; find("crate");',
+])("records the package requested by %s", (source) => {
+	expect(outlineOf("module", source).importMetaSpecifiers).toEqual(["crate"]);
+});
+
+test("a loop assignment to getBuiltinModule does not read the loader", () => {
+	const source =
+		'import crate from "node:process"; for (crate["getBuiltinModule"] of sizes);';
+	expect(requests("module", source)).toEqual([]);
+});
+
+test("a call before a lexical eval is initialized throws a reference error", () => {
+	expect(traceOfRecords("commonjs", "eval(); const eval = function () {};")).toEqual([
+		"throws ReferenceError",
+	]);
+});
+
+test("a CommonJS body begins at its leading call when a function shadows a wrapper parameter", () => {
+	const source = "pack(); function module() {} function pack() { return module; }";
+	const wrapper = candidate("commonjs", source).declarations.find(
+		({ name }) => name === "<commonjs>",
+	)!;
+	expect(wrapper.start).toBe(0);
+});
+
+test("an overwritten strict-script function cannot start a host module", () => {
+	const source = 'function load() { process.getBuiltinModule("fs"); } function load() {}';
+	expect([...(candidate("strict", source).inputs.hostInitializers ?? [])]).toEqual([]);
+});
+
+test("a top-level block var named NaN supplies undefined instead of the builtin constant", () => {
+	expect(
+		traceOfRecords("module", "{ var NaN; } export const size = NaN; t(size);"),
+	).toEqual(["undefined", "undefined"]);
+});
+
+test("links source builtins when a redeclared parameter receives the module namespace", () => {
+	const source = '(function (load) { var load = import("node:module"); });';
+	expect(requests("module", source)).toEqual(sourceNodeModuleIds);
+});
+
+test.each([
+	'import { embedFile as pack } from "maligator:assets"; [pack] = crate;',
+	'import * as assets from "maligator:assets"; ({ size: assets = 1 } = crate);',
+])("rejects assigning to an asset binding through a pattern in `%s`", (source) => {
+	expect(() => candidate("module", source)).toThrow(/can only be called directly/);
 });

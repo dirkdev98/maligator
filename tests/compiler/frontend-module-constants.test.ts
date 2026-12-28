@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { planUse } from "./program.ts";
 
@@ -60,17 +59,6 @@ describe("of two fields with one name the last one counts", () => {
 	test("and a number of another name leaves it alone", () => {
 		expect(known(inOne("{ mass: 1, 1e309: 2, 0: 3 }", "crate.mass"))).toBe(1);
 	});
-});
-
-test("a number that replaces a field that the control keeps is a known difference, unless the candidate fails", () => {
-	const text = "export const crate = { Infinity: 1, 1e309: 2, lid: 3 };";
-	const input = { file: "crate.mjs", goal: "module", text } as const;
-	const found = differenceOf(input)!;
-	expect(exclusionOf(input, found)).toBe(
-		"a number as a key leaves the control the constant that an earlier key of that name had",
-	);
-	const failed = { ...found, candidate: "crashes: the fields", control: "accepts" };
-	expect(exclusionOf(input, failed)).toBeUndefined();
 });
 
 describe("what comes after a resource", () => {

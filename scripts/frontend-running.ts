@@ -1,11 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { lowerModuleDeclarations } from "../src/compiler/source.ts";
 import { Unsupported } from "../tests/compiler/ssa-evaluation.ts";
-import { readSyntaxFor } from "./frontend-differential.ts";
+import { engineAccepts } from "./fuzz/engine-verdict.ts";
 import { traceInEngine, traceOfRecords } from "./fuzz/running.ts";
-import { reduceProgram } from "./fuzz/syntax-mutation.ts";
+import { reduceProgram, statementSpans } from "./fuzz/syntax-mutation.ts";
 import { RUNNING_GOALS, RUNNING_SIZES, writeRunning } from "./fuzz/syntax-running.ts";
 import type { RunningGoal } from "./fuzz/syntax-running.ts";
 import { Choices } from "./fuzz/syntax.ts";
@@ -37,8 +36,8 @@ function answerOf(goal: RunningGoal, source: string): Answer {
 	} catch (error) {
 		if (error instanceof Unsupported)
 			return { kind: "unsupported", reason: error.message };
-		// A function can declare a name twice where a module can't.
-		if (readFor(goal)(source) === undefined)
+		// The execution wrapper does not enforce module early errors.
+		if (goal === "module" && engineAccepts("module", source) === false)
 			return { kind: "invalid", reason: String(error) };
 		return { kind: "different", engine, records: [`crashes: ${String(error)}`] };
 	}
@@ -51,11 +50,6 @@ function steadyAnswerOf(goal: RunningGoal, source: string): Answer {
 		? answerOf(goal, source)
 		: answer;
 }
-
-const readFor = (goal: RunningGoal) =>
-	goal === "module"
-		? readSyntaxFor("written.mjs", "module")
-		: readSyntaxFor("written.js", goal === "commonjs" ? "commonjs" : "sloppy");
 
 const isFunction = (goal: RunningGoal) => goal === "function" || goal === "suspending";
 
@@ -72,22 +66,21 @@ function hasItsMarks(goal: RunningGoal, source: string): boolean {
 function reduced(goal: RunningGoal, source: string, { records }: Answer): string {
 	const crashes = (trace: ReadonlyArray<string> | undefined) =>
 		trace?.[0]?.startsWith("crashes") === true;
-	return reduceProgram(source, readFor(goal), (text) => {
-		if (!hasItsMarks(goal, text)) return false;
-		if (!isFunction(goal) && /\barguments\b/.test(text) && !/\barguments\b/.test(source))
-			return false;
-		const next = answerOf(goal, text);
-		return next.kind === "different" && crashes(next.records) === crashes(records);
-	});
-}
-
-/** Whether the frontend that the new one replaces does the same as that. */
-function isControlSame(goal: RunningGoal, source: string, { records }: Answer): boolean {
-	try {
-		return isSame(records!, traceOfRecords(goal, source, lowerModuleDeclarations));
-	} catch (error) {
-		return records![0] === `crashes: ${String(error)}`;
-	}
+	return reduceProgram(
+		source,
+		(text) => statementSpans(goal, text),
+		(text) => {
+			if (!hasItsMarks(goal, text)) return false;
+			if (
+				!isFunction(goal) &&
+				/\barguments\b/.test(text) &&
+				!/\barguments\b/.test(source)
+			)
+				return false;
+			const next = answerOf(goal, text);
+			return next.kind === "different" && crashes(next.records) === crashes(records);
+		},
+	);
 }
 
 function main() {
@@ -142,7 +135,7 @@ unoptimized records of the frontend do. Exits with 1 when one differs.
 	const unsupported = new Map<string, number>();
 	const findings = new Map<
 		string,
-		{ goal: RunningGoal; seed: number; source: string; isControlSame: boolean } & Answer
+		{ goal: RunningGoal; seed: number; source: string } & Answer
 	>();
 	const until = performance.now() + Number(values.seconds) * 1000;
 	let seed = first;
@@ -163,7 +156,6 @@ unoptimized records of the frontend do. Exits with 1 when one differs.
 			goal,
 			seed,
 			source: text,
-			isControlSame: isControlSame(goal, text, least),
 			...least,
 		});
 	}
@@ -171,16 +163,9 @@ unoptimized records of the frontend do. Exits with 1 when one differs.
 	console.log(`seeds ${first} to ${seed - 1}`);
 	for (const [reason, count] of unsupported)
 		console.log(`unsupported ${count}x: ${reason}`);
-	for (const {
-		goal,
-		seed: at,
-		source,
-		engine,
-		records,
-		isControlSame: isOld,
-	} of findings.values())
+	for (const { goal, seed: at, source, engine, records } of findings.values())
 		console.log(
-			`\n${goal}, seed ${at}${isOld ? ", also in the control" : ""}\n  ${source.replaceAll(/\s+/g, " ")}\n  V8:      ${engine!.join(" | ").slice(0, 300)}\n  records: ${records!.join(" | ").slice(0, 300)}`,
+			`\n${goal}, seed ${at}\n  ${source.replaceAll(/\s+/g, " ")}\n  V8:      ${engine!.join(" | ").slice(0, 300)}\n  records: ${records!.join(" | ").slice(0, 300)}`,
 		);
 	const report = join(".cache", "frontend-running", `${first}.json`);
 	mkdirSync(dirname(report), { recursive: true });

@@ -1,4 +1,5 @@
 import { isParseError, parseScript } from "meriyah";
+import type { AnalyzedModule } from "./analyzed-module.ts";
 import { stripCompactTypes } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
@@ -9,7 +10,6 @@ import { isTypeScript } from "./graph.ts";
 import { loadsCommonJS } from "./packages.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule, detectsModuleSyntax, nodeSyntaxMessage } from "./source.ts";
-import type { AnalyzedModule } from "./analyzed-module.ts";
 
 /** How the requesting VM runs code, which the emitted records must match exactly. */
 export interface DynamicSourcePolicy {

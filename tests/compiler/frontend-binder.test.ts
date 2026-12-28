@@ -1,6 +1,5 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, test } from "vitest";
-import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
 import { planOf } from "../../src/compiler/frontend/closure-plan.ts";
 import { BodyFlag, BodyReader, Header } from "../../src/compiler/frontend/hir.ts";
 import {
@@ -129,32 +128,3 @@ test.each([
 		expect(planned.map(({ slot }) => reader.bindingName(slot))).toEqual(cells);
 	},
 );
-
-describe("a difference that the generator of programs leaves out", () => {
-	const inputOf = (text: string) => ({ file: "shelf.js", goal: "sloppy", text }) as const;
-
-	test.each([
-		[
-			"a function of a static block that is a var too has one cell for both",
-			"function open(note) { class Shelf { static { function fill() {} note(() => fill); var fill = 4; } } }",
-		],
-		[
-			"a getter can call a function with its own name before a using has given it that",
-			"{ using tray = () => tray; }",
-		],
-		[
-			"a function is there before one in the block of a catch with its name replaces it",
-			"function open() { function stamp() {} try { throw 0; } catch (stamp) { { function stamp() { return 2; } } } return stamp(); }",
-		],
-	])("%s, but not if the candidate fails", (name, source) => {
-		const input = inputOf(source);
-		const found = differenceOf(input)!;
-		expect(exclusionOf(input, found)).toBe(name);
-		const failed = {
-			...found,
-			candidate: "crashes: the closure plan",
-			control: "accepts",
-		};
-		expect(exclusionOf(input, failed)).toBeUndefined();
-	});
-});

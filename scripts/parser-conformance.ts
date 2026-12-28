@@ -9,7 +9,8 @@ import {
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { detectsModuleSyntax } from "../src/compiler/source.ts";
+import { fileGoal, parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
+import { NameTable } from "../src/compiler/frontend/names.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
 import { extractFrontmatterFromSource } from "../src/test262/frontmatter.ts";
 import type { Test262Variant } from "../src/test262/policy.ts";
@@ -44,8 +45,8 @@ interface Finding {
 const root = path.resolve(import.meta.dirname, "..");
 const usage = `Usage: node scripts/parser-conformance.ts <test262|differential> [options]
 
-  --control PATH       control adapter module (default scripts/parser-conformance-meriyah.ts)
-  --candidate PATH     adapter under test (default: the control)
+  --control PATH       reference adapter module, required in differential mode
+  --candidate PATH     adapter under test (default scripts/parser-conformance-frontend.ts)
   --expectations PATH  JSON {"<key>": "<reason>"} of known findings that do not fail the run
   --filter TEXT        test262: only paths containing TEXT
   --corpus PATH        test262: corpus checkout (default: the pinned revision in the cache)
@@ -76,11 +77,13 @@ if (values.help || (mode !== "test262" && mode !== "differential")) {
 if (values.plan !== undefined && values.plan !== "json")
 	throw new Error("Use --plan=json");
 
-const controlPath = path.resolve(
-	values.control ?? path.join(root, "scripts/parser-conformance-meriyah.ts"),
+const controlPath =
+	values.control === undefined ? undefined : path.resolve(values.control);
+if (mode === "differential" && controlPath === undefined)
+	throw new Error("Differential mode requires --control PATH");
+const candidatePath = path.resolve(
+	values.candidate ?? path.join(root, "scripts/parser-conformance-frontend.ts"),
 );
-const candidatePath =
-	values.candidate === undefined ? controlPath : path.resolve(values.candidate);
 const limit = Number(values.limit ?? 20);
 const output = path.resolve(
 	values.output ?? path.join(root, ".cache/parser-conformance", `${mode}-${Date.now()}`),
@@ -142,12 +145,10 @@ function packageType(file: string): string | undefined {
 
 /** The goal the compiler gives a file: extension first, then the package type, then its syntax. */
 function goalFor(file: string, text: string): ParserGoal {
-	if (file.endsWith(".mjs")) return "module";
-	if (file.endsWith(".cjs")) return "commonjs";
-	const type = packageType(file);
-	if (type === "module") return "module";
-	if (type === "commonjs") return "commonjs";
-	return detectsModuleSyntax(text) ? "module" : "commonjs";
+	const goal = fileGoal(file, packageType(file));
+	return goal === "detect"
+		? parseModuleGoal(file, text, goal, new NameTable(0)).format
+		: goal;
 }
 
 function describe(outcome: Outcome): string {
@@ -261,7 +262,7 @@ if (mode === "test262") {
 		);
 		process.exit(0);
 	}
-	const control = await loadAdapter(controlPath);
+	const control = await loadAdapter(controlPath!);
 	const candidate = await loadAdapter(candidatePath);
 	for (const directory of roots) {
 		if (!statSync(directory).isDirectory())

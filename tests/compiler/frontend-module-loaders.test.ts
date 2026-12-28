@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import type { ModuleShape } from "../../src/compiler/analyzed-module.ts";
 import { lowerCandidateModule } from "../../src/compiler/frontend/module.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
 import { noParseWork } from "../../src/compiler/frontend/parse-work.ts";
@@ -7,22 +8,21 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { locate } from "../../src/compiler/lowered-declaration.ts";
 import { sourceNodeModuleIds } from "../../src/compiler/node-host.ts";
 import type { RequestAliases } from "../../src/compiler/request-names.ts";
-import { lowerModuleDeclarations } from "../../src/compiler/source.ts";
-import type { ModuleShape } from "../../src/compiler/source.ts";
 import { sha256 } from "./program.ts";
 
 function load(source: string, commonJS = false, aliases?: RequestAliases) {
 	const id = commonJS ? "parcel.cjs" : "parcel.mjs";
-	return [lowerCandidateModule, lowerModuleDeclarations].map((lower) => {
-		const shapes: Array<ModuleShape> = [];
-		const result = lower(id, "dependency", source, {
-			digest: sha256,
-			commonJS: commonJS ? [] : undefined,
-			aliases,
-			onShape: (shape) => shapes.push(shape),
-		});
-		return { ...result, shape: shapes[0]! };
+	let shape: ModuleShape | undefined;
+	const result = lowerCandidateModule(id, "dependency", source, {
+		digest: sha256,
+		commonJS: commonJS ? [] : undefined,
+		aliases,
+		onShape: (value) => {
+			shape = value;
+		},
 	});
+	if (shape === undefined) throw new Error("Missing module shape");
+	return { ...result, shape };
 }
 
 test("ordinary CommonJS never allocates a loader flow", () => {
@@ -53,103 +53,55 @@ test("parses nested module.require bodies once", () => {
 });
 
 test("records a created loader's literal file before a later computed builtin fallback", () => {
-	for (const { shape } of load(`
+	const { shape } = load(`
 		import { createRequire } from "node:module";
 		const load = createRequire(import.meta.url);
 		take(load("./parcel.cjs"));
 		take(load(request));
-	`)) {
-		const requests = shape.imports.map(
-			({ require, specifier, line, column }) =>
-				`${line}:${column} ${require ?? specifier}`,
-		);
-		expect(requests).toEqual([
-			"4:13 ./parcel.cjs",
-			...sourceNodeModuleIds.map((name) => `5:8 ${name}`),
-		]);
-	}
+	`);
+
+	const requests = shape.imports.map(
+		({ require, specifier, line, column }) => `${line}:${column} ${require ?? specifier}`,
+	);
+	expect(requests).toEqual([
+		"4:13 ./parcel.cjs",
+		...sourceNodeModuleIds.map((name) => `5:8 ${name}`),
+	]);
 });
 
 test("visits named factory seeds before the uses of imported factories", () => {
-	for (const { createdRequireSites, inputs } of load(`
+	const { createdRequireSites, inputs } = load(`
 		import holder, { createRequire as make } from "node:module";
 		const first = make("/depot/first.cjs");
 		const second = holder.createRequire("/depot/second.cjs");
-	`)) {
-		const bases = [...createdRequireSites].map(([offset, base]) => {
-			const { line, column } = locate(inputs.lineStarts, offset);
-			return `${line}:${column + 1} ${base}`;
-		});
-		expect(bases).toEqual(["4:25 /depot/second.cjs", "3:17 /depot/first.cjs"]);
-	}
+	`);
+
+	const bases = [...createdRequireSites].map(([offset, base]) => {
+		const { line, column } = locate(inputs.lineStarts, offset);
+		return `${line}:${column + 1} ${base}`;
+	});
+	expect(bases).toEqual(["4:25 /depot/second.cjs", "3:17 /depot/first.cjs"]);
 });
 
 test("links a guessed file through a bundler loader returned by an immediately called function", () => {
-	for (const { shape } of load(`
+	const { shape } = load(`
 		import { createRequire } from "node:module";
 		const load = createRequire(import.meta.url);
 		const bundled = ((fallback) => useLoader ? load : fallback)(handler);
 		bundled("./parcel.cjs");
-	`)) {
-		const requests = shape.imports.flatMap(({ require, guessed, line, column }) =>
-			guessed ? [`${line}:${column} ${require}`] : [],
-		);
-		expect(requests).toEqual(["5:11 ./parcel.cjs"]);
-	}
-});
+	`);
 
-test("keeps the written wrapper request when an alias asks for the same module", () => {
-	const [candidate, control] = load(
-		`
-		module.require("node:path");
-		const load = module.require;
-		load("node:path");
-	`,
-		true,
+	const requests = shape.imports.flatMap(({ require, guessed, line, column }) =>
+		guessed ? [`${line}:${column} ${require}`] : [],
 	);
-	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
+	expect(requests).toEqual(["5:11 ./parcel.cjs"]);
 });
 
 test("locates a computed builtin lookup at the start of its call", () => {
-	for (const { shape } of load("consume(globalThis.process.getBuiltinModule(request));"))
-		expect(
-			shape.imports.map(
-				({ specifier, line, column }) => `${line}:${column} ${specifier}`,
-			),
-		).toEqual(sourceNodeModuleIds.map((name) => `1:9 ${name}`));
-});
-
-test("links source builtins at the first stored lookup function", () => {
-	const [candidate, control] = load(`
-		consume({ load: process.getBuiltinModule });
-		process.getBuiltinModule(request);
-	`);
-	expect(control!.shape.imports.length).toBeGreaterThan(0);
-	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
-});
-
-test("links no source builtins for a computed process member without a lookup spelling", () => {
-	const [candidate, control] = load(
-		'require("node:path"); consume(process[selector]);',
-		true,
-	);
-	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
-});
-
-test("discovers worker paths by the written noncomputed callee name", () => {
-	const [candidate, control] = load(
-		`
-		const { join: combine } = require("node:path");
-		consume(combine(__dirname, "unlisted.cjs"));
-		consume((0, path.join)(__dirname, "listed.cjs"));
-		consume(path["join"](__dirname, "computed.cjs"));
-	`,
-		true,
-	);
-	expect(control!.shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
-		"../listed.cjs",
-	]);
-	expect(candidate!.shape.workerRequests).toEqual(control!.shape.workerRequests);
+	const { shape } = load("consume(globalThis.process.getBuiltinModule(request));");
+	expect(
+		shape.imports.map(({ specifier, line, column }) => `${line}:${column} ${specifier}`),
+	).toEqual(sourceNodeModuleIds.map((name) => `1:9 ${name}`));
 });
 
 test.each([
@@ -164,16 +116,16 @@ test.each([
 	],
 ])("a loader that %s gets links what its uses can load", (_target, source, expected) => {
 	const factory = 'crate.createRequire("/parcel.cjs")';
-	for (const { shape } of load(source.replace("LOADER", factory), true))
-		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(expected);
+	const { shape } = load(source.replace("LOADER", factory), true);
+	expect(shape.imports.map(({ specifier }) => specifier)).toEqual(expected);
 });
 
 test("a script creates no loader for a file", () => {
 	const source =
 		'const { createRequire } = crate; createRequire("/parcel.cjs")("./tray.cjs");';
 	const options = { digest: sha256, script: "sloppy" } as const;
-	for (const lower of [lowerCandidateModule, lowerModuleDeclarations]) {
-		const { inputs, createdRequireSites } = lower(
+	{
+		const { inputs, createdRequireSites } = lowerCandidateModule(
 			"crate.js",
 			"dependency",
 			source,
@@ -186,10 +138,10 @@ test("a script creates no loader for a file", () => {
 
 test("a file that is only resolved has its last request", () => {
 	const source = 'require.resolve("./tray.cjs"); require.resolve("./tray.cjs");';
-	for (const { shape } of load(source, true))
-		expect(shape.imports).toEqual([
-			{ specifier: "./tray.cjs", resolveOnly: true, names: [], line: 1, column: 48 },
-		]);
+	const { shape } = load(source, true);
+	expect(shape.imports).toEqual([
+		{ specifier: "./tray.cjs", resolveOnly: true, names: [], line: 1, column: 48 },
+	]);
 });
 
 const HOST_ALIASES: RequestAliases = {
@@ -237,16 +189,16 @@ test.each([
 ])(
 	"links the file that a loader asks for when its module has an alias: $loader",
 	({ source, commonJS, created }) => {
-		for (const { createdRequireSites, inputs } of load(source, commonJS, HOST_ALIASES)) {
-			const sites = [...createdRequireSites].map(([offset, base]) => {
-				const { line, column } = locate(inputs.lineStarts, offset);
-				return { at: `${line}:${column + 1}`, base };
-			});
-			expect(sites).toEqual([{ at: created, base: "" }]);
-			expect(inputs.imports).toContainEqual(
-				expect.objectContaining({ require: "./parcel.cjs", line: 3, column: 9 }),
-			);
-		}
+		const { createdRequireSites, inputs } = load(source, commonJS, HOST_ALIASES);
+
+		const sites = [...createdRequireSites].map(([offset, base]) => {
+			const { line, column } = locate(inputs.lineStarts, offset);
+			return { at: `${line}:${column + 1}`, base };
+		});
+		expect(sites).toEqual([{ at: created, base: "" }]);
+		expect(inputs.imports).toContainEqual(
+			expect.objectContaining({ require: "./parcel.cjs", line: 3, column: 9 }),
+		);
 	},
 );
 
@@ -257,10 +209,8 @@ test.each([
 ])(
 	"links every source builtin for a loader that leaves through an alias: %s",
 	(source) => {
-		for (const { shape } of load(source, false, HOST_ALIASES))
-			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
-				sourceNodeModuleIds,
-			);
+		const { shape } = load(source, false, HOST_ALIASES);
+		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
 	},
 );
 
@@ -269,24 +219,21 @@ test.each(["var __filename = pick();", "function __filename() {}"])(
 	(declaration) => {
 		const source = `const load = require("node:module").createRequire(__filename);
 		load("./parcel.cjs");`;
-		const bases = (text: string) =>
-			load(text, true).map(({ createdRequireSites }) => [
-				...createdRequireSites.values(),
-			]);
-		expect(bases(source)).toEqual([[""], [""]]);
-		expect(bases(`${source}\n${declaration}`)).toEqual([[], []]);
+		const bases = (text: string) => [...load(text, true).createdRequireSites.values()];
+		expect(bases(source)).toEqual([""]);
+		expect(bases(`${source}\n${declaration}`)).toEqual([]);
 	},
 );
 
 test("a loader that the module exports leaves the calls of its functions alone", () => {
-	for (const { shape } of load(`
+	const { shape } = load(`
 		import { createRequire } from "node:module";
 		const load = createRequire("/depot/first.cjs");
 		export { load };
 		function weigh(parcel) { return Promise.resolve(parcel); }
 		weigh("./parcel.cjs");
-	`))
-		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
+	`);
+	expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
 });
 
 test.each([
@@ -320,10 +267,10 @@ test.each([
 	},
 ])("finds what a function asks for with $from", ({ source, requests }) => {
 	const header = 'import { createRequire } from "node:module";\n';
-	for (const { inputs } of load(header + source))
-		expect(
-			inputs.imports.flatMap(({ require }) => (require === undefined ? [] : [require])),
-		).toEqual(requests);
+	const { inputs } = load(header + source);
+	expect(
+		inputs.imports.flatMap(({ require }) => (require === undefined ? [] : [require])),
+	).toEqual(requests);
 });
 
 test.each([
@@ -341,32 +288,30 @@ test.each([
 	"finds the file for a worker that a function gets from $base",
 	({ source, commonJS }) => {
 		const here = commonJS ? "" : "const here = import.meta.url;";
-		for (const { shape } of load(
-			`${here} function find() { return ${source} }`,
-			commonJS,
-		))
-			expect(shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
-				commonJS ? "../sorter.cjs" : "./sorter.cjs",
-			]);
+		const { shape } = load(`${here} function find() { return ${source} }`, commonJS);
+		expect(shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
+			commonJS ? "../sorter.cjs" : "./sorter.cjs",
+		]);
 	},
 );
 
 test("a function that gives a module of loaders to others links every source builtin", () => {
-	for (const options of ["", ", {}"])
-		for (const { shape } of load(
+	for (const options of ["", ", {}"]) {
+		const { shape } = load(
 			`take(function () { return import("node:module"${options}); });`,
-		))
-			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
-				expect.arrayContaining(sourceNodeModuleIds),
-			);
+		);
+		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
+			expect.arrayContaining(sourceNodeModuleIds),
+		);
+	}
 });
 
 test("finds what a function resolves with an `import.meta` from a variable", () => {
-	for (const { shape } of load(`
+	const { shape } = load(`
 		const meta = import.meta;
 		function find() { return meta.resolve("crate"); }
-	`))
-		expect(shape.importMetaSpecifiers).toEqual(["crate"]);
+	`);
+	expect(shape.importMetaSpecifiers).toEqual(["crate"]);
 });
 
 test("a function that passes `module` on makes a parameter's request count", () => {
@@ -374,8 +319,8 @@ test("a function that passes `module` on makes a parameter's request count", () 
 		function open(require) { return require("crate"); }
 		function start() { return open(module); }
 	`;
-	for (const { shape } of load(source, true))
-		expect(shape.imports.map(({ require }) => require)).toEqual(["crate"]);
+	const { shape } = load(source, true);
+	expect(shape.imports.map(({ require }) => require)).toEqual(["crate"]);
 });
 
 test("reads only the functions that a loader can get to", () => {
@@ -427,12 +372,12 @@ test("reads a function in another one only if a loader can get to it", () => {
 });
 
 test("registers the worker file that a resolved request has an alias for", () => {
-	for (const { shape } of load('new Worker(require.resolve("#sorter"));', true, {
+	const { shape } = load('new Worker(require.resolve("#sorter"));', true, {
 		"#sorter": { require: "./sorter.cjs" },
-	}))
-		expect(shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
-			"../sorter.cjs",
-		]);
+	});
+	expect(shape.workerRequests?.map(({ specifier }) => specifier)).toEqual([
+		"../sorter.cjs",
+	]);
 });
 
 test.each([
@@ -442,11 +387,11 @@ test.each([
 	["the variable of a loop", "for (var require of [(name) => name]);"],
 ])("%s called require gets a request as it is written", (_declaration, source) => {
 	const calls = 'require("#sorter"); require.resolve("#tray");';
-	const [candidate] = load(`${source} ${calls}`, true, {
+	const candidate = load(`${source} ${calls}`, true, {
 		"#sorter": { require: "./sorter.cjs" },
 		"#tray": { require: "./tray.cjs" },
 	});
-	const names = candidate!.declarations.flatMap(({ families }) =>
+	const names = candidate.declarations.flatMap(({ families }) =>
 		[...families.values()].flatMap(({ ir }) => ir.names),
 	);
 	expect(names).toEqual(expect.arrayContaining(["#sorter", "#tray"]));
@@ -456,8 +401,8 @@ test.each([
 
 test("a variable called require keeps that of the file until it has a value", () => {
 	const source = 'var require = require("#sorter"); require("#sorter");';
-	const [candidate] = load(source, true, { "#sorter": { require: "./sorter.cjs" } });
-	expect(candidate!.shape.imports.map(({ require }) => require)).toEqual([
+	const candidate = load(source, true, { "#sorter": { require: "./sorter.cjs" } });
+	expect(candidate.shape.imports.map(({ require }) => require)).toEqual([
 		"./sorter.cjs",
 		"#sorter",
 	]);
@@ -484,11 +429,10 @@ test.each([
 		'const { "\\x67etBuiltinModule": load } = process; pick(load);',
 	],
 ])("a lookup whose name is in %s links what it can load", (_place, source) => {
-	for (const commonJS of [false, true])
-		for (const { shape } of load(source, commonJS))
-			expect(shape.imports.map(({ specifier }) => specifier)).toEqual(
-				sourceNodeModuleIds,
-			);
+	for (const commonJS of [false, true]) {
+		const { shape } = load(source, commonJS);
+		expect(shape.imports.map(({ specifier }) => specifier)).toEqual(sourceNodeModuleIds);
+	}
 });
 
 test("a function that a later one of a script replaces asks for nothing", () => {
@@ -503,8 +447,8 @@ test("a function that a later one of a script replaces asks for nothing", () => 
 
 /** What a module asks for beside the source builtins that a loader gone astray links. */
 function requestsOf(source: string, commonJS = false, aliases?: RequestAliases) {
-	const [candidate] = load(source, commonJS, aliases);
-	return candidate!.shape.imports.flatMap(
+	const candidate = load(source, commonJS, aliases);
+	return candidate.shape.imports.flatMap(
 		({ specifier, require, written, createdRequireBase, resolveOnly }) => {
 			if (sourceNodeModuleIds.includes(specifier)) return [];
 			const does = resolveOnly ? "resolves" : require === undefined ? "imports" : "loads";
@@ -551,8 +495,8 @@ test.each([
 	["a member", "const find = import.meta.resolve;"],
 	["a pattern", "const { resolve: find } = import.meta;"],
 ])("finds what a function resolves by a name from %s", (_source, declaration) => {
-	const [candidate] = load(`${declaration} function open() { return find("crate"); }`);
-	expect(candidate!.shape.importMetaSpecifiers).toEqual(["crate"]);
+	const candidate = load(`${declaration} function open() { return find("crate"); }`);
+	expect(candidate.shape.importMetaSpecifiers).toEqual(["crate"]);
 });
 
 const made = 'import { createRequire as make } from "node:module"; ';
@@ -742,18 +686,18 @@ test.each([
 ])("%s gets the text that the program has", (_callee, source) => {
 	const aliases = { "#path": "node:path", "#tray": "maligator:alias/tray" };
 	for (const [written, require] of Object.entries(aliases)) {
-		const [candidate] = load(
+		const candidate = load(
 			source.replace("REQUEST", JSON.stringify(written)),
 			false,
 			aliases,
 		);
-		const names = candidate!.declarations.flatMap(({ families }) =>
+		const names = candidate.declarations.flatMap(({ families }) =>
 			[...families.values()].flatMap(({ ir }) => ir.names),
 		);
 		expect(names).toContain(written);
 		expect(names).not.toContain(require);
 		// The loader itself still finds the module by it.
-		expect(candidate!.shape.imports).toContainEqual(
+		expect(candidate.shape.imports).toContainEqual(
 			expect.objectContaining({ require, written, createdRequireBase: "" }),
 		);
 	}
@@ -761,15 +705,15 @@ test.each([
 
 test("a require that the file assigns gets the text that the program has", () => {
 	for (const change of ["require = (name) => name;", "() => { require = null; };"]) {
-		const [candidate] = load(`${change} notify(require("#path"));`, true, {
+		const candidate = load(`${change} notify(require("#path"));`, true, {
 			"#path": "node:path",
 		});
-		const names = candidate!.declarations.flatMap(({ families }) =>
+		const names = candidate.declarations.flatMap(({ families }) =>
 			[...families.values()].flatMap(({ ir }) => ir.names),
 		);
 		expect(names).toContain("#path");
 		expect(names).not.toContain("node:path");
-		expect(candidate!.shape.imports).toMatchObject([
+		expect(candidate.shape.imports).toMatchObject([
 			{ require: "node:path", written: "#path" },
 		]);
 	}
@@ -784,12 +728,12 @@ test.each([
 ])(
 	"%s resolves the file that an alias stands for by the text of the program",
 	(_loader, source) => {
-		const [candidate] = load(source, true, { "#tray": "./tray.cjs" });
-		const names = candidate!.declarations.flatMap(({ families }) =>
+		const candidate = load(source, true, { "#tray": "./tray.cjs" });
+		const names = candidate.declarations.flatMap(({ families }) =>
 			[...families.values()].flatMap(({ ir }) => ir.names),
 		);
 		expect(names).toContain("#tray");
-		expect(candidate!.shape.imports).toMatchObject([
+		expect(candidate.shape.imports).toMatchObject([
 			{ specifier: "./tray.cjs", written: "#tray", resolveOnly: true },
 		]);
 	},
@@ -803,15 +747,11 @@ test.each([
 		'process.getBuiltinModule("node:module").createRequire(import.meta.url)("#path");',
 	],
 ])("%s gets what an alias stands for", (_loader, source) => {
-	const [candidate, control] = load(own + source, false, { "#path": "node:path" });
-	expect(candidate!.shape.imports).toEqual(control!.shape.imports);
-	const texts = [candidate!, control!].map(({ declarations }) =>
-		declarations.flatMap(({ families }) =>
-			[...families.values()].flatMap(({ ir }) => ir.names),
-		),
+	const candidate = load(own + source, false, { "#path": "node:path" });
+	const names = candidate.declarations.flatMap(({ families }) =>
+		[...families.values()].flatMap(({ ir }) => ir.names),
 	);
-	expect(texts[0]).toContain("node:path");
-	expect(texts[0]).toEqual(texts[1]);
+	expect(names).toContain("node:path");
 });
 
 test.each([
@@ -820,11 +760,11 @@ test.each([
 	["a constant", 'const find = import.meta.resolve; find("sorter");'],
 	["a request in a constant", 'const name = "sorter"; import.meta.resolve(name);'],
 ])("import.meta.resolve finds a package through %s", (_way, source) => {
-	const [candidate] = load(source);
-	expect(candidate!.shape.importMetaSpecifiers).toEqual(["sorter"]);
+	const candidate = load(source);
+	expect(candidate.shape.importMetaSpecifiers).toEqual(["sorter"]);
 });
 
 test("a worker finds its file with an escape in the name of its directory", () => {
-	const [candidate] = load('new Worker(__dirn\\u0061me + "/sorter.cjs");', true);
-	expect(candidate!.shape.workerRequests).toMatchObject([{ specifier: "../sorter.cjs" }]);
+	const candidate = load('new Worker(__dirn\\u0061me + "/sorter.cjs");', true);
+	expect(candidate.shape.workerRequests).toMatchObject([{ specifier: "../sorter.cjs" }]);
 });
