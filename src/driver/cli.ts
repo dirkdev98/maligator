@@ -76,6 +76,7 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --fault <name>           duplicate-late-reply, kill-worker (the first helper exits in its
                            second job), exhaust-worker-memory (the first helper allocates
                            in its second job until it reaches its heap limit; Node only),
+                           refuse-job (the first helper's port refuses its second job),
                            stop-in-dispatch (SIGSTOP once a helper has a job that lowers a
                            module, to cancel the build while helpers hold work),
                            fail-record-write (the first record write fails halfway with
@@ -107,6 +108,7 @@ const FAULTS = [
 	"duplicate-late-reply",
 	"kill-worker",
 	"exhaust-worker-memory",
+	"refuse-job",
 	"stop-in-dispatch",
 	"fail-record-write",
 	"stop-in-record-write",

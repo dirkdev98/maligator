@@ -57,8 +57,8 @@ export interface HelperThread {
 	readonly id: number;
 	/**
 	 * Admits a message to the helper's queue. Throws when the host refuses it, such as
-	 * a value it cannot clone or, on the native host, a message over the queue limits;
-	 * nothing is delivered then.
+	 * a value it cannot clone or, on the native host, a message over the queue limits or
+	 * one for a thread that has exited; nothing is delivered then.
 	 */
 	post(message: HelperInbound, transfer?: ReadonlyArray<ArrayBuffer>): void;
 	/** Ends the thread and resolves once the host joined it; also after it exited. */

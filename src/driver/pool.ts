@@ -96,9 +96,11 @@ interface SchedulerOptions {
 	/**
 	 * Test-only fault: `duplicate-late-reply` goes to every helper; `kill-worker` and
 	 * `exhaust-worker-memory` only to the first one started, so the build has somewhere
-	 * left to retry what it loses. `stop-in-dispatch` stops the whole process with
-	 * SIGSTOP once a helper has a job whose work a later build can use, which one that only
-	 * opens a module doesn't leave, so a test can cancel the build while helpers hold work.
+	 * left to retry what it loses. `refuse-job` has the port of the first helper refuse the
+	 * second job posted to it, as the port of a thread that just exited does.
+	 * `stop-in-dispatch` stops the whole process with SIGSTOP once a helper has a job whose
+	 * work a later build can use, which one that only opens a module doesn't leave, so a
+	 * test can cancel the build while helpers hold work.
 	 */
 	readonly fault?: SchedulerFault;
 	/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
@@ -149,6 +151,7 @@ export const SCHEDULER_FAULTS = [
 	"duplicate-late-reply",
 	"kill-worker",
 	"exhaust-worker-memory",
+	"refuse-job",
 	"stop-in-dispatch",
 ] as const;
 export type SchedulerFault = (typeof SCHEDULER_FAULTS)[number];
@@ -167,9 +170,9 @@ export interface JobPlacement {
 }
 
 /**
- * A job that will not be answered: the helper that ran it, or held its module
- * resident, exited, or no participant is left that may run it. Nothing of the lost
- * attempt has been adopted.
+ * A job that will not be answered: the helper that ran it, was to run it or held its
+ * module resident is gone, or no participant is left that may run it. Nothing of the
+ * lost attempt has been adopted.
  */
 export class LostJob extends Error {
 	constructor(message: string) {
@@ -323,6 +326,8 @@ export class Scheduler {
 	/** Helpers started by this scheduler, replacements included. */
 	#spawned = 0;
 	#stoppedInDispatch = false;
+	/** Jobs posted to the first helper, which the `refuse-job` fault counts. */
+	#postedToFirst = 0;
 	#random: () => number;
 
 	readonly #heapLimitMb: number;
@@ -1068,19 +1073,20 @@ export class Scheduler {
 			job.span.codecMs = ms;
 		}
 		const posting = trace.now();
-		const refused = this.#post(helper, envelope);
+		const refused =
+			this.#options.fault === "refuse-job" &&
+			helper.index === 1 &&
+			++this.#postedToFirst === 2
+				? "the fault refused it"
+				: this.#post(helper, envelope);
 		if (refused !== undefined) {
-			// Every participant's queue has the same limits, so the job fails with the
-			// host's reason instead of being retried elsewhere.
-			helper.inFlight.pop();
-			if (claim !== undefined) Atomics.store(helper.claims, claim, 0);
-			job.participant = undefined;
-			this.#outstanding.delete(job.identity.job);
-			job.reject(
-				new Error(
-					`job ${job.identity.job} for ${job.request.moduleId} was not admitted by worker ${helper.index}: ${refused}`,
-				),
-			);
+			// A port admits nothing once its thread is gone, which the exit tells only on a
+			// later turn, and the host doesn't say whether that or a limit refused the job.
+			// So the helper is lost like a failed one: this job and the others it holds fail
+			// now and are retried once elsewhere. A retry that is refused as well ends the
+			// build with the host's reason.
+			this.#failed(helper, `job ${job.identity.job} was not admitted: ${refused}`);
+			void helper.thread.terminate();
 			return;
 		}
 		job.span.dispatchedMs = posting;

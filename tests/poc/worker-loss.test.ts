@@ -43,31 +43,32 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			driver = driverFor(host, pack);
 		}, 30 * 60_000);
 
-		test("jobs lost with a killed helper are retried on another and give a clean build's records and executable", () => {
-			const target = project();
-			const reference = build(target, pack, ["--workers", "0"], driver);
-			expect(reference.status, reference.stderr).toBe(0);
-			const expected = {
-				records: canonicalRecords(target.store),
-				executable: executableDigest(target),
-			};
+		test.each([
+			["exits", "kill-worker"],
+			["refuses a job", "refuse-job"],
+		])(
+			"jobs lost with a helper that %s are retried on another and give a clean build's records and executable",
+			(_, fault) => {
+				const target = project();
+				const reference = build(target, pack, ["--workers", "0"], driver);
+				expect(reference.status, reference.stderr).toBe(0);
+				const expected = {
+					records: canonicalRecords(target.store),
+					executable: executableDigest(target),
+				};
 
-			const copy = inNewStore(target, "killed");
-			const result = build(
-				copy,
-				pack,
-				["--workers", "2", "--fault", "kill-worker"],
-				driver,
-			);
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.trace!.counters.workersLost).toBe(1);
-			expect(result.trace!.counters.jobsRetried).toBeGreaterThan(0);
-			expect({
-				records: canonicalRecords(copy.store),
-				executable: executableDigest(copy),
-			}).toEqual(expected);
-			expect(matchesNode(copy)).toBe(true);
-		});
+				const copy = inNewStore(target, fault);
+				const result = build(copy, pack, ["--workers", "2", "--fault", fault], driver);
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.trace!.counters.workersLost).toBe(1);
+				expect(result.trace!.counters.jobsRetried).toBeGreaterThan(0);
+				expect({
+					records: canonicalRecords(copy.store),
+					executable: executableDigest(copy),
+				}).toEqual(expected);
+				expect(matchesNode(copy)).toBe(true);
+			},
+		);
 
 		test.skipIf(host === "node").each(["kill-worker", "duplicate-late-reply"])(
 			"preserves records and executable through a family batch fault (%s)",
