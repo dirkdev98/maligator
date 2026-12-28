@@ -259,6 +259,7 @@ import {
 	Hazard,
 	guessesResults,
 	isInt32Operator,
+	kindsIn,
 	leastCounts,
 	speculatesResult,
 } from "./types.ts";
@@ -531,6 +532,21 @@ interface Plan {
 }
 
 /**
+ * The kinds that a value of these `types` can have where operation `index` reads it. The code
+ * of that operation may go by them. How a value is kept can't, as that is the same everywhere.
+ */
+function kindsAt(
+	analysis: FamilyAnalysis,
+	types: Uint8Array,
+	value: number,
+	index: number,
+): number {
+	return analysis.proofs.testsKinds
+		? kindsIn(analysis, value, types[value]!, analysis.blockOf[index]!)
+		: types[value]!;
+}
+
+/**
  * Whether a bitwise operator converts every operand inline: constants, speculated
  * int32 values and Numbers convert without running code, anything else through
  * the runtime's helper.
@@ -538,11 +554,11 @@ interface Plan {
 function int32OperandsInline(
 	ir: FamilyIr,
 	index: number,
-	types: Uint8Array,
+	kindsOf: (value: number) => number,
 	int32: Uint8Array,
 ): boolean {
 	const inline = (value: number) =>
-		isConstant(ir.op[value]!) || int32[value] === 1 || types[value] === Type.number;
+		isConstant(ir.op[value]!) || int32[value] === 1 || kindsOf(value) === Type.number;
 	return inline(ir.a[index]!) && (ir.op[index] === Op.BitNot || inline(ir.b[index]!));
 }
 
@@ -814,14 +830,17 @@ function registerClasses(body: Body, rep: Uint8Array, alloc: Allocator): Uint8Ar
 }
 
 function mayCalls(
-	ir: FamilyIr,
+	analysis: FamilyAnalysis,
 	types: Uint8Array,
 	int32: Uint8Array,
 	alloc: Allocator,
 ): Uint8Array {
+	const { ir } = analysis;
 	const mayCall = alloc.uint8(ir.length);
-	for (let index = 0; index < ir.length; index++)
-		mayCall[index] = mayCallAt(ir, index, types, int32) ? 1 : 0;
+	let index = 0;
+	const kindsOf = (value: number) => kindsAt(analysis, types, value, index);
+	for (; index < ir.length; index++)
+		mayCall[index] = mayCallAt(ir, index, kindsOf, int32) ? 1 : 0;
 	return mayCall;
 }
 
@@ -863,15 +882,18 @@ function planVersions(
 	hazards.set(exits);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
-	const mayBeBigInt = (value: number) =>
+	const mayBeBigInt = (value: number, index: number) =>
 		int32[value] === 0 &&
 		!isConstant(ir.op[value]!) &&
-		(types[value]! & (Type.object | Type.bigint)) !== 0;
+		(kindsAt(analysis, types, value, index) & (Type.object | Type.bigint)) !== 0;
 	for (let value = 0; value < count; value++) {
 		const op = ir.op[value]!;
 		if (int32[value] === 0 || !isInt32Operator(op) || op === Op.ShiftRightUnsigned)
 			continue;
-		if (mayBeBigInt(ir.a[value]!) || (op !== Op.BitNot && mayBeBigInt(ir.b[value]!)))
+		if (
+			mayBeBigInt(ir.a[value]!, value) ||
+			(op !== Op.BitNot && mayBeBigInt(ir.b[value]!, value))
+		)
 			hazards[value]! |= Hazard.bigint;
 	}
 	const firstRep = alloc.uint8(count);
@@ -907,7 +929,7 @@ function planVersions(
 		ir,
 		live,
 		registerClasses(body, firstRep, alloc),
-		mayCalls(ir, types, speculates ? none : int32, alloc),
+		mayCalls(analysis, types, speculates ? none : int32, alloc),
 		registers,
 		shadowClass ? { shadowClass, inMemory, mode } : { inMemory, mode },
 		alloc,
@@ -952,7 +974,7 @@ function planVersions(
 			ir,
 			live,
 			registerClasses(body, rep, alloc),
-			mayCalls(ir, genericTypes, none, alloc),
+			mayCalls(analysis, genericTypes, none, alloc),
 			registers,
 			{ preferred: (doubles ?? first).location, inMemory, mode },
 			alloc,
@@ -990,14 +1012,14 @@ function comparesWords(left: number, right: number): boolean {
 function mayCallAt(
 	ir: FamilyIr,
 	index: number,
-	types: Uint8Array,
+	kindsOf: (value: number) => number,
 	int32: Uint8Array,
 ): boolean {
-	const number = (value: number) => types[value] === Type.number;
+	const number = (value: number) => kindsOf(value) === Type.number;
 	const a = ir.a[index]!;
 	const b = ir.b[index]!;
 	if (isInt32Operator(ir.op[index]!))
-		return !int32OperandsInline(ir, index, types, int32);
+		return !int32OperandsInline(ir, index, kindsOf, int32);
 	switch (ir.op[index]) {
 		case Op.GetElement:
 		case Op.GetNamed:
@@ -1038,7 +1060,7 @@ function mayCallAt(
 		case Op.ModuleRead:
 			return ir.c[index]! >= 0 && ir.op[index + 1] === Op.Check;
 		case Op.ToString:
-			return types[a] !== Type.string;
+			return kindsOf(a) !== Type.string;
 		case Op.Add:
 		case Op.Sub:
 		case Op.Mul:
@@ -1062,7 +1084,7 @@ function mayCallAt(
 				number(b) ||
 				equalityImmediate(ir.op[a]!, true) ||
 				equalityImmediate(ir.op[b]!, true) ||
-				comparesWords(types[a]!, types[b]!)
+				comparesWords(kindsOf(a), kindsOf(b))
 			);
 		case Op.Neg:
 		case Op.ToNumber:
@@ -1074,9 +1096,11 @@ function mayCallAt(
 				case "Number":
 					return false;
 				case GLOBAL_FUNCTIONS:
-					return types[ir.operands[b]!] !== Type.string;
+					return kindsOf(ir.operands[b]!) !== Type.string;
 				default:
-					return !ir.operands.subarray(b, b + ir.c[index]!).every(number);
+					return !ir.operands
+						.subarray(b, b + ir.c[index]!)
+						.every((value) => number(value));
 			}
 		default:
 			return true;
@@ -1969,7 +1993,17 @@ function encode<Relocation>(
 	};
 
 	const locationOf = (value: number) => current.location[value]!;
-	const isNumber = (value: number) => current.types[value] === Type.number;
+	/** What a value can be where the operation being emitted reads it. */
+	const kindsHere = (value: number) => kindsAt(analysis, current.types, value, site);
+	const isNumber = (value: number) => kindsHere(value) === Type.number;
+	/**
+	 * Whether the value is a Number here but may be something else elsewhere, for which it is
+	 * boxed. Most such Numbers are int32s, and what computes with one keeps it that way.
+	 */
+	const isNumberOnlyHere = (value: number) =>
+		current.types[value] !== Type.number && isNumber(value);
+	/** `isNumber`, or whether the operation can't run because the value would have no kind left. */
+	const isNumberOrNone = (value: number) => (kindsHere(value) & ~Type.number) === 0;
 	/** Whether the value is an int32 in this version: a speculated one or a constant. */
 	const isInt32 = (value: number) => current.int32[value] === 1;
 	/** The register whose low half holds a value `isInt32` accepts. */
@@ -2103,7 +2137,7 @@ function encode<Relocation>(
 	};
 	const emitStringConversion = (index: number, input: number, keepNumber: boolean) => {
 		const from = readBoxed(input, T0);
-		const type = current.types[input]!;
+		const type = kindsHere(input);
 		if (
 			type === Type.string ||
 			(keepNumber && (type & ~(Type.string | Type.number)) === 0)
@@ -2303,14 +2337,14 @@ function encode<Relocation>(
 			);
 			return;
 		}
-		if (current.rep[value] === DOUBLE || isNumber(value)) {
+		if (current.rep[value] === DOUBLE || (isNumber(value) && !isNumberOnlyHere(value))) {
 			asm.branchDoubleFalsy(readDouble(value, D0), falsy);
 			jumpTruthy();
 			return;
 		}
 		const from = readBoxed(value, T0);
 		/** The types that no test has ruled out yet. */
-		let types = current.types[value]!;
+		let types = kindsHere(value);
 		if ((types & Type.object) !== 0 && types !== Type.object) {
 			// Objects have the highest words, so one comparison settles what most tests see.
 			types &= ~Type.object;
@@ -2414,7 +2448,7 @@ function encode<Relocation>(
 		isConstant(ir.op[value]!)
 			? ir.op[value] === Op.Number && int32Of(constantNumber(value)) !== undefined
 			: current.rep[value] === INT32 ||
-				(current.rep[value] === BOXED && (current.types[value]! & Type.number) !== 0);
+				(current.rep[value] === BOXED && (kindsHere(value) & Type.number) !== 0);
 
 	/** The divisor of a `%` when it is a nonzero integral constant `remainder` can embed. */
 	const constantDivisor = (index: number): number | undefined => {
@@ -2625,7 +2659,10 @@ function encode<Relocation>(
 				resultDouble(index, to);
 			}
 		};
-		if (isNumber(a) && isNumber(b) && op !== Op.Mod) {
+		const triesInt32 =
+			op !== Op.Div && current.rep[index] === BOXED && mayBeInt32(a) && mayBeInt32(b);
+		const computesInline = isNumber(a) && isNumber(b) && op !== Op.Mod;
+		if (computesInline && !(triesInt32 && (isNumberOnlyHere(a) || isNumberOnlyHere(b)))) {
 			const left = readDouble(a, D0);
 			const right = readDouble(b, D1);
 			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
@@ -2634,14 +2671,8 @@ function encode<Relocation>(
 			return;
 		}
 		const numbers =
-			(current.types[a]! & Type.number) !== 0 && (current.types[b]! & Type.number) !== 0;
-		if (
-			numbers &&
-			op !== Op.Div &&
-			current.rep[index] === BOXED &&
-			mayBeInt32(a) &&
-			mayBeInt32(b)
-		) {
+			(kindsHere(a) & Type.number) !== 0 && (kindsHere(b) & Type.number) !== 0;
+		if (numbers && triesInt32) {
 			// Boxed int32 operands stay int32 unless the result leaves the range or is -0.
 			const notInt32 = asm.label();
 			const [left, right] = int32Operands(index, notInt32);
@@ -2670,7 +2701,7 @@ function encode<Relocation>(
 				doublePath();
 				asm.jump(done);
 			});
-			binarySlowPath(index, slow, done);
+			if (!computesInline) binarySlowPath(index, slow, done);
 			return;
 		}
 		if (numbers) doublePath();
@@ -2809,7 +2840,7 @@ function encode<Relocation>(
 			const from = readBoxed(value, T0);
 			const unit = literalCodeUnit(ir, literal);
 			if (unit === undefined) asm.branch64("eq", from, readBoxed(literal, T1), yes);
-			if (current.types[value] !== Type.string)
+			if (kindsHere(value) !== Type.string)
 				asm.branchClass(from, STRING_CLASS, false, no);
 			asm.payload(T2, from);
 			if (unit === undefined) {
@@ -2856,11 +2887,11 @@ function encode<Relocation>(
 			const others = asm.label();
 			const number = asm.label();
 			const slow = asm.label();
-			const fewer = (current.types[a]! & ~current.types[b]!) === 0 ? a : b;
+			const fewer = (kindsHere(a) & ~kindsHere(b)) === 0 ? a : b;
 			const left = readBoxed(fewer, T0);
 			const right = readBoxed(fewer === a ? b : a, T1);
-			const kinds = current.types[fewer]!;
-			const shared = current.types[a]! & current.types[b]!;
+			const kinds = kindsHere(fewer);
+			const shared = kindsHere(a) & kindsHere(b);
 			const mayShare = (kind: number) => (shared & kind) !== 0;
 			const isString = (from: General) => asm.branchClass(from, STRING_CLASS, false, no);
 			const isAtom = (from: General) => {
@@ -2869,7 +2900,7 @@ function encode<Relocation>(
 				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
 			};
 			const compareStrings = () => {
-				if (current.types[fewer === a ? b : a] !== Type.string) isString(right);
+				if (kindsHere(fewer === a ? b : a) !== Type.string) isString(right);
 				isAtom(left);
 				isAtom(right);
 			};
@@ -3113,7 +3144,22 @@ function encode<Relocation>(
 			return;
 		}
 		if (isNumber(a) && isNumber(b)) {
-			finishDoubles(readDouble(a, D0), readDouble(b, D1), true);
+			const triesInt32 =
+				mayBeInt32(a) && mayBeInt32(b) && (isNumberOnlyHere(a) || isNumberOnlyHere(b));
+			if (!triesInt32) {
+				finishDoubles(readDouble(a, D0), readDouble(b, D1), true);
+				return;
+			}
+			const notInt32 = asm.label();
+			const [left, right] = int32Operands(index, notInt32);
+			if (isInt32(b)) finishInt32(left, b);
+			else finishIntegers(RELATIONS[op]!, 32, left, right, true);
+			asm.bind(done);
+			later(() => {
+				asm.bind(notInt32);
+				finishDoubles(readDouble(a, D0), readDouble(b, D1));
+				if (!targets) asm.jump(done);
+			});
 			return;
 		}
 		const strict = op === Op.StrictEq || op === Op.StrictNe;
@@ -3181,7 +3227,7 @@ function encode<Relocation>(
 			return;
 		}
 		if (strict) {
-			if (comparesWords(current.types[a]!, current.types[b]!))
+			if (comparesWords(kindsHere(a), kindsHere(b)))
 				finishIntegers(
 					unequal ? "ne" : "eq",
 					64,
@@ -3195,7 +3241,7 @@ function encode<Relocation>(
 		const slow = asm.label();
 		const notInt32 = asm.label();
 		const numbers =
-			(current.types[a]! & Type.number) !== 0 && (current.types[b]! & Type.number) !== 0;
+			(kindsHere(a) & Type.number) !== 0 && (kindsHere(b) & Type.number) !== 0;
 		if (numbers && mayBeInt32(a) && mayBeInt32(b)) {
 			const [left, right] = int32Operands(index, notInt32);
 			finishIntegers(RELATIONS[op]!, 32, left, right, true);
@@ -3269,13 +3315,14 @@ function encode<Relocation>(
 		const a = ir.a[index]!;
 		const slow = asm.label();
 		const done = asm.label();
-		if (isNumber(a)) {
+		const triesInt32 = current.rep[index] === BOXED && mayBeInt32(a);
+		if (isNumber(a) && !(triesInt32 && isNumberOnlyHere(a))) {
 			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
 			asm.negateDouble(to, readDouble(a, D0));
 			resultDouble(index, to);
 			return;
 		}
-		if (current.rep[index] === BOXED && mayBeInt32(a)) {
+		if (triesInt32) {
 			const notInt32 = asm.label();
 			const from = readBoxed(a, T0);
 			asm.branchClass(from, INT32_CLASS, false, notInt32);
@@ -3287,12 +3334,13 @@ function encode<Relocation>(
 			asm.jump(done);
 			asm.bind(notInt32);
 		}
-		if ((current.types[a]! & Type.number) !== 0) {
+		if ((kindsHere(a) & Type.number) !== 0) {
 			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
 			asm.negateDouble(to, readNumber(a, D0, slow, T0));
 			resultDouble(index, to);
 		} else asm.jump(slow);
 		asm.bind(done);
+		if (isNumber(a)) return;
 		later(() => {
 			asm.bind(slow);
 			readInto(ARG1, a);
@@ -3409,7 +3457,7 @@ function encode<Relocation>(
 		const inline = (value: number) =>
 			isConstant(ir.op[value]!) ||
 			current.rep[value] !== BOXED ||
-			(current.types[value]! & Type.number) !== 0;
+			(kindsHere(value) & Type.number) !== 0;
 		if (inline(a) && (op === Op.BitNot || inline(b))) {
 			const left = toInt32(a, T0, slow);
 			if (op === Op.BitNot) asm.not32(dest, left);
@@ -3637,7 +3685,7 @@ function encode<Relocation>(
 		if (name === "String") {
 			const value = ir.operands[ir.b[index]!]!;
 			const from = readBoxed(value, T0);
-			const isString = current.types[value] === Type.string;
+			const isString = kindsHere(value) === Type.string;
 			if (!isString) asm.branchClass(from, STRING_CLASS, false, slow);
 			resultBoxed(index, from);
 			if (isString) return;
@@ -3675,7 +3723,7 @@ function encode<Relocation>(
 			const kinds = parameters[at];
 			const value = at < count ? ir.operands[start + at]! : undefined;
 			const isUnboxed = kinds === Type.number;
-			if (isUnboxed && (value === undefined || !isNumber(value)))
+			if (isUnboxed && (value === undefined || !isNumberOrNone(value)))
 				throw new Error(`${ir.name}: v${site} passes no Number as argument ${at}`);
 			if (at >= SIGNATURE_REGISTERS) {
 				const to = vectorWord(at - SIGNATURE_REGISTERS);
@@ -4424,13 +4472,12 @@ function encode<Relocation>(
 	};
 
 	const mayBeString = (value: number) =>
-		current.rep[value] === BOXED && (current.types[value]! & Type.string) !== 0;
+		current.rep[value] === BOXED && (kindsHere(value) & Type.string) !== 0;
 	/** Values that may be a heap reference, which a store hit can't take without a barrier. */
 	const mayBeHeap = (value: number) =>
 		current.rep[value] === BOXED &&
 		!isConstant(ir.op[value]!) &&
-		(current.types[value]! & (Type.string | Type.object | Type.bigint | Type.symbol)) !==
-			0;
+		(kindsHere(value) & (Type.string | Type.object | Type.bigint | Type.symbol)) !== 0;
 	/** Branches to `miss` when `reg` is a heap reference; expects `Value.heapLow` in TAG. */
 	const loadHeapLow = () => asm.constant64(TAG, Value.heapLow);
 	/** `cell` = what `value` references when that has heap type `type`; else branches to `miss`. */
@@ -4883,8 +4930,8 @@ function encode<Relocation>(
 	};
 
 	const mayBeTypedArray = (object: number, key: number) =>
-		(current.types[object]! & Type.object) !== 0 &&
-		(current.types[key]! & Type.number) !== 0 &&
+		(kindsHere(object) & Type.object) !== 0 &&
+		(kindsHere(key) & Type.number) !== 0 &&
 		ir.op[object] !== Op.Array &&
 		ir.op[object] !== Op.Object;
 
@@ -6074,12 +6121,16 @@ function encode<Relocation>(
 		});
 	};
 
-	/** What the types of the version being emitted say about an operand. */
+	let ownData: ReadonlySet<number> | undefined;
+	/** What is known of an operand in the version being emitted, and of an access in any. */
 	const versionFacts: EffectFacts = {
 		// A speculated int32 value is one, or its operation has left this version.
 		isPrimitive: (value) =>
-			current.int32[value] === 1 || (current.types[value]! & ~PRIMITIVE) === 0,
-		mayBeString: (value) => (current.types[value]! & Type.string) !== 0,
+			current.int32[value] === 1 || (kindsHere(value) & ~PRIMITIVE) === 0,
+		mayBeString: (value) => (kindsHere(value) & Type.string) !== 0,
+		// A store runs whatever it reaches, so only a read is worth asking about.
+		isOwnData: (index) =>
+			ir.op[index] === Op.GetNamed && (ownData ??= new Set(analysis.ownData)).has(index),
 	};
 	/**
 	 * CELL = a new cell of `bytes`, at most `SMALL_CELL_LIMIT`, and WORD = the header it gets,
@@ -7494,13 +7545,14 @@ function encode<Relocation>(
 							const field = ir.operands[b + entry]!;
 							if (ir.signature?.further?.[entry] !== Type.number)
 								asm.store64(readBoxed(field, T0), CELL, entry * 8);
-							else if (isNumber(field))
+							else if (isNumberOrNone(field))
 								asm.storeDouble(readDouble(field, D0), CELL, entry * 8);
 							else throw new Error(`${ir.name}: v${index} returns no Number`);
 						}
 					}
 					if (returnsDouble) {
-						if (!isNumber(a)) throw new Error(`${ir.name}: v${index} returns no Number`);
+						if (!isNumberOrNone(a))
+							throw new Error(`${ir.name}: v${index} returns no Number`);
 						const value = readDouble(a, D0);
 						if (value !== D0) asm.moveDouble(D0, value);
 					} else {
@@ -7564,10 +7616,13 @@ function encode<Relocation>(
 			case Op.Restore: {
 				const from = regionBase + regions.get(a)! + b * 8;
 				const suspend = suspends[c]!;
+				// What the slot holds goes by the value that was saved, as `Suspend` does. This one
+				// can be a Number where a branch proves it, while the slot has it boxed.
+				const saved = ir.operands[ir.b[suspend]! + 2 + b]!;
 				if (
 					yields(suspend) &&
 					b >= savedReferences(suspend) &&
-					settled[index] === Type.number
+					settled[saved] === Type.number
 				) {
 					asm.loadFrameDouble(D0, from);
 					resultDouble(index, D0);

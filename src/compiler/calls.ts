@@ -2438,7 +2438,7 @@ function fieldsAfterStores(
 					if (name === "length" && Object.hasOwn(fields, ITERATED)) return undefined;
 					const written =
 						(flags & Fate.helper) === 0 ? ir.c[site]! : ir.operands[ir.b[site]! + 2]!;
-					fields[name]! |= analysis.types[written]!;
+					fields[name]! |= analysis.kindsIn(written, analysis.blockOf[site]!);
 				}
 			} else if ((flags & Fate.iterates) !== 0) {
 				if (iteratedFields(ir, site) === undefined || !Object.hasOwn(fields, ITERATED))
@@ -2475,7 +2475,8 @@ function instanceOf(analysis: FamilyAnalysis): Record<string, number> | undefine
 			const field = definedFieldName(ir, index);
 			if (field === undefined) return undefined;
 			fields[field] =
-				(fields[field] ?? 0) | analysis.types[ir.operands[ir.b[index]! + 2]!]!;
+				(fields[field] ?? 0) |
+				analysis.kindsIn(ir.operands[ir.b[index]! + 2]!, analysis.blockOf[index]!);
 		}
 	}
 	return Object.keys(fields).length === 0

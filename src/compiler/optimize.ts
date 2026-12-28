@@ -1,7 +1,12 @@
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
-import { reuseAvailableValues, Taken } from "./available.ts";
+import {
+	convertsSilently,
+	MAX_STRING_LENGTH,
+	reuseAvailableValues,
+	Taken,
+} from "./available.ts";
 import { BUILTINS, builtinOf } from "./builtins.ts";
-import { Demands, onlyRefusesNullish } from "./demand.ts";
+import { Demands } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import { isLiteral } from "./fields.ts";
 import {
@@ -27,8 +32,8 @@ import type { FamilyIr, Graph } from "./ir.ts";
 import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
-import { kindsByOperation } from "./types.ts";
-import { ANY, NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
+import { kindsByOperation, kindsIn } from "./types.ts";
+import { ANY, NULLISH, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
 export type ConstantValue = number | boolean | undefined | null | string;
@@ -44,9 +49,6 @@ const TOP = 0;
 const CONSTANT = 1;
 const BOTTOM = 2;
 
-// Match the native string index limit and Number formatter's buffer.
-const MAX_STRING_LENGTH = 0x7fff_ffff;
-const MAX_NUMBER_TEXT_LENGTH = 32;
 /** Sums of longer texts stay: a few that double take more memory than any program has text. */
 const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
 
@@ -114,7 +116,9 @@ export function propagateConstants(
 	};
 	// What an operation gives on every path settles what a constant operand would.
 	const lowerByKinds = (index: number) => {
-		const settled = settledByKinds(ir, index);
+		const settled = settledByKinds(ir, index, (operand) =>
+			kindsOf(analysis, operand, block[index]!),
+		);
 		if (settled === undefined) lower(index, BOTTOM);
 		else lower(index, CONSTANT, settled);
 	};
@@ -240,7 +244,9 @@ export function propagateConstants(
 			case Op.Branch: {
 				if (state[a] === TOP) return;
 				const truthy =
-					state[a] === CONSTANT ? Boolean(value[a]) : truthOf(kindsOf(ir, a));
+					state[a] === CONSTANT
+						? Boolean(value[a])
+						: truthOf(kindsOf(analysis, a, block[index]!));
 				if (truthy !== false) reach(ir.b[index]!);
 				if (truthy !== true) reach(ir.c[index]!);
 				return;
@@ -305,11 +311,12 @@ function isLongSum(left: ConstantValue, right: ConstantValue): boolean {
 
 /** Per block that can run: the edge that its branch always takes, a `Taken`. */
 function takenEdges(
-	ir: FamilyIr,
+	analysis: FamilyAnalysis,
 	executable: Uint8Array,
 	state: Uint8Array,
 	value: ReadonlyArray<ConstantValue>,
 ): Uint8Array {
+	const { ir } = analysis;
 	const taken = new Uint8Array(ir.blocks);
 	for (let target = 0; target < ir.blocks; target++) {
 		const last = ir.blockStart[target + 1]! - 1;
@@ -318,7 +325,7 @@ function takenEdges(
 		const truthy =
 			state[condition] === CONSTANT
 				? Boolean(value[condition])
-				: truthOf(kindsOf(ir, condition));
+				: truthOf(kindsOf(analysis, condition, target));
 		if (truthy !== undefined) taken[target] = truthy ? Taken.truthy : Taken.falsy;
 	}
 	return taken;
@@ -334,40 +341,10 @@ function rewrite(
 ): FamilyIr {
 	const { ir, blockOf: block } = analysis;
 	const reachable = (index: number) => executable[block[index]!] === 1;
-	const typeOf = (index: number) => analysis.types[index]!;
-
-	// A numeric substitution needs no prefix check if all preceding parts are bounded.
-	const templateLengthBounds = new Map<number, number>();
-	const searched = hasFamilyFlag(ir, FamilyFlag.runtime) ? ir.length : 0;
-	for (let index = 0; index < searched; index++) {
-		if (ir.op[index] !== Op.Runtime || RUNTIME[ir.a[index]!]!.name !== "templateLength")
-			continue;
-		const start = ir.b[index]!;
-		const prefix = ir.operands[start]!;
-		const part = ir.operands[start + 1]!;
-		const quasi = ir.operands[start + 2]!;
-		const prefixBound =
-			state[prefix] === CONSTANT
-				? Number(value[prefix])
-				: templateLengthBounds.get(prefix);
-		if (prefixBound === undefined || state[quasi] !== CONSTANT) continue;
-		const source =
-			ir.op[part] === Op.Runtime && RUNTIME[ir.a[part]!]!.name === "templatePart"
-				? ir.operands[ir.b[part]!]!
-				: part;
-		const partBound =
-			state[part] === CONSTANT
-				? String(value[part]).length
-				: typeOf(source) === Type.number
-					? MAX_NUMBER_TEXT_LENGTH
-					: MAX_STRING_LENGTH;
-		const bound = prefixBound + partBound + Number(value[quasi]);
-		if (bound <= MAX_STRING_LENGTH) templateLengthBounds.set(index, bound);
-	}
 	const graph = toGraph(ir);
 	const forward: Array<number> = [];
 	for (let index = 0; index < ir.length; index++) forward.push(index);
-	const taken = takenEdges(ir, executable, state, value);
+	const taken = takenEdges(analysis, executable, state, value);
 	const find = (index: number): number => {
 		while (forward[index] !== index) index = forward[index]!;
 		return index;
@@ -437,17 +414,20 @@ function rewrite(
 		)
 			continue;
 		if (op === Op.ToNumber) {
-			if (typeOf(ir.a[index]!) === Type.number) forward[index] = find(ir.a[index]!);
+			// A value that is a Number only here stays boxed, and this is what unboxes it.
+			if (analysis.types[ir.a[index]!] === Type.number)
+				forward[index] = find(ir.a[index]!);
 		} else {
 			const name = RUNTIME[ir.a[index]!]!.name;
+			if (name !== "templatePart" && name !== "toNumeric" && name !== "numericUpdate")
+				continue;
 			const input = ir.operands[ir.b[index]!]!;
+			const kinds = analysis.kindsIn(input, block[index]!);
 			if (name === "templatePart") {
-				if ((typeOf(input) & ~(Type.number | Type.string)) === 0)
-					forward[index] = find(input);
+				if ((kinds & ~(Type.number | Type.string)) === 0) forward[index] = find(input);
 				continue;
 			}
-			if (name !== "toNumeric" && name !== "numericUpdate") continue;
-			if (typeOf(input) !== Type.number) continue;
+			if (kinds !== Type.number) continue;
 			if (name === "toNumeric") forward[index] = find(input);
 			else {
 				graph.op[index] = Op.Add;
@@ -458,16 +438,8 @@ function rewrite(
 		}
 	}
 
-	const operandFacts = {
-		isPrimitive: (operand: number) =>
-			state[operand] === CONSTANT || convertsSilently(analysis, operand),
-		mayBeString: (operand: number) => (typeOf(operand) & Type.string) !== 0,
-	};
-	const ownDataFacts = { ...operandFacts, isOwnData: () => true };
-	const refusesNothing = (index: number) =>
-		onlyRefusesNullish(ir, index) && (typeOf(ir.operands[ir.b[index]!]!) & NULLISH) === 0;
 	const effects = new Uint8Array(ir.length);
-	reuseAvailableValues({
+	const ownData = reuseAvailableValues({
 		analysis,
 		graph,
 		executable,
@@ -477,11 +449,6 @@ function rewrite(
 		replace: (index, by) => {
 			forward[index] = by;
 		},
-		setConstant,
-		effectsOf: (index, isOwnData) =>
-			templateLengthBounds.has(index) || refusesNothing(index)
-				? 0
-				: effectsOf(graph, index, isOwnData ? ownDataFacts : operandFacts),
 	});
 
 	// What kept the object of a record may be in a block that no longer runs.
@@ -592,9 +559,10 @@ function rewrite(
 	);
 	graph.blocks[0]!.unshift(...fieldConstants.filter((value) => live[value] === 1));
 	// Small functions often have nothing to fold, and laying one out costs more than a look.
-	return records === undefined && !live.includes(0) && isUntouched(ir, graph, forward)
-		? ir
-		: analysis.layOut(graph, find);
+	if (records !== undefined || live.includes(0) || !isUntouched(ir, graph, forward))
+		return analysis.layOut(graph, find);
+	analysis.found("ownData", Int32Array.from(ownData));
+	return ir;
 }
 
 /**
@@ -656,15 +624,6 @@ function placeFieldPhis(
 }
 
 /**
- * Whether converting `value` neither runs code nor throws. Most operations decide that
- * alone, so a function whose conversions read only those needs no solve.
- */
-function convertsSilently(analysis: FamilyAnalysis, value: number): boolean {
-	const kinds = kindsByOperation(analysis.ir, value) ?? analysis.types[value]!;
-	return (kinds & ~PRIMITIVE) === 0;
-}
-
-/**
  * Forms a `MathCall` from `Math.name(...args)`: a global read of `Math`, a member
  * read on it and a method call of that member with `Math` as the receiver, all in
  * one block and read by nothing else. Every operation between the global read and
@@ -681,10 +640,11 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 		const { userStart } = analysis.uses;
 		return userStart[value + 1]! - userStart[value]!;
 	};
-	const facts = {
-		isPrimitive: (value: number) => convertsSilently(analysis, value),
-		mayBeString: (value: number) => (analysis.types[value]! & Type.string) !== 0,
-	};
+	/** What is known of the operands of what runs in `home`. */
+	const factsIn = (home: number) => ({
+		isPrimitive: (value: number) => convertsSilently(analysis, value, home),
+		mayBeString: (value: number) => (analysis.kindsIn(value, home) & Type.string) !== 0,
+	});
 
 	const fused: Array<{
 		global: number;
@@ -711,6 +671,7 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 		const intrinsic = builtinOf("Math", ir.names[ir.b[member]!]!, ir.c[call]! - 1);
 		if (intrinsic < 0) continue;
 		let between = true;
+		const facts = factsIn(block[call]!);
 		for (let index = global + 1; index < call && between; index++)
 			between = index === member || (effectsOf(ir, index, facts) & OBSERVABLE) === 0;
 		if (between) fused.push({ global, member, call, intrinsic });
@@ -766,8 +727,8 @@ function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
 			if (
 				ir.op[read] !== Op.GetElement ||
 				unit === undefined ||
-				(analysis.types[ir.a[read]!]! & Type.string) === 0 ||
-				(analysis.types[ir.b[read]!]! & Type.number) === 0 ||
+				(analysis.kindsIn(ir.a[read]!, analysis.blockOf[read]!) & Type.string) === 0 ||
+				(analysis.kindsIn(ir.b[read]!, analysis.blockOf[read]!) & Type.number) === 0 ||
 				(awaits && (suspends ??= suspensionBetween(analysis))(read, index))
 			)
 				continue;
@@ -909,10 +870,16 @@ function suspensionBetween(
 	};
 }
 
-/** The types of a value as far as its operation tells, without the solve that a phi needs. */
-function kindsOf(ir: FamilyIr, value: number): number {
-	return kindsByOperation(ir, value) ?? ANY;
+/**
+ * The kinds of a value in `block` as far as its operation and the branches on the way there
+ * tell, without the solve that a phi needs.
+ */
+function kindsOf(analysis: FamilyAnalysis, value: number, block: number): number {
+	return kindsIn(analysis, value, kindsByOperation(analysis.ir, value) ?? ANY, block);
 }
+
+/** The kinds that an operand can have where the operation in question reads it. */
+type KindsOf = (operand: number) => number;
 
 /** Whether a value of `types` is one of `wanted`, when all of them agree on that. */
 function isWithin(types: number, wanted: number): boolean | undefined {
@@ -931,9 +898,14 @@ function negated(answer: boolean | undefined): boolean | undefined {
 }
 
 /** Whether `typeof` of a value gives `answer`, when the kinds of the value settle that. */
-function answersTypeof(ir: FamilyIr, value: number, answer: string): boolean | undefined {
+function answersTypeof(
+	ir: FamilyIr,
+	value: number,
+	answer: string,
+	kindsHere: KindsOf,
+): boolean | undefined {
 	if (isLiteral(ir.op[value]!)) return answer === "object";
-	const kinds = kindsOf(ir, value);
+	const kinds = kindsHere(value);
 	const answers = TYPEOF_ANSWERS.filter(({ types }) => (kinds & types) !== 0);
 	if (answers.every((given) => given.answer !== answer)) return false;
 	return answers.length === 1 ? true : undefined;
@@ -943,21 +915,30 @@ function answersTypeof(ir: FamilyIr, value: number, answer: string): boolean | u
  * What a test yields when the kinds of its operands leave one answer, such as an
  * object literal compared with the `undefined` that asks for a default.
  */
-function settledByKinds(ir: FamilyIr, index: number): boolean | undefined {
+function settledByKinds(
+	ir: FamilyIr,
+	index: number,
+	kindsHere: KindsOf,
+): boolean | undefined {
 	const op = ir.op[index]!;
 	const a = ir.a[index]!;
 	switch (op) {
 		case Op.IsNullish:
-			return isWithin(kindsOf(ir, a), NULLISH);
+			return isWithin(kindsHere(a), NULLISH);
 		case Op.TypeofIs: {
-			const settled = answersTypeof(ir, a, TYPEOF_ANSWERS[ir.b[index]!]!.answer);
+			const settled = answersTypeof(
+				ir,
+				a,
+				TYPEOF_ANSWERS[ir.b[index]!]!.answer,
+				kindsHere,
+			);
 			return ir.c[index] === 1 ? negated(settled) : settled;
 		}
 		case Op.BuiltinCall: {
 			const { name, owner } = BUILTINS[a]!;
 			const value = ir.operands[ir.b[index]!]!;
 			if (owner === "Number")
-				return (kindsOf(ir, value) & Type.number) === 0 ? false : undefined;
+				return (kindsHere(value) & Type.number) === 0 ? false : undefined;
 			if (name !== "isArray") return undefined;
 			const given = ir.op[value]!;
 			if (given === Op.Array || given === Op.Rest) return true;
@@ -965,18 +946,18 @@ function settledByKinds(ir: FamilyIr, index: number): boolean | undefined {
 			return given === Op.Object ||
 				given === Op.Closure ||
 				given === Op.FunctionValue ||
-				(kindsOf(ir, value) & Type.object) === 0
+				(kindsHere(value) & Type.object) === 0
 				? false
 				: undefined;
 		}
 		case Op.Not:
-			return negated(truthOf(kindsOf(ir, a)));
+			return negated(truthOf(kindsHere(a)));
 		case Op.Eq:
 		case Op.StrictEq:
-			return settledEquality(ir, a, ir.b[index]!, op === Op.Eq);
+			return settledEquality(ir, a, ir.b[index]!, op === Op.Eq, kindsHere);
 		case Op.Ne:
 		case Op.StrictNe:
-			return negated(settledEquality(ir, a, ir.b[index]!, op === Op.Ne));
+			return negated(settledEquality(ir, a, ir.b[index]!, op === Op.Ne, kindsHere));
 		default:
 			return undefined;
 	}
@@ -987,15 +968,16 @@ function settledEquality(
 	left: number,
 	right: number,
 	isLoose: boolean,
+	kindsHere: KindsOf,
 ): boolean | undefined {
 	for (const [asked, text] of [
 		[left, right],
 		[right, left],
 	] as const)
 		if (ir.op[asked] === Op.TypeOf && ir.op[text] === Op.String)
-			return answersTypeof(ir, ir.a[asked]!, ir.names[ir.a[text]!]!);
-	const x = kindsOf(ir, left);
-	const y = kindsOf(ir, right);
+			return answersTypeof(ir, ir.a[asked]!, ir.names[ir.a[text]!]!, kindsHere);
+	const x = kindsHere(left);
+	const y = kindsHere(right);
 	if (!isLoose) return (x & y) === 0 ? false : undefined;
 	// Only `undefined` and `null` never convert the other side.
 	if ((x & ~NULLISH) === 0) return isWithin(y, NULLISH);

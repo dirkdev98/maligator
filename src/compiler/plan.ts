@@ -322,17 +322,17 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 		}
 	if (!promises && calls.length === 0) return;
 	const analysis = FamilyAnalysis.begin(ir, "entries");
-	// A Number travels unboxed, so a value that may be nothing at all doesn't stand for one.
-	const keeps = (value: number | undefined, kinds: number) =>
-		kinds === Type.number
-			? value !== undefined && analysis.types[value] === kinds
-			: ((value === undefined ? Type.undefined : analysis.types[value]!) & ~kinds) === 0;
+	// Code generation passes and returns a value by the kinds it has in that block. None are
+	// left where the code can't run.
+	const keeps = (value: number | undefined, kinds: number, block: number) =>
+		((value === undefined ? Type.undefined : analysis.kindsIn(value, block)) & ~kinds) ===
+		0;
 	for (let block = 0; promises && block < ir.blocks; block++) {
 		const index = ir.blockStart[block + 1]! - 1;
 		if (ir.op[index] !== Op.Return) continue;
 		const others = ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!);
 		const wrong = [ir.a[index]!, ...others].findIndex(
-			(value, at) => !keeps(value, returns[at]!),
+			(value, at) => !keeps(value, returns[at]!, block),
 		);
 		if (wrong >= 0)
 			throw new EntryContradiction(
@@ -344,7 +344,9 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 		const op = ir.op[call]!;
 		const prefix = op === Op.Call ? 0 : guardedPrefix(op);
 		const passed = ir.operands.subarray(ir.b[call]! + prefix, ir.b[call]! + ir.c[call]!);
-		const wrong = parameters.findIndex((kinds, at) => !keeps(passed[at], kinds));
+		const wrong = parameters.findIndex(
+			(kinds, at) => !keeps(passed[at], kinds, analysis.blockOf[call]!),
+		);
 		if (wrong < 0) continue;
 		const callee = ir.callees[ir.a[call]!]!;
 		throw new EntryContradiction(

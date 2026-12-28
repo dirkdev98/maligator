@@ -1,4 +1,5 @@
-import { FamilyAnalysis, homeOf } from "./analysis.ts";
+import { FamilyAnalysis } from "./analysis.ts";
+import { homeOf } from "./available.ts";
 import { dominates } from "./dominators.ts";
 import {
 	countOf,

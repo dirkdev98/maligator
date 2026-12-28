@@ -1,25 +1,36 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
+import type { DominatorTree } from "./dominators.ts";
 import { opcodeResultKinds } from "./effects.ts";
 import {
 	cellKinds,
 	FamilyFlag,
+	hasFamilyFlag,
 	hasLoop,
 	isBinary,
 	isBitwise,
 	isComparison,
+	isConstant,
 	isGuardedCall,
 	lacksFamilyFlag,
 	Op,
 	savedOperands,
 	savedValue,
+	Suspension,
 } from "./ir.ts";
-import type { FamilyIr, PhiIndex, PredecessorIndex, SavedOperands } from "./ir.ts";
+import type { FamilyIr, PhiIndex, SavedOperands } from "./ir.ts";
 import { runtime, runtimeResultRule } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
-import { ANY, PRIMITIVE, Type } from "./value-types.ts";
+import {
+	ANY,
+	NO_INT32,
+	NULLISH,
+	PRIMITIVE,
+	Type,
+	TYPEOF_ANSWERS,
+} from "./value-types.ts";
 import { expectedRange, expectedStore, storesBits } from "./views.ts";
 
 const NUMBER = Type.number;
@@ -48,11 +59,23 @@ export interface SolvedTypes {
 	 * for phis and restored slots, and for what reads any of them. Undefined when it is right.
 	 */
 	readonly changed: Int32Array | undefined;
+	/**
+	 * The operations that read a value whose kinds some branch tests, increasing. A rewrite can
+	 * add or remove such a branch, or move one of these to another block, and what `first` says
+	 * of them then changes although they read what they did. Phis and restored slots are left
+	 * out, as above, and once something changed, these are among that.
+	 */
+	readonly tested: Int32Array;
 }
 
 /**
  * Forward type inference over SSA to a fixed point. Phis start empty and only
  * widen, so loop-carried values keep the narrowest type every definition allows.
+ *
+ * These are the kinds of a value anywhere. An operation gets those of its operands as they are
+ * in its own block, a phi those that its input has at the jump, and a restored slot those that
+ * the saved value has where it is saved, by what `Proofs` says. That doesn't depend on any
+ * kinds, so it leaves the solve monotone.
  *
  * With `speculate`, a `MathCall` is typed Number and a guarded call what its callee
  * returns: code generation leaves the speculative code when a fallback call returned
@@ -85,28 +108,35 @@ export function solveTypes(
 ): SolvedTypes {
 	const first = alloc.uint8(ir.length);
 	work.bytes += first.byteLength;
-	const saved = savedOperands(ir);
+	const saved = savedSlots(ir);
+	const places = Places.of(ir, indices, work);
 	if (left === undefined) {
 		const { phis } = indices;
 		for (let index = 0; index < ir.length; index++)
-			first[index] = kindsOf(ir, index, phis, saved, first, speculate);
+			first[index] = kindsOf(ir, index, phis, saved, first, speculate, places);
 		work.visits += phis.phiValues.length;
 		work.visits += saved === undefined ? ir.length : 2 * ir.length;
 	} else {
 		first.set(left.first);
 		work.visits += words(first);
 		if (left.changed !== undefined)
-			follow(ir, indices, saved, first, left.changed, speculate, alloc, work);
+			follow(ir, indices, saved, first, left.changed, speculate, places, alloc, work);
 	}
+	// An answer that was right as it is keeps its list, as nothing was evaluated for another.
+	const tested =
+		left !== undefined && left.changed === undefined
+			? left.tested
+			: (places?.takeReaders() ?? NO_OPERATIONS);
 	// Without a jump back or a suspension, every value comes before what takes it.
 	if (saved === undefined && !hasLoop(ir))
-		return { first, kinds: first, revisits: 0, changed: undefined };
+		return { first, kinds: first, revisits: 0, changed: undefined, tested };
 	const { types, unsettled } = widen(
 		ir,
 		indices,
 		saved,
 		first,
 		speculate,
+		places,
 		alloc,
 		work,
 		revisits,
@@ -114,10 +144,78 @@ export function solveTypes(
 	if (unsettled.length > 0) {
 		work.finished = false;
 		const before = work.visits;
-		assumeAny(ir, indices, saved, types, speculate, alloc, work, unsettled);
+		assumeAny(ir, indices, saved, types, speculate, places, alloc, work, unsettled);
 		work.safety = work.visits - before;
 	}
-	return { first, kinds: types, revisits: work.revisits, changed: undefined };
+	return { first, kinds: types, revisits: work.revisits, changed: undefined, tested };
+}
+
+const NO_OPERATIONS = new Int32Array();
+
+/** The kinds that values have where they are read, for a family in which a branch tests any. */
+class Places {
+	readonly #ir: FamilyIr;
+	readonly #analysis: Indices;
+	readonly #proofs: Proofs;
+	readonly #work: SolverWork;
+	/** Most tested values are never read for their kinds, so these are only asked for then. */
+	#blockOf: Int32Array | undefined;
+	#tree: DominatorTree | undefined;
+	/** What asked about a tested value, but for phis and restored slots, in the order it did. */
+	#readers: Array<number> | undefined = [];
+
+	private constructor(ir: FamilyIr, analysis: Indices, work: SolverWork) {
+		this.#ir = ir;
+		this.#analysis = analysis;
+		this.#proofs = analysis.proofs;
+		this.#work = work;
+	}
+
+	/** Undefined when every value has the same kinds everywhere. */
+	static of(ir: FamilyIr, analysis: Indices, work: SolverWork): Places | undefined {
+		return analysis.proofs.testsKinds ? new Places(ir, analysis, work) : undefined;
+	}
+
+	/** `kindsWhere`, which leaves out the call when no branch tests a value. */
+	kindsAt(types: Uint8Array, value: number, reader: number): number {
+		const { factStart, factBlocks, factKinds } = this.#proofs;
+		let kinds = types[value]!;
+		const end = factStart[value + 1]!;
+		let isTested = false;
+		for (let fact = factStart[value]!; fact < end; fact++) {
+			const left = factKinds[fact]!;
+			this.#work.visits++;
+			if (left === ANY) continue;
+			isTested = true;
+			if ((kinds & ~left) === 0) continue;
+			const block = (this.#blockOf ??= this.#analysis.blockOf)[reader]!;
+			const tree = (this.#tree ??= this.#analysis.dominators);
+			if (dominates(tree, factBlocks[fact]!, block)) kinds &= left;
+		}
+		const readers = this.#readers;
+		if (isTested && readers !== undefined && readsKinds(this.#ir, reader))
+			if (readers.at(-1) !== reader) readers.push(reader);
+		return kinds;
+	}
+
+	/** Calls `visit` for each value that some branch tests for its kinds. */
+	forEachTested(visit: (value: number) => void): void {
+		const { factKinds, factValues } = this.#proofs;
+		let last = -1;
+		this.#work.visits += factKinds.length;
+		for (let fact = 0; fact < factKinds.length; fact++) {
+			if (factKinds[fact] === ANY || factValues[fact] === last) continue;
+			last = factValues[fact]!;
+			visit(last);
+		}
+	}
+
+	/** Ends the list of who read a tested value, which one evaluation in order fills. */
+	takeReaders(): Int32Array {
+		const readers = Int32Array.from(this.#readers!);
+		this.#readers = undefined;
+		return readers;
+	}
 }
 
 /**
@@ -128,10 +226,11 @@ export function solveTypes(
 function follow(
 	ir: FamilyIr,
 	indices: Indices,
-	saved: SavedOperands | undefined,
+	saved: SavedSlots | undefined,
 	types: Uint8Array,
 	changed: Int32Array,
 	speculate: boolean,
+	places: Places | undefined,
 	alloc: Allocator,
 	work: SolverWork,
 ): void {
@@ -160,13 +259,20 @@ function follow(
 				list.add(users[next]!);
 		}
 	}
+	// `changed` has the readers of what was tested before the rewrite.
+	places?.forEachTested((value) => {
+		const { userStart, users } = indices.uses;
+		work.visits += userStart[value + 1]! - userStart[value]!;
+		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
+			if (readsKinds(ir, users[entry]!)) list.add(users[entry]!);
+	});
 	const { phis } = indices;
 	// Whatever reads a value or takes it here comes after it, so one round gets to all of it.
 	for (let index = list.next(0); index >= 0; index = list.next(index + 1)) {
 		work.visits++;
 		if (ir.op[index] === Op.Phi)
 			work.visits += phis.phiStart[index + 1]! - phis.phiStart[index]!;
-		const kinds = kindsOf(ir, index, phis, saved, types, speculate);
+		const kinds = kindsOf(ir, index, phis, saved, types, speculate, places);
 		if (kinds === types[index]) continue;
 		types[index] = kinds;
 		const { userStart, users } = indices.uses;
@@ -198,8 +304,14 @@ export function noWork(): SolverWork {
 	return { visits: 0, safety: 0, revisits: 0, needed: 0, bytes: 0, finished: true };
 }
 
-/** What type inference asks of a family's analysis, the last two only when a type widens. */
-type Indices = Pick<FamilyAnalysis, "phis" | "uses" | "takers">;
+/**
+ * What type inference asks of a family's analysis: `uses` and `takers` only when a type widens
+ * or after a rewrite, and the last two only when a branch tests the kinds of a value.
+ */
+type Indices = Pick<
+	FamilyAnalysis,
+	"phis" | "uses" | "takers" | "proofs" | "blockOf" | "dominators"
+>;
 
 /**
  * The kinds of the value of operation `index`, given the `types` of what it reads. A phi and a
@@ -208,61 +320,69 @@ type Indices = Pick<FamilyAnalysis, "phis" | "uses" | "takers">;
 function kindsOf(
 	ir: FamilyIr,
 	index: number,
-	{ phiStart, phiValues }: PhiIndex,
-	saved: SavedOperands | undefined,
+	{ phiStart, phiValues, phiJumps }: PhiIndex,
+	saved: SavedSlots | undefined,
 	types: Uint8Array,
 	speculate: boolean,
+	places: Places | undefined,
 ): number {
 	const op = ir.op[index];
 	if (op === Op.Phi) {
 		let kinds = 0;
-		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-			if (phiValues[entry]! < index) kinds |= types[phiValues[entry]!]!;
+		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+			const value = phiValues[entry]!;
+			if (value < index) kinds |= kindsWhere(places, types, value, phiJumps[entry]!);
+		}
 		return kinds;
 	}
 	if (op === Op.Restore) {
-		const value = savedValue(ir, saved!, index);
-		return value < index ? types[value]! : 0;
+		const value = savedValue(ir, saved!.operands, index);
+		return value < index
+			? kindsWhere(places, types, value, saved!.suspends[ir.c[index]!]!)
+			: 0;
 	}
-	return typeOf(ir, index, types, speculate);
+	return typeOf(ir, index, types, speculate, places);
 }
 
 /**
- * Calls `visit` for each value that a jump back passes to a phi. One pass in order meets
- * the value first when it comes before the phi, as a constant from outside the loop does.
+ * Calls `visit` for each value that a jump back passes to a phi, with that jump. One pass in
+ * order meets the value first when it comes before the phi, as a constant from outside the
+ * loop does.
  */
 function forEachJumpBack(
 	ir: FamilyIr,
-	visit: (value: number, phi: number) => void,
+	visit: (value: number, phi: number, jump: number) => void,
 ): void {
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
 		if (ir.op[last] !== Op.Jump || ir.a[last]! > block) continue;
 		const phi = ir.blockStart[ir.a[last]!]!;
 		for (let entry = 0; entry < ir.c[last]!; entry++)
-			visit(ir.operands[ir.b[last]! + entry]!, phi + entry);
+			visit(ir.operands[ir.b[last]! + entry]!, phi + entry, last);
 	}
 }
 
 /**
- * Calls `visit` for each value that a phi or a restored slot may take from further on.
- * Without those, one pass in order settles everything.
+ * Calls `visit` for each value that a phi or a restored slot may take from further on, with
+ * the jump that passes it or the suspension that saves it. Without those, one pass in order
+ * settles everything.
  */
 function forEachLate(
 	ir: FamilyIr,
-	saved: SavedOperands | undefined,
+	saved: SavedSlots | undefined,
 	work: SolverWork,
-	visit: (value: number, taker: number) => void,
+	visit: (value: number, taker: number, giver: number) => void,
 ): void {
 	work.visits += ir.blocks;
-	forEachJumpBack(ir, (value, phi) => {
+	forEachJumpBack(ir, (value, phi, jump) => {
 		work.visits++;
-		visit(value, phi);
+		visit(value, phi, jump);
 	});
 	if (saved === undefined) return;
 	work.visits += ir.length;
 	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Restore) visit(savedValue(ir, saved, index), index);
+		if (ir.op[index] === Op.Restore)
+			visit(savedValue(ir, saved.operands, index), index, saved.suspends[ir.c[index]!]!);
 }
 
 /**
@@ -273,9 +393,10 @@ function forEachLate(
 function assumeAny(
 	ir: FamilyIr,
 	indices: Indices,
-	saved: SavedOperands | undefined,
+	saved: SavedSlots | undefined,
 	types: Uint8Array,
 	speculate: boolean,
+	places: Places | undefined,
 	alloc: Allocator,
 	work: SolverWork,
 	unsettled: Array<number>,
@@ -305,11 +426,41 @@ function assumeAny(
 	const { phis } = indices;
 	for (let index = 0; index < ir.length; index++) {
 		if (reached[index] === 0) continue;
-		types[index]! |= kindsOf(ir, index, phis, saved, types, speculate);
+		types[index]! |= kindsOf(ir, index, phis, saved, types, speculate, places);
 		if (ir.op[index] === Op.Phi)
 			work.visits += phis.phiStart[index + 1]! - phis.phiStart[index]!;
 	}
 	work.visits += ir.length;
+}
+
+/**
+ * What `types` says of `value` where operation `reader` takes it. That is the jump for a phi and
+ * the suspension for a restored slot, which nothing that happens after it can change.
+ */
+function kindsWhere(
+	places: Pick<Places, "kindsAt"> | undefined,
+	types: Uint8Array,
+	value: number,
+	reader: number,
+): number {
+	return places === undefined ? types[value]! : places.kindsAt(types, value, reader);
+}
+
+/** By suspension point: the operation that suspends there and where what it saves starts. */
+interface SavedSlots {
+	readonly suspends: ReadonlyArray<number>;
+	readonly operands: SavedOperands;
+}
+
+function savedSlots(ir: FamilyIr): SavedSlots | undefined {
+	const operands = savedOperands(ir);
+	if (operands === undefined) return undefined;
+	const suspends: Array<number> = [];
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] === Op.Suspend) suspends[ir.a[last]! >>> Suspension.kindBits] = last;
+	}
+	return { suspends, operands };
 }
 
 /** How many words clearing a column takes. */
@@ -401,9 +552,10 @@ class OperationList {
 function widen(
 	ir: FamilyIr,
 	indices: Indices,
-	saved: SavedOperands | undefined,
+	saved: SavedSlots | undefined,
 	first: Uint8Array,
 	speculate: boolean,
+	places: Places | undefined,
 	alloc: Allocator,
 	work: SolverWork,
 	revisits: OptionalRevisits | undefined,
@@ -415,9 +567,10 @@ function widen(
 	work.visits += words(arriving);
 	let types = first;
 	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
-	const take = (value: number, taker: number) => {
-		if ((types[value]! & ~types[taker]!) === 0) return;
-		arriving[taker]! |= types[value]!;
+	const take = (value: number, taker: number, giver: number) => {
+		const kinds = kindsWhere(places, types, value, giver);
+		if ((kinds & ~types[taker]!) === 0) return;
+		arriving[taker]! |= kinds;
 		list.add(taker);
 	};
 
@@ -440,15 +593,18 @@ function widen(
 		work.visits++;
 		work.revisits++;
 		const taken = arriving[index]!;
-		const kinds = taken === 0 ? typeOf(ir, index, types, speculate) : taken;
+		const kinds = taken === 0 ? typeOf(ir, index, types, speculate, places) : taken;
 		if ((kinds & ~types[index]!) !== 0) {
 			types[index]! |= kinds;
 			const { userStart, users } = indices.uses;
 			for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
 				if (readsKinds(ir, users[entry]!)) list.add(users[entry]!);
-			const { takerStart, takers } = indices.takers;
-			for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++)
-				take(index, takers[entry]!);
+			const { takerStart, takers, takerJumps } = indices.takers;
+			for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++) {
+				const taker = takers[entry]!;
+				const jump = takerJumps[entry]!;
+				take(index, taker, jump < 0 ? saved!.suspends[ir.c[taker]!]! : jump);
+			}
 			work.visits += userStart[index + 1]! - userStart[index]!;
 			work.visits += takerStart[index + 1]! - takerStart[index]!;
 		}
@@ -707,9 +863,14 @@ export function analyzeInt32(
 		work.revisits += visits;
 		return true;
 	};
-	const facts = branchFacts(ir, analysis.predecessors, int32);
+	const { factStart, factBlocks, factRelations, factOthers } = analysis.proofs;
 	const block = analysis.blockOf;
-	const tree = facts.size > 0 ? analysis.dominators : undefined;
+	/** Whether a fact relates its value to an int32. If that is one too, neither can be NaN. */
+	const comparesInt32 = (fact: number) =>
+		factRelations[fact] !== NO_RELATION && int32[factOthers[fact]!] === 1;
+	const tree = factOthers.some((_, fact) => comparesInt32(fact))
+		? analysis.dominators
+		: undefined;
 	const { phiStart, phiValues, phiJumps } = analysis.phis;
 
 	// `bounds` and `evaluate` leave their result here instead of allocating a pair per call.
@@ -726,23 +887,24 @@ export function analyzeInt32(
 	const bounds = (value: number, at: number) => {
 		let min = low[value]!;
 		let max = high[value]!;
-		const list = facts.get(value);
+		const end = min <= max ? factStart[value + 1]! : 0;
 		work.visits++;
-		if (list !== undefined && min <= max) {
-			work.visits += list.length;
-			for (const fact of list) {
-				const otherMin = low[fact.other]!;
-				const otherMax = high[fact.other]!;
-				if (otherMin > otherMax && fact.other > reached) continue;
-				if (!dominates(tree!, fact.block, block[at]!)) continue;
-				if (fact.relation === Relation.less) max = Math.min(max, otherMax - 1);
-				else if (fact.relation === Relation.lessEqual) max = Math.min(max, otherMax);
-				else if (fact.relation === Relation.greater) min = Math.max(min, otherMin + 1);
-				else if (fact.relation === Relation.greaterEqual) min = Math.max(min, otherMin);
-				else {
-					min = Math.max(min, otherMin);
-					max = Math.min(max, otherMax);
-				}
+		for (let fact = factStart[value]!; fact < end; fact++) {
+			work.visits++;
+			if (!comparesInt32(fact)) continue;
+			const other = factOthers[fact]!;
+			const otherMin = low[other]!;
+			const otherMax = high[other]!;
+			if (otherMin > otherMax && other > reached) continue;
+			if (!dominates(tree!, factBlocks[fact]!, block[at]!)) continue;
+			const relation = factRelations[fact]!;
+			if (relation === Relation.less) max = Math.min(max, otherMax - 1);
+			else if (relation === Relation.lessEqual) max = Math.min(max, otherMax);
+			else if (relation === Relation.greater) min = Math.max(min, otherMin + 1);
+			else if (relation === Relation.greaterEqual) min = Math.max(min, otherMin);
+			else {
+				min = Math.max(min, otherMin);
+				max = Math.min(max, otherMax);
 			}
 		}
 		boundMin = min;
@@ -1081,7 +1243,9 @@ export function analyzeInt32(
 			low[index] = exactMin;
 			high[index] = exactMax;
 			revisitReaders(index);
-			for (const fact of facts.get(index) ?? []) revisitReaders(fact.other, fact.block);
+			for (let fact = factStart[index]!; fact < factStart[index + 1]!; fact++)
+				if (comparesInt32(fact) && ir.op[factOthers[fact]!] !== Op.Number)
+					revisitReaders(factOthers[fact]!, factBlocks[fact]);
 			if (unpaid && !narrows) return;
 		}
 	};
@@ -1224,13 +1388,6 @@ export const Relation = {
 } as const;
 export type Relation = (typeof Relation)[keyof typeof Relation];
 
-interface BranchFact {
-	/** The fact holds in the blocks this block dominates. */
-	readonly block: number;
-	readonly relation: Relation;
-	readonly other: number;
-}
-
 /** Per relation: what it says about the other operand. */
 export const mirrored: ReadonlyArray<Relation> = [
 	Relation.greater,
@@ -1240,58 +1397,347 @@ export const mirrored: ReadonlyArray<Relation> = [
 	Relation.equal,
 ];
 
+/** What a fact has for a relation when it compares its value with nothing. */
+export const NO_RELATION = 0xff;
+
 /**
- * How many facts are kept about one value, so that reading its bounds takes the same time
- * however often the function compares it.
+ * What the branches of a family prove. A branch proves its condition in the block it leads to
+ * if that has no other way in, and so in every block which that one dominates. Neither guesses
+ * nor kinds decide any of it, so it holds in each version of the body.
+ *
+ * The solve of the types, `analyzeInt32`, `leastCounts`, the checks of loops and the walk that
+ * reuses values all read this one. An edge, a test, a literal in one or the condition of a
+ * branch that changes ends it.
+ */
+export interface Proofs {
+	/**
+	 * Per block: the test that the only way in answered, as twice its operation, plus one if it
+	 * was truthy. Or -1. A test is never a `Not`, which only turns the answer around.
+	 */
+	readonly conditions: Int32Array;
+	/** Per value: where the facts about it start, those from outer branches first. */
+	readonly factStart: Int32Array;
+	readonly factValues: Int32Array;
+	/** The block that each holds in, with all that this dominates. */
+	readonly factBlocks: Int32Array;
+	/** The test it comes from, as in `conditions`. */
+	readonly factTests: Int32Array;
+	/** The kinds that the value may have left there. */
+	readonly factKinds: Uint8Array;
+	/**
+	 * The `Relation` of the value to that in `factOthers`, or `NO_RELATION`. It is one between
+	 * Numbers that aren't NaN: whoever reads it has to know that both are.
+	 */
+	readonly factRelations: Uint8Array;
+	readonly factOthers: Int32Array;
+	/** Whether any fact is about kinds. */
+	readonly testsKinds: boolean;
+}
+
+/** For a family without a branch. Reading a fact or a condition from it finds none. */
+const NO_PROOFS: Proofs = {
+	conditions: new Int32Array(),
+	factStart: new Int32Array(),
+	factValues: new Int32Array(),
+	factBlocks: new Int32Array(),
+	factTests: new Int32Array(),
+	factKinds: new Uint8Array(),
+	factRelations: new Uint8Array(),
+	factOthers: new Int32Array(),
+	testsKinds: false,
+};
+
+/**
+ * How many facts are kept about one value, so that reading it takes the same time however
+ * often the function tests it.
  */
 const FACTS_PER_VALUE = 16;
 
-/**
- * What branches on int32 comparisons say about their operands, per value. A constant has
- * none, as its bounds are known. A fact is kept about both operands or about neither: when
- * the bounds of one change, its facts lead to what reads the other.
- */
-function branchFacts(
+export function findProofs(
 	ir: FamilyIr,
-	{ predecessorStart }: PredecessorIndex,
-	int32: Uint8Array,
-): Map<number, Array<BranchFact>> {
-	const facts = new Map<number, Array<BranchFact>>();
-	const add = (
-		target: number,
-		left: number,
-		right: number,
-		relation: Relation | undefined,
-	) => {
-		if (
-			relation === undefined ||
-			predecessorStart[target + 1]! - predecessorStart[target]! !== 1
-		)
+	analysis: Pick<FamilyAnalysis, "predecessors">,
+	alloc: Allocator,
+	cost: { visits: number; bytes: number },
+): Proofs {
+	const endOf = (block: number) => ir.blockStart[block + 1]! - 1;
+	cost.visits += ir.blocks;
+	let first = 0;
+	while (first < ir.blocks && ir.op[endOf(first)] !== Op.Branch) first++;
+	if (first === ir.blocks) return NO_PROOFS;
+	const { predecessorStart } = analysis.predecessors;
+	const conditions = alloc.int32(ir.blocks).fill(-1);
+	const factStart = alloc.int32(ir.length + 1);
+	const found: Array<{
+		readonly value: number;
+		readonly block: number;
+		readonly test: number;
+		readonly kinds: number;
+		readonly relation: number;
+		readonly other: number;
+	}> = [];
+	const hasRoom = (value: number) => factStart[value]! < FACTS_PER_VALUE;
+	const isLiteral = (value: number) => literalKinds(ir.op[value]!) !== 0;
+	const add = (fact: (typeof found)[number]) => {
+		if (isLiteral(fact.value) || !hasRoom(fact.value)) return;
+		factStart[fact.value]!++;
+		found.push(fact);
+	};
+	// A suspension between a test and its branch saves the answer and not what it was about, so
+	// `lowerSuspensions` would take back these kinds after a caller was told of them.
+	const mayForget = hasFamilyFlag(ir, FamilyFlag.await);
+	const prove = (tested: number, holds: boolean, from: number, block: number) => {
+		const test = 2 * tested + Number(holds);
+		conditions[block] = test;
+		const isKept = !mayForget || tested >= ir.blockStart[from]!;
+		const asked = isKept ? kindTestOf(ir, tested) : undefined;
+		const kinds = holds ? asked?.holds : asked?.fails;
+		const compared = relationOf(ir, tested, holds);
+		const isCompared =
+			compared !== undefined &&
+			(asked?.value === compared.left || asked?.value === compared.right);
+		if (asked !== undefined && kinds !== ANY && !isCompared)
+			add({
+				value: asked.value,
+				block,
+				test,
+				kinds: kinds!,
+				relation: NO_RELATION,
+				other: -1,
+			});
+		if (compared === undefined) return;
+		const { left, right, relation } = compared;
+		// About both or neither: when the bounds of one change, its facts lead to who reads the
+		// other.
+		if (!(isLiteral(left) || hasRoom(left)) || !(isLiteral(right) || hasRoom(right)))
 			return;
-		const ofLeft = listOf(left);
-		const ofRight = listOf(right);
-		if (Math.max(ofLeft?.length ?? 0, ofRight?.length ?? 0) === FACTS_PER_VALUE) return;
-		ofLeft?.push({ block: target, relation, other: right });
-		ofRight?.push({ block: target, relation: mirrored[relation]!, other: left });
+		for (const [value, other, own] of [
+			[left, right, relation],
+			[right, left, mirrored[relation]!],
+		] as const)
+			add({
+				value,
+				block,
+				test,
+				kinds: asked?.value === value ? kinds! : ANY,
+				relation: own,
+				other,
+			});
 	};
-	const listOf = (value: number) => {
-		if (ir.op[value] === Op.Number) return undefined;
-		return facts.get(value) ?? facts.set(value, []).get(value)!;
-	};
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
+	for (let block = first; block < ir.blocks; block++) {
+		const last = endOf(block);
 		if (ir.op[last] !== Op.Branch) continue;
-		const condition = ir.a[last]!;
-		const left = ir.a[condition]!;
-		const right = ir.b[condition]!;
-		if (!isComparison(ir.op[condition]!) || int32[left] === 0 || int32[right] === 0)
-			continue;
-		// Int32 operands are never NaN, so a false comparison means its converse.
-		const [whenTrue, whenFalse] = relations(ir.op[condition]!);
-		add(ir.b[last]!, left, right, whenTrue);
-		add(ir.c[last]!, left, right, whenFalse);
+		let test = ir.a[last]!;
+		let holds = true;
+		for (; ir.op[test] === Op.Not; test = ir.a[test]!) holds = !holds;
+		for (const [target, isTruthy] of [
+			[ir.b[last]!, holds],
+			[ir.c[last]!, !holds],
+		] as const)
+			if (predecessorStart[target + 1]! - predecessorStart[target]! === 1)
+				prove(test, isTruthy, block, target);
 	}
-	return facts;
+	cost.visits += ir.blocks - first + 2 * found.length;
+	cost.bytes += conditions.byteLength + factStart.byteLength;
+	if (found.length === 0) return { ...NO_PROOFS, conditions };
+	const proofs: Proofs = {
+		conditions,
+		factStart,
+		factValues: alloc.int32(found.length),
+		factBlocks: alloc.int32(found.length),
+		factTests: alloc.int32(found.length),
+		factKinds: alloc.uint8(found.length),
+		factRelations: alloc.uint8(found.length),
+		factOthers: alloc.int32(found.length),
+		testsKinds: found.some(({ kinds }) => kinds !== ANY),
+	};
+	// First where the facts of each value end, and from the last fact on where they start.
+	for (let value = 1; value <= ir.length; value++)
+		factStart[value]! += factStart[value - 1]!;
+	for (const fact of found.toReversed()) {
+		const at = --factStart[fact.value]!;
+		proofs.factValues[at] = fact.value;
+		proofs.factBlocks[at] = fact.block;
+		proofs.factTests[at] = fact.test;
+		proofs.factKinds[at] = fact.kinds;
+		proofs.factRelations[at] = fact.relation;
+		proofs.factOthers[at] = fact.other;
+	}
+	cost.visits += ir.length;
+	cost.bytes += 18 * found.length;
+	return proofs;
+}
+
+/**
+ * Whether `findProofs` still makes the same of what operation `index` gives, after a rewrite
+ * that left alone which values it reads.
+ */
+export function provesSame(from: FamilyIr, to: FamilyIr, index: number): boolean {
+	const before = from.op[index]!;
+	const after = to.op[index]!;
+	return (
+		!isAsked(before) &&
+		!isAsked(after) &&
+		opcodeResultKinds(before) === opcodeResultKinds(after)
+	);
+}
+
+/** Whether more of an operation than the kinds it always gives decides what a branch proves. */
+function isAsked(op: number): boolean {
+	switch (op) {
+		case Op.Branch:
+		case Op.Not:
+		case Op.TypeOf:
+		case Op.TypeofIs:
+		case Op.IsNullish:
+		case Op.IsCallee:
+		case Op.UnitEq:
+		case Op.UnitNe:
+		case Op.Int32Of:
+		case Op.BuiltinCall:
+		case Op.Await:
+			return true;
+		default:
+			return isComparison(op) || literalKinds(op) !== 0;
+	}
+}
+
+/** The kinds of a literal that a program can compare with, or 0 for any other operation. */
+function literalKinds(op: number): number {
+	return isConstant(op) || op === Op.String ? opcodeResultKinds(op) : 0;
+}
+
+/** A value whose kinds a test asks for, with those left when it is truthy and when it isn't. */
+interface KindTest {
+	readonly value: number;
+	readonly holds: number;
+	readonly fails: number;
+}
+
+const NOT_NULLISH = ANY & ~NULLISH;
+
+function negated({ value, holds, fails }: KindTest): KindTest {
+	return { value, holds: fails, fails: holds };
+}
+
+/** What `test`, the condition of a branch, says about the kinds of a value. */
+function kindTestOf(ir: FamilyIr, test: number): KindTest | undefined {
+	const op = ir.op[test]!;
+	const a = ir.a[test]!;
+	const b = ir.b[test]!;
+	switch (op) {
+		case Op.IsNullish:
+			return { value: a, holds: NULLISH, fails: NOT_NULLISH };
+		case Op.TypeofIs: {
+			const asked = typeofTest(a, TYPEOF_ANSWERS[b]!.answer);
+			return asked && (ir.c[test] === 1 ? negated(asked) : asked);
+		}
+		case Op.StrictEq:
+		case Op.Eq:
+			return equalityTest(ir, a, b, op === Op.Eq);
+		case Op.StrictNe:
+		case Op.Ne: {
+			const asked = equalityTest(ir, a, b, op === Op.Ne);
+			return asked && negated(asked);
+		}
+		case Op.UnitEq:
+			return { value: b, holds: Type.string, fails: ANY };
+		case Op.UnitNe:
+			return { value: b, holds: ANY, fails: Type.string };
+		case Op.IsCallee:
+			return { value: b, holds: Type.object, fails: ANY };
+		case Op.BuiltinCall: {
+			const { name, owner } = BUILTINS[a]!;
+			// Those of `Number` are false for anything else, and a Proxy of an Array is an object.
+			const holds =
+				owner === "Number" ? NUMBER : name === "isArray" ? Type.object : undefined;
+			if (holds !== undefined && ir.c[test]! > 0)
+				return { value: ir.operands[b]!, holds, fails: ANY };
+			break;
+		}
+	}
+	if (opcodeResultKinds(op) === Type.boolean) return undefined;
+	// Of the falsy values, `0`, `-0`, `NaN`, `""`, `0n` and `false` have truthy ones beside them.
+	return { value: test, holds: NOT_NULLISH, fails: ANY & ~(Type.object | Type.symbol) };
+}
+
+/**
+ * What comparing `typeof` of a value with `answer` says. Another answer only rules out the
+ * kinds that always give this one: an object can be a function, but null is always "object".
+ */
+function typeofTest(value: number, answer: string): KindTest | undefined {
+	let holds = 0;
+	let others = 0;
+	for (const entry of TYPEOF_ANSWERS)
+		if (entry.answer === answer) holds |= entry.types;
+		else others |= entry.types;
+	// No value gives any other string.
+	return holds === 0 ? undefined : { value, holds, fails: ANY & ~(holds & ~others) };
+}
+
+function equalityTest(
+	ir: FamilyIr,
+	left: number,
+	right: number,
+	isLoose: boolean,
+): KindTest | undefined {
+	const isSecond = literalKinds(ir.op[right]!) !== 0;
+	const literal = isSecond ? right : left;
+	const value = isSecond ? left : right;
+	const kinds = literalKinds(ir.op[literal]!);
+	if (kinds === 0) return undefined;
+	if (ir.op[value] === Op.TypeOf && ir.op[literal] === Op.String)
+		return typeofTest(ir.a[value]!, ir.names[ir.a[literal]!]!);
+	const isNullish = (kinds & NULLISH) !== 0;
+	if (isLoose && isNullish) return { value, holds: NULLISH, fails: NOT_NULLISH };
+	// Any other primitive may be what the value converts to, which these never do.
+	if (isLoose) return { value, holds: NOT_NULLISH & ~Type.symbol, fails: ANY };
+	// `narrowSwitches` compares this instead of the value itself, which proves as much.
+	if (
+		ir.op[value] === Op.Int32Of &&
+		ir.op[literal] === Op.Number &&
+		ir.constants[ir.a[literal]!] !== NO_INT32
+	)
+		return { value: ir.a[value]!, holds: NUMBER, fails: ANY };
+	// Only the literals that are all there is of their kind leave out that kind.
+	return { value, holds: kinds, fails: isNullish ? ANY & ~kinds : ANY };
+}
+
+/** How the operands of a comparison relate once it held or failed, if both can be Numbers. */
+function relationOf(ir: FamilyIr, test: number, holds: boolean) {
+	if (!isComparison(ir.op[test]!)) return undefined;
+	const [whenTrue, whenFalse] = relations(ir.op[test]!);
+	const relation = holds ? whenTrue : whenFalse;
+	const left = ir.a[test]!;
+	const right = ir.b[test]!;
+	const canBeNumber = (value: number) => {
+		const kinds = opcodeResultKinds(ir.op[value]!);
+		return kinds === 0 || (kinds & NUMBER) !== 0;
+	};
+	return relation === undefined || !canBeNumber(left) || !canBeNumber(right)
+		? undefined
+		: { left, right, relation };
+}
+
+/**
+ * Which of its `kinds` a value can have in `block`, by the branches that lead there. None are
+ * left in code that can't run.
+ */
+export function kindsIn(
+	analysis: Pick<FamilyAnalysis, "proofs" | "dominators">,
+	value: number,
+	kinds: number,
+	block: number,
+): number {
+	const { factStart, factBlocks, factKinds } = analysis.proofs;
+	const end = factStart[value + 1]!;
+	let left = kinds;
+	for (let fact = factStart[value]!; fact < end; fact++)
+		if (
+			(left & ~factKinds[fact]!) !== 0 &&
+			dominates(analysis.dominators, factBlocks[fact]!, block)
+		)
+			left &= factKinds[fact]!;
+	return left;
 }
 
 /**
@@ -1324,46 +1770,33 @@ export interface CountFact {
 
 /**
  * What the branches on `length`, a value that is never negative, say about the least it can
- * be: those on whether it is zero and on how it compares with a constant.
+ * be: those on whether it is zero and on how it compares with an integer. It is no NaN either,
+ * so that is all these relations need.
  */
 export function leastCounts(
 	ir: FamilyIr,
-	{ uses, predecessors }: Pick<FamilyAnalysis, "uses" | "predecessors">,
+	{ proofs }: Pick<FamilyAnalysis, "proofs">,
 	length: number,
 ): Array<CountFact> {
-	const { predecessorStart } = predecessors;
-	const { users, userStart } = uses;
-	const facts: Array<CountFact> = [];
-	const add = (block: number, count: number) => {
-		if (
-			count > 0 &&
-			facts.length < FACTS_PER_VALUE &&
-			predecessorStart[block + 1]! - predecessorStart[block]! === 1
-		)
-			facts.push({ block, count });
-	};
-	for (let at = userStart[length]!; at < userStart[length + 1]!; at++) {
-		const test = users[at]!;
-		if (ir.op[test] === Op.Branch) add(ir.b[test]!, 1);
-		if (!isComparison(ir.op[test]!)) continue;
-		const onLeft = ir.a[test] === length;
-		const other = onLeft ? ir.b[test]! : ir.a[test]!;
-		if (ir.op[other] !== Op.Number) continue;
+	const { factStart, factBlocks, factTests, factRelations, factOthers } = proofs;
+	const counts: Array<CountFact> = [];
+	const leastOf = (fact: number): number => {
+		if (factTests[fact] === 2 * length + 1) return 1;
+		const relation = factRelations[fact]!;
+		const other = factOthers[fact]!;
+		if (relation === NO_RELATION || ir.op[other] !== Op.Number) return 0;
 		const constant = ir.constants[ir.a[other]!]!;
-		if (!Number.isInteger(constant)) continue;
-		const counts = relations(ir.op[test]!).map((relation) => {
-			const own = relation === undefined || onLeft ? relation : mirrored[relation];
-			if (own === Relation.greater) return constant + 1;
-			return own === Relation.greaterEqual || own === Relation.equal ? constant : 0;
-		});
-		for (let next = userStart[test]!; next < userStart[test + 1]!; next++) {
-			const branch = users[next]!;
-			if (ir.op[branch] !== Op.Branch) continue;
-			add(ir.b[branch]!, counts[0]!);
-			add(ir.c[branch]!, counts[1]!);
-		}
+		if (!Number.isInteger(constant)) return 0;
+		if (relation === Relation.greater) return constant + 1;
+		return relation === Relation.greaterEqual || relation === Relation.equal
+			? constant
+			: 0;
+	};
+	for (let fact = factStart[length]!; fact < factStart[length + 1]!; fact++) {
+		const count = leastOf(fact);
+		if (count > 0) counts.push({ block: factBlocks[fact]!, count });
 	}
-	return facts;
+	return counts;
 }
 
 function returnedKinds(ir: FamilyIr, call: number): number {
@@ -1420,52 +1853,42 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 /** The kinds of a value when its operation decides them whatever it reads. */
 export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
 	const kinds = opcodeResultKinds(ir.op[index]!);
-	if (kinds !== 0) return kinds;
+	if (kinds !== 0 && kinds !== ANY) return kinds;
 	return readsKinds(ir, index) ? undefined : typeOf(ir, index, NO_TYPES, false);
 }
 
-/** The kinds of the value that an operation other than a phi or `Restore` makes of `types`. */
+/**
+ * The kinds of the value that an operation other than a phi or `Restore` makes of `types`,
+ * which `places` cuts down to those that its operands have at the operation.
+ */
 export function typeOf(
 	ir: FamilyIr,
 	index: number,
 	types: Uint8Array,
 	speculate: boolean,
+	places?: Pick<Places, "kindsAt">,
 ): number {
 	const op = ir.op[index]!;
 	const kinds = opcodeResultKinds(op);
+	if (kinds === ANY && op === Op.This) return receiverKinds(ir);
 	if (kinds !== 0) return kinds;
-	const left = types[ir.a[index]!]!;
-	const right = types[ir.b[index]!]!;
+	const a = ir.a[index]!;
+	if (isBinary(op))
+		return binaryKinds(
+			op,
+			kindsWhere(places, types, a, index),
+			kindsWhere(places, types, ir.b[index]!, index),
+		);
 	switch (op) {
 		case Op.Runtime: {
-			const result = runtimeResultRule(ir.a[index]!);
+			const result = runtimeResultRule(a);
 			return typeof result === "number"
 				? result
-				: result(types[ir.operands[ir.b[index]!]!]!);
+				: result(kindsWhere(places, types, ir.operands[ir.b[index]!]!, index));
 		}
 		case Op.Neg:
 		case Op.BitNot:
-			return (left & ~NOT_NUMERIC_BIGINT) === 0 ? NUMBER : NUMBER | Type.bigint;
-		case Op.Add:
-			if ((left & ~NUMBER_LIKE) === 0 && (right & ~NUMBER_LIKE) === 0) return NUMBER;
-			// A string on either side makes `+` concatenate whatever the other converts to.
-			if (left === Type.string || right === Type.string) return Type.string;
-			// A BigInt comes from a BigInt operand, or from what an object converts to.
-			return ((left | right) & ~NOT_NUMERIC_BIGINT) === 0
-				? NUMBER | Type.string
-				: NUMBER | Type.string | Type.bigint;
-		case Op.Sub:
-		case Op.Mul:
-		case Op.Div:
-		case Op.Mod:
-		case Op.Pow:
-		case Op.BitAnd:
-		case Op.BitOr:
-		case Op.BitXor:
-		case Op.ShiftLeft:
-		case Op.ShiftRight:
-			// A Number on either side makes a BigInt on the other throw instead.
-			return (left & ~NOT_NUMERIC_BIGINT) === 0 || (right & ~NOT_NUMERIC_BIGINT) === 0
+			return (kindsWhere(places, types, a, index) & ~NOT_NUMERIC_BIGINT) === 0
 				? NUMBER
 				: NUMBER | Type.bigint;
 		case Op.ConstantRead:
@@ -1501,4 +1924,30 @@ export function typeOf(
 		default:
 			return ANY;
 	}
+}
+
+/** The kinds of an arithmetic or bitwise operator other than `>>>`, whose result is a Number. */
+function binaryKinds(op: number, left: number, right: number): number {
+	if (op !== Op.Add)
+		// A Number on either side makes a BigInt on the other throw instead.
+		return (left & ~NOT_NUMERIC_BIGINT) === 0 || (right & ~NOT_NUMERIC_BIGINT) === 0
+			? NUMBER
+			: NUMBER | Type.bigint;
+	if ((left & ~NUMBER_LIKE) === 0 && (right & ~NUMBER_LIKE) === 0) return NUMBER;
+	// A string on either side makes `+` concatenate whatever the other converts to.
+	if (left === Type.string || right === Type.string) return Type.string;
+	// A BigInt comes from a BigInt operand, or from what an object converts to.
+	return ((left | right) & ~NOT_NUMERIC_BIGINT) === 0
+		? NUMBER | Type.string
+		: NUMBER | Type.string | Type.bigint;
+}
+
+/**
+ * The kinds of `this`. Only `new` and `super` run a base constructor, and both make its object
+ * before that, which stays its receiver whatever it returns. A derived one starts without a
+ * receiver, which a read before `super` returns has to find out, and any other function gets
+ * what its caller passes.
+ */
+function receiverKinds(ir: FamilyIr): number {
+	return ir.classConstructor === "base" ? Type.object : ANY;
 }

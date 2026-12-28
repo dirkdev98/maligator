@@ -1,3 +1,4 @@
+import { findOwnData } from "./available.ts";
 import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
@@ -15,7 +16,6 @@ import {
 	indexTakers,
 	indexUses,
 	lacksFamilyFlag,
-	mayThrow,
 	NO_PHIS,
 	NO_SOURCE,
 	observeStructuralSkips,
@@ -39,8 +39,17 @@ import { analyzeLoopChecks, findLoops } from "./loops.ts";
 import type { LoopChecks, Loops } from "./loops.ts";
 import { fresh, Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
-import { analyzeInt32, guessesResults, inferInt32, noWork, solveTypes } from "./types.ts";
-import type { Int32Facts, SolvedTypes, SolverWork } from "./types.ts";
+import {
+	analyzeInt32,
+	findProofs,
+	guessesResults,
+	inferInt32,
+	kindsIn,
+	noWork,
+	provesSame,
+	solveTypes,
+} from "./types.ts";
+import type { Int32Facts, Proofs, SolvedTypes, SolverWork } from "./types.ts";
 import { buildValueFates, buildValueSources } from "./value-answers.ts";
 import type { ValueFates, ValueSources } from "./value-answers.ts";
 import { ANY } from "./value-types.ts";
@@ -63,6 +72,13 @@ interface AnswerTypes {
 	sources: ValueSources;
 	/** What happens to each value. */
 	fates: ValueFates;
+	/** What the branches that lead to a block prove there. */
+	proofs: Proofs;
+	/**
+	 * The named accesses that reach an own, writable data property for certain, increasing. The
+	 * effects of such an access are fewer than those of any other.
+	 */
+	ownData: Int32Array;
 	/** The types that hold whatever `Math` calls return. */
 	types: SolvedTypes;
 	/** The types that hold while every `MathCall` and guarded callee is the one expected. */
@@ -500,6 +516,41 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 			about: (fates, value) => [...fates.of(value)],
 		},
 	},
+	proofs: {
+		build: (analysis, alloc, cost) => findProofs(analysis.ir, analysis, alloc, cost),
+		copy: ({ testsKinds, ...facts }, column) => ({
+			conditions: column(facts.conditions),
+			factStart: column(facts.factStart),
+			factValues: column(facts.factValues),
+			factBlocks: column(facts.factBlocks),
+			factTests: column(facts.factTests),
+			factKinds: column(facts.factKinds),
+			factRelations: column(facts.factRelations),
+			factOthers: column(facts.factOthers),
+			testsKinds,
+		}),
+		// A test that reads another value, and a branch with another test, are as good as new, and
+		// a layout moves the operations that all of it names. Finding them again is one look at
+		// the end of each block.
+		keep(proofs, change) {
+			if (change.reason === "positions") return proofs;
+			if (change.reason !== "values") return undefined;
+			const isSame = (index: number) => provesSame(change.from, change.to, index);
+			return change.changed()?.every(isSame) === true ? proofs : undefined;
+		},
+	},
+	ownData: {
+		build(analysis, alloc, cost) {
+			const accesses = findOwnData(analysis);
+			cost.visits += 2 * analysis.ir.length;
+			cost.bytes += accesses.byteLength;
+			return accesses;
+		},
+		copy: (accesses, column) => column(accesses),
+		// The walk that proves them has a budget and forgets what a block with several ways in may
+		// have changed, so what it finds of a rewritten family doesn't follow from this.
+		keep: keepAll,
+	},
 	types: { build: hasQuota, copy: copyTypes, keep: keepTypes },
 	speculativeTypes: { build: hasQuota, copy: copyTypes, keep: keepTypes },
 	int32: {
@@ -531,21 +582,23 @@ function ruleOf(question: Question): Rule<unknown> {
 }
 
 function copyTypes(solved: SolvedTypes, column: Column): SolvedTypes {
-	const { first, kinds, changed } = solved;
+	const { first, kinds, changed, tested } = solved;
 	const kept = column(first);
 	return {
 		...solved,
 		first: kept,
 		kinds: kinds === first ? kept : kinds && column(kinds),
 		changed: changed && column(changed),
+		tested: column(tested),
 	};
 }
 
 /**
  * Has the types follow a rewrite. What `first` says of an operation follows from that one and
  * those before it, so it holds until one of them changes, and `solveTypes` evaluates only
- * what the changed ones reach. What a loop widens depends on the order in which that goes
- * around, so the finished types only hold while nothing changes at all.
+ * what the changed ones reach. What read a value that a branch tested counts as changed, since
+ * the branch can be gone or the reader elsewhere. What a loop widens depends on the order in
+ * which that goes around, so the finished types only hold while nothing changes at all.
  */
 function keepTypes(solved: SolvedTypes, change: Change): SolvedTypes | undefined {
 	const { reason, from, to, places, alloc } = change;
@@ -554,10 +607,11 @@ function keepTypes(solved: SolvedTypes, change: Change): SolvedTypes | undefined
 	if (changed === undefined) return undefined;
 	if (places === undefined && changed.length === 0) return solved;
 	const pending = [...changed];
-	for (const index of solved.changed ?? []) {
-		const place = places === undefined ? index : places[index]!;
-		if (place >= 0) pending.push(place);
-	}
+	for (const before of [solved.changed ?? [], solved.tested])
+		for (const index of before) {
+			const place = places === undefined ? index : places[index]!;
+			if (place >= 0) pending.push(place);
+		}
 	let { first } = solved;
 	if (places !== undefined) {
 		// A jump that the layout added gives nothing, as any other that this leaves out.
@@ -565,7 +619,13 @@ function keepTypes(solved: SolvedTypes, change: Change): SolvedTypes | undefined
 		for (let index = 0; index < from.length; index++)
 			if (places[index]! >= 0) first[places[index]!] = solved.first[index]!;
 	}
-	return { first, kinds: undefined, revisits: 0, changed: Int32Array.from(pending) };
+	return {
+		first,
+		kinds: undefined,
+		revisits: 0,
+		changed: Int32Array.from(pending),
+		tested: new Int32Array(),
+	};
 }
 
 /** Every field is always there, so the getters below read one hidden class. */
@@ -1251,10 +1311,44 @@ export class FamilyAnalysis {
 		return this.#answers.fates ?? this.#compute("fates");
 	}
 
-	/** The narrowest types that hold without assumptions. */
+	/** What the branches that lead to a block prove there. */
+	get proofs(): Proofs {
+		if (this.#diary !== undefined) this.#requested("proofs");
+		return this.#answers.proofs ?? this.#compute("proofs");
+	}
+
+	/** The named accesses that reach an own, writable data property for certain. */
+	get ownData(): Int32Array {
+		if (this.#diary !== undefined) this.#requested("ownData");
+		return this.#answers.ownData ?? this.#compute("ownData");
+	}
+
+	/**
+	 * Takes an answer that a pass came by on its way, so that nobody has to compute it. It has
+	 * to be the very one that computing it gives, or a program would depend on who compiled it.
+	 */
+	found<Asked extends Exclude<Question, SolvedQuestion>>(
+		question: Asked,
+		answer: AnswerTypes[Asked],
+	): void {
+		this.#assertLive();
+		if (checksAnswers)
+			checkSame(this.ir, question, answer, FamilyAnalysis.#afresh(this.ir).ask(question));
+		(this.#answers as Record<Question, unknown>)[question] = answer;
+	}
+
+	/**
+	 * The narrowest types that hold without assumptions, for a value wherever it is read. What
+	 * represents the value goes by these, and what one block may assume of it by `kindsIn`.
+	 */
 	get types(): Uint8Array {
 		if (this.#diary !== undefined) this.#requested("types");
 		return (this.#answers.types ?? this.#solve("types")).kinds!;
+	}
+
+	/** The kinds that a value can have where an operation in `block` reads it. */
+	kindsIn(value: number, block: number): number {
+		return kindsIn(this, value, this.types[value]!, block);
 	}
 
 	/** Those for code that leaves when a guess about a call fails. */
@@ -1459,18 +1553,4 @@ export function rebasePositions(
 	const placed = familyIr({ ...ir, entry }, { ...ir, position }, ir);
 	FamilyAnalysis.revise(ir, placed, "positions");
 	return placed;
-}
-
-/**
- * The block from which on the value of operation `index` in `block` can be read, or -1 if
- * there is none. A handler does not get the value of the operation that ends a checked
- * block, so that one's home is the block the check continues in.
- */
-export function homeOf(analysis: FamilyAnalysis, index: number, block: number): number {
-	const { ir } = analysis;
-	const last = ir.blockStart[block + 1]! - 1;
-	if (ir.op[last] !== Op.Check || !mayThrow(ir.op[index]!)) return block;
-	const { predecessorStart } = analysis.predecessors;
-	const next = ir.b[last]!;
-	return predecessorStart[next + 1]! - predecessorStart[next]! === 1 ? next : -1;
 }

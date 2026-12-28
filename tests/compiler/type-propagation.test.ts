@@ -157,7 +157,7 @@ describe("a type that arrives late reaches what reads it", () => {
 test.each([
 	[
 		"without a loop",
-		"function f(go, a) { let x = 0; if (a) x = 'b'; go(x, a - 1, a - 2, a - 3); return -x }",
+		"function f(go, a) { let x = 0; if (go()) x = 'b'; go(x, a - 1, a - 2, a - 3); return -x }",
 	],
 	[
 		"when a loop only makes types it started with",
@@ -519,6 +519,8 @@ describe("the bounds of int32 values", () => {
 		["i = 1; i < 2147483647; i += 2", true],
 		["i = -2147483646; i > -2147483648; i += -1", false],
 		["i = -2147483646; i >= -2147483648; i += -1", true],
+		["i = 2147483645; !(i >= 2147483647); i++", false],
+		["i = 2147483645; !(i > 2147483647); i++", true],
 	])("tell whether the counter of a loop leaves int32: %s", (loop, leaves) => {
 		const ir = family(`function f(go) { for (let ${loop}) go(i) }`);
 		expect(stepOverflows(ir)).toBe(leaves);

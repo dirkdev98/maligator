@@ -1,3 +1,4 @@
+import { BUILTINS } from "../../src/compiler/builtins.ts";
 import { dominates, dominatorTree } from "../../src/compiler/dominators.ts";
 import {
 	blockOf,
@@ -19,7 +20,147 @@ import {
 	typeOf,
 } from "../../src/compiler/types.ts";
 import type { Int32Facts } from "../../src/compiler/types.ts";
+import { ANY, NO_INT32, Type, TYPEOF_ANSWERS } from "../../src/compiler/value-types.ts";
 import { expectedRange, expectedStore, storesBits } from "../../src/compiler/views.ts";
+
+/** Values of every kind, among which each test that a program can write has its answers. */
+const SAMPLES: ReadonlyArray<readonly [kind: number, value: unknown]> = [
+	[Type.undefined, undefined],
+	[Type.null, null],
+	[Type.boolean, false],
+	[Type.boolean, true],
+	[Type.number, 0],
+	[Type.number, 1],
+	[Type.number, NaN],
+	[Type.string, ""],
+	[Type.string, "1"],
+	[Type.bigint, 0n],
+	[Type.bigint, 1n],
+	[Type.symbol, Symbol("sample")],
+	[Type.object, { valueOf: () => 0 }],
+	[Type.object, { valueOf: () => 1 }],
+	[Type.object, () => 1],
+];
+
+const LITERALS: ReadonlyMap<number, number> = new Map<number, number>([
+	[Op.Undefined, Type.undefined],
+	[Op.Null, Type.null],
+	[Op.Boolean, Type.boolean],
+	[Op.Number, Type.number],
+	[Op.String, Type.string],
+]);
+
+/** What `test` can give while `value` is `sample` and what it says nothing of is anything. */
+function outcomes(
+	ir: FamilyIr,
+	test: number,
+	value: number,
+	sample: unknown,
+): ReadonlyArray<unknown> {
+	if (test === value) return [sample];
+	const [a, b, c] = [ir.a[test]!, ir.b[test]!, ir.c[test]!];
+	const asks = (op: number) => [a, b].some((operand) => ir.op[operand] === op);
+	const asksTypeof = asks(Op.TypeOf);
+	const literalOf = (operand: number) => ir.constants[ir.a[operand]!]!;
+	const given = (operand: number): ReadonlyArray<unknown> => {
+		const op = ir.op[operand]!;
+		if (operand === value) return [sample];
+		if (op === Op.TypeOf) return given(ir.a[operand]!).map((operand) => typeof operand);
+		// A Number is any int32 or none, and other values are none.
+		if (op === Op.Int32Of)
+			return given(ir.a[operand]!).flatMap((of) =>
+				typeof of === "number"
+					? [literalOf(operand === a ? b : a), NO_INT32]
+					: [NO_INT32],
+			);
+		// Which literal of its kind it is only counts beside these two.
+		if (op === Op.String && asksTypeof) return [ir.names[ir.a[operand]!]];
+		if (op === Op.Number && asks(Op.Int32Of)) return [literalOf(operand)];
+		const kind = LITERALS.get(op);
+		return SAMPLES.filter(([other]) => kind === undefined || other === kind).map(
+			([, operand]) => operand,
+		);
+	};
+	const compared = (compare: (left: unknown, right: unknown) => boolean) =>
+		given(a).flatMap((left) => given(b).map((right) => compare(left, right)));
+	switch (ir.op[test]) {
+		case Op.StrictEq:
+			return compared((left, right) => left === right);
+		case Op.StrictNe:
+			return compared((left, right) => left !== right);
+		case Op.Eq:
+			return compared((left, right) => left == right);
+		case Op.Ne:
+			return compared((left, right) => left != right);
+		case Op.IsNullish:
+			return given(a).map((operand) => operand === undefined || operand === null);
+		case Op.TypeofIs:
+			return given(a).map(
+				(operand) => (typeof operand === TYPEOF_ANSWERS[b]!.answer) !== (c === 1),
+			);
+		case Op.UnitEq:
+		case Op.UnitNe:
+			// Whichever of the strings it is compared with.
+			return given(b).flatMap((operand) => [
+				(ir.op[test] === Op.UnitNe) === (typeof operand !== "string"),
+				ir.op[test] === Op.UnitNe,
+			]);
+		case Op.IsCallee:
+			return given(b).flatMap((operand) => [typeof operand === "function", false]);
+		case Op.BuiltinCall: {
+			const { name, owner } = BUILTINS[a]!;
+			const [operand] = given(ir.operands[b]!);
+			if (owner === "Number") return [typeof operand === "number", false];
+			if (name === "isArray") return [typeof operand === "object" && !!operand, false];
+			break;
+		}
+	}
+	return [true, false];
+}
+
+/**
+ * The kinds that each value can have in a block: those of a sample with which every branch on
+ * the way there could go the way it went. `solveTypes` has a table for this and gets to the
+ * same kinds.
+ */
+export function kindsByPlace(
+	ir: FamilyIr,
+): (kinds: number, value: number, block: number) => number {
+	const { predecessorStart } = indexPredecessors(ir);
+	const tree = dominatorTree(ir);
+	const left: Array<{ value: number; block: number; kinds: number }> = [];
+	for (let at = 0; at < ir.blocks; at++) {
+		const last = ir.blockStart[at + 1]! - 1;
+		if (ir.op[last] !== Op.Branch) continue;
+		let test = ir.a[last]!;
+		let isNegated = false;
+		for (; ir.op[test] === Op.Not; test = ir.a[test]!) isNegated = !isNegated;
+		// What a suspension keeps of a test before it is no more than the answer.
+		if (ir.op.includes(Op.Await) && test < ir.blockStart[at]!) continue;
+		const tested = new Set([test]);
+		forEachValueOperand(ir, test, (value) => {
+			tested.add(value);
+			if (ir.op[value] === Op.TypeOf || ir.op[value] === Op.Int32Of)
+				tested.add(ir.a[value]!);
+		});
+		for (const [block, isTruthy] of [
+			[ir.b[last]!, !isNegated],
+			[ir.c[last]!, isNegated],
+		] as const) {
+			if (predecessorStart[block + 1]! - predecessorStart[block]! !== 1) continue;
+			for (const value of tested) {
+				const kinds = SAMPLES.filter(([, sample]) =>
+					outcomes(ir, test, value, sample).some((given) => !!given === isTruthy),
+				).reduce((all, [kind]) => all | kind, 0);
+				if (kinds !== ANY) left.push({ value, block, kinds });
+			}
+		}
+	}
+	return (kinds, value, block) =>
+		left
+			.filter((fact) => fact.value === value && dominates(tree, fact.block, block))
+			.reduce((all, fact) => all & fact.kinds, kinds);
+}
 
 /**
  * The types of `ir` by evaluating every operation in turn until a whole round changes
@@ -27,21 +168,32 @@ import { expectedRange, expectedStore, storesBits } from "../../src/compiler/vie
  * what a change reaches.
  */
 export function solvedTypes(ir: FamilyIr, speculate = false): Uint8Array {
-	const { phiStart, phiValues } = indexPhis(ir);
-	/** Where the values start that each suspension saves. */
-	const savedBy = new Map<number, number>();
+	const { phiStart, phiValues, phiJumps } = indexPhis(ir);
+	const block = blockOf(ir);
+	const kindsIn = kindsByPlace(ir);
+	const places = {
+		kindsAt: (types: Uint8Array, value: number, reader: number) =>
+			kindsIn(types[value]!, value, block[reader]!),
+	};
+	const suspends = new Map<number, number>();
 	for (const [index, op] of ir.op.entries())
-		if (op === Op.Suspend)
-			savedBy.set(ir.a[index]! >>> Suspension.kindBits, ir.b[index]! + 2);
+		if (op === Op.Suspend) suspends.set(ir.a[index]! >>> Suspension.kindBits, index);
 	const types = new Uint8Array(ir.length);
 	const evaluate = (index: number): number => {
 		if (ir.op[index] === Op.Phi)
 			return phiValues
 				.subarray(phiStart[index], phiStart[index + 1])
-				.reduce((kinds, value) => kinds | types[value]!, 0);
-		if (ir.op[index] === Op.Restore)
-			return types[ir.operands[savedBy.get(ir.c[index]!)! + ir.b[index]!]!]!;
-		return typeOf(ir, index, types, speculate);
+				.reduce(
+					(kinds, value, entry) =>
+						kinds | places.kindsAt(types, value, phiJumps[phiStart[index]! + entry]!),
+					0,
+				);
+		if (ir.op[index] === Op.Restore) {
+			const suspend = suspends.get(ir.c[index]!)!;
+			const saved = ir.operands[ir.b[suspend]! + 2 + ir.b[index]!]!;
+			return places.kindsAt(types, saved, suspend);
+		}
+		return typeOf(ir, index, types, speculate, places);
 	};
 	for (let changed = true; changed;) {
 		changed = false;
@@ -189,12 +341,15 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 	}> = [];
 	for (let at = 0; at < ir.blocks; at++) {
 		const last = ir.blockStart[at + 1]! - 1;
-		const test = ir.a[last]!;
-		if (ir.op[last] !== Op.Branch || !isComparison(ir.op[test]!)) continue;
+		if (ir.op[last] !== Op.Branch) continue;
+		let test = ir.a[last]!;
+		let isNegated = false;
+		for (; ir.op[test] === Op.Not; test = ir.a[test]!) isNegated = !isNegated;
+		if (!isComparison(ir.op[test]!)) continue;
 		const [left, right] = [ir.a[test]!, ir.b[test]!];
 		if (int32[left] === 0 || int32[right] === 0) continue;
 		for (const [way, relation] of relations(ir.op[test]!).entries()) {
-			const target = way === 0 ? ir.b[last]! : ir.c[last]!;
+			const target = (way === 0) === isNegated ? ir.c[last]! : ir.b[last]!;
 			if (relation === undefined) continue;
 			if (predecessorStart[target + 1]! - predecessorStart[target]! !== 1) continue;
 			facts.push(

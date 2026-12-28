@@ -69,6 +69,16 @@ describe("a counter tested against a fixed limit stays within the view", () => {
 		["a step of two", "for (let i = 0; i < n; i += 2) s += v[i]", 0],
 		["a start that is no constant", "for (let i = m; i < n; i++) s += v[i]", 0],
 		["an exit in the body", "for (let i = 0; ; i++) { if (i >= n) break; s += v[i] }", 0],
+		[
+			"the same test negated",
+			"for (let i = 0; ; i++) { if (!(i < n)) break; s += v[i] }",
+			0,
+		],
+		[
+			"a test whose answer something else reads too",
+			"for (let i = 0; ; i++) { const inside = i < n; m(inside); if (!inside) break; s += v[i] }",
+			0,
+		],
 		["a limit it may equal", "for (let i = 0; i <= n; i++) s += v[i]", 1],
 		[
 			"the same, tested for leaving",
@@ -130,6 +140,10 @@ describe("a key the loop does not bound keeps its own bounds check", () => {
 			"for (let i = 0; i < n; i++) { s += v[i]; if (s) n = m }",
 		],
 		["a test for inequality", "for (let i = 0; i !== n; i++) s += v[i]"],
+		[
+			"the way that a negated test leaves by",
+			"for (let i = 0; ; i++) { if (!(i < n)) s += v[i]; else m(i) }",
+		],
 		[
 			"a test in one arm only",
 			"for (let i = 0; i < 9; i++) { if (m < n) s++; s += v[m] }",

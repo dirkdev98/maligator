@@ -1,9 +1,9 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { FamilyFlag, hasLoop, isComparison, lacksFamilyFlag, Op } from "./ir.ts";
+import { FamilyFlag, hasLoop, lacksFamilyFlag, Op } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
-import { mirrored, Relation, relations } from "./types.ts";
+import { Relation } from "./types.ts";
 import { readsViewLength } from "./views.ts";
 
 /**
@@ -65,7 +65,7 @@ function isElementAccess(op: number): boolean {
 	);
 }
 
-function isUpperBound(relation: Relation | undefined): boolean {
+function isUpperBound(relation: number): boolean {
 	return relation === Relation.less || relation === Relation.lessEqual;
 }
 
@@ -273,7 +273,7 @@ export function analyzeLoopChecks(
 	alloc: Allocator = fresh,
 ): LoopChecks {
 	const { ir } = analysis;
-	const { op, a, b, c, length } = ir;
+	const { op, a, b, length } = ir;
 	const proofOf = alloc.int32(length);
 	const header = alloc.int32(MAX_PROOFS);
 	const receiver = alloc.int32(MAX_PROOFS);
@@ -383,36 +383,26 @@ export function analyzeLoopChecks(
 		loop: number,
 		outer: number,
 	): boolean => {
-		const { userStart, users } = analysis.uses;
-		const last = Math.min(userStart[counter + 1]!, userStart[counter]! + MAX_TRIED);
+		const { factStart, factBlocks, factTests, factRelations, factOthers } =
+			analysis.proofs;
 		boundLoop = -1;
-		for (let use = userStart[counter]!; use < last; use++) {
-			const test = users[use]!;
-			if (!isComparison(op[test]!)) continue;
-			const swapped = b[test] === counter;
-			const limit = swapped ? a[test]! : b[test]!;
-			if (limit === counter || !contains(outer, blockOf[test]!)) continue;
-			const branch =
-				userStart[test + 1]! - userStart[test]! === 1 ? users[userStart[test]!]! : -1;
-			if (branch < 0 || op[branch] !== Op.Branch) continue;
-			// A guarded limit and a counter that is an array index are no NaN, so a false
-			// comparison means its converse.
-			const [whenTrue, whenFalse] = relations(op[test]!).map((relation) =>
-				relation !== undefined && swapped ? mirrored[relation] : relation,
-			);
-			const proves = isUpperBound(whenTrue) ? whenTrue : whenFalse;
-			if (!isUpperBound(proves)) continue;
-			const below = proves === whenTrue ? b[branch]! : c[branch]!;
-			if (predecessorStart[below + 1]! - predecessorStart[below]! !== 1) continue;
-			if (!dominates(dominators, below, block)) continue;
+		for (let fact = factStart[counter]!; fact < factStart[counter + 1]!; fact++) {
+			// A guarded limit and a counter that is an array index are no NaN, which is what a
+			// relation asks for.
+			const relation = factRelations[fact]!;
+			if (!isUpperBound(relation)) continue;
+			const limit = factOthers[fact]!;
+			const tested = blockOf[factTests[fact]! >> 1]!;
+			if (limit === counter || !contains(outer, tested)) continue;
+			if (!dominates(dominators, factBlocks[fact]!, block)) continue;
 			// The test keeps the limit alive around this loop, so the guard can read it.
-			const around = commonLoop(loop, blockOf[test]!);
+			const around = commonLoop(loop, tested);
 			if (around < 0) break;
 			if (!isInvariant(limit, around)) continue;
 			if (boundLoop >= 0 && start[around]! <= start[boundLoop]!) continue;
 			boundLoop = around;
 			boundLimit = limit;
-			boundExtra = proves === Relation.less ? 0 : 1;
+			boundExtra = relation === Relation.less ? 0 : 1;
 		}
 		return boundLoop >= 0;
 	};

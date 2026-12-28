@@ -60,6 +60,8 @@ function answersOf(analysis: FamilyAnalysis): Record<string, string | undefined>
 		loops: analysis.loops,
 		loopChecks: analysis.loopChecks,
 		liveness: analysis.liveness,
+		proofs: analysis.proofs,
+		ownData: analysis.ownData,
 		types: analysis.types,
 		speculativeTypes: analysis.speculativeTypes,
 		int32: analysis.int32(revisits),
@@ -219,6 +221,26 @@ describe("a rewrite that says what it changed leaves the answers of a fresh comp
 		expect(report.counters.restarts.speculativeTypes).toBe(1);
 	});
 
+	test("when a branch asks for something else", () => {
+		const ir = family("function f(x) { if (x === 1.5) return x + 1; return x }");
+		const change = withText(ir, 1.5);
+		const fresh = freshAnswers(change.next);
+		expect(fresh.proofs).not.toBe(freshAnswers(ir).proofs);
+		expect(fresh.types).not.toBe(freshAnswers(ir).types);
+		const { answers, report } = rewritten(ir, change);
+		expect(answers).toEqual(fresh);
+		expect(report.questions.proofs.computations).toBe(1);
+	});
+
+	test("which keeps what branches prove when nothing they ask for changed", () => {
+		const ir = family("function f(x) { if (x === 1) return x * 2; return x }");
+		const at = ir.op.indexOf(Op.Mul);
+		const next = { ...ir, op: ir.op.with(at, Op.Div) };
+		const { answers, report } = rewritten(ir, { next, reason: "values", changed: [at] });
+		expect(answers).toEqual(freshAnswers(next));
+		expect(report.questions.proofs.computations).toBe(0);
+	});
+
 	test("which keeps all of them when nothing changed", () => {
 		const ir = family(LOOP);
 		const { answers, report } = rewritten(ir, {
@@ -284,6 +306,45 @@ describe("a new layout", () => {
 			expect(questions[question].computations, question).toBe(1);
 	});
 
+	test("that takes away a test gives what it guarded all of its kinds again", () => {
+		const ir = family(
+			'function f(x) { if (typeof x === "number") return x + 1; return x }',
+		);
+		const kindsOfSum = (of: FamilyIr) =>
+			(JSON.parse(freshAnswers(of).types!) as Record<number, number>)[
+				of.op.indexOf(Op.Add)
+			];
+		expect(kindsOfSum(ir)).toBe(Type.number);
+		const { next } = laidOut(ir, (graph) => {
+			const test = graph.op.indexOf(Op.TypeofIs);
+			graph.op[test] = Op.Not;
+			return graph;
+		});
+		expect(kindsOfSum(next)).not.toBe(Type.number);
+	});
+
+	test("over which another one is made leaves the kinds of a computation from nothing", () => {
+		const ir = family(
+			'function f(x) { if (typeof x === "number") return x + 1; return x }',
+		);
+		const pushed = (graph: Graph) => {
+			graph.op.push(Op.Undefined);
+			for (const column of [graph.a, graph.b, graph.c, graph.position]) column.push(0);
+			graph.blocks[0]!.unshift(graph.op.length - 1);
+			return graph;
+		};
+		const first = FamilyAnalysis.begin(ir, "optimize");
+		expect(first.types).toHaveLength(ir.length);
+		// Nobody asks for the types of the revision in between.
+		const second = first.replace(first.layOut(pushed(toGraph(ir))));
+		const graph = pushed(toGraph(second.ir));
+		graph.op[graph.op.indexOf(Op.TypeofIs)] = Op.Not;
+		const third = second.replace(second.layOut(graph));
+		const types = JSON.stringify(third.types);
+		third.finish();
+		expect(types).toBe(freshAnswers(third.ir).types);
+	});
+
 	test("finds what the graph changed when nobody says so", () => {
 		const { next } = laidOut(family(LOOP), (graph) => {
 			const at = graph.op.findIndex(
@@ -319,6 +380,14 @@ describe("a rewrite that leaves out what it changed is refused", () => {
 		["an operand", claim(withOtherOperand, { reason: "values" }), "uses"],
 		["what a jump passes", claim(withOtherStart, { reason: "operands" }), "phis"],
 		["anything at all", claim(withOtherOperand, { reason: "positions" }), "uses"],
+		[
+			"what a branch asks",
+			() => {
+				const ir = family("function f(x) { if (x === 1.5) return x + 1; return x }");
+				return rewritten(ir, { ...withText(ir, 1.5), changed: [] });
+			},
+			"proofs",
+		],
 	])("%s", (_, run, question) => {
 		expect(run).toThrow(`f: what a rewrite kept of ${question} no longer holds`);
 	});
@@ -388,6 +457,57 @@ describe("bounds that an earlier consumer left cost a later one what finding the
 		};
 		expect(computed(PLENTY)).toEqual([0, 0]);
 		expect(computed(0)).toEqual([0, 1]);
+	});
+});
+
+describe("the accesses that reach an own data property", () => {
+	/** The names that `f` reads and writes in one of those, in order. */
+	const ownIn = (ir: FamilyIr, consumer: "optimize" | "arm64" = "arm64") => {
+		const analysis = FamilyAnalysis.begin(ir, consumer);
+		const names = Array.from(analysis.ownData, (index) => ir.names[ir.b[index]!]);
+		analysis.finish();
+		return names;
+	};
+
+	test.each([
+		["one that a literal has", "const p = { a: 1 }; p.a = x; g(p)", ["a"]],
+		[
+			"one that every object there has",
+			"const p = x ? { a: 1 } : { b: 2, a: 3 }; p.a = x; g(p)",
+			["a"],
+		],
+		["none that it doesn't have", "const p = { a: x }; p.b = x; g(p)", []],
+		["none that is an accessor", "const p = { get a() { return x } }; p.a = x; g(p)", []],
+		["none once other code had the object", "const p = { a: x }; g(p); p.a = x", []],
+		["none once other code ran", "const p = { a: x }; g(1); p.a = x; g(p)", []],
+		["none of an object from elsewhere", "x.a = 1; g(x.a)", []],
+	])("are %s", (_, body, names) => {
+		expect(ownIn(family(`function f(x, g) { ${body}; return g }`))).toEqual(names);
+	});
+
+	const SOURCE = "function f(x, g) { const p = { a: 1 }; p.a = x; g(p); return x }";
+
+	test("go from the pass that proves them to code generation", () => {
+		const reports = observed(() => {
+			const ir = analyzeModule("main.js", "dependency", SOURCE, {
+				digest: sha256,
+			}).family("f");
+			expect(ownIn(ir)).toEqual(["a"]);
+		});
+		expect(reports.at(-1)!.consumer).toBe("arm64");
+		expect(reports.at(-1)!.questions.ownData).toMatchObject({ computations: 0 });
+	});
+
+	test("are found again after a rewrite", () => {
+		const ir = family(SOURCE);
+		const global = numberIn(ir, 1);
+		const { answers, report } = rewritten(ir, {
+			next: { ...ir, constants: ir.constants.with(ir.a[global]!, 2) },
+			reason: "values",
+			changed: [global],
+		});
+		expect(answers!.ownData).toBe(freshAnswers(ir).ownData);
+		expect(report.questions.ownData.computations).toBe(1);
 	});
 });
 

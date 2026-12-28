@@ -1,21 +1,28 @@
-import { homeOf } from "./analysis.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { isPure } from "./effects.ts";
+import { effectsOf, isPure } from "./effects.ts";
+import type { EffectFacts } from "./effects.ts";
 import { MODULE_BODY } from "./graph.ts";
 import {
 	cellSlot,
 	equalityImmediate,
 	FamilyFlag,
 	hasFamilyFlag,
+	hasLiterals,
 	isBinary,
 	isComparison,
+	isConstant,
 	isFilledCell,
 	isSettledCell,
+	mayThrow,
 	Op,
+	toGraph,
 } from "./ir.ts";
 import type { Graph } from "./ir.ts";
 import { Effect, RUNTIME, runtime } from "./runtime-operations.ts";
+import { kindsByOperation, kindsIn } from "./types.ts";
+import { onlyRefusesNullish } from "./value-answers.ts";
+import { NULLISH, PRIMITIVE, Type } from "./value-types.ts";
 
 /** Which edge of its final `Branch` a block always takes. */
 export const Taken = { either: 0, truthy: 1, falsy: 2 } as const;
@@ -34,8 +41,120 @@ export interface Rewriting {
 	/** What an operation's value was replaced by, or the operation itself. */
 	readonly find: (value: number) => number;
 	replace(value: number, by: number): void;
-	setConstant(at: number, value: boolean): void;
-	effectsOf(index: number, isOwnData: boolean): number;
+}
+
+/**
+ * The block from which on the value of operation `index` in `block` can be read, or -1 if
+ * there is none. A handler does not get the value of the operation that ends a checked
+ * block, so that one's home is the block the check continues in.
+ */
+export function homeOf(analysis: FamilyAnalysis, index: number, block: number): number {
+	const { ir } = analysis;
+	const last = ir.blockStart[block + 1]! - 1;
+	if (ir.op[last] !== Op.Check || !mayThrow(ir.op[index]!)) return block;
+	const { predecessorStart } = analysis.predecessors;
+	const next = ir.b[last]!;
+	return predecessorStart[next + 1]! - predecessorStart[next]! === 1 ? next : -1;
+}
+
+/**
+ * Whether converting `value` in `block` neither runs code nor throws. Most operations decide
+ * that alone, so a function whose conversions read only those needs no solve.
+ */
+export function convertsSilently(
+	analysis: FamilyAnalysis,
+	value: number,
+	block: number,
+): boolean {
+	const kinds = kindsByOperation(analysis.ir, value) ?? analysis.types[value]!;
+	return (
+		(kinds & ~PRIMITIVE) === 0 ||
+		(kindsIn(analysis, value, kinds, block) & ~PRIMITIVE) === 0
+	);
+}
+
+// Match the native string index limit and Number formatter's buffer.
+export const MAX_STRING_LENGTH = 0x7fff_ffff;
+const MAX_NUMBER_TEXT_LENGTH = 32;
+const TEMPLATE_LENGTH = runtime("templateLength");
+const TEMPLATE_PART = runtime("templatePart");
+
+/**
+ * The lengths of template prefixes that can't get past the limit, which then need no check. A
+ * numeric substitution needs none if all parts before it are bounded.
+ */
+function boundedTemplates(analysis: FamilyAnalysis, graph: Graph): ReadonlySet<number> {
+	const { ir, blockOf } = analysis;
+	const bounds = new Map<number, number>();
+	const textOf = (value: number): string | undefined => {
+		const a = graph.a[value]!;
+		switch (graph.op[value]) {
+			case Op.Number:
+				return String(graph.constants[a]);
+			case Op.String:
+				return graph.names[a];
+			case Op.Boolean:
+				return String(a === 1);
+			case Op.Undefined:
+				return "undefined";
+			case Op.Null:
+				return "null";
+		}
+		return undefined;
+	};
+	const numberOf = (value: number) =>
+		graph.op[value] === Op.Number ? graph.constants[graph.a[value]!] : undefined;
+	const searched = hasFamilyFlag(ir, FamilyFlag.runtime) ? ir.length : 0;
+	for (let index = 0; index < searched; index++) {
+		if (graph.op[index] !== Op.Runtime || graph.a[index] !== TEMPLATE_LENGTH) continue;
+		const start = graph.b[index]!;
+		const prefix = graph.operands[start]!;
+		const part = graph.operands[start + 1]!;
+		const quasi = numberOf(graph.operands[start + 2]!);
+		const before = numberOf(prefix) ?? bounds.get(prefix);
+		if (before === undefined || quasi === undefined) continue;
+		const source =
+			ir.op[part] === Op.Runtime && ir.a[part] === TEMPLATE_PART
+				? ir.operands[ir.b[part]!]!
+				: part;
+		const added =
+			textOf(part)?.length ??
+			(analysis.kindsIn(source, blockOf[index]!) === Type.number
+				? MAX_NUMBER_TEXT_LENGTH
+				: MAX_STRING_LENGTH);
+		const bound = before + added + quasi;
+		if (bound <= MAX_STRING_LENGTH) bounds.set(index, bound);
+	}
+	return new Set(bounds.keys());
+}
+
+/**
+ * What each operation of `graph` does, by the kinds that its operands have where it is. They
+ * are those of the revision, which rewriting an operand to the same value leaves right.
+ */
+function effectsWhere(
+	analysis: FamilyAnalysis,
+	graph: Graph,
+): (index: number, isOwnData: boolean) => number {
+	const { ir, blockOf } = analysis;
+	const bounded = boundedTemplates(analysis, graph);
+	let block = 0;
+	const facts: EffectFacts = {
+		isPrimitive: (value) =>
+			isConstant(graph.op[value]!) ||
+			graph.op[value] === Op.String ||
+			convertsSilently(analysis, value, block),
+		mayBeString: (value) => (analysis.kindsIn(value, block) & Type.string) !== 0,
+	};
+	const ownDataFacts: EffectFacts = { ...facts, isOwnData: () => true };
+	const refusesNothing = (index: number) =>
+		onlyRefusesNullish(ir, index) &&
+		(analysis.kindsIn(ir.operands[ir.b[index]!]!, block) & NULLISH) === 0;
+	return (index, isOwnData) => {
+		block = blockOf[index]!;
+		if (bounded.has(index) || refusesNothing(index)) return 0;
+		return effectsOf(graph, index, isOwnData ? ownDataFacts : facts);
+	};
 }
 
 /** Kinds of key besides the operation codes, which key the values of operations. */
@@ -135,11 +254,19 @@ function accessesName(op: number): boolean {
  * Every change takes the next tick. A block whose predecessors ended with different
  * ticks, or that a later block enters again, counts as a change of its own, so a fact
  * holds exactly when nothing newer changed what it says.
+ *
+ * What a branch proved comes from `Proofs`, which knows a test by its operation. The walk adds
+ * that tests of equal values have equal answers, and that a test may be the negation of another.
+ *
+ * Returns the named accesses that reach an own, writable data property for certain, in order.
  */
-export function reuseAvailableValues(rewriting: Rewriting): void {
+export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number> {
 	const { analysis, graph, executable, taken, effects, find } = rewriting;
 	const { ir, scratch, predecessors: edges } = analysis;
 	const { predecessorStart, predecessors } = edges;
+	const { conditions } = analysis.proofs;
+	const effectsAt = effectsWhere(analysis, graph);
+	const ownData: Array<number> = [];
 
 	// Keys, interned so that equal ones share a number. Zero means none.
 	let size = 64;
@@ -234,8 +361,6 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		}
 		return 0;
 	};
-	const entries = (block: number) =>
-		predecessorStart[block + 1]! - predecessorStart[block]!;
 	/** The key for the truth of `condition`, and whether it states the opposite. */
 	let opposite = false;
 	const truthKey = (condition: number): number => {
@@ -256,6 +381,14 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			key = intern(kind, keyA[key]!, keyB[key]! - 1);
 		}
 		return intern(Key.truth, key, 0);
+	};
+	/** Has the answer hold that the only way into `block` gave a test, unless it was known. */
+	const learnCondition = (block: number) => {
+		const condition = conditions[block] ?? -1;
+		if (condition < 0) return;
+		if (taken[predecessors[predecessorStart[block]!]!] !== Taken.either) return;
+		const key = truthKey(condition >> 1);
+		learn(key, (condition & 1) === Number(opposite) ? FALSY : TRUTHY, block);
 	};
 	const truthOf = (condition: number, block: number): boolean | undefined => {
 		const value = find(condition);
@@ -458,7 +591,10 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		) {
 			const truth = truthOf(index, block);
 			if (truth !== undefined) {
-				rewriting.setConstant(index, truth);
+				graph.op[index] = Op.Boolean;
+				graph.a[index] = Number(truth);
+				graph.b[index] = 0;
+				graph.c[index] = 0;
 				valueKey[index] = 0;
 				return;
 			}
@@ -526,6 +662,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			executable[block] = 0;
 			continue;
 		}
+		learnCondition(block);
 		const last = ir.blockStart[block + 1]! - 1;
 		for (let index = ir.blockStart[block]!; index < last; index++) {
 			if (find(index) !== index) continue;
@@ -548,8 +685,10 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 				if (readCell(index, block)) continue;
 			} else if (op === Op.ModuleInitialize || op === Op.ModuleAssign)
 				writeCell(index, block);
-			else if (accessesName(op)) own = access(index, block);
-			else if (
+			else if (accessesName(op)) {
+				own = access(index, block);
+				if (own) ownData.push(index);
+			} else if (
 				op === Op.Runtime &&
 				GIVES_PRIVATE[graph.a[index]!] === 1 &&
 				accessPrivate(index, block)
@@ -557,7 +696,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 				effects[index] = 0;
 				continue;
 			}
-			const found = rewriting.effectsOf(index, own);
+			const found = effectsAt(index, own);
 			effects[index] = found;
 			if (
 				(found & Effect.reenters) !== 0 ||
@@ -570,22 +709,40 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			} else if (isPure(op)) compute(index, block);
 			else if (op === Op.Object) learnLiteral(index, block);
 		}
-		if (ir.op[last] === Op.Branch) {
-			const condition = graph.a[last]!;
-			if (taken[block] === Taken.either) {
-				const truth = truthOf(condition, block);
-				if (truth !== undefined) {
-					taken[block] = truth ? Taken.truthy : Taken.falsy;
-					cut = true;
-				} else if (ir.b[last] !== ir.c[last]) {
-					const key = truthKey(condition);
-					const whenTaken = opposite ? FALSY : TRUTHY;
-					const otherwise = opposite ? TRUTHY : FALSY;
-					if (entries(ir.b[last]!) === 1) learn(key, whenTaken, ir.b[last]!);
-					if (entries(ir.c[last]!) === 1) learn(key, otherwise, ir.c[last]!);
-				}
+		if (ir.op[last] === Op.Branch && taken[block] === Taken.either) {
+			const truth = truthOf(graph.a[last]!, block);
+			if (truth !== undefined) {
+				taken[block] = truth ? Taken.truthy : Taken.falsy;
+				cut = true;
 			}
 		}
 		memoryAfter[block] = memory;
 	}
+	return ownData;
+}
+
+/**
+ * The accesses that `reuseAvailableValues` finds in a family as it is. The walk follows a value
+ * through what it would have replaced, so it needs a graph to write in, which nobody else sees.
+ */
+export function findOwnData(analysis: FamilyAnalysis): Int32Array {
+	const { ir } = analysis;
+	if (!hasLiterals(ir) || !ir.op.some(accessesName)) return new Int32Array();
+	const forward = Array.from(ir.op, (_, index) => index);
+	return Int32Array.from(
+		reuseAvailableValues({
+			analysis,
+			graph: toGraph(ir),
+			executable: new Uint8Array(ir.blocks).fill(1),
+			taken: new Uint8Array(ir.blocks),
+			effects: new Uint8Array(ir.length),
+			find(value) {
+				while (forward[value] !== value) value = forward[value]!;
+				return value;
+			},
+			replace(value, by) {
+				forward[value] = by;
+			},
+		}),
+	);
 }
