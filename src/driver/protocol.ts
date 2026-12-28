@@ -1,9 +1,5 @@
 import type { EvalPolicy } from "../build-config-values.ts";
-import type {
-	FamilySummary,
-	ModuleOutline,
-	ModuleShape,
-} from "../compiler/analyzed-module.ts";
+import type { FamilySummary, ModuleOutline } from "../compiler/analyzed-module.ts";
 import type { TargetOptions } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
@@ -11,6 +7,7 @@ import type { FrontendSourceStats } from "../compiler/frontend-profile.ts";
 import type { FileGoal } from "../compiler/frontend/module-goal.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
+import type { ModuleGraphFacts, ModuleLinks } from "../compiler/module-graph.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
 import { sha256 } from "../store/store.ts";
@@ -91,6 +88,12 @@ export function inputsDigest(inputs: FamilyInputs): string {
 	return sha256(JSON.stringify(inputs));
 }
 
+/**
+ * Compiles a module, in as many requests as it takes to find what the module depends on. The
+ * participant parks the module between them: first when a CommonJS module passes on the names
+ * of others, until `commonJS` has those, and then when the module is bound, until `graphFacts`
+ * tells what the graph makes of it. A request that has both from the start is one job.
+ */
 export interface CompileRequest {
 	readonly type: "compile";
 	readonly job: number;
@@ -101,7 +104,13 @@ export interface CompileRequest {
 	readonly ffiModule?: true;
 	readonly sourceBuiltin?: string;
 	readonly script?: "sloppy" | "strict";
-	readonly reachedEarly?: true;
+	/** What the module is placed with. Without it, the reply has the links of the module. */
+	readonly graphFacts?: ModuleGraphFacts;
+	/**
+	 * The job that parked the module. A participant without what that job left compiles the
+	 * module from the start, so a request is complete in itself.
+	 */
+	readonly resumes?: number;
 	readonly digest: string;
 	readonly source: Uint8Array;
 	frontendSource?: string;
@@ -125,11 +134,6 @@ export interface CompileRequest {
 	readonly output: OutputRequest;
 	/** How to restore bodies from an earlier version and save this version for later builds. */
 	readonly resident?: ResidentRequest;
-	/**
-	 * Post the module's shape as soon as it is parsed, before lowering, so the
-	 * coordinator discovers its imports and serves its importers while this job runs.
-	 */
-	readonly reportShape: boolean;
 }
 
 /**
@@ -310,6 +314,9 @@ export type JobReply = (
 			readonly job: number;
 			readonly threadId: number;
 			readonly outline?: ModuleOutline;
+			/** Of a module that waits for `CompileRequest.graphFacts`. */
+			readonly links?: ModuleLinks;
+			/** Of a module that waits for `CompileRequest.commonJS`, or of a scan. */
 			readonly commonJSDiscovery?: {
 				readonly exports: ReadonlyArray<string>;
 				readonly reexports: ReadonlyArray<string>;
@@ -372,12 +379,6 @@ export interface RequestEnvelope {
 	/** Test-only delay before the worker starts the job, to perturb completion order. */
 	readonly delayMs?: number;
 	readonly shareFamilies?: true;
-}
-
-/** A compile job's shape, posted ahead of its reply when the request asks for it. */
-export interface ShapeEnvelope {
-	readonly identity: JobIdentity;
-	readonly shape: ModuleShape;
 }
 
 export interface ReplyEnvelope {

@@ -55,7 +55,7 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 				want: null,
 				facts: {},
 				output: { kind: "native", target },
-				reportShape: false,
+				graphFacts: { reachedEarly: false },
 			};
 			const started = performance.now();
 			const reply = handler.handle(request);

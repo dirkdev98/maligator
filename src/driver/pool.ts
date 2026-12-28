@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { availableParallelism, totalmem } from "node:os";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { helperHost } from "#driver/helper-host";
-import type { ModuleShape } from "../compiler/analyzed-module.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
@@ -35,7 +34,6 @@ import type {
 	ReplyEnvelope,
 	RequestEnvelope,
 	SavedVersion,
-	ShapeEnvelope,
 	WorkerTotals,
 } from "./protocol.ts";
 import type { JobSpan, Trace, WorkerLaunch } from "./trace.ts";
@@ -99,8 +97,8 @@ interface SchedulerOptions {
 	 * Test-only fault: `duplicate-late-reply` goes to every helper; `kill-worker` and
 	 * `exhaust-worker-memory` only to the first one started, so the build has somewhere
 	 * left to retry what it loses. `stop-in-dispatch` stops the whole process with
-	 * SIGSTOP once the first job is posted to a helper, so a test can cancel the build
-	 * while helpers hold work.
+	 * SIGSTOP once a helper has a job whose work a later build can use, which one that only
+	 * opens a module doesn't leave, so a test can cancel the build while helpers hold work.
 	 */
 	readonly fault?: SchedulerFault;
 	/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
@@ -160,6 +158,8 @@ export interface JobPlacement {
 	readonly owner?: number;
 	/** Estimated cost in microseconds, for ordering and for deciding to start helpers. */
 	readonly costUs: number;
+	/** The cost of the job that will go on with the module that this one parks. */
+	readonly laterUs?: number;
 	/** Job whose reply made this one ready, for the dependency chain in the trace. */
 	readonly parent?: number;
 	/** 2 for the retry of a lost job, so a reply of the lost attempt is superseded. */
@@ -169,7 +169,7 @@ export interface JobPlacement {
 /**
  * A job that will not be answered: the helper that ran it, or held its module
  * resident, exited, or no participant is left that may run it. Nothing of the lost
- * attempt has been adopted besides a shape, which depends only on the source bytes.
+ * attempt has been adopted.
  */
 export class LostJob extends Error {
 	constructor(message: string) {
@@ -191,8 +191,6 @@ interface PendingJob {
 	readonly span: MutableSpan;
 	readonly resolve: (result: JobResult) => void;
 	readonly reject: (error: unknown) => void;
-	/** Receives a compile job's shape ahead of its reply, at most once. */
-	onShape: ((shape: ModuleShape) => void) | undefined;
 	participant?: number;
 	lastFamilyOffer?: number;
 }
@@ -287,8 +285,8 @@ const PERTURB_DELAYS_MS = [25, 50, 100, 200];
  * until the build releases them. Unowned jobs go longest first to helpers; the
  * coordinator, when free, takes the oldest one it can finish before any helper runs
  * out of posted work. A participant left without work takes back a job that still
- * waits in a helper's queue. Replies and early shapes are accepted through a ledger keyed
- * by job identity. A running owner can lend ready family misses to idle hands.
+ * waits in a helper's queue. Replies are accepted through a ledger keyed by job identity.
+ * A running owner can lend ready family misses to idle hands.
  * The broker validates an offer and its reply against that same attempt. Only
  * the owner joins products and can keep a complete module for another build.
  */
@@ -387,12 +385,7 @@ export class Scheduler {
 		return ++this.#nextJob;
 	}
 
-	/** `onShape` receives the module's shape before the reply when the compile request asks for it. */
-	run(
-		request: JobRequest,
-		placement: JobPlacement,
-		onShape?: (shape: ModuleShape) => void,
-	): Promise<JobResult> {
+	run(request: JobRequest, placement: JobPlacement): Promise<JobResult> {
 		const trace = this.#requireTrace();
 		if (!this.#workStarted) {
 			this.#workStarted = true;
@@ -426,7 +419,6 @@ export class Scheduler {
 				placement,
 				resolve,
 				reject,
-				onShape,
 				span: {
 					job: request.job,
 					type: request.type,
@@ -465,9 +457,9 @@ export class Scheduler {
 	}
 
 	/**
-	 * Spreads the queue once the code that asks for work has asked for all of it. A shape
-	 * reveals a module's imports one by one, and posting each as it comes would hand them
-	 * out in source order instead of longest first.
+	 * Spreads the queue once the code that asks for work has asked for all of it. The
+	 * build finds a module's imports one by one, and posting each as it comes would hand
+	 * them out in source order instead of longest first.
 	 */
 	#pumpLater(): void {
 		if (this.#pumpWaits) return;
@@ -862,11 +854,14 @@ export class Scheduler {
 		let total = 0;
 		let largest = 0;
 		let splittable = 0;
-		for (const job of this.#queue) {
-			total += job.placement.costUs;
-			largest = Math.max(largest, job.placement.costUs);
-			if (this.#shareFamilies(job))
-				splittable = Math.max(splittable, job.placement.costUs);
+		for (const { request, placement } of this.#queue) {
+			// Whoever opens a module also places it, which no queue shows until the graph is
+			// closed, and helpers that start only then come too late.
+			const costUs = placement.costUs + (placement.laterUs ?? 0);
+			total += costUs;
+			largest = Math.max(largest, costUs);
+			if (request.type === "compile" && this.#isSplittable(costUs))
+				splittable = Math.max(splittable, costUs);
 		}
 		// Helpers pay off only when the work they could take, beyond the one job that
 		// bounds the build anyway, outweighs starting them. Startup is measured real
@@ -977,8 +972,6 @@ export class Scheduler {
 			helper.closed?.();
 		} else if ("saved" in message) {
 			this.#saved(message.saved);
-		} else if ("shape" in message) {
-			this.#receiveShape(helper, message);
 		} else if ("familyOffer" in message) {
 			this.#offerFamily(helper.index, message);
 		} else if ("familyDone" in message) {
@@ -1094,10 +1087,25 @@ export class Scheduler {
 		job.span.postMs = trace.now() - posting;
 		job.span.participant = helper.index;
 		job.span.threadId = helper.thread.id;
-		if (this.#options.fault === "stop-in-dispatch" && !this.#stoppedInDispatch) {
+		const { request } = job;
+		if (
+			this.#options.fault === "stop-in-dispatch" &&
+			!this.#stoppedInDispatch &&
+			(request.type !== "compile" || request.graphFacts !== undefined)
+		) {
 			this.#stoppedInDispatch = true;
 			process.kill(process.pid, "SIGSTOP");
 		}
+	}
+
+	/** Whether a job may lend families, which only one that places its module has. */
+	#shareFamilies({ request, placement }: PendingJob): boolean {
+		return (
+			this.#options.policy.helpers > 0 &&
+			request.type === "compile" &&
+			request.graphFacts !== undefined &&
+			this.#isSplittable(placement.costUs)
+		);
 	}
 
 	/**
@@ -1105,12 +1113,8 @@ export class Scheduler {
 	 * what it lowered in small groups, which costs time even when it finds no idle helper. Only a
 	 * module that the end of the build waits for earns that back.
 	 */
-	#shareFamilies(job: PendingJob): boolean {
-		return (
-			this.#options.policy.helpers > 0 &&
-			job.request.type === "compile" &&
-			job.placement.costUs >= 12 * this.#familyBatchUs
-		);
+	#isSplittable(costUs: number): boolean {
+		return costUs >= 12 * this.#familyBatchUs;
 	}
 
 	#idleForBatch(helper: Helper): boolean {
@@ -1383,25 +1387,6 @@ export class Scheduler {
 		}
 	}
 
-	/** A shape passes the same checks as a reply; only the first one per job is used. */
-	#receiveShape(helper: Helper, envelope: ShapeEnvelope): void {
-		const job = this.#outstanding.get(envelope.identity.job);
-		const reason = rejection(
-			this.session,
-			this.#generation,
-			job,
-			envelope.identity,
-			helper.index,
-		);
-		if (reason) {
-			this.#reject(envelope.identity, helper.index, `shape: ${reason}`);
-			return;
-		}
-		const onShape = job!.onShape;
-		job!.onShape = undefined;
-		onShape?.(envelope.shape);
-	}
-
 	#reject(identity: JobIdentity, from: number, reason: string): void {
 		const trace = this.#requireTrace();
 		trace.count("rejectedReplies");
@@ -1456,15 +1441,6 @@ export class Scheduler {
 		const cpu = process.threadCpuUsage();
 		let reply: JobReply | undefined;
 		try {
-			const onShape = job.onShape;
-			job.onShape = undefined;
-			// The job goes on after its shape, so the helpers need the imports at once.
-			const report =
-				onShape &&
-				((shape: ModuleShape) => {
-					onShape(shape);
-					this.#pump();
-				});
 			if (this.#shareFamilies(job)) {
 				const { FamilyBatchClient } = await import("./family-batch.ts");
 				const owner = new FamilyBatchClient(
@@ -1479,13 +1455,13 @@ export class Scheduler {
 				);
 				this.#familyOwner = owner;
 				try {
-					reply = await this.#handler.handleShared(job.request, report, owner);
+					reply = await this.#handler.handleShared(job.request, owner);
 				} finally {
 					const stats = owner.close();
 					if (reply !== undefined) reply.familyOwner = stats;
 					this.#familyOwner = undefined;
 				}
-			} else reply = this.#handler.handle(job.request, report);
+			} else reply = this.#handler.handle(job.request);
 		} finally {
 			// Free before the reply settles: the build reacts to it in a microtask and may
 			// queue the next link of a chain, which should stay on this warm isolate.

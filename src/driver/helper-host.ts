@@ -10,7 +10,6 @@ import type {
 	RequestEnvelope,
 	SavedMessage,
 	SaveMessage,
-	ShapeEnvelope,
 	WorkerTotals,
 } from "./protocol.ts";
 
@@ -37,7 +36,6 @@ export type HelperInbound =
 /** What a helper posts to the coordinator. */
 export type HelperOutbound =
 	| ReadyMessage
-	| ShapeEnvelope
 	| FamilyOffer
 	| FamilyReply
 	| ReplyEnvelope

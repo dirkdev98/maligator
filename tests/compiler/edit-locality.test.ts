@@ -468,7 +468,7 @@ describe("a job for a module that was compiled before", () => {
 			facts: {},
 			output: { kind: "portable" },
 			resident,
-			reportShape: false,
+			graphFacts: { reachedEarly: false },
 		};
 		const parsing = worker.handle(request);
 		if (!parsing.ok) throw new Error(JSON.stringify(parsing.diagnostics ?? parsing));
@@ -480,6 +480,7 @@ describe("a job for a module that was compiled before", () => {
 				: worker.handle({
 						...request,
 						job: ++jobs,
+						resumes: request.job,
 						commonJS: discovered.exports,
 					});
 		if (!lowered.ok) throw new Error(JSON.stringify(lowered));

@@ -22,7 +22,6 @@ import type {
 	UseAt,
 	ImportRecord,
 	ModuleOutline,
-	ModuleShape,
 } from "../compiler/analyzed-module.ts";
 import {
 	detectCommonJSExports,
@@ -47,6 +46,7 @@ import {
 	changedName,
 	changesKey,
 	constantKey,
+	ExportMemo,
 	resolveExport,
 } from "../compiler/exports.ts";
 import type { ReadKey } from "../compiler/exports.ts";
@@ -65,7 +65,6 @@ import {
 	omitInitializer,
 	refreshConstants,
 	sameDefinition,
-	modulesReachedEarly,
 	solveProgram,
 } from "../compiler/facts.ts";
 import type {
@@ -105,6 +104,12 @@ import { literalLocaleOf } from "../compiler/literal-locales.ts";
 import type { LockedWrite } from "../compiler/locked-write-policy.ts";
 import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
+import { sealGraph } from "../compiler/module-graph.ts";
+import type {
+	ModuleGraphFacts,
+	ModuleLinks,
+	SealedGraph,
+} from "../compiler/module-graph.ts";
 import {
 	canonicalHostSpecifier,
 	COMPILER_IDENTITY_MODULE,
@@ -509,7 +514,7 @@ interface HeadModule {
 	readonly path: string;
 	readonly role: ModuleRole;
 	readonly script?: "sloppy" | "strict";
-	/** It imports nothing, but a cycle that imports it can call it before it runs. */
+	/** Other code can reach it before its body has run, which its placement follows from. */
 	readonly reachedEarly?: true;
 	readonly commonJS?: true;
 	readonly traits: ModuleTraits;
@@ -605,8 +610,6 @@ interface HeadGraph {
 	 * any through a table of module records, and populates the namespaces of these.
 	 */
 	readonly workers?: ReadonlyArray<string>;
-	/** The modules that other code can reach before they have run. */
-	readonly reachedEarly?: ReadonlyArray<string>;
 	/** Bytes read at real paths, and checked absences, such as package.json candidates. */
 	readonly observations: ReadonlyArray<Observation>;
 	/**
@@ -620,7 +623,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 24;
+const HEAD_SCHEMA = 25;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1669,21 +1672,30 @@ interface Node {
 	/** See `HeadModule.discovery`. */
 	discovery?: CommonJSDiscovery;
 	readonly script?: "sloppy" | "strict";
-	/** See `HeadModule.reachedEarly`. */
-	readonly reachedEarly?: true;
+	/**
+	 * See `HeadModule.reachedEarly`. Until the graph is closed this is what the previous head
+	 * says, which decides the record to look for.
+	 */
+	reachedEarly: boolean;
+	/** What the module is placed with, once the graph is known. */
+	graphFacts: ModuleGraphFacts | undefined;
 	/** See `HeadModule.requestAliases`. */
 	readonly requestAliases?: RequestAliases;
 	readonly digest: string;
 	source: Uint8Array | undefined;
 	/** From the previous head; undefined for a module this build discovered. */
 	readonly prior: HeadModule | undefined;
+	/** What the graph is made of, once the module is bound or a record tells it. */
+	links: ModuleLinks | undefined;
+	/** Undefined until the module is placed. */
 	outline: ModuleOutline | undefined;
 	exports: ModuleOutline["exports"] | undefined;
-	/** In source order, once the module's shape is known. */
+	/** In source order, once the module's links are known. */
 	imports: ReadonlyArray<ImportEdge> | undefined;
 	/** Participant holding the analyzed module resident, set once a compile job ran. */
 	owner: number | undefined;
 	compileJob: number | undefined;
+	compileUs: number | undefined;
 	/** Families the compile job emitted eagerly. */
 	readonly emitted: Map<string, FamilyOutput>;
 	/** Current families in outline order, once resolved. */
@@ -1715,30 +1727,18 @@ function emptyOutline({ id, role }: Node): ModuleOutline {
 }
 
 /**
- * What a frontend trace says of the discovered graph: how many modules were placed as if
- * something could call them before their body ran against the `reachedEarly` ones for which
- * that holds, the state cells that the constants of each group got, and how many of the
+ * What a frontend trace says of the discovered graph: for how many modules something can call
+ * them before their body ran, the state cells that constants got, and how many of the
  * import requests name a specifier that another module of the same directory asked for too.
  */
-function graphShape(
-	nodes: ReadonlyArray<Node>,
-	reachedEarly: ReadonlySet<string>,
-): Record<string, number> {
-	let placedEarly = 0;
+function graphShape(nodes: ReadonlyArray<Node>): Record<string, number> {
+	let reachedEarly = 0;
 	let cells = 0;
-	let cellsNotEarly = 0;
 	let requests = 0;
 	const distinct = new Set<string>();
-	for (const { id, path: file, reachedEarly: told, outline } of nodes) {
-		const assumed =
-			told === true ||
-			outline!.imports.some(
-				({ dynamicOnly, resolveOnly }) => !dynamicOnly && !resolveOnly,
-			);
-		if (assumed) placedEarly++;
-		const own = outline!.constants.filter(({ cell }) => cell).length;
-		cells += own;
-		if (assumed && !reachedEarly.has(id)) cellsNotEarly += own;
+	for (const { path: file, reachedEarly: isEarly, outline } of nodes) {
+		if (isEarly) reachedEarly++;
+		cells += outline!.constants.filter(({ cell }) => cell).length;
 		const directory = path.dirname(file);
 		for (const { specifier, require, resolveOnly } of outline!.imports) {
 			requests++;
@@ -1754,10 +1754,8 @@ function graphShape(
 	}
 	return {
 		modules: nodes.length,
-		placedEarly,
-		reachedEarly: reachedEarly.size,
+		reachedEarly,
 		cells,
-		cellsNotEarly,
 		requests,
 		distinctRequests: distinct.size,
 	};
@@ -1809,7 +1807,9 @@ interface RunContext {
 /**
  * One build. The previous head selects the least work its evidence supports:
  * nothing, a relink, the changed modules only, or a rediscovery of the graph that
- * still reuses every record whose key matches. A module resolves its families as soon
+ * still reuses every record whose key matches. Discovery only binds modules: where the
+ * bindings of one live follows from the whole graph, so each is placed and lowered once
+ * the graph is closed. A module resolves its families as soon
  * as the interfaces they read are known, unless they need facts of the program, such as
  * a constant's value or the target of a call into another module; see `familyInputs`.
  * Those modules wait until every outline has arrived, then resolve in one stretch on the
@@ -1904,9 +1904,12 @@ class BuildRun {
 	 */
 	#base: ProductHead | undefined;
 	#program: ProgramFacts | undefined;
+	/** The graph that this build discovered, once every module of it is known. */
+	#graph: SealedGraph | undefined;
+	/** The modules that other code can reach before they have run. */
 	#reachedEarly: ReadonlySet<string> = new Set();
-	/** Those that import nothing, as far as an earlier build or walk of the graph knows. */
-	#earlyLeaves: ReadonlySet<string> = new Set();
+	/** What exports lead to, once every module that this build discovered is placed. */
+	#exportMemo: ExportMemo | undefined;
 	/**
 	 * Set once an incremental build confirmed that no module's imports changed: the
 	 * graph is then the previous head's, whose modules are in link order already.
@@ -1925,12 +1928,8 @@ class BuildRun {
 		| undefined;
 	readonly #workerRoles = new Map<string, "worker" | "pool">();
 	readonly #workerAliases = new Map<string, Set<string>>();
-	readonly #workerRequestNodes = new Set<Node>();
-	#startsWorkers = false;
-	#workerRoleChanged = false;
-	#earlyLeavesChanged = false;
-	/** What this build compiled before it learned which modules start a worker. */
-	#compiled: ReadonlyMap<string, Node> = new Map();
+	/** The modules that this build compiled, by id. */
+	readonly #compiled = new Set<string>();
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
 	/** The head this build committed, until its identities are recorded. */
@@ -1963,9 +1962,6 @@ class BuildRun {
 		const previous = this.#c.previous?.head;
 		this.#c.scheduler.begin(trace);
 		if (previous) {
-			this.#earlyLeaves = new Set(
-				previous.modules.flatMap(({ id, reachedEarly }) => (reachedEarly ? [id] : [])),
-			);
 			// The compiler identity a program embeds hashes sources that need not be its
 			// modules, which no observation covers, so every build computes it again.
 			if (!this.#keepsCompilerIdentity(previous)) {
@@ -2119,7 +2115,9 @@ class BuildRun {
 		}
 		this.#rootDirectory = previous.root;
 		this.#base = previous;
-		this.#reachedEarly = new Set(previous.reachedEarly);
+		this.#reachedEarly = new Set(
+			previous.modules.flatMap(({ id, reachedEarly }) => (reachedEarly ? [id] : [])),
+		);
 		this.#constants = new Constants(previous);
 		const edited: Array<Node> = [];
 		for (const prior of dirty) {
@@ -2554,19 +2552,17 @@ class BuildRun {
 	async #rediscover(): Promise<BuildOutcome> {
 		const { trace } = this.#c;
 		trace.count("discoveryPasses");
-		this.#workerRoleChanged = false;
-		this.#earlyLeavesChanged = false;
 		this.#nodes.clear();
 		this.#commonJSScans.clear();
 		this.#commonJSProbes.clear();
 		this.#workerAliases.clear();
-		this.#workerRequestNodes.clear();
-		this.#startsWorkers = false;
 		this.#waiters.clear();
 		this.#constants = undefined;
 		this.#objectChanges.clear();
 		this.#program = undefined;
+		this.#graph = undefined;
 		this.#reachedEarly = new Set();
+		this.#exportMemo = undefined;
 		this.#deferred.clear();
 		this.#unresolved.clear();
 		this.#importErrors.clear();
@@ -2589,16 +2585,9 @@ class BuildRun {
 				: (this.#observer.resolve(path.resolve(root)).real ?? path.resolve(root));
 		const entryId = this.#startedModule(moduleId(this.#rootDirectory, entry));
 		await trace.stageAsync("discover", async () => {
-			this.#visit(entryId, this.#workerRoles.has(entryId) ? "entry-worker" : "entry");
+			this.#visit(entryId, "entry");
 			await this.#drain();
 		});
-		// A static import can reach an entry before its declaration is resolved.
-		// Rediscover with the entry roles known so those bodies carry their worker rows.
-		// So does a cycle that calls a module early, which only the whole graph tells.
-		if (this.#workerRoleChanged || this.#earlyLeavesChanged) {
-			this.#compiled = new Map(this.#nodes);
-			return await this.#rediscover();
-		}
 		return await this.#publish();
 	}
 
@@ -2628,11 +2617,14 @@ class BuildRun {
 							),
 					this.#c.trace.frontend?.source(file),
 				);
+		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
+		const reachedEarly = previous?.reachedEarly === true;
 		const node: Node = {
 			loadErrors: [],
 			id,
 			...(script === undefined ? {} : { script }),
-			...(this.#earlyLeaves.has(id) ? { reachedEarly: true } : {}),
+			reachedEarly,
+			graphFacts: this.#base === undefined ? undefined : { reachedEarly },
 			...(requestAliases === undefined ? {} : { requestAliases }),
 			path: file,
 			role,
@@ -2647,11 +2639,13 @@ class BuildRun {
 			digest: observed.digest!,
 			source: observed.deferred ? undefined : observed.bytes!,
 			prior,
+			links: undefined,
 			outline: undefined,
 			exports: undefined,
 			imports: undefined,
 			owner: undefined,
 			compileJob: undefined,
+			compileUs: undefined,
 			emitted: new Map(),
 			families: undefined,
 			bucket: undefined,
@@ -2717,7 +2711,22 @@ class BuildRun {
 			});
 			return;
 		}
-		const goal = this.#goal({ id, path: file }, observed, json);
+		this.#discover(
+			id,
+			file,
+			role,
+			observed,
+			this.#goal({ id, path: file }, observed, json),
+		);
+	}
+
+	#discover(
+		id: string,
+		file: string,
+		role: ModuleRole,
+		observed: ObservedSource & { readonly generated?: true },
+		goal: FileGoal,
+	): void {
 		const commonJS = goal === "commonjs";
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
@@ -2754,44 +2763,34 @@ class BuildRun {
 		node.commonJS = true;
 		node.commonJSExports = names.commonJSExports;
 		node.reexports = names.reexports;
+		this.#forgetRecord(node);
+	}
+
+	/** Something that the key of its record has changed, so what was found isn't its own. */
+	#forgetRecord(node: Node): void {
+		node.record = undefined;
 		node.recordLoaded = false;
 		node.residentRecord = undefined;
 	}
 
 	/**
-	 * Takes what an earlier build has of a discovered module, or else compiles it. Until a node
-	 * `isKeyed`, no record can be told to be its own.
+	 * Takes the links of a discovered module from what an earlier build has of it, or else has
+	 * it opened. Until a node `isKeyed`, no record can be told to be its own. The imports are
+	 * the same however the module is placed, so a record tells them before the graph tells
+	 * whether it is the one for this program.
 	 */
 	#load(node: Node, isKeyed: boolean): void {
-		const { id, role, prior } = node;
 		const record = isKeyed ? this.#moduleRecord(node) : undefined;
-		if (record) {
-			this.#adoptOutline(node, record.outline);
-			return;
-		}
-		const compiled = this.#compiled.get(id);
-		if (
-			compiled?.role === role &&
-			compiled.digest === node.digest &&
-			compiled.reachedEarly === node.reachedEarly &&
-			compiled.outline !== undefined &&
-			compiled.loadErrors.length === 0
-		) {
-			node.owner = compiled.owner;
-			node.compileJob = compiled.compileJob;
-			node.changed = compiled.changed;
-			node.commonJSExports ??= compiled.commonJSExports;
-			node.reexports ??= compiled.reexports;
-			node.discovery ??= compiled.discovery;
-			for (const [name, family] of compiled.emitted) node.emitted.set(name, family);
-			this.#adoptOutline(node, compiled.outline);
-			return;
-		}
-		// With no earlier revision to compare against, emit eagerly in the compile job;
-		// otherwise compare the outline with that revision's records first.
-		this.#compile(node, {
-			want: prior || (role !== "dependency" && role !== "entry") ? [] : null,
-		});
+		if (record) this.#adoptLinks(node, record.outline);
+		else this.#compile(node, { want: this.#wanted(node) });
+	}
+
+	/**
+	 * With no earlier revision to compare against, the compile job emits eagerly; otherwise
+	 * the outline is compared with that revision's records first.
+	 */
+	#wanted({ prior, role }: Node): ReadonlyArray<string> | null {
+		return prior || (role !== "dependency" && role !== "entry") ? [] : null;
 	}
 
 	#source(node: Node): Uint8Array {
@@ -2943,22 +2942,19 @@ class BuildRun {
 		};
 	}
 
-	/**
-	 * What importers need of a module and where discovery goes next. A compile job
-	 * reports it once the module is parsed, so neither waits for its lowering.
-	 */
-	#adoptShape(node: Node, shape: ModuleShape): void {
-		node.commonJS = shape.commonJS;
-		if (shape.commonJS && node.commonJSExports === undefined) {
-			const names = shape.exports.map(({ name }) => name).filter(isCommonJSNamedExport);
+	/** Takes what the graph is made of, and goes on to the modules that this one asks for. */
+	#adoptLinks(node: Node, links: ModuleLinks): void {
+		node.links = links;
+		node.commonJS = links.commonJS;
+		if (links.commonJS && node.commonJSExports === undefined) {
+			const names = links.exports.map(({ name }) => name).filter(isCommonJSNamedExport);
 			this.#nameCommonJSExports(node, { commonJSExports: names, reexports: [] });
 		}
-		node.exports = shape.exports;
 		// On the previous head's graph the head holds every resolution, validated; an
 		// edited module that imports anything else sends the build to rediscovery.
 		const discovering = this.#base === undefined;
 		const imports: Array<ImportEdge> = [];
-		for (const [index, record] of shape.imports.entries()) {
+		for (const [index, record] of links.imports.entries()) {
 			const at = {
 				id: node.id,
 				line: record.line,
@@ -3002,16 +2998,14 @@ class BuildRun {
 			});
 			if (record.resolveOnly) continue;
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
-			if (discovering && requestsPool(record, shape.exports)) {
+			if (discovering && requestsPool(record, links.exports)) {
 				const pool = libraryModule("workers/pool-worker.ts");
-				this.#markWorker(pool, "pool");
+				this.#workerRoles.set(pool, this.#workerRoles.get(pool) ?? "pool");
 				imports.push({ specifier: "\0worker:pool", module: pool });
 				this.#visit(pool, "dependency");
 			}
 		}
 		node.imports = imports;
-		for (const waiter of this.#waiters.get(node.id) ?? []) this.#resolve(waiter);
-		this.#waiters.delete(node.id);
 	}
 
 	/**
@@ -3043,28 +3037,36 @@ class BuildRun {
 			: SCRIPT_MODULE_PREFIX + id;
 	}
 
-	/** Adds entry edges after the modules supplying imported declarations are known. */
-	#discoverWorkers(): boolean {
-		if (this.#workerRequestNodes.size === 0) return false;
-		const count = this.#nodes.size;
+	/**
+	 * Adds the edges to the modules that threads start with. Only a graph tells which of the
+	 * functions that take a URL come from the modules that start threads.
+	 */
+	#discoverWorkers(graph: () => SealedGraph): void {
+		const nodes = [...this.#nodes.values()];
+		const asking = nodes.filter(({ links }) => links!.workerRequests !== undefined);
+		if (asking.length === 0) return;
+		const startsWorkers = nodes.some(
+			({ links }) =>
+				links!.nodeWorkers === true ||
+				links!.imports.some((record) => record.specifier === WORKERS_MODULE),
+		);
 		const workerFactory = hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl");
-		const scope = this.#exportScope();
-		for (const node of this.#workerRequestNodes) {
-			for (const request of node.outline!.workerRequests!) {
+		for (const node of asking) {
+			for (const request of node.links!.workerRequests!) {
 				let explicit = request.explicit === true;
 				if (request.factory !== undefined) {
 					const imported = this.#importTarget(node.id, request.factory.specifier);
 					const found =
 						imported === undefined
 							? undefined
-							: resolveExport(scope, imported, request.factory.name);
+							: graph().resolveExport(imported, request.factory.name);
 					explicit =
 						found !== undefined &&
 						found !== "ambiguous" &&
 						found.interface.kind === "host" &&
 						found.interface.slot === workerFactory;
 				}
-				if (!explicit && !this.#startsWorkers) continue;
+				if (!explicit && !startsWorkers) continue;
 				const specifier = `\0worker:${request.from ?? "url"}:${request.specifier}`;
 				if (node.imports!.some((edge) => edge.specifier === specifier)) continue;
 				const named = request.from
@@ -3113,19 +3115,116 @@ class BuildRun {
 					this.#workerAliases.set(module, aliases);
 				}
 				node.imports = [...node.imports!, { specifier, module }];
-				this.#markWorker(module, "worker");
+				this.#workerRoles.set(module, this.#workerRoles.get(module) ?? "worker");
 				this.#visit(module, "dependency");
 			}
 		}
-		return this.#nodes.size !== count;
 	}
 
-	#markWorker(id: string, role: "worker" | "pool"): void {
-		if (this.#workerRoles.has(id)) return;
-		this.#workerRoles.set(id, role);
-		const node = this.#nodes.get(id);
-		if (node?.role === "dependency" || node?.role === "entry")
-			this.#workerRoleChanged = true;
+	/**
+	 * Discovers the modules again that threads turned out to start with, since their bodies
+	 * carry the rows of a worker. The aliases of a module depend on its role too, so it can
+	 * ask for other modules than before.
+	 */
+	#assignWorkerRoles(): boolean {
+		let changed = false;
+		for (const [id, role] of this.#workerRoles) {
+			const node = this.#nodes.get(id);
+			if (node?.role !== "dependency" && node?.role !== "entry") continue;
+			changed = true;
+			this.#release(node);
+			this.#nodes.delete(id);
+			this.#discover(
+				id,
+				node.path,
+				node.role === "entry" ? "entry-worker" : role,
+				this.#moduleSource(id, () => this.#observer.read(node.path)),
+				node.goal,
+			);
+		}
+		return changed;
+	}
+
+	/** Drops the modules that only another role of one that asks for them led to. */
+	#dropUnreached(entry: string): void {
+		const reached = new Set([entry]);
+		for (const id of reached)
+			for (const { module, resolveOnly } of this.#nodes.get(id)?.imports ?? [])
+				if (!resolveOnly && module !== undefined) reached.add(module);
+		for (const [id, node] of this.#nodes) {
+			if (reached.has(id)) continue;
+			this.#release(node);
+			this.#nodes.delete(id);
+			this.#identityImporters.delete(id);
+		}
+	}
+
+	/** Lets go of what the owner of a module still has of it. */
+	#release(node: Node): void {
+		if (node.owner === undefined) return;
+		this.#c.scheduler.release(node.owner, { moduleId: node.id, digest: node.digest });
+		node.owner = undefined;
+	}
+
+	/**
+	 * Closes the graph once every module that was asked for is bound, unless the threads it
+	 * starts lead to more of them. Nothing before this depends on how a module is placed, and
+	 * nothing after it changes the graph.
+	 */
+	#closeGraph(): boolean {
+		const entry = [...this.#nodes.values()].find(({ role }) => isEntryRole(role))!.id;
+		this.#dropUnreached(entry);
+		let graph: SealedGraph | undefined;
+		const sealed = () => (graph ??= this.#sealGraph(entry));
+		const known = this.#nodes.size;
+		this.#discoverWorkers(sealed);
+		if (this.#assignWorkerRoles() || this.#nodes.size !== known) return false;
+		this.#graph = sealed();
+		this.#reachedEarly = this.#graph.reachedEarly;
+		return true;
+	}
+
+	#sealGraph(entry: string): SealedGraph {
+		this.#c.trace.count("graphSeals");
+		const modules = new Map<string, ModuleLinks>();
+		for (const node of this.#nodes.values()) {
+			// A module that can't load is never evaluated, and some of its requests lead nowhere.
+			const links = node.loadErrors.length > 0 ? emptyOutline(node) : node.links!;
+			const sourceBuiltin = sourceBuiltins.get(node.path);
+			modules.set(node.id, {
+				...links,
+				role: node.role,
+				...(sourceBuiltin === undefined ? {} : { sourceBuiltin }),
+			});
+		}
+		// Code that a program evaluates at run time can reach any declaration.
+		const keepAll = this.#c.product.request.evalPolicy === true;
+		return sealGraph(entry, modules, this.#resolver, { keepAll });
+	}
+
+	/**
+	 * Places every module with what the closed graph says of it: from its record when that was
+	 * made for the same, on the participant that has it bound, or else with a job of its own.
+	 */
+	#placeModules(graph: SealedGraph): void {
+		const { trace } = this.#c;
+		for (const node of this.#nodes.values()) {
+			// One that didn't bind has nothing to place.
+			if (node.outline !== undefined) continue;
+			const facts = graph.facts(node.id);
+			node.graphFacts = facts;
+			if (node.reachedEarly !== facts.reachedEarly) {
+				if (node.record !== undefined) trace.count("recordsKeyedAgain");
+				node.reachedEarly = facts.reachedEarly;
+				this.#forgetRecord(node);
+			}
+			const record = this.#moduleRecord(node);
+			if (record !== undefined) {
+				this.#release(node);
+				this.#adoptOutline(node, record.outline);
+			} else
+				this.#compile(node, { want: this.#wanted(node) }, node.compileJob, node.owner);
+		}
 	}
 
 	/**
@@ -3419,16 +3518,17 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		}
 	}
 
-	#adoptOutline(node: Node, outline: ModuleOutline, shaped = false): void {
+	#adoptOutline(node: Node, outline: ModuleOutline): void {
+		// On the previous head's graph nothing asked for the links of the module before.
+		if (node.links === undefined) this.#adoptLinks(node, outline);
 		node.outline = outline;
-		if (outline.workerRequests !== undefined) this.#workerRequestNodes.add(node);
-		this.#startsWorkers ||=
-			outline.nodeWorkers === true ||
-			outline.imports.some((record) => record.specifier === WORKERS_MODULE);
-		if (!shaped) this.#adoptShape(node, outline);
+		node.exports = outline.exports;
+		for (const waiter of this.#waiters.get(node.id) ?? []) this.#resolve(waiter);
+		this.#waiters.delete(node.id);
 		if (this.#base === undefined) this.#resolve(node);
 	}
 
+	/** With `resumes`, goes on with the module that this job left on `owner`. */
 	#compile(
 		node: Node,
 		request: {
@@ -3436,36 +3536,27 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			facts?: Record<string, FamilyInputs>;
 			afterOutline?: () => void;
 		},
-		parent?: number,
+		resumes?: number,
 		owner?: number,
 	): void {
 		const job = this.#c.scheduler.nextJob();
-		// A request with a parent resumes the parse that its parent parked.
-		if (parent === undefined) {
+		if (resumes === undefined) {
 			this.#c.trace.count("moduleCompiles");
-			if (this.#compiled.get(node.id)?.compileJob !== undefined)
-				this.#c.trace.count("modulesCompiledAgain");
+			if (this.#compiled.has(node.id)) this.#c.trace.count("modulesCompiledAgain");
+			this.#compiled.add(node.id);
 		}
 		node.compileJob = job;
-		let shaped = false;
+		const wholeUs = this.#estimateCompileUs(node);
+		const openUs = OPEN_SHARE * wholeUs;
+		const isPlaced = node.graphFacts !== undefined;
 		this.#track(
-			this.#run(
-				this.#compileRequest(node, job, request.want, request.facts),
-				{
-					costUs: this.#estimateCompileUs(node),
-					...(owner === undefined ? {} : { owner }),
-					...(parent === undefined ? {} : { parent }),
-				},
-				(shape) => {
-					shaped = true;
-					// Runs inside a message handler or an inline job, outside the job's promise.
-					try {
-						this.#adoptShape(node, shape);
-					} catch (error) {
-						this.#failures.push(error);
-					}
-				},
-			).then(
+			this.#run(this.#compileRequest(node, job, request.want, request.facts, resumes), {
+				...(isPlaced
+					? { costUs: resumes === undefined ? wholeUs : wholeUs - openUs }
+					: { costUs: openUs, laterUs: wholeUs - openUs }),
+				...(owner === undefined ? {} : { owner }),
+				...(resumes === undefined ? {} : { parent: resumes }),
+			}).then(
 				async (result) => {
 					node.owner = result.participant;
 					if (result.reply.commonJSDiscovery !== undefined) {
@@ -3482,11 +3573,15 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						this.#compile(node, request, job, result.participant);
 						return;
 					}
+					if (result.reply.links !== undefined) {
+						this.#adoptLinks(node, result.reply.links);
+						return;
+					}
 					for (const family of result.reply.emitted)
 						node.emitted.set(family.name, family);
 					if (node.outline === undefined) {
 						node.changed = true;
-						this.#adoptOutline(node, result.reply.outline!, shaped);
+						this.#adoptOutline(node, result.reply.outline!);
 					}
 					request.afterOutline?.();
 				},
@@ -3501,24 +3596,29 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					// Only the whole graph tells whether an entry loads the module or just a
 					// dynamic import, which rejects instead of failing the build.
 					node.loadErrors.push(...error.diagnostics);
-					this.#adoptOutline(node, emptyOutline(node), shaped);
+					this.#adoptOutline(node, emptyOutline(node));
 				},
 			),
 		);
 	}
 
 	#estimateCompileUs(node: Node): number {
-		const source = this.#source(node);
-		this.#c.trace.frontend?.source(node.path).screen("schedule-estimate", source.length);
-		return estimateCompileUs(source);
+		if (node.compileUs === undefined) {
+			const source = this.#source(node);
+			this.#c.trace.frontend
+				?.source(node.path)
+				.screen("schedule-estimate", source.length);
+			node.compileUs = estimateCompileUs(source);
+		}
+		return node.compileUs;
 	}
 
-	/** Asks for the shape too, unless an earlier job or a record gave the module's outline. */
 	#compileRequest(
 		node: Node,
 		job: number,
 		want: ReadonlyArray<string> | null,
 		facts: Readonly<Record<string, FamilyInputs>> = {},
+		resumes?: number,
 	): CompileRequest {
 		const source = this.#source(node);
 		const request: CompileRequest = {
@@ -3527,7 +3627,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			moduleId: node.id,
 			role: node.role,
 			...(node.script ? { script: node.script } : {}),
-			...(node.reachedEarly ? { reachedEarly: true } : {}),
+			...(node.graphFacts === undefined ? {} : { graphFacts: node.graphFacts }),
+			...(resumes === undefined ? {} : { resumes }),
 			commonJS: node.commonJSExports,
 			goal: node.commonJS ? "commonjs" : node.goal,
 			sourceBuiltin: sourceBuiltins.get(node.path),
@@ -3543,7 +3644,6 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			want,
 			facts,
 			output: this.#c.product.request,
-			reportShape: node.outline === undefined,
 		};
 		if (this.#c.trace.frontend) request.frontendSource = node.path;
 		return request;
@@ -3619,7 +3719,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	 */
 	#linkGraph(): void {
 		this.#linksPrepared = true;
+		this.#exportMemo = new ExportMemo();
 		const nodes = [...this.#nodes.values()];
+		if (this.#c.trace.frontend) this.#c.trace.details.graphShape = graphShape(nodes);
 		const dynamic = nodes.some(
 			({ outline }) =>
 				outline?.computedImports || outline?.imports.some((record) => record.dynamic),
@@ -3868,10 +3970,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				node.changed = true;
 			// Every family is decided, so the parse and lowered bodies can go; a later
 			// recovery that needs them again analyzes the module anew.
-			if (node.owner !== undefined) {
-				this.#c.scheduler.release(node.owner, { moduleId: node.id, digest: node.digest });
-				node.owner = undefined;
-			}
+			this.#release(node);
 		};
 		if (missingSlots.length === 0) {
 			complete([]);
@@ -3991,6 +4090,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return {
 			exportsOf: (id: string) => this.#exportsOf(id),
 			resolve: this.#resolver,
+			...(this.#exportMemo === undefined ? {} : { memo: this.#exportMemo }),
 		};
 	}
 
@@ -4193,6 +4293,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (this.#work.size > 0) return;
 		const { trace } = this.#c;
 		const nodes = [...this.#nodes.values()];
+		// What failed to load or link has no requests and exports anymore, for the solve alone:
+		// the sealed graph still has its edges, and the memo its exports.
+		const failed = this.#importErrors.size > 0;
 		const program = trace.stage("solve", () =>
 			solveProgram(
 				nodes.find((node) => isEntryRole(node.role))!.id,
@@ -4200,10 +4303,13 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				this.#resolver,
 				undefined,
 				this.#importErrors,
+				failed ? undefined : this.#graph,
+				failed ? undefined : this.#exportMemo,
 			),
 		);
-		this.#program = program;
-		this.#reachedEarly = program.reachedEarly;
+		// A later build takes from the head what the modules were placed with, so nothing here
+		// may go by the smaller set that is left after a failure.
+		this.#program = failed ? { ...program, reachedEarly: this.#reachedEarly } : program;
 		trace.count("programSolves");
 		trace.count("solverVisits", program.visits);
 		this.#diagnostics.push(...program.diagnostics);
@@ -4276,26 +4382,15 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return record;
 	}
 
-	async #run(
-		request: JobRequest,
-		placement: JobPlacement,
-		onShape?: (shape: ModuleShape) => void,
-	): Promise<JobResult> {
-		let shaped = false;
-		const shape =
-			onShape &&
-			((received: ModuleShape) => {
-				shaped = true;
-				onShape(received);
-			});
+	async #run(request: JobRequest, placement: JobPlacement): Promise<JobResult> {
 		const { store, scheduler } = this.#c;
 		if (store.pins !== undefined) request = { ...request, storePin: store.pins };
 		let result: JobResult;
 		try {
-			result = await scheduler.run(request, placement, shape);
+			result = await scheduler.run(request, placement);
 		} catch (error) {
 			if (!(error instanceof LostJob)) throw error;
-			result = await this.#retry(request, placement, shaped ? undefined : shape, error);
+			result = await this.#retry(request, placement, error);
 		}
 		const { segment, stats } = result.reply;
 		store.jobBytesWritten += stats.bytesWritten;
@@ -4308,13 +4403,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	 * scheduler places it. Jobs are pure: their one effect, a content-addressed segment,
 	 * is written again byte for byte or found intact, so a retry replays nothing. An emit
 	 * job's module was resident on the lost participant, so its retry analyzes the module
-	 * again. A shape the lost attempt delivered stays adopted, since it depends only on
-	 * the source bytes the retry carries unchanged.
+	 * again. A compile job that was to go on with a parked module needs no other request,
+	 * since that starts from the source where the module isn't.
 	 */
 	async #retry(
 		request: JobRequest,
 		placement: JobPlacement,
-		onShape: ((shape: ModuleShape) => void) | undefined,
 		lost: LostJob,
 	): Promise<JobResult> {
 		const node = this.#nodes.get(request.moduleId);
@@ -4332,18 +4426,18 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						...(request.storePin === undefined ? {} : { storePin: request.storePin }),
 					};
 		try {
-			const result = await this.#c.scheduler.run(
-				retry,
-				{
-					costUs:
-						request.type === "scan-commonjs"
-							? placement.costUs
-							: this.#estimateCompileUs(node!),
-					attempt: 2,
-					...(placement.parent === undefined ? {} : { parent: placement.parent }),
-				},
-				onShape,
-			);
+			const result = await this.#c.scheduler.run(retry, {
+				...(placement.laterUs === undefined
+					? {
+							costUs:
+								request.type === "scan-commonjs"
+									? placement.costUs
+									: this.#estimateCompileUs(node!),
+						}
+					: { costUs: placement.costUs, laterUs: placement.laterUs }),
+				attempt: 2,
+				...(placement.parent === undefined ? {} : { parent: placement.parent }),
+			});
 			if (request.type !== "scan-commonjs") node!.owner = result.participant;
 			return result;
 		} catch (error) {
@@ -4379,43 +4473,19 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			this.#stopIfStale();
 			if (this.#base === undefined && this.#constants === undefined) {
 				const { trace } = this.#c;
-				const discovered = trace.stage("discover-workers", () => this.#discoverWorkers());
-				this.#rethrow();
-				if (discovered || this.#work.size > 0) continue;
-				if (this.#workerRoleChanged) return;
-				this.#checkIdentityImporters();
+				if (this.#graph === undefined) {
+					const isClosed = trace.stage("close-graph", () => this.#closeGraph());
+					if (isClosed) this.#checkIdentityImporters();
+					this.#rethrow();
+					if (isClosed) this.#placeModules(this.#graph!);
+					continue;
+				}
 				trace.stage("link-graph", () => this.#linkGraph());
 				this.#rethrow();
-				trace.stage("early-leaves", () => this.#findEarlyLeaves());
-				if (this.#earlyLeavesChanged) return;
 			}
 			if (this.#deferred.size === 0) return;
 			this.#resolveDeferred();
 		}
-	}
-
-	/** Checks that each module was compiled for the callers that the whole graph gives it. */
-	#findEarlyLeaves(): void {
-		const nodes = [...this.#nodes.values()];
-		const early = modulesReachedEarly(
-			nodes.find((node) => isEntryRole(node.role))!.id,
-			new Map(nodes.map((node) => [node.id, node.outline!])),
-			this.#resolver,
-		);
-		const leaves = nodes.filter(
-			({ id, commonJS, outline }) =>
-				early.has(id) &&
-				commonJS !== true &&
-				outline!.imports.every(
-					({ dynamicOnly, resolveOnly }) => dynamicOnly || resolveOnly,
-				),
-		);
-		this.#earlyLeaves = new Set(leaves.map(({ id }) => id));
-		this.#earlyLeavesChanged = nodes.some(
-			(node) => (node.reachedEarly === true) !== this.#earlyLeaves.has(node.id),
-		);
-		if (this.#c.trace.frontend)
-			this.#c.trace.details.graphShape = graphShape(nodes, early);
 	}
 
 	/**
@@ -5782,9 +5852,6 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const changedObservations = this.#changedObservations;
 		const content: HeadGraph = {
 			...(workers === undefined || workers.length === 0 ? {} : { workers }),
-			...(this.#reachedEarly.size > 0
-				? { reachedEarly: base?.reachedEarly ?? [...this.#reachedEarly] }
-				: {}),
 			get observations() {
 				return sameInputs
 					? withReplacements(base.observations, changedObservations)
@@ -6132,14 +6199,14 @@ function moduleKey(
 		commonJSExports?: ReadonlyArray<string>;
 		requestAliases?: RequestAliases;
 		script?: string;
-		reachedEarly?: true;
+		reachedEarly?: boolean;
 	},
 ): string {
 	const sourceBuiltin = sourceBuiltins.get(node.path);
 	return recordKey(
 		compiler,
 		"module",
-		2,
+		3,
 		node.id,
 		node.role,
 		node.digest,
@@ -6221,7 +6288,7 @@ function headEntry(head: ProductHead, id: string): HeadModule | undefined {
 }
 
 /** Whether an import can reach `createPool`, whose workers start with a module of their own. */
-function requestsPool(record: ImportRecord, exports: ModuleOutline["exports"]): boolean {
+function requestsPool(record: ImportRecord, exports: ModuleLinks["exports"]): boolean {
 	return (
 		record.specifier === WORKERS_MODULE &&
 		(record.namespace === true ||
@@ -6840,14 +6907,13 @@ function editedGraphChanges(
 
 /** Whether two graphs agree in all that `GraphChanges` has no form for but their paths. */
 function sameShape(left: HeadGraph, right: HeadGraph): boolean {
-	const shape = ({ modules, index, workers, reachedEarly }: HeadGraph) =>
+	const shape = ({ modules, index, workers }: HeadGraph) =>
 		JSON.stringify([
 			modules.map(({ id, path }) => [id, path]),
 			index.dynamicOnly,
 			index.reexporters,
 			index.evaluation,
 			workers,
-			reachedEarly,
 		]);
 	return shape(left) === shape(right);
 }
@@ -7160,6 +7226,9 @@ function estimateCompileUs(source: Uint8Array): number {
 	for (let index = 0; index < length; index++) if (source[index] === 0x28) parentheses++;
 	return 100 * parentheses + length / 20;
 }
+
+/** How much of a module's compile time goes to parsing and binding it, about. */
+const OPEN_SHARE = 0.2;
 
 /** How much of a module's compile time goes to emitting its families, about. */
 const EMIT_SHARE = 0.4;

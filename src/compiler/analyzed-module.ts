@@ -327,9 +327,18 @@ type AnalyzeContext = Omit<LowerModuleOptions, "frontend"> & {
  * A module that is parsed and bound, and waits for what the graph says of it. `place` goes
  * on once, with that; without it the module assumes what any graph could make of it.
  */
-export interface OpenedModule<Analyzed = AnalyzedModule | Promise<AnalyzedModule>> {
+export interface OpenedModule {
 	readonly links: ModuleLinks;
-	place(facts?: ModuleGraphFacts): Analyzed;
+	place(facts?: ModuleGraphFacts): AnalyzedModule;
+	/** Shares its families through `batches`, which belong to the job that places it. */
+	place(
+		facts: ModuleGraphFacts | undefined,
+		batches: FamilyBatches,
+	): Promise<AnalyzedModule>;
+	place(
+		facts?: ModuleGraphFacts,
+		batches?: FamilyBatches,
+	): AnalyzedModule | Promise<AnalyzedModule>;
 }
 
 /**
@@ -343,24 +352,6 @@ export function openModule(
 	options: AnalyzeOptions,
 	frontend?: FrontendProfile,
 	context?: AnalyzeContext,
-): OpenedModule<AnalyzedModule>;
-export function openModule(
-	id: string,
-	role: ModuleRole,
-	text: string,
-	options: AnalyzeOptions,
-	frontend: FrontendProfile | undefined,
-	context: AnalyzeContext,
-	batches: FamilyBatches,
-): OpenedModule<Promise<AnalyzedModule>>;
-export function openModule(
-	id: string,
-	role: ModuleRole,
-	text: string,
-	options: AnalyzeOptions,
-	frontend?: FrontendProfile,
-	context?: AnalyzeContext,
-	batches?: FamilyBatches,
 ): OpenedModule {
 	function failed(error: unknown): never {
 		if (error instanceof Rejection)
@@ -372,31 +363,34 @@ export function openModule(
 		throw error;
 	}
 	try {
-		const steps = lowerModuleSteps(
-			id,
-			role,
-			text,
-			options,
-			{ ...context, frontend },
-			batches,
-		);
+		const steps = lowerModuleSteps(id, role, text, options, { ...context, frontend });
 		const opened = steps.next();
 		if (opened.done) throw new Error(`${id} was lowered before it was placed`);
-		return {
-			links: opened.value,
-			place(facts) {
-				try {
-					const placed = steps.next(facts);
-					if (!placed.done) throw new Error(`${id} waits for a second placement`);
-					const lowered = placed.value;
-					return lowered instanceof Promise
-						? lowered.then((module) => analyzeInSlices(module, batches!)).catch(failed)
-						: analyzeLoweredModule(lowered);
-				} catch (error) {
-					return failed(error);
-				}
-			},
-		};
+		function place(facts?: ModuleGraphFacts): AnalyzedModule;
+		function place(
+			facts: ModuleGraphFacts | undefined,
+			batches: FamilyBatches,
+		): Promise<AnalyzedModule>;
+		function place(
+			facts?: ModuleGraphFacts,
+			batches?: FamilyBatches,
+		): AnalyzedModule | Promise<AnalyzedModule>;
+		function place(
+			facts?: ModuleGraphFacts,
+			batches?: FamilyBatches,
+		): AnalyzedModule | Promise<AnalyzedModule> {
+			try {
+				const placed = steps.next({ facts, batches });
+				if (!placed.done) throw new Error(`${id} waits for a second placement`);
+				const lowered = placed.value;
+				return lowered instanceof Promise
+					? lowered.then((module) => analyzeInSlices(module, batches!)).catch(failed)
+					: analyzeLoweredModule(lowered);
+			} catch (error) {
+				return failed(error);
+			}
+		}
+		return { links: opened.value, place };
 	} catch (error) {
 		return failed(error);
 	}
@@ -429,9 +423,7 @@ export function analyzeModule(
 	context?: AnalyzeContext,
 	batches?: FamilyBatches,
 ): AnalyzedModule | Promise<AnalyzedModule> {
-	return batches === undefined
-		? openModule(id, role, text, options, frontend, context).place()
-		: openModule(id, role, text, options, frontend, context!, batches).place();
+	return openModule(id, role, text, options, frontend, context).place(undefined, batches);
 }
 
 /** The module outline expects one record per pending lowering unit, in lowering order. */

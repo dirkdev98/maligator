@@ -182,8 +182,10 @@ interface ParticipantFamilies {
  * limits. `jobsTakenBack` counts jobs that left a helper's queue for a participant
  * without work. `temporariesReclaimed` counts files that killed writers left in the store.
  * Discovery is judged by `discoveryPasses` walks of the graph from the entry,
- * `moduleCompiles` modules given to a compile job and `modulesCompiledAgain` those among
- * them that an earlier pass of the same build compiled already. `importLookups` counts
+ * `moduleCompiles` modules opened from their source and `modulesCompiledAgain` those among
+ * them that the same build had opened before, such as for another role, `graphSeals` graphs
+ * settled from the links of their modules, and `recordsKeyedAgain` modules whose record was
+ * made for another placement than the graph asks for. `importLookups` counts
  * import edges looked up by specifier and `exportLookups` export lists read by whatever
  * derives a fact from the graph, so repeated walks of it show.
  */
@@ -217,6 +219,8 @@ export const COUNTERS = [
 	"discoveryPasses",
 	"moduleCompiles",
 	"modulesCompiledAgain",
+	"graphSeals",
+	"recordsKeyedAgain",
 	"importLookups",
 	"exportLookups",
 	"moduleVisits",

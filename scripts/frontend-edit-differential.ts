@@ -107,23 +107,25 @@ function compile(
 		source,
 		frontendSource: file,
 		aliases,
-		reachedEarly,
+		graphFacts: { reachedEarly: reachedEarly === true },
 		previous,
 		want: [],
 		facts: {},
 		output,
 		resident,
-		reportShape: true,
 	};
-	const shapes: Array<unknown> = [];
-	const onShape = (shape: unknown) => shapes.push(shape);
-	const parsing = worker.handle(request, onShape);
+	const parsing = worker.handle(request);
 	const names = parsing.ok ? parsing.commonJSDiscovery?.exports : undefined;
 	// A build looks up what the module re-exports, and then has the same worker go on.
 	const reply =
 		names === undefined
 			? parsing
-			: worker.handle({ ...request, job: ++jobs, commonJS: names }, onShape);
+			: worker.handle({
+					...request,
+					job: ++jobs,
+					resumes: request.job,
+					commonJS: names,
+				});
 	const { grammar = [], bodies } = parsing.frontend ?? {};
 	const outline = reply.ok ? reply.outline : undefined;
 	const emit = (facts: Readonly<Record<string, FamilyInputs>>) =>
@@ -153,7 +155,7 @@ function compile(
 	return {
 		told: {
 			outline,
-			...(outline === undefined ? { reply: toldBy(reply) } : { shapes, emitted }),
+			...(outline === undefined ? { reply: toldBy(reply) } : { emitted }),
 		},
 		outline,
 		parses: grammar.length,

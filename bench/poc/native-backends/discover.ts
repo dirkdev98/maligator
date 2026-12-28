@@ -30,7 +30,7 @@ export async function discover(
 	const putRecord = Store.prototype.putRecord;
 	const sources = new Map<string, Omit<FrozenModule, "imports">>();
 	let head: Head | undefined;
-	JobHandler.prototype.handle = function (request, onShape) {
+	JobHandler.prototype.handle = function (request, ...rest) {
 		if (request.type === "compile") {
 			const { moduleId, role, source, commonJS, sourceBuiltin } = request;
 			sources.set(moduleId, {
@@ -41,7 +41,7 @@ export async function discover(
 				...(sourceBuiltin === undefined ? {} : { sourceBuiltin }),
 			});
 		}
-		return handle.call(this, request, onShape);
+		return handle.call(this, request, ...rest);
 	};
 	Store.prototype.putRecord = function (kind, key, value) {
 		if (kind === "product") head = value as Head;

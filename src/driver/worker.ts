@@ -4,13 +4,7 @@ import { describeError } from "./helper-host.ts";
 import type { HelperInbound, HelperOutbound } from "./helper-host.ts";
 import { JobHandler } from "./job.ts";
 import { claimJob, FAMILY_KILL } from "./protocol.ts";
-import type {
-	JobReply,
-	ReadyMessage,
-	ReplyEnvelope,
-	ShapeEnvelope,
-	WorkerTotals,
-} from "./protocol.ts";
+import type { JobReply, ReadyMessage, ReplyEnvelope, WorkerTotals } from "./protocol.ts";
 
 const port = helperPort;
 const clock = () => performance.timeOrigin + performance.now();
@@ -25,11 +19,9 @@ let familySliceMs: number;
 let familyOwner: FamilyBatchClient | undefined;
 const queued: Array<Exclude<HelperInbound, { familyDone: unknown }>> = [];
 let fault: string | undefined;
-// `duplicate-late-reply` re-posts this worker's previous reply and shape after each new
-// reply, the way a retried or replayed message would arrive; the coordinator must
-// discard them.
+// `duplicate-late-reply` re-posts this worker's previous reply after each new one, the way a
+// retried or replayed message would arrive; the coordinator must discard it.
 let held: ReplyEnvelope | undefined;
-let heldShape: ShapeEnvelope | undefined;
 /** Exit code of a thread ended by the `kill-worker` fault (EX_SOFTWARE). */
 const KILLED = 70;
 /** Exit code of a thread that could not deliver a job's outcome at all (EX_IOERR). */
@@ -117,13 +109,6 @@ function receive(message: Exclude<HelperInbound, { familyDone: unknown }>): void
 	if (delayMs !== undefined && delayMs > 0) Atomics.wait(pause, 0, 0, delayMs);
 	const startedAt = clock();
 	const cpu = process.threadCpuUsage();
-	let shaped: ShapeEnvelope | undefined;
-	const reportShape = (shape: ShapeEnvelope["shape"]) => {
-		// A shape is an early copy of what the reply's outline carries, so one the host
-		// refuses is dropped and the coordinator takes the shape from the reply.
-		const envelope: ShapeEnvelope = { identity, shape };
-		if (send(envelope) === undefined) shaped = envelope;
-	};
 	if (message.shareFamilies) {
 		const owner = new FamilyBatchClient(
 			identity,
@@ -133,11 +118,11 @@ function receive(message: Exclude<HelperInbound, { familyDone: unknown }>): void
 			(offer) => send(offer, offer.input.buffers) === undefined,
 		);
 		familyOwner = owner;
-		const reply = handler.handleShared(request, reportShape, owner);
+		const reply = handler.handleShared(request, owner);
 		if (reply instanceof Promise)
 			void reply.then(finish, () => process.exit(UNDELIVERABLE));
 		else finish(reply);
-	} else finish(handler.handle(request, reportShape));
+	} else finish(handler.handle(request));
 
 	function finish(reply: JobReply): void {
 		const owner = familyOwner;
@@ -153,8 +138,8 @@ function receive(message: Exclude<HelperInbound, { familyDone: unknown }>): void
 
 	function deliver(reply: JobReply): void {
 		// `kill-worker` ends this thread in its second job, once it has written the job's
-		// objects and posted any shape but before it replies, so the coordinator loses both
-		// the job and the module the first job left resident. `exhaust-worker-memory`
+		// objects but before it replies, so the coordinator loses both the job and the
+		// module the first job left resident or parked. `exhaust-worker-memory`
 		// allocates at the same point until the thread reaches its heap limit.
 		if (totals.jobs === 1) {
 			if (
@@ -194,9 +179,7 @@ function receive(message: Exclude<HelperInbound, { familyDone: unknown }>): void
 		totals.postMs += performance.now() - posting;
 		if (fault === "duplicate-late-reply") {
 			if (held) send(held);
-			if (heldShape) send(heldShape);
 			held = envelope;
-			heldShape = shaped ?? heldShape;
 		}
 	}
 }

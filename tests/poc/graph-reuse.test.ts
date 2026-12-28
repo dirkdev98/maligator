@@ -315,6 +315,66 @@ function namespaceReader(): Project {
 	});
 }
 
+describe.skipIf(!buildsNative)("placement by the closed graph", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	const attempt = (call: string) =>
+		`try {\n\tconsole.log(${call});\n} catch (error) {\n\tconsole.log(error.name);\n}\n`;
+
+	test("a constant of a cycle can't be read before its module runs", () => {
+		const target = sourceProject({
+			"main.js": 'import { quota } from "./ledger.js";\nconsole.log(quota());\n',
+			"ledger.js":
+				'import "./audit.js";\nconst LIMIT = 30;\nexport function quota() {\n\treturn LIMIT;\n}\n',
+			"audit.js": `import { quota } from "./ledger.js";\n${attempt("quota()")}`,
+		});
+		traced(target, pack);
+		expect(expectCorrect(target, pack)).toBe("ReferenceError\n30\n");
+	});
+
+	test("a constant can't be read before its module runs when a cycle imports that after its first member", () => {
+		const target = sourceProject({
+			"main.js": 'import { quota } from "./ledger.js";\nconsole.log(quota());\n',
+			"ledger.js":
+				'import "./audit.js";\nimport { limit } from "./limits.js";\nexport function quota() {\n\treturn limit();\n}\n',
+			"audit.js": `import { quota } from "./ledger.js";\n${attempt("quota()")}`,
+			"limits.js":
+				'import "./units.js";\nconst LIMIT = 30;\nexport function limit() {\n\treturn LIMIT;\n}\n',
+			"units.js": "globalThis.unit = 1;\n",
+		});
+		traced(target, pack);
+		expect(expectCorrect(target, pack)).toBe("ReferenceError\n30\n");
+	});
+
+	test("a module outside every cycle runs its imports and gives its importer what it exports", () => {
+		const target = sourceProject({
+			"main.js":
+				'import { add, limit } from "./sum.js";\nconsole.log(add(limit, Number(process.argv[2])));\n',
+			"sum.js":
+				'import "./side.js";\nexport const add = (a, b) => a + b;\nexport let limit = 10;\n',
+			"side.js": 'console.log("side");\n',
+		});
+		traced(target, pack);
+		expect(expectCorrect(target, pack)).toBe("side\n17\n");
+	});
+
+	test("a constant holds what its initializer imports, whether that folds or not", () => {
+		const target = sourceProject({
+			"main.js":
+				'import { areaOf, doubled, started } from "./shapes.js";\nconsole.log(areaOf(3, 4), doubled, started);\n',
+			"shapes.js":
+				'import { area, clock, side } from "./units.js";\nexport const areaOf = area;\nexport const doubled = side * 2;\nexport const started = clock;\n',
+			"units.js":
+				"export const area = (width, height) => width * height;\nexport const side = 5;\nexport let clock = String(process.argv[2]);\n",
+		});
+		traced(target, pack);
+		expect(expectCorrect(target, pack)).toBe("12 10 7\n");
+	});
+});
+
 describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 	let pack = "";
 	beforeAll(() => {

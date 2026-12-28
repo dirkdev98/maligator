@@ -11,6 +11,7 @@ import { CompileError } from "../diagnostics.ts";
 import type { Diagnostic } from "../diagnostics.ts";
 import { EMBED_MODULE_PREFIX } from "../embed-requests.ts";
 import { evalImportReader } from "../eval-call-emission.ts";
+import { readsOf } from "../facts.ts";
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
 import {
@@ -269,10 +270,17 @@ export function lowerModule(
 	context?: LowerModuleOptions,
 	batches?: FamilyBatches,
 ): LoweredModule | Promise<LoweredModule> {
-	const steps = lowerModuleSteps(id, role, input, options, context, batches);
+	const steps = lowerModuleSteps(id, role, input, options, context);
 	let step = steps.next();
-	while (!step.done) step = steps.next(undefined);
+	while (!step.done) step = steps.next({ batches });
 	return step.value;
+}
+
+/** What a module that waits for its placement goes on with. */
+export interface GraphPlacement {
+	readonly facts?: ModuleGraphFacts;
+	/** Shares the families of the job that places the module, which may not have opened it. */
+	readonly batches?: FamilyBatches;
 }
 
 /**
@@ -287,12 +295,7 @@ export function* lowerModuleSteps(
 	input: string,
 	options: AnalyzeOptions,
 	context: LowerModuleOptions = {},
-	batches?: FamilyBatches,
-): Generator<
-	ModuleLinks,
-	LoweredModule | Promise<LoweredModule>,
-	ModuleGraphFacts | undefined
-> {
+): Generator<ModuleLinks, LoweredModule | Promise<LoweredModule>, GraphPlacement> {
 	if (context.parsed instanceof Rejection) throw context.parsed;
 	let erased: ErasedText | undefined;
 	const names = context.parsed?.names ?? context.names ?? new NameTable(0);
@@ -632,7 +635,7 @@ export function* lowerModuleSteps(
 			if (repeated.has(name) || writes.has(name) || nestedWrites.has(name))
 				single.delete(name);
 	}
-	const graphFacts = yield {
+	const { facts: graphFacts, batches }: GraphPlacement = yield {
 		imports,
 		exports: [
 			...exports.map(({ name, interface: entry }) => ({
@@ -751,6 +754,8 @@ export function* lowerModuleSteps(
 		Declarator,
 		NonNullable<ReturnType<typeof moduleConstant>>
 	>();
+	/** Constants that only the solve can tell a value of, because they read another module. */
+	const openConstants = new Set<string>();
 	let hasObjectInitializers = false;
 	for (const item of declarations) {
 		const { object, read, closure } = initializerOf(item);
@@ -801,6 +806,12 @@ export function* lowerModuleSteps(
 		if (expression === undefined) continue;
 		constantNames.add(item.name);
 		constantData.set(item, expression);
+		if (
+			readsOf(expression).some(
+				({ specifier, name }) => specifier !== null || openConstants.has(name),
+			)
+		)
+			openConstants.add(item.name);
 	}
 	const sameAs = new Map<string, string>();
 	const secondNames = new Set<Declarator>();
@@ -890,12 +901,18 @@ export function* lowerModuleSteps(
 			immutable: true,
 		});
 
+	const openStatements = new Set(
+		[...constantData.keys()]
+			.filter(({ name }) => openConstants.has(name))
+			.map(statementOf),
+	);
 	const skip = new Map(secondNameSkips);
 	const bodyStatements = remaining.filter((statement) => {
 		if (
 			!staticStatements.has(statement) ||
 			role === "entry" ||
 			maybeEarly ||
+			openStatements.has(statement) ||
 			statement.start >= firstEffect
 		)
 			return true;
@@ -948,6 +965,7 @@ export function* lowerModuleSteps(
 		if (
 			kind !== LocalKind.variable &&
 			!(maybeEarly && (constantNames.has(name) || lifted.has(item))) &&
+			!openConstants.has(name) &&
 			!(
 				late &&
 				(moduleEval ||

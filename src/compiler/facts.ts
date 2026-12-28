@@ -444,7 +444,7 @@ function readTarget(
 	};
 }
 
-function readsOf(
+export function readsOf(
 	expression: ConstantExpression,
 ): Array<ConstantExpression & { kind: "read" }> {
 	switch (expression.kind) {

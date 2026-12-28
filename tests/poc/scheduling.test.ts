@@ -126,14 +126,14 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 				driver,
 			);
 			takenBack = trace!.counters.jobsTakenBack!;
-			const compiled = trace!.jobs.filter(({ type }) => type === "compile");
-			expect(new Set(compiled.map(({ module }) => module)).size).toBe(compiled.length);
+			expect(new Set(trace!.jobs.map(({ job }) => job)).size).toBe(trace!.jobs.length);
+			expect(trace!.counters.modulesCompiledAgain).toBe(0);
 			expect(executableDigest(copy)).toBe(reference.executable);
 		}
 		expect(takenBack).toBeGreaterThan(0);
 	});
 
-	test("duplicated late replies and shapes are rejected and do not change the executable", () => {
+	test("duplicated late replies are rejected and do not change the executable", () => {
 		const target = project();
 		const reference = outcome(target, pack, ["--workers", "0"], driver);
 		const copy = inNewStore(target, "faulted");
@@ -144,9 +144,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 			driver,
 		);
 		expect(faulted.rejected.length).toBeGreaterThan(0);
-		expect(new Set(faulted.rejected)).toEqual(
-			new Set(["no outstanding job", "shape: no outstanding job"]),
-		);
+		expect(new Set(faulted.rejected)).toEqual(new Set(["no outstanding job"]));
 		expect(faulted.executable).toBe(reference.executable);
 		expect(faulted.records).toBe(reference.records);
 	});

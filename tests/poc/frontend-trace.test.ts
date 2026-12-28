@@ -316,7 +316,7 @@ test("counts function bodies parsed in a script compile job", () => {
 			want: [],
 			facts: {},
 			output: { kind: "portable" },
-			reportShape: false,
+			graphFacts: { reachedEarly: false },
 		});
 		expect(reply.ok).toBe(true);
 		expect(reply.frontend?.grammar[0]?.goal).toBe("script");
@@ -436,7 +436,7 @@ test("releasing one module lowers residency for the next build and keeps the ear
 					want: [],
 					facts: {},
 					output: { kind: "portable" },
-					reportShape: false,
+					graphFacts: { reachedEarly: false },
 				},
 				{ costUs: 1 },
 			);
@@ -497,7 +497,7 @@ function familyRequest(scheduler: Scheduler, source: string): CompileRequest {
 		facts: {},
 		output: { kind: "portable" },
 		resident: { keep: true, traceGeneration: scheduler.generation },
-		reportShape: true,
+		graphFacts: { reachedEarly: false },
 	};
 }
 

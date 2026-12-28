@@ -281,7 +281,7 @@ console.log([1, 2].map(() => inverse(${zero})).join())
 			args: ["--workers", "2", "--fault", "stop-in-dispatch"],
 		});
 		try {
-			// Stopped with the entry read and its compile job posted.
+			// Stopped with every module read and the first ones being compiled.
 			const pid = processNaming(target.output);
 			await stopped({ pid }, 30_000);
 			save(
