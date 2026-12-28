@@ -184,6 +184,7 @@ export function emitPortableFamily(
 				break;
 			case Op.CaptureRead:
 				a[index] = b[index]!;
+				c[index] = 0;
 				break;
 			case Op.CaptureStore: {
 				const vector = ir.vectors[ir.a[ir.c[index]!]!]!;

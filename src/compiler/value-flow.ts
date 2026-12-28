@@ -166,7 +166,6 @@ const Runtime = {
 	callSpread: runtime("callSpread"),
 	cloneObject: runtime("cloneObject"),
 	construct: runtime("construct"),
-	copyContext: runtime("copyContext"),
 	deleteGlobal: runtime("deleteGlobal"),
 	countedCall: runtime("countedCall"),
 	deleteProperty: runtime("deleteProperty"),
@@ -182,7 +181,6 @@ const Runtime = {
 	iteratedCall: runtime("iteratedCall"),
 	iteratorStep: runtime("iteratorStep"),
 	key: runtime("key"),
-	newContext: runtime("newContext"),
 	objectRest: runtime("objectRest"),
 	objectSpread: runtime("objectSpread"),
 	rawContext: runtime("rawContext"),
@@ -1731,22 +1729,12 @@ class FlowReader {
 	/** The contexts a value can be, where a copy counts as the one it copies. */
 	#contextsOf(value: Value): ReadonlySet<Value> | undefined {
 		if (this.#contexts.has(value)) return this.#contexts.get(value);
-		const roots = new Set<Value>();
-		let known = true;
-		const seen = new Set([value]);
-		for (const next of seen) {
-			const body = this.#bodyOf(next);
-			const { ir, base } = body;
-			const index = next - base;
-			const inputs = this.#inputsOf(body, index);
-			if (inputs !== undefined) for (const input of inputs) seen.add(input);
-			else if (ir.op[index] === Op.Runtime && ir.a[index] === Runtime.newContext)
-				roots.add(next);
-			else if (ir.op[index] === Op.Runtime && ir.a[index] === Runtime.copyContext)
-				seen.add(base + ir.operands[ir.b[index]!]!);
-			else known = false;
-		}
-		const found = known ? roots : undefined;
+		const body = this.#bodyOf(value);
+		const roots = this.#captures.contexts(body, value - body.base);
+		const found =
+			roots === undefined
+				? undefined
+				: new Set(roots.map(({ body, site }) => body.base + site));
 		this.#contexts.set(value, found);
 		return found;
 	}

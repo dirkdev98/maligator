@@ -19,6 +19,7 @@ import type {
 	TakerIndex,
 	UseIndex,
 } from "./ir.ts";
+import { CONTEXT_ROOT_WORK } from "./limits.ts";
 import {
 	ANY_OPERAND,
 	Effect,
@@ -106,12 +107,16 @@ interface BindingSites {
 	readonly contextReads: ReadonlyArray<readonly [slot: number, site: number]>;
 	readonly contextWrites: ReadonlyArray<ContextWrite>;
 	readonly mappedArguments: ReadonlyArray<number>;
+	readonly evaluates: boolean;
 }
 
 const CONTEXT_IN = runtime("initializeContext");
 const CONTEXT_SET = runtime("assignContext");
 const CONTEXT_READ = runtime("readContext");
 const CONTEXT_RAW = runtime("rawContext");
+const CONTEXT_NEW = runtime("newContext");
+const CONTEXT_COPY = runtime("copyContext");
+const DIRECT_EVAL = runtime("directEval");
 const ARGUMENTS_OBJECT = runtime("argumentsObject");
 const REQUIRE_THIS = runtime("requireThis");
 const SLOPPY_THIS = runtime("sloppyThis");
@@ -257,7 +262,7 @@ export class ValueSources {
 	}
 
 	get contextReads(): BindingSites["contextReads"] {
-		return hasFamilyFlag(this.#ir, FamilyFlag.contextAccesses)
+		return hasFamilyFlag(this.#ir, FamilyFlag.contextReads)
 			? this.#bindingSites().contextReads
 			: EMPTY;
 	}
@@ -272,6 +277,13 @@ export class ValueSources {
 		return hasFamilyFlag(this.#ir, FamilyFlag.contextAccesses)
 			? this.#bindingSites().mappedArguments
 			: EMPTY;
+	}
+
+	get evaluates(): boolean {
+		return (
+			hasFamilyFlag(this.#ir, FamilyFlag.contextAccesses) &&
+			this.#bindingSites().evaluates
+		);
 	}
 
 	#bindingSites(): BindingSites {
@@ -341,6 +353,7 @@ function bindingSites(ir: FamilyIr): BindingSites {
 	const contextReads: Array<readonly [slot: number, site: number]> = [];
 	const contextWrites: Array<ContextWrite> = [];
 	const mappedArguments: Array<number> = [];
+	let evaluates = false;
 	let visits = ir.length;
 	let bytes = 160;
 	for (let site = 0; site < ir.length; site++) {
@@ -366,7 +379,8 @@ function bindingSites(ir: FamilyIr): BindingSites {
 			case Op.Runtime: {
 				const operation = ir.a[site]!;
 				const start = ir.b[site]!;
-				if (operation === ARGUMENTS_OBJECT) {
+				if (operation === DIRECT_EVAL) evaluates = true;
+				else if (operation === ARGUMENTS_OBJECT) {
 					for (let at = 3; at < ir.c[site]!; at++) {
 						const context = ir.operands[start + at]!;
 						visits++;
@@ -402,6 +416,7 @@ function bindingSites(ir: FamilyIr): BindingSites {
 		contextReads,
 		contextWrites,
 		mappedArguments,
+		evaluates,
 		visits,
 		bytes:
 			bytes +
@@ -892,6 +907,11 @@ interface DeclarationWrite<Family> {
 	readonly value: number;
 }
 
+interface ContextRoot<Family> {
+	readonly body: Family;
+	readonly site: number;
+}
+
 /** Joins capture reads to the maker's stores without retaining another family's answers in SSA. */
 export class DeclarationCaptures<Family extends CapturingFamily> {
 	readonly #families: ReadonlyMap<string, Family>;
@@ -901,6 +921,9 @@ export class DeclarationCaptures<Family extends CapturingFamily> {
 		Map<string, ReadonlyArray<DeclarationWrite<Family>>>
 	>();
 	#reads: Map<Family, Map<string, Array<readonly [Family, number]>>> | undefined;
+	#contexts:
+		| Map<Family, Map<number, ReadonlyArray<ContextRoot<Family>> | undefined>>
+		| undefined;
 
 	constructor(
 		families: ReadonlyMap<string, Family>,
@@ -930,6 +953,64 @@ export class DeclarationCaptures<Family extends CapturingFamily> {
 		}
 		bindings.set(binding, found);
 		return found;
+	}
+
+	/** All possible allocations, treating a copied loop context as part of the same root. */
+	contexts(body: Family, value: number): ReadonlyArray<ContextRoot<Family>> | undefined {
+		const contexts = (this.#contexts ??= new Map<
+			Family,
+			Map<number, ReadonlyArray<ContextRoot<Family>> | undefined>
+		>());
+		let known = contexts.get(body);
+		if (known === undefined)
+			contexts.set(
+				body,
+				(known = new Map<number, ReadonlyArray<ContextRoot<Family>> | undefined>()),
+			);
+		if (known.has(value)) return known.get(value);
+		const roots = this.#findContexts(body, value);
+		known.set(value, roots);
+		return roots;
+	}
+
+	#findContexts(
+		body: Family,
+		site: number,
+	): ReadonlyArray<ContextRoot<Family>> | undefined {
+		const { ir } = body;
+		if (ir.op[site] === Op.Runtime && ir.a[site] === CONTEXT_NEW) return [{ body, site }];
+		const roots: Array<ContextRoot<Family>> = [];
+		const pending: Array<ContextRoot<Family>> = [{ body, site }];
+		const visited = new Map<Family, Set<number>>();
+		for (const { body, site } of pending) {
+			const { ir } = body;
+			let seen = visited.get(body);
+			if (seen === undefined) visited.set(body, (seen = new Set()));
+			if (seen.has(site)) continue;
+			seen.add(site);
+			const op = ir.op[site];
+			if (op === Op.Runtime && ir.a[site] === CONTEXT_NEW) roots.push({ body, site });
+			else if (op === Op.Runtime && ir.a[site] === CONTEXT_COPY)
+				pending.push({ body, site: ir.operands[ir.b[site]!]! });
+			else if (op === Op.CaptureRead) {
+				const stores = this.writes(body, ir.bindings[ir.a[site]!]!);
+				if (stores.length === 0 || pending.length + stores.length > CONTEXT_ROOT_WORK)
+					return undefined;
+				for (const store of stores) pending.push({ body: store.body, site: store.value });
+			} else if (op === Op.Phi) {
+				const found = this.#sources(body).of(site);
+				if (
+					found.unknown ||
+					found.overflow ||
+					found.members.length === 0 ||
+					pending.length + found.members.length > CONTEXT_ROOT_WORK
+				)
+					return undefined;
+				for (const source of found.members) pending.push({ body, site: source.site });
+			} else return undefined;
+			if (pending.length > CONTEXT_ROOT_WORK) return undefined;
+		}
+		return roots.length === 0 ? undefined : roots;
 	}
 
 	reads(owner: Family, binding: string): ReadonlyArray<readonly [Family, number]> {

@@ -14,12 +14,13 @@ import {
 	Op,
 	OPERAND_SHAPE,
 	OperandColumn,
+	READ_CONTEXT,
 	Suspension,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
 import { Scratch } from "./scratch.ts";
-import { TYPEOF_ANSWERS } from "./value-types.ts";
+import { ANY, TYPEOF_ANSWERS } from "./value-types.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -62,6 +63,15 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	if (blocks < 1 || blockStart.length !== blocks + 1) failure(ir, "block table size");
 	if (blockStart[0] !== 0 || blockStart[blocks] !== length)
 		failure(ir, "block table bounds");
+	if (ir.contextKinds !== undefined)
+		for (const [site, kinds] of ir.contextKinds)
+			if (
+				ir.op[site] !== Op.Runtime ||
+				ir.a[site] !== READ_CONTEXT ||
+				!Number.isInteger(kinds) ||
+				!inRange(kinds - 1, ANY - 1)
+			)
+				failure(ir, `v${site}: invalid context kinds ${kinds}`);
 
 	scratch.reset();
 	const phiCount = scratch.int32(blocks);
@@ -470,6 +480,7 @@ function verifyRule(
 		}
 		case Op.CaptureRead:
 			if (b < 0) failure(ir, `v${index}: capture read of slot ${b}`);
+			if (!inRange(c, ANY)) failure(ir, `v${index}: invalid capture kind mask ${c}`);
 			if (ir.kind !== "closure") failure(ir, `v${index}: capture read outside a closure`);
 			break;
 		case Op.CaptureStore:

@@ -4,6 +4,7 @@ import { dominates } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { opcodeResultKinds } from "./effects.ts";
 import {
+	captureKinds,
 	cellKinds,
 	countOf,
 	FamilyFlag,
@@ -16,6 +17,7 @@ import {
 	isGuardedCall,
 	lacksFamilyFlag,
 	Op,
+	READ_CONTEXT,
 	savedOperands,
 	savedValue,
 	Suspension,
@@ -1819,6 +1821,11 @@ function returnedKinds(ir: FamilyIr, call: number): number {
 	return (callee.kind === "symbol" ? callee.returns : undefined) ?? ANY;
 }
 
+function resultCertain(ir: FamilyIr, call: number): boolean {
+	const callee = ir.callees[ir.a[call]!]!;
+	return callee.kind === "symbol" && callee.resultCertain === true;
+}
+
 /**
  * Whether code that assumes the speculative types needs another version to leave for
  * when operation `index` turns out to give something else.
@@ -1829,7 +1836,9 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	if (isRead(op!)) return expectedRange(ir, index) !== undefined;
 	if (!isGuardedCall(op!)) return false;
 	const callee = ir.callees[ir.a[index]!]!;
-	return callee.kind === "symbol" && callee.returns !== undefined;
+	return (
+		callee.kind === "symbol" && callee.returns !== undefined && !callee.resultCertain
+	);
 }
 
 /** Whether any result of a family is a guess, so that its two kinds of types can differ. */
@@ -1896,6 +1905,7 @@ export function typeOf(
 		);
 	switch (op) {
 		case Op.Runtime: {
+			if (a === READ_CONTEXT) return ir.contextKinds?.get(index) ?? ANY;
 			const result = runtimeResultRule(a);
 			return typeof result === "number"
 				? result
@@ -1911,6 +1921,8 @@ export function typeOf(
 			return ir.constantRefs[ir.a[index]!]!.specifier === null ? PRIMITIVE : ANY;
 		case Op.ModuleRead:
 			return cellKinds(ir.c[index]!);
+		case Op.CaptureRead:
+			return captureKinds(ir.c[index]!);
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;
 		case Op.BuiltinCall:
@@ -1930,10 +1942,11 @@ export function typeOf(
 		}
 		case Op.GuardedCallValue:
 		case Op.GuardedCallMethod:
-			return speculate ? returnedKinds(ir, index) : ANY;
+			return speculate || resultCertain(ir, index) ? returnedKinds(ir, index) : ANY;
 		case Op.GetNamed:
 			if (speculate && expectedRange(ir, index) !== undefined) return NUMBER;
-			return ir.c[index]! <= 0 || (isGuardedCall(ir.op[ir.a[index]!]!) && !speculate)
+			return ir.c[index]! <= 0 ||
+				(isGuardedCall(ir.op[a]!) && !speculate && !resultCertain(ir, a))
 				? ANY
 				: ir.c[index]!;
 		default:

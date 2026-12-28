@@ -156,6 +156,7 @@ const OPERATIONS = (() => {
 				Op.GetElement,
 				Op.CallMethod,
 				Op.ModuleRead,
+				Op.CaptureRead,
 			],
 		],
 		[

@@ -65,3 +65,7 @@ export function shareOf(
 export const CONTRACT_WORK = 32_768;
 /** A checked contract can examine the same edges in the opposite direction. */
 export const CONTRACT_CHECK_WORK = CONTRACT_WORK * 8;
+/** Context values visited to connect one access to its allocations. */
+export const CONTEXT_ROOT_WORK = 64;
+/** Work for solving context kinds across one declaration. */
+export const CONTEXT_KIND_WORK = 32_768;

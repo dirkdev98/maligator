@@ -637,7 +637,9 @@ function linkTargets(
 			const guarded = isGuarded(module, ir, inputs, target, at);
 			const known =
 				returned !== undefined &&
-				(!guarded || (result !== undefined && isWorthGuessing(returned, ir.length)));
+				(!guarded ||
+					target.certain ||
+					(result !== undefined && isWorthGuessing(returned, ir.length)));
 			let callee = entries.get(known);
 			if (callee === undefined) {
 				callee =
@@ -645,6 +647,7 @@ function linkTargets(
 						kind: "symbol",
 						symbol,
 						...(known ? { returns: returned.kinds } : {}),
+						...(known && target.certain ? { resultCertain: true } : {}),
 						...(numeric === undefined ? {} : { entry: numeric }),
 					}) - 1;
 				entries.set(known, callee);

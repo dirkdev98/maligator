@@ -173,6 +173,8 @@ export interface CallRequest {
 	readonly callee: ReadonlyArray<Origin>;
 	/** The language fixes the callee, so only its result and its body are asked for. */
 	readonly exact?: true;
+	/** The loaded callee follows this exact origin and still supplies its own environment. */
+	readonly certain?: true;
 	/** They are a `new` of the callee, which can only take a copy of its body. */
 	readonly constructs?: true;
 	readonly consumes?: ConsumedResult;
@@ -300,7 +302,13 @@ const GUARDED_ALTERNATIVES = 4;
  * fixes, origins to resolve, more origins than it follows, none at all, or a construction
  * that no copy can take.
  */
-export type CalleeFound = "exact" | "origins" | "several" | "none" | "refused";
+export type CalleeFound =
+	| "exact"
+	| "certain"
+	| "origins"
+	| "several"
+	| "none"
+	| "refused";
 
 type CallObserver = (ir: FamilyIr, call: number, found: CalleeFound) => void;
 
@@ -366,6 +374,7 @@ interface Body {
 	/** The family that creates it, whose capture vector it reads. */
 	readonly owner: string | null;
 	readonly origins: Map<number, Found>;
+	exactOrigins?: Map<number, Origin | undefined>;
 	/** A literal's place among those of its family, which edits elsewhere in it leave alone. */
 	readonly literals: Map<number, number>;
 	sources?: ValueSources;
@@ -955,17 +964,36 @@ class CallOrigins {
 	 * is the initialization that reads and calls wait for.
 	 */
 	exactOf(from: Body, value: number): Origin | undefined {
-		return onlyOrigin(this.#exactOrigins(from, value));
+		const known = from.exactOrigins;
+		return known?.has(value)
+			? known.get(value)
+			: onlyOrigin(this.#exactOrigins(from, value));
+	}
+
+	/** The exact result is usable only for a complete function origin. */
+	certainCallee(body: Body, value: number): Origin | undefined {
+		const { ir } = body;
+		if (ir.op[value] === Op.Closure) return this.exactOf(body, value);
+		if (
+			ir.op[value] !== Op.CaptureRead &&
+			(ir.op[value] !== Op.Runtime || ir.a[value] !== Runtime.readContext)
+		)
+			return undefined;
+		const known = (body.exactOrigins ??= new Map<number, Origin | undefined>());
+		if (!known.has(value)) known.set(value, onlyOrigin(this.#exactOrigins(body, value)));
+		return known.get(value);
 	}
 
 	/** Unlike a guarded guess, every branch of an exact origin must account for its value. */
 	#exactOrigins(from: Body, first: number, revisits?: OptionalRevisits): Found {
-		const pending = [{ body: from, value: first, depth: 0 }];
-		const followed = new Map<Body, Set<number>>();
+		let pending: Array<{ body: Body; value: number; depth: number }> | undefined;
+		let followed: Map<Body, Set<number>> | undefined;
 		let inspected: Set<Body> | undefined;
 		let result: Found = NONE;
-		for (const source of pending) {
-			let { body, value, depth } = source;
+		let body = from;
+		let value = first;
+		let depth = 0;
+		for (let next = 0; ; next++) {
 			for (;;) {
 				const { ir } = body;
 				if (revisits !== undefined && (depth >= SOURCE_PATH_LENGTH || !revisits.spend()))
@@ -988,9 +1016,9 @@ class CallOrigins {
 						(revisits === undefined && sources.members.length !== 1)
 					)
 						return NONE;
-					const [head, ...others] = sources.members;
-					for (const { site } of others) pending.push({ body, value: site, depth });
-					value = head!.site;
+					for (let at = 1; at < sources.members.length; at++)
+						(pending ??= []).push({ body, value: sources.members[at]!.site, depth });
+					value = sources.members[0]!.site;
 					continue;
 				}
 
@@ -1000,25 +1028,20 @@ class CallOrigins {
 					case Op.FunctionValue:
 					case Op.ModuleRead:
 					case Op.ConstantRead: {
-						if (
-							revisits !== undefined &&
-							op === Op.ModuleRead &&
-							!isSettledCell(ir.c[value]!)
-						)
-							return NONE;
-						if (
-							revisits !== undefined &&
-							op === Op.ConstantRead &&
-							ir.constantRefs[ir.a[value]!]!.namespace
-						)
+						if (op === Op.ModuleRead && !isSettledCell(ir.c[value]!)) return NONE;
+						if (op === Op.ConstantRead && ir.constantRefs[ir.a[value]!]!.namespace)
 							return NONE;
 						const callee = op === Op.FunctionValue ? ir.callees[ir.a[value]!] : undefined;
 						const origin =
-							revisits !== undefined &&
-							callee?.kind === "import" &&
-							!isBuiltin(callee.specifier)
-								? imported(callee.specifier, callee.imported)
-								: this.originOf(body, value);
+							op === Op.Closure
+								? rooted(Root.function, ir.closures[ir.a[value]!]!)
+								: callee?.kind === "local"
+									? rooted(Root.function, callee.family)
+									: revisits !== undefined &&
+										  callee?.kind === "import" &&
+										  !isBuiltin(callee.specifier)
+										? imported(callee.specifier, callee.imported)
+										: this.originOf(body, value);
 						if (origin === SEVERAL || origin.length !== 1) return NONE;
 						result = join(result, origin);
 						break;
@@ -1038,6 +1061,12 @@ class CallOrigins {
 					}
 					case Op.Runtime: {
 						if (ir.a[value] !== Runtime.readContext) return NONE;
+						// Only a cell can lead back to a reader. Copies always walk to a maker.
+						followed ??= new Map<Body, Set<number>>();
+						let values = followed.get(body);
+						if (values === undefined) followed.set(body, (values = new Set<number>()));
+						if (values.has(value)) return NONE;
+						values.add(value);
 						const start = ir.b[value]!;
 						const object = this.#contextIdentity(body, ir.operands[start]!);
 						if (object === undefined) return NONE;
@@ -1058,16 +1087,14 @@ class CallOrigins {
 				}
 				if (stores === undefined) break;
 				if (stores.length !== 1) return NONE;
-				let values = followed.get(body);
-				if (values === undefined) followed.set(body, (values = new Set()));
-				if (values.has(value)) return NONE;
-				values.add(value);
 				({ body, value } = stores[0]!);
 				depth++;
 			}
 			if (result === SEVERAL) return NONE;
+			const source = pending?.[next];
+			if (source === undefined) return result;
+			({ body, value, depth } = source);
 		}
-		return result;
 	}
 
 	/**
@@ -1244,21 +1271,10 @@ class CallOrigins {
 
 	/** The defining site of a binding context across immutable capture vectors. */
 	#contextIdentity(body: Body, value: number): Origin | undefined {
-		for (let depth = 0; depth < SOURCE_ALTERNATIVES; depth++) {
-			const answer = this.#sourcesOf(body).of(value);
-			const [source] = answer.members;
-			if (answer.unknown || source === undefined || answer.members.length !== 1)
-				return undefined;
-			if (source.kind !== "capture")
-				return body.ir.op[source.site] === Op.Runtime &&
-					body.ir.a[source.site] === Runtime.newContext
-					? rooted(Root.object, `${body.name}#${source.site}`)[0]
-					: undefined;
-			const stores = this.#captures.writes(body, source.binding);
-			if (stores.length !== 1) return undefined;
-			({ body, value } = stores[0]!);
-		}
-		return undefined;
+		const roots = this.#captures.contexts(body, value);
+		if (roots?.length !== 1) return undefined;
+		const [root] = roots;
+		return rooted(Root.object, `${root!.body.name}#${root!.site}`)[0];
 	}
 
 	/** Every possible store must be filed under its actual context before a read proves identity. */
@@ -1268,8 +1284,7 @@ class CallOrigins {
 		for (const body of this.bodies)
 			if (
 				body.evaluates ||
-				(hasFamilyFlag(body.ir, FamilyFlag.rest) &&
-					hasFamilyFlag(body.ir, FamilyFlag.contextAccesses) &&
+				(hasFamilyFlag(body.ir, FamilyFlag.contextAccesses) &&
 					this.#sourcesOf(body).mappedArguments.length !== 0)
 			)
 				return undefined;
@@ -1410,27 +1425,31 @@ function requestsOf(
 			observer?.(ir, index, "refused");
 			continue;
 		}
-		const named = exact ? calledFamily(ir, index) : undefined;
-		const callee = exact
-			? named === undefined
-				? NONE
-				: [named]
-			: (methodOfUnknown(reader, body, index, refuses) ??
-				reader.originOf(body, constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!));
+		const value = constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!;
+		const proven = exact ? undefined : reader.certainCallee(body, value);
+		const named = exact ? calledFamily(ir, index) : proven;
+		const callee =
+			named !== undefined
+				? [named]
+				: exact
+					? NONE
+					: (methodOfUnknown(reader, body, index, refuses) ??
+						reader.originOf(body, value));
+		const certain = proven === undefined ? undefined : true;
 		if (callee === SEVERAL || callee.length === 0) {
 			observer?.(ir, index, callee === SEVERAL ? "several" : "none");
 			continue;
 		}
-		observer?.(ir, index, exact ? "exact" : "origins");
+		observer?.(ir, index, exact ? "exact" : certain ? "certain" : "origins");
 		if (constructs) {
-			const key = `new ${JSON.stringify(callee)}`;
+			const key = `new ${certain === true ? "!" : ""}${JSON.stringify(callee)}`;
 			const same = known.get(key);
 			if (same !== undefined) same.push(index);
 			else {
 				const at = [index];
 				known.set(key, at);
 				sites.push(at);
-				requests.push({ callee, constructs });
+				requests.push({ callee, constructs, ...(certain ? { certain } : {}) });
 			}
 			continue;
 		}
@@ -1454,11 +1473,14 @@ function requestsOf(
 			records === undefined
 				? exact
 					? `!${callee[0]!}`
-					: callee[0]!
+					: certain
+						? `=${callee[0]!}`
+						: callee[0]!
 				: // A record names the one call that makes it.
 					JSON.stringify([
 						callee,
 						exact,
+						certain,
 						consumes,
 						numbers,
 						records,
@@ -1475,6 +1497,7 @@ function requestsOf(
 		requests.push({
 			callee,
 			...(exact ? { exact } : {}),
+			...(certain ? { certain } : {}),
 			...(consumes === undefined ? {} : { consumes }),
 			...(numbers === undefined ? {} : { numbers }),
 			...(records === undefined ? {} : { records }),
@@ -2390,7 +2413,6 @@ function resultOf(
 			case Op.Param:
 			case Op.This:
 			case Op.CallMethod:
-			case Op.CaptureRead:
 			case Op.GetElement:
 			case Op.GetNamed:
 				return undefined;

@@ -153,8 +153,10 @@ export interface FamilyReconstruction {
 	readonly revisits: number;
 	readonly sites?: CallSites | undefined;
 	readonly callbacks?: ReadonlyArray<string> | undefined;
-	/** Changed capture reads as operation and final index pairs. */
+	/** Changed capture reads as triples of operation, final slot and excluded kinds. */
 	readonly captures?: ReadonlyArray<number> | undefined;
+	/** Successful context reads and their proven kind sets. */
+	readonly contextKinds?: ReadonlyArray<readonly [number, number]> | undefined;
 	/** Vector layouts whose surviving bindings differ from local optimization. */
 	readonly vectors?: ReadonlyArray<readonly [number, ReadonlyArray<number>]> | undefined;
 	readonly global?: ReadonlyArray<NamedUse> | undefined;

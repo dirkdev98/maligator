@@ -11,7 +11,13 @@ import { inlineCallbacks } from "./callback-loops.ts";
 import type { CallbackPositions, WithCallbacks } from "./callback-loops.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
-import { layOutVectors, shareVectors } from "./capture-vectors.ts";
+import {
+	checkCaptureKinds,
+	layOutContextKinds,
+	layOutVectors,
+	observeCopyKinds,
+	shareVectors,
+} from "./capture-vectors.ts";
 import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
@@ -30,6 +36,7 @@ import {
 	mayThrow,
 	namedKind,
 	Op,
+	READ_CONTEXT,
 	positionRow,
 	sourceOffsetOf,
 	visitClosures,
@@ -50,6 +57,7 @@ import { optimize } from "./optimize.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
+import { ANY } from "./value-types.ts";
 
 export interface LoweredFamily {
 	readonly ir: FamilyIr;
@@ -214,7 +222,12 @@ export function optimizeDeclaration(
 		optimized.set(name, inlined.ir);
 	}
 	const beforeVectors = recordsReconstruction ? new Map(optimized) : undefined;
+	const ownerOf = (name: string) => unit.families.get(name)!.owner;
 	for (const name of reachable) layOutVectors(name, optimized);
+	if (layOutContextKinds(optimized, reachable, ownerOf))
+		for (const name of reachable) layOutVectors(name, optimized);
+	if (checkingKeptAnswers()) checkCaptureKinds(optimized, reachable, ownerOf);
+	observeCopyKinds(optimized, reachable);
 	lap?.("optimize");
 
 	const kept = new Map<string, DeclaredFamily>();
@@ -296,10 +309,13 @@ export function optimizeDeclaration(
 			uses,
 			inputs,
 		);
-		if (beforeVectors !== undefined)
+		if (
+			beforeVectors !== undefined ||
+			(digest !== undefined && ir.contextKinds !== undefined)
+		)
 			summary.reconstruction = reconstructionOf(
 				ir,
-				beforeVectors.get(name)!,
+				beforeVectors?.get(name) ?? family.ir,
 				left.revisits,
 				sites,
 				callbackInputs.get(name),
@@ -328,10 +344,16 @@ function reconstructionOf(
 	uses: ObjectUses,
 ): FamilyReconstruction {
 	const captures: Array<number> = [];
-	if (ir.b !== before.b && hasFamilyFlag(ir, FamilyFlag.captureReads))
+	if (
+		(ir.b !== before.b || ir.c !== before.c) &&
+		hasFamilyFlag(ir, FamilyFlag.captureReads)
+	)
 		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.CaptureRead && ir.b[index] !== before.b[index])
-				captures.push(index, ir.b[index]!);
+			if (
+				ir.op[index] === Op.CaptureRead &&
+				(ir.b[index] !== before.b[index] || ir.c[index] !== before.c[index])
+			)
+				captures.push(index, ir.b[index]!, ir.c[index]!);
 	const vectors: Array<NonNullable<FamilyReconstruction["vectors"]>[number]> = [];
 	if (ir.vectors !== before.vectors)
 		for (const [index, vector] of ir.vectors.entries()) {
@@ -346,6 +368,7 @@ function reconstructionOf(
 		sites: orNone(sites),
 		callbacks,
 		captures: orNone(captures),
+		contextKinds: ir.contextKinds === undefined ? undefined : [...ir.contextKinds],
 		vectors: orNone(vectors),
 		global: orNone(uses.global),
 		intl: orNone(uses.intl),
@@ -458,17 +481,29 @@ export function reconstructFamily(
 
 function reconstructVectors(
 	ir: FamilyIr,
-	{ captures, vectors }: FamilyReconstruction,
+	{ captures, contextKinds, vectors }: FamilyReconstruction,
 ): FamilyIr | undefined {
-	if (captures === undefined && vectors === undefined) return ir;
-	const b = ir.b.slice();
+	if (captures === undefined && contextKinds === undefined && vectors === undefined)
+		return ir;
+	if (captures !== undefined && captures.length % 3 !== 0) return undefined;
+	const b = captures === undefined ? ir.b : ir.b.slice();
+	const c = captures === undefined ? ir.c : ir.c.slice();
 	const layout = ir.vectors.slice();
-	for (let index = 0; index < (captures?.length ?? 0); index += 2) {
+	for (let index = 0; index < (captures?.length ?? 0); index += 3) {
 		const at = captures![index]!;
 		const slot = captures![index + 1]!;
-		if (ir.op[at] !== Op.CaptureRead || !Number.isInteger(slot) || slot < 0)
+		const excluded = captures![index + 2]!;
+		if (
+			ir.op[at] !== Op.CaptureRead ||
+			!Number.isInteger(slot) ||
+			slot < 0 ||
+			!Number.isInteger(excluded) ||
+			excluded < 0 ||
+			excluded >= ANY
+		)
 			return undefined;
 		b[at] = slot;
+		c[at] = excluded;
 	}
 	for (const [index, retained] of vectors ?? []) {
 		const vector = ir.vectors[index];
@@ -476,7 +511,17 @@ function reconstructVectors(
 			return undefined;
 		layout[index] = retained.map((slot) => vector[slot]!);
 	}
-	return familyIr(ir, { ...ir, b, vectors: layout }, ir);
+	const known = contextKinds === undefined ? undefined : new Map(contextKinds);
+	for (const [site, kinds] of known ?? [])
+		if (
+			ir.op[site] !== Op.Runtime ||
+			ir.a[site] !== READ_CONTEXT ||
+			!Number.isInteger(kinds) ||
+			kinds <= 0 ||
+			kinds >= ANY
+		)
+			return undefined;
+	return familyIr({ ...ir, contextKinds: known }, { ...ir, b, c, vectors: layout }, ir);
 }
 
 let positionBuffer = new Int32Array(1024);

@@ -110,9 +110,9 @@ export class ModuleView {
 	}
 
 	/** The function of this module that a request most likely reaches. */
-	calleeOf({ callee, exact }: CallRequest): string | undefined {
+	calleeOf({ callee, exact, certain }: CallRequest): string | undefined {
 		return (
-			exact
+			exact || certain
 				? this.#resolver.exactFunctionOf(this, callee[0]!)
 				: this.#resolver.functionOf(this, callee)
 		)?.family;

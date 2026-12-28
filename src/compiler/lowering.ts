@@ -6555,7 +6555,7 @@ function encode<Relocation>(
 				const to = defGeneral(index);
 				asm.loadFrame(T1, envSlot);
 				asm.load64(to, T1, captureOffset(b));
-				commitGeneral(index, to);
+				resultBoxed(index, to);
 				return;
 			}
 			case Op.CaptureStore: {

@@ -1139,6 +1139,8 @@ interface ResolvedTarget {
 	readonly symbol: string;
 	/** Whether code has to compare the function it loaded with the callee. */
 	readonly guarded: boolean;
+	/** The result holds on both sides of the dispatch guard. */
+	readonly certain?: true;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
 	/** The private entry that gives all the family asks for. */
@@ -1256,12 +1258,13 @@ function resolveRequest(
 	keepCalls: boolean,
 	work: ProgramWork | undefined,
 ): ResolvedTarget | undefined {
-	const { callee, exact, constructs, consumes, kept, varying = 0 } = request;
-	const target = exact
-		? resolver.exactFunctionOf(module, callee[0]!)
-		: resolver.functionOf(module, callee);
+	const { callee, exact, certain, constructs, consumes, kept, varying = 0 } = request;
+	const target =
+		exact || certain
+			? resolver.exactFunctionOf(module, callee[0]!)
+			: resolver.functionOf(module, callee);
 	if (target === undefined)
-		return exact || constructs || kept || keepCalls
+		return exact || certain || constructs || kept || keepCalls
 			? undefined
 			: severalTargets(resolver, module, callee, varying);
 	const { module: at, family } = target;
@@ -1289,6 +1292,7 @@ function resolveRequest(
 		// Its name and the module's role make up the symbol.
 		symbol: at.families.get(family)!.symbol,
 		guarded: exact !== true,
+		...(certain && result !== undefined ? { certain } : {}),
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
 		...(copy === undefined ? {} : { copy }),

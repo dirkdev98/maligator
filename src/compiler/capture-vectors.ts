@@ -1,18 +1,42 @@
-import { FamilyAnalysis } from "./analysis.ts";
+import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { homeOf } from "./available.ts";
 import { dominates } from "./dominators.ts";
+import { mayReenter } from "./effects.ts";
 import {
+	captureKindMask,
 	countOf,
 	FamilyFlag,
 	familyIr,
 	hasFamilyFlag,
+	isTerminator,
 	lacksFamilyFlag,
 	Op,
+	READ_CONTEXT,
+	successors,
 	toGraph,
 	visitClosures,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { CONTEXT_KIND_WORK } from "./limits.ts";
 import { isInLoopOf } from "./loops.ts";
+import { kindsByOperation, kindsIn } from "./types.ts";
+import { DeclarationCaptures } from "./value-answers.ts";
+import type { CaptureWrite, ContextWrite, ValueSources } from "./value-answers.ts";
+import { ANY } from "./value-types.ts";
+
+type StoredValue = { readonly ir: FamilyIr; readonly value: number };
+type KindsObserver = (
+	place: "copy" | "cell",
+	kinds: number,
+	stores: ReadonlyArray<StoredValue>,
+	reason?: string,
+) => void;
+
+let observeKinds: KindsObserver | undefined;
+
+export function observeCaptureKinds(observe: KindsObserver | undefined): void {
+	observeKinds = observe;
+}
 
 /** How many vectors that were there before are tried for a closure. */
 const MAX_TRIED = 8;
@@ -149,8 +173,8 @@ export function stretchesOf({
 }
 
 /**
- * Leaves the vectors of `owner` with a slot for what the closures over them still read, and
- * points those reads at the slots.
+ * Leaves slots for the surviving reads and gives them the union of what the maker stores.
+ * Callers visit makers before their children so a store can use the kinds of its own captures.
  */
 export function layOutVectors(owner: string, families: Map<string, FamilyIr>): void {
 	const ir = families.get(owner)!;
@@ -169,26 +193,545 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 			if (closure.op[at] === Op.CaptureRead)
 				read[vector]!.add(closure.bindings[closure.a[at]!]!);
 	});
-	const vectors = ir.vectors.map((bindings, vector) =>
-		bindings.filter((binding) => read[vector]!.has(binding)),
-	);
-	replace(families, ir, familyIr(ir, { ...ir, vectors }, ir));
+	let trimmed = false;
+	const vectors = ir.vectors.map((bindings, vector) => {
+		if (bindings.length === read[vector]!.size) return bindings;
+		trimmed = true;
+		return bindings.filter((binding) => read[vector]!.has(binding));
+	});
+	const kinds = storedKinds(ir, read);
+	if (trimmed) replace(families, ir, familyIr(ir, { ...ir, vectors }, ir));
 	for (const [name, vector] of vectorOf) {
 		const closure = families.get(name)!;
 		if (lacksFamilyFlag(closure, FamilyFlag.captureReads)) continue;
-		const b = closure.b.slice();
+		let b = closure.b;
+		let c = closure.c;
+		const changed: Array<number> = [];
 		for (let index = 0; index < closure.length; index++) {
 			if (closure.op[index] !== Op.CaptureRead) continue;
 			const binding = closure.bindings[closure.a[index]!]!;
-			b[index] = vectors[vector]!.indexOf(binding);
-			if (b[index] === -1) throw new Error(`${name}: ${owner} gives it no ${binding}`);
+			const slot = vectors[vector]!.indexOf(binding);
+			if (slot === -1) throw new Error(`${name}: ${owner} gives it no ${binding}`);
+			if (b[index] !== slot) {
+				if (b === closure.b) b = b.slice();
+				b[index] = slot;
+			}
+			const excluded = captureKindMask(kinds[vector]?.get(binding) ?? 0);
+			if (excluded !== c[index]) {
+				if (c === closure.c) c = c.slice();
+				c[index] = excluded;
+				changed.push(index);
+			}
 		}
-		replace(families, closure, familyIr(closure, { ...closure, b }, closure));
+		if (b !== closure.b || c !== closure.c)
+			replace(
+				families,
+				closure,
+				familyIr(closure, { ...closure, b, c }, closure),
+				changed,
+			);
 	}
 }
 
-function replace(families: Map<string, FamilyIr>, from: FamilyIr, to: FamilyIr): void {
-	// A slot only says where the value of a binding is, so no operation gives another one.
-	FamilyAnalysis.revise(from, to, "values", []);
+function storedKinds(
+	ir: FamilyIr,
+	read: ReadonlyArray<ReadonlySet<string>>,
+): Array<Map<string, number> | undefined> {
+	const kinds: Array<Map<string, number> | undefined> = [];
+	if (lacksFamilyFlag(ir, FamilyFlag.captureStores)) return kinds;
+	const branches = countOf(ir, FamilyFlag.branches) !== 0;
+	let analysis: FamilyAnalysis | undefined;
+	try {
+		for (let site = 0; site < ir.length; site++) {
+			if (ir.op[site] !== Op.CaptureStore) continue;
+			const vector = ir.a[ir.c[site]!]!;
+			const binding = ir.bindings[ir.a[site]!]!;
+			if (!read[vector]!.has(binding)) continue;
+			const row = (kinds[vector] ??= new Map<string, number>());
+			const before = row.get(binding) ?? 0;
+			if (before === ANY) continue;
+			const value = ir.b[site]!;
+			let stored = kindsByOperation(ir, value);
+			if (stored === undefined || (branches && (stored & (stored - 1)) !== 0)) {
+				analysis ??= FamilyAnalysis.begin(ir, "calls");
+				stored = storeKindsAt(analysis, site, value, stored);
+			}
+			row.set(binding, before | stored);
+		}
+	} finally {
+		analysis?.handOver();
+	}
+	return kinds;
+}
+
+function storeKindsAt(
+	analysis: FamilyAnalysis,
+	site: number,
+	value: number,
+	kinds: number | undefined,
+): number {
+	if (kinds === undefined) return analysis.kindsIn(value, analysis.blockOf[site]!);
+	const { factStart } = analysis.proofs;
+	return factStart[value] === factStart[value + 1]
+		? kinds
+		: kindsIn(analysis, value, kinds, analysis.blockOf[site]!);
+}
+
+function replace(
+	families: Map<string, FamilyIr>,
+	from: FamilyIr,
+	to: FamilyIr,
+	changed: ReadonlyArray<number> = [],
+): void {
+	FamilyAnalysis.revise(from, to, "values", changed);
 	families.set(to.name, to);
+}
+
+interface ContextFamily {
+	readonly name: string;
+	readonly owner: string | null;
+	readonly ir: FamilyIr;
+}
+
+interface Cell {
+	kinds: number;
+	readonly stores: Array<readonly [ContextFamily, ContextWrite]>;
+}
+
+interface ContextCells {
+	readonly reads: ReadonlyMap<ContextFamily, ReadonlyMap<number, ReadonlyArray<Cell>>>;
+	readonly omitted: ReadonlyMap<ContextFamily, ReadonlyMap<number, string>> | undefined;
+}
+
+type ContextBailout = "quota" | "direct eval" | "mapped arguments" | "unknown write";
+
+function contextFamilies(
+	families: ReadonlyMap<string, FamilyIr>,
+	reachable: ReadonlyArray<string>,
+	ownerOf: (family: string) => string | null,
+): Map<string, ContextFamily> {
+	return new Map(
+		reachable.map((name) => [
+			name,
+			{ name, owner: ownerOf(name), ir: families.get(name)! },
+		]),
+	);
+}
+
+function contextSources(body: ContextFamily): ValueSources {
+	return FamilyAnalysis.answer(body.ir, "calls", "sources");
+}
+
+/** Publishes what successful cell reads can return, across all copies and assignments. */
+export function layOutContextKinds(
+	families: Map<string, FamilyIr>,
+	reachable: ReadonlyArray<string>,
+	ownerOf: (family: string) => string | null,
+): boolean {
+	if (!reachable.some((name) => countOf(families.get(name)!, FamilyFlag.contextReads)))
+		return false;
+	const bodies = contextFamilies(families, reachable, ownerOf);
+	const quota = new OptionalRevisits(CONTEXT_KIND_WORK);
+	const input = contextCells(bodies, quota);
+	if (typeof input === "string") {
+		if (observeKinds !== undefined) observeCells(bodies, input);
+		return false;
+	}
+	const { reads } = input;
+	const complete = solveCells(reads, quota);
+	if (observeKinds !== undefined) observeCells(bodies, complete ? input : "quota");
+	if (!complete) return false;
+	let published = false;
+	for (const [body, sites] of reads) {
+		const contextKinds = readCellKinds(sites, false);
+		if (contextKinds.size === 0) continue;
+		const { ir } = body;
+		replace(families, ir, familyIr({ ...ir, contextKinds }, ir, ir), [
+			...contextKinds.keys(),
+		]);
+		published = true;
+	}
+	return published;
+}
+
+function contextCells(
+	bodies: ReadonlyMap<string, ContextFamily>,
+	quota?: OptionalRevisits,
+): ContextCells | ContextBailout {
+	const contexts = new DeclarationCaptures(bodies, contextSources);
+	const accesses = [...bodies.values()].filter(
+		({ ir }) => countOf(ir, FamilyFlag.contextAccesses) !== 0,
+	);
+	let scan = 0;
+	for (const { ir } of accesses) scan += ir.length + ir.operands.length;
+	if (quota?.spend(scan) === false) return "quota";
+	// The frontend only hands contexts to its binding operations, direct eval and mapped
+	// arguments. A write with an unknown root could reach any of the declaration's contexts.
+	const cells = new Map<string, Cell>();
+	const key = (body: ContextFamily, site: number, slot: number) =>
+		JSON.stringify([body.name, site, slot]);
+	for (const body of accesses) {
+		const answer = contextSources(body);
+		if (answer.evaluates) return "direct eval";
+		if (answer.mappedArguments.length !== 0) return "mapped arguments";
+		for (const write of answer.contextWrites) {
+			const roots = contexts.contexts(body, write.object);
+			if (roots === undefined || !Number.isSafeInteger(write.slot))
+				return "unknown write";
+			if (quota?.spend(roots.length) === false) return "quota";
+			for (const { body: root, site } of roots) {
+				const name = key(root, site, write.slot);
+				let cell = cells.get(name);
+				if (cell === undefined) cells.set(name, (cell = { kinds: 0, stores: [] }));
+				cell.stores.push([body, write]);
+			}
+		}
+	}
+	const reads = new Map<ContextFamily, Map<number, ReadonlyArray<Cell>>>();
+	const omitted =
+		observeKinds === undefined
+			? undefined
+			: new Map<ContextFamily, Map<number, string>>();
+	for (const body of accesses) {
+		const { ir } = body;
+		const found = new Map<number, ReadonlyArray<Cell>>();
+		const skipped = omitted === undefined ? undefined : new Map<number, string>();
+		for (const [slot, site] of contextSources(body).contextReads) {
+			// A raw read also returns the empty marker which the TDZ test consumes.
+			if (ir.a[site] !== READ_CONTEXT) {
+				skipped?.set(site, "raw read");
+				continue;
+			}
+			const roots = contexts.contexts(body, ir.operands[ir.b[site]!]!);
+			if (roots === undefined || !Number.isSafeInteger(slot)) {
+				skipped?.set(site, "unknown read");
+				continue;
+			}
+			if (quota?.spend(roots.length) === false) return "quota";
+			const possible = roots.map(({ body, site }) => cells.get(key(body, site, slot)));
+			if (possible.every((cell) => cell !== undefined)) found.set(site, possible);
+			else skipped?.set(site, "no store");
+		}
+		if (found.size !== 0) reads.set(body, found);
+		if (skipped?.size) omitted!.set(body, skipped);
+	}
+	return { reads, omitted };
+}
+
+function observeCells(
+	bodies: ReadonlyMap<string, ContextFamily>,
+	input: ContextCells | ContextBailout,
+): void {
+	for (const body of bodies.values())
+		for (const [, site] of contextSources(body).contextReads) {
+			const { ir } = body;
+			const cells =
+				typeof input === "string" ? undefined : input.reads.get(body)?.get(site);
+			const stores: Array<StoredValue> = [];
+			let kinds = 0;
+			for (const cell of cells ?? []) {
+				kinds |= cell.kinds;
+				for (const [maker, write] of cell.stores)
+					stores.push({ ir: maker.ir, value: write.value });
+			}
+			const reason =
+				ir.a[site] !== READ_CONTEXT
+					? "raw read"
+					: typeof input === "string"
+						? input
+						: input.omitted?.get(body)?.get(site);
+			observeKinds!("cell", kinds || ANY, stores, reason);
+		}
+}
+
+function readCellKinds(
+	reads: ReadonlyMap<number, ReadonlyArray<Cell>>,
+	solving: boolean,
+): Map<number, number> {
+	const known = new Map<number, number>();
+	for (const [site, possible] of reads) {
+		let kinds = 0;
+		for (const cell of possible) kinds |= cell.kinds;
+		if (solving || (kinds !== ANY && kinds !== 0)) known.set(site, kinds);
+	}
+	return known;
+}
+
+/** Cycles widen together. No provisional answer reaches a family or its cache. */
+function solveCells(reads: ContextCells["reads"], quota: OptionalRevisits): boolean {
+	const cells = new Set<Cell>();
+	for (const sites of reads.values())
+		for (const possible of sites.values()) for (const cell of possible) cells.add(cell);
+	const work = new Map<ContextFamily, Array<readonly [Cell, ContextWrite]>>();
+	for (const cell of cells)
+		for (const [body, store] of cell.stores) {
+			const writes = work.get(body);
+			if (writes === undefined) work.set(body, [[cell, store]]);
+			else writes.push([cell, store]);
+		}
+	for (;;) {
+		let changed = false;
+		for (const [body, stores] of work) {
+			if (!quota.spend(stores.length)) return false;
+			const { ir } = body;
+			const sites = reads.get(body);
+			const contextKinds = sites === undefined ? undefined : readCellKinds(sites, true);
+			let solving = ir;
+			let analysis: FamilyAnalysis | undefined;
+			try {
+				for (const [cell, { site, value }] of stores) {
+					if (cell.kinds === ANY) continue;
+					let kinds = contextKinds?.get(value) ?? kindsByOperation(ir, value);
+					if (
+						kinds === undefined ||
+						(countOf(ir, FamilyFlag.branches) !== 0 && (kinds & (kinds - 1)) !== 0)
+					) {
+						if (analysis === undefined) {
+							if (!quota.spend(ir.length + ir.operands.length)) return false;
+							if (contextKinds !== undefined)
+								solving = familyIr({ ...ir, contextKinds }, ir, ir);
+							analysis = FamilyAnalysis.begin(solving, "calls", quota);
+						}
+						kinds = storeKindsAt(analysis, site, value, kinds);
+						if (quota.left === 0) return false;
+					}
+					const widened = cell.kinds | kinds;
+					changed ||= widened !== cell.kinds;
+					cell.kinds = widened;
+				}
+			} finally {
+				if (solving === ir) analysis?.handOver();
+				else analysis?.finish();
+			}
+		}
+		if (changed) continue;
+		// With no initialized value, the compiler leaves the read unrestricted. Widen
+		// any downstream answers before handing the result to ordinary type inference.
+		for (const stores of work.values())
+			for (const [cell] of stores)
+				if (cell.kinds === 0) {
+					cell.kinds = ANY;
+					changed = true;
+				}
+		if (!changed) return true;
+	}
+}
+
+/** Recomputes the kinds at stores in the final declaration and checks the published reads. */
+export function checkCaptureKinds(
+	families: ReadonlyMap<string, FamilyIr>,
+	reachable: ReadonlyArray<string>,
+	ownerOf: (family: string) => string | null,
+): void {
+	checkCopies(families, reachable, true);
+	if (!reachable.some((family) => families.get(family)!.contextKinds !== undefined))
+		return;
+	const bodies = contextFamilies(families, reachable, ownerOf);
+	const input = contextCells(bodies);
+	if (typeof input === "string") throw new Error(`Invalid context kinds: ${input}`);
+	const callers = new Map<ContextFamily, Array<readonly [number, ContextWrite]>>();
+	for (const [reader, reads] of input.reads)
+		for (const [site, kinds] of reader.ir.contextKinds ?? []) {
+			const cells = reads.get(site);
+			if (cells === undefined)
+				throw new Error(`${reader.name}: context read v${site} has no known stores`);
+			for (const cell of cells)
+				for (const [body, store] of cell.stores) {
+					const promised = callers.get(body);
+					if (promised === undefined) callers.set(body, [[kinds, store]]);
+					else promised.push([kinds, store]);
+				}
+		}
+	for (const body of bodies.values())
+		if (body.ir.contextKinds !== undefined && !input.reads.has(body))
+			throw new Error(`${body.name}: context kinds with no known reads`);
+	for (const [body, stores] of callers) {
+		const { ir } = body;
+		const analysis = FamilyAnalysis.begin(familyIr(ir, ir, ir), "calls");
+		try {
+			for (const [kinds, { site, value }] of stores)
+				checkStoredKinds(analysis, site, value, kinds);
+		} finally {
+			analysis.finish();
+		}
+	}
+}
+
+export function observeCopyKinds(
+	families: ReadonlyMap<string, FamilyIr>,
+	reachable: ReadonlyArray<string>,
+): void {
+	if (observeKinds !== undefined) checkCopies(families, reachable, false);
+}
+
+function checkCopies(
+	families: ReadonlyMap<string, FamilyIr>,
+	reachable: ReadonlyArray<string>,
+	check: boolean,
+): void {
+	for (const owner of reachable) {
+		const ir = families.get(owner)!;
+		if (ir.vectors.length === 0) continue;
+		const sources = FamilyAnalysis.answer(ir, "calls", "sources");
+		const children = new Set<string>();
+		let analysis: FamilyAnalysis | undefined;
+		try {
+			visitClosures(ir, (closure) => {
+				const name = ir.closures[ir.a[closure]!]!;
+				const vector = ir.b[closure]!;
+				const child = families.get(name)!;
+				const read = FamilyAnalysis.answer(child, "calls", "sources").captureReads;
+				const first = !children.has(name);
+				children.add(name);
+				for (const site of read) {
+					const binding = child.bindings[child.a[site]!]!;
+					const stores = sources
+						.captures(binding)
+						.filter((store) => store.vector === vector);
+					const kinds = ANY & ~child.c[site]!;
+					if (observeKinds !== undefined && !check && first)
+						observeKinds(
+							"copy",
+							kinds,
+							sources.captures(binding).map(({ value }) => ({ ir, value })),
+							stores.length === 0 ? "no store" : undefined,
+						);
+					if (!check) continue;
+					if (
+						stores.length === 0 ||
+						ir.vectors[ir.a[vector]!]![child.b[site]!] !== binding
+					)
+						throw new Error(`${name}: capture read v${site} has no store to its slot`);
+					if (kinds !== ANY) {
+						analysis ??= FamilyAnalysis.begin(familyIr(ir, ir, ir), "calls");
+						for (const store of stores)
+							checkStoredKinds(analysis, store.site, store.value, kinds);
+						checkCaptureOrder(analysis, closure, stores, families);
+					}
+				}
+			});
+		} finally {
+			analysis?.finish();
+		}
+	}
+}
+
+function checkStoredKinds(
+	analysis: FamilyAnalysis,
+	site: number,
+	value: number,
+	kinds: number,
+): void {
+	if ((analysis.kindsIn(value, analysis.blockOf[site]!) & ~kinds) !== 0)
+		throw new Error(
+			`${analysis.ir.name}: store v${site} exceeds published capture kinds`,
+		);
+}
+
+/**
+ * Tied bindings can be stored after closure creation, but must be filled before it
+ * can be called or published. A second capture delays publication until its reader
+ * can be exposed, including when a group of closures captures each other.
+ */
+function checkCaptureOrder(
+	analysis: FamilyAnalysis,
+	closure: number,
+	stores: ReadonlyArray<CaptureWrite>,
+	families: ReadonlyMap<string, FamilyIr>,
+): void {
+	const { ir, blockOf, dominators } = analysis;
+	const filled = (use: number) =>
+		stores.some(({ site }) =>
+			blockOf[site] === blockOf[use]
+				? site < use
+				: dominates(dominators, blockOf[site]!, blockOf[use]!),
+		);
+	if (filled(closure)) return;
+	const { userStart, users } = analysis.uses;
+	const pending = new Set([closure]);
+	for (const value of pending)
+		for (let at = userStart[value]!; at < userStart[value + 1]!; at++) {
+			const user = users[at]!;
+			if (filled(user)) continue;
+			switch (ir.op[user]) {
+				case Op.Jump: {
+					const { takers, takerStart } = analysis.takers;
+					for (let from = takerStart[value]!; from < takerStart[value + 1]!; from++)
+						pending.add(takers[from]!);
+					break;
+				}
+				case Op.CaptureStore: {
+					const captured = ir.bindings[ir.a[user]!]!;
+					visitClosures(ir, (site) => {
+						if (ir.b[site] !== ir.c[user]) return;
+						const child = families.get(ir.closures[ir.a[site]!]!)!;
+						const sources = FamilyAnalysis.answer(child, "calls", "sources");
+						if (
+							sources.captureReads.some(
+								(read) => child.bindings[child.a[read]!] === captured,
+							)
+						)
+							pending.add(site);
+					});
+					break;
+				}
+				case Op.ModuleInitialize:
+				case Op.ModuleAssign:
+					checkModulePublication(analysis, user, closure, filled);
+					break;
+				case Op.GetNamed:
+					if (
+						ir.op[value] === Op.Closure &&
+						user === value + 1 &&
+						ir.names[ir.b[user]!] === "prototype" &&
+						families.get(ir.closures[ir.a[value]!]!)!.constructible
+					)
+						break;
+					throw new Error(
+						`${ir.name}: property ${ir.names[ir.b[user]!]} of closure v${closure} read at v${user} before its capture store`,
+					);
+				case Op.TypeOf:
+				case Op.TypeofIs:
+				case Op.Not:
+				case Op.StrictEq:
+				case Op.StrictNe:
+				case Op.IsNullish:
+				case Op.IsEmpty:
+					break;
+				default:
+					throw new Error(
+						`${ir.name}: closure v${closure} can be exposed at v${user} (operation ${ir.op[user]}) before its capture store`,
+					);
+			}
+		}
+}
+
+/** A module cell becomes observable when the maker leaves or runs more JavaScript. */
+function checkModulePublication(
+	{ ir, blockOf }: FamilyAnalysis,
+	user: number,
+	closure: number,
+	filled: (site: number) => boolean,
+): void {
+	const pending = new Set([user + 1]);
+	for (const first of pending) {
+		const block = blockOf[first]!;
+		const end = ir.blockStart[block + 1]!;
+		let site = first;
+		for (; site < end && !filled(site); site++) {
+			const op = ir.op[site]!;
+			if (
+				op === Op.Return ||
+				op === Op.Throw ||
+				op === Op.Await ||
+				op === Op.Suspend ||
+				(!isTerminator(op) && mayReenter(ir, site))
+			)
+				throw new Error(
+					`${ir.name}: module closure v${closure} can be read at v${site} before its capture store`,
+				);
+		}
+		if (site === end)
+			for (const next of successors(ir, block)) pending.add(ir.blockStart[next]!);
+	}
 }

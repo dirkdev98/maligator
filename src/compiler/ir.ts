@@ -1,5 +1,11 @@
 import { doubleBits, PositionName } from "./abi.ts";
-import { Operand, operandUse, resultIsFresh, RUNTIME } from "./runtime-operations.ts";
+import {
+	Operand,
+	operandUse,
+	resultIsFresh,
+	runtime,
+	RUNTIME,
+} from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -64,7 +70,7 @@ export const Op = {
 	CallValue: 33,
 	/** a: index into `closures`, b: a `Captures` vector. A new closure over that vector. */
 	Closure: 35,
-	/** a: index into `bindings`, b: slot. A closure's read of its vector. */
+	/** a: index into `bindings`, b: slot, c: kinds excluded by the maker. */
 	CaptureRead: 36,
 	/**
 	 * a: index into `bindings`, b: value, c: a `Captures` vector. Publishes an owner
@@ -360,6 +366,8 @@ export type CalleeRef =
 			readonly symbol: string;
 			/** The `Type` bits of what a call of it returns, when they are known. */
 			readonly returns?: number;
+			/** The guard can select another entry for the same function and result. */
+			readonly resultCertain?: true;
 			/**
 			 * In a private entry: the `Type` bits of each field it returns. The first is
 			 * its value; `Element` reads the others.
@@ -443,7 +451,11 @@ export interface FamilyHeader {
 	readonly entry: number;
 	/** In a private entry: how its callers pass the arguments and take the result. */
 	readonly signature?: Signature | undefined;
+	/** Successful context reads with kinds proved by the declaration's stores, by operation. */
+	readonly contextKinds?: ReadonlyMap<number, number> | undefined;
 }
+
+export const READ_CONTEXT = runtime("readContext");
 
 /**
  * What a family is counted by, as places in its `census`: classes of operations, of which one
@@ -498,14 +510,15 @@ export const FamilyFlag = {
 	conversions: 35,
 	/** What `mayThrow` holds for. */
 	throws: 36,
-	/** Context reads, writes and mapped arguments that can share a context. */
+	/** Binding accesses and operations that can expose contexts. */
 	contextAccesses: 37,
 	branches: 38,
+	contextReads: 39,
 } as const;
 
 export type FamilyFlag = (typeof FamilyFlag)[keyof typeof FamilyFlag];
 
-const CENSUS_SIZE = FamilyFlag.branches + 1;
+const CENSUS_SIZE = FamilyFlag.contextReads + 1;
 
 interface FamilyFacts {
 	/** Per `FamilyFlag`: how many there are. One column, as most families are small and stay. */
@@ -881,6 +894,15 @@ export function isFilledCell(cell: number): boolean {
 export function cellKinds(cell: number): number {
 	const kinds = ANY & ~(cellBits(cell) >> CELL_KINDS_SHIFT);
 	return cell < 0 && !isFilledCell(cell) ? kinds | Type.undefined : kinds;
+}
+
+/** Encodes the kinds the maker can store, with zero reserved for an unrestricted read. */
+export function captureKindMask(kinds: number): number {
+	return kinds === 0 ? 0 : ANY & ~kinds;
+}
+
+export function captureKinds(excluded: number): number {
+	return ANY & ~excluded;
 }
 
 /** A settled cell whose value, where a read gives one, is that of its declaration. */
@@ -1743,9 +1765,12 @@ export const CENSUS_CLASSES = (() => {
 			name === "assignContext" ||
 			name === "readContext" ||
 			name === "rawContext" ||
+			name === "directEval" ||
 			name === "argumentsObject"
 		)
 			join(row, FamilyFlag.contextAccesses);
+		if (name === "readContext" || name === "rawContext")
+			join(row, FamilyFlag.contextReads);
 	}
 	return rows;
 })();
@@ -1985,7 +2010,20 @@ export function layOut(
 		names: tables.names,
 		literals: tables.literals,
 	};
-	return familyIr(header, body, { census }, isSloppy);
+	if (header.contextKinds === undefined)
+		return familyIr(header, body, { census }, isSloppy);
+	const contextKinds = new Map<number, number>();
+	for (let at = 0; at < length; at++) {
+		if (outOp[at] !== Op.Runtime || outA[at] !== READ_CONTEXT) continue;
+		const kinds = header.contextKinds.get(sequence[at]!);
+		if (kinds !== undefined) contextKinds.set(at, kinds);
+	}
+	return familyIr(
+		{ ...header, contextKinds: contextKinds.size === 0 ? undefined : contextKinds },
+		body,
+		{ census },
+		isSloppy,
+	);
 }
 
 /** The number that `value` gets, or what `replace` has for it. */
@@ -2175,6 +2213,7 @@ class Family implements FamilyIr {
 	declare readonly moduleEntry: FamilyIr["moduleEntry"];
 	declare readonly entry: FamilyIr["entry"];
 	declare readonly signature: FamilyIr["signature"];
+	declare readonly contextKinds: FamilyIr["contextKinds"];
 	declare readonly census: FamilyIr["census"];
 	declare readonly length: FamilyIr["length"];
 	declare readonly op: FamilyIr["op"];
@@ -2214,6 +2253,7 @@ class Family implements FamilyIr {
 		this.moduleEntry = header.moduleEntry === true;
 		this.entry = header.entry;
 		this.signature = header.signature;
+		this.contextKinds = header.contextKinds;
 		this.census = facts.census;
 		this.length = body.length;
 		this.op = body.op;
@@ -2322,6 +2362,7 @@ export function toGraph(ir: FamilyIr): Graph {
 		moduleEntry: ir.moduleEntry === true,
 		entry: ir.entry,
 		signature: ir.signature,
+		contextKinds: ir.contextKinds,
 		op: listOf(ir.op),
 		a: listOf(ir.a),
 		b: listOf(ir.b),
@@ -2450,6 +2491,8 @@ export function canonicalBytes(
 			string(property.name);
 		}
 	}
+	if (ir.contextKinds !== undefined)
+		for (const [site, kinds] of ir.contextKinds) words.push(site, kinds);
 	const encodedText = TEXT_ENCODER.encode(JSON.stringify(text));
 	const { constants } = ir;
 	const columns = [ir.a, ir.b, ir.c, ir.blockStart, ir.operands];

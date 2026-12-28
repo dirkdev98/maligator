@@ -16,16 +16,17 @@ import type {
 } from "../../../src/compiler/analysis.ts";
 import { observeForgottenMemory } from "../../../src/compiler/available.ts";
 import { observeCalls } from "../../../src/compiler/calls.ts";
+import { observeCaptureKinds } from "../../../src/compiler/capture-vectors.ts";
 import { observeContracts, publishContracts } from "../../../src/compiler/contracts.ts";
 import { observeCopies } from "../../../src/compiler/copies.ts";
 import type { CopyDecision, CopyRejection } from "../../../src/compiler/copies.ts";
-import { Op } from "../../../src/compiler/ir.ts";
+import { Op, READ_CONTEXT } from "../../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../../src/compiler/ir.ts";
 import { observeStages } from "../../../src/compiler/profile.ts";
 import { observeRecords } from "../../../src/compiler/records.ts";
 import { pathsOf, RUNTIME, UNKNOWN } from "../../../src/compiler/runtime-operations.ts";
 import { observeValueWork } from "../../../src/compiler/value-answers.ts";
-import { ANY } from "../../../src/compiler/value-types.ts";
+import { ANY, Type } from "../../../src/compiler/value-types.ts";
 import { build } from "../../../src/driver/build.ts";
 
 /**
@@ -182,13 +183,37 @@ function add(tally: Tally, key: string, amount = 1): void {
 }
 
 const callees: Tally = {};
+const capturedCallees: Tally = {};
 observeCalls((ir, call, found) => {
 	const op = ir.op[call]!;
+	const value = op === Op.Runtime ? ir.operands[ir.b[call]!]! : ir.a[call]!;
 	const callee =
-		op === Op.Call
-			? nameOf(ir, call)
-			: `${OP_NAMES.get(op)} of ${sourceOf(ir, op === Op.Runtime ? ir.operands[ir.b[call]!]! : ir.a[call]!)}`;
+		op === Op.Call ? nameOf(ir, call) : `${OP_NAMES.get(op)} of ${sourceOf(ir, value)}`;
 	add(callees, `${found}: ${callee}`);
+	if (
+		op !== Op.Call &&
+		(ir.op[value] === Op.CaptureRead ||
+			(ir.op[value] === Op.Runtime && ir.a[value] === READ_CONTEXT))
+	)
+		add(capturedCallees, `${found === "origins" ? "guessed" : found}: ${callee}`);
+});
+
+const captures: Tally = {};
+const capturedSources: Tally = {};
+const capturedConservative: Tally = {};
+observeCaptureKinds((place, kinds, stores, reason) => {
+	const known =
+		kinds === ANY
+			? "any"
+			: Object.entries(Type)
+					.filter(([, bit]) => (kinds & bit) !== 0)
+					.map(([name]) => name)
+					.join(" | ");
+	add(captures, `${place}: ${known}`);
+	if (kinds !== ANY) return;
+	if (reason !== undefined) add(capturedConservative, `${place}: ${reason}`);
+	const sources = new Set(stores.map(({ ir, value }) => sourceOf(ir, value)));
+	for (const source of sources) add(capturedSources, `${place}: ${source}`);
 });
 
 type ContractRow = {
@@ -281,6 +306,7 @@ observeAnalyses(undefined);
 observeContracts(undefined);
 observeAnalysisStorage(undefined);
 observeValueWork(undefined);
+observeCaptureKinds(undefined);
 observeStages(undefined);
 
 const operations: Tally = {};
@@ -333,6 +359,10 @@ const tables = {
 	peakLiveBytes,
 	copies: outcomes,
 	callees,
+	capturedCallees,
+	captures,
+	capturedSources,
+	capturedConservative,
 	contracts,
 	records,
 	forgotten,
@@ -354,7 +384,15 @@ if (values.contracts) {
 	console.log("contracts");
 	console.table(contracts);
 }
-for (const name of ["callees", "records", "forgotten"] as const) {
+for (const name of [
+	"callees",
+	"capturedCallees",
+	"captures",
+	"capturedSources",
+	"capturedConservative",
+	"records",
+	"forgotten",
+] as const) {
 	console.log(name);
 	console.table(largest(tables[name]));
 }

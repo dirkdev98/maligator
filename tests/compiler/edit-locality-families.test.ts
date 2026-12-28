@@ -223,19 +223,23 @@ test("maps the parameters of a function anew when an arrow function in it reads 
 	);
 });
 
-test("opens one family after release from resident SSA or reconstructs an isolated leaf", () => {
-	const source = `export function quay() {
-		return [function north() { return 1; }, function south() { return 2; }];
+test("reopens an isolated leaf with copy and cell facts across a warm build or restart", () => {
+	const source = `export function quay(ship) {
+		const depth = ship | 0;
+		let berth = 2;
+		return [function north() { berth = "outer"; }, function south() { return [depth, berth]; }];
 	}`;
 	const { module, version } = revision(source);
 	const name = "quay/south";
+	const original = module.family(name);
+	expect(original.contextKinds?.size).toBe(1);
 	for (const cold of [false, true]) {
 		const before = cold
 			? decodeResident(encodeResident(version), new NameTable(0))
 			: version;
 		const reopened = revision(source, before, { previous: module.outline.families });
 		expect(reopened.work.ssaBuilds).toBe(0);
-		expect(reopened.module.family(name)).toEqual(module.family(name));
+		expect(reopened.module.family(name)).toEqual(original);
 		expect(reopened.module.positions(name)).toEqual(module.positions(name));
 		expect(reopened.work.reconstructed).toBe(cold ? 1 : 0);
 		expect(reopened.work.ssaBuilds).toBe(cold ? 2 : 0);
