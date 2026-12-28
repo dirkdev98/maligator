@@ -2063,10 +2063,28 @@ class BuildRun {
 			);
 	}
 
+	/**
+	 * Runs the build. However it ends, none of its jobs is outstanding and no participant
+	 * holds a module of it. The next build of a session counts on both: the scheduler
+	 * rejects a reply to an earlier build without taking its job off the helper's queue,
+	 * and it forgets a module only when it is told to.
+	 */
 	async execute(): Promise<BuildOutcome> {
+		const { scheduler, trace } = this.#c;
+		scheduler.begin(trace);
+		try {
+			return await this.#build();
+		} catch (error) {
+			// What fails between two replies leaves the jobs of that moment running.
+			await this.#settle();
+			scheduler.releaseAll();
+			throw error;
+		}
+	}
+
+	async #build(): Promise<BuildOutcome> {
 		const { trace } = this.#c;
 		const previous = this.#c.previous?.head;
-		this.#c.scheduler.begin(trace);
 		if (previous) {
 			// The compiler identity a program embeds hashes sources that need not be its
 			// modules, which no observation covers, so every build computes it again.

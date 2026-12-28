@@ -1,13 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
-import { BuildSession } from "../../src/driver/build.ts";
+import { afterAll, expect, onTestFinished, test } from "vitest";
+import { build, BuildSession } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { destinationOf } from "../../src/driver/destination.ts";
 import { sharedPolicy } from "../../src/driver/pool.ts";
 import { Trace } from "../../src/driver/trace.ts";
+import { removeProjects, sourceProject } from "./support.ts";
+
+afterAll(removeProjects);
 
 function temporaryDirectory(): string {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-session-"));
@@ -60,4 +63,33 @@ test("a session refuses a runtime that replaced the one it started with", () => 
 	expect(() => session.keepsRuntime("/app/pack.json", "second")).toThrow(
 		"replaced by another runtime since this command started",
 	);
+});
+
+test("a build that fails outside a job ends with every job it started answered", async () => {
+	const target = sourceProject({
+		"main.js":
+			'import { tide } from "./tide.js";\nimport { gate } from "./section/gate.js";\nconsole.log(tide(), gate());\n',
+		"tide.js": "export const tide = () => 2;\n",
+		"section/package.json": '{ "type": "module" }\n',
+		"section/gate.js": "export const gate = () => 3;\n",
+	});
+	const session = new BuildSession();
+	onTestFinished(() => session.close());
+	const options: BuildOptions = {
+		entry: target.graph.entry,
+		output: target.output,
+		store: target.store,
+		product: "portable",
+		persistence: "full",
+		schedule: { helpers: 1, coordinatorCompiles: false, spawn: "eager" },
+	};
+	const save = (file: string, text: string) =>
+		writeFileSync(path.join(target.graph.root, file), text);
+	await build(options, new Trace(), session);
+	save("tide.js", "export const tide = () => 4;\n");
+	save("section/package.json", "{");
+	const failed = new Trace();
+	await expect(build(options, failed, session)).rejects.toThrow("package.json");
+	expect(failed.counters.jobs).toBeGreaterThan(0);
+	expect(failed.jobs).toHaveLength(failed.counters.jobs);
 });
