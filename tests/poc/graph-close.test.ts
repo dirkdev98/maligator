@@ -3,21 +3,22 @@ import * as path from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import { build } from "../../src/driver/build.ts";
+import type { BuildOptions } from "../../src/driver/build.ts";
 import { Store } from "../../src/store/store.ts";
 import { removeProjects, sourceProject } from "./support.ts";
 import type { Project } from "./support.ts";
 
 afterAll(removeProjects);
 
+type Target = Pick<Project, "graph" | "output" | "store"> & Pick<BuildOptions, "config">;
+
 /** A portable image takes the same way through the graph as an executable, without a pack. */
-async function built(
-	{ graph: { entry }, output, store }: Pick<Project, "graph" | "output" | "store">,
-	helpers = 0,
-) {
+async function built({ graph: { entry }, output, store, config }: Target, helpers = 0) {
 	const { trace } = await build({
 		entry,
 		output,
 		store,
+		...(config === undefined ? {} : { config }),
 		product: "portable",
 		persistence: "full",
 		schedule: { helpers, coordinatorCompiles: helpers === 0, spawn: "eager" },
@@ -25,20 +26,23 @@ async function built(
 	return trace;
 }
 
-function cleanStore({ store }: Project): string {
+function cleanStore({ store }: Target): string {
 	return `${store}-clean`;
 }
 
 /** The same sources with an empty store and an output of their own. */
-function cleanOf(target: Project) {
-	const { graph, output } = target;
-	const clean = { graph, output: `${output}-clean`, store: cleanStore(target) };
+function cleanOf(target: Target): Target {
+	const clean = {
+		...target,
+		output: `${target.output}-clean`,
+		store: cleanStore(target),
+	};
 	rmSync(clean.store, { recursive: true, force: true });
 	return clean;
 }
 
 /** Builds an edit and compares its image with that of the same sources in an empty store. */
-async function builtAsClean(target: Project) {
+async function builtAsClean(target: Target) {
 	const trace = await built(target);
 	const clean = cleanOf(target);
 	await built(clean);
@@ -46,7 +50,7 @@ async function builtAsClean(target: Project) {
 	return trace;
 }
 
-async function failureOf(target: Parameters<typeof built>[0]): Promise<string> {
+async function failureOf(target: Target): Promise<string> {
 	try {
 		await built(target);
 	} catch (error) {
@@ -55,7 +59,7 @@ async function failureOf(target: Parameters<typeof built>[0]): Promise<string> {
 	throw new Error("the build did not fail");
 }
 
-function save(target: Project, file: string, text: string): void {
+function save(target: Target, file: string, text: string): void {
 	writeFileSync(path.join(target.graph.root, file), text);
 }
 
@@ -159,21 +163,40 @@ const LEDGER = {
 const REFUNDING =
 	'import { refund, total } from "./ledger.js";\nconsole.log(total(1), refund(2));\n';
 
-test("an edit that closes a cycle places only the modules again that it reaches early", async () => {
-	const target = sourceProject(CHAIN);
+const TIDE_IN_CYCLE =
+	'import { berths } from "./harbour.js";\nexport const tide = () => berths - 2;\n';
+
+/** `harbour.js` imports `rope.js` after `tide.js`, so a cycle of those two imports it late. */
+const MOORING = {
+	...CHAIN,
+	"harbour.js":
+		'import { tide } from "./tide.js";\nimport { rope } from "./rope.js";\nexport const berths = 4;\nexport const depth = () => tide() + rope;\n',
+	"rope.js": "export const rope = 7;\n",
+};
+
+test("edits that close and open a cycle place only the modules again whose early reach changes", async () => {
+	const target = sourceProject(MOORING);
 	await built(target);
-	save(
-		target,
-		"tide.js",
-		'import { berths } from "./harbour.js";\nexport const tide = () => berths - 2;\n',
-	);
-	const { counters } = await built(target);
-	expect(counters).toMatchObject({
-		moduleCompiles: 2,
-		modulesCompiledAgain: 0,
-		recordsKeyedAgain: 1,
-	});
-	expect(exportKinds(target, "harbour.js")).toEqual({ berths: "state", depth: "state" });
+	for (const [tide, moduleCompiles, harbour, rope] of [
+		[TIDE_IN_CYCLE, 3, { berths: "state", depth: "state" }, "state"],
+		[
+			// The store still has the others as the first build placed them.
+			MOORING["tide.js"],
+			1,
+			{ berths: "constant", depth: "function" },
+			"constant",
+		],
+	] as const) {
+		save(target, "tide.js", tide);
+		const { counters } = await builtAsClean(target);
+		expect(counters).toMatchObject({
+			moduleCompiles,
+			modulesCompiledAgain: 0,
+			recordsKeyedAgain: 2,
+		});
+		expect(exportKinds(target, "harbour.js")).toEqual(harbour);
+		expect(exportKinds(target, "rope.js")).toEqual({ rope });
+	}
 });
 
 /** Modules of one directory that ask for the same two packages, of which `fog` is not there. */
@@ -254,6 +277,63 @@ test("an edit after one that mentioned another function goes by what that one me
 	const { counters, details } = await built(target);
 	expect(details.rediscoverBecause).toBeUndefined();
 	expect(counters.unreachedUnits).toBe(1);
+});
+
+test("a private cell above an exported one opens no module that reads the exported one", async () => {
+	const store = "export let tide = 1;\nexport function rise() {\n\ttide++;\n}\n";
+	const target = sourceProject({
+		"main.js":
+			'import { read } from "./reader.js";\nimport { rise } from "./store.js";\nrise();\nconsole.log(read());\n',
+		"reader.js":
+			'import { tide } from "./store.js";\nexport function read() {\n\treturn tide;\n}\n',
+		"store.js": store,
+	});
+	await built(target);
+	save(
+		target,
+		"store.js",
+		`let marker = 0;\nexport function mark() {\n\treturn ++marker;\n}\nmark();\n${store}`,
+	);
+	const { counters, details } = await builtAsClean(target);
+	expect(details.rediscoverBecause).toBeUndefined();
+	expect(counters).toMatchObject({ moduleCompiles: 1, modulesReopened: 0 });
+});
+
+const BELL = {
+	"main.js": 'import { count } from "./bell.js";\nconsole.log(count(1));\n',
+	"bell.js":
+		'export function count(tolls) {\n\treturn tolls + 1;\n}\nexport function ring() {\n\treturn Function("return 3")();\n}\n',
+};
+
+test("rejected dynamic code fails a build only while an edit makes the program reach it", async () => {
+	const project = sourceProject(BELL);
+	const config = path.join(project.root, "checked.config.mjs");
+	writeFileSync(config, 'export default { engine: { eval: "compile-check" } };\n');
+	const target = { ...project, config };
+	await built(target);
+	save(
+		target,
+		"main.js",
+		'import { count, ring } from "./bell.js";\nconsole.log(count(1), ring());\n',
+	);
+	const failure = await failureOf(target);
+	expect(failure).toContain('engine.eval is "compile-check": Function');
+	expect(failure).toBe(await failureOf(cleanOf(target)));
+	save(target, "main.js", BELL["main.js"]);
+	await builtAsClean(target);
+});
+
+test("a syntax error in a function that nothing reaches fails an edit like a clean build", async () => {
+	const target = sourceProject(BELL);
+	await built(target);
+	save(
+		target,
+		"bell.js",
+		BELL["bell.js"].replace('return Function("return 3")();', "let a; let a;"),
+	);
+	const failure = await failureOf(target);
+	expect(failure).toContain("bell.js:5");
+	expect(failure).toBe(await failureOf(cleanOf(target)));
 });
 
 test("a build whose mentions are gone discovers the graph, which the next edit stays on", async () => {

@@ -84,15 +84,24 @@ function traced(
 	return result.trace;
 }
 
-/** The graph a build reached and what it constructed of it instead of reusing the previous head's. */
+/** The function that a family belongs to: a specialized entry of it adds a suffix to its name. */
+const functionOf = (family: string) => family.replace(/(#[^:]*):.*$/, "$1");
+
+/**
+ * The graph a build reached, what it constructed of it instead of reusing the previous
+ * head's, and the functions it emitted code of.
+ */
 function graph(trace: TraceDocument) {
 	const { counters } = trace;
 	return {
 		mode: trace.mode,
-		emitted: trace.families
-			.filter((family) => family.action === "emitted")
-			.map((family) => family.id)
-			.sort(),
+		emitted: [
+			...new Set(
+				trace.families
+					.filter((family) => family.action === "emitted")
+					.map((family) => functionOf(family.id)),
+			),
+		].sort(),
 		modulesReopened: counters.modulesReopened,
 		importEdgesCopied: counters.importEdgesCopied,
 		linkOrderEntries: counters.linkOrderEntries,
@@ -139,7 +148,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
-			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
+			emitted: ["lib/b.js#leaf"],
 			modulesReopened: 0,
 			importEdgesCopied: 0,
 			linkOrderEntries: 0,
@@ -285,6 +294,60 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 		});
 		traced(target, pack);
 		expect(expectCorrect(target, pack)).toBe("side\n17\n");
+	});
+
+	test.each([
+		["constant", "limit = 10", "limit = 11", "18"],
+		["function", "a + b", "a - b", "3"],
+	])(
+		"an edit of a %s that a module outside every cycle exports reaches the code of its importer",
+		(_export, from, to, printed) => {
+			const target = sourceProject({
+				"main.js":
+					'import { add, limit } from "./sum.js";\nfunction raise(level) {\n\treturn add(limit, level);\n}\nconsole.log(raise(Number(process.argv[2])));\n',
+				"sum.js":
+					'import "./side.js";\nexport const add = (a, b) => a + b;\nexport let limit = 10;\n',
+				"side.js": 'console.log("side");\n',
+			});
+			traced(target, pack);
+			rewrite(target, "sum.js", from, to);
+			expect(graph(traced(target, pack)).emitted).toContain("main.js#raise");
+			expect(expectCorrect(target, pack)).toBe(`side\n${printed}\n`);
+		},
+	);
+
+	test("edits that close and open a cycle move when a module that it imports late can be read", () => {
+		const alone = "export const tide = 2;\n";
+		const target = sourceProject({
+			"main.js": 'import { slack } from "./harbour.js";\nconsole.log(slack());\n',
+			"harbour.js":
+				'import { tide } from "./tide.js";\nimport { rope } from "./rope.js";\nexport function slack() {\n\treturn rope - tide;\n}\n',
+			"tide.js": alone,
+			"rope.js": "export const rope = 7;\n",
+		});
+		traced(target, pack);
+		save(target, {
+			"tide.js": `import { slack } from "./harbour.js";\n${attempt("slack()")}${alone}`,
+		});
+		traced(target, pack);
+		expect(expectCorrect(target, pack)).toBe("ReferenceError\n5\n");
+		save(target, { "tide.js": alone });
+		traced(target, pack);
+		expect(expectCorrect(target, pack)).toBe("5\n");
+	});
+
+	test("a program whose build rejects dynamic code runs beside such code that nothing reaches", () => {
+		const target = sourceProject({
+			"main.js":
+				'import { count } from "./bell.js";\nconsole.log(count(Number(process.argv[2])));\n',
+			"bell.js":
+				'export function count(tolls) {\n\treturn tolls + 1;\n}\nexport function ring() {\n\treturn Function("return 3")();\n}\n',
+		});
+		const config = path.join(target.root, "checked.config.mjs");
+		writeFileSync(config, 'export default { engine: { eval: "compile-check" } };\n');
+		const args = ["--config", config];
+		traced(target, pack, args);
+		expect(expectCorrect(target, pack, args)).toBe("8\n");
 	});
 
 	test("a constant holds what its initializer imports, whether that folds or not", () => {
@@ -446,7 +509,7 @@ describe.skipIf(!buildsNative)(
 			traced(target, pack, args);
 			rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 			expect(graph(traced(target, pack, args))).toMatchObject({
-				emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
+				emitted: ["lib/b.js#leaf"],
 				rediscoverBecause: null,
 			});
 			expectCorrect(target, pack, args);

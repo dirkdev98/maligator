@@ -108,11 +108,11 @@ test("lowers a reader whose private cell moves when a newly reached function nee
 		export function report() { return code; }
 		export function keep() { return 3; }
 	`);
-	const readSlot = ({ op, c }: ReturnType<typeof after.family>) =>
-		cellSlot(c[op.indexOf(Op.ModuleRead)]!);
-	expect(after.work.declarations).toBe(3);
-	expect(readSlot(after.family("report"))).toBe(readSlot(before.family("report")) + 1);
+	const placed = after.work.declarations;
 	expect(after.family("report")).toEqual(clean.family("report"));
+	// Opening a function that kept its summary would lower it now.
+	expect(after.work.declarations).toBe(placed);
+	expect(after.family("report")).not.toEqual(before.family("report"));
 });
 
 test("keeps an initializer when a newly reached function reads its cell", () => {
@@ -157,11 +157,12 @@ test.each([
 	],
 	["an unrelated host initializer", 'import "node:path";'],
 ])("opens a retained optimized function after adding %s", (_, inserted) => {
-	const before = "export function report() { return 7; }";
-	const { edited, clean } = residentEdit(before, `${before}\n${inserted}`, true);
-	const lowered = edited.work.declarations;
+	const reader = "export function report() { return 7; }";
+	const after = `${reader}\n${inserted}`;
+	const { edited, clean } = residentEdit(reader, after, true);
 	expect(edited.family("report")).toEqual(clean.family("report"));
-	expect(edited.work.declarations).toBe(lowered);
+	const changed = residentEdit(reader.replace("7", "8"), after, true);
+	expect(edited.work.declarations).toBe(changed.edited.work.declarations - 1);
 });
 
 test("lowers a function again when its imported name comes from a different module", () => {
@@ -235,18 +236,19 @@ tide++;
 export { tide as current };
 export function report() { return tide; }`;
 
-test("keeps an aliased export's slot when a private cell is inserted above it", () => {
-	const { old, edited, clean } = residentEdit(
-		exportedTide,
-		`let marker = 2; take(() => marker++);\n${exportedTide}`,
-	);
+test("keeps an aliased export's slot and its reader when a private cell is inserted above it", () => {
+	const after = `let marker = 2; take(() => marker++);\n${exportedTide}`;
+	const { old, edited, clean } = residentEdit(exportedTide, after);
 	expect(edited.outline.moduleCells).toBe((old.outline.moduleCells ?? 0) + 1);
 	expect(exportedSlot(edited.outline, "current")).toBe(
 		exportedSlot(old.outline, "current"),
 	);
-	const lowered = edited.work.declarations;
 	expect(edited.family("report")).toEqual(clean.family("report"));
-	expect(edited.work.declarations).toBe(lowered);
+	const changed = residentEdit(
+		exportedTide.replace("return tide", "return -tide"),
+		after,
+	);
+	expect(edited.work.declarations).toBe(changed.edited.work.declarations - 1);
 });
 
 test("lowers a reader whose exported cell moves after inserting an earlier export", () => {

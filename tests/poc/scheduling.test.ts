@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { callTargets, canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
+import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import {
 	build,
@@ -43,6 +44,18 @@ function outcome(
 			(entry) => entry.reason,
 		),
 	};
+}
+
+/** How many jobs each helper says it ran, also those whose reply the build rejected. */
+function jobsRun({ details }: TraceDocument): Array<number> {
+	return (details.workerTotals as Array<{ jobs: number }>).map(({ jobs }) => jobs);
+}
+
+/** How many jobs the build took the reply of, by the helper that ran them. */
+function jobsSettled({ details, jobs }: TraceDocument): Array<number> {
+	return (details.workerTotals as Array<unknown>).map(
+		(_, at) => jobs.filter(({ participant }) => participant === at + 1).length,
+	);
 }
 
 const PERTURBATIONS = [
@@ -126,7 +139,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 		);
 		expect(status, stderr).toBe(0);
 		expect(trace!.counters.jobsTakenBack).toBeGreaterThan(0);
-		expect(new Set(trace!.jobs.map(({ job }) => job)).size).toBe(trace!.jobs.length);
+		expect(jobsRun(trace!)).toEqual(jobsSettled(trace!));
 		expect(trace!.counters.modulesCompiledAgain).toBe(0);
 		expect(executableDigest(copy)).toBe(reference.executable);
 	});

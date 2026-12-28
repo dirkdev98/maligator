@@ -280,14 +280,14 @@ test("solving with the sealed graph of a program gives the facts of solving with
 		[
 			...analyzeProgram(
 				new Map([
-					["main.js", 'import { size } from "./left.js"; console.log(size)'],
+					["main.js", 'import { size, gone } from "./left.js"; console.log(size, gone)'],
 					[
 						"left.js",
 						'import { half } from "./right.js"; export const size = 4; export function twice() { return half() }',
 					],
 					[
 						"right.js",
-						'import { size } from "./left.js"; export function half() { return size / 2 }',
+						'import { size } from "./left.js"; export const area = size * 2; export function half() { return size / 2 }',
 					],
 				]),
 				"main.js",
@@ -305,9 +305,11 @@ test("solving with the sealed graph of a program gives the facts of solving with
 		graph,
 	);
 	expect(plain.reachedEarly).toEqual(new Set(["left.js", "right.js"]));
-	expect(sealed.reachedEarly).toEqual(plain.reachedEarly);
-	expect([...sealed.evaluation]).toEqual([...plain.evaluation]);
-	expect(sealed.constants.values).toEqual(plain.constants.values);
+	expect(plain.dependencies.size).toBeGreaterThan(0);
+	expect(plain.diagnostics).toHaveLength(1);
+	const { index: _sealedIndex, ...sealedFacts } = sealed;
+	const { index: _plainIndex, ...plainFacts } = plain;
+	expect(sealedFacts).toEqual(plainFacts);
 });
 
 describe("the units that nothing reaches", () => {

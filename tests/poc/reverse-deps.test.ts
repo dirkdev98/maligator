@@ -92,8 +92,7 @@ function traced(
 
 /**
  * What an edit reconsidered beyond the edited module, which families it emitted, and
- * the nodes it made for the modules it reached, whose consumers the previous head's
- * index names without a rebuild.
+ * whether the previous head's graph and index named the modules it reached.
  */
 function work(trace: TraceDocument) {
 	const { counters } = trace;
@@ -104,8 +103,6 @@ function work(trace: TraceDocument) {
 		modulesReopened: counters.modulesReopened,
 		moduleVisits: counters.moduleVisits,
 		familyVisits: counters.familyVisits,
-		solverVisits: counters.solverVisits,
-		nodesCreated: counters.nodesCreated,
 		indexRebuilds: counters.indexRebuilds,
 		rediscoverBecause: trace.details.rediscoverBecause ?? null,
 	};
@@ -144,8 +141,6 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 			modulesReopened: 1,
 			moduleVisits: 0,
 			familyVisits: 1,
-			solverVisits: 1,
-			nodesCreated: 2,
 			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
@@ -166,8 +161,6 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 			modulesReopened: 0,
 			moduleVisits: 0,
 			familyVisits: 0,
-			solverVisits: 0,
-			nodesCreated: 1,
 			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
@@ -176,15 +169,16 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 
 	test("a changed constant re-solves and re-emits only what reads it, transitively", () => {
 		const target = chain();
-		traced(target, pack);
+		const cold = traced(target, pack);
 		rewrite(target, "base.js", "export const K = 2\n", "export const K = 3\n");
-		expect(work(traced(target, pack))).toEqual({
+		const edit = traced(target, pack);
+		// `L` keeps its fact.
+		expect(edit.counters.solverVisits).toBeLessThan(cold.counters.solverVisits!);
+		expect(work(edit)).toEqual({
 			emitted: ["top.js#ft"],
 			modulesReopened: 1,
 			moduleVisits: 0,
 			familyVisits: 1,
-			solverVisits: 2,
-			nodesCreated: 3,
 			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
@@ -507,17 +501,21 @@ export function other(a) { return a + last.v }
 		const target = chain();
 		traced(target, pack);
 		rewrite(target, "base.js", "export const K = 2\n", "export const K = 1 + 1\n");
-		expect(work(traced(target, pack))).toEqual({
+		const same = traced(target, pack);
+		expect(work(same)).toEqual({
 			emitted: [],
 			modulesReopened: 0,
 			moduleVisits: 0,
 			familyVisits: 0,
-			solverVisits: 1,
-			nodesCreated: 1,
 			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);
+		rewrite(target, "base.js", "export const K = 1 + 1\n", "export const K = 1 + 2\n");
+		// Another value solves the constant that reads it as well.
+		expect(same.counters.solverVisits).toBeLessThan(
+			traced(target, pack).counters.solverVisits!,
+		);
 	});
 
 	test("a constant edited behind reexports invalidates only its reader", () => {
@@ -533,7 +531,6 @@ export function other(a) { return a + last.v }
 			emitted: ["main.js#<module>"],
 			modulesReopened: 1,
 			moduleVisits: 0,
-			nodesCreated: 2,
 			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});

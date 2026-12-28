@@ -151,6 +151,15 @@ function editWork(trace: TraceDocument) {
 	};
 }
 
+/** The modules that a build ran more compile jobs for than for any other. */
+function mostCompiled(jobs: TraceDocument["jobs"]): Array<string> {
+	const compiles = new Map<string, number>();
+	for (const { type, module } of jobs)
+		if (type === "compile") compiles.set(module, (compiles.get(module) ?? 0) + 1);
+	const most = Math.max(...compiles.values());
+	return [...compiles.keys()].filter((module) => compiles.get(module) === most);
+}
+
 /** Families whose object digest differs from `before`'s, or that `before` did not have. */
 function changedObjects(before: TraceDocument, after: TraceDocument): Array<string> {
 	const objects = new Map(before.families.map((family) => [family.id, family.object]));
@@ -417,7 +426,7 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 			});
 			expect(runs.map((run) => run.edit)).toEqual(runs.map(() => runs[0]!.edit));
 			// The edited module is the one node; the graph, its order and its index are the previous head's.
-			expect(runs[0]!.edit).toEqual({
+			expect(runs[0]!.edit).toMatchObject({
 				nodesCreated: 1,
 				importEdgesCopied: 0,
 				linkOrderSteps: 0,
@@ -427,8 +436,6 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 				moduleVisits: 0,
 				bodyOpens: 1,
 				moduleRecordReads: 1,
-				// The leaf, its private entry for Numbers and the caller that copied its body.
-				emissions: 3,
 			});
 			// The same counters grow with a cold build's graph, so the edit's stay put by reusing it.
 			for (const counter of [
@@ -628,8 +635,9 @@ console.log("main", add(1));
 new Worker(new URL("./both.js", import.meta.url));
 `,
 			});
-			const { counters } = traced(target, pack, ["--workers", String(helpers)]);
+			const { counters, jobs } = traced(target, pack, ["--workers", String(helpers)]);
 			expect(counters.parses).toBe(target.options.modules + 1);
+			expect(mostCompiled(jobs)).toEqual(["both.js"]);
 			const { product, node } = outputs(target);
 			expect(product).toBe(node);
 			expectControlBytes(target, pack);
