@@ -121,9 +121,16 @@ const sizeOf = (ir: FamilyIr) => ir.length + ir.operands.length;
 
 type Source = (count: number) => string;
 
-/** Four times as much of everything may take about as many looks per operation or name. */
-function expectProportional(looksPer: (count: number) => number): void {
-	expect(looksPer(160)).toBeLessThan(1.25 * looksPer(40));
+/**
+ * Several times as much of everything may take about as many looks per operation or name.
+ * Work that grows with every path through the input needs small `sizes`, or the larger
+ * one never ends.
+ */
+function expectProportional(
+	looksPer: (count: number) => number,
+	[small, large]: readonly [number, number] = [40, 160],
+): void {
+	expect(looksPer(large)).toBeLessThan(1.25 * looksPer(small));
 }
 
 describe("lowering looks for the value of a variable in a few blocks", () => {
@@ -337,6 +344,35 @@ describe("following values to where they are used looks at each use a few times"
 			return looks / irs.reduce((sum, ir) => sum + sizeOf(ir), 0);
 		});
 	});
+});
+
+test("a callee that many paths of bindings lead to is followed once through each binding", () => {
+	// Each binding holds one of three of the level before, so the paths triple per level.
+	const level = (at: number) =>
+		`const s${at + 1} = () => { f${at + 1} = c ? f${at} : c > 1 ? g${at} : h${at}; g${at + 1} = c ? g${at} : c > 1 ? h${at} : f${at}; h${at + 1} = c ? h${at} : c > 1 ? f${at} : g${at}; };`;
+	const source: Source = (count) =>
+		`export function use(c) { let f0 = () => 0, g0 = () => 1, h0 = () => 2; ${many(count, (at) => `let f${at + 1}, g${at + 1}, h${at + 1};`)} ${many(count, level)} return [${many(count, (at) => `s${at + 1},`)} () => f${count}()] }`;
+	expectProportional(
+		(count) => {
+			const irs = loweredAll(source(count)).filter(({ kind }) => kind !== "module");
+			const looks = countLooks((watch) =>
+				describeCalls(
+					new Map<string, DeclaredFamily>(
+						irs.map((ir) => [
+							ir.name,
+							{
+								ir: watchedIr(ir, watch),
+								owner: ir.name === "use" ? null : "use",
+								revisits: ample(),
+							},
+						]),
+					),
+				),
+			);
+			return looks / irs.reduce((sum, ir) => sum + sizeOf(ir), 0);
+		},
+		[6, 12],
+	);
 });
 
 describe("names that a module imports are looked up without going through the others", () => {

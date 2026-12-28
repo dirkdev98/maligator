@@ -500,6 +500,36 @@ for (const op of [
 ])
 	FILED[op] = 1;
 
+/** A value whose origins a search has begun on and can't yet give to every reader. */
+interface Begun {
+	readonly body: Body;
+	readonly value: number;
+	/** What it found when it was done, without what the begun values it read still add. */
+	found: Found;
+}
+
+/**
+ * One search for origins, from the value that was asked for down to what it reads. A value
+ * that waits for itself adds nothing to its own origins, so what a value finds can depend
+ * on the values the search has begun: only a value that read none of them has an answer
+ * that holds for every reader.
+ */
+interface Search {
+	depth: number;
+	/** The values it has begun, in that order, and the place of each. */
+	readonly begun: Array<Begun>;
+	readonly places: Map<Body, Map<number, number>>;
+	/** The place of the earliest begun value that the value being followed has read. */
+	lowest: number;
+}
+
+/** Below every place: nothing that read it has an answer for another reader. */
+const UNSETTLED = -1;
+
+function newSearch(): Search {
+	return { depth: 0, begun: [], places: new Map(), lowest: 0 };
+}
+
 /** Reads the origins of values across the families of one declaration. */
 class CallOrigins {
 	readonly bodies: ReadonlyArray<Body>;
@@ -507,11 +537,12 @@ class CallOrigins {
 	readonly #captures = new DeclarationCaptures(this.#byName, (body) =>
 		this.#sourcesOf(body),
 	);
-	#depth = 0;
+	#search = newSearch();
+	/** The declaration indexes that are being filled, which a reader gets incomplete. */
+	readonly #filling = new Set<object>();
 	#budget: OptionalRevisits | undefined;
 	readonly #joinsRead = new Set<Body>();
 	#exhausted = false;
-	readonly #active = new Map<Body, Set<number>>();
 	#namedStores = 0;
 	readonly #stores = new Map<string, Array<Store>>();
 	#contexts: ReadonlyArray<CellStore> | undefined;
@@ -680,19 +711,42 @@ class CallOrigins {
 		return (body.sources ??= FamilyAnalysis.answer(body.ir, "calls", "sources"));
 	}
 
-	/** Guarded call guesses use the known members of a partially known set. */
+	/**
+	 * Guarded call guesses use the known members of a partially known set.
+	 *
+	 * Every value is followed once: an answer that read no value the search had begun is
+	 * kept for the declaration, and the others are kept until the value they waited for is
+	 * done. Following a value again for each path that leads to it takes time that grows
+	 * with the number of paths, which doubles with every binding that holds one of two
+	 * others. A search within a quota keeps nothing, so that what it finds depends on its
+	 * quota alone.
+	 */
 	originOf(body: Body, value: number): Found {
-		if (this.#exhausted || this.#depth === SOURCE_ALTERNATIVES) return NONE;
 		const budget = this.#budget;
+		if (budget === undefined) {
+			const known = body.origins.get(value);
+			if (known !== undefined) return known;
+		}
+		const search = this.#search;
+		if (this.#exhausted) return NONE;
+		if (search.depth === SOURCE_ALTERNATIVES) {
+			// Only the value that was asked for sees no further than this. A value between the
+			// two would, asked for itself, so what those find holds for this search alone.
+			search.lowest = Math.min(search.lowest, 0);
+			return NONE;
+		}
 		if (budget?.left === 0) {
 			this.#exhausted = true;
 			return NONE;
 		}
-		const known = budget === undefined ? body.origins.get(value) : undefined;
-		if (known !== undefined) return known;
-		let active = this.#active.get(body);
-		if (active === undefined) this.#active.set(body, (active = new Set()));
-		if (active.has(value)) return NONE;
+		let places = search.places.get(body);
+		if (places === undefined)
+			search.places.set(body, (places = new Map<number, number>()));
+		const begun = places.get(value);
+		if (begun !== undefined) {
+			search.lowest = Math.min(search.lowest, begun);
+			return search.begun[begun]!.found;
+		}
 		const local = this.#sourcesOf(body);
 		if (budget !== undefined && !this.#joinsRead.has(body) && local.isJoin(value)) {
 			if (!this.#pay(body.ir.blocks)) return NONE;
@@ -703,17 +757,25 @@ class CallOrigins {
 			this.#exhausted = true;
 			return NONE;
 		}
-		active.add(value);
-		this.#depth++;
+		const entry: Begun = { body, value, found: NONE };
+		const place = search.begun.push(entry) - 1;
+		places.set(value, place);
+		const outer = search.lowest;
+		search.lowest = place;
+		search.depth++;
 		let found: Found = sources.overflow ? SEVERAL : NONE;
 		for (const member of sources.members) {
 			if (found === SEVERAL || this.#exhausted) break;
 			found = join(found, this.#translate(body, member));
 		}
-		this.#depth--;
-		active.delete(value);
-		if (budget === undefined && this.#depth === 0 && found !== NONE)
-			body.origins.set(value, found);
+		search.depth--;
+		const settled = search.lowest === place;
+		search.lowest = Math.min(outer, search.lowest);
+		if (settled || budget !== undefined || search.depth === 0) {
+			for (const done of search.begun.splice(place))
+				search.places.get(done.body)!.delete(done.value);
+			if (settled && budget === undefined) body.origins.set(value, found);
+		} else entry.found = found;
 		return found;
 	}
 
@@ -745,6 +807,28 @@ class CallOrigins {
 		} finally {
 			this.#budget = budget;
 		}
+	}
+
+	/**
+	 * Fills a declaration index in a search of its own. The index outlives the search that
+	 * first needs it, so it may not hold what that search had begun and not finished.
+	 */
+	#fill(index: object, fill: () => void): void {
+		const search = this.#search;
+		this.#search = newSearch();
+		this.#filling.add(index);
+		try {
+			fill();
+		} finally {
+			this.#filling.delete(index);
+			this.#search = search;
+		}
+	}
+
+	/** An index for a reader, whose answer holds for no other reader while it is being filled. */
+	#read<Index extends object>(index: Index): Index {
+		if (this.#filling.has(index)) this.#search.lowest = UNSETTLED;
+		return index;
 	}
 
 	#translate(body: Body, source: ValueSource): Found {
@@ -854,14 +938,16 @@ class CallOrigins {
 
 	#classLinks(): ReadonlyMap<Origin, Store> {
 		if (this.#links === undefined) {
-			this.#links = new Map();
-			for (const link of this.#parents) {
-				const child = onlyOrigin(this.originOf(link.body, link.object));
-				if (child !== undefined && !this.#links.has(rootOf(child)))
-					this.#links.set(rootOf(child), link);
-			}
+			const links = (this.#links = new Map<Origin, Store>());
+			this.#fill(links, () => {
+				for (const link of this.#parents) {
+					const child = onlyOrigin(this.originOf(link.body, link.object));
+					if (child !== undefined && !links.has(rootOf(child)))
+						links.set(rootOf(child), link);
+				}
+			});
 		}
-		return this.#links;
+		return this.#read(this.#links);
 	}
 
 	/**
@@ -1125,13 +1211,12 @@ class CallOrigins {
 
 	/** The objects that methods were stored on, unless the search ends before all are known. */
 	#allReceivers(): ReadonlyMap<Body, Found> {
-		if (this.#receivers !== undefined) return this.#receivers;
-		this.#receivers = new Map();
-		for (const stores of [...this.#stores.values(), this.#privates])
-			for (const store of stores) {
-				this.#receive(store);
-			}
-		return this.#receivers;
+		if (this.#receivers === undefined)
+			this.#fill((this.#receivers = new Map()), () => {
+				for (const stores of [...this.#stores.values(), this.#privates])
+					for (const store of stores) this.#receive(store);
+			});
+		return this.#read(this.#receivers);
 	}
 
 	#receive({ body, object, value }: Store): void {
@@ -1212,17 +1297,19 @@ class CallOrigins {
 		const exact = this.#contextsForProof();
 		if (exact !== undefined) return exact;
 		if (this.#contextCells === undefined) {
-			this.#contextCells = new Map();
-			for (const store of this.#contextWrites()) {
-				const found = onlyOrigin(this.originOf(store.body, store.object));
-				if (found === undefined) continue;
-				const key = `${rootOf(found)}@${store.slot}`;
-				const known = this.#contextCells.get(key);
-				if (known === undefined) this.#contextCells.set(key, [store]);
-				else known.push(store);
-			}
+			const cells = (this.#contextCells = new Map<string, Array<CellStore>>());
+			this.#fill(cells, () => {
+				for (const store of this.#contextWrites()) {
+					const found = onlyOrigin(this.originOf(store.body, store.object));
+					if (found === undefined) continue;
+					const key = `${rootOf(found)}@${store.slot}`;
+					const known = cells.get(key);
+					if (known === undefined) cells.set(key, [store]);
+					else known.push(store);
+				}
+			});
 		}
-		return this.#contextCells;
+		return this.#read(this.#contextCells);
 	}
 
 	#privateStores(body: Body, key: number): ReadonlyArray<Store> {
@@ -1234,16 +1321,18 @@ class CallOrigins {
 
 	#indexPrivates(): ReadonlyMap<Origin, ReadonlyArray<Store>> {
 		if (this.#privateCells === undefined) {
-			this.#privateCells = new Map();
-			for (const store of this.#privates) {
-				const found = onlyOrigin(this.originOf(store.body, store.key));
-				if (found === undefined) continue;
-				const known = this.#privateCells.get(rootOf(found));
-				if (known === undefined) this.#privateCells.set(rootOf(found), [store]);
-				else known.push(store);
-			}
+			const cells = (this.#privateCells = new Map<Origin, Array<Store>>());
+			this.#fill(cells, () => {
+				for (const store of this.#privates) {
+					const found = onlyOrigin(this.originOf(store.body, store.key));
+					if (found === undefined) continue;
+					const known = cells.get(rootOf(found));
+					if (known === undefined) cells.set(rootOf(found), [store]);
+					else known.push(store);
+				}
+			});
 		}
-		return this.#privateCells;
+		return this.#read(this.#privateCells);
 	}
 }
 
