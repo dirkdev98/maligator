@@ -1,6 +1,3 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import type { CompileError } from "../../src/compiler/diagnostics.ts";
@@ -11,8 +8,6 @@ import { parseProgram } from "../../src/compiler/frontend/parser.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import { build, buildWithCandidate } from "../../src/driver/build.ts";
-import { Trace } from "../../src/driver/trace.ts";
 import { analyzeOptions } from "./frontend-testing.ts";
 import { sha256 } from "./program.ts";
 
@@ -123,67 +118,6 @@ test("selects the whole parse for an undecided JavaScript file", () => {
 	expect(commonJS.parsed).not.toBeInstanceOf(Rejection);
 	expect(module.format).toBe("module");
 	expect(module.parsed).not.toBeInstanceOf(Rejection);
-});
-
-// A dynamic import throws an error of the language when it runs, but a build can't leave a type.
-test("reports a type that no format can have, though the CommonJS wrapper stops ahead of it", () => {
-	const source = "await Promise.resolve();\nconst bad: = 3;\n";
-	const goal = fileGoal("fixture.ts", undefined);
-	const { parsed } = parseModuleGoal("fixture.ts", source, goal, new NameTable(0));
-	expect(parsed).toMatchObject({ inTypes: true, start: source.indexOf("= 3") });
-});
-
-async function compareImage(files: Readonly<Record<string, string>>): Promise<void> {
-	const directory = mkdtempSync(join(tmpdir(), "maligator-module-"));
-	try {
-		const entry = join(directory, "main.mjs");
-		for (const [file, text] of Object.entries(files))
-			writeFileSync(join(directory, file), text);
-		const options = {
-			entry,
-			product: "portable",
-			persistence: "off",
-			schedule: { helpers: 1, coordinatorCompiles: false, spawn: "eager" },
-		} as const;
-		const candidate = join(directory, "candidate.image");
-		const control = join(directory, "control.image");
-		const trace = new Trace(true);
-		await buildWithCandidate(
-			{ ...options, output: candidate, store: `${candidate}.store` },
-			trace,
-		);
-		await build({ ...options, output: control, store: `${control}.store` });
-		expect(
-			trace.frontend
-				?.report()
-				.jobs.some(
-					({ participant, stats }) =>
-						participant > 0 &&
-						stats.grammar.some(({ cause }) => cause === "candidate-module"),
-				),
-		).toBe(true);
-		expect(sha256(readFileSync(candidate))).toBe(sha256(readFileSync(control)));
-	} finally {
-		rmSync(directory, { recursive: true, force: true });
-	}
-}
-
-test("links CommonJS re-exported names discovered by a candidate worker", async () => {
-	await compareImage({
-		"main.mjs": 'import { count } from "./forward.cjs";\nconsole.log(count);',
-		"forward.cjs": 'module.exports = require("./leaf.cts");',
-		"leaf.cts": "const count: number = 9; exports.count = count;",
-	});
-});
-
-test("preserves live state shared across an ESM cycle", async () => {
-	await compareImage({
-		"main.mjs": 'import { count, set } from "./counter.mjs"; set(7); console.log(count);',
-		"counter.mjs":
-			'import { read } from "./reader.mjs"; export let count = 0; export function set(value) { count = value; return read(); }',
-		"reader.mjs":
-			'import { count } from "./counter.mjs"; export function read() { return count; }',
-	});
 });
 
 test("rejects exports of absent bindings after reading the complete file", () => {
@@ -343,3 +277,10 @@ test.each<[string, (count: number) => string, AnalyzeOptions?]>([
 		expect(more! / few!).toBeLessThan(5);
 	},
 );
+
+test("reports a type that no format can have, though the CommonJS wrapper stops ahead of it", () => {
+	const source = "await Promise.resolve();\nconst bad: = 3;\n";
+	const goal = fileGoal("fixture.ts", undefined);
+	const { parsed } = parseModuleGoal("fixture.ts", source, goal, new NameTable(0));
+	expect(parsed).toMatchObject({ inTypes: true, start: source.indexOf("= 3") });
+});

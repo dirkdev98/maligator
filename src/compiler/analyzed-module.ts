@@ -30,8 +30,6 @@ import type { ValueFlow } from "./value-flow.ts";
 
 export interface AnalyzeOptions {
 	readonly nodeSurfacePlatform?: NodeSurfacePlatform;
-	/** Erasure already performed while discovering this exact source revision. */
-	readonly erasedSource?: string;
 	/** Authorizes the private calls in a driver-generated FFI module. */
 	readonly ffiModule?: true;
 	/** The registry name of a linked source built-in. */

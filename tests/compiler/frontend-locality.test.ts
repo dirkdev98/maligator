@@ -468,7 +468,7 @@ describe("a job for a module that was compiled before", () => {
 			job: ++jobs,
 			moduleId,
 			role: "dependency",
-			candidateGoal: /^export /m.test(text) ? "module" : "commonjs",
+			goal: /^export /m.test(text) ? "module" : "commonjs",
 			digest: sha256(source),
 			source,
 			frontendSource: "harbour.js",

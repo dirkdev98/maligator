@@ -11,7 +11,7 @@ import { repositoryRoot } from "./program.ts";
 
 const FIXTURES = path.join("tests", "fixtures", "self-host");
 const PROBE = path.join(FIXTURES, "frontend-probe.ts");
-const DRIVER = path.join(FIXTURES, "frontend-driver.ts");
+const DRIVER = path.join("src", "driver", "cli.ts");
 
 /**
  * Sources of the compiler that together have what the frontend is made of: classes with private
@@ -20,10 +20,8 @@ const DRIVER = path.join(FIXTURES, "frontend-driver.ts");
 const SOURCES = [
 	"arm64/assembler.ts",
 	"commonjs-exports.ts",
-	"compact-type-strip.ts",
 	"diagnostics.ts",
 	"dynamic-source.ts",
-	"embed-declarations.ts",
 	"facts.ts",
 	"frontend/binder.ts",
 	"frontend/columns.ts",
@@ -96,28 +94,26 @@ describe.skipIf(!buildsNative)("the frontend on Maligator's own runtime", () => 
 		onNode = run(process.execPath, [PROBE, ...sources]);
 	}, 30 * 60_000);
 
-	describe.each(["control", "candidate"])("compiled by the %s frontend", (frontend) => {
-		test(
-			"makes of each source what it makes on Node, as an executable",
-			() => {
-				const probe = path.join(scratch, `probe-${frontend}`);
-				buildOnNode(PROBE, probe, "--frontend", frontend);
-				expect(run(probe, sources)).toBe(onNode);
-			},
-			10 * 60_000,
-		);
+	test(
+		"makes of each source what it makes on Node, as an executable",
+		() => {
+			const probe = path.join(scratch, "probe");
+			buildOnNode(PROBE, probe);
+			expect(run(probe, sources)).toBe(onNode);
+		},
+		10 * 60_000,
+	);
 
-		test(
-			"makes of each source what it makes on Node, as a portable image",
-			() => {
-				const image = path.join(scratch, `probe-${frontend}.image`);
-				buildOnNode(PROBE, image, "--frontend", frontend, "--product", "portable");
-				const runner = runnerForImage(prepareRunner(pack), readFileSync(image));
-				expect(run(runner, [image, ...sources])).toBe(onNode);
-			},
-			10 * 60_000,
-		);
-	});
+	test(
+		"makes of each source what it makes on Node, as a portable image",
+		() => {
+			const image = path.join(scratch, "probe.image");
+			buildOnNode(PROBE, image, "--product", "portable");
+			const runner = runnerForImage(prepareRunner(pack), readFileSync(image));
+			expect(run(runner, [image, ...sources])).toBe(onNode);
+		},
+		10 * 60_000,
+	);
 
 	test(
 		"links the program that it links on Node",

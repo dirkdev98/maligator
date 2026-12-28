@@ -1,4 +1,4 @@
-import { analyzeModule as analyzeCandidateModule } from "../compiler/analyzed-module.ts";
+import { analyzeModule } from "../compiler/analyzed-module.ts";
 import type {
 	AnalyzeOptions,
 	AnalyzedModule,
@@ -20,7 +20,7 @@ import { retainParserSourceFacts } from "../compiler/frontend/parser.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
-import { analyzeModule } from "../compiler/source.ts";
+import { stageTimer } from "../compiler/profile.ts";
 import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
@@ -57,7 +57,7 @@ interface StoredVersion {
 }
 const STORED_VERSION = "bodies";
 
-type CandidateResult =
+type CompiledModule =
 	| { readonly module: AnalyzedModule }
 	| { readonly commonJSDiscovery: ReturnType<typeof detectCommonJSExports> };
 
@@ -192,7 +192,6 @@ export class JobHandler {
 					digest: sha256,
 					nodeSurfacePlatform: nodeSurfacePlatform(request.output),
 					previous: request.previous,
-					erasedSource: request.erasedSource,
 					aliases: request.aliases,
 					evalPolicy: request.output.evalPolicy,
 					mutablePrimordials: request.output.mutablePrimordials === true,
@@ -206,10 +205,7 @@ export class JobHandler {
 					...(request.reportShape && onShape ? { onShape } : {}),
 				};
 				const source = new TextDecoder().decode(request.source);
-				const compiled =
-					request.candidateGoal === undefined
-						? analyzeModule(request.moduleId, request.role, source, options, frontend)
-						: this.#candidateModule(key, request, source, options, frontend);
+				const compiled = this.#compileModule(key, request, source, options, frontend);
 				if ("commonJSDiscovery" in compiled) {
 					stats.parses++;
 					stats.analyzeMs = performance.now() - started;
@@ -222,7 +218,7 @@ export class JobHandler {
 						stats,
 					};
 				}
-				module = "module" in compiled ? compiled.module : compiled;
+				module = compiled.module;
 				if (frontend) {
 					frontend.finishAnalysis();
 					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
@@ -333,19 +329,19 @@ export class JobHandler {
 	}
 
 	/** Compiles with the functions of an earlier version, or whole if that gives any error. */
-	#candidateModule(
+	#compileModule(
 		key: string,
 		request: CompileRequest,
 		source: string,
 		options: AnalyzeOptions,
 		frontend: SourceProfile | undefined,
-	): CandidateResult {
+	): CompiledModule {
 		const awaiting =
 			options.commonJS === undefined ? undefined : this.#awaitingCommonJS.get(key);
 		this.#awaitingCommonJS.delete(key);
 		const before = awaiting ? awaiting.before : this.#earlierVersion(request, frontend);
 		if (before === undefined)
-			return this.#compileCandidate(key, request, source, options, frontend, awaiting);
+			return this.#compileVersion(key, request, source, options, frontend, awaiting);
 		const { names } = before.module.parsed;
 		const { size } = names;
 		const { onShape } = options;
@@ -357,7 +353,7 @@ export class JobHandler {
 				onShape(shape);
 			});
 		try {
-			return this.#compileCandidate(
+			return this.#compileVersion(
 				key,
 				request,
 				source,
@@ -372,7 +368,7 @@ export class JobHandler {
 			if (awaiting === undefined) names.truncate(size);
 			// What a source is told never depends on the version before it, nor does it matter
 			// what is wrong with that.
-			return this.#compileCandidate(
+			return this.#compileVersion(
 				key,
 				request,
 				source,
@@ -382,7 +378,7 @@ export class JobHandler {
 		}
 	}
 
-	#compileCandidate(
+	#compileVersion(
 		key: string,
 		request: CompileRequest,
 		source: string,
@@ -390,26 +386,28 @@ export class JobHandler {
 		frontend: SourceProfile | undefined,
 		awaiting?: AwaitingCommonJS,
 		before?: EarlierVersion,
-	): CandidateResult {
+	): CompiledModule {
 		const id = request.moduleId;
 		let selected = awaiting?.selected;
 		let parsed: ParsedProgram | Rejection | undefined = selected?.parsed;
 		const names =
 			selected?.parsed.names ?? before?.module.parsed.names ?? new NameTable(0);
 		let commonJS = options.commonJS;
-		let commonJSGoal = commonJS !== undefined || request.candidateGoal === "commonjs";
+		let commonJSGoal = commonJS !== undefined || request.goal === "commonjs";
 		if (selected === undefined && request.script === undefined && !id.endsWith(".json")) {
+			const lap = frontend && stageTimer(frontend);
 			const {
 				format,
 				parsed: result,
 				options: grammar,
-			} = parseModuleGoal(id, source, request.candidateGoal!, names, {
+			} = parseModuleGoal(id, source, request.goal, names, {
 				aliases: options.aliases,
 				directEval: options.evalPolicy === true,
 				mutablePrimordials: options.mutablePrimordials,
 				frontend,
 				before: before?.module,
 			});
+			lap?.("parse");
 			parsed = result;
 			commonJSGoal = format === "commonjs";
 			if (!(result instanceof Rejection)) {
@@ -428,7 +426,7 @@ export class JobHandler {
 				}
 			}
 		}
-		const module = analyzeCandidateModule(
+		const module = analyzeModule(
 			id,
 			request.role,
 			source,

@@ -51,7 +51,7 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 				digest: sha256(source),
 				source,
 				previous: [],
-				candidateGoal: "module",
+				goal: "module",
 				want: null,
 				facts: {},
 				output: { kind: "native", target },

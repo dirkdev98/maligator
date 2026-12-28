@@ -71,7 +71,6 @@ test.each([
 	["planning a family", "plan.ts"],
 	["the portable encoder", "portable.ts"],
 	["the compiler in executables that allow eval", "runtime-compiler.ts"],
-	["that compiler with the new frontend", "frontend/entries-runtime.ts"],
 	["lowering for any machine", "lowering.ts"],
 ])("%s reaches no emitter, assembler, verifier or object writer", (_, entry) => {
 	expect(chainsToAssemblers(entry)).toEqual([]);

@@ -166,12 +166,6 @@ export interface PreparePackOptions {
 	 */
 	readonly runtimeCompiler?: boolean;
 	/**
-	 * Test-only: what makes that component in place of the entry and the driver of every
-	 * build. The driver takes the arguments of `src/driver/cli.ts`. The pack gets an identity
-	 * of its own, so no build finds it by accident.
-	 */
-	readonly runtimeCompilerFrom?: { readonly entry: string; readonly driver: string };
-	/**
 	 * The Clang profile of the pack's C: the committed counts unless given. Without tools
 	 * that read them, the pack compiles without a profile.
 	 */
@@ -992,17 +986,9 @@ const preparedBuiltins = [...SOURCE_NODE_MODULES].map(([id, source]) => ({
  * prepares, and the compiler whose frontend it embeds and which compiles both, which
  * also decides the operation tables the executor shares.
  */
-function runtimeCompilerDigests({ runtimeCompilerFrom: from }: PreparePackOptions) {
+function runtimeCompilerDigests() {
 	return {
 		compiler: compilerIdentity(),
-		...(from === undefined
-			? {}
-			: {
-					from: [from.entry, from.driver].map((file) => [
-						path.relative(repositoryRoot, file),
-						sha256(readFileSync(file)),
-					]),
-				}),
 		sources: [...runtimeCompilerSources, ...runtimeCompilerHeaders].map((name) => [
 			name,
 			sha256(readFileSync(path.join(sourceDirectory, name))),
@@ -1030,10 +1016,7 @@ function prepareRuntimeCompiler(
 	options: PreparePackOptions,
 ): RuntimeCompilerComponent {
 	const mutablePrimordials = packPrimordials(options) === "mutable";
-	const { entry: compilerEntry, driver } = options.runtimeCompilerFrom ?? {
-		entry: runtimeCompilerEntry,
-		driver: path.join(repositoryRoot, "src", "driver", "cli.ts"),
-	};
+	const driver = path.join(repositoryRoot, "src", "driver", "cli.ts");
 	const scratch = path.join(staging, ".runtime-compiler");
 	mkdirSync(scratch);
 	const buildImage = (entry: string, image: string) => {
@@ -1060,7 +1043,7 @@ function prepareRuntimeCompiler(
 		return portableImageHeader(readFileSync(image)).installers;
 	};
 	const image = path.join(scratch, "runtime-compiler.image");
-	const installers = buildImage(compilerEntry, image);
+	const installers = buildImage(runtimeCompilerEntry, image);
 	const builtinImages = preparedBuiltins.map((_, index) =>
 		path.join(scratch, `builtin-${index}.image`),
 	);
@@ -1299,7 +1282,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 					sanitizer,
 					sdk,
 					...(options.runtimeCompiler
-						? { runtimeCompiler: runtimeCompilerDigests(options) }
+						? { runtimeCompiler: runtimeCompilerDigests() }
 						: {}),
 				}),
 			);
@@ -1668,7 +1651,7 @@ export function prepareLinuxPack(
 					sanitizerRuntime: sanitizerRuntime?.digest,
 					profileRuntime: profileRuntime?.digest,
 					...(options.runtimeCompiler
-						? { runtimeCompiler: runtimeCompilerDigests(options) }
+						? { runtimeCompiler: runtimeCompilerDigests() }
 						: {}),
 				}),
 			);

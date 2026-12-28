@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { BuildConfigError } from "../build-config-error.ts";
+import { isFunctionExportName } from "../compiler/frontend/entries-syntax.ts";
 import type { Leaf, ObjectSchema } from "../definition-module.ts";
 import {
 	SchemaViolation,
@@ -8,7 +9,6 @@ import {
 	expectKeys,
 	expectObject,
 	loadDefinition,
-	parseDefinitionModule,
 	validateDefinition,
 } from "../definition-module.ts";
 import type { DefinitionHost } from "../definition-program.ts";
@@ -707,16 +707,11 @@ function validateParamFacts(value: unknown, at: string): void {
 }
 
 function validateFunctionExport(value: unknown, at: string): void {
-	let valid = false;
-	if (typeof value === "string" && C_NAME.test(value)) {
-		try {
-			parseDefinitionModule(`export function ${value}() {}`);
-			valid = true;
-		} catch {
-			valid = false;
-		}
-	}
-	expect(valid, at, "a JavaScript function export name");
+	expect(
+		typeof value === "string" && C_NAME.test(value) && isFunctionExportName(value),
+		at,
+		"a JavaScript function export name",
+	);
 }
 
 function validateFunctionFacts(value: unknown, at: string): void {

@@ -1190,7 +1190,7 @@ console.log(Color, Account, Units, tagged)
 			/color\.ts:2:8: unsupported TypeScript syntax: .*\benum\b/,
 			/account\.ts:2:22: unsupported TypeScript syntax: .*\bparameter property\b/,
 			/units\.ts:1:1: unsupported TypeScript syntax: .*\bnamespace\b/,
-			/tagged\.ts:2:1: syntax error:/,
+			/tagged\.ts:2:1: unsupported TypeScript syntax:/,
 		])
 			expect(built.stderr).toMatch(diagnostic);
 		expect(existsSync(space.output)).toBe(false);

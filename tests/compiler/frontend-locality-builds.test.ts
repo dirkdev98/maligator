@@ -21,7 +21,7 @@ import {
 	vi,
 } from "vitest";
 import { ResidentBodies } from "../../src/compiler/frontend/resident.ts";
-import { BuildSession, buildWithCandidate } from "../../src/driver/build.ts";
+import { BuildSession, build } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import * as records from "../../src/driver/resident-record.ts";
@@ -61,7 +61,7 @@ interface Work {
 	readonly unsaved: number;
 }
 
-/** A program that the direct frontend compiles in this process, to a portable image. */
+/** An editable program with its own image and store. */
 class Program {
 	readonly #root = mkdtempSync(path.join(tmpdir(), "mal-locality-"));
 	readonly source = path.join(this.#root, "source");
@@ -96,7 +96,7 @@ class Program {
 		options: Partial<BuildOptions> = {},
 	): Promise<{ readonly work: Work; readonly trace: Trace }> {
 		const trace = new Trace(true);
-		const { mode } = await buildWithCandidate(this.options(options), trace, session);
+		const { mode } = await build(this.options(options), trace, session);
 		// As in a session that nobody edits anything in for a moment.
 		session?.settle(true);
 		return { trace, work: workOf(mode, trace) };
@@ -681,6 +681,32 @@ describe("with helpers", () => {
 	});
 });
 
+test.each([
+	["ECMAScript", "export const count = 9;"],
+	["CommonJS", "exports.count = 9;"],
+])(
+	"reuses a detected %s module when a new import changes the graph",
+	async (_, source) => {
+		const fixture = new Program({
+			"package.json": "{}",
+			"main.js": 'import { count } from "./counts.js"; console.log(count);',
+			"counts.js": source,
+			"extras.mjs": 'export const extra = "buoy";',
+		});
+		await fixture.build();
+		fixture.save({
+			"main.js":
+				'import { count } from "./counts.js"; import { extra } from "./extras.mjs"; console.log(count, extra);',
+		});
+		const { trace } = await fixture.build();
+		expect(trace.details.rediscoverBecause).toBeDefined();
+		expect(trace.frontend?.report().jobs.map(({ module }) => module)).not.toContain(
+			"counts.js",
+		);
+		expect(readFileSync(fixture.image)).toEqual(await fixture.cleanImage());
+	},
+);
+
 describe("the loop that the watch command runs", () => {
 	test("parses one function for each edit that it sees", async () => {
 		const program = new Program(FILES);
@@ -694,7 +720,7 @@ describe("the loop that the watch command runs", () => {
 				session: () => session,
 				async rebuild() {
 					const trace = new Trace(true);
-					const { mode } = await buildWithCandidate(program.options(), trace, session);
+					const { mode } = await build(program.options(), trace, session);
 					built.push(workOf(mode, trace));
 					const edit = edits.shift();
 					// Once it waits for the next one.

@@ -252,10 +252,11 @@ export function lowerCandidateModule(
 					writesLocked(),
 				completes: options.runtimeScript === true || options.evalCode !== undefined,
 				isDynamicFunction: options.dynamicFunction,
+				work: candidate.frontend?.bodies(),
 			},
 		);
+	if (candidate.parsed === undefined) lap?.("parse");
 	if (parsed instanceof Rejection) throw parsed;
-	lap?.("parse");
 	const { typeEdits } = parsed;
 	const commonJS =
 		options.commonJS === undefined
