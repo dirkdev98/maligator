@@ -27,4 +27,13 @@ describe("the records of a program do what V8 does", () => {
 		expect(traceOfRecords(goal, source)).toStrictEqual(trace);
 		expect(traceInEngine(goal, source)).toStrictEqual(trace);
 	});
+
+	test.each([
+		"{ (() => a); var b = a; const a = a }",
+		"{ (() => a); var [b = a] = []; let a = b }",
+	])("where captured bindings start from each other: %s", (source) => {
+		const trace = traceOfRecords("module", source);
+		expect(trace).toStrictEqual(["throws ReferenceError"]);
+		expect(traceInEngine("module", source)).toStrictEqual(trace);
+	});
 });
