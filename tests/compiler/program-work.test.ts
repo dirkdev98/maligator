@@ -82,13 +82,17 @@ test("the solve walks each export once, however many modules import it", () => {
 	expect(work.counts.exportWalks).toBe(work.counts.distinctExports);
 });
 
-test("asking for the inputs of a family again makes no index again", () => {
-	const program = solve(TWO_CALLERS);
-	const first = countInputs(program, ["one.js#one"]).counts;
-	const again = countInputs(program, ["one.js#one"]).counts;
-	expect(first.outlineIndexes).toBeGreaterThan(0);
-	expect(first.indexedFamilies).toBeGreaterThan(0);
-	expect(again.outlineIndexes).toBe(0);
+test("each outline that the inputs of families rest on is indexed once", () => {
+	// The analysis has indexed its own outlines. Those of another thread come as copies.
+	const outlines = structuredClone(solve(TWO_CALLERS).outlines);
+	const program = solveProgram("main.js", outlines, resolveSpecifier);
+	const { counts } = countInputs(program, ["one.js#one", "two.js#two"]);
+	const read = ["one.js", "two.js", "lib.js"].map((id) => outlines.get(id)!.families);
+	expect(counts).toMatchObject({
+		outlineIndexes: read.length,
+		indexedFamilies: read.flat().length,
+	});
+	expect(countInputs(program, ["one.js#one"]).counts.outlineIndexes).toBe(0);
 });
 
 /** The counts of a search that reads just the entry, and the families of that. */

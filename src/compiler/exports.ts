@@ -130,21 +130,18 @@ export function changedName(key: ReadKey): string | undefined {
 
 /**
  * Looks things of a list up by name, of several the first. The first question about a list
- * goes through it once for all that follow, so the list can't change from then on. A lookup
- * that does so tells `work`.
+ * goes through it once for all that follow, so the list can't change from then on.
  */
 export function byName<List extends object, Entry>(
 	entriesOf: (list: List) => ReadonlyArray<Entry>,
 	nameOf: (entry: Entry) => string | undefined,
-): (list: List, name: string, work?: ProgramWork) => Entry | undefined {
+): (list: List, name: string) => Entry | undefined {
 	const indexes = new WeakMap<List, ReadonlyMap<string, Entry>>();
-	return (list, name, work) => {
+	return (list, name) => {
 		let index = indexes.get(list);
 		if (index === undefined) {
 			const first = new Map<string, Entry>();
-			const entries = entriesOf(list);
-			work?.indexed(entries.length);
-			for (const entry of entries) {
+			for (const entry of entriesOf(list)) {
 				const key = nameOf(entry);
 				if (key !== undefined && !first.has(key)) first.set(key, entry);
 			}
@@ -159,6 +156,25 @@ export const explicitExport = byName(
 	(entries: ModuleOutline["exports"]) => entries,
 	(entry) => (entry.interface.kind === "star" ? undefined : entry.name),
 );
+
+/** The part of an export that whoever resolves through it can see. */
+export function exportShape({
+	interface: entry,
+}: ModuleOutline["exports"][number]): string {
+	return entry.kind === "constant"
+		? JSON.stringify([entry.kind, entry.local])
+		: entry.kind === "state"
+			? JSON.stringify([
+					entry.kind,
+					entry.symbol,
+					entry.slot,
+					entry.local,
+					entry.binding,
+					entry.definitions !== undefined,
+					entry.object === true,
+				])
+			: JSON.stringify(entry);
+}
 
 function starTarget(
 	scope: LinkScope,

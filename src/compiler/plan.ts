@@ -23,7 +23,7 @@ import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import { byName } from "./exports.ts";
-import { calleesWithin, decodeConstant, entryWith, familyNamed } from "./facts.ts";
+import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs, ObjectInput, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
 import {
@@ -60,6 +60,7 @@ import { makeConstant, optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import { calleesWithin, viewOf } from "./program-index.ts";
 import { separableCalls, takeApart, withTakenRecords } from "./records.ts";
 import type {
 	PlannedRecords,
@@ -294,7 +295,7 @@ function checkTargets(outline: ModuleOutline, { targets = [] }: FamilyInputs): v
 		if (entry === undefined || (entry.fields.length === 0 && entry.takes === undefined))
 			continue;
 		const { symbol, fields, takes } = entry;
-		const declared = entryWith(outline, symbol);
+		const declared = viewOf(outline).familyWith(symbol)?.entry;
 		const given = fieldOrder({ fields: fields.map(([name]) => name), takes });
 		if (declared === undefined || fieldOrder(declared) !== given)
 			throw new EntryContradiction(symbol, `${symbol} has other fields in its module`);
@@ -435,7 +436,7 @@ function separateCalls(
 	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const calls = new Map<number, SplitResult>();
-	const { requests } = familyNamed(outline, name)?.calls ?? {};
+	const { requests } = viewOf(outline).families.get(name)?.calls ?? {};
 	for (const { request, entry } of targets ?? [])
 		if (entry !== undefined && entry.fields.length > 0) {
 			const { hands, whole } = requests?.[request]?.consumes ?? {};
@@ -484,7 +485,7 @@ function passedCallbacks(
 	name: string,
 	sites: CallSites,
 ): Array<readonly [symbol: string, at: number]> {
-	const { calls } = familyNamed(outline, name)!;
+	const { calls } = viewOf(outline).families.get(name)!;
 	const calleeOf = calleesWithin(outline);
 	const first = calls?.requests?.length ?? 0;
 	return (calls?.callbacks ?? []).flatMap((request, index) => {

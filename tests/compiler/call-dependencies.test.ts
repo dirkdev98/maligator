@@ -2,8 +2,9 @@ import { expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
 import type { ReadKey } from "../../src/compiler/exports.ts";
-import { changedAnswers, resolveCalls } from "../../src/compiler/facts.ts";
+import { resolveCalls } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { changedAnswers } from "../../src/compiler/program-index.ts";
 import { sha256 } from "./program.ts";
 
 /** A call keeps a function from being copied into its callers. */

@@ -8,6 +8,8 @@ import { localeMethods } from "./locale-methods.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import { isOriginal, Known, UNKNOWN } from "./origins.ts";
 import type { Found } from "./origins.ts";
+import { viewOf } from "./program-index.ts";
+import type { ModuleFlow, ModuleView, Seen } from "./program-index.ts";
 import {
 	ANY_METHOD,
 	COMPUTED_METHOD,
@@ -25,7 +27,7 @@ import {
 	SYMBOL_NAME,
 	WHOLE,
 } from "./value-flow.ts";
-import type { At, FunctionFlow, Place, Use, Uses, ValueFlow } from "./value-flow.ts";
+import type { At, FunctionFlow, Place, Use, Uses } from "./value-flow.ts";
 
 /**
  * Follows the global object and `Intl` across declarations and modules, through what
@@ -98,19 +100,6 @@ export interface Reached {
 }
 
 type ObjectKind = "global" | "intl";
-interface Seen {
-	readonly module: string;
-	readonly uses: Uses;
-}
-/** What the declarations of a module recorded, by what a search asks for. */
-interface ModuleFlow {
-	readonly flows: ReadonlyArray<ValueFlow>;
-	readonly functions: ReadonlyMap<string, FunctionFlow>;
-	readonly reads: ReadonlyMap<Place, ReadonlyArray<Seen>>;
-	readonly stores: ReadonlyMap<Place, Found>;
-	/** It can load what it requires by a name it computes. */
-	readonly computesRequires: boolean;
-}
 interface Callers {
 	readonly calls: ReadonlyArray<{
 		readonly module: string;
@@ -140,6 +129,13 @@ interface Taken {
 }
 type Members = ReadonlyMap<string, ReadonlyArray<Seen>>;
 
+const NO_FLOW: ModuleFlow = {
+	flows: [],
+	functions: new Map(),
+	reads: new Map(),
+	stores: new Map(),
+	computesRequires: false,
+};
 const LOST: Callers = { calls: [], results: [], known: false };
 const DEPTH = 24;
 /** How many functions a search may be in the middle of, which bounds the stack it needs. */
@@ -179,7 +175,6 @@ class Reach {
 		intl: new Map<string, Map<string, (target: Resolved) => void>>(),
 	};
 	readonly #exportUses = new Map<string, ReadonlyArray<Seen> | undefined>();
-	readonly #functionPlaces = new Map<string, ReadonlyMap<string, Place>>();
 	readonly #exportedPlaces = new Map<string, ReadonlySet<Place>>();
 	readonly #resolvedExports = new Map<string, Resolved | undefined>();
 	readonly #offered = new Map<string, Offered>();
@@ -539,32 +534,24 @@ class Reach {
 			if (mayMatch(name, stored)) for (const target of [...targets]) take(target);
 	}
 
+	#viewOf(module: string): ModuleView | undefined {
+		const outline = this.#outline(module);
+		return outline && viewOf(outline, this.#scope.work);
+	}
+
 	#flowOf(module: string): ModuleFlow {
 		const known = this.#flows.get(module);
 		if (known !== undefined) return known;
-		const flows: Array<ValueFlow> = [];
-		const functions = new Map<string, FunctionFlow>();
-		const reads = new Map<Place, Array<Seen>>();
-		const stores = new Map<Place, Array<Origin>>();
+		const view = this.#viewOf(module);
+		const flow = view?.flow ?? NO_FLOW;
+		this.#flows.set(module, flow);
 		const counts = this.#scope.work?.counts;
-		for (const { flow, entry } of this.#outline(module)?.families ?? []) {
-			if (counts !== undefined) {
+		if (counts !== undefined)
+			for (const { flow, entry } of view?.outline.families ?? []) {
 				counts.reachFamilies++;
 				if (flow !== undefined) counts.reachFlows++;
 				if (flow !== undefined && entry !== undefined) counts.reachEntryFlows++;
 			}
-			if (flow === undefined) continue;
-			flows.push(flow);
-			for (const [name, described] of Object.entries(flow.functions ?? {}))
-				functions.set(name, described);
-			for (const [place, uses] of Object.entries(flow.reads ?? {}))
-				file(reads, place, { module, uses });
-			for (const [place, found] of Object.entries(flow.stores ?? {}))
-				for (const origin of found) file(stores, place, origin);
-		}
-		const computesRequires = flows.some(({ loads }) => loads !== undefined);
-		const flow = { flows, functions, reads, stores, computesRequires };
-		this.#flows.set(module, flow);
 		return flow;
 	}
 
@@ -987,17 +974,8 @@ class Reach {
 	): Place | undefined {
 		if (entry.kind === "state") return slotPlace(entry.slot);
 		if (entry.kind !== "function") return undefined;
-		let places = this.#functionPlaces.get(module);
-		if (places === undefined) {
-			places = new Map(
-				this.#outline(module)?.families.map(({ symbol, name }) => [
-					symbol,
-					Root.function + name,
-				]),
-			);
-			this.#functionPlaces.set(module, places);
-		}
-		return places.get(entry.symbol);
+		const family = this.#viewOf(module)?.familyWith(entry.symbol);
+		return family && Root.function + family.name;
 	}
 
 	/** Everything a value can be, across bindings; undefined when something else could be. */

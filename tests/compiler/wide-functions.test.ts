@@ -10,12 +10,7 @@ import { describeCalls } from "../../src/compiler/calls.ts";
 import type { DeclaredFamily } from "../../src/compiler/calls.ts";
 import { privateEntries } from "../../src/compiler/entries.ts";
 import { resolveExport } from "../../src/compiler/exports.ts";
-import {
-	calleesWithin,
-	familyInputs,
-	programScope,
-	solveProgram,
-} from "../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { isLiteral } from "../../src/compiler/fields.ts";
 import { familySymbol, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
@@ -24,6 +19,7 @@ import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
+import { calleesWithin } from "../../src/compiler/program-index.ts";
 import { describeFlow } from "../../src/compiler/value-flow.ts";
 import { countPaths } from "./paths.ts";
 import { analyzeProgram, sha256, watched } from "./program.ts";

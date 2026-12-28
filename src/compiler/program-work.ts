@@ -15,9 +15,9 @@ export interface ProgramCounts {
 	exportWalks: number;
 	/** The exports asked for, by module and name. */
 	distinctExports: number;
-	/** Indexes made over the families of one outline. */
+	/** Outlines that got a view, each one once per thread. */
 	outlineIndexes: number;
-	/** Families gone through to make them. */
+	/** The families of those outlines. */
 	indexedFamilies: number;
 	/** Families that searches for the global object read. */
 	reachFamilies: number;

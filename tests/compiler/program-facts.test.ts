@@ -2,16 +2,17 @@ import { globSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
 import { bindingKey, constantKey } from "../../src/compiler/exports.ts";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import {
-	changedAnswers,
 	encodeConstant,
 	familyInputs,
 	programScope,
 	solveProgram,
 } from "../../src/compiler/facts.ts";
 import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
+import { changedAnswers } from "../../src/compiler/program-index.ts";
 import { analyzeProgram, repositoryRoot, sha256 } from "./program.ts";
 
 function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramFacts {
@@ -163,6 +164,27 @@ describe("program facts", () => {
 			}
 		expect(missed).toEqual([]);
 		expect(new Set(programs.map(({ inputs }) => inputs)).size).toBeGreaterThan(5);
+	});
+
+	test("an edit of a callee changes the inputs of a caller whose declaration is reused", () => {
+		const analyze = (result: string, previous?: ModuleOutline) =>
+			analyzeModule(
+				"main.js",
+				"entry",
+				`function mark() {}\nfunction give(x) { mark(); return ${result} }\nexport function use(x) { return give(x) - 1 }\n`,
+				{ digest: sha256, previous: previous?.families },
+			).outline;
+		const inputs = (outline: ModuleOutline) =>
+			familyInputs(
+				outline,
+				outline.families.find(({ name }) => name === "use")!,
+				false,
+			)!.inputs;
+		const before = analyze("x * 2");
+		const first = inputs(before);
+		const edited = inputs(analyze("`${x}`", before));
+		expect(edited).toEqual(inputs(analyze("`${x}`")));
+		expect(edited).not.toEqual(first);
 	});
 
 	test("refreshing the previous program after an edit agrees with a fresh solve", () => {

@@ -1,0 +1,652 @@
+import type { FamilySummary, ModuleOutline } from "./analyzed-module.ts";
+import {
+	EXPORTS,
+	importOf,
+	join,
+	Root,
+	rootOf,
+	SEVERAL,
+	stepOf,
+	UNKNOWN_RESULT,
+} from "./calls.ts";
+import type {
+	CallRequest,
+	FamilyCalls,
+	FamilyResult,
+	Found,
+	Origin,
+	Step,
+} from "./calls.ts";
+import { changesOwn, objectNamed, propertyNamed } from "./constant-objects.ts";
+import type { ConstantObject } from "./constant-objects.ts";
+import { copyTerms } from "./copies.ts";
+import {
+	asksExport,
+	explicitExport,
+	exportShape,
+	Question,
+	resolveExport,
+} from "./exports.ts";
+import type { ExportScope, ReadKey } from "./exports.ts";
+import { cellSlot } from "./ir.ts";
+import type { ProgramWork } from "./program-work.ts";
+import { file } from "./value-flow.ts";
+import type { Place as FlowPlace, FunctionFlow, Uses, ValueFlow } from "./value-flow.ts";
+
+/** What the declarations of a module store, for candidates that generated code checks. */
+export interface ModuleStores {
+	readonly slots: ReadonlyMap<number, { readonly value: Found; readonly exact: boolean }>;
+	/** By the path to the member. */
+	readonly members: ReadonlyMap<Origin, Found>;
+	readonly parents: ReadonlyMap<string, Origin>;
+	readonly instances: ReadonlyMap<string, Found>;
+	/** What the prototypes of functions hold, by member name. */
+	readonly methods: ReadonlyMap<string, Found>;
+}
+
+/** What a declaration of a module does with a value. */
+export interface Seen {
+	readonly module: string;
+	readonly uses: Uses;
+}
+
+/**
+ * What the declarations of a module do with values from elsewhere, for answers that nothing
+ * checks at run time. Its stores keep the origins that `ModuleStores` leaves out because
+ * nothing is known of them, so neither can stand in for the other.
+ */
+export interface ModuleFlow {
+	readonly flows: ReadonlyArray<ValueFlow>;
+	readonly functions: ReadonlyMap<string, FunctionFlow>;
+	readonly reads: ReadonlyMap<FlowPlace, ReadonlyArray<Seen>>;
+	readonly stores: ReadonlyMap<FlowPlace, ReadonlyArray<Origin>>;
+	/** It can load what it requires by a name it computes. */
+	readonly computesRequires: boolean;
+}
+
+/** The last step to the prototype of a function. */
+const PROTOTYPE = stepOf("", ".prototype");
+
+/**
+ * What follows from one outline, whatever the program holds. All but the names of its
+ * families is found by the first question about it, in any order, as each part is a pure
+ * function of the outline.
+ */
+export class ModuleView {
+	readonly outline: ModuleOutline;
+	/** By name, in the order of the outline. */
+	readonly families: ReadonlyMap<string, FamilySummary>;
+	/** The private entries, by the function they belong to. */
+	readonly entries: ReadonlyMap<string, FamilySummary>;
+	readonly #bySymbol = new Map<string, FamilySummary>();
+	readonly #resolver = new Resolver(LOCAL_SCOPE);
+	#stores: ModuleStores | undefined;
+	#flow: ModuleFlow | undefined;
+	#changed: ReadonlySet<string> | undefined;
+
+	constructor(outline: ModuleOutline) {
+		const families = new Map<string, FamilySummary>();
+		const entries = new Map<string, FamilySummary>();
+		for (const family of outline.families) {
+			families.set(family.name, family);
+			this.#bySymbol.set(family.symbol, family);
+			if (family.entry !== undefined) entries.set(family.entry.family, family);
+		}
+		this.outline = outline;
+		this.families = families;
+		this.entries = entries;
+	}
+
+	/** None for the symbol of a function that was left out because nothing reaches it. */
+	familyWith(symbol: string): FamilySummary | undefined {
+		return this.#bySymbol.get(symbol);
+	}
+
+	/** The function of this module that a request most likely reaches. */
+	calleeOf({ callee, exact }: CallRequest): string | undefined {
+		return (
+			exact
+				? this.#resolver.exactFunctionOf(this, callee[0]!)
+				: this.#resolver.functionOf(this, callee)
+		)?.family;
+	}
+
+	get stores(): ModuleStores {
+		return this.#stores ?? this.#indexStores();
+	}
+
+	get flow(): ModuleFlow {
+		return (this.#flow ??= flowOf(this.outline));
+	}
+
+	/** The constant objects that its own code may change, or lets out. */
+	get changed(): ReadonlySet<string> {
+		return (this.#changed ??= changesOwn(this.outline));
+	}
+
+	#indexStores(): ModuleStores {
+		const { families } = this.outline;
+		const slots = new Map<number, { value: Found; exact: boolean }>();
+		const members = new Map<Origin, Found>();
+		const parents = new Map<string, Origin>();
+		const instances = new Map<string, Found>();
+		const methods = new Map<string, Found>();
+		const evaluates = families.some(({ calls }) => calls?.evaluates === true);
+		// Declarations of one module may store to the same place.
+		const store = <Key>(map: Map<Key, Found>, key: Key, value: Found) =>
+			map.set(key, join(map.get(key) ?? [], value));
+		// `module.exports.read = read` names the object by the path to it.
+		const paths: Array<readonly [object: Origin, name: string, value: Found]> = [];
+		for (const { calls } of families) {
+			if (calls?.definitions === undefined) continue;
+			for (const [slot, value, exact] of calls.definitions.slots) {
+				const before = slots.get(slot);
+				slots.set(slot, {
+					value: join(before?.value ?? [], value),
+					exact: exact && before === undefined && !evaluates,
+				});
+			}
+			for (const member of calls.definitions.members) {
+				const [object, name, value] = member;
+				store(members, stepOf(object, `.${name}`), value);
+				if (rootOf(object) !== object) paths.push(member);
+				if (object.endsWith(PROTOTYPE)) store(methods, name, value);
+			}
+			for (const [child, parent] of calls.definitions.parents) parents.set(child, parent);
+			for (const [name, value] of calls.definitions.instances)
+				store(instances, name, value);
+		}
+		const stores = { slots, members, parents, instances, methods };
+		// Following a path asks this view for the stores found so far.
+		this.#stores = stores;
+		for (const [object, name, value] of paths) {
+			const place = this.#resolver.placeOf(this, object);
+			if (place !== undefined && place !== object)
+				store(members, stepOf(place, `.${name}`), value);
+		}
+		return stores;
+	}
+}
+
+function flowOf(outline: ModuleOutline): ModuleFlow {
+	const flows: Array<ValueFlow> = [];
+	const functions = new Map<string, FunctionFlow>();
+	const reads = new Map<FlowPlace, Array<Seen>>();
+	const stores = new Map<FlowPlace, Array<Origin>>();
+	for (const { flow } of outline.families) {
+		if (flow === undefined) continue;
+		flows.push(flow);
+		for (const [name, described] of Object.entries(flow.functions ?? {}))
+			functions.set(name, described);
+		for (const [place, uses] of Object.entries(flow.reads ?? {}))
+			file(reads, place, { module: outline.id, uses });
+		for (const [place, found] of Object.entries(flow.stores ?? {}))
+			for (const origin of found) file(stores, place, origin);
+	}
+	const computesRequires = flows.some(({ loads }) => loads !== undefined);
+	return { flows, functions, reads, stores, computesRequires };
+}
+
+const views = new WeakMap<ModuleOutline, ModuleView>();
+
+/**
+ * The view of an outline, one per outline object. An outline never changes once it has a
+ * view, and an edited module has another outline, so there is nothing to invalidate.
+ */
+export function viewOf(outline: ModuleOutline, work?: ProgramWork): ModuleView {
+	let view = views.get(outline);
+	if (view === undefined) {
+		work?.indexed(outline.families.length);
+		views.set(outline, (view = new ModuleView(outline)));
+	}
+	return view;
+}
+
+/** Names the function of a module that a request most likely reaches, for `privateEntries`. */
+export function calleesWithin(
+	outline: ModuleOutline,
+): (request: CallRequest) => string | undefined {
+	const view = viewOf(outline);
+	return (request) => view.calleeOf(request);
+}
+
+/**
+ * How a module answers each question but the one for a constant's fact. Resolution looks
+ * nothing up in another module but through these, so a module that answers what was asked
+ * of its previous revision the same can take its place. What else resolution uses of one,
+ * its role and what its imports load, holds for as long as the module graph does.
+ *
+ * A subject that is a field names its family first; a family that calls are resolved to
+ * has no line break in its name.
+ */
+const ANSWERS = {
+	[Question.export]: (view: ModuleView, name: string) => {
+		const { outline } = view;
+		const found = explicitExport(outline.exports, name);
+		if (found === undefined)
+			return outline.exports.filter((entry) => entry.interface.kind === "star");
+		const entry = found.interface;
+		return [
+			exportShape(found),
+			entry.kind === "function" && view.familyWith(entry.symbol) !== undefined,
+		];
+	},
+	[Question.family]: ({ families }: ModuleView, name: string) => {
+		const family = families.get(name);
+		return family && { needsNew: family.calls?.needsNew === true };
+	},
+	[Question.slot]: ({ stores }: ModuleView, slot: string) =>
+		stores.slots.get(Number(slot)),
+	[Question.member]: ({ stores }: ModuleView, place: string) => stores.members.get(place),
+	[Question.parent]: ({ stores }: ModuleView, name: string) => stores.parents.get(name),
+	[Question.instance]: ({ stores }: ModuleView, name: string) =>
+		stores.instances.get(name),
+	[Question.method]: ({ stores }: ModuleView, name: string) => stores.methods.get(name),
+	[Question.entry]: ({ entries }: ModuleView, name: string) => {
+		const found = entries.get(name);
+		return found && { symbol: found.symbol, ...found.entry! };
+	},
+	[Question.terms]: (module: ModuleView, name: string) =>
+		copyTerms(callsOf(module, name)?.copy),
+	[Question.copy]: (module: ModuleView, name: string) => callsOf(module, name)?.copy,
+	[Question.origins]: (module: ModuleView, name: string) => {
+		const { kinds, calls, constructs }: FamilyResult =
+			callsOf(module, name)?.result ?? UNKNOWN_RESULT;
+		return { nothing: kinds === 0, calls, constructs };
+	},
+	[Question.kinds]: (module: ModuleView, name: string) =>
+		(callsOf(module, name)?.result ?? UNKNOWN_RESULT).kinds,
+	[Question.field]: (module: ModuleView, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.result?.fields),
+	[Question.hasField]: (module: ModuleView, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.result?.fields) !== undefined,
+	[Question.property]: ({ outline }: ModuleView, subject: string) => {
+		const end = subject.indexOf("\n");
+		const object = objectNamed(outline, subject.slice(0, end));
+		const value = object && propertyNamed(object, subject.slice(end + 1))?.[1];
+		return value && [value, object.early, object.frozen, object.table, object.late];
+	},
+	[Question.changes]: ({ changed }: ModuleView, name: string) => changed.has(name),
+	[Question.changedBy]: () => undefined,
+	[Question.made]: (module: ModuleView, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.instance),
+	[Question.hasMade]: (module: ModuleView, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.instance) !== undefined,
+};
+type Answers = typeof ANSWERS;
+
+function callsOf({ families }: ModuleView, name: string): FamilyCalls | undefined {
+	return families.get(name)?.calls;
+}
+
+function ofField(
+	subject: string,
+	fieldsOf: (family: string) => Readonly<Record<string, number>> | undefined,
+): number | undefined {
+	const end = subject.indexOf("\n");
+	const fields = fieldsOf(subject.slice(0, end));
+	const name = subject.slice(end + 1);
+	return fields && Object.hasOwn(fields, name) ? fields[name] : undefined;
+}
+
+/** What names of an edited module other modules may have asked about, and what changed. */
+export interface AnswerChanges {
+	/** The questions that the module now answers another way. */
+	readonly changed: ReadonlyArray<ReadKey>;
+	/** How many questions had their answers compared. */
+	readonly checked: number;
+	/** How many names the module declares, before the edit or after it. */
+	readonly names: number;
+}
+
+/**
+ * Finds which of the `asked` questions a module answers another way after an edit. They
+ * are looked up by the names whose declaration changed, so what others asked about the
+ * rest of the module takes no work. The fact of a constant isn't told from here, since an
+ * edit of another module can change it as well. `work` counts the views this makes.
+ */
+export function changedAnswers(
+	before: ModuleOutline,
+	after: ModuleOutline,
+	asked: ReadonlyMap<ReadKey, unknown>,
+	work?: ProgramWork,
+): AnswerChanges {
+	const [old, current] = [viewOf(before, work), viewOf(after, work)];
+	const edited = new Set<ReadKey>();
+	let names = 0;
+	/** Calls `ask` for each name that `find` tells something else about after the edit. */
+	const compare = <Name, Value>(
+		find: (module: ModuleView) => ReadonlyMap<Name, Value>,
+		ask: (name: Name, had: Value | undefined, has: Value | undefined) => void,
+		shape: (value: Value) => unknown = (value) => value,
+	) => {
+		const [had, has] = [find(old), find(current)];
+		const print = (value: Value | undefined) =>
+			value === undefined ? undefined : JSON.stringify(shape(value));
+		names += has.size;
+		for (const [name, value] of has)
+			if (print(had.get(name)) !== print(value)) ask(name, had.get(name), value);
+		for (const [name, value] of had) {
+			if (has.has(name)) continue;
+			names++;
+			ask(name, value, undefined);
+		}
+	};
+	const about =
+		(...questions: ReadonlyArray<ReadKey>) =>
+		(name: string | number) => {
+			for (const question of questions) edited.add(question + name);
+		};
+	const aboutFields =
+		(...questions: ReadonlyArray<ReadKey>) =>
+		(name: string, ...of: ReadonlyArray<object | undefined>) => {
+			for (const fields of of)
+				for (const field of Object.keys(fields ?? {}))
+					about(...questions)(`${name}\n${field}`);
+		};
+
+	compare(explicitExports, about(Question.export), ({ entry, called }) => [
+		exportShape(entry),
+		called,
+	]);
+	compare(
+		({ families }) => families,
+		(name, had, has) => {
+			const { family, terms, copy, origins, kinds } = Question;
+			about(family, terms, copy, origins, kinds)(name);
+			const { field, hasField, made, hasMade } = Question;
+			const [before, after] = [had?.calls, has?.calls];
+			aboutFields(field, hasField)(name, before?.result?.fields, after?.result?.fields);
+			aboutFields(made, hasMade)(name, before?.instance, after?.instance);
+		},
+		({ calls }) => [calls?.needsNew, calls?.copy, calls?.result, calls?.instance],
+	);
+	compare(
+		({ entries }) => entries,
+		about(Question.entry),
+		({ symbol, entry }) => [symbol, entry],
+	);
+	compare(({ stores }) => stores.slots, about(Question.slot));
+	compare(({ stores }) => stores.members, about(Question.member));
+	compare(({ stores }) => stores.parents, about(Question.parent));
+	compare(({ stores }) => stores.instances, about(Question.instance));
+	compare(({ stores }) => stores.methods, about(Question.method));
+	compare(
+		({ outline }) => new Map(outline.objects?.map((object) => [object.name, object])),
+		(name, had, has) => {
+			const fieldsOf = (object: ConstantObject | undefined) =>
+				Object.fromEntries(object?.fields ?? []);
+			aboutFields(Question.property)(name, fieldsOf(had), fieldsOf(has));
+		},
+	);
+	compare(
+		(view) => new Map([...view.changed].map((name) => [name, true])),
+		about(Question.changes),
+	);
+
+	const starsOf = ({ exports }: ModuleOutline) =>
+		JSON.stringify(exports.filter((entry) => entry.interface.kind === "star"));
+	// A name that isn't exported by itself may come from any `export *`.
+	if (starsOf(before) !== starsOf(after))
+		for (const key of asked.keys()) if (asksExport(key)) edited.add(key);
+
+	const checked = [...edited].filter((key) => asked.has(key));
+	const changed = checked.filter((key) => {
+		const answer = ANSWERS[key[0] as keyof Answers];
+		const subject = key.slice(1);
+		return (
+			JSON.stringify(answer(old, subject)) !== JSON.stringify(answer(current, subject))
+		);
+	});
+	return { changed, checked: checked.length, names };
+}
+
+/** The exports of a module that name what they export, with whether that is a function it has. */
+function explicitExports(view: ModuleView) {
+	return new Map(
+		view.outline.exports.flatMap((entry) => {
+			const { name, interface: exported } = entry;
+			if (exported.kind === "star") return [];
+			const called =
+				exported.kind === "function" && view.familyWith(exported.symbol) !== undefined;
+			return [[name, { entry, called }] as const];
+		}),
+	);
+}
+
+/** A place in one module, after every binding on the way to it was followed. */
+interface Place {
+	readonly module: ModuleView;
+	readonly origin: Origin;
+}
+
+/** A family of a module. */
+export interface Callee {
+	readonly module: ModuleView;
+	readonly family: string;
+}
+
+/** A module on its own, for what follows from it whatever the program holds. */
+export const LOCAL_SCOPE: ExportScope = {
+	exportsOf: () => undefined,
+	resolve: () => undefined,
+};
+
+/**
+ * How many bindings and members one resolution may follow. Stores can name each other,
+ * and names that lead to the same function on two paths double the paths at every level.
+ */
+const RESOLUTION_STEPS = 64;
+
+/** Follows origins through the modules of a program, telling its scope what it asks of them. */
+export class Resolver {
+	readonly #scope: ExportScope;
+	/** Set by an answer that rests on what the scope says about other modules. */
+	leaves = false;
+	/** The stores whose values it is following. */
+	readonly #walking: Array<Found> = [];
+	#steps = 0;
+
+	constructor(scope: ExportScope) {
+		this.#scope = scope;
+	}
+
+	/** Asks a module something. */
+	ask<Kind extends keyof Answers>(
+		module: ModuleView,
+		question: Kind,
+		subject: string,
+	): ReturnType<Answers[Kind]> {
+		this.#scope.read?.(module.outline.id, question + subject);
+		return ANSWERS[question](module, subject) as ReturnType<Answers[Kind]>;
+	}
+
+	/** The object an origin leads to in its own module, by the shortest path to it. */
+	placeOf(module: ModuleView, origin: Origin): Origin | undefined {
+		this.#steps = 0;
+		const place = this.#walk(module, [origin]);
+		return place?.module === module ? place.origin : undefined;
+	}
+
+	/** The function a value most likely is: the only one its known origins lead to. */
+	functionOf(module: ModuleView, origins: ReadonlyArray<Origin>): Callee | undefined {
+		this.#steps = 0;
+		const place = this.#walk(module, origins);
+		return place && this.#calleeAt(place.module, place.origin);
+	}
+
+	/**
+	 * The functions that the classes of a module have as a method of the name that is all it
+	 * knows of a value, or none when one of them holds what is known to be something else.
+	 */
+	methodsOf(module: ModuleView, origins: ReadonlyArray<Origin>): Array<Callee> {
+		const [origin] = origins;
+		if (origin?.startsWith(Root.method) !== true) return [];
+		const stored = this.ask(module, Question.method, origin.slice(1)) ?? [];
+		if (stored === SEVERAL) return [];
+		const found = new Map<string, Callee>();
+		for (const one of stored) {
+			const callee = this.functionOf(module, [one]);
+			if (callee === undefined) return [];
+			found.set(`${callee.module.outline.id}#${callee.family}`, callee);
+		}
+		return [...found.values()];
+	}
+
+	/** The function an exact origin holds, which every store on the way has to guarantee. */
+	exactFunctionOf(module: ModuleView, root: Origin): Callee | undefined {
+		if (root.startsWith(Root.function)) return this.#calleeAt(module, root);
+		if (root.startsWith(Root.slot)) return this.#exactSlot(module, root.slice(1));
+		if (!root.startsWith(Root.import)) return undefined;
+		const found = this.#export(module, root);
+		return found === undefined || "family" in found
+			? found
+			: this.#exactSlot(found.module, String(found.slot));
+	}
+
+	/** The family a path names when it is a function root and nothing more. */
+	#calleeAt(module: ModuleView, origin: Origin): Callee | undefined {
+		if (!origin.startsWith(Root.function)) return undefined;
+		const family = origin.slice(1);
+		return this.ask(module, Question.family, family) && { module, family };
+	}
+
+	#exactSlot(module: ModuleView, slot: string): Callee | undefined {
+		const stored = this.ask(module, Question.slot, slot);
+		if (stored?.exact !== true || stored.value === SEVERAL) return undefined;
+		const [origin] = stored.value;
+		return origin === undefined ? undefined : this.#calleeAt(module, rootOf(origin));
+	}
+
+	/** The one place all origins of a value lead to that lead anywhere. */
+	#walk(module: ModuleView, origins: Found): Place | undefined {
+		if (origins === SEVERAL || origins.length === 0) return undefined;
+		// A store can name itself, such as `this.lexer = this.lexer || new Lexer()`.
+		if (this.#walking.includes(origins) || ++this.#steps > RESOLUTION_STEPS)
+			return undefined;
+		this.#walking.push(origins);
+		const found = this.#onlyPlace(module, origins);
+		this.#walking.pop();
+		return found;
+	}
+
+	#onlyPlace(module: ModuleView, origins: ReadonlyArray<Origin>): Place | undefined {
+		let found: Place | undefined;
+		for (const origin of origins) {
+			let end = origin.indexOf("\n");
+			let place = this.#root(module, end < 0 ? origin : origin.slice(0, end));
+			while (end >= 0) {
+				const start = end + 1;
+				end = origin.indexOf("\n", start);
+				const next = origin.slice(start, end < 0 ? undefined : end) as Step;
+				place = place ? this.#step(place, next) : this.#instanceUnder(module, next);
+			}
+			if (place === undefined) continue;
+			if (
+				found !== undefined &&
+				(found.module !== place.module || found.origin !== place.origin)
+			)
+				return undefined;
+			found = place;
+		}
+		return found;
+	}
+
+	#root(module: ModuleView, root: Origin): Place | undefined {
+		switch (root[0]) {
+			case Root.member:
+				return this.#instanceUnder(module, `.${root.slice(1)}`);
+			case Root.slot:
+				return this.#walk(
+					module,
+					this.ask(module, Question.slot, root.slice(1))?.value ?? [],
+				);
+			case Root.require: {
+				const target = this.#required(module, root.slice(1));
+				return target?.outline.commonJS === true
+					? this.#step({ module: target, origin: Root.module }, ".exports")
+					: undefined;
+			}
+			case Root.import: {
+				const found = this.#export(module, root);
+				if (found === undefined) return undefined;
+				return "family" in found
+					? { module: found.module, origin: `${Root.function}${found.family}` }
+					: this.#root(found.module, `${Root.slot}${found.slot}`);
+			}
+			default:
+				return { module, origin: root };
+		}
+	}
+
+	#step({ module, origin }: Place, next: Step): Place | undefined {
+		if (++this.#steps > RESOLUTION_STEPS) return undefined;
+		if (origin.startsWith(Root.namespace))
+			return next === "new"
+				? undefined
+				: this.#root(module, `${Root.import}${next.slice(1)}\t${origin.slice(1)}`);
+		const path = stepOf(origin, next);
+		if (next === "new") return { module, origin: path };
+		const stored = this.ask(module, Question.member, path);
+		if (stored !== undefined) return this.#walk(module, stored);
+		if (origin === Root.module && next === ".exports") return { module, origin: EXPORTS };
+		if (next === ".prototype") return { module, origin: path };
+		const root = rootOf(origin);
+		const isInstance = origin === stepOf(root, "new");
+		if (root.startsWith(Root.function) && (isInstance || origin === root)) {
+			const method =
+				isInstance &&
+				this.ask(module, Question.member, stepOf(stepOf(root, ".prototype"), next));
+			if (method) return this.#walk(module, method);
+			const parent = this.ask(module, Question.parent, root.slice(1));
+			const base = parent === undefined ? undefined : this.#walk(module, [parent]);
+			if (base !== undefined)
+				return this.#step(
+					isInstance ? { ...base, origin: stepOf(base.origin, "new") } : base,
+					next,
+				);
+		}
+		return this.#instanceUnder(module, next);
+	}
+
+	/** The instance a module stores under a member name, whatever object has the member. */
+	#instanceUnder(module: ModuleView, next: Step): Place | undefined {
+		return this.#walk(module, this.ask(module, Question.instance, next.slice(1)) ?? []);
+	}
+
+	#required(module: ModuleView, specifier: string): ModuleView | undefined {
+		const record = module.outline.imports.find(
+			(entry) =>
+				(entry.written ?? entry.require) === specifier &&
+				!entry.resolveOnly &&
+				entry.createdRequireBase === undefined,
+		);
+		if (record === undefined) return undefined;
+		this.leaves = true;
+		const id = this.#scope.resolve(module.outline.id, record.specifier);
+		return id === undefined ? undefined : this.#module(id);
+	}
+
+	#export(
+		module: ModuleView,
+		root: Origin,
+	): Callee | { readonly module: ModuleView; readonly slot: number } | undefined {
+		this.leaves = true;
+		const [name, specifier] = importOf(root);
+		const id = this.#scope.resolve(module.outline.id, specifier);
+		const found = id === undefined ? undefined : resolveExport(this.#scope, id, name);
+		if (found === undefined || found === "ambiguous") return undefined;
+		const entry = found.interface;
+		if (entry.kind !== "function" && entry.kind !== "state") return undefined;
+		const target = this.#module(found.module);
+		if (target === undefined) return undefined;
+		if (entry.kind === "state") return { module: target, slot: cellSlot(entry.slot) };
+		const family = target.familyWith(entry.symbol);
+		return family && { module: target, family: family.name };
+	}
+
+	#module(id: string): ModuleView | undefined {
+		const outline = this.#scope.outlineOf?.(id);
+		return outline && viewOf(outline, this.#scope.work);
+	}
+}

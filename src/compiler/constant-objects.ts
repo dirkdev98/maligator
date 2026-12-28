@@ -1,9 +1,8 @@
 import type { ModuleOutline } from "./analyzed-module.ts";
 import { importOf, Root } from "./calls.ts";
-import { resolveExport } from "./exports.ts";
+import { byName, resolveExport } from "./exports.ts";
 import type { ExportScope } from "./exports.ts";
 import type { ConstantExpression } from "./facts.ts";
-import type { ProgramWork } from "./program-work.ts";
 import { slotPlace } from "./value-flow.ts";
 import type { Use, Uses } from "./value-flow.ts";
 
@@ -34,6 +33,15 @@ export interface ConstantObject {
 	/** The properties whose initializers can be constants. */
 	readonly fields: ReadonlyArray<readonly [name: string, value: ConstantExpression]>;
 }
+
+export const objectNamed = byName(
+	({ objects = [] }: ModuleOutline) => objects,
+	({ name }) => name,
+);
+export const propertyNamed = byName(
+	({ fields }: ConstantObject) => fields,
+	([name]) => name,
+);
 
 /** The properties a family reads by name of what one binding holds. */
 export interface MemberReads {
@@ -82,28 +90,18 @@ function leavesAlone(uses: Uses, own?: string): boolean {
 	return uses !== 0 && uses.every((use) => onlyLooks(use, own));
 }
 
-const ownChanges = new WeakMap<ModuleOutline, ReadonlySet<string>>();
-
 /** The constant objects of a module that its own code may change, or lets out. */
-export function changesOwn(
-	outline: ModuleOutline,
-	work?: ProgramWork,
-): ReadonlySet<string> {
-	let changed = ownChanges.get(outline);
-	if (changed === undefined) {
-		const found = new Set<string>();
-		const bySlot = new Map(
-			outline.objects?.map(({ slot, name }) => [slotPlace(slot), name]) ?? [],
-		);
-		work?.indexed(bySlot.size > 0 ? outline.families.length : 0);
-		if (bySlot.size > 0)
-			for (const { flow } of outline.families)
-				for (const [place, uses] of Object.entries(flow?.reads ?? {})) {
-					const name = bySlot.get(place);
-					if (name !== undefined && !leavesAlone(uses, place)) found.add(name);
-				}
-		ownChanges.set(outline, (changed = found));
-	}
+export function changesOwn(outline: ModuleOutline): ReadonlySet<string> {
+	const changed = new Set<string>();
+	const bySlot = new Map(
+		outline.objects?.map(({ slot, name }) => [slotPlace(slot), name]) ?? [],
+	);
+	if (bySlot.size === 0) return changed;
+	for (const { flow } of outline.families)
+		for (const [place, uses] of Object.entries(flow?.reads ?? {})) {
+			const name = bySlot.get(place);
+			if (name !== undefined && !leavesAlone(uses, place)) changed.add(name);
+		}
 	return changed;
 }
 

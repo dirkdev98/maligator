@@ -1,10 +1,14 @@
 import type { SourceOrigin } from "./abi.ts";
-import type { AnalyzedModule, FamilySummary, ModuleShape } from "./analyzed-module.ts";
+import type {
+	AnalyzedModule,
+	FamilySummary,
+	ModuleOutline,
+	ModuleShape,
+} from "./analyzed-module.ts";
 import type { CallSites } from "./calls.ts";
 import type { Growth } from "./code-size.ts";
 import { privateEntries, requestsWithin } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
-import { addEntry, calleesWithin } from "./facts.ts";
 import { familySymbol } from "./graph.ts";
 import type { FamilyIr, PositionTable } from "./ir.ts";
 import type {
@@ -13,6 +17,7 @@ import type {
 	OptimizeDeclarationInputs,
 	optimizeDeclaration,
 } from "./lowered-declaration.ts";
+import { calleesWithin, viewOf } from "./program-index.ts";
 
 export type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 
@@ -178,7 +183,9 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 			families.push({ ...summary, origin: unit.origin });
 		}
 	}
-	const outline = { ...shape, families };
+	// An outline can't change once it has a view. So the choice of entries looks at one without
+	// them, and the module gets another when there are any.
+	const written: ModuleOutline = { ...shape, families };
 	// A function can be called anything by its key, also what an entry of another one would be.
 	const taken = new Set(
 		families.flatMap(({ name }) => (/:(?:fields|numbers)/.test(name) ? [name] : [])),
@@ -191,18 +198,16 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 	};
 	const added = privateEntries(
 		families,
-		calleesWithin(outline),
+		calleesWithin(written),
 		limits,
 		(entry) => contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
 	);
-	const byName = new Map(
-		added.length > 0 ? families.map((base) => [base.name, base]) : [],
-	);
+	const entryFamilies: Array<FamilySummary> = [];
 	for (const entry of added) {
-		const base = byName.get(entry.family)!;
+		const base = viewOf(written).families.get(entry.family)!;
 		const { calls, reconstruction: _reconstruction, ...shared } = base;
 		const name = entryName(entry);
-		addEntry(outline, {
+		entryFamilies.push({
 			...shared,
 			name,
 			symbol: familySymbol(id, role, name),
@@ -229,6 +234,10 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		unitOf.set(name, unitOf.get(base.name)!);
 		entries.set(name, entry);
 	}
+	const outline: ModuleOutline =
+		added.length === 0
+			? written
+			: { ...shape, families: [...families, ...entryFamilies] };
 
 	lap?.("summarize");
 	return {
