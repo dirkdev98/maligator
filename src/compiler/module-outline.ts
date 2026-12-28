@@ -16,6 +16,14 @@ import type {
 
 export type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 
+export interface OpenedFamily {
+	readonly ir: FamilyIr;
+	readonly positions: PositionTable;
+	readonly callSites: CallSites;
+	readonly revisits: number;
+	readonly growth: Growth;
+}
+
 export interface ModuleOutlineUnit {
 	readonly name: string;
 	readonly identity: string;
@@ -32,6 +40,12 @@ interface ModuleOutlineFinalization<Unit extends ModuleOutlineUnit> {
 	readonly work: AnalyzedModule["work"];
 	readonly requestCells: ReadonlyMap<string, number> | undefined;
 	readonly contradicted: ReadonlyArray<string> | undefined;
+	readonly reopen: (
+		unit: Unit,
+		name: string,
+		expected: LoweredSummary,
+		summaries: ReadonlyMap<string, LoweredSummary>,
+	) => OpenedFamily | undefined;
 	readonly reproduce: (unit: Unit) => OptimizedDeclaration;
 	readonly lap: ((stage: string) => void) | undefined;
 }
@@ -112,7 +126,7 @@ export function selectPendingDeclarations<Unit extends ModuleOutlineUnit>(
 		else previous.set(summary.declaration, [summary]);
 	}
 	for (const unit of units) {
-		const reused = previous.get(unit.identity);
+		const reused = unit.identity === "" ? undefined : previous.get(unit.identity);
 		if (reused) unit.reused = reused;
 	}
 	return units.filter((unit) => unit.reused === undefined);
@@ -141,6 +155,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		work,
 		requestCells,
 		contradicted,
+		reopen,
 		reproduce,
 		lap,
 	}: ModuleOutlineFinalization<Unit>,
@@ -149,6 +164,8 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 	const { id, role, limits, digest } = inputs;
 	const unitOf = new Map<string, Unit>();
 	const entries = new Map<string, PrivateEntry>();
+	const opened = new Map<string, OpenedFamily>();
+	const summaries = new Map<string, LoweredSummary>();
 	/** The family that a family's own operations and positions are kept under. */
 	const bodyOf = (name: string) => entries.get(name)?.family ?? name;
 	const families: Array<FamilySummary> = [];
@@ -157,6 +174,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		if (unit.reused === undefined) unit.optimized = optimized[next++]!;
 		for (const summary of unit.optimized?.summaries ?? unit.reused!) {
 			unitOf.set(summary.name, unit);
+			if (unit.reused !== undefined) summaries.set(summary.name, summary);
 			families.push({ ...summary, origin: unit.origin });
 		}
 	}
@@ -182,7 +200,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 	);
 	for (const entry of added) {
 		const base = byName.get(entry.family)!;
-		const { calls, ...shared } = base;
+		const { calls, reconstruction: _reconstruction, ...shared } = base;
 		const name = entryName(entry);
 		addEntry(outline, {
 			...shared,
@@ -219,23 +237,11 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		text,
 		largestCopy: limits.copy,
 		work,
-		family,
-		positions(name: string): PositionTable {
-			family(name);
-			return unitOf.get(name)!.optimized!.positions.get(bodyOf(name))!;
-		},
-		callSites(name: string): CallSites {
-			family(name);
-			return unitOf.get(name)!.optimized!.callSites.get(bodyOf(name)) ?? [];
-		},
-		revisits(name: string): number {
-			family(name);
-			return unitOf.get(name)!.optimized!.revisits.get(bodyOf(name))!;
-		},
-		growth(name: string): Growth {
-			family(name);
-			return unitOf.get(name)!.optimized!.growth.get(bodyOf(name))!;
-		},
+		family: (name) => family(name).ir,
+		positions: (name) => family(name).positions,
+		callSites: (name) => family(name).callSites,
+		revisits: (name) => family(name).revisits,
+		growth: (name) => family(name).growth,
 		entry(name: string): PrivateEntry | undefined {
 			return entries.get(name);
 		},
@@ -246,10 +252,18 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		},
 	};
 
-	function family(name: string): FamilyIr {
+	function family(name: string): OpenedFamily {
 		const unit = unitOf.get(name);
 		if (!unit) throw new Error(`${id} has no family ${name}`);
+		const body = bodyOf(name);
+		const held = opened.get(body);
+		if (held !== undefined) return held;
 		if (unit.optimized === undefined) {
+			const family = reopen(unit, body, summaries.get(body)!, summaries);
+			if (family !== undefined) {
+				opened.set(body, family);
+				return family;
+			}
 			const result = reproduce(unit);
 			// The reused summaries chose this family's record key, so the body about to
 			// be emitted must be the one they describe.
@@ -259,6 +273,15 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 				);
 			unit.optimized = result;
 		}
-		return unit.optimized.lowered.get(bodyOf(name))!;
+		const { lowered, positions, callSites, revisits, growth } = unit.optimized;
+		const family = {
+			ir: lowered.get(body)!,
+			positions: positions.get(body)!,
+			callSites: callSites.get(body) ?? [],
+			revisits: revisits.get(body)!,
+			growth: growth.get(body)!,
+		};
+		opened.set(body, family);
+		return family;
 	}
 }

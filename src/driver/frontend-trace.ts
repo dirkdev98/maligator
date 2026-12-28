@@ -6,21 +6,25 @@ import type {
 	GrammarGoal,
 	ScreenWork,
 } from "../compiler/frontend-profile.ts";
+import { FAMILY_MISSES, newReuseWork } from "../compiler/frontend/family-store.ts";
+import type { FamilyReuseWork } from "../compiler/frontend/family-store.ts";
 import { addWork, newWork } from "../compiler/frontend/family.ts";
 import type { FamilyWork } from "../compiler/frontend/family.ts";
 import { addParseWork, noParseWork } from "../compiler/frontend/parse-work.ts";
 import type { ParseWork } from "../compiler/frontend/parse-work.ts";
 import type { SavedVersion } from "./protocol.ts";
 
+type SourceStats = FrontendSourceStats & { familyReuse?: FamilyReuseWork };
+
 export class SourceProfile implements FrontendProfile {
-	data: FrontendSourceStats;
+	data: SourceStats;
 	#deferred = false;
 
 	constructor(source: string) {
 		this.data = this.#empty(source);
 	}
 
-	#empty(source: string): FrontendSourceStats {
+	#empty(source: string): SourceStats {
 		return {
 			source,
 			grammar: [],
@@ -32,7 +36,7 @@ export class SourceProfile implements FrontendProfile {
 	}
 
 	/** Later work on a resident module starts a fresh reply from the same collector. */
-	take(): FrontendSourceStats {
+	take(): SourceStats {
 		const stats = this.data;
 		this.data = this.#empty(stats.source);
 		return stats;
@@ -81,6 +85,10 @@ export class SourceProfile implements FrontendProfile {
 
 	families(): FamilyWork {
 		return (this.data.families ??= newWork());
+	}
+
+	reuse(): FamilyReuseWork {
+		return (this.data.familyReuse ??= newReuseWork());
 	}
 }
 
@@ -167,6 +175,20 @@ function familyWork(
 	return total.families > 0 ? total : undefined;
 }
 
+function reuseWork(profiles: ReadonlyArray<SourceStats>): FamilyReuseWork | undefined {
+	const total = newReuseWork();
+	let present = false;
+	for (const { familyReuse } of profiles) {
+		if (familyReuse === undefined) continue;
+		present = true;
+		const { misses, ...counts } = familyReuse;
+		for (const key of Object.keys(counts) as Array<keyof typeof counts>)
+			total[key] += counts[key];
+		for (const reason of FAMILY_MISSES) total.misses[reason] += misses[reason];
+	}
+	return present ? total : undefined;
+}
+
 function phaseWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 	const grammarTimeMs = goalTable(() => 0);
 	const analyzeStageMs: Record<string, number> = {};
@@ -250,6 +272,7 @@ export class FrontendTrace {
 			...sourceWork([...discovery, ...jobs]),
 			bodies: bodyWork(jobs, this.#saved),
 			families: familyWork(jobs),
+			familyReuse: reuseWork(jobs),
 			grammarTimeMs: {
 				discovery: phases.discovery.grammarTimeMs,
 				inline: phases.inline.grammarTimeMs,

@@ -13,6 +13,7 @@ import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { familyInputs } from "../compiler/facts.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
+import { FamilyStore } from "../compiler/frontend/family-store.ts";
 import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
@@ -40,7 +41,7 @@ import type {
 } from "./protocol.ts";
 import { decodeResident, encodeResident } from "./resident-record.ts";
 import { isCrowded, ResidentSources } from "./resident-sources.ts";
-import type { EarlierVersion } from "./resident-sources.ts";
+import type { EarlierVersion, Retention } from "./resident-sources.ts";
 
 /** A CommonJS module that is parsed, while the build looks for the names it re-exports. */
 interface AwaitingCommonJS {
@@ -57,7 +58,7 @@ interface StoredVersion {
 const STORED_VERSION = "bodies";
 
 type CompiledModule =
-	| { readonly module: AnalyzedModule }
+	| { readonly module: AnalyzedModule; readonly version?: EarlierVersion }
 	| { readonly commonJSDiscovery: ReturnType<typeof detectCommonJSExports> };
 
 type UnplacedOutput = FamilyOutput extends infer Output
@@ -178,6 +179,7 @@ export class JobHandler {
 				request.type === "compile" || !module
 					? { declarations: 0, families: 0 }
 					: { ...module.work };
+			let version: EarlierVersion | undefined;
 			if (request.type === "compile") {
 				const started = performance.now();
 				const resumed = request.commonJS !== undefined && this.#awaitingCommonJS.has(key);
@@ -217,14 +219,13 @@ export class JobHandler {
 						stats,
 					};
 				}
-				module = compiled.module;
+				({ module, version } = compiled);
 				if (frontend) {
 					frontend.finishAnalysis();
 					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
 				}
 				if (!resumed) stats.parses++;
 				stats.analyzeMs = performance.now() - started;
-				this.#resident.set(key, module);
 			} else if (!module) {
 				throw new Error(`${key} is not resident on thread ${this.#threadId}`);
 			}
@@ -274,6 +275,16 @@ export class JobHandler {
 			stats.emitMs = performance.now() - started;
 			stats.bodyLoads = module.work.declarations - before.declarations;
 			stats.lowerings = module.work.families - before.families;
+			if (request.type === "compile") {
+				if (version !== undefined && request.resident !== undefined)
+					this.#sources.keep(
+						request.moduleId,
+						version,
+						request.resident,
+						frontend?.reuse(),
+					);
+				this.#resident.set(key, module);
+			}
 			return {
 				ok: true,
 				job: request.job,
@@ -424,6 +435,7 @@ export class JobHandler {
 				}
 			}
 		}
+		const familyStore = request.resident?.keep ? new FamilyStore() : undefined;
 		const module = analyzeModule(
 			id,
 			request.role,
@@ -436,24 +448,27 @@ export class JobHandler {
 				commonJSGoal,
 				before: before?.module,
 				isRestored: before?.isRestored,
+				familyStore,
+				...(frontend === undefined ? {} : { familyWork: () => frontend.reuse() }),
 				ignoresBindings: this.#fault === "ignore-bindings",
 			},
 		);
-		if (selected !== undefined && request.resident !== undefined)
-			this.#sources.keep(
-				id,
-				{
-					module: { text: source, ...selected },
-					isRestored: before?.isRestored ?? false,
-					...(before?.texts === undefined ? {} : { texts: before.texts }),
-					// The same revision again, which then is there already.
-					...(before !== undefined && before.storedAs === request.resident.store
-						? { storedAs: before.storedAs }
-						: {}),
+		if (selected === undefined || request.resident === undefined) return { module };
+		return {
+			module,
+			version: {
+				module: {
+					text: source,
+					...selected,
+					...(familyStore === undefined ? {} : { families: familyStore }),
 				},
-				request.resident,
-			);
-		return { module };
+				isRestored: before?.isRestored ?? false,
+				...(before?.texts === undefined ? {} : { texts: before.texts }),
+				...(before?.storedAs === undefined || before.storedAs !== request.resident.store
+					? {}
+					: { storedAs: before.storedAs }),
+			},
+		};
 	}
 
 	/** The version of the module that this participant has, or else the stored one. */
@@ -462,7 +477,8 @@ export class JobHandler {
 		frontend: SourceProfile | undefined,
 	): EarlierVersion | undefined {
 		if (resident === undefined) return undefined;
-		const held = this.#sources.get(moduleId);
+		const accepted = (resident as Retention).acceptedFamilies;
+		const held = this.#sources.get(moduleId, accepted, frontend?.reuse());
 		if (held !== undefined) return held;
 		const { stored: storedAs } = resident;
 		if (storedAs === undefined) return undefined;

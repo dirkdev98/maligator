@@ -1,4 +1,5 @@
 import type { PrivateNames } from "./classes-private.ts";
+import type { FamilyStore } from "./family-store.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -19,6 +20,8 @@ import type { BodyWriter } from "./writer.ts";
 
 /** An accepted version of a module, which the next one can take functions from. */
 export interface ResidentModule {
+	/** Available only on the participant that optimized this version. */
+	readonly families?: FamilyStore;
 	readonly text: string;
 	readonly options: ParseOptions;
 	readonly parsed: ParsedProgram;
@@ -659,9 +662,13 @@ export function isSameFunction(before: FunctionHir, after: FunctionHir): boolean
  * the text. The bodies of a restored version are views of one buffer, which any of them keeps
  * whole.
  */
-export function residentBytes({ text, parsed }: ResidentModule): number {
+export function residentBytes({ text, parsed, families }: ResidentModule): number {
 	const { names, typeEdits } = parsed;
-	let bytes = 2 * text.length + names.bytes + 24 * (typeEdits?.length ?? 0);
+	let bytes =
+		(families?.bytes ?? 0) +
+		2 * text.length +
+		names.bytes +
+		24 * (typeEdits?.length ?? 0);
 	const buffers = new Set<ArrayBufferLike>([parsed.program.lineStarts.buffer]);
 	const pending: Array<FunctionHir> = [parsed.program, ...parsed.functions];
 	for (const { body, functions } of pending) {

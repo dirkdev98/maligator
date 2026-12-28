@@ -1,9 +1,14 @@
 import { POSITION_LIMIT, PositionName } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
-import type { FamilySummary, ImportRecord, UseAt } from "./analyzed-module.ts";
+import type {
+	FamilyReconstruction,
+	FamilySummary,
+	ImportRecord,
+	UseAt,
+} from "./analyzed-module.ts";
 import { inlineCallbacks } from "./callback-loops.ts";
-import type { CallbackPositions } from "./callback-loops.ts";
+import type { CallbackPositions, WithCallbacks } from "./callback-loops.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import { layOutVectors, shareVectors } from "./capture-vectors.ts";
@@ -14,6 +19,7 @@ import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, familySymbol, MODULE_BODY } from "./g
 import type { ModuleRole } from "./graph.ts";
 import {
 	canonicalBytes,
+	familyIr,
 	GlobalRead,
 	isDeclaredCell,
 	mayThrow,
@@ -27,6 +33,7 @@ import type { FamilyIr, PositionTable } from "./ir.ts";
 import { languageMembers } from "./language-members.ts";
 import type { LimitsProfile } from "./limits.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
+import type { OpenedFamily } from "./module-outline.ts";
 import {
 	canonicalHostSpecifier,
 	HOST_IMPORTS,
@@ -58,6 +65,7 @@ export interface LoweredDeclaration {
 	readonly start: number;
 	readonly end: number;
 	readonly families: ReadonlyMap<string, LoweredFamily>;
+	readonly local?: ReadonlyMap<string, OptimizedFamily>;
 	/** V8 diagnostic spellings by `PositionName` and source offset, undefined when ambiguous. */
 	readonly names: Readonly<Record<PositionKind, ReadonlyMap<number, string | undefined>>>;
 }
@@ -84,9 +92,44 @@ export interface OptimizeDeclarationInputs {
 /** A family summary before the outline places it in the file. */
 export type LoweredSummary = Omit<FamilySummary, "origin">;
 
+export interface OptimizedFamily {
+	readonly ir: FamilyIr;
+	readonly revisits: number;
+	readonly growth: Growth;
+	readonly callbackGrowth: Growth;
+}
+
+/** The verification and optimization that read one family and its limits alone. */
+export function optimizeFamily(
+	ir: FamilyIr,
+	limits: LimitsProfile,
+	lap?: (stage: string) => void,
+): OptimizedFamily {
+	verifySsa(ir);
+	lap?.("verify");
+	const revisits = OptionalRevisits.of(ir, limits);
+	const result = shareVectors(optimize(ir, { revisits }));
+	lap?.("optimize");
+	if (result !== ir) {
+		verifySsa(result);
+		lap?.("verify");
+	}
+	const growth = growthLimit(ir, limits);
+	return {
+		ir: result,
+		revisits: revisits.left,
+		growth,
+		callbackGrowth:
+			ir.vectors.length === 0 && ir.closures.length === 0
+				? growth
+				: growthLimit(ir, limits, true),
+	};
+}
+
 const NO_CALLS: ReturnType<typeof describeCalls> = new Map();
 const NO_FLOW: DescribedFlow = { flow: undefined, global: [], intl: [], methods: [] };
 const POSITION_KINDS = Object.values(PositionName);
+const NO_CALLBACK_POSITIONS: CallbackPositions = new Map();
 
 /**
  * Verifies, optimizes and describes the families of a declaration. Capture vectors
@@ -106,24 +149,19 @@ export function optimizeDeclaration(
 	revisits: Map<string, number>;
 	growth: Map<string, Growth>;
 } {
-	const { id, role, limits, lineStarts, runtimeSource, mutablePrimordials } = inputs;
+	const { id, role, limits, lineStarts, runtimeSource, mutablePrimordials, digest } =
+		inputs;
+	const recordsReconstruction = digest !== undefined && unit.families.size > 1;
 	const optimized = new Map<string, FamilyIr>();
 	const optional = new Map<string, OptionalRevisits>();
 	const growth = new Map<string, Growth>();
+	const local = new Map<string, OptimizedFamily>();
 	for (const [name, { ir }] of unit.families) {
-		lap?.("optimize");
-		verifySsa(ir);
-		lap?.("verify");
-		const revisits = OptionalRevisits.of(ir, limits);
-		optional.set(name, revisits);
-		growth.set(name, growthLimit(ir, limits));
-		const result = shareVectors(optimize(ir, { revisits }));
-		lap?.("optimize");
-		if (result !== ir) {
-			verifySsa(result);
-			lap?.("verify");
-		}
-		optimized.set(name, result);
+		const family = unit.local?.get(name) ?? optimizeFamily(ir, limits, lap);
+		local.set(name, family);
+		optimized.set(name, family.ir);
+		optional.set(name, new OptionalRevisits(family.revisits));
+		growth.set(name, family.growth);
 	}
 	const created = new Set<string>();
 	const reachable = [unit.name];
@@ -140,28 +178,34 @@ export function optimizeDeclaration(
 	// A closure comes after the function that makes it, and may itself take the body of a
 	// callback before it goes into that function.
 	const callbacks = new Map<string, CallbackPositions>();
+	const callbackInputs = new Map<string, ReadonlyArray<string>>();
 	for (const name of [...reachable].reverse()) {
+		let read: Set<string> | undefined;
 		const inlined = inlineCallbacks(
 			optimized.get(name)!,
 			(family) => {
 				const ir = optimized.get(family);
-				return ir && { ir, callbacks: callbacks.get(family) ?? new Map() };
+				if (ir === undefined) return undefined;
+				if (recordsReconstruction) (read ??= new Set()).add(family);
+				return { ir, callbacks: callbacks.get(family) ?? NO_CALLBACK_POSITIONS };
 			},
 			{
 				callback: limits.callback,
 				// A function that runs a callback itself has the loop of the method.
-				growth: growthLimit(unit.families.get(name)!.ir, limits, true),
+				growth: local.get(name)!.callbackGrowth,
 				revisits: optional.get(name)!,
 			},
 		);
 		if (inlined === undefined) continue;
 		callbacks.set(name, inlined.callbacks);
+		if (read !== undefined) callbackInputs.set(name, [...read]);
 		growth.set(name, inlined.growth);
 		lap?.("optimize");
 		verifySsa(inlined.ir);
 		lap?.("verify");
 		optimized.set(name, inlined.ir);
 	}
+	const beforeVectors = recordsReconstruction ? new Map(optimized) : undefined;
 	for (const name of reachable) layOutVectors(name, optimized);
 	lap?.("optimize");
 
@@ -199,25 +243,41 @@ export function optimizeDeclaration(
 			(family) => familySymbol(id, role, family),
 			limits.copy,
 		);
+		const uses = {
+			global: objects.global.filter(({ family }) => family === name),
+			intl: objects.intl.filter(({ family }) => family === name),
+			methods: objects.methods.filter(({ family }) => family === name),
+			place,
+			flow: name === standing ? objects.flow : undefined,
+		};
+		const sites = calls?.sites ?? [];
+		const left = { revisits: optional.get(name)!.left, growth: growth.get(name)! };
+		const summary = summarize(
+			ir,
+			exported,
+			owner,
+			unit.identity,
+			table,
+			copy === undefined ? calls?.calls : { ...calls?.calls, copy },
+			sites,
+			left,
+			uses,
+			inputs,
+		);
 		summaries.push(
-			summarize(
-				ir,
-				exported,
-				owner,
-				unit.identity,
-				table,
-				copy === undefined ? calls?.calls : { ...calls?.calls, copy },
-				calls?.sites ?? [],
-				{ revisits: optional.get(name)!.left, growth: growth.get(name)! },
-				{
-					global: objects.global.filter(({ family }) => family === name),
-					intl: objects.intl.filter(({ family }) => family === name),
-					methods: objects.methods.filter(({ family }) => family === name),
-					place,
-					flow: name === standing ? objects.flow : undefined,
-				},
-				inputs,
-			),
+			beforeVectors === undefined
+				? summary
+				: {
+						...summary,
+						reconstruction: reconstructionOf(
+							ir,
+							beforeVectors.get(name)!,
+							left.revisits,
+							sites,
+							callbackInputs.get(name),
+							uses,
+						),
+					},
 		);
 	}
 	return {
@@ -228,6 +288,163 @@ export function optimizeDeclaration(
 		revisits: new Map([...kept].map(([name, { revisits }]) => [name, revisits.left])),
 		growth,
 	};
+}
+
+/** Stores inter-family answers that the finalized body alone cannot recover. */
+function reconstructionOf(
+	ir: FamilyIr,
+	before: FamilyIr,
+	revisits: number,
+	sites: CallSites,
+	callbacks: ReadonlyArray<string> | undefined,
+	uses: ObjectUses,
+): FamilyReconstruction {
+	const captures: Array<number> = [];
+	if (ir.b !== before.b)
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.CaptureRead && ir.b[index] !== before.b[index])
+				captures.push(index, ir.b[index]!);
+	const vectors: Array<NonNullable<FamilyReconstruction["vectors"]>[number]> = [];
+	if (ir.vectors !== before.vectors)
+		for (const [index, vector] of ir.vectors.entries()) {
+			const from = before.vectors[index]!;
+			if (from.length !== vector.length)
+				vectors.push([index, vector.map((binding) => from.indexOf(binding))]);
+		}
+	return {
+		revisits,
+		...(sites.length === 0 ? {} : { sites }),
+		...(callbacks === undefined ? {} : { callbacks }),
+		...(captures.length === 0 ? {} : { captures }),
+		...(vectors.length === 0 ? {} : { vectors }),
+		...(uses.global.length === 0 ? {} : { global: uses.global }),
+		...(uses.intl.length === 0 ? {} : { intl: uses.intl }),
+		...(uses.methods.length === 0 ? {} : { methods: uses.methods }),
+	};
+}
+
+/** The recorded callback inputs are closed under callbacks, without the other closures of a maker. */
+export function reconstructionInputs(
+	name: string,
+	summaries: ReadonlyMap<string, LoweredSummary>,
+) {
+	const pending = new Set([name]);
+	const needed = new Set<string>();
+	const children = new Map<string, Set<string>>();
+	for (const body of pending) {
+		for (const child of summaries.get(body)?.reconstruction?.callbacks ?? [])
+			pending.add(child);
+		for (let family: string | null | undefined = body; family;) {
+			if (needed.has(family)) break;
+			needed.add(family);
+			const owner: string | null | undefined = summaries.get(family)?.owner;
+			if (owner) {
+				let found = children.get(owner);
+				if (found === undefined) children.set(owner, (found = new Set()));
+				found.add(family);
+			}
+			family = owner;
+		}
+	}
+	return { walk: needed, optimize: pending, children };
+}
+
+/** Recreates the body and checks the summary using the declaration's recorded cross-family facts. */
+export function reconstructFamily(
+	unit: LoweredDeclaration,
+	inputs: OptimizeDeclarationInputs,
+	expected: LoweredSummary,
+	summaries: ReadonlyMap<string, LoweredSummary>,
+	lap?: (stage: string) => void,
+): OpenedFamily | undefined {
+	const { name, reconstruction } = expected;
+	const family = unit.families.get(name);
+	if (family === undefined || reconstruction === undefined) return undefined;
+	const bodies = new Map<string, WithCallbacks & { readonly growth: Growth }>();
+	// The walk joins children before makers, as callback bodies may themselves inline a child.
+	for (const [family, own] of unit.local ?? [])
+		if (summaries.get(family)?.reconstruction?.callbacks === undefined)
+			bodies.set(family, {
+				ir: own.ir,
+				callbacks: NO_CALLBACK_POSITIONS,
+				growth: own.growth,
+			});
+	for (const family of unit.families.keys()) {
+		if (bodies.has(family)) continue;
+		const recorded = summaries.get(family)?.reconstruction?.callbacks;
+		if (recorded === undefined) continue;
+		const own = unit.local?.get(family);
+		if (own === undefined || recorded.some((child) => !bodies.has(child))) continue;
+		const result = inlineCallbacks(own.ir, (child) => bodies.get(child), {
+			callback: inputs.limits.callback,
+			growth: own.callbackGrowth,
+			revisits: new OptionalRevisits(own.revisits),
+		});
+		if (result !== undefined) bodies.set(family, result);
+	}
+	const body = bodies.get(name);
+	if (body === undefined) return undefined;
+	const ir = reconstructVectors(body.ir, reconstruction);
+	if (ir === undefined) return undefined;
+	const positions = positionTable(ir, unit, family.initializers, inputs, body.callbacks);
+	const copy = copyableBody(
+		ir,
+		positions,
+		(family) => familySymbol(inputs.id, inputs.role, family),
+		inputs.limits.copy,
+	);
+	let calls = expected.calls;
+	if (copy !== undefined || calls?.copy !== undefined) calls = { ...calls, copy };
+	const callSites = reconstruction.sites ?? [];
+	const place = (position: number) =>
+		relativePosition(inputs.lineStarts, unit.origin, sourceOffsetOf(position));
+	const left = { revisits: reconstruction.revisits, growth: body.growth };
+	const summary = summarize(
+		ir,
+		family.exported,
+		family.owner,
+		unit.identity,
+		positions,
+		calls,
+		callSites,
+		left,
+		{
+			global: reconstruction.global ?? [],
+			intl: reconstruction.intl ?? [],
+			methods: reconstruction.methods ?? [],
+			place,
+			flow: expected.flow,
+		},
+		inputs,
+	);
+	lap?.("summarize");
+	const { reconstruction: _recorded, ...recorded } = expected;
+	return JSON.stringify(summary) === JSON.stringify(recorded)
+		? { ir, positions, callSites, ...left }
+		: undefined;
+}
+
+function reconstructVectors(
+	ir: FamilyIr,
+	{ captures, vectors }: FamilyReconstruction,
+): FamilyIr | undefined {
+	if (captures === undefined && vectors === undefined) return ir;
+	const b = ir.b.slice();
+	const layout = ir.vectors.slice();
+	for (let index = 0; index < (captures?.length ?? 0); index += 2) {
+		const at = captures![index]!;
+		const slot = captures![index + 1]!;
+		if (ir.op[at] !== Op.CaptureRead || !Number.isInteger(slot) || slot < 0)
+			return undefined;
+		b[at] = slot;
+	}
+	for (const [index, retained] of vectors ?? []) {
+		const vector = ir.vectors[index];
+		if (vector === undefined || retained.some((slot) => vector[slot] === undefined))
+			return undefined;
+		layout[index] = retained.map((slot) => vector[slot]!);
+	}
+	return familyIr(ir, { ...ir, b, vectors: layout }, ir);
 }
 
 let positionBuffer = new Int32Array(1024);

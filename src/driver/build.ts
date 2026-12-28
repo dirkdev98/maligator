@@ -245,6 +245,7 @@ import type {
 	ProductKind,
 	ResidentRequest,
 } from "./protocol.ts";
+import type { Retention } from "./resident-sources.ts";
 import {
 	importedBuiltins,
 	importMetaResolution,
@@ -785,6 +786,7 @@ export class BuildSession {
 	/** Where the last build left an executable that an edit can patch, until `settle`. */
 	unsettled: { readonly file: string; readonly storeRoot: string } | undefined;
 	#scheduler: Scheduler | undefined;
+	readonly #acceptedFamilies: Array<[number, number]> = [];
 	#runtime: { readonly file: string; readonly identity: string } | undefined;
 	#scratch: string | undefined;
 	#notified: Set<string> | "any" | undefined;
@@ -1048,6 +1050,7 @@ export class BuildSession {
 		) {
 			void this.#scheduler?.close();
 			this.#scheduler = undefined;
+			this.#acceptedFamilies.length = 0;
 		}
 		this.#scheduler ??= new Scheduler({
 			storeRoot: this.storeRoot(options),
@@ -1059,6 +1062,16 @@ export class BuildSession {
 			...(options.measureTransport ? { measureTransport: true } : {}),
 		});
 		return this.#scheduler;
+	}
+
+	get acceptedFamilies(): ReadonlyArray<readonly [number, number]> {
+		return this.#acceptedFamilies;
+	}
+
+	acceptFamilies(generation: number): void {
+		const last = this.#acceptedFamilies.at(-1);
+		if (last !== undefined && generation === last[1] + 1) last[1] = generation;
+		else this.#acceptedFamilies.push([generation, generation]);
 	}
 
 	/** How much its participants stored for later builds since the last call. */
@@ -1286,7 +1299,10 @@ async function runWithKeptEntries(context: RunContext): Promise<BuildOutcome> {
 		);
 		try {
 			const outcome = await run.execute();
-			if (context.options.persistence === "full") run.commit();
+			if (context.options.persistence === "full") {
+				run.commit();
+				context.session.acceptFamilies(context.scheduler.generation);
+			}
 			return outcome;
 		} catch (error) {
 			if (!(error instanceof EntryContradiction) || contradicted.includes(error.symbol))
@@ -3490,12 +3506,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	/**
 	 * Every version of a file of the application is stored, since the next build can be of
 	 * another process or on another participant. Once it is, a participant holds on to one in
-	 * memory only from its first edit: a cold build would fill each of them with modules that
-	 * nobody edits. Nobody edits what this command brings or makes itself either, all of which
-	 * has an id with its name.
+	 * memory in a session, where the first edit can use its SSA. What this command brings or
+	 * makes itself has no editable source, and has an id with its name.
 	 */
-	#residentRequest(node: Node): ResidentRequest | undefined {
-		const { compiler, durable, keepModuleRecords, previous, scheduler, trace } = this.#c;
+	#residentRequest(node: Node): (ResidentRequest & Retention) | undefined {
+		const { compiler, durable, keepModuleRecords, scheduler, session, trace } = this.#c;
 		if (durable === undefined || node.id.startsWith("maligator:")) return undefined;
 		const compiled =
 			this.#moduleRecord(node) !== undefined
@@ -3506,9 +3521,16 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return {
 			// A cold build doesn't have each job look for what nothing can have stored.
 			...(compiled === undefined ? {} : { stored: bodiesKey(compiler, compiled) }),
-			...(keepModuleRecords && previous !== undefined ? { keep: true as const } : {}),
+			...(keepModuleRecords
+				? {
+						keep: true as const,
+						acceptedFamilies: session.acceptedFamilies,
+					}
+				: {}),
 			store: bodiesKey(compiler, node),
-			...(trace.frontend === undefined ? {} : { traceGeneration: scheduler.generation }),
+			...(keepModuleRecords || trace.frontend !== undefined
+				? { traceGeneration: scheduler.generation }
+				: {}),
 		};
 	}
 
@@ -6051,6 +6073,7 @@ function moduleKey(
 	return recordKey(
 		compiler,
 		"module",
+		2,
 		node.id,
 		node.role,
 		node.digest,
@@ -6070,7 +6093,7 @@ function bodiesKey(
 	compiler: string,
 	{ id, digest }: { readonly id: string; readonly digest: string },
 ): string {
-	return recordKey(compiler, "bodies", id, digest);
+	return recordKey(compiler, "bodies", 2, id, digest);
 }
 
 /** The digest of a bucket's members: each object, with the origin a link stamps into it. */

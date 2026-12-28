@@ -26,7 +26,7 @@ import type { OptimizedDeclaration } from "./module-outline.ts";
 import type { NodeSurfacePlatform } from "./node-host.ts";
 import type { StageProfile } from "./profile.ts";
 import type { RequestAliases } from "./request-names.ts";
-import type { ValueFlow } from "./value-flow.ts";
+import type { NamedUse, ValueFlow } from "./value-flow.ts";
 
 export interface AnalyzeOptions {
 	readonly nodeSurfacePlatform?: NodeSurfacePlatform;
@@ -153,6 +153,20 @@ export interface ModuleConstant {
  */
 export type UseAt = readonly [line: number, column: number, why?: string];
 
+/** Declaration answers needed to open one family from a summary hit. */
+export interface FamilyReconstruction {
+	readonly revisits: number;
+	readonly sites?: CallSites;
+	readonly callbacks?: ReadonlyArray<string>;
+	/** Changed capture reads as operation and final index pairs. */
+	readonly captures?: ReadonlyArray<number>;
+	/** Vector layouts whose surviving bindings differ from local optimization. */
+	readonly vectors?: ReadonlyArray<readonly [number, ReadonlyArray<number>]>;
+	readonly global?: ReadonlyArray<NamedUse>;
+	readonly intl?: ReadonlyArray<NamedUse>;
+	readonly methods?: ReadonlyArray<NamedUse>;
+}
+
 export interface FamilySummary {
 	readonly name: string;
 	readonly symbol: string;
@@ -220,6 +234,7 @@ export interface FamilySummary {
 	readonly calls?: FamilyCalls;
 	readonly importMeta?: true;
 	readonly operations: number;
+	readonly reconstruction?: FamilyReconstruction;
 	readonly blocks: number;
 	/**
 	 * In a private entry: the function whose body it shares, and how its calls differ
@@ -265,7 +280,7 @@ export interface AnalyzedModule {
 	readonly largestCopy: number;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
-	 * summaries were reused is lowered on first use and must reproduce them. A private
+	 * summaries were reused opens the requested body on demand and checks its summary. A private
 	 * entry has the SSA of the function it belongs to, until `planFamily`.
 	 */
 	family(name: string): FamilyIr;
@@ -281,7 +296,7 @@ export interface AnalyzedModule {
 	entry(name: string): PrivateEntry | undefined;
 	/** Where the declaration that lowers a family starts in this revision. */
 	origin(name: string): SourceOrigin;
-	/** Declarations lowered so far, and the families their lowering produced. */
+	/** Declarations visited for SSA and the families lowered so far. */
 	readonly work: { readonly declarations: number; readonly families: number };
 }
 
@@ -293,6 +308,9 @@ export interface LoweredModule {
 	readonly declarations: ReadonlyArray<LoweredDeclaration>;
 	readonly inputs: OptimizeDeclarationInputs;
 	readonly describesCalls: boolean;
+	readonly reuseOptimized?: (
+		declaration: LoweredDeclaration,
+	) => OptimizedDeclaration | undefined;
 	readonly lap: ((stage: string) => void) | undefined;
 	/** Consumes results in declaration order, filling in reused summaries and private entries. */
 	readonly outline: (optimized: ReadonlyArray<OptimizedDeclaration>) => AnalyzedModule;
@@ -327,11 +345,14 @@ export function analyzeLoweredModule({
 	declarations,
 	inputs,
 	describesCalls,
+	reuseOptimized,
 	lap,
 	outline,
 }: LoweredModule): AnalyzedModule {
 	const optimized = declarations.map((declaration) => {
-		const result = optimizeDeclaration(declaration, inputs, describesCalls, lap);
+		const result =
+			reuseOptimized?.(declaration) ??
+			optimizeDeclaration(declaration, inputs, describesCalls, lap);
 		lap?.("summarize");
 		return result;
 	});

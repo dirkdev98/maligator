@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
@@ -30,11 +37,12 @@ const { values, positionals } = parseArgs({
 	},
 });
 if (values.help) {
-	console.log(`Usage: node scripts/bench-frontend.ts <tiny|compiler|express|prettier|wide|dominant>
+	console.log(`Usage: node scripts/bench-frontend.ts <tiny|compiler|express|prettier|wide|dominant|edit>
   [--plan=json] [--output FILE] [--workers N] [--pack FILE] [--revision SHA]
   [--prettier-input DIR] [--compiler-input DIR] [--source-identity FILE]
 
 Runs one cold build with persistence off and writes an indicative diagnostic trace.
+The edit workload traces a cold build and two edits in one resident session.
 The default builds a portable image with one helper. Use --workers 0 for inline compilation.
 A native build needs --pack. A Git-free mirror needs --source-identity from the source checkout.
 Use --compiler-input to freeze the compiler workload to a separate checkout.
@@ -48,11 +56,12 @@ if (
 		workload !== "compiler" &&
 		workload !== "express" &&
 		workload !== "prettier" &&
+		workload !== "edit" &&
 		workload !== "wide" &&
 		workload !== "dominant")
 )
 	throw new Error(
-		"Specify one workload: tiny, compiler, express, prettier, wide or dominant",
+		"Specify one workload: tiny, compiler, express, prettier, wide, dominant or edit",
 	);
 const root = path.resolve(import.meta.dirname, "..");
 const compilerRoot = realpathSync(values["compiler-input"] ?? root);
@@ -64,7 +73,7 @@ const prettier = workload === "prettier" ? values["prettier-input"] : undefined;
 if (workload === "prettier" && prettier === undefined)
 	throw new Error("The prettier workload requires --prettier-input");
 const entryName =
-	workload === "wide" || workload === "dominant"
+	workload === "wide" || workload === "dominant" || workload === "edit"
 		? undefined
 		: workload === "prettier"
 			? path.join(realpathSync(prettier!), "prettier-cli.mjs")
@@ -80,13 +89,16 @@ const product = pack === undefined ? "portable" : "native";
 const output = values.output === undefined ? undefined : path.resolve(values.output);
 const plan = {
 	workload,
-	timing: "indicative: one instrumented build",
+	timing:
+		workload === "edit"
+			? "indicative: one instrumented session"
+			: "indicative: one instrumented build",
 	entry: entryName,
 	graph,
 	product,
 	pack,
 	workers,
-	persistence: "off",
+	persistence: workload === "edit" ? "full" : "off",
 	compilePlacement: workers === 0 ? "inline" : "helpers",
 	output,
 };
@@ -120,8 +132,83 @@ if (
 		`--revision ${values.revision} does not match the source revision ${manifest.revision}`,
 	);
 
+async function editWorkload(scratch: string): Promise<void> {
+	const { build, BuildSession } = await import("../src/driver/build.ts");
+	const { Trace } = await import("../src/driver/trace.ts");
+	const entry = path.join(scratch, "quay.mjs");
+	const productPath = path.join(scratch, "product");
+	const modules = Array.from(
+		{ length: 256 },
+		(_, index) => `berth${index}(ship) { return () => ship.moor(${index}); }`,
+	).join("\n");
+	const source = (diagnostic: string) => `class Quay {
+		fail() { throw new Error(${JSON.stringify(diagnostic)}); }
+		${modules}
+	}
+	console.log(new Quay().berth0({ moor(x) { return x; } })());
+	`;
+	const session = new BuildSession();
+	try {
+		const traces = [];
+		for (const [phase, diagnostic] of [
+			["cold", "bow"],
+			["same length", "Bow"],
+			["longer", "Bow is occupied"],
+		] as const) {
+			const text = source(diagnostic);
+			writeFileSync(entry, text);
+			const trace = new Trace(true);
+			const { mode } = await build(
+				{
+					entry,
+					output: productPath,
+					store: path.join(scratch, "store"),
+					product,
+					pack,
+					persistence: "full",
+					schedule: {
+						helpers: workers,
+						coordinatorCompiles: workers === 0,
+						spawn: "eager",
+					},
+				},
+				trace,
+				session,
+			);
+			session.settle(true);
+			trace.mark("exit");
+			if (mode !== "built" || trace.recordsWork === undefined)
+				throw new Error(`The ${phase} frontend build did not reach the records boundary`);
+			traces.push({
+				phase,
+				sha256: createHash("sha256").update(text).digest("hex"),
+				frontend: trace.frontend!.report(),
+				recordsWork: trace.recordsWork,
+				marks: trace.marks,
+				cpu: trace.cpu,
+				stages: trace.stages,
+				jobs: trace.jobs,
+			});
+		}
+		writeResult(
+			manifest,
+			{ traces },
+			{ variant: workload, ...(output === undefined ? {} : { output }) },
+		);
+	} finally {
+		await session.close();
+	}
+}
+
 const scratch = mkdtempSync(path.join(tmpdir(), "maligator-frontend-"));
 try {
+	if (workload === "edit") await editWorkload(scratch);
+	else coldWorkload(scratch);
+} finally {
+	rmSync(scratch, { recursive: true, force: true });
+}
+
+function coldWorkload(scratch: string): void {
 	const generated = graph && writeGraph(path.join(scratch, "graph"), graph);
 	const entry = entryName ?? generated!.entry;
 	const traceFile = path.join(scratch, "trace.json");
@@ -186,6 +273,4 @@ try {
 			{ variant: workload, ...(output === undefined ? {} : { output }) },
 		);
 	}
-} finally {
-	rmSync(scratch, { recursive: true, force: true });
 }

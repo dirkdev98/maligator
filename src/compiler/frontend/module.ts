@@ -29,7 +29,13 @@ import { GlobalRead, moduleCell, NO_SOURCE, Op } from "../ir.ts";
 import { jsonErrorOffset } from "../json-diagnostics.ts";
 import { LIMITS } from "../limits.ts";
 import { mayWriteLocked } from "../locked-write-policy.ts";
-import { locate, optimizeDeclaration, relativePosition } from "../lowered-declaration.ts";
+import {
+	locate,
+	optimizeDeclaration,
+	reconstructFamily,
+	reconstructionInputs,
+	relativePosition,
+} from "../lowered-declaration.ts";
 import type {
 	LoweredDeclaration,
 	LoweredFamily,
@@ -69,10 +75,20 @@ import { SsaBuilder } from "../ssa.ts";
 import { ANY, Type } from "../value-types.ts";
 import { rejectDynamicCode } from "./dynamic-code-audit.ts";
 import { callerAnswer, lexicalConflicts } from "./eval-context.ts";
+import { familyKey } from "./family-identity.ts";
+import { optimizationKey, openFinalFamily, runPendingFamilies } from "./family-store.ts";
+import type {
+	FamilyReuseWork,
+	FamilyStore,
+	FamilyWalkOptions,
+	PreparedFamily,
+	StoredDeclaration,
+	StoredFamily,
+} from "./family-store.ts";
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind, outerNames } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
-import { lowerFunction } from "./lower.ts";
-import type { LoweredFunction } from "./lower.ts";
+import { declaredFamily, joinFamilies, moduleContext } from "./lower.ts";
+import type { LoweredFunction, Placement } from "./lower.ts";
 import { bindModuleEmbeds } from "./module-embed.ts";
 import type {
 	GeneratedModule,
@@ -121,7 +137,9 @@ import { verifyFunction } from "./verify-hir.ts";
 interface Unit extends ModuleOutlineUnit {
 	readonly start: number;
 	readonly end: number;
-	readonly run: () => LoweredFunction;
+	readonly run: (
+		only?: FamilyWalkOptions["only"],
+	) => LoweredFunction & Pick<LoweredDeclaration, "local">;
 }
 
 interface SourceSpan {
@@ -154,6 +172,8 @@ export interface LowerModuleOptions {
 	readonly before?: ResidentModule;
 	/** Whether functions of `before` come from storage, where nothing checked what is in them. */
 	readonly isRestored?: boolean;
+	readonly familyStore?: FamilyStore;
+	readonly familyWork?: () => FamilyReuseWork;
 	/** Test-only: a declaration counts as unchanged if its text is, whatever its names stand for. */
 	readonly ignoresBindings?: boolean;
 }
@@ -1194,9 +1214,9 @@ export function lowerModule(
 					added: [...(mentions.added ?? []), ...(scriptDeclarations?.vars ?? [])],
 					directEval: mentions.directEval,
 				},
-				() =>
+				(only) =>
 					commonJS === undefined
-						? lower(program, MODULE_BODY, 0, false, plan)
+						? lower(program, MODULE_BODY, 0, false, plan, undefined, only)
 						: synthetic(MODULE_BODY, 0, (builder) => {
 								// The program that loads a file runs its wrapper itself.
 								if (commonJSExports !== undefined)
@@ -1287,12 +1307,12 @@ export function lowerModule(
 				exported,
 				[written],
 				mentions,
-				() =>
+				(only) =>
 					json
 						? synthetic(name, NO_SOURCE, (builder) =>
 								emitCommonJSJson(builder, input, 0, context.frontend),
 							)
-						: lower(written, name, written.start, exported),
+						: lower(written, name, written.start, exported, undefined, undefined, only),
 				name === COMMONJS_WRAPPER ? aliasedRequires() : [],
 				hasMeta(written),
 			),
@@ -1308,7 +1328,8 @@ export function lowerModule(
 				exported,
 				[item],
 				mentions,
-				() => lower(written, item.name, origin, exported, undefined, functionName),
+				(only) =>
+					lower(written, item.name, origin, exported, undefined, functionName, only),
 				[],
 				hasMeta(written),
 			),
@@ -1390,7 +1411,26 @@ export function lowerModule(
 		initializesImports,
 		moduleCells,
 	};
+	const prior = context.before?.families;
+	const capture = context.familyStore;
+	const familyWork = context.familyWork?.();
+	const records = new Map<string, ReadonlyMap<string, StoredFamily>>();
+	const reopened = new Map<string, Map<string, PreparedFamily>>();
+	const exact = new Map<Unit, StoredDeclaration | undefined>();
+	const savedSummaries = new Map<
+		Unit,
+		ReadonlyMap<string, OptimizedDeclaration["summaries"][number]>
+	>();
+	let acceptingFamilies = capture !== undefined;
+	const tracksFamilies = prior !== undefined || capture !== undefined;
+	const optimizeKey = tracksFamilies ? optimizationKey(options.digest, inputs) : "";
+	const localKey =
+		tracksFamilies && options.digest !== undefined
+			? familyKey(options.digest, [limits, options.mutablePrimordials === true])
+			: "";
 	const pending = selectPendingDeclarations(units, options.previous);
+	if (familyWork !== undefined)
+		for (const unit of units) familyWork.summaryHits += unit.reused?.length ?? 0;
 	if (context.before !== undefined) {
 		const lowered = new Set(pending.map(({ name }) => name));
 		const written = [
@@ -1409,7 +1449,7 @@ export function lowerModule(
 	options.onShape?.(shape);
 	lap?.("identify");
 	const work = { declarations: 0, families: 0 };
-	const lowered = pending.map(lowerUnit);
+	const lowered = pending.map((unit) => lowerUnit(unit));
 	lap?.("ssa");
 	return {
 		declarations: lowered,
@@ -1418,9 +1458,44 @@ export function lowerModule(
 		inputs,
 		describesCalls: describesCallsIn(runtimeSource, lowered),
 		lap,
+		reuseOptimized(declaration) {
+			const previous = prior?.declarations.get(declaration.name);
+			if (
+				previous?.result === undefined ||
+				previous.optimization !== optimizeKey ||
+				previous.start !== declaration.start ||
+				previous.end !== declaration.end ||
+				previous.lines !== declarationLines(declaration) ||
+				previous.families.size !== declaration.families.size ||
+				previous.result.summaries.some(
+					({ name, exported }) => declaration.families.get(name)?.exported !== exported,
+				)
+			)
+				return undefined;
+			const current = records.get(declaration.name);
+			if (current?.size !== declaration.families.size) return undefined;
+			for (const [name, { product, optimized }] of current) {
+				const before = previous.families.get(name);
+				if (
+					before === undefined ||
+					before.optimized.ir !== optimized.ir ||
+					before.product.names !== product.names ||
+					before.product.initializers !== product.initializers
+				)
+					return undefined;
+			}
+			if (familyWork !== undefined) familyWork.declarationsReused++;
+			return {
+				...previous.result,
+				summaries: previous.result.summaries.map((summary) => ({
+					...summary,
+					declaration: declaration.identity,
+				})),
+			};
+		},
 		outline(optimized) {
 			context.frontend?.retainSource(input, erased?.text ?? input);
-			return finalizeModuleOutline(
+			const analyzed = finalizeModuleOutline(
 				{
 					shape,
 					text: input,
@@ -1430,8 +1505,48 @@ export function lowerModule(
 					requestCells,
 					contradicted: options.contradicted,
 					lap,
+					reopen: (unit, name, expected, summaries) => {
+						const familyWork = context.familyWork?.();
+						const earlier = exactResult(unit);
+						if (earlier?.result !== undefined) {
+							let saved = savedSummaries.get(unit);
+							if (saved === undefined) {
+								saved = new Map(
+									earlier.result.summaries.map((item) => [item.name, item]),
+								);
+								savedSummaries.set(unit, saved);
+							}
+							const summary = saved.get(name);
+							if (JSON.stringify(summary) === JSON.stringify(expected)) {
+								if (familyWork !== undefined) {
+									familyWork.ssaReused++;
+									if (earlier.start !== unit.start) familyWork.positionRebases++;
+								}
+								return openFinalFamily(earlier.result, name, unit.start - earlier.start);
+							}
+						}
+						if (expected.reconstruction === undefined || unit.reused === undefined)
+							return undefined;
+						const path = reconstructionInputs(name, summaries);
+						if (!path.walk.has(unit.name)) return undefined;
+						const declaration = lowerUnit(unit, path);
+						const result = reconstructFamily(
+							declaration,
+							inputs,
+							expected,
+							summaries,
+							lap,
+						);
+						if (result !== undefined && familyWork !== undefined)
+							familyWork.reconstructed++;
+						return result;
+					},
 					reproduce: (unit): OptimizedDeclaration => {
+						const familyWork = context.familyWork?.();
 						const declaration = lowerUnit(unit);
+						reopened.delete(unit.name);
+						if (familyWork !== undefined)
+							familyWork.reconstructed += declaration.families.size;
 						return optimizeDeclaration(
 							declaration,
 							inputs,
@@ -1442,8 +1557,55 @@ export function lowerModule(
 				},
 				optimized,
 			);
+			if (capture !== undefined) {
+				for (const unit of units) {
+					if (unit.optimized !== undefined)
+						capture.put(unit.name, {
+							start: unit.start,
+							end: unit.end,
+							lines: declarationLines(unit),
+							identity: unit.identity,
+							optimization: optimizeKey,
+							families: records.get(unit.name) ?? new Map(),
+							result: unit.optimized,
+						});
+					else {
+						const earlier = exactResult(unit);
+						if (earlier !== undefined) capture.put(unit.name, earlier);
+					}
+				}
+			}
+			acceptingFamilies = false;
+			records.clear();
+			return analyzed;
 		},
 	};
+
+	function declarationLines({
+		start,
+		end,
+		origin,
+	}: Pick<Unit, "start" | "end" | "origin">): string {
+		const last = locate(lines, end).line;
+		return digest(() => [
+			origin.column,
+			lines.subarray(origin.line, last).map((offset) => offset - start),
+		]);
+	}
+
+	function exactResult(unit: Unit) {
+		if (exact.has(unit)) return exact.get(unit);
+		const previous = prior?.declarations.get(unit.name);
+		const result =
+			previous?.identity === unit.identity &&
+			previous.optimization === optimizeKey &&
+			(unit.name !== MODULE_BODY || previous.start === unit.start) &&
+			previous.lines === declarationLines(unit)
+				? previous
+				: undefined;
+		exact.set(unit, result);
+		return result;
+	}
 
 	function declarators(): Array<Declarator> {
 		const result: Array<Declarator> = [];
@@ -1630,7 +1792,11 @@ export function lowerModule(
 		for (const name of texts) {
 			if (name === last) continue;
 			last = name;
-			result.push([name, context.ignoresBindings ? null : (scope.get(name) ?? null)]);
+			result.push([
+				name,
+				context.ignoresBindings ? null : (scope.get(name) ?? null),
+				lateTables.has(name),
+			]);
 		}
 		return result;
 	}
@@ -1655,6 +1821,7 @@ export function lowerModule(
 			exported,
 			strict,
 			spans.map(({ start, end }) => identitySlice(start, end)),
+			spans.map(({ start: begin, end }) => [begin - start, end - begin]),
 			spans.slice(1).map(({ start }) => relativePosition(lines, origin, start)),
 			mentions.directEval && !context.ignoresBindings && evalScope !== undefined
 				? [...evalScope]
@@ -1691,14 +1858,15 @@ export function lowerModule(
 		exported: boolean,
 		moduleBody?: ModuleBodyPlacement,
 		functionName?: string,
-	): LoweredFunction {
+		only?: FamilyWalkOptions["only"],
+	): ReturnType<Unit["run"]> {
 		for (const stored of moduleBody === undefined ? [written] : written.functions)
 			verifyRestored(stored);
 		const projected =
 			requireSites === undefined
 				? written
 				: projectRequires(written, names, requireSites);
-		return lowerFunction(projected, names, {
+		const where: Placement = {
 			family: name,
 			origin,
 			exported,
@@ -1717,7 +1885,36 @@ export function lowerModule(
 			moduleBody,
 			functionName,
 			work: context.frontend?.families?.(),
-		});
+		};
+		let opened = reopened.get(name);
+		if (only !== undefined && opened === undefined)
+			reopened.set(name, (opened = new Map()));
+		const {
+			products,
+			optimized,
+			records: kept,
+		} = runPendingFamilies(
+			declaredFamily(projected, names, where),
+			moduleContext(where),
+			names,
+			{
+				prior,
+				capture: only === undefined && acceptingFamilies ? capture : undefined,
+				digest: options.digest,
+				optimization: localKey,
+				limits,
+				work: context.familyWork?.(),
+				lap,
+				only,
+				opened,
+			},
+		);
+		if (kept.size > 0) records.set(name, kept);
+		for (const {
+			work: { families },
+		} of products.values())
+			work.families += families;
+		return { ...joinFamilies(products, where), local: optimized };
 	}
 
 	/** Reports what is wrong with a text that a module with data has. */
@@ -1780,12 +1977,19 @@ export function lowerModule(
 		return { families, names: [NO_NAMES, NO_NAMES, NO_NAMES] };
 	}
 
-	function lowerUnit(unit: Unit): LoweredDeclaration {
+	function lowerUnit(unit: Unit, only?: FamilyWalkOptions["only"]): LoweredDeclaration {
 		const { name, identity, origin, start, end } = unit;
-		const record = unit.run();
+		const record = unit.run(only);
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		work.declarations++;
-		work.families += record.families.size;
+		if (record.local === undefined) {
+			work.families += record.families.size;
+			const reuse = context.familyWork?.();
+			if (reuse !== undefined) {
+				reuse.ssaBuilds += record.families.size;
+				reuse.misses.missing += record.families.size;
+			}
+		}
 		return {
 			name,
 			identity,
@@ -1793,6 +1997,7 @@ export function lowerModule(
 			start,
 			end,
 			families: record.families,
+			...(record.local === undefined ? {} : { local: record.local }),
 			names: {
 				[PositionName.called]: record.names[PositionName.called],
 				[PositionName.iterated]: record.names[PositionName.iterated],

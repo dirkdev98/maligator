@@ -46,6 +46,7 @@ const encoder = new TextEncoder();
 /** The text can start with a character that would be a mark of the byte order in a file. */
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+/** Resident SSA stays with the participant. Only the parse has a durable encoding. */
 export function encodeResident(module: ResidentModule): Uint8Array {
 	const { names: table, typeEdits, ...parsed } = module.parsed;
 	const { names: _table, ...options } = module.options;
