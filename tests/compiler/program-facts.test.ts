@@ -187,6 +187,53 @@ describe("program facts", () => {
 		expect(edited).not.toEqual(first);
 	});
 
+	test.each([
+		[
+			"sends a reexport to another constant",
+			{ "all.js": 'export { SMALL as SIZE } from "./sizes.js"\n' },
+		],
+		[
+			"starts to change a constant object",
+			{ "other.js": 'import { Kind } from "./kinds.js"\nKind.word = 7\n' },
+		],
+		[
+			"lets a constant object out through its module",
+			{ "other.js": 'import * as kinds from "./kinds.js"\nconsole.log(kinds)\n' },
+		],
+	])("an edit that %s changes the inputs of a module that stays as it is", (_, edit) => {
+		const files = {
+			"main.js":
+				'import "./other.js"\nimport { SIZE } from "./all.js"\nimport { Kind } from "./kinds.js"\nexport function read(x) { return [x * SIZE, x === Kind.word] }\n',
+			"all.js": 'export { LARGE as SIZE } from "./sizes.js"\n',
+			"sizes.js": "export const LARGE = 9\nexport const SMALL = 1\n",
+			"kinds.js": "export const Kind = { word: 3, space: 4 }\n",
+			"other.js": 'import { Kind } from "./kinds.js"\nconsole.log(Kind.word)\n',
+		};
+		const read = (program: ProgramFacts) => inputsOf(program, "main.js", "read");
+		const before = solve(files);
+		const after = solve({ ...files, ...edit }, before);
+		expect(read(after)).toEqual(read(solve({ ...files, ...edit })));
+		expect(read(after)).not.toEqual(read(before));
+		expect(read(solve(files, after))).toEqual(read(before));
+	});
+
+	test("whoever asks what a module may change hears every question behind the answer", () => {
+		const { index } = solve({
+			"main.js": 'import { Kind } from "./all.js"\nKind.word = 7\n',
+			"all.js": 'export * from "./kinds.js"\n',
+			"kinds.js": "export const Kind = { word: 3, space: 4 }\n",
+		});
+		const ask = () => {
+			const heard: Array<string> = [];
+			const changes = index.changesOf("main.js", (id, key) => heard.push(id + key));
+			return { changes, heard };
+		};
+		const first = ask();
+		expect(first.changes).toEqual(new Map([["kinds.js", new Set(["Kind"])]]));
+		expect(first.heard).toEqual(["all.jsxKind", "kinds.jsxKind"]);
+		expect(ask()).toEqual(first);
+	});
+
 	test("refreshing the previous program after an edit agrees with a fresh solve", () => {
 		const files = {
 			"main.js": `import { scale } from "./mid.js"\nconsole.log(scale)\n`,

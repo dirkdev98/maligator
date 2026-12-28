@@ -12,12 +12,8 @@ import type {
 	Origin,
 	ResultFact,
 } from "./calls.ts";
-import {
-	changesImported,
-	objectNamed,
-	ObjectChanges,
-	propertyNamed,
-} from "./constant-objects.ts";
+import { objectNamed, propertyNamed } from "./constant-objects.ts";
+import type { ObjectChanges } from "./constant-objects.ts";
 import { mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
@@ -58,7 +54,7 @@ import {
 } from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
-import { LOCAL_SCOPE, Resolver, viewOf } from "./program-index.ts";
+import { LOCAL_SCOPE, ProgramIndex, Resolver, viewOf } from "./program-index.ts";
 import type { Callee, ModuleView } from "./program-index.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -73,6 +69,12 @@ export function familyNamed(
 ): FamilySummary | undefined {
 	return viewOf(outline, work).families.get(name);
 }
+interface DriverFacts {
+	readonly changes: Pick<ObjectChanges, "includes">;
+}
+const driverFacts = (index: ProgramIndex): DriverFacts => ({
+	changes: { includes: (module, name) => index.isChanged(module, name) },
+});
 // END TEMPORARY
 
 /**
@@ -317,7 +319,7 @@ export type ConstantFact =
 const UNKNOWN = { kind: "unknown" } as const;
 type ConstantLattice = typeof UNKNOWN | ConstantFact;
 
-export interface ProgramFacts {
+export interface ProgramFacts extends DriverFacts {
 	readonly entry: string;
 	readonly outlines: ReadonlyMap<string, ModuleOutline>;
 	/** Static dependencies precede importers, including subgraphs reached on demand. */
@@ -332,7 +334,7 @@ export interface ProgramFacts {
 	readonly importErrors: ReadonlyMap<string, string>;
 	/** The modules that other code can reach before they have run. */
 	readonly reachedEarly: ReadonlySet<string>;
-	readonly changes: ObjectChanges;
+	readonly index: ProgramIndex;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
 	/** The module constants each constant's initializer reads, by binding. */
@@ -712,13 +714,17 @@ export function solveProgram(
 		dynamic ||= module.imports.some((record) => record.dynamic);
 		computedImports ||= module.computedImports === true;
 	}
-	const scope: ProgramScope & ExportScope = {
-		evaluation,
-		exportsOf: (id) => outlines.get(id)?.exports,
-		resolve,
+	const index = new ProgramIndex(
+		{
+			evaluation,
+			exportsOf: (id) => outlines.get(id)?.exports,
+			outlineOf: (id) => outlines.get(id),
+			resolve,
+			work,
+		},
 		memo,
-		work,
-	};
+	);
+	const { scope } = index;
 	const problem = constantProblem(scope, outlines.values(), () => undefined);
 	const { graph: constantGraph, definitions } = problem;
 
@@ -768,40 +774,14 @@ export function solveProgram(
 		importErrors,
 		reachedEarly:
 			graph?.reachedEarly ?? reachedEarly({ outlines, evaluation, dynamic, resolve }),
-		changes: objectChanges(scope, outlines),
+		index,
+		...driverFacts(index),
 		resolve,
 		constants,
 		dependencies: problem.dependencies,
 		diagnostics,
 		visits: problem.visits(),
 	};
-}
-
-function objectChanges(
-	scope: Pick<ExportScope, "exportsOf" | "resolve" | "work">,
-	outlines: ReadonlyMap<string, ModuleOutline>,
-): ObjectChanges {
-	const changes = new ObjectChanges();
-	for (const { objects } of outlines.values()) {
-		if (objects === undefined) continue;
-		for (const [id, outline] of outlines)
-			changes.set(id, changesImported(scope, outline));
-		break;
-	}
-	return changes;
-}
-
-/** The modules of a graph that other code can reach before they have run. */
-export function modulesReachedEarly(
-	entry: string,
-	outlines: ReadonlyMap<string, ModuleOutline>,
-	resolve: ImportResolver,
-): ReadonlySet<string> {
-	const dynamic = [...outlines.values()].some(({ imports }) =>
-		imports.some((record) => record.dynamic),
-	);
-	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
-	return reachedEarly({ outlines, evaluation, dynamic, resolve });
 }
 
 /**
@@ -1637,7 +1617,10 @@ export interface FamilyInputs {
 export type ProgramPackages = ReadonlyArray<string | undefined>;
 
 /** What a program tells about the families of its modules, as far as a build knows it. */
-export interface InputScope extends Pick<ExportScope, "exportsOf" | "resolve" | "work"> {
+export interface InputScope extends Pick<
+	ExportScope,
+	"exportsOf" | "resolve" | "memo" | "work"
+> {
 	/** Undefined while only the interfaces of the modules a family imports are known. */
 	readonly solved?: SolvedProgram;
 	/** What `import.meta` of a module finds. */
@@ -1674,15 +1657,16 @@ export interface SolvedProgram {
 
 /** The scope of a program that was solved as a whole. */
 export function programScope(program: ProgramFacts, work?: ProgramWork): InputScope {
-	const { reachedEarly, resolve } = program;
-	const outlineOf = (id: string) => program.outlines.get(id);
+	const { index, reachedEarly } = program;
+	const { exportsOf, memo, outlineOf, resolve } = index.scope;
 	const factOf = (binding: string) => {
 		const fact = program.constants.values.get(binding);
 		return fact?.kind === "unknown" ? undefined : fact;
 	};
 	return {
-		exportsOf: (id) => outlineOf(id)?.exports,
+		exportsOf,
 		resolve,
+		memo,
 		work,
 		solved: {
 			reachedEarly,
@@ -1691,13 +1675,13 @@ export function programScope(program: ProgramFacts, work?: ProgramWork): InputSc
 			factOf,
 			isChanged: (id, name) =>
 				// Such an import gives the namespace of any module.
-				program.computedImports || program.changes.includes(id, name),
+				program.computedImports || index.isChanged(id, name),
 			hasFamily: (id, name) => {
-				const module = outlineOf(id);
-				const family = module && viewOf(module, work).families.get(name);
+				const module = index.view(id, work);
+				const family = module?.families.get(name);
 				return (
 					family !== undefined &&
-					!omitInitializer(module!, family, reachedEarly.has(id), factOf)
+					!omitInitializer(module!.outline, family, reachedEarly.has(id), factOf)
 				);
 			},
 			startup: { program },
@@ -2207,11 +2191,8 @@ function namespaceInputs(
 	factOf: (binding: string) => ConstantFact | undefined,
 	work: ProgramWork | undefined,
 ): Pick<FamilyInputs, "namespaces"> {
-	const scope: ExportScope = {
-		exportsOf: (id) => program.outlines.get(id)?.exports,
-		resolve: program.resolve,
-		work,
-	};
+	const { index } = program;
+	const scope: ExportScope = { ...index.scope, work };
 	const requested = new Map<string, { module: string; deferred: boolean }>();
 	const request = (module: string, deferred: boolean) => {
 		if (program.importErrors.has(module)) return;
@@ -2248,11 +2229,16 @@ function namespaceInputs(
 			} else if (entry.kind === "function" || entry.kind === "host") {
 				binding = entry;
 			} else {
-				const source = program.outlines.get(found.module)!;
-				const body = viewOf(source, work).families.get(MODULE_BODY);
+				const source = index.view(found.module, work)!;
+				const body = source.families.get(MODULE_BODY);
 				const omitted =
 					body !== undefined &&
-					omitInitializer(source, body, program.reachedEarly.has(source.id), factOf);
+					omitInitializer(
+						source.outline,
+						body,
+						program.reachedEarly.has(found.module),
+						factOf,
+					);
 				if (entry.kind === "state" && !omitted) {
 					binding = {
 						kind: "state",

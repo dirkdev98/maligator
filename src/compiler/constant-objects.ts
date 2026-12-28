@@ -105,14 +105,17 @@ export function changesOwn(outline: ModuleOutline): ReadonlySet<string> {
 	return changed;
 }
 
+/** Constant objects: per module their names, or `EVERY_OBJECT` for all that it exports. */
+export type ImportedChanges = ReadonlyMap<string, ReadonlySet<string>>;
+
 /**
- * The constant objects of other modules that a module may change or let out: per module
- * their names, or `EVERY_OBJECT` where it gets hold of a whole module.
+ * The constant objects of other modules that a module may change or let out, which is every
+ * object of a module that it gets hold of as a whole.
  */
 export function changesImported(
 	scope: Pick<ExportScope, "exportsOf" | "resolve" | "read" | "work">,
 	outline: ModuleOutline,
-): ReadonlyMap<string, ReadonlySet<string>> {
+): ImportedChanges {
 	const changed = new Map<string, Set<string>>();
 	const add = (module: string, name: string) => {
 		const names = changed.get(module);
@@ -171,22 +174,29 @@ export function changesImported(
 	return changed;
 }
 
-/** What the modules of a program may change of each other's constant objects. */
-export class ObjectChanges {
-	readonly #byModule = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>();
+/** Whether an object of `module` is among those that `changes` names. */
+export function namesObject(
+	changes: ImportedChanges,
+	module: string,
+	name: string,
+): boolean {
+	const names = changes.get(module);
+	return names !== undefined && (names.has(name) || names.has(EVERY_OBJECT));
+}
 
-	/** Takes in what a module may change, in the place of what it did before. */
-	set(id: string, changed: ReadonlyMap<string, ReadonlySet<string>>): void {
-		if (changed.size === 0) this.#byModule.delete(id);
-		else this.#byModule.set(id, changed);
+// TEMPORARY for `src/driver/build.ts`, until it keeps `ImportedChanges` and asks `namesObject`.
+export class ObjectChanges {
+	readonly #byModule = new Map<string, ImportedChanges>();
+
+	set(id: string, changes: ImportedChanges): void {
+		if (changes.size === 0) this.#byModule.delete(id);
+		else this.#byModule.set(id, changes);
 	}
 
-	/** Whether one of them may change an object of `module`. */
 	includes(module: string, name: string): boolean {
-		for (const changed of this.#byModule.values()) {
-			const names = changed.get(module);
-			if (names?.has(name) || names?.has(EVERY_OBJECT)) return true;
-		}
+		for (const changes of this.#byModule.values())
+			if (namesObject(changes, module, name)) return true;
 		return false;
 	}
 }
+// END TEMPORARY

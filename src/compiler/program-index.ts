@@ -17,12 +17,19 @@ import type {
 	Origin,
 	Step,
 } from "./calls.ts";
-import { changesOwn, objectNamed, propertyNamed } from "./constant-objects.ts";
-import type { ConstantObject } from "./constant-objects.ts";
+import {
+	changesImported,
+	changesOwn,
+	namesObject,
+	objectNamed,
+	propertyNamed,
+} from "./constant-objects.ts";
+import type { ConstantObject, ImportedChanges } from "./constant-objects.ts";
 import { copyTerms } from "./copies.ts";
 import {
 	asksExport,
 	explicitExport,
+	ExportMemo,
 	exportShape,
 	Question,
 	resolveExport,
@@ -200,6 +207,81 @@ export function viewOf(outline: ModuleOutline, work?: ProgramWork): ModuleView {
 		views.set(outline, (view = new ModuleView(outline)));
 	}
 	return view;
+}
+
+/** Where an index finds the modules of its program. */
+export interface IndexScope extends Pick<ExportScope, "exportsOf" | "resolve" | "work"> {
+	readonly outlineOf: (moduleId: string) => ModuleOutline | undefined;
+	/** Every module of the program, in an order that follows from the program alone. */
+	readonly evaluation: ReadonlyMap<string, number>;
+}
+
+/**
+ * What the modules of one program say of each other, found once. It lives as long as the
+ * solve that made it. An edited program gets another, so no answer outlives its graph.
+ */
+export class ProgramIndex {
+	/** For whoever resolves something in the program, with the memo that all of them share. */
+	readonly scope: IndexScope & { readonly memo: ExportMemo };
+	readonly #changes = new Map<
+		string,
+		{
+			readonly found: ImportedChanges;
+			readonly asked: ReadonlyArray<readonly [moduleId: string, key: ReadKey]>;
+		}
+	>();
+	#changed: ImportedChanges | undefined;
+
+	/** `memo` can hold answers already when it is one for the exports of the same modules. */
+	constructor(scope: IndexScope, memo: ExportMemo = new ExportMemo()) {
+		this.scope = { ...scope, memo };
+	}
+
+	/** The view of a module that the program has. `work` counts it when nobody had it yet. */
+	view(id: string, work?: ProgramWork): ModuleView | undefined {
+		const outline = this.scope.outlineOf(id);
+		return outline && viewOf(outline, work);
+	}
+
+	/**
+	 * What a module may change of the constant objects of others. Each caller's `read` is told
+	 * of every question that the answer rests on, also when it was found before.
+	 */
+	changesOf(id: string, read?: ExportScope["read"]): ImportedChanges {
+		let changes = this.#changes.get(id);
+		if (changes === undefined) {
+			const asked: Array<readonly [moduleId: string, key: ReadKey]> = [];
+			const outline = this.scope.outlineOf(id);
+			const found: ImportedChanges =
+				outline === undefined
+					? new Map()
+					: changesImported(
+							{ ...this.scope, read: (module, key) => asked.push([module, key]) },
+							outline,
+						);
+			this.#changes.set(id, (changes = { found, asked }));
+		}
+		if (read !== undefined) for (const [module, key] of changes.asked) read(module, key);
+		return changes.found;
+	}
+
+	/** Whether a module that imports it may change a constant object, by the module that has it. */
+	isChanged(id: string, name: string): boolean {
+		this.#changed ??= this.#joinChanges();
+		return namesObject(this.#changed, id, name);
+	}
+
+	/** What all modules may change, by the module that has the objects. */
+	#joinChanges(): ImportedChanges {
+		const joined = new Map<string, Set<string>>();
+		for (const importer of this.scope.evaluation.keys())
+			for (const [id, names] of this.changesOf(importer)) {
+				const known = joined.get(id);
+				if (known === undefined) joined.set(id, new Set(names));
+				else for (const name of names) known.add(name);
+			}
+		return joined;
+	}
 }
 
 /** Names the function of a module that a request most likely reaches, for `privateEntries`. */

@@ -65,12 +65,11 @@ test("an export that two modules ask for counts as one distinct export", () => {
 	expect(both.distinctExports).toBe(one.distinctExports);
 });
 
-test("the solve walks each export once, however many modules import it", () => {
+test("the solve and the inputs after it walk each export once, however many modules import it", () => {
 	const work = new ProgramWork();
-	const { outlines } = solve(TWO_CALLERS);
-	solveProgram(
+	const program = solveProgram(
 		"main.js",
-		outlines,
+		solve(TWO_CALLERS).outlines,
 		resolveSpecifier,
 		undefined,
 		undefined,
@@ -78,8 +77,9 @@ test("the solve walks each export once, however many modules import it", () => {
 		undefined,
 		work,
 	);
-	expect(work.counts.exportQuestions).toBeGreaterThan(work.counts.exportWalks);
-	expect(work.counts.exportWalks).toBe(work.counts.distinctExports);
+	const { counts } = countInputs(program, ["one.js#one", "two.js#two"], work);
+	expect(counts.exportQuestions).toBeGreaterThan(counts.exportWalks);
+	expect(counts.exportWalks).toBe(counts.distinctExports);
 });
 
 test("each outline that the inputs of families rest on is indexed once", () => {
