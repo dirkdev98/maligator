@@ -678,7 +678,7 @@ function checkCaptureOrder(
 				}
 				case Op.ModuleInitialize:
 				case Op.ModuleAssign:
-					checkModulePublication(analysis, user, closure, filled);
+					checkPublication(analysis, user, closure, filled);
 					break;
 				case Op.GetNamed:
 					if (
@@ -699,11 +699,18 @@ function checkCaptureOrder(
 				case Op.IsNullish:
 				case Op.IsEmpty:
 					break;
-				case Op.Runtime:
-					// One that runs no program code and leaves the closure with nobody, as
-					// linking a class to its parent does, shows it to none.
-					if (!mayReenter(ir, user) && !handsOn(ir, user, value)) break;
-					throw exposed(ir, closure, user);
+				case Op.Runtime: {
+					// One that runs no program code shows the closure to none, as linking a
+					// class to its parent does. One that returns it gives the closure again,
+					// and one that keeps it, as writing a class to the context that holds its
+					// own name does, leaves it where the code that runs next can find it.
+					const uses = mayReenter(ir, user) ? Operand.calls : usesOf(ir, user, value);
+					if ((uses & Operand.calls) !== 0) throw exposed(ir, closure, user);
+					if ((uses & Operand.returns) !== 0) pending.add(user);
+					if ((uses & Operand.keeps) !== 0)
+						checkPublication(analysis, user, closure, filled);
+					break;
+				}
 				default:
 					throw exposed(ir, closure, user);
 			}
@@ -716,22 +723,20 @@ function exposed(ir: FamilyIr, closure: number, user: number): Error {
 	);
 }
 
-/** Whether a runtime operation keeps, returns or calls `value` where it is an operand. */
-function handsOn(ir: FamilyIr, user: number, value: number): boolean {
+/** What a runtime operation does with `value` in the places where it is an operand. */
+function usesOf(ir: FamilyIr, user: number, value: number): number {
 	const start = ir.b[user]!;
+	let uses = 0;
 	for (let at = 0; at < ir.c[user]!; at++)
-		if (
-			ir.operands[start + at] === value &&
-			(operandUse(ir.a[user]!, at) &
-				(Operand.keeps | Operand.returns | Operand.calls)) !==
-				0
-		)
-			return true;
-	return false;
+		if (ir.operands[start + at] === value) uses |= operandUse(ir.a[user]!, at);
+	return uses;
 }
 
-/** A module cell becomes observable when the maker leaves or runs more JavaScript. */
-function checkModulePublication(
+/**
+ * What holds a closure after `user`, a module cell or whatever kept it, becomes observable
+ * when the maker leaves or runs more JavaScript.
+ */
+function checkPublication(
 	{ ir, blockOf }: FamilyAnalysis,
 	user: number,
 	closure: number,
@@ -752,7 +757,7 @@ function checkModulePublication(
 				(!isTerminator(op) && mayReenter(ir, site))
 			)
 				throw new Error(
-					`${ir.name}: module closure v${closure} can be read at v${site} before its capture store`,
+					`${ir.name}: closure v${closure} can be read at v${site} before its capture store`,
 				);
 		}
 		if (site === end)

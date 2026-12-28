@@ -6,6 +6,7 @@ import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { checkCaptureKinds } from "../../src/compiler/capture-vectors.ts";
 import { familyInputs } from "../../src/compiler/facts.ts";
+import { MODULE_BODY } from "../../src/compiler/graph.ts";
 import {
 	captureKindMask,
 	compact,
@@ -17,6 +18,8 @@ import {
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
+import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
 import { kindsByOperation } from "../../src/compiler/types.ts";
 import { ANY, Type } from "../../src/compiler/value-types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
@@ -355,4 +358,47 @@ export class Derived extends Base {
 	} finally {
 		checkKeptAnswers(false);
 	}
+});
+
+// The key of the static field runs while the class has no value yet, so the name of the
+// class lives in a context, and the class is written there before its method is stored.
+const NAMED_EARLY = `export class Early {
+	#m() { return 7; }
+	f = this.#m();
+	static [(() => { try { return Early.name; } catch { return "early"; } })()] = 1;
+}`;
+
+test("checked compilation accepts a class that the context of its name holds before its private method is stored", () => {
+	checkKeptAnswers(true);
+	try {
+		expect(() => analyze(NAMED_EARLY)).not.toThrow();
+	} finally {
+		checkKeptAnswers(false);
+	}
+});
+
+test("checked compilation rejects a call that can read a class from its context before its private method is stored", () => {
+	const module = analyze(NAMED_EARLY);
+	const names = module.outline.families.map(({ name }) => name);
+	const graph = toGraph(module.family(MODULE_BODY));
+	const first = (name: RuntimeName) =>
+		graph.op.findIndex(
+			(op, site) => op === Op.Runtime && graph.a[site] === runtime(name),
+		);
+	const call = graph.op.indexOf(Op.CallValue);
+	const key = first("key");
+	const held = first("initializeContext");
+	const block = graph.blocks.find((block) => block.includes(held))!;
+	for (const moved of [call, key]) block.splice(block.indexOf(moved), 1);
+	block.splice(block.indexOf(held) + 1, 0, call, key);
+	const maker = compact(graph);
+	FamilyAnalysis.verify(maker);
+	const families = new Map(
+		names.map((name) => [name, name === maker.name ? maker : module.family(name)]),
+	);
+	expect(() =>
+		checkCaptureKinds(families, names, (name) =>
+			name === maker.name ? null : maker.name,
+		),
+	).toThrow("before its capture store");
 });
