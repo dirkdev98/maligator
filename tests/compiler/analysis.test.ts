@@ -30,10 +30,9 @@ import {
 	NO_SOURCE,
 	Op,
 	OP_NAMES,
-	sameBody,
 	toGraph,
 } from "../../src/compiler/ir.ts";
-import type { FamilyHeader, FamilyIr } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
@@ -762,41 +761,6 @@ test.each([
 	expect(optimize(ir)).toBe(ir);
 });
 
-test("a change in any column of a body makes it another body", () => {
-	const ir = family(
-		"function f(g, x) { let y = { x }; for (const z of g(x, 1.5)) y = () => z; return y.a }",
-	);
-	// What `sameBody` leaves to its caller.
-	const header: ReadonlySet<string> = new Set<keyof FamilyHeader>([
-		"name",
-		"kind",
-		"params",
-		"functionName",
-		"functionLength",
-		"constructible",
-		"classConstructor",
-		"async",
-		"generator",
-		"sloppy",
-		"fixedBuiltins",
-		"moduleEntry",
-		"entry",
-		"signature",
-	]);
-	type Column = number | Int32Array | ReadonlyArray<unknown>;
-	const changed = (column: Column) => {
-		if (typeof column === "number") return column + 1;
-		if (column instanceof Array)
-			return column.length === 0 ? [undefined] : [...column].with(-1, undefined);
-		return column.length === 0 ? Int32Array.of(1) : column.with(-1, column.at(-1)! + 1);
-	};
-	expect(sameBody(ir, { ...ir })).toBe(true);
-	const columns: ReadonlyArray<[string, Column]> = Object.entries(ir);
-	for (const [name, column] of columns)
-		if (!header.has(name))
-			expect(sameBody(ir, { ...ir, [name]: changed(column) }), name).toBe(false);
-});
-
 describe("answers belong to one revision and one assumption", () => {
 	test("a Math result is a Number only under the speculation, whichever is asked first", () => {
 		const ir = lower("function f(x) { return Math.sqrt(x) }", true).family("f");
@@ -945,13 +909,11 @@ describe("answers belong to one revision and one assumption", () => {
 	test("the first consumer can reuse the verifier's dominator tree", () => {
 		const ir = unanswered(family("function f(c, x, y) { return c ? x : y; }"));
 		const [report] = observed(() => {
-			verifySsa(ir);
-			const analysis = FamilyAnalysis.begin(ir, "optimize");
+			const analysis = FamilyAnalysis.begin(ir, "optimize", undefined, verifySsa(ir));
 			expect(analysis.dominators.reachable).toBe(ir.blocks);
 			analysis.finish();
 		});
 		expect(report!.questions.dominators.computations).toBe(0);
-		expect(report!.counters.indexBuilds.dominators).toBe(1);
 	});
 });
 

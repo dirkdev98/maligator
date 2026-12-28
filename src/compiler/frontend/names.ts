@@ -6,6 +6,7 @@ const fixedTexts: ReadonlyArray<string> = [
 	...keywords.keys(),
 	"",
 	"arguments",
+	"Array",
 	"eval",
 	"__proto__",
 	"createRequire",

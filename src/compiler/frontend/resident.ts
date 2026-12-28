@@ -50,7 +50,7 @@ export const Context = {
 	derived: 128,
 	/** Its body is in braces, so nothing that follows can become a part of it. */
 	braces: 1 << 8,
-	/** An `eval` in it, or in an arrow function in it, can use its `arguments`. */
+	/** Code in it, or an `eval` in it or in an arrow function in it, can use its `arguments`. */
 	arguments: 1 << 9,
 	/** It or a function in it has `import.meta`, or a call that may be of a loader. */
 	importMeta: 1 << 10,

@@ -171,7 +171,7 @@ export class FamilyState {
 }
 
 /** Adds a text for a position, which can only have one. */
-export function addText(texts: Texts, position: number, text: string | undefined): void {
+function addText(texts: Texts, position: number, text: string | undefined): void {
 	if (!texts.has(position)) texts.set(position, text);
 	else if (texts.get(position) !== text) texts.set(position, undefined);
 }

@@ -185,6 +185,14 @@ export interface PreparedFamily extends CompiledFamily {
 	readonly children?: ReadonlyMap<string, MadeFamily>;
 }
 
+/** A family of a walk that is lowered. If the walk stores it, `keep` gets the outcome of optimizing it. */
+interface LoweredOnly {
+	readonly family: string;
+	readonly origin: number;
+	readonly ir: FamilyIr;
+	readonly keep: ((own: OptimizedFamily) => void) | undefined;
+}
+
 /** The one-family work a helper can perform, with no access to the owner's store. */
 export function compileFamily(
 	input: FamilyInput,
@@ -225,7 +233,7 @@ export interface FamilyTask {
 }
 
 interface ReadyFamily extends FamilyTask {
-	finish(outcome: FamilyOutcome): void;
+	readonly finish: (outcome: FamilyOutcome, optimizeLater?: boolean) => void;
 }
 
 export interface FamilyBatchTicket {
@@ -255,7 +263,31 @@ export interface FamilyBatches {
 
 const FUNCTIONS = operationSet([HirOp.Function]);
 
-/** Walks children only after their maker supplied the sealed interface. */
+const NO_BINDINGS: ReadonlyArray<string | undefined> = [];
+
+/** By the code of a family, and by the index of a function in that: the operation that makes it. */
+function linksOf(
+	{ written, fields }: FamilyInput,
+	names: NameTable,
+): ReadonlyMap<FunctionHir, ReadonlyMap<number, number>> {
+	const links = new Map<FunctionHir, Map<number, number>>();
+	for (const code of [written, ...fields]) {
+		const found = new Map<number, number>();
+		const reader = new BodyReader(code.body, names);
+		while (reader.nextOf(FUNCTIONS)) found.set(reader.operand, reader.pc);
+		links.set(code, found);
+	}
+	return links;
+}
+
+/**
+ * Walks children only after their maker supplied the sealed interface.
+ *
+ * What the walk lowers itself is only optimized once something asks for that, in one go. Going back
+ * and forth between the two for each function makes lowering much slower, as neither has its code
+ * and data at hand then. A module that is lowered as a whole first can still optimize one
+ * declaration after the other, and then doesn't have all of its families in memory twice.
+ */
 export function pendingFamilies(
 	root: FamilyInput,
 	context: ModuleContext,
@@ -279,7 +311,7 @@ export function pendingFamilies(
 	const pending: Array<{
 		input: FamilyInput;
 		bindings: ReadonlyArray<string | undefined>;
-	}> = [{ input: root, bindings: [] }];
+	}> = [{ input: root, bindings: NO_BINDINGS }];
 	let failures:
 		| Map<
 				string,
@@ -287,6 +319,12 @@ export function pendingFamilies(
 		  >
 		| undefined;
 	let started: Set<string> | undefined;
+	const unoptimized: Array<LoweredOnly> = [];
+	const isStored = capture !== undefined || opened !== undefined;
+
+	function fail(family: string, origin: number, error: Rejection | VerificationError) {
+		(failures ??= new Map()).set(family, { origin, error });
+	}
 
 	function next(localOnly = false): ReadyFamily | undefined {
 		for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
@@ -329,34 +367,38 @@ export function pendingFamilies(
 				}
 				const optimize = only?.optimize.has(family) ?? true;
 				if (!localOnly) return { input, optimize, finish: compiled };
-				compiled(tryCompileFamily(input, context, names, limits, lap, optimize));
+				compiled(tryCompileFamily(input, context, names, limits, lap, false), optimize);
 			} else {
 				const { product } = record;
-				let own = record.optimized;
-				if (
-					record.optimization !== optimization &&
-					(only?.optimize.has(family) ?? true)
-				) {
+				let own: OptimizedFamily | undefined = record.optimized;
+				if (record.optimization !== optimization) {
 					if (work !== undefined) work.misses.optimization++;
-					own = optimizeFamily(product.ir, limits, lap);
+					own =
+						(only?.optimize.has(family) ?? true)
+							? optimizeFamily(product.ir, limits, lap)
+							: undefined;
 				}
 				finish(product, own);
 			}
 
-			function compiled(outcome: FamilyOutcome): void {
+			function compiled(outcome: FamilyOutcome, optimizeLater = false): void {
 				if (outcome instanceof Rejection || outcome instanceof VerificationError)
-					(failures ??= new Map()).set(family, { origin: input.origin, error: outcome });
-				else finish(outcome.product, outcome.optimized);
+					fail(family, input.origin, outcome);
+				else finish(outcome.product, outcome.optimized, optimizeLater);
 			}
 
-			function finish(product: FamilyProduct, own: OptimizedFamily | undefined): void {
+			function finish(
+				product: FamilyProduct,
+				own: OptimizedFamily | undefined,
+				optimizeLater = false,
+			): void {
 				const children =
 					opened === undefined
 						? undefined
 						: (completed?.children ??
 							new Map(product.made.map((child) => [child.interface.family, child])));
-				if (product.rejections.length === 0)
-					opened?.set(family, { product, optimized: own, children });
+				const isWhole = product.rejections.length === 0;
+				if (isWhole && own === undefined) opened?.set(family, { product, children });
 				const needed =
 					only === undefined
 						? product.made
@@ -364,46 +406,70 @@ export function pendingFamilies(
 								children?.get(name),
 							).filter((child) => child !== undefined);
 				products.set(family, only === undefined ? product : { ...product, made: needed });
-				if (own !== undefined) optimized.set(family, own);
-				if (capture !== undefined && identity !== undefined && own !== undefined)
-					records.set(family, { identity, product, optimized: own, optimization });
-				const links = new Map<FunctionHir, Map<number, number>>();
-				if (identity !== undefined && needed.length > 0)
-					for (const written of [input.written, ...input.fields]) {
-						const found = new Map<number, number>();
-						const reader = new BodyReader(written.body, names);
-						while (reader.nextOf(FUNCTIONS)) found.set(reader.operand, reader.pc);
-						links.set(written, found);
-					}
-				for (const made of needed) {
+				const keep = isStored
+					? (later: OptimizedFamily) => {
+							if (isWhole) opened?.set(family, { product, optimized: later, children });
+							if (capture !== undefined && identity !== undefined)
+								records.set(family, {
+									identity,
+									product,
+									optimized: later,
+									optimization,
+								});
+						}
+					: undefined;
+				if (own !== undefined) {
+					optimized.set(family, own);
+					keep?.(own);
+				} else if (optimizeLater && isWhole)
+					unoptimized.push({ family, origin: input.origin, ir: product.ir, keep });
+				if (needed.length === 0) return;
+				// Only an identity has the bindings in it.
+				const links = identity === undefined ? undefined : linksOf(input, names);
+				for (const made of needed)
 					pending.push({
 						input: familyInput(input, made, names),
-						bindings: copiedBindings(input, made, links, names, bindings),
+						bindings:
+							links === undefined
+								? NO_BINDINGS
+								: copiedBindings(input, made, links, names, bindings),
 					});
-				}
 			}
 		}
 		return undefined;
 	}
 
-	function local(task: ReadyFamily): void {
-		task.finish(tryCompileFamily(task.input, context, names, limits, lap, task.optimize));
+	/** Lowers a family that nobody else does. */
+	function local({ input, optimize, finish }: ReadyFamily): void {
+		finish(tryCompileFamily(input, context, names, limits, lap, false), optimize);
 	}
 
-	function result(ordered = false) {
-		if (!ordered) return { products, optimized, records, failures };
-		// Record admission and consumers that iterate local results see the same DFS as
-		// the serial walk, even when a sibling finished while its maker was remote.
+	/** Optimizes what this walk has lowered so far. */
+	function optimizeLowered(): void {
+		for (const { family, origin, ir, keep } of unoptimized.splice(0))
+			try {
+				const own = optimizeFamily(ir, limits, lap);
+				optimized.set(family, own);
+				keep?.(own);
+			} catch (error) {
+				if (!(error instanceof VerificationError)) throw error;
+				fail(family, origin, error);
+			}
+	}
+
+	/**
+	 * Each family once it is optimized, and what to store of it. The records are in the order of the
+	 * walk, whoever lowered them and whether they were optimized or reused, as the ones that come
+	 * first are kept if there isn't room for all.
+	 */
+	function result() {
+		optimizeLowered();
+		if (records.size === 0) return { optimized, records };
 		const order: Array<string> = [root.interface.family];
-		const sortedProducts = new Map<string, FamilyProduct>();
-		const sortedOptimized = new Map<string, OptimizedFamily>();
 		const sortedRecords = new Map<string, StoredFamily>();
 		for (let family = order.pop(); family !== undefined; family = order.pop()) {
 			const product = products.get(family);
 			if (product === undefined) continue;
-			sortedProducts.set(family, product);
-			const own = optimized.get(family);
-			if (own !== undefined) sortedOptimized.set(family, own);
 			const record = records.get(family);
 			if (record !== undefined) sortedRecords.set(family, record);
 			for (const {
@@ -411,17 +477,25 @@ export function pendingFamilies(
 			} of product.made)
 				order.push(child);
 		}
-		return {
-			products: sortedProducts,
-			optimized: sortedOptimized,
-			records: sortedRecords,
-			failures,
-		};
+		return { optimized, records: sortedRecords };
+	}
+
+	/**
+	 * Lets go of what the families say of those in them, once they are joined. A module has all of
+	 * its declarations lowered at once, so this would otherwise stay until the last is optimized.
+	 */
+	function forget(): void {
+		if (!isStored) products.clear();
 	}
 
 	return {
 		next,
 		local,
+		optimizeLowered,
+		products,
+		forget,
+		/** By family, what went wrong so far. */
+		failures: () => failures,
 		result,
 		context,
 		names,
@@ -484,9 +558,19 @@ export async function runFamilyBatches(
 			}
 		}
 	}
-	function local({ walk, task }: Ready): void {
+	const lowered = new Set<FamilyWalk>();
+	let loweredUs = 0;
+	function local({ walk, task, costUs }: Ready): void {
 		walk.local(task);
 		active.add(walk);
+		lowered.add(walk);
+		loweredUs += costUs;
+		if (loweredUs >= batches.minimumUs) optimizeLowered();
+	}
+	function optimizeLowered(): void {
+		for (const walk of lowered) walk.optimizeLowered();
+		lowered.clear();
+		loweredUs = 0;
 	}
 
 	// All declarations are already selected in source order. The first miss of
@@ -548,6 +632,7 @@ export async function runFamilyBatches(
 		}
 		const item = replay.pop() ?? ready.pop();
 		if (item !== undefined) local(item);
+		else if (loweredUs > 0) optimizeLowered();
 		else if (active.size === 0 && running.size > 0) {
 			// A posted message is immutable, but ownership is still in its claim cell.
 			// If a worker already acquired it, only its reply or loss can end the wait.
@@ -561,6 +646,7 @@ export async function runFamilyBatches(
 		}
 		await batches.pause();
 	}
+	optimizeLowered();
 }
 
 /** A position-dependent hit needs a one-to-one, order-preserving map for the old offsets. */

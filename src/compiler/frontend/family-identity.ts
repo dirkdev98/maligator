@@ -1,3 +1,4 @@
+import { mapsParameters } from "./arguments-mapping.ts";
 import { freePrivateNames } from "./classes-hidden.ts";
 import { NEVER, planOf } from "./closure-plan.ts";
 import type {
@@ -311,7 +312,11 @@ export function identifyFamily(
 							: { ...program.script, entry: anchor(program.script.entry) },
 				};
 	return {
-		body: familyKey(digest, [own, fieldBodies]),
+		body: familyKey(digest, [
+			own,
+			mapsParameters(written, names, given.answers, fixedBuiltins),
+			fieldBodies,
+		]),
 		dependencies: familyKey(digest, [
 			placed,
 			bindings,

@@ -72,11 +72,17 @@ test("uses the supplied callee spelling in the position table", () => {
 	const name = positions.names.find(
 		({ kind, text }) => kind === called && text === "fn",
 	)!;
-	const names = new Map(declaration.names[called]);
+	const family = declaration.families.get("run")!;
+	const names = new Map(family.names[called]);
 	names.set(positions.offsets[name.row]!, "changed");
 
 	const result = optimizeDeclaration(
-		{ ...declaration, names: { ...declaration.names, [called]: names } },
+		{
+			...declaration,
+			families: new Map([
+				["run", { ...family, names: { ...family.names, [called]: names } }],
+			]),
+		},
 		inputs,
 		describesCalls,
 	);

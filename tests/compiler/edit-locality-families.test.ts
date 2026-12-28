@@ -22,8 +22,10 @@ function revision(
 	options: AnalyzeOptions = {},
 	id = ID,
 ) {
+	const commonJS = options.commonJS !== undefined;
 	const grammar = {
-		goal: "module" as const,
+		goal: commonJS ? ("script" as const) : ("module" as const),
+		commonJS,
 		names: before?.parsed.names ?? new NameTable(0),
 		directEval: options.evalPolicy === true,
 	};
@@ -200,6 +202,24 @@ test("considers a binding anew when eval or a sibling can write it", () => {
 	const simple = edit(exposed, make('"berth = 7"'), options);
 	rebuilt(exposed.module, simple.module, "quay/find");
 	kept(old.module, edit(old, make("1"), options).module, "quay/find");
+});
+
+test("maps the parameters of a function anew when an arrow function in it reads `arguments` otherwise", () => {
+	const make = (read: string, array = "") => `exports.quay = function quay(berth) {
+		berth = 2;
+		const find = () => { ${array} return ${read}; };
+		return find();
+	};`;
+	const options = { commonJS: ["quay"] };
+	const old = revision(make("arguments.length"), undefined, options);
+	const element = edit(old, make("arguments[0] + 0"), options);
+	const length = edit(element, make("arguments.length"), options);
+	const sliced = edit(length, make("Array.prototype.slice.call(arguments)"), options);
+	edit(
+		sliced,
+		make("Array.prototype.slice.call(arguments)", "const Array = berth;"),
+		options,
+	);
 });
 
 test("opens one family after release from resident SSA or reconstructs an isolated leaf", () => {

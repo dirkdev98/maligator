@@ -12,6 +12,7 @@ import {
 	evaluated,
 	loweredFunctions,
 	SLOPPY,
+	spellingsOf,
 } from "./lowering-testing.ts";
 import type { Goal } from "./lowering-testing.ts";
 
@@ -116,7 +117,7 @@ test("deleting a member of a parent has no name in the error of a call", () => {
 	const source =
 		"function make(Crate) { return class extends Crate { run() { (delete super.open)(); } }; }";
 	const made = loweredModule(source).declarations.find(({ name }) => name === "make")!;
-	expect([...made.names[PositionName.called].values()]).toEqual([
+	expect([...spellingsOf(made)[PositionName.called].values()]).toEqual([
 		"(delete (intermediate value))",
 	]);
 });

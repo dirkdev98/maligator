@@ -52,8 +52,9 @@ which gives evidence for those families and no decision.
 
 ### Frontend work
 
-Use `npm run bench:frontend -- <tiny|compiler|express|prettier|wide|dominant> --plan=json`
-to inspect one cold instrumented build. Omit `--plan=json` to run it. The default
+Use `npm run bench:frontend -- <tiny|compiler|express|prettier|wide|dominant|edit> --plan=json`
+to inspect one cold instrumented build. `edit` traces a cold build and two edits of a
+large class in one session. Omit `--plan=json` to run it. The default
 uses one helper and a fresh store with persistence off. `--workers 0` runs compile
 jobs on the coordinator. Keep the worker policy fixed when comparing counts.
 Compare grammar entries, parsed and reused bodies, and peak resident source size.

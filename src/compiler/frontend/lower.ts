@@ -1,4 +1,3 @@
-import { PositionName } from "../abi.ts";
 import { directSource } from "../capture-transport.ts";
 import type { CapturedBinding } from "../capture-transport.ts";
 import {
@@ -45,7 +44,7 @@ import {
 	finishAsync,
 } from "../suspension-emission.ts";
 import type { AsyncEntry } from "../suspension-emission.ts";
-import { sharesParameters } from "./arguments-mapping.ts";
+import { hasSloppyArguments, mapsParameters } from "./arguments-mapping.ts";
 import { freePrivateNames, readHidden } from "./classes-hidden.ts";
 import { Invocation } from "./classes-invocation.ts";
 import {
@@ -76,7 +75,7 @@ import type { FormalParameters } from "./expressions-parameters.ts";
 import { planSpreadCalls, SpreadArguments } from "./expressions-spread.ts";
 import type { SpreadCalls } from "./expressions-spread.ts";
 import { emitTemplateSite, TemplateLiteral } from "./expressions-template.ts";
-import { addText, FamilyState } from "./family-state.ts";
+import { FamilyState } from "./family-state.ts";
 import {
 	addWork,
 	capturesOf,
@@ -169,9 +168,8 @@ export interface Placement extends Pick<
 }
 
 /** What a function and those in it lower to: a family each, after those that it makes. */
-export type LoweredFunction = Pick<LoweredDeclaration, "families" | "names">;
+export type LoweredFunction = Pick<LoweredDeclaration, "families">;
 
-const NO_NAMES: ReadonlyMap<number, string | undefined> = new Map();
 const NO_SLOTS: ReadonlyArray<number> = [];
 const NO_CELLS: ReadonlyArray<Cell> = [];
 const NO_CLASSES: ReadonlyArray<OpenClass> = [];
@@ -318,39 +316,19 @@ export function joinFamilies(
 	found.reverse();
 	const families = new Map<string, LoweredFamily>();
 	for (const { family, owner, product } of found) {
-		const { ir, initializers, rejections, jsonTexts } = product;
+		const { ir, initializers, names, rejections, jsonTexts } = product;
 		families.set(family, {
 			ir,
 			owner,
 			exported: owner === null && exported,
 			initializers,
+			names,
 		});
 		for (const { offset, message } of rejections) reject(offset, message);
 		if (validateJson !== undefined) for (const text of jsonTexts) validateJson(text);
 		if (work !== undefined) addWork(work, product.work);
 	}
-	const textsOf = (kind: keyof LoweredDeclaration["names"]) =>
-		joinTexts(found.map(({ product: { names } }) => names[kind]));
-	return {
-		families,
-		names: {
-			[PositionName.called]: textsOf(PositionName.called),
-			[PositionName.iterated]: textsOf(PositionName.iterated),
-			[PositionName.private]: textsOf(PositionName.private),
-		},
-	};
-}
-
-/** One map of all `texts`, which most functions have none in. */
-function joinTexts(
-	texts: ReadonlyArray<ReadonlyMap<number, string | undefined>>,
-): ReadonlyMap<number, string | undefined> {
-	const [first = NO_NAMES, ...others] = texts.filter(({ size }) => size > 0);
-	if (others.length === 0) return first;
-	const joined = new Map(first);
-	for (const each of others)
-		for (const [position, text] of each) addText(joined, position, text);
-	return joined;
+	return { families };
 }
 
 /** The inputs of a function whose parameters aren't just names. */
@@ -464,6 +442,7 @@ class FunctionLowering {
 	readonly #origin: number;
 	readonly #surroundings: CodeSurroundings;
 	readonly #answers: ReadonlyArray<OuterAnswer>;
+	#outerPrivates: ReadonlyMap<string, PrivateName> | undefined;
 	#strict: boolean;
 	/** Its `BodyFlag` bits. */
 	readonly #flags: number;
@@ -572,12 +551,18 @@ class FunctionLowering {
 				isAhead: member?.constructorKind === "base",
 			},
 			elsewhere: program?.targets,
-			hoistedTo: new Set(this.#plan.hoisted.values()),
+			hoistedTo:
+				this.#plan.hoisted.size === 0 ? undefined : new Set(this.#plan.hoisted.values()),
 		});
 		this.#strict = (flags & BodyFlag.strict) !== 0;
 		this.#flags = flags;
 		this.#stack = new Int32Array(reader.header(Header.stack));
-		this.#isMapped = this.#sharesParameters();
+		this.#isMapped = mapsParameters(
+			written,
+			family.names,
+			this.#answers,
+			context.fixedBuiltins,
+		);
 	}
 
 	/** Lowers the function as a whole. */
@@ -766,34 +751,9 @@ class FunctionLowering {
 		if (!isGenerator) this.#hoist();
 	}
 
-	/**
-	 * Whether the parameters are those that its `arguments` has too, so that a write to one can
-	 * be seen in the other.
-	 */
-	#sharesParameters(): boolean {
-		if ((this.#flags & BodyFlag.arguments) === 0 || !this.#hasSloppyArguments)
-			return false;
-		if ((this.#flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith)) !== 0)
-			return true;
-		const reader = this.#reader;
-		const array = this.#answers.findIndex(
-			(_, slot) => reader.bindingName(~slot) === "Array",
-		);
-		const { names, context } = this.#family;
-		return sharesParameters(this.#written, names, {
-			fixed: context.fixedBuiltins,
-			hasArray: array < 0 || this.#answers[array]!.kind === "global",
-		});
-	}
-
 	/** Whether it is what runs a CommonJS module. */
 	get #isWrapper(): boolean {
 		return this.#family.input.interface.family === COMMONJS_WRAPPER;
-	}
-
-	/** Only sloppy code with nothing but names for parameters can have those in `arguments`. */
-	get #hasSloppyArguments(): boolean {
-		return !this.#strict && this.#formals === undefined;
 	}
 
 	/** Gives a parameter a context of its own, whose first value the object points to. */
@@ -812,7 +772,7 @@ class FunctionLowering {
 		const cells = this.#ownCells(this.#plan.variables);
 		const inputs = beginArguments(
 			builder,
-			this.#hasSloppyArguments,
+			hasSloppyArguments(this.#flags),
 			position,
 			this.#isWrapper ? formals : undefined,
 		);
@@ -2263,7 +2223,8 @@ class FunctionLowering {
 		}
 		if (this.#spreadCalls !== undefined && !this.#passArgument(this.#spreadCalls))
 			return false;
-		for (const step of this.#steps?.get(reader.pc) ?? []) this.#take(step);
+		const steps = this.#steps?.get(reader.pc);
+		if (steps !== undefined) for (const step of steps) this.#take(step);
 		// A block opens before the call that is its first statement does.
 		resources?.enter(reader.pc);
 		const chains = this.#spreadCalls?.methodChains.get(reader.pc);
@@ -2437,7 +2398,7 @@ class FunctionLowering {
 			const found = classes[index]!.privates.get(name);
 			if (found !== undefined) return found;
 		}
-		return this.#surroundings.privates.find(([known]) => known === name)?.[1];
+		return (this.#outerPrivates ??= new Map(this.#surroundings.privates)).get(name);
 	}
 
 	/** What a class in this function needs of it. */
@@ -2994,19 +2955,29 @@ class FunctionLowering {
 		const { input, captures, constructed, made } = this.#family;
 		const { family: owner, declaration, copies } = input.interface;
 		const family = this.#family.nameOf(label);
-		const interfaceOf = {
-			family,
-			declaration,
-			owner,
-			name,
-			isMethod,
-			copies: this.#field === undefined ? copies : constructed!.copies,
-			...given,
-		};
-		const held = capturesOf(interfaceOf);
+		const held = capturesOf(given);
 		made.push({
-			interface: { ...interfaceOf, captures: held },
-			...source,
+			// Written out, as every function of the program gets one and a copy costs far more.
+			interface: {
+				family,
+				declaration,
+				owner,
+				captures: held,
+				name,
+				isMethod,
+				self: given.self,
+				member: given.member,
+				invocation: given.invocation,
+				callerEnvironment: given.callerEnvironment,
+				copies: this.#field === undefined ? copies : constructed!.copies,
+				part: given.part,
+				answers: given.answers,
+				privates: given.privates,
+				eval: given.eval,
+			},
+			function: source.function,
+			field: source.field,
+			fields: source.fields,
 			start: position - input.origin,
 		});
 		return captures.close(family, held, position);

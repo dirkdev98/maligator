@@ -14,6 +14,7 @@ import {
 	loweredFunctions,
 	MODULE,
 	parsed,
+	spellingsOf,
 } from "./lowering-testing.ts";
 
 function namedSites(
@@ -116,7 +117,9 @@ test.each([
 	["a property of what a call returns", "a().b`x`", ["1:20 a", "1:25 a(...).b"]],
 ] as const)("names a tag at its template behind %s", (_, body, expected) => {
 	const source = `function f(a, b) { ${body} }`;
-	const { names } = loweredModule(source).declarations.find(({ name }) => name === "f")!;
+	const names = spellingsOf(
+		loweredModule(source).declarations.find(({ name }) => name === "f")!,
+	);
 	expect(namedSites(source, names[PositionName.called])).toEqual(expected);
 });
 
@@ -212,7 +215,7 @@ test.each([
 	const source = `export async function collect(request, done) { return ${value}; }`;
 	{
 		const fn = loweredModule(source).declarations.find(({ name }) => name === "collect");
-		expect(namedSites(source, fn!.names[PositionName.called])).toEqual([expected]);
+		expect(namedSites(source, spellingsOf(fn!)[PositionName.called])).toEqual([expected]);
 	}
 });
 
@@ -235,7 +238,9 @@ test.each([
 		const fn = loweredModule(source, typescript, typescriptFile).declarations.find(
 			({ name }) => name === "collect",
 		);
-		expect(namedSites(source, fn!.names[PositionName.iterated])).toEqual([expected]);
+		expect(namedSites(source, spellingsOf(fn!)[PositionName.iterated])).toEqual([
+			expected,
+		]);
 	}
 });
 

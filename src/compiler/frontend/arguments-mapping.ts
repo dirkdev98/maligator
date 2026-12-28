@@ -9,11 +9,16 @@ import {
 	popsOf,
 } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
+import { fixedName } from "./names.ts";
 import type { NameTable } from "./names.ts";
 import { eachLink } from "./outer-uses.ts";
+import type { OuterAnswer } from "./outer-uses.ts";
+
+const ARGUMENTS = fixedName("arguments");
+const ARRAY = fixedName("Array");
 
 /** What the code around a function says of the built-in functions that it uses. */
-export interface ArgumentBuiltins {
+interface ArgumentBuiltins {
 	/** Whether the program can't replace those of a prototype. */
 	readonly fixed: boolean;
 	/** Whether `Array` is the global one in the code around the function. */
@@ -26,6 +31,39 @@ interface Reached {
 	readonly isNested: boolean;
 	/** Whether `arguments` is still that of the outermost one, as in an arrow function. */
 	readonly sharesArguments: boolean;
+}
+
+/** Only sloppy code with nothing but names for parameters can have those in `arguments`. */
+export function hasSloppyArguments(flags: number): boolean {
+	return (flags & UNMAPPED) === 0;
+}
+
+const UNMAPPED =
+	BodyFlag.strict |
+	BodyFlag.parameterPatterns |
+	BodyFlag.parameterDefaults |
+	BodyFlag.restParameter;
+
+/**
+ * Whether the parameters of a function are those that its `arguments` has too, so that a write to
+ * one can be seen in the other. Functions in it can decide that, so what was lowered with the
+ * answer is only good as long as this gives the same one.
+ */
+export function mapsParameters(
+	written: FunctionHir,
+	names: NameTable,
+	answers: ReadonlyArray<OuterAnswer>,
+	fixedBuiltins: boolean,
+): boolean {
+	const flags = written.body[Header.flags]!;
+	if ((flags & BodyFlag.arguments) === 0 || !hasSloppyArguments(flags)) return false;
+	if ((flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith)) !== 0) return true;
+	const reader = new BodyReader(written.body, names);
+	const array = answers.findIndex((_, slot) => reader.bindingNumber(~slot) === ARRAY);
+	return sharesParameters(written, names, {
+		fixed: fixedBuiltins,
+		hasArray: array < 0 || answers[array]!.kind === "global",
+	});
 }
 
 /**
@@ -43,7 +81,7 @@ interface Reached {
  * - Or it goes to another method through `call` or `apply`. That code can write to it, but no
  *   parameter is read any more by then.
  */
-export function sharesParameters(
+function sharesParameters(
 	written: FunctionHir,
 	names: NameTable,
 	{ fixed, hasArray }: ArgumentBuiltins,
@@ -52,9 +90,7 @@ export function sharesParameters(
 	const count = own.header(Header.parameters);
 	if (count === 0) return false;
 	const isParameter = (operand: number) => operand >= 0 && operand < count;
-	const object = names.intern("arguments");
-	const array = names.intern("Array");
-	const aliases = new Set([object]);
+	const aliases = new Set([ARGUMENTS]);
 	const reached = reachedFrom(written);
 	let isWritten = false;
 	let isCaptured = false;
@@ -62,7 +98,7 @@ export function sharesParameters(
 	for (const { body, isNested, sharesArguments } of reached) {
 		const reader = new BodyReader(body, names);
 		for (let slot = 0; slot < reader.header(Header.locals); slot++)
-			bindsArray ||= reader.tableName(reader.localName(slot)) === array;
+			bindsArray ||= reader.tableName(reader.localName(slot)) === ARRAY;
 		let isObject = false;
 		let isOwnObject = false;
 		let inParameters = false;
@@ -76,7 +112,7 @@ export function sharesParameters(
 				} else aliases.add(name);
 			}
 			// A resource is registered before its name has it.
-			const readsObject = op === HirOp.ReadBinding && name === object;
+			const readsObject = op === HirOp.ReadBinding && name === ARGUMENTS;
 			const keepsValue = op === HirOp.Using || op === HirOp.AwaitUsing;
 			isOwnObject =
 				(readsObject &&
@@ -115,9 +151,9 @@ export function sharesParameters(
 		let isCaught = false;
 		for (let slot = 0; slot < reader.header(Header.locals); slot++) {
 			const name = reader.tableName(reader.localName(slot));
-			if (!aliases.has(name) || (name === object && !sharesArguments)) continue;
+			if (!aliases.has(name) || (name === ARGUMENTS && !sharesArguments)) continue;
 			if (isNested && slot < reader.header(Header.parameters)) return true;
-			if (name !== object && FUNCTIONS.has(reader.localKind(slot))) return true;
+			if (name !== ARGUMENTS && FUNCTIONS.has(reader.localKind(slot))) return true;
 		}
 		while (reader.next()) {
 			const { op, operand, pc } = reader;
@@ -143,16 +179,16 @@ export function sharesParameters(
 				else lastDeclared = Math.max(lastDeclared, reader.localPosition(operand));
 			}
 			if (op === HirOp.Pattern) patternEnd = Math.max(patternEnd, pc + operand);
-			const isAlias = aliases.has(name) && (name !== object || sharesArguments);
+			const isAlias = aliases.has(name) && (name !== ARGUMENTS || sharesArguments);
 			// Of all declarations only `var c`, `let c` and the like are no use of the name, and
 			// neither is a function called `arguments`.
 			if (isAlias && op === HirOp.InitializeBinding && (isCaught || pc < patternEnd))
 				return true;
-			if (isAlias && name !== object && NAMES.has(op)) return true;
+			if (isAlias && name !== ARGUMENTS && NAMES.has(op)) return true;
 			isCaught = op === HirOp.Caught;
 			if (isAlias && READS.has(op)) {
 				const depth = methods.length;
-				switch (useOf(reader, name === object)) {
+				switch (useOf(reader, name === ARGUMENTS)) {
 					case Use.none:
 						break;
 					case Use.member:
@@ -165,7 +201,7 @@ export function sharesParameters(
 						const text = method < 0 ? "" : nameAt(reader, method);
 						const isFirst = text === "call" && position.index === 0;
 						const isSlice =
-							isFirst && fixed && !bindsArray && isArraySlice(reader, method, array);
+							isFirst && fixed && !bindsArray && isArraySlice(reader, method);
 						if (!isSlice) {
 							const handsOver = isFirst || (text === "apply" && position.index === 1);
 							if (!handsOver || isNested || loops > 0) return true;
@@ -369,7 +405,7 @@ function nameAt(reader: BodyReader, pc: number): string {
 }
 
 /** Whether the method read at `method` is of `Array.prototype.slice` or `[].slice`, as spelled. */
-function isArraySlice(reader: BodyReader, method: number, array: number): boolean {
+function isArraySlice(reader: BodyReader, method: number): boolean {
 	const at = reader.pc;
 	const isNamed = (pc: number, name: string) => {
 		reader.seek(pc);
@@ -382,7 +418,7 @@ function isArraySlice(reader: BodyReader, method: number, array: number): boolea
 	const isSlice =
 		isNamed(method - 1, "slice") &&
 		(isNamed(method - 2, "prototype")
-			? isOp(method - 3, HirOp.ReadBinding) && bindingOf(reader) === array
+			? isOp(method - 3, HirOp.ReadBinding) && bindingOf(reader) === ARRAY
 			: isOp(method - 2, HirOp.EndArray) && isOp(method - 3, HirOp.Array));
 	reader.seek(at);
 	return isSlice;

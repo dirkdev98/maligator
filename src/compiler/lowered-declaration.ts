@@ -21,6 +21,7 @@ import {
 	canonicalBytes,
 	familyIr,
 	GlobalRead,
+	hasLoop,
 	isDeclaredCell,
 	mayThrow,
 	namedKind,
@@ -53,6 +54,11 @@ export interface LoweredFamily {
 	readonly exported: boolean;
 	/** Initializer flags for half-open source ranges, with the last matching range winning. */
 	readonly initializers: ReadonlyArray<{ start: number; end: number; kind: number }>;
+	/**
+	 * V8 diagnostic spellings by `PositionName` and source offset, undefined when ambiguous. What
+	 * the code of a callback calls has its spelling in the family of that callback.
+	 */
+	readonly names: Readonly<Record<PositionKind, ReadonlyMap<number, string | undefined>>>;
 }
 
 /** All families lowered together, with the source coordinates and identity of their declaration. */
@@ -65,9 +71,11 @@ export interface LoweredDeclaration {
 	readonly start: number;
 	readonly end: number;
 	readonly families: ReadonlyMap<string, LoweredFamily>;
-	readonly local?: ReadonlyMap<string, OptimizedFamily>;
-	/** V8 diagnostic spellings by `PositionName` and source offset, undefined when ambiguous. */
-	readonly names: Readonly<Record<PositionKind, ReadonlyMap<number, string | undefined>>>;
+	/**
+	 * What the optimizer made of the families on their own, as far as that isn't up to the consumer.
+	 * The first call does the work that is left of it.
+	 */
+	readonly local?: () => ReadonlyMap<string, OptimizedFamily>;
 }
 
 type PositionKind = (typeof PositionName)[keyof typeof PositionName];
@@ -105,10 +113,10 @@ export function optimizeFamily(
 	limits: LimitsProfile,
 	lap?: (stage: string) => void,
 ): OptimizedFamily {
-	verifySsa(ir);
+	const dominators = verifySsa(ir);
 	lap?.("verify");
 	const revisits = OptionalRevisits.of(ir, limits);
-	const result = shareVectors(optimize(ir, { revisits }));
+	const result = shareVectors(optimize(ir, { revisits, dominators }));
 	lap?.("optimize");
 	if (result !== ir) {
 		verifySsa(result);
@@ -120,9 +128,7 @@ export function optimizeFamily(
 		revisits: revisits.left,
 		growth,
 		callbackGrowth:
-			ir.vectors.length === 0 && ir.closures.length === 0
-				? growth
-				: growthLimit(ir, limits, true),
+			ir.closures.length === 0 || hasLoop(ir) ? growth : growthLimit(ir, limits, true),
 	};
 }
 
@@ -156,8 +162,9 @@ export function optimizeDeclaration(
 	const optional = new Map<string, OptionalRevisits>();
 	const growth = new Map<string, Growth>();
 	const local = new Map<string, OptimizedFamily>();
+	const known = unit.local?.();
 	for (const [name, { ir }] of unit.families) {
-		const family = unit.local?.get(name) ?? optimizeFamily(ir, limits, lap);
+		const family = known?.get(name) ?? optimizeFamily(ir, limits, lap);
 		local.set(name, family);
 		optimized.set(name, family.ir);
 		optional.set(name, new OptionalRevisits(family.revisits));
@@ -226,14 +233,15 @@ export function optimizeDeclaration(
 	const summaries: Array<LoweredSummary> = [];
 	const positions = new Map<string, PositionTable>();
 	const callSites = new Map<string, CallSites>();
-	for (const [name, { initializers, owner, exported }] of unit.families) {
+	for (const [name, family] of unit.families) {
+		const { owner, exported } = family;
 		const ir = optimized.get(name)!;
 		if (!kept.has(name)) {
 			// Optimization removed every creation site, so the family has nothing to emit.
 			optimized.delete(name);
 			continue;
 		}
-		const table = positionTable(ir, unit, initializers, inputs, callbacks.get(name));
+		const table = positionTable(ir, unit, family, inputs, callbacks.get(name));
 		positions.set(name, table);
 		const calls = described.get(name);
 		if (calls !== undefined) callSites.set(name, calls.sites);
@@ -252,7 +260,7 @@ export function optimizeDeclaration(
 		};
 		const sites = calls?.sites ?? [];
 		const left = { revisits: optional.get(name)!.left, growth: growth.get(name)! };
-		const summary = summarize(
+		const summary: LoweredSummary & { reconstruction?: FamilyReconstruction } = summarize(
 			ir,
 			exported,
 			owner,
@@ -264,21 +272,16 @@ export function optimizeDeclaration(
 			uses,
 			inputs,
 		);
-		summaries.push(
-			beforeVectors === undefined
-				? summary
-				: {
-						...summary,
-						reconstruction: reconstructionOf(
-							ir,
-							beforeVectors.get(name)!,
-							left.revisits,
-							sites,
-							callbackInputs.get(name),
-							uses,
-						),
-					},
-		);
+		if (beforeVectors !== undefined)
+			summary.reconstruction = reconstructionOf(
+				ir,
+				beforeVectors.get(name)!,
+				left.revisits,
+				sites,
+				callbackInputs.get(name),
+				uses,
+			);
+		summaries.push(summary);
 	}
 	return {
 		summaries,
@@ -311,15 +314,17 @@ function reconstructionOf(
 			if (from.length !== vector.length)
 				vectors.push([index, vector.map((binding) => from.indexOf(binding))]);
 		}
+	const orNone = <Item>(items: ReadonlyArray<Item>) =>
+		items.length === 0 ? undefined : items;
 	return {
 		revisits,
-		...(sites.length === 0 ? {} : { sites }),
-		...(callbacks === undefined ? {} : { callbacks }),
-		...(captures.length === 0 ? {} : { captures }),
-		...(vectors.length === 0 ? {} : { vectors }),
-		...(uses.global.length === 0 ? {} : { global: uses.global }),
-		...(uses.intl.length === 0 ? {} : { intl: uses.intl }),
-		...(uses.methods.length === 0 ? {} : { methods: uses.methods }),
+		sites: orNone(sites),
+		callbacks,
+		captures: orNone(captures),
+		vectors: orNone(vectors),
+		global: orNone(uses.global),
+		intl: orNone(uses.intl),
+		methods: orNone(uses.methods),
 	};
 }
 
@@ -362,7 +367,8 @@ export function reconstructFamily(
 	if (family === undefined || reconstruction === undefined) return undefined;
 	const bodies = new Map<string, WithCallbacks & { readonly growth: Growth }>();
 	// The walk joins children before makers, as callback bodies may themselves inline a child.
-	for (const [family, own] of unit.local ?? [])
+	const local = unit.local?.();
+	for (const [family, own] of local ?? [])
 		if (summaries.get(family)?.reconstruction?.callbacks === undefined)
 			bodies.set(family, {
 				ir: own.ir,
@@ -373,7 +379,7 @@ export function reconstructFamily(
 		if (bodies.has(family)) continue;
 		const recorded = summaries.get(family)?.reconstruction?.callbacks;
 		if (recorded === undefined) continue;
-		const own = unit.local?.get(family);
+		const own = local?.get(family);
 		if (own === undefined || recorded.some((child) => !bodies.has(child))) continue;
 		const result = inlineCallbacks(own.ir, (child) => bodies.get(child), {
 			callback: inputs.limits.callback,
@@ -386,7 +392,7 @@ export function reconstructFamily(
 	if (body === undefined) return undefined;
 	const ir = reconstructVectors(body.ir, reconstruction);
 	if (ir === undefined) return undefined;
-	const positions = positionTable(ir, unit, family.initializers, inputs, body.callbacks);
+	const positions = positionTable(ir, unit, family, inputs, body.callbacks);
 	const copy = copyableBody(
 		ir,
 		positions,
@@ -463,7 +469,7 @@ function positionsOf(length: number): Int32Array {
 function positionTable(
 	ir: FamilyIr,
 	unit: LoweredDeclaration,
-	initializers: LoweredFamily["initializers"],
+	{ initializers, names: spellings }: LoweredFamily,
 	{ id, role, lineStarts }: OptimizeDeclarationInputs,
 	callbacks: CallbackPositions | undefined,
 ): PositionTable {
@@ -513,9 +519,7 @@ function positionTable(
 		// The runtime looks up what a callback calls in the callback's own table.
 		if (callback === undefined) {
 			for (const kind of POSITION_KINDS) {
-				const text = named[kind]?.has(position)
-					? unit.names[kind].get(offset)
-					: undefined;
+				const text = named[kind]?.has(position) ? spellings[kind].get(offset) : undefined;
 				if (text !== undefined) names.push({ row: kept.length, kind, text });
 			}
 		} else

@@ -247,9 +247,9 @@ export function traceOfRecords(goal: RunningGoal, source: string): ReadonlyArray
 	});
 	const { declarations } = module;
 	if (isFunction) {
-		const { families, names } = declarations.find(({ name }) => name === "f")!;
+		const { families } = declarations.find(({ name }) => name === "f")!;
 		const { ir } = families.get("f")!;
-		const program = { ir, families, names };
+		const program = { ir, families };
 		return goal === "suspending"
 			? isolated(source, (...values) => evaluated(program, values, inWaiting), waiting)
 			: isolated(source, (...values) => evaluated(program, values));

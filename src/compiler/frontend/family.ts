@@ -2,7 +2,7 @@ import type { CapturedBinding } from "../capture-transport.ts";
 import type { PrivateFunctions } from "../class-emission.ts";
 import type { EvalScopeBinding, EvalScopeLayout } from "../eval-scope.ts";
 import type { FamilyIr } from "../ir.ts";
-import type { LoweredDeclaration, LoweredFamily } from "../lowered-declaration.ts";
+import type { LoweredFamily } from "../lowered-declaration.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import type { CapturedLiteral } from "../ssa.ts";
 import { BodyFlag } from "./hir.ts";
@@ -278,7 +278,7 @@ export interface FamilyProduct {
 	/** The parts of the source that run for a class, in the order in which the code gets to them. */
 	readonly initializers: LoweredFamily["initializers"];
 	/** Names of this family only. Of a position with two different ones nothing says either. */
-	readonly names: LoweredDeclaration["names"];
+	readonly names: LoweredFamily["names"];
 	/** The families that it makes, in the order in which it does. */
 	readonly made: ReadonlyArray<MadeFamily>;
 	/** For the caller to report, in the order of the families. */
@@ -323,14 +323,27 @@ export function isSameHidden(left: HiddenBinding, right: HiddenBinding): boolean
 	return left.place === right.place && isSameBinding(left.binding, right.binding);
 }
 
+/** How many bindings a look at each other one still is less work for than a map of them. */
+const FEW_CAPTURES = 16;
+
 /** Collects bindings in the order in which they come first. */
 class CaptureList {
-	readonly #found = new Map<string, CapturedBinding>();
+	readonly #found: Array<CapturedBinding> = [];
+	#names: Set<string> | undefined;
 
 	add(binding: CapturedBinding | undefined): void {
 		if (binding === undefined) return;
-		const name = `${binding.owner}\0${binding.key}`;
-		if (!this.#found.has(name)) this.#found.set(name, binding);
+		const found = this.#found;
+		if (found.length < FEW_CAPTURES) {
+			for (const each of found)
+				if (each === binding || isSameBinding(each, binding)) return;
+		} else {
+			const nameOf = ({ owner, key }: CapturedBinding) => `${owner}\0${key}`;
+			this.#names ??= new Set(found.map(nameOf));
+			const { size } = this.#names;
+			if (this.#names.add(nameOf(binding)).size === size) return;
+		}
+		found.push(binding);
 	}
 
 	addHidden(hidden: HiddenBinding | undefined): void {
@@ -378,7 +391,7 @@ class CaptureList {
 	}
 
 	finish(): ReadonlyArray<CapturedBinding> {
-		return this.#found.size === 0 ? NO_CAPTURES : [...this.#found.values()];
+		return this.#found.length === 0 ? NO_CAPTURES : this.#found;
 	}
 }
 
@@ -388,7 +401,8 @@ class CaptureList {
  * HIR of that uses, itself or in a function in it, so nothing is held that nothing reads.
  */
 export function capturesOf(
-	made: Omit<FamilyInterface, "captures">,
+	made: CodeSurroundings &
+		Pick<FamilyInterface, "invocation" | "member" | "callerEnvironment">,
 ): ReadonlyArray<CapturedBinding> {
 	const { answers, privates, invocation, member, callerEnvironment } = made;
 	if (

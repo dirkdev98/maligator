@@ -239,12 +239,9 @@ function projectFunction(
 	sites: ReadonlyMap<number, ModuleRequireSite> | undefined,
 	done: ReadonlyMap<FunctionHir, FunctionHir>,
 ): FunctionHir {
-	const functions = written.functions.map((each) => done.get(each)!);
-	if (
-		sites === undefined &&
-		functions.every((each, index) => each === written.functions[index])
-	)
+	if (sites === undefined && written.functions.every((each) => done.get(each) === each))
 		return written;
+	const functions = written.functions.map((each) => done.get(each)!);
 	const { body } = requireReader(written.body, names, sites);
 	return { ...written, body: withUses(body, functions, names), functions };
 }

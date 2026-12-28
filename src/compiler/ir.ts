@@ -1644,7 +1644,8 @@ function routeEdges(draft: Draft, start: number): number {
 	return routes;
 }
 
-const FAMILY_OPCODE_FLAGS = new Uint8Array(LAST_OP + 1);
+/** Per opcode: the `FamilyFlag` that says a family has one. */
+export const FAMILY_OPCODE_FLAGS = new Uint8Array(LAST_OP + 1);
 FAMILY_OPCODE_FLAGS[Op.Phi] = FamilyFlag.phis;
 FAMILY_OPCODE_FLAGS[Op.Check] = FAMILY_OPCODE_FLAGS[Op.Exception] = FamilyFlag.handlers;
 FAMILY_OPCODE_FLAGS[Op.Await] = FamilyFlag.await;
@@ -1766,8 +1767,6 @@ export function layOut(
 	let flags = 0;
 	let phiArguments = 0;
 	let closureSites = 0;
-	let block = 0;
-	let blockEnd = blockStart[1]!;
 	// Only the callees and constants the laid-out operations still name stay in their
 	// tables: emission resolves every entry through facts, and a summary lists only
 	// the reads and calls of operations, so an entry left behind by code that turned
@@ -1791,9 +1790,7 @@ export function layOut(
 			operand = passInputs(name, draft, target, edge, replace, outOperands, operand);
 			outC[at] = operand - outB[at]!;
 			phiArguments += outC[at]!;
-			if (outA[at]! <= block) flags |= FamilyFlag.loop;
-			block++;
-			blockEnd = blockStart[block + 1]!;
+			if (blockStart[outA[at]!]! <= at) flags |= FamilyFlag.loop;
 			outPosition[at] =
 				rows[(routes[route + RouteRow.branch]! << Row.shift) + Row.position]!;
 			continue;
@@ -1802,7 +1799,6 @@ export function layOut(
 		const code = rows[row]!;
 		outOp[at] = code;
 		flags |= FAMILY_OPCODE_FLAGS[code]!;
-		if (code === Op.Closure) closureSites++;
 		outPosition[at] = rows[row + Row.position]!;
 		// Its fields hold what the draft needs to know of it.
 		if (code === Op.Phi) continue;
@@ -1828,6 +1824,8 @@ export function layOut(
 		if (code === Op.Jump) {
 			a = blockRows[a * BlockRow.size + BlockRow.index]!;
 			phiArguments += c;
+			// A block that starts up to here is this one or comes before it.
+			if (blockStart[a]! <= at) flags |= FamilyFlag.loop;
 		} else if (code === Op.Branch || code === Op.Check) {
 			const truthy = rows[row + Row.next]!;
 			const falsy = rows[row + Row.forward]!;
@@ -1839,7 +1837,9 @@ export function layOut(
 				falsy === 0
 					? blockRows[c * BlockRow.size + BlockRow.index]!
 					: routes[(falsy - 1) * RouteRow.size + RouteRow.index]!;
-		} else if (namesCallee(code)) {
+			if (blockStart[b]! <= at || blockStart[c]! <= at) flags |= FamilyFlag.loop;
+		} else if (code === Op.Closure) closureSites++;
+		else if (namesCallee(code)) {
 			if (named[a] === NONE) named[a] = callees.push(tables.callees[a]!) - 1;
 			a = named[a]!;
 		} else if (code === Op.ConstantRead) {
@@ -1851,11 +1851,6 @@ export function layOut(
 		outA[at] = a;
 		outB[at] = b;
 		outC[at] = c;
-		if (at + 1 === blockEnd) {
-			if (isBackEdge(code, a, b, c, block)) flags |= FamilyFlag.loop;
-			block++;
-			blockEnd = blockStart[block + 1]!;
-		}
 	}
 	const body = {
 		length,
@@ -1887,24 +1882,34 @@ function placeOf(
 	replace: ((value: number) => number) | undefined,
 ): number {
 	const found = replace === undefined ? value : replace(value);
-	const { rows } = draft;
+	const place =
+		found >>> 0 < draft.length ? draft.rows[(found << Row.shift) + Row.index]! : NONE;
+	return place < 0 ? placeOfForwarded(name, draft, found, value) : place;
+}
+
+/**
+ * The same for a phi of a builder that something stands for. Those can make a chain, which is
+ * only followed for a value that is still used, and once, as the phis on it get the number too.
+ */
+function placeOfForwarded(
+	name: string,
+	{ rows, length }: Draft,
+	found: number,
+	value: number,
+): number {
 	const row = found << Row.shift;
-	let place = found >>> 0 < draft.length ? rows[row + Row.index]! : NONE;
-	if (place === NONE && found >>> 0 < draft.length && rows[row] === Op.Phi) {
-		// A builder can leave forwarding chains until packing. Only surviving
-		// operands need their final indices, and subsequent reads reuse the index.
+	let place: number = NONE;
+	if (found >>> 0 < length && rows[row] === Op.Phi)
 		for (let at = row; rows[at + Row.forward] !== 0;) {
 			at = (rows[at + Row.forward]! - 1) << Row.shift;
 			place = rows[at + Row.index]!;
 			if (place !== NONE || rows[at] !== Op.Phi) break;
 		}
-		if (place !== NONE)
-			for (let at = row; rows[at + Row.index] === NONE;) {
-				rows[at + Row.index] = place;
-				at = (rows[at + Row.forward]! - 1) << Row.shift;
-			}
-	}
 	if (place < 0) throw new Error(`${name}: operand v${value} is not laid out`);
+	for (let at = row; rows[at + Row.index] === NONE;) {
+		rows[at + Row.index] = place;
+		at = (rows[at + Row.forward]! - 1) << Row.shift;
+	}
 	return place;
 }
 
@@ -1991,13 +1996,12 @@ function measureFamily({ op, a, b, c, blocks, blockStart }: FamilyColumns): Fami
 	let flags = 0;
 	let phiArguments = 0;
 	let closureSites = 0;
+	for (const code of op) {
+		flags |= FAMILY_OPCODE_FLAGS[code]!;
+		if (code === Op.Closure) closureSites++;
+	}
 	for (let block = 0; block < blocks; block++) {
 		const last = blockStart[block + 1]! - 1;
-		for (let index = blockStart[block]!; index <= last; index++) {
-			const code = op[index]!;
-			flags |= FAMILY_OPCODE_FLAGS[code]!;
-			if (code === Op.Closure) closureSites++;
-		}
 		const code = op[last]!;
 		if (code === Op.Jump) phiArguments += c[last]!;
 		if (isBackEdge(code, a[last]!, b[last]!, c[last]!, block)) flags |= FamilyFlag.loop;
@@ -2006,8 +2010,94 @@ function measureFamily({ op, a, b, c, blocks, blockStart }: FamilyColumns): Fami
 }
 
 /**
- * Keeps one object shape for the columns every pass reads. A rewrite can supply the
- * previous facts if its changes preserve opcode presence, control edges and phi arguments.
+ * The one shape of the objects whose columns every pass reads. It's a class and not an
+ * object literal because of where V8 allocates it. Most families live long while a module is
+ * lowered, after which V8 puts everything that such a literal makes straight into the old
+ * heap. The versions that a later rewrite replaces would then keep their columns until a full
+ * collection. V8 doesn't do so for `new`.
+ */
+class Family implements FamilyIr {
+	declare readonly name: FamilyIr["name"];
+	declare readonly kind: FamilyIr["kind"];
+	declare readonly params: FamilyIr["params"];
+	declare readonly functionName: FamilyIr["functionName"];
+	declare readonly functionLength: FamilyIr["functionLength"];
+	declare readonly constructible: FamilyIr["constructible"];
+	declare readonly classConstructor: FamilyIr["classConstructor"];
+	declare readonly async: FamilyIr["async"];
+	declare readonly generator: FamilyIr["generator"];
+	declare readonly sloppy: FamilyIr["sloppy"];
+	declare readonly fixedBuiltins: FamilyIr["fixedBuiltins"];
+	declare readonly moduleEntry: FamilyIr["moduleEntry"];
+	declare readonly entry: FamilyIr["entry"];
+	declare readonly signature: FamilyIr["signature"];
+	declare readonly flags: FamilyIr["flags"];
+	declare readonly phiArguments: FamilyIr["phiArguments"];
+	declare readonly closureSites: FamilyIr["closureSites"];
+	declare readonly length: FamilyIr["length"];
+	declare readonly op: FamilyIr["op"];
+	declare readonly a: FamilyIr["a"];
+	declare readonly b: FamilyIr["b"];
+	declare readonly c: FamilyIr["c"];
+	declare readonly position: FamilyIr["position"];
+	declare readonly blocks: FamilyIr["blocks"];
+	declare readonly blockStart: FamilyIr["blockStart"];
+	declare readonly operands: FamilyIr["operands"];
+	declare readonly constants: FamilyIr["constants"];
+	declare readonly callees: FamilyIr["callees"];
+	declare readonly bindings: FamilyIr["bindings"];
+	declare readonly closures: FamilyIr["closures"];
+	declare readonly vectors: FamilyIr["vectors"];
+	declare readonly constantRefs: FamilyIr["constantRefs"];
+	declare readonly names: FamilyIr["names"];
+	declare readonly literals: FamilyIr["literals"];
+
+	constructor(
+		header: FamilyHeader,
+		body: FamilyColumns,
+		facts: FamilyFacts,
+		isSloppy: boolean,
+	) {
+		this.name = header.name;
+		this.kind = header.kind;
+		this.params = header.params;
+		this.functionName = header.functionName;
+		this.functionLength = header.functionLength;
+		this.constructible = header.constructible;
+		this.classConstructor = header.classConstructor;
+		this.async = header.async === true;
+		this.generator = header.generator === true;
+		this.sloppy = isSloppy;
+		this.fixedBuiltins = header.fixedBuiltins === true;
+		this.moduleEntry = header.moduleEntry === true;
+		this.entry = header.entry;
+		this.signature = header.signature;
+		this.flags = facts.flags;
+		this.phiArguments = facts.phiArguments;
+		this.closureSites = facts.closureSites;
+		this.length = body.length;
+		this.op = body.op;
+		this.a = body.a;
+		this.b = body.b;
+		this.c = body.c;
+		this.position = body.position;
+		this.blocks = body.blocks;
+		this.blockStart = body.blockStart;
+		this.operands = body.operands;
+		this.constants = body.constants;
+		this.callees = body.callees;
+		this.bindings = body.bindings;
+		this.closures = body.closures;
+		this.vectors = body.vectors;
+		this.constantRefs = body.constantRefs;
+		this.names = body.names;
+		this.literals = body.literals;
+	}
+}
+
+/**
+ * Makes every `FamilyIr`. A rewrite can supply the previous facts if its changes preserve
+ * opcode presence, control edges and phi arguments.
  */
 export function familyIr(
 	header: FamilyHeader,
@@ -2015,91 +2105,7 @@ export function familyIr(
 	facts = measureFamily(body),
 	isSloppy = header.sloppy === true,
 ): FamilyIr {
-	return {
-		name: header.name,
-		kind: header.kind,
-		params: header.params,
-		functionName: header.functionName,
-		functionLength: header.functionLength,
-		constructible: header.constructible,
-		classConstructor: header.classConstructor,
-		async: header.async === true,
-		generator: header.generator === true,
-		sloppy: isSloppy,
-		fixedBuiltins: header.fixedBuiltins === true,
-		moduleEntry: header.moduleEntry === true,
-		entry: header.entry,
-		signature: header.signature,
-		flags: facts.flags,
-		phiArguments: facts.phiArguments,
-		closureSites: facts.closureSites,
-		length: body.length,
-		op: body.op,
-		a: body.a,
-		b: body.b,
-		c: body.c,
-		position: body.position,
-		blocks: body.blocks,
-		blockStart: body.blockStart,
-		operands: body.operands,
-		constants: body.constants,
-		callees: body.callees,
-		bindings: body.bindings,
-		closures: body.closures,
-		vectors: body.vectors,
-		constantRefs: body.constantRefs,
-		names: body.names,
-		literals: body.literals,
-	};
-}
-
-/**
- * Whether two revisions of one family are the same but for their headers, which it leaves
- * to the caller. Table entries that are equal but not identical count as a difference.
- */
-export function sameBody(one: FamilyIr, other: FamilyIr): boolean {
-	return (
-		one.length === other.length &&
-		one.blocks === other.blocks &&
-		one.flags === other.flags &&
-		one.phiArguments === other.phiArguments &&
-		one.closureSites === other.closureSites &&
-		sameIntegers(one.op, other.op) &&
-		sameIntegers(one.a, other.a) &&
-		sameIntegers(one.b, other.b) &&
-		sameIntegers(one.c, other.c) &&
-		sameIntegers(one.position, other.position) &&
-		sameIntegers(one.blockStart, other.blockStart) &&
-		sameIntegers(one.operands, other.operands) &&
-		sameEntries(one.constants, other.constants) &&
-		sameEntries(one.callees, other.callees) &&
-		sameEntries(one.bindings, other.bindings) &&
-		sameEntries(one.closures, other.closures) &&
-		sameEntries(one.vectors, other.vectors) &&
-		sameEntries(one.constantRefs, other.constantRefs) &&
-		sameEntries(one.names, other.names) &&
-		sameEntries(one.literals, other.literals)
-	);
-}
-
-/** Apart from `sameEntries`, whose loop is slow for the many kinds of arrays it sees. */
-function sameIntegers<Column extends Int32Array | Uint8Array>(
-	one: Column,
-	other: Column,
-): boolean {
-	const { length } = one;
-	if (length !== other.length) return false;
-	for (let index = 0; index < length; index++)
-		if (one[index] !== other[index]) return false;
-	return true;
-}
-
-/** Compares with `Object.is`, since 0 and -0 are different constants and NaN is one. */
-function sameEntries<Entry>(one: ArrayLike<Entry>, other: ArrayLike<Entry>): boolean {
-	if (one.length !== other.length) return false;
-	for (let index = 0; index < one.length; index++)
-		if (!Object.is(one[index], other[index])) return false;
-	return true;
+	return new Family(header, body, facts, isSloppy);
 }
 
 /** What a block that the graph was read with passes to a phi, or `NONE` if it doesn't jump there. */
@@ -2272,10 +2278,14 @@ export function canonicalBytes(
 		}
 	}
 	const encodedText = TEXT_ENCODER.encode(JSON.stringify(text));
-	const columns = [ir.op, ir.a, ir.b, ir.c, ir.blockStart, ir.operands];
+	const { constants } = ir;
+	const columns = [ir.a, ir.b, ir.c, ir.blockStart, ir.operands];
 	let size = 1 + words.length;
 	for (const column of columns) size += column.length;
-	const bytes = new Uint8Array(size * 4 + ir.constants.byteLength + encodedText.length);
+	const constantsAt = size * 4;
+	const operationsAt = constantsAt + constants.byteLength;
+	const textAt = operationsAt + ir.length;
+	const bytes = new Uint8Array(textAt + encodedText.length);
 	const body = new Int32Array(bytes.buffer, 0, size);
 	body[0] = words.length;
 	body.set(words, 1);
@@ -2284,10 +2294,19 @@ export function canonicalBytes(
 		body.set(column, at);
 		at += column.length;
 	}
-	const constants = new DataView(bytes.buffer, size * 4);
-	for (const [index, constant] of ir.constants.entries())
-		constants.setBigUint64(index * 8, doubleBits(constant), true);
-	bytes.set(encodedText, size * 4 + ir.constants.byteLength);
+	bytes.set(
+		new Uint8Array(constants.buffer, constants.byteOffset, constants.byteLength),
+		constantsAt,
+	);
+	for (let index = 0; index < constants.length; index++)
+		if (Number.isNaN(constants[index]!))
+			new DataView(bytes.buffer).setBigUint64(
+				constantsAt + index * 8,
+				doubleBits(NaN),
+				true,
+			);
+	bytes.set(ir.op, operationsAt);
+	bytes.set(encodedText, textAt);
 	return bytes;
 }
 

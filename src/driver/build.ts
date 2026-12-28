@@ -4312,6 +4312,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	async #drain(): Promise<void> {
 		for (;;) {
 			await this.#settle();
+			// Cancelling fails the jobs that share their families, which isn't what went wrong.
+			if (this.#c.session.cancelled) this.#stopIfStale();
 			this.#rethrow();
 			this.#stopIfStale();
 			if (this.#base === undefined && this.#constants === undefined) {

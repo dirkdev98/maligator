@@ -342,6 +342,39 @@ function mapColumns(
 	};
 }
 
+/** The size of the columns that `mapColumns` maps. */
+function bytesToCopy(answers: Answers, taken: Answers): number {
+	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
+	const { types, speculativeTypes, repeats } = answers;
+	let bytes = 0;
+	if (phis !== undefined && phis !== taken.phis) bytes += phiBytes(phis);
+	if (uses !== undefined && uses !== taken.uses)
+		bytes += uses.userStart.byteLength + uses.users.byteLength;
+	if (takers !== undefined && takers !== taken.takers)
+		bytes +=
+			takers.takerStart.byteLength +
+			takers.takers.byteLength +
+			takers.takerJumps.byteLength;
+	if (blocks !== undefined && blocks !== taken.blocks) bytes += blocks.byteLength;
+	if (predecessors !== undefined && predecessors !== taken.predecessors)
+		bytes +=
+			predecessors.predecessorStart.byteLength + predecessors.predecessors.byteLength;
+	if (dominators !== undefined && dominators !== taken.dominators)
+		bytes += dominators.start.byteLength + dominators.end.byteLength;
+	if (loopChecks !== undefined && loopChecks !== taken.loopChecks)
+		bytes +=
+			loopChecks.proofOf.byteLength +
+			loopChecks.header.byteLength +
+			loopChecks.receiver.byteLength +
+			loopChecks.limit.byteLength +
+			loopChecks.extra.byteLength;
+	if (types !== undefined && types !== taken.types) bytes += types.kinds.byteLength;
+	if (speculativeTypes !== undefined && speculativeTypes !== taken.speculativeTypes)
+		bytes += speculativeTypes.kinds.byteLength;
+	if (repeats !== undefined && repeats !== taken.repeats) bytes += repeats.byteLength;
+	return bytes;
+}
+
 /**
  * Keeps `answers` for the next consumer of `ir`. What is in `taken`, which an earlier
  * consumer handed over, is off the worker's buffer already. Each other column is copied
@@ -350,15 +383,12 @@ function mapColumns(
  * buffer, so taking the answers of one gives back all that they were charged for.
  */
 function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
-	let copied = 0;
-	const measure = <Column extends Int32Array | Uint8Array>(view: Column): Column => {
-		copied += view.byteLength;
-		return view;
-	};
-	mapColumns(answers, taken.answers, measure, measure);
-	const retainsTaken = ANSWER_KEYS.some(
-		(key) => answers[key] !== undefined && answers[key] === taken.answers[key],
-	);
+	const copied = bytesToCopy(answers, taken.answers);
+	const retainsTaken =
+		taken.bytes > 0 &&
+		ANSWER_KEYS.some(
+			(key) => answers[key] !== undefined && answers[key] === taken.answers[key],
+		);
 	const bytes = copied + (retainsTaken ? taken.bytes : 0);
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
@@ -539,15 +569,18 @@ export class FamilyAnalysis {
 	/**
 	 * Starts on `ir`, with the answers an earlier consumer handed over. Whatever
 	 * analysis is still live on this worker ends. That is how a consumer that threw
-	 * gives up its views, so no consumer has to catch.
+	 * gives up its views, so no consumer has to catch. `dominators` is the tree of `ir` if
+	 * its verifier just made that, whose columns only have to last as long as this analysis.
 	 */
 	static begin(
 		ir: FamilyIr,
 		consumer: AnalysisConsumer,
 		revisits?: OptionalRevisits,
+		dominators?: DominatorTree,
 	): FamilyAnalysis {
 		if (live !== undefined) live.#end("cancelled");
 		live = new FamilyAnalysis(ir, consumer, revisits, takeWaiting(ir), undefined);
+		live.#answers.dominators ??= dominators;
 		return live;
 	}
 
@@ -560,13 +593,6 @@ export class FamilyAnalysis {
 		const kept = retained(taken.answers, reason);
 		recordInvalidation(taken.answers, kept, reason);
 		wait(to, kept, taken);
-	}
-
-	/** Makes a verifier's dominator tree available once the family has passed verification. */
-	static keepVerifiedDominators(ir: FamilyIr, tree: DominatorTree): void {
-		count(counters?.indexBuilds, "dominators");
-		const taken = takeWaiting(ir);
-		wait(ir, { ...taken.answers, dominators: tree }, taken);
 	}
 
 	/**
@@ -684,7 +710,7 @@ export class FamilyAnalysis {
 	}
 
 	get phis(): PhiIndex {
-		this.#requested("phis", this.#answers.phis);
+		if (this.#diary !== undefined) this.#requested("phis", this.#answers.phis);
 		if (lacksFamilyFlag(this.ir, FamilyFlag.phis)) {
 			this.#assertLive();
 			return NO_PHIS;
@@ -705,7 +731,7 @@ export class FamilyAnalysis {
 	}
 
 	get uses(): UseIndex {
-		this.#requested("uses", this.#answers.uses);
+		if (this.#diary !== undefined) this.#requested("uses", this.#answers.uses);
 		if (this.#answers.uses === undefined) {
 			this.#begin("uses");
 			const uses = indexUses(this.ir, buffer);
@@ -720,7 +746,7 @@ export class FamilyAnalysis {
 	}
 
 	get takers(): TakerIndex {
-		this.#requested("takers", this.#answers.takers);
+		if (this.#diary !== undefined) this.#requested("takers", this.#answers.takers);
 		if (this.#answers.takers === undefined) {
 			this.#begin("takers");
 			const { phis } = this;
@@ -739,7 +765,7 @@ export class FamilyAnalysis {
 
 	/** The block of each operation. */
 	get blockOf(): Int32Array {
-		this.#requested("blocks", this.#answers.blocks);
+		if (this.#diary !== undefined) this.#requested("blocks", this.#answers.blocks);
 		if (this.#answers.blocks === undefined) {
 			this.#begin("blocks");
 			this.#answers.blocks = blockOf(this.ir, buffer);
@@ -749,7 +775,8 @@ export class FamilyAnalysis {
 	}
 
 	get predecessors(): PredecessorIndex {
-		this.#requested("predecessors", this.#answers.predecessors);
+		if (this.#diary !== undefined)
+			this.#requested("predecessors", this.#answers.predecessors);
 		if (this.#answers.predecessors === undefined) {
 			this.#begin("predecessors");
 			const found = indexPredecessors(this.ir, buffer);
@@ -764,7 +791,8 @@ export class FamilyAnalysis {
 	}
 
 	get dominators(): DominatorTree {
-		this.#requested("dominators", this.#answers.dominators);
+		if (this.#diary !== undefined)
+			this.#requested("dominators", this.#answers.dominators);
 		if (this.#answers.dominators === undefined) {
 			this.#begin("dominators");
 			const tree = dominatorTree(this.ir, buffer);
@@ -778,7 +806,7 @@ export class FamilyAnalysis {
 
 	/** Per block: 1 when a loop may run it again. */
 	get repeats(): Uint8Array {
-		this.#requested("repeats", this.#answers.repeats);
+		if (this.#diary !== undefined) this.#requested("repeats", this.#answers.repeats);
 		if (this.#answers.repeats === undefined) {
 			this.#begin("repeats");
 			const repeats = repeatedBlocks(this, buffer);
@@ -790,7 +818,8 @@ export class FamilyAnalysis {
 
 	/** Which checks of element accesses a guard before their loop can answer. */
 	get loopChecks(): LoopChecks {
-		this.#requested("loopChecks", this.#answers.loopChecks);
+		if (this.#diary !== undefined)
+			this.#requested("loopChecks", this.#answers.loopChecks);
 		if (this.#answers.loopChecks === undefined) {
 			this.#begin("loopChecks");
 			const before = buffer.bytes;
@@ -807,7 +836,7 @@ export class FamilyAnalysis {
 
 	/** `inferTypes` without assumptions. */
 	get types(): Uint8Array {
-		this.#requested("types", this.#answers.types);
+		if (this.#diary !== undefined) this.#requested("types", this.#answers.types);
 		return (this.#answers.types ??= this.#solve("types", false)).kinds;
 	}
 
@@ -815,7 +844,8 @@ export class FamilyAnalysis {
 	get speculativeTypes(): Uint8Array {
 		// Without a guess to assume, both questions have one answer.
 		if (!guessesResults(this.ir)) return this.types;
-		this.#requested("speculativeTypes", this.#answers.speculativeTypes);
+		if (this.#diary !== undefined)
+			this.#requested("speculativeTypes", this.#answers.speculativeTypes);
 		return (this.#answers.speculativeTypes ??= this.#solve("speculativeTypes", true))
 			.kinds;
 	}
@@ -842,9 +872,9 @@ export class FamilyAnalysis {
 		return { kinds, revisits: work.revisits };
 	}
 
+	/** Counts a request. For a diary only, as the passes ask in their hottest loops. */
 	#requested(question: Question, found: unknown): void {
-		if (this.#diary === undefined) return;
-		this.#diary.questions[question].requests++;
+		this.#diary!.questions[question].requests++;
 		if (found !== undefined) count(counters?.reused, question);
 	}
 

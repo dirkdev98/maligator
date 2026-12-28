@@ -21,21 +21,13 @@ import { Consumers } from "./outer-uses.ts";
 export type TailCalls = ReadonlyMap<number, number>;
 
 /**
- * The tail calls of a strict function that is an expression, or undefined if it has none. `isSelf`
- * says whether the binding that a use has for its operand always is the function itself.
+ * The tail calls in the code of `reader`, or undefined if it has none. `isSelf` says whether the
+ * binding that a use has for its operand always is the function itself.
  */
 function tailCalls(
-	written: FunctionHir,
-	names: NameTable,
+	reader: BodyReader,
 	isSelf: (operand: number) => boolean,
 ): TailCalls | undefined {
-	const reader = new BodyReader(written.body, names);
-	// What it reads of its call has to stay that of the first one. An arrow function has none.
-	const flags = reader.header(Header.flags);
-	const readsCall =
-		(flags & BodyFlag.arrow) === 0 &&
-		(flags & (INVOCATION_FLAGS | BodyFlag.arguments)) !== 0;
-	if (readsCall || !mayCallItself(reader, isSelf)) return undefined;
 	/** By the index of a call of the function: where it has the name of that. */
 	const calls = new Map<number, number>();
 	/** By the operation that ends a region of a value: the one that starts it. */
@@ -116,8 +108,18 @@ export function selfTails(
 ): TailCalls | undefined {
 	const flags = written.body[Header.flags]!;
 	if ((flags & BodyFlag.strict) === 0 || (flags & NEEDS_CALL) !== 0) return undefined;
+	// What it reads of its call has to stay that of the first one. An arrow function has none.
+	if (
+		(flags & BodyFlag.arrow) === 0 &&
+		(flags & (INVOCATION_FLAGS | BodyFlag.arguments)) !== 0
+	)
+		return undefined;
 	const reader = new BodyReader(written.body, names);
-	return tailCalls(written, names, (operand) =>
+	// A function without itself for one of its bindings needs no look at its code.
+	const own = reader.header(Header.locals) - 1;
+	const hasOwnName = own >= 0 && reader.localKind(own) === LocalKind.self;
+	if (!hasOwnName && self?.slot === undefined) return undefined;
+	return tailCalls(reader, (operand) =>
 		operand < 0 ? ~operand === self?.slot : reader.localKind(operand) === LocalKind.self,
 	);
 }
@@ -152,16 +154,4 @@ export function isOnlyTail(
 			return false;
 	}
 	return true;
-}
-
-/** Whether the function has itself for one of its bindings, which saves the look at its code. */
-function mayCallItself(
-	reader: BodyReader,
-	isSelf: (operand: number) => boolean,
-): boolean {
-	const locals = reader.header(Header.locals);
-	if (locals > 0 && reader.localKind(locals - 1) === LocalKind.self) return true;
-	for (let slot = 0; slot < reader.header(Header.outers); slot++)
-		if (isSelf(~slot)) return true;
-	return false;
 }

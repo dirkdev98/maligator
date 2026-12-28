@@ -40,6 +40,7 @@ import type {
 	LoweredDeclaration,
 	LoweredFamily,
 	OptimizeDeclarationInputs,
+	OptimizedFamily,
 } from "../lowered-declaration.ts";
 import {
 	emitCommonJSBody,
@@ -149,7 +150,8 @@ type LoweredUnit = LoweredFunction & Pick<LoweredDeclaration, "local">;
 
 interface PendingDeclaration {
 	readonly walk: FamilyWalk;
-	finish(ordered?: boolean): LoweredUnit | undefined;
+	/** Joins its families, or reports what is wrong with them. */
+	finish(): LoweredUnit | undefined;
 }
 
 interface Unit extends ModuleOutlineUnit {
@@ -198,6 +200,11 @@ const encoder = new TextEncoder();
 /** What a module has that gives a worker a file without `import.meta`. */
 const WORKER_BASES = ["worker_threads", "__dirname", "__filename"];
 const NO_NAMES: ReadonlyMap<number, string> = new Map();
+const NO_SPELLINGS: LoweredFamily["names"] = {
+	[PositionName.called]: NO_NAMES,
+	[PositionName.iterated]: NO_NAMES,
+	[PositionName.private]: NO_NAMES,
+};
 const NO_MENTIONS: Mentions = { names: [], directEval: false };
 
 /**
@@ -1488,10 +1495,25 @@ export function lowerModule(
 	}> = [];
 	let sharedContext: ModuleContext | undefined;
 	if (batches === undefined) {
-		const lowered = pending.map((unit) => lowerUnit(unit, undefined, true));
-		return finishModule(lowered.filter((declaration) => declaration !== undefined));
+		const lowered: Array<LoweredDeclaration> = [];
+		for (const unit of pending) {
+			const prepared = unit.run();
+			if ("walk" in prepared) runPendingFamilies(prepared.walk);
+			join(unit, prepared, lowered);
+		}
+		return finishModule(lowered);
 	}
 	return lowerTogether(batches);
+
+	/** Adds a declaration to `lowered`, unless something is wrong with it. */
+	function join(
+		unit: Unit,
+		prepared: LoweredUnit | PendingDeclaration,
+		lowered: Array<LoweredDeclaration>,
+	): void {
+		const result = "walk" in prepared ? prepared.finish() : prepared;
+		if (result !== undefined) lowered.push(describe(unit, result));
+	}
 
 	async function lowerTogether(batches: FamilyBatches): Promise<LoweredModule> {
 		const prepared: Array<LoweredUnit | PendingDeclaration> = [];
@@ -1505,10 +1527,8 @@ export function lowerModule(
 		await runFamilyBatches(walks, batches);
 		batches.check();
 		const lowered: Array<LoweredDeclaration> = [];
-		for (const [index, declaration] of prepared.entries()) {
-			const result = "walk" in declaration ? declaration.finish(true) : declaration;
-			if (result !== undefined) lowered.push(describe(pending[index]!, result));
-		}
+		for (const [index, declaration] of prepared.entries())
+			join(pending[index]!, declaration, lowered);
 		return finishModule(lowered);
 	}
 
@@ -1536,6 +1556,7 @@ export function lowerModule(
 					)
 				)
 					return undefined;
+				declaration.local?.();
 				const current = records.get(declaration.name);
 				if (current?.size !== declaration.families.size) return undefined;
 				for (const [name, { product, optimized }] of current) {
@@ -1980,8 +2001,9 @@ export function lowerModule(
 		);
 		return {
 			walk,
-			finish(ordered) {
-				const { products, optimized, records: kept, failures } = walk.result(ordered);
+			finish() {
+				const { products } = walk;
+				const failures = walk.failures();
 				if (failures !== undefined) {
 					for (const [family, { origin, error }] of failures) {
 						if (error instanceof VerificationError)
@@ -2003,12 +2025,26 @@ export function lowerModule(
 					}
 					return undefined;
 				}
-				if (kept.size > 0) records.set(name, kept);
 				for (const {
 					work: { families },
 				} of products.values())
 					work.families += families;
-				return { ...joinFamilies(products, where), local: optimized };
+				const { families } = joinFamilies(products, where);
+				walk.forget();
+				let optimized: ReadonlyMap<string, OptimizedFamily> | undefined;
+				return {
+					families,
+					local() {
+						if (optimized !== undefined) return optimized;
+						const result = walk.result();
+						for (const [family, { origin, error }] of walk.failures() ?? [])
+							if (error instanceof VerificationError)
+								verification.push({ origin, family, error });
+						checkLowering();
+						if (result.records.size > 0) records.set(name, result.records);
+						return (optimized = result.optimized);
+					},
+				};
 			},
 		};
 	}
@@ -2069,8 +2105,9 @@ export function lowerModule(
 			owner: null,
 			exported: false,
 			initializers: [],
+			names: NO_SPELLINGS,
 		});
-		return { families, names: [NO_NAMES, NO_NAMES, NO_NAMES] };
+		return { families };
 	}
 
 	/** What the source does wrong comes before a failed check of the compiler, which can follow from it. */
@@ -2094,25 +2131,15 @@ export function lowerModule(
 		}
 	}
 
-	function lowerUnit(unit: Unit, only?: FamilyWalkOptions["only"]): LoweredDeclaration;
-	function lowerUnit(
-		unit: Unit,
-		only: undefined,
-		deferErrors: true,
-	): LoweredDeclaration | undefined;
-	function lowerUnit(
-		unit: Unit,
-		only?: FamilyWalkOptions["only"],
-		deferErrors?: true,
-	): LoweredDeclaration | undefined {
+	function lowerUnit(unit: Unit, only?: FamilyWalkOptions["only"]): LoweredDeclaration {
 		const prepared = unit.run(only);
 		let record: LoweredUnit | undefined;
 		if ("walk" in prepared) {
 			runPendingFamilies(prepared.walk);
 			record = prepared.finish();
 		} else record = prepared;
-		if (!deferErrors) checkLowering();
-		return record === undefined ? undefined : describe(unit, record);
+		checkLowering();
+		return describe(unit, record!);
 	}
 
 	function describe(unit: Unit, record: LoweredUnit): LoweredDeclaration {
@@ -2134,11 +2161,6 @@ export function lowerModule(
 			end,
 			families: record.families,
 			...(record.local === undefined ? {} : { local: record.local }),
-			names: {
-				[PositionName.called]: record.names[PositionName.called],
-				[PositionName.iterated]: record.names[PositionName.iterated],
-				[PositionName.private]: record.names[PositionName.private],
-			},
 		};
 	}
 

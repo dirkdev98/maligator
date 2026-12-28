@@ -92,8 +92,8 @@ test("a declaration is the same, whichever of the families that can be lowered g
 	const [last, first] = [takeLast, takeFirst].map((pick) => {
 		const shelf = declared(SHELF);
 		const { products } = loweredBy(shelf, pick);
-		const { families, names } = joinFamilies(products, shelf.placement);
-		return { families: [...families], names, rejected: shelf.rejected };
+		const { families } = joinFamilies(products, shelf.placement);
+		return { families: [...families], rejected: shelf.rejected };
 	});
 	expect(last!.rejected).toHaveLength(2);
 	expect(first).toStrictEqual(last);

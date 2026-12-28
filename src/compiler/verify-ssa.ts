@@ -1,10 +1,10 @@
-import { FamilyAnalysis } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
 	isConstant,
 	definesValue,
+	FAMILY_OPCODE_FLAGS,
 	FamilyFlag,
 	GlobalRead,
 	guardedPrefix,
@@ -46,9 +46,10 @@ const scratch = new Scratch();
  * that dominates its use, jumps pass one argument per phi of their target, branches
  * and checks never target a block with phis, a checked block throws only at its
  * last operation that is not a constant, an exception is taken only where
- * exceptional edges alone lead, and side-table indices are in range.
+ * exceptional edges alone lead, and side-table indices are in range. Returns the dominator
+ * tree if it needed one, whose columns last until the next call.
  */
-export function verifySsa(ir: FamilyIr): void {
+export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	const { length, blocks, blockStart } = ir;
 	if (
 		ir.op.length !== length ||
@@ -72,7 +73,7 @@ export function verifySsa(ir: FamilyIr): void {
 	verifyOperations(ir, phiCount, tree, facts);
 	if ((facts.flags & FamilyFlag.handlers) !== 0) verifyExceptions(ir, phiCount);
 	verifyFacts(ir, facts);
-	if (tree !== undefined) FamilyAnalysis.keepVerifiedDominators(ir, tree);
+	return tree;
 }
 
 interface VerifiedFacts {
@@ -286,6 +287,7 @@ function verifyBlock(
 	const { op, a, b, c, operands, blockStart } = ir;
 	const start = blockStart[block]!;
 	const last = blockStart[block + 1]! - 1;
+	let flags = 0;
 	for (let index = first; index <= last; index++) {
 		homes[index] = block;
 		const code = op[index]!;
@@ -321,29 +323,10 @@ function verifyBlock(
 			}
 		}
 		verifyRule(ir, index, code, inA, inB, inC, resumption);
-		switch (code) {
-			case Op.Check:
-			case Op.Exception:
-				facts.flags |= FamilyFlag.handlers;
-				break;
-			case Op.Await:
-				facts.flags |= FamilyFlag.await;
-				break;
-			case Op.Suspend:
-				facts.flags |= FamilyFlag.suspend;
-				break;
-			case Op.Invocation:
-				facts.flags |= FamilyFlag.invocation;
-				break;
-			case Op.Closure:
-				facts.flags |= FamilyFlag.closures;
-				facts.closureSites++;
-				break;
-			case Op.Rest:
-				facts.flags |= FamilyFlag.rest;
-				break;
-		}
+		flags |= FAMILY_OPCODE_FLAGS[code]!;
+		if (code === Op.Closure) facts.closureSites++;
 	}
+	facts.flags |= flags;
 }
 
 /** Whether an operation before `index` in the block that starts at `start` gives the value. */

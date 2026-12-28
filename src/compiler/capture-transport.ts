@@ -46,9 +46,10 @@ export class CaptureTransport {
 	readonly #builder: SsaBuilder;
 	/** The family that makes this one. */
 	readonly #enclosing: string | undefined;
-	/** The names in the vector that this one is made with. */
-	readonly #held: ReadonlySet<string>;
-	readonly #own = new Map<string, OwnBinding>();
+	readonly #captures: ReadonlyArray<CapturedBinding>;
+	/** The names in the vector that this one is made with, once it reads one. */
+	#held: ReadonlySet<string> | undefined;
+	#own: Map<string, OwnBinding> | undefined;
 
 	constructor(
 		builder: SsaBuilder,
@@ -59,19 +60,20 @@ export class CaptureTransport {
 		this.#builder = builder;
 		this.#family = family;
 		this.#enclosing = enclosing;
-		this.#held = new Set(captures.map((binding) => captureName(binding, enclosing)));
+		this.#captures = captures;
 	}
 
 	/** Adds a binding of this family, which can get its `source` later on. */
 	declare(key: string, source?: number): OwnBinding {
-		if (this.#own.has(key)) this.#fail(`${key} is declared twice`);
+		const bindings = (this.#own ??= new Map<string, OwnBinding>());
+		if (bindings.has(key)) this.#fail(`${key} is declared twice`);
 		const own: OwnBinding = {
 			reference: { owner: this.#family, key },
 			source,
 			awaited: undefined,
 			taken: false,
 		};
-		this.#own.set(key, own);
+		bindings.set(key, own);
 		return own;
 	}
 
@@ -80,6 +82,9 @@ export class CaptureTransport {
 		if (binding.owner === this.#family)
 			return this.#valueOf(this.#ownBinding(binding.key), position);
 		const name = captureName(binding, this.#enclosing);
+		this.#held ??= new Set(
+			this.#captures.map((each) => captureName(each, this.#enclosing)),
+		);
 		if (!this.#held.has(name))
 			this.#fail(`it reads ${binding.key} of ${binding.owner}, which it isn't made with`);
 		return this.#builder.emit(Op.CaptureRead, position, this.#builder.binding(name));
@@ -140,7 +145,7 @@ export class CaptureTransport {
 	}
 
 	#ownBinding(key: string): OwnBinding {
-		return this.#own.get(key) ?? this.#fail(`it has no binding ${key}`);
+		return this.#own?.get(key) ?? this.#fail(`it has no binding ${key}`);
 	}
 
 	#store(key: string, value: number, vector: number, position: number): void {

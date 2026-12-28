@@ -2,6 +2,7 @@ import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
 import { BUILTINS, builtinOf } from "./builtins.ts";
 import { Demands, onlyRefusesNullish } from "./demand.ts";
+import type { DominatorTree } from "./dominators.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import { isLiteral } from "./fields.ts";
 import {
@@ -18,7 +19,6 @@ import {
 	literalCodeUnit,
 	mayThrow,
 	Op,
-	sameBody,
 	SHORT_LIST,
 	toGraph,
 } from "./ir.ts";
@@ -37,6 +37,8 @@ export interface OptimizeOptions {
 	readonly constants?: ReadonlyArray<ConstantValue>;
 	/** What earlier passes left of the family's; all of it when this is its first. */
 	readonly revisits?: OptionalRevisits;
+	/** What the verifier just made for the family, if it did. */
+	readonly dominators?: DominatorTree | undefined;
 }
 
 const TOP = 0;
@@ -56,7 +58,12 @@ const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
  */
 export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
-	let analysis = FamilyAnalysis.begin(ir, "optimize", options.revisits);
+	let analysis = FamilyAnalysis.begin(
+		ir,
+		"optimize",
+		options.revisits,
+		options.dominators,
+	);
 	for (const pass of [
 		takeLiteralsApart,
 		propagateConstants,
@@ -590,10 +597,34 @@ function rewrite(
 		[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
 	);
 	graph.blocks[0]!.unshift(...fieldConstants.filter((value) => live[value] === 1));
-	// Judged by the result: laying a graph out again can move blocks and drop table entries
-	// even when nothing above changed an operation.
-	const rebuilt = compact(graph, find);
-	return sameBody(ir, rebuilt) ? ir : rebuilt;
+	// Small functions often have nothing to fold, and laying one out costs more than a look.
+	return records === undefined && !live.includes(0) && isUntouched(ir, graph, forward)
+		? ir
+		: compact(graph, find);
+}
+
+/**
+ * Whether `graph` still has the operations of `ir`, which it was read from. The inputs of a
+ * jump are not looked at: they stay the same if every phi and every value does.
+ */
+function isUntouched(
+	ir: FamilyIr,
+	graph: Graph,
+	forward: ReadonlyArray<number>,
+): boolean {
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (
+			graph.op[index] !== op ||
+			forward[index] !== index ||
+			graph.a[index] !== ir.a[index] ||
+			graph.c[index] !== ir.c[index] ||
+			graph.position[index] !== ir.position[index] ||
+			(graph.b[index] !== ir.b[index] && op !== Op.Jump)
+		)
+			return false;
+	}
+	return true;
 }
 
 /** Puts the phis of fields in their blocks, with an input for each edge that is left. */

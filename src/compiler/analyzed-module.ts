@@ -157,15 +157,15 @@ export type UseAt = readonly [line: number, column: number, why?: string];
 /** Declaration answers needed to open one family from a summary hit. */
 export interface FamilyReconstruction {
 	readonly revisits: number;
-	readonly sites?: CallSites;
-	readonly callbacks?: ReadonlyArray<string>;
+	readonly sites?: CallSites | undefined;
+	readonly callbacks?: ReadonlyArray<string> | undefined;
 	/** Changed capture reads as operation and final index pairs. */
-	readonly captures?: ReadonlyArray<number>;
+	readonly captures?: ReadonlyArray<number> | undefined;
 	/** Vector layouts whose surviving bindings differ from local optimization. */
-	readonly vectors?: ReadonlyArray<readonly [number, ReadonlyArray<number>]>;
-	readonly global?: ReadonlyArray<NamedUse>;
-	readonly intl?: ReadonlyArray<NamedUse>;
-	readonly methods?: ReadonlyArray<NamedUse>;
+	readonly vectors?: ReadonlyArray<readonly [number, ReadonlyArray<number>]> | undefined;
+	readonly global?: ReadonlyArray<NamedUse> | undefined;
+	readonly intl?: ReadonlyArray<NamedUse> | undefined;
+	readonly methods?: ReadonlyArray<NamedUse> | undefined;
 }
 
 export interface FamilySummary {

@@ -33,7 +33,7 @@ export const codeOf = new WeakMap<object, FamilyIr>();
 /** Says that a function has an operation which can't be run here. */
 export class Unsupported extends Error {}
 
-type Evaluated = Pick<LoweredFunction, "families" | "names"> & { readonly ir: FamilyIr };
+type Evaluated = LoweredFunction & { readonly ir: FamilyIr };
 
 type Evaluate = (...operands: ReadonlyArray<unknown>) => unknown;
 
@@ -645,10 +645,9 @@ export function evaluateFile(
 	};
 	const entries = wrapper ? [COMMONJS_WRAPPER] : [MODULE_INSTANTIATE, MODULE_BODY];
 	for (const name of entries) {
-		const names = declarations.find((each) => each.families.has(name))?.names;
-		if (names === undefined) continue;
-		const { ir } = families.get(name)!;
-		const evaluation = new Evaluation({ ir, families, names }, runInThisContext, state);
+		const ir = families.get(name)?.ir;
+		if (ir === undefined) continue;
+		const evaluation = new Evaluation({ ir, families }, runInThisContext, state);
 		Reflect.apply(evaluation.make(ir, new Map()), wrapper?.[0], wrapper ?? []);
 	}
 }
@@ -897,7 +896,8 @@ class Evaluation {
 			const result = (): unknown => {
 				const callee = calledValue(ir, index);
 				if (callee !== undefined && typeof results[callee] !== "function") {
-					const text = this.#lowered.names[PositionName.called].get(ir.position[index]!);
+					const { names } = this.#lowered.families.get(ir.name)!;
+					const text = names[PositionName.called].get(ir.position[index]!);
 					throw new TypeError(`${text} is not a function`);
 				}
 				switch (op) {

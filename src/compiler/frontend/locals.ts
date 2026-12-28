@@ -30,7 +30,7 @@ export interface LocalsOptions {
 	/** By slot: the bindings of the module, which are none of this code. */
 	readonly elsewhere?: ReadonlyMap<number, unknown> | undefined;
 	/** The locals that get the function of a block where that is declared. */
-	readonly hoistedTo?: ReadonlySet<number>;
+	readonly hoistedTo?: ReadonlySet<number> | undefined;
 }
 
 /** The locals of a scope that functions use, and those that hold a context which can change. */

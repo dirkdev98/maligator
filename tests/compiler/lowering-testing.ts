@@ -13,7 +13,10 @@ import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { verifyFunction } from "../../src/compiler/frontend/verify-hir.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
-import type { OptimizeDeclarationInputs } from "../../src/compiler/lowered-declaration.ts";
+import type {
+	LoweredFamily,
+	OptimizeDeclarationInputs,
+} from "../../src/compiler/lowered-declaration.ts";
 import { GLOBAL_MODULE_TARGET } from "../../src/compiler/module-names.ts";
 import type { ModuleTarget } from "../../src/compiler/module-names.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
@@ -88,6 +91,14 @@ const EMPTY: Module = {
 export interface Lowered extends LoweredFunction {
 	/** That of the function itself, without those in it. */
 	readonly ir: FamilyIr;
+	readonly names: LoweredFamily["names"];
+}
+
+/** The names that the families of a declaration have at their positions, together. */
+export function spellingsOf({ families }: LoweredFunction): LoweredFamily["names"] {
+	const joined = (kind: keyof LoweredFamily["names"]) =>
+		new Map([...families.values()].flatMap(({ names }) => [...names[kind]]));
+	return { 0: joined(0), 1: joined(1), 2: joined(2) };
 }
 
 /** What a function at offset `origin` of a module lowers to, checked at both levels. */
@@ -123,7 +134,7 @@ export function lowered(
 		},
 	});
 	for (const { ir } of result.families.values()) verifySsa(ir);
-	return { ...result, ir: result.families.get(family)!.ir };
+	return { ...result, ir: result.families.get(family)!.ir, names: spellingsOf(result) };
 }
 
 /** The functions that `source` declares, in source order. */

@@ -56,12 +56,13 @@ export class ClassNames {
 	/** How many classes it has started with. */
 	classes = 0;
 	readonly initializers: Array<LoweredFamily["initializers"][number]> = [];
-	readonly #declared = new Map<string, number>();
+	#declared: Map<string, number> | undefined;
 
 	/** The key of the next binding called `name`, which has a number from the second one on. */
 	keyOf(name: string): string {
-		const number = (this.#declared.get(name) ?? 0) + 1;
-		this.#declared.set(name, number);
+		const declared = (this.#declared ??= new Map<string, number>());
+		const number = (declared.get(name) ?? 0) + 1;
+		declared.set(name, number);
 		return number === 1 ? name : `${name}#${number}`;
 	}
 }
