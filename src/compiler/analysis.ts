@@ -1106,8 +1106,7 @@ export class FamilyAnalysis {
 	/**
 	 * Starts on `ir`, with the answers an earlier consumer handed over. Whatever
 	 * analysis is still live on this worker ends. That is how a consumer that threw
-	 * gives up its views, so no consumer has to catch. `dominators` is the tree of `ir` if
-	 * its verifier just made that, whose columns only have to last as long as this analysis.
+	 * gives up its views, so no consumer has to catch.
 	 */
 	static begin(
 		ir: FamilyIr,

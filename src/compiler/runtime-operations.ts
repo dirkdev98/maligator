@@ -1308,8 +1308,7 @@ export type RuntimeName = (typeof OPERATIONS)[number]["name"];
  * A row is the one description of what an operation takes, gives and may do. The passes
  * read the union over its paths, the code generators may only call what a path names, and
  * the switches of the pack don't compile when they perform other operations than the rows
- * say. `exits.ts` describes the helpers on its own, and refuses the call where a row and
- * its helper differ.
+ * say.
  */
 export const RUNTIME: ReadonlyArray<RuntimeOperation & { readonly name: RuntimeName }> =
 	OPERATIONS;
