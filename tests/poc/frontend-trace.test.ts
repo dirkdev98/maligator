@@ -605,6 +605,38 @@ test("a small module offers no families to waiting workers", async () => {
 	}
 });
 
+test("a job behind the queue of the helper that opened its module runs on one without work", async () => {
+	const root = project();
+	const scheduler = new Scheduler({
+		storeRoot: storeIn(root),
+		policy: { helpers: 2, coordinatorCompiles: false, spawn: "eager" },
+	});
+	try {
+		const trace = new Trace();
+		scheduler.begin(trace);
+		const ran = await Promise.all(
+			Array.from({ length: 4 }, (_, berth) =>
+				scheduler.run(
+					{
+						...familyRequest(scheduler, `export const berth = ${berth};`),
+						moduleId: `berth-${berth}.mjs`,
+						frontendSource: undefined,
+						resident: undefined,
+						want: [],
+					},
+					{ costUs: 1_000_000, opener: { participant: 1, elsewhereUs: 1_250_000 } },
+				),
+			),
+		);
+		const elsewhere = ran.filter(({ participant }) => participant !== 1);
+		expect(elsewhere.length).toBeGreaterThan(0);
+		expect(trace.counters.jobsTakenOver).toBe(elsewhere.length);
+	} finally {
+		await scheduler.close();
+		clean(root);
+	}
+}, 60_000);
+
 test("cancelling while a batch returns leaves no partial family snapshot for the next build", async () => {
 	const source = splitDeclaration();
 	const root = project();

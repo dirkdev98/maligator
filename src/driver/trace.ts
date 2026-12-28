@@ -182,7 +182,9 @@ interface ParticipantFamilies {
  * than the build found for them, which it emits again, and `rejectedMessages` messages
  * the host's transport refused to admit to a helper, such as one over the native queue
  * limits. `jobsTakenBack` counts jobs that left a helper's queue for a participant
- * without work. `temporariesReclaimed` counts files that killed writers left in the store.
+ * without work, and `jobsTakenOver` the jobs that were to go on with a module one
+ * participant had open and that another one started from the source instead.
+ * `temporariesReclaimed` counts files that killed writers left in the store.
  * Discovery is judged by `discoveryPasses` walks of the graph from the entry,
  * `moduleCompiles` modules opened from their source and `modulesCompiledAgain` those among
  * them that the same build had opened before, such as for another role, `graphSeals` graphs
@@ -217,6 +219,7 @@ export const COUNTERS = [
 	"rejectedOutputs",
 	"rejectedMessages",
 	"jobsTakenBack",
+	"jobsTakenOver",
 	"familyBatchesOffered",
 	"familyBatchesTaken",
 	"familyBatchesTakenBack",

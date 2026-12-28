@@ -164,6 +164,12 @@ export type SchedulerFault = (typeof SCHEDULER_FAULTS)[number];
 export interface JobPlacement {
 	/** Participant that must run the job because it holds the module resident. */
 	readonly owner?: number;
+	/**
+	 * Participant that has the module of the job open and goes on with it. Any other one
+	 * starts from the source again, at `elsewhereUs`, so it takes the job only when it has
+	 * no work and finishes before the opener would start.
+	 */
+	readonly opener?: { readonly participant: number; readonly elsewhereUs: number };
 	/** Estimated cost in microseconds, for ordering and for deciding to start helpers. */
 	readonly costUs: number;
 	/** The cost of the job that will go on with the module that this one parks. */
@@ -195,7 +201,7 @@ export interface JobResult {
 interface PendingJob {
 	readonly identity: JobIdentity;
 	readonly request: JobRequest;
-	readonly placement: JobPlacement;
+	placement: JobPlacement;
 	readonly span: MutableSpan;
 	readonly resolve: (result: JobResult) => void;
 	readonly reject: (error: unknown) => void;
@@ -205,7 +211,7 @@ interface PendingJob {
 
 interface PostedJob {
 	readonly job: PendingJob;
-	/** Its claim, unless only this helper can run it. */
+	/** Its claim, unless it stays with this helper. */
 	readonly claim: JobClaim | undefined;
 }
 
@@ -235,6 +241,8 @@ interface Helper {
 	/** When the first job in `inFlight` started, as far as the coordinator can tell. */
 	runningSince: number;
 	readonly pinned: Array<PendingJob>;
+	/** The jobs that wait to go on with a module this helper has open; see `JobPlacement.opener`. */
+	readonly waiting: Array<PendingJob>;
 	totals: WorkerTotals | undefined;
 	closed: (() => void) | undefined;
 	/** Why the thread failed, such as reaching its memory limit, before it exited. */
@@ -318,6 +326,8 @@ export class Scheduler {
 	#familyOwner: FamilyBatchClient | undefined;
 	readonly #queue: Array<PendingJob> = [];
 	readonly #coordinatorNext: Array<PendingJob> = [];
+	/** Like `Helper.waiting`, for the modules that the coordinator has open. */
+	readonly #coordinatorWaiting: Array<PendingJob> = [];
 	readonly #outstanding = new Map<number, PendingJob>();
 	readonly #owned = new Map<number, Map<string, ModuleHandle>>();
 	#profiledOwners?: Map<number, Map<string, number>>;
@@ -472,7 +482,13 @@ export class Scheduler {
 			trace.count("jobs");
 			if (owner) owner.pinned.push(job);
 			else if (placement.owner === 0) this.#coordinatorNext.push(job);
-			else this.#queue.push(job);
+			else if (placement.opener === undefined) this.#queue.push(job);
+			else {
+				const waiting = this.#waitingFor(placement.opener.participant);
+				// Its opener is gone, and the module it had open with it.
+				if (waiting === undefined) this.#queue.push(startAnew(job));
+				else waiting.push(job);
+			}
 			// Only unowned work can be spread, so an owner starts on its own at once.
 			if (placement.owner === undefined) this.#pumpLater();
 			else this.#pump();
@@ -662,7 +678,12 @@ export class Scheduler {
 		// isolate. Where helpers run at full speed from their first job, the coordinator
 		// takes only what no helper wants; see `#coordinatorTakes`.
 		const coordinatorFirst = helperHost.warmupUs > 0;
-		if (coordinatorFirst && coordinatorFree && this.#coordinatorNext.length === 0) {
+		if (
+			coordinatorFirst &&
+			coordinatorFree &&
+			this.#coordinatorNext.length === 0 &&
+			this.#coordinatorWaiting.length === 0
+		) {
 			const job = this.#takeForCoordinator();
 			if (job) this.#coordinatorNext.push(job);
 		}
@@ -693,11 +714,23 @@ export class Scheduler {
 					? this.#coordinatorAwayUs()
 					: HELPER_QUEUE_US;
 			for (const helper of this.#helpers) {
-				if (!accepting(helper) || !this.#wantsWork(helper, round, aheadUs)) continue;
-				if (round > 0 && this.#queue.length <= claimed) continue;
+				if (!accepting(helper)) continue;
+				const wants = this.#wantsWork(helper, round, aheadUs);
+				// One of its own waits behind the job it runs, whatever the estimate of that one:
+				// where it is too high, the helper would run dry before it is topped up.
 				const job =
-					this.#takeUnowned(Number.POSITIVE_INFINITY, "longest") ??
-					(round === 0 ? this.#takeBack(0) : undefined);
+					(wants || (helper.family === undefined && helper.inFlight.length === 1)
+						? this.#takeWaiting(helper.waiting, "longest")
+						: undefined) ??
+					(!wants
+						? undefined
+						: round > 0
+							? this.#queue.length <= claimed
+								? undefined
+								: this.#takeUnowned(Number.POSITIVE_INFINITY, "longest")
+							: (this.#takeUnowned(Number.POSITIVE_INFINITY, "longest") ??
+								this.#takeBack(0) ??
+								this.#takeOver(helper.index)));
 				if (!job) continue;
 				this.#postJob(helper, job);
 				posted = true;
@@ -708,17 +741,23 @@ export class Scheduler {
 		}
 		const coordinatorHasWork =
 			this.#coordinatorNext.length > 0 ||
+			this.#coordinatorWaiting.length > 0 ||
 			(this.#coordinatorTakes() &&
 				(this.#queue.length > 0
 					? this.#hasUnowned(this.#inlineLimit())
-					: this.#longestQueue(INLINE_LIMIT_US) !== undefined));
+					: this.#longestQueue(INLINE_LIMIT_US) !== undefined ||
+						this.#findToTakeOver(0, this.#inlineLimit()) !== undefined));
 		if (coordinatorHasWork && coordinatorFree && this.#inlineFamily === undefined) {
 			this.#coordinatorScheduled = true;
 			// One job per turn, so replies from helpers are handled between inline jobs.
 			setImmediate(() => {
 				this.#coordinatorScheduled = false;
 				if (this.#closing) return;
-				const job = this.#coordinatorNext.shift() ?? this.#takeForCoordinator();
+				// Inside a job it answers nobody, so of its own it leaves the long ones to be taken over.
+				const job =
+					this.#coordinatorNext.shift() ??
+					this.#takeWaiting(this.#coordinatorWaiting, "shortest") ??
+					this.#takeForCoordinator();
 				if (!job) {
 					this.#pump();
 					return;
@@ -763,7 +802,7 @@ export class Scheduler {
 		// outlasts its own turn.
 		return this.#queue.length > 0
 			? this.#takeUnowned(this.#inlineLimit(), "oldest")
-			: this.#takeBack(INLINE_LIMIT_US);
+			: (this.#takeBack(INLINE_LIMIT_US) ?? this.#takeOver(0, this.#inlineLimit()));
 	}
 
 	/**
@@ -820,6 +859,82 @@ export class Scheduler {
 		return job;
 	}
 
+	/** The jobs that wait for a module which `participant` has open, while it takes work. */
+	#waitingFor(participant: number): Array<PendingJob> | undefined {
+		if (participant === 0) return this.#coordinatorWaiting;
+		const helper = this.#helpers[participant - 1]!;
+		return accepting(helper) ? helper.waiting : undefined;
+	}
+
+	/** The next of the jobs that wait for one participant, or a random one when perturbed. */
+	#takeWaiting(
+		waiting: Array<PendingJob>,
+		order: "longest" | "shortest",
+	): PendingJob | undefined {
+		if (waiting.length === 0) return undefined;
+		const index =
+			this.#options.perturb === undefined
+				? outermost(waiting, order)
+				: Math.floor(this.#random() * waiting.length);
+		return waiting.splice(index, 1)[0];
+	}
+
+	#paceOf(participant: number): number {
+		const pace =
+			participant === 0 ? undefined : this.#helpers[participant - 1]!.pace.value;
+		return pace ?? this.#coordinatorPace.value ?? 1;
+	}
+
+	/**
+	 * Where a job is that `taker`, which has no work, finishes before the opener of its
+	 * module would start it: with whoever has the longest way to go, the last job it would
+	 * reach. The taker opens the module again, which `elsewhereUs` includes and which may
+	 * not cost more than `limitUs`. It has to gain more than the work a helper keeps posted
+	 * takes there: the estimates are no finer than that, and opening a module twice for
+	 * less only costs.
+	 */
+	#findToTakeOver(
+		taker: number,
+		limitUs: number,
+	): { readonly from: number; readonly index: number } | undefined {
+		let from = -1;
+		let aheadUs = 0;
+		for (let participant = 0; participant <= this.#helpers.length; participant++) {
+			const waiting = participant === taker ? undefined : this.#waitingFor(participant);
+			if (waiting === undefined || waiting.length === 0) continue;
+			let queuedUs = 0;
+			for (const { placement } of waiting) queuedUs += placement.costUs;
+			const us =
+				queuedUs * this.#paceOf(participant) +
+				(participant === 0 ? 0 : this.#backlogUs(this.#helpers[participant - 1]!));
+			if (us <= aheadUs) continue;
+			from = participant;
+			aheadUs = us;
+		}
+		if (from < 0) return undefined;
+		const waiting = this.#waitingFor(from)!;
+		// A helper starts with its longest, the coordinator with its shortest.
+		const index = outermost(waiting, from === 0 ? "longest" : "shortest");
+		const { costUs, opener } = waiting[index]!.placement;
+		const elsewhereUs = opener?.elsewhereUs ?? costUs;
+		const pace = this.#paceOf(from);
+		return elsewhereUs <= limitUs &&
+			elsewhereUs * this.#paceOf(taker) + HELPER_QUEUE_US * pace < aheadUs - costUs * pace
+			? { from, index }
+			: undefined;
+	}
+
+	/** Takes the job of `#findToTakeOver`, whose module its opener then lets go of. */
+	#takeOver(taker: number, limitUs = Number.POSITIVE_INFINITY): PendingJob | undefined {
+		const found = this.#findToTakeOver(taker, limitUs);
+		if (found === undefined) return undefined;
+		const [job] = this.#waitingFor(found.from)!.splice(found.index, 1);
+		const { moduleId, digest } = job!.request;
+		this.release(found.from, { moduleId, digest });
+		this.#requireTrace().count("jobsTakenOver");
+		return startAnew(job!);
+	}
+
 	/** How long the coordinator would be inside the next job it could take. */
 	#coordinatorAwayUs(): number {
 		const costUs = this.#queue[0]?.placement.costUs ?? 0;
@@ -840,7 +955,7 @@ export class Scheduler {
 	}
 
 	#hasUnowned(limitUs: number): boolean {
-		return this.#queue.some((job) => job.placement.costUs <= limitUs);
+		return this.#queue.some((job) => keepsUs(job.placement) <= limitUs);
 	}
 
 	/**
@@ -848,23 +963,29 @@ export class Scheduler {
 	 * Helpers take the longest, so a large module does not start last and stretch the
 	 * build. The coordinator, limited to jobs it can afford, takes the oldest: every
 	 * compile job reveals imports, and a small module that keeps losing to newer ones
-	 * hides whatever lies behind it until the end of the build.
+	 * hides whatever lies behind it until the end of the build. The limit holds for the job
+	 * that goes on with the module as well, which is its opener's to run: inside that one
+	 * the coordinator answers no helper either.
 	 */
 	#takeUnowned(limitUs: number, order: "longest" | "oldest"): PendingJob | undefined {
 		let index = -1;
 		if (this.#options.perturb !== undefined) {
 			const eligible: Array<number> = [];
 			for (let candidate = 0; candidate < this.#queue.length; candidate++) {
-				if (this.#queue[candidate]!.placement.costUs <= limitUs) eligible.push(candidate);
+				if (keepsUs(this.#queue[candidate]!.placement) <= limitUs)
+					eligible.push(candidate);
 			}
 			if (eligible.length > 0)
 				index = eligible[Math.floor(this.#random() * eligible.length)]!;
 		} else if (order === "oldest") {
-			index = this.#queue.findIndex((job) => job.placement.costUs <= limitUs);
+			index = this.#queue.findIndex((job) => keepsUs(job.placement) <= limitUs);
 		} else {
 			for (let candidate = 0; candidate < this.#queue.length; candidate++) {
-				const cost = this.#queue[candidate]!.placement.costUs;
-				if (cost <= limitUs && (index < 0 || cost > this.#queue[index]!.placement.costUs))
+				const { placement } = this.#queue[candidate]!;
+				if (
+					keepsUs(placement) <= limitUs &&
+					(index < 0 || placement.costUs > this.#queue[index]!.placement.costUs)
+				)
 					index = candidate;
 			}
 		}
@@ -941,6 +1062,7 @@ export class Scheduler {
 			pace: new Pace(),
 			runningSince: 0,
 			pinned: [],
+			waiting: [],
 			totals: undefined,
 			closed: undefined,
 			failure: undefined,
@@ -1057,6 +1179,8 @@ export class Scheduler {
 			);
 		}
 		helper.pinned.length = 0;
+		// What waited for a module it had open starts from the source, with whoever takes it.
+		for (const job of helper.waiting.splice(0)) this.#queue.push(startAnew(job));
 		helper.inFlight.length = 0;
 		this.#advertiseFamilyRoom();
 		const profiled = this.#profiledOwners?.get(index);
@@ -1072,9 +1196,10 @@ export class Scheduler {
 		const trace = this.#requireTrace();
 		job.participant = helper.index;
 		if (helper.inFlight.length === 0) helper.runningSince = performance.now();
-		// The queue is never deeper than there are cells, so one is free.
+		// The queue is never deeper than there are cells, so one is free. A job that goes on
+		// with a module its helper has open stays: taken back, it would open the module again.
 		const claim =
-			job.placement.owner === undefined
+			job.placement.owner === undefined && job.placement.opener === undefined
 				? { cell: helper.claims.indexOf(0), token: this.#claimToken() }
 				: undefined;
 		if (claim !== undefined) Atomics.store(helper.claims, claim.cell, claim.token);
@@ -1153,7 +1278,8 @@ export class Scheduler {
 			accepting(helper) &&
 			helper.family === undefined &&
 			helper.inFlight.length === 0 &&
-			helper.pinned.length === 0
+			helper.pinned.length === 0 &&
+			helper.waiting.length === 0
 		);
 	}
 
@@ -1163,7 +1289,8 @@ export class Scheduler {
 			!this.#coordinatorScheduled &&
 			!this.#coordinatorRunning &&
 			this.#inlineFamily === undefined &&
-			this.#coordinatorNext.length === 0
+			this.#coordinatorNext.length === 0 &&
+			this.#coordinatorWaiting.length === 0
 		);
 	}
 
@@ -1590,6 +1717,34 @@ export class Scheduler {
 /** Whether jobs posted to a helper will run: it is ready or starting up, and has not failed. */
 function accepting(helper: Helper): boolean {
 	return !helper.exited && helper.failure === undefined;
+}
+
+/** How long the longer of a job and the one that goes on with its module keeps a participant. */
+function keepsUs({ costUs, laterUs = 0 }: JobPlacement): number {
+	return Math.max(costUs, laterUs);
+}
+
+/** Where the costliest or the cheapest of `jobs` is. */
+function outermost(
+	jobs: ReadonlyArray<PendingJob>,
+	order: "longest" | "shortest",
+): number {
+	let index = 0;
+	for (let candidate = 1; candidate < jobs.length; candidate++) {
+		const cost = jobs[candidate]!.placement.costUs;
+		const kept = jobs[index]!.placement.costUs;
+		if (order === "longest" ? cost > kept : cost < kept) index = candidate;
+	}
+	return index;
+}
+
+/** Makes a job that was to go on with an open module one that starts from its source, anywhere. */
+function startAnew(job: PendingJob): PendingJob {
+	const { opener, ...placement } = job.placement;
+	if (opener === undefined) return job;
+	job.placement = { ...placement, costUs: opener.elsewhereUs };
+	job.span.costUs = opener.elsewhereUs;
+	return job;
 }
 
 /** Where the last job is that waits behind the running one and that others can run. */

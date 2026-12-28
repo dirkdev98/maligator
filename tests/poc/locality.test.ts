@@ -636,7 +636,8 @@ new Worker(new URL("./both.js", import.meta.url));
 `,
 			});
 			const { counters, jobs } = traced(target, pack, ["--workers", String(helpers)]);
-			expect(counters.parses).toBe(target.options.modules + 1);
+			// A module that changes hands between being opened and being placed is parsed again.
+			expect(counters.parses! - counters.jobsTakenOver!).toBe(target.options.modules + 1);
 			expect(mostCompiled(jobs)).toEqual(["both.js"]);
 			const { product, node } = outputs(target);
 			expect(product).toBe(node);

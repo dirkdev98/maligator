@@ -4152,7 +4152,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (this.#base === undefined) this.#resolve(node);
 	}
 
-	/** With `resumes`, goes on with the module that this job left on `owner`. */
+	/**
+	 * With `resumes`, goes on with the module that this job left on `owner`. Placing it is
+	 * most of the work on a module, so that job goes to another participant which would
+	 * stand idle: who opens a module is settled within the first moments of a build, by
+	 * whichever thread was quick then, and all later work on it stays where it is placed.
+	 */
 	#compile(
 		node: Node,
 		request: {
@@ -4178,7 +4183,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				...(isPlaced
 					? { costUs: resumes === undefined ? wholeUs : wholeUs - openUs }
 					: { costUs: openUs, laterUs: wholeUs - openUs }),
-				...(owner === undefined ? {} : { owner }),
+				...(owner === undefined
+					? {}
+					: isPlaced
+						? { opener: { participant: owner, elsewhereUs: wholeUs } }
+						: { owner }),
 				...(resumes === undefined ? {} : { parent: resumes }),
 			}).then(
 				async (result) => {
