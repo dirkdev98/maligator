@@ -20,6 +20,7 @@ import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { calleesWithin } from "../../src/compiler/program-index.ts";
+import { SOURCE_PATH_LENGTH } from "../../src/compiler/value-answers.ts";
 import { describeFlow } from "../../src/compiler/value-flow.ts";
 import { countPaths } from "./paths.ts";
 import { analyzeProgram, sha256, watched } from "./program.ts";
@@ -397,6 +398,32 @@ test("a key that many paths of sums lead to is followed once through each sum", 
 		},
 		[3, 6],
 	);
+});
+
+test("a key reads the same whether a longer sum of it was followed before it or after", () => {
+	// An answer that the end of a search cut short is for readers with as little left, never
+	// for one that may search further. Each name adds a letter to the one before.
+	const near = Math.floor(SOURCE_PATH_LENGTH / 2);
+	const far = SOURCE_PATH_LENGTH + near;
+	const sums = many(far, (at) => `const s${at + 1} = s${at} + "x";`);
+	const keysOf = (body: string) => {
+		const ir = lowered(`export function use() { const s0 = "I"; ${sums} ${body} }`);
+		const { flow } = describeFlow(
+			new Map<string, DeclaredFamily>([["use", { ir, owner: null, revisits: ample() }]]),
+			() => [1, 1],
+			false,
+		);
+		return (flow?.global ?? []).map(([, key]) => key);
+	};
+	const [whole] = keysOf(`return globalThis[s${near}]`);
+	const [cut] = keysOf(`return globalThis[s${far}]`);
+	expect(cut).not.toEqual(whole);
+	expect(
+		keysOf(`const deep = globalThis[s${far}]; return [deep, globalThis[s${near}]]`),
+	).toEqual([cut, whole]);
+	expect(
+		keysOf(`const first = globalThis[s${near}]; return [first, globalThis[s${far}]]`),
+	).toEqual([whole, cut]);
 });
 
 describe("names that a module imports are looked up without going through the others", () => {
