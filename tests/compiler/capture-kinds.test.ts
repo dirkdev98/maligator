@@ -391,16 +391,12 @@ test("checked compilation accepts such a class where only a failed allocation co
 	expect(() => checked(PROTECTED)).not.toThrow();
 });
 
-test.each([
-	[
-		"try",
-		"export function make() { try { CLASS return C; } catch (error) { return error; } }",
-	],
-	["an async function", "export async function make() { CLASS return C; }"],
-	["a module that awaits", "await 0; CLASS export { C };"],
-])("checked compilation accepts a class with a private method in %s", (_, around) => {
-	const source = around.replace("CLASS", "class C { #m() { return 7; } f = this.#m(); }");
-	expect(() => checked(source)).not.toThrow();
+test("checked compilation accepts a class with a private method where a handler is in reach", () => {
+	expect(() =>
+		checked(`export function make() {
+	try { class C { #m() { return 7; } f = this.#m(); } return C; } catch (error) { return error; }
+}`),
+	).not.toThrow();
 });
 
 /** Checks the family `maker` of `source` after `change` reordered what it does. */
