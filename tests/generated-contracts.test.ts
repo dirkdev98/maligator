@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import {
 	cpSync,
 	existsSync,
-	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -30,11 +29,6 @@ beforeAll(() => {
 		recursive: true,
 		filter: (source) => path.basename(source) !== "generated",
 	});
-	mkdirSync(path.join(generated, "contracts/primordials"), { recursive: true });
-	cpSync(
-		"contracts/primordials/native-bindings.json",
-		path.join(generated, "contracts/primordials/native-bindings.json"),
-	);
 	cpSync(".oxfmtrc.json", path.join(generated, ".oxfmtrc.json"));
 	const result = generate(generated);
 	expect(result.status, result.stderr).toBe(0);

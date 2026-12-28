@@ -1,6 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { GeneratedFile } from "../contracts/drift.ts";
-import { lockedCallableIds } from "../contracts/primordials/catalog.ts";
+import {
+	BUILTIN_CALLBACK_SYMBOLS,
+	knownNativeEntry,
+} from "../src/runtime-pack/compiler-abi.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
 import { isMainModule } from "./main-module.ts";
 
@@ -12,7 +15,14 @@ interface Source {
 }
 
 const generatedDirectory = "runtime/src/generated";
-const nativeBindings = "contracts/primordials/native-bindings.json";
+
+// CommonJS module.children bookkeeping calls these without dispatching through JS.
+const COMMONJS_CALLBACKS = [
+	"mal_builtin_array_includes",
+	"mal_builtin_array_push",
+	"mal_builtin_array_index_of",
+	"mal_builtin_array_splice",
+] as const;
 
 /**
  * Indexes the native functions a runtime source defines: plain `MalValue name(`
@@ -92,11 +102,6 @@ function conditions(source: Source, offset: number): Array<string> {
  * the preprocessor conditions of the defining source.
  */
 export function knownNativeEntryFiles(): Array<GeneratedFile> {
-	const bindings = new Map(
-		Object.entries(
-			JSON.parse(readFileSync(nativeBindings, "utf8")) as Record<string, string>,
-		),
-	);
 	const sources: Array<Source> = [
 		"runtime/src",
 		"runtime/src/host",
@@ -113,10 +118,7 @@ export function knownNativeEntryFiles(): Array<GeneratedFile> {
 		string,
 		{ source: Source; name: string; guards: Array<string> }
 	>();
-	for (const id of lockedCallableIds()) {
-		const symbol = bindings.get(id);
-		if (symbol === undefined) throw new Error(`Missing native binding ${id}`);
-		if (entries.has(symbol)) continue;
+	for (const symbol of new Set([...BUILTIN_CALLBACK_SYMBOLS, ...COMMONJS_CALLBACKS])) {
 		const definitions = sources.flatMap((source) => {
 			const offset = source.definitions.get(symbol);
 			return offset === undefined ? [] : [{ source, offset }];
@@ -128,7 +130,7 @@ export function knownNativeEntryFiles(): Array<GeneratedFile> {
 		const { source, offset } = definitions[0]!;
 		entries.set(symbol, {
 			source,
-			name: `mal_known_native_${symbol}`,
+			name: knownNativeEntry(symbol),
 			guards: conditions(source, offset),
 		});
 	}

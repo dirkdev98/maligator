@@ -272,8 +272,8 @@ typedef enum MalIntrinsic {
     /*
      * Feature-gated slots are declared in every build, so the numbering, and every
      * object compiled against it, is the same for all feature sets. Disabled slots
-     * stay undefined; scripts/generate-known-operations.ts reads availability from
-     * these `requires` markers.
+     * stay undefined. The primordial inventory uses the `requires` markers to
+     * select the aliases present in each build.
      */
     MAL_INTRINSIC_TEMPORAL,
     MAL_INTRINSIC_TEMPORAL_DURATION_CONSTRUCTOR,

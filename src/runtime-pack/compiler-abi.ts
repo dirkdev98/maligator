@@ -31,14 +31,16 @@ export function runtimeCases(
 	return operations.map(({ name }) => `case ${runtimeEnumerator(name)}:`).join(" ");
 }
 
-/** The entry of a built-in function in a C array of callbacks, which `known_native_entries.inc` names after it. */
-function builtinCallback(
-	{ owner, name }: (typeof BUILTINS)[number],
-	index: number,
-): string {
-	if (owner === GLOBAL_FUNCTIONS)
-		return `[${index}] = mal_known_native_mal_builtin_${name.toLowerCase()}_constructor,`;
-	return `[${index}] = mal_known_native_mal_builtin_${builtinSymbol(owner, name)},`;
+/** The native C callbacks in the compiler's builtin index order. */
+export const BUILTIN_CALLBACK_SYMBOLS = BUILTINS.map(({ owner, name }) =>
+	owner === GLOBAL_FUNCTIONS
+		? `mal_builtin_${name.toLowerCase()}_constructor`
+		: `mal_builtin_${builtinSymbol(owner, name)}`,
+);
+
+/** The external entry for a callback defined in a runtime source. */
+export function knownNativeEntry(symbol: string): string {
+	return `mal_known_native_${symbol}`;
 }
 
 /** What the runtime calls the built-in function `owner.name` in its symbols. */
@@ -382,7 +384,7 @@ export function compilerAbiAssertions(header: string): string {
 		"#if MAL_REALMS",
 		...realms,
 		"#endif",
-		`#define MAL_POC_BUILTINS ${BUILTINS.map(builtinCallback).join(" ")}`,
+		`#define MAL_POC_BUILTINS ${BUILTIN_CALLBACK_SYMBOLS.map((symbol, index) => `[${index}] = ${knownNativeEntry(symbol)},`).join(" ")}`,
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SLOT_ACCESSES ${runtimeCases(RUNTIME.filter(accessesSlot))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,

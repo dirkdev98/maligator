@@ -24,7 +24,6 @@ interface LinkedSymbol {
 	crate: string | undefined;
 	instruction: boolean;
 	bytes: number;
-	relocatedConstant: boolean;
 }
 
 const forbiddenComponents = {
@@ -41,8 +40,6 @@ const forbiddenComponents = {
 		symbol === "_mal_host_install_intrinsic_date" ||
 		(bytes === 206788 && object.startsWith("libmal_rust.a(")),
 	"Jiff timezone wrapper": ({ crate }) => crate === "jiff",
-	"relocated primordial bindings": ({ symbol, relocatedConstant }) =>
-		relocatedConstant && /^_mal_vm_load_primordial\.bindings(?:$|\.)/.test(symbol),
 	"sqlite3.o": ({ object }) => /(?:^|[(-])sqlite3\.o\)?$/.test(object),
 	node_fs: ({ object }) => /(?:^|[(-])node_fs\.o\)?$/.test(object),
 	"URL parser": ({ object }) => /(?:^|[(-])ada\.o\)?$/.test(object),
@@ -101,7 +98,6 @@ const fixtures: Array<{
 			"BigInt arithmetic",
 			"unicode.o",
 			"Date timezone data",
-			"relocated primordial bindings",
 			"sqlite3.o",
 		],
 	},
@@ -241,7 +237,6 @@ function darwinAttribution(
 	const names = new Map<number, string>();
 	const zeroFill: Array<{ address: number; end: number }> = [];
 	let text = { address: 0, end: 0 };
-	let dataConst = { address: 0, end: 0 };
 	let section = "";
 	for (const line of readFileSync(mapFile, "utf8").split("\n")) {
 		if (line.startsWith("#")) {
@@ -259,7 +254,6 @@ function darwinAttribution(
 			const address = Number(range[1]);
 			const extent = { address, end: address + Number(range[2]) };
 			if (range[3] === "__TEXT" && range[4] === "__text") text = extent;
-			if (range[3] === "__DATA_CONST" && range[4] === "__const") dataConst = extent;
 			if (/^__(?:bss|common|thread_bss)$/.test(range[4]!)) zeroFill.push(extent);
 		}
 		if (section === "# Symbols:") {
@@ -277,7 +271,6 @@ function darwinAttribution(
 				symbol,
 				crate,
 				instruction: text.address <= address && address < text.end,
-				relocatedConstant: dataConst.address <= address && address < dataConst.end,
 				bytes,
 			};
 			for (const component of forbidden) {

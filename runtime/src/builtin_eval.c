@@ -152,5 +152,3 @@ void mal_intrinsics_init_eval(MalVm *vm, MalObject *global_this) {
     vm->intrinsics[MAL_INTRINSIC_EVAL] =
         mal_intrinsic_define_method_n(vm, global_this, "eval", 1, mal_builtin_eval);
 }
-
-#include "generated/known_native_builtin_eval_c.inc"

@@ -3126,5 +3126,3 @@ void mal_builtin_typed_array_install(MalVm *vm) {
     mal_builtin_members_define(vm, u8_prototype, MAL_BUILTIN_MEMBER_typed_array_members_5);
     mal_intrinsic_define_method_n(vm, u8_prototype, "setFromHex", 1, mal_ta_set_from_hex);
 }
-
-#include "generated/known_native_builtin_typed_array_c.inc"

@@ -4283,8 +4283,6 @@ void mal_intl_install_duration_format(MalVm *vm) {
     mal_intrinsic_define_data(vm, intl_object, "DurationFormat", vm->intrinsics[MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
-#include "generated/known_native_builtin_intl_c.inc"
-
 // ---------------------------------------------------------------------------
 // Install
 // ---------------------------------------------------------------------------

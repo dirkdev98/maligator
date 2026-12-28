@@ -15,7 +15,8 @@ const generator = holder();
 if (generator.next().value !== 1) throw new Error("generator did not suspend");
 gc();
 const spliced = eval("(function spliced_fn() { return 40 + 2; })");
-if (spliced() !== 42) throw new Error("eval-splice new definition failed");
+if (spliced() !== 42)
+	throw new Error("function compiled by eval returned the wrong value");
 // This forced collection retains the regression boundary even when automatic
 // compiler stress uses a coarser interval than the ordinary coroutine fixture.
 gc();
@@ -26,6 +27,6 @@ if (
 	result.value.data[0] !== 7 ||
 	result.value.data[15] !== 7
 ) {
-	throw new Error("suspended generator did not survive eval splice");
+	throw new Error("suspended generator did not survive runtime compilation");
 }
 console.log("gccoroutine-eval PASS 3/3");

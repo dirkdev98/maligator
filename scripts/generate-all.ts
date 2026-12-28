@@ -3,7 +3,6 @@ import type { GeneratedFile } from "../contracts/drift.ts";
 import { builtinRegistryFiles } from "./generate-builtin-registry.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
 import { knownNativeEntryFiles } from "./generate-known-native-entries.ts";
-import { knownOperationFiles } from "./generate-known-operations.ts";
 import { lockedMemberFiles } from "./generate-locked-members.ts";
 import { nodeBuiltinModuleFiles } from "./generate-node-builtin-modules.ts";
 import { optionalGlobalFiles } from "./generate-optional-globals.ts";
@@ -24,7 +23,6 @@ const generators: ReadonlyArray<
 > = [
 	["primordial registry", builtinRegistryFiles],
 	["Node built-in modules", nodeBuiltinModuleFiles],
-	["known primordials", knownOperationFiles],
 	["known native entries", knownNativeEntryFiles],
 	["locked members", lockedMemberFiles],
 	["platform API", platformApiFiles],

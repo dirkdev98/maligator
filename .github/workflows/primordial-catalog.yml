@@ -238,8 +238,8 @@ jobs:
           merge-multiple: true
 
       # Generation checks the captures against the untouched checkout and keeps the node
-      # numbering of its committed catalog, so it runs first. It writes the captures to
-      # contracts/primordials and regenerates every table derived from them.
+      # numbering of its committed catalog, so it runs first. It records the graph and its
+      # native bindings in contracts/primordials and regenerates the locked-member metadata.
       - name: Regenerate the catalog from the macOS captures
         run: node scripts/generate-primordial-catalog.ts .cache/primordial-catalog/darwin
 

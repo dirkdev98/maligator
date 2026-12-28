@@ -4585,5 +4585,3 @@ void mal_builtin_json_install(MalVm *vm) {
 
     mal_builtin_members_define(vm, json, MAL_BUILTIN_MEMBER_json);
 }
-
-#include "generated/known_native_builtin_json_c.inc"

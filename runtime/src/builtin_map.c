@@ -861,5 +861,3 @@ void mal_builtin_map_install(MalVm *vm) {
     mal_intrinsic_define_direct_method(
         vm, weak_prototype, "delete", 1, mal_builtin_weak_map_prototype_delete, mal_builtin_weak_map_delete_direct_entry);
 }
-
-#include "generated/known_native_builtin_map_c.inc"
