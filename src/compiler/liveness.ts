@@ -1,5 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import { Op } from "./ir.ts";
+import { hasLoop, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -177,6 +177,8 @@ function loopWeights(
 	predecessors: Int32Array,
 	alloc: Allocator,
 ): Float64Array {
+	const weights = alloc.float64(ir.blocks);
+	if (!hasLoop(ir)) return weights.fill(1);
 	const depth = alloc.int32(ir.blocks);
 	const mark = alloc.int32(ir.blocks).fill(-1);
 	const stack: Array<number> = [];
@@ -204,7 +206,6 @@ function loopWeights(
 			loop++;
 		}
 	}
-	const weights = alloc.float64(ir.blocks);
 	for (let block = 0; block < ir.blocks; block++)
 		weights[block] = 4 ** Math.min(depth[block]!, 6);
 	return weights;

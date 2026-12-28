@@ -12,6 +12,8 @@ import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
 	argumentVectors,
 	compact,
+	COPIED_POSITIONS,
+	FamilyFlag,
 	familyIr,
 	fixedCount,
 	forEachValueOperand,
@@ -22,6 +24,7 @@ import {
 	isComparison,
 	isConstant,
 	isModuleBinding,
+	lacksFamilyFlag,
 	LAST_OP,
 	mayThrow,
 	namesCallee,
@@ -238,6 +241,7 @@ const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 
 /** The reads of an `arguments` object that a body makes for nothing else. */
 function argumentReads(ir: FamilyIr): ArgumentReads | undefined {
+	if (lacksFamilyFlag(ir, FamilyFlag.rest)) return undefined;
 	const rest = ir.op.indexOf(Op.Rest);
 	if (rest < 0) return undefined;
 	const uses = indexUses(ir);
@@ -1271,8 +1275,6 @@ function specialized(
 	return optimize(compact(graph, forward.find), { revisits });
 }
 
-/** Positions of copied operations count from here, above every offset of a source file. */
-const COPIED_POSITIONS = 2 ** 30;
 /** The position of a copied operation that never reports one. */
 const NOWHERE = 2 ** 31 - 1;
 

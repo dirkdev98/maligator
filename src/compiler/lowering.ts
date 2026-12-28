@@ -198,12 +198,14 @@ import {
 	definesValue,
 	cellSlot,
 	equalityImmediate,
+	FamilyFlag,
 	isFilledCell,
 	fixedCount,
 	spreadOperand,
 	GlobalRead,
 	GlobalWrite,
 	guardedPrefix,
+	hasFamilyFlag,
 	isBinary,
 	isComparison,
 	isGuardedCall,
@@ -1276,7 +1278,7 @@ function planFunction(
 	// A resumable family keeps new.target, the callee and the entry state: a
 	// resumption receives its mode, sent value and activation in their registers.
 	const resumable = ir.op[0] === Op.Resuming;
-	const invocation = ir.op.includes(Op.Invocation);
+	const invocation = hasFamilyFlag(ir, FamilyFlag.invocation);
 	const takes = ir.signature ?? (readsRegistersAlone(ir) ? IN_REGISTERS : undefined);
 	/** Where a function that needs a vector writes the arguments it gets in registers. */
 	const passedSlot = invocationSlot + (resumable ? 24 : invocation ? 16 : 0);
@@ -7712,7 +7714,7 @@ function encode<Relocation>(
 		if (
 			options.preciseRoots ||
 			ir.op.includes(Op.CaptureRead) ||
-			ir.op.includes(Op.Suspend)
+			hasFamilyFlag(ir, FamilyFlag.suspend)
 		)
 			asm.storeIncomingArgument(5, envSlot);
 		if (resumable || ir.op.includes(Op.This)) asm.storeIncomingArgument(1, thisSlot);

@@ -16,7 +16,16 @@ import {
 	writesProperty,
 } from "./fields.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
-import { cellSlot, isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
+import {
+	cellSlot,
+	FamilyFlag,
+	hasFamilyFlag,
+	isBinary,
+	isComparison,
+	lacksFamilyFlag,
+	LAST_OP,
+	Op,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
 import { runtime } from "./runtime-operations.ts";
@@ -1305,7 +1314,7 @@ class NumberNeeds {
 	}
 
 	#follow(value: number): ParameterSet {
-		const { ir, phis } = this.#analysis;
+		const { ir } = this.#analysis;
 		const isNumber = (item: number) => kindsOf(this.#analysis, item) === Type.number;
 		let needs = 0;
 		const pending = [value];
@@ -1333,7 +1342,7 @@ class NumberNeeds {
 				if (field === undefined) return NEVER;
 				needs |= field;
 			} else if (op === Op.Phi) {
-				const { phiStart, phiValues } = phis;
+				const { phiStart, phiValues } = this.#analysis.phis;
 				const end = phiStart[item + 1]!;
 				if (end - phiStart[item]! > NUMBER_TRACE) return NEVER;
 				for (let entry = phiStart[item]!; entry < end; entry++) follow(phiValues[entry]!);
@@ -1511,12 +1520,13 @@ class PrivateRecords {
 
 	/** What a record can hold: that of each literal it may be, and what its join stores last. */
 	#heldBy(value: number): ReadonlyArray<HeldFields> | undefined {
-		const { ir, phis } = this.#analysis;
+		const { ir } = this.#analysis;
 		if (isLiteral(ir.op[value]!)) {
 			const literal = this.#literalAt(value);
 			return literal === undefined || literal.isJoined ? undefined : [literal];
 		}
 		if (ir.op[value] !== Op.Phi) return undefined;
+		const { phis } = this.#analysis;
 		const first = phis.phiValues[phis.phiStart[value]!]!;
 		if (!isLiteral(ir.op[first]!) || !this.#revisits.spend()) return undefined;
 		const literals = new Map<number, HeldFields>();
@@ -1719,8 +1729,8 @@ function seesArgumentsAlone({ name, ir, evaluates }: Body): boolean {
 		!evaluates &&
 		!ir.async &&
 		!ir.generator &&
-		!ir.op.includes(Op.Rest) &&
-		!ir.op.includes(Op.Invocation)
+		!hasFamilyFlag(ir, FamilyFlag.rest) &&
+		!hasFamilyFlag(ir, FamilyFlag.invocation)
 	);
 }
 
@@ -2177,8 +2187,10 @@ class Returns {
 	}
 
 	#findRead(): ReadonlySet<number> {
-		const { ir, uses, phis } = this.#analysis;
+		const { ir } = this.#analysis;
 		const read = new Set<number>();
+		if (lacksFamilyFlag(ir, FamilyFlag.phis)) return read;
+		const { uses } = this.#analysis;
 		for (let block = 0; block < ir.blocks; block++)
 			for (let phi = ir.blockStart[block]!; ir.op[phi] === Op.Phi; phi++)
 				for (let at = uses.userStart[phi]!; at < uses.userStart[phi + 1]!; at++) {
@@ -2187,6 +2199,8 @@ class Returns {
 					read.add(phi);
 					break;
 				}
+		if (read.size === 0) return read;
+		const { phis } = this.#analysis;
 		for (const phi of read)
 			for (let entry = phis.phiStart[phi]!; entry < phis.phiStart[phi + 1]!; entry++)
 				if (ir.op[phis.phiValues[entry]!] === Op.Phi) read.add(phis.phiValues[entry]!);

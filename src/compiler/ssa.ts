@@ -4,7 +4,6 @@ import {
 	Draft,
 	EdgeRow,
 	grown,
-	isConstant,
 	isTerminator,
 	layOut,
 	NONE,
@@ -51,13 +50,21 @@ const BuilderRow = {
 
 const UNPLACED = -2;
 
+export type CapturedLiteral =
+	| { readonly op: typeof Op.Number; readonly number: number }
+	| { readonly op: typeof Op.String; readonly text: string }
+	| {
+			readonly op: typeof Op.Boolean | typeof Op.Undefined | typeof Op.Null;
+			readonly immediate: number;
+	  };
+
 /**
  * Builds SSA while the frontend walks a body, after Braun et al., "Simple and
  * Efficient Construction of Static Single Assignment Form". A read in a block with
  * one predecessor resolves directly, a join gets a phi only when a value is actually
  * read there, and a loop header stays unsealed until its back edges are known.
- * Trivial phis, whose inputs are one value besides themselves, collapse when the
- * family is finished, so a variable that a loop never reassigns needs no join.
+ * Trivial phis collapse as their inputs become known, so a variable that a loop
+ * never reassigns needs no join.
  * A read skips the joins since the last write to its variable, as `#unwrittenSince` says, or
  * a variable that many branches come after would get a phi in each of them.
  *
@@ -88,7 +95,13 @@ export class SsaBuilder {
 	/** Whether the current block already ends in a terminator. */
 	#terminated = false;
 	#handler: number | undefined;
-	#lastPhi: number = NONE;
+	#joins:
+		| {
+				readonly heads: Map<number, number>;
+				readonly links: Array<number>;
+				readonly pending: Set<number>;
+		  }
+		| undefined;
 	/** Counts what the lowering does, for its order. */
 	#now = 1;
 	/** The last block that is being filled and isn't sealed yet, or -1. */
@@ -270,15 +283,31 @@ export class SsaBuilder {
 		return this.emit(Op.Number, position, this.#draft.addConstant(value));
 	}
 
+	/** The literal that `value` is for certain, or undefined. */
+	literalOf(value: number): CapturedLiteral | undefined {
+		const { rows, constants } = this.#draft;
+		const row = this.resolve(value) << Row.shift;
+		const op = rows[row]!;
+		const a = rows[row + Row.a]!;
+		if (op === Op.Number) return { op, number: constants[a]! };
+		if (op === Op.String) return { op, text: this.#tables.names[a]! };
+		if (op === Op.Boolean || op === Op.Undefined || op === Op.Null)
+			return { op, immediate: a };
+		return undefined;
+	}
+
+	/** Emits a literal that another family's lowering found. */
+	emitLiteral(literal: CapturedLiteral, position: number): number {
+		if (literal.op === Op.Number) return this.number(literal.number, position);
+		if (literal.op === Op.String)
+			return this.emit(literal.op, position, this.propertyName(literal.text));
+		return this.emit(literal.op, position, literal.immediate);
+	}
+
 	/** Repeats a constant or string of another function here, unless `value` is something else. */
 	constantOf(owner: SsaBuilder, value: number, position: number): number | undefined {
-		const { rows, constants } = owner.#draft;
-		const op = rows[value << Row.shift]! as OpCode;
-		const a = rows[(value << Row.shift) + Row.a]!;
-		if (op === Op.Number) return this.number(constants[a]!, position);
-		if (op === Op.String)
-			return this.emit(op, position, this.propertyName(owner.#tables.names[a]!));
-		return isConstant(op) ? this.emit(op, position, a) : undefined;
+		const literal = owner.literalOf(value);
+		return literal === undefined ? undefined : this.emitLiteral(literal, position);
 	}
 
 	/** Completes a layout size whose slot count is discovered during lowering. */
@@ -403,7 +432,7 @@ export class SsaBuilder {
 		const known = this.#variables.valueAt(this.#current, variable);
 		return known === UNDEFINED
 			? this.#walk(variable, this.#current, position, 0)
-			: this.#find(known);
+			: this.resolve(known);
 	}
 
 	/**
@@ -423,7 +452,7 @@ export class SsaBuilder {
 		let at = block;
 		for (;;) {
 			let value = variables.valueAt(at, variable);
-			if (value !== UNDEFINED) value = this.#find(value);
+			if (value !== UNDEFINED) value = this.resolve(value);
 			else if (draft.blockRows[at * BlockRow.size + BuilderRow.sealed] === 0) {
 				value = this.#phi(at, position);
 				this.#awaitSeal(at, variable, value);
@@ -514,12 +543,8 @@ export class SsaBuilder {
 	}
 
 	#phi(block: number, position: number): number {
-		const index = this.#leading(block, Op.Phi, position, NONE);
-		const draft = this.#draft;
-		if (this.#lastPhi === NONE) draft.firstPhi = index;
-		else draft.rows[(this.#lastPhi << Row.shift) + Row.a] = index;
-		this.#lastPhi = index;
-		return index;
+		this.#draft.unpackedPhis = true;
+		return this.#leading(block, Op.Phi, position, 0);
 	}
 
 	/** An operation placed after the block's phis, valid wherever they are. */
@@ -565,21 +590,41 @@ export class SsaBuilder {
 		const end = start + rows[row + Row.c]!;
 		let same: number = NONE;
 		for (let at = start; at < end; at++) {
-			const value = this.#find(inputs[at]!);
+			const value = this.resolve(inputs[at]!);
 			if (value === same || value === phi) continue;
-			if (same !== NONE) return phi;
+			if (same !== NONE) {
+				this.#watch(same, phi);
+				this.#watch(value, phi);
+				return phi;
+			}
 			same = value;
 		}
 		if (same === NONE) return phi;
 		rows[row + Row.forward] = same + 1;
+		const joins = this.#joins;
+		if (joins !== undefined) {
+			for (
+				let link = joins.heads.get(phi) ?? NONE;
+				link !== NONE;
+				link = joins.links[link + 1]!
+			)
+				joins.pending.add(joins.links[link]!);
+			joins.heads.delete(phi);
+		}
 		return same;
 	}
 
-	/**
-	 * What stands for a value in the end. Phis that were replaced themselves make a chain, so
-	 * each one on it leads straight to its end from then on.
-	 */
-	#find(value: number): number {
+	#watch(input: number, phi: number): void {
+		if (this.#draft.rows[input << Row.shift] !== Op.Phi) return;
+		this.#joins ??= { heads: new Map(), links: [], pending: new Set() };
+		const { heads, links } = this.#joins;
+		const link = links.length;
+		links.push(phi, heads.get(input) ?? NONE);
+		heads.set(input, link);
+	}
+
+	/** What stands for `value` now, after the phis that collapsed since. */
+	resolve(value: number): number {
 		const { rows } = this.#draft;
 		const forward = rows[(value << Row.shift) + Row.forward]!;
 		if (forward === 0) return value;
@@ -687,42 +732,26 @@ export class SsaBuilder {
 		for (let block = 0; block < draft.blocks; block++)
 			if (draft.blockRows[block * BlockRow.size + BuilderRow.sealed] === 0)
 				this.seal(block);
-		if (draft.firstPhi !== NONE) this.#settlePhis();
+		if (this.#joins?.pending.size) this.#settlePhis(this.#joins.pending);
 		const header = this.#header;
 		const ir = layOut(header, header.constructible && !strict, draft, this.#tables);
 		draft.release();
 		this.#variables.release();
+		this.#joins = undefined;
 		// The next family has them now, so a late use of this builder has to fail.
 		(this.#draft as Draft | undefined) = undefined;
 		(this.#variables as Variables | undefined) = undefined;
 		return ir;
 	}
 
-	/** Has each phi either lead straight to what stands for it or be among those of its block. */
-	#settlePhis(): void {
-		const draft = this.#draft;
-		const { rows, blockRows } = draft;
-		for (let changed = true; changed;) {
-			changed = false;
-			for (
-				let phi = draft.firstPhi;
-				phi !== NONE;
-				phi = rows[(phi << Row.shift) + Row.a]!
-			)
-				if (rows[(phi << Row.shift) + Row.forward] === 0 && this.#collapse(phi) !== phi)
-					changed = true;
-		}
-		for (let phi = draft.firstPhi; phi !== NONE; phi = rows[(phi << Row.shift) + Row.a]!)
-			this.#find(phi);
-		for (let block = 0; block < draft.blocks; block++) {
-			const last = blockRows[block * BlockRow.size + BlockRow.lastPhi]!;
-			if (last === NONE) continue;
-			for (let phi = blockRows[block * BlockRow.size]!; ;) {
-				const row = phi << Row.shift;
-				if (rows[row + Row.forward] === 0) draft.addPhi(block, phi);
-				if (phi === last) break;
-				phi = rows[row + Row.next]!;
-			}
+	#settlePhis(pending: Set<number>): void {
+		// Filling a join's inputs tries it once. Two distinct non-self inputs keep it
+		// nontrivial until one forwards. With only self inputs, no other phi can change
+		// the answer. Only forwarding a watched input can require another visit.
+		const { rows } = this.#draft;
+		for (const phi of pending) {
+			pending.delete(phi);
+			if (rows[(phi << Row.shift) + Row.forward] === 0) this.#collapse(phi);
 		}
 	}
 }

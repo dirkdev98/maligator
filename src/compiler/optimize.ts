@@ -7,9 +7,11 @@ import { isLiteral } from "./fields.ts";
 import {
 	compact,
 	definesValue,
+	FamilyFlag,
 	familyIr,
 	forEachValueOperand,
 	GlobalRead,
+	hasFamilyFlag,
 	isBinary,
 	isComparison,
 	isTerminator,
@@ -44,6 +46,8 @@ const BOTTOM = 2;
 // Match the native string index limit and Number formatter's buffer.
 const MAX_STRING_LENGTH = 0x7fff_ffff;
 const MAX_NUMBER_TEXT_LENGTH = 32;
+/** Sums of longer texts stay: a few that double take more memory than any program has text. */
+const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
 
 /**
  * Takes private records apart, folds and simplifies one family, then fuses the operations that have a combined
@@ -58,9 +62,10 @@ export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 		propagateConstants,
 		fuseMathCalls,
 		fuseCodeUnits,
-		countEnumerations,
 	])
-		analysis = analysis.replace(pass(analysis, options));
+		analysis = analysis.replace(pass(analysis, options), "control flow");
+	// Enumeration rewrites pass the same reads in the same order, in one list.
+	analysis = analysis.replace(countEnumerations(analysis, options), "values");
 	analysis.handOver();
 	return analysis.ir;
 }
@@ -249,6 +254,7 @@ export function propagateConstants(
 					const b = ir.b[index]!;
 					if (state[a] === TOP || state[b] === TOP) return;
 					if (state[a] === BOTTOM || state[b] === BOTTOM) lowerByKinds(index);
+					else if (op === Op.Add && isLongSum(value[a], value[b])) lower(index, BOTTOM);
 					else lower(index, CONSTANT, foldBinary(op, value[a], value[b]));
 					return;
 				}
@@ -288,6 +294,13 @@ export function propagateConstants(
 	}
 
 	return rewrite(analysis, options.revisits!, state, value, executable, phisOf);
+}
+
+function isLongSum(left: ConstantValue, right: ConstantValue): boolean {
+	return (
+		(typeof left === "string" || typeof right === "string") &&
+		String(left).length + String(right).length > MAX_FOLDED_SUM_LENGTH
+	);
 }
 
 /** Per block that can run: the edge that its branch always takes, a `Taken`. */
@@ -706,7 +719,7 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
 	const { ir } = analysis;
 	if (!ir.op.includes(Op.GetElement)) return ir;
-	const awaits = ir.op.includes(Op.Await);
+	const awaits = hasFamilyFlag(ir, FamilyFlag.await);
 	let suspends: ReturnType<typeof suspensionBetween> | undefined;
 	const comparisons = new Map<number, Array<{ index: number; unit: number }>>();
 	for (let index = 0; index < ir.length; index++) {
@@ -820,7 +833,7 @@ function countEnumerations(
 		c[call] = 3;
 		operands.push(ir.a[call]!, ir.operands[start]!, ir.operands[start + 1]!);
 	}
-	return familyIr(ir, { ...ir, op, a, b, c, operands: Int32Array.from(operands) });
+	return familyIr(ir, { ...ir, op, a, b, c, operands: Int32Array.from(operands) }, ir);
 }
 
 /** Whether a path from `value` to its use at `user` passes a suspension. */

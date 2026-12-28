@@ -1,6 +1,14 @@
 import { FamilyAnalysis, homeOf } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { compact, familyIr, Op, toGraph } from "./ir.ts";
+import {
+	compact,
+	FamilyFlag,
+	familyIr,
+	hasFamilyFlag,
+	Op,
+	toGraph,
+	visitClosures,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { findLoops, isInLoopOf } from "./loops.ts";
 
@@ -36,7 +44,9 @@ export function shareVectors(ir: FamilyIr): FamilyIr {
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
 	const { blockOf, dominators } = analysis;
 	const loops = findLoops(analysis);
-	const stretches = ir.op.includes(Op.Await) ? stretchesOf(analysis) : undefined;
+	const stretches = hasFamilyFlag(ir, FamilyFlag.await)
+		? stretchesOf(analysis)
+		: undefined;
 	const isAround = (home: Vector, later: Vector): boolean => {
 		const block = homeOf(analysis, home.made, blockOf[home.made]!);
 		const at = blockOf[later.made]!;
@@ -103,7 +113,7 @@ export function shareVectors(ir: FamilyIr): FamilyIr {
 	for (const { made, values } of new Set(homes.values()))
 		graph.a[made] =
 			graph.vectors.push([...values.keys()].map((binding) => ir.bindings[binding]!)) - 1;
-	analysis.finish();
+	analysis.finish("control flow");
 	return compact(graph, (value) => homes.get(value)?.made ?? value);
 }
 
@@ -140,8 +150,7 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 	if (ir.vectors.length === 0) return;
 	const read = ir.vectors.map(() => new Set<string>());
 	const vectorOf = new Map<string, number>();
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.Closure) continue;
+	visitClosures(ir, (index) => {
 		const name = ir.closures[ir.a[index]!]!;
 		const vector = ir.a[ir.b[index]!]!;
 		if ((vectorOf.get(name) ?? vector) !== vector)
@@ -151,11 +160,11 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 		for (let at = 0; at < closure.length; at++)
 			if (closure.op[at] === Op.CaptureRead)
 				read[vector]!.add(closure.bindings[closure.a[at]!]!);
-	}
+	});
 	const vectors = ir.vectors.map((bindings, vector) =>
 		bindings.filter((binding) => read[vector]!.has(binding)),
 	);
-	replace(families, ir, familyIr(ir, { ...ir, vectors }));
+	replace(families, ir, familyIr(ir, { ...ir, vectors }, ir));
 	for (const [name, vector] of vectorOf) {
 		const closure = families.get(name)!;
 		const b = closure.b.slice();
@@ -165,11 +174,12 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 			b[index] = vectors[vector]!.indexOf(binding);
 			if (b[index] === -1) throw new Error(`${name}: ${owner} gives it no ${binding}`);
 		}
-		replace(families, closure, familyIr(closure, { ...closure, b }));
+		replace(families, closure, familyIr(closure, { ...closure, b }, closure));
 	}
 }
 
 function replace(families: Map<string, FamilyIr>, from: FamilyIr, to: FamilyIr): void {
-	FamilyAnalysis.relink(from, to);
+	// Slot numbers and vector metadata can affect values but take no SSA operands.
+	FamilyAnalysis.revise(from, to, "values");
 	families.set(to.name, to);
 }

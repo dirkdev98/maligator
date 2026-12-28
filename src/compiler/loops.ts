@@ -1,6 +1,6 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { isComparison, Op } from "./ir.ts";
+import { hasLoop, isComparison, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -96,10 +96,13 @@ function isNoView(op: number): boolean {
  * to it. Blocks are in reverse postorder, so every block of a loop does, however it is entered.
  */
 export function repeatedBlocks(
-	{ ir, predecessors: { predecessorStart, predecessors } }: FamilyAnalysis,
+	analysis: FamilyAnalysis,
 	alloc: Allocator = fresh,
 ): Uint8Array {
+	const { ir } = analysis;
 	const repeats = alloc.uint8(ir.blocks);
+	if (!hasLoop(ir)) return repeats;
+	const { predecessorStart, predecessors } = analysis.predecessors;
 	for (let block = 0, last = -1; block < ir.blocks; block++) {
 		const end = predecessorStart[block + 1]!;
 		// Predecessors are in order, so the last one is the furthest that jumps back.
@@ -112,6 +115,7 @@ export function repeatedBlocks(
 /** Per operation of code that runs once: 1 unless the operation is in a loop. */
 export function operationsRunOnce(ir: FamilyIr, alloc: Allocator): Uint8Array {
 	const once = alloc.uint8(ir.length);
+	if (!hasLoop(ir)) return once.fill(1);
 	// In reverse postorder a loop is between its header and the last block that jumps back.
 	let header = ir.blocks;
 	for (let block = ir.blocks - 1; block >= 0; block--) {
@@ -151,6 +155,7 @@ export function findLoops(
 	alloc: Allocator = fresh,
 ): Loops | undefined {
 	const { ir } = analysis;
+	if (!hasLoop(ir)) return undefined;
 	const { predecessorStart, predecessors } = analysis.predecessors;
 	let found: Loops | undefined;
 	const pending: Array<number> = [];

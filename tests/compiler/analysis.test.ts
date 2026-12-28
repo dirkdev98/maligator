@@ -5,6 +5,7 @@ import {
 	FamilyAnalysis,
 	observeAnalyses,
 	OptionalRevisits,
+	rebasePositions,
 } from "../../src/compiler/analysis.ts";
 import type {
 	AnalysisConsumer,
@@ -21,10 +22,16 @@ import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import {
 	canonicalBytes,
+	CALLBACK_POSITIONS,
+	compact,
+	COPIED_POSITIONS,
+	FamilyFlag,
 	forEachValueOperand,
+	NO_SOURCE,
 	Op,
 	OP_NAMES,
 	sameBody,
+	toGraph,
 } from "../../src/compiler/ir.ts";
 import type { FamilyHeader, FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
@@ -32,6 +39,7 @@ import { planFamily } from "../../src/compiler/plan.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { analyzeInt32, inferInt32 } from "../../src/compiler/types.ts";
 import { Type } from "../../src/compiler/value-types.ts";
+import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 
@@ -141,10 +149,13 @@ function columnUses(analysis: FamilyAnalysis): Array<Array<number>> {
 function columnPhis(analysis: FamilyAnalysis): Array<Array<[number, number]>> {
 	const { phiStart, phiValues, phiJumps } = analysis.phis;
 	return Array.from({ length: analysis.ir.length }, (_, value) =>
-		Array.from({ length: phiStart[value + 1]! - phiStart[value]! }, (__, entry) => [
-			phiValues[phiStart[value]! + entry]!,
-			phiJumps[phiStart[value]! + entry]!,
-		]),
+		Array.from(
+			{ length: (phiStart[value + 1] ?? 0) - (phiStart[value] ?? 0) },
+			(__, entry) => [
+				phiValues[phiStart[value]! + entry]!,
+				phiJumps[phiStart[value]! + entry]!,
+			],
+		),
 	);
 }
 
@@ -158,7 +169,7 @@ function replaced(ir: FamilyIr, from: number, to: number, a: number): FamilyIr {
 	return { ...ir, op, a: columnA };
 }
 
-/** `ir`, which is one block, with `count` more operations that nothing reads. */
+/** `ir` with `count` more operations that nothing reads in its last block. */
 function lengthened(ir: FamilyIr, count: number): FamilyIr {
 	const length = ir.length + count;
 	const longer = <Column extends Uint8Array | Int32Array>(from: Column, to: Column) => {
@@ -175,7 +186,7 @@ function lengthened(ir: FamilyIr, count: number): FamilyIr {
 		b: column(ir.b),
 		c: column(ir.c),
 		position: column(ir.position),
-		blockStart: Int32Array.of(0, length),
+		blockStart: ir.blockStart.with(-1, length),
 	};
 }
 
@@ -338,8 +349,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		});
 		const ir = module.family("f");
 		const shared = sharedComputations(reports, ir);
-		expect(shared).not.toEqual([]);
-		expect(new Set(shared)).toEqual(new Set([1]));
+		expect(shared.every((builds) => builds <= 1)).toBe(true);
 		expect(usesOf(reports, ir, "optimize")).toEqual({ asked: true, computations: 1 });
 		expect(usesOf(reports, ir, consumer)).toEqual({ asked: true, computations: 0 });
 	});
@@ -627,7 +637,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 					void analysis.predecessors;
 					analysis.handOver();
 					const linked = replaced(ir, Op.Number, Op.Not, 0);
-					FamilyAnalysis.relink(ir, linked);
+					FamilyAnalysis.revise(ir, linked, "operands");
 					return linked;
 				},
 			],
@@ -676,12 +686,11 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		});
 
 		test("so an answer above it is not copied, and what waits stays", () => {
-			const huge = lengthened(family("function f(x) { return x }"), 1_000_000);
+			const huge = lengthened(family("function f(x) { return x }"), 1_200_000);
 			const askForMuch = () => {
 				const analysis = FamilyAnalysis.begin(huge, "optimize");
-				const { uses, phis, blockOf } = analysis;
-				const bytes =
-					uses.userStart.byteLength + phis.phiStart.byteLength + blockOf.byteLength;
+				const { uses, blockOf } = analysis;
+				const bytes = uses.userStart.byteLength + blockOf.byteLength;
 				analysis.handOver();
 				return bytes;
 			};
@@ -808,7 +817,7 @@ describe("answers belong to one revision and one assumption", () => {
 		const after = replaced(before, Op.Param, Op.Boolean, 1);
 		const analysis = FamilyAnalysis.begin(before, "optimize");
 		expect(analysis.types[sum]).not.toBe(Type.number);
-		const next = analysis.replace(after);
+		const next = analysis.replace(after, "values");
 		expect(next.types[sum]).toBe(Type.number);
 		next.finish();
 	});
@@ -821,7 +830,7 @@ describe("answers belong to one revision and one assumption", () => {
 		const reports = observed(() => {
 			const first = FamilyAnalysis.begin(before, "optimize");
 			expect(columnUses(first)[y]).not.toContain(sum);
-			const next = first.replace(after);
+			const next = first.replace(after, "operands");
 			expect(columnUses(next)[y]).toContain(sum);
 			next.finish();
 		});
@@ -832,8 +841,117 @@ describe("answers belong to one revision and one assumption", () => {
 		const ir = family("function f(x) { return x + 1 }");
 		const analysis = FamilyAnalysis.begin(ir, "optimize");
 		const { uses } = analysis;
-		expect(analysis.replace(ir).uses).toBe(uses);
+		expect(analysis.replace(ir, "control flow").uses).toBe(uses);
 		analysis.finish();
+	});
+
+	test.each(["positions", "values", "operands", "transfers", "control flow"] as const)(
+		"a %s rewrite agrees with a fresh computation",
+		(reason) => {
+			const source = family(
+				"function f(c, x, y) { const choice = c ? x : y; return [choice + 1, x, y]; }",
+			);
+			const ir = unanswered(source);
+			const param = ir.op.indexOf(Op.Param);
+			const add = ir.op.indexOf(Op.Add);
+			const oldNumber = ir.op.indexOf(Op.Number);
+			const jump = ir.op.findIndex((op, at) => op === Op.Jump && ir.c[at]! > 0);
+			const snapshot = (analysis: FamilyAnalysis) => ({
+				uses: columnUses(analysis),
+				phis: columnPhis(analysis),
+				dominators: analysis.dominators.start.slice(),
+				predecessors: analysis.predecessors.predecessors.slice(),
+				types: analysis.types.slice(),
+			});
+			let revision!: FamilyIr;
+			const reports = observed(() => {
+				const first = FamilyAnalysis.begin(ir, "optimize");
+				snapshot(first);
+				if (reason === "positions") {
+					revision = rebasePositions(ir, (offset) => offset + 17);
+					expect(revision.entry).toBe(ir.entry + 17);
+					expect(revision.position[add]).toBe(ir.position[add]! + 17);
+				} else if (reason === "values") {
+					revision = {
+						...ir,
+						op: ir.op.with(oldNumber, Op.String),
+						a: ir.a.with(oldNumber, ir.names.length),
+						names: [...ir.names, "seven"],
+					};
+				} else if (reason === "operands") {
+					revision = { ...ir, a: ir.a.with(add, param) };
+				} else if (reason === "transfers") {
+					revision = { ...ir, operands: ir.operands.with(ir.b[jump]!, param) };
+				} else {
+					const graph = toGraph(ir);
+					const branch = graph.op.indexOf(Op.Branch);
+					[graph.b[branch], graph.c[branch]] = [graph.c[branch]!, graph.b[branch]!];
+					revision = compact(graph);
+				}
+				const after =
+					reason === "positions"
+						? FamilyAnalysis.begin(revision, "optimize")
+						: first.replace(revision, reason);
+				const reused = snapshot(after);
+				after.finish();
+				const forced = FamilyAnalysis.begin(unanswered(revision), "optimize");
+				expect(reused).toEqual(snapshot(forced));
+				forced.finish();
+			});
+			const { questions, counters } = reports.find(({ ir }) => ir === revision)!;
+			expect(questions.types.computations).toBe(reason === "positions" ? 0 : 1);
+			expect(questions.dominators.computations).toBe(reason === "control flow" ? 1 : 0);
+			expect(questions.phis.computations).toBe(
+				reason === "transfers" || reason === "control flow" ? 1 : 0,
+			);
+			expect(questions.uses.computations).toBe(
+				reason === "positions" || reason === "values" ? 0 : 1,
+			);
+			if (reason !== "positions")
+				expect(counters.invalidations[reason]).toBeGreaterThan(0);
+		},
+	);
+
+	test("position rebasing keeps callback tags, copied rows and missing locations", () => {
+		const ir = family("function f(x) { return x + 1; }");
+		const positioned = {
+			...ir,
+			position: ir.position
+				.with(0, CALLBACK_POSITIONS + 5)
+				.with(1, COPIED_POSITIONS + 3)
+				.with(2, NO_SOURCE),
+		};
+		const rebased = rebasePositions(positioned, (offset) => offset + 2);
+		expect(Array.from(rebased.position.subarray(0, 3))).toEqual([
+			CALLBACK_POSITIONS + 7,
+			COPIED_POSITIONS + 3,
+			NO_SOURCE,
+		]);
+		expect(canonicalBytes(rebased)).toEqual(canonicalBytes(ir));
+	});
+
+	test("an acyclic family with no phis does not build a phi index", () => {
+		const ir = unanswered(family("function f(c, x, y) { if (c) return x; return y; }"));
+		const [report] = observed(() => {
+			const analysis = FamilyAnalysis.begin(ir, "optimize");
+			expect(columnPhis(analysis)).toEqual(walkedPhis(ir));
+			expect(analysis.takers.takers).toHaveLength(0);
+			analysis.finish();
+		});
+		expect(report!.questions.phis.computations).toBe(0);
+		expect(report!.counters.scansSkipped[FamilyFlag.phis]).toBeGreaterThan(0);
+	});
+
+	test("the first consumer can reuse the verifier's dominator tree", () => {
+		const ir = unanswered(family("function f(c, x, y) { return c ? x : y; }"));
+		const [report] = observed(() => {
+			verifySsa(ir);
+			const analysis = FamilyAnalysis.begin(ir, "optimize");
+			expect(analysis.dominators.reachable).toBe(ir.blocks);
+			analysis.finish();
+		});
+		expect(report!.questions.dominators.computations).toBe(0);
+		expect(report!.counters.indexBuilds.dominators).toBe(1);
 	});
 });
 
@@ -907,7 +1025,8 @@ export class Pair {
 	const parent = family(JOINED, "make");
 	const child = family("function f(n) { let a = 0; while (a < n) a = a + 1; return a }");
 	/** Its phi index takes a quarter of what a worker keeps. */
-	const huge = lengthened(family("function f(x) { return x }"), 500_000);
+	const huge = lengthened(parent, 500_000);
+	const evictionPhi = huge.op.indexOf(Op.Phi);
 
 	/** Reports what `work` computes, and has the worker drop every answer that waits by then. */
 	function evicting(work: () => void): Array<AnalysisReport> {
@@ -919,7 +1038,7 @@ export class Pair {
 			isEvicting = true;
 			// Without an analysis of its own, since the reader's may be live.
 			for (let other = 0; other < 5; other++)
-				FamilyAnalysis.visitPhi(unanswered(huge), "calls", 0, () => true);
+				FamilyAnalysis.visitPhi(unanswered(huge), "calls", evictionPhi, () => true);
 			isEvicting = false;
 		});
 		try {
@@ -1213,7 +1332,7 @@ describe("diagnostics", () => {
 			const retry = FamilyAnalysis.begin(ir, "optimize");
 			void retry.types;
 			void retry.uses;
-			const rewritten = retry.replace(replaced(ir, Op.Param, Op.Boolean, 1));
+			const rewritten = retry.replace(replaced(ir, Op.Param, Op.Boolean, 1), "values");
 			void rewritten.types;
 			rewritten.finish();
 		});

@@ -77,7 +77,7 @@ export function narrowSwitches(ir: FamilyIr): FamilyIr {
 		analysis.handOver();
 		return ir;
 	}
-	analysis.finish();
+	analysis.finish("control flow");
 	return compact(graph);
 }
 

@@ -7,6 +7,7 @@ import {
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import type { RewriteReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
 import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
@@ -141,10 +142,6 @@ export function planFamily(
 		entry?.takes === undefined
 			? { ir: module.family(name), moved: 0 }
 			: withTakenRecords(module.family(name), entry.takes);
-	const analyzed =
-		entry?.signature === undefined
-			? body
-			: familyIr({ ...body, signature: entry.signature }, body);
 	const sites =
 		moved === 0
 			? module.callSites(name)
@@ -186,7 +183,11 @@ export function planFamily(
 		{ symbol, calls, returned, copied: bodies, taking, passed },
 		revisits,
 	);
-	const linked = linkTargets(
+	const analyzed =
+		entry?.signature === undefined
+			? body
+			: familyIr({ ...body, signature: entry.signature }, body, body);
+	const { linked, reason } = linkTargets(
 		module,
 		analyzed,
 		sites,
@@ -194,12 +195,13 @@ export function planFamily(
 		records?.entered ?? new Set(),
 		copies,
 	);
+	// The edit of the records still reads the analysis of `body`, and renumbers what it answers.
+	if (records === undefined) FamilyAnalysis.revise(body, linked, reason);
 	const { ir: called, positions: copied } =
 		copies.size > 0
 			? copyBodies(linked, copies, records?.edit, revisits)
 			: { ir: edited(linked, records?.edit), positions: [] };
 	let ir = linkInputs(called, inputs, revisits);
-	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
 	const shortens =
@@ -548,8 +550,9 @@ const hostReadNamed = byName(
  * Makes each resolved call of a family direct, and writes down what it returns where the
  * types of the family are read from. A guard compares the function the call already
  * loaded, so the read before it, and everything that read can run, stays. No value moves,
- * so only the columns that change are copied. A call in `copies` keeps its form, which is
- * what it does when its guard fails.
+ * so only the columns that change are copied, and `reason` says which answers about the
+ * family that leaves. A call in `copies` keeps its form, which is what it does when its
+ * guard fails.
  */
 function linkTargets(
 	module: AnalyzedModule,
@@ -558,7 +561,7 @@ function linkTargets(
 	inputs: FamilyInputs,
 	entered: ReadonlySet<number>,
 	copies: ReadonlyMap<number, unknown>,
-): FamilyIr {
+): { readonly linked: FamilyIr; readonly reason: RewriteReason } {
 	const { targets } = inputs;
 	// An exact call already names its callee, so a body it may copy links nothing.
 	if (
@@ -568,7 +571,7 @@ function linkTargets(
 				!guarded && entry === undefined && result === undefined,
 		)
 	)
-		return ir;
+		return { linked: ir, reason: "values" };
 	const op = ir.op.slice();
 	const a = ir.a.slice();
 	const b = ir.b.slice();
@@ -576,6 +579,7 @@ function linkTargets(
 	const callees = [...ir.callees];
 	const added: Array<number> = [];
 	const fields = new Map<number, Readonly<Record<string, number>>>();
+	let changedOperands = false;
 	for (const target of targets) {
 		const { request, symbol, result, entry, alternatives } = target;
 		if (alternatives !== undefined) continue;
@@ -592,6 +596,7 @@ function linkTargets(
 			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
 		for (const at of sites[request]!) {
 			if (copies.has(at) || isConstruct(ir, at)) continue;
+			const readsCallee = op[at] === Op.CallMethod || op[at] === Op.CallValue;
 			// Both backends have to call the entry, so it stands in for the function itself.
 			if (entry !== undefined && entered.has(at)) {
 				const kinds = entry.fields.map(([, known]) => known);
@@ -608,6 +613,7 @@ function linkTargets(
 							? {}
 							: { entry: { symbol: entry.symbol, signature: entry.signature } }),
 					}) - 1;
+				changedOperands ||= readsCallee && a[at] !== separated;
 				a[at] = separated;
 				if (kinds.length === 0 && result?.fields !== undefined)
 					fields.set(at, result.fields);
@@ -633,9 +639,12 @@ function linkTargets(
 			a[at] = callee;
 			if (known && returned.fields !== undefined) fields.set(at, returned.fields);
 			if (!guarded) {
+				changedOperands ||= readsCallee;
 				op[at] = Op.Call;
 				continue;
 			}
+			// A guarded value call keeps its read of the callee as the list's first operand.
+			changedOperands ||= !readsCallee;
 			op[at] = isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue;
 			const start = b[at]!;
 			b[at] = ir.operands.length + added.length;
@@ -655,7 +664,10 @@ function linkTargets(
 	const operands = new Int32Array(ir.operands.length + added.length);
 	operands.set(ir.operands);
 	operands.set(added, ir.operands.length);
-	return familyIr(ir, { ...ir, op, a, b, c, operands, callees });
+	return {
+		linked: familyIr(ir, { ...ir, op, a, b, c, operands, callees }, ir),
+		reason: changedOperands ? "operands" : "values",
+	};
 }
 
 /** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */

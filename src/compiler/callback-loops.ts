@@ -9,8 +9,11 @@ import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	CALLBACK_POSITIONS,
 	compact,
+	FamilyFlag,
 	Forwarding,
+	hasFamilyFlag,
 	isConstant,
+	lacksFamilyFlag,
 	mayThrow,
 	NO_SOURCE,
 	Op,
@@ -212,7 +215,8 @@ function findSites(
 	limit: Growth,
 ): ReadonlyMap<number, Site> {
 	const sites: Array<Site> = [];
-	if (ir.closures.length === 0) return new Map();
+	if (lacksFamilyFlag(ir, FamilyFlag.closures) || ir.closures.length === 0)
+		return new Map();
 	let analysis: FamilyAnalysis | undefined;
 	// A callback that has two calls would need two callers for one position.
 	const taken = new Set<string>();
@@ -304,11 +308,16 @@ function withinGrowth(
 
 /** Whether a body means the same without an activation of its own. */
 function canRunInLoop(ir: FamilyIr): boolean {
-	if (ir.async || ir.generator || ir.classConstructor !== undefined) return false;
+	if (
+		ir.async ||
+		ir.generator ||
+		ir.classConstructor !== undefined ||
+		hasFamilyFlag(ir, FamilyFlag.rest) ||
+		hasFamilyFlag(ir, FamilyFlag.invocation)
+	)
+		return false;
 	for (let index = 0; index < ir.length; index++)
 		switch (ir.op[index]) {
-			case Op.Rest:
-			case Op.Invocation:
 			case Op.Captures:
 				return false;
 			case Op.Runtime:

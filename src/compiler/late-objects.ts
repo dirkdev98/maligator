@@ -41,9 +41,12 @@ export function makeObjectsLate(
 		return ir;
 	}
 	const records = new Set<ReadonlyArray<LiteralProperty>>();
-	analysis = analysis.replace(new LateObjects(analysis, late, records).edit());
-	analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }));
-	analysis = analysis.replace(propagateConstants(analysis, { revisits }));
+	analysis = analysis.replace(
+		new LateObjects(analysis, late, records).edit(),
+		"control flow",
+	);
+	analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }), "control flow");
+	analysis = analysis.replace(propagateConstants(analysis, { revisits }), "control flow");
 	const result = analysis.ir;
 	// A record that keeps its own object after all would be one more, not one less.
 	const isKept = result.op.some(

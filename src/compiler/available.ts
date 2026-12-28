@@ -6,6 +6,8 @@ import { MODULE_BODY } from "./graph.ts";
 import {
 	cellSlot,
 	equalityImmediate,
+	FamilyFlag,
+	hasFamilyFlag,
 	isBinary,
 	isComparison,
 	isFilledCell,
@@ -394,8 +396,8 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 				isFilledCell(cell) ||
 				!(interleaves ??=
 					ir.name === MODULE_BODY ||
-					ir.op.includes(Op.Await) ||
-					ir.op.includes(Op.Suspend)));
+					hasFamilyFlag(ir, FamilyFlag.await) ||
+					hasFamilyFlag(ir, FamilyFlag.suspend)));
 		const fact = known(
 			key,
 			block,

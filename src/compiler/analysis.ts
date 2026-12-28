@@ -2,13 +2,21 @@ import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
 	blockOf,
-	forEachValueOperand,
+	CALLBACK_POSITIONS,
+	COPIED_POSITIONS,
+	FamilyFlag,
+	familyIr,
+	hasFamilyFlag,
 	hasLoop,
 	indexPhis,
 	indexPredecessors,
 	indexTakers,
 	indexUses,
+	lacksFamilyFlag,
 	mayThrow,
+	NO_PHIS,
+	NO_SOURCE,
+	observeStructuralSkips,
 	Op,
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
@@ -61,6 +69,24 @@ export type AnalysisConsumer =
  */
 export type AnswerLoss = "replaced" | "cancelled" | "finished" | "evicted" | "too wide";
 
+/**
+ * What a rewrite changed. Operand edits with fixed jump arguments and saved
+ * values keep the phi and taker indexes. Edits to those transfers keep the CFG.
+ */
+export type RewriteReason =
+	| "positions"
+	| "values"
+	| "operands"
+	| "transfers"
+	| "control flow";
+
+export interface AnalysisCounters {
+	readonly scansSkipped: Readonly<Partial<Record<FamilyFlag, number>>>;
+	readonly indexBuilds: Readonly<Partial<Record<Question, number>>>;
+	readonly reused: Readonly<Partial<Record<Question, number>>>;
+	readonly invalidations: Readonly<Partial<Record<RewriteReason, number>>>;
+}
+
 export interface QuestionCounts {
 	requests: number;
 	computations: number;
@@ -88,9 +114,27 @@ export interface AnalysisReport {
 	readonly liveBytes: number;
 	/** The first question computed again after its answer was lost, and to what. */
 	readonly rebuilt?: { readonly question: Question; readonly because: AnswerLoss };
+	/** Counts since this worker's observer began, including work outside a consumer. */
+	readonly counters: AnalysisCounters;
 }
 
 let observer: ((report: AnalysisReport) => void) | undefined;
+let counters:
+	| {
+			scansSkipped: Partial<Record<FamilyFlag, number>>;
+			indexBuilds: Partial<Record<Question, number>>;
+			reused: Partial<Record<Question, number>>;
+			invalidations: Partial<Record<RewriteReason, number>>;
+	  }
+	| undefined;
+
+function count<Key extends string | number>(
+	counts: Partial<Record<Key, number>> | undefined,
+	key: Key,
+	amount = 1,
+): void {
+	if (counts !== undefined) counts[key] = (counts[key] ?? 0) + amount;
+}
 
 /**
  * Diagnostic mode: reports every analysis that begins from now on. Counting is per
@@ -101,6 +145,13 @@ export function observeAnalyses(
 ): void {
 	observer = observe;
 	losses = new WeakMap();
+	counters =
+		observe === undefined
+			? undefined
+			: { scansSkipped: {}, indexBuilds: {}, reused: {}, invalidations: {} };
+	observeStructuralSkips(
+		observe === undefined ? undefined : (flag) => count(counters?.scansSkipped, flag),
+	);
 }
 
 /** One analysis's counts, for the observer it began under. */
@@ -305,11 +356,19 @@ function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
 		return view;
 	};
 	mapColumns(answers, taken.answers, measure, measure);
-	const bytes = copied + taken.bytes;
+	const retainsTaken = ANSWER_KEYS.some(
+		(key) => answers[key] !== undefined && answers[key] === taken.answers[key],
+	);
+	const bytes = copied + (retainsTaken ? taken.bytes : 0);
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		waiting = new WeakMap();
 		waitingBytes = 0;
+	}
+	if (copied === 0) {
+		waiting.set(ir, { answers, bytes });
+		waitingBytes += bytes;
+		return;
 	}
 	const copies = new ArrayBuffer(copied);
 	let used = 0;
@@ -333,6 +392,8 @@ function wait(ir: FamilyIr, answers: Answers, taken: Waiting): void {
 	waitingBytes += bytes;
 }
 
+const ANSWER_KEYS = Object.keys(noAnswers()) as Array<keyof Answers>;
+
 function nothingWaited(): Waiting {
 	return { answers: noAnswers(), bytes: 0 };
 }
@@ -345,14 +406,8 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	return found;
 }
 
-function phiWork(
-	{ length, blocks }: FamilyIr,
-	{ phiStart, phiValues, phiJumps }: PhiIndex,
-): Pick<QuestionCounts, "visits" | "bytes"> {
-	return {
-		visits: 2 * blocks + length,
-		bytes: phiStart.byteLength + phiValues.byteLength + phiJumps.byteLength,
-	};
+function phiBytes({ phiStart, phiValues, phiJumps }: PhiIndex): number {
+	return phiStart.byteLength + phiValues.byteLength + phiJumps.byteLength;
 }
 
 /** Calls `visit` with the inputs of `phi` until it returns false. */
@@ -367,17 +422,30 @@ function visitInputs(
 		if (!visit(phiValues[at]!, phiJumps[at]!, at - first)) return;
 }
 
-/** Whether two equally long revisions read the same values at every operation. */
-function readsTheSame(one: FamilyIr, other: FamilyIr): boolean {
-	const readBy = (ir: FamilyIr, index: number): string => {
-		const values: Array<number> = [];
-		forEachValueOperand(ir, index, (value) => values.push(value));
-		return values.join();
+function retained(answers: Answers, reason: RewriteReason): Answers {
+	if (reason === "positions") return answers;
+	if (reason === "control flow") return noAnswers();
+	return {
+		...answers,
+		phis: reason === "transfers" ? undefined : answers.phis,
+		takers: reason === "transfers" ? undefined : answers.takers,
+		uses: reason === "values" ? answers.uses : undefined,
+		loopChecks: undefined,
+		types: undefined,
+		speculativeTypes: undefined,
 	};
-	for (let index = 0; index < one.length; index++)
-		if (one.op[index] !== other.op[index] && readBy(one, index) !== readBy(other, index))
-			return false;
-	return true;
+}
+
+function recordInvalidation(
+	answers: Answers,
+	kept: Answers,
+	reason: RewriteReason,
+): void {
+	if (counters === undefined) return;
+	let lost = 0;
+	for (const key of ANSWER_KEYS)
+		if (answers[key] !== undefined && kept[key] === undefined) lost++;
+	count(counters.invalidations, reason, lost);
 }
 
 /**
@@ -422,17 +490,17 @@ export class OptionalRevisits {
  * An analysis ends when a pass replaces its revision, when its consumer finishes or
  * hands over, and when the worker begins another one first. The optimizer hands over:
  * a backend starts with what was computed about the SSA it returned, also when other
- * families were compiled in between. Linking replaces callees without moving an operation,
- * so what it returns starts with what that leaves true (`relink`).
+ * families were compiled in between. Rewrites that keep operation IDs name what changed
+ * so a later consumer can still use the answers that do not depend on it.
  *
  * A consumer that could do without the types passes the quota that they may take from. It
  * pays the same for types that an earlier consumer left, since whether those are still there
  * depends on what else the worker did. Types that ran out of the quota hold, but another
  * consumer may need narrower ones, so they end with the analysis.
  *
- * The answers are views of a buffer that the worker's next analysis reuses. Ending an
- * analysis zeroes them and makes further requests throw. A consumer never stores them
- * beyond its own work, and never in a module's resident families.
+ * Scratch views expire when an analysis ends. Answers that survive are kept off that
+ * buffer, within the worker's budget. A consumer never keeps views beyond its own work
+ * or in a module's resident families.
  */
 export class FamilyAnalysis {
 	readonly ir: FamilyIr;
@@ -443,7 +511,6 @@ export class FamilyAnalysis {
 	#taken: Waiting;
 	#answers: Answers;
 	readonly #tooWide: Array<TypeQuestion> = [];
-	#hasHandlers: boolean | undefined;
 
 	private constructor(
 		ir: FamilyIr,
@@ -466,7 +533,7 @@ export class FamilyAnalysis {
 
 	/** Whether something in the family catches what its operations throw. */
 	get hasHandlers(): boolean {
-		return (this.#hasHandlers ??= this.ir.op.includes(Op.Check));
+		return hasFamilyFlag(this.ir, FamilyFlag.handlers);
 	}
 
 	/**
@@ -484,20 +551,22 @@ export class FamilyAnalysis {
 		return live;
 	}
 
-	/**
-	 * Leaves what waits for `from` to `to`, which has the same operations in the same blocks
-	 * but may compute something else from what they read, or no longer read all of it.
-	 */
-	static relink(from: FamilyIr, to: FamilyIr): void {
+	/** Leaves the answers that a rewrite kept for the new revision's next consumer. */
+	static revise(from: FamilyIr, to: FamilyIr, reason: RewriteReason): void {
+		if (from === to) return;
+		if (live?.ir === from) live.handOver();
+		if (!waiting.has(from)) return;
 		const taken = takeWaiting(from);
-		const { answers } = taken;
-		answers.types = undefined;
-		answers.speculativeTypes = undefined;
-		if (!readsTheSame(from, to)) {
-			answers.uses = undefined;
-			answers.loopChecks = undefined;
-		}
-		wait(to, answers, taken);
+		const kept = retained(taken.answers, reason);
+		recordInvalidation(taken.answers, kept, reason);
+		wait(to, kept, taken);
+	}
+
+	/** Makes a verifier's dominator tree available once the family has passed verification. */
+	static keepVerifiedDominators(ir: FamilyIr, tree: DominatorTree): void {
+		count(counters?.indexBuilds, "dominators");
+		const taken = takeWaiting(ir);
+		wait(ir, { ...taken.answers, dominators: tree }, taken);
 	}
 
 	/**
@@ -511,10 +580,11 @@ export class FamilyAnalysis {
 		phi: number,
 		visit: VisitInput,
 	): void {
+		if (lacksFamilyFlag(ir, FamilyFlag.phis) || ir.op[phi] !== Op.Phi) return;
+		const left = live?.ir !== ir ? waiting.get(ir)?.answers.phis : undefined;
+		if (left !== undefined) count(counters?.reused, "phis");
 		const phis =
-			live?.ir === ir
-				? live.phis
-				: (waiting.get(ir)?.answers.phis ?? FamilyAnalysis.#leavePhis(ir, consumer));
+			live?.ir === ir ? live.phis : (left ?? FamilyAnalysis.#leavePhis(ir, consumer));
 		visitInputs(phis, phi, visit);
 	}
 
@@ -528,15 +598,18 @@ export class FamilyAnalysis {
 
 	static #leavePhis(ir: FamilyIr, consumer: AnalysisConsumer): PhiIndex {
 		const taken = takeWaiting(ir);
-		const phis = indexPhis(ir);
+		const work = observer === undefined ? undefined : { visits: 0 };
+		const phis = indexPhis(ir, undefined, work);
 		wait(ir, { ...taken.answers, phis }, taken);
-		if (observer === undefined) return phis;
+		if (observer === undefined || work === undefined) return phis;
+		count(counters?.indexBuilds, "phis");
 		const diary = openDiary(observer, losses.get(ir));
 		const because = diary.lost.get("phis");
 		Object.assign(diary.questions.phis, {
 			requests: 1,
 			computations: 1,
-			...phiWork(ir, phis),
+			visits: work.visits,
+			bytes: phiBytes(phis),
 		});
 		diary.lost.set("phis", "evicted");
 		losses.set(ir, diary.lost);
@@ -547,33 +620,53 @@ export class FamilyAnalysis {
 			ended: "handed over",
 			liveBytes:
 				buffer.bytes + (live === undefined ? 0 : live.#taken.bytes) + waitingBytes,
+			counters: counters!,
 			...(because === undefined ? {} : { rebuilt: { question: "phis", because } }),
 		});
 		return phis;
 	}
 
 	/** Continues with what a pass returned: the same analysis when it changed nothing. */
-	replace(ir: FamilyIr): FamilyAnalysis {
+	replace(ir: FamilyIr, reason: RewriteReason): FamilyAnalysis {
 		if (ir === this.ir) return this;
+		this.#assertLive();
+		if (reason !== "control flow" || counters !== undefined) {
+			const answers = this.#handoffAnswers();
+			const kept = retained(answers, reason);
+			recordInvalidation(answers, kept, reason);
+			if (reason !== "control flow") {
+				wait(ir, kept, this.#taken);
+				this.#taken = nothingWaited();
+			}
+		}
 		this.#end("replaced");
 		live = new FamilyAnalysis(
 			ir,
 			this.#consumer,
 			this.#revisits,
-			nothingWaited(),
+			takeWaiting(ir),
 			this.#diary,
 		);
 		return live;
 	}
 
-	/** Ends the analysis of a revision that no later consumer reads. */
-	finish(): void {
-		this.#end("finished");
+	/** Ends this consumer. A following layout may replace every index of its revision. */
+	finish(rewrite?: "control flow"): void {
+		if (rewrite !== undefined && counters !== undefined)
+			recordInvalidation(this.#handoffAnswers(), noAnswers(), rewrite);
+		this.#end(rewrite === undefined ? "finished" : "replaced");
 	}
 
 	/** Ends the analysis and leaves its answers to the revision's next consumer. */
 	handOver(): void {
 		this.#assertLive();
+		wait(this.ir, this.#handoffAnswers(), this.#taken);
+		// What this consumer took over waits again.
+		this.#taken = nothingWaited();
+		this.#end("handed over");
+	}
+
+	#handoffAnswers(): Answers {
 		for (const question of this.#tooWide) {
 			this.#answers[question] = undefined;
 			if (this.#taken.answers[question] === undefined)
@@ -581,10 +674,7 @@ export class FamilyAnalysis {
 		}
 		this.#answers.types ??= this.#taken.answers.types;
 		this.#answers.speculativeTypes ??= this.#taken.answers.speculativeTypes;
-		wait(this.ir, this.#answers, this.#taken);
-		// What this consumer took over waits again.
-		this.#taken = nothingWaited();
-		this.#end("handed over");
+		return this.#answers;
 	}
 
 	/** Zeroed arrays for the consumer's own columns, which end with this analysis. */
@@ -594,13 +684,17 @@ export class FamilyAnalysis {
 	}
 
 	get phis(): PhiIndex {
-		if (this.#diary !== undefined) this.#diary.questions.phis.requests++;
+		this.#requested("phis", this.#answers.phis);
+		if (lacksFamilyFlag(this.ir, FamilyFlag.phis)) {
+			this.#assertLive();
+			return NO_PHIS;
+		}
 		if (this.#answers.phis === undefined) {
 			this.#begin("phis");
-			const phis = indexPhis(this.ir, buffer);
+			const work = this.#diary === undefined ? undefined : { visits: 0 };
+			const phis = indexPhis(this.ir, buffer, work);
 			this.#answers.phis = phis;
-			const { visits, bytes } = phiWork(this.ir, phis);
-			this.#computed("phis", visits, bytes);
+			if (work !== undefined) this.#computed("phis", work.visits, phiBytes(phis));
 		}
 		return this.#answers.phis;
 	}
@@ -611,7 +705,7 @@ export class FamilyAnalysis {
 	}
 
 	get uses(): UseIndex {
-		if (this.#diary !== undefined) this.#diary.questions.uses.requests++;
+		this.#requested("uses", this.#answers.uses);
 		if (this.#answers.uses === undefined) {
 			this.#begin("uses");
 			const uses = indexUses(this.ir, buffer);
@@ -626,7 +720,7 @@ export class FamilyAnalysis {
 	}
 
 	get takers(): TakerIndex {
-		if (this.#diary !== undefined) this.#diary.questions.takers.requests++;
+		this.#requested("takers", this.#answers.takers);
 		if (this.#answers.takers === undefined) {
 			this.#begin("takers");
 			const { phis } = this;
@@ -645,7 +739,7 @@ export class FamilyAnalysis {
 
 	/** The block of each operation. */
 	get blockOf(): Int32Array {
-		if (this.#diary !== undefined) this.#diary.questions.blocks.requests++;
+		this.#requested("blocks", this.#answers.blocks);
 		if (this.#answers.blocks === undefined) {
 			this.#begin("blocks");
 			this.#answers.blocks = blockOf(this.ir, buffer);
@@ -655,7 +749,7 @@ export class FamilyAnalysis {
 	}
 
 	get predecessors(): PredecessorIndex {
-		if (this.#diary !== undefined) this.#diary.questions.predecessors.requests++;
+		this.#requested("predecessors", this.#answers.predecessors);
 		if (this.#answers.predecessors === undefined) {
 			this.#begin("predecessors");
 			const found = indexPredecessors(this.ir, buffer);
@@ -670,7 +764,7 @@ export class FamilyAnalysis {
 	}
 
 	get dominators(): DominatorTree {
-		if (this.#diary !== undefined) this.#diary.questions.dominators.requests++;
+		this.#requested("dominators", this.#answers.dominators);
 		if (this.#answers.dominators === undefined) {
 			this.#begin("dominators");
 			const tree = dominatorTree(this.ir, buffer);
@@ -684,7 +778,7 @@ export class FamilyAnalysis {
 
 	/** Per block: 1 when a loop may run it again. */
 	get repeats(): Uint8Array {
-		if (this.#diary !== undefined) this.#diary.questions.repeats.requests++;
+		this.#requested("repeats", this.#answers.repeats);
 		if (this.#answers.repeats === undefined) {
 			this.#begin("repeats");
 			const repeats = repeatedBlocks(this, buffer);
@@ -696,7 +790,7 @@ export class FamilyAnalysis {
 
 	/** Which checks of element accesses a guard before their loop can answer. */
 	get loopChecks(): LoopChecks {
-		if (this.#diary !== undefined) this.#diary.questions.loopChecks.requests++;
+		this.#requested("loopChecks", this.#answers.loopChecks);
 		if (this.#answers.loopChecks === undefined) {
 			this.#begin("loopChecks");
 			const before = buffer.bytes;
@@ -713,7 +807,7 @@ export class FamilyAnalysis {
 
 	/** `inferTypes` without assumptions. */
 	get types(): Uint8Array {
-		if (this.#diary !== undefined) this.#diary.questions.types.requests++;
+		this.#requested("types", this.#answers.types);
 		return (this.#answers.types ??= this.#solve("types", false)).kinds;
 	}
 
@@ -721,7 +815,7 @@ export class FamilyAnalysis {
 	get speculativeTypes(): Uint8Array {
 		// Without a guess to assume, both questions have one answer.
 		if (!guessesResults(this.ir)) return this.types;
-		if (this.#diary !== undefined) this.#diary.questions.speculativeTypes.requests++;
+		this.#requested("speculativeTypes", this.#answers.speculativeTypes);
 		return (this.#answers.speculativeTypes ??= this.#solve("speculativeTypes", true))
 			.kinds;
 	}
@@ -736,13 +830,22 @@ export class FamilyAnalysis {
 	#solve(question: TypeQuestion, speculate: boolean): SolvedTypes {
 		this.#assertLive();
 		const left = this.#taken.answers[question];
-		if (left !== undefined && this.#revisits?.spend(left.revisits) !== false) return left;
+		if (left !== undefined && this.#revisits?.spend(left.revisits) !== false) {
+			count(counters?.reused, question);
+			return left;
+		}
 		this.#begin(question);
 		const work = noWork();
 		const kinds = inferTypes(this.ir, this, speculate, buffer, work, this.#revisits);
 		if (!work.finished) this.#tooWide.push(question);
 		this.#computed(question, work.visits, work.bytes, work);
 		return { kinds, revisits: work.revisits };
+	}
+
+	#requested(question: Question, found: unknown): void {
+		if (this.#diary === undefined) return;
+		this.#diary.questions[question].requests++;
+		if (found !== undefined) count(counters?.reused, question);
 	}
 
 	/** Runs before a computation asks for what it needs itself, so a rebuild names its cause. */
@@ -762,6 +865,12 @@ export class FamilyAnalysis {
 		if (diary === undefined) return;
 		const counts = diary.questions[question];
 		counts.computations++;
+		if (
+			question !== "types" &&
+			question !== "speculativeTypes" &&
+			Object.hasOwn(this.#answers, question)
+		)
+			count(counters?.indexBuilds, question);
 		counts.visits += visits;
 		counts.revisits += revisits;
 		counts.safety += safety;
@@ -784,7 +893,7 @@ export class FamilyAnalysis {
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;
 		// Handed over answers are only missed when they were evicted.
-		for (const question of Object.keys(answers) as Array<keyof Answers>)
+		for (const question of ANSWER_KEYS)
 			if (answers[question] !== undefined || left[question] !== undefined)
 				diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
 		losses.set(this.ir, diary.lost);
@@ -795,9 +904,34 @@ export class FamilyAnalysis {
 			questions,
 			ended,
 			liveBytes,
+			counters: counters!,
 			...(rebuilt === undefined ? {} : { rebuilt }),
 		});
 	}
+}
+
+/** Repositions source offsets in an otherwise identical lowered family. */
+export function rebasePositions(
+	ir: FamilyIr,
+	place: (offset: number) => number,
+): FamilyIr {
+	const rebase = (position: number) => {
+		if (position === NO_SOURCE || position >= COPIED_POSITIONS) return position;
+		if (position < CALLBACK_POSITIONS) return place(position);
+		const offset = place(position - CALLBACK_POSITIONS);
+		return offset === NO_SOURCE ? offset : offset + CALLBACK_POSITIONS;
+	};
+	const entry = rebase(ir.entry);
+	let moved = entry !== ir.entry;
+	const position = ir.position.map((offset) => {
+		const next = rebase(offset);
+		moved ||= next !== offset;
+		return next;
+	});
+	if (!moved) return ir;
+	const placed = familyIr({ ...ir, entry }, { ...ir, position }, ir);
+	FamilyAnalysis.revise(ir, placed, "positions");
+	return placed;
 }
 
 /**
@@ -805,13 +939,11 @@ export class FamilyAnalysis {
  * there is none. A handler does not get the value of the operation that ends a checked
  * block, so that one's home is the block the check continues in.
  */
-export function homeOf(
-	{ ir, predecessors: { predecessorStart } }: FamilyAnalysis,
-	index: number,
-	block: number,
-): number {
+export function homeOf(analysis: FamilyAnalysis, index: number, block: number): number {
+	const { ir } = analysis;
 	const last = ir.blockStart[block + 1]! - 1;
 	if (ir.op[last] !== Op.Check || !mayThrow(ir.op[index]!)) return block;
+	const { predecessorStart } = analysis.predecessors;
 	const next = ir.b[last]!;
 	return predecessorStart[next + 1]! - predecessorStart[next]! === 1 ? next : -1;
 }

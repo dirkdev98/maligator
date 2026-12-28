@@ -21,6 +21,7 @@ import {
 	Op,
 	positionRow,
 	sourceOffsetOf,
+	visitClosures,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable } from "./ir.ts";
 import { languageMembers } from "./language-members.ts";
@@ -128,13 +129,12 @@ export function optimizeDeclaration(
 	const reachable = [unit.name];
 	for (const family of reachable) {
 		const ir = optimized.get(family)!;
-		for (let index = 0; index < ir.length; index++) {
-			if (ir.op[index] !== Op.Closure) continue;
+		visitClosures(ir, (index) => {
 			const child = ir.closures[ir.a[index]!]!;
-			if (created.has(child)) continue;
+			if (created.has(child)) return;
 			created.add(child);
 			reachable.push(child);
-		}
+		});
 	}
 
 	// A closure comes after the function that makes it, and may itself take the body of a
@@ -348,6 +348,16 @@ function summarize(
 	const consumes: Array<{ specifier: string; imported: string }> = [];
 	const reads: Array<FamilySummary["reads"][number]> = [];
 	const closures: Array<string> = [];
+	let members:
+		| Map<
+				string,
+				{
+					readonly specifier: string | null;
+					readonly name: string;
+					readonly fields: Set<string>;
+				}
+		  >
+		| undefined;
 	let importMeta = false;
 	let createdRequires = false;
 	const globals = new Map<string, { optional: boolean; at?: UseAt }>();
@@ -420,6 +430,23 @@ function summarize(
 				});
 		} else if (op === Op.Closure && first(`closure ${a}`)) {
 			closures.push(ir.closures[a]!);
+		} else if (op === Op.GetNamed) {
+			let specifier: string | null = null;
+			let name: string;
+			if (ir.op[a] === Op.ConstantRead) {
+				const ref = ir.constantRefs[ir.a[a]!]!;
+				if (ref.specifier === null || ref.namespace || ref.dynamic) continue;
+				({ specifier, name } = ref);
+			} else if (ir.op[a] === Op.ModuleRead) {
+				name = ir.names[ir.b[a]!]!;
+				if (!isDeclaredCell(ir.c[a]!) && !lateTables.has(name)) continue;
+			} else continue;
+			const key = `${specifier ?? ""}\t${name}`;
+			members ??= new Map();
+			let reads = members.get(key);
+			if (reads === undefined)
+				members.set(key, (reads = { specifier, name, fields: new Set() }));
+			reads.fields.add(ir.names[ir.b[index]!]!);
 		} else if (op === Op.Global) {
 			// Uses of the global object itself are followed to its members below.
 			if (ir.names[a] !== GLOBAL_OBJECT)
@@ -500,7 +527,15 @@ function summarize(
 		declaration,
 		consumes,
 		reads,
-		...memberReads(ir, lateTables),
+		...(members === undefined
+			? {}
+			: {
+					members: [...members.values()].map(({ specifier, name, fields }) => ({
+						specifier,
+						name,
+						fields: [...fields].sort(),
+					})),
+				}),
 		closures,
 		globals: [...globals]
 			.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
@@ -517,48 +552,6 @@ function summarize(
 		blocks: ir.blocks,
 	};
 }
-/** `FamilySummary.members` of a body, with `late` the other cells that can hold a constant object. */
-function memberReads(
-	ir: FamilyIr,
-	late: ReadonlySet<string>,
-): Pick<FamilySummary, "members"> {
-	const found = new Map<
-		string,
-		{
-			readonly specifier: string | null;
-			readonly name: string;
-			readonly fields: Set<string>;
-		}
-	>();
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.GetNamed) continue;
-		const object = ir.a[index]!;
-		let specifier: string | null = null;
-		let name: string;
-		if (ir.op[object] === Op.ConstantRead) {
-			const ref = ir.constantRefs[ir.a[object]!]!;
-			if (ref.specifier === null || ref.namespace || ref.dynamic) continue;
-			({ specifier, name } = ref);
-		} else if (ir.op[object] === Op.ModuleRead) {
-			name = ir.names[ir.b[object]!]!;
-			if (!isDeclaredCell(ir.c[object]!) && !late.has(name)) continue;
-		} else continue;
-		const key = `${specifier ?? ""}\t${name}`;
-		let reads = found.get(key);
-		if (reads === undefined)
-			found.set(key, (reads = { specifier, name, fields: new Set() }));
-		reads.fields.add(ir.names[ir.b[index]!]!);
-	}
-	if (found.size === 0) return {};
-	return {
-		members: [...found.values()].map(({ specifier, name, fields }) => ({
-			specifier,
-			name,
-			fields: [...fields].sort(),
-		})),
-	};
-}
-
 /** What a declaration does with the global object and `Intl`, as far as one family shows it. */
 interface ObjectUses {
 	readonly global: ReadonlyArray<NamedUse>;

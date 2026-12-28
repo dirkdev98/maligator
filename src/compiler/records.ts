@@ -20,8 +20,10 @@ import {
 } from "./fields.ts";
 import {
 	compact,
+	FamilyFlag,
 	Forwarding,
 	forEachValueOperand,
+	hasFamilyFlag,
 	isTerminator,
 	Op,
 	ReadPlaces,
@@ -58,11 +60,13 @@ export function separableCalls(
 	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const { ir } = analysis;
-	let checked = false;
-	for (let index = ir.length - 1; index >= 0; index--)
-		if (isTerminator(ir.op[index]!)) checked = ir.op[index] === Op.Check;
-		else if (checked && (calls.get(index)?.fields.length ?? 1) > 1) calls.delete(index);
-	if (calls.size === 0 || !ir.op.includes(Op.Phi)) return calls;
+	if (analysis.hasHandlers) {
+		let checked = false;
+		for (let index = ir.length - 1; index >= 0; index--)
+			if (isTerminator(ir.op[index]!)) checked = ir.op[index] === Op.Check;
+			else if (checked && (calls.get(index)?.fields.length ?? 1) > 1) calls.delete(index);
+	}
+	if (calls.size === 0 || !hasFamilyFlag(ir, FamilyFlag.phis)) return calls;
 	const { phiStart, phiValues } = analysis.phis;
 	const { takerStart, takers } = analysis.takers;
 	const inputsOf = (value: number) =>

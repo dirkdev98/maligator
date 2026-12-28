@@ -3,7 +3,9 @@ import {
 	isConstant,
 	compact,
 	definesValue,
+	FamilyFlag,
 	forEachValueOperand,
+	hasFamilyFlag,
 	Op,
 	Suspension,
 	toGraph,
@@ -43,7 +45,7 @@ function recomputable(ir: FamilyIr, value: number): boolean {
  * reaches the restored value, including through joins and exception handlers.
  */
 export function lowerSuspensions(ir: FamilyIr): FamilyIr {
-	if (!ir.op.includes(Op.Await)) return ir;
+	if (!hasFamilyFlag(ir, FamilyFlag.await)) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "suspend");
 	const { blockOf } = analysis;
 	const { userStart, users } = analysis.uses;
@@ -129,7 +131,7 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		return { at, exit, saved, recomputed };
 	});
 	const capacity = Math.max(...plans.map((plan) => plan.saved.length));
-	analysis.finish();
+	analysis.finish("control flow");
 
 	const graph = toGraph(ir);
 	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {
@@ -240,6 +242,7 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
  * activation, which would otherwise live as long as whatever the coroutine awaits.
  */
 export function releasesReceiver(ir: FamilyIr): boolean {
+	if (ir.op[0] !== Op.Resuming) return false;
 	const resume = ir.op.indexOf(Op.Resume);
 	if (resume < 0) return false;
 	let entry = 0;

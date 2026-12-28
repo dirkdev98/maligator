@@ -107,6 +107,22 @@ test("uses the supplied initializer ranges in the position table", () => {
 	);
 });
 
+test.each([
+	["1 > 2", []],
+	["1 < 2", ["run/<arrow 1>"]],
+])(
+	"describes only the closures that the family can still make if %s",
+	(taken, closures) => {
+		const { declarations, inputs, describesCalls } = lowered(
+			`export function run(value) { const taken = ${taken}; return taken ? () => value : value; }`,
+		);
+		const declaration = declarations.find(({ name }) => name === "run")!;
+		const { summaries } = optimizeDeclaration(declaration, inputs, describesCalls);
+		expect(summaries.find(({ name }) => name === "run")!.closures).toEqual(closures);
+		expect(summaries.map(({ name }) => name).sort()).toEqual(["run", ...closures]);
+	},
+);
+
 test("lowers a reused declaration when its family is requested", () => {
 	const source = `
 		function read(record) { return record.read(); }

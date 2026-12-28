@@ -445,7 +445,28 @@ export interface FamilyHeader {
 	readonly signature?: Signature | undefined;
 }
 
-export interface FamilyIr extends FamilyHeader {
+export const FamilyFlag = {
+	loop: 1,
+	phis: 2,
+	handlers: 4,
+	await: 8,
+	suspend: 16,
+	invocation: 32,
+	closures: 64,
+	rest: 128,
+} as const;
+
+export type FamilyFlag = (typeof FamilyFlag)[keyof typeof FamilyFlag];
+
+interface FamilyFacts {
+	readonly flags: number;
+	/** How many values jumps pass to phis. */
+	readonly phiArguments: number;
+	/** How many operations make a closure, including repeated uses of one table entry. */
+	readonly closureSites: number;
+}
+
+export interface FamilyIr extends FamilyHeader, FamilyFacts {
 	readonly length: number;
 	readonly op: Uint8Array;
 	readonly a: Int32Array;
@@ -470,6 +491,45 @@ export interface FamilyIr extends FamilyHeader {
 	readonly names: ReadonlyArray<string>;
 	/** The property definitions of each object literal, one per value. */
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
+}
+
+/** An absent flag can rule out work only when the layout's answer is present. */
+export function lacksFamilyFlag(ir: FamilyIr, flag: FamilyFlag): boolean {
+	if (ir.flags === undefined || (ir.flags & flag) !== 0) return false;
+	skippedScan?.(flag);
+	return true;
+}
+
+let skippedScan: ((flag: FamilyFlag) => void) | undefined;
+
+/** Counts structural scan skips within an analysis observer's lifetime. */
+export function observeStructuralSkips(observe: typeof skippedScan): void {
+	skippedScan = observe;
+}
+
+/** Reads an opcode-presence answer, scanning only when there is no header. */
+export function hasFamilyFlag(
+	ir: FamilyIr,
+	flag: Exclude<FamilyFlag, typeof FamilyFlag.loop>,
+): boolean {
+	if (ir.flags === undefined) {
+		for (const op of ir.op) if ((FAMILY_OPCODE_FLAGS[op]! & flag) !== 0) return true;
+		return false;
+	}
+	skippedScan?.(flag);
+	return (ir.flags & flag) !== 0;
+}
+
+/** Visits creation sites in laid-out order, including repeated uses of a table entry. */
+export function visitClosures(ir: FamilyIr, visit: (site: number) => void): void {
+	if (lacksFamilyFlag(ir, FamilyFlag.closures)) return;
+	const sites = ir.flags === undefined ? Infinity : (ir.closureSites ?? Infinity);
+	for (let from = 0, left = sites; left > 0; left--) {
+		const site = ir.op.indexOf(Op.Closure, from);
+		if (site < 0) break;
+		visit(site);
+		from = site + 1;
+	}
 }
 
 /**
@@ -515,6 +575,8 @@ export const NO_SOURCE = -1;
  * positions of copies from elsewhere are higher still.
  */
 export const CALLBACK_POSITIONS = 2 ** 29;
+/** Copied bodies name a row from their own file instead of an offset here. */
+export const COPIED_POSITIONS = 2 ** 30;
 
 /** The source offset of an operation, whichever function of the declaration it is from. */
 export function sourceOffsetOf(position: number): number {
@@ -673,8 +735,8 @@ export function readsRegistersAlone(ir: FamilyIr): boolean {
 		op[0] !== Op.Resuming &&
 		parametersLead(ir) &&
 		parametersOf(ir).every((index) => ir.a[index]! < REGISTER_ARGUMENTS) &&
-		!op.includes(Op.Rest) &&
-		!op.includes(Op.Invocation) &&
+		!hasFamilyFlag(ir, FamilyFlag.rest) &&
+		!hasFamilyFlag(ir, FamilyFlag.invocation) &&
 		returnedFields(ir) === 0
 	);
 }
@@ -972,11 +1034,21 @@ export class ReadPlaces {
 // up to, not including, `start[k + 1]`.
 
 export interface PhiIndex {
-	/** Per operation: for a phi, each value it receives and the jump that passes it. */
+	/**
+	 * Per operation: for a phi, each value it receives and the jump that passes it.
+	 * All three columns are empty when there are no phis.
+	 */
 	readonly phiStart: Int32Array;
 	readonly phiValues: Int32Array;
 	readonly phiJumps: Int32Array;
 }
+
+const EMPTY_COLUMN = new Int32Array(0);
+export const NO_PHIS: PhiIndex = {
+	phiStart: EMPTY_COLUMN,
+	phiValues: EMPTY_COLUMN,
+	phiJumps: EMPTY_COLUMN,
+};
 
 export interface UseIndex {
 	/** Per value: the operations that read it, increasing, once per read. */
@@ -1008,22 +1080,33 @@ export interface PredecessorIndex {
 // at start[k + 1]++, which leaves start[k + 1] where k's entries end, so the column
 // ends up with the usual meaning and no cursor array or copy is needed.
 
-export function indexPhis(ir: FamilyIr, alloc: Allocator = fresh): PhiIndex {
+export function indexPhis(
+	ir: FamilyIr,
+	alloc: Allocator = fresh,
+	work?: { visits: number },
+): PhiIndex {
+	if (lacksFamilyFlag(ir, FamilyFlag.phis)) return NO_PHIS;
 	const count = ir.length;
 	const phiStart = alloc.int32(count + 2);
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump) continue;
+	const known = ir.flags === undefined ? undefined : ir.phiArguments;
+	// Once every argument is accounted for, the rest of the blocks cannot feed a phi.
+	let visited = 0;
+	for (let left = known ?? Infinity; visited < ir.blocks && left > 0; visited++) {
+		const last = ir.blockStart[visited + 1]! - 1;
+		if (ir.op[last] !== Op.Jump || ir.c[last] === 0) continue;
 		const target = ir.blockStart[ir.a[last]!]!;
-		for (let entry = 0; entry < ir.c[last]!; entry++) phiStart[target + entry + 2]!++;
+		const passed = ir.c[last]!;
+		for (let entry = 0; entry < passed; entry++) phiStart[target + entry + 2]!++;
+		left -= passed;
 	}
 	for (let index = 2; index <= count + 1; index++)
 		phiStart[index] = phiStart[index]! + phiStart[index - 1]!;
-	const phiValues = alloc.int32(phiStart[count + 1]!);
-	const phiJumps = alloc.int32(phiStart[count + 1]!);
-	for (let block = 0; block < ir.blocks; block++) {
+	const inputs = known ?? phiStart[count + 1]!;
+	const phiValues = alloc.int32(inputs);
+	const phiJumps = alloc.int32(inputs);
+	for (let block = 0; block < visited; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump) continue;
+		if (ir.op[last] !== Op.Jump || ir.c[last] === 0) continue;
 		const target = ir.blockStart[ir.a[last]!]!;
 		for (let entry = 0; entry < ir.c[last]!; entry++) {
 			const at = phiStart[target + entry + 1]!++;
@@ -1031,6 +1114,7 @@ export function indexPhis(ir: FamilyIr, alloc: Allocator = fresh): PhiIndex {
 			phiJumps[at] = last;
 		}
 	}
+	if (work !== undefined) work.visits += 2 * visited + count + 2 * inputs;
 	return { phiStart, phiValues, phiJumps };
 }
 
@@ -1070,6 +1154,8 @@ export function indexTakers(
 	const count = ir.length;
 	const saved = savedOperands(ir);
 	const takerStart = alloc.int32(count + 2);
+	if (phiValues.length === 0 && saved === undefined)
+		return { takerStart, takers: EMPTY_COLUMN, takerJumps: EMPTY_COLUMN };
 	for (const value of phiValues) takerStart[value + 2]!++;
 	if (saved !== undefined)
 		for (let index = 0; index < count; index++)
@@ -1079,7 +1165,7 @@ export function indexTakers(
 	const takers = alloc.int32(takerStart[count + 1]!);
 	const takerJumps = alloc.int32(takerStart[count + 1]!);
 	for (let index = 0; index < count; index++) {
-		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+		for (let entry = phiStart[index] ?? 0; entry < (phiStart[index + 1] ?? 0); entry++) {
 			const at = takerStart[phiValues[entry]! + 1]!++;
 			takers[at] = index;
 			takerJumps[at] = phiJumps[entry]!;
@@ -1097,7 +1183,8 @@ export function indexTakers(
 export type SavedOperands = ReadonlyArray<number>;
 
 export function savedOperands(ir: FamilyIr): SavedOperands | undefined {
-	if (ir.op[0] !== Op.Resuming) return undefined;
+	if (ir.op[0] !== Op.Resuming || lacksFamilyFlag(ir, FamilyFlag.suspend))
+		return undefined;
 	const start: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.Suspend)
@@ -1147,13 +1234,23 @@ export function hasOperandList(op: number): boolean {
 	return ((OPERAND_SHAPE[op] ?? 0) & LIST) !== 0;
 }
 
-/** Whether a function has a loop: a block that jumps back. */
+/** Whether a function in reverse postorder has an edge back to its own or an earlier block. */
 export function hasLoop(ir: FamilyIr): boolean {
+	if (ir.flags !== undefined) {
+		skippedScan?.(FamilyFlag.loop);
+		return (ir.flags & FamilyFlag.loop) !== 0;
+	}
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] === Op.Jump && ir.a[last]! <= block) return true;
+		if (isBackEdge(ir.op[last]!, ir.a[last]!, ir.b[last]!, ir.c[last]!, block))
+			return true;
 	}
 	return false;
+}
+
+function isBackEdge(op: number, a: number, b: number, c: number, block: number): boolean {
+	if (op === Op.Jump) return a <= block;
+	return (op === Op.Branch || op === Op.Check) && (b <= block || c <= block);
 }
 
 export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
@@ -1288,8 +1385,8 @@ export class Draft {
 	/** The phis of blocks, each a range in order. */
 	phis = new Int32Array(64);
 	phiCount = 0;
-	/** The first phi of a builder, whose `a` leads to the next one, or -1. */
-	firstPhi: number = NONE;
+	/** Builder phis still live in the blocks' leading lists. */
+	unpackedPhis = false;
 	/** For `layOut` only. */
 	order = new Int32Array(32);
 	starts = new Int32Array(32);
@@ -1307,7 +1404,7 @@ export class Draft {
 		draft.constantCount = 0;
 		draft.inputCount = 0;
 		draft.phiCount = 0;
-		draft.firstPhi = NONE;
+		draft.unpackedPhis = false;
 		return draft;
 	}
 
@@ -1510,6 +1607,16 @@ function routeEdges(draft: Draft, start: number): number {
 	for (let at = start; at < blocks; at++) {
 		const block = order[at]!;
 		const into = block * BlockRow.size;
+		if (draft.unpackedPhis) {
+			const last = blockRows[into + BlockRow.lastPhi]!;
+			if (last !== NONE)
+				for (let phi = blockRows[into]!; ;) {
+					const row = phi << Row.shift;
+					if (rows[row + Row.forward] === 0) draft.addPhi(block, phi);
+					if (phi === last) break;
+					phi = rows[row + Row.next]!;
+				}
+		}
 		if (blockRows[into + BlockRow.phiCount] === 0) continue;
 		let edge = 0;
 		for (
@@ -1537,13 +1644,22 @@ function routeEdges(draft: Draft, start: number): number {
 	return routes;
 }
 
+const FAMILY_OPCODE_FLAGS = new Uint8Array(LAST_OP + 1);
+FAMILY_OPCODE_FLAGS[Op.Phi] = FamilyFlag.phis;
+FAMILY_OPCODE_FLAGS[Op.Check] = FAMILY_OPCODE_FLAGS[Op.Exception] = FamilyFlag.handlers;
+FAMILY_OPCODE_FLAGS[Op.Await] = FamilyFlag.await;
+FAMILY_OPCODE_FLAGS[Op.Suspend] = FamilyFlag.suspend;
+FAMILY_OPCODE_FLAGS[Op.Invocation] = FamilyFlag.invocation;
+FAMILY_OPCODE_FLAGS[Op.Closure] = FamilyFlag.closures;
+FAMILY_OPCODE_FLAGS[Op.Rest] = FamilyFlag.rest;
+
 /**
  * Lays a draft out as compact SSA. `tables` has what isn't an integer, `bodies` the operations
  * of each block if the rows of the draft don't link them, and `replace` forwards removed values
  * to their replacement.
  *
- * Every pass that changes a family ends here, so it works on plain columns: an array or
- * a callback per operation or block would cost more than the rest of the layout.
+ * Construction and rewrites that move operations both end here. Facts follow the
+ * emitted instructions and edges because dead blocks and routed joins can change them.
  */
 export function layOut(
 	header: FamilyHeader,
@@ -1554,8 +1670,9 @@ export function layOut(
 	replace?: (value: number) => number,
 ): FamilyIr {
 	const start = reversePostorder(header.name, draft);
-	const routed = draft.phiCount === 0 ? 0 : routeEdges(draft, start);
-	const { rows, blockRows, order, routes } = draft;
+	const { rows, blockRows, order } = draft;
+	const routed = draft.unpackedPhis || draft.phiCount > 0 ? routeEdges(draft, start) : 0;
+	const { routes } = draft;
 	const blocks = draft.blocks - start + routed;
 	if (draft.starts.length < blocks) draft.starts = grown(draft.starts, blocks);
 	if (draft.sequence.length < draft.length + routed)
@@ -1623,13 +1740,6 @@ export function layOut(
 			}
 		}
 	}
-	for (let phi = draft.firstPhi; phi !== NONE; phi = rows[(phi << Row.shift) + Row.a]!) {
-		const row = phi << Row.shift;
-		const forward = rows[row + Row.forward]!;
-		if (forward !== 0)
-			rows[row + Row.index] = rows[((forward - 1) << Row.shift) + Row.index]!;
-	}
-
 	const { constantCount } = draft;
 	const constantBytes = constantCount * 8;
 	const integers = 4 * length + blocks + 1 + operandCount;
@@ -1653,6 +1763,11 @@ export function layOut(
 
 	const { name } = header;
 	let operand = 0;
+	let flags = 0;
+	let phiArguments = 0;
+	let closureSites = 0;
+	let block = 0;
+	let blockEnd = blockStart[1]!;
 	// Only the callees and constants the laid-out operations still name stay in their
 	// tables: emission resolves every entry through facts, and a summary lists only
 	// the reads and calls of operations, so an entry left behind by code that turned
@@ -1675,6 +1790,10 @@ export function layOut(
 			const edge = routes[route + RouteRow.edge]!;
 			operand = passInputs(name, draft, target, edge, replace, outOperands, operand);
 			outC[at] = operand - outB[at]!;
+			phiArguments += outC[at]!;
+			if (outA[at]! <= block) flags |= FamilyFlag.loop;
+			block++;
+			blockEnd = blockStart[block + 1]!;
 			outPosition[at] =
 				rows[(routes[route + RouteRow.branch]! << Row.shift) + Row.position]!;
 			continue;
@@ -1682,6 +1801,8 @@ export function layOut(
 		const row = index << Row.shift;
 		const code = rows[row]!;
 		outOp[at] = code;
+		flags |= FAMILY_OPCODE_FLAGS[code]!;
+		if (code === Op.Closure) closureSites++;
 		outPosition[at] = rows[row + Row.position]!;
 		// Its fields hold what the draft needs to know of it.
 		if (code === Op.Phi) continue;
@@ -1704,8 +1825,10 @@ export function layOut(
 			if ((shape & B) !== 0) b = placeOf(name, draft, b, replace);
 			if ((shape & C) !== 0) c = placeOf(name, draft, c, replace);
 		}
-		if (code === Op.Jump) a = blockRows[a * BlockRow.size + BlockRow.index]!;
-		else if (code === Op.Branch || code === Op.Check) {
+		if (code === Op.Jump) {
+			a = blockRows[a * BlockRow.size + BlockRow.index]!;
+			phiArguments += c;
+		} else if (code === Op.Branch || code === Op.Check) {
 			const truthy = rows[row + Row.next]!;
 			const falsy = rows[row + Row.forward]!;
 			b =
@@ -1728,6 +1851,11 @@ export function layOut(
 		outA[at] = a;
 		outB[at] = b;
 		outC[at] = c;
+		if (at + 1 === blockEnd) {
+			if (isBackEdge(code, a, b, c, block)) flags |= FamilyFlag.loop;
+			block++;
+			blockEnd = blockStart[block + 1]!;
+		}
 	}
 	const body = {
 		length,
@@ -1748,7 +1876,7 @@ export function layOut(
 		names: tables.names,
 		literals: tables.literals,
 	};
-	return familyIr(header, body, isSloppy);
+	return familyIr(header, body, { flags, phiArguments, closureSites }, isSloppy);
 }
 
 /** The number that `value` gets, or what `replace` has for it. */
@@ -1759,8 +1887,23 @@ function placeOf(
 	replace: ((value: number) => number) | undefined,
 ): number {
 	const found = replace === undefined ? value : replace(value);
-	const place =
-		found >>> 0 < draft.length ? draft.rows[(found << Row.shift) + Row.index]! : NONE;
+	const { rows } = draft;
+	const row = found << Row.shift;
+	let place = found >>> 0 < draft.length ? rows[row + Row.index]! : NONE;
+	if (place === NONE && found >>> 0 < draft.length && rows[row] === Op.Phi) {
+		// A builder can leave forwarding chains until packing. Only surviving
+		// operands need their final indices, and subsequent reads reuse the index.
+		for (let at = row; rows[at + Row.forward] !== 0;) {
+			at = (rows[at + Row.forward]! - 1) << Row.shift;
+			place = rows[at + Row.index]!;
+			if (place !== NONE || rows[at] !== Op.Phi) break;
+		}
+		if (place !== NONE)
+			for (let at = row; rows[at + Row.index] === NONE;) {
+				rows[at + Row.index] = place;
+				at = (rows[at + Row.forward]! - 1) << Row.shift;
+			}
+	}
 	if (place < 0) throw new Error(`${name}: operand v${value} is not laid out`);
 	return place;
 }
@@ -1797,6 +1940,7 @@ function passInputs(
  * phis, folded operations) to their replacement. A phi's inputs come from
  * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
  * back from compact SSA, from the predecessors' existing jump arguments.
+ * Layout can change every operation and block ID, so no derived index survives.
  */
 export function compact(graph: Graph, replace?: (value: number) => number): FamilyIr {
 	const { op, a, b, c, position, operands, constants, blocks, phiInputs } = graph;
@@ -1840,13 +1984,35 @@ function addJoin(graph: Graph, draft: Draft, block: number): void {
 	}
 }
 
+type FamilyColumns = Omit<FamilyIr, keyof FamilyHeader | keyof FamilyFacts>;
+
+/** Reconstructs derived facts when opening body columns from a copy record. */
+function measureFamily({ op, a, b, c, blocks, blockStart }: FamilyColumns): FamilyFacts {
+	let flags = 0;
+	let phiArguments = 0;
+	let closureSites = 0;
+	for (let block = 0; block < blocks; block++) {
+		const last = blockStart[block + 1]! - 1;
+		for (let index = blockStart[block]!; index <= last; index++) {
+			const code = op[index]!;
+			flags |= FAMILY_OPCODE_FLAGS[code]!;
+			if (code === Op.Closure) closureSites++;
+		}
+		const code = op[last]!;
+		if (code === Op.Jump) phiArguments += c[last]!;
+		if (isBackEdge(code, a[last]!, b[last]!, c[last]!, block)) flags |= FamilyFlag.loop;
+	}
+	return { flags, phiArguments, closureSites };
+}
+
 /**
- * Creates every `FamilyIr`, from one literal: V8 then compiles the passes for a single
- * hidden class, where a copy by spread would add another and deoptimize them all.
+ * Keeps one object shape for the columns every pass reads. A rewrite can supply the
+ * previous facts if its changes preserve opcode presence, control edges and phi arguments.
  */
 export function familyIr(
 	header: FamilyHeader,
-	body: Omit<FamilyIr, keyof FamilyHeader>,
+	body: FamilyColumns,
+	facts = measureFamily(body),
 	isSloppy = header.sloppy === true,
 ): FamilyIr {
 	return {
@@ -1864,6 +2030,9 @@ export function familyIr(
 		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
 		signature: header.signature,
+		flags: facts.flags,
+		phiArguments: facts.phiArguments,
+		closureSites: facts.closureSites,
 		length: body.length,
 		op: body.op,
 		a: body.a,
@@ -1892,6 +2061,9 @@ export function sameBody(one: FamilyIr, other: FamilyIr): boolean {
 	return (
 		one.length === other.length &&
 		one.blocks === other.blocks &&
+		one.flags === other.flags &&
+		one.phiArguments === other.phiArguments &&
+		one.closureSites === other.closureSites &&
 		sameIntegers(one.op, other.op) &&
 		sameIntegers(one.a, other.a) &&
 		sameIntegers(one.b, other.b) &&
@@ -2145,6 +2317,8 @@ export interface ArgumentVectors {
 	readonly calls: ReadonlyMap<number, number>;
 }
 
+const NO_ARGUMENT_VECTORS: ArgumentVectors = { of: new Map(), calls: new Map() };
+
 /** Which operand an operation passes on as the last arguments, by its name. */
 const SPREAD_OPERANDS: Readonly<Partial<Record<RuntimeName, number>>> = {
 	callIterable: 3,
@@ -2178,10 +2352,10 @@ export function argumentVectors(
 	{ users, userStart }: UseIndex,
 	present: (lengths: ReadonlyArray<number>, read: number, count: number) => boolean,
 ): ArgumentVectors {
+	if (ir.async || ir.generator || lacksFamilyFlag(ir, FamilyFlag.rest))
+		return NO_ARGUMENT_VECTORS;
 	const of = new Map<number, ArgumentVector>();
 	const calls = new Map<number, number>();
-	const found = { of, calls };
-	if (ir.async || ir.generator) return found;
 	for (let rest = 0; rest < ir.length; rest++) {
 		if (ir.op[rest] !== Op.Rest) continue;
 		let producer = rest;
@@ -2235,7 +2409,7 @@ export function argumentVectors(
 		of.set(producer, vector);
 		for (const call of forwarded) calls.set(call, producer);
 	}
-	return found;
+	return { of, calls };
 }
 
 /** How many arguments there have to be for the read of a fixed index `key` to find one. */

@@ -1,7 +1,15 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { stretchesOf } from "./capture-vectors.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
-import { compact, forEachValueOperand, mayThrow, Op, toGraph } from "./ir.ts";
+import {
+	compact,
+	FamilyFlag,
+	forEachValueOperand,
+	hasFamilyFlag,
+	mayThrow,
+	Op,
+	toGraph,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { findLoops, isInLoopOf } from "./loops.ts";
 import type { Loops } from "./loops.ts";
@@ -21,7 +29,7 @@ const INITIALIZE_CONTEXT = runtime("initializeContext");
  */
 export function makeBirthsLate(ir: FamilyIr): FamilyIr {
 	if (ir.blocks < 2) return ir;
-	const suspends = ir.op.includes(Op.Await);
+	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const births: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
 		// The arguments of a call are gone once it was suspended.
@@ -53,7 +61,7 @@ export function makeBirthsLate(ir: FamilyIr): FamilyIr {
 		);
 		body.splice(start, 0, ...indexes);
 	}
-	analysis.finish();
+	analysis.finish("control flow");
 	return compact(graph, (value) => value);
 }
 
@@ -103,7 +111,7 @@ class Births {
 		const { ir } = analysis;
 		this.#loops = findLoops(analysis);
 		this.#parents = immediateDominators(analysis.dominators);
-		this.#handles = ir.op.includes(Op.Check);
+		this.#handles = hasFamilyFlag(ir, FamilyFlag.handlers);
 		this.#stretches = suspends ? stretchesOf(analysis) : undefined;
 		this.#steps = ir.length;
 		for (const birth of births) this.#blocks.set(birth, undefined);
