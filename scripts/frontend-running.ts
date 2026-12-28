@@ -96,7 +96,7 @@ function main() {
 		},
 	});
 	if (values.help) {
-		console.log(`Usage: node scripts/frontend-running.ts [options]
+		console.log(`Usage: node --experimental-vm-modules scripts/frontend-running.ts [options]
 
 Writes small programs that end by themselves and compares what V8 does with what the
 unoptimized records of the frontend do. Exits with 1 when one differs.
@@ -113,6 +113,9 @@ unoptimized records of the frontend do. Exits with 1 when one differs.
 		(goal) => values.goal === undefined || goal === values.goal,
 	);
 	if (goals.length === 0) throw new Error(`there is no goal ${values.goal}`);
+	// Without V8's verdict, a module that both reject looks like a difference.
+	if (goals.includes("module") && engineAccepts("module", "") === undefined)
+		throw new Error("the module goal needs node --experimental-vm-modules");
 	const write = (seed: number) => {
 		const goal = goals[seed % goals.length]!;
 		const size = RUNNING_SIZES[Math.floor(seed / goals.length) % RUNNING_SIZES.length]!;
