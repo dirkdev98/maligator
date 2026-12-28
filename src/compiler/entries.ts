@@ -916,7 +916,11 @@ function passedNumbers(
 				if ((given & (1 << at)) !== 0) saves |= needs;
 		}
 		for (const field of taker.made) saves |= taker.makes[field] ?? 0;
-		const places = [...taker.bits.keys()].filter((at) => (taker.bits[at]! & saves) !== 0);
+		// A field that is a Number whatever the function gets still names the places it is
+		// computed from, and a call may pass something else there.
+		const places = [...taker.bits.keys()].filter(
+			(at) => (taker.numbers & (1 << at)) !== 0 && (taker.bits[at]! & saves) !== 0,
+		);
 		wanted.set(
 			taker,
 			places.reduce((all, at) => all | (1 << at), 0),

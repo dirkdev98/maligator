@@ -3,10 +3,12 @@ import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { EntryContradiction, privateEntries } from "../../src/compiler/entries.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { LimitsName } from "../../src/compiler/limits.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { checkEntries } from "../../src/compiler/plan.ts";
+import { emitPortableFamily } from "../../src/compiler/portable.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import { parsed } from "./lowering-testing.ts";
 import { analyzeProgram, planUse, repositoryRoot } from "./program.ts";
@@ -349,5 +351,36 @@ export const use = (n) => [outer(+n), inner(+n), other(+n)]`;
 		expect(
 			contradiction(() => checkEntries({ ...plan, ir: { ...plan.ir, callees } })),
 		).toBe(symbolIn("inner"));
+	});
+
+	test("is found for a portable image as well", () => {
+		const module = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+			"main.js",
+		)!;
+		const { outline } = module;
+		const program = solveProgram(
+			"main.js",
+			new Map([["main.js", outline]]),
+			() => undefined,
+		);
+		const use = outline.families.find(
+			({ name }) => module.family(name).functionName === "use",
+		)!;
+		const { inputs } = familyInputs(outline, use, true, programScope(program))!;
+		const targets = inputs.targets!.map((target) =>
+			target.entry?.symbol === symbolIn("inner")
+				? {
+						...target,
+						entry: {
+							...target.entry,
+							signature: { ...target.entry.signature!, parameters: [Type.string] },
+						},
+					}
+				: target,
+		);
+		const emit = (given: typeof inputs) => () =>
+			void emitPortableFamily(module, use.name, given);
+		expect(contradiction(emit(inputs))).toBeUndefined();
+		expect(contradiction(emit({ ...inputs, targets }))).toBe(symbolIn("inner"));
 	});
 });

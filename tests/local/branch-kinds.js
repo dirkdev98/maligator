@@ -363,4 +363,14 @@ console.log(
 	stored(counting, () => {}),
 );
 
+function measured(text, width) {
+	if (typeof width === "number") return { width: width + 1, label: text };
+	return { width: 0, label: "none" };
+}
+function widened(text, width) {
+	const box = measured(text, width);
+	return box.width + 1;
+}
+console.log(values.map((value) => widened("a", value)).join(), measured("c", 3).label);
+
 for (const value of values) console.log(show(value), show(await awaited(value, null)));

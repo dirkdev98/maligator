@@ -9,7 +9,7 @@ import { definesValue, mayThrow, Op, positionRow, runtimeCell } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
-import { definitionRow, planFamily } from "./plan.ts";
+import { checkEntries, definitionRow, planFamily } from "./plan.ts";
 import { encodePositions } from "./positions.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -133,10 +133,10 @@ export function emitPortableFamily(
 	profile?: StageProfile,
 	preciseRoots = false,
 ): PortableFamily {
-	const { ir, symbol, reported, callees } = planFamily(module, name, inputs, {
-		profile,
-		keepCalls: true,
-	});
+	const plan = planFamily(module, name, inputs, { profile, keepCalls: true });
+	// The image runs on what an entry promises, as machine code does.
+	checkEntries(plan);
+	const { ir, symbol, reported, callees } = plan;
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const op = Uint8Array.from(ir.op.subarray(0, ir.length));

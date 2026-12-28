@@ -598,6 +598,16 @@ export const use = (a) => { const p = { x: 1 }; ${change}; try { return read(p) 
 	expect(generic("put(p, a)")).toEqual([true, true]);
 });
 
+test("a returned field that a test proves a Number leaves its argument to what the calls pass", () => {
+	const source = `function measure(text, width) {
+	if (typeof width === "number") return { width: width + 1, label: text }
+	return { width: 0, label: "none" }
+}
+function layout(text, width) { const box = measure(text, width); return box.width + 1 }
+export const use = (a, b) => [layout(a, 1), layout(a, b), measure(a, 3).label]`;
+	for (const plan of reached(source)) expect(() => checkEntries(plan)).not.toThrow();
+});
+
 test("a record that a call in a handler needs whole goes to the other calls as it is", () => {
 	const [use, ...callees] =
 		reached(`function pair(p) { return { low: p.x - 1, high: p.x + 1 } }
