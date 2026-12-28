@@ -1353,7 +1353,7 @@ export function lowerCandidateModule(
 								emitCommonJSJson(builder, input, 0, candidate.frontend),
 							)
 						: lower(written, name, written.start, exported),
-				[],
+				name === COMMONJS_WRAPPER ? aliasedRequires() : [],
 				hasMeta(written),
 			),
 		);
@@ -1775,6 +1775,16 @@ export function lowerCandidateModule(
 			moduleBody,
 			functionName,
 		});
+	}
+
+	/**
+	 * What the aliases make of the requests that keep their text, as it can be for a loader that has
+	 * another name. The wrapper installs the built-ins among them, and its own text doesn't say it.
+	 */
+	function aliasedRequires(): Array<unknown> {
+		return imports
+			.filter(({ written, require }) => written !== undefined && require !== undefined)
+			.map(({ written, require }) => [written, require]);
 	}
 
 	function synthetic(

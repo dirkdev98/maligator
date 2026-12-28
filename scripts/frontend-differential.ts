@@ -6,6 +6,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parseModule, parseScript } from "meriyah";
 import { PositionName } from "../src/compiler/abi.ts";
 import type { ImportRecord } from "../src/compiler/analyzed-module.ts";
+import { CompileError } from "../src/compiler/diagnostics.ts";
 import { parseModuleGoal } from "../src/compiler/frontend/module-goal.ts";
 import { lowerCandidateModule } from "../src/compiler/frontend/module.ts";
 import { NameTable } from "../src/compiler/frontend/names.ts";
@@ -15,7 +16,7 @@ import { CommonJSParameter } from "../src/compiler/graph.ts";
 import type { FamilyIr } from "../src/compiler/ir.ts";
 import { Op } from "../src/compiler/ir.ts";
 import { LOCKED_MEMBERS } from "../src/compiler/locked-members.generated.ts";
-import { mayWriteLocked } from "../src/compiler/locked-write-policy.ts";
+import { lockedPathKind, mayWriteLocked } from "../src/compiler/locked-write-policy.ts";
 import { optimizeDeclaration } from "../src/compiler/lowered-declaration.ts";
 import type { LoweredDeclaration } from "../src/compiler/lowered-declaration.ts";
 import { EMBED_SOURCE_MODULE, sourceNodeModuleIds } from "../src/compiler/node-host.ts";
@@ -782,6 +783,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		rewrite: ({ text }) => text.replace(/(?<![\w$.#]\s*)#[\w$]+(?=\s*[\])])/g, "0"),
 	},
 	{
+		name: "an ! that a declaration can't have is no TypeScript, though it can be erased",
+		covers: (input, found) => isTyped(input) && isVerdict(found),
+		rewrite: withoutDefiniteAssignments,
+	},
+	{
 		name: "the text of a delete that always throws is never shown",
 		rewrite: ({ text }) => text.replace(/\bdelete(?=[\s(]*super\b)/g, "typeof"),
 	},
@@ -1076,6 +1082,11 @@ const EXCLUSIONS: ReadonlyArray<Exclusion> = [
 		// The body of the module has the statement in the control, also if it is the only one.
 		rewrite: ({ text }) => `${text}\n0;`,
 		without: withoutEmbedText,
+	},
+	{
+		name: "a list that gives a function for assets another value uses that without a call",
+		covers: ({ text }, found) => text.includes(EMBED_SOURCE_MODULE) && isVerdict(found),
+		rewrite: withoutAssignedAssets,
 	},
 	{
 		name: "a function with a call for an asset seems to use the variables that its parameters hide",
@@ -1441,13 +1452,14 @@ function withSemicolons({ goal, text }: SourceInput): string | undefined {
 			);
 }
 
-/** Why the candidate rejects a program. */
+/** Where and why the parser of the candidate rejects a program, if that is what does. */
 function rejectionOf({ file, goal, text }: SourceInput): Rejection | undefined {
 	try {
 		lowerCandidateModule(file, "dependency", text, analyzeOptions(goal));
 	} catch (error) {
 		if (error instanceof Rejection) return error;
-		throw error;
+		// A call for an asset that the build can't read, which comes after the parser.
+		if (!(error instanceof CompileError)) throw error;
 	}
 	return undefined;
 }
@@ -1490,6 +1502,18 @@ function withoutSignatures(input: SourceInput): string | undefined {
 		const behind = text.slice(rejection.start);
 		const erased = observe(input, () => erasedSource({ ...input, text }));
 		if (erased.status !== "accepted") break;
+		const [taken = ""] = /^[\w$]+/.exec(behind) ?? [];
+		if (/\bfunction\s*$/.test(ahead) && taken !== "") {
+			// Something else has its name, which is told ahead of what the signature lacks.
+			const functions = text.matchAll(/\bfunction\s*\*?\s*([\w$]+)/g);
+			const isErased = /^\s*$/.test(
+				erased.value.slice(ahead.length, ahead.length + taken.length),
+			);
+			if (!isErased || [...functions].filter(([, name]) => name === taken).length > 1)
+				break;
+			text = `${ahead}${taken}$${count}${behind.slice(taken.length)}`;
+			continue;
+		}
 		const signature = erasedSignature(ahead, erased.value);
 		if (signature === undefined) break;
 		const { isFunction, modifiers, kind, name, nameEnd } = signature;
@@ -1505,6 +1529,29 @@ function withoutSignatures(input: SourceInput): string | undefined {
 		if (kind === "" && isNext) return undefined;
 		const suffix = /^#?[a-z_$]/i.test(name) ? `$${count}` : "";
 		text = `${ahead.slice(0, nameEnd)}${suffix}${ahead.slice(nameEnd)}{}${behind}`;
+	}
+	return text === input.text ? undefined : text;
+}
+
+/** The start of a static field, or of a variable, which has no `!` in the head of a loop. */
+const UNASSERTED = /\bstatic\s[^;={}\n]*$|\bfor\s*\(\s*(?:var|let|const)\s+[\w$]+\s*$/;
+
+/** The program without each `!` that only a declaration with a type and no value can have. */
+function withoutDefiniteAssignments(input: SourceInput): string | undefined {
+	let { text } = input;
+	for (;;) {
+		const rejection = rejectionOf({ ...input, text });
+		if (rejection === undefined) break;
+		const ahead = text
+			.slice(0, rejection.start)
+			.replaceAll(COMMENT, (comment) => " ".repeat(comment.length));
+		const next = text[rejection.start];
+		let at = -1;
+		if (next === "!" && UNASSERTED.test(ahead)) at = rejection.start;
+		else if (next !== ":" && rejection.message.includes("definite assignment"))
+			at = ahead.search(next === "=" ? /!\s*(?::[^!;]*)?$/ : /!\s*$/);
+		if (at === -1) break;
+		text = `${text.slice(0, at)} ${text.slice(at + 1)}`;
 	}
 	return text === input.text ? undefined : text;
 }
@@ -1647,11 +1694,28 @@ function withUnknownConditions(
 ): string | undefined {
 	const operatorOf = ({ children: [left, right] }: SyntaxSpan) =>
 		/(?:\?\?|&&|\|\|)/.exec(input.text.slice(left!.end, right!.start))?.[0];
+	const isBuiltIn = ({ start, end }: SyntaxSpan) => {
+		const path = input.text
+			.slice(start, end)
+			.replace(/\[\s*(["'`])([\w$]+)\1\s*\]/g, ".$2")
+			.replace(/[\s()]/g, "");
+		return lockedPathKind(path.replace(/^(?:globalThis\.)+/, "")) !== undefined;
+	};
 	const isCondition = (span: SyntaxSpan): boolean => {
 		if (span.kind === "UnaryExpression") return input.text[span.start] === "!";
 		if (span.kind !== "LogicalExpression") return span.kind === "BinaryExpression";
 		const [left, right] = span.children;
-		return isCondition(right!) && (operatorOf(span) !== "&&" || isCondition(left!));
+		if (operatorOf(span) !== "&&") return isCondition(right!);
+		return (
+			isFalse(left!) || (isCondition(right!) && (isCondition(left!) || isBuiltIn(left!)))
+		);
+	};
+	const isFalse = (span: SyntaxSpan) => {
+		const [skipped, reached] = ["&&", "||"].map((operator) => {
+			const text = `(${input.text.slice(span.start, span.end)}) ${operator} (Math.random = 1);`;
+			return lockedWritesOf({ ...input, text }, {}, lowerModuleDeclarations).size;
+		});
+		return isCondition(span) && skipped === 0 && reached === 1;
 	};
 	return edited(input, (span, insert) => {
 		if (span.kind !== "LogicalExpression" || operatorOf(span) !== "??") return;
@@ -1677,6 +1741,23 @@ function withCalledResources(input: SourceInput): string | undefined {
 					insert(end, ")");
 				}
 		}
+	});
+}
+
+/** The module with other names for what it imports for assets where a list is assigned to that. */
+function withoutAssignedAssets(input: SourceInput): string | undefined {
+	const nameOf = ({ start, end }: SyntaxSpan) => input.text.slice(start, end);
+	const imported = new Set(
+		Array.from(
+			input.text.matchAll(/\bimport\b([^;"'`]*?)\bfrom\s*(["'])maligator:assets\2/g),
+			([, names]) => names!.match(/[\w$]+/g) ?? [],
+		).flat(),
+	);
+	return edited(input, ({ kind, children }, insert) => {
+		if (!/^(?:Array|Assignment)Pattern$|^RestElement$/.test(kind)) return;
+		for (const child of children)
+			if (child.kind === "Identifier" && child.field !== "right")
+				if (imported.has(nameOf(child))) insert(child.end, "$0");
 	});
 }
 
@@ -1969,7 +2050,8 @@ function withoutCallsInTags(input: SourceInput): string | undefined {
 	});
 }
 
-const LOADER_NAME = /require|getBuiltinModule/i;
+/** What a program has if it can get a loader: the name of one, or the module that makes them. */
+const LOADER_NAME = /require|getBuiltinModule|(["'`])(?:node:)?module\1/i;
 /** Members of a host module by which a loader can be had. */
 const LOADER_MEMBER = /^(["'`]?)(?:createRequire|getBuiltinModule|default|prototype)\1$/;
 

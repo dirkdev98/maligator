@@ -340,6 +340,14 @@ test("selects the whole parse for an undecided JavaScript file", () => {
 	expect(module.parsed).not.toBeInstanceOf(Rejection);
 });
 
+// A dynamic import throws an error of the language when it runs, but a build can't leave a type.
+test("reports a type that no format can have, though the CommonJS wrapper stops ahead of it", () => {
+	const source = "await Promise.resolve();\nconst bad: = 3;\n";
+	const goal = fileGoal("fixture.ts", undefined);
+	const { parsed } = parseModuleGoal("fixture.ts", source, goal, new NameTable(0));
+	expect(parsed).toMatchObject({ inTypes: true, start: source.indexOf("= 3") });
+});
+
 async function compareImage(files: Readonly<Record<string, string>>): Promise<void> {
 	const directory = mkdtempSync(join(tmpdir(), "maligator-module-"));
 	try {

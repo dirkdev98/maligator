@@ -74,6 +74,9 @@ export function parseModuleGoal(
 	if (
 		!(module.parsed instanceof Rejection) ||
 		module.parsed.kind !== "syntax" ||
+		// The wrapper stopped ahead of types that neither format can have. A build has to report those
+		// right away, where it leaves an error of the language to a dynamic import of the file.
+		(module.parsed.inTypes && !commonJS.parsed.inTypes) ||
 		commonJS.parsed.message.endsWith("outside a module") ||
 		commonJS.parsed.message === "Unexpected token 'export'"
 	)

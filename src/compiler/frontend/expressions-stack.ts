@@ -125,6 +125,8 @@ export const Grammar = {
 	formalsAfterType: 162,
 	nextDeclarationAfterType: 163,
 	asyncTypedIdentifier: 164,
+	erasedPart: 165,
+	endErasedPart: 166,
 } as const;
 
 export const ExpressionResume = {

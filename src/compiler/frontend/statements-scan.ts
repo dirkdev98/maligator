@@ -12,15 +12,19 @@ import { Token } from "./tokens.ts";
  */
 export class PatternProbe {
 	/** What `Scanner.follower` says of the brackets that a look took in, by where they start. */
-	readonly #followers = new Map<number, Token>();
-	/** Bounds of the last look, which can run ahead of the live parse in a signature. */
+	readonly #followers = new Map<number, Token | undefined>();
+	/** Bounds of the last look of the live parse. */
 	#from = -1;
 	#through = -1;
+	/**
+	 * The same for each bracket that a look in a guess took in. A guess goes on to other brackets
+	 * before the parser gets into the first ones, which it would have to look at again.
+	 */
+	#guessed: Map<number, Token | undefined> | undefined;
 	/** Saves the enclosing lexical context while scanning each open bracket or template. */
 	readonly #delimiters = newIntegers();
+	/** Where each bracket ends that was skipped, or that was in one of those. */
 	#ends: Map<number, number> | undefined;
-	#endsFrom = -1;
-	#endsThrough = -1;
 
 	#typeFollowers: boolean;
 	#isExact: boolean;
@@ -42,7 +46,8 @@ export class PatternProbe {
 		this.hasGuessed = false;
 		// Clearing makes another table, also if there is nothing in this one.
 		if (this.#followers.size > 0) this.#followers.clear();
-		this.#from = this.#through = this.#endsFrom = this.#endsThrough = -1;
+		this.#from = this.#through = -1;
+		this.#guessed = undefined;
 		this.#ends = undefined;
 	}
 
@@ -64,15 +69,7 @@ export class PatternProbe {
 		const ends = (this.#ends ??= new Map<number, number>());
 		const known = ends.get(scanner.tokenStart);
 		if (known !== undefined) scanner.pos = known;
-		else if (
-			scanner.tokenStart < this.#endsFrom ||
-			scanner.tokenStart >= this.#endsThrough
-		) {
-			ends.clear();
-			this.#endsFrom = scanner.tokenStart;
-			if (!this.#skim(scanner, false, this.#mode(mode), ends)) return false;
-			this.#endsThrough = scanner.pos;
-		} else if (!this.#skim(scanner, false, this.#mode(mode))) return false;
+		else if (!this.#skim(scanner, undefined, this.#mode(mode), ends, ends)) return false;
 		scanner.scan();
 		return true;
 	}
@@ -119,9 +116,11 @@ export class PatternProbe {
 		return iteration;
 	}
 
-	/** Whether the last look took in the bracket at `start`. */
+	/** Whether a look took in the bracket at `start`. */
 	#took(start: number): boolean {
-		return start >= this.#from && start < this.#through;
+		return (
+			(start >= this.#from && start < this.#through) || this.#guessed?.has(start) === true
+		);
 	}
 
 	#mode(mode: number): number {
@@ -153,7 +152,7 @@ export class PatternProbe {
 				case Token.OpenBracket:
 				case Token.OpenBrace:
 				case Token.TemplateHead:
-					if (!this.#skim(scanner, false, scanner.skimInside)) return Token.Semicolon;
+					if (!this.#skim(scanner, undefined, scanner.skimInside)) return Token.Semicolon;
 					break;
 				default:
 					return Token.Semicolon;
@@ -163,25 +162,40 @@ export class PatternProbe {
 
 	#follower(scanner: Scanner, checkpoints: Checkpoints, mode: number): Token | undefined {
 		const followers = this.#followers;
-		if (!this.#took(scanner.tokenStart)) {
-			// Clearing makes another table, also if there is nothing in this one.
-			if (followers.size > 0) followers.clear();
+		const { tokenStart: start } = scanner;
+		if (!this.#took(start)) {
+			const isGuess = checkpoints.length > 0;
+			const inside = this.#mode(mode);
+			const guessed = this.#guessed;
 			scanner.mark(checkpoints);
-			this.#from = scanner.tokenStart;
-			this.#through = this.#skim(scanner, true, this.#mode(mode))
-				? scanner.pos
-				: this.#from + 1;
+			if (isGuess) {
+				const notes = (this.#guessed ??= new Map<number, Token | undefined>());
+				const ends = (this.#ends ??= new Map<number, number>());
+				if (!this.#skim(scanner, notes, inside, ends, guessed))
+					notes.set(start, undefined);
+			} else {
+				// Clearing makes another table, also if there is nothing in this one.
+				if (followers.size > 0) followers.clear();
+				this.#from = start;
+				this.#through = this.#skim(scanner, followers, inside, this.#ends, guessed)
+					? scanner.pos
+					: start + 1;
+			}
 			scanner.rewind(checkpoints);
 		}
-		return followers.get(scanner.tokenStart);
+		return followers.get(start) ?? this.#guessed?.get(start);
 	}
 
-	/** Skims from the current bracket through the one that closes it, if that is there. */
+	/**
+	 * Skims from the current bracket through the one that closes it, if that is there. Those in it
+	 * that `known` has are in `ends` too, so that brackets seen from the inside out take one look.
+	 */
 	#skim(
 		scanner: Scanner,
-		notes: boolean,
+		followers: Map<number, Token | undefined> | undefined,
 		inside: number,
 		ends?: Map<number, number>,
+		known?: ReadonlyMap<number, unknown>,
 	): boolean {
 		const delimiters = this.#delimiters;
 		delimiters.length = 0;
@@ -197,6 +211,19 @@ export class PatternProbe {
 				token === Token.OpenParen ||
 				token === Token.TemplateHead
 			) {
+				if (
+					known !== undefined &&
+					delimiters.length > 0 &&
+					known.has(scanner.tokenStart)
+				) {
+					scanner.pos = ends!.get(scanner.tokenStart)!;
+					token = scanner.skim(after, false, angles, questions);
+					before = scanner.skimInside;
+					after = scanner.skimAfter;
+					angles = scanner.skimAngles;
+					questions = scanner.skimQuestions;
+					continue;
+				}
 				const at = extend(delimiters, 6);
 				const { values } = delimiters;
 				values[at] = scanner.tokenStart;
@@ -223,7 +250,8 @@ export class PatternProbe {
 					const start = lastOf(delimiters, 6);
 					delimiters.length -= 6;
 					ends?.set(start, scanner.pos);
-					if (notes) this.#note(start, token, scanner.follower(this.#typeFollowers));
+					if (followers !== undefined)
+						this.#note(followers, start, token, scanner.follower(this.#typeFollowers));
 				}
 				if (delimiters.length === 0) return true;
 			}
@@ -235,15 +263,20 @@ export class PatternProbe {
 		}
 	}
 
-	#note(from: number, close: Token, follower: Token | undefined): void {
-		if (
+	#note(
+		followers: Map<number, Token | undefined>,
+		from: number,
+		close: Token,
+		follower: Token | undefined,
+	): void {
+		const isAsked =
 			follower !== undefined &&
 			(close !== Token.CloseParen ||
 				follower === Token.EqualsGreaterThan ||
 				follower === Token.Colon ||
-				follower === Token.OpenBrace)
-		)
-			this.#followers.set(from, follower);
+				follower === Token.OpenBrace);
+		if (isAsked) followers.set(from, follower);
+		else if (followers === this.#guessed) followers.set(from, undefined);
 	}
 }
 

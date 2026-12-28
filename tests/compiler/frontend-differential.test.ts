@@ -549,6 +549,11 @@ describe("a known difference of the frontends", () => {
 	const JOIN = "the link of module?.require makes a block without any code";
 	const USING =
 		"the control takes a using at the top of a module for one that runs no code";
+	const PARAMETER = "a parameter that is a var too hands on the loader that it gets";
+	const CATCH =
+		"a class, a function that is a var or a parameter of its own too, or what a catch gets can become a loader";
+	const ASSETS =
+		"a list that gives a function for assets another value uses that without a call";
 	const SEVERAL = "more than one of the others";
 	type Policy = Pick<AnalyzeOptions, "aliases" | "evalPolicy">;
 	const EVALS: Policy = { evalPolicy: true };
@@ -607,6 +612,8 @@ describe("a known difference of the frontends", () => {
 		[LINK, "sloppy", "function pack(size) { return stack(...sizes, arguments?.[0]); }"],
 		[BUILT_IN, "module", "{ var NaN; } export const size = NaN;"],
 		[FALSE, "module", "!Math.random ?? (Math.random = pack);"],
+		[FALSE, "module", "(Array && !Math.random) ?? (Math.random = pack);"],
+		[FALSE, "module", "(!Math.random && crate) ?? (Math.random = pack);"],
 		[NULLISH, "module", "if ((crate && !Math.random) ?? size) Math.random = pack;"],
 		[
 			EMPTY,
@@ -621,6 +628,18 @@ describe("a known difference of the frontends", () => {
 			USING,
 			"module",
 			"using lid = null; const crate = { size: 1 }; export function pack() { return crate.size; }",
+		],
+		[PARAMETER, "module", '(function (load) { var load = import("node:module"); });'],
+		[CATCH, "module", 'try {} catch (load) { load = import("module"); }'],
+		[
+			ASSETS,
+			"module",
+			'import { embedFile as pack } from "maligator:assets"; [pack] = crate;',
+		],
+		[
+			ASSETS,
+			"module",
+			'import * as assets from "maligator:assets"; ({ size: assets = 1 } = crate);',
 		],
 		[
 			SEVERAL,
@@ -687,6 +706,7 @@ describe("a known difference of the frontends", () => {
 		[BUILT_IN, "module", "var NaN; export const size = NaN;", CODE],
 		[FALSE, "module", "pack() ?? (Math.random = pack);", WRITES],
 		[FALSE, "module", "!Math.random || (Math.random = pack);", WRITES],
+		[FALSE, "module", "(typeof Math != 0 && crate) ?? (Math.random = pack);", WRITES],
 		[FALSE, "module", "(crate && !Math.random) ?? (Math.random = pack);", WRITES],
 		[NULLISH, "module", "(crate && !Math.random) ?? (Math.random = pack);", WRITES],
 		[EMPTY, "commonjs", 'const { createRequire } = crate; createRequire("/");', CODE],
@@ -694,6 +714,30 @@ describe("a known difference of the frontends", () => {
 		[JOIN, "commonjs", "module?.exports;", CODE],
 		[JOIN, "commonjs", 'module?.require?.("./tray.cjs");', CODE],
 		[USING, "module", "{ using lid = pack; } export const size = 1;", CODE],
+		[
+			PARAMETER,
+			"module",
+			'(function (load) { var crate = import("node:module"); });',
+			"$.inputs.imports[0]",
+		],
+		[
+			PARAMETER,
+			"module",
+			'(function (load) { var load = import("./module"); });',
+			"$.inputs.imports[0]",
+		],
+		[
+			ASSETS,
+			"module",
+			'import { embedFile as pack } from "maligator:assets"; [crate = pack] = crate;',
+			"$",
+		],
+		[
+			ASSETS,
+			"module",
+			'import { embedFile as pack } from "maligator:assets"; ({ pack } = crate);',
+			"$",
+		],
 	])("%s: that covers no difference of %s `%s` at %s", (name, goal, source, path) => {
 		expectReported(name, goal, source, {}, path);
 	});

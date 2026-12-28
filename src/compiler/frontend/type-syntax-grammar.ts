@@ -1,4 +1,4 @@
-import { newIntegers, popFrom, pushTo } from "./columns.ts";
+import { dropFrom, newIntegers, popFrom, pushTo } from "./columns.ts";
 import { Rejection } from "./rejection.ts";
 import type { RejectionKind } from "./rejection.ts";
 import type { Scanner } from "./scanner.ts";
@@ -625,12 +625,20 @@ export class TypeGrammar {
 				this.expect(Token.Colon, "Expected ':' in conditional type");
 				pushTo(frames, 1, TypeFrame.type);
 				return;
-			case TypeFrame.inferConstraint:
-				popFrom(this.#inferMarks);
-				this.#guessing--;
-				if (flags !== 0 && this.at(Token.Question)) this.host.reset();
-				else this.host.commit();
+			case TypeFrame.inferConstraint: {
+				const isCondition = (flags & 1) !== 0 && this.at(Token.Question);
+				if ((flags & 2) !== 0) {
+					popFrom(this.#inferMarks);
+					this.#guessing--;
+					if (isCondition) this.host.reset();
+					else this.host.commit();
+				} else if (isCondition) {
+					// It belongs to the type around it, in place of the two frames that wait for that.
+					dropFrom(frames, 4);
+					this.#step(TypeFrame.conditionalQuestion, 0);
+				}
 				return;
+			}
 			case TypeFrame.postfix:
 				this.#postfix(flags);
 				return;
@@ -822,9 +830,14 @@ export class TypeGrammar {
 		if (this.takeWord(Token.Infer)) {
 			this.name("Expected an inferred type parameter");
 			if (this.word(Token.Extends)) {
-				this.host.mark();
-				this.#guessing++;
-				pushTo(this.#inferMarks, frames.length);
+				// Behind a line break it can be the name of the next member. Anywhere else a type follows
+				// it, so that only what comes after that has to tell a constraint from a condition.
+				if (this.lineBreak) {
+					this.host.mark();
+					this.#guessing++;
+					pushTo(this.#inferMarks, frames.length);
+					flags |= 2;
+				}
 				this.scan();
 				pushTo(frames, flags, TypeFrame.inferConstraint, 0, TypeFrame.type);
 			}

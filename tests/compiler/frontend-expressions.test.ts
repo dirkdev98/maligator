@@ -51,6 +51,16 @@ test("methods, accessors and inferred function names use their property names", 
 	expect(compareFrontends(source).different).toEqual([]);
 });
 
+test.each(["{ [size, load]: 1 }", "{ [size, load]() {} }", "{ get [size, load]() {} }"])(
+	"a computed key is one expression in `%s`",
+	(value) => {
+		expect(parseProgram(`crate = ${value};`, MODULE)).toMatchObject({
+			kind: "syntax",
+			message: "Unexpected token ','",
+		});
+	},
+);
+
 test("computed accessors retain their getter and setter kinds", () => {
 	const source =
 		"function make(key) { let value; return { get [key]() { return value; }, set [key](next) { value = next; } }; }";

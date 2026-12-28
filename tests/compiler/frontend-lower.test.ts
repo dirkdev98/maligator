@@ -1182,11 +1182,14 @@ test.for([
 		"a numbered function and one with a number in its key",
 		'const shelf = { crate: () => 1, "crate#2": () => 2 }; const other = { crate: () => 3 }; return [shelf.crate(), shelf["crate#2"](), other.crate()]',
 	],
-] as const)("%s keep their own code when a key reads like the place of another", ([, body]) => {
-	const [candidate] = loweredByCandidate(`function f() { ${body} }`);
-	const expected = runInNewContext(`(() => { ${body} })()`) as Array<number>;
-	expect(evaluated(candidate!, [])).toEqual([...expected]);
-});
+] as const)(
+	"%s keep their own code when a key reads like the place of another",
+	([, body]) => {
+		const [candidate] = loweredByCandidate(`function f() { ${body} }`);
+		const expected = runInNewContext(`(() => { ${body} })()`) as Array<number>;
+		expect(evaluated(candidate!, [])).toEqual([...expected]);
+	},
+);
 
 describe("a class in the field of another one, each with a `super()` in both arms of an `if`", () => {
 	const nested = (depth: number, innermost: string) =>
@@ -1196,7 +1199,8 @@ describe("a class in the field of another one, each with a `super()` in both arm
 		const [candidate] = loweredByCandidate(source);
 		let crate = evaluated(candidate!, [class {}]);
 		for (let at = 0; at < depth; at++)
-			crate = new (crate as new (isFull: boolean) => { crate: unknown })(at % 2 === 0).crate;
+			crate = new (crate as new (isFull: boolean) => { crate: unknown })(at % 2 === 0)
+				.crate;
 		return crate;
 	};
 
@@ -1207,10 +1211,13 @@ describe("a class in the field of another one, each with a `super()` in both arm
 		expect(eight! - six!).toBe(six! - four!);
 	});
 
-	test.for([1, 2, 3, 8])("gives the object of the innermost of %i its fields", (depth) => {
-		const lid = opened(nested(depth, "() => [new.target, this.crate.name]"), depth);
-		expect((lid as () => unknown)()).toEqual([undefined, "crate"]);
-	});
+	test.for([1, 2, 3, 8])(
+		"gives the object of the innermost of %i its fields",
+		(depth) => {
+			const lid = opened(nested(depth, "() => [new.target, this.crate.name]"), depth);
+			expect((lid as () => unknown)()).toEqual([undefined, "crate"]);
+		},
+	);
 });
 
 describe("four times as much code takes about four times as many reads, for", () => {
@@ -1220,9 +1227,9 @@ describe("four times as much code takes about four times as many reads, for", ()
 
 	/** How often the lowerer goes to an operation or looks at a local. */
 	function readsIn(source: string, options: typeof MODULE): number {
-		const spies = (["next", "seek", "localName", "localScope", "bindingName"] as const).map(
-			(name) => vi.spyOn(BodyReader.prototype, name),
-		);
+		const spies = (
+			["next", "seek", "localName", "localScope", "bindingName"] as const
+		).map((name) => vi.spyOn(BodyReader.prototype, name));
 		loweredByCandidate(source, options);
 		const reads = spies.reduce((sum, { mock }) => sum + mock.calls.length, 0);
 		for (const spy of spies) spy.mockRestore();
@@ -1278,7 +1285,8 @@ describe("four times as much code takes about four times as many reads, for", ()
 		[
 			"static blocks with a variable",
 			MODULE,
-			(count: number) => `function f() { class Crate { ${"static { var lid = 1; }".repeat(count)} } }`,
+			(count: number) =>
+				`function f() { class Crate { ${"static { var lid = 1; }".repeat(count)} } }`,
 		],
 		[
 			"fields with a class next to the parameters of the constructor",
@@ -1299,6 +1307,32 @@ test("keys that only differ in half of a surrogate pair give their functions oth
 	);
 	expect(symbols).toHaveLength(3);
 	expect(new Set(symbols).size).toBe(3);
+});
+
+describe("functions nested deeper than their names say", () => {
+	const nested = (depth: number) =>
+		`function f() { return ${Array.from({ length: depth }, (_, at) => `() => [${at}, `).join("")}0${"]".repeat(depth)} }`;
+
+	test("have names that grow with their number", () => {
+		const [half, all] = [400, 800].map((depth) => {
+			const [{ families }] = loweredByCandidate(nested(depth)) as [Lowered];
+			return [...families.keys()].join("").length;
+		});
+		expect(all! / half!).toBeLessThan(2.2);
+	});
+
+	test("keep their own code", () => {
+		const depth = 400;
+		const [candidate] = loweredByCandidate(nested(depth));
+		let made = evaluated(candidate!, []);
+		const levels: Array<unknown> = [];
+		while (typeof made === "function") {
+			const [level, next] = made() as [unknown, unknown];
+			levels.push(level);
+			made = next;
+		}
+		expect(levels).toEqual(Array.from({ length: depth }, (_, at) => at));
+	});
 });
 
 describe("a `require` that a function makes", () => {
@@ -1402,7 +1436,9 @@ test.for(["this.lid", "new.target.lid"])(
 	"`%s` in 10,000 arrows in each other is that of the function around them",
 	(operand) => {
 		const source = `function f(lid) { this.lid = lid; new.target.lid = lid; this.open = ${"() => ".repeat(10_000)}${operand} }`;
-		const [candidate] = loweredByCandidate(`function make(lid) { ${source} return new f(lid).open }`);
+		const [candidate] = loweredByCandidate(
+			`function make(lid) { ${source} return new f(lid).open }`,
+		);
 		let opened = evaluated(candidate!, [4]);
 		while (typeof opened === "function") opened = (opened as () => unknown)();
 		expect(opened).toBe(4);
