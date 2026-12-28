@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
-import { Type } from "../../src/compiler/value-types.ts";
+import { ANY, Type } from "../../src/compiler/value-types.ts";
 import { analyzeProgram, planUse as planUseOf } from "./program.ts";
 
 /**
@@ -212,6 +212,185 @@ const addedTypes = (plan: ReturnType<typeof planUse>, speculate = false) =>
 
 const program = (...source: ReadonlyArray<string>): Files => ({
 	"main.js": source.join("\n"),
+});
+
+describe("a returned private call gives its caller the callee's kinds", () => {
+	test("a private method that passes on another private method's result", () => {
+		const plan = planUse(
+			program(`export class Meter {
+				#make() { return 4 }
+				#pass() { return this.#make() }
+				use() { return this.#pass() + 1 }
+			}`),
+		);
+		expect(directCallees(plan)).toEqual([plan.symbolOf("#pass")]);
+		expect(addedTypes(plan)).toEqual([Type.number, Type.number]);
+	});
+
+	test("a private getter that passes on another private getter's result", () => {
+		const plan = planUse(
+			program(`export class Meter {
+				get #make() { return "meter" }
+				get #pass() { return this.#make }
+				use() { return this.#pass + 1 }
+			}`),
+		);
+		expect(addedTypes(plan)).toEqual([Type.string, Type.number]);
+	});
+
+	test("a public method lookup can reach an override", () => {
+		const plan = planUse(
+			program(`export class Meter {
+				make() { return 4 }
+				#pass() { return this.make() }
+				use() { return this.#pass() + 1 }
+			}`),
+		);
+		expect(addedTypes(plan, true)).toEqual([ANY, Type.number]);
+	});
+
+	test("a new path that returns a parameter widens the caller's answer", () => {
+		const plan = (edit: string) =>
+			planUse(
+				program(`export class Meter {
+					#make(input) { ${edit} return 4 }
+					#pass(input) { return this.#make(input) }
+					use(input) { return this.#pass(input) + 1 }
+				}`),
+			);
+		expect(addedTypes(plan(""))).toEqual([Type.number, Type.number]);
+		expect(addedTypes(plan("if (input) return input;"), true)).toEqual([
+			ANY,
+			Type.number,
+		]);
+	});
+});
+
+describe("a call result used before it is returned keeps its kinds", () => {
+	test("a getter can change a field of the object", () => {
+		const plan = planUse(
+			program(
+				`class Ticket {
+					end = 4;
+					get seen() { this.end = "changed"; return true }
+				}
+				function make() { return new Ticket() }
+				function pass() { const ticket = make(); ticket.seen; return ticket }
+				export function use() { return [pass() + 1, pass().end + 1] }`,
+			),
+		);
+		expect(allAddedTypes(plan, true)).toEqual([
+			[Type.object, Type.number],
+			[ANY, Type.number],
+		]);
+	});
+
+	test("a loop reads a phi of call results and returns it", () => {
+		const plan = planUse(
+			program(
+				`function make(end) { return { end: end | 0 } }
+				function pass(again) {
+					let ticket = make(4);
+					while (again()) {
+						if (ticket.seen) break;
+						ticket = make(5);
+					}
+					return ticket;
+				}
+				export function use(again) { return [pass(again) + 1, pass(again).end + 1] }`,
+			),
+		);
+		expect(allAddedTypes(plan, true)).toEqual([
+			[Type.object, Type.number],
+			[ANY, Type.number],
+		]);
+	});
+
+	test("a read call on one path prevents a record return contract", () => {
+		const files = new Map([
+			[
+				"main.js",
+				`function make() { return { end: 4 } }
+				export function pass(flag) {
+					if (flag) return { end: 5 };
+					const ticket = make();
+					ticket.seen;
+					return ticket;
+				}`,
+			],
+		]);
+		const { outline } = analyzeProgram(files, "main.js").get("main.js")!;
+		const result = outline.families.find(({ name }) => name === "pass")!.calls?.result;
+		expect(result?.reads).toHaveLength(1);
+		expect(result?.record).toBeUndefined();
+	});
+
+	test.each([
+		["parameter", ""],
+		["choice", "make = flag ? () => ({ end: 4 }) : () => 4;"],
+	])("a call through a %s has unrestricted kinds", (_, select) => {
+		const plan = planUse(
+			program(
+				`function pass(make, flag) { ${select} const r = make(); r.seen; return r }
+				export function use(make, flag) { return pass(make, flag) + 1 }`,
+			),
+		);
+		expect(addedTypes(plan, true)).toEqual([ANY, Type.number]);
+	});
+
+	test("a bare return adds undefined to the kinds of the read result", () => {
+		const plan = planUse(
+			program(
+				`function make() { return { end: 4 } }
+				function pass(flag) { if (!flag) return; const r = make(); r.seen; return r }
+				export function use(flag) { return pass(flag) + 1 }`,
+			),
+		);
+		expect(addedTypes(plan)).toEqual([Type.undefined | Type.object, Type.number]);
+	});
+
+	test.each([
+		["construction", "function Ticket() { return 7 }", "new Ticket()"],
+		["generator", "function* Ticket() { yield 4; return 7 }", "Ticket()"],
+		["async function", "async function Ticket() { return 7 }", "Ticket()"],
+	])("a %s gives its object even when the body returns a number", (_, make, call) => {
+		const plan = planUse(
+			program(
+				make,
+				`function make() { return ${call} }
+				function pass() { const r = make(); r.seen; return r }
+				export function use() { return pass() + 1 }`,
+			),
+		);
+		expect(addedTypes(plan)).toEqual([Type.object, Type.number]);
+	});
+
+	test.each([
+		["recursion", "function pass() { const r = pass(); r.seen; return r }"],
+		[
+			"a cycle of read and unread edges",
+			"function pass() { const r = other(); r.seen; return r } function other() { return pass() }",
+		],
+	])("%s with no base result supplies no kind", (_, declarations) => {
+		const plan = planUse(
+			program(declarations, "export function use() { return pass() + 1 }"),
+		);
+		expect(addedTypes(plan, true)).toEqual([ANY, Type.number]);
+	});
+
+	test("a chain of read results is followed within the result limit", () => {
+		const chain = (steps: number) =>
+			program(
+				"function f0() { return { end: 4 } }",
+				...Array.from(
+					{ length: steps },
+					(_, at) => `function f${at + 1}() { const r = f${at}(); r.seen; return r }`,
+				),
+				`export function use() { return f${steps}() + 1 }`,
+			);
+		expect(addedTypes(planUse(chain(5)))).toEqual([Type.object, Type.number]);
+		expect(addedTypes(planUse(chain(20)), true)).toEqual([ANY, Type.number]);
+	});
 });
 
 describe("a caller adds Numbers only when every return or writer makes one", () => {

@@ -110,11 +110,14 @@ export interface ResultFact {
 	readonly fields?: Readonly<Record<string, number>>;
 }
 
-/** The results a family returns itself, and the calls whose results it returns unread. */
+/** The family's own result facts and the callees whose results contribute to them. */
 export interface FamilyResult extends ResultFact {
+	/** Callees whose results it returns unread. */
 	readonly calls?: ReadonlyArray<Origin>;
 	/** Classes whose new instances it returns. */
 	readonly constructs?: ReadonlyArray<Origin>;
+	/** Callees whose results it uses before returning them, so only their kinds hold. */
+	readonly reads?: ReadonlyArray<Origin>;
 	/**
 	 * Every path returns an object literal of plain data properties that nothing else
 	 * reads or writes, or the result of one of `calls` as it is, all of functions in the
@@ -317,6 +320,26 @@ let observer: CallObserver | undefined;
 /** Diagnostic mode: tells what the callee of every described call comes to from now on. */
 export function observeCalls(observe: CallObserver | undefined): void {
 	observer = observe;
+}
+
+type ResultObserver = (
+	ir: FamilyIr,
+	outcome:
+		| "passed private call"
+		| "passed read call"
+		| "unproven callee"
+		| "unsupported return"
+		| "unrestricted return"
+		| "undefined only"
+		| "no returning path",
+	value?: number,
+) => void;
+
+let resultObserver: ResultObserver | undefined;
+
+/** Diagnostic mode: reports why a result is dropped or how it gains a call edge. */
+export function observeResults(observe: ResultObserver | undefined): void {
+	resultObserver = observe;
 }
 
 export function join(left: Found, right: Found): Found {
@@ -2373,6 +2396,8 @@ function resultOf(
 	const { ir } = body;
 	const calls: Array<Origin> = [];
 	const constructs: Array<Origin> = [];
+	let reads: Array<Origin> | undefined;
+	let passesPrivateCall = false;
 	const values: Array<number> = [];
 	const returned = new Set<number>();
 	/** The values that meet at phis before one is returned. */
@@ -2382,18 +2407,13 @@ function resultOf(
 		if (ir.op[last] === Op.Return) returned.add(ir.a[last]!);
 	}
 	for (const value of returned) {
-		switch (ir.op[value]) {
+		const op = ir.op[value]!;
+		switch (op) {
 			case Op.Phi: {
 				const { phiStart, phiValues } = analysis.phis;
 				for (let entry = phiStart[value]!; entry < phiStart[value + 1]!; entry++)
 					returned.add(phiValues[entry]!);
 				joined += phiStart[value + 1]! - phiStart[value]!;
-				continue;
-			}
-			case Op.Call: {
-				const callee = calledFamily(ir, value);
-				if (callee === undefined || !returns.only(value)) return undefined;
-				calls.push(callee);
 				continue;
 			}
 			case Op.Runtime: {
@@ -2403,28 +2423,46 @@ function resultOf(
 				constructs.push(callee);
 				continue;
 			}
-			// An imported callee is a value until the family is linked.
+			// An imported callee is a value until the family is linked. A method is looked up
+			// on its receiver, so its callee is proven only when a binding holds it.
+			case Op.Call:
+			case Op.CallMethod:
 			case Op.CallValue: {
-				const callee = reader.exactOf(body, ir.a[value]!);
-				if (callee === undefined || !returns.only(value)) return undefined;
-				calls.push(callee);
+				const callee =
+					op === Op.Call
+						? calledFamily(ir, value)
+						: op === Op.CallMethod
+							? reader.certainCallee(body, ir.a[value]!)
+							: reader.exactOf(body, ir.a[value]!);
+				if (callee === undefined) {
+					resultObserver?.(ir, "unproven callee", value);
+					return undefined;
+				}
+				if (returns.only(value)) {
+					calls.push(callee);
+					passesPrivateCall ||= op === Op.CallMethod;
+				} else (reads ??= []).push(callee);
 				continue;
 			}
 			case Op.Param:
 			case Op.This:
-			case Op.CallMethod:
 			case Op.GetElement:
 			case Op.GetNamed:
+				resultObserver?.(ir, "unsupported return", value);
 				return undefined;
 		}
 		values.push(value);
 	}
 	// Most families return something no description covers, so the types come last.
 	let known = NOTHING;
-	let record = calls.length === passedOn.size && constructs.length === 0;
+	let record =
+		reads === undefined && calls.length === passedOn.size && constructs.length === 0;
 	for (const value of values) {
 		const kinds = kindsOf(analysis, value);
-		if (kinds === ANY) return undefined;
+		if (kinds === ANY) {
+			resultObserver?.(ir, "unrestricted return", value);
+			return undefined;
+		}
 		const fields = isLiteral(ir.op[value]!)
 			? literalFields(analysis, returns, value)
 			: undefined;
@@ -2432,8 +2470,19 @@ function resultOf(
 		known = joinResults(known, { kinds, ...(fields === undefined ? {} : { fields }) });
 	}
 	// Most functions return nothing, and no caller's code gets shorter for knowing it.
-	if (known.kinds === Type.undefined && calls.length + constructs.length === 0)
+	if (
+		known.kinds === Type.undefined &&
+		calls.length + constructs.length === 0 &&
+		reads === undefined
+	) {
+		resultObserver?.(ir, "undefined only");
 		return undefined;
+	}
+	if (resultObserver !== undefined) {
+		if (passesPrivateCall) resultObserver(ir, "passed private call");
+		if (reads !== undefined) resultObserver(ir, "passed read call");
+		if (returned.size === 0) resultObserver(ir, "no returning path");
+	}
 	// An entry that returns the fields looks at each input of a phi once per field, which
 	// is paid here, since a chosen entry has to finish.
 	const carried = joined * carriedFields(Object.keys(known.fields ?? {})).length;
@@ -2443,6 +2492,7 @@ function resultOf(
 		...known,
 		...(calls.length > 0 ? { calls } : {}),
 		...(constructs.length > 0 ? { constructs } : {}),
+		...(reads === undefined ? {} : { reads }),
 		...(record
 			? {
 					record: {

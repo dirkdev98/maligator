@@ -332,9 +332,9 @@ const ANSWERS = {
 		copyTerms(callsOf(module, name)?.copy),
 	[Question.copy]: (module: ModuleView, name: string) => callsOf(module, name)?.copy,
 	[Question.origins]: (module: ModuleView, name: string) => {
-		const { kinds, calls, constructs }: FamilyResult =
+		const { kinds, calls, constructs, reads }: FamilyResult =
 			callsOf(module, name)?.result ?? UNKNOWN_RESULT;
-		return { nothing: kinds === 0, calls, constructs };
+		return { nothing: kinds === 0, calls, constructs, reads };
 	},
 	[Question.kinds]: (module: ModuleView, name: string) =>
 		(callsOf(module, name)?.result ?? UNKNOWN_RESULT).kinds,

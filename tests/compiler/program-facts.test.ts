@@ -13,6 +13,7 @@ import {
 } from "../../src/compiler/facts.ts";
 import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { changedAnswers } from "../../src/compiler/program-index.ts";
+import { ANY, Type } from "../../src/compiler/value-types.ts";
 import { analyzeProgram, repositoryRoot, sha256 } from "./program.ts";
 
 function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramFacts {
@@ -185,6 +186,40 @@ describe("program facts", () => {
 		const edited = inputs(analyze("`${x}`", before));
 		expect(edited).toEqual(inputs(analyze("`${x}`")));
 		expect(edited).not.toEqual(first);
+	});
+
+	test("adding and removing a read invalidates an importer's field answer", () => {
+		const files = (read: string) => ({
+			"main.js": `import { pass } from "./lib.js"
+				export function use() { return pass().end + 1 }`,
+			"lib.js": `function make() { return { end: 4 } }
+				export function pass() { const r = make(); ${read} return r }`,
+		});
+		const answer = (program: ProgramFacts) => {
+			const outline = program.outlines.get("main.js")!;
+			const use = outline.families.find(({ name }) => name === "use")!;
+			return familyInputs(outline, use, true, programScope(program))!;
+		};
+		const before = solve(files(""));
+		const edited = solve(files("r.seen;"), before);
+		const restored = solve(files(""), edited);
+		const result = (program: ProgramFacts) => answer(program).inputs.targets?.[0]?.result;
+		expect(result(before)).toEqual({ kinds: ANY, fields: { end: Type.number } });
+		expect(result(edited)).toBeUndefined();
+		expect(answer(edited).inputs).toEqual(answer(solve(files("r.seen;"))).inputs);
+		expect(answer(restored).inputs).toEqual(answer(before).inputs);
+		for (const [from, to] of [
+			[before, edited],
+			[edited, restored],
+		] as const) {
+			const asked = answer(from).reads.get("lib.js")!;
+			const { changed } = changedAnswers(
+				from.outlines.get("lib.js")!,
+				to.outlines.get("lib.js")!,
+				new Map([...asked].map((key) => [key, true])),
+			);
+			expect(changed).toContain(`${Question.origins}pass`);
+		}
 	});
 
 	test.each([

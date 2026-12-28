@@ -1396,7 +1396,7 @@ function consumedPart(
 
 /**
  * What a request can use of what a family returns: the least fixed point over the calls
- * whose results it passes on, so that a recursion adds nothing of its own. Nothing is
+ * whose results it returns, so that a recursion adds nothing of its own. Nothing is
  * known of a result that comes from further away than `RESULT_STEPS` functions.
  */
 function resultFacts(
@@ -1409,6 +1409,8 @@ function resultFacts(
 	interface Node {
 		readonly own: ResultFact;
 		readonly calls: ReadonlyArray<string>;
+		/** Only the first `unread` edges carry field facts. */
+		readonly unread: number;
 	}
 	const { fields: converted = [], others = [] } = consumes;
 	/** Of an object, the fields the request reads. One of `others` only has to be there. */
@@ -1462,20 +1464,31 @@ function resultFacts(
 			calls.push(keyed(target.module, target.family));
 			pending.push(target);
 		}
-		nodes.set(key, { own, calls });
+		const unread = calls.length;
+		if (origins.reads !== undefined)
+			for (const origin of origins.reads) {
+				const target = resolver.exactFunctionOf(at, origin);
+				if (target === undefined) {
+					own = UNKNOWN_RESULT;
+					continue;
+				}
+				calls.push(keyed(target.module, target.family));
+				pending.push(target);
+			}
+		nodes.set(key, { own, calls, unread });
 	}
 	const only = nodes.size === 1 ? nodes.get(keyed(module, family))! : undefined;
 	if (only?.calls.length === 0) return only.own.kinds === 0 ? UNKNOWN_RESULT : only.own;
 	const solution = solveFacts<ResultFact>({
 		nodes: [...nodes.keys()],
 		dependencies: (node) => nodes.get(node)!.calls,
-		transfer: (node, value) =>
-			nodes
-				.get(node)!
-				.calls.reduce(
-					(fact, call) => joinResults(fact, value(call)),
-					nodes.get(node)!.own,
-				),
+		transfer: (node, value) => {
+			const { own, calls, unread } = nodes.get(node)!;
+			return calls.reduce((fact, call, index) => {
+				const result = value(call);
+				return joinResults(fact, index < unread ? result : { kinds: result.kinds });
+			}, own);
+		},
 		bottom: NOTHING,
 		join: joinResults,
 		equal: (left, right) => JSON.stringify(left) === JSON.stringify(right),

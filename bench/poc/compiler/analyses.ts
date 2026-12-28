@@ -15,7 +15,7 @@ import type {
 	QuestionCounts,
 } from "../../../src/compiler/analysis.ts";
 import { observeForgottenMemory } from "../../../src/compiler/available.ts";
-import { observeCalls } from "../../../src/compiler/calls.ts";
+import { observeCalls, observeResults } from "../../../src/compiler/calls.ts";
 import { observeCaptureKinds } from "../../../src/compiler/capture-vectors.ts";
 import { observeContracts, publishContracts } from "../../../src/compiler/contracts.ts";
 import { observeCopies } from "../../../src/compiler/copies.ts";
@@ -184,11 +184,18 @@ function add(tally: Tally, key: string, amount = 1): void {
 
 const callees: Tally = {};
 const capturedCallees: Tally = {};
+function callSource(ir: FamilyIr, call: number): string {
+	const op = ir.op[call]!;
+	const value = op === Op.Runtime ? ir.operands[ir.b[call]!]! : ir.a[call]!;
+	return op === Op.Call
+		? nameOf(ir, call)
+		: `${OP_NAMES.get(op)} of ${sourceOf(ir, value)}`;
+}
+
 observeCalls((ir, call, found) => {
 	const op = ir.op[call]!;
 	const value = op === Op.Runtime ? ir.operands[ir.b[call]!]! : ir.a[call]!;
-	const callee =
-		op === Op.Call ? nameOf(ir, call) : `${OP_NAMES.get(op)} of ${sourceOf(ir, value)}`;
+	const callee = callSource(ir, call);
 	add(callees, `${found}: ${callee}`);
 	if (
 		op !== Op.Call &&
@@ -196,6 +203,15 @@ observeCalls((ir, call, found) => {
 			(ir.op[value] === Op.Runtime && ir.a[value] === READ_CONTEXT))
 	)
 		add(capturedCallees, `${found === "origins" ? "guessed" : found}: ${callee}`);
+});
+
+const results: Tally = {};
+observeResults((ir, outcome, value) => {
+	const detail =
+		value === undefined
+			? ""
+			: `: ${outcome === "unproven callee" ? callSource(ir, value) : sourceOf(ir, value)}`;
+	add(results, outcome + detail);
 });
 
 const captures: Tally = {};
@@ -307,6 +323,7 @@ observeContracts(undefined);
 observeAnalysisStorage(undefined);
 observeValueWork(undefined);
 observeCaptureKinds(undefined);
+observeResults(undefined);
 observeStages(undefined);
 
 const operations: Tally = {};
@@ -359,6 +376,7 @@ const tables = {
 	peakLiveBytes,
 	copies: outcomes,
 	callees,
+	results,
 	capturedCallees,
 	captures,
 	capturedSources,
@@ -386,6 +404,7 @@ if (values.contracts) {
 }
 for (const name of [
 	"callees",
+	"results",
 	"capturedCallees",
 	"captures",
 	"capturedSources",
