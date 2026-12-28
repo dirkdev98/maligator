@@ -478,7 +478,6 @@ const PART_MODE = new Uint8Array(ExpressionResume.patternValue + 1);
 PART_MODE[ExpressionResume.group] = ExpressionMode.parenthesized;
 PART_MODE[ExpressionResume.constructor] = ExpressionMode.constructor;
 PART_MODE[ExpressionResume.element] = ExpressionMode.comma;
-PART_MODE[ExpressionResume.objectKey] = ExpressionMode.comma;
 PART_MODE[ExpressionResume.template] = ExpressionMode.comma;
 /** A constant, as V8 drops code that reads a property for the first time. */
 const ASSERTION = ExpressionStage.assertion;
@@ -552,6 +551,9 @@ class OpenFunction {
 	initializer: Initializer = Initializer.none;
 	/** Its `BodyFlag` bits for how its calls run: `async` and `generator`. */
 	kind = 0;
+	/** For an arrow function: what `#kindHere` and `#receiverDepth` are in the code around it. */
+	kindAround = 0;
+	receiverAround = 0;
 	/** Whether the current token is one of its parameters. */
 	inParameters = false;
 	/** Whether it uses `this` or `super`, itself or in an arrow function. */
@@ -713,12 +715,20 @@ interface ParseCursor {
 	readonly lineEnd: number;
 }
 
-const ERASED_GRAMMAR = {
-	assignment: 0,
+/** What can make a difference for an expression in erased code, for the keys of `#erasedEnds`. */
+const Setting = {
 	heritage: 1,
-	"arrow-body": 2,
-	"async-arrow-body": 3,
-} satisfies Record<ErasedExpression, number>;
+	strict: 2,
+	newTarget: 4,
+	await: 8,
+	yield: 16,
+	/** In the parameters of a function that is async or a generator, which take none of its words. */
+	parameters: 32,
+	/** In a function of the erased code, which says what `super` and `arguments` are there. */
+	function: 64,
+	/** How far the start of an expression is from these. */
+	count: 128,
+} as const;
 
 /** Erases the declarations of a module that leave no code. Each says whether there was one. */
 interface ModuleErasures extends ModuleTypeSyntax {
@@ -735,6 +745,8 @@ interface SuspendedType {
 	resume(exception?: { readonly error: unknown }): number;
 	restore: (() => void) | undefined;
 	key: number;
+	/** How many open parts there are around it. */
+	parts: number;
 }
 
 class Parser {
@@ -745,7 +757,14 @@ class Parser {
 		| undefined;
 	#formalNextPrologue = 0;
 	#formalNextArity = 0;
-	#erasedEnds: Map<number, ParseCursor> | undefined;
+	/** Where each erased expression that was read ends, or what is wrong with it. */
+	#erasedEnds: Map<number, ParseCursor | Rejection> | undefined;
+	/** Whether the current token is in one of those. */
+	#isErased = false;
+	/** The keys of the parts of it around the current token, see `#part`. */
+	readonly #openParts: Array<number> = [];
+	/** For the erased expressions of a function in which other words are operators than in those. */
+	#erasedProbe: PatternProbe | undefined;
 	#returnTypes: Map<number, ParseCursor> | undefined;
 	/** `TypeSyntaxHost.comparisons` of the source, also for the types in erased expressions. */
 	#comparisons: Set<number> | undefined;
@@ -1060,6 +1079,7 @@ class Parser {
 			resume,
 			restore: undefined,
 			key: 0,
+			parts: 0,
 		});
 		return Grammar.erasedExpression;
 	}
@@ -1067,33 +1087,31 @@ class Parser {
 	#startErasedExpression(): number {
 		const suspended = this.#suspendedTypes!.at(-1)!;
 		const scanner = this.#scanner;
+		const { expression } = suspended;
 		const strict = this.#strict;
-		const receiver = this.#receiverDepth;
-		const patterns = this.#skimMode() === 0 ? this.#patternProbe : undefined;
-		const newTarget =
-			receiver !== 0 ||
-			this.#open[receiver]!.initializer !== Initializer.none ||
-			this.#commonJS ||
-			this.#eval?.newTarget === true ||
-			this.#erasedNewTarget;
+		const newTarget = this.#allowsNewTarget;
+		const isAsync = expression === "async-arrow-body";
+		const isHeritage = expression === "heritage";
 		const key =
-			scanner.tokenStart * 16 +
-			ERASED_GRAMMAR[suspended.expression] +
-			(strict ? 4 : 0) +
-			(newTarget ? 8 : 0);
+			scanner.tokenStart * Setting.count +
+			(isHeritage ? Setting.heritage : 0) +
+			(strict ? Setting.strict : 0) +
+			(newTarget ? Setting.newTarget : 0) +
+			(isAsync ? Setting.await : 0);
 		const known = this.#erasedEnds?.get(key);
 		if (known !== undefined) {
 			this.#suspendedTypes?.pop();
+			if (known instanceof Rejection) return suspended.resume({ error: known });
 			this.#resumeCursor(known);
 			return suspended.resume();
 		}
 		suspended.key = key;
-		suspended.restore = this.#enterErasedContext(newTarget, patterns);
-		const isAsync = suspended.expression === "async-arrow-body";
+		suspended.parts = this.#openParts.length;
+		suspended.restore = this.#enterErasedContext(newTarget);
 		this.#openFunction(
 			EMPTY,
 			scanner.tokenStart,
-			isAsync || suspended.expression === "arrow-body",
+			isAsync || expression === "arrow-body",
 			strict,
 			isAsync ? BodyFlag.async : 0,
 		);
@@ -1103,9 +1121,7 @@ class Parser {
 		this.#privateNames = new PrivateNames(this.#names);
 		this.#privateNames.open();
 		pushTo(this.#continuations, Grammar.endErasedExpression);
-		return suspended.expression === "heritage"
-			? ExpressionMode.heritage
-			: ExpressionMode.assignment;
+		return isHeritage ? ExpressionMode.heritage : ExpressionMode.assignment;
 	}
 
 	#endErasedExpression(): number {
@@ -1114,6 +1130,62 @@ class Parser {
 		(this.#erasedEnds ??= new Map()).set(suspended.key, this.#cursor());
 		suspended.restore!();
 		return suspended.resume();
+	}
+
+	get #allowsNewTarget(): boolean {
+		const receiver = this.#receiverDepth;
+		return (
+			receiver !== 0 ||
+			this.#open[receiver]!.initializer !== Initializer.none ||
+			this.#commonJS ||
+			this.#eval?.newTarget === true ||
+			this.#erasedNewTarget
+		);
+	}
+
+	/**
+	 * What reads the assignment expression at the current token, where one in a type can start as
+	 * well. In erased code that notes how far it got, and skips what has a note. Without them all
+	 * inside a guess is read once more by each guess around it.
+	 */
+	#part(): number {
+		return this.#isErased && this.#headDepth !== this.#depth
+			? Grammar.erasedPart
+			: ExpressionMode.assignment;
+	}
+
+	#erasedPart(): number {
+		const scanner = this.#scanner;
+		const { tokenStart } = scanner;
+		const isAsync = this.#isIn(BodyFlag.async);
+		const isGenerator = this.#isIn(BodyFlag.generator);
+		const key =
+			tokenStart * Setting.count +
+			(this.#strict ? Setting.strict : 0) +
+			(this.#allowsNewTarget ? Setting.newTarget : 0) +
+			(isAsync ? Setting.await : 0) +
+			(isGenerator ? Setting.yield : 0) +
+			((isAsync || isGenerator) && this.#current.inParameters ? Setting.parameters : 0) +
+			(this.#receiverDepth === 0 ? 0 : Setting.function);
+		const known = this.#erasedEnds?.get(key);
+		if (known === undefined) {
+			this.#openParts.push(key);
+			pushTo(this.#continuations, Grammar.endErasedPart);
+			return ExpressionMode.assignment;
+		}
+		if (known instanceof Rejection) throw known;
+		this.#resumeCursor(known);
+		// Nothing is made of it, so any value will do. No operator can follow it.
+		emit(this.#writer, HirOp.Null, 0, tokenStart);
+		this.#start = tokenStart;
+		this.#end = scanner.previousEnd;
+		this.#shape = Shape.arrow;
+		return Grammar.done;
+	}
+
+	#endErasedPart(): number {
+		(this.#erasedEnds ??= new Map()).set(this.#openParts.pop()!, this.#cursor());
+		return Grammar.done;
 	}
 
 	#cursor(): ParseCursor {
@@ -1160,7 +1232,14 @@ class Parser {
 		for (;;) {
 			const suspended = this.#suspendedTypes?.pop();
 			if (suspended === undefined) throw error;
-			suspended.restore?.();
+			if (suspended.restore !== undefined) {
+				const parts = this.#openParts.splice(suspended.parts);
+				if (error instanceof Rejection && error.kind === "syntax") {
+					const ends = (this.#erasedEnds ??= new Map());
+					for (const key of [suspended.key, ...parts]) ends.set(key, error);
+				}
+				suspended.restore();
+			}
 			try {
 				return suspended.resume({ error });
 			} catch (next) {
@@ -1170,10 +1249,12 @@ class Parser {
 	}
 
 	/** Erased code uses the same expression driver without publishing runtime records. */
-	#enterErasedContext(
-		newTarget: boolean,
-		patterns: PatternProbe | undefined,
-	): () => void {
+	#enterErasedContext(newTarget: boolean): () => void {
+		// Nobody asks the other one whether it guessed, so it may not.
+		const patterns =
+			this.#skimMode() === 0
+				? this.#patternProbe
+				: (this.#erasedProbe ??= new PatternProbe(true, true));
 		const frameBase = this.#continuations.length;
 		const operatorBase = this.#waiting.length;
 		const checkpointBase = this.#checkpoints.length;
@@ -1203,6 +1284,7 @@ class Parser {
 		const labelGroups = this.#labelGroups;
 		const depth = this.#depth;
 		const erasedNewTarget = this.#erasedNewTarget;
+		const isErased = this.#isErased;
 		const headDepth = this.#headDepth;
 		const privateNames = this.#privateNames;
 		const superAt = this.#superAt;
@@ -1265,6 +1347,7 @@ class Parser {
 		this.#labelGroups = undefined;
 		this.#depth = 0;
 		this.#erasedNewTarget = newTarget;
+		this.#isErased = true;
 		this.#headDepth = NO_HEAD;
 		this.#privateNames = undefined;
 		this.#superAt = 0;
@@ -1305,8 +1388,7 @@ class Parser {
 		this.#shared = this.#module ? undefined : new SharedNames();
 		this.#enter(new OpenFunction(this.#names));
 		this.#open.push(this.#current);
-		// Nobody asks this one whether it guessed, so it may not.
-		this.#openTypeSyntax(patterns ?? new PatternProbe(true, true));
+		this.#openTypeSyntax(patterns);
 		return () => {
 			this.#continuations.length = frameBase;
 			this.#waiting.length = operatorBase;
@@ -1337,6 +1419,7 @@ class Parser {
 			this.#labelGroups = labelGroups;
 			this.#depth = depth;
 			this.#erasedNewTarget = erasedNewTarget;
+			this.#isErased = isErased;
 			this.#headDepth = headDepth;
 			this.#privateNames = privateNames;
 			this.#superAt = superAt;
@@ -1983,7 +2066,7 @@ class Parser {
 			headDepth,
 		);
 		pushTo(this.#continuations, Grammar.arrowValue);
-		return ExpressionMode.assignment;
+		return this.#part();
 	}
 
 	#endArrow(written: FunctionHir, start: number): number {
@@ -2050,7 +2133,7 @@ class Parser {
 		const { classFlags, initializer, isMember } = this.#open[this.#receiverDepth]!;
 		return (
 			context |
-			(this.#isIn(BodyFlag.async) || this.#isInStaticBlock ? Context.await : 0) |
+			(this.#isIn(BodyFlag.async | BodyFlag.staticBlocks) ? Context.await : 0) |
 			(this.#isIn(BodyFlag.generator) ? Context.yield : 0) |
 			(initializer !== Initializer.none
 				? Context.initializer
@@ -2113,6 +2196,15 @@ class Parser {
 		return written;
 	}
 
+	/**
+	 * What a method has to match for `#reuse`. TypeScript has rules of its own for the parameters
+	 * and the type of an accessor, and a body doesn't say that it had those of a method, as they
+	 * are erased. So nothing matches an accessor there, and it is parsed.
+	 */
+	#reusableKind(mode: number, kind: number): number {
+		return this.#types !== undefined && isAccessor(mode) ? -1 : kind;
+	}
+
 	/** Has the current function know what `written` in it says of the code around that. */
 	#passOn({ body, context = 0 }: FunctionHir): void {
 		const current = this.#current;
@@ -2141,9 +2233,17 @@ class Parser {
 		kind = 0,
 	): void {
 		const context = this.#surroundings(isArrow, strict);
-		const depth = this.#functionDepth++;
+		const depth = this.#functionDepth;
+		const hasAround = isArrow && depth > 0;
+		const kindAround = hasAround ? this.#kindHere : 0;
+		const receiverAround = hasAround ? this.#receiverDepth : 0;
+		this.#functionDepth++;
 		this.#enter(this.#open[depth] ?? this.#addFunction());
 		this.#current.begin(name, start, isArrow, strict, kind);
+		if (isArrow) {
+			this.#current.kindAround = kindAround;
+			this.#current.receiverAround = receiverAround;
+		}
 		this.#current.context = context;
 		this.#current.before = this.#found;
 		this.#current.typeEdits = this.#typeEdits?.length ?? 0;
@@ -3659,7 +3759,7 @@ class Parser {
 				Number(first),
 			);
 			pushTo(this.#continuations, Grammar.patternKey);
-			return ExpressionMode.assignment;
+			return this.#part();
 		}
 		if (!array && !rest) {
 			const shorthand = this.#isIdentifier();
@@ -4122,7 +4222,7 @@ class Parser {
 		openRegion(writer, HirOp.DefaultValue, position);
 		this.#enterNesting();
 		pushTo(this.#continuations, Grammar.patternDefault);
-		return ExpressionMode.assignment;
+		return this.#part();
 	}
 
 	/** Declares `name`, which is from `start` to `end`, and returns its slot. */
@@ -5073,6 +5173,10 @@ class Parser {
 				return this.#endErasedExpression();
 			case Grammar.functionDirectiveTypes:
 				return this.#functionDirective();
+			case Grammar.erasedPart:
+				return this.#erasedPart();
+			case Grammar.endErasedPart:
+				return this.#endErasedPart();
 			case Grammar.asyncTypedIdentifier:
 				return this.#asyncTypedIdentifier();
 			case Grammar.formalsAfterType: {
@@ -5696,6 +5800,15 @@ class Parser {
 		return ExpressionStage.suspend;
 	}
 
+	/** The same for a part that `#part` is for. */
+	#suspendPart(resume: number): number {
+		const step = this.#part();
+		return this.#suspend(
+			resume,
+			step === ExpressionMode.assignment ? Grammar.done : step,
+		);
+	}
+
 	#otherStage(stage: number, outer: number, end: number): number {
 		switch (stage) {
 			case ExpressionStage.object:
@@ -6046,7 +6159,8 @@ class Parser {
 		}
 		const kind = this.#objectFieldKind();
 		this.#formCount = kind;
-		if (this.#accept(Token.OpenBracket)) return this.#suspend(ExpressionResume.objectKey);
+		if (this.#accept(Token.OpenBracket))
+			return this.#suspendPart(ExpressionResume.objectKey);
 		const { tokenStart, pos: tokenEnd, name } = scanner;
 		const shorthand = this.#isIdentifier();
 		const isName = isIdentifierOrKeyword(scanner.token);
@@ -6233,7 +6347,15 @@ class Parser {
 		}
 		this.#keyword();
 		pushTo(waiting, start, token, tokenStart, precedence);
-		return ExpressionStage.operand;
+		// An arrow function that is assigned in an arm of a conditional has to know that it is in one.
+		if (
+			precedence !== Precedence.assignment ||
+			!this.#isErased ||
+			lastOf(this.#continuations, 1) === ExpressionResume.consequent
+		)
+			return ExpressionStage.operand;
+		this.#formStart = scanner.tokenStart;
+		return this.#suspendPart(ExpressionResume.operand);
 	}
 
 	/** Goes on with the form just taken back, now that the part that it waited for is read. */
@@ -6414,28 +6536,19 @@ class Parser {
 	}
 
 	/**
-	 * Whether one of the functions around the current token has `flag` for it. The parameters of
-	 * an arrow function are in the function around that as well, and its body isn't.
+	 * The `BodyFlag` bits of the functions that the current token is in, for `async` and `generator`,
+	 * and `staticBlocks` in the statements of one. The parameters of an arrow function are in the
+	 * function around that as well, and its body isn't.
 	 */
-	#isIn(flag: number): boolean {
-		for (let depth = this.#functionDepth - 1; depth >= 0; depth--) {
-			const { kind, isArrow, inParameters, initializer } = this.#open[depth]!;
-			if (initializer !== Initializer.none) return false;
-			if ((kind & flag) !== 0) return true;
-			if (!isArrow || !inParameters) return false;
-		}
-		return false;
+	get #kindHere(): number {
+		const { kind, isArrow, inParameters, initializer, kindAround } = this.#current;
+		if (initializer !== Initializer.none)
+			return initializer === Initializer.staticBlock ? BodyFlag.staticBlocks : 0;
+		return isArrow && inParameters ? kind | kindAround : kind;
 	}
 
-	/** Whether `await` can't be a name here, as in the statements of a static block. */
-	get #isInStaticBlock(): boolean {
-		for (let depth = this.#functionDepth - 1; depth >= 0; depth--) {
-			const { isArrow, inParameters, initializer } = this.#open[depth]!;
-			if (initializer !== Initializer.none)
-				return initializer === Initializer.staticBlock;
-			if (!isArrow || !inParameters) return false;
-		}
-		return false;
+	#isIn(flag: number): boolean {
+		return (this.#kindHere & flag) !== 0;
 	}
 
 	/** Whether what the current statement declares is there for all of the program. */
@@ -7275,12 +7388,10 @@ class Parser {
 	 * arrow function, or that has code of a class with a `this` of its own here.
 	 */
 	get #receiverDepth(): number {
-		let depth = this.#functionDepth - 1;
-		for (; depth > 0; depth--) {
-			const { isArrow, initializer } = this.#open[depth]!;
-			if (!isArrow || initializer !== Initializer.none) break;
-		}
-		return depth;
+		const { isArrow, initializer, receiverAround } = this.#current;
+		return isArrow && initializer === Initializer.none
+			? receiverAround
+			: this.#functionDepth - 1;
 	}
 
 	/** Emits `this`, which only `super()` gives a derived constructor. */
@@ -7807,7 +7918,7 @@ class Parser {
 		scanner.scan();
 		openRegion(writer, HirOp.MemberKey, scanner.tokenStart);
 		pushTo(this.#continuations, captures, count, Grammar.memberKey);
-		return ExpressionMode.assignment;
+		return this.#part();
 	}
 
 	#endMemberKey(captures: number, count: number): void {
@@ -7854,7 +7965,7 @@ class Parser {
 		const classFlags = isConstructor && open.isDerived ? BodyFlag.derivedConstructor : 0;
 		const role = isConstructor ? Role.constructor : Role.member;
 		const flags = kind | classFlags | (isConstructor ? 0 : BodyFlag.method);
-		const written = this.#reuse(EMPTY, at, role, flags);
+		const written = this.#reuse(EMPTY, at, role, this.#reusableKind(mode, flags));
 		if (written === undefined) {
 			this.#openFunction(EMPTY, at, false, true, kind);
 			const method = this.#current;
@@ -8159,7 +8270,8 @@ class Parser {
 		const { tokenStart: start } = this.#scanner;
 		this.#enterNesting(FUNCTION_LEVELS);
 		const flags = mode >>> 3;
-		const written = this.#reuse(EMPTY, start, Role.method, flags | BodyFlag.method);
+		const kind = this.#reusableKind(mode, flags | BodyFlag.method);
+		const written = this.#reuse(EMPTY, start, Role.method, kind);
 		if (written === undefined) {
 			this.#openFunction(EMPTY, start, false, undefined, flags);
 			this.#current.isMethod = true;
@@ -8364,7 +8476,7 @@ class Parser {
 		const { token } = this.#scanner;
 		if (token === Token.Identifier || isContextualKeyword(token)) return true;
 		if (token === Token.Await)
-			return !this.#module && !this.#isIn(BodyFlag.async) && !this.#isInStaticBlock;
+			return !this.#module && !this.#isIn(BodyFlag.async | BodyFlag.staticBlocks);
 		return (
 			isStrictReservedWord(token) &&
 			!this.#strict &&

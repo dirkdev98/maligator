@@ -1127,6 +1127,44 @@ test.each([
 	expect(exclusionOf(input, failed)).toBeUndefined();
 });
 
+describe("an `!` that a declaration can't have, which only the old eraser takes,", () => {
+	const KNOWN =
+		"an ! that a declaration can't have is no TypeScript, though it can be erased";
+	const inputOf = (text: string) => ({ file: "crate.ts", goal: "module", text }) as const;
+
+	test.each([
+		"class Crate { size! }",
+		"class Crate { size! /* one */; lid = 1 }",
+		"class Crate { size! = 1 }",
+		"class Crate { size!: () => void = pack }",
+		"class Crate { static size!: number }",
+		"let size!;",
+		"let size!: number = 1;",
+		"for (let size! of sizes);",
+	])("is a known difference in `%s`", (source) => {
+		const input = inputOf(source);
+		expect(exclusionOf(input, differenceOf(input)!)).toBe(KNOWN);
+	});
+
+	test.each([
+		"class Crate { size!: number }",
+		"class Crate { size = crate! }",
+		"class Crate { static size = crate! }",
+		"class Crate { static lid\nsize!: number }",
+		"let size!: number;",
+		"let size = crate!;",
+		"for (crate! of sizes);",
+	])("covers no rejection of `%s`", (source) => {
+		const failed = {
+			path: "$",
+			group: "candidate rejects as syntax, control accepts",
+			candidate: "rejects as syntax: Unexpected token '!'",
+			control: "accepts",
+		};
+		expect(exclusionOf(inputOf(source), failed)).not.toBe(KNOWN);
+	});
+});
+
 describe("a signature without its function, which only the old eraser takes,", () => {
 	const KNOWN =
 		"a signature without its function is no TypeScript, though it can be erased";
@@ -1135,6 +1173,8 @@ describe("a signature without its function, which only the old eraser takes,", (
 	test.each([
 		"function pack(size: number): void;",
 		"function* pack(): void;",
+		"const pack = 1; function pack(): void;",
+		'import { embedFile } from "maligator:assets"; embedFile(); function pack(): void;',
 		"class Crate { pack(): void; size = 1 }",
 		"class Crate { get size(): number }",
 		"class Crate { constructor(size: number) }",
@@ -1157,6 +1197,7 @@ describe("a signature without its function, which only the old eraser takes,", (
 		"class Crate { static pack<Size>(): { size: Size }; /* one */ public static pack() {} }",
 		'class Crate { pack(): void; ["pack"]() {} }',
 		"function pack(size: number): void {}; pack",
+		"function pack(): void; function pack(size: number): void; function pack(size?: any) {}",
 		"pack(size);",
 		"declare function pack(size: number): void;",
 		"abstract class Crate { abstract pack(): void }",
@@ -1171,10 +1212,10 @@ describe("a signature without its function, which only the old eraser takes,", (
 	});
 });
 
-/** The units that a parse reads of a program, each time that it reads them. */
+/** The units that a parse reads of a source, each time that it reads them. */
 function unitsRead(source: string): number {
 	const work = noParseWork();
-	parsed(source, { ...MODULE, dialect: "typescript", work });
+	parseProgram(source, { ...MODULE, dialect: "typescript", work });
 	return work.scannedUnits;
 }
 
@@ -1197,6 +1238,64 @@ test.for(Object.entries(REPEATED))(
 		expect(unitsRead(source(80)) / unitsRead(source(40))).toBeLessThan(2.2);
 	},
 );
+
+/** Each level can be read in more than one way, and has the next level in what is tried first. */
+const NESTED: Readonly<Record<string, (count: number) => string>> = {
+	"comparisons with a computed key": (count) =>
+		`bins = ${"load < { [".repeat(count)}room${"]: 1 }".repeat(count)};`,
+	"comparisons with a computed key in parentheses": (count) =>
+		`bins = ${"load < ({ [".repeat(count)}room${"]: 1 })".repeat(count)};`,
+	"comparisons with an assignment in a computed key": (count) =>
+		`bins = ${"load < { [load = ".repeat(count)}room${"]: 1 }".repeat(count)};`,
+	"conditionals that end in an arrow function": (count) =>
+		`bins = ${"full ? (load) : crate => ".repeat(count)}room;`,
+	"conditionals with a typed arrow function": (count) =>
+		`bins = ${"full ? (load): Crate => ".repeat(count)}room${" : load".repeat(count)};`,
+	"conditionals with a typed async arrow function": (count) =>
+		`bins = ${"full ? async (load): Crate => ".repeat(count)}room${" : load".repeat(count)};`,
+	"conditional types behind infer": (count) =>
+		`type Bin = ${"[infer Crate extends ".repeat(count)}Room${" ? 1 : 2]".repeat(count)};`,
+};
+
+test.for(Object.entries(NESTED))(
+	"twice the depth of %s is twice the work",
+	([, source]) => {
+		expect(rejected(source(16))).toBeUndefined();
+		expect(unitsRead(source(16)) / unitsRead(source(8))).toBeLessThan(2.3);
+	},
+);
+
+test.each([
+	["load < { [", "]: 1 }"],
+	["full ? (load): Crate => ", " : load"],
+])("twice the depth of `%s…%s` around a fault is twice the work", (before, after) => {
+	const source = (count: number) =>
+		`bins = ${before.repeat(count)}?${after.repeat(count)};`;
+	expect(rejected(source(16))).toEqual({ kind: "syntax", at: "?" });
+	expect(unitsRead(source(16)) / unitsRead(source(8))).toBeLessThan(2.3);
+});
+
+test.each([
+	"full ? next = (size) : crate => load",
+	"full ? next = (size): Crate => load : crate",
+	"full ? next = async (size) : crate => load",
+])("a type can have the key `%s`", (key) => {
+	expect(erased(`type Crate = { [${key}]: 1 }; size`).trim()).toBe("size");
+});
+
+test("a condition behind infer goes on with the type around it", () => {
+	expect(
+		erased(
+			"let bin: Load extends [infer Crate extends Box ? 1 : 2, infer Room extends Box] ? Crate : Room = load;",
+		),
+	).toMatch(/^let bin {5,}= load;$/);
+});
+
+test("a constraint can have a condition of its own type behind it", () => {
+	expect(
+		erased("let bin: Load extends infer Crate extends Box ? Crate : 2 = load;"),
+	).toMatch(/^let bin {5,}= load;$/);
+});
 
 test("finds type arguments behind and inside comparisons that were read as types", () => {
 	expect(

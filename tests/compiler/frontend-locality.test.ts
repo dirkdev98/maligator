@@ -777,6 +777,31 @@ export { crane };
 		},
 	);
 
+	// The request keeps its text, as `get` can be any function to who reads only the call.
+	test.each(["memory", "the store"] as const)(
+		"installs the built-in of another alias that a loader by another name asks for, from %s",
+		(from) => {
+			const text = 'const get = require;\nmodule.exports = get("chart");\n';
+			const worker = participant();
+			const old = compile(worker, text, {
+				keep: true,
+				store: true,
+				aliases: { chart: "node:fs" },
+			});
+			const aliases = { chart: "node:path" };
+			const { outline } = compile(
+				from === "memory" ? worker : participant(),
+				text,
+				{ stored: old.key, keep: true, aliases },
+				old,
+			);
+			expect(outline).toEqual(compile(participant(), text, { aliases }).outline);
+			expect(
+				outline.families.flatMap(({ globals }) => globals.map(({ name }) => name)),
+			).toContain("node:path#default");
+		},
+	);
+
 	const reads = "export function read() {return 1}";
 	// What is left of each type is longer than what was written there.
 	describe.each([
@@ -853,6 +878,25 @@ export { crane };
 			const expected = errorOf(() => clean(after));
 			expect(expected).toBeDefined();
 			expect(errorOf(() => edited(from, before, after))).toBe(expected);
+		});
+
+		// Only a method can have these types, and its body doesn't say that it had them.
+		describe.each([
+			["a result type", "(ship: Ship): void {}"],
+			["an optional parameter", "(ship?: Ship) {}"],
+			["a type for `this`", "(this: Ship, ship: Ship) {}"],
+		])("as a clean job does for a method with %s that becomes a setter", (_, method) => {
+			test.each([
+				["a class, from memory", "memory", "export class Pier {", "}"],
+				["a class, from the store", "the store", "export class Pier {", "}"],
+				["an object, from memory", "memory", "export const pier = {", "};"],
+			] as const)("of %s", (_, from, open, close) => {
+				const before = `interface Ship {}\n${open} moor${method} ${close}\n`;
+				const after = before.replace("moor", "set moor");
+				const expected = errorOf(() => clean(after));
+				expect(expected).toBeDefined();
+				expect(errorOf(() => edited(from, before, after))).toBe(expected);
+			});
 		});
 
 		test("which it doesn't for the number without a look at what is around it", () => {

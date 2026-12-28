@@ -311,6 +311,9 @@ interface Draft {
 
 type Edit = (draft: Draft) => string | Revision | undefined;
 
+const METHOD =
+	/(?<=[{};,]\s*)(?<kind>(?:(?:static|get|set|async) |\*)*)(?<name>#?[\w$]+)(?<parameters>\([^(){}]*\)(?:: \w+)?) \{/g;
+
 const LONGER_WITHOUT_TYPES = /"north" as const;|\[-2 as number \*\* 2\]|\n文 => 1/;
 
 const replaced = (
@@ -513,6 +516,30 @@ const EDITS: Readonly<Record<string, readonly [weight: number, Edit]>> = {
 				text,
 				{ start: index, end: index + written.length },
 				written === name ? "q".repeat(name.length) : name,
+			);
+		},
+	],
+	// What stands in front of a method decides what its parameters can be, which its body may not
+	// show. So one edit writes types that not every kind of method has, and another the kind.
+	method: [
+		6,
+		({ revision: { text }, isTyped, choices }) => {
+			const method = oneOf(
+				choices,
+				Array.from(text.matchAll(METHOD)).filter(
+					({ groups }) => !WORDS.has(groups!["name"]!),
+				),
+			);
+			if (method === undefined) return undefined;
+			const { kind, name, parameters } = method.groups as Record<string, string>;
+			const start = method.index;
+			const withKind = !isTyped || choices.chance(0.6);
+			return replaced(
+				text,
+				{ start, end: start + method[0].length },
+				withKind
+					? `${choices.of(["", "get ", "set ", "async ", "*", "static "])}${name}${parameters} {`
+					: `${kind}${name}${choices.of(["(a: number)", "(a?: string)", "(this: any, a)", "()", "(a = 1)"])}${choices.of(["", ": void", ": any"])} {`,
 			);
 		},
 	],
@@ -765,6 +792,10 @@ function writeModule(choices: Choices, goal: ProgramGoal, isTyped: boolean): str
 		const written = `${head} ${name}(${parameters}) {\n${local}${inner}\t${body}\n\treturn ${result};\n}${isExpression ? ";" : ""}`;
 		parts.splice(choices.chance(0.2) ? 0 : choices.below(parts.length + 1), 0, written);
 	}
+	if (isTyped && choices.chance(0.4))
+		parts.push(
+			"class Typed { p(a?: number): void {} q(this: any, a) { return a; } r(a: string): any { return () => a; } }",
+		);
 	return `${parts.join("\n")}\n`;
 }
 

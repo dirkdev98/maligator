@@ -192,6 +192,7 @@ export function lowerFunction(
 		throw new Error(`${family}: ${answers.length} answers for ${outers} names`);
 	const families = new Map<string, LoweredFamily>();
 	const declaration: Declaration = {
+		family,
 		names,
 		placement,
 		families,
@@ -245,6 +246,7 @@ function lowerAll(
 
 /** What a function has in common with those in it. */
 interface Declaration {
+	readonly family: string;
 	readonly names: NameTable;
 	readonly placement: Placement;
 	/** Those that are done. */
@@ -299,6 +301,11 @@ interface FieldCopies {
  * another one multiplies by the number of its `super()`s, which is only little code at first.
  */
 const MAX_FIELD_COPIES = 4;
+/**
+ * How long the name of a family can be for those in it to start with it. With all of the names
+ * around it in each, the names would grow with the square of how deep functions are nested.
+ */
+const LONGEST_PATH = 1000;
 
 /** What the value of a field has besides its code, which is a part of a constructor. */
 interface FieldValue {
@@ -3143,8 +3150,9 @@ class FunctionLowering implements PrivateScope {
 	 */
 	#familyCalled(label: string): string {
 		(this.host ?? this).#made++;
-		const { numbers } = this.#declaration;
-		const first = `${this.family}/${label}`;
+		const { family: root, numbers } = this.#declaration;
+		const path = this.family.length > LONGEST_PATH ? `${root}/...` : this.family;
+		const first = `${path}/${label}`;
 		let family = first;
 		let number = numbers.get(first) ?? 1;
 		while (numbers.has(family)) family = `${first}#${++number}`;
