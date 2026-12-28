@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
+import { checkKeptAnswers, FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { checkCaptureKinds } from "../../src/compiler/capture-vectors.ts";
@@ -327,4 +327,19 @@ test("checked compilation rejects publication before the captured slot is filled
 			name === maker.name ? null : maker.name,
 		),
 	).toThrow("before its capture store");
+});
+
+test("checked compilation accepts a class that is linked to its parent before its private method is stored", () => {
+	checkKeptAnswers(true);
+	try {
+		expect(() =>
+			analyze(`class Base {}
+export class Derived extends Base {
+	#size() { return 1; }
+	constructor() { super(); this.size = this.#size(); }
+}`),
+		).not.toThrow();
+	} finally {
+		checkKeptAnswers(false);
+	}
 });

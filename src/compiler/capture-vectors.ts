@@ -19,6 +19,7 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { CONTEXT_KIND_WORK } from "./limits.ts";
 import { isInLoopOf } from "./loops.ts";
+import { Operand, operandUse } from "./runtime-operations.ts";
 import { kindsByOperation, kindsIn } from "./types.ts";
 import { DeclarationCaptures } from "./value-answers.ts";
 import type { CaptureWrite, ContextWrite, ValueSources } from "./value-answers.ts";
@@ -698,12 +699,35 @@ function checkCaptureOrder(
 				case Op.IsNullish:
 				case Op.IsEmpty:
 					break;
+				case Op.Runtime:
+					// One that runs no program code and leaves the closure with nobody, as
+					// linking a class to its parent does, shows it to none.
+					if (!mayReenter(ir, user) && !handsOn(ir, user, value)) break;
+					throw exposed(ir, closure, user);
 				default:
-					throw new Error(
-						`${ir.name}: closure v${closure} can be exposed at v${user} (operation ${ir.op[user]}) before its capture store`,
-					);
+					throw exposed(ir, closure, user);
 			}
 		}
+}
+
+function exposed(ir: FamilyIr, closure: number, user: number): Error {
+	return new Error(
+		`${ir.name}: closure v${closure} can be exposed at v${user} (operation ${ir.op[user]}) before its capture store`,
+	);
+}
+
+/** Whether a runtime operation keeps, returns or calls `value` where it is an operand. */
+function handsOn(ir: FamilyIr, user: number, value: number): boolean {
+	const start = ir.b[user]!;
+	for (let at = 0; at < ir.c[user]!; at++)
+		if (
+			ir.operands[start + at] === value &&
+			(operandUse(ir.a[user]!, at) &
+				(Operand.keeps | Operand.returns | Operand.calls)) !==
+				0
+		)
+			return true;
+	return false;
 }
 
 /** A module cell becomes observable when the maker leaves or runs more JavaScript. */
