@@ -212,6 +212,16 @@ function joined([first, second], ships) {
 }
 export const use = (ships, a) => joined([a, "bow"], ships)`,
 		],
+		[
+			"when it reads only the last element of an array",
+			`import { clean, turned } from "./other.js"
+function joined([, second], ships) {
+	let text = second || "none"
+	for (const key in ships) text += clean(ships[key]) + turned(text)
+	return text
+}
+export const use = (ships, a) => joined([a, "bow"], ships)`,
+		],
 	])("%s", (_, source) => {
 		const [use, entry, ...callees] = reached(source, imported);
 		expect(use!.ir.op).not.toContain(Op.Array);

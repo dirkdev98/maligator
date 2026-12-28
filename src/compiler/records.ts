@@ -275,7 +275,8 @@ export function withTakenRecords(
 	// No closure has the code of an entry, so no program reads its `length`.
 	const graph = toGraph({ ...ir, params: given.length, functionLength: 0 });
 	const received: Array<number> = [];
-	for (const index of graph.blocks[0]!) {
+	// Making a record can put a constant ahead of the block.
+	for (const index of [...graph.blocks[0]!]) {
 		if (ir.op[index] !== Op.Param) continue;
 		const parameter = ir.a[index]!;
 		const taken = takes.find((record) => record.parameter === parameter);
