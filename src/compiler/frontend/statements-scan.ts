@@ -63,7 +63,10 @@ export class PatternProbe {
 		const ends = (this.#ends ??= new Map<number, number>());
 		const known = ends.get(scanner.tokenStart);
 		if (known !== undefined) scanner.pos = known;
-		else if (scanner.tokenStart < this.#endsFrom || scanner.tokenStart >= this.#endsThrough) {
+		else if (
+			scanner.tokenStart < this.#endsFrom ||
+			scanner.tokenStart >= this.#endsThrough
+		) {
 			ends.clear();
 			this.#endsFrom = scanner.tokenStart;
 			if (!this.#skim(scanner, false, this.#mode(mode), ends)) return false;
@@ -82,7 +85,8 @@ export class PatternProbe {
 			const { pos } = scanner;
 			const opens = scanner.opens();
 			scanner.pos = pos;
-			if (opens === Opens.pattern || opens === Opens.literal) return opens === Opens.pattern;
+			if (opens === Opens.pattern || opens === Opens.literal)
+				return opens === Opens.pattern;
 			if (opens !== Opens.unknown && !this.#isExact) {
 				this.hasGuessed = true;
 				return opens === Opens.target;
@@ -100,7 +104,12 @@ export class PatternProbe {
 	 * Whether the head of a loop, whose first token is the current one, is that of a `for in`, of
 	 * a `for of`, or of neither, which is `Token.Semicolon`.
 	 */
-	iteration(scanner: Scanner, checkpoints: Checkpoints, declaration: boolean, mode = 0): Token {
+	iteration(
+		scanner: Scanner,
+		checkpoints: Checkpoints,
+		declaration: boolean,
+		mode = 0,
+	): Token {
 		scanner.mark(checkpoints);
 		// The word that starts a declaration is no value for an operator to follow.
 		if (!declaration) scanner.pos = scanner.tokenStart;
@@ -158,14 +167,21 @@ export class PatternProbe {
 			if (followers.size > 0) followers.clear();
 			scanner.mark(checkpoints);
 			this.#from = scanner.tokenStart;
-			this.#through = this.#skim(scanner, true, this.#mode(mode)) ? scanner.pos : this.#from + 1;
+			this.#through = this.#skim(scanner, true, this.#mode(mode))
+				? scanner.pos
+				: this.#from + 1;
 			scanner.rewind(checkpoints);
 		}
 		return followers.get(scanner.tokenStart);
 	}
 
 	/** Skims from the current bracket through the one that closes it, if that is there. */
-	#skim(scanner: Scanner, notes: boolean, inside: number, ends?: Map<number, number>): boolean {
+	#skim(
+		scanner: Scanner,
+		notes: boolean,
+		inside: number,
+		ends?: Map<number, number>,
+	): boolean {
 		const delimiters = this.#delimiters;
 		delimiters.length = 0;
 		let { token } = scanner;
@@ -221,8 +237,10 @@ export class PatternProbe {
 	#note(from: number, close: Token, follower: Token | undefined): void {
 		if (
 			follower !== undefined &&
-			(close !== Token.CloseParen || follower === Token.EqualsGreaterThan ||
-				follower === Token.Colon || follower === Token.OpenBrace)
+			(close !== Token.CloseParen ||
+				follower === Token.EqualsGreaterThan ||
+				follower === Token.Colon ||
+				follower === Token.OpenBrace)
 		)
 			this.#followers.set(from, follower);
 	}

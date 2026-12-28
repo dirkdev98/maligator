@@ -12,15 +12,24 @@ import {
 	MemberKind,
 	OperandKind,
 	OPERATIONS,
+	operationSet,
 } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import type { EmbedRead, ModuleEmbeds } from "./module-embed.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
+import { fixedName } from "./names.ts";
 import type { NameTable } from "./names.ts";
-import { Context } from "./resident.ts";
 
-interface Mentions {
-	readonly names: ReadonlySet<string>;
+/**
+ * What some code mentions. A name is its number in the name table of its own file, which any other
+ * table has for another name or not at all. So a number may not be stored, or get to code that
+ * reads another file: that takes the text.
+ */
+export interface Mentions {
+	/** Each once. */
+	readonly names: ReadonlyArray<number>;
+	/** What imports of assets are called, which is in no table. */
+	readonly added?: ReadonlyArray<string>;
 	/** What a whole function and those in it assign. A part of one doesn't tell. */
 	readonly writes?: ReadonlySet<string>;
 	readonly directEval: boolean;
@@ -47,27 +56,45 @@ interface WholeMentions extends Mentions {
 }
 const wholeMentions = new WeakMap<SealedBody, WholeMentions>();
 
+const CONSTRUCTOR = fixedName("constructor");
+const META = [fixedName("import"), fixedName("meta")] as const;
+const NEW_TARGET = [fixedName("new"), fixedName("target")] as const;
+
 /**
  * By the number of a name: the last collection that has it. The functions of a module repeat most
  * of their names, and this tells so without a look at the text.
  */
 let collected = new Int32Array(1024);
 let collections = 0;
+/**
+ * The names of the last collection. A kept body keeps its own, so they get an array of their size
+ * once it is known.
+ */
+const collectedNames: Array<number> = [];
 
-function positionedLocals(
-	body: SealedBody,
-	reader: BodyReader,
-	from: number,
-): Int32Array {
+/** All locals of a body, in the order of their positions. */
+function positionedLocals(body: SealedBody, reader: BodyReader): Int32Array {
 	let slots = localsByPosition.get(body);
 	if (slots === undefined) {
 		slots = Int32Array.from(
 			{ length: reader.header(Header.locals) },
 			(_, index) => index,
 		);
-		slots.sort((left, right) => reader.localPosition(left) - reader.localPosition(right));
+		const isSorted = slots.every(
+			(slot) =>
+				slot === 0 || reader.localPosition(slot - 1) <= reader.localPosition(slot),
+		);
+		if (!isSorted)
+			slots.sort(
+				(left, right) => reader.localPosition(left) - reader.localPosition(right),
+			);
 		localsByPosition.set(body, slots);
 	}
+	return slots;
+}
+
+/** Where in `slots` the locals at `from` and after it start. */
+function firstFrom(slots: Int32Array, reader: BodyReader, from: number): number {
 	let low = 0;
 	let high = slots.length;
 	while (low < high) {
@@ -75,38 +102,47 @@ function positionedLocals(
 		if (reader.localPosition(slots[middle]!) < from) low = middle + 1;
 		else high = middle;
 	}
-	return slots.subarray(low);
+	return low;
 }
 
 /** Unit identities retain identifier spellings even when they are unrelated to lexical lookup. */
 export function moduleMentions(
 	root: FunctionHir,
 	table: NameTable,
-	range?: MentionRange,
+	ranges?: ReadonlyArray<MentionRange>,
 	embeds?: ModuleEmbeds["reads"],
 	skip?: ReadonlyMap<number, number>,
 	source?: string,
 	origin = 0,
 ): Mentions {
 	const isWhole =
-		range === undefined && skip === undefined && !hasRewritten(root, embeds);
+		ranges === undefined && skip === undefined && !hasRewritten(root, embeds);
 	const known = isWhole ? wholeMentions.get(root.body) : undefined;
 	if (known !== undefined) return spelled(known, source, origin);
 	const found = new FoundMentions(table, source);
-	const readsTables = embeds === undefined || embeds.size === 0;
 	const own = embeds?.get(root.body);
-	if (range === undefined && skip === undefined && own === undefined)
-		found.addFunction(root, origin, readsTables);
-	else found.addPart(root, origin, range, own, skip, readsTables);
+	if (ranges === undefined && skip === undefined && own === undefined)
+		found.addBody(root, origin);
+	else {
+		// One for all ranges, as a module has one for each of its statements.
+		const reader = new BodyReader(root.body, table);
+		if (ranges === undefined) found.addPart(root, reader, origin, undefined, own, skip);
+		else
+			for (const range of ranges) found.addPart(root, reader, origin, range, own, skip);
+	}
 	while (found.pending.length > 0) {
 		const { written, origin } = found.pending.pop()!;
 		const rewritten = embeds?.get(written.body);
 		if (rewritten === undefined) found.addBody(written, origin);
-		else found.addPart(written, origin, undefined, rewritten, undefined, false);
+		else {
+			const reader = new BodyReader(written.body, table);
+			found.addPart(written, reader, origin, undefined, rewritten, undefined);
+		}
 	}
-	const { names, writes, directEval } = found;
+	const { added, writes, directEval } = found;
+	const names = collectedNames.slice(0, found.count);
 	const constructors = found.constructors.map((at) => at - origin);
-	const mentions = { names, writes, directEval, constructors };
+	const mentions = { names, added, writes, directEval, constructors };
 	if (isWhole) wholeMentions.set(root.body, mentions);
 	return spelled(mentions, source, origin);
 }
@@ -118,10 +154,10 @@ function spelled(
 	origin: number,
 ): Mentions {
 	const { names, constructors } = mentions;
-	const isAdded =
-		!names.has("constructor") &&
-		constructors.some((at) => identifierKey(source, origin + at));
-	return isAdded ? { ...mentions, names: new Set(names).add("constructor") } : mentions;
+	if (constructors.length === 0 || names.includes(CONSTRUCTOR)) return mentions;
+	return constructors.some((at) => identifierKey(source, origin + at))
+		? { ...mentions, names: [...names, CONSTRUCTOR] }
+		: mentions;
 }
 
 /** Whether a function or one in it has a read of an asset, whose name is another one there. */
@@ -146,6 +182,17 @@ interface ModuleWrites {
 	readonly directEval: boolean;
 }
 
+const MODULE_WRITES = operationSet([
+	HirOp.Function,
+	HirOp.Class,
+	HirOp.ClassBody,
+	HirOp.EndClass,
+	HirOp.WriteBinding,
+	HirOp.SetBinding,
+	HirOp.UpdateBinding,
+	HirOp.EvalCallee,
+]);
+
 /**
  * What the code of a module assigns, but for the operations that `skip` leaves out. A function has
  * in its tables what it assigns, so the only operations that this reads are those of the module.
@@ -161,7 +208,7 @@ export function moduleWrites(
 	const pending: Array<FunctionHir> = [];
 	const elements = new ClassElements();
 	const reader = new BodyReader(program.body, table);
-	while (reader.next()) {
+	while (skip === undefined ? reader.nextOf(MODULE_WRITES) : reader.next()) {
 		const next = skip?.get(reader.pc);
 		if (next !== undefined) {
 			reader.seek(next - 1);
@@ -200,28 +247,20 @@ export function moduleWrites(
 	return { writes, nestedWrites, directEval };
 }
 
-/**
- * Whether the tables of a function and of those in it have all that they mention. The key of a
- * constructor, `new.target` and `import.meta` are in none, but the text tells where none can be.
- */
-function isInTables(
-	written: FunctionHir,
-	source: string | undefined,
-	origin: number,
-): boolean {
-	const { body, context = Context.importMeta } = written;
-	if (source === undefined || (context & Context.importMeta) !== 0) return false;
-	const text = source.slice(origin, origin + body[Header.length]!);
-	return !(
-		text.includes("constructor") ||
-		text.includes("target") ||
-		text.includes("\\u")
-	);
-}
+/** The operations that tell what the tables of a function don't have. */
+const BESIDE_TABLES = operationSet([
+	HirOp.Function,
+	HirOp.Member,
+	HirOp.EvalCallee,
+	HirOp.ImportMeta,
+	HirOp.NewTarget,
+]);
 
 /** Collects the mentions of a function or a part of one, and of the functions in it. */
-class FoundMentions implements Mentions {
-	readonly names = new Set<string>();
+class FoundMentions {
+	/** How many names there are in `collectedNames`. */
+	count = 0;
+	added: Array<string> | undefined;
 	/** Where the keys called `constructor` are. */
 	readonly constructors: Array<number> = [];
 	writes: Set<string> | undefined;
@@ -239,26 +278,12 @@ class FoundMentions implements Mentions {
 		if (collected.length < table.size) collected = new Int32Array(2 * table.size);
 	}
 
-	/** Adds a function and those in it, now if their tables are enough and that `isAllowed`. */
-	addFunction(written: FunctionHir, origin: number, isAllowed: boolean): void {
-		if (!isAllowed || !isInTables(written, this.#source, origin)) {
-			this.pending.push({ written, origin });
-			return;
-		}
-		const functions = [written];
-		while (functions.length > 0) {
-			const { body, functions: inner } = functions.pop()!;
-			this.#addTables(new BodyReader(body, this.#table));
-			for (const written of inner) if (!isImplicit(written)) functions.push(written);
-		}
-	}
-
 	/** Adds all of a function, whose operations only have to tell what is in no table. */
 	addBody(written: FunctionHir, origin: number): void {
 		const reader = new BodyReader(written.body, this.#table);
 		this.#addTables(reader);
 		let hasImplicit = false;
-		while (reader.next()) {
+		while (reader.nextOf(BESIDE_TABLES)) {
 			switch (reader.op) {
 				case HirOp.Function: {
 					const inner = written.functions[reader.operand]!;
@@ -285,14 +310,12 @@ class FoundMentions implements Mentions {
 	/** Adds the operations of `range`, or all but the `skipped` ones and with `rewritten` reads. */
 	addPart(
 		written: FunctionHir,
+		reader: BodyReader,
 		origin: number,
 		range: MentionRange | undefined,
 		rewritten: ReadonlyMap<number, EmbedRead> | undefined,
 		skipped: ReadonlyMap<number, number> | undefined,
-		readsTables: boolean,
 	): void {
-		const reader = new BodyReader(written.body, this.#table);
-		const { names } = this;
 		if (range === undefined) {
 			this.#addWrites(reader);
 			const index = reader.header(Header.name);
@@ -302,9 +325,10 @@ class FoundMentions implements Mentions {
 			range.start !== undefined &&
 			range.end !== undefined
 		) {
-			for (const slot of positionedLocals(written.body, reader, range.start)) {
-				const at = reader.localPosition(slot);
-				if (at >= range.end) break;
+			const slots = positionedLocals(written.body, reader);
+			for (let at = firstFrom(slots, reader, range.start); at < slots.length; at++) {
+				const slot = slots[at]!;
+				if (reader.localPosition(slot) >= range.end) break;
 				if (range.secondSlots?.has(slot)) continue;
 				if (reader.isIdentifier(reader.localName(slot)))
 					this.#add(reader.tableName(reader.localName(slot)));
@@ -320,7 +344,7 @@ class FoundMentions implements Mentions {
 			}
 			const embed = rewritten?.get(reader.pc);
 			if (embed !== undefined) {
-				names.add(embed.request.local);
+				(this.added ??= []).push(embed.request.local);
 				reader.seek(embed.end - 1);
 				continue;
 			}
@@ -330,7 +354,7 @@ class FoundMentions implements Mentions {
 					const inner = written.functions[operand]!;
 					hasImplicit = isImplicit(inner);
 					if (!hasImplicit)
-						this.addFunction(inner, origin + reader.position, readsTables);
+						this.pending.push({ written: inner, origin: origin + reader.position });
 					break;
 				}
 				case HirOp.Member:
@@ -382,12 +406,7 @@ class FoundMentions implements Mentions {
 					break;
 				default: {
 					const kind = OPERATIONS[op]!.operand;
-					if (kind === OperandKind.binding)
-						this.#add(
-							reader.tableName(
-								operand < 0 ? reader.outerName(~operand) : reader.localName(operand),
-							),
-						);
+					if (kind === OperandKind.binding) this.#add(reader.bindingNumber(operand));
 					else if (
 						kind === OperandKind.local &&
 						reader.isIdentifier(reader.localName(operand))
@@ -401,21 +420,18 @@ class FoundMentions implements Mentions {
 	#add(name: number): void {
 		if (collected[name] === this.#collection) return;
 		collected[name] = this.#collection;
-		const text = this.#table.text(name);
-		if (!text.startsWith("#")) this.names.add(text);
+		if (!this.#table.text(name).startsWith("#")) collectedNames[this.count++] = name;
 	}
 
 	#addMeta(op: number): void {
-		const isImport = op === HirOp.ImportMeta;
-		this.names.add(isImport ? "import" : "new").add(isImport ? "meta" : "target");
+		for (const name of op === HirOp.ImportMeta ? META : NEW_TARGET) this.#add(name);
 	}
 
 	#addTables(reader: BodyReader): void {
 		const names = reader.header(Header.names);
 		for (let index = 0; index < names; index++)
 			if (reader.isIdentifier(index)) this.#add(reader.tableName(index));
-		this.directEval ||=
-			(reader.header(Header.flags) & BodyFlag.containsDirectEval) !== 0;
+		this.directEval ||= (reader.header(Header.flags) & BodyFlag.containsDirectEval) !== 0;
 		this.#addWrites(reader);
 	}
 
@@ -790,20 +806,24 @@ function simpleKinds(
 	}
 }
 
-/** Evaluating a literal container reads its values without running the functions it holds. */
+/**
+ * Evaluating a literal container reads its values without running the functions it holds. Adds
+ * the operands of the bindings that it reads to `taken`, and those of the classes that it extends
+ * to `extended`.
+ */
 export function inertInitializer(
 	reader: BodyReader,
 	from: number,
 	to: number,
-	taken: Set<string>,
-	extended?: Set<string>,
+	taken: Array<number>,
+	extended?: Array<number>,
 	inertClasses = true,
 ): boolean {
 	for (let pc = from; pc < to; pc++) {
 		reader.seek(pc);
 		switch (reader.op) {
 			case HirOp.ReadBinding:
-				taken.add(reader.bindingName(reader.operand));
+				taken.push(reader.operand);
 				break;
 			case HirOp.ObjectField:
 				if (moduleOpAt(reader, pc + 1) !== HirOp.ObjectName) return false;
@@ -813,9 +833,9 @@ export function inertInitializer(
 				if (!inertClasses) return false;
 				const after = pc + reader.operand;
 				if (moduleOpAt(reader, pc + 1) === HirOp.ReadBinding) {
-					const name = reader.bindingName(reader.operand);
+					const parent = reader.operand;
 					if (moduleOpAt(reader, pc + 2) !== HirOp.Extends) return false;
-					extended?.add(name);
+					extended?.push(parent);
 					pc += 2;
 				}
 				if (moduleOpAt(reader, pc + 1) !== HirOp.ClassBody || after >= to) return false;
@@ -864,48 +884,58 @@ export function inertInitializer(
 	return true;
 }
 
+/** A step of a module that has names, by their numbers as in `Mentions`. */
 export interface FirstReadsItem {
-	readonly names: ReadonlySet<string>;
-	readonly binds: ReadonlyArray<string>;
+	readonly names: ReadonlyArray<number>;
+	readonly binds: ReadonlyArray<number>;
 	readonly hoisted?: boolean;
 	readonly inert?: boolean;
-	readonly taken?: ReadonlySet<string>;
-	readonly extended?: ReadonlySet<string>;
+	readonly taken?: ReadonlyArray<number>;
+	readonly extended?: ReadonlyArray<number>;
 }
 
-/** A name can only expose a delayed body after it becomes observable. */
-export function moduleFirstReads(items: ReadonlyArray<FirstReadsItem>): Set<string> {
-	const read = new Set<string>();
-	const taken = new Set<string>();
-	const later = new Set<string>();
-	const behind = new Map<string, Array<ReadonlySet<string>>>();
-	const use = (names: ReadonlySet<string>) => {
+const Read = { bound: 1, read: 2, taken: 4 } as const;
+
+/**
+ * The names that nothing reads before they have their value, of a table with `size` names. A
+ * name can only expose a delayed body after it becomes observable.
+ */
+export function moduleFirstReads(
+	items: ReadonlyArray<FirstReadsItem>,
+	size: number,
+): Set<number> {
+	/** By name: whether the items bind it, and then whether it was read or taken by now. */
+	const states = new Uint8Array(size);
+	const later = new Set<number>();
+	const behind = new Map<number, Array<ReadonlyArray<number>>>();
+	const use = (names: ReadonlyArray<number>) => {
 		const reached = [names];
 		for (let next = 0; next < reached.length; next++)
 			for (const name of reached[next]!) {
-				if (read.has(name)) continue;
-				read.add(name);
+				if ((states[name]! & (Read.bound | Read.read)) !== Read.bound) continue;
+				states[name]! |= Read.read;
 				const others = behind.get(name);
 				if (others !== undefined) for (const other of others) reached.push(other);
 			}
 	};
-	const hide = (name: string, names: ReadonlySet<string>) => {
-		if (read.has(name)) use(names);
+	const hide = (name: number, names: ReadonlyArray<number>) => {
+		if ((states[name]! & Read.read) !== 0) use(names);
 		else {
 			const others = behind.get(name);
 			if (others) others.push(names);
 			else behind.set(name, [names]);
 		}
 	};
+	for (const { binds } of items) for (const name of binds) states[name]! |= Read.bound;
 	for (const item of items)
 		if (item.hoisted) for (const name of item.binds) hide(name, item.names);
 	for (const item of items) {
 		if (item.hoisted) continue;
-		for (const name of item.taken ?? []) taken.add(name);
+		for (const name of item.taken ?? []) states[name]! |= Read.taken;
 		if (!item.inert) use(item.names);
 		else if (item.extended !== undefined) use(item.extended);
 		for (const name of item.binds) {
-			if (!read.has(name) && !taken.has(name)) later.add(name);
+			if ((states[name]! & (Read.read | Read.taken)) === 0) later.add(name);
 			if (item.inert) hide(name, item.names);
 		}
 	}

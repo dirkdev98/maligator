@@ -1,7 +1,40 @@
 import { grown } from "./columns.ts";
 import { keywords } from "./tokens.ts";
 
-const keywordTexts: ReadonlyArray<string> = [...keywords.keys()];
+/** Keywords come first, in the order of their tokens, and then what else the frontend looks for. */
+const fixedTexts: ReadonlyArray<string> = [
+	...keywords.keys(),
+	"",
+	"arguments",
+	"eval",
+	"__proto__",
+	"createRequire",
+	"getBuiltinModule",
+	"charCodeAt",
+	"exec",
+	"includes",
+	"indexOf",
+	"join",
+	"match",
+	"replace",
+	"replaceAll",
+	"search",
+	"split",
+	"test",
+];
+
+/** How many names have the same number in every table. */
+export const fixedNames = fixedTexts.length;
+
+/**
+ * The number that `text` has in every table, so that asking for that name compares numbers. Only
+ * those that all tables start with have one.
+ */
+export function fixedName(text: string): number {
+	const name = fixedTexts.indexOf(text);
+	if (name < 0) throw new Error(`'${text}' has no fixed number`);
+	return name;
+}
 
 /** How many threads and how many tables of each have ids of their own, within 31 bits. */
 const THREADS = 2 ** 11;
@@ -16,12 +49,17 @@ const FULL_WORD = 1 << 24;
 const WIDE = 1 << 23;
 
 let tables = 0;
-/** Every table starts out as a copy of this one, which only has the keywords. */
-let keywordTable: NameTable | undefined;
+/** Every table starts out as a copy of this one, which only has the fixed names. */
+let fixedTable: NameTable | undefined;
 
 /** By an ASCII code unit: 1 if a name can go on with it. */
 export const ASCII_ID_PART = Uint8Array.from({ length: 128 }, (_, unit) =>
 	Number(/[\w$]/.test(String.fromCharCode(unit))),
+);
+
+/** By an ASCII code unit: 1 if a string goes on with it that `internString` can take. */
+const ASCII_STRING_PART = Uint8Array.from({ length: 128 }, (_, unit) =>
+	Number(![0, 10, 13, 92].includes(unit)),
 );
 
 function hashWord(hash: number, word: number): number {
@@ -46,7 +84,7 @@ function place(slots: Int32Array, record: number, hash: number): void {
  * instead of hashing text. Keywords have the first numbers, in the order of their tokens: a
  * single lookup gives the scanner both the name of a word and its kind.
  *
- * Numbers follow the order in which a table first sees the names, so they never belong in a
+ * Other numbers follow the order in which a table first sees the names, so they never belong in a
  * durable key. Parsing a changed module with the table of the version before it gives every name
  * it had the same number, and what a rejected one added is all that can leave a table again.
  */
@@ -73,7 +111,7 @@ export class NameTable {
 	 * only be there to be hashed.
 	 */
 	#slots: Int32Array;
-	/** Where the word ends that `internWord` took last. */
+	/** Where the word or string ends that `internWord` or `internString` took last. */
 	wordEnd = 0;
 
 	/**
@@ -85,24 +123,24 @@ export class NameTable {
 		if (!Number.isInteger(thread) || thread < 0 || thread >= THREADS)
 			throw new RangeError(`no thread ${thread}: there are ids for ${THREADS}`);
 		this.id = thread * TABLES + (tables++ % (TABLES - 1)) + 1;
-		if (keywordTable === undefined) {
+		if (fixedTable === undefined) {
 			this.#texts = [];
 			this.#units = 0;
 			this.#records = new Int32Array(1024).fill(-1, 0, 1);
 			this.#next = 0;
 			this.#slots = new Int32Array(SLOT_LENGTH * 512);
-			for (const text of keywordTexts) this.intern(text);
+			for (const text of fixedTexts) this.intern(text);
 		} else {
-			this.#texts = keywordTable.#texts.slice();
-			this.#units = keywordTable.#units;
-			this.#records = keywordTable.#records.slice();
-			this.#next = keywordTable.#next;
-			this.#slots = keywordTable.#slots.slice();
+			this.#texts = fixedTable.#texts.slice();
+			this.#units = fixedTable.#units;
+			this.#records = fixedTable.#records.slice();
+			this.#next = fixedTable.#next;
+			this.#slots = fixedTable.#slots.slice();
 		}
 	}
 
 	static {
-		keywordTable = new NameTable(0);
+		fixedTable = new NameTable(0);
 	}
 
 	get size(): number {
@@ -176,6 +214,39 @@ export class NameTable {
 		this.wordEnd = at;
 		const found = this.#find(end, hash);
 		return found < 0 ? this.#add(text.slice(start, at), end, hash, ~found) : found;
+	}
+
+	/**
+	 * The number of the string that `quote` ends and whose first code unit is at `start`, where
+	 * `wordEnd` says what comes after the quote. Returns -1 if that takes more than comparing code
+	 * units: with an escape, a line terminator or the end of the text in it, or with no ASCII.
+	 */
+	internString(text: string, start: number, quote: number): number {
+		let records = this.#records;
+		let end = this.#next + 1;
+		let hash = 0;
+		let word = 0;
+		for (let at = start; at < text.length; at++) {
+			const unit = text.charCodeAt(at);
+			if (unit === quote) {
+				if (word !== 0) {
+					records[end++] = word;
+					hash = hashWord(hash, word);
+				}
+				this.wordEnd = at + 1;
+				const found = this.#find(end, hash);
+				return found < 0 ? this.#add(text.slice(start, at), end, hash, ~found) : found;
+			}
+			if (unit >= 128 || ASCII_STRING_PART[unit] === 0) return -1;
+			if (word < FULL_WORD) word = (word << 8) | unit;
+			else {
+				if (end + 2 >= records.length) records = this.#grow(end);
+				records[end++] = word;
+				hash = hashWord(hash, word);
+				word = unit;
+			}
+		}
+		return -1;
 	}
 
 	has(text: string): boolean {

@@ -8,9 +8,9 @@ import {
 } from "../object-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
+import { emitString } from "../string-emission.ts";
 import { HiddenBinding } from "./classes-hidden.ts";
 import type { ClassFunction, ClassNames } from "./classes-hidden.ts";
-import { emitString } from "../string-emission.ts";
 import { BodyFlag, FieldKind, Header, HirOp } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
 

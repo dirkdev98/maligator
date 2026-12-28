@@ -1,6 +1,6 @@
 import { CommonJSParameter } from "../graph.ts";
-import { BodyReader, Header, HirOp } from "./hir.ts";
-import type { FunctionHir, SealedBody } from "./hir.ts";
+import { BodyReader, Header, HirOp, withOperations } from "./hir.ts";
+import type { ChangedOperation, FunctionHir, SealedBody } from "./hir.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
 import { seekConsumer } from "./outer-uses.ts";
@@ -182,49 +182,7 @@ function scanRequireFacts(
 	return { children, members, rebindings };
 }
 
-interface ProjectedOperation {
-	readonly op: number;
-	readonly operand: number;
-	readonly position: number;
-}
-
-interface Projection {
-	readonly operations: ReadonlyMap<number, ProjectedOperation>;
-	/** The entry of an arrow function that gives `module.require`. */
-	readonly entry?: number;
-}
-
-const projections = new WeakMap<ReadonlyMap<number, ModuleRequireSite>, Projection>();
-
-/** Keeps operation indices stable for the closure plan and for the body's other sparse facts. */
-class RequireReader extends BodyReader {
-	readonly #operations: Projection["operations"];
-	readonly #entry: number | undefined;
-
-	constructor(body: SealedBody, names: NameTable, { operations, entry }: Projection) {
-		super(body, names);
-		this.#operations = operations;
-		this.#entry = entry;
-	}
-
-	override header(field: number): number {
-		return field === Header.entry && this.#entry !== undefined
-			? this.#entry
-			: super.header(field);
-	}
-
-	override get op(): number {
-		return this.#operations.get(this.pc)?.op ?? super.op;
-	}
-
-	override get operand(): number {
-		return this.#operations.get(this.pc)?.operand ?? super.operand;
-	}
-
-	override get position(): number {
-		return this.#operations.get(this.pc)?.position ?? super.position;
-	}
-}
+const projections = new WeakMap<ReadonlyMap<number, ModuleRequireSite>, SealedBody>();
 
 /** Projects only reads whose two names resolve to the original, unwritten wrapper parameters. */
 export function requireReader(
@@ -235,26 +193,28 @@ export function requireReader(
 	if (sites === undefined) return new BodyReader(body, names);
 	let projection = projections.get(sites);
 	if (projection === undefined) {
-		projection = projectReads(new BodyReader(body, names), sites);
+		projection = projectReads(body, new BodyReader(body, names), sites);
 		projections.set(sites, projection);
 	}
-	return new RequireReader(body, names, projection);
+	return new BodyReader(projection, names);
 }
 
+/** The body with its indices kept, as the closure plan and other facts of the body name those. */
 function projectReads(
+	body: SealedBody,
 	reader: BodyReader,
 	sites: ReadonlyMap<number, ModuleRequireSite>,
-): Projection {
-	const operations = new Map<number, ProjectedOperation>();
+): SealedBody {
+	const operations = new Map<number, ChangedOperation>();
 	const starts = new Map<number, number>();
-	let entry: number | undefined;
+	const found = reader.header(Header.entry);
+	let entry = found;
 	for (const [member, { receiver, key, require }] of sites) {
 		reader.seek(receiver - 1);
 		const start = reader.position;
 		const memberOp = moduleOpAt(reader, member);
 		// Only an arrow function has its entry at an access, where that makes its value.
 		starts.set(reader.position, start);
-		const found = reader.header(Header.entry);
 		if (found > start && found <= reader.position) entry = start;
 		const method = memberOp === HirOp.PeekNamed || memberOp === HirOp.ElementMethod;
 		const memberChain =
@@ -320,7 +280,7 @@ function projectReads(
 		if (start !== undefined && !operations.has(reader.pc))
 			edit(reader.pc, reader.op, reader.operand, start);
 	}
-	return { operations, entry };
+	return withOperations(body, entry, operations);
 
 	function edit(pc: number, op: number, operand = 0, position?: number): void {
 		const restore = reader.pc;

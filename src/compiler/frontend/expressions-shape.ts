@@ -1,19 +1,22 @@
-import { singleArgumentMethodCall } from "../runtime-operations.ts";
-import type { NameTable } from "./names.ts";
+import { singleArgumentMethods } from "../runtime-operations.ts";
+import { fixedName, fixedNames } from "./names.ts";
+
+const ARRAY_READERS: ReadonlyArray<string> = ["includes", "indexOf", "join"];
+const STRING_REGEXP_METHODS: ReadonlyArray<string> = [
+	"match",
+	"replace",
+	"replaceAll",
+	"search",
+	"split",
+];
 
 export function isArrayReader(name: string): boolean {
-	return name === "includes" || name === "indexOf" || name === "join";
+	return ARRAY_READERS.includes(name);
 }
 
 /** These methods can consume a RegExp without exposing it when the primordials are fixed. */
 export function isStringRegExpMethod(name: string): boolean {
-	return (
-		name === "match" ||
-		name === "replace" ||
-		name === "replaceAll" ||
-		name === "search" ||
-		name === "split"
-	);
+	return STRING_REGEXP_METHODS.includes(name);
 }
 
 /** What the call of a method has to know of its name. */
@@ -29,37 +32,19 @@ export const MethodKind = {
 	takesRegExp: 16,
 } as const;
 
-/** The `MethodKind` bits of each name that a call asked for, so that only the first compares text. */
-export class MethodNames {
-	/** By the number of the name, and 0 for what nothing asked for yet. */
-	#kinds = new Uint8Array(512);
+/** The `MethodKind` bits by the number of the name. */
+const methodKinds = new Uint8Array(fixedNames).fill(MethodKind.none);
+for (const [kind, methods] of [
+	[MethodKind.fast, singleArgumentMethods],
+	[MethodKind.arrayReader, ARRAY_READERS],
+	[MethodKind.ofRegExp, ["exec", "test"]],
+	[MethodKind.takesRegExp, STRING_REGEXP_METHODS],
+] as const)
+	for (const method of methods) methodKinds[fixedName(method)]! |= kind;
 
-	kindOf(names: NameTable, name: number): number {
-		const known = name < this.#kinds.length ? this.#kinds[name]! : 0;
-		return known === 0 ? this.#add(names, name) : known;
-	}
-
-	/** Goes on to another table. The one so far had `count` names. */
-	reset(count: number): void {
-		this.#kinds.fill(0, 0, count);
-	}
-
-	#add(names: NameTable, name: number): number {
-		if (name >= this.#kinds.length) {
-			const kinds = new Uint8Array(Math.max(names.size, 2 * this.#kinds.length));
-			kinds.set(this.#kinds);
-			this.#kinds = kinds;
-		}
-		const text = names.text(name);
-		const kind =
-			MethodKind.none |
-			(singleArgumentMethodCall(text) === undefined ? 0 : MethodKind.fast) |
-			(isArrayReader(text) ? MethodKind.arrayReader : 0) |
-			(text === "test" || text === "exec" ? MethodKind.ofRegExp : 0) |
-			(isStringRegExpMethod(text) ? MethodKind.takesRegExp : 0);
-		this.#kinds[name] = kind;
-		return kind;
-	}
+/** The `MethodKind` bits of what the table calls `name`. */
+export function methodKind(name: number): number {
+	return name < fixedNames ? methodKinds[name]! : MethodKind.none;
 }
 
 /** Reuses source searches as completed functions advance through the file. */

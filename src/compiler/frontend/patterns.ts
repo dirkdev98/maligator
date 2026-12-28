@@ -8,8 +8,8 @@ import {
 import type { ArrayIteration } from "../iteration-emission.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import type { ControlFlow } from "./control-flow.ts";
 import { emitString } from "../string-emission.ts";
+import type { ControlFlow } from "./control-flow.ts";
 import { arrayEntries } from "./expressions-array.ts";
 import { BodyFlag, Header, HirOp, OPERATIONS, PatternBinding, popsOf } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
@@ -178,7 +178,10 @@ export class PatternLowering {
 							: patternText(reader, next - 1);
 				reader.seek(head);
 				// For literal rest, the new array is at the ellipsis but its target reads at the pattern.
-				if (sourceOp === HirOp.PatternRest && this.#active.at(-1)?.array?.kind === "literal")
+				if (
+					sourceOp === HirOp.PatternRest &&
+					this.#active.at(-1)?.array?.kind === "literal"
+				)
 					at = this.#origin + reader.position;
 				this.#active.push({ next, value, at, nested, text, literal });
 				break;
@@ -449,7 +452,8 @@ export class PatternLowering {
 			return operand >= 0
 				? this.#context.locals.isPlainInput(operand) && !this.#context.isDynamic(operand)
 				: this.#context.answers[~operand]!.kind === "global" &&
-						reader.bindingName(operand) === "undefined" && !this.#context.isDynamic(operand);
+						reader.bindingName(operand) === "undefined" &&
+						!this.#context.isDynamic(operand);
 		if (reader.pc === first) return op >= HirOp.SmallInt && op <= HirOp.Null;
 		if (
 			reader.pc === first + 1 &&
@@ -532,8 +536,8 @@ export class PatternLowering {
 		const isEmpty = reader.op === HirOp.PatternSource;
 		// Reading a written key throws by itself. A computed one runs code before that, and as V8 has
 		// it, only one that comes first can do so.
-		const isChecked = !pattern.nested || isEmpty ||
-			(key === undefined && startsWithComputedKey(reader));
+		const isChecked =
+			!pattern.nested || isEmpty || (key === undefined && startsWithComputedKey(reader));
 		reader.seek(pc);
 		if (isChecked) {
 			const text = (value: string | undefined) =>

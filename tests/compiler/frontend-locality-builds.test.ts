@@ -225,6 +225,23 @@ describe("an edit of one private function", () => {
 		}),
 	);
 
+	test.each(modes)(
+		"gives a clean build's image once a new name comes first (%s)",
+		(mode) =>
+			inMode(mode, async (session) => {
+				const program = new Program(FILES);
+				await program.build(session);
+				for (const [file, first] of [
+					["harbour.js", "const quay = () => berth0(4);\nexport const tide = quay();\n"],
+					["main.js", "const quay = () => sum(4);\nconsole.log(quay());\n"],
+				] as const) {
+					program.save({ [file]: first + FILES[file] });
+					await program.build(session);
+					expect(readFileSync(program.image)).toEqual(await program.cleanImage());
+				}
+			}),
+	);
+
 	test("reads the store for a module once in a session", () =>
 		inMode("watch", async (session) => {
 			const program = new Program(FILES);

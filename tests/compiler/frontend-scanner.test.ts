@@ -217,7 +217,7 @@ test("neither a token nor an error ends past a text that stops anywhere", () => 
 test("a line continuation in a string adds nothing and starts a line", () => {
 	const s = first("'a\\\r\nb'");
 	expect(s.stringValue()).toBe("ab");
-	expect(s.lineStarts).toEqual([0, 5]);
+	expect([...s.lineStarts.copy()]).toEqual([0, 5]);
 });
 
 test("legacy octal string escapes are flagged and decoded", () => {
@@ -362,11 +362,11 @@ test("contextual TypeScript keywords have their own kinds", () => {
 test("each line terminator starts a line and CR LF counts once", () => {
 	const { scanner: s } = scanner("a\r\nb\rc\nd\u2028e\u2029f");
 	while (s.scan() !== Token.EndOfFile);
-	expect(s.lineStarts).toEqual([0, 3, 5, 7, 9, 11]);
+	expect([...s.lineStarts.copy()]).toEqual([0, 3, 5, 7, 9, 11]);
 });
 
 test("a line separator inside a string starts a line", () => {
-	expect(first("'a\u2028b'").lineStarts).toEqual([0, 3]);
+	expect([...first("'a\u2028b'").lineStarts.copy()]).toEqual([0, 3]);
 });
 
 test("a line break inside a block comment marks the next token", () => {
@@ -412,15 +412,19 @@ test("going back to a checkpoint restores the token and the line table", () => {
 	s.mark(checkpoints);
 	s.scan();
 	s.scan();
-	expect(s.lineStarts).toEqual([0, 2, 4]);
+	expect([...s.lineStarts.copy()]).toEqual([0, 2, 4]);
 	s.rewind(checkpoints);
-	expect([s.token, s.tokenStart, s.lineStarts]).toEqual([Token.Identifier, 0, [0]]);
+	expect([s.token, s.tokenStart, [...s.lineStarts.copy()]]).toEqual([
+		Token.Identifier,
+		0,
+		[0],
+	]);
 	expect([s.scan(), s.tokenStart, s.hasPrecedingLineBreak()]).toEqual([
 		Token.Identifier,
 		2,
 		true,
 	]);
-	expect(s.lineStarts).toEqual([0, 2]);
+	expect([...s.lineStarts.copy()]).toEqual([0, 2]);
 });
 
 test("checkpoints nest to any depth, whether an inner one is used or dropped", () => {
@@ -442,7 +446,7 @@ test("checkpoints nest to any depth, whether an inner one is used or dropped", (
 	};
 	expect(visit(0)).toHaveLength(100);
 	expect(checkpoints.length).toBe(0);
-	expect(s.lineStarts).toEqual([0]);
+	expect([...s.lineStarts.copy()]).toEqual([0]);
 });
 
 /** The brackets of `text` that a skim stops at. */
@@ -504,7 +508,7 @@ test("a skim leaves the names and the lines to the scan that follows it", () => 
 	const { size } = names;
 	const { scanner: s } = scanner("mast\n+ sail )", true, names);
 	expect(s.skim(Before.operator, false)).toBe(Token.CloseParen);
-	expect([names.size, s.lineStarts]).toEqual([size, [0]]);
+	expect([names.size, [...s.lineStarts.copy()]]).toEqual([size, [0]]);
 });
 
 /** What the parser made the scanner do for `depth` arrays in each other. */

@@ -1,4 +1,4 @@
-import { HirOp, OPERATIONS, popsOf } from "./hir.ts";
+import { Header, HirOp, OPERATIONS, popsOf } from "./hir.ts";
 import type { BodyReader, Operation } from "./hir.ts";
 
 /** V8 prints what has no short text of its own like this. */
@@ -96,12 +96,20 @@ export class ValueTexts {
 		for (let pc = last; ; pc--) {
 			reader.seek(pc);
 			const { op, operand } = reader;
-			if (op === HirOp.ReadBinding || op === HirOp.CalleeBinding ||
-				op === HirOp.EscapedCalleeBinding || op === HirOp.EvalCallee)
+			if (
+				op === HirOp.ReadBinding ||
+				op === HirOp.CalleeBinding ||
+				op === HirOp.EscapedCalleeBinding ||
+				op === HirOp.EvalCallee
+			)
 				return cut(reader.bindingName(operand) + links);
 			if (op === HirOp.This || op === HirOp.DerivedThis) return cut(`this${links}`);
-			if (op === HirOp.Construct || op === HirOp.SpreadConstruct ||
-				op === HirOp.EndChain || op === HirOp.EndMethodChain)
+			if (
+				op === HirOp.Construct ||
+				op === HirOp.SpreadConstruct ||
+				op === HirOp.EndChain ||
+				op === HirOp.EndMethodChain
+			)
 				return cut(INTERMEDIATE + links);
 			if (isCall(op)) {
 				const callee = this.#calleeOf(called);
@@ -141,11 +149,16 @@ export class ValueTexts {
 			const from = seek(reader, --first);
 			if (++steps > LONG_WALK) this.#starts ??= startsOf(reader);
 			const start = this.#starts === undefined ? NO_START : this.#starts[first]!;
-			const callee = start !== NO_START && isCall(reader.op) ? this.#calleeOf(called) : undefined;
+			const callee =
+				start !== NO_START && isCall(reader.op) ? this.#calleeOf(called) : undefined;
 			if (callee === undefined)
 				missing = Math.max(missing - from.pushes, 0) + popsOf(from, reader.operand);
 			else {
-				known.push({ first: start, last: first, text: linked({ text: callee }, "(...)") });
+				known.push({
+					first: start,
+					last: first,
+					text: linked({ text: callee }, "(...)"),
+				});
 				missing--;
 				first = start;
 			}
@@ -157,7 +170,7 @@ export class ValueTexts {
 
 function startsOf(reader: BodyReader): Int32Array {
 	const { pc } = reader;
-	const starts: Array<number> = [];
+	const starts = new Int32Array(reader.header(Header.operations));
 	/** The start of each value on the stack, as far as it doesn't share its operation with one below. */
 	const stack: Array<number> = [];
 	reader.seek(-1);
@@ -165,14 +178,15 @@ function startsOf(reader: BodyReader): Int32Array {
 		const operation = OPERATIONS[reader.op]!;
 		const pops = popsOf(operation, reader.operand);
 		const bottom = Math.max(stack.length - pops, 0);
-		const start = pops === 0 ? reader.pc : stack.length < pops ? NO_START : stack[bottom]!;
+		const start =
+			pops === 0 ? reader.pc : stack.length < pops ? NO_START : stack[bottom]!;
 		stack.length = bottom;
-		starts.push(start);
+		starts[reader.pc] = start;
 		for (let pushed = 0; pushed < operation.pushes; pushed++)
 			stack.push(pushed === 0 ? start : NO_START);
 	}
 	reader.seek(pc);
-	return Int32Array.from(starts);
+	return starts;
 }
 
 function seek(reader: BodyReader, pc: number): Operation {
@@ -181,9 +195,16 @@ function seek(reader: BodyReader, pc: number): Operation {
 }
 
 function isCall(op: number): boolean {
-	return op === HirOp.Call || op === HirOp.CallMethod || op === HirOp.EvalCall ||
-		op === HirOp.EvalSpreadCall || op === HirOp.SpreadCall || op === HirOp.SpreadMethod ||
-		op === HirOp.EndTaggedTemplate || op === HirOp.EndTaggedMethod;
+	return (
+		op === HirOp.Call ||
+		op === HirOp.CallMethod ||
+		op === HirOp.EvalCall ||
+		op === HirOp.EvalSpreadCall ||
+		op === HirOp.SpreadCall ||
+		op === HirOp.SpreadMethod ||
+		op === HirOp.EndTaggedTemplate ||
+		op === HirOp.EndTaggedMethod
+	);
 }
 
 /** The link for the key at `pc`, if that is a single operation without operands. */
@@ -583,9 +604,14 @@ function operatorText(op: number, last: ValueText, first?: ValueText): string {
 	if (symbol === undefined) throw new Error(`${name} is no part of an expression`);
 	const text = cut(last.text);
 	if (first !== undefined) return `(${leftText(op, first)} ${text})`;
-	if (op === HirOp.Neg && ((last.op >= HirOp.SmallInt && last.op <= HirOp.Null) ||
-		last.op === HirOp.RegExp || last.op === HirOp.RuntimeRegExp ||
-		last.op === HirOp.SharedRegExp || last.op === HirOp.ReceiverRegExp))
+	if (
+		op === HirOp.Neg &&
+		((last.op >= HirOp.SmallInt && last.op <= HirOp.Null) ||
+			last.op === HirOp.RegExp ||
+			last.op === HirOp.RuntimeRegExp ||
+			last.op === HirOp.SharedRegExp ||
+			last.op === HirOp.ReceiverRegExp)
+	)
 		return `-${text}`;
 	return `(${symbol}${symbol.length > 1 ? " " : ""}${text})`;
 }

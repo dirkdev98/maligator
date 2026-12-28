@@ -7,6 +7,7 @@
 // scanner that decodes values on request, with checkpoints as integers on a shared stack, and
 // extended with Annex B HTML-like comments.
 
+import { Integers } from "./columns.ts";
 import type { Checkpoints } from "./columns.ts";
 import { idPartRanges, idStartRanges } from "./identifier-tables.ts";
 import { ASCII_ID_PART } from "./names.ts";
@@ -556,6 +557,14 @@ function regExpBodyEnd(text: string, start: number): number {
 	return ~at;
 }
 
+interface ScannerOptions {
+	readonly module: boolean;
+	readonly names: NameTable;
+	readonly onError: ScanErrorHandler;
+	/** What to collect the line starts in, which is empty again for the next scanner that has it. */
+	readonly lineStarts?: Integers;
+}
+
 /**
  * The lexical scanner. It holds one current token in mutable fields; decoded values are
  * computed on request. Line starts are collected as line terminators are crossed, and going
@@ -574,7 +583,10 @@ export class Scanner {
 	/** Where the token before the current one ends. */
 	previousEnd = 0;
 	flags = 0;
-	/** What `names` calls the current identifier, keyword or private name, which has its `#`. */
+	/**
+	 * What `names` calls the current identifier, keyword or private name, which has its `#`. That
+	 * of a string is negative if it takes `stringName` to tell.
+	 */
 	name = 0;
 	/** Lexical contexts immediately inside and after the bracket found by `skim`. */
 	skimInside: number = Before.operator;
@@ -582,13 +594,13 @@ export class Scanner {
 	skimAngles = 0;
 	skimQuestions = 0;
 	/** Offsets at which each line starts; `lineStarts[0]` is 0. */
-	readonly lineStarts: Array<number> = [0];
+	readonly lineStarts: Integers;
 
-	constructor(
-		text: string,
-		options: { module: boolean; names: NameTable; onError: ScanErrorHandler },
-	) {
+	constructor(text: string, options: ScannerOptions) {
 		this.text = text;
+		this.lineStarts = options.lineStarts ?? new Integers();
+		this.lineStarts.length = 0;
+		this.lineStarts.push(0);
 		this.module = options.module;
 		this.names = options.names;
 		this.onError = options.onError;
@@ -622,14 +634,15 @@ export class Scanner {
 
 	/** Goes back to the last state saved, and takes it off. */
 	rewind(checkpoints: Checkpoints): void {
-		const lines = checkpoints.pop();
-		if (this.lineStarts.length !== lines) this.lineStarts.length = lines;
-		this.name = checkpoints.pop();
-		this.flags = checkpoints.pop();
-		this.previousEnd = checkpoints.pop();
-		this.tokenStart = checkpoints.pop();
-		this.token = checkpoints.pop() as Token;
-		this.pos = checkpoints.pop();
+		const at = checkpoints.drop(7);
+		const { values } = checkpoints;
+		this.pos = values[at]!;
+		this.token = values[at + 1] as Token;
+		this.tokenStart = values[at + 2]!;
+		this.previousEnd = values[at + 3]!;
+		this.flags = values[at + 4]!;
+		this.name = values[at + 5]!;
+		this.lineStarts.length = values[at + 6]!;
 	}
 
 	/**
@@ -648,7 +661,7 @@ export class Scanner {
 
 	/** Records a line start at `next`, the offset just past a line terminator. */
 	private newLine(next: number): void {
-		if (next > this.lineStarts.at(-1)!) this.lineStarts.push(next);
+		if (next > this.lineStarts.last()) this.lineStarts.push(next);
 	}
 
 	/** Consumes the line terminator at `pos`, counting CR LF as one line as V8 does. */
@@ -698,8 +711,6 @@ export class Scanner {
 				at += ch === 13 && text.charCodeAt(at + 1) === 10 ? 2 : 1;
 				this.newLine(at);
 				this.flags = TokenFlag.PrecedingLineBreak;
-				while (text.charCodeAt(at) === 9) at++;
-				while (text.charCodeAt(at) === 32) at++;
 				continue;
 			}
 			this.tokenStart = this.pos = at;
@@ -1718,6 +1729,11 @@ export class Scanner {
 
 	private scanString(quote: number): Token {
 		const text = this.text;
+		this.name = this.names.internString(text, this.pos + 1, quote);
+		if (this.name >= 0) {
+			this.pos = this.names.wordEnd;
+			return (this.token = Token.StringLiteral);
+		}
 		this.pos++;
 		for (;;) {
 			if (this.pos >= text.length) {
@@ -1853,6 +1869,7 @@ export class Scanner {
 
 	/** What `names` calls the value of the current string literal. */
 	stringName(): number {
+		if (this.name >= 0) return this.name;
 		return this.flags & TokenFlag.Escaped
 			? this.names.intern(this.stringValue())
 			: this.names.intern(this.text, this.tokenStart + 1, this.pos - 1);

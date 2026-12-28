@@ -20,11 +20,18 @@ export function readCandidateDefinition(
 	frontend?: FrontendProfile,
 ): { value: unknown } | undefined {
 	const names = new NameTable(0);
-	const parsed = runGrammar(frontend, "definition-module", "module", source, parseProgram, {
-		goal: "module",
-		dialect: "typescript",
-		names,
-	});
+	const parsed = runGrammar(
+		frontend,
+		"definition-module",
+		"module",
+		source,
+		parseProgram,
+		{
+			goal: "module",
+			dialect: "typescript",
+			names,
+		},
+	);
 	if (parsed instanceof Rejection) return undefined;
 	const { program, functions } = parsed;
 	const [declaration, ...others] = program.statements;

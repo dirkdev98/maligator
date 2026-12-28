@@ -117,14 +117,15 @@ export function initializerRunsNoCode(
 	embeds?: ReadonlyMap<number, EmbedRead>,
 ): boolean {
 	const parts: Array<readonly [number, number]> = [[from, to]];
-	const taken = new Set<string>();
 	while (parts.length > 0) {
 		const [first, end] = parts.pop()!;
 		if (embeds?.get(first)?.end === end) continue;
-		taken.clear();
+		const taken: Array<number> = [];
 		if (inertInitializer(reader, first, end, taken, undefined, false)) {
-			for (const name of taken)
+			for (const operand of taken) {
+				const name = reader.bindingName(operand);
 				if (!scope.has(name) && !isImmutableGlobal(name)) return false;
+			}
 			continue;
 		}
 		const argument = frozenArgument(reader, first, end, scope.has("Object"));

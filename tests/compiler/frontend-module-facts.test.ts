@@ -336,6 +336,22 @@ test("a nested wrapper read captures require outside a block that shadows it", (
 	);
 });
 
+test("reading `module.require` as `require` leaves the parsed function as it was", () => {
+	const source = "module.exports = () => (tote ? module.require('./parcel.cjs') : tote);";
+	const parsed = parse(source, true);
+	const { body } = parsed.program.functions[0]!;
+	const before = body.slice();
+	const options = { digest: sha256, commonJS: [] };
+	const { names } = parsed;
+	const linked = lowerCandidateModule("tote.cjs", "dependency", source, options, {
+		names,
+		parsed,
+	});
+	const { imports } = analyzeLoweredModule(linked).outline;
+	expect(imports.map(({ specifier }) => specifier)).toEqual(["\0require:./parcel.cjs"]);
+	expect(body).toEqual(before);
+});
+
 test("enum folding fills the exported cell before unrelated code can read it", () => {
 	const source = "export var Shade = (x => { x.Dark = 'dark'; return x; })(Shade || {});";
 	const options = { digest: sha256 };
@@ -457,6 +473,13 @@ test.each([
 	).toBe(expected);
 });
 
+function mentionedIn(
+	...[root, table, ...rest]: Parameters<typeof moduleMentions>
+): Set<string> {
+	const { names } = moduleMentions(root, table, ...rest);
+	return new Set(names.map((name) => table.text(name)));
+}
+
 function identifiers(node: ESTree.Node): Set<string> {
 	const names = new Set<string>();
 	traverseEstree(node, (item) => {
@@ -471,8 +494,7 @@ test("a statement keeps only identifiers that occur in that statement", () => {
 	const expected = new Set(["box", "code", "message"]);
 	expect(identifiers(control(source).body[1]!)).toEqual(expected);
 	expect(
-		moduleMentions(program, names, program.statements[1], undefined, undefined, source)
-			.names,
+		mentionedIn(program, names, [program.statements[1]!], undefined, undefined, source),
 	).toEqual(expected);
 });
 
@@ -481,7 +503,7 @@ test("a statement identity includes labels and all recursively nested declaratio
 		"outer: inner: { function pick(item) { return item.code; } break outer; }";
 	const { program, names } = parse(source);
 	const expected = new Set(["outer", "inner", "pick", "item", "code"]);
-	expect(moduleMentions(program, names, program.statements[0]).names).toEqual(expected);
+	expect(mentionedIn(program, names, [program.statements[0]!])).toEqual(expected);
 	expect(identifiers(control(source).body[0]!)).toEqual(expected);
 });
 
@@ -490,27 +512,26 @@ test("a destructuring initializer includes computed keys and defaults but exclud
 	const { program, names } = parse(source);
 	const [item, sibling] = program.declarators ?? [];
 	expect(sibling?.pattern).toEqual(item?.pattern);
-	const actual = new Set(moduleMentions(program, names, item).names);
-	for (const [from, to] of item?.pattern ?? [])
-		for (const name of moduleMentions(program, names, { from, to }).names)
-			actual.add(name);
-	expect(actual).toEqual(new Set(["fallback", "shelf", "which"]));
+	const inPattern = (item?.pattern ?? []).map(([from, to]) => ({ from, to }));
+	expect(mentionedIn(program, names, [item!, ...inPattern])).toEqual(
+		new Set(["fallback", "shelf", "which"]),
+	);
 });
 
 test("class mentions distinguish quoted and private keys from written identifier keys", () => {
 	const source =
 		"take(quoted); const Parcel = class { static flag = seed; 'quoted'() {} #inside; constructor() {} };";
 	const { program, names } = parse(source);
-	const actual = moduleMentions(
+	const actual = mentionedIn(
 		program,
 		names,
-		program.statements[1],
+		[program.statements[1]!],
 		undefined,
 		undefined,
 		source,
 	);
 	const expected = new Set(["Parcel", "flag", "seed", "constructor"]);
-	expect(actual.names).toEqual(expected);
+	expect(actual).toEqual(expected);
 	expect(identifiers(control(source).body[1]!)).toEqual(expected);
 });
 
@@ -589,7 +610,7 @@ describe("first reads of module values", () => {
 				const reader = new BodyReader(written.body, names);
 				return {
 					names: moduleMentions(written, names).names,
-					binds: [reader.name(reader.header(Header.name))],
+					binds: [reader.tableName(reader.header(Header.name))],
 					hoisted: true,
 				};
 			});
@@ -602,22 +623,33 @@ describe("first reads of module values", () => {
 				if (bindings.length === 0)
 					items.push({
 						binds: [],
-						names: moduleMentions(program, names, statement).names,
+						names: moduleMentions(program, names, [statement]).names,
 					});
 				for (const binding of bindings) {
-					const taken = new Set<string>();
-					const extended = new Set<string>();
-					items.push({
-						binds: [reader.bindingName(binding.slot)],
-						names: moduleMentions(program, names, binding).names,
-						inert: inertInitializer(reader, binding.from, binding.to, taken, extended),
+					const taken: Array<number> = [];
+					const extended: Array<number> = [];
+					const inert = inertInitializer(
+						reader,
+						binding.from,
+						binding.to,
 						taken,
 						extended,
+					);
+					const numberOf = (operand: number) => reader.bindingNumber(operand);
+					items.push({
+						binds: [numberOf(binding.slot)],
+						names: moduleMentions(program, names, [binding]).names,
+						inert,
+						taken: taken.map(numberOf),
+						extended: extended.map(numberOf),
 					});
 				}
 			}
 			const expected = new Set(initializedFirst);
-			expect(moduleFirstReads(items)).toEqual(expected);
+			const found = Array.from(moduleFirstReads(items, names.size), (name) =>
+				names.text(name),
+			);
+			expect(new Set(found)).toEqual(expected);
 			expect(namesReadLater(statements, namesOf, valueNames)).toEqual(expected);
 		},
 	);

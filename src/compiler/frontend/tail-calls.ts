@@ -102,7 +102,8 @@ export function tailCalls(
 	}
 	// What it reads of its invocation has to stay that of the first call. An arrow function has
 	// none of its own.
-	const invocation = reader.header(Header.flags) & (BodyFlag.readsInvocation | BodyFlag.arrow);
+	const invocation =
+		reader.header(Header.flags) & (BodyFlag.readsInvocation | BodyFlag.arrow);
 	return isLoop && invocation !== BodyFlag.readsInvocation ? tails : undefined;
 }
 

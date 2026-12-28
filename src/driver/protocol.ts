@@ -1,4 +1,9 @@
 import type { EvalPolicy } from "../build-config-values.ts";
+import type {
+	FamilySummary,
+	ModuleOutline,
+	ModuleShape,
+} from "../compiler/analyzed-module.ts";
 import type { TargetOptions } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
@@ -8,7 +13,6 @@ import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
-import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/analyzed-module.ts";
 import { sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
 
